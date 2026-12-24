@@ -100,7 +100,8 @@ screen 1f0c22ab-1 | app "Notes" | 390x844 pt | orientation=? | complete | 2 elem
 
 - `@195,120` is the place to tap in points. `ohand tap` takes fractions, so divide by the size in the second line: `ohand
   tap 0.5 0.142`.
-- `value=withheld` may be a password, so `ohand` never prints what is in there.
+- `value=withheld` may be a password, so `ohand` never prints what is in there. `name=withheld` is
+  a name with such a value in it. Without `--ids`, this also hides what is in the fields of web pages.
 - `INCOMPLETE missing=elements` in the second line means that something on the screen is missing in the list.
 - `--ids` also waits for the names that developers gave the elements. That takes up to about 3 seconds longer, and some
   apps never send them. **The number on Calculator's display is only there**, like `id="StandardInputView;value:56"`.
@@ -187,7 +188,9 @@ built-in name in its letters. If `aliases.json` is damaged, only commands that n
 the file is.
 
 `ohand alias add down "swipe up" --command` makes `ohand down`. It can only stand for a command of `ohand`, never for a
-shell command or another alias.
+shell command or another alias. An alias stands for up to 200 characters.
+
+Agents see and use the names for apps too: [Short names and presets](serve.md#short-names-and-presets).
 
 ## Presets
 
@@ -209,6 +212,25 @@ ohand do calc "12+3" --image result.png
   words: it took "Save" and "Delete", or "Pay $10" and "Pay $90", for the same button. Presets of your own need the
   names of the buttons, which `ohand` cannot read yet ([#104](https://github.com/oobg/orchardhand/issues/104)).
 - The owner's rules count as for any input. Values are not saved or logged, but your shell may keep them in its history.
+
+## History
+
+`ohand history` shows what the commands did in the last 7 days:
+
+```text
+2026-01-02T03:04:05Z  tap      sent         812 ms
+2026-01-02T03:04:09Z  open     not_sent      95 ms  protected
+```
+
+- **It only holds the time, the kind of command, how it ended, the reason code and how long it took.** Never what was
+  typed, where was tapped, the name of an app or an alias, an address, or a message. It is a file on this computer that
+  only your user can read, and it has no log of the libraries that `ohand` uses.
+- `ohand history clear` deletes it. `ohand history off` deletes it and stops it, until `ohand history on`.
+- Entries older than 7 days are deleted by the next command that uses the iPhone, or when you look. Above 1 MB, the oldest go first.
+- If it cannot be written, the command works as usual and prints a warning. It waits at most 0.2 seconds for that.
+- `--json` prints one object per line. `v` changes when a field changes its meaning, and `ms` includes connecting.
+- `status`, `events`, `wait`, `net` and commands with `--runner` are not in it, nor is what agents do through `ohand serve`. For that, see
+  [`ohand activity`](access.md#commands). Agents have no tool to read the history.
 
 ## The connection
 
