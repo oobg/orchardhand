@@ -39,7 +39,7 @@ token=$("$(dirname "$0")/connect.sh" "$ohand" "$url")
 call() {
   curl -s -m 5 "$url" -H "Authorization: Bearer $token" -H 'Accept: application/json, text/event-stream' \
     -H 'Content-Type: application/json' \
-    -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"iphone_tap","arguments":{"x":0.5,"y":0.5}}}' "$@"
+    -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"iphone_open_app","arguments":{"app":"com.example.app"}}}' "$@"
 }
 code() { call -o /dev/null -w '%{http_code}' "$@" || true; }
 
@@ -51,12 +51,12 @@ for other in 127.0.0.1 10.77.0.1; do
   if curl -s -m 5 -o /dev/null "http://$other:$port/mcp"; then fail "answers on $other"; fi
 done
 
-"$ohand" pause
-call | grep -q '"outcome":"not_sent"' || fail "worked while paused"
-"$ohand" resume
+"$ohand" take | grep -q "nothing is held down" || fail "taking control was not confirmed"
+call | grep -q '"outcome":"not_sent","reason":"taken_over"' || fail "worked while the owner had control"
+"$ohand" give
 "$ohand" disconnect --all
 [ "$(code)" = 401 ] || fail "worked after disconnecting"
-"$ohand" activity | grep -q 'iphone_tap  sent' || fail "the activity log is wrong"
+"$ohand" activity | grep -q 'iphone_open_app  sent' || fail "the activity log is wrong"
 if grep -qF "$token" "$log" "$OHAND_STATE_DIR"/*; then fail "a token was written down"; fi
 
 # 52: connected, but the server hung up without an answer. Any other error could

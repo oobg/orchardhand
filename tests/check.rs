@@ -4,6 +4,7 @@ use orchardhand::check::{Language, Level, Refusal, Report, Rule, Why, check};
 use serde_json::{Value, json};
 
 const APP: &str = "com.example.shop";
+const NONE: [&str; 0] = [];
 
 fn element(id: &str, kind: &str, name: Value, width: f64, height: f64) -> Value {
     json!({
@@ -25,7 +26,7 @@ fn tree(elements: Vec<Value>) -> Value {
 }
 
 fn run(tree: &Value) -> Report {
-    check(&tree.to_string(), |_| false).expect("the tree is fine")
+    check(&tree.to_string(), NONE).expect("the tree is fine")
 }
 
 fn plain(tree: &Value) -> String {
@@ -175,22 +176,34 @@ fn refuses_a_protected_app_and_one_that_is_not_known() {
         10.0,
         10.0,
     )]);
-    let refusal = check(&screen.to_string(), |id| id == APP).unwrap_err();
+    let refusal = check(
+        &screen.to_string(),
+        ["com.example.other", "COM.Example.Shop"],
+    );
+    let refusal = refusal.unwrap_err();
     assert_eq!(refusal, Refusal::Protected);
-    for text in [refusal.plain(Language::English), refusal.json().to_string()] {
+    for text in [refusal.plain(Language::English), refusal.json()] {
         assert!(
             !text.contains("Balance") && !text.contains("Shop"),
             "{text}"
         );
     }
 
-    for id in [Value::Null, json!("")] {
+    for id in [
+        "",
+        " ",
+        "\t\n",
+        "\u{a0}",
+        " com.example.shop",
+        "com.example.shop\u{200b}",
+    ]
+    .map(|id| json!(id))
+    .into_iter()
+    .chain([Value::Null])
+    {
         let mut screen = screen.clone();
         screen["app"]["bundle_id"] = id;
-        let asked = check(&screen.to_string(), |_| {
-            panic!("there is no app to ask about")
-        });
-        assert_eq!(asked, Err(Refusal::AppUnknown));
+        assert_eq!(check(&screen.to_string(), [APP]), Err(Refusal::AppUnknown));
     }
 }
 
@@ -205,7 +218,224 @@ fn never_shows_a_value() {
     let report = run(&tree(vec![field, button]));
     assert_eq!(report.findings.len(), 3);
     assert!(!report.plain(Language::English).contains("hunter2"));
-    assert!(!serde_json::to_string(&report).unwrap().contains("hunter2"));
+    assert!(!report.json().contains("hunter2"));
+}
+
+#[test]
+fn never_shows_the_name_of_a_password_field() {
+    let report = run(&tree(vec![
+        element("e1", "password_field", json!("hunter2"), 20.0, 20.0),
+        element("e2", "button", json!(" hunter2"), 40.0, 50.0),
+        element("e3", "password_field", json!(""), 50.0, 50.0),
+    ]));
+    let text = report.plain(Language::English);
+    assert!(
+        text.contains("1. Possible problem. Password field, e1. Small, 20 by 20 points."),
+        "{text}"
+    );
+    assert!(
+        text.contains("2. To confirm. 2 elements have the same name, e1, e2."),
+        "{text}"
+    );
+    assert!(
+        text.contains("3. Recommendation. Button, e2. Small"),
+        "{text}"
+    );
+    assert_eq!(open(&report), [(Why::NameUnknown, vec!["e3"])]);
+    assert!(!text.contains("hunter2"), "{text}");
+    assert!(!report.json().contains("hunter2"));
+}
+
+#[test]
+fn never_shows_the_name_of_an_element_with_a_withheld_value() {
+    let mut field = element("e1", "text_field", json!("hunter2"), 20.0, 20.0);
+    field["value_status"] = json!("withheld");
+    let report = run(&tree(vec![field]));
+    let text = report.plain(Language::English);
+    assert!(text.contains("Text field, e1. Small"), "{text}");
+    assert!(!text.contains("hunter2") && !report.json().contains("hunter2"));
+}
+
+#[test]
+fn never_shows_a_password_inside_another_name() {
+    let names = [
+        "HUNTER2",
+        "Wrong password: Hunter2!",
+        "hunter2\u{200b}",
+        "h\u{ad}unter\u{3164}2",
+    ];
+    for kind in ["password_field", "text_field"] {
+        let mut field = element("e1", kind, json!("hunt\u{2060}er2 "), 50.0, 50.0);
+        field["value_status"] = json!("withheld");
+        let mut elements = vec![field, element("e2", "button", json!("hunt"), 20.0, 20.0)];
+        elements.extend(
+            (3..)
+                .zip(names)
+                .map(|(i, name)| element(&format!("e{i}"), "button", json!(name), 20.0, 20.0)),
+        );
+        let report = run(&tree(elements));
+        let shown: Vec<_> = report
+            .findings
+            .iter()
+            .flat_map(|f| &f.elements)
+            .filter_map(|e| e.name.as_deref())
+            .collect();
+        assert_eq!(shown, ["hunt"]);
+    }
+}
+
+#[test]
+fn a_short_password_hides_only_the_same_name() {
+    let report = run(&tree(vec![
+        element("e1", "password_field", json!("Abc"), 50.0, 50.0),
+        element("e2", "button", json!("aBC"), 20.0, 20.0),
+        element("e3", "button", json!("abcd"), 20.0, 20.0),
+        element("e4", "password_field", json!("\u{200b}"), 50.0, 50.0),
+    ]));
+    let names: Vec<_> = report
+        .findings
+        .iter()
+        .map(|f| f.elements[0].name.as_deref())
+        .collect();
+    assert_eq!(names, [None, Some("abcd")]);
+}
+
+#[test]
+fn a_field_with_an_unclear_value_may_hold_a_password() {
+    for (status, shown) in [
+        (Some("read"), true),
+        (Some("absent"), true),
+        (Some("maybe_placeholder"), true),
+        (Some("withheld"), false),
+        (Some("from_the_future"), false),
+        (None, false),
+    ] {
+        for kind in ["text_field", "search_field"] {
+            let mut field = element("e1", kind, json!("hunter2"), 20.0, 20.0);
+            match status {
+                Some(status) => field["value_status"] = json!(status),
+                None => drop(field.as_object_mut().unwrap().remove("value_status")),
+            }
+            let json = run(&tree(vec![field])).json();
+            assert_eq!(json.contains("hunter2"), shown, "{kind} {status:?}");
+        }
+    }
+}
+
+#[test]
+fn a_name_that_cannot_be_seen_is_no_name() {
+    let report = run(&tree(vec![
+        element("e1", "button", json!("\u{3164}"), 50.0, 50.0),
+        element("e2", "button", json!(" \u{200b}\u{2800}"), 50.0, 50.0),
+        element("e3", "text_field", json!("\u{3164}"), 50.0, 50.0),
+        element("e4", "button", json!("\u{200d}"), 50.0, 50.0),
+        element("e5", "button", json!("❤\u{fe0f}"), 50.0, 50.0),
+    ]));
+    assert_eq!(
+        found(&report),
+        [
+            (Level::Problem, Rule::NoName, vec!["e1"]),
+            (Level::Problem, Rule::NoName, vec!["e2"]),
+        ]
+    );
+    assert_eq!(open(&report), [(Why::NameUnknown, vec!["e3"])]);
+    let text = report.plain(Language::English);
+    assert!(text.contains("Button without a name, e1."), "{text}");
+}
+
+#[test]
+fn a_protected_entry_works_or_is_refused() {
+    let screen = tree(vec![]).to_string();
+    let padded = [" com.example.shop\n"];
+    assert_eq!(check(&screen, padded), Err(Refusal::Protected));
+    for bad in ["com.example.shop\u{200b}", "", "shop"] {
+        assert_eq!(check(&screen, [bad]), Err(Refusal::BadProtectedList));
+        assert_eq!(check(&screen, [bad, APP]), Err(Refusal::Protected));
+    }
+}
+
+/// Used to take 11 seconds, because every name was compared with every other.
+#[test]
+fn many_names_do_not_take_long() {
+    let elements = (1..=40_000)
+        .map(|i| {
+            let kind = if i % 2 == 0 {
+                "button"
+            } else {
+                "password_field"
+            };
+            element(
+                &format!("e{i}"),
+                kind,
+                json!(format!("name {i}")),
+                20.0,
+                20.0,
+            )
+        })
+        .collect();
+    let screen = tree(elements).to_string();
+    let start = std::time::Instant::now();
+    let report = check(&screen, NONE).unwrap();
+    let took = start.elapsed();
+    assert_eq!(report.findings.len(), 40_000);
+    assert!(took.as_secs() < 8, "{took:?}");
+    println!("{took:?}");
+}
+
+#[test]
+fn shows_characters_that_cannot_be_seen() {
+    let hidden = [
+        '\u{7f}',
+        '\u{85}',
+        '\u{9b}',
+        '\u{61c}',
+        '\u{200b}',
+        '\u{200e}',
+        '\u{200f}',
+        '\u{2028}',
+        '\u{202a}',
+        '\u{202e}',
+        '\u{2066}',
+        '\u{2069}',
+        '\u{feff}',
+        '\u{e0001}',
+        '\u{e007f}',
+        '\u{ad}',
+        '\u{200c}',
+        '\u{200d}',
+        '\u{2060}',
+        '\u{2800}',
+        '\u{3164}',
+        '\u{fe0f}',
+        '\u{e0100}',
+    ];
+    for c in hidden {
+        let name = format!("a{c}b\\");
+        let report = run(&tree(vec![element(
+            "e1",
+            "button",
+            json!(name),
+            20.0,
+            20.0,
+        )]));
+        let (text, json) = (report.plain(Language::English), report.json());
+        assert!(!text.contains(c) && !json.contains(c), "{c:?}");
+        assert!(
+            text.contains(&format!("\"a{}b", c.escape_unicode())),
+            "{text}"
+        );
+        // A program still gets the real name.
+        let json: Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(json["findings"][0]["elements"][0]["name"], json!(name));
+    }
+    let report = run(&tree(vec![element(
+        "e1",
+        "button",
+        json!("\u{9b}\u{e0001}"),
+        20.0,
+        20.0,
+    )]));
+    assert!(report.json().contains(r#""name":"\u009b\udb40\udc01""#));
 }
 
 #[test]
@@ -223,8 +453,9 @@ fn a_name_stays_on_its_line() {
 #[test]
 fn passes_on_errors_and_warnings() {
     let failed = r#"{"format":"ohand.tree","version":1,"error":{"code":"locked","message":"x"}}"#;
-    let refusal = check(failed, |_| false).unwrap_err();
-    assert_eq!(refusal.json()["error"]["code"], "locked");
+    let refusal = check(failed, NONE).unwrap_err();
+    let json: Value = serde_json::from_str(&refusal.json()).unwrap();
+    assert_eq!(json["error"]["code"], "locked");
 
     let mut screen = tree(vec![element("e1", "button", json!("Pay"), 50.0, 50.0)]);
     screen["warnings"] = json!(["cleanup_unconfirmed"]);
@@ -232,7 +463,7 @@ fn passes_on_errors_and_warnings() {
 
     screen["version"] = json!(2);
     assert_eq!(
-        check(&screen.to_string(), |_| false),
+        check(&screen.to_string(), NONE),
         Err(Refusal::UnknownFormat)
     );
     let bad_ref = tree(vec![element(
@@ -243,7 +474,7 @@ fn passes_on_errors_and_warnings() {
         50.0,
     )]);
     for bad in ["", "{}", &bad_ref.to_string()] {
-        assert_eq!(check(bad, |_| false), Err(Refusal::BadTree));
+        assert_eq!(check(bad, NONE), Err(Refusal::BadTree));
     }
 }
 
@@ -257,10 +488,7 @@ fn reads_the_examples_of_the_format() {
         if tree.get("error").is_some() {
             continue;
         }
-        assert_eq!(
-            check(&tree.to_string(), |_| false),
-            Err(Refusal::AppUnknown)
-        );
+        assert_eq!(check(&tree.to_string(), NONE), Err(Refusal::AppUnknown));
         tree["app"]["bundle_id"] = json!(APP);
         let report = run(&tree);
         assert_eq!(report.complete, tree["complete"] == json!(true));

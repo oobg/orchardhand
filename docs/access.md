@@ -24,8 +24,10 @@ Over plain HTTP, `ohand` cannot tell whether a browser really shows a page, so h
 
 | Permission | Allows |
 | --- | --- |
-| See the screen (`iphone.read`) | status, screenshot, screen text |
-| Control (`iphone.control`) | tap, type, open apps, lock |
+| See the screen (`iphone.read`) | status, screenshot |
+| Control (`iphone.control`) | tap, scroll, type, open apps |
+
+Tapping, scrolling and typing need a screenshot first, so an agent with only the control permission can only open apps.
 
 `ohand approve <number> --only see` or `--only control` gives only one of them. To change permissions, disconnect the
 agent and connect it again. Renewing a token always returns all the permissions you approved, even if the app asks for
@@ -39,16 +41,32 @@ They work on local files, so nothing on the network, including MCP, can use them
 ohand approve 123456                 # allow or refuse the agent whose page shows this number
 ohand connections                    # list agents and their IDs
 ohand disconnect <ID>                # or --all, which also ends logins that are going on
-ohand pause                          # stays paused after a restart
-ohand resume
+ohand take                           # take control, see below
+ohand give                           # return it to the agents
 ohand protected list
 ohand protected add com.example.bank
 ohand protected remove com.example.bank
 ohand activity                       # what agents did
 ```
 
-`pause` and `disconnect` also stop a running action within about 0.1 seconds. The agent gets `not_sent` if nothing had
+`take` and `disconnect` also stop a running action within about 0.1 seconds. The agent gets `not_sent` if nothing had
 reached the iPhone, and `unknown` if something may have.
+
+## Take control
+
+`ohand take` gives the iPhone to you, like cancelling every job of a printer.
+
+1. New requests are refused.
+2. Everything that waits is dropped. The agents get `not_sent` with the reason `taken_over`.
+3. The running input stops, and its finger or key is lifted. Part of it may have arrived.
+4. The server closes its keyboard, because the iPhone may not show its own while that is connected.
+
+The command then says whether the iPhone confirmed the lift. If it did not, look at the screen: something may still be
+pressed. You keep control after a restart, until `ohand give`.
+
+`ohand give` sends nothing that was dropped. Pictures from before no longer count, so agents have to look at the screen
+again first. An agent that may not see the screen can open apps right away. Agents cannot return control themselves,
+there is no tool for it.
 
 ## Protected apps
 
@@ -59,12 +77,13 @@ and add your own.
 **Shortcuts, Messages, Mail, App Store, Safari and Phone are not on the list.** Shortcuts can run actions of other
 apps. Protect it if agents do not need it: `ohand protected add com.apple.shortcuts`.
 
-- **If `ohand` cannot tell which app is in front, it blocks.** Neither way to reach a real iPhone can tell yet, so for
-  now only `iphone_status` works on a real iPhone.
+- **If `ohand` cannot tell which app is in front, it blocks.** This happens when Developer Mode is off, so
+  agents cannot control the iPhone then.
 - A tap on an icon or a link can still bring a protected app to the front. Agents are then blocked, and you have to
   leave the app yourself.
-- The front app is checked before an action starts, not while it runs. Adding an app to the list stops an action that
-  was started in it.
+- The front app is checked right before an action, and about every 0.5 seconds while typing. Adding an app to the list
+  also stops an action that is running in it.
+- Control Center is not detected. An agent has to look for it in the screenshot.
 - A WebDriverAgent runner has no login and ignores this list. Do not leave one reachable while you use `ohand serve`.
 - A notification from a protected app is still visible while another app is in front.
 
@@ -87,8 +106,7 @@ latest entries in an equal share of half of it.
 `OHAND_STATE_DIR` changes the folder. Set it for both the server and the commands.
 
 Only your user can open the folder, and tokens are stored as hashes. `ohand` stops if someone else was given access to
-the folder on macOS or Windows. If `state.json` is damaged, `ohand` refuses
-everything until you delete it.
+the folder on macOS or Windows. If `state.json` is damaged, `ohand` refuses everything until you delete it.
 
 ## HTTPS
 
@@ -101,7 +119,7 @@ stay there.** If the name should not be public, rename the computer in Tailscale
 
 ```sh
 tailscale cert my-mac.example.ts.net
-ohand serve --allow-host my-mac.example.ts.net \
+ohand serve --host <iPhone Tailscale IP> --pairing-file ~/iphone.plist --allow-host my-mac.example.ts.net \
   --tls-cert my-mac.example.ts.net.crt --tls-key my-mac.example.ts.net.key
 ```
 

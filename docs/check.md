@@ -8,7 +8,7 @@ Finds buttons without a name, small touch areas and names that are used twice on
 
 | Rule | Level | When |
 | --- | --- | --- |
-| `no_name` | Possible problem | A control has an empty name. [WCAG 4.1.2](https://www.w3.org/WAI/WCAG22/Understanding/name-role-value.html) |
+| `no_name` | Possible problem | A control has a name that is empty or has only characters that cannot be seen. [WCAG 4.1.2](https://www.w3.org/WAI/WCAG22/Understanding/name-role-value.html) |
 | `small_target` | Possible problem | The shorter side is under 28 points, [Apple's minimum](https://developer.apple.com/design/human-interface-guidelines/accessibility) |
 | `same_name` | To confirm | Several controls have the same name. Often fine, as with "Delete" in a list |
 | `small_target` | Recommendation | The shorter side is under 44 points, Apple's default size |
@@ -30,6 +30,8 @@ Not checked: contrast, cut-off text, pictures without a description, elements th
 
 The JSON (`ohand.check`, version 1) has the same in `findings`, `not_judged` and `not_checked`, without sentences.
 
+Both show characters that cannot be seen, such as zero-width spaces and marks that change the reading direction, as `\u` escapes. Some of them are normal: `\u{200d}` and `\u{fe0f}` belong to many emoji.
+
 ## What it does not say
 
 - **Nothing found does not mean that the app is easy to use.** Contrast, cut-off text, pictures without a description and elements missing from the tree are never checked, and every report says so.
@@ -37,5 +39,8 @@ The JSON (`ohand.check`, version 1) has the same in `findings`, `not_judged` and
 
 ## Private data
 
-- Values and identifiers are never read, so what someone typed into a field cannot appear. An app that puts typed text into a *name* still shows it.
-- A protected app is refused, and so is a tree without `app.bundle_id`, because it could be a protected one. The refusal names no app.
+- Values and identifiers are never read, so what someone typed into a field cannot appear. An app that puts typed text into a *name* still shows it, except in a password field.
+- A password field, or any element whose value the tree withholds, appears only as its type and number. So does a field that does not clearly say what happened to its value.
+- Other elements with the same name appear that way too, and from 4 characters on also those that contain it. Upper case and characters that cannot be seen make no difference. This can hide a harmless name, such as "Forgot password?" next to a field called "Password".
+- A protected app is refused, and so is a tree without a usable `app.bundle_id`, because it could be a protected one. The refusal names no app.
+- An entry in the list of protected apps that is not a bundle ID is refused too, because it could never match. Spaces around it do not matter.

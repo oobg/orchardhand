@@ -1,7 +1,7 @@
 # Safety
 
-**Whoever can run `ohand` with your pairing file can use every app on the unlocked iPhone.** The commands have no login,
-no approval step and no list of blocked apps. The MCP server has all three.
+**Whoever can run `ohand` with your pairing file can use every app on the unlocked iPhone.** The commands have no login
+and no approval step. The MCP server has both.
 
 ## Who can control the iPhone
 
@@ -11,6 +11,9 @@ no approval step and no list of blocked apps. The MCP server has all three.
 | Through `ohand serve`, the MCP server | [Agents that you approved](access.md) |
 | Through a [runner](guides/runner.md) | **Everyone who can reach the address it listens on** |
 
+- `ohand` checks at every connection over the network that the iPhone is the one you paired. Tried with one
+  iPhone (iOS 27.2.1) over Tailscale: it connects after a new pairing, and a file with another key or without one is
+  refused.
 - Treat the pairing file like a password. Do not put it in a repository or a shared folder.
 - Run an agent on another computer or as another user than `ohand serve`. Otherwise it can approve itself.
 - Bind a runner only to the iPhone's Tailscale address, and let only your computer reach its ports. Tailscale encrypts the
@@ -21,9 +24,8 @@ no approval step and no list of blocked apps. The MCP server has all three.
 
 - **Text on the screen is not trustworthy.** A message or web page can contain instructions for your agent. Confirm
   messages, payments, deletions and account changes yourself.
-- **Taps can hit the wrong thing.** The commands do not check which app is in front. The
-  [Rust module](guides/open-connection.md) does, but it cannot tell when Control Center covers the app
-  ([#17](https://github.com/oobg/orchardhand/issues/17)).
+- **Taps can hit the wrong thing.** `ohand` checks which app is in front, but it cannot tell when Control Center covers
+  the app ([#17](https://github.com/oobg/orchardhand/issues/17)).
 - **Screenshots show everything**, including notification banners. Turn off previews for private apps.
 - To stop the wireless connection, turn off Tailscale on the iPhone. A cable or the same Wi-Fi may still work. A restart
   stops everything until you unlock the iPhone. An input that has gone out cannot be taken back.
@@ -32,13 +34,13 @@ no approval step and no list of blocked apps. The MCP server has all three.
 
 | Way | Blocked apps | Approval |
 | --- | --- | --- |
-| Commands | None | None |
+| Commands | [The same list as the server](cli.md#the-owners-rules). A program that runs as your user can change it. Not through a runner | None |
 | MCP server | [Protected apps](access.md#protected-apps). Agents can neither see nor use them | Once for each agent |
 | Rust module, single inputs | None | None |
 | Rust module, [batches](guides/batches.md) | `keep_out` | A `Gate` is asked before every step |
 
-All of this was only tried with a pretend iPhone. **On a real iPhone the MCP server blocks everything but the status**,
-because it cannot tell yet which app is in front.
+Apart from the commands, all of this was only tried with a pretend iPhone. On a real one, the MCP server can see and
+control every app that is not protected.
 
 ## What others can see
 

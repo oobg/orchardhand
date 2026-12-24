@@ -1,13 +1,18 @@
 //! Commands for the owner of this computer. They work on the server's files, so
 //! they need no running server and nothing on the network can use them.
 
-use std::io::{BufRead, Write};
+use std::{
+    io::{BufRead, Write},
+    time::Duration,
+};
 
 use clap::{Subcommand, ValueEnum};
 use orchardhand::{
     phone::{Error, Result},
     serve::{
-        approval_warnings, journal,
+        approval_warnings,
+        handover::{self, LetGo},
+        journal,
         state::{Rights, Store, is_bundle_id},
     },
 };
@@ -34,10 +39,13 @@ pub enum Manage {
         #[arg(long, group = "which")]
         all: bool,
     },
-    /// Stop everything agents are doing, until `ohand resume`
-    Pause,
-    /// Let agents continue after `ohand pause`
-    Resume,
+    /// Take control: stop the running input, drop everything that waits, and
+    /// keep agents out until `ohand give`
+    #[command(alias = "pause")]
+    Take,
+    /// Return control to the agents. Nothing that was dropped is sent
+    #[command(alias = "resume")]
+    Give,
     /// Apps that agents can neither see nor use
     #[command(subcommand)]
     Protected(Protected),
@@ -75,8 +83,8 @@ pub fn run(command: Manage) -> Result<()> {
         Manage::Connections => {
             let mut state = store.read()?;
             state.forget_expired(now);
-            if state.paused {
-                println!("Paused. `ohand resume` lets agents continue.");
+            if state.is_taken() {
+                println!("You have control. `ohand give` returns it to the agents.");
             }
             for (id, connection) in &state.connections {
                 println!(
@@ -100,13 +108,15 @@ pub fn run(command: Manage) -> Result<()> {
             }
             println!("Disconnected: {gone}");
         }
-        Manage::Pause => {
-            store.update(|s| s.paused = true)?;
-            println!("Paused. Agents can do nothing until `ohand resume`.");
-        }
-        Manage::Resume => {
-            store.update(|s| s.paused = false)?;
-            println!("Agents can continue.");
+        Manage::Take => take(&store)?,
+        Manage::Give => {
+            if store.update(|s| s.give())? {
+                owner_did(&store, "control.returned", "ok");
+                println!("Agents have control. They have to look at the screen again first.");
+                println!("An agent that may not see the screen can open apps right away.");
+            } else {
+                println!("Agents already have control.");
+            }
         }
         Manage::Protected(command) => protected(&store, command)?,
         Manage::Activity { limit } => {
@@ -129,6 +139,53 @@ pub fn run(command: Manage) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Stopping can take the server up to 35 seconds when the iPhone does not answer.
+const STOPPING: Duration = Duration::from_secs(40);
+
+fn take(store: &Store) -> Result<()> {
+    let take = handover::take(store)?;
+    if take.is_new {
+        owner_did(store, "control.taken", "ok");
+    }
+    println!("You have control. Agents can do nothing until `ohand give`.");
+    match handover::wait(store, &take, STOPPING) {
+        LetGo::NoServer => println!("`ohand serve` is not running, so nothing had to stop."),
+        LetGo::Released => {
+            println!(
+                "Everything that waited is cancelled, and nothing is held down. An input that was \
+                 running may have arrived."
+            );
+        }
+        LetGo::OnlyCommands => {
+            return Err(Error::Invalid(
+                "`ohand serve` is not running, but the background process of the command line is. \
+                 It is not known whether something still runs or is held down. Run `ohand stop` \
+                 and check the iPhone's screen"
+                    .into(),
+            ));
+        }
+        LetGo::NotConfirmed => {
+            return Err(Error::Invalid(
+                "agents are stopped, but the iPhone did not confirm that the last finger or \
+                 key was lifted. Check its screen"
+                    .into(),
+            ));
+        }
+        LetGo::NoAnswer => {
+            return Err(Error::Invalid(
+                "the server did not say that everything stopped. Check the iPhone's screen, and \
+                 stop `ohand serve` if needed"
+                    .into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn owner_did(store: &Store, what: &str, result: &str) {
+    journal::write(store, journal::Kind::Login, "-", "owner", what, result);
 }
 
 fn approve(store: &Store, number: &str, only: Option<Only>) -> Result<()> {

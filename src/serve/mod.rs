@@ -6,13 +6,14 @@
 //! 2. [`check_site`]: the `Host` and `Origin` headers, against DNS rebinding.
 //! 3. [`check_token`]: which connection sent it, and whether the user gave that
 //!    connection the permission the tool needs.
-//! 4. [`desk`]: not paused, still connected, and no protected app in front.
+//! 4. [`desk`]: the owner has not taken control, still connected, and no protected app in front.
 //!    These are checked again while the request runs.
 
 pub mod access;
 mod clients;
 mod connections;
 pub mod desk;
+pub mod handover;
 pub mod journal;
 mod login;
 mod private;
@@ -47,17 +48,22 @@ use tokio_util::sync::CancellationToken;
 use self::{
     access::Caller,
     connections::{Claim, read_body},
-    desk::{Desk, Patience},
+    desk::Desk,
     journal::Kind,
     login::Site,
     state::{Rights, Store},
     tailnet::TailnetOnly,
     tools::Tools,
 };
-use crate::phone::{Error, Reach, Result};
+use crate::{
+    control::{Connect, Limits},
+    phone::{Error, Result},
+};
 
 pub const DEFAULT_PORT: u16 = 7717;
 const PATH: &str = "/mcp";
+/// Many agents give up on an answer after a minute.
+const LONGEST_BATCH: Duration = Duration::from_secs(45);
 const MAX_BODY: usize = 256 * 1024;
 const MAX_LOGIN_BODY: usize = 16 * 1024;
 /// How long running requests get to finish when the server stops.
@@ -73,9 +79,12 @@ pub struct Options {
     pub store: Store,
 }
 
-/// Serve until Ctrl-C or a stop signal. The iPhone is first contacted when an
-/// agent asks for something.
-pub async fn run<R: Reach + Send + 'static>(options: Options, phone: R) -> Result<()> {
+/// Serve until Ctrl-C or a stop signal. The connection that `phone` makes is
+/// opened at once, unless the owner has control, and stays open.
+pub async fn run<C: Connect>(
+    options: Options,
+    phone: impl FnOnce() -> C + Send + 'static,
+) -> Result<()> {
     let failed =
         |what: &str, e: std::io::Error| Error::Invalid(format!("not started: {what}: {e}"));
     let look = || tailnet::local_addresses().map_err(|e| failed("cannot list networks", e));
@@ -94,7 +103,12 @@ pub async fn run<R: Reach + Send + 'static>(options: Options, phone: R) -> Resul
         allow: tailnet::allow,
     };
     let store = options.store;
-    let desk = Desk::open(phone, Arc::new(store.clone()), Patience::default())
+    let _serving = handover::serve(&store)?;
+    let limits = Limits {
+        batch: LONGEST_BATCH,
+        ..Limits::default()
+    };
+    let desk = Desk::open(phone, Arc::new(store.clone()), limits)
         .map_err(|e| failed("cannot start the iPhone thread", e))?;
 
     // Their pages ended with the last server.
@@ -103,8 +117,12 @@ pub async fn run<R: Reach + Send + 'static>(options: Options, phone: R) -> Resul
     println!(
         "Add this address to an agent. Its page shows a number: run `ohand approve <number>`."
     );
-    if store.read()?.paused {
-        println!("Agents are paused. `ohand resume` lets them continue.");
+    let state = store.read()?;
+    if state.is_taken() {
+        println!(
+            "You have control, so ohand does not connect to the iPhone yet. `ohand give` returns \
+             control to the agents."
+        );
     }
 
     let stop = CancellationToken::new();
@@ -122,7 +140,20 @@ pub async fn run<R: Reach + Send + 'static>(options: Options, phone: R) -> Resul
     };
     stop.cancel();
     let _ = tokio::time::timeout(GOODBYE, server).await;
-    result
+    ended(result, desk.close().await)
+}
+
+/// What `ohand serve` ends with. `released`: nothing is held down on the iPhone.
+fn ended(result: Result<()>, released: bool) -> Result<()> {
+    if released {
+        return result;
+    }
+    let held = "the iPhone did not confirm that the last finger or key was lifted, so it may still \
+                be pressed. Check its screen";
+    Err(Error::Invalid(match result {
+        Ok(()) => format!("stopped, but {held}"),
+        Err(e) => format!("{e}. Also, {held}"),
+    }))
 }
 
 /// What the owner should know before approving this app.
@@ -250,8 +281,7 @@ async fn check_token(State(store): State<Store>, request: Request, next: Next) -
         Err(status) => return status.into_response(),
     };
     let claim = parts.extensions.get::<Claim>();
-    if claim.is_some_and(|claim| !claim.accept(id)) {
-        let why = "too many requests of this agent at once";
+    if let Some(Err(why)) = claim.map(|claim| claim.accept(id)) {
         return (StatusCode::SERVICE_UNAVAILABLE, why).into_response();
     }
     // Tells the agent how to ask for more. The desk decides again on its own.

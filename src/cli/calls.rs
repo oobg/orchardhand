@@ -1,0 +1,186 @@
+//! Measures every call to the iPhone, to show where the time of an input goes.
+//!
+//! Only the kind of a call and its times are kept: no app, no text and no point.
+
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use serde::{Deserialize, Serialize};
+use tokio::time::Instant;
+
+use crate::control::{
+    App, Asking, Button, Changes, Connect, Device, Fault, Input, Launch, Reading, Say, Touch,
+};
+
+/// More than this in one request would only fill the screen.
+const KEPT: usize = 100;
+
+/// Calls can overlap, so their times do not add up to that of the request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Call {
+    pub call: String,
+    /// From the start of the request.
+    pub at_ms: u64,
+    pub ms: u64,
+}
+
+struct Done {
+    call: &'static str,
+    began: Instant,
+    ended: Instant,
+}
+
+#[derive(Clone, Default)]
+pub struct Calls(Arc<Mutex<Vec<Done>>>);
+
+impl Calls {
+    fn list(&self) -> MutexGuard<'_, Vec<Done>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Forgets what came before a request.
+    pub fn clear(&self) {
+        self.list().clear();
+    }
+
+    /// The calls that ended since `start`, in the order in which they began.
+    pub fn since(&self, start: Instant) -> Vec<Call> {
+        let ms = |time: std::time::Duration| u64::try_from(time.as_millis()).unwrap_or(u64::MAX);
+        let mut list = std::mem::take(&mut *self.list());
+        list.sort_by_key(|done| done.began);
+        let calls = list.into_iter().map(|done| {
+            // One that an earlier input left running only counts from here.
+            let began = done.began.max(start);
+            Call {
+                call: done.call.into(),
+                at_ms: ms(began.duration_since(start)),
+                ms: ms(done.ended.duration_since(began)),
+            }
+        });
+        calls.collect()
+    }
+
+    /// Also counts a call that is dropped halfway.
+    fn begin(&self, call: &'static str) -> Running {
+        Running {
+            calls: self.clone(),
+            call,
+            began: Instant::now(),
+        }
+    }
+}
+
+struct Running {
+    calls: Calls,
+    call: &'static str,
+    began: Instant,
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let ended = Instant::now();
+        let mut list = self.calls.list();
+        let is_full = list.len() >= KEPT;
+        match list.last_mut() {
+            // Many keys, or the points of one swipe, are one line.
+            Some(last) if last.call == self.call && matches!(self.call, "touch" | "key") => {
+                last.ended = ended;
+            }
+            _ if is_full => {}
+            _ => list.push(Done {
+                call: self.call,
+                began: self.began,
+                ended,
+            }),
+        }
+    }
+}
+
+/// A connection, or what opens one, that measures its calls.
+pub struct Measured<T> {
+    inner: T,
+    calls: Calls,
+}
+
+impl<T> Measured<T> {
+    pub fn new(inner: T, calls: Calls) -> Self {
+        Self { inner, calls }
+    }
+}
+
+impl<C: Connect> Connect for Measured<C> {
+    type Device = Measured<C::Device>;
+
+    async fn connect(&mut self, say: Say<'_>) -> Result<Self::Device, Fault> {
+        let _running = self.calls.begin("connect");
+        let inner = self.inner.connect(say).await?;
+        Ok(Measured::new(inner, self.calls.clone()))
+    }
+}
+
+impl<D: Device> Device for Measured<D> {
+    fn ask_front(&mut self) -> Asking {
+        let running = self.calls.begin("app in front");
+        let asking = self.inner.ask_front();
+        Box::pin(async move {
+            let _running = running;
+            asking.await
+        })
+    }
+
+    fn read(&mut self) -> Reading {
+        let running = self.calls.begin("read screen");
+        let reading = self.inner.read();
+        Box::pin(async move {
+            let _running = running;
+            reading.await
+        })
+    }
+
+    async fn capture(&mut self) -> Result<Vec<u8>, Fault> {
+        let _running = self.calls.begin("capture");
+        self.inner.capture().await
+    }
+
+    async fn apps(&mut self) -> Result<Vec<App>, Fault> {
+        let _running = self.calls.begin("apps");
+        self.inner.apps().await
+    }
+
+    async fn launch(&mut self, app: &Launch) -> Result<(), Fault> {
+        let _running = self.calls.begin("launch");
+        self.inner.launch(app).await
+    }
+
+    async fn arm(&mut self, input: Input) -> Result<(), Fault> {
+        let _running = self.calls.begin("get ready");
+        self.inner.arm(input).await
+    }
+
+    async fn release(&mut self) {
+        let _running = self.calls.begin("let go");
+        self.inner.release().await;
+    }
+
+    fn changes(&mut self) -> Option<Changes> {
+        self.inner.changes()
+    }
+
+    async fn touch(&mut self, touch: Touch) -> Result<(), Fault> {
+        let _running = self.calls.begin("touch");
+        self.inner.touch(touch).await
+    }
+
+    async fn key(&mut self, usage: u8, down: bool) -> Result<(), Fault> {
+        let _running = self.calls.begin("key");
+        self.inner.key(usage, down).await
+    }
+
+    async fn button(&mut self, button: Button, down: bool) -> Result<(), Fault> {
+        let _running = self.calls.begin("button");
+        self.inner.button(button, down).await
+    }
+
+    async fn set_clipboard(&mut self, text: &str) -> Result<(), Fault> {
+        self.inner.set_clipboard(text).await
+    }
+}

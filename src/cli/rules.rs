@@ -1,0 +1,155 @@
+//! The owner's rules: who has control, protected apps, and what to do when the iPhone
+//! does not say which app is in front.
+//!
+//! They are in the file that `ohand serve` and its commands use, so one `ohand take`
+//! stops both. This only reads it. When it cannot be read, nothing is allowed.
+
+use std::{collections::BTreeSet, io::ErrorKind, path::PathBuf};
+
+use serde::Deserialize;
+
+use super::answer::Why;
+use crate::serve::state::State;
+
+const VERSION: u32 = 1;
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Policy {
+    version: u32,
+    pub paused: bool,
+    /// How often the owner paused.
+    #[serde(default)]
+    pauses: u64,
+    protected: BTreeSet<String>,
+}
+
+impl Default for Policy {
+    fn default() -> Self {
+        Self {
+            version: VERSION,
+            paused: false,
+            pauses: 0,
+            protected: State::default().protected,
+        }
+    }
+}
+
+impl Policy {
+    pub fn protected(&self) -> Vec<String> {
+        self.protected.iter().cloned().collect()
+    }
+
+    pub fn protects(&self, bundle_id: &str) -> bool {
+        self.protected
+            .iter()
+            .any(|id| id.eq_ignore_ascii_case(bundle_id))
+    }
+}
+
+/// Reads the rules anew each time, so that a change counts at once.
+#[derive(Debug, Clone)]
+pub struct Rules {
+    file: PathBuf,
+    /// What [`Rules::pauses`] said when the current request came.
+    asked: Option<u64>,
+}
+
+impl Rules {
+    pub fn in_folder(dir: PathBuf) -> Self {
+        Self {
+            file: dir.join("state.json"),
+            asked: None,
+        }
+    }
+
+    /// `None` when the rules cannot be read, and then nothing is allowed anyway.
+    pub fn pauses(&self) -> Option<u64> {
+        self.read().ok().map(|policy| policy.pauses)
+    }
+
+    /// From now on, refuses when the owner paused after that, even if control goes
+    /// on again.
+    pub fn asked_at(&mut self, pauses: Option<u64>) {
+        self.asked = pauses;
+    }
+
+    pub fn read(&self) -> Result<Policy, Why> {
+        let data = match std::fs::read(&self.file) {
+            Ok(data) => data,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Policy::default()),
+            Err(e) => return Err(broken(&e.to_string())),
+        };
+        let policy: Policy = serde_json::from_slice(&data).map_err(|_| broken("it is damaged"))?;
+        if policy.version != VERSION {
+            return Err(broken("it is from another version of ohand"));
+        }
+        // What stops the server has to stop the commands too, also when the
+        // damage is in a part that only the server needs.
+        serde_json::from_slice::<State>(&data).map_err(|_| broken("it is damaged"))?;
+        Ok(policy)
+    }
+
+    /// The rules, unless the owner paused control.
+    pub fn permit(&self) -> Result<Policy, Why> {
+        let policy = self.read()?;
+        if policy.paused {
+            return Err(Why::new(
+                "taken_over",
+                "the owner has control. Run `ohand give` to hand it back",
+            ));
+        }
+        if self.asked.is_some_and(|asked| asked != policy.pauses) {
+            return Err(Why::new(
+                "taken_over",
+                "the owner took control after this was asked for. Look again before you go on",
+            ));
+        }
+        Ok(policy)
+    }
+}
+
+fn broken(why: &str) -> Why {
+    Why::new(
+        "rules_unreadable",
+        format!(
+            "nothing is allowed, because the file with the owner's rules cannot be read: {why}"
+        ),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_missing_file_means_the_defaults() {
+        let dir = std::env::temp_dir().join(format!("ohand-rules-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let rules = Rules::in_folder(dir.clone());
+        let policy = rules.permit().unwrap();
+        assert!(policy.protects("com.apple.passbook"));
+        assert!(!policy.protects("com.apple.calculator"));
+
+        let write = |text: &str| std::fs::write(dir.join("state.json"), text).unwrap();
+        let mut state = State::default();
+        state.protected = ["com.example.bank".into()].into();
+        let good = serde_json::to_string(&state).unwrap();
+        write(&good);
+        let policy = rules.permit().unwrap();
+        assert!(policy.protects("com.example.bank") && !policy.protects("com.apple.Passbook"));
+        state.take();
+        write(&serde_json::to_string(&state).unwrap());
+        assert_eq!(rules.permit().unwrap_err().code, "taken_over");
+        for bad in [
+            "",
+            "{}",
+            // Without the parts for the server.
+            r#"{"version":1,"paused":false,"protected":[]}"#,
+            &good.replace("\"version\":1", "\"version\":2"),
+        ] {
+            write(bad);
+            assert_eq!(rules.permit().unwrap_err().code, "rules_unreadable");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}

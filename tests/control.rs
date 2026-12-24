@@ -1950,7 +1950,10 @@ async fn a_batch_drops_a_picture_that_may_show_another_app() {
                 assert_eq!(report.stopped.is_none(), kept);
                 assert_eq!(taps(&phone), usize::from(kept));
             } else {
-                assert_eq!(report.capture.is_some(), kept, "{front:?}");
+                // Another look at the end may show the Home Screen that came.
+                if front != Front::Home {
+                    assert_eq!(report.capture.is_some(), kept, "{front:?}");
+                }
                 assert!(report.done.iter().all(|r| r.capture.is_none()));
             }
             if !kept && !matches!(front, Front::Hidden) && !is_step {
@@ -1958,6 +1961,82 @@ async fn a_batch_drops_a_picture_that_may_show_another_app() {
             }
         }
     }
+}
+
+/// The screen moves for a moment, `after` from now.
+fn flash(phone: &Phone, after: Duration) {
+    let stream = phone.stream.clone().unwrap();
+    tokio::spawn(async move {
+        sleep(after).await;
+        let changed = Some(Instant::now());
+        stream.send_replace(Scene {
+            is_still: false,
+            changed,
+        });
+        stream.send_replace(Scene {
+            is_still: true,
+            changed,
+        });
+    });
+}
+
+#[tokio::test(start_paused = true)]
+async fn with_apps_to_keep_out_of_only_a_still_screen_is_shown() {
+    let at_once: Then = |p| flash(p, Duration::ZERO);
+    let soon_after: Then = |p| flash(p, Duration::from_millis(250));
+    let later: Then = |p| flash(p, Duration::from_millis(400));
+    let breaks_off: Then = |p| p.stream = Some(Arc::new(watch::Sender::new(STILL)));
+    let ends: Then = |p| p.stream = None;
+    // What happens during the first picture, and how many are taken.
+    for (then, pictures) in [
+        (at_once, Some(2)),
+        (soon_after, Some(2)),
+        (later, Some(1)),
+        (breaks_off, Some(2)),
+        (ends, None),
+    ] {
+        for bank in [vec!["com.example.bank".to_owned()], vec![]] {
+            let phone = phone();
+            at(&phone).stream = Some(Arc::new(watch::Sender::new(STILL)));
+            at(&phone).before_picture = Some(then);
+            let control = start(&phone);
+            let is_free = bank.is_empty();
+            let batch = Batch {
+                keep_out: bank,
+                show: false,
+                ..steps([Step::Capture])
+            };
+            let report = control.batch(batch).await;
+            let taken = at(&phone).captures;
+            if is_free {
+                assert_eq!((report.stopped, taken), (None, 1));
+            } else if let Some(pictures) = pictures {
+                assert_eq!((report.stopped, taken), (None, pictures));
+            } else {
+                assert_eq!(stop(&report), (0, Outcome::NotSent, Reason::ScreenMoved));
+                assert!(report.capture.is_none());
+            }
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_screen_that_keeps_moving_is_not_shown() {
+    let phone = phone();
+    let moving = Scene {
+        is_still: false,
+        changed: None,
+    };
+    at(&phone).stream = Some(Arc::new(watch::Sender::new(moving)));
+    let control = start(&phone);
+    let batch = Batch {
+        keep_out: vec!["com.example.bank".into()],
+        ..steps([Step::Capture])
+    };
+    let report = control.batch(batch).await;
+    assert_eq!(stop(&report), (0, Outcome::NotSent, Reason::ScreenMoved));
+    assert!(report.capture.is_none());
+    assert_eq!(at(&phone).captures, 0);
 }
 
 #[tokio::test(start_paused = true)]
@@ -2373,6 +2452,7 @@ struct Clerk {
     refuses: Option<usize>,
     holds: Option<usize>,
     asked: Mutex<Vec<Option<Expect>>>,
+    opens: Mutex<Vec<Option<Expect>>>,
     heard: Mutex<Vec<(usize, Outcome, Option<Reason>)>>,
 }
 
@@ -2383,6 +2463,7 @@ impl Gate for Clerk {
     ) -> std::pin::Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'a>> {
         Box::pin(async move {
             self.asked.lock().unwrap().push(next.app.cloned());
+            self.opens.lock().unwrap().push(next.opens.cloned());
             if self.holds == Some(next.step) {
                 std::future::pending::<()>().await;
             }
@@ -3684,19 +3765,19 @@ async fn home_and_back_work_from_any_app_without_a_look() {
     at(&phone).readable = false;
     let control = start(&phone);
     // Nobody has seen another app yet.
-    let report = control.go(Go::Back).await;
+    let report = control.go(Go::Back, vec![]).await;
     assert_not_sent(&report, &phone);
     assert_eq!(report.reason, Some(Reason::NoEarlierApp));
 
-    let report = control.go(Go::Home).await;
+    let report = control.go(Go::Home, vec![]).await;
     assert_eq!((report.outcome, report.reason), (Outcome::Sent, None));
     assert_eq!(report.front, Some(Front::Home));
-    let report = control.go(Go::Back).await;
+    let report = control.go(Go::Back, vec![]).await;
     assert_eq!((report.outcome, report.front), (Outcome::Sent, app(APP)));
 
     assert_eq!(control.open(launch(WEB)).await.front, app(WEB));
     for id in [APP, WEB, APP] {
-        let report = control.go(Go::Back).await;
+        let report = control.go(Go::Back, vec![]).await;
         assert_eq!((report.reason, report.front), (None, app(id)));
         assert_eq!(report.front_changed, Some(true));
     }
@@ -3722,11 +3803,11 @@ async fn the_app_switcher_opens_and_home_leaves_it_too() {
                 });
             });
         }
-        let report = control.go(Go::Recents).await;
+        let report = control.go(Go::Recents, vec![]).await;
         assert_eq!((report.outcome, report.reason), (Outcome::Sent, None));
         assert_eq!((report.change, report.front), (told, app(APP)));
         assert!(at(&phone).switcher);
-        let report = control.go(Go::Home).await;
+        let report = control.go(Go::Home, vec![]).await;
         assert_eq!((report.reason, report.front), (None, Some(Front::Home)));
     }
 }
@@ -3740,7 +3821,7 @@ async fn nothing_leaves_a_locked_phone() {
         control.open(launch(APP)).await;
         at(&phone).front = Front::Locked;
         at(&phone).launched.clear();
-        assert_not_sent(&control.go(go).await, &phone);
+        assert_not_sent(&control.go(go, vec![]).await, &phone);
         assert!(at(&phone).launched.is_empty());
         let report = control.batch(steps([Step::Go(go)])).await;
         assert_eq!(stop(&report).1, Outcome::NotSent);
@@ -3754,7 +3835,7 @@ async fn after_an_unknown_input_one_can_still_leave_but_not_touch() {
     at(&phone).broken = Some((1, Break::Refuse));
     let control = start(&phone);
     assert_eq!(control.tap(middle()).await.outcome, Outcome::Unknown);
-    assert_eq!(control.go(Go::Home).await.outcome, Outcome::Sent);
+    assert_eq!(control.go(Go::Home, vec![]).await.outcome, Outcome::Sent);
     assert_eq!(control.open(launch(WEB)).await.outcome, Outcome::Sent);
     // An app that is quit first may lose something.
     let fresh = Launch {
@@ -3816,9 +3897,82 @@ async fn one_batch_goes_through_several_apps() {
         seen,
         ..steps([Step::Go(Go::Recents), point()])
     };
-    let (step, outcome, reason) = stop(&control.batch(batch).await);
-    assert_eq!((step, outcome), (1, Outcome::NotSent));
-    assert_eq!(reason, Reason::NoExpectedApp);
+    let refused = (1, Outcome::NotSent, Reason::AppSwitcher);
+    assert_eq!(stop_at(&control.batch(batch).await), refused);
+}
+
+#[tokio::test(start_paused = true)]
+async fn only_leaving_the_app_switcher_can_follow_it_in_a_batch() {
+    let phone = phone();
+    at(&phone).covered = None;
+    let control = start(&phone);
+    // The app from before still counts as in front, so this would pass.
+    let front = Step::Check(Condition::Front(here().unwrap()));
+    let batch = steps([Step::Go(Go::Recents), front, point()]);
+    let refused = (1, Outcome::NotSent, Reason::AppSwitcher);
+    assert_eq!(stop_at(&control.batch(batch).await), refused);
+    assert_eq!(at(&phone).events, []);
+    // The capture from before the app switcher does not count after it.
+    let batch = Batch {
+        seen: Some(control.capture().await.unwrap().id),
+        ..steps([Step::Go(Go::Recents), Step::Open(launch(APP)), point()])
+    };
+    let report = control.batch(batch).await;
+    assert_eq!(stop(&report), (2, Outcome::NotSent, Reason::MayBeCovered));
+    assert_eq!(taps(&phone), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_app_switcher_is_not_shown_when_there_are_apps_to_keep_out_of() {
+    for readable in [true, false] {
+        let phone = phone();
+        at(&phone).readable = readable;
+        let control = start(&phone);
+        let shown = |list: Vec<Step>, keep_out: Vec<String>| Batch {
+            keep_out,
+            show: true,
+            ..steps(list)
+        };
+        let bank = || vec!["com.example.bank".to_owned()];
+        let recents = || vec![Step::Go(Go::Recents)];
+        let report = control.batch(shown(recents(), bank())).await;
+        assert_eq!((report.done.len(), &report.stopped), (1, &None));
+        assert!(report.screen.is_none() && report.capture.is_none());
+        // It may still be open in the next request.
+        let report = control.batch(shown(vec![Step::Capture], bank())).await;
+        assert_eq!(stop(&report), (0, Outcome::NotSent, Reason::AppSwitcher));
+        assert!(report.screen.is_none() && report.capture.is_none());
+        // Without such apps it is shown, and after leaving it everything is.
+        let report = control.batch(shown(recents(), vec![])).await;
+        assert!(report.screen.is_some() || report.capture.is_some());
+        control.open(launch(APP)).await;
+        let report = control.batch(shown(vec![Step::Capture], bank())).await;
+        assert_eq!(report.stopped, None);
+        assert!(report.screen.is_some() || report.capture.is_some());
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_gate_hears_which_app_going_back_opens() {
+    let phone = phone();
+    let control = start(&phone);
+    control.open(launch(WEB)).await;
+    control.open(launch(APP)).await;
+    let clerk = Arc::new(Clerk {
+        refuses: Some(1),
+        ..Clerk::default()
+    });
+    let batch = Batch {
+        gate: Some(clerk.clone()),
+        ..steps([point(), Step::Go(Go::Back)])
+    };
+    at(&phone).launched.clear();
+    let report = control.batch(batch).await;
+    assert_eq!(stop(&report).0, 1);
+    assert!(at(&phone).launched.is_empty());
+    let web = Some(Expect::App(WEB.into()));
+    assert_eq!(*clerk.asked.lock().unwrap(), [here(), here()]);
+    assert_eq!(*clerk.opens.lock().unwrap(), [None, web]);
 }
 
 #[tokio::test(start_paused = true)]
@@ -3857,6 +4011,11 @@ async fn an_app_to_keep_out_of_can_be_left_but_not_entered() {
     control.open(launch(APP)).await;
     at(&phone).launched.clear();
     let report = control.batch(keep_out(vec![Step::Go(Go::Back)])).await;
-    assert_eq!(stop(&report), (0, Outcome::NotSent, kept_out));
+    assert_eq!(stop(&report), (0, Outcome::NotSent, kept_out.clone()));
+    let report = control.go(Go::Back, vec!["com.example.Bank".into()]).await;
+    assert_eq!(
+        (report.outcome, report.reason),
+        (Outcome::NotSent, Some(kept_out))
+    );
     assert!(at(&phone).launched.is_empty());
 }

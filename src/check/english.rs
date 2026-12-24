@@ -1,12 +1,16 @@
 //! Every English word of the plain text.
 
 use super::{
-    Finding, Kind, Level, MINIMUM, RECOMMENDED, Refusal, Report, Rule, Unchecked, Why, quoted,
+    Finding, Kind, Level, MINIMUM, RECOMMENDED, Refusal, Report, Rule, Unchecked, Why, is_blank,
+    quoted,
 };
 
 pub(super) fn refusal(refusal: &Refusal) -> String {
     match refusal {
         Refusal::Protected => "Not checked. The owner protects this app.".into(),
+        Refusal::BadProtectedList => {
+            "Not checked. The list of protected apps has an entry that is not a bundle ID.".into()
+        }
         Refusal::AppUnknown => {
             "Not checked. It is not known which app this is, so it could be a protected one.".into()
         }
@@ -95,11 +99,13 @@ fn finding(finding: &Finding) -> String {
     let Some(first) = finding.elements.first() else {
         return level.into();
     };
-    let named = first.name.as_deref().filter(|n| !n.trim().is_empty());
-    let what = named.map_or_else(
-        || format!("{} without a name", kind(first.kind)),
-        |name| format!("{} {}", kind(first.kind), quoted(name)),
-    );
+    let named = first.name.as_deref().filter(|n| !is_blank(n));
+    let what = match named {
+        Some(name) => format!("{} {}", kind(first.kind), quoted(name)),
+        None if finding.rule == Rule::NoName => format!("{} without a name", kind(first.kind)),
+        // It has none, or it was left out of the report.
+        None => kind(first.kind).into(),
+    };
     match finding.rule {
         Rule::NoName => {
             format!("{level}. {what}, {refs}. Give it a name that says what it does. WCAG 4.1.2.")
@@ -116,11 +122,11 @@ fn finding(finding: &Finding) -> String {
             format!("{level}. {what}, {refs}. Small, {size}. {limit}.")
         }
         Rule::SameName => {
-            let name = quoted(named.unwrap_or_default().trim());
             let n = finding.elements.len();
-            format!(
-                "{level}. {n} elements are called {name}, {refs}. Can they be told apart by ear?"
-            )
+            let same = named.map_or("have the same name".into(), |name| {
+                format!("are called {}", quoted(name.trim()))
+            });
+            format!("{level}. {n} elements {same}, {refs}. Can they be told apart by ear?")
         }
     }
 }
