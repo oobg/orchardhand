@@ -1,0 +1,168 @@
+# MCP server and installation
+
+`ohand serve` is a long-running MCP server that lets AI agents control the iPhone. It runs on macOS, Linux and Windows.
+
+> Every agent needs your approval. See [Login and access control](access.md) for connecting, permissions, protected
+> apps and pausing.
+
+## Start
+
+```sh
+ohand serve --fake                               # try it with a pretend iPhone
+ohand pair ~/iphone.plist                        # once, over the cable
+ohand serve --host <iPhone Tailscale IP> --pairing-file ~/iphone.plist \
+  --allow-host my-mac.example.ts.net --tls-cert my-mac.crt --tls-key my-mac.key
+```
+
+A real iPhone needs a certificate. Making one publishes the computer's name, so read [HTTPS](access.md#https) first.
+
+The server prints its address, such as `https://my-mac.example.ts.net:7717/mcp`. Add it to your agent as a Streamable
+HTTP server. The agent opens a page with a number, and you run `ohand approve <number>`.
+
+- `--allow-host my-mac.example.ts.net` also accepts this computer's MagicDNS name.
+- The server reaches the iPhone over Tailscale only. The cable and the runner work with the other commands, not here.
+- **Starting the server connects to the iPhone at once and restores its developer image if it is missing.** While all
+  agents are paused, it waits until you resume and an agent asks for something.
+- It keeps the connection open and reconnects by itself. After the iPhone restarts, unlock it once.
+- On Windows the firewall can block incoming connections. Allowing them needs administrator rights.
+
+## Who can connect
+
+A request is checked in this order.
+
+1. **The address it arrives on.** The server listens on one Tailscale address of this computer. It refuses `0.0.0.0`,
+   `::`, LAN addresses and `127.0.0.1`, does not start without Tailscale, and stops about 15 seconds after the address
+   is gone.
+2. **The address it comes from.** Connections from outside the Tailscale ranges are closed before any HTTP is read. Only
+   the range is checked, so another network that also uses 100.64.0.0/10 is not filtered here.
+3. **Host and Origin.** Only the listening address and the names from `--allow-host` are accepted, with the right port.
+   This stops malicious web pages.
+4. **Login and permission.** See [Login and access control](access.md).
+
+The server keeps at most 48 connections from one device and 96 in total. At the limit, it closes the oldest connection
+that never had an accepted request, then the oldest idle one. Beyond these limits, up to 8 closing connections may take
+at most a second to finish sending an answer. A connection that sends no complete request header within 30 seconds, or
+no complete body within 15, is closed too.
+
+One agent can use 8 connections at a time, so that others on the same device get through. Further requests get
+`503` until one is free. The answer says whether the agent has too many requests or its connection was closed to make
+room for others.
+
+Carriers and other VPNs use 100.64.0.0/10 too, so the network interface is checked as well. On Linux and Windows its
+name must start with `tailscale`. On macOS it must also have a Tailscale IPv6 address. The server does not start if you
+renamed the interface or turned off Tailscale's IPv6 on macOS. Userspace networking, which is common in containers, is
+not supported.
+
+## Tools
+
+| Tool | What it does |
+| --- | --- |
+| `iphone_status` | says whether the iPhone can be controlled |
+| `iphone_screenshot` | takes a picture and gives it a number, the capture |
+| `iphone_tap` | taps, double-taps or presses for one second |
+| `iphone_scroll` | scrolls up or down by about a third of the screen |
+| `iphone_open_app` | opens an app by its bundle ID or exact name |
+| `iphone_enter_text` | types Korean, English, digits and symbols with a keyboard |
+| `iphone_batch` | does [several steps](#several-steps-at-once) in one request |
+
+Tap, scroll and text name the capture the agent decided on. It must be the agent's newest one, less than 60 seconds old,
+and the same app must still be in front. Each capture is good for one input. Any input, also from another agent, and a
+pause make earlier captures invalid. A screenshot by another agent does not. Most actions answer with a new capture.
+`iphone_tap` with `"show": false` skips it.
+
+An agent whose connection ends before it gets the answer to an action has to take a new screenshot before the next one.
+If it may not see the screen, disconnect it and connect it again.
+
+An action reports its `outcome`.
+
+| Value | Meaning | Safe to try again |
+| --- | --- | --- |
+| `sent` | handed to the iPhone, which does not confirm the effect. Look at the screen | - |
+| `not_sent` | nothing happened on the iPhone | yes |
+| `unknown` | it may have happened, for example because the connection was lost or you paused | look first |
+
+The server never repeats an action by itself and runs one request at a time. If the agent leaves, a waiting request is
+dropped and a started one is finished. If you pause, disconnect the agent or stop the server, a started action stops and
+the finger or key is lifted. If the iPhone does not confirm that, the answer, the activity log and the server's output
+say that it may still be pressed.
+
+Each agent can have 4 requests waiting or running, and all agents together 32.
+
+Reading the screen as text and turning the screen off are not available here yet.
+
+## Several steps at once
+
+`iphone_batch` takes 1 to 20 steps and at most 45 seconds. Use it for keypads and other screens the agent knows.
+
+```json
+{
+  "capture": 12,
+  "steps": [
+    { "action": "tap", "x": 0.15, "y": 0.7 },
+    { "action": "tap", "x": 0.85, "y": 0.7 },
+    { "action": "home" }
+  ]
+}
+```
+
+| Step | What it does |
+| --- | --- |
+| `tap`, `scroll` | the same as the single tools. The batch then needs `capture` |
+| `open_app`, `home`, `back` | goes to an app, the Home Screen or the app before this one |
+| `wait_for_app` | goes on as soon as this app is in front, and stops if it is not in time |
+| `pause` | waits up to 10 seconds, for example until an app has drawn itself |
+| `picture` | takes a picture to look at afterwards, at most 3 |
+
+The answer has a picture of the end, unless `show` is false. Only that one counts as a look for the next input.
+
+- **It ends at the first step that fails**, and also at the lock screen or an app that is not expected. `done` counts the
+  finished steps, and `stopped` names the next one with its outcome and the reason. Nothing is repeated or taken back.
+- `outcome` can also be `partly_sent`: the first steps were done, and nothing after them reached the iPhone.
+- Permissions, pausing and protected apps are checked before every step. Protecting any app ends a running batch.
+- Taps that follow each other go out before the iPhone confirms the app in front. **Up to 3 can still reach an app that
+  suddenly comes to the front**, also a protected one.
+- If the agent leaves, no further step starts, and it has to take a new screenshot.
+- Typing and finding elements are not possible in a batch yet, because the server cannot read the screen as text.
+- The activity log has one entry for each batch, with the number of steps that were done.
+
+## Install
+
+There is no release yet. Build from the repository, which needs Rust, or pass a built file with `--from`. CI uploads
+files for the three systems as `ohand-*`.
+
+```sh
+scripts/install.sh                          # build and install, or update
+scripts/install.sh --from ./ohand
+scripts/install.sh --autostart -- --host <iPhone Tailscale IP> --pairing-file ~/iphone.plist \
+  --allow-host my-mac.example.ts.net --tls-cert ~/my-mac.crt --tls-key ~/my-mac.key
+scripts/install.sh --no-autostart
+scripts/install.sh --uninstall
+```
+
+```powershell
+scripts\install.ps1
+scripts\install.ps1 -From .\ohand.exe -Autostart -ServeArgs '--host','<iPhone Tailscale IP>',
+  '--pairing-file','C:\Users\me\iphone.plist','--allow-host','my-pc.example.ts.net',
+  '--tls-cert','C:\Users\me\my-pc.crt','--tls-key','C:\Users\me\my-pc.key'
+scripts\install.ps1 -NoAutostart
+scripts\install.ps1 -Uninstall
+```
+
+- It installs for your user only: `~/.local/bin` on macOS and Linux,
+  `%LOCALAPPDATA%\Programs\orchardhand` on Windows. It needs no administrator rights and does not change PATH.
+- The scripts record what they installed, in `~/.config/orchardhand/installed` or
+  `%LOCALAPPDATA%\Programs\orchardhand.install.json`. They never run, replace or remove a program, service or task with
+  the same name that they did not install, or that was changed since.
+- `OHAND_INSTALL_DIR` and `-InstallDir` must be full paths.
+- The scripts download nothing. `--from` only checks that the file runs, so use a file you built or got from this
+  repository's CI. The first release needs checksums or signatures.
+- `scripts/install-runner-macos.sh` fetches WebDriverAgent by tag, not by commit, and a tag can be moved.
+- Autostart runs `ohand serve` with the given arguments when you log in. It does not see environment variables such as
+  `OHAND_HOST`, so give every value as an argument.
+- Running it again updates `ohand` and keeps the autostart. If that fails, the old version stays.
+- Without Tailscale, macOS and Linux try again every 30 seconds, Windows every 5 minutes.
+- On a Linux server, `loginctl enable-linger` keeps it running after you log out. The script does not do this for you.
+- On Windows the `ohand serve` window stays visible. If you close it, the server starts again within 5 minutes. Use
+  `-NoAutostart` to turn it off.
+- Uninstalling keeps pairing files, the developer image, and [connections and the activity
+  log](access.md#where-it-is-stored).

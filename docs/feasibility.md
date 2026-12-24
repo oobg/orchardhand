@@ -47,7 +47,7 @@
 
 ### 재시동 뒤 자동 복구
 
-**케이블 없이 복구할 수 있지만 커밋된 `ohand`로는 안 된다.** 재시동한 아이폰에서 커밋된 것과 같은 복구 코드가 오류 없이 멈췄다. 고친 시험용 빌드는 71초 만에 개발자 디스크 이미지(DDI)를 올렸다. 올리는 동안 아이폰 잠금이 풀려 있어야 한다. 자세한 것은 [관찰 기록](observations.md#재시동)과 [without-ddi.md](without-ddi.md)에 있다.
+**케이블 없이 복구할 수 있지만 커밋된 `ohand`로는 안 된다.** 재시동한 아이폰에서 커밋된 것과 같은 복구 코드가 오류 없이 멈췄다. 고친 시험용 빌드는 71초 만에 개발자 디스크 이미지(DDI)를 올렸다. 올리는 동안 아이폰 잠금이 풀려 있어야 한다. 자세한 것은 [관찰 기록](observations.md#restart)과 [without-ddi.md](without-ddi.md)에 있다.
 
 - 직접 확인: Xcode 없이 idevice로 케이블을 통해 이미지를 올리기, 이미지를 내려받아 PC에 보관하기.
 - 못 함: Apple 서버에서 서명을 새로 받아 케이블 없이 올리기.
@@ -133,6 +133,8 @@
 | 재시동 뒤 이미지 자동 복구 | **멈춘다.** 고친 시험용 빌드만 실기기에서 됐다 | 해당 없음 |
 | `start` | 해당 없음 | 컴파일만 확인 |
 
+`ohand serve` has only been checked with a pretend iPhone, on this computer's real Tailscale address. A real iPhone, access from another device and a real Tailscale on Windows have not been checked.
+
 ## 오너가 할 일
 
 1. 러너를 시험하려면 Mac에서 아래를 실행하고 직접 서명한다.
@@ -144,4 +146,4 @@
    ```
 
 2. 설정 > 일반 > VPN 및 기기 관리에서 개발자를 신뢰한다.
-3. 개발자 이미지를 공개 미러에서 받는 방식을 [그대로 쓸지 정한다](without-ddi.md#이미지를-어디서-받나).
+3. 개발자 이미지를 공개 미러에서 받는 방식을 [그대로 쓸지 정한다](without-ddi.md#where-the-image-comes-from).

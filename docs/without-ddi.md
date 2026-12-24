@@ -1,67 +1,69 @@
-# 개발자 디스크 이미지(DDI) 없이 쓰기
+# Using an iPhone without the developer disk image (DDI)
 
-2026-12-24 기준. iPhone Air, iOS 27.2.1에서 이미지를 올리기 전과 후의 서비스 목록을 비교했다. 개발자 모드는 두 경우 모두 켜져 있었다.
+As of 2026-12-24. We compared the list of services before and after mounting the image on an iPhone Air with iOS 27.2.1. Developer Mode was on in both cases.
 
-## 결론
+> **Later the same day:** the restore in `main` was rewritten and has worked once after a restart. See [the control module record](spec/sources-control.md). Statements below about committed code that stopped are about the version before that.
 
-- **지금의 방식 A와 B는 DDI가 있어야 한다.** 화면 캡처, 좌표 누르기, 클립보드, 앱 열기, 러너 실행이 모두 DDI와 함께 나타나는 서비스에 있다.
-- **접근성 서비스는 DDI 없이도 있다.** 화면의 글자를 읽고 요소를 누르는 길이 될 수 있어 가장 먼저 시험할 만하다. 아직 시험하지 않았다.
-- **Siri는 DDI를 대신하지 못한다.** 앱이 미리 열어 둔 동작만 할 수 있고, 화면을 읽어 PC로 돌려주지 못한다.
-- **DDI를 없애는 대신 `ohand`가 자동으로 올린다.** 다만 커밋된 코드는 재시동한 아이폰에서 멈췄다. 고친 시험용 빌드는 케이블 없이 올렸다.
+## Conclusion
 
-## 기능별
+- **Today's methods A and B need the DDI.** Screen capture, tapping a point, the clipboard, opening apps and starting the runner are all in services that appear with the DDI.
+- **The accessibility service is there even without the DDI.** It may be a way to read the text on screen and press elements, so it is the first thing worth trying. It has not been tried yet.
+- **Siri cannot replace the DDI.** It can only do what apps have opened up in advance, and it cannot read the screen and return it to the computer.
+- **Instead of doing without the DDI, `ohand` mounts it automatically.** However, the committed code stopped on a restarted iPhone. A fixed test build mounted it without a cable.
 
-"목록"은 실기기에서 서비스가 있는지만 확인한 것이다. 그 서비스가 실제로 동작하는지는 따로 적었다.
+## By feature
 
-| 기능 | DDI 없이 | 근거 |
+"List" means that we only checked on a real iPhone whether the service is there. Whether that service really works is noted separately.
+
+| Feature | Without the DDI | Evidence |
 | --- | --- | --- |
-| 무선 페어링과 터널 | 가능 | 직접 확인. 터널은 이미지를 올리기 전에도 열렸다(케이블) |
-| 화면 캡처 | 불가능 | 목록. `screencaptureservice`가 DDI와 함께 나타난다 |
-| 좌표 누르기, 버튼, 키보드 | 불가능 | 목록. `hid.*`, `displayservice` |
-| 클립보드 | 불가능 | 목록. `pasteboardservice` |
-| 앱 열기 | 불가능 | 목록. `appservice` |
-| 러너(B) 켜기 | 불가능 | 목록. `testmanagerd.remote` |
-| 화면 글자 읽기, 요소 누르기 | 미확인 | 목록에 `axAuditDaemon`이 있다. go-ios에 요소를 옮겨 가며 읽고 누르는 코드가 있다. 좌표 누르기와 글자 입력은 이 서비스에 없다 |
-| 앱 목록, 앱 설치 | 가능해 보임 | 목록에 `installation_proxy`가 있다 |
-| 사진 폴더, 앱 문서 파일 | 가능해 보임 | 목록에 `afc`, `house_arrest`가 있다 |
-| 알림 읽기 | 가능해 보임 | 블루투스 ANCS는 DDI, 개발자 모드와 무관하다. [비교 문서](droidpod-parity.md#알림) 참고 |
+| Wireless pairing and tunnel | Possible | Confirmed directly. The tunnel opened even before the image was mounted (cable) |
+| Screen capture | Impossible | List. `screencaptureservice` appears with the DDI |
+| Tapping a point, buttons, keyboard | Impossible | List. `hid.*`, `displayservice` |
+| Clipboard | Impossible | List. `pasteboardservice` |
+| Opening apps | Impossible | List. `appservice` |
+| Starting the runner (B) | Impossible | List. `testmanagerd.remote` |
+| Reading text on screen, pressing elements | Not confirmed | `axAuditDaemon` is in the list. go-ios has code that moves through elements, reads them and presses them. This service has no tapping of points and no text input |
+| Listing and installing apps | Looks possible | `installation_proxy` is in the list |
+| Photo folder, app document files | Looks possible | `afc` and `house_arrest` are in the list |
+| Reading notifications | Looks possible | Bluetooth ANCS does not depend on the DDI or Developer Mode. See [the comparison](droidpod-parity.md#notifications) |
 
-## Siri를 통하는 방법
+## Going through Siri
 
-| 할 수 있는 것 | 할 수 없는 것 |
+| Can do | Cannot do |
 | --- | --- |
-| 앱이 App Intents로 열어 둔 동작 실행 | 아무 앱의 화면을 보고 누르기 |
-| 단축어 실행: 메시지, 미리 알림, 일정, 기기 설정 | 화면 내용을 PC로 돌려주기 |
+| Run actions that an app opened up through App Intents | Look at the screen of any app and tap |
+| Run shortcuts: messages, reminders, calendar, device settings | Return what is on screen to the computer |
 
-- Apple은 iOS 27.3 베타부터 모든 앱이 App Intents로 Siri에 동작을 연결할 수 있게 한다고 [보도됐다](https://www.eyerys.com/articles/news/apple-opens-siri-ai-integration-third-party-apps-expanded-app-intents-ios-27p3). 앱마다 지원을 넣어야 하고, 2차 자료라 Apple 문서로 다시 확인해야 한다.
-- **PC에서 Siri를 부르는 길이 문제다.** Siri 버튼을 누르거나 글로 요청을 넣는 방법은 지금은 좌표 누르기와 같은 서비스라 DDI가 필요하다. iOS 27.3의 App Intents로 orchardhand 앱의 기능을 Siri가 부르게 할 수도 있지만, 방향은 Siri에서 우리 쪽이다. DDI 없이 시작하려면 아이폰 쪽에서 먼저 요청을 가져가야 한다. 예를 들면 단축어가 PC의 주소를 불러 할 일을 받는 방식이다.
-- 실기기에서 PC로 Siri 앱(`com.apple.campo`)을 열어 글로 묻고 답을 받았다. 음성 Siri는 열렸지만 글자를 받지 않았다. 앱 열기, 누르기, 키 입력에 DDI가 필요하므로 **DDI 없이 되는 방법은 아니다.**
-- 잠긴 아이폰에서는 단축어가 막히는 경우가 있다는 [사용자 보고](https://talk.macpowerusers.com/t/shortcut-wont-run-unless-iphone-is-unlocked/34878)가 있다. iOS 27에서는 확인하지 않았다.
+- It was [reported](https://www.eyerys.com/articles/news/apple-opens-siri-ai-integration-third-party-apps-expanded-app-intents-ios-27p3) that from the iOS 27.3 beta, Apple lets every app connect actions to Siri through App Intents. Each app has to add support. This is a secondary source, so it has to be checked again in Apple's documentation.
+- **The problem is how to call Siri from the computer.** Pressing the Siri button or entering a request as text currently uses the same service as tapping a point, so it needs the DDI. With App Intents in iOS 27.3, Siri could also call features of an orchardhand app, but the direction is from Siri to us. To start without the DDI, the iPhone has to fetch the request first. For example, a shortcut could call an address on the computer to get its task.
+- On a real iPhone, we opened the Siri app (`com.apple.campo`) from the computer, asked in writing and got an answer. Voice Siri opened but did not take text. Opening the app, tapping and key input need the DDI, so **this is not a way that works without the DDI.**
+- There is a [user report](https://talk.macpowerusers.com/t/shortcut-wont-run-unless-iphone-is-unlocked/34878) that shortcuts are sometimes blocked on a locked iPhone. We have not checked this on iOS 27.
 
-그래서 Siri와 단축어는 **화면 조작을 대신하는 것이 아니라 빠른 길**로 두는 것이 맞다. 일정 추가나 메시지처럼 단축어로 되는 일은 단축어로 하고, 나머지는 화면 조작으로 한다. 오너의 "즉시 중단"도 Siri로 단축어를 불러 만들 수 있다.
+So Siri and shortcuts should be **a fast path, not a replacement for controlling the screen.** Do what a shortcut can do, such as adding an event or sending a message, with a shortcut, and the rest by controlling the screen. The owner's "stop now" could also be a shortcut called through Siri.
 
-## 재시동 뒤 케이블 없이 다시 올리기
+## Mounting it again after a restart without a cable
 
-DDI는 재시동하면 사라진다. 다시 올리는 데 필요한 것과 확인 상태는 다음과 같다.
+The DDI is gone after a restart. This is what mounting it again needs, and what has been confirmed.
 
-| 필요한 것 | 상태 |
+| Needed | State |
 | --- | --- |
-| DDI 없이 Tailscale 주소로 터널 열기 | 직접 확인. 재시동으로 DDI가 사라진 뒤에도 접속됐다 |
-| 터널 안에 마운트 서비스가 있을 것 | 직접 확인. 이미지를 올리기 전 목록에 `mobile_image_mounter`가 있었다 |
-| 무선으로 이미지(약 19MB) 보내기 | 직접 확인. 시험용 빌드로 71초 걸렸다 |
-| Apple 서버의 서명 | 케이블로 올릴 때 새로 받는 것을 직접 확인했다. 재시동 뒤에는 아이폰에 남은 서명을 다시 썼다. 새로 받을 때는 PC에 인터넷이 필요하고 기기 칩 식별자가 Apple로 간다 |
-| 재시동 뒤 첫 잠금 해제 | 사람이 직접 해야 한다. Tailscale은 잠금을 푼 뒤에 돌아온 것으로 추정한다. 이미지를 올리는 동안에도 풀려 있어야 한다 |
+| Opening a tunnel to the Tailscale address without the DDI | Confirmed directly. We could connect even after a restart had removed the DDI |
+| The mount service inside the tunnel | Confirmed directly. `mobile_image_mounter` was in the list before the image was mounted |
+| Sending the image (about 19MB) wirelessly | Confirmed directly. It took 71 seconds with a test build |
+| A signature from Apple's server | We confirmed directly that a new one is fetched when mounting over the cable. After the restart, the signature left on the iPhone was used again. Fetching a new one needs internet on the computer, and the chip identifier of the device goes to Apple |
+| The first unlock after a restart | A person has to do it. We assume that Tailscale comes back after the unlock. The iPhone also has to be unlocked while the image is mounted |
 
-재시동한 아이폰에서 직접 본 결과는 [관찰 기록](observations.md#재시동)에 있다.
+What we saw directly on a restarted iPhone is in [the observations](observations.md#restart).
 
-Wi-Fi가 없으면 아이폰이 접속을 받지 않으므로, 셀룰러만 있는 곳에서 재시동하면 Wi-Fi로 돌아올 때까지 복구할 수 없을 것으로 본다.
+Without Wi-Fi the iPhone accepts no connection. So if it restarts where there is only cellular, we expect that it cannot be restored until it is back on Wi-Fi.
 
-## 이미지를 어디서 받나
+## Where the image comes from
 
-- 이미지는 Xcode에 들어 있는 Apple의 저작물이다. Xcode 26 사용 계약은 Apple이 허락하지 않는 한 **웹사이트나 서버에 올리거나 다시 배포하는 것을 금지한다.** 그래서 이 저장소와 배포 파일에 이미지를 넣지 않는다.
-- Apple이 Xcode 없이 받도록 공개한 주소는 찾지 못했다. `ohand`는 공개 미러 [doronz88/DeveloperDiskImage](https://github.com/doronz88/DeveloperDiskImage)의 27C47 빌드를 받아 PC에 보관한다. 미러의 MIT 라이선스는 Apple 파일에 대한 허락이 아니다. **Apple이 이 미러를 허락했다는 근거는 찾지 못했다.** pymobiledevice3도 같은 미러를 쓴다.
-- 위험을 줄이려면 Mac에서는 설치된 Xcode의 이미지를 쓰고, 다른 OS에서는 사용자가 직접 준비하게 할 수 있다. 대신 Mac 없이 쓴다는 목표와 멀어진다. 이 선택은 오너가 해야 한다.
+- The image is Apple's work and comes with Xcode. The Xcode 26 license agreement **forbids putting it on a website or server, or redistributing it,** unless Apple allows it. So this repository and its releases do not contain the image.
+- We found no address where Apple offers it without Xcode. `ohand` downloads build 27C47 from the public mirror [doronz88/DeveloperDiskImage](https://github.com/doronz88/DeveloperDiskImage) and keeps it on the computer. The mirror's MIT license is not a permission for Apple's files. **We found no evidence that Apple allowed this mirror.** pymobiledevice3 uses the same mirror.
+- To lower the risk, a Mac could use the image from an installed Xcode, and users of other systems could supply it themselves. That moves away from the goal of working without a Mac. The owner has to make this choice.
 
-## iPhone 18 계열
+## The iPhone 18 family
 
-미러의 설명에 따르면 지금 쓰는 형식(Personalized)은 iPhone 18 계열에서 되지 않고 Cryptex 형식이 필요하다. idevice에 코드는 있지만 `ohand`에는 아직 넣지 않았다.
+According to the mirror, the format used today (Personalized) does not work on the iPhone 18 family, which needs the Cryptex format. idevice has code for it, but `ohand` does not include it yet.

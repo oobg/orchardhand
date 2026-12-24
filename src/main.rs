@@ -1,11 +1,22 @@
-use std::{net::IpAddr, path::PathBuf, process::ExitCode};
+mod manage;
+
+use std::{
+    net::IpAddr,
+    path::{Path, PathBuf},
+    process::ExitCode,
+};
 
 use clap::{Args, Parser, Subcommand};
 use orchardhand::{
+    STACK_SIZE,
+    control::iphone::Tailscale,
+    fake::Fake,
     launch,
-    native::{Native, REMOTE_PAIRING_PORT},
-    phone::{Error, Phone, Point, Result},
-    runner::Runner,
+    native::{Native, NativeAt, REMOTE_PAIRING_PORT},
+    phone::{Error, Phone, Point, Reach, Result},
+    proxy::LocalProxy,
+    runner::RunnerAt,
+    serve::{self, state::Store},
 };
 
 /// Give your AI agent a real iPhone.
@@ -45,6 +56,17 @@ struct Target {
     /// Pairing file made by `ohand pair`
     #[arg(long, env = "OHAND_PAIRING_FILE", global = true)]
     pairing_file: Option<PathBuf>,
+    /// Reach the iPhone's Tailscale address through this SOCKS5 proxy, e.g.
+    /// 127.0.0.1:1055. For Tailscale in userspace mode. It has to run on this
+    /// computer, and nothing connects without it when it fails
+    #[arg(
+        long,
+        env = "OHAND_PROXY",
+        value_name = "IP:PORT",
+        global = true,
+        requires = "host"
+    )]
+    proxy: Option<LocalProxy>,
 }
 
 #[derive(Subcommand)]
@@ -65,8 +87,14 @@ enum Command {
     /// Put text into the focused field. Without a runner this pastes, which
     /// replaces the iPhone's clipboard
     Type { text: String },
-    /// Pair over the cable so --host works later
-    Pair { file: PathBuf },
+    /// Pair a new iPhone over Wi-Fi so --host works later. No cable needed
+    Pair {
+        /// Where to save the pairing. The file must not exist yet
+        file: PathBuf,
+        /// Pair over the USB cable instead
+        #[arg(long)]
+        cable: bool,
+    },
     /// Start a runner that is already installed
     Start {
         bundle_id: String,
@@ -77,11 +105,65 @@ enum Command {
         #[arg(long, default_value_t = 8100)]
         port: u16,
     },
+    #[command(flatten)]
+    Manage(manage::Manage),
+    /// Let AI agents on your tailnet control the iPhone over MCP. Each agent
+    /// needs your approval, see `ohand approve`
+    Serve {
+        #[arg(long, default_value_t = serve::DEFAULT_PORT, value_parser = clap::value_parser!(u16).range(1024..))]
+        port: u16,
+        /// Which of this computer's Tailscale addresses to use, if not the first
+        #[arg(long, value_name = "IP")]
+        address: Option<IpAddr>,
+        /// Another name agents use for this computer, e.g. its MagicDNS name
+        #[arg(long, value_name = "NAME")]
+        allow_host: Vec<String>,
+        /// Use a pretend iPhone, to try the server without touching a real one
+        #[arg(long, conflicts_with_all = ["runner", "host"])]
+        fake: bool,
+        /// Serve HTTPS with this certificate (PEM), e.g. from `tailscale cert`.
+        /// Needs --allow-host with the certificate's name. A real iPhone needs
+        /// this or --insecure-http
+        #[arg(long, value_name = "FILE", requires_all = ["tls_key", "allow_host"])]
+        tls_cert: Option<PathBuf>,
+        /// The certificate's key. Only your user may be able to read it
+        #[arg(long, value_name = "FILE", requires = "tls_cert")]
+        tls_key: Option<PathBuf>,
+        /// Serve a real iPhone over plain HTTP. Agents cannot tell then whether
+        /// they talk to this server or to another program on its address
+        #[arg(long, conflicts_with = "tls_cert")]
+        insecure_http: bool,
+    },
 }
 
-#[tokio::main]
-async fn main() -> ExitCode {
-    match run(Cli::parse()).await {
+const NEEDS_HTTPS: &str = "not started: a real iPhone needs HTTPS. Over plain HTTP, agents cannot \
+tell whether they talk to this server or to another program on its address.
+
+`tailscale cert` makes the certificate. It puts the name of this computer and of your tailnet in \
+public logs, and they stay there. If the name should not be public, rename the computer in \
+Tailscale first. Then run:
+
+  tailscale cert <computer>.<tailnet>.ts.net
+  ohand serve --allow-host <computer>.<tailnet>.ts.net \\
+    --tls-cert <computer>.<tailnet>.ts.net.crt --tls-key <computer>.<tailnet>.ts.net.key
+
+To accept the risk of plain HTTP instead, add --insecure-http";
+const INSECURE: &str = "warning: this is plain HTTP. Another program that takes this address could \
+get the agents' access to your iPhone.";
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    // Windows gives the main thread 1 MiB of stack, which is too little here.
+    let result = std::thread::Builder::new()
+        .stack_size(STACK_SIZE)
+        .spawn(|| tokio::runtime::Runtime::new()?.block_on(async { Ok(run(cli).await) }))
+        .and_then(|thread| {
+            thread
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+        })
+        .unwrap_or_else(|e: std::io::Error| Err(Error::Invalid(format!("cannot start: {e}"))));
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("error: {e}");
@@ -92,7 +174,7 @@ async fn main() -> ExitCode {
 
 async fn run(Cli { target, command }: Cli) -> Result<()> {
     match command {
-        Command::Pair { file } => return pair(file).await,
+        Command::Pair { file, cable } => return pair(file, cable).await,
         Command::Start {
             bundle_id,
             bind,
@@ -103,17 +185,85 @@ async fn run(Cli { target, command }: Cli) -> Result<()> {
                 _ = tokio::signal::ctrl_c() => Ok(()),
             };
         }
+        Command::Manage(command) => return manage::run(command),
+        Command::Serve {
+            port,
+            address,
+            allow_host,
+            fake,
+            tls_cert,
+            tls_key,
+            insecure_http,
+        } => {
+            let options = || {
+                Ok(serve::Options {
+                    port,
+                    address,
+                    names: allow_host,
+                    tls: tls_cert.clone().zip(tls_key),
+                    store: Store::open_default()?,
+                })
+            };
+            if fake {
+                return serve::run(options()?, Fake::default).await;
+            }
+            let (Some(host), Some(pairing_file), None) =
+                (target.host, target.pairing_file, target.runner)
+            else {
+                return Err(Error::Invalid(
+                    "ohand serve reaches the iPhone over Tailscale only. Give --host and \
+                     --pairing-file, or --fake to try it"
+                        .into(),
+                ));
+            };
+            if tls_cert.is_none() {
+                if !insecure_http {
+                    return Err(Error::Invalid(NEEDS_HTTPS.into()));
+                }
+                eprintln!("{INSECURE}");
+            }
+            let (port, proxy) = (target.host_port, target.proxy);
+            let phone = move || {
+                println!(
+                    "Connecting to the iPhone now. If its developer image is missing, it is restored."
+                );
+                let phone = Tailscale::new(host, pairing_file).port(port);
+                match proxy {
+                    Some(proxy) => phone.proxy(proxy),
+                    None => phone,
+                }
+            };
+            return serve::run(options()?, phone).await;
+        }
         _ => {}
     }
-    if let Some(url) = &target.runner {
-        return control(Runner::new(url)?, command).await;
+    if let Some(url) = target.runner {
+        return control(RunnerAt(url).reach().await?, command).await;
     }
-    let mut phone = match (target.host, &target.pairing_file) {
-        (Some(host), Some(file)) => Native::over_network(host, target.host_port, file).await?,
-        _ => Native::over_usb().await?,
-    };
-    phone.prepare().await?;
-    control(phone, command).await
+    let phone = native_at(
+        target.host,
+        target.host_port,
+        target.pairing_file,
+        target.proxy,
+    );
+    control(phone.reach().await?, command).await
+}
+
+fn native_at(
+    host: Option<IpAddr>,
+    port: u16,
+    pairing_file: Option<PathBuf>,
+    proxy: Option<LocalProxy>,
+) -> NativeAt {
+    match (host, pairing_file) {
+        (Some(host), Some(pairing_file)) => NativeAt::Network {
+            host,
+            port,
+            pairing_file,
+            proxy,
+        },
+        _ => NativeAt::Cable,
+    }
 }
 
 async fn control(mut phone: impl Phone, command: Command) -> Result<()> {
@@ -132,30 +282,58 @@ async fn control(mut phone: impl Phone, command: Command) -> Result<()> {
         Command::Open { bundle_id } => phone.open(&bundle_id).await?,
         Command::Lock => phone.lock().await?,
         Command::Type { text } => phone.type_text(&text).await?,
-        Command::Pair { .. } | Command::Start { .. } => unreachable!("handled in run"),
+        Command::Pair { .. }
+        | Command::Start { .. }
+        | Command::Serve { .. }
+        | Command::Manage(_) => {
+            unreachable!("handled in run")
+        }
     }
     Ok(())
 }
 
-async fn pair(file: PathBuf) -> Result<()> {
+async fn pair(file: PathBuf, cable: bool) -> Result<()> {
     if file.exists() {
         return Err(Error::Invalid(format!("{} already exists", file.display())));
     }
-    println!("Unlock the iPhone and allow the request if it shows one.");
-    let pairing = Native::over_usb().await?.pair("orchardhand").await?;
-    write_private(&file, &pairing.to_bytes())?;
+    // Find out now, not after the iPhone has accepted the pairing.
+    let folder = file.parent().filter(|f| !f.as_os_str().is_empty());
+    if folder.is_some_and(|f| !f.is_dir()) || file.file_name().is_none() {
+        return Err(Error::Invalid(format!("cannot save {}", file.display())));
+    }
+    let pairing = if cable {
+        println!("Unlock the iPhone and allow the request if it shows one.");
+        Native::over_usb().await?.pair("orchardhand").await?
+    } else {
+        orchardhand::pair::over_wifi(&|line| println!("{line}"))
+            .await
+            .inspect_err(|_| eprintln!("To pair over the USB cable instead, add --cable."))?
+    };
+    // Waiting can take minutes. Do not write over a file that appeared since.
+    write(
+        std::fs::OpenOptions::new().create_new(true),
+        &file,
+        &pairing.to_bytes(),
+    )
+    .inspect_err(|_| {
+        eprintln!("The iPhone now lists a pairing that this computer lost. Remove it there.");
+    })?;
     println!("Saved. Anyone with this file can control the iPhone, so keep it private.");
     Ok(())
 }
 
-/// Screenshots and pairing files are only for the current user.
-fn write_private(file: &PathBuf, data: &[u8]) -> Result<()> {
-    use std::io::Write;
+fn write_private(file: &Path, data: &[u8]) -> Result<()> {
     let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
+    write(options.create(true).truncate(true), file, data)
+}
+
+/// Screenshots and pairing files are only for the current user.
+fn write(options: &mut std::fs::OpenOptions, file: &Path, data: &[u8]) -> Result<()> {
+    use std::io::Write;
     #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    std::os::unix::fs::OpenOptionsExt::mode(options, 0o600);
     options
+        .write(true)
         .open(file)
         .and_then(|mut f| f.write_all(data))
         .map_err(|e| Error::Invalid(format!("cannot write {}: {e}", file.display())))

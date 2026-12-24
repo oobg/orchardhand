@@ -1,0 +1,918 @@
+//! What the server and the owner's commands share: connections, apps that wait
+//! for approval, pausing and protected apps.
+//!
+//! The server and the local commands share one file, so a command takes effect
+//! at the server's next look. Being able to write the file is what makes someone
+//! the owner; nothing on the network can. When the file cannot be read, every
+//! request is refused.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs, io,
+    io::Write,
+    net::IpAddr,
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+use base64::{Engine, prelude::BASE64_URL_SAFE_NO_PAD};
+use serde::{Deserialize, Serialize, de::IgnoredAny};
+use sha2::{Digest, Sha256};
+use subtle::ConstantTimeEq;
+
+use super::private;
+use crate::phone::{Error, Result};
+
+const MINUTE: u64 = 60;
+const HOUR: u64 = 60 * MINUTE;
+const DAY: u64 = 24 * HOUR;
+pub const ACCESS_TOKEN_LIFE: u64 = HOUR;
+/// An agent that stays away this long has to be connected again.
+const REFRESH_TOKEN_LIFE: u64 = 30 * DAY;
+/// How long an app waits for approval.
+pub const APPROVAL_LIFE: u64 = 10 * MINUTE;
+/// Asking and registering need no permission. So there are limits for each device
+/// and for all of them together, and nobody is pushed out while a login may still
+/// be going on.
+const ASKING_FROM_ONE_DEVICE: usize = 10;
+const ASKING: usize = 60;
+const NEW_CLIENTS_FROM_ONE_DEVICE: usize = 10;
+const MAX_CLIENTS: usize = 100;
+
+/// Apps that are protected until the owner removes them.
+const RECOMMENDED: &[&str] = &[
+    // Passwords and settings
+    "com.apple.Passwords",
+    "com.apple.Preferences",
+    "com.1password.1password",
+    "com.8bit.bitwarden",
+    "com.dashlane.dashlanephonefinal",
+    "com.keepassium.ios",
+    "com.keepassium.ios.pro",
+    "com.lastpass.ilastpass",
+    "me.proton.pass.ios",
+    // Sign-in codes and identity
+    "com.authy",
+    "com.bitwarden.authenticator",
+    "com.duosecurity.DuoMobile",
+    "com.google.Authenticator",
+    "com.kt.ktauth",
+    "com.lastpass.authenticator",
+    "com.microsoft.azureauthenticator",
+    "com.sktelecom.tauth",
+    "kr.go.mobileid",
+    "me.proton.authenticator",
+    // Money
+    "com.apple.Passbook",
+    "com.bankofamerica.BofA",
+    "com.chase",
+    "com.hanabank.oqf",
+    "com.ibk.ios.ionebank",
+    "com.kakaobank.channel",
+    "com.kakaopay.payapp.store",
+    "com.kbankwith.smartbank",
+    "com.kbstar.kbbank",
+    "com.naverfin.payapp",
+    "com.nonghyup.newsmartbanking",
+    "com.revolut.revolut",
+    "com.shinhan.sbank",
+    "com.squareup.cash",
+    "com.vilcsak.bitcoin2",
+    "com.vivarepublica.cash",
+    "com.wf.mobilebanking",
+    "com.wooribank.smart.npib",
+    "com.yourcompany.PPClient",
+    "net.kortina.labs.Venmo",
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Rights {
+    /// See the screen.
+    pub read: bool,
+    /// Tap, type, open apps and lock.
+    pub control: bool,
+}
+
+impl Rights {
+    pub const READ: &str = "iphone.read";
+    pub const CONTROL: &str = "iphone.control";
+    pub const ALL: Self = Self {
+        read: true,
+        control: true,
+    };
+
+    /// `None` for a scope this server does not know.
+    pub fn parse(scope: &str) -> Option<Self> {
+        let mut rights = Self::default();
+        for word in scope.split_ascii_whitespace() {
+            match word {
+                Self::READ => rights.read = true,
+                Self::CONTROL => rights.control = true,
+                _ => return None,
+            }
+        }
+        (rights != Self::default()).then_some(rights)
+    }
+
+    pub fn scope(self) -> String {
+        let mut words = Vec::new();
+        if self.read {
+            words.push(Self::READ);
+        }
+        if self.control {
+            words.push(Self::CONTROL);
+        }
+        words.join(" ")
+    }
+
+    /// What the owner is told.
+    fn words(self) -> &'static str {
+        match (self.read, self.control) {
+            (true, true) => "see the screen, and control it: tap, scroll, type, open apps",
+            (true, false) => "see the screen",
+            (false, true) => "control the iPhone: tap, scroll, type, open apps",
+            (false, false) => "nothing",
+        }
+    }
+
+    pub fn within(self, other: Self) -> bool {
+        (!self.read || other.read) && (!self.control || other.control)
+    }
+
+    pub fn and(self, other: Self) -> Self {
+        Self {
+            read: self.read && other.read,
+            control: self.control && other.control,
+        }
+    }
+}
+
+impl std::fmt::Display for Rights {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.words())
+    }
+}
+
+/// Whether this can be the name of an app at all. A name with anything added
+/// could open an app without being equal to its protected name.
+pub fn is_bundle_id(text: &str) -> bool {
+    let valid = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_');
+    text.contains('.') && text.bytes().all(valid)
+}
+
+/// An app that registered itself at `/register`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Registered {
+    pub name: String,
+    pub redirect_uris: Vec<String>,
+    pub created: u64,
+    /// The device it registered from.
+    pub device: IpAddr,
+}
+
+/// An app that waits for the owner to approve the number on its page.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Asking {
+    /// The hash of the page's secret name. Only that page can continue.
+    pub page: String,
+    pub name: String,
+    pub client_id: String,
+    pub returns_to: String,
+    pub rights: Rights,
+    /// The device that opened the page.
+    pub device: IpAddr,
+    pub until: u64,
+    /// What the owner gave. Nothing means no.
+    pub given: Option<Rights>,
+}
+
+/// Too many others ask already.
+#[derive(Debug, PartialEq)]
+pub struct TooMany;
+
+/// One agent the owner let in. Tokens are kept as hashes only.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Connection {
+    pub name: String,
+    pub client_id: String,
+    pub rights: Rights,
+    /// The one MCP endpoint its tokens are good for.
+    pub resource: String,
+    pub created: u64,
+    access: String,
+    access_until: u64,
+    /// Part of every refresh token of this connection, however old. With the
+    /// wrong `refresh` part it proves that an old token was used again.
+    family: String,
+    refresh: String,
+    refresh_until: u64,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum RefreshError {
+    Invalid,
+    /// An old refresh token came back. The connection, named here, was ended.
+    Reused {
+        id: String,
+        name: String,
+    },
+}
+
+/// Fresh tokens. They exist only here and in the answer to the agent.
+pub struct Tokens {
+    pub access: String,
+    pub refresh: String,
+    pub rights: Rights,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct State {
+    version: u32,
+    paused: bool,
+    /// How often the owner paused. What an agent saw before no longer counts.
+    pub pauses: u64,
+    /// An older version wrote this. It means nothing any more.
+    #[serde(default, skip_serializing, rename = "trust_captures")]
+    _trust_captures: IgnoredAny,
+    pub protected: BTreeSet<String>,
+    /// Goes up when the owner disconnects everyone. Whatever was approved before
+    /// is worth nothing then.
+    generation: u64,
+    /// By the number on the page.
+    asking: BTreeMap<String, Asking>,
+    pub clients: BTreeMap<String, Registered>,
+    pub connections: BTreeMap<String, Connection>,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            version: 1,
+            paused: false,
+            pauses: 0,
+            _trust_captures: IgnoredAny,
+            protected: RECOMMENDED.iter().map(|id| (*id).to_owned()).collect(),
+            generation: 0,
+            asking: BTreeMap::new(),
+            clients: BTreeMap::new(),
+            connections: BTreeMap::new(),
+        }
+    }
+}
+
+impl State {
+    pub fn is_paused(&self) -> bool {
+        self.paused
+    }
+
+    pub fn pause(&mut self) {
+        self.paused = true;
+        self.pauses += 1;
+    }
+
+    pub fn resume(&mut self) {
+        self.paused = false;
+    }
+
+    /// Whether this device may open another approval page.
+    pub fn may_ask(&self, now: u64, device: IpAddr) -> std::result::Result<(), TooMany> {
+        let open = self.asking.values().filter(|a| a.until > now);
+        let (mut all, mut own) = (0, 0);
+        for asking in open {
+            all += 1;
+            own += usize::from(asking.device == device);
+        }
+        if all >= ASKING || own >= ASKING_FROM_ONE_DEVICE {
+            return Err(TooMany);
+        }
+        Ok(())
+    }
+
+    /// The number that the owner has to approve.
+    pub fn ask(&mut self, now: u64, asking: Asking) -> std::result::Result<String, TooMany> {
+        self.asking.retain(|_, a| a.until > now);
+        self.may_ask(now, asking.device)?;
+        let number = loop {
+            let number = six_digits();
+            if !self.asking.contains_key(&number) {
+                break number;
+            }
+        };
+        self.asking.insert(number.clone(), asking);
+        Ok(number)
+    }
+
+    pub fn asking(&self, now: u64, number: &str) -> Option<&Asking> {
+        self.asking.get(number).filter(|a| a.until > now)
+    }
+
+    /// The owner's answer. It must be about `seen`, which the owner has read.
+    pub fn answer(&mut self, now: u64, number: &str, seen: &Asking, given: Rights) -> bool {
+        let asking = self.asking.get_mut(number).filter(|a| a.until > now);
+        let Some(asking) = asking.filter(|a| *a == seen) else {
+            return false;
+        };
+        asking.given = Some(given.and(asking.rights));
+        true
+    }
+
+    /// Ends the wait of this page. Returns what it was given and the current
+    /// generation.
+    pub fn collect(&mut self, now: u64, number: &str, page: &str) -> Option<(Rights, u64)> {
+        let given = self.asking(now, number).filter(|a| a.page == page)?.given;
+        self.asking.remove(number);
+        Some((given.unwrap_or_default(), self.generation))
+    }
+
+    /// Pages do not survive a restart of the server.
+    pub fn forget_asking(&mut self) {
+        self.asking.clear();
+    }
+
+    /// Ends every connection and every login that is going on.
+    pub fn disconnect_all(&mut self) -> usize {
+        self.generation += 1;
+        self.asking.clear();
+        std::mem::take(&mut self.connections).len()
+    }
+
+    pub fn register(
+        &mut self,
+        now: u64,
+        client: Registered,
+    ) -> std::result::Result<String, TooMany> {
+        let used: BTreeSet<&str> = self
+            .connections
+            .values()
+            .map(|c| c.client_id.as_str())
+            .chain(self.asking.values().map(|a| a.client_id.as_str()))
+            .collect();
+        let mut unused: Vec<(u64, IpAddr, String)> = self
+            .clients
+            .iter()
+            .filter(|(id, _)| !used.contains(id.as_str()))
+            .map(|(id, client)| (client.created, client.device, id.clone()))
+            .collect();
+        unused.sort();
+        let is_new = |created: u64| created + APPROVAL_LIFE > now;
+        let own = unused
+            .iter()
+            .filter(|(created, device, _)| is_new(*created) && *device == client.device);
+        if own.count() >= NEW_CLIENTS_FROM_ONE_DEVICE {
+            return Err(TooMany);
+        }
+        if unused.len() >= MAX_CLIENTS {
+            let (created, _, oldest) = &unused[0];
+            if is_new(*created) {
+                return Err(TooMany);
+            }
+            self.clients.remove(oldest);
+        }
+        let id = format!("ohand-{}", short_id(16));
+        self.clients.insert(id.clone(), client);
+        Ok(id)
+    }
+
+    /// Like [`State::connect`], for something approved in `generation`.
+    pub fn connect_approved(
+        &mut self,
+        generation: u64,
+        now: u64,
+        client: (String, String),
+        rights: Rights,
+        resource: String,
+    ) -> Option<(String, Tokens)> {
+        let (name, client_id) = client;
+        (generation == self.generation)
+            .then(|| self.connect(now, name, client_id, rights, resource))
+    }
+
+    pub fn connect(
+        &mut self,
+        now: u64,
+        name: String,
+        client_id: String,
+        rights: Rights,
+        resource: String,
+    ) -> (String, Tokens) {
+        self.forget_expired(now);
+        let id = loop {
+            let id = short_id(8);
+            if !self.connections.contains_key(&id) {
+                break id;
+            }
+        };
+        let family = secret();
+        let mut connection = Connection {
+            name,
+            client_id,
+            rights,
+            resource,
+            created: now,
+            access: String::new(),
+            access_until: 0,
+            family: hash(&family),
+            refresh: String::new(),
+            refresh_until: 0,
+        };
+        let tokens = connection.renew(now, &id, &family);
+        self.connections.insert(id.clone(), connection);
+        (id, tokens)
+    }
+
+    /// The live connection this access token belongs to.
+    pub fn identify(&self, now: u64, token: &str, resource: &str) -> Option<(&str, &Connection)> {
+        let (id, given) = token.split_once('.')?;
+        let (id, connection) = self.connections.get_key_value(id)?;
+        let valid = same(&hash(given), &connection.access)
+            && connection.access_until > now
+            && connection.resource == resource;
+        valid.then_some((id.as_str(), connection))
+    }
+
+    pub fn refresh(
+        &mut self,
+        now: u64,
+        token: &str,
+        client_id: &str,
+        resource: &str,
+    ) -> std::result::Result<Tokens, RefreshError> {
+        self.forget_expired(now);
+        let mut parts = token.split('.');
+        let (Some(id), Some(family), Some(given), None) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
+        else {
+            return Err(RefreshError::Invalid);
+        };
+        let Some(connection) = self.connections.get_mut(id) else {
+            return Err(RefreshError::Invalid);
+        };
+        if !same(&hash(family), &connection.family)
+            || connection.client_id != client_id
+            || connection.resource != resource
+        {
+            return Err(RefreshError::Invalid);
+        }
+        if !same(&hash(given), &connection.refresh) {
+            let name = connection.name.clone();
+            self.connections.remove(id);
+            return Err(RefreshError::Reused {
+                id: id.to_owned(),
+                name,
+            });
+        }
+        Ok(connection.renew(now, id, family))
+    }
+
+    pub fn forget_expired(&mut self, now: u64) {
+        self.connections.retain(|_, c| c.refresh_until > now);
+    }
+}
+
+impl Connection {
+    /// Replaces both tokens, so the old ones stop working.
+    fn renew(&mut self, now: u64, id: &str, family: &str) -> Tokens {
+        let (access, refresh) = (secret(), secret());
+        self.access = hash(&access);
+        self.access_until = now + ACCESS_TOKEN_LIFE;
+        self.refresh = hash(&refresh);
+        self.refresh_until = now + REFRESH_TOKEN_LIFE;
+        Tokens {
+            access: format!("{id}.{access}"),
+            refresh: format!("{id}.{family}.{refresh}"),
+            rights: self.rights,
+        }
+    }
+
+    pub fn is_live(&self, now: u64) -> bool {
+        self.refresh_until > now
+    }
+}
+
+/// 256 random bits. Guessing is hopeless, so a plain hash protects it.
+pub fn secret() -> String {
+    BASE64_URL_SAFE_NO_PAD.encode(random::<32>())
+}
+
+pub fn hash(text: &str) -> String {
+    BASE64_URL_SAFE_NO_PAD.encode(Sha256::digest(text))
+}
+
+pub fn same(a: &str, b: &str) -> bool {
+    a.as_bytes().ct_eq(b.as_bytes()).into()
+}
+
+fn random<const N: usize>() -> [u8; N] {
+    let mut bytes = [0; N];
+    getrandom::fill(&mut bytes).expect("this computer has no source of randomness");
+    bytes
+}
+
+fn short_id(digits: usize) -> String {
+    let all: String = random::<16>().iter().map(|b| format!("{b:02x}")).collect();
+    all[..digits].to_owned()
+}
+
+fn six_digits() -> String {
+    const CODES: u32 = 1_000_000;
+    loop {
+        let n = u32::from_le_bytes(random());
+        // Without this, low codes would be slightly more likely.
+        if n < u32::MAX - u32::MAX % CODES {
+            return format!("{:06}", n % CODES);
+        }
+    }
+}
+
+/// The state on disk. Clones share the clock.
+#[derive(Clone)]
+pub struct Store {
+    dir: PathBuf,
+    /// Only tests move it.
+    ahead: Arc<AtomicU64>,
+}
+
+impl Store {
+    /// The current user's own folder, or `OHAND_STATE_DIR`.
+    pub fn open_default() -> Result<Self> {
+        Self::open(&Self::default_dir()?)
+    }
+
+    pub fn default_dir() -> Result<PathBuf> {
+        Ok(match std::env::var_os("OHAND_STATE_DIR") {
+            Some(dir) => PathBuf::from(dir),
+            None => dirs::data_local_dir()
+                .ok_or_else(|| Error::Invalid("this computer has no user data folder".into()))?
+                .join("orchardhand"),
+        })
+    }
+
+    pub fn open(dir: &Path) -> Result<Self> {
+        private::secure_dir(dir).map_err(|e| broken("secure the folder", &e))?;
+        let store = Self {
+            dir: dir.to_owned(),
+            ahead: Arc::default(),
+        };
+        let _lock = store.lock(true)?;
+        if !store.file().exists() {
+            store.write(&State::default())?;
+        }
+        store.load()?;
+        Ok(store)
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// Seconds since 1970.
+    pub fn now(&self) -> u64 {
+        self.now_exactly().as_secs()
+    }
+
+    /// Since 1970.
+    pub fn now_exactly(&self) -> Duration {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH);
+        now.unwrap_or_default() + Duration::from_secs(self.ahead.load(Ordering::SeqCst))
+    }
+
+    #[cfg(test)]
+    pub fn wait(&self, seconds: u64) {
+        self.ahead.fetch_add(seconds, Ordering::SeqCst);
+    }
+
+    pub fn read(&self) -> Result<State> {
+        let _lock = self.lock(false)?;
+        self.load()
+    }
+
+    /// Change the state. Nothing else can change it in between, and it is on
+    /// disk when this returns.
+    pub fn update<T>(&self, change: impl FnOnce(&mut State) -> T) -> Result<T> {
+        let _lock = self.lock(true)?;
+        let before = self.load()?;
+        let mut state = before.clone();
+        let result = change(&mut state);
+        if state != before {
+            self.write(&state)?;
+        }
+        Ok(result)
+    }
+
+    /// Held until the file is dropped.
+    pub fn lock(&self, exclusive: bool) -> Result<fs::File> {
+        let file = private::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(self.dir.join("lock"))
+            .and_then(|file| {
+                if exclusive {
+                    file.lock()?;
+                } else {
+                    file.lock_shared()?;
+                }
+                Ok(file)
+            });
+        file.map_err(|e| broken("lock the state", &e))
+    }
+
+    fn file(&self) -> PathBuf {
+        self.dir.join("state.json")
+    }
+
+    fn load(&self) -> Result<State> {
+        let data = fs::read(self.file()).map_err(|e| broken("read the state", &e))?;
+        serde_json::from_slice(&data).map_err(|_| {
+            // Starting over would unpause.
+            Error::Invalid(format!(
+                "{} is damaged. Everything is refused until you delete it, which disconnects \
+                 every agent",
+                self.file().display()
+            ))
+        })
+    }
+
+    fn write(&self, state: &State) -> Result<()> {
+        let save = || {
+            let data = serde_json::to_vec_pretty(state)?;
+            let new = self.dir.join("state.new");
+            let mut file = private::options()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .open(&new)?;
+            file.write_all(&data)?;
+            file.sync_all()?;
+            drop(file);
+            fs::rename(new, self.file())
+        };
+        save().map_err(|e: io::Error| broken("save the state", &e))
+    }
+}
+
+fn broken(what: &str, e: &io::Error) -> Error {
+    Error::Invalid(format!("cannot {what}: {e}"))
+}
+
+#[cfg(test)]
+pub fn temporary() -> Store {
+    let name = format!("ohand-state-{}", uuid::Uuid::new_v4());
+    Store::open(&std::env::temp_dir().join(name)).unwrap()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const RESOURCE: &str = "http://100.64.0.1:7717/mcp";
+
+    fn connect(state: &mut State) -> (String, Tokens) {
+        let resource = RESOURCE.to_owned();
+        state.connect(0, "App".into(), "app".into(), Rights::ALL, resource)
+    }
+
+    fn device(n: u8) -> IpAddr {
+        IpAddr::from([100, 64, 0, n])
+    }
+
+    fn asking(from: u8) -> Asking {
+        Asking {
+            page: "page".into(),
+            name: "App".into(),
+            client_id: "app".into(),
+            returns_to: "http://127.0.0.1/back".into(),
+            rights: Rights::ALL,
+            device: device(from),
+            until: APPROVAL_LIFE,
+            given: None,
+        }
+    }
+
+    #[test]
+    fn a_number_is_approved_once_and_only_for_its_page() {
+        let mut state = State::default();
+        let number = state.ask(0, asking(1)).unwrap();
+        assert!(number.len() == 6 && number.bytes().all(|b| b.is_ascii_digit()));
+        let seen = state.asking(0, &number).unwrap().clone();
+        let mut other = seen.clone();
+        other.name = "Other".into();
+        assert!(!state.answer(0, &number, &other, Rights::ALL));
+        assert!(!state.answer(0, "x", &seen, Rights::ALL));
+        assert!(!state.answer(APPROVAL_LIFE, &number, &seen, Rights::ALL));
+        assert!(state.answer(0, &number, &seen, Rights::ALL));
+        assert!(!state.answer(0, &number, &seen, Rights::ALL), "twice");
+        assert!(state.collect(0, &number, "other page").is_none());
+        assert!(state.collect(APPROVAL_LIFE, &number, "page").is_none());
+        assert_eq!(state.collect(0, &number, "page"), Some((Rights::ALL, 0)));
+        assert!(state.collect(0, &number, "page").is_none());
+    }
+
+    #[test]
+    fn nobody_is_given_more_than_was_asked() {
+        let mut state = State::default();
+        let see = Rights::parse(Rights::READ).unwrap();
+        let ask = Asking {
+            rights: see,
+            ..asking(1)
+        };
+        let number = state.ask(0, ask.clone()).unwrap();
+        assert!(state.answer(0, &number, &ask, Rights::ALL));
+        assert_eq!(state.collect(0, &number, "page"), Some((see, 0)));
+    }
+
+    #[test]
+    fn one_device_cannot_use_up_the_approval_pages() {
+        let mut state = State::default();
+        let first = state.ask(0, asking(1)).unwrap();
+        while state.ask(0, asking(2)).is_ok() {}
+        assert_eq!(state.asking.len(), 1 + ASKING_FROM_ONE_DEVICE);
+        assert!(state.ask(0, asking(1)).is_ok());
+        for n in 3..=250 {
+            let _ = state.ask(0, asking(n));
+        }
+        assert_eq!(state.asking.len(), ASKING);
+        assert!(state.asking(0, &first).is_some(), "still there");
+        let later = Asking {
+            until: 2 * APPROVAL_LIFE,
+            ..asking(2)
+        };
+        assert!(state.ask(APPROVAL_LIFE, later).is_ok());
+        assert_eq!(state.asking.len(), 1);
+    }
+
+    #[test]
+    fn disconnecting_everyone_ends_logins_too() {
+        let mut state = State::default();
+        connect(&mut state);
+        let number = state.ask(0, asking(1)).unwrap();
+        let seen = asking(1);
+        assert!(state.answer(0, &number, &seen, Rights::ALL));
+        assert_eq!(state.disconnect_all(), 1);
+        assert!(state.collect(0, &number, "page").is_none());
+        let late = |state: &mut State, generation| {
+            let client = ("App".to_owned(), "app".to_owned());
+            state.connect_approved(generation, 0, client, Rights::ALL, RESOURCE.into())
+        };
+        assert!(late(&mut state, 0).is_none());
+        assert!(state.connections.is_empty());
+        assert!(late(&mut state, 1).is_some());
+    }
+
+    #[test]
+    fn an_access_token_works_for_one_hour_and_one_server() {
+        let mut state = State::default();
+        let (id, tokens) = connect(&mut state);
+        let found = |now, token: &str, resource| state.identify(now, token, resource).is_some();
+        assert!(found(ACCESS_TOKEN_LIFE - 1, &tokens.access, RESOURCE));
+        assert!(!found(ACCESS_TOKEN_LIFE, &tokens.access, RESOURCE));
+        assert!(!found(0, &tokens.access, "http://100.64.0.1:7718/mcp"));
+        for wrong in ["", ".", &id, &format!("{id}."), &tokens.refresh] {
+            assert!(!found(0, wrong, RESOURCE), "{wrong}");
+        }
+    }
+
+    #[test]
+    fn a_refresh_token_works_once_and_its_reuse_ends_the_connection() {
+        let mut state = State::default();
+        let (id, first) = connect(&mut state);
+        let refresh = |state: &mut State, token: &str, client: &str, resource: &str| {
+            state.refresh(1, token, client, resource)
+        };
+        for (client, resource) in [("other", RESOURCE), ("app", "http://other/mcp")] {
+            let refused = refresh(&mut state, &first.refresh, client, resource);
+            assert_eq!(refused.err(), Some(RefreshError::Invalid));
+        }
+        let second = refresh(&mut state, &first.refresh, "app", RESOURCE)
+            .ok()
+            .unwrap();
+        assert!(state.identify(1, &first.access, RESOURCE).is_none());
+        let third = refresh(&mut state, &second.refresh, "app", RESOURCE)
+            .ok()
+            .unwrap();
+        assert!(state.identify(1, &third.access, RESOURCE).is_some());
+        // Knowing only the ID is not enough to end somebody's connection.
+        let guess = format!("{id}.guess.guess");
+        let refused = refresh(&mut state, &guess, "app", RESOURCE);
+        assert_eq!(refused.err(), Some(RefreshError::Invalid));
+        // Not just the previous token: any old one.
+        let reused = refresh(&mut state, &first.refresh, "app", RESOURCE);
+        assert!(matches!(reused, Err(RefreshError::Reused { .. })));
+        assert!(state.identify(1, &third.access, RESOURCE).is_none());
+        let after = refresh(&mut state, &third.refresh, "app", RESOURCE);
+        assert_eq!(after.err(), Some(RefreshError::Invalid));
+    }
+
+    #[test]
+    fn a_refresh_token_expires_when_unused() {
+        let mut state = State::default();
+        let (_, tokens) = connect(&mut state);
+        let late = state.refresh(REFRESH_TOKEN_LIFE, &tokens.refresh, "app", RESOURCE);
+        assert_eq!(late.err(), Some(RefreshError::Invalid));
+        assert!(state.connections.is_empty());
+    }
+
+    #[test]
+    fn one_of_many_simultaneous_refreshes_wins() {
+        let store = temporary();
+        let tokens = store.update(|s| connect(s).1).unwrap();
+        let wins: usize = std::thread::scope(|scope| {
+            let threads: Vec<_> = (0..8)
+                .map(|_| {
+                    scope.spawn(|| {
+                        let store = Store::open(store.dir()).unwrap();
+                        let result =
+                            store.update(|s| s.refresh(1, &tokens.refresh, "app", RESOURCE));
+                        usize::from(result.unwrap().is_ok())
+                    })
+                })
+                .collect();
+            threads.into_iter().map(|t| t.join().unwrap()).sum()
+        });
+        assert_eq!(wins, 1);
+    }
+
+    #[test]
+    fn registrations_cannot_pile_up_or_push_out_an_app_in_use() {
+        let mut state = State::default();
+        let client = |created, from| Registered {
+            name: "App".into(),
+            redirect_uris: vec![],
+            created,
+            device: device(from),
+        };
+        let connected = state.register(0, client(0, 1)).unwrap();
+        let resource = RESOURCE.to_owned();
+        state.connect(0, "App".into(), connected.clone(), Rights::ALL, resource);
+        // One device alone reaches its own limit, and the others are not affected.
+        let new = state.register(0, client(0, 1)).unwrap();
+        while state.register(0, client(0, 2)).is_ok() {}
+        assert_eq!(state.clients.len(), 2 + NEW_CLIENTS_FROM_ONE_DEVICE);
+        for n in 3..=250 {
+            let _ = state.register(0, client(0, n));
+        }
+        assert!(state.clients.contains_key(&new), "a login may be going on");
+        assert_eq!(state.clients.len(), 1 + MAX_CLIENTS);
+        let now = APPROVAL_LIFE;
+        state.register(now, client(now, 1)).unwrap();
+        assert_eq!(state.clients.len(), 1 + MAX_CLIENTS);
+        assert!(state.clients.contains_key(&connected));
+    }
+
+    #[test]
+    fn secrets_are_not_on_disk() {
+        let store = temporary();
+        let tokens = store.update(|s| connect(s).1).unwrap();
+        let data = fs::read_to_string(store.file()).unwrap();
+        for token in [&tokens.access, &tokens.refresh] {
+            for part in token.split('.').skip(1) {
+                assert!(!data.contains(part));
+            }
+        }
+    }
+
+    #[test]
+    fn a_damaged_or_missing_file_refuses_instead_of_starting_over() {
+        let store = temporary();
+        store.update(|s| s.paused = true).unwrap();
+        fs::write(store.file(), "{").unwrap();
+        assert!(store.read().is_err());
+        assert!(store.update(|s| s.paused = false).is_err());
+        assert!(Store::open(store.dir()).is_err());
+        fs::remove_file(store.file()).unwrap();
+        assert!(store.read().is_err());
+    }
+
+    #[test]
+    fn a_setting_that_was_removed_is_read_and_dropped() {
+        let store = temporary();
+        let mut old: serde_json::Value =
+            serde_json::from_slice(&fs::read(store.file()).unwrap()).unwrap();
+        for value in [true, false] {
+            old["trust_captures"] = value.into();
+            fs::write(store.file(), old.to_string()).unwrap();
+            assert!(!store.read().unwrap().paused);
+        }
+        store.update(|s| s.paused = true).unwrap();
+        let new = fs::read_to_string(store.file()).unwrap();
+        assert!(!new.contains("trust_captures"));
+        assert!(store.read().unwrap().paused);
+    }
+
+    #[test]
+    fn scopes_are_strict() {
+        assert_eq!(
+            Rights::parse("iphone.control iphone.read"),
+            Some(Rights::ALL)
+        );
+        for bad in ["", "iphone.admin", "iphone.read admin", "IPHONE.READ"] {
+            assert_eq!(Rights::parse(bad), None, "{bad}");
+        }
+    }
+}
