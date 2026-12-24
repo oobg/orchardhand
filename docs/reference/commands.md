@@ -48,7 +48,8 @@ They work before or after the command. Without any, `ohand` uses the iPhone on t
 | `--tls-cert <FILE>`, `--tls-key <FILE>` | Certificate and key for HTTPS. Both need `--allow-host` with the name in the certificate |
 | `--insecure-http` | Serves a real iPhone without a certificate. An agent cannot tell then whether it talks to `ohand` or to another program on that address |
 
-Without a runner, every command except `pair`, even `status`, mounts the developer disk image when it is missing.
+Without a runner, every command that uses the iPhone, even `status`, mounts the developer disk image when it is missing.
+`pair` does not.
 
 On macOS and Linux, only your user can read a new PNG or pairing file. On Windows the folder decides.
 
@@ -61,4 +62,4 @@ On macOS and Linux, only your user can read a new PNG or pairing file. On Window
 | 2 | Wrong arguments |
 
 The three results `sent`, `not sent` and `unknown` belong to the [Rust module](results.md) and the MCP server. The commands
-only print a message.
+only print a message. `the iPhone may or may not have done this` means unknown: look at the screen before you try again.
