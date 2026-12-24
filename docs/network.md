@@ -1,0 +1,49 @@
+# Network activity of a Safari tab
+
+Lists the tabs that are open in Safari on the iPhone, and what one of them sends and receives. It only listens: it never loads, changes or pauses a page.
+
+> **Not a command yet, and not tried on a real iPhone.** It is the library module `orchardhand::network` with an example.
+
+## Before you start
+
+- On the iPhone, its owner turns on Settings > Apps > Safari > Advanced > Web Inspector. `ohand` never does that.
+- Open Safari on the iPhone, and close Safari's inspector on a Mac. Only one inspector can read a tab.
+
+## Use
+
+```sh
+export OHAND_HOST=<Tailscale address> OHAND_PAIRING_FILE=<file>
+cargo run --example network
+cargo run --example network -- 3 --seconds 30 --cookies --body /api/cart
+```
+
+The first run lists the tabs, the second one listens to tab 3. **Load the page on the iPhone while it listens.** What came before is not reported.
+
+## Output
+
+The plain text has one thing per line: a summary, what failed, what was slow (1 second or more), then every request in order.
+
+```text
+Tab "Shop", 30 seconds. 2 requests: 1 failed, 0 slow, 0 not finished.
+Failed:
+2. POST https://shop.example/api/cart?id=[hidden 1, 5 characters]: 500 server error, 210 milliseconds, 340 bytes.
+All, in order:
+1. GET https://shop.example/: 200 OK, 480 milliseconds, 12.4 kB.
+2. POST https://shop.example/api/cart?id=[hidden 1, 5 characters]: 500 server error, 210 milliseconds, 340 bytes.
+```
+
+`--json` (`ohand.net`, version 1) has the same and the headers.
+
+- **"No network events received" does not mean that there were no requests.** Load the page again while it listens.
+- When a tab moves to another process of Safari, often on the way to another site, its first requests can be missing. A note says so.
+- 2,000 requests are kept, with 100 headers each way. Messages over 16 MB are dropped. Notes say what is missing.
+
+## Private data
+
+- **Values are hidden as soon as they arrive, and there is no option to show them.** Equal values get the same number within one run, so a session that changed can be noticed. The length stays visible.
+- Addresses keep the server, the path and the names in the query. Parts of the path that look like a token, a number of a person or an email address are hidden.
+- Headers keep their names. Only harmless ones, such as `Content-Type`, keep their value.
+- Cookies are listed with `--cookies`: name, server, path, expiry, `Secure`, `HttpOnly` and `SameSite`.
+- `--body` shows the names in a JSON or form body and the kinds of the values, for up to 20 bodies of at most 1 MB. Other bodies are not shown.
+- **Titles, paths and names can still say something private,** such as a person's name used as a path. Read a report before you share it.
+- When the owner protects Safari (`com.apple.mobilesafari`) or has taken control, nothing is read.

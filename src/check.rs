@@ -525,7 +525,7 @@ fn is_ref(id: &str) -> bool {
 }
 
 /// Characters that a reader cannot see, or that move the text around them.
-fn is_hidden(c: char) -> bool {
+pub(crate) fn is_hidden(c: char) -> bool {
     c.is_control()
         || matches!(
             c,
@@ -553,7 +553,7 @@ fn is_blank(name: &str) -> bool {
 
 /// JSON on one line, with hidden characters as `\u` escapes. They only occur
 /// inside strings, where an escape means the same.
-fn visible_json(value: &impl Serialize) -> String {
+pub(crate) fn visible_json(value: &impl Serialize) -> String {
     let json = serde_json::to_string(value).expect("plain data always becomes JSON");
     let mut out = String::with_capacity(json.len());
     for c in json.chars() {
