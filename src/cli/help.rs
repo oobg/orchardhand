@@ -222,7 +222,7 @@ pub const MORE: &[More] = &[
         group: "Touch and type",
         time: "a few seconds",
         notes: &[
-            "Makes a connection of its own, over the cable unless --host is given. Prefer `ohand key lock`.",
+            "The same as `ohand key lock` when an iPhone is saved. Without one it uses the cable.",
         ],
         examples: &["ohand lock"],
         ..NONE
