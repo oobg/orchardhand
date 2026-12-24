@@ -300,5 +300,12 @@ async fn the_server_takes_the_iphone_from_the_commands() {
     assert!(keeper::take_over(&folder.0).await.is_err());
 
     drop(claim);
-    assert!(keeper::claim(&folder.0).unwrap().is_some());
+    // A program that another test is starting can hold a copy of the lock for a
+    // moment.
+    let free = async {
+        while keeper::claim(&folder.0).unwrap().is_none() {
+            sleep(Duration::from_millis(10)).await;
+        }
+    };
+    timeout(Duration::from_secs(5), free).await.unwrap();
 }
