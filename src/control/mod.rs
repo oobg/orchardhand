@@ -438,7 +438,9 @@ pub enum Reason {
     #[error("the button went out, but the iPhone is still somewhere else")]
     NotMoved,
     /// For [`Go::Back`].
-    #[error("no earlier app has been seen in front; open one by its name")]
+    #[error(
+        "no earlier app has been seen in front; open the app by its name, or choose it in the app switcher (recents)"
+    )]
     NoEarlierApp,
     #[error("the owner paused control")]
     Halted,
