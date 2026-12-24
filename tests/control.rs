@@ -85,6 +85,7 @@ struct Phone {
     release_delay: Duration,
     /// Getting ready takes this long.
     arm_delay: Duration,
+    emoji_keyboard: bool,
     /// Tells when the screen changes, this long after a finger lifts.
     stream: Option<Arc<watch::Sender<Scene>>>,
     change_delay: Option<Duration>,
@@ -215,6 +216,10 @@ impl Phone {
 }
 
 impl Device for Line {
+    fn has_emoji_keyboard(&self) -> bool {
+        self.0.lock().unwrap().emoji_keyboard
+    }
+
     fn ask_front(&mut self) -> Asking {
         let (front, delay) = {
             let mut p = self.0.lock().unwrap();
@@ -398,6 +403,7 @@ fn phone() -> Shared {
         released_after: Vec::new(),
         release_delay: Duration::ZERO,
         arm_delay: Duration::ZERO,
+        emoji_keyboard: false,
         stream: Some(Arc::new(watch::Sender::new(STILL))),
         change_delay: None,
         broken: None,
@@ -2450,7 +2456,9 @@ async fn typing_stops_once_the_phone_no_longer_says_which_app_is_in_front() {
         let control = control.clone();
         async move { control.type_text(text).await }
     });
-    sleep(Duration::from_secs(2)).await;
+    while key_downs(&phone).len() < 20 {
+        sleep(Duration::from_millis(5)).await;
+    }
     at(&phone).front = Front::Hidden;
     let report = typing.await.unwrap();
     let expected = (Outcome::Unknown, Some(Reason::AppHidden));
@@ -4144,4 +4152,39 @@ async fn the_keyboard_stays_for_the_next_text_and_its_end_drops_old_pictures() {
         ..middle()
     };
     assert_eq!(control.tap(tap).await.outcome, Outcome::Sent);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_keyboard_goes_only_after_the_phone_has_written_everything() {
+    let phone = phone();
+    at(&phone).elements = field();
+    let watcher = phone.clone();
+    let released = tokio::spawn(async move {
+        while at(&watcher).released_after.is_empty() {
+            sleep(Duration::from_millis(5)).await;
+        }
+        Instant::now()
+    });
+    let report = start(&phone)
+        .type_text(typing(&"가나다라".repeat(10)))
+        .await;
+    assert_eq!(report.outcome, Outcome::Sent, "{:?}", report.reason);
+    let downs = key_downs(&phone);
+    let limits = Limits::default();
+    let needed = limits.key_lag * u32::try_from(downs.len()).unwrap() + limits.key_rest;
+    let took = released.await.unwrap() - downs[0];
+    assert!(took >= needed, "{took:?} of {needed:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn letters_do_not_go_to_the_emoji_keyboard() {
+    let phone = phone();
+    at(&phone).elements = field();
+    at(&phone).emoji_keyboard = true;
+    let control = start(&phone);
+    let report = control.type_text(typing("가")).await;
+    assert_eq!(report.outcome, Outcome::NotSent);
+    assert_eq!(report.reason, Some(Reason::KeyboardUnknown));
+    assert!(key_downs(&phone).is_empty());
+    assert!(!at(&phone).armed);
 }

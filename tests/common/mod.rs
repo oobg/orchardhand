@@ -191,6 +191,11 @@ impl Device for Fake {
         Ok(())
     }
 
+    async fn keys(&mut self, down: &[u8]) -> Result<(), Fault> {
+        self.at().keys += down.len();
+        Ok(())
+    }
+
     async fn button(&mut self, button: Button, down: bool) -> Result<(), Fault> {
         let mut phone = self.at();
         phone.buttons.push((button, down));

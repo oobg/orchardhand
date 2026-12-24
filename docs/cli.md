@@ -64,6 +64,10 @@ needs `--keyboard korean` or `--keyboard english`, the one that is on the screen
 as text yet. By naming it you also say that the field is not a password. `type -` reads the text from standard input,
 which keeps it out of your shell history.
 
+Letters go out faster than the iPhone writes them, so `type` waits until it has caught up. That takes about 35 ms for each
+key press, and most Korean syllables need two or three. Each change between Korean and English adds about 3 seconds. While
+the emoji keyboard is open, `type` sends nothing and ends with `screen_unreadable`. Close that keyboard first.
+
 ## Fast taps
 
 `ohand tap` comes back once the screen changed, or after about a second without a change. It says which. When the

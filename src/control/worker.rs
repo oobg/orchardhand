@@ -214,6 +214,8 @@ pub(super) struct Worker<C: Connect> {
     armed_at: Option<Instant>,
     /// A keyboard of ours may be connected, and then the one on screen is hidden.
     has_keyboard: bool,
+    /// The phone may be busy with the last keys until then.
+    keys_until: Option<Instant>,
     /// The owner had the iPhone since the last request.
     handed_over: bool,
     /// When the connection stopped answering.
@@ -302,6 +304,7 @@ impl<C: Connect> Worker<C> {
             last_call: now,
             armed_at: None,
             has_keyboard: false,
+            keys_until: None,
             handed_over: false,
             quiet_since: None,
             readings: 0,
@@ -538,6 +541,16 @@ impl<C: Connect> Worker<C> {
 
     /// False when it took too long, so that something may still be open.
     async fn release(&mut self) -> bool {
+        // Letters come out apart when the keyboard goes away while the phone is
+        // still writing them.
+        if self.has_keyboard
+            && let Some(until) = self.keys_until.take()
+        {
+            tokio::select! {
+                () = sleep(until.saturating_duration_since(Instant::now())) => {}
+                () = closed(self.closing.clone()) => {}
+            }
+        }
         self.unplugged();
         rest(&mut self.armed_at, &mut self.device, self.limits.call).await
     }
@@ -2015,7 +2028,7 @@ impl<C: Connect> Worker<C> {
                 (plan.strokes, plan.layout)
             }
         };
-        let time = typing::time_for(&typing::frames(&strokes, &self.limits));
+        let time = typing::Schedule::of(&strokes, &self.limits).time();
         let left = self.deadline.saturating_duration_since(Instant::now());
         if time * 2 > self.limits.action || time > left {
             return Err(Reason::Invalid(
@@ -2023,6 +2036,11 @@ impl<C: Connect> Worker<C> {
             ));
         }
         let mut known = Some(self.arm_keys(&expect).await?);
+        let has_emoji = self.device.as_ref().is_some_and(Device::has_emoji_keyboard);
+        if has_emoji && request.method == Method::Keys && layout.is_some() {
+            self.release().await;
+            return Err(Reason::KeyboardUnknown);
+        }
 
         if request.clear && before.as_deref() != Some("") {
             let clearing = [Stroke::SELECT_ALL, Stroke::BACKSPACE];

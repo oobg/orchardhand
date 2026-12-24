@@ -12,7 +12,10 @@ use std::{
     borrow::Cow,
     net::{IpAddr, Ipv4Addr, UdpSocket},
     path::PathBuf,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -63,8 +66,11 @@ const DEVICE_INFO_CHANNEL: i32 = 1;
 const HOME_SCREEN: &str = "SpringBoard";
 /// Seen on a phone as in front whatever the owner was looking at.
 const SYSTEM_SCREENS: [&str; 2] = ["AccessibilityUIServer", "InputUI"];
+const WIDGETS: &str = "com.apple.chrono.WidgetRenderer";
+/// Part of the emoji keyboard, seen as in front while that is on screen.
+const EMOJI_KEYBOARD: &str = "StickerPickerService";
 /// iOS needs a moment to notice a keyboard that was just plugged in.
-const KEYBOARD_READY: Duration = Duration::from_millis(1500);
+const KEYBOARD_READY: Duration = Duration::from_millis(300);
 /// Without video for this long, the stream that input depends on may have ended.
 const STREAM_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -184,6 +190,7 @@ pub struct IPhone {
     buttons: Option<IndigoHidClient<Socket>>,
     keyboard: Option<Keyboard>,
     stream: Option<LiveStream>,
+    has_emoji_keyboard: Arc<AtomicBool>,
 }
 
 /// A keyboard that iOS believes is plugged in. Keys sent without one ignore the
@@ -230,8 +237,10 @@ impl IPhone {
             system_screens,
             processes: None,
             settings: None,
+            has_emoji_keyboard: Arc::default(),
         };
         Self {
+            has_emoji_keyboard: questions.has_emoji_keyboard.clone(),
             adapter,
             rsd,
             questions: Arc::new(Mutex::new(questions)),
@@ -477,6 +486,8 @@ struct Questions {
     system_screens: Vec<String>,
     processes: Option<RemoteServerClient<Socket>>,
     settings: Option<LockdownClient>,
+    /// As of the last answer.
+    has_emoji_keyboard: Arc<AtomicBool>,
 }
 
 impl Questions {
@@ -503,6 +514,9 @@ impl Questions {
         let Some(list) = list else {
             return Ok(front_without_list(locked));
         };
+        let has_emoji = processes_in_front(&list)
+            .is_some_and(|shown| shown.iter().any(|p| p.name == EMOJI_KEYBOARD));
+        self.has_emoji_keyboard.store(has_emoji, Ordering::Relaxed);
         Ok(front_of(&list, locked, &self.system_screens))
     }
 
@@ -572,6 +586,10 @@ impl Device for IPhone {
     fn ask_front(&mut self) -> Asking {
         let questions = self.questions.clone();
         Box::pin(async move { questions.lock().await.front().await })
+    }
+
+    fn has_emoji_keyboard(&self) -> bool {
+        self.has_emoji_keyboard.load(Ordering::Relaxed)
     }
 
     /// Not possible yet: no service we may build on returns the screen as text.
@@ -790,7 +808,12 @@ fn front_of(list: &[Dictionary], locked: Option<bool>, system_screens: &[String]
     if in_front.len() == all {
         return Front::Unclear("the Home Screen is not running".into());
     }
-    in_front.retain(|p| !system_screens.contains(&p.name));
+    in_front.retain(|p| {
+        let draws_widgets = |id: &String| id.starts_with(WIDGETS);
+        !system_screens.contains(&p.name)
+            && p.name != EMOJI_KEYBOARD
+            && !p.bundle_id.as_ref().is_some_and(draws_widgets)
+    });
     let is_page = |p: &Dictionary| is_in_front(p) == Some(true) && shows_web_pages(p);
     match in_front.as_slice() {
         // Some app shows that page, and the iPhone did not say which.
@@ -907,6 +930,21 @@ mod tests {
         assert_eq!(front(&home(), Some(false)), Front::Home);
         let calculator = with("Calculator", app);
         assert_eq!(front(&calculator, Some(false)), Front::App(app.into()));
+        // What a phone answered with a widget on its Home Screen, and with the
+        // emoji keyboard open.
+        for (name, id) in [
+            (
+                "WidgetRenderer_Default",
+                "com.apple.chrono.WidgetRenderer-Default",
+            ),
+            (EMOJI_KEYBOARD, ""),
+        ] {
+            let with_it =
+                |list: Vec<Dictionary>| [list, vec![process(name, id, Some(true))]].concat();
+            assert_eq!(front(&with_it(home()), Some(false)), Front::Home);
+            let over = with_it(calculator.clone());
+            assert_eq!(front(&over, Some(false)), Front::App(app.into()));
+        }
         // What a phone answered while locked.
         assert_eq!(front(&home(), Some(true)), Front::Locked);
         assert_eq!(front(&calculator, Some(true)), Front::Locked);

@@ -15,66 +15,85 @@ pub(super) struct Frame {
     down: Vec<u8>,
 }
 
-/// What goes to the phone for these strokes. It ends with nothing down.
-pub(super) fn frames(strokes: &[Stroke], limits: &Limits) -> Vec<Frame> {
-    let mut frames = Vec::new();
-    let mut wait = Duration::ZERO;
-    // The key that is still down, if the next one may replace it.
-    let mut down = None;
-    let mut since_switch: Option<Duration> = None;
-    let mut push = |wait: Duration, down: Vec<u8>, since: &mut Option<Duration>| {
-        if let Some(since) = since {
-            *since += wait;
-        }
-        frames.push(Frame { wait, down });
-    };
-    for &s in strokes {
-        let gap = match s {
-            Stroke::SWITCH => limits.switch_gap,
-            Stroke::SPACE => limits.space_gap,
-            _ => Duration::ZERO,
-        };
-        let mut before = gap;
-        if s == Stroke::SPACE
-            && let Some(since) = since_switch
-        {
-            before = before.max(limits.switch_to_space.saturating_sub(since));
-        }
-        let is_apart = !before.is_zero() || !gap.is_zero() || s.modifier.is_some();
-        // The same key again, or a key that has to stand alone.
-        if down.is_some_and(|key| is_apart || key == s.key) {
-            push(wait, vec![], &mut since_switch);
-            wait = limits.key_gap;
-        }
-        wait = wait.max(before);
-        if let Some(modifier) = s.modifier {
-            push(wait, vec![modifier], &mut since_switch);
-            push(Duration::ZERO, vec![modifier, s.key], &mut since_switch);
-            push(limits.key_hold, vec![modifier], &mut since_switch);
-            push(Duration::ZERO, vec![], &mut since_switch);
-        } else {
-            push(wait, vec![s.key], &mut since_switch);
-            if !is_apart {
-                down = Some(s.key);
-                wait = limits.key_hold + limits.key_gap;
-                continue;
-            }
-            push(limits.key_hold, vec![], &mut since_switch);
-        }
-        if s == Stroke::SWITCH {
-            since_switch = Some(Duration::ZERO);
-        }
-        down = None;
-        wait = gap.max(limits.key_gap);
-    }
-    if down.is_some() {
-        push(limits.key_hold, vec![], &mut since_switch);
-    }
-    frames
+/// What goes to the phone for some strokes. It ends with nothing down.
+#[derive(Debug, Default)]
+pub(super) struct Schedule {
+    pub(super) frames: Vec<Frame>,
+    /// How long the phone may still be busy with keys it already has.
+    behind: Duration,
+    /// Since the last change of keyboard.
+    since_switch: Option<Duration>,
 }
 
-pub(super) fn time_for(frames: &[Frame]) -> Duration {
-    frames.iter().map(|f| f.wait).sum()
+impl Schedule {
+    pub(super) fn of(strokes: &[Stroke], limits: &Limits) -> Self {
+        let mut plan = Self::default();
+        let mut wait = Duration::ZERO;
+        // The key that is still down, if the next one may replace it.
+        let mut down = None;
+        for &s in strokes {
+            let gap = match s {
+                Stroke::SWITCH => limits.switch_gap,
+                Stroke::SPACE => limits.space_gap,
+                _ => Duration::ZERO,
+            };
+            let mut before = gap;
+            if s == Stroke::SPACE
+                && let Some(since) = plan.since_switch
+            {
+                before = before.max(limits.switch_to_space.saturating_sub(since));
+            }
+            let is_apart = !before.is_zero() || s.modifier.is_some();
+            // The same key again, or a key that has to stand alone.
+            if down.is_some_and(|key| is_apart || key == s.key) {
+                plan.push(wait, vec![]);
+                wait = limits.key_gap;
+            }
+            if s == Stroke::SWITCH {
+                // Letters that the phone has not written yet would change too.
+                before += plan.behind;
+            }
+            wait = wait.max(before);
+            if let Some(modifier) = s.modifier {
+                plan.push(wait, vec![modifier]);
+                plan.push(Duration::ZERO, vec![modifier, s.key]);
+                plan.behind += limits.key_lag;
+                plan.push(limits.key_hold, vec![modifier]);
+                plan.push(Duration::ZERO, vec![]);
+            } else {
+                plan.push(wait, vec![s.key]);
+                plan.behind += limits.key_lag;
+                if !is_apart {
+                    down = Some(s.key);
+                    wait = limits.key_hold + limits.key_gap;
+                    continue;
+                }
+                plan.push(limits.key_hold, vec![]);
+            }
+            if s == Stroke::SWITCH {
+                plan.since_switch = Some(Duration::ZERO);
+            }
+            down = None;
+            wait = gap.max(limits.key_gap);
+        }
+        if down.is_some() {
+            plan.push(limits.key_hold, vec![]);
+        }
+        plan
+    }
+
+    fn push(&mut self, wait: Duration, down: Vec<u8>) {
+        self.behind = self.behind.saturating_sub(wait);
+        if let Some(since) = &mut self.since_switch {
+            *since += wait;
+        }
+        self.frames.push(Frame { wait, down });
+    }
+
+    /// Until the phone has written everything.
+    pub(super) fn time(&self) -> Duration {
+        self.frames.iter().map(|f| f.wait).sum::<Duration>() + self.behind
+    }
 }
 
 impl<C: Connect> Worker<C> {
@@ -138,11 +157,14 @@ impl<C: Connect> Worker<C> {
                 asked
             }
         };
-        let frames = frames(strokes, &self.limits);
+        let plan = Schedule::of(strokes, &self.limits);
         let mut down = Vec::new();
-        let result = self.send_keys(expect, &frames, known, &mut down).await;
+        let result = self.send_keys(expect, &plan.frames, known, &mut down).await;
+        self.keys_until = Some(Instant::now() + plan.behind + self.limits.key_rest);
         if down.is_empty() {
-            return result;
+            result?;
+            // Whatever comes next must not overtake the letters.
+            return self.hold(plan.behind).await;
         }
         let released = self.let_go(|i| Event::Key(down[i]), down.len()).await;
         result.and(released)
@@ -207,7 +229,7 @@ mod tests {
     };
 
     fn sent(strokes: &[Stroke], limits: &Limits) -> Vec<Vec<u8>> {
-        let frames = frames(strokes, limits).into_iter();
+        let frames = Schedule::of(strokes, limits).frames.into_iter();
         frames.map(|f| f.down).collect()
     }
 
@@ -249,10 +271,24 @@ mod tests {
         );
         // Soon after a change of keyboard, it still waits.
         let changed = [Stroke::SWITCH, A, Stroke::SPACE];
-        let frames = frames(&changed, &limits);
+        let frames = Schedule::of(&changed, &limits).frames;
         let at = frames.iter().position(|f| f.down == [space]).unwrap();
         let switched = frames.iter().position(|f| f.down.is_empty()).unwrap();
-        let waited = time_for(&frames[switched + 1..=at]);
+        let waited: Duration = frames[switched + 1..=at].iter().map(|f| f.wait).sum();
         assert!(waited >= limits.switch_to_space, "{waited:?}");
+    }
+
+    #[test]
+    fn a_change_of_keyboard_waits_until_the_phone_wrote_what_came_before() {
+        let limits = Limits::default();
+        let mut strokes = [A, B].repeat(20);
+        strokes.extend([Stroke::SWITCH, A]);
+        let plan = Schedule::of(&strokes, &limits);
+        let control = Stroke::SWITCH.modifier.unwrap();
+        let at = plan.frames.iter().position(|f| f.down == [control]);
+        let until: Duration = plan.frames[..=at.unwrap()].iter().map(|f| f.wait).sum();
+        assert!(until >= limits.key_lag * 40, "{until:?}");
+        // And the whole takes at least as long as the phone needs for it.
+        assert!(plan.time() >= limits.key_lag * 42);
     }
 }

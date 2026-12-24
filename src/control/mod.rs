@@ -151,6 +151,11 @@ pub trait Device: Send + 'static {
     fn changes(&mut self) -> Option<Changes>;
     fn touch(&mut self, touch: Touch) -> impl Future<Output = Result<(), Fault>> + Send;
     fn key(&mut self, usage: u8, down: bool) -> impl Future<Output = Result<(), Fault>> + Send;
+    /// The emoji keyboard was open at the last answer about the app in front. Keys
+    /// then write Latin letters, whatever the keyboard was before.
+    fn has_emoji_keyboard(&self) -> bool {
+        false
+    }
     /// Hold down exactly these keys, and let go of all others in the same moment.
     fn keys(&mut self, down: &[u8]) -> impl Future<Output = Result<(), Fault>> + Send;
     fn button(
@@ -234,6 +239,11 @@ pub struct Limits {
     pub key_hold: Duration,
     pub button_hold: Duration,
     pub key_gap: Duration,
+    /// The phone writes letters slower than they are sent, at most this long for
+    /// each key.
+    pub key_lag: Duration,
+    /// From the last letter until the keyboard may go away.
+    pub key_rest: Duration,
     /// Around spaces.
     pub space_gap: Duration,
     /// Around a change of keyboard.
@@ -273,13 +283,15 @@ impl Default for Limits {
             tap_hold: ms(50),
             tap_gap: ms(150),
             quick_taps: 3,
-            key_hold: ms(30),
+            key_hold: ms(5),
             button_hold: ms(200),
-            key_gap: ms(40),
-            space_gap: ms(120),
+            key_gap: ms(10),
+            key_lag: ms(35),
+            key_rest: ms(500),
+            space_gap: ms(25),
             switch_gap: ms(400),
             switch_to_space: ms(2500),
-            recheck: ms(500),
+            recheck: ms(100),
         }
     }
 }
