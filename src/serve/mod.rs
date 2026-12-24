@@ -145,6 +145,8 @@ pub async fn run<C: Connect>(
     };
     let store = options.store;
     let _serving = handover::serve(&store)?;
+    // At once, so that nobody is invited to the address of the last server.
+    invite::note(&store, &sites, trust)?;
     let limits = Limits {
         batch: LONGEST_BATCH,
         ..Limits::default()
@@ -159,7 +161,6 @@ pub async fn run<C: Connect>(
 
     // Their pages ended with the last server.
     store.update(state::State::forget_asking)?;
-    invite::note(&store, &sites, trust)?;
     println!("Serving MCP on Tailscale only: {}", sites[0].resource());
     if trust == Trust::Own {
         let public = certificate::public(&store)?;

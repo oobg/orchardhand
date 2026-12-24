@@ -65,8 +65,11 @@ async fn an_invitation_lets_one_agent_in_without_an_approval() {
     assert!(entry("Cloud", "invitation", "used_again"));
     for file in std::fs::read_dir(server.store.dir()).unwrap() {
         let file = file.unwrap().path();
-        let text = String::from_utf8_lossy(&std::fs::read(&file).unwrap()).into_owned();
-        assert!(!text.contains(&code), "{}", file.display());
+        // On Windows, nobody can read the locks while they are held.
+        if file.extension().is_none_or(|end| end != "lock") {
+            let text = String::from_utf8_lossy(&std::fs::read(&file).unwrap()).into_owned();
+            assert!(!text.contains(&code), "{}", file.display());
+        }
     }
 }
 
