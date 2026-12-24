@@ -5,6 +5,7 @@
 //! agent (login, protected apps, who has control) belongs in [`serve`].
 
 pub mod check;
+pub mod cli;
 pub mod control;
 pub mod developer_image;
 pub mod fake;

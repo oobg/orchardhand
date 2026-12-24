@@ -493,9 +493,15 @@ pub(super) struct Switch {
     takes: Arc<AtomicU64>,
     /// What the desk said after each take.
     let_go: Arc<Mutex<Vec<(u64, bool)>>>,
+    /// The owner takes control when that many more apps were checked.
+    take_after: Arc<AtomicU64>,
 }
 
 impl Switch {
+    pub(super) fn take_after(&self, checks: u64) {
+        self.take_after.store(checks, Ordering::SeqCst);
+    }
+
     pub(super) fn take(&self) {
         self.taken.store(true, Ordering::SeqCst);
         self.takes.fetch_add(1, Ordering::SeqCst);
@@ -528,6 +534,10 @@ impl Access for Switch {
     }
 
     fn is_protected(&self, _: &str) -> std::result::Result<bool, String> {
+        let left = self.take_after.load(Ordering::SeqCst);
+        if left > 0 && self.take_after.fetch_sub(1, Ordering::SeqCst) == 1 {
+            self.take();
+        }
         Ok(false)
     }
 

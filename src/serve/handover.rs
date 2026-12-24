@@ -11,6 +11,7 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
 use super::{private, state::Store};
 use crate::phone::{Error, Result};
@@ -25,6 +26,19 @@ struct Answer {
     /// The latest take that this is about.
     take: u64,
     released: bool,
+    /// Random, so that no two answers are the same. The count alone is not
+    /// enough: it starts over when the owner deletes a damaged state.
+    id: Uuid,
+}
+
+/// The owner has taken control. [`wait`] says what became of it.
+pub struct Take {
+    /// How often that has happened.
+    pub count: u64,
+    /// Agents had control until now.
+    pub is_new: bool,
+    /// The answer that was there before.
+    earlier: Option<Uuid>,
 }
 
 /// What became of the input that was running.
@@ -51,7 +65,10 @@ pub fn serve(store: &Store) -> Result<fs::File> {
     // `ohand take` holds the lock for a moment when it looks.
     for _ in 0..20 {
         match file.try_lock() {
-            Ok(()) => return Ok(file),
+            Ok(()) => {
+                forget(store)?;
+                return Ok(file);
+            }
             Err(fs::TryLockError::WouldBlock) => sleep(POLL),
             Err(fs::TryLockError::Error(e)) => return Err(failed(e)),
         }
@@ -59,6 +76,17 @@ pub fn serve(store: &Store) -> Result<fs::File> {
     Err(Error::Invalid(
         "not started: another `ohand serve` runs with the same settings folder".into(),
     ))
+}
+
+/// The answers of an earlier server are worth nothing.
+fn forget(store: &Store) -> Result<()> {
+    let _lock = store.lock(true)?;
+    match fs::remove_file(store.dir().join(FILE)) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(Error::Invalid(format!(
+            "not started: cannot delete {FILE}: {e}"
+        ))),
+        _ => Ok(()),
+    }
 }
 
 fn open(store: &Store) -> io::Result<fs::File> {
@@ -83,6 +111,11 @@ fn is_used_by_commands(store: &Store) -> bool {
 }
 
 pub fn answer(store: &Store, take: u64, released: bool) {
+    let answer = Answer {
+        take,
+        released,
+        id: Uuid::new_v4(),
+    };
     let save = || {
         let _lock = store.lock(true).map_err(io::Error::other)?;
         let new = store.dir().join("handover.new");
@@ -91,7 +124,7 @@ pub fn answer(store: &Store, take: u64, released: bool) {
             .create(true)
             .truncate(true)
             .open(&new)?;
-        file.write_all(&serde_json::to_vec(&Answer { take, released })?)?;
+        file.write_all(&serde_json::to_vec(&answer)?)?;
         drop(file);
         fs::rename(new, store.dir().join(FILE))
     };
@@ -100,16 +133,28 @@ pub fn answer(store: &Store, take: u64, released: bool) {
     }
 }
 
+fn read(store: &Store) -> Option<Answer> {
+    let _lock = store.lock(false).ok()?;
+    let data = fs::read(store.dir().join(FILE)).ok()?;
+    serde_json::from_slice(&data).ok()
+}
+
+pub fn take(store: &Store) -> Result<Take> {
+    let earlier = read(store).map(|answer| answer.id);
+    let (count, is_new) = store.update(|s| s.take())?;
+    Ok(Take {
+        count,
+        is_new,
+        earlier,
+    })
+}
+
 /// Waits until the server has stopped everything from before this take.
-pub fn wait(store: &Store, take: u64, longest: Duration) -> LetGo {
+pub fn wait(store: &Store, take: &Take, longest: Duration) -> LetGo {
     let begin = Instant::now();
     loop {
-        let answer = store.lock(false).ok().and_then(|_lock| {
-            let data = fs::read(store.dir().join(FILE)).ok()?;
-            serde_json::from_slice::<Answer>(&data).ok()
-        });
-        match answer {
-            Some(answer) if answer.take >= take => {
+        match read(store) {
+            Some(answer) if answer.take >= take.count && Some(answer.id) != take.earlier => {
                 return if answer.released {
                     LetGo::Released
                 } else {
