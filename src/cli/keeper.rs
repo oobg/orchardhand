@@ -53,6 +53,9 @@ pub const IDLE: Duration = Duration::from_secs(30 * 60);
 /// The same without a connection. The next command then tries again at once.
 const IDLE_OFFLINE: Duration = Duration::from_secs(60);
 const STARTING: Duration = Duration::from_secs(10);
+/// Longer than the background process takes to say that the iPhone is silent: the
+/// wait for its turn, the question itself and the battery.
+const DESCRIBING: Duration = Duration::from_secs(25);
 /// From taking the lock to listening.
 const ANSWERING: Duration = Duration::from_secs(1);
 const STOPPING: Duration = Duration::from_secs(15);
@@ -696,7 +699,7 @@ pub async fn describe(dir: &Path) -> Option<Found> {
         wire::send(&mut keeper, &ToKeeper::Describe, &[]).await?;
         wire::receive(&mut keeper).await
     };
-    match timeout(STARTING, asked).await {
+    match timeout(DESCRIBING, asked).await {
         Ok(Ok((FromKeeper::Described(found), _))) => Some(found),
         _ => Some(Found::busy()),
     }
@@ -716,7 +719,7 @@ pub async fn check(dir: &Path, address: &Address) -> Result<Option<Found>> {
         wire::send(&mut keeper, &message, &[]).await?;
         wire::receive(&mut keeper).await
     };
-    match timeout(STARTING, asked).await {
+    match timeout(DESCRIBING, asked).await {
         Ok(Ok((FromKeeper::Described(found), _))) => Ok(Some(found)),
         Ok(Ok((FromKeeper::OtherIphone, _))) => Err(other_iphone()),
         Err(_) => Ok(Some(Found::busy())),

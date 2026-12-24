@@ -16,7 +16,8 @@ Last failure: 2 hours ago. The iPhone did not answer in time. It may be asleep, 
 What nobody could tell is `unknown`, and `null` in JSON. The answer does not wait for less important facts: the battery
 and the way get 0.15 seconds after the rest is there, and then stay unknown.
 
-An iPhone that does not say within 3 seconds what is in front counts as `no_answer`, even with a connection.
+An iPhone that does not say within 10 seconds what is in front counts as `no_answer`, even with a connection. The wait for
+other requests does not count: while a command or batch is running, the answer is `connected` with `in_use`.
 
 When there is no connection or no answer, the exit code is 1 and the text goes to standard error. `--json` always prints one object
 to standard output.

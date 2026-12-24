@@ -156,6 +156,55 @@ async fn says_why_and_remembers_it() {
     assert_eq!(now["last_failure"]["code"], "unknown");
 }
 
+/// The wait for a request that runs is no silence of the iPhone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_long_batch_is_in_use_and_not_silent() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let _keeping = keep(&folder, &phone, LONG).await;
+    let steps = folder.0.join("steps.txt");
+    std::fs::write(&steps, "home\nwait 10\nwait 10\nwait 10\n").unwrap();
+    let mut batch = ohand(&folder)
+        .arg("run")
+        .arg(&steps)
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    while phone.at().buttons.is_empty() {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let began = Instant::now();
+    // Also later than an iPhone may take to answer.
+    for after in [0, 12] {
+        tokio::time::sleep(Duration::from_secs(after)).await;
+        let asked = Instant::now();
+        let now = as_json(&folder).await;
+        assert!(asked.elapsed() < Duration::from_secs(5));
+        assert_eq!(
+            (&now["connected"], &now["reason"]["code"]),
+            (&Value::Bool(true), &"in_use".into())
+        );
+    }
+    assert!(began.elapsed() < Duration::from_secs(28));
+    assert!(batch.try_wait().unwrap().is_none(), "it still runs");
+    assert_eq!(LastFailure::load(&folder.0), None);
+    batch.kill().unwrap();
+    batch.wait().unwrap();
+}
+
+/// As through a relay.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slow_answer_is_an_answer() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let _keeping = keep(&folder, &phone, LONG).await;
+    phone.at().front_time = Duration::from_secs(5);
+    let now = as_json(&folder).await;
+    assert_eq!(
+        (&now["connected"], &now["locked"]),
+        (&true.into(), &false.into())
+    );
+    assert_eq!(now["reason"], Value::Null);
+}
+
 /// A connection alone is not enough.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]

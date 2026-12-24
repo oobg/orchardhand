@@ -1276,9 +1276,10 @@ impl Control {
     }
 
     /// What is in front, and the battery, which was asked for at the same time. The
-    /// caller decides how long to wait for it.
-    pub async fn front_and_power(&self) -> Result<(Front, Powering), Reason> {
-        self.ask(Ask::FrontAndPower)
+    /// caller decides how long to wait for it. [`Reason::Waited`] when other requests
+    /// take longer than `turn`, which says nothing about the iPhone.
+    pub async fn front_and_power(&self, turn: Duration) -> Result<(Front, Powering), Reason> {
+        self.ask_within(turn, Ask::FrontAndPower)
             .await
             .unwrap_or_else(|(_, e)| Err(e))
     }
@@ -1442,6 +1443,15 @@ impl Control {
         &self,
         make: impl FnOnce(oneshot::Sender<T>) -> Ask,
     ) -> Result<T, (bool, Reason)> {
+        self.ask_within(self.queue, make).await
+    }
+
+    /// `queue` is how long it may wait for its turn.
+    async fn ask_within<T>(
+        &self,
+        queue: Duration,
+        make: impl FnOnce(oneshot::Sender<T>) -> Ask,
+    ) -> Result<T, (bool, Reason)> {
         let turn = Arc::new(Turn::new(self.stops.clone()));
         let _leave = Leave(turn.clone());
         let (tx, mut rx) = oneshot::channel();
@@ -1455,7 +1465,7 @@ impl Control {
         })?;
         let answer = tokio::select! {
             answer = &mut rx => answer,
-            () = tokio::time::sleep(self.queue) => {
+            () = tokio::time::sleep(queue) => {
                 if turn.change(Turn::LEFT) {
                     return Err((false, match self.link() {
                         Link::Up | Link::Quiet => Reason::Waited,

@@ -35,6 +35,9 @@ use crate::{
 /// How often a running input looks whether the owner took control.
 const WATCH: Duration = Duration::from_millis(100);
 const POLL: Duration = Duration::from_millis(20);
+/// How long `ohand status` waits for its turn, for example until a request that was
+/// given up has ended. After that the iPhone is in use, and not silent.
+const TURN: Duration = Duration::from_secs(10);
 const CONNECTING: Duration = Duration::from_secs(45);
 const SOON: Duration = Duration::from_secs(5);
 const SWITCHER: &str = "the app switcher may be open; open an app first, and another one if that is not enough. \
@@ -167,7 +170,12 @@ impl Session {
         let mut found = Found::new("saved", "tailscale");
         match self.control.link() {
             Link::Up | Link::Quiet => {
-                let asked = status::answered(self.control.front_and_power()).await;
+                // From its turn on, the control module limits the answer.
+                let asked = self.control.front_and_power(TURN).await;
+                if matches!(asked, Err(Reason::Waited | Reason::Busy)) {
+                    return Found::busy();
+                }
+                let asked = status::answered(asked);
                 found.connected = asked.is_ok();
                 // There is no connection before the image is mounted.
                 found.developer_image = Some(true);

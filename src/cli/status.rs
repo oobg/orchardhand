@@ -22,9 +22,10 @@ use crate::{
 /// later stays unknown this time.
 const GRACE: Duration = Duration::from_millis(150);
 
-/// For the question what is in front. An iPhone that does not even answer this
-/// cannot be controlled.
-const LOOK: Duration = Duration::from_secs(3);
+/// For the question what is in front, without any wait for other requests. An iPhone
+/// that does not even answer this cannot be controlled. The usual answer takes one or
+/// two seconds, and more through a relay.
+const LOOK: Duration = Duration::from_secs(10);
 
 /// `None` means that nobody could tell.
 #[derive(Debug, Default, Serialize)]
@@ -87,16 +88,13 @@ impl Health {
 
 /// What came of the question what is in front. `Err` when the iPhone is silent or
 /// gone, which a connection alone does not show.
-pub async fn answered<T>(
-    front: impl Future<Output = Result<T, Reason>>,
-) -> Result<Option<T>, String> {
-    match timeout(LOOK, front).await {
-        Ok(Ok(front)) => Ok(Some(front)),
-        Ok(Err(Reason::Phone(fault @ (Fault::Slow | Fault::Lost(_))))) => Err(fault.to_string()),
-        Ok(Err(Reason::NotConnected(why))) => Err(why),
+pub fn answered<T>(front: Result<T, Reason>) -> Result<Option<T>, String> {
+    match front {
+        Ok(front) => Ok(Some(front)),
+        Err(Reason::Phone(fault @ (Fault::Slow | Fault::Lost(_)))) => Err(fault.to_string()),
+        Err(Reason::NotConnected(why)) => Err(why),
         // It answered, only not that.
-        Ok(Err(_)) => Ok(None),
-        Err(_) => Err(Fault::Slow.to_string()),
+        Err(_) => Ok(None),
     }
 }
 
@@ -105,8 +103,9 @@ pub async fn look(native: Native) -> Result<Health, Error> {
     let mut iphone = IPhone::over(native);
     let power = iphone.ask_power();
     let asked = iphone.ask_front();
-    let front = answered(async { asked.await.map_err(Reason::Phone) }).await;
-    Ok(Health::from(front.map_err(Error::Connect)?, power).await)
+    let front = timeout(LOOK, asked).await.unwrap_or(Err(Fault::Slow));
+    let front = answered(front.map_err(Reason::Phone)).map_err(Error::Connect)?;
+    Ok(Health::from(front, power).await)
 }
 
 impl Status {
