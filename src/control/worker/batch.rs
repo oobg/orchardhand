@@ -1,7 +1,9 @@
 //! Runs the steps of a [`Batch`] with the same rules as single requests.
 
 use super::*;
-use crate::control::{Batch, BatchReport, Condition, Gate, Next, Step, Stopped, event::Evidence};
+use crate::control::{
+    Batch, BatchReport, Condition, Gate, Go, Next, Step, Stopped, event::Evidence,
+};
 
 /// What earlier steps leave for later ones.
 pub(super) struct Run {
@@ -172,9 +174,6 @@ impl<C: Connect> Worker<C> {
 
     /// Find what can never work before anything is sent.
     fn check_steps(&self, steps: &[Step]) -> Result<(), (usize, Reason)> {
-        if self.look_after.is_some() {
-            return Err((0, Reason::LookFirst));
-        }
         if steps.is_empty() || steps.len() > self.limits.batch_steps {
             let most = self.limits.batch_steps;
             let why = format!("a batch has between 1 and {most} steps");
@@ -182,11 +181,17 @@ impl<C: Connect> Worker<C> {
         }
         let mut sent = false;
         for (i, step) in steps.iter().enumerate() {
+            // A look during the batch does not count, because the caller has not
+            // seen it. Leaving an app needs none.
+            let is_harmless = match step {
+                Step::Open(app) => !app.restarts(),
+                step => matches!(step, Step::Go(_)) || !step.is_input(),
+            };
+            if self.look_after.is_some() && !is_harmless {
+                return Err((i, Reason::LookFirst));
+            }
             self.check_step(step, sent).map_err(|reason| (i, reason))?;
-            sent |= matches!(
-                step,
-                Step::Tap { .. } | Step::Type { .. } | Step::Scroll { .. } | Step::Open(_)
-            );
+            sent |= step.is_input();
         }
         Ok(())
     }
@@ -227,6 +232,7 @@ impl<C: Connect> Worker<C> {
                 until, max_steps, ..
             } => check_scroll(until.as_ref(), *max_steps),
             Step::Open(app) => self.allowed(&Front::App(app.app.clone())),
+            Step::Go(_) => Ok(()),
             Step::Wait(condition, time) => {
                 check_time(*time)?;
                 self.check_condition(condition)
@@ -272,6 +278,7 @@ impl<C: Connect> Worker<C> {
             Step::Wait(Condition::Front(wanted), _) | Step::Check(Condition::Front(wanted)) => {
                 Some(wanted.clone())
             }
+            Step::Go(Go::Home) => Some(Expect::Home),
             _ => run.expect.clone(),
         };
         let mut answer = gate.before(Next {
@@ -339,16 +346,23 @@ impl<C: Connect> Worker<C> {
                 self.scroll(scroll, after).await
             }
             Step::Open(app) => {
-                // Without an earlier step, any app may be in front, but not the
-                // lock screen.
+                // Any app may be in front, but not the lock screen.
                 let fallback = Expect::App(app.app.clone());
-                let expect = run.expect.clone().filter(|_| run.sent);
-                self.still_in(expect.as_ref(), &fallback).await?;
                 let report = self.open(app).await?;
                 run.expect = Some(match &report.front {
                     Some(Front::App(opened)) => Expect::App(opened.clone()),
                     _ => fallback,
                 });
+                Ok(report)
+            }
+            Step::Go(go) => {
+                let report = self.go(go).await?;
+                run.expect = match (go, &report.front) {
+                    (Go::Home, _) => Some(Expect::Home),
+                    (Go::Back, Some(Front::App(app))) => Some(Expect::App(app.clone())),
+                    (Go::Back, Some(Front::Home)) => Some(Expect::Home),
+                    _ => None,
+                };
                 Ok(report)
             }
             Step::Wait(condition, time) => self.wait_for(&condition, time, run).await,

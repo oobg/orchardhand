@@ -10,8 +10,8 @@ use std::{io::BufRead, net::IpAddr, time::Duration};
 
 use orchardhand::{
     control::{
-        Batch, Button, Connect, Control, Direction, Expect, Field, Key, KeyPress, Launch, Limits,
-        Method, Press, Scroll, Shot, ShotId, Step, Swipe, Tap, Target, Type, Wait,
+        Batch, Button, Connect, Control, Direction, Expect, Field, Go, Key, KeyPress, Launch,
+        Limits, Method, Press, Scroll, Shot, ShotId, Step, Swipe, Tap, Target, Type, Wait,
         iphone::Tailscale, keys::Layout,
     },
     phone::Point,
@@ -31,6 +31,8 @@ tap APP|home X Y [sent|seen] tap a point, in fractions of the screen; with the l
                              word, come back once it went out or the screen changed
 taps APP|home X,Y... [show]  tap points in one batch and tell if the screen changed;
                              with the last word, also capture it at the end
+twice APP|home X Y           tap a point twice
+go home|back|recents         leave the app in front, whichever it is
 scroll APP|home up|down      scroll one step
 swipe APP|home X,Y X,Y MS    drag a finger from one point to the other
 key APP|home NAME            return, backspace, tab, up, down, left, right, volume-up,
@@ -235,6 +237,28 @@ async fn run(control: &Control, words: &[&str], line: &str, last: &mut Seen) {
             };
             control.press_key(press).await
         }
+        ["twice", app, x, y] => {
+            let point = x.parse().ok().zip(y.parse().ok());
+            let Some(Ok(point)) = point.map(|(x, y)| Point::new(x, y)) else {
+                return println!("{HELP}");
+            };
+            let tap = Tap {
+                expect: expect(app),
+                seen,
+                target: Target::Point(point),
+                press: Press::Twice,
+                wait: Wait::Checked,
+            };
+            control.tap(tap).await
+        }
+        ["go", to @ ("home" | "back" | "recents")] => {
+            let go = match to {
+                "home" => Go::Home,
+                "back" => Go::Back,
+                _ => Go::Recents,
+            };
+            control.go(go).await
+        }
         ["scroll", app, way @ ("up" | "down")] => {
             let direction = if way == "up" {
                 Direction::Up
@@ -272,8 +296,13 @@ async fn run(control: &Control, words: &[&str], line: &str, last: &mut Seen) {
         _ => return println!("{HELP}"),
     };
     println!(
-        "{:?}, in front: {:?}, known from {:?}, checked by {:?}",
-        report.outcome, report.front, report.basis, report.checked
+        "{:?}, in front: {:?} (changed: {:?}), screen: {:?}, known from {:?}, checked by {:?}",
+        report.outcome,
+        report.front,
+        report.front_changed,
+        report.change,
+        report.basis,
+        report.checked
     );
     if let (Some(shot), Some((file, _))) = (report.capture, last.clone()) {
         save(shot, file, last);

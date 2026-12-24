@@ -17,7 +17,7 @@ use tokio::{
 
 use super::{
     Ask, Basis, Button, Candidate, Change, Changes, Connect, Device, Direction, Expect, Fault,
-    Field, Front, Halt, Input, Job, Key, KeyPress, Launch, Limits, Link, Look, Method, Outcome,
+    Field, Front, Go, Halt, Input, Job, Key, KeyPress, Launch, Limits, Link, Look, Method, Outcome,
     Press, Reason, Report, Scene, Scroll, Scrolled, Shot, ShotId, Swipe, Tap, Target, Ticket,
     Touch, Tracks, Turn, Type, Typed, Wait,
     event::{Evidence, State, Track},
@@ -54,6 +54,11 @@ const BEFORE_CAPTURE: Duration = Duration::from_secs(1);
 const SWIPE: (f64, f64) = (0.70, 0.35);
 const SWIPE_FRAMES: u32 = 24;
 const SWIPE_FRAME: Duration = Duration::from_millis(16);
+/// Without the Home Screen after this long, press Home once more.
+const HOME_AGAIN: Duration = Duration::from_millis(1200);
+/// Two short presses of the Home button open the app switcher.
+const DOUBLE_PRESS_HOLD: Duration = Duration::from_millis(80);
+const DOUBLE_PRESS_GAP: Duration = Duration::from_millis(120);
 const SWIPE_REST: Duration = Duration::from_millis(150);
 
 /// How closely to look at the screen after an input.
@@ -216,6 +221,9 @@ pub(super) struct Worker<C: Connect> {
 
     /// The last good answer about the app in front, and when it was asked for.
     front: Option<(Front, Instant)>,
+    /// The app last seen in front, and another one before it.
+    last_seen: Option<String>,
+    earlier: Option<String>,
     /// Set in the background when nobody knows if a tap arrived.
     doubt: Arc<AtomicBool>,
     /// The question from right after the last tap, and when it was asked.
@@ -276,6 +284,8 @@ impl<C: Connect> Worker<C> {
             track: None,
             tracks: Tracks::default(),
             front: None,
+            last_seen: None,
+            earlier: None,
             doubt: Arc::default(),
             checking: None,
             last_down: watch::Sender::new(None),
@@ -586,6 +596,10 @@ impl<C: Connect> Worker<C> {
                 let result = self.drag(swipe).await;
                 self.finish(result, tx);
             }
+            Ask::Go(go, tx) => {
+                let result = self.go(go).await;
+                self.finish(result, tx);
+            }
             Ask::Key(press, tx) => {
                 self.name(press.seen);
                 let result = self.press_key(press).await;
@@ -727,7 +741,7 @@ impl<C: Connect> Worker<C> {
         let asked = Instant::now();
         match ask!(self, self.limits.call, ask_front()) {
             Ok(front) => {
-                self.front = Some((front.clone(), asked));
+                self.saw(front.clone(), asked);
                 Ok(front)
             }
             Err(fault @ Fault::Lost(_)) => Err(Reason::Phone(fault)),
@@ -973,7 +987,7 @@ impl<C: Connect> Worker<C> {
                 Err(fault) => return Err(Reason::Phone(fault)),
             };
             self.judge(front, expect)?;
-            self.front = Some((expected_front(expect), asked));
+            self.saw(expected_front(expect), asked);
             if asked.elapsed() <= self.limits.fresh {
                 return self.still_wanted();
             }
@@ -1245,7 +1259,7 @@ impl<C: Connect> Worker<C> {
             other => other,
         };
         let front = front.map_err(Reason::Phone)?;
-        self.front = Some((front.clone(), asked));
+        self.saw(front.clone(), asked);
         Ok(front)
     }
 
@@ -1568,12 +1582,13 @@ impl<C: Connect> Worker<C> {
 
     async fn press_key(&mut self, press: KeyPress) -> Result<Report, Reason> {
         let stroke = match press.key {
-            Key::Button(button @ (Button::Home | Button::Lock)) => return self.leave(button).await,
+            Key::Button(Button::Home) => return self.leave(Leave::Home).await,
+            Key::Button(Button::Lock) => return self.leave(Leave::Lock).await,
             Key::Button(button) => {
                 let expect = self.expected(press.expect)?;
                 self.arm(&expect, Input::Buttons).await?;
                 self.check_front(&expect).await?;
-                self.push(button).await?;
+                self.push(button, self.limits.button_hold).await?;
                 return self.aftermath(&expect, None, After::Front).await;
             }
             Key::Return => Stroke::RETURN,
@@ -1599,56 +1614,157 @@ impl<C: Connect> Worker<C> {
             .await
     }
 
-    /// Home and Lock are for any app. On a locked phone they would wake it.
-    async fn leave(&mut self, button: Button) -> Result<Report, Reason> {
-        self.is_settled()?;
+    async fn go(&mut self, go: Go) -> Result<Report, Reason> {
+        match go {
+            Go::Home => self.leave(Leave::Home).await,
+            Go::Recents => self.leave(Leave::Recents).await,
+            Go::Back => self.back().await,
+        }
+    }
+
+    /// Opening the app needs no touch, so it cannot hit anything that covers it.
+    async fn back(&mut self) -> Result<Report, Reason> {
+        let app = match self.confirm().await? {
+            Front::App(_) => self.earlier.clone(),
+            _ => self.last_seen.clone(),
+        };
+        let app = app.ok_or(Reason::NoEarlierApp)?;
+        let app = Launch {
+            app,
+            ..Launch::default()
+        };
+        let mut report = self.open(app).await?;
+        report.front_changed = report.front.as_ref().and_then(|front| match front {
+            Front::Hidden | Front::Unclear(_) => None,
+            _ => Some(true),
+        });
+        Ok(report)
+    }
+
+    /// Press a button that leaves whatever is in front. On a locked phone, it
+    /// would wake it.
+    async fn leave(&mut self, how: Leave) -> Result<Report, Reason> {
+        // Doing it again does no harm, so nobody has to look first.
+        if !self.held.is_empty() {
+            return Err(Reason::StillDown);
+        }
         let not_locked = |front| match front {
             Front::Locked => Err(Reason::WrongApp {
                 expected: Expect::Home,
                 actual: Front::Locked,
             }),
-            _ => Ok(()),
+            front => Ok(front),
         };
-        if self.armed_at.is_none() {
+        // Getting ready shows on the phone, so do not do it for nothing.
+        let was_open = self.front.as_ref().is_some_and(|(front, asked)| {
+            *front != Front::Locked && asked.elapsed() <= self.limits.seen
+        });
+        if self.armed_at.is_none() && !was_open {
             not_locked(self.confirm().await?)?;
         }
         self.still_wanted()?;
         self.armed_at = Some(Instant::now());
         ask!(self, self.limits.open, arm(Input::Buttons)).map_err(Reason::Phone)?;
-        not_locked(self.confirm().await?)?;
-        self.still_wanted()?;
-        self.push(button).await?;
-        self.last_app = None;
-        let wanted = match button {
-            Button::Lock => Front::Locked,
-            _ => Front::Home,
-        };
-        let until = Instant::now() + self.limits.settle;
-        let front = loop {
-            let front = self.confirm().await?;
-            if front == wanted || front == Front::Hidden || Instant::now() >= until {
-                break front;
-            }
-            self.hold(POLL).await?;
-        };
-        if button == Button::Lock {
-            self.release().await;
+        let asked = Instant::now();
+        let before = not_locked(self.confirm().await?)?;
+        if asked.elapsed() > self.limits.fresh {
+            return Err(Reason::TooSlow);
         }
+        self.go_on()?;
+        let hold = self.limits.button_hold;
+        let front = match how {
+            Leave::Recents => return self.recents().await,
+            Leave::Home => {
+                self.push(Button::Home, hold).await?;
+                let front = self.arrive(&Front::Home, HOME_AGAIN).await?;
+                if front == before && front != Front::Home && front != Front::Hidden {
+                    // The first press only closed the app switcher.
+                    self.push(Button::Home, hold).await?;
+                    self.arrive(&Front::Home, self.limits.settle).await?
+                } else if matches!(front, Front::Home | Front::Hidden) {
+                    front
+                } else {
+                    self.arrive(&Front::Home, self.limits.settle).await?
+                }
+            }
+            Leave::Lock => {
+                self.push(Button::Lock, hold).await?;
+                let front = self.arrive(&Front::Locked, self.limits.settle).await?;
+                self.release().await;
+                front
+            }
+        };
+        self.last_app = None;
         let mut report = Report::new(Outcome::Sent, None);
-        if front == Front::Hidden {
+        if matches!(front, Front::Hidden | Front::Unclear(_)) {
             report.reason = Some(Reason::AppNotChecked);
         } else {
+            let wanted = if how == Leave::Lock {
+                Front::Locked
+            } else {
+                Front::Home
+            };
             report.front_changed = Some(front != wanted);
+            report.reason = (front != wanted).then_some(Reason::NotMoved);
         }
         report.front = Some(front);
         Ok(report)
     }
 
-    async fn push(&mut self, button: Button) -> Result<(), Reason> {
+    async fn recents(&mut self) -> Result<Report, Reason> {
+        let watched = self.watch();
+        self.push(Button::Home, DOUBLE_PRESS_HOLD).await?;
+        self.hold(DOUBLE_PRESS_GAP).await?;
+        self.push(Button::Home, DOUBLE_PRESS_HOLD).await?;
+        self.last_app = None;
+        let mut report = Report::new(Outcome::Sent, None);
+        report.change = self.changed_since(&watched).await;
+        report.checked = (report.change != Change::NotCompared).then_some(Basis::Stream);
+        report.front = Some(self.confirm().await?);
+        Ok(report)
+    }
+
+    /// Ask until this is in front, or for long enough.
+    async fn arrive(&mut self, wanted: &Front, wait: Duration) -> Result<Front, Reason> {
+        let until = Instant::now() + wait;
+        loop {
+            let front = self.confirm().await?;
+            if front == *wanted || front == Front::Hidden || Instant::now() >= until {
+                return Ok(front);
+            }
+            self.hold(POLL).await?;
+        }
+    }
+
+    /// Whether the screen changes soon after an input.
+    async fn changed_since(&mut self, watched: &Watched) -> Change {
+        let Some(mut changes) = watched.changes.clone().filter(|_| watched.is_clear) else {
+            return Change::NotCompared;
+        };
+        let first = watched.down + self.soonest();
+        let change = changes.wait_for(|scene| scene.changed.is_some_and(|at| at >= first));
+        match timeout(self.limits.change, change).await {
+            Ok(Ok(_)) => Change::Changed,
+            Ok(Err(_)) => Change::NotCompared,
+            Err(_) => Change::Same,
+        }
+    }
+
+    /// Remember what is in front, and the app before it.
+    fn saw(&mut self, front: Front, asked: Instant) {
+        if let Front::App(app) = &front
+            && self.last_seen.as_ref() != Some(app)
+        {
+            self.earlier = self.last_seen.replace(app.clone());
+        }
+        self.front = Some((front, asked));
+    }
+
+    async fn push(&mut self, button: Button, time: Duration) -> Result<(), Reason> {
         self.begin_input();
         let mut result = ask!(self, self.limits.event, button(button, true)).map_err(Reason::Phone);
         if result.is_ok() {
-            result = self.hold(self.limits.button_hold).await;
+            result = self.hold(time).await;
         }
         let released = self.let_go(|_| Event::Button(button), 1).await;
         result.and(released)
@@ -1853,7 +1969,12 @@ impl<C: Connect> Worker<C> {
     }
 
     async fn open(&mut self, mut app: Launch) -> Result<Report, Reason> {
-        self.is_settled()?;
+        // Only bringing an app to the front does no harm when it is done again.
+        if app.restarts() {
+            self.is_settled()?;
+        } else if !self.held.is_empty() {
+            return Err(Reason::StillDown);
+        }
         // iOS leaves some of its own apps out of the list, so an ID is used as it is.
         app.app = self.resolve(app.app).await?;
         let expect = Expect::App(app.app.clone());
@@ -1910,6 +2031,13 @@ fn admit(waiting: &mut VecDeque<Job>, length: usize, job: Job) {
     if waiting.len() < length {
         waiting.push_back(job);
     }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Leave {
+    Home,
+    Recents,
+    Lock,
 }
 
 #[derive(Clone, Copy)]
