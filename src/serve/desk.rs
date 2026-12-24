@@ -27,7 +27,7 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    access::{Access, Caller, Need, TAKEN},
+    access::{Access, Caller, DISCONNECTED, NO_PERMISSION, Need, TAKEN},
     live::{Live, Working},
     state::is_bundle_id,
 };
@@ -1100,7 +1100,12 @@ const PROTECTED_TO_OPEN: &str = "blocked: the user protects this app. Ask the us
 const TOO_MANY: &str = "too many of your requests are waiting. Send one after the other";
 
 /// Reasons that tell the agent what to do, and what the owner reads instead.
-const FOR_OWNER: [(&str, &str); 12] = [
+const FOR_OWNER: [(&str, &str); 14] = [
+    (DISCONNECTED, "You disconnected this agent."),
+    (
+        NO_PERMISSION,
+        "You did not give this agent that permission.",
+    ),
     (CHANGED, "The screen had changed to another app."),
     (OLD, "The agent's picture of the screen was too old."),
     (

@@ -51,7 +51,7 @@ impl Access for Store {
             .connections
             .get(&caller.connection)
             .filter(|c| c.is_live(now))
-            .ok_or("the user disconnected this agent")?;
+            .ok_or(DISCONNECTED)?;
         if state.is_taken() {
             return Err(TAKEN.into());
         }
@@ -62,7 +62,7 @@ impl Access for Store {
         if allowed {
             Ok(())
         } else {
-            Err("the user did not give this agent that permission".into())
+            Err(NO_PERMISSION.into())
         }
     }
 
@@ -102,5 +102,7 @@ pub const TAKEN: &str = "the user took control of the iPhone, and only the user 
 This request is over and is not sent later. Once you have control again, take a new screenshot and \
 decide again";
 
+pub const DISCONNECTED: &str = "the user disconnected this agent";
+pub const NO_PERMISSION: &str = "the user did not give this agent that permission";
 /// The reason is for the owner's terminal, not for an agent.
 const REFUSED: &str = "ohand cannot read its settings, so it refuses everything";
