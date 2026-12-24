@@ -2,6 +2,8 @@
 //! That is only a look at this computer, and nothing is sent to the iPhone.
 
 use std::{
+    collections::HashMap,
+    fmt,
     net::IpAddr,
     path::{Path, PathBuf},
     process::Stdio,
@@ -53,12 +55,33 @@ struct Status {
     #[serde(rename = "Self")]
     this: Option<Entry>,
     #[serde(rename = "Peer")]
-    peers: Option<std::collections::HashMap<String, Entry>>,
+    peers: Option<HashMap<String, Entry>>,
+    #[serde(rename = "User")]
+    users: Option<HashMap<u64, User>>,
+    #[serde(rename = "CurrentTailnet")]
+    tailnet: Option<Named>,
+}
+
+#[derive(Deserialize)]
+struct User {
+    #[serde(rename = "LoginName", default)]
+    login: String,
+}
+
+#[derive(Deserialize)]
+struct Named {
+    #[serde(rename = "MagicDNSEnabled", default)]
+    has_names: bool,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
 struct Entry {
+    /// The name in the tailnet, and never the one that the device gives itself.
+    #[serde(rename = "DNSName", default)]
+    name: String,
+    #[serde(default)]
+    tags: Option<Vec<String>>,
     #[serde(rename = "TailscaleIPs", default)]
     addresses: Option<Vec<IpAddr>>,
     #[serde(rename = "OS", default)]
@@ -139,6 +162,96 @@ fn read_iphones(said: &[u8]) -> Tailnet {
         .collect();
     iphones.sort_by_key(|iphone| iphone.address);
     Tailnet::On(iphones)
+}
+
+/// The names of this computer that other devices in the tailnet can use, the short
+/// one last. None when Tailscale does not say.
+pub async fn own_names() -> Vec<String> {
+    let said = timeout(LIMIT, ask_any()).await.ok().flatten();
+    said.map_or(Vec::new(), |said| read_names(&said))
+}
+
+fn read_names(said: &[u8]) -> Vec<String> {
+    let Ok(status) = serde_json::from_slice::<Status>(said) else {
+        return Vec::new();
+    };
+    let has_names = status.tailnet.is_some_and(|tailnet| tailnet.has_names);
+    let name = status.this.filter(|_| has_names).map(|this| this.name);
+    let name = name.unwrap_or_default().to_ascii_lowercase();
+    let valid = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '.');
+    let name = name.trim_end_matches('.');
+    match name.split_once('.') {
+        Some((short, _)) if !short.is_empty() && name.chars().all(valid) => {
+            vec![name.to_owned(), short.to_owned()]
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// A device, for the owner to read. It is what Tailscale says, and proves nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Device {
+    /// Or a proxy on it that hides who is behind.
+    This,
+    Own(String),
+    /// Its name and the login of whoever it belongs to.
+    Of(String, String),
+    Tagged(String),
+    Unknown(IpAddr),
+}
+
+impl fmt::Display for Device {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::This => write!(f, "this computer"),
+            Self::Own(name) => write!(f, "{name}"),
+            Self::Of(name, user) => write!(f, "{name}, which belongs to {user}"),
+            Self::Tagged(name) => write!(f, "{name}, a tagged device"),
+            Self::Unknown(ip) => write!(f, "{ip}"),
+        }
+    }
+}
+
+/// Which devices these are.
+pub async fn devices(addresses: &[IpAddr]) -> Vec<Device> {
+    let said = match addresses {
+        [] => None,
+        _ => timeout(LIMIT, ask_any()).await.ok().flatten(),
+    };
+    let status = said.and_then(|said| serde_json::from_slice(&said).ok());
+    let device = |ip: &IpAddr| {
+        let known = status.as_ref().and_then(|status| read_device(status, *ip));
+        known.unwrap_or(Device::Unknown(*ip))
+    };
+    addresses.iter().map(device).collect()
+}
+
+fn read_device(status: &Status, ip: IpAddr) -> Option<Device> {
+    let has_it = |entry: &&Entry| entry.addresses.iter().flatten().any(|own| *own == ip);
+    if status.this.as_ref().filter(has_it).is_some() {
+        return Some(Device::This);
+    }
+    let found = status.peers.as_ref()?.values().find(has_it)?;
+    let plain = |text: &str| -> String { text.chars().filter(|c| !c.is_control()).collect() };
+    let name = plain(
+        found
+            .name
+            .split('.')
+            .next()
+            .filter(|name| !name.is_empty())?,
+    );
+    if found.tags.iter().flatten().next().is_some() {
+        return Some(Device::Tagged(name));
+    }
+    if found.owner.is_some() && found.owner == status.this.as_ref()?.owner {
+        return Some(Device::Own(name));
+    }
+    let users = status.users.as_ref()?;
+    let user = users.get(&found.owner?).map(|user| plain(&user.login));
+    Some(Device::Of(
+        name,
+        user.unwrap_or_else(|| "someone else".into()),
+    ))
 }
 
 /// The command, and where the app of macOS or Windows keeps it.
@@ -252,6 +365,34 @@ mod tests {
             let said = json!({"BackendState": state, "Self": null, "Peer": null});
             assert_eq!(read_iphones(said.to_string().as_bytes()), Tailnet::Off);
         }
+    }
+
+    #[test]
+    fn names_devices_and_whom_they_belong_to() {
+        let peer = |name: &str, owner: u64, end: u8, tags: serde_json::Value| {
+            json!({"TailscaleIPs": [format!("100.64.0.{end}")], "UserID": owner, "Tags": tags,
+                "DNSName": format!("{name}.example.ts.net.")})
+        };
+        let said = json!({"BackendState": "Running",
+            "CurrentTailnet": {"MagicDNSEnabled": true},
+            "Self": {"UserID": 1, "DNSName": "My-Mac.example.ts.net.", "TailscaleIPs": ["100.64.0.9"]},
+            "User": {"1": {"LoginName": "me@example.com"}, "2": {"LoginName": "she@example.com"}},
+            "Peer": {"a": peer("laptop", 1, 1, json!(null)), "b": peer("desk", 2, 2, json!(null)),
+                "c": peer("build", 1, 3, json!(["tag:ci"])), "d": peer("shared", 3, 4, json!(null))}});
+        let status: Status = serde_json::from_value(said.clone()).unwrap();
+        let device =
+            |end: u8| read_device(&status, [100, 64, 0, end].into()).map(|d| d.to_string());
+        assert_eq!(device(9).unwrap(), "this computer");
+        assert_eq!(device(1).unwrap(), "laptop");
+        assert_eq!(device(2).unwrap(), "desk, which belongs to she@example.com");
+        assert_eq!(device(3).unwrap(), "build, a tagged device");
+        assert_eq!(device(4).unwrap(), "shared, which belongs to someone else");
+        assert_eq!(device(5), None);
+        let names = |said: &serde_json::Value| read_names(said.to_string().as_bytes());
+        assert_eq!(names(&said), ["my-mac.example.ts.net", "my-mac"]);
+        let mut off = said;
+        off["CurrentTailnet"]["MagicDNSEnabled"] = false.into();
+        assert!(names(&off).is_empty() && names(&json!({})).is_empty());
     }
 
     #[test]

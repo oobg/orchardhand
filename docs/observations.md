@@ -129,6 +129,20 @@ The same day, the same iPhone was restarted without a cable and with Developer M
 
 - On 2026-12-24, with iOS 27.2.1, the check-in to `com.apple.webinspector.shim.remote` succeeded over Tailscale in about 0.4 seconds. Nothing was sent after it, and no page was read.
 
+## Opening a web page
+
+On a real iPhone, `com.apple.coredevice.feature.launchapplication` opened a page in Safari when `options` had a
+`payloadURL`. Three forms were tried:
+
+| `payloadURL` | Answer | Page |
+| --- | --- | --- |
+| dictionary `{"relative": "<address>"}` | accepted | loaded |
+| string `"<address>"` | refused with CoreDevice error 4864, a dictionary is required | no |
+| in `platformSpecificOptions` instead | accepted | nothing arrived |
+
+So an accepted request does not mean that the page is open. Only the server of the page can tell. Safari asked nothing
+first, and showed "Not Secure" for plain HTTP.
+
 ## Not tested
 
 - The exact moment the connection comes back around the first unlock

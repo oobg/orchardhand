@@ -443,7 +443,7 @@ async fn run(target: Target, command: Command) -> Result<()> {
                 _ = tokio::signal::ctrl_c() => Ok(()),
             };
         }
-        Command::Manage(command) => return manage::run(command),
+        Command::Manage(command) => return manage::run(command).await,
         Command::Serve {
             port,
             address,

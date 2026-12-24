@@ -299,6 +299,8 @@ impl Hands<'_> {
                 watch: self.switcher.memory.watch.clone(),
             })),
             show: show && !in_switcher,
+            // The limit of this server, which is for agents.
+            time: None,
             steps: plan,
         };
         run.give(&**self.access);

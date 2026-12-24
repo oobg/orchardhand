@@ -21,7 +21,7 @@ use uuid::Uuid;
 
 use super::{
     invite, journal, private,
-    state::{Known, Marks, STATE, State, Store, Taken},
+    state::{Keys, Known, Marks, Rights, STATE, State, Store, Taken},
 };
 use crate::phone::{Error, Result};
 
@@ -33,6 +33,8 @@ const COMMANDS_LOCK: &str = "phone.lock";
 /// Held as well by a command that only looks, such as `ohand status`. It sends no
 /// input, so it has nothing to stop.
 pub(crate) const LOOKING_LOCK: &str = "looking.lock";
+/// Held by `ohand invite` for as long as it runs. More than one can hold it.
+const INVITING_LOCK: &str = "inviting.lock";
 const POLL: Duration = Duration::from_millis(50);
 
 #[derive(Serialize, Deserialize)]
@@ -113,12 +115,16 @@ fn forget(store: &Store, file: &str) -> Result<()> {
 }
 
 fn open(store: &Store) -> io::Result<fs::File> {
+    open_named(store, "serve.lock")
+}
+
+fn open_named(store: &Store, name: &str) -> io::Result<fs::File> {
     private::options()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
-        .open(store.dir().join("serve.lock"))
+        .open(store.dir().join(name))
 }
 
 pub fn is_served(store: &Store) -> bool {
@@ -266,6 +272,41 @@ pub fn take_in(dir: &Path) -> Result<(Store, Take)> {
             Ok((store, take))
         }
     }
+}
+
+/// What an owner who invites an agent has until it is connected.
+pub(super) struct Inviting {
+    pub take: Take,
+    /// What opens the page on the iPhone.
+    pub keys: Keys,
+    /// The system lets go of it however the command ends. See [`is_inviting`].
+    _runs: fs::File,
+}
+
+/// Gives control to the owner for as long as an invitation of an agent takes. Unlike
+/// [`take`], this needs the settings, because the invitation is in them.
+pub(super) fn take_to_invite(store: &Store, name: String, rights: Rights) -> Result<Inviting> {
+    let failed = |e: io::Error| Error::Invalid(format!("nobody was invited: cannot lock: {e}"));
+    let runs = open_named(store, INVITING_LOCK).map_err(failed)?;
+    // Before the invitation is there. The server holds it only while it looks.
+    runs.lock_shared().map_err(failed)?;
+    let earlier = read(store).map(|answer| answer.id);
+    let (count, is_new, keys) = store.welcome(name, rights)?;
+    let taken = Taken {
+        count: Some(count),
+        is_new,
+        trouble: None,
+    };
+    Ok(Inviting {
+        take: note(store, "owner", earlier, taken),
+        keys,
+        _runs: runs,
+    })
+}
+
+/// Whether a command that invites an agent runs. Also when nobody can tell.
+pub(super) fn is_inviting(store: &Store) -> bool {
+    !open_named(store, INVITING_LOCK).is_ok_and(|file| file.try_lock().is_ok())
 }
 
 fn note(store: &Store, from: &str, earlier: Option<Uuid>, taken: Taken) -> Take {
