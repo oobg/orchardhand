@@ -116,6 +116,14 @@ struct Scroll {
 }
 
 #[derive(Deserialize, JsonSchema)]
+struct ReadScreen {
+    /// Also wait for the identifiers that an app gave its elements. This can take 3 seconds,
+    /// and some apps send none. Calculator has the number on its display only there.
+    #[serde(default)]
+    ids: bool,
+}
+
+#[derive(Deserialize, JsonSchema)]
 struct Open {
     /// The app's bundle ID, such as com.apple.calculator, or its exact name.
     app: String,
@@ -347,8 +355,9 @@ impl Tools {
         &self,
         Extension(parts): Extension<Parts>,
         left: CancellationToken,
+        Parameters(ReadScreen { ids }): Parameters<ReadScreen>,
     ) -> CallToolResult {
-        self.submit(&parts, left, Order::Read).await
+        self.submit(&parts, left, Order::Read { ids }).await
     }
 
     #[tool(

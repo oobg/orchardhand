@@ -57,6 +57,10 @@ pub enum Command {
         /// Take a picture and save it as a PNG, or use - for standard output
         #[arg(long, value_name = "FILE")]
         image: Option<PathBuf>,
+        /// Also wait for the identifiers that an app gave its elements. This can take 3
+        /// seconds, and some apps send none
+        #[arg(long, conflicts_with = "image")]
+        ids: bool,
         #[command(flatten)]
         out: Out,
     },
@@ -254,7 +258,10 @@ fn place(text: &str) -> std::result::Result<(String, (f64, f64)), String> {
 impl Command {
     /// Whether it uses the saved iPhone and not a runner.
     pub fn needs_no_runner(&self) -> bool {
-        matches!(self, Self::Shell | Self::Use { .. })
+        matches!(
+            self,
+            Self::Shell | Self::Use { .. } | Self::Screen { ids: true, .. }
+        )
     }
 
     /// Whether it is about this computer and not about a runner.
@@ -791,8 +798,19 @@ type Asked = (Request, Option<PathBuf>, Out);
 fn request(command: Command) -> Result<Asked> {
     Ok(match command {
         Command::Apps { out } => (Request::Apps, None, out),
-        Command::Screen { image: None, out } => (Request::Read { json: out.json }, None, out),
-        Command::Screen { image, out } => (Request::Screen, image, out),
+        Command::Screen {
+            image: None,
+            ids,
+            out,
+        } => (
+            Request::Read {
+                json: out.json,
+                ids,
+            },
+            None,
+            out,
+        ),
+        Command::Screen { image, out, .. } => (Request::Screen, image, out),
         Command::Tap {
             x,
             y,

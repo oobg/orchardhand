@@ -16,6 +16,8 @@ pub enum Request {
     /// The elements on the screen as text, one per line, or as `ohand.tree` JSON.
     Read {
         json: bool,
+        /// Wait for the identifiers, which some apps never send.
+        ids: bool,
     },
     Tap {
         x: f64,

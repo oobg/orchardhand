@@ -588,13 +588,19 @@ async fn the_screen_is_read_as_text() {
     let mut lines = said.lines();
     let first = lines.next().unwrap();
     assert!(first.contains("app \"Notes\" | 390x844 pt"), "{first}");
+    assert!(first.contains("missing=identifier"), "{first}");
     assert_eq!(
         lines.collect::<Vec<_>>(),
         [
             "[e1] button \"Save\" @195,120",
             "[e2] password_field \"Password\" value=withheld @195,220",
+            "[e3] unknown \"\" @195,320",
         ]
     );
+    let screen = run(&folder, &["screen", "--ids"]).await;
+    let said = text(&screen.stdout);
+    assert!(said.contains("| complete |"), "{said}");
+    assert!(said.contains("id=\"display;value:56\""), "{said}");
 
     let screen = run(&folder, &["screen", "--json"]).await;
     assert!(!text(&screen.stdout).contains("hunter2"));

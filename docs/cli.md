@@ -73,7 +73,7 @@ keeps it in its history. For anything private, use `type -`, which reads the tex
 `ohand screen` without `--image` prints the texts and buttons on the screen, without a picture:
 
 ```text
-screen 1f0c22ab-1 | app "Notes" | 390x844 pt | orientation=? | complete | 2 elements
+screen 1f0c22ab-1 | app "Notes" | 390x844 pt | orientation=? | INCOMPLETE missing=identifier | 2 elements
 [e1] button "Save" @195,120
 [e2] password_field "Password" value=withheld @195,220
 ```
@@ -81,7 +81,10 @@ screen 1f0c22ab-1 | app "Notes" | 390x844 pt | orientation=? | complete | 2 elem
 - `@195,120` is the place to tap in points. `ohand tap` takes fractions, so divide by the size in the first line: `ohand
   tap 0.5 0.142`.
 - `value=withheld` may be a password, so `ohand` never prints what is in there.
-- `INCOMPLETE` means that something on the screen may be missing in the list.
+- `missing=identifier` is normal: `ohand` does not wait for the names that developers gave the elements. `--ids` does,
+  and takes up to about 3 seconds longer, because some apps never send them. **The number on Calculator's display is only
+  there**, like `id="StandardInputView;value:56"`.
+- `missing=elements` means that something on the screen may be missing in the list.
 - It is no picture, so a tap or swipe still needs one from `--image`.
 - The rules for protected apps and for the app switcher are the same as for pictures.
 - `--json` prints everything in [this format](spec/screen-tree-format.md). If the screen could not be read, the answer has

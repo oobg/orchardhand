@@ -72,7 +72,10 @@ pub enum Order {
     Status,
     Screenshot,
     /// The texts and buttons on the screen.
-    Read,
+    Read {
+        /// Wait for the identifiers, which some apps never send.
+        ids: bool,
+    },
     Tap {
         at: Point,
         press: Press,
@@ -108,7 +111,7 @@ impl Order {
         match self {
             Self::Status => "iphone_status",
             Self::Screenshot => "iphone_screenshot",
-            Self::Read => "iphone_read_screen",
+            Self::Read { .. } => "iphone_read_screen",
             Self::Tap { .. } => "iphone_tap",
             Self::Scroll { .. } => "iphone_scroll",
             Self::Open { .. } => "iphone_open_app",
@@ -119,7 +122,7 @@ impl Order {
 
     fn need(&self) -> Need {
         match self {
-            Self::Status | Self::Screenshot | Self::Read => Need::Look,
+            Self::Status | Self::Screenshot | Self::Read { .. } => Need::Look,
             _ => Need::Act,
         }
     }
@@ -840,7 +843,7 @@ impl Hands<'_> {
         let result = match run.order {
             Order::Status => Ok(Answer::Status(self.status(run).await)),
             Order::Screenshot => self.screenshot(run).await.map(Answer::View),
-            Order::Read => self.read(run).await.map(Answer::Text),
+            Order::Read { ids } => self.read(run, *ids).await.map(Answer::Text),
             Order::Batch {
                 steps,
                 capture,
@@ -893,7 +896,7 @@ impl Hands<'_> {
     }
 
     /// The same rules as for a picture.
-    async fn read(&mut self, run: &Run<'_>) -> Result<String, String> {
+    async fn read(&mut self, run: &Run<'_>, ids: bool) -> Result<String, String> {
         let before = self.front(run).await?;
         if self.may_be_in_switcher() {
             return Err(SWITCHER.into());
@@ -902,7 +905,7 @@ impl Hands<'_> {
         *run.keep_out.borrow_mut() = Some(keep_out.clone());
         let how = Read {
             keep_out,
-            quick: false,
+            quick: !ids,
         };
         let tree = self.phone.read_tree(how).await;
         // A protected app could have come to the front.
@@ -1098,7 +1101,7 @@ impl Hands<'_> {
                 }
                 control.open(app).await
             }
-            Order::Status | Order::Screenshot | Order::Read | Order::Batch { .. } => {
+            Order::Status | Order::Screenshot | Order::Read { .. } | Order::Batch { .. } => {
                 return Err("this is not an action".into());
             }
         };
@@ -1356,7 +1359,7 @@ mod tests {
         let (reply, answer) = oneshot::channel();
         let job = Job {
             caller: caller(),
-            order: Order::Read,
+            order: Order::Read { ids: false },
             reply,
             takes: 0,
             _place: Places::default().take("test").unwrap(),

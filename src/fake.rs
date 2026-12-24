@@ -185,8 +185,9 @@ fn place(what: &str, at: Point) -> String {
     format!("{what} {} {}", short(at.x()), short(at.y()))
 }
 
-/// A button, and a password field with something in it.
-fn elements() -> RawTree {
+/// A button, a password field with something in it, and a display like the one of
+/// Calculator, which has its number in the identifier.
+fn elements(quick: bool) -> RawTree {
     let element = |name: &str, value: Option<&str>, y, traits| RawElement {
         name: Some(name.into()),
         value: value.map(Into::into),
@@ -200,8 +201,12 @@ fn elements() -> RawTree {
         elements: vec![
             element("Pick", None, 100.0, 1),
             element("Password", Some("hunter2"), 200.0, 1 << 24),
+            RawElement {
+                identifier: (!quick).then(|| "display;value:56".into()),
+                ..element("", None, 300.0, 1 << 33)
+            },
         ],
-        has_ids: true,
+        has_ids: !quick,
         has_ended: true,
         ..RawTree::default()
     }
@@ -230,7 +235,7 @@ impl Device for Fake {
         Box::pin(async { Err(Fault::Unsupported) })
     }
 
-    fn read_tree(&mut self, _: bool) -> TreeReading {
+    fn read_tree(&mut self, quick: bool) -> TreeReading {
         let mut state = self.state();
         if let Some(next) = state.next_front.take() {
             state.front = next;
@@ -242,7 +247,7 @@ impl Device for Fake {
                 Trouble::Slow => tokio::time::sleep(SLOW).await,
                 _ => {}
             }
-            Ok(elements())
+            Ok(elements(quick))
         })
     }
 

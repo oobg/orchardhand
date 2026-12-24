@@ -1722,6 +1722,9 @@ async fn the_screen_is_read_as_text_and_that_is_no_look() {
     assert!(text.contains("[e1] button \"Pick\" @195,120"), "{text}");
     assert!(text.contains("\"Password\" value=withheld"), "{text}");
     assert!(!read.to_string().contains("hunter2"));
+    assert!(!text.contains("value:56"), "{text}");
+    let with_ids = result(server.call("iphone_read_screen", json!({ "ids": true }))).await;
+    assert!(with_ids.to_string().contains("value:56"), "{with_ids}");
     assert_eq!(server.phone.looks(), 0);
     let open = server.outcome("iphone_open_app", open_app()).await;
     assert_eq!(open.0, "sent");

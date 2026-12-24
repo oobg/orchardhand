@@ -237,7 +237,7 @@ impl Session {
             } => self.lock(*show, timer).await,
             Request::Apps => self.apps(timer).await,
             Request::Screen => self.screen(timer).await,
-            Request::Read { json } => self.read(*json, timer).await,
+            Request::Read { json, ids } => self.read(*json, *ids, timer).await,
             Request::Open { app, show } => self.open(app, *show, timer).await,
             Request::Batch {
                 steps,
@@ -474,11 +474,11 @@ impl Session {
 
     /// The same rules as for a picture. It does not count as one, so an input still
     /// needs a picture.
-    async fn read(&mut self, json: bool, timer: &mut Timer) -> Result<Answer, Why> {
+    async fn read(&mut self, json: bool, ids: bool, timer: &mut Timer) -> Result<Answer, Why> {
         let before = timer.time("front", self.front()).await?;
         let how = Read {
             keep_out: self.still_permitted()?.protected(),
-            quick: false,
+            quick: !ids,
         };
         let control = self.control.clone();
         let reading = self.watched(control.read_tree(how));
