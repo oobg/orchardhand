@@ -25,6 +25,7 @@ connect [trust-captures]     open the connection that the rest uses
 link | front | apps          show the connection, the app in front, the apps
 capture FILE                 save the screen as a PNG; look at it before the next input,
                              which counts as saying that nothing covers the app
+                             and is good for one command
 open APP                     bring an app to the front
 tap APP|home X Y [sent|seen] tap a point, in fractions of the screen; with the last
                              word, come back once it went out or the screen changed

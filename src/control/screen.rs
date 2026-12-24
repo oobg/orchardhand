@@ -91,6 +91,15 @@ pub struct RawScreen {
     pub covered: Option<bool>,
 }
 
+impl RawScreen {
+    /// Every parent comes before what is in it. Anything else would lead out of
+    /// the list or around in circles.
+    pub(super) fn is_sound(&self) -> bool {
+        let mut parents = self.elements.iter().map(|e| e.parent).enumerate();
+        parents.all(|(i, parent)| parent.is_none_or(|p| p < i))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Screen {
     pub(super) reading: u64,

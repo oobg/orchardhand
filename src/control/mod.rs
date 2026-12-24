@@ -380,6 +380,11 @@ pub enum Reason {
     AppNotChecked,
     #[error("the iPhone is answering too slowly to send an input safely")]
     TooSlow,
+    /// Nothing went out, or only the first tap: the outcome says which.
+    #[error("nobody could tell in time that a second tap would still go to the same screen")]
+    SecondTapUnsafe,
+    #[error("a finger or key may still be down, because the iPhone did not confirm the release")]
+    StillDown,
     #[error("landscape screens are not supported yet")]
     Landscape,
     #[error("give at least one condition to look for")]
@@ -578,6 +583,9 @@ pub struct Tap {
     pub expect: Option<Expect>,
     /// The caller has just looked at this capture, and nothing like Control
     /// Center covers the app. Only needed when the screen cannot tell.
+    ///
+    /// Good for one request that sends something. For more taps on what it shows,
+    /// use a [`Batch`].
     pub seen: Option<ShotId>,
     pub target: Target,
     pub press: Press,
@@ -626,9 +634,6 @@ pub struct Swipe {
     pub expect: Option<Expect>,
     /// The caller has just looked at this capture, and nothing like Control
     /// Center covers the app. Only needed when the screen cannot tell.
-    ///
-    /// A swipe from the top or bottom edge can open Control Center, so the next
-    /// input needs a new one.
     pub seen: Option<ShotId>,
     pub from: Point,
     pub to: Point,
@@ -964,6 +969,17 @@ enum Ask {
     Batch(Batch, Tracks, oneshot::Sender<BatchReport>),
 }
 
+impl Ask {
+    fn is_input(&self) -> bool {
+        match self {
+            Self::Open(..) | Self::Tap(..) | Self::Scroll(..) | Self::Swipe(..) => true,
+            Self::Key(..) | Self::Type(..) | Self::Batch(..) => true,
+            Self::Front(_) | Self::Apps(_) | Self::Resolve(..) => false,
+            Self::Look(..) | Self::Capture(_) => false,
+        }
+    }
+}
+
 #[derive(Default)]
 struct Tracks {
     /// The batch itself, unless it only looks.
@@ -1005,6 +1021,8 @@ impl Turn {
     const WAITING: u8 = 0;
     const STARTED: u8 = 1;
     const LEFT: u8 = 2;
+    /// The caller has the answer.
+    const READ: u8 = 3;
 
     fn new(stops: Arc<Stops>) -> Self {
         Self {
@@ -1022,6 +1040,10 @@ impl Turn {
 
     fn start(&self) -> bool {
         self.change(Self::STARTED)
+    }
+
+    fn is_read(&self) -> bool {
+        self.state.load(Ordering::Acquire) == Self::READ
     }
 
     fn has_left(&self) -> bool {
@@ -1047,12 +1069,14 @@ impl Turn {
     }
 }
 
-/// Marks the caller as gone when its future is dropped.
+/// Marks the caller as gone when its future is dropped without an answer.
 struct Leave(Arc<Turn>);
 
 impl Drop for Leave {
     fn drop(&mut self) {
-        self.0.state.store(Turn::LEFT, Ordering::Release);
+        if !self.0.is_read() {
+            self.0.state.store(Turn::LEFT, Ordering::Release);
+        }
     }
 }
 
@@ -1291,6 +1315,10 @@ impl Control {
                 rx.await
             }
         };
+        if answer.is_ok() {
+            // From here to the caller there is nothing left to wait for.
+            turn.state.store(Turn::READ, Ordering::Release);
+        }
         answer.map_err(|_| match turn.state.load(Ordering::Acquire) {
             Turn::WAITING if *self.closing.borrow() => (false, Reason::Stopped),
             Turn::WAITING if turn.is_over() => (false, turn.why_stopped()),
