@@ -98,7 +98,7 @@ pub(super) struct Worker<C: Connect> {
     connect: C,
     device: Option<C::Device>,
     limits: Limits,
-    hidden: HiddenApp,
+    hidden: watch::Receiver<HiddenApp>,
     link: watch::Sender<Link>,
     closing: watch::Receiver<bool>,
     /// Held while a request runs. Says whether the last finger and key that went
@@ -146,7 +146,7 @@ impl<C: Connect> Worker<C> {
     pub fn new(
         connect: C,
         limits: Limits,
-        hidden: HiddenApp,
+        hidden: watch::Receiver<HiddenApp>,
         link: watch::Sender<Link>,
         closing: watch::Receiver<bool>,
         released: Arc<Mutex<bool>>,
@@ -702,7 +702,7 @@ impl<C: Connect> Worker<C> {
     /// Nothing but the caller's look at a capture says that the right app is in
     /// front, so it has to be recent and is never used for a second input.
     fn trust_capture(&mut self) -> Result<(), Reason> {
-        if self.hidden == HiddenApp::Refuse {
+        if *self.hidden.borrow() == HiddenApp::Refuse {
             return Err(Reason::AppHidden);
         }
         // Between two keys of one text there is nothing new to look at.
@@ -1262,12 +1262,15 @@ impl<C: Connect> Worker<C> {
             let front = self.confirm().await?;
             if front == Front::Hidden {
                 // The phone did accept it, and only a capture can show the result.
-                sleep(BEFORE_CAPTURE).await;
+                // One from before shows another app, even if this one fails.
+                self.shot = None;
+                let _ = self.hold(BEFORE_CAPTURE).await;
                 let mut report = Report::new(Outcome::Sent, Some(Reason::AppNotChecked));
                 report.capture = self.capture(self.limits.read).await.ok();
                 report.checked = report.capture.as_ref().map(|_| Basis::Capture);
                 report.front = Some(front);
                 report.restarted = Some(app.restarts());
+                report.opened = Some(app.app);
                 return Ok(report);
             }
             let arrived = is_expected(&front, &expect);

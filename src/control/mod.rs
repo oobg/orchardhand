@@ -73,6 +73,12 @@ pub enum HiddenApp {
 impl HiddenApp {
     /// What the owner has to know before choosing [`HiddenApp::TrustCapture`].
     pub const WARNING: &str = "On an iPhone that does not say which app is in front, inputs now rely only on captures. Apps cannot be blocked by name there, so a mistake can reach any app, including banking and payment apps.";
+
+    fn explain(self, say: Say<'_>) {
+        if self == Self::TrustCapture {
+            say(Self::WARNING);
+        }
+    }
 }
 
 /// Where an input is meant to go.
@@ -706,6 +712,7 @@ pub struct Control {
     jobs: mpsc::Sender<Job>,
     link: watch::Receiver<Link>,
     queue: Duration,
+    hidden: Arc<watch::Sender<HiddenApp>>,
     stops: Arc<AtomicU64>,
     closing: Arc<watch::Sender<bool>>,
     released: Arc<Mutex<bool>>,
@@ -725,9 +732,8 @@ impl Control {
         hidden: HiddenApp,
         say: Say<'_>,
     ) -> Self {
-        if hidden == HiddenApp::TrustCapture {
-            say(HiddenApp::WARNING);
-        }
+        hidden.explain(say);
+        let (hidden_tx, hidden) = watch::channel(hidden);
         let (jobs, waiting) = mpsc::channel(limits.queue_length.max(1));
         let (link_tx, link) = watch::channel(Link::Connecting);
         let queue = limits.queue;
@@ -740,6 +746,7 @@ impl Control {
             jobs,
             link,
             queue,
+            hidden: Arc::new(hidden_tx),
             stops: Arc::default(),
             closing: Arc::new(closing_tx),
             released,
@@ -748,6 +755,14 @@ impl Control {
 
     pub fn link(&self) -> Link {
         self.link.borrow().clone()
+    }
+
+    /// Change the owner's choice without a new connection. It counts from the next
+    /// check of the app in front, so a text that is being typed stops when this
+    /// refuses it. `say` passes on what the choice means.
+    pub fn set_hidden(&self, hidden: HiddenApp, say: Say<'_>) {
+        hidden.explain(say);
+        self.hidden.send_replace(hidden);
     }
 
     /// Stop every request made so far, running or waiting, and come back once no

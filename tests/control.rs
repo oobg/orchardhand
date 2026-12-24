@@ -1728,3 +1728,42 @@ async fn the_second_tap_of_two_needs_the_app_too_and_must_not_come_late() {
     assert_eq!(report.outcome, Outcome::Unknown);
     assert_eq!(report.reason.unwrap().front(), Some(&Front::Home));
 }
+
+#[tokio::test(start_paused = true)]
+async fn the_choice_for_hidden_apps_changes_without_a_new_connection() {
+    let phone = phone();
+    at(&phone).front = Front::Hidden;
+    at(&phone).readable = false;
+    let control = start(&phone);
+    let said = Mutex::new(Vec::new());
+    let say = |m: &str| said.lock().unwrap().push(m.to_owned());
+    let tap = async || {
+        let seen = Some(control.capture().await.unwrap().id);
+        control.tap(Tap { seen, ..middle() }).await
+    };
+    assert_eq!(tap().await.reason, Some(Reason::AppHidden));
+    control.set_hidden(HiddenApp::TrustCapture, &say);
+    assert_eq!(tap().await.outcome, Outcome::Sent);
+
+    // Taking it back also ends a text that is being typed.
+    let seen = Some(control.capture().await.unwrap().id);
+    let text = Type {
+        seen,
+        field: Field::Vouched(Layout::Korean),
+        ..typing(&"가나다".repeat(20))
+    };
+    let typing = tokio::spawn({
+        let control = control.clone();
+        async move { control.type_text(text).await }
+    });
+    sleep(Duration::from_secs(2)).await;
+    control.set_hidden(HiddenApp::Refuse, &say);
+    let report = typing.await.unwrap();
+    assert_eq!(
+        (report.outcome, report.reason),
+        (Outcome::Unknown, Some(Reason::AppHidden))
+    );
+    assert_eq!(tap().await.reason, Some(Reason::AppHidden));
+    assert_eq!(*said.lock().unwrap(), [HiddenApp::WARNING]);
+    assert_eq!(at(&phone).connected_at.len(), 1);
+}
