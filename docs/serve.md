@@ -71,8 +71,9 @@ and the same app must still be in front. Each capture is good for one input. Any
 `ohand take` make earlier captures invalid. A screenshot by another agent does not. Most actions answer with a new
 capture. `iphone_tap` with `"show": false` skips it.
 
-If `ohand recents` left the [app switcher](cli.md) open before the server started, there is no picture and no input on one
-until the agent opens an app, or another app or the Home Screen comes to the front.
+If `ohand recents` left the [app switcher](cli.md) open before the server started, there is no picture and no input on
+one until an agent opens an app. The first picture then comes after 2 seconds or more, once the screen has changed and
+is still. If it never changes, open another app.
 
 An agent whose connection ends before it gets the answer to an action has to take a new screenshot before the next one.
 If it may not see the screen, disconnect it and connect it again.

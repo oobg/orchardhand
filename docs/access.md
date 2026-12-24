@@ -86,8 +86,8 @@ moves while an agent works. The page stores no pictures. The [activity log](#act
 - The page is only on `127.0.0.1`. Other devices, including those in your tailnet, cannot open it.
 - An open page works for 12 hours, or until you run `ohand view --close` or the server stops.
 - **Protected apps are not on the page either**, because an agent on the same computer could see it. The same goes when the
-  app in front is not clear, and after `ohand recents` until an app was opened. `ohand` looks at the app in front before
-  and after each picture, so the picture is a little late and waits while an input runs.
+  app in front is not clear, and after `ohand recents` until an agent opened an app and the screen changed. `ohand` looks
+  at the app in front before and after each picture, so the picture is a little late and waits while an input runs.
 - `ohand` cannot tell when you open the app switcher on the iPhone yourself. Then the page shows it.
 
 ## Protected apps
