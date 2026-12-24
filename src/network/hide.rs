@@ -22,7 +22,7 @@ const DEEPEST: usize = 8;
 
 /// What comes in a path after a part with one of these is a secret, however short,
 /// unless it is one of [`COMMON`].
-const BEFORE_SECRETS: [&str; 10] = [
+const BEFORE_SECRETS: [&str; 13] = [
     "reset",
     "verif",
     "confirm",
@@ -33,20 +33,34 @@ const BEFORE_SECRETS: [&str; 10] = [
     "activat",
     "credential",
     "unsubscrib",
+    "인증",
+    "비밀번호",
+    "초대",
 ];
 /// The same, but only as words of their own: `apiKey`, not `monkey`.
-const WORDS_BEFORE_SECRETS: [&str; 33] = [
+const WORDS_BEFORE_SECRETS: [&str; 51] = [
+    "accesskey",
+    "accesskeys",
     "apikey",
     "apikeys",
     "auth",
     "authcode",
+    "autologin",
+    "bearer",
     "code",
+    "jwt",
+    "jwts",
     "key",
     "keys",
     "login",
     "magic",
+    "magiclink",
+    "magiclinks",
+    "mfa",
     "otp",
     "otps",
+    "passkey",
+    "passkeys",
     "pin",
     "pins",
     "pw",
@@ -63,12 +77,19 @@ const WORDS_BEFORE_SECRETS: [&str; 33] = [
     "share",
     "shared",
     "shares",
+    "sid",
+    "sig",
+    "signature",
+    "signatures",
     "signin",
+    "sigs",
     "sso",
     "ticket",
     "tickets",
     "token",
     "tokens",
+    "webhook",
+    "webhooks",
 ];
 /// Parts of a path that are shown also after those. Only exactly these.
 const COMMON: [&str; 58] = [
@@ -130,6 +151,33 @@ const COMMON: [&str; 58] = [
     "v2",
     "v3",
     "validate",
+];
+
+/// Also shown behind a word like those within one part, as in `password-reset`.
+const ALSO_COMMON: [&str; 18] = [
+    "activate",
+    "activation",
+    "confirm",
+    "confirmation",
+    "credential",
+    "credentials",
+    "invitation",
+    "invite",
+    "link",
+    "passcode",
+    "password",
+    "reset",
+    "unsubscribe",
+    "verification",
+    "verify",
+    "인증",
+    "비밀번호",
+    "초대",
+];
+/// The same, at the end and behind a dot.
+const FILES: [&str; 14] = [
+    "asp", "aspx", "css", "do", "gif", "htm", "html", "jpg", "js", "json", "jsp", "php", "png",
+    "svg",
 ];
 
 /// Headers whose values are shown. They say how something is sent, not who sent
@@ -232,7 +280,8 @@ impl Hider {
             return name.into();
         }
         let plain = fully_decoded(name);
-        if looks_secret(name) || looks_secret(&plain) || plain.contains(['=', '%']) {
+        let is_secret = |text| secret_unless(text, is_many_words);
+        if is_secret(name) || is_secret(&plain) || plain.contains(['=', '%']) {
             self.hide(name)
         } else {
             clean(name, 100)
@@ -294,7 +343,11 @@ impl Hider {
                 if looks_secret(name) {
                     out.push_str(&self.hide(name));
                 } else {
-                    out.push_str(name);
+                    let (shown, value) = name.split_at(end_of_shown(name));
+                    out.push_str(shown);
+                    if !value.is_empty() {
+                        out.push_str(&self.hide(value));
+                    }
                 }
                 let mut value = rest.chars();
                 out.extend(value.next());
@@ -359,22 +412,28 @@ impl Hider {
 
     /// Text such as a harmless header, without addresses and secrets.
     pub fn sentence(&mut self, text: &str) -> String {
-        self.words(text, looks_secret, false)
+        self.words(text, looks_secret, None)
     }
 
     /// Why something failed. Unlike in a header, `name=value` is not usual here.
     pub fn reason(&mut self, text: &str) -> String {
-        self.words(text, looks_secret, true)
+        self.words(text, looks_secret, Some(looks_secret))
     }
 
-    /// The title of a tab. The owner has to recognize it, so only what is
-    /// clearly private is taken out.
+    /// The title of a tab. The owner has to recognize it, so its words are shown.
+    /// Addresses, codes and tokens in it are not.
     pub fn title(&mut self, text: &str) -> String {
-        self.words(text, |word| word.contains('@'), true)
+        self.words(text, |word| word.contains('@'), Some(may_be_code))
     }
 
-    /// `short_addresses` also looks for addresses without `https://`.
-    fn words(&mut self, text: &str, is_secret: fn(&str) -> bool, short_addresses: bool) -> String {
+    /// With `other`, it also looks for addresses without `https://`. `other` tells
+    /// whether a word that is none is a secret.
+    fn words(
+        &mut self,
+        text: &str,
+        is_secret: fn(&str) -> bool,
+        other: Option<fn(&str) -> bool>,
+    ) -> String {
         let mut out = Vec::new();
         let text: String = text.chars().take(LONGEST).collect();
         for word in text.split_whitespace() {
@@ -385,8 +444,8 @@ impl Hider {
                 self.address(word[start..].trim_end_matches(['.', ',', ')', '"', '\'', '>', ';']))
             } else if is_secret(&word) || is_secret(&plain) {
                 self.hide(&word)
-            } else if short_addresses {
-                self.short_address(word, &plain)
+            } else if let Some(other) = other {
+                self.short_address(word, &plain, other)
             } else {
                 word
             });
@@ -396,7 +455,7 @@ impl Hider {
 
     /// A word that may be an address without `https://`. `plain` is the same word
     /// without `%20` and the like.
-    fn short_address(&mut self, word: String, plain: &str) -> String {
+    fn short_address(&mut self, word: String, plain: &str, is_secret: fn(&str) -> bool) -> String {
         let trimmed = |text: &str| {
             let end = |c: char| c.is_ascii_punctuation() && !"/=&#".contains(c);
             text.trim_end_matches(end).len()
@@ -421,7 +480,11 @@ impl Hider {
             };
         }
         let has_value = plain[..trimmed(plain)].contains(['?', '=']);
-        if has_value || (plain != word && plain.contains('%')) {
+        if has_value
+            || (plain != word && plain.contains('%'))
+            || is_secret(&word)
+            || is_secret(plain)
+        {
             self.hide(&word)
         } else {
             word
@@ -531,26 +594,89 @@ fn words(text: &str) -> Vec<String> {
 /// Whether what follows this part of a path is a secret.
 fn is_before_secret(part: &str) -> bool {
     let small = part.to_lowercase();
+    // Such as `web-hook` and `webHook`.
+    let joined: String = small.chars().filter(|c| c.is_alphanumeric()).collect();
+    let mut pieces = small.split(|c: char| !c.is_alphanumeric());
     let is_one = |word: &String| {
         // Such as `accesstoken`, but not `tokenizer`.
         let ends = |end: &str| word.ends_with(end);
         WORDS_BEFORE_SECRETS.contains(&word.as_str()) || ends("token") || ends("tokens")
     };
     BEFORE_SECRETS.iter().any(|word| small.contains(word))
-        || matches!(small.as_str(), "codes" | "sign-in" | "sign_in")
+        || small == "codes"
+        || WORDS_BEFORE_SECRETS.contains(&joined.as_str())
+        || pieces.any(|word| {
+            word.starts_with("2fa") || word.ends_with("2fa") || WORDS_BEFORE_SECRETS.contains(&word)
+        })
         || words(part).iter().any(is_one)
+}
+
+/// How much of one part of a path is shown. Behind a word that comes before a
+/// secret, only common words are, and nothing after the first other one.
+fn end_of_shown(part: &str) -> usize {
+    let is_end = |c| "-._~".contains(c);
+    let mut after_secret = false;
+    let mut from = 0;
+    for piece in part.split_inclusive(is_end) {
+        let word = piece.trim_end_matches(is_end);
+        let is_file = from + piece.len() == part.len()
+            && part[..from].ends_with('.')
+            && FILES.contains(&word.to_lowercase().as_str());
+        let is_common = word.is_empty()
+            || COMMON.contains(&word)
+            || ALSO_COMMON.contains(&word)
+            || WORDS_BEFORE_SECRETS.contains(&word);
+        if after_secret && !is_common && !is_file {
+            return from;
+        }
+        from += piece.len();
+        after_secret = after_secret || is_before_secret(&part[..from]);
+    }
+    part.len()
+}
+
+/// Whether a word in a title could be a code or a token. A whole date is none, and
+/// neither is the port of a server.
+fn may_be_code(word: &str) -> bool {
+    let word = word.trim_matches(|c: char| !c.is_alphanumeric());
+    let word = match word.split_once(':') {
+        Some((name, _)) if is_server(word) => name,
+        _ => word,
+    };
+    let mut numbers = word.split(|c: char| !c.is_numeric());
+    !is_date(word) && (looks_secret(word) || numbers.any(|n| n.chars().count() >= 4))
+}
+
+/// Such as `2026-12-24` or `24/12/2026`.
+fn is_date(text: &str) -> bool {
+    let parts: Vec<_> = text.split(['-', '/', '.']).collect();
+    let is = |text: &str,
+              length: std::ops::RangeInclusive<usize>,
+              value: std::ops::RangeInclusive<u16>| {
+        length.contains(&text.len())
+            && text.bytes().all(|b| b.is_ascii_digit())
+            && text.parse().is_ok_and(|n| value.contains(&n))
+    };
+    let year = |text| is(text, 4..=4, 1900..=2100);
+    let short = |text| is(text, 1..=2, 1..=31);
+    matches!(parts[..], [a, b, c] if short(b) && (year(a) && short(c) || short(a) && year(c)))
 }
 
 /// Whether something that is usually a plain word could be a password, a number
 /// that belongs to a person, or a token. Hides too much rather than too little.
 fn looks_secret(text: &str) -> bool {
+    secret_unless(text, |_| false)
+}
+
+/// `may_be_long`: a part without digits that is no token, although it is long.
+fn secret_unless(text: &str, may_be_long: fn(&str) -> bool) -> bool {
     let digits = text.chars().filter(|c| c.is_numeric()).count();
     let long = |part: &str| {
         let length = part.chars().count();
         let ascii = part.chars().all(|c| c.is_ascii_alphanumeric());
         let mixed = part.contains(|c: char| c.is_ascii_digit())
             && part.contains(|c: char| c.is_ascii_alphabetic());
-        ascii && ((length >= 20 && !is_many_words(part)) || (length >= 10 && mixed))
+        ascii && ((length >= 20 && !may_be_long(part)) || (length >= 10 && mixed))
     };
     text.contains('@')
         || digits >= 6
@@ -558,7 +684,8 @@ fn looks_secret(text: &str) -> bool {
         || text.split(|c: char| !c.is_alphanumeric()).any(long)
 }
 
-/// Such as `accessTokenExpiresInSeconds`. In a random text the words are short.
+/// Such as `accessTokenExpiresInSeconds`, for a name. In a random text the words
+/// are mostly short, but not always, so this is not for values.
 fn is_many_words(text: &str) -> bool {
     let words = words(text);
     words.iter().all(|word| (2..=14).contains(&word.len())) && text.len() >= words.len() * 4
@@ -701,6 +828,38 @@ mod tests {
             ("/share/ab1", "/share/#"),
             ("/pw/ab1", "/pw/#"),
             ("/authors/kim", "/authors/kim"),
+            ("/magiclink/ab1", "/magiclink/#"),
+            ("/magic-link/ab1", "/magic-link/#"),
+            ("/autologin/ab1", "/autologin/#"),
+            ("/accesskey/ab1", "/accesskey/#"),
+            ("/jwt/ab1", "/jwt/#"),
+            ("/bearer/ab1", "/bearer/#"),
+            ("/sid/ab1", "/sid/#"),
+            ("/sig/ab1", "/sig/#"),
+            ("/signature/ab1", "/signature/#"),
+            ("/passkey/ab1", "/passkey/#"),
+            ("/2fa/ab1", "/2fa/#"),
+            ("/enable2FA/ab1", "/enable2FA/#"),
+            ("/mfa/ab1", "/mfa/#"),
+            ("/webhook/ab1", "/webhook/#"),
+            ("/webHooks/ab1", "/webHooks/#"),
+            ("/인증/ab1", "/인증/#"),
+            ("/비밀번호-찾기/ab1", "/비밀번호-#/#"),
+            ("/초대/ab1", "/초대/#"),
+            ("/signal/inside/design", "/signal/inside/design"),
+            ("/abcdefghijKlmnopqrstuv", "/#"),
+            ("/accessTokenExpiresInSeconds", "/#"),
+            ("/reset-ab1", "/reset-#"),
+            ("/token.ab1.ab2", "/token.#"),
+            ("/list/share_ab1/x", "/list/share_#/#"),
+            ("/my~key~ab1", "/my~key~#"),
+            ("/sign-in-ab1", "/sign-in-#"),
+            ("/password-reset-ab1:x", "/password-reset-#:#"),
+            ("/reset--ab1", "/reset--#"),
+            ("/token-myreset9", "/token-#"),
+            ("/login.html", "/login.html"),
+            ("/verify-email.php", "/verify-email.php"),
+            ("/red-shoes_big.v2", "/red-shoes_big.v2"),
         ] {
             let address = Hider::new().address(&format!("https://a.example{path}"));
             assert_eq!(
@@ -742,6 +901,17 @@ mod tests {
                 "Login/Register/Help 24/12/2026",
             ),
             ("Shop ?ab1", "Shop #"),
+            ("Your code is 1234.", "Your code is #"),
+            ("[123456] Shop", "# Shop"),
+            ("Shop 12345678", "Shop #"),
+            ("Code:4821", "#"),
+            ("Shop 123 (7)", "Shop 123 (7)"),
+            ("Order abcdefghijklmnopqrstuv", "Order #"),
+            ("Order ab12cd34ef", "Order #"),
+            ("Order/ab12cd34ef", "#"),
+            ("localhost:3000", "localhost:3000"),
+            ("News 2026.12.24", "News 2026.12.24"),
+            ("Shop 2026-99-24", "Shop #"),
             ("Shop code%3Dab1", "Shop #"),
             ("me%2540mail.example", "#"),
             (

@@ -62,7 +62,7 @@ Received: under 1 KB
 ## Private data
 
 - **Values are hidden as soon as they arrive, and there is no option to show them.** Equal values get the same number within one run, so a session that changed can be noticed. This holds only for what one page sends to one server, until the page is opened again. The same value elsewhere gets another number. Of the length only a range is shown, such as 16 to 31 characters.
-- Addresses keep the server, the path and the names in the query. Parts of the path that look like a token, a number of a person or an email address are hidden, and so is what comes after a part such as `reset`, `login` or `token`. A few common words, such as `list` or `status`, are still shown there. The same goes for addresses in titles.
+- Addresses keep the server, the path and the names in the query. Parts of the path that look like a token, a number of a person or an email address are hidden, and so is what comes after a word such as `reset`, `login` or `token`, in the same part or the next ones. A few common words, such as `list` or `status`, are still shown there. The same goes for addresses in titles. Titles also lose numbers of four or more digits, except in a whole date, and what looks like a token.
 - **A random token in a path can still be shown,** in full or in part, also a long one, when nothing before it says what it is.
 - The size of an answer is shown from 1 KB on. Smaller ones are only "under 1 KB", since a short answer can be a single token. The size of a sent body is never shown.
 - Headers and cookies keep their names, unless a name looks like an email address or a token. Only harmless headers, such as `Content-Type`, keep their value, and `Date` and `Expires` only when it is a date.
