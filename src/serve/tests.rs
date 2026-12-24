@@ -2402,6 +2402,15 @@ async fn refused_requests_push_nothing_out_of_the_list() {
         window.desk.submit(caller(), tap()).await;
     }
     window.store.update(|s| s.take()).unwrap();
+    // It is written down a moment later, and must not come between the refusals.
+    let noticed = async {
+        while !(window.desk.live().events().iter()).any(|e| e.kind == "control.taken") {
+            sleep(Duration::from_millis(5)).await;
+        }
+    };
+    timeout(Duration::from_secs(5), noticed)
+        .await
+        .expect("nobody noticed the take");
     for _ in 0..70 {
         window.desk.submit(caller(), open(APP)).await;
     }
@@ -2602,6 +2611,17 @@ async fn the_page_says_when_something_may_still_be_held_down() {
     let events = now["events"].as_array().unwrap();
     let tap = events.iter().find(|e| e["type"] == "input.tap").unwrap();
     assert_eq!(tap["point"], point);
+
+    // It stays after control was returned, until somebody has looked.
+    assert_eq!(now["held"], true);
+    handover::give(&window.store).unwrap();
+    let now = window.until(|now| now["control"] == "agent").await;
+    assert_eq!(
+        (&now["held"], &now["released"]),
+        (&json!(true), &Value::Null)
+    );
+    handover::checked(&window.store).unwrap();
+    window.until(|now| now["held"] == false).await;
 }
 
 #[tokio::test]
@@ -2992,4 +3012,84 @@ async fn an_answer_says_why_it_has_no_picture() {
         why.contains("No picture: the screen did not stay still"),
         "{why}"
     );
+}
+
+// --- What a server that is killed leaves behind ---
+
+/// What someone would find if the server was killed right now.
+fn after_a_kill(store: &Store) -> super::handover::LetGo {
+    let left = temporary();
+    for file in ["state.json", "may-be-held"] {
+        let _ = std::fs::copy(store.dir().join(file), left.dir().join(file));
+    }
+    let left = Store::open(left.dir()).unwrap();
+    let take = handover::take(&left).unwrap();
+    handover::wait(&left, &take, Duration::from_millis(200))
+}
+
+#[tokio::test]
+async fn a_server_that_is_killed_during_an_input_leaves_a_doubt() {
+    use super::{desk::Move, handover::LetGo};
+    let (phone, store) = (Fake::default(), temporary());
+    let (id, _) = connect(&store, Rights::ALL, "test");
+    let me = || Caller {
+        connection: id.clone(),
+        app: "Test".into(),
+    };
+    let desk = serve_from(&phone, &store);
+    assert!(is_view(&desk.submit(me(), Order::Screenshot).await));
+    assert_eq!(after_a_kill(&store), LetGo::NoServer);
+
+    let batch = Order::Batch {
+        steps: vec![Move::Open("com.example.other".into())],
+        capture: None,
+        show: false,
+    };
+    for order in [open("com.example.next"), batch] {
+        phone.trouble(Trouble::Slow);
+        let sent = phone.actions().len();
+        let meanwhile = async {
+            while phone.actions().len() == sent {
+                sleep(Duration::from_millis(5)).await;
+            }
+            after_a_kill(&store)
+        };
+        let (answer, meanwhile) = tokio::join!(desk.submit(me(), order), meanwhile);
+        assert_eq!(meanwhile, LetGo::NotConfirmed);
+        let sent = match &answer {
+            Answer::Acted(acted) => acted.outcome,
+            Answer::Batch(batch) => batch.outcome,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(sent, Outcome::Sent, "{answer:?}");
+        assert_eq!(after_a_kill(&store), LetGo::NoServer);
+        phone.trouble(Trouble::None);
+    }
+
+    // A lift that was never confirmed. What comes after it says nothing about it.
+    let Answer::View(seen) = desk.submit(me(), Order::Screenshot).await else {
+        panic!("no picture");
+    };
+    phone.trouble(Trouble::Lift);
+    let tap = Order::Tap {
+        at: Point::new(0.5, 0.5).unwrap(),
+        press: Press::Once,
+        capture: seen.capture,
+        show: false,
+    };
+    desk.submit(me(), tap).await;
+    assert_eq!(after_a_kill(&store), LetGo::NotConfirmed);
+    desk.submit(me(), open("com.example.next")).await;
+    assert_eq!(after_a_kill(&store), LetGo::NotConfirmed);
+    // The same server lifts it before its next input, and tells a take.
+    phone.trouble(Trouble::None);
+    let opened = desk.submit(me(), open("com.example.last")).await;
+    assert_eq!(outcome(&opened), Outcome::Sent, "{opened:?}");
+    let _serving = handover::serve(&store).unwrap();
+    let take = handover::take(&store).unwrap();
+    let waiting = store.clone();
+    let wait = move || handover::wait(&waiting, &take, Duration::from_secs(15));
+    let let_go = tokio::task::spawn_blocking(wait).await.unwrap();
+    assert_eq!(let_go, LetGo::Released);
+    assert_eq!(after_a_kill(&store), LetGo::NoServer);
 }

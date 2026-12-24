@@ -1,0 +1,140 @@
+//! Walks through an `NSKeyedArchiver` property list.
+//!
+//! The library turns such a list into plain values, but it loses number keys and
+//! the insides of classes it does not know, and the screen has both.
+
+use std::io::Cursor;
+
+use plist::{Dictionary, Value};
+
+/// References and texts inside texts are followed this far, so a list that
+/// points back at itself ends too.
+const DEEPEST: usize = 8;
+
+pub struct Archive {
+    objects: Vec<Value>,
+    root: Value,
+}
+
+/// A value somewhere in an [`Archive`], with references already followed.
+#[derive(Clone, Copy)]
+pub struct Item<'a> {
+    objects: &'a [Value],
+    value: &'a Value,
+}
+
+impl Archive {
+    pub fn open(bytes: &[u8]) -> Option<Self> {
+        let mut list = Value::from_reader(Cursor::new(bytes))
+            .ok()?
+            .into_dictionary()?;
+        let objects = list.remove("$objects")?.into_array()?;
+        let root = list.get("$top")?.as_dictionary()?.get("root")?.clone();
+        Some(Self { objects, root })
+    }
+
+    pub fn root(&self) -> Option<Item<'_>> {
+        follow(&self.objects, &self.root)
+    }
+}
+
+fn follow<'a>(objects: &'a [Value], mut value: &'a Value) -> Option<Item<'a>> {
+    for _ in 0..DEEPEST {
+        match value {
+            Value::Uid(at) => value = objects.get(usize::try_from(at.get()).ok()?)?,
+            Value::String(text) if text == "$null" => return None,
+            value => return Some(Item { objects, value }),
+        }
+    }
+    None
+}
+
+impl<'a> Item<'a> {
+    fn object(self) -> Option<&'a Dictionary> {
+        self.value.as_dictionary()
+    }
+
+    pub fn field(self, name: &str) -> Option<Self> {
+        follow(self.objects, self.object()?.get(name)?)
+    }
+
+    pub fn text(self) -> Option<&'a str> {
+        let mut item = self;
+        for _ in 0..DEEPEST {
+            if let Some(text) = item.value.as_string() {
+                return Some(text);
+            }
+            // A changeable text, or one with styles.
+            item = item.field("NS.string").or_else(|| item.field("NSString"))?;
+        }
+        None
+    }
+
+    pub fn bytes(self) -> Option<&'a [u8]> {
+        self.value.as_data().or_else(|| {
+            let inner = self.field("NS.data")?;
+            inner.value.as_data()
+        })
+    }
+
+    pub fn number(self) -> Option<i64> {
+        self.value.as_signed_integer()
+    }
+
+    /// A phone gave some values as a number instead of a text.
+    pub fn written_number(self) -> Option<String> {
+        match self.value {
+            Value::Integer(n) => Some(n.to_string()),
+            Value::Real(n) if n.is_finite() => Some(n.to_string()),
+            _ => None,
+        }
+    }
+
+    /// A number that is a set of bits. The highest one makes it negative.
+    pub fn bits(self) -> Option<u64> {
+        let unsigned = self.value.as_unsigned_integer();
+        unsigned.or_else(|| self.number().map(i64::cast_unsigned))
+    }
+
+    /// The members of a list. A missing one stays out.
+    pub fn members(self) -> Option<Vec<Self>> {
+        let members = self.object()?.get("NS.objects")?.as_array()?;
+        Some(
+            members
+                .iter()
+                .filter_map(|m| follow(self.objects, m))
+                .collect(),
+        )
+    }
+
+    /// Keys and values. A value is `None` when the phone sent nothing there.
+    pub fn entries(self) -> Option<Vec<(Self, Option<Self>)>> {
+        let object = self.object()?;
+        let keys = object.get("NS.keys")?.as_array()?;
+        let values = object.get("NS.objects")?.as_array()?;
+        keys.iter()
+            .zip(values)
+            .map(|(k, v)| Some((follow(self.objects, k)?, follow(self.objects, v))))
+            .collect()
+    }
+
+    /// What it is, without what it says, which may be private.
+    pub fn is_flag(self) -> bool {
+        matches!(self.value, Value::Boolean(_))
+    }
+
+    pub fn shape(self) -> String {
+        let class = self.field("$class").and_then(|c| c.field("$classname"));
+        if let Some(class) = class.and_then(Self::text) {
+            return class.into();
+        }
+        match self.value {
+            Value::String(_) => "text",
+            Value::Integer(_) => "number",
+            Value::Data(_) => "bytes",
+            Value::Dictionary(_) => "object",
+            _ => "something else",
+        }
+        .into()
+    }
+}

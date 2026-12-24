@@ -295,7 +295,7 @@ impl Hands<'_> {
             show: show && !in_switcher,
             steps: plan,
         };
-        run.given.set(true);
+        run.give(&**self.access);
         if self.switcher.is_open() {
             self.switcher.begins();
         }
