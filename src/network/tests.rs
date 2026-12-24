@@ -737,3 +737,17 @@ async fn says_why_a_body_is_missing() {
         assert!(!report.plain().contains("SECRET"));
     }
 }
+
+#[tokio::test]
+async fn ends_in_time_while_messages_keep_coming() {
+    let mut one = framed(&binary(message("_rpc_other:", Dictionary::new())));
+    one = one.repeat(50_000);
+    let pretend = Pretend {
+        events: vec![Say::Raw(one); 20],
+        ..Pretend::default()
+    };
+    let began = std::time::Instant::now();
+    let (report, _) = watch(pretend, seconds(1)).await;
+    assert_eq!(report.unwrap().ended, Ended::TimeOver);
+    assert!(began.elapsed() < Duration::from_secs(10));
+}

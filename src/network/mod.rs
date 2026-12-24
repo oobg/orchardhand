@@ -335,6 +335,14 @@ fn silent() -> Error {
     Error::Connect(format!("the inspector service did not answer. {SETTING}"))
 }
 
+fn did_not_open() -> Error {
+    Error::Connect(
+        "the tab did not open for reading. Another inspector may read it, it may not be loaded, \
+         or it is gone"
+            .into(),
+    )
+}
+
 /// One session with one tab.
 struct Page<'a> {
     inspector: &'a mut Inspector,
@@ -407,12 +415,12 @@ impl Page<'_> {
                 biased;
                 () = &mut *stop => return Err(Error::Invalid("stopped before it began".into())),
                 step = timeout_at(limit, self.inspector.wire.next()) => {
-                    let incoming = step.map_err(|_| Error::Connect(
-                        "the tab did not open for reading. Another inspector may read it, it may \
-                         not be loaded, or it is gone".into(),
-                    ))??;
+                    let incoming = step.map_err(|_| did_not_open())??;
                     self.take(incoming).await?;
                 }
+            }
+            if Instant::now() >= limit && self.targets.is_empty() {
+                return Err(did_not_open());
             }
             if self.gone {
                 return Err(Error::Connect("Safari was closed".into()));
@@ -440,6 +448,10 @@ impl Page<'_> {
             }
             if self.gone {
                 break Ended::SafariClosed;
+            }
+            // A message that is already here would always come before the time.
+            if Instant::now() >= until {
+                break Ended::TimeOver;
             }
         };
         let seconds = began.elapsed().as_secs_f64();
@@ -471,7 +483,7 @@ impl Page<'_> {
     /// Goes on until none of these is pending any more.
     async fn wait_for(&mut self, time: Duration, which: fn(&Pending) -> bool) -> Result<()> {
         let until = Instant::now() + time;
-        while self.pending.values().any(which) && !self.gone {
+        while self.pending.values().any(which) && !self.gone && Instant::now() < until {
             match timeout_at(until, self.inspector.wire.next()).await {
                 Ok(incoming) => self.take(incoming?).await?,
                 Err(_) => break,
