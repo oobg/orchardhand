@@ -7,8 +7,8 @@
 <p align="center">Give your AI agent a real iPhone. Let it see, tap, and type.</p>
 
 > **Status:** early experiment, tried on one iPhone (iOS 27.2.1) from a Mac. Without a cable, `ohand` can
-> take screenshots, tap and open apps over Tailscale. The commands were rewritten since and have not been tried on an
-> iPhone. They keep one connection open, because iOS **refuses new ones on cellular**.
+> take screenshots, tap, swipe, type and open apps over Tailscale. The commands keep one connection open, because iOS
+> **refuses new ones on cellular**.
 > After the iPhone restarts, `ohand` restores the developer image, which has worked once. The runner has not been tried
 > on a real iPhone.
 > There is no MCP server and no authentication. See [what is and is not verified](docs/feasibility.md) (Korean).

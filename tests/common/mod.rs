@@ -9,7 +9,8 @@ use std::{
 };
 
 use orchardhand::control::{
-    App, Asking, Changes, Connect, Device, Fault, Front, Input, Launch, Reading, Say, Touch,
+    App, Asking, Button, Changes, Connect, Device, Fault, Front, Input, Launch, Reading, Say,
+    Scene, Touch,
 };
 
 use tokio::{sync::watch, time::Instant};
@@ -31,10 +32,25 @@ pub struct Phone {
     pub captures: usize,
     pub touches: Vec<Touch>,
     pub keys: usize,
+    /// Those that were pressed and those that were let go.
+    pub buttons: Vec<(Button, bool)>,
     pub launched: Vec<String>,
+    /// Opening an app does nothing until the Home button is pressed.
+    pub stuck: bool,
     /// Whether the screen changes when a finger lifts.
     pub reacts: bool,
-    changes: watch::Sender<Option<Instant>>,
+    changes: watch::Sender<Scene>,
+}
+
+impl Phone {
+    /// From now on something on the screen always moves.
+    pub fn moves(&mut self) {
+        self.reacts = false;
+        self.changes.send_replace(Scene {
+            is_still: false,
+            changed: None,
+        });
+    }
 }
 
 #[derive(Clone)]
@@ -52,9 +68,14 @@ impl Fake {
             captures: 0,
             touches: Vec::new(),
             keys: 0,
+            buttons: Vec::new(),
             launched: Vec::new(),
+            stuck: false,
             reacts: true,
-            changes: watch::Sender::new(None),
+            changes: watch::Sender::new(Scene {
+                is_still: true,
+                changed: None,
+            }),
         })))
     }
 
@@ -120,7 +141,9 @@ impl Device for Fake {
     async fn launch(&mut self, app: &Launch) -> Result<(), Fault> {
         let mut phone = self.at();
         phone.launched.push(app.app.clone());
-        phone.front = Front::App(app.app.clone());
+        if !phone.stuck {
+            phone.front = Front::App(app.app.clone());
+        }
         Ok(())
     }
 
@@ -142,7 +165,15 @@ impl Device for Fake {
             }
             phone.touches.push(touch);
             if phone.reacts && matches!(touch, Touch::Up(_)) {
-                phone.changes.send_replace(Some(Instant::now()));
+                let changes = phone.changes.clone();
+                // As fast as a real one.
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(150)).await;
+                    changes.send_replace(Scene {
+                        is_still: true,
+                        changed: Some(Instant::now()),
+                    });
+                });
             }
             phone.touch_time
         };
@@ -152,6 +183,20 @@ impl Device for Fake {
 
     async fn key(&mut self, _: u8, down: bool) -> Result<(), Fault> {
         self.at().keys += usize::from(down);
+        Ok(())
+    }
+
+    async fn button(&mut self, button: Button, down: bool) -> Result<(), Fault> {
+        let mut phone = self.at();
+        phone.buttons.push((button, down));
+        match button {
+            Button::Home if down => {
+                phone.front = Front::Home;
+                phone.stuck = false;
+            }
+            Button::Lock if down => phone.front = Front::Locked,
+            _ => {}
+        }
         Ok(())
     }
 

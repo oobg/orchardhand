@@ -10,16 +10,18 @@ use tokio::time::sleep;
 
 use super::{
     answer::{
-        Answer, Ending, Installed, Keyboard, Move, Noticed, Press, Request, Step, Wait, Way, Why,
+        Answer, Ending, Installed, Key, Keyboard, Move, Noticed, Path, Press, Request, Step, Wait,
+        Way, Why,
     },
+    calls::{Calls, Measured},
     devices::Found,
     rules::{Policy, Rules},
 };
 use crate::{
     control::{
         self, Batch, BatchReport, Change, Connect, Control, Direction, Expect, Field, Front,
-        HiddenApp, Launch, Limits, Link, Method, Outcome, Reason, Report, Say, Scroll, Shot,
-        ShotId, Tap, Target, keys::Layout,
+        HiddenApp, KeyPress, Launch, Limits, Link, Method, Outcome, Reason, Report, Say, Scroll,
+        Shot, ShotId, Swipe, Tap, Target, keys::Layout,
     },
     phone::Point,
 };
@@ -44,6 +46,7 @@ struct Seen {
 
 pub struct Session {
     control: Control,
+    calls: Calls,
     rules: Rules,
     /// Part of every capture name, so that names from another process never fit.
     id: String,
@@ -90,8 +93,10 @@ impl Session {
     /// Starts connecting at once.
     pub fn start(connect: impl Connect, limits: Limits, rules: Rules) -> Self {
         let id = uuid::Uuid::new_v4().simple().to_string();
+        let calls = Calls::default();
         Self {
-            control: Control::start(connect, limits),
+            control: Control::start(Measured::new(connect, calls.clone()), limits),
+            calls,
             rules,
             id: id[..8].to_owned(),
             seen: None,
@@ -139,11 +144,14 @@ impl Session {
     /// go of whatever is held down.
     pub async fn handle(&mut self, request: &Request, say: Say<'_>) -> Answer {
         let mut timer = Timer::default();
+        let start = tokio::time::Instant::now();
+        self.calls.clear();
         let mut answer = match self.work(request, say, &mut timer).await {
             Ok(answer) => answer,
             Err(why) => Answer::refused(request, why),
         };
         answer.timing = timer.0;
+        answer.calls = self.calls.since(start);
         answer
     }
 
@@ -164,7 +172,16 @@ impl Session {
                 capture,
                 show,
             } => self.batch(steps, capture.as_deref(), *show, timer).await,
+            Request::Key {
+                key: Key::Home,
+                show,
+                ..
+            } => self.home(*show, timer).await,
+            Request::Key { key, show, .. } if key.is_button() => {
+                self.button(*key, *show, timer).await
+            }
             Request::Tap { capture, show, .. }
+            | Request::Key { capture, show, .. }
             | Request::Swipe { capture, show, .. }
             | Request::Type { capture, show, .. } => {
                 self.input(request, capture.as_deref(), *show, timer).await
@@ -235,6 +252,16 @@ impl Session {
         let front = self.control.front().await.map_err(|r| Why::from(&r))?;
         self.allowed(&front)?;
         Ok(front)
+    }
+
+    /// Going to another app is fine from a protected one, because nothing in it is
+    /// used or shown.
+    async fn may_leave(&self) -> Result<(), Why> {
+        let front = self.control.front().await.map_err(|r| Why::from(&r))?;
+        match front {
+            Front::App(_) => Ok(()),
+            other => self.allowed(&other),
+        }
     }
 
     fn allowed(&self, front: &Front) -> Result<(), Why> {
@@ -321,9 +348,20 @@ impl Session {
         timer: &mut Timer,
     ) -> Result<Answer, Why> {
         let seen = self.last_picture(capture)?;
-        if let Request::Tap { x, y, press, .. } = request {
-            point(*x, *y)?;
-            press_of(*press)?;
+        match request {
+            Request::Tap { x, y, press, .. } => {
+                point(*x, *y)?;
+                press_of(*press)?;
+            }
+            Request::Swipe {
+                path: Path::Points { from, to, seconds },
+                ..
+            } => {
+                point(from.0, from.1)?;
+                point(to.0, to.1)?;
+                seconds_of(*seconds)?;
+            }
+            _ => {}
         }
         let expect = Some(self.app_in(&seen)?);
         let shot = Some(seen.shot);
@@ -347,7 +385,10 @@ impl Session {
                 };
                 timer.time("input", self.watched(control.tap(tap))).await
             }
-            Request::Swipe { way, .. } => {
+            Request::Swipe {
+                path: Path::Way(way),
+                ..
+            } => {
                 let scroll = Scroll {
                     expect,
                     seen: shot,
@@ -357,6 +398,31 @@ impl Session {
                 };
                 timer
                     .time("input", self.watched(control.scroll(scroll)))
+                    .await
+            }
+            Request::Swipe {
+                path: Path::Points { from, to, seconds },
+                ..
+            } => {
+                let swipe = Swipe {
+                    expect,
+                    seen: shot,
+                    from: point(from.0, from.1)?,
+                    to: point(to.0, to.1)?,
+                    time: seconds_of(*seconds)?,
+                };
+                timer
+                    .time("input", self.watched(control.swipe(swipe)))
+                    .await
+            }
+            Request::Key { key, .. } => {
+                let press = KeyPress {
+                    key: (*key).into(),
+                    expect,
+                    seen: shot,
+                };
+                timer
+                    .time("input", self.watched(control.press_key(press)))
                     .await
             }
             Request::Type { text, keyboard, .. } => {
@@ -376,7 +442,8 @@ impl Session {
             _ => return Err(Why::new("invalid", "this is not an input")),
         };
         let reusable = report.0.outcome == Outcome::NotSent
-            || (report.0.outcome == Outcome::Sent
+            || (matches!(request, Request::Tap { .. })
+                && report.0.outcome == Outcome::Sent
                 && report.0.capture.is_none()
                 && report.0.front.as_ref().is_none_or(|f| *f == seen.front)
                 && seen.front != Front::Hidden);
@@ -385,6 +452,42 @@ impl Session {
             self.seen = Some(seen);
         }
         Ok(answer)
+    }
+
+    /// Works from any app and without a picture, but not on a locked iPhone.
+    async fn home(&mut self, show: bool, timer: &mut Timer) -> Result<Answer, Why> {
+        let control = self.control.clone();
+        self.seen = None;
+        let report = timer
+            .time("input", self.watched(control.press_key(home_key())))
+            .await;
+        let elsewhere = report.0.outcome == Outcome::Sent && report.0.front_changed == Some(true);
+        let mut answer = self.conclude(report, show, timer).await;
+        if elsewhere && answer.reason.is_none() {
+            answer.reason = Some(Why::new(
+                "not_in_front",
+                "the Home Screen did not come to the front",
+            ));
+        }
+        Ok(answer)
+    }
+
+    /// Works without a picture, but like everything else not in a protected app.
+    async fn button(&mut self, key: Key, show: bool, timer: &mut Timer) -> Result<Answer, Why> {
+        let front = timer.time("front", self.front()).await?;
+        let press = KeyPress {
+            key: key.into(),
+            expect: Some(
+                expected(&front).ok_or_else(|| Why::new("locked", "the iPhone is locked"))?,
+            ),
+            seen: None,
+        };
+        let control = self.control.clone();
+        self.seen = None;
+        let report = timer
+            .time("input", self.watched(control.press_key(press)))
+            .await;
+        Ok(self.conclude(report, show, timer).await)
     }
 
     fn last_picture(&self, named: Option<&str>) -> Result<Seen, Why> {
@@ -408,15 +511,8 @@ impl Session {
     /// input, so asking the iPhone here as well would only take time.
     fn app_in(&self, seen: &Seen) -> Result<Expect, Why> {
         self.allowed(&seen.front)?;
-        Ok(match &seen.front {
-            Front::App(id) => Expect::App(id.clone()),
-            Front::Home => Expect::Home,
-            Front::Locked => {
-                return Err(Why::new("locked", "the iPhone was locked in that picture"));
-            }
-            // No app has this ID, so it stops when the iPhone does name one.
-            _ => Expect::App("hidden".into()),
-        })
+        expected(&seen.front)
+            .ok_or_else(|| Why::new("locked", "the iPhone was locked in that picture"))
     }
 
     /// Stops at the first step that fails or whose result is not certain.
@@ -439,12 +535,13 @@ impl Session {
             _ => None,
         };
         if opens {
-            timer.time("front", self.front()).await?;
+            timer.time("front", self.may_leave()).await?;
         }
         let batch = Batch {
             expect,
             seen: seen.map(|seen| seen.shot),
             keep_out: self.rules.permit()?.protected(),
+            show,
             steps,
             ..Batch::default()
         };
@@ -477,8 +574,8 @@ impl Session {
         let partial = done > 0 && last.outcome == Outcome::NotSent;
         last.front = report.front;
         last.capture = report.capture;
-        last.change = Change::NotCompared;
-        last.input = None;
+        last.change = report.change;
+        last.input = report.input;
         if partial {
             // Only for the picture, which shows what the first steps did.
             last.outcome = Outcome::Sent;
@@ -497,17 +594,42 @@ impl Session {
         if self.rules.permit()?.protects(&bundle_id) {
             return Err(Why::new("protected", "the owner protects this app"));
         }
-        timer.time("front", self.front()).await?;
+        timer.time("front", self.may_leave()).await?;
         let launch = Launch {
             app: bundle_id,
             ..Launch::default()
         };
         let control = self.control.clone();
         self.seen = None;
-        let report = timer
-            .time("input", self.watched(control.open(launch)))
+        let mut report = timer
+            .time("input", self.watched(control.open(launch.clone())))
             .await;
-        Ok(self.conclude(report, show, timer).await)
+        let mut tries = "the app was opened";
+        if is_behind(&report) {
+            // Opening twice does no harm, and from the Home Screen nothing is in
+            // the way.
+            let home = timer
+                .time("home", self.watched(control.press_key(home_key())))
+                .await;
+            if home.0.outcome == Outcome::Sent && home.1.is_none() {
+                tries = "the app was opened twice, the second time from the Home Screen,";
+                report = timer
+                    .time("input again", self.watched(control.open(launch)))
+                    .await;
+            }
+        }
+        let is_behind = is_behind(&report);
+        let mut answer = self.conclude(report, show, timer).await;
+        if is_behind {
+            answer.reason = Some(Why::new(
+                "not_in_front",
+                format!(
+                    "{tries} and is not in front. Something on the iPhone may be waiting for an \
+                     answer; look at it with `ohand screen --image`"
+                ),
+            ));
+        }
+        Ok(answer)
     }
 
     /// Runs an input, and stops it when the owner changes the rules meanwhile.
@@ -580,6 +702,32 @@ impl Session {
     }
 }
 
+fn home_key() -> KeyPress {
+    KeyPress {
+        key: Key::Home.into(),
+        expect: None,
+        seen: None,
+    }
+}
+
+/// Whether an app was opened and something else is in front.
+fn is_behind((report, stopped): &(Report, Option<Why>)) -> bool {
+    let behind =
+        matches!(&report.reason, Some(Reason::NotInFront(front)) if *front != Front::Locked);
+    behind && stopped.is_none()
+}
+
+/// `None` when it is locked.
+fn expected(front: &Front) -> Option<Expect> {
+    Some(match front {
+        Front::App(id) => Expect::App(id.clone()),
+        Front::Home => Expect::Home,
+        Front::Locked => return None,
+        // No app has this ID, so it stops when the iPhone does name one.
+        Front::Hidden | Front::Unclear(_) => Expect::App("hidden".into()),
+    })
+}
+
 fn name_of(front: &Front) -> Option<String> {
     match front {
         Front::App(id) => Some(id.clone()),
@@ -610,10 +758,7 @@ fn step_of(step: &Move) -> Result<control::Step, Why> {
             app: app.clone(),
             ..Launch::default()
         }),
-        Move::Wait { seconds } => control::Step::Pause(
-            Duration::try_from_secs_f64(*seconds)
-                .map_err(|_| Why::new("invalid", "give the seconds as a number from 0"))?,
-        ),
+        Move::Wait { seconds } => control::Step::Pause(seconds_of(*seconds)?),
     })
 }
 
@@ -631,6 +776,11 @@ fn direction(way: Way) -> Direction {
         Way::Up => Direction::Down,
         Way::Down => Direction::Up,
     }
+}
+
+fn seconds_of(seconds: f64) -> Result<Duration, Why> {
+    Duration::try_from_secs_f64(seconds)
+        .map_err(|_| Why::new("invalid", "give the seconds as a number from 0"))
 }
 
 fn point(x: f64, y: f64) -> Result<Point, Why> {

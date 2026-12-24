@@ -7,11 +7,11 @@ use std::time::Duration;
 use common::{APP, BANK, Fake, Folder, PNG};
 use orchardhand::{
     cli::{
-        answer::{Answer, Ending, Keyboard, Move, Press, Request, Wait, Way},
+        answer::{Answer, Ending, Key, Keyboard, Move, Noticed, Path, Press, Request, Wait, Way},
         rules::Rules,
         session::Session,
     },
-    control::{Front, Limits},
+    control::{Button, Front, Limits, Touch},
 };
 use tokio::time::sleep;
 
@@ -94,7 +94,7 @@ async fn a_named_picture_has_to_be_the_last_one() {
     let second = ask(&mut session, Request::Screen).await.capture;
     assert_ne!(first, second);
     let with = |capture| Request::Swipe {
-        way: Way::Up,
+        path: Path::Way(Way::Up),
         capture,
         show: true,
     };
@@ -138,7 +138,12 @@ async fn protected_apps_are_neither_shown_nor_opened() {
     let answer = ask(&mut session, Request::Screen).await;
     assert_eq!((answer.outcome, answer.png), (Ending::Failed, None));
     assert_eq!(phone.at().captures, 0);
-    assert_refused(&ask(&mut session, open(APP)).await, "protected");
+    // Leaving it is fine.
+    let answer = ask(&mut session, open(APP)).await;
+    assert_eq!(
+        (answer.outcome, answer.app.as_deref()),
+        (Ending::Sent, Some(APP))
+    );
 
     // It came to the front while the picture was taken.
     phone.at().front = Front::App(APP.into());
@@ -245,6 +250,135 @@ async fn a_lost_connection_is_opened_again_for_the_next_request() {
     assert_eq!(screen.reason.unwrap().code, "not_connected");
 }
 
+fn key(key: Key) -> Request {
+    Request::Key {
+        key,
+        capture: None,
+        show: false,
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_swipe_goes_from_one_point_to_the_other() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let mut session = start(&phone, &folder);
+    let swipe = |to| Request::Swipe {
+        path: Path::Points {
+            from: (0.9, 0.5),
+            to,
+            seconds: 0.5,
+        },
+        capture: None,
+        show: false,
+    };
+    assert_refused(&ask(&mut session, swipe((0.1, 0.5))).await, "no_capture");
+    ask(&mut session, Request::Screen).await;
+    assert_refused(&ask(&mut session, swipe((1.1, 0.5))).await, "invalid");
+    assert_eq!(
+        ask(&mut session, swipe((0.1, 0.5))).await.outcome,
+        Ending::Sent
+    );
+    let x = |touch: Option<&Touch>| match touch {
+        Some(Touch::Down(at) | Touch::Up(at)) => at.x(),
+        other => panic!("{other:?}"),
+    };
+    let touches = phone.at().touches.clone();
+    assert!((x(touches.first()) - 0.9).abs() < 1e-9);
+    assert!((x(touches.last()) - 0.1).abs() < 1e-9);
+    // Nobody has seen what is on the screen now.
+    assert_refused(&ask(&mut session, tap()).await, "no_capture");
+}
+
+#[tokio::test(start_paused = true)]
+async fn keys_need_a_picture_and_buttons_do_not() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let mut session = start(&phone, &folder);
+    assert_refused(&ask(&mut session, key(Key::Return)).await, "no_capture");
+    ask(&mut session, Request::Screen).await;
+    assert_eq!(
+        ask(&mut session, key(Key::Return)).await.outcome,
+        Ending::Sent
+    );
+    assert_eq!(phone.at().keys, 1);
+
+    for button in [Key::VolumeUp, Key::Home] {
+        let answer = ask(&mut session, key(button)).await;
+        assert_eq!(answer.outcome, Ending::Sent, "{:?}", answer.reason);
+    }
+    phone.at().front = Front::App(BANK.into());
+    assert_refused(&ask(&mut session, key(Key::VolumeUp)).await, "protected");
+    phone.at().front = Front::App(APP.into());
+    let answer = ask(&mut session, key(Key::Lock)).await;
+    assert_eq!(answer.app.as_deref(), Some("locked"));
+    // It would wake the iPhone.
+    assert_refused(&ask(&mut session, key(Key::Home)).await, "locked");
+    let pressed = [Button::VolumeUp, Button::Home, Button::Lock];
+    let both = pressed.map(|button| [(button, true), (button, false)]);
+    assert_eq!(phone.at().buttons, both.concat());
+}
+
+#[tokio::test(start_paused = true)]
+async fn home_works_from_a_protected_app_and_without_a_picture() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let mut session = start(&phone, &folder);
+    phone.at().front = Front::App(BANK.into());
+    let answer = ask(&mut session, key(Key::Home)).await;
+    assert_eq!(
+        (answer.outcome, answer.app.as_deref()),
+        (Ending::Sent, Some("home"))
+    );
+    phone.at().front = Front::Locked;
+    assert_refused(&ask(&mut session, key(Key::Home)).await, "locked");
+    folder.rules(true, false);
+    assert_refused(&ask(&mut session, key(Key::Home)).await, "paused");
+    assert_eq!(phone.at().buttons.len(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+#[ignore = "the control module refuses Home after an unknown result"]
+async fn an_app_that_stays_behind_is_opened_once_more_from_the_home_screen() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let mut session = start(&phone, &folder);
+    phone.at().front = Front::App(BANK.into());
+    phone.at().stuck = true;
+    let answer = ask(&mut session, open(APP)).await;
+    assert_eq!(
+        (answer.outcome, answer.app.as_deref()),
+        (Ending::Sent, Some(APP))
+    );
+    assert_eq!(phone.at().launched, [APP, APP]);
+    assert_eq!(phone.at().buttons.len(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_answer_says_how_long_each_call_took_and_nothing_else() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let mut session = start(&phone, &folder);
+    ask(&mut session, Request::Screen).await;
+    phone.at().touch_time = Duration::from_millis(40);
+    let answer = ask(&mut session, tap()).await;
+    let touch = answer.calls.iter().find(|c| c.call == "touch").unwrap();
+    // Down, 50 ms and up.
+    assert!((130..200).contains(&touch.ms), "{touch:?}");
+    assert!(answer.calls.iter().any(|c| c.call == "app in front"));
+    assert!(answer.calls.iter().any(|c| c.call == "get ready"));
+    assert!(answer.calls.iter().all(|c| c.call != "capture"));
+    let calls = serde_json::to_string(&answer.calls).unwrap();
+    assert!(!calls.contains(APP), "{calls}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_tap_that_nobody_can_judge_comes_back_as_sent() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let mut session = start(&phone, &folder);
+    ask(&mut session, Request::Screen).await;
+    phone.at().moves();
+    let began = tokio::time::Instant::now();
+    let answer = ask(&mut session, tap()).await;
+    assert_eq!((answer.outcome, answer.state), (Ending::Sent, None));
+    assert!(began.elapsed() < Duration::from_secs(5));
+}
+
 fn batch(steps: Vec<Move>) -> Request {
     Request::Batch {
         steps,
@@ -275,6 +409,9 @@ async fn several_steps_go_out_in_one_request() {
     let answer = ask(&mut session, steps()).await;
     assert_eq!((answer.outcome, answer.done), (Ending::Sent, Some(3)));
     assert_eq!(phone.taps(), 2);
+    assert_eq!(answer.state, Some(Noticed::Seen));
+    assert!(answer.input.is_some());
+    assert_eq!(phone.at().captures, 1, "nobody asked for a new picture");
     // Nobody has seen what the steps did.
     assert_refused(&ask(&mut session, tap()).await, "no_capture");
 }
@@ -331,6 +468,29 @@ fn without_an_iphone_the_commands_say_what_to_do() {
     assert_eq!(String::from_utf8(out.stdout).unwrap().trim(), "[]");
     let out = run(&folder, &["use", "100.64.0.0"]);
     assert_eq!(out.status.code(), Some(1));
+}
+
+#[test]
+fn an_address_from_the_environment_works_with_a_pairing_file_after_the_command() {
+    let folder = Folder::new();
+    let file = folder.0.join("pairing.plist");
+    std::fs::write(&file, "x").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let with_host = |args: &[&str]| {
+        let mut command = common::ohand(&folder);
+        command.env("OHAND_HOST", "100.64.0.1").args(args).output()
+    };
+    let out = with_host(&["tap", "0.5", "0.5"]).unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let error = String::from_utf8(out.stderr).unwrap();
+    assert!(error.contains("--pairing-file"), "{error}");
+    let file = file.to_str().unwrap();
+    let out = with_host(&["use", "100.64.0.2", "--pairing-file", file]).unwrap();
+    assert!(out.status.success(), "{out:?}");
 }
 
 #[test]

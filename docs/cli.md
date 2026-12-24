@@ -7,15 +7,18 @@
 | `adb devices` | `ohand devices` |
 | `adb connect` | `ohand use <Tailscale IP> --pairing-file <FILE>`, once |
 | `input tap` | `ohand tap 0.5 0.25` |
-| `input swipe` | `ohand swipe up` |
+| `input swipe` | `ohand swipe up`, or `ohand swipe 0.9 0.5 0.1 0.5` |
 | `input text` | `ohand type "hello" --keyboard english` |
+| `input keyevent HOME` | `ohand home` |
+| `input keyevent` | `ohand key return` |
 | `exec-out screencap -p` | `ohand screen --image -` |
 | `am start` | `ohand open com.apple.calculator` |
 | `pm list packages` | `ohand apps` |
 | `adb shell` | `ohand shell`, for the commands here only |
 | `adb kill-server` | `ohand stop` |
 
-> **Not tried on a real iPhone yet.** So far only a pretend one was used.
+> **Tried once on a real iPhone**, over Tailscale: `devices`, `apps`, `open`, `screen`, `tap`, `swipe up`, `type`, `run`,
+> `events` and `stop`. `home`, `key` and swipes between two points were only tried with a pretend one.
 
 ## Set up
 
@@ -36,23 +39,34 @@ whole identifier or an address.
    app has come to the front. `ohand` never takes a new picture by itself to get around this.
 3. `--image after.png` on an input saves a picture of the result, and the next input can rely on that one.
 
-Several taps can rely on one picture. After `swipe`, `type` or `open`, a new one is needed. Use `--capture <NAME>` when
+Several taps can rely on one picture. After `swipe`, `key`, `type` or `open`, a new one is needed. Use `--capture <NAME>` when
 someone else may have taken a picture in between.
 
-`swipe up` moves the finger up, so it shows what is further down. `type` presses keys and never uses the clipboard. It
+`swipe up` moves the finger up, so it shows what is further down. `swipe X1 Y1 X2 Y2` drags from one point to another in
+half a second, or in `--time SECONDS`.
+
+`home` goes to the Home Screen. `open` works from any app and reports success only once the new app is in front. Neither needs a picture, and neither unlocks the iPhone.
+
+`key` presses one key: `return`, `backspace`, `tab`, `up`, `down`, `left` or `right`. It also presses the buttons `home`,
+`lock`, `volume-up` and `volume-down`, which need no picture. `key lock` turns the screen off, and only you can unlock it.
+
+`type` presses keys and never uses the clipboard. It
 needs `--keyboard korean` or `--keyboard english`, the one that is on the screen now, because the screen cannot be read
 as text yet. By naming it you also say that the field is not a password. `type -` reads the text from standard input,
 which keeps it out of your shell history.
 
 ## Fast taps
 
-`ohand tap` comes back once the screen changed, or after about a second without a change. It says which. Neither proves
-what the tap did.
+`ohand tap` comes back once the screen changed, or after about a second without a change. It says which. When the
+screen was moving anyway, nobody can tell, and it only says `sent`. None of this proves what the tap did.
 
 - `--wait sent` comes back as soon as the tap left this computer.
 - `--image after.png` waits until the screen is still and saves a picture, which takes longest.
 - `ohand events` in a second terminal shows every tap as it happens. With `--json` it prints one object per line. Skip
-  objects whose `type` you do not know.
+  objects whose `type` you do not know. For `run`, each tap ends at `sent`, and `input.batch` tells whether the screen
+  changed.
+- `--timing` also lists every call to the iPhone, such as `app in front`, `get ready` and `touch`, and when it began.
+  With `--json` they are in `calls`. They hold no app names, no text and no positions.
 
 ## Several steps
 
@@ -69,7 +83,7 @@ wait 0.5
 swipe up
 ```
 
-- The steps are `tap`, `swipe`, `type`, `open` and `wait SECONDS`, at most 20 in 2 minutes.
+- The steps are `tap`, `swipe up` or `swipe down`, `type`, `open` and `wait SECONDS`, at most 20 in 2 minutes.
 - All lines are read before the first step goes out.
 - It stops at the first step that fails, or when another app comes to the front.
 - Unless the first step is `open`, it needs a picture from just before, like a single input.
@@ -112,7 +126,8 @@ output, and the result goes to standard error.
 The commands follow the same file as `ohand serve`.
 
 - While control is paused, every command that uses the iPhone is refused, and a running input stops.
-- While a protected app is in front, there is no picture and no input. `open` refuses to open one.
+- While a protected app is in front, there is no picture and no input. `home` and `open` still work, so that you can leave
+  it. `open` refuses to open a protected app.
 - A locked iPhone gets no input.
 - If the iPhone does not say which app is in front, everything is refused, unless the owner allowed relying on pictures.
 - If the file is damaged, everything is refused.
@@ -131,7 +146,8 @@ With `--runner`, only pausing is respected, because a runner does not say which 
 
 ## Missing for now
 
-- `key`, and swipes between two points: the control module has no call for them yet.
 - `logs` and `tree`.
+- `back`, `recents`, and `home` as a step of `run`. `open` does not go home and try again yet.
+- `key` and swipes between two points in `run`.
 - Commands over the cable: `tap`, `type`, `open` and `screen` now reach the iPhone over Tailscale only. The old way over
   the cable could not check the app in front and replaced the clipboard.

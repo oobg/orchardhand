@@ -35,19 +35,18 @@ struct Target {
     )]
     runner: Option<String>,
     /// Reach the iPhone at this IP address instead of over the cable
-    #[arg(
-        long,
-        env = "OHAND_HOST",
-        hide_env_values = true,
-        global = true,
-        requires = "pairing_file"
-    )]
+    #[arg(long, env = "OHAND_HOST", hide_env_values = true, global = true)]
     host: Option<IpAddr>,
     /// Port the iPhone accepts paired computers on
     #[arg(long, global = true, default_value_t = REMOTE_PAIRING_PORT)]
     host_port: u16,
     /// Pairing file made by `ohand pair`
-    #[arg(long, env = "OHAND_PAIRING_FILE", global = true)]
+    #[arg(
+        long,
+        env = "OHAND_PAIRING_FILE",
+        hide_env_values = true,
+        global = true
+    )]
     pairing_file: Option<PathBuf>,
 }
 
@@ -112,9 +111,16 @@ impl Target {
         };
         match (host, &self.pairing_file) {
             (Some(host), Some(file)) => Address::new(host, self.host_port, file).map(Some),
-            _ => Ok(None),
+            (Some(_), None) => Err(no_pairing_file()),
+            (None, _) => Ok(None),
         }
     }
+}
+
+/// Not left to clap, which does not see `--pairing-file` after the command when
+/// the address comes from the environment.
+fn no_pairing_file() -> Error {
+    Error::Invalid("an address also needs --pairing-file".into())
 }
 
 #[tokio::main]
@@ -138,7 +144,8 @@ async fn run(target: Target, command: Command) -> Result<()> {
     }
     let mut phone = match (target.host, &target.pairing_file) {
         (Some(host), Some(file)) => Native::over_network(host, target.host_port, file).await?,
-        _ => Native::over_usb().await?,
+        (Some(_), None) => return Err(no_pairing_file()),
+        (None, _) => Native::over_usb().await?,
     };
     phone.prepare().await?;
     control(phone, command).await

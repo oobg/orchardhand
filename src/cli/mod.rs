@@ -4,6 +4,7 @@
 //! printed. Results go to standard output, everything else to standard error.
 
 pub mod answer;
+pub mod calls;
 pub mod devices;
 pub mod keeper;
 pub mod rules;
@@ -22,10 +23,12 @@ use std::{
 use clap::{Args, Subcommand};
 
 use crate::phone::{Error, Phone, Point, Result};
-use answer::{Answer, Ending, Keyboard, Noticed, Press, Request, Step, Wait, Way, Why};
+use answer::{Answer, Ending, Key, Keyboard, Noticed, Press, Request, Wait, Way, Why};
 use rules::Rules;
 use saved::Address;
 
+/// Slow enough that a list does not glide far.
+const SWIPE_SECONDS: f64 = 0.5;
 /// Windows gives threads less than the control module needs.
 pub const STACK_SIZE: usize = 8 * 1024 * 1024;
 
@@ -72,9 +75,21 @@ pub enum Command {
         #[command(flatten)]
         out: Out,
     },
-    /// Move a finger up or down by about a third of the screen
+    /// Move a finger: up or down by about a third of the screen, or X1 Y1 X2 Y2
     Swipe {
-        way: Way,
+        #[arg(required = true, num_args = 1..=4, value_name = "up|down|X1 Y1 X2 Y2")]
+        path: Vec<String>,
+        /// Between two points: how long it takes, up to 10. A short one lets a list glide on
+        #[arg(long, value_name = "SECONDS")]
+        time: Option<f64>,
+        #[command(flatten)]
+        look: Look,
+        #[command(flatten)]
+        out: Out,
+    },
+    /// Press one key or button once
+    Key {
+        key: Key,
         #[command(flatten)]
         look: Look,
         #[command(flatten)]
@@ -96,6 +111,14 @@ pub enum Command {
     Open {
         /// A bundle ID like com.apple.calculator, or the app's exact name
         app: String,
+        /// Save a picture of the result, or use - for standard output
+        #[arg(long, value_name = "FILE")]
+        image: Option<PathBuf>,
+        #[command(flatten)]
+        out: Out,
+    },
+    /// Go to the Home Screen, from any app. Not on a locked iPhone
+    Home {
         /// Save a picture of the result, or use - for standard output
         #[arg(long, value_name = "FILE")]
         image: Option<PathBuf>,
@@ -220,7 +243,7 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
                 }
             }
             if out.timing {
-                show_timing(&[], began);
+                show_total(began);
             }
             return Ok(ExitCode::SUCCESS);
         }
@@ -433,9 +456,22 @@ fn request(command: Command) -> Result<Asked> {
             };
             (request, look.image, out)
         }
-        Command::Swipe { way, look, out } => {
+        Command::Swipe {
+            path,
+            time,
+            look,
+            out,
+        } => {
             let request = Request::Swipe {
-                way,
+                path: swipe_path(&path, time)?,
+                capture: look.capture,
+                show: look.image.is_some(),
+            };
+            (request, look.image, out)
+        }
+        Command::Key { key, look, out } => {
+            let request = Request::Key {
+                key,
                 capture: look.capture,
                 show: look.image.is_some(),
             };
@@ -458,6 +494,14 @@ fn request(command: Command) -> Result<Asked> {
         Command::Open { app, image, out } => {
             let show = image.is_some();
             (Request::Open { app, show }, image, out)
+        }
+        Command::Home { image, out } => {
+            let request = Request::Key {
+                key: Key::Home,
+                capture: None,
+                show: image.is_some(),
+            };
+            (request, image, out)
         }
         Command::Run { file, look, out } => {
             let text = if file == Path::new("-") {
@@ -482,6 +526,27 @@ fn request(command: Command) -> Result<Asked> {
         | Command::Keep => {
             return Err(Error::Invalid("this command does not work here".into()));
         }
+    })
+}
+
+fn swipe_path(words: &[String], seconds: Option<f64>) -> Result<answer::Path> {
+    let wrong = |text: &str| Error::Invalid(text.into());
+    if let [way] = words {
+        let way = <Way as clap::ValueEnum>::from_str(way, false)
+            .map_err(|_| wrong("swipe up, down, or from X1 Y1 to X2 Y2"))?;
+        if seconds.is_some() {
+            return Err(wrong("--time is only for a swipe between two points"));
+        }
+        return Ok(answer::Path::Way(way));
+    }
+    let numbers: Vec<f64> = words.iter().map_while(|word| word.parse().ok()).collect();
+    let [x1, y1, x2, y2] = numbers[..] else {
+        return Err(wrong("a swipe between two points needs four numbers"));
+    };
+    Ok(answer::Path::Points {
+        from: (x1, y1),
+        to: (x2, y2),
+        seconds: seconds.unwrap_or(SWIPE_SECONDS),
     })
 }
 
@@ -524,7 +589,7 @@ fn present(answer: &Answer, image: Option<&Path>, out: Out, began: Instant) -> R
         println!("{text}");
     }
     if out.timing {
-        show_timing(&answer.timing, began);
+        show_timing(answer, began);
     }
     if let Some(e) = lost {
         eprintln!("error: the picture could not be saved: {e}");
@@ -570,9 +635,19 @@ fn describe(answer: &Answer) -> String {
     text
 }
 
-fn show_timing(steps: &[Step], began: Instant) {
-    for step in steps {
+fn show_timing(answer: &Answer, began: Instant) {
+    for step in &answer.timing {
         eprintln!("{:>8} ms  {}", step.ms, step.step);
     }
+    show_total(began);
+    if !answer.calls.is_empty() {
+        eprintln!("Calls to the iPhone, which can overlap:");
+    }
+    for call in &answer.calls {
+        eprintln!("{:>8} ms  {}, from {} ms", call.ms, call.call, call.at_ms);
+    }
+}
+
+fn show_total(began: Instant) {
     eprintln!("{:>8} ms  total", began.elapsed().as_millis());
 }

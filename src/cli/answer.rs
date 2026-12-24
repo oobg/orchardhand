@@ -3,7 +3,8 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::control::{Front, Outcome, Reason};
+use super::calls::Call;
+use crate::control::{self, Front, Outcome, Reason};
 
 /// `capture` names the picture the caller has just looked at. Without it, the
 /// last picture that was handed out counts.
@@ -21,7 +22,12 @@ pub enum Request {
         show: bool,
     },
     Swipe {
-        way: Way,
+        path: Path,
+        capture: Option<String>,
+        show: bool,
+    },
+    Key {
+        key: Key,
         capture: Option<String>,
         show: bool,
     },
@@ -103,13 +109,71 @@ pub enum Wait {
 }
 
 /// Where the finger moves.
-#[derive(Clone, Copy, PartialEq, Serialize, Deserialize, clap::ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, clap::ValueEnum)]
 #[serde(rename_all = "snake_case")]
 pub enum Way {
     /// Shows what is further down
     Up,
     /// Shows what is further up
     Down,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Path {
+    /// About a third of the screen.
+    Way(Way),
+    /// Two points as fractions of the screen.
+    Points {
+        from: (f64, f64),
+        to: (f64, f64),
+        seconds: f64,
+    },
+}
+
+/// One key of a keyboard, or a button on the side of the iPhone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
+#[serde(rename_all = "snake_case")]
+pub enum Key {
+    Home,
+    /// Turns the screen off. Only the owner can unlock it again
+    Lock,
+    VolumeUp,
+    VolumeDown,
+    Return,
+    /// Deletes what is before the cursor
+    Backspace,
+    Tab,
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
+impl Key {
+    /// Buttons do not depend on what is on the screen.
+    pub fn is_button(self) -> bool {
+        matches!(control::Key::from(self), control::Key::Button(_))
+    }
+}
+
+impl From<Key> for control::Key {
+    fn from(key: Key) -> Self {
+        use control::Button;
+        match key {
+            Key::Home => Self::Button(Button::Home),
+            Key::Lock => Self::Button(Button::Lock),
+            Key::VolumeUp => Self::Button(Button::VolumeUp),
+            Key::VolumeDown => Self::Button(Button::VolumeDown),
+            Key::Return => Self::Return,
+            Key::Backspace => Self::Backspace,
+            Key::Tab => Self::Tab,
+            Key::Up => Self::Up,
+            Key::Down => Self::Down,
+            Key::Left => Self::Left,
+            Key::Right => Self::Right,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize, clap::ValueEnum)]
@@ -214,6 +278,7 @@ impl From<&Reason> for Why {
                 );
             }
             Reason::NotInFront(_) => "not_in_front",
+            Reason::NotConfirmed => "not_confirmed",
             Reason::OutOfTime | Reason::TooSlow => "timeout",
             Reason::Interrupted | Reason::Halted => "stopped",
             Reason::Phone(_) => "iphone",
@@ -264,6 +329,9 @@ pub struct Answer {
     pub apps: Option<Vec<Installed>>,
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub timing: Vec<Step>,
+    /// The calls to the iPhone behind these times.
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub calls: Vec<Call>,
     /// Travels beside the rest.
     #[serde(skip)]
     pub png: Option<Vec<u8>>,
@@ -281,6 +349,7 @@ impl Answer {
             done: None,
             apps: None,
             timing: Vec::new(),
+            calls: Vec::new(),
             png: None,
         }
     }
