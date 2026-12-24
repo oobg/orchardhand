@@ -3,9 +3,10 @@
 //! Each command becomes a [`Request`] for a [`Session`], and its [`Answer`] is
 //! printed. Results go to standard output, everything else to standard error.
 
-mod alias;
+pub(crate) mod alias;
 pub mod answer;
 pub mod calls;
+pub mod cause;
 pub mod devices;
 pub mod help;
 pub mod keeper;
@@ -16,27 +17,38 @@ pub(crate) mod picture;
 mod preset;
 pub mod reason;
 pub mod rules;
+pub mod runs;
 pub mod saved;
 mod script;
 pub mod session;
+pub mod status;
 pub(crate) mod switcher;
+pub mod way;
 pub mod wire;
 
 use std::{
     io::{IsTerminal, Read, Write},
     path::{Path, PathBuf},
     process::ExitCode,
-    time::Instant,
+    sync::{Mutex, PoisonError},
+    time::{Duration, Instant},
 };
 
 use clap::{Args, Subcommand};
+use tokio::sync::broadcast::error::RecvError;
+use tokio_util::{sync::CancellationToken, task::AbortOnDropHandle};
 
-use crate::phone::{Error, Phone, Point, Result};
+use crate::{
+    notices::{self, Feed, Kind, Told},
+    phone::{Error, Phone, Point, Result},
+    serve::{handover, state::Store},
+};
 use alias::{Alias, Aliases};
 use answer::{Answer, Ending, Go, Key, Keyboard, Noticed, Press, Request, Wait, Way, Why};
 use preset::{Measured, Preset};
 use reason::Code;
 use rules::Rules;
+use runs::Run;
 use saved::Address;
 
 /// Slow enough that a list does not glide far.
@@ -170,10 +182,24 @@ pub enum Command {
     Run {
         /// The steps, one per line. Use - for standard input
         file: PathBuf,
+        /// A name for this routine. It does not start while a run with the same
+        /// name waits or runs
+        #[arg(long)]
+        name: Option<String>,
+        /// Also do not start when a run with this name may have done something in
+        /// this time, such as 30m, 12h or 1d
+        #[arg(long, value_name = "TIME", requires = "name", value_parser = runs::duration)]
+        once_per: Option<std::time::Duration>,
         #[command(flatten)]
         look: Look,
         #[command(flatten)]
         out: Out,
+    },
+    /// List the runs that have a name: waiting, running and recent ones
+    Runs {
+        /// Print JSON
+        #[arg(long)]
+        json: bool,
     },
     /// Short names for apps and commands
     Alias {
@@ -205,6 +231,17 @@ pub enum Command {
     /// Show what happens to every tap, as it happens. Ends with Ctrl-C
     Events {
         /// Print one JSON object per line
+        #[arg(long)]
+        json: bool,
+    },
+    /// Wait until something happens
+    Wait {
+        /// What to wait for
+        event: Kind,
+        /// Give up after this long
+        #[arg(long, value_name = "SECONDS", default_value_t = 60, value_parser = clap::value_parser!(u32).range(1..=86400))]
+        timeout: u32,
+        /// Print JSON
         #[arg(long)]
         json: bool,
     },
@@ -309,7 +346,9 @@ impl Command {
                 | Self::Labs { .. }
                 | Self::Stop
                 | Self::Keep
+                | Self::Wait { .. }
                 | Self::Alias { .. }
+                | Self::Runs { .. }
         )
     }
 
@@ -317,7 +356,12 @@ impl Command {
     pub fn needs_no_iphone(&self) -> bool {
         matches!(
             self,
-            Self::Stop | Self::Keep | Self::Alias { .. } | Self::Labs { .. }
+            Self::Stop
+                | Self::Keep
+                | Self::Wait { .. }
+                | Self::Alias { .. }
+                | Self::Labs { .. }
+                | Self::Runs { .. }
         )
     }
 
@@ -388,11 +432,18 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
         Some(address) => Ok(Some(address)),
         None => Address::load(&dir),
     };
+    let named = match &command {
+        Command::Run { name, once_per, .. } => name.clone().map(|name| (name, *once_per)),
+        _ => None,
+    };
     let (request, image, out) = match command {
         Command::Use { .. } => {
             let address = given.ok_or_else(|| Error::Invalid("give --pairing-file".into()))?;
             // It may be connected to the iPhone that was saved before.
             keeper::stop(&dir).await?;
+            if !address.is_saved_in(&dir) {
+                cause::LastFailure::forget(&dir);
+            }
             address.save(&dir)?;
             println!("Saved. Commands without options now use this iPhone.");
             if let Some(proxy) = address.proxy {
@@ -445,8 +496,12 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
             keeper::run().await?;
             return Ok(ExitCode::SUCCESS);
         }
+        Command::Wait {
+            event,
+            timeout,
+            json,
+        } => return wait(&dir, event, timeout, json).await,
         Command::Events { json } => {
-            let address = saved_or(find(given)?)?;
             let each = |event: &serde_json::Value| {
                 let line = if json {
                     event.to_string()
@@ -456,12 +511,33 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
                 writeln!(std::io::stdout(), "{line}")
                     .map_err(|e| Error::Invalid(format!("cannot print: {e}")))
             };
+            if handover::is_served(&Store::open(&dir)?) {
+                eprintln!("`ohand serve` uses the iPhone, so this only shows who has control.");
+                tokio::select! {
+                    ended = follow(&dir, each) => ended?,
+                    _ = tokio::signal::ctrl_c() => {}
+                }
+                return Ok(ExitCode::SUCCESS);
+            }
+            let address = saved_or(find(given)?)?;
             tokio::select! {
                 ended = keeper::watch(&dir, &address, each) => {
                     ended?;
                     eprintln!("The connection was closed.");
                 }
                 _ = tokio::signal::ctrl_c() => {}
+            }
+            return Ok(ExitCode::SUCCESS);
+        }
+        Command::Runs { json: as_json } => {
+            let runs = runs::list(&dir)?;
+            if as_json {
+                println!("{}", json(&runs)?);
+            } else if runs.is_empty() {
+                println!("No runs yet. Give one a name with `ohand run steps.txt --name morning`.");
+            }
+            for run in runs.iter().filter(|_| !as_json) {
+                println!("{}", run.line());
             }
             return Ok(ExitCode::SUCCESS);
         }
@@ -492,14 +568,48 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
     refuse_terminal(image.as_deref())?;
     let address = saved_or(find(given)?)?;
     let began = Instant::now();
-    let answer = ask(&dir, &address, &request).await?;
+    let answer = match named {
+        Some((name, once_per)) => run_named(&dir, &address, &request, &name, once_per).await?,
+        None => ask(&dir, &address, &request).await?,
+    };
     present(&answer, image.as_deref(), out, began)
 }
 
+/// Only when no run with this name stands in the way.
+async fn run_named(
+    dir: &Path,
+    address: &Address,
+    request: &Request,
+    name: &str,
+    once_per: Option<std::time::Duration>,
+) -> Result<Answer> {
+    let run = match Run::start(dir, None, name, once_per)? {
+        Ok(run) => Mutex::new(run),
+        Err(why) => return Ok(Answer::refused(request, why)),
+    };
+    let held = || run.lock().unwrap_or_else(PoisonError::into_inner);
+    let answer = ask_and(dir, address, request, &|| held().begins()).await;
+    // Without an answer, dropping it says how far it came.
+    if let Ok(answer) = &answer {
+        let run = run.into_inner().unwrap_or_else(PoisonError::into_inner);
+        run.finish(answer.outcome.into());
+    }
+    answer
+}
+
 async fn ask(dir: &Path, address: &Address, request: &Request) -> Result<Answer> {
+    ask_and(dir, address, request, &|| {}).await
+}
+
+async fn ask_and(
+    dir: &Path,
+    address: &Address,
+    request: &Request,
+    began: &(dyn Fn() + Sync),
+) -> Result<Answer> {
     let say = |message: &str| eprintln!("{message}");
     tokio::select! {
-        answer = keeper::ask(dir, address, request, &say) => answer,
+        answer = keeper::ask(dir, address, request, &say, began) => answer,
         // Leaving is enough to stop the request.
         _ = tokio::signal::ctrl_c() => {
             Ok(keeper::interrupted(request, Why::new(Code::Stopped, "you stopped it")))
@@ -787,6 +897,47 @@ fn saved_or(address: Option<Address>) -> Result<Address> {
     })
 }
 
+/// Hands every notice to `each`, also without a connection to the iPhone. Never ends
+/// by itself.
+async fn follow(dir: &Path, mut each: impl FnMut(&serde_json::Value) -> Result<()>) -> Result<()> {
+    let feed = Feed::new(dir, CancellationToken::new());
+    let mut notices = feed.listen();
+    let _following = AbortOnDropHandle::new(tokio::spawn(feed.follow()));
+    // A gap in `seq` shows that some were missed.
+    loop {
+        match notices.recv().await {
+            Ok(notice) => each(&serde_json::json!(notice))?,
+            Err(RecvError::Lagged(_)) => {}
+            Err(RecvError::Closed) => return Ok(()),
+        }
+    }
+}
+
+/// The exit code is 0 when it happened, 4 when nobody knows and 6 when the time ran
+/// out.
+async fn wait(dir: &Path, kind: Kind, seconds: u32, as_json: bool) -> Result<ExitCode> {
+    let feed = Feed::new(dir, CancellationToken::new());
+    let _following = AbortOnDropHandle::new(tokio::spawn(feed.clone().follow()));
+    let told = Told::from(feed.wait(kind, Duration::from_secs(seconds.into())).await);
+    if as_json {
+        println!("{}", json(&told)?);
+    }
+    let (name, why) = (kind.name(), told.reason.unwrap_or_default());
+    let (line, code) = match (told.outcome, &told.event) {
+        (notices::Outcome::Came, event) => (event_line(&serde_json::json!(event)), 0),
+        (notices::Outcome::Already, _) => (format!("{name}  (already)"), 0),
+        (notices::Outcome::TimedOut, _) => (
+            format!("timed_out: no {name} was noticed in {seconds} s"),
+            6,
+        ),
+        (notices::Outcome::Unknown, _) => (format!("unknown: {why}. It may have happened"), 4),
+    };
+    if !as_json {
+        println!("{line}");
+    }
+    Ok(ExitCode::from(code))
+}
+
 /// For people. A kind that this version does not know still gets a line.
 fn event_line(event: &serde_json::Value) -> String {
     let text = |key: &str| match &event[key] {
@@ -947,7 +1098,9 @@ fn request(command: Command) -> Result<Asked> {
             };
             (request, image, out)
         }
-        Command::Run { file, look, out } => {
+        Command::Run {
+            file, look, out, ..
+        } => {
             let text = read_file(&file)?;
             let steps = script::steps(&text)?.into_iter().map(|(_, step)| step);
             let request = Request::Batch {
@@ -961,10 +1114,12 @@ fn request(command: Command) -> Result<Asked> {
         | Command::Use { .. }
         | Command::Shell
         | Command::Events { .. }
+        | Command::Wait { .. }
         | Command::Net { .. }
         | Command::Labs { .. }
         | Command::Alias { .. }
         | Command::Do { .. }
+        | Command::Runs { .. }
         | Command::Preset { .. }
         | Command::Stop
         | Command::Keep => {
@@ -1012,7 +1167,7 @@ fn read_text() -> Result<String> {
     Ok(end.strip_suffix('\r').unwrap_or(end).to_owned())
 }
 
-fn json(value: &impl serde::Serialize) -> Result<String> {
+pub fn json(value: &impl serde::Serialize) -> Result<String> {
     serde_json::to_string(value).map_err(|e| Error::Invalid(e.to_string()))
 }
 

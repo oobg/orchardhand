@@ -213,12 +213,6 @@ pub fn released(store: &Store, take: u64) -> Option<bool> {
         .map(|answer| answer.released)
 }
 
-/// Whether something may still be held down since the latest take, also once the
-/// owner has returned control.
-pub fn is_in_doubt(store: &Store, take: u64) -> bool {
-    released(store, take) == Some(false) && may_be_held(store.dir())
-}
-
 /// Gives control to the owner, who asks for it on this computer.
 pub fn take(store: &Store) -> Result<Take> {
     take_from(store, "owner")
@@ -257,6 +251,12 @@ pub fn owner_did(store: &Store, what: &str, result: &str) {
 
 /// Waits until everything from before this take has stopped.
 pub fn wait(store: &Store, take: &Take, longest: Duration) -> LetGo {
+    wait_and_tell(store, take, longest, || {})
+}
+
+/// `waits` is called once, when somebody runs who has not answered yet.
+pub fn wait_and_tell(store: &Store, take: &Take, longest: Duration, waits: impl FnOnce()) -> LetGo {
+    let mut waits = Some(waits);
     let begin = Instant::now();
     let mut silent = None;
     loop {
@@ -285,7 +285,12 @@ pub fn wait(store: &Store, take: &Take, longest: Duration) -> LetGo {
                     None => LetGo::NoServer,
                 };
             }
-            _ => sleep(POLL),
+            _ => {
+                if let Some(waits) = waits.take() {
+                    waits();
+                }
+                sleep(POLL);
+            }
         }
     }
 }
