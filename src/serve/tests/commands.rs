@@ -10,7 +10,7 @@ use crate::{
         session::Session,
         wire::{self, FromKeeper, Listener, ToKeeper},
     },
-    elements::Named,
+    elements::{Named, Part},
     serve::commands,
 };
 
@@ -206,7 +206,19 @@ async fn an_input_of_one_makes_the_picture_of_the_other_old() {
 }
 
 fn read(json: bool, ids: bool) -> Request {
-    Request::Read { json, ids }
+    Request::Read {
+        json,
+        ids,
+        part: Part::All,
+    }
+}
+
+fn part(part: Part) -> Request {
+    Request::Read {
+        json: false,
+        ids: false,
+        part,
+    }
 }
 
 fn named(name: &str, screen: Option<&str>) -> Request {
@@ -303,6 +315,9 @@ async fn a_command_gets_the_same_answer_through_the_server() {
             read(false, true),
             read(true, false),
             read(true, true),
+            part(Part::Outline),
+            part(Part::Section("start".into())),
+            part(Part::Section("no such one".into())),
             named("Secret plan", None),
             named("Secret plan", Some("1-1")),
             named("7", None),
@@ -318,7 +333,14 @@ async fn a_command_gets_the_same_answer_through_the_server() {
                 // Never a name from the screen.
                 assert!(!with.contains("Secret plan"), "{with}");
             }
-            if is_tapped && matches!(request, Request::Read { .. }) {
+            let is_whole = matches!(
+                request,
+                Request::Read {
+                    part: Part::All,
+                    ..
+                }
+            );
+            if is_tapped && is_whole {
                 assert!(with.contains("Secret plan") && with.contains("withheld"));
             }
         }

@@ -722,12 +722,13 @@ impl<C: Connect> Worker<C> {
                 let _ = tx.send(look);
             }
             Ask::Tree(how, tx) => {
+                let is_part = how.is_part;
                 let tree = self.read_tree(how).await.map_err(|unread| match unread {
                     Unread::Refused(reason) => Unread::Refused(self.why(reason)),
                     unread => unread,
                 });
                 let tree = tree.map(|(tree, front)| {
-                    if tree.has_all_elements() && front.is_some() {
+                    if !is_part && tree.has_all_elements() && front.is_some() {
                         self.look_after = None;
                     }
                     self.keep(&tree, front);
