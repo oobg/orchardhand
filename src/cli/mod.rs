@@ -1654,7 +1654,13 @@ fn use_report(
     }
     Ok(match before {
         Some(before) => {
-            let compared = compare::compare(before, now).map_err(unlike)?;
+            let compared = compare::compare(before, now).map_err(|why| match save {
+                Some(file) => {
+                    let saved = format!("The new report was saved in {}", file.display());
+                    Error::Invalid(format!("{}. {saved}", unlike(why)))
+                }
+                None => unlike(why),
+            })?;
             if json {
                 compared.json()
             } else {

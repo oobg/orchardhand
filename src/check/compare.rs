@@ -7,8 +7,8 @@ use serde::Serialize;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 use super::{
-    App, FORMAT, Finding, Language, NotJudged, Place, Report, Rule, Size, Unchecked, VERSION,
-    english, is_ref, not_fully_judged, visible_json,
+    App, FORMAT, Finding, Found, Language, NotJudged, Place, Report, Rule, Size, Unchecked,
+    VERSION, english, is_ref, not_fully_judged, visible_json,
 };
 
 /// How far something can be from its old place, in points, and still be there.
@@ -49,6 +49,9 @@ pub struct Comparison {
     pub not_found: Vec<Finding>,
     /// Rules that only one of the two reports has.
     pub rules_not_compared: Vec<Rule>,
+    /// How many elements at least one check could not judge before. What is new may have
+    /// been one of them.
+    pub not_fully_judged_before: usize,
     /// How many elements could be tapped before. Without any, little was judged.
     pub controls_before: usize,
     /// These are about the screen now.
@@ -97,6 +100,7 @@ pub fn compare(before: Report, now: Report) -> Result<Comparison, Unlike> {
         findings.map(Some).collect()
     };
     let controls_before = before.controls;
+    let not_fully_judged_before = before.not_fully_judged();
     let before_at = before.captured_at;
     let mut before = shared(before.findings);
     let mut after = shared(now.findings);
@@ -125,6 +129,7 @@ pub fn compare(before: Report, now: Report) -> Result<Comparison, Unlike> {
         still_there: still.into_iter().map(|(_, found)| found).collect(),
         not_found: before.into_iter().flatten().collect(),
         rules_not_compared,
+        not_fully_judged_before,
         controls_before,
         controls: now.controls,
         not_judged: now.not_judged,
@@ -174,22 +179,35 @@ fn stayed(old: &Finding, new: &Finding) -> bool {
 /// The same problem further up or down, for example after a new line above it.
 fn moved(old: &Finding, new: &Finding) -> bool {
     let is_same = |old: f64, new: f64| (old - new).abs() <= NEAR;
+    let is_moved = |old: &Found, new: &Found| {
+        let size = match (old.size, new.size) {
+            (Some(old), Some(new)) => {
+                is_same(old.width, new.width) && is_same(old.height, new.height)
+            }
+            (old, new) => old == new,
+        };
+        let column = match (old.at, new.at) {
+            (Some(old), Some(new)) => is_same(old.x, new.x),
+            // Neither has a place. Otherwise the same screen would have changed.
+            (old, new) => old == new,
+        };
+        old.kind == new.kind && size && column
+    };
+    let (old_ones, new_ones) = (&old.elements, &new.elements);
     is_alike(old, new)
-        && old.elements.len() == new.elements.len()
-        && old.elements.iter().zip(&new.elements).all(|(old, new)| {
-            let size = match (old.size, new.size) {
-                (Some(old), Some(new)) => {
-                    is_same(old.width, new.width) && is_same(old.height, new.height)
-                }
-                (old, new) => old == new,
-            };
-            let column = match (old.at, new.at) {
-                (Some(old), Some(new)) => is_same(old.x, new.x),
-                // Neither has a place. Otherwise the same screen would have changed.
-                (old, new) => old == new,
-            };
-            old.kind == new.kind && size && column
-        })
+        && match old.rule {
+            // One of them is enough, because others may have come or gone at the edge.
+            Rule::SameName => old_ones
+                .iter()
+                .any(|old| new_ones.iter().any(|new| is_moved(old, new))),
+            _ => {
+                old_ones.len() == new_ones.len()
+                    && old_ones
+                        .iter()
+                        .zip(new_ones)
+                        .all(|(old, new)| is_moved(old, new))
+            }
+        }
 }
 
 fn is_alike(old: &Finding, new: &Finding) -> bool {

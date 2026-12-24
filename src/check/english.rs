@@ -115,15 +115,20 @@ pub(super) fn comparison(it: &Comparison) -> String {
             _ => format!("{} {short}", findings.len()),
         })
         .collect();
-    let open = it.not_fully_judged();
-    if open > 0 {
-        counts.push(format!("{open} not fully judged now"));
+    for (open, when) in [
+        (it.not_fully_judged_before, "before"),
+        (it.not_fully_judged(), "now"),
+    ] {
+        if open > 0 {
+            counts.push(format!("{open} not fully judged {when}"));
+        }
     }
     let but = match (it.controls_before, it.controls) {
-        (0, 0) => " No buttons or fields found, before or now.",
-        (0, _) => " No buttons or fields were found before.",
-        (_, 0) => " No buttons or fields found now.",
-        _ => "",
+        (0, 0) => " No buttons or fields found, before or now.".into(),
+        (before, now) if before != now => {
+            format!(" Buttons and fields: {before} before, {now} now.")
+        }
+        _ => String::new(),
     };
     let mut lines = vec![format!(
         "{app}, compared with the report of {day}. {}.{but}",
@@ -137,6 +142,9 @@ pub(super) fn comparison(it: &Comparison) -> String {
             format!("{}. {state}. {}", i + 1, finding(group, it.screen))
         }),
     );
+    if !it.new.is_empty() {
+        lines.push("New can also mean that it was outside the screen or not judged before.".into());
+    }
     if !it.not_found.is_empty() {
         lines.push(
             "Not found any more can mean fixed, outside the screen, or not judged this time."

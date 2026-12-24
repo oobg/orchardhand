@@ -67,6 +67,7 @@ ohand check --compare before.json    # later, on the same screen
 1. New. Possible problem. Button without a name. Give it a name that says what it does. WCAG 4.1.2. Where: e3 at the bottom, 195 across and 700 down.
 2. Still there. Possible problem. Button is small, 20 by 20 points. Apple's minimum is 28 by 28. Where: e2 on the left, 40 across and 300 down.
 3. Not found any more. Possible problem. Button is small, 20 by 20 points. Apple's minimum is 28 by 28. Where: e3 on the right, 350 across and 400 down.
+New can also mean that it was outside the screen or not judged before.
 Not found any more can mean fixed, outside the screen, or not judged this time.
 ```
 
@@ -78,8 +79,8 @@ Not found any more can mean fixed, outside the screen, or not judged this time.
 - Reports about different apps, screen sizes or versions of the report are not compared, and neither is one where part of the
   screen did not arrive.
 - `--json` prints `ohand.check_comparison` with `new`, `still_there` and `not_found`.
-- The first line also says how many elements were not fully judged now, and when there were no buttons or fields before or now.
-  Then "not found any more" does not mean much.
+- The first line also says how many elements were not fully judged before and now, and how many buttons and fields there were,
+  if that changed. If many are gone, "not found any more" does not mean much.
 
 ## What it does not say
 

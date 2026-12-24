@@ -748,12 +748,25 @@ async fn a_check_is_saved_without_names_and_compared() {
     let said = text(&it.stdout);
     assert_eq!(it.status.code(), Some(0), "{said}");
     assert!(
-        said.contains(" 0 new, 2 still there, 0 not found any more, 1 not fully judged now.\n"),
+        said.contains(" 0 new, 2 still there, 0 not found any more, 1 not fully judged before, 1 not fully judged now.\n"),
         "{said}"
     );
     let it = run(&folder, &["check", "--compare", file, "--json"]).await;
     let it: serde_json::Value = serde_json::from_slice(&it.stdout).unwrap();
     assert_eq!(it["still_there"].as_array().unwrap().len(), 2);
+
+    // Another app, so only the saving works, and it says so.
+    let mut other: serde_json::Value = serde_json::from_str(&saved).unwrap();
+    other["app"]["bundle_id"] = "com.example.other".into();
+    let [old, new] = ["other.json", "after.json"].map(|name| folder.0.join(name));
+    std::fs::write(&old, other.to_string()).unwrap();
+    let [old, after] = [&old, &new].map(|file| file.to_str().unwrap());
+    let it = run(&folder, &["check", "--compare", old, "--save", after]).await;
+    let said = text(&it.stderr);
+    assert_eq!(it.status.code(), Some(1), "{said}");
+    assert!(said.contains("about another app"), "{said}");
+    assert!(said.contains("The new report was saved in "), "{said}");
+    assert!(new.exists());
 
     // Nothing is read for these.
     let trees = phone.at().trees;

@@ -989,6 +989,7 @@ fn says_what_is_new_still_there_and_not_found() {
          Where: e2 on the left, 40 across and 300 down.\n\
          3. Not found any more. Possible problem. Button is small, 20 by 20 points. Apple's minimum is 28 by 28. \
          Where: e3 on the right, 350 across and 400 down.\n\
+         New can also mean that it was outside the screen or not judged before.\n\
          Not found any more can mean fixed, outside the screen, or not judged this time.\n\
          Things were matched by kind, size and place, because reports have no names. Compare the same screen in the same state.\n\
          Not checked: contrast, cut-off text, pictures without a description, \
@@ -1039,6 +1040,14 @@ fn finds_a_problem_again_that_moved_or_got_better() {
         )),
         [0, 1, 0]
     );
+    // Neither is one more, or one less, after the screen moved a little.
+    let three = [named(100), named(200), named(300)];
+    let four = [named(80), named(180), named(280), named(380)];
+    assert_eq!(counts(&compared(&three, &four)), [0, 1, 0]);
+    assert_eq!(counts(&compared(&four, &three)), [0, 1, 0]);
+    // In another column they are others.
+    let others = [button("Edit", [40, 80], 60), button("Edit", [40, 180], 60)];
+    assert_eq!(counts(&compared(&three, &others)), [1, 0, 1]);
 }
 
 #[test]
@@ -1112,7 +1121,7 @@ fn an_unchanged_screen_has_nothing_new() {
     let it = compared(&screen, &screen);
     assert_eq!(counts(&it), [0, 1, 0]);
     let said = it.plain(Language::English);
-    let first = " 0 new, 1 still there, 0 not found any more, 1 not fully judged now.\n";
+    let first = " 0 new, 1 still there, 0 not found any more, 1 not fully judged before, 1 not fully judged now.\n";
     assert!(said.contains(first), "{said}");
     assert!(
         said.contains("Where: e2 at the bottom, 195 across and 600 down.\n"),
@@ -1134,16 +1143,32 @@ fn a_comparison_says_when_there_are_no_buttons() {
     let text = [text];
     assert_eq!(
         first(&small, &text),
-        "0 new, 0 still there, 5 not found any more in 2 lines. No buttons or fields found now."
+        "0 new, 0 still there, 5 not found any more in 2 lines. Buttons and fields: 4 before, 0 now."
     );
     assert_eq!(
         first(&text, &small),
         "5 new in 2 lines, 0 still there, 0 not found any more. \
-         No buttons or fields were found before."
+         Buttons and fields: 0 before, 4 now."
     );
     assert_eq!(
         first(&text, &text),
         "0 new, 0 still there, 0 not found any more. No buttons or fields found, before or now."
+    );
+}
+
+/// It may not sound as if the app became worse.
+#[test]
+fn what_was_not_judged_before_is_not_simply_new() {
+    let named = button("", [195, 600], 60);
+    let mut unknown = named.clone();
+    unknown["name"] = Value::Null;
+    unknown["withheld"] = json!(["name"]);
+    let said = compared(&[unknown], &[named]).plain(Language::English);
+    let first = " 1 new, 0 still there, 0 not found any more, 1 not fully judged before.\n";
+    assert!(said.contains(first), "{said}");
+    assert!(
+        said.contains("\nNew can also mean that it was outside the screen or not judged before.\n"),
+        "{said}"
     );
 }
 
