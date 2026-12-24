@@ -178,6 +178,31 @@ pub const MORE: &[More] = &[
         ..NONE
     },
     More {
+        command: "check",
+        group: "Look",
+        time: "2 to 4 s",
+        fields: &[
+            "format",
+            "version",
+            "app",
+            "complete",
+            "findings",
+            "not_judged",
+            "not_checked",
+            "reason",
+            "next",
+        ],
+        notes: &[
+            "Finds buttons without a name, small touch areas and names that are used twice, on this one screen. Open the screen first.",
+            "It shows no names, because they can be private. @195,120 is the same place as in `ohand screen`.",
+            "In JSON, each of the `findings` has a `level` (problem, confirm or advice), a `rule` and its `elements`. `reason` is only there when nothing could be checked.",
+            "Nothing found does not mean that the app is easy to use. The answer always lists what was not checked.",
+            "Tried with a pretend iPhone only.",
+        ],
+        examples: &["ohand check", "ohand check --json"],
+        ..NONE
+    },
+    More {
         command: "events",
         group: "Look",
         time: "until you stop it",

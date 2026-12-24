@@ -1908,9 +1908,12 @@ async fn an_agent_taps_something_by_its_name_without_a_picture() {
         told.contains("iphone_tap") && told.contains("input.tap"),
         "{told}"
     );
-    for hidden in ["Secret", "Nowhere", "195", "exactly this name", "button"] {
+    for hidden in ["Secret", "Nowhere", "exactly this name", "button"] {
         assert!(!told.contains(hidden), "{hidden}: {told}");
     }
+    // Where it is. A time may have these digits in the middle.
+    let mut numbers = told.split(|c: char| !c.is_ascii_digit());
+    assert!(!numbers.any(|n| n == "195"), "{told}");
 }
 
 #[tokio::test]

@@ -319,7 +319,8 @@ refuses it on cellular data.
 ### While `ohand serve` runs
 
 The server has the only connection to the iPhone, so your commands use it too. When it starts, it ends the background
-process. `ohand serve --fake` uses no iPhone and changes nothing here.
+process. A command that runs then has up to 15 seconds to end, and those that wait move to the server.
+`ohand serve --fake` uses no iPhone and changes nothing here.
 
 - **Commands and agents wait for each other in one queue.** At most 4 commands wait or run at once. The next one is
   refused with `busy`.
@@ -366,7 +367,7 @@ The commands follow the same file as `ohand serve`.
 - A locked iPhone gets no input.
 - `key lock` turns the screen off whatever is in front, also after `ohand take` or when the rules cannot be read.
 - If the iPhone does not say which app is in front, there is no picture and no input. `open` and `home` still work.
-- If the file is damaged, everything is refused.
+- If the file cannot be read or is damaged, everything else is refused. See [where it is stored](access.md#where-it-is-stored).
 
 **These rules do not stop a program that runs as your user.** An agent with a terminal can use every command without the
 login of `ohand serve`, change the rules file, or read the pairing file. Run agents that you do not trust as another
