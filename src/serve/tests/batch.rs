@@ -1,7 +1,10 @@
 //! Several steps in one request.
 
 use super::*;
-use crate::cli::runs;
+use crate::{
+    cli::runs,
+    control::tree::{RawElement, RawTree},
+};
 
 const OTHER: &str = "com.example.other";
 
@@ -554,4 +557,84 @@ async fn an_input_does_not_begin_when_nobody_can_tell_who_has_control() {
     std::fs::write(&file, rules).unwrap();
     assert_eq!(server.phone.actions(), [""; 0], "{answer}");
     assert_eq!(answer["structuredContent"]["outcome"], "not_sent");
+}
+
+/// A text field that has the cursor, below the point 0.1 0.5, and the English keyboard.
+fn message_field(text: &str) -> RawTree {
+    let element = |name: &str, value: &str, traits| RawElement {
+        name: Some(name.into()),
+        value: Some(value.into()),
+        frame: Some([20.0, 400.0, 350.0, 40.0]),
+        traits: Some(traits),
+        ..RawElement::default()
+    };
+    let mut elements = vec![element("Message", text, 1 << 18 | 1 << 21)];
+    elements.extend(["a", "s", "d"].map(|key| element(key, "", 1 << 5)));
+    RawTree {
+        size: Some((390.0, 844.0)),
+        app_name: Some("Orchard".into()),
+        elements,
+        has_ended: true,
+        ..RawTree::default()
+    }
+}
+
+fn type_step(text: &str) -> Value {
+    json!({ "action": "type", "text": text })
+}
+
+#[tokio::test]
+async fn a_batch_taps_a_field_and_types_into_it_and_keeps_no_text() {
+    const TEXT: &str = "zebraquagga";
+    let server = start(Fake::default()).await;
+    server.phone.shows(message_field(""));
+    let steps = json!([tap(0.1), type_step(TEXT), { "action": "pause", "seconds": 0 }]);
+    let batch = server.batch(steps);
+    // The field shows the text once all of its keys have arrived.
+    let writes = async {
+        while server.phone.actions().len() < 2 + TEXT.len() {
+            sleep(Duration::from_millis(5)).await;
+        }
+        server.phone.shows(message_field(TEXT));
+    };
+    let (answer, ()) = tokio::join!(batch, writes);
+    let report = &answer["structuredContent"];
+    assert_eq!(report["outcome"], "sent", "{answer}");
+    assert_eq!(report["done"], 3);
+    assert!(!answer.to_string().contains(TEXT));
+
+    // Here the field never shows it.
+    server.phone.shows(message_field(""));
+    let steps = json!([tap(0.1), type_step(TEXT), act("home")]);
+    let answer = server.batch(steps).await;
+    let report = &answer["structuredContent"];
+    assert_eq!(report["outcome"], "partly_sent", "{answer}");
+    assert_eq!(
+        (&report["done"], &report["stopped"]["outcome"]),
+        (&1.into(), &"sent".into())
+    );
+    assert!(!server.phone.actions().contains(&"home".into()));
+    assert!(!answer.to_string().contains(TEXT));
+
+    for file in std::fs::read_dir(server.store.dir()).unwrap() {
+        let path = file.unwrap().path();
+        if path.is_file() {
+            let data = std::fs::read(&path).unwrap();
+            let is_in = String::from_utf8_lossy(&data).contains(TEXT);
+            assert!(!is_in, "{}", path.display());
+        }
+    }
+    let step = crate::serve::desk::Move::Type(TEXT.into());
+    assert!(!format!("{step:?}").contains(TEXT));
+}
+
+#[tokio::test]
+async fn taking_control_between_a_tap_and_a_text_leaves_the_text_out() {
+    let server = start(Fake::default()).await;
+    server.phone.shows(message_field(""));
+    server.phone.during_input(take_and_give(&server.store));
+    let answer = server.batch(json!([tap(0.1), type_step("hello")])).await;
+    assert_eq!(answer["structuredContent"]["reason"], "taken_over");
+    let keys = |action: &String| action.starts_with("key");
+    assert!(!server.phone.actions().iter().any(keys), "{answer}");
 }

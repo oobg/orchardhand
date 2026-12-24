@@ -4,6 +4,9 @@
 use super::{typing::check_length, *};
 use crate::control::tree::{Focus, FocusedField};
 
+/// The field that has the keyboard, and which keyboard is up.
+pub(super) type Ready = (FocusedField, Option<Layout>);
+
 /// The most to wait until the field shows the text.
 const APPEARS: Duration = Duration::from_secs(3);
 /// Once it stays the same for this long, nothing more comes.
@@ -57,6 +60,55 @@ impl Planned {
 }
 
 impl<C: Connect> Worker<C> {
+    /// Wait for a field that has the keyboard and can take the text. `left` had it
+    /// before a tap beside it, so that tap has not worked while it still does.
+    pub(super) async fn find_field(
+        &mut self,
+        expect: &Expect,
+        text: &str,
+        left: Option<&FocusedField>,
+    ) -> Result<Ready, Reason> {
+        self.may_show()?;
+        // While keys come from a computer, the on-screen keyboard hides.
+        self.release().await;
+        let until = Instant::now() + self.limits.settle;
+        loop {
+            self.go_on()?;
+            let reading = self.start_reading()?;
+            let tree = self.wait_for_tree(reading).await?;
+            let found = tree.map_or(Err(Reason::NoField), RawTree::ready_field);
+            let found = found.and_then(|(field, keyboard)| {
+                if left.is_some_and(|left| left.is_same_field(&field)) {
+                    return Err(Reason::FieldUnclear);
+                }
+                Planned::new(text, keyboard).map(|_| (field, keyboard))
+            });
+            match found {
+                Ok(ready) => return Ok(ready),
+                Err(missing) if Instant::now() >= until => {
+                    // Another app says more than a missing field.
+                    self.check_front(expect).await?;
+                    return Err(missing);
+                }
+                Err(_) => self.hold(NOTICE).await?,
+            }
+        }
+    }
+
+    /// The field that a tap on this point should take the keyboard from.
+    pub(super) async fn field_to_leave(
+        &mut self,
+        point: Point,
+    ) -> Result<Option<FocusedField>, Reason> {
+        self.may_show()?;
+        self.release().await;
+        let reading = self.start_reading()?;
+        match self.wait_for_tree(reading).await? {
+            Some(tree) => Ok(tree.field_beside(point)),
+            None => Err(Reason::Phone(Fault::Slow)),
+        }
+    }
+
     /// Connect the keyboard and see where its letters will go, both at once. Gives a
     /// time at which the right app was in front, and the field if it can be read.
     pub(super) async fn arm_and_look(

@@ -140,6 +140,7 @@ pub(super) struct FocusedField {
     pub(super) value: String,
     /// It gives its name as its value, as some empty fields do.
     is_hint: bool,
+    is_odd: bool,
 }
 
 impl FocusedField {
@@ -165,6 +166,22 @@ impl FocusedField {
     pub(super) fn is_same_field(&self, other: &Self) -> bool {
         (self.kind, &self.name, self.across) == (other.kind, &other.name, other.across)
     }
+
+    /// Whether it may be for a password, going by its name and by what it shows. `None`
+    /// when neither says what it is for.
+    fn is_for_a_secret(&self) -> Option<bool> {
+        let texts = [self.name.as_deref(), Some(&*self.value)];
+        let is_blank = |text: &str| comparable(text).is_some_and(|text| text.is_empty());
+        let mut says = texts.into_iter().flatten().filter(|text| !is_blank(text));
+        if has_dots(self.kind, &self.value)
+            || says.clone().any(|text| names_a_secret(text) == Some(true))
+        {
+            return Some(true);
+        }
+        says.next()
+            .filter(|_| !self.is_odd)
+            .and_then(names_a_secret)
+    }
 }
 
 impl std::fmt::Debug for FocusedField {
@@ -176,6 +193,48 @@ impl std::fmt::Debug for FocusedField {
 }
 
 impl RawTree {
+    /// Where letters go, and the keyboard that is up, when no caller has looked. So
+    /// everything has to be certain that a caller would see in a picture.
+    pub(super) fn ready_field(self) -> Result<(FocusedField, Option<Layout>), Reason> {
+        if !names_an_app(self.app_name.as_deref()) {
+            return Err(Reason::CoveredBySystem);
+        }
+        if self.orientation == Some(Orientation::Landscape) {
+            return Err(Reason::Landscape);
+        }
+        let is_key = |e: &RawElement| Kind::of(e.traits.unwrap_or_default()) == Kind::Key;
+        let has_keys = self.elements.iter().any(is_key);
+        let keyboard = self.keyboard();
+        match self.focus() {
+            Focus::Password => Err(Reason::SecureField),
+            Focus::Field(field) if has_keys => match field.is_for_a_secret() {
+                Some(false) => Ok((field, keyboard)),
+                Some(true) => Err(Reason::SecureField),
+                None => Err(Reason::FieldUnclear),
+            },
+            Focus::Field(_) | Focus::Unclear => Err(Reason::NoField),
+        }
+    }
+
+    /// The field that has the keyboard, unless `point` is on it.
+    pub(super) fn field_beside(self, point: Point) -> Option<FocusedField> {
+        let is_on = |[x, y, w, h]: [f64; 4]| {
+            self.size.is_some_and(|(width, height)| {
+                let (px, py) = (point.x() * width, point.y() * height);
+                (x..=x + w).contains(&px) && (y..=y + h).contains(&py)
+            })
+        };
+        let is_focused = |e: &&RawElement| e.traits.unwrap_or_default() & FOCUSED != 0;
+        let focused = self.elements.iter().filter(is_focused);
+        if focused.filter_map(|e| e.frame).any(is_on) {
+            return None;
+        }
+        match self.focus() {
+            Focus::Field(field) => Some(field),
+            Focus::Password | Focus::Unclear => None,
+        }
+    }
+
     pub(super) fn focus(self) -> Focus {
         let is_focused = |e: &RawElement| {
             let traits = e.traits.unwrap_or_default();
@@ -195,6 +254,7 @@ impl RawTree {
             is_hint: field.name.as_ref() == Some(&value),
             name: field.name,
             across: field.frame.map(|[x, _, width, _]| [x, width]),
+            is_odd: field.is_odd,
             value,
         })
     }
@@ -381,6 +441,11 @@ pub(super) struct Says(Vec<u64>);
 /// starts.
 static KEY: LazyLock<RandomState> = LazyLock::new(RandomState::new);
 
+fn names_an_app(name: Option<&str>) -> bool {
+    let name = name.unwrap_or_default();
+    !name.chars().all(|c| c.is_whitespace() || is_hidden(c))
+}
+
 fn sealed(kind: Kind, name: Option<&str>, value: Option<&str>) -> u64 {
     // A clock goes on by itself. What is in a field does not.
     let value = value.map(|text| match kind {
@@ -493,8 +558,7 @@ impl Tree {
     /// Center and the app switcher, a phone gave a name of only a space, also while it
     /// still said that the app below was in front.
     pub(crate) fn is_of_an_app(&self) -> bool {
-        let name = self.app.name.as_deref().unwrap_or_default();
-        !name.chars().all(|c| c.is_whitespace() || is_hidden(c))
+        names_an_app(self.app.name.as_deref())
     }
 
     /// Whether [`Control::tap_read`](super::Control::tap_read) takes this for the same

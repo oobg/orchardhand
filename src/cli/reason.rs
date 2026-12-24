@@ -122,6 +122,15 @@ codes! {
     ScreenUnreadable "screen_unreadable"
         "It is not known which keyboard is on the screen."
         "Look at the picture and add --keyboard korean or --keyboard english.";
+    NoField "no_field"
+        "No text field has the cursor and the keyboard on the screen."
+        "Tap the field, then look with `ohand screen --image now.png`.";
+    SecretField "secret_field"
+        "The field is for a password or a code, so nothing was typed."
+        "Leave it to the owner. Do not look for a way around it.";
+    FieldUnclear "field_unclear"
+        "The iPhone does not say what the field is for, or the last tap did not reach it. Nothing was typed."
+        "Look with `ohand screen --image now.png`. If the right field has the cursor and it is not for a password, add --keyboard korean or --keyboard english.";
     NotFound "not_found"
         "Nothing on the screen has exactly this name, or not that many do."
         "See the names with `ohand screen`. It may also be further down: swipe, then try again.";

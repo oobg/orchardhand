@@ -184,6 +184,7 @@ This was only tried with a pretend iPhone.
 | Step | What it does |
 | --- | --- |
 | `tap`, `scroll` | the same as the single tools. The batch then needs `capture` |
+| `type` | types into the field that the step before it tapped. The batch then needs `capture` |
 | `open_app`, `home`, `back` | goes to an app, the Home Screen or the app before this one |
 | `wait_for_app` | goes on as soon as this app is in front, and stops if it is not in time |
 | `pause` | waits up to 10 seconds, for example until an app has drawn itself |
@@ -196,13 +197,17 @@ The answer has a picture of the end, unless `show` is false. Only that one count
 
 - **It ends at the first step that fails**, and also at the lock screen or an app that is not expected. `done` counts the
   finished steps, and `stopped` names the next one with its outcome and the reason. Nothing is repeated or taken back.
-- `outcome` can also be `partly_sent`: the first steps were done, and nothing after them reached the iPhone.
+- `outcome` can also be `partly_sent`: the first steps were done, or only a part of a text. Nothing after the step in
+  `stopped` reached the iPhone.
+- `type` waits until the field has the cursor and the keyboard is on the screen, and stops when they do not come. It also
+  stops at a field for a password or one that does not say what it is for, and when the field ends up with another text.
+  Nothing is typed again. After it, a tap or a scroll needs a new screenshot. This was only tried with a pretend iPhone.
 - Permissions, your [control](access.md#take-control) and protected apps are checked before every step. Taking control
   or protecting any app ends a running batch.
 - Taps that follow each other go out before the iPhone confirms the app in front. **Up to 3 can still reach an app that
   suddenly comes to the front**, also a protected one.
 - If the agent leaves, no further step starts, and it has to take a new screenshot.
-- Typing and finding elements are not possible in a batch yet.
+- Finding elements by name is not possible in a batch yet.
 - The activity log has one entry for each batch, with the number of steps that were done.
 
 ## Install

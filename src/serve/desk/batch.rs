@@ -14,16 +14,18 @@ const PICTURES: usize = 3;
 
 pub const NOTHING: &str = "nothing in this batch does anything. Use iphone_screenshot to look";
 pub const NO_CAPTURE: &str =
-    "a batch that taps or scrolls needs the number of your newest screenshot";
+    "a batch that taps, types or scrolls needs the number of your newest screenshot";
 
 /// One step of a batch.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub enum Move {
     Tap {
         at: Point,
         press: Press,
     },
     Scroll(Direction),
+    /// Into the field that the tap before it gave the keyboard to.
+    Type(String),
     /// A bundle ID or the exact name of an installed app.
     Open(String),
     Home,
@@ -36,6 +38,23 @@ pub enum Move {
     Pause(Duration),
     /// For the agent to look at afterwards.
     Picture,
+}
+
+impl std::fmt::Debug for Move {
+    /// The text may be private, so it stays out of logs.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Tap { at, press } => write!(f, "Tap({at:?}, {press:?})"),
+            Self::Scroll(direction) => write!(f, "Scroll({direction:?})"),
+            Self::Type(text) => write!(f, "Type({} characters)", text.chars().count()),
+            Self::Open(app) => write!(f, "Open({app:?})"),
+            Self::Home => write!(f, "Home"),
+            Self::Back => write!(f, "Back"),
+            Self::WaitFor { app, at_most } => write!(f, "WaitFor({app:?}, {at_most:?})"),
+            Self::Pause(time) => write!(f, "Pause({time:?})"),
+            Self::Picture => write!(f, "Picture"),
+        }
+    }
 }
 
 impl Move {
@@ -56,7 +75,7 @@ impl Move {
 
     /// Whether the agent has to have seen where it goes.
     fn needs_look(&self) -> bool {
-        matches!(self, Self::Tap { .. } | Self::Scroll(_))
+        matches!(self, Self::Tap { .. } | Self::Scroll(_) | Self::Type(_))
     }
 }
 
@@ -213,7 +232,10 @@ impl Gate for Guard {
     fn after(&self, step: usize, report: &Report) {
         let mut counts = self.progress.counts();
         let is_done = report.outcome != Outcome::Unknown
-            && matches!(report.reason, None | Some(Reason::AppNotChecked));
+            && matches!(
+                report.reason,
+                None | Some(Reason::AppNotChecked | Reason::Restyled)
+            );
         if is_done {
             counts.done = counts.done.max(step + 1);
         } else {
@@ -423,6 +445,12 @@ impl Hands<'_> {
                 direction: *direction,
                 until: None,
                 max_steps: 1,
+            },
+            Move::Type(text) => Step::Type {
+                text: text.clone(),
+                field: Field::Focused,
+                clear: false,
+                submit: false,
             },
             Move::Open(app) => Step::Open(Launch {
                 app: self.app_to_open(run, app).await?,

@@ -797,7 +797,7 @@ impl<C: Connect> Worker<C> {
             }
             Ask::Type(text, wait, tx) => {
                 self.name(text.seen);
-                let result = Box::pin(self.type_text(text, after_keys(wait))).await;
+                let result = Box::pin(self.type_text(text, after_keys(wait), None)).await;
                 let is_done = matches!(&result, Ok(report) if report.outcome == Outcome::Sent);
                 if wait == Wait::Settled || !is_done {
                     // The on-screen keyboard is hidden until then, and whoever looks
@@ -2461,11 +2461,26 @@ impl<C: Connect> Worker<C> {
         }
     }
 
-    async fn type_text(&mut self, request: Type, after: After) -> Result<Report, Reason> {
+    /// `found` is the field for [`Field::Focused`], if somebody looked for it already.
+    async fn type_text(
+        &mut self,
+        request: Type,
+        after: After,
+        found: Option<checking::Ready>,
+    ) -> Result<Report, Reason> {
         let expect = self.expected(request.expect.clone())?;
         check_text(&request)?;
-        let vouched = matches!(request.field, Field::Vouched(_));
+        let vouched = request.field != Field::Read;
+        let mut focused = None;
         let (mut before, layout) = match request.field {
+            Field::Focused => {
+                let (field, layout) = match found {
+                    Some(found) => found,
+                    None => self.find_field(&expect, &request.text, None).await?,
+                };
+                focused = Some(field);
+                (None, layout)
+            }
             Field::Vouched(layout) => {
                 let screen = self.read_screen().await.ok();
                 self.uncovered(screen.as_ref())?;
@@ -2505,6 +2520,18 @@ impl<C: Connect> Worker<C> {
         if has_emoji && request.method == Method::Keys && layout.is_some() {
             self.release().await;
             return Err(Reason::KeyboardUnknown);
+        }
+        if let Some(focused) = &focused {
+            // Nobody else has seen where the letters go.
+            let missing = match &field {
+                Some(field) if field.is_same_field(focused) => None,
+                Some(_) => Some(Reason::FieldChanged),
+                None => Some(Reason::NoField),
+            };
+            if let Some(missing) = missing {
+                self.release().await;
+                return Err(missing);
+            }
         }
         if field.is_none() && planned.has_switch() && self.caps_switches.is_none() {
             let up = self.try_caps_lock(&expect).await?;
@@ -2818,9 +2845,14 @@ fn check_text(request: &Type) -> Result<(), Reason> {
     if request.text.is_empty() && !request.clear {
         return Err(Reason::Invalid("there is no text to type".into()));
     }
-    if matches!(request.field, Field::Vouched(_)) && (request.clear || request.submit) {
+    if request.field != Field::Read && (request.clear || request.submit) {
         return Err(Reason::Invalid(
             "emptying a field and pressing Return need the screen to be read".into(),
+        ));
+    }
+    if request.method != Method::Keys && request.field == Field::Focused {
+        return Err(Reason::Invalid(
+            "only keys go into a field that nobody has seen".into(),
         ));
     }
     if request.method == Method::Keys {

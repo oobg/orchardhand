@@ -250,6 +250,11 @@ enum Step {
     },
     /// Scroll by about a third of the screen.
     Scroll { direction: Direction },
+    /// Type into the field that the step before it tapped. It waits for the cursor and
+    /// the keyboard on the screen, and stops when there are none, when the field may be
+    /// for a password, or when the field ends up with another text. Look again before
+    /// you tap or scroll after it.
+    Type { text: String },
     /// Bring an app to the front. The next steps are for this app.
     OpenApp {
         /// Its bundle ID, its exact name or a name from iphone_names.
@@ -295,6 +300,7 @@ impl Step {
                 press: press.into(),
             },
             Self::Scroll { direction } => Move::Scroll(direction.into()),
+            Self::Type { text } => Move::Type(text),
             Self::OpenApp { app } => Move::Open(app),
             Self::Home => Move::Home,
             Self::Back => Move::Back,
@@ -312,7 +318,8 @@ impl Step {
 struct Batch {
     /// Between 1 and 20, done in this order.
     steps: Vec<Step>,
-    /// The number of your newest screenshot. Needed when a step taps or scrolls.
+    /// The number of your newest screenshot. Needed when a step taps, types or
+    /// scrolls.
     #[serde(default)]
     capture: Option<u64>,
     /// A name for this routine, such as "morning": up to 40 letters, digits, - and _.
@@ -329,7 +336,8 @@ struct Batch {
 enum BatchOutcome {
     /// All steps were done.
     Sent,
-    /// The first steps were done, and nothing after them reached the iPhone.
+    /// The first steps were done, or only a part of a text. Nothing after `stopped`
+    /// reached the iPhone.
     PartlySent,
     /// Nothing happened on the iPhone.
     NotSent,
@@ -602,8 +610,8 @@ impl Tools {
     }
 
     #[tool(
-        description = "Do several steps in one request, without looking in between. For keypads \
-                       and other screens you know. It takes at most 45 seconds. It ends at the \
+        description = "Do several steps in one request, without looking in between. For keypads, \
+                       for tapping a field and typing into it, and for other screens you know. It takes at most 45 seconds. It ends at the \
                        first step that fails, at an app that is not expected or is protected, at \
                        the lock screen, and when the user takes control. Nothing is repeated or taken \
                        back. The answer says how many steps were done and why it stopped. Up to 3 \

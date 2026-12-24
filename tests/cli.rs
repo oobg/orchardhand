@@ -1692,3 +1692,89 @@ fn no_alias_hides_a_command() {
         assert!(!out.status.success(), "{name}");
     }
 }
+
+/// An empty text field in the middle that has the cursor, with the English keyboard.
+fn message_field(name: &str) -> RawTree {
+    let element = |name: &str, traits, y| RawElement {
+        name: Some(name.into()),
+        value: Some(String::new()),
+        frame: Some([20.0, y, 350.0, 40.0]),
+        traits: Some(traits),
+        ..RawElement::default()
+    };
+    let keys = ["a", "s", "d"].map(|key| element(key, 1 << 5, 700.0));
+    RawTree {
+        size: Some((390.0, 844.0)),
+        app_name: Some("Notes".into()),
+        elements: [vec![element(name, 1 << 18 | 1 << 21, 400.0)], keys.to_vec()].concat(),
+        has_ended: true,
+        ..RawTree::default()
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_text_needs_no_keyboard_when_the_iphone_shows_its_field() {
+    let text = || Move::Type {
+        text: "hi".into(),
+        keyboard: None,
+    };
+    let single = || Request::Type {
+        text: "hi".into(),
+        keyboard: None,
+        capture: None,
+        show: false,
+    };
+    let held = |value: &str| {
+        let mut tree = message_field(value);
+        tree.elements[0].value = Some(value.into());
+        tree
+    };
+    let mut hidden = message_field("Message");
+    hidden.elements[0].traits = Some(1 << 24 | 1 << 21);
+    for (tree, code, keys) in [
+        (message_field("Message"), None, 2),
+        // It keeps its hint, and nobody can see any more what it holds.
+        (held("hi"), Some("other_text"), 2),
+        (message_field("Later"), Some("not_confirmed"), 2),
+        (message_field("Password"), Some("secret_field"), 0),
+        (hidden, Some("secret_field"), 0),
+        (message_field(""), Some("field_unclear"), 0),
+    ] {
+        let (phone, folder) = (Fake::new(), Folder::new());
+        phone.at().tree = Some(tree.clone());
+        let mut session = start(&phone, &folder);
+        ask(&mut session, Request::Screen).await;
+        if code == Some("not_confirmed") {
+            let phone = phone.clone();
+            tokio::spawn(async move {
+                while phone.at().keys == 0 {
+                    sleep(Duration::from_millis(1)).await;
+                }
+                phone.at().no_tree = Some(Unread::ServiceMissing);
+            });
+        }
+        let steps = vec![tap_step(), text(), Move::Go { to: Go::Home }];
+        let answer = ask(&mut session, batch(steps)).await;
+        let got = answer.reason.as_ref().map(|why| why.code.as_str());
+        assert_eq!(got, code);
+        assert_eq!((phone.taps(), phone.at().keys), (1, keys), "{code:?}");
+        let ends = match code {
+            None => (Ending::Sent, Some(3)),
+            Some(_) => (Ending::Partial, Some(1)),
+        };
+        assert_eq!((answer.outcome, answer.done), ends, "{code:?}");
+        assert_eq!(phone.at().buttons.is_empty(), code.is_some());
+
+        phone.at().tree = Some(tree);
+        phone.at().front = Front::App(APP.into());
+        ask(&mut session, Request::Screen).await;
+        let answer = ask(&mut session, single()).await;
+        let ending = match (keys, code) {
+            (0, _) => Ending::NotSent,
+            (_, Some("other_text")) => Ending::Partial,
+            _ if phone.at().no_tree.is_some() => Ending::NotSent,
+            _ => Ending::Sent,
+        };
+        assert_eq!(answer.outcome, ending, "{code:?}");
+    }
+}
