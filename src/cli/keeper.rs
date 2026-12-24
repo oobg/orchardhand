@@ -265,7 +265,7 @@ impl Keeper {
                 store.holder = self.holder;
                 handover::answer(&store, takes, released);
             }
-            Err(e) => eprintln!("warning: cannot tell `ohand take` that everything stopped: {e}"),
+            Err(e) => complain!("warning: cannot tell `ohand take` that everything stopped: {e}"),
         }
     }
 

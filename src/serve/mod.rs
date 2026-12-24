@@ -165,29 +165,29 @@ pub async fn run<C: Connect>(
 
     // Their pages ended with the last server.
     store.update(state::State::forget_asking)?;
-    println!("Serving MCP on Tailscale only: {}", sites[0].resource());
+    say!("Serving MCP on Tailscale only: {}", sites[0].resource());
     if trust == Trust::Own {
         let public = certificate::public(&store)?;
-        println!("Certificate (SHA-256): {}", public.fingerprint);
+        say!("Certificate (SHA-256): {}", public.fingerprint);
     }
-    println!(
+    say!(
         "To let an agent in, run `ohand invite` and give it the text. An agent that has the \
          address and shows a number instead: run `ohand approve <number>`."
     );
     // Agents do not need it, so they do not have to wait for it.
     let _view = match view::open(store.clone(), desk.clone(), options.screen).await {
         Ok(view) => {
-            println!("To see the iPhone and take control in a browser, run `ohand view`.");
+            say!("To see the iPhone and take control in a browser, run `ohand view`.");
             Some(view)
         }
         Err(e) => {
-            eprintln!("warning: `ohand view` does not work: {e}");
+            complain!("warning: `ohand view` does not work: {e}");
             None
         }
     };
     let state = store.read()?;
     if state.is_taken() {
-        println!(
+        say!(
             "You have control, so ohand does not connect to the iPhone yet. `ohand give` returns \
              control to the agents."
         );
@@ -209,7 +209,7 @@ pub async fn run<C: Connect>(
                     commands::serve(listener, desk, &dir, address, stop).await;
                 });
             }
-            Err(e) => eprintln!("warning: commands do not work while the server runs: {e}"),
+            Err(e) => complain!("warning: commands do not work while the server runs: {e}"),
         }
     }
     let app = app(sites, desk.clone(), store.clone(), feed, runs);

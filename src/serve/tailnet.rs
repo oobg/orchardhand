@@ -114,7 +114,7 @@ impl axum::serve::Listener for TailnetOnly {
             {
                 return (stream, peer);
             }
-            eprintln!("refused a connection from outside the tailnet");
+            complain!("refused a connection from outside the tailnet");
         }
     }
 

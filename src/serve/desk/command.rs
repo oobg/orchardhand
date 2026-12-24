@@ -358,7 +358,7 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
             access.input_ended();
         }
         if held {
-            eprintln!("warning: {HELD}. Check its screen");
+            complain!("warning: {HELD}. Check its screen");
             let why = answer.reason.get_or_insert_with(stopping);
             why.message = format!("{}. {HELD}", why.message);
         }

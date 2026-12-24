@@ -236,7 +236,8 @@ certificate, with all the names:
 ohand certificate replace --allow-host my-mac.example.com
 ```
 
-This disconnects every agent, as below. `--allow-host` replaces the earlier names, so repeat the ones you keep.
+This disconnects every agent, as below. `--allow-host` replaces the earlier names, so repeat the ones you keep. A name
+that a running server uses cannot be left out.
 
 ### If someone may have copied the key
 
