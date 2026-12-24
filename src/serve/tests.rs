@@ -73,7 +73,7 @@ async fn start_with(phone: Fake, allow: fn(IpAddr, IpAddr) -> bool) -> Server {
     let desk = desk_for(&phone, store.clone());
     let stop = CancellationToken::new();
     let feed = Feed::new(store.dir(), stop.clone()).that_knows_all();
-    let app = app(sites, desk, store.clone(), feed.clone());
+    let app = app(sites, desk, store.clone(), feed.clone(), store.dir().into());
     let listener = TailnetOnly { listener, allow };
     let done = tokio::spawn(connections::serve(listener, None, app, stop.clone()));
     Server {
@@ -2088,7 +2088,7 @@ async fn serves_https_with_a_certificate() {
     let stop = CancellationToken::new();
     let listener = TailnetOnly { listener, allow };
     let feed = Feed::new(store.dir(), stop.clone());
-    let app = app(sites, desk, store, feed);
+    let app = app(sites, desk, store.clone(), feed, store.dir().into());
     let done = tokio::spawn(connections::serve(
         listener,
         Some(config),
