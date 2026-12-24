@@ -31,6 +31,8 @@ const UNLOCK: Duration = Duration::from_secs(600);
 const UNLOCK_CHECK: Duration = Duration::from_secs(5);
 
 const TYPE: &str = "Personalized";
+/// Part of what iOS 27 answers when it has no signature for the image.
+const NO_SIGNATURE: &str = "Failed to find a cached manifest";
 
 /// The steps, each on a connection of its own.
 trait Images {
@@ -137,11 +139,13 @@ impl Mounter<'_> {
     }
 }
 
-/// The iPhone answers "nothing there" by saying so or by hanging up.
+/// The iPhone answers "nothing there" by saying so in one of two ways or by
+/// hanging up.
 fn or_nothing<T>(answer: Answer<T>) -> Answer<Option<T>> {
     match answer {
         Ok(found) => Ok(Some(found)),
         Err(IdeviceError::NotFound) => Ok(None),
+        Err(IdeviceError::InternalError(why)) if why.contains(NO_SIGNATURE) => Ok(None),
         Err(IdeviceError::Socket(e)) if e.kind() != std::io::ErrorKind::TimedOut => Ok(None),
         Err(e) => Err(e),
     }
@@ -332,6 +336,15 @@ mod tests {
         .await;
         assert!(result.unwrap_err().to_string().contains("Developer Mode"));
         assert_eq!(phone.steps, ["mounted?", "mode?"]);
+    }
+
+    #[test]
+    fn a_missing_signature_is_not_a_failure() {
+        // Shortened from what an iPhone answered.
+        let missing = r#"Error Domain=com.apple.MobileStorage.ErrorDomain Code=-2 "Failed to copy personalization manifest." UserInfo={NSUnderlyingError=... "Failed to find a cached manifest (im4m) for variant DeveloperDiskImage (personalization required)."}"#;
+        let answer = |why: &str| -> Answer<()> { Err(IdeviceError::InternalError(why.into())) };
+        assert!(or_nothing(answer(missing)).unwrap().is_none());
+        assert!(or_nothing(answer("something else")).is_err());
     }
 
     #[test]
