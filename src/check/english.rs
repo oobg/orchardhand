@@ -1,9 +1,12 @@
 //! Every English word of the plain text.
 
 use super::{
-    Finding, Kind, Level, MINIMUM, RECOMMENDED, Refusal, Report, Rule, Unchecked, Why, is_blank,
-    quoted,
+    Finding, Found, Kind, Level, MINIMUM, RECOMMENDED, Refusal, Report, Rule, Size, Unchecked, Why,
+    is_blank, quoted,
 };
+
+/// Of the elements in one line. More are hard to follow by ear.
+const MOST_LISTED: usize = 5;
 
 pub(super) fn refusal(refusal: &Refusal) -> String {
     match refusal {
@@ -32,19 +35,21 @@ pub(super) fn report(report: &Report) -> String {
             .findings
             .iter()
             .enumerate()
-            .map(|(i, f)| format!("{}. {}", i + 1, finding(f, report.names_left_out))),
+            .map(|(i, f)| format!("{}. {}", i + 1, finding(f, report.screen))),
     );
     lines.extend(report.not_judged.iter().map(|open| {
         let why = match open.why {
             Why::ScreenIncomplete => {
                 return "Not judged: part of the screen did not arrive. Read it again.".to_owned();
             }
-            Why::TypeUnknown => "the iPhone did not say what kind of element it is",
-            Why::NameUnknown => "no name arrived. Check it by ear",
+            Why::TypeUnknown => "the iPhone did not say what kind they are",
+            Why::NameUnknown => "no name arrived. Check them by ear",
             Why::SizeUnknown => "no size arrived",
             Why::KeySize => "keys are not measured",
         };
-        format!("Not judged: {}, because {why}.", open.elements.join(", "))
+        let number = count(open.elements.len(), "element", "elements");
+        let which = some(open.elements.clone(), ", ");
+        format!("Not judged: {number}, because {why}. Which: {which}.")
     }));
     let unchecked: Vec<_> = report
         .not_checked
@@ -91,36 +96,21 @@ fn summary(report: &Report) -> String {
     format!("{app}, {elements}. {}.", found.join(", "))
 }
 
-/// With `places`, it says where each element is.
-fn finding(finding: &Finding, places: bool) -> String {
+/// What is wrong comes first and where it is last, for people who listen.
+fn finding(finding: &Finding, screen: Option<Size>) -> String {
     let level = match finding.level {
         Level::Problem => "Possible problem",
         Level::Confirm => "To confirm",
         Level::Advice => "Recommendation",
     };
-    let refs: Vec<_> = finding
-        .elements
-        .iter()
-        .map(|e| match e.at.filter(|_| places) {
-            // Like the place in `ohand screen`.
-            Some(at) => format!("{} @{:.0},{:.0}", e.id, at.x, at.y),
-            None => e.id.clone(),
-        })
-        .collect();
-    let refs = refs.join(", ");
     let Some(first) = finding.elements.first() else {
         return level.into();
     };
-    let named = first.name.as_deref().filter(|n| !is_blank(n));
-    let what = match named {
-        Some(name) => format!("{} {}", kind(first.kind), quoted(name)),
-        None if finding.rule == Rule::NoName => format!("{} without a name", kind(first.kind)),
-        // It has none, or it was left out of the report.
-        None => kind(first.kind).into(),
-    };
-    match finding.rule {
+    let what = named(first);
+    let text = match finding.rule {
         Rule::NoName => {
-            format!("{level}. {what}, {refs}. Give it a name that says what it does. WCAG 4.1.2.")
+            let kind = kind(first.kind);
+            format!("{kind} without a name. Give it a name that says what it does. WCAG 4.1.2.")
         }
         Rule::SmallTarget => {
             let size = first
@@ -131,16 +121,83 @@ fn finding(finding: &Finding, places: bool) -> String {
                 Level::Problem => format!("Apple's minimum is {MINIMUM} by {MINIMUM}"),
                 _ => format!("Apple recommends {RECOMMENDED} by {RECOMMENDED}"),
             };
-            format!("{level}. {what}, {refs}. Small, {size}. {limit}.")
+            format!("{what} is small, {size}. {limit}.")
         }
         Rule::SameName => {
             let n = finding.elements.len();
-            let same = named.map_or("have the same name".into(), |name| {
-                format!("are called {}", quoted(name.trim()))
-            });
-            format!("{level}. {n} elements {same}, {refs}. Can they be told apart by ear?")
+            let same = first
+                .name
+                .as_deref()
+                .filter(|n| !is_blank(n))
+                .map_or("have the same name".into(), |name| {
+                    format!("are called {}", quoted(name.trim()))
+                });
+            format!("{n} elements {same}. Can they be told apart by ear?")
         }
+        Rule::ReadingOrder => {
+            let place = finding.elements.iter().map(|e| place(e, screen));
+            let place = place.collect::<Vec<_>>().join(". It comes right after ");
+            return format!(
+                "{level}. {what} is read after something further down. Does this order make sense \
+                 by ear? Where: {place}."
+            );
+        }
+    };
+    let places = finding.elements.iter().map(|e| place(e, screen));
+    format!("{level}. {text} Where: {}.", some(places.collect(), "; "))
+}
+
+fn named(element: &Found) -> String {
+    let kind = kind(element.kind);
+    // It has none, or it was left out of the report.
+    match element.name.as_deref().filter(|n| !is_blank(n)) {
+        Some(name) => format!("{kind} {}", quoted(name)),
+        None => kind.into(),
     }
+}
+
+/// In words first. The numbers are the same as in `ohand screen`.
+fn place(element: &Found, screen: Option<Size>) -> String {
+    let id = &element.id;
+    let Some(at) = element.at else {
+        return id.clone();
+    };
+    let third = |at: f64, whole: f64| match at / whole * 3.0 {
+        at if at < 1.0 => 0,
+        at if at <= 2.0 => 1,
+        _ => 2,
+    };
+    let area = screen.map(|screen| {
+        // A list can go on below the screen.
+        if !(0.0..=screen.width).contains(&at.x) || !(0.0..=screen.height).contains(&at.y) {
+            return " outside the screen";
+        }
+        [
+            [" at the top left", " at the top", " at the top right"],
+            [" on the left", " in the middle", " on the right"],
+            [
+                " at the bottom left",
+                " at the bottom",
+                " at the bottom right",
+            ],
+        ][third(at.y, screen.height)][third(at.x, screen.width)]
+    });
+    format!(
+        "{id}{}, {:.0} across and {:.0} down",
+        area.unwrap_or_default(),
+        at.x,
+        at.y
+    )
+}
+
+/// The first few. All of them are in the JSON.
+fn some(mut parts: Vec<String>, between: &str) -> String {
+    let more = parts.len().saturating_sub(MOST_LISTED);
+    if more > 0 {
+        parts.truncate(MOST_LISTED);
+        parts.push(format!("and {more} more"));
+    }
+    parts.join(between)
 }
 
 fn kind(kind: Kind) -> &'static str {

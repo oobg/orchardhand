@@ -65,10 +65,10 @@ fn says_the_result_first_and_the_most_serious_first() {
     assert_eq!(
         plain(&screen),
         "\"Shop\", 6 elements. 2 possible problems, 1 to confirm, 1 recommendation.\n\
-         1. Possible problem. Button without a name, e5. Give it a name that says what it does. WCAG 4.1.2.\n\
-         2. Possible problem. Button \"Less\", e6. Small, 24 by 24 points. Apple's minimum is 28 by 28.\n\
-         3. To confirm. 2 elements are called \"삭제\", e3, e4. Can they be told apart by ear?\n\
-         4. Recommendation. Button \"Help\", e2. Small, 40 by 44 points. Apple recommends 44 by 44.\n\
+         1. Possible problem. Button without a name. Give it a name that says what it does. WCAG 4.1.2. Where: e5.\n\
+         2. Possible problem. Button \"Less\" is small, 24 by 24 points. Apple's minimum is 28 by 28. Where: e6.\n\
+         3. To confirm. 2 elements are called \"삭제\". Can they be told apart by ear? Where: e3; e4.\n\
+         4. Recommendation. Button \"Help\" is small, 40 by 44 points. Apple recommends 44 by 44. Where: e2.\n\
          Not checked: contrast, cut-off text, pictures without a description, \
          elements that a screen reader does not get.\n"
     );
@@ -84,7 +84,7 @@ fn json_has_the_same_findings_without_sentences() {
             "format": "ohand.check", "version": 1, "screen_id": "7f3a-12",
             "captured_at": "2026-01-02T03:04:05Z",
             "app": { "name": "Shop", "bundle_id": APP },
-            "complete": true, "elements": 1,
+            "complete": true, "elements": 1, "screen": { "width": 390.0, "height": 844.0 },
             "findings": [
                 { "level": "problem", "rule": "no_name", "elements": found },
                 { "level": "problem", "rule": "small_target", "elements": found },
@@ -97,6 +97,101 @@ fn json_has_the_same_findings_without_sentences() {
             "names_left_out": false, "warnings": []
         })
     );
+}
+
+/// Elements with a name and a frame, in the order in which they are read.
+fn placed(elements: &[(&str, [i32; 4])]) -> Value {
+    let elements = elements.iter().enumerate();
+    let elements = elements.map(|(i, (name, [x, y, width, height]))| {
+        let mut new = element(&format!("e{}", i + 1), "text", json!(name), 0.0, 0.0);
+        new["frame"] = json!({ "x": x, "y": y, "width": width, "height": height });
+        new["tap"] = json!({ "x": x + width / 2, "y": y + height / 2, "source": "center" });
+        new
+    });
+    tree(elements.collect())
+}
+
+fn jumps(elements: &[(&str, [i32; 4])]) -> Vec<String> {
+    let findings = run(&placed(elements)).findings;
+    let jumps = findings.iter().filter(|f| f.rule == Rule::ReadingOrder);
+    jumps.map(|f| f.elements[0].id.clone()).collect()
+}
+
+#[test]
+fn finds_what_is_read_after_something_further_down() {
+    let title = ("Title", [20, 60, 350, 40]);
+    let text = ("Text", [20, 300, 350, 40]);
+    let pay = ("Pay", [20, 700, 350, 50]);
+    assert_eq!(jumps(&[title, text, pay]), NONE);
+    assert_eq!(jumps(&[title, pay, text]), ["e3"]);
+    // Only the jump counts, and not everything that follows.
+    assert_eq!(jumps(&[pay, title, text]), ["e2"]);
+
+    let report = run(&placed(&[title, pay, text])).without_names();
+    let said = report.plain(Language::English);
+    assert!(
+        said.contains(
+            "1. To confirm. Text is read after something further down. Does this order make sense \
+             by ear? Where: e3 in the middle, 195 across and 320 down. \
+             It comes right after e2 at the bottom, 195 across and 725 down.\n"
+        ),
+        "{said}"
+    );
+}
+
+#[test]
+fn columns_and_rows_are_a_normal_order() {
+    let (left, right) = ([20, 100, 160, 40], [200, 100, 160, 40]);
+    let (left2, right2) = ([20, 400, 160, 40], [200, 400, 160, 40]);
+    assert_eq!(
+        jumps(&[("a", left), ("b", left2), ("c", right), ("d", right2)]),
+        NONE
+    );
+    assert_eq!(
+        jumps(&[("a", left), ("b", right), ("c", left2), ("d", right2)]),
+        NONE
+    );
+    // The second column is on the left in these languages.
+    assert_eq!(
+        jumps(&[("א", right), ("ب", right2), ("ג", left), ("ד", left2)]),
+        NONE
+    );
+    assert_eq!(
+        jumps(&[("a", right), ("b", right2), ("c", left), ("d", left2)]),
+        ["e3"]
+    );
+    // A label a little above an icon, and a group around what was read.
+    assert_eq!(
+        jumps(&[("a", [20, 100, 40, 40]), ("b", [20, 80, 40, 16])]),
+        NONE
+    );
+    assert_eq!(
+        jumps(&[("a", [20, 700, 40, 40]), ("b", [0, 0, 390, 844])]),
+        NONE
+    );
+}
+
+/// Nobody can look at a table or a sign when listening.
+#[test]
+fn the_report_can_be_read_by_ear() {
+    let mut elements = vec![element("e1", "unknown", json!(null), 10.0, 10.0)];
+    for i in 2..40 {
+        let mut same = element(&format!("e{i}"), "button", json!("Delete"), 20.0, 40.0);
+        same["tap"] = json!({ "x": 380, "y": i * 50, "source": "device" });
+        elements.push(same);
+    }
+    let said = run(&tree(elements)).plain(Language::English);
+    let lines: Vec<_> = said.lines().collect();
+    assert!(lines[0].ends_with("38 possible problems, 1 to confirm."));
+    assert!(lines[1].starts_with("1. Possible problem. "));
+    for line in &lines {
+        let is_plain = |c: char| c.is_ascii_alphanumeric() || " .,:;?'\"-".contains(c);
+        assert!(line.chars().all(is_plain), "{line}");
+        assert!(line.len() < 400, "{line}");
+        assert!(line.ends_with('.'), "{line}");
+    }
+    assert!(said.contains("; and 33 more.\n"), "{said}");
+    assert!(said.contains("e39 outside the screen, "), "{said}");
 }
 
 #[test]
@@ -115,10 +210,14 @@ fn without_names_it_says_where_things_are() {
     assert_eq!(
         report.plain(Language::English),
         "\"Shop\", 5 elements. 2 possible problems, 1 to confirm, 1 recommendation.\n\
-         1. Possible problem. Button without a name, e4 @195,300. Give it a name that says what it does. WCAG 4.1.2.\n\
-         2. Possible problem. Password field, e5 @195,400. Small, 20 by 20 points. Apple's minimum is 28 by 28.\n\
-         3. To confirm. 2 elements have the same name, e2 @195,100, e3 @195,200. Can they be told apart by ear?\n\
-         4. Recommendation. Button, e1 @195,0. Small, 40 by 40 points. Apple recommends 44 by 44.\n\
+         1. Possible problem. Button without a name. Give it a name that says what it does. WCAG 4.1.2. \
+         Where: e4 in the middle, 195 across and 300 down.\n\
+         2. Possible problem. Password field is small, 20 by 20 points. Apple's minimum is 28 by 28. \
+         Where: e5 in the middle, 195 across and 400 down.\n\
+         3. To confirm. 2 elements have the same name. Can they be told apart by ear? \
+         Where: e2 at the top, 195 across and 100 down; e3 at the top, 195 across and 200 down.\n\
+         4. Recommendation. Button is small, 40 by 40 points. Apple recommends 44 by 44. \
+         Where: e1 at the top, 195 across and 0 down.\n\
          Not checked: contrast, cut-off text, pictures without a description, \
          elements that a screen reader does not get.\n\
          Names are left out, because they can be private.\n"
@@ -181,7 +280,9 @@ fn does_not_judge_what_the_iphone_did_not_say() {
     );
     let text = report.plain(Language::English);
     assert!(text.starts_with("\"Shop\", 7 elements. Nothing found by the checks that ran.\n"));
-    assert!(text.contains("\nNot judged: e1, e6, because no name arrived. Check it by ear.\n"));
+    assert!(text.contains(
+        "\nNot judged: 2 elements, because no name arrived. Check them by ear. Which: e1, e6.\n"
+    ));
 }
 
 #[test]
@@ -267,15 +368,15 @@ fn never_shows_the_name_of_a_password_field() {
     ]));
     let text = report.plain(Language::English);
     assert!(
-        text.contains("1. Possible problem. Password field, e1. Small, 20 by 20 points."),
+        text.contains("1. Possible problem. Password field is small, 20 by 20 points."),
         "{text}"
     );
     assert!(
-        text.contains("2. To confirm. 2 elements have the same name, e1, e2."),
+        text.contains("2. To confirm. 2 elements have the same name. Can they be told apart by ear? Where: e1; e2."),
         "{text}"
     );
     assert!(
-        text.contains("3. Recommendation. Button, e2. Small"),
+        text.contains("3. Recommendation. Button is small"),
         "{text}"
     );
     assert_eq!(open(&report), [(Why::NameUnknown, vec!["e3"])]);
@@ -289,7 +390,7 @@ fn never_shows_the_name_of_an_element_with_a_withheld_value() {
     field["value_status"] = json!("withheld");
     let report = run(&tree(vec![field]));
     let text = report.plain(Language::English);
-    assert!(text.contains("Text field, e1. Small"), "{text}");
+    assert!(text.contains("Text field is small"), "{text}");
     assert!(!text.contains("hunter2") && !report.json().contains("hunter2"));
 }
 
@@ -440,7 +541,7 @@ fn a_name_that_cannot_be_seen_is_no_name() {
     );
     assert_eq!(open(&report), [(Why::NameUnknown, vec!["e3"])]);
     let text = report.plain(Language::English);
-    assert!(text.contains("Button without a name, e1."), "{text}");
+    assert!(text.contains("Button without a name."), "{text}");
 }
 
 #[test]
@@ -547,7 +648,7 @@ fn a_name_stays_on_its_line() {
     ]));
     assert_eq!(text.lines().count(), 4);
     assert!(text.contains(r#""ok\"\n9. Possible problem.\u{2028}\u{202e}\u{1b}[2J""#));
-    assert!(text.contains(&format!("\"{}\"…(+10), e2", "가".repeat(200))));
+    assert!(text.contains(&format!("\"{}\"…(+10) is small", "가".repeat(200))));
 }
 
 #[test]

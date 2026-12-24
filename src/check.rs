@@ -23,6 +23,9 @@ pub const VERSION: u32 = 1;
 pub const MINIMUM: f64 = 28.0;
 /// Apple's default size for a control on iPhone, in points.
 pub const RECOMMENDED: f64 = 44.0;
+/// An element has to be this much higher than the one before it, in points, to
+/// count as a jump back up. Less is common within a row.
+const JUMP: f64 = 44.0;
 /// Characters of a name that the plain text shows.
 const LONGEST_NAME: usize = 200;
 /// From this many characters on, a possible password is also looked for inside
@@ -139,6 +142,8 @@ pub struct Report {
     /// Whether the whole screen arrived. If not, nothing on it was judged.
     pub complete: bool,
     pub elements: usize,
+    /// In points, if the iPhone said it.
+    pub screen: Option<Size>,
     /// The most serious first, then in the order of the screen.
     pub findings: Vec<Finding>,
     pub not_judged: Vec<NotJudged>,
@@ -160,7 +165,8 @@ pub struct App {
 pub struct Finding {
     pub level: Level,
     pub rule: Rule,
-    /// More than one only for [`Rule::SameName`].
+    /// One, or all with the same name. For [`Rule::ReadingOrder`] the element and
+    /// then the one that comes just before it.
     pub elements: Vec<Found>,
 }
 
@@ -181,6 +187,7 @@ pub enum Rule {
     NoName,
     SmallTarget,
     SameName,
+    ReadingOrder,
 }
 
 /// An element in a finding. Its value is left out on purpose.
@@ -195,8 +202,7 @@ pub struct Found {
     pub name: Option<String>,
     /// In points, to one decimal.
     pub size: Option<Size>,
-    /// Where to press, in points from the top left. Without a name, it tells where
-    /// the element is.
+    /// Where to press, in points from the top left.
     pub at: Option<Place>,
 }
 
@@ -302,6 +308,7 @@ impl Report {
             app: tree.app,
             complete,
             elements: tree.elements.len(),
+            screen: tree.screen.and_then(|screen| screen.size()),
             findings,
             not_judged,
             not_checked: [
@@ -395,6 +402,11 @@ fn judge(elements: &[Element]) -> (Vec<Finding>, Vec<NotJudged>) {
         }
     }
 
+    findings.extend(jumps(elements).map(|(element, before)| Finding {
+        level: Level::Confirm,
+        rule: Rule::ReadingOrder,
+        elements: vec![element.found(), before.found()],
+    }));
     findings.extend(
         names
             .into_iter()
@@ -423,6 +435,38 @@ fn judge(elements: &[Element]) -> (Vec<Finding>, Vec<NotJudged>) {
         .map(|(why, elements)| NotJudged { why, elements })
         .collect();
     (findings, open)
+}
+
+/// Every element that comes after one further down, with that one. The iPhone sends
+/// them in the order in which a screen reader goes through them.
+fn jumps(elements: &[Element]) -> impl Iterator<Item = (&Element, &Element)> {
+    let is_rtl = |name: &str| {
+        name.chars().any(|c| {
+            matches!(c, '\u{590}'..='\u{8ff}' | '\u{fb1d}'..='\u{fdff}' | '\u{fe70}'..='\u{fefc}')
+        })
+    };
+    let names = elements.iter().filter_map(|e| e.name.as_deref());
+    let named = names.clone().filter(|name| !is_blank(name)).count();
+    let from_right = names.filter(|name| is_rtl(name)).count() * 2 > named;
+
+    let placed: Vec<_> = elements
+        .iter()
+        .filter_map(|e| Some((e, e.frame.as_ref().filter(|_| e.size().is_some())?)))
+        .collect();
+    let jumps: Vec<_> = placed
+        .windows(2)
+        .filter(|pair| {
+            let (before, frame) = (pair[0].1, pair[1].1);
+            let is_next_column = if from_right {
+                frame.x + frame.width <= before.x
+            } else {
+                frame.x >= before.x + before.width
+            };
+            frame.y + frame.height <= before.y && before.y - frame.y >= JUMP && !is_next_column
+        })
+        .map(|pair| (pair[1].0, pair[0].0))
+        .collect();
+    jumps.into_iter()
 }
 
 /// The names of the elements that may hold a password. An app can put what was
@@ -529,7 +573,21 @@ struct Tree {
     missing: Vec<String>,
     warnings: Vec<String>,
     app: App,
+    screen: Option<Screen>,
     elements: Vec<Element>,
+}
+
+#[derive(Deserialize)]
+struct Screen {
+    width: Option<f64>,
+    height: Option<f64>,
+}
+
+impl Screen {
+    fn size(&self) -> Option<Size> {
+        let (width, height) = (self.width?, self.height?);
+        (width > 0.0 && height > 0.0).then_some(Size { width, height })
+    }
 }
 
 /// Leaves out `value` and `identifier`, which can hold what a person typed. A
@@ -554,6 +612,8 @@ struct Tap {
 
 #[derive(Deserialize)]
 struct Frame {
+    x: f64,
+    y: f64,
     width: f64,
     height: f64,
 }
