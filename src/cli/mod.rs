@@ -46,6 +46,10 @@ use tokio::sync::broadcast::error::RecvError;
 use tokio_util::{sync::CancellationToken, task::AbortOnDropHandle};
 
 use crate::{
+    check::{
+        Language, Report,
+        compare::{self, Unlike},
+    },
     elements::{Kind as ElementKind, Named, Part},
     notices::{self, Feed, Kind, Told},
     phone::{Error, Phone, Point, Result},
@@ -81,6 +85,12 @@ pub enum Command {
     },
     /// Look for accessibility problems on the screen, such as buttons without a name
     Check {
+        /// Also save the report as JSON in a new file, for --compare. It has no names
+        #[arg(long, value_name = "FILE")]
+        save: Option<PathBuf>,
+        /// Say what is new, still there or not found any more since this report
+        #[arg(long, value_name = "FILE")]
+        compare: Option<PathBuf>,
         #[command(flatten)]
         out: Out,
     },
@@ -766,6 +776,28 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
             let answer = run_preset(&dir, &address, &name, &values, image.is_some()).await;
             return finish(&dir, "do", answer, image.as_deref(), out, began);
         }
+        Command::Check { save, compare, out } if save.is_some() || compare.is_some() => {
+            // Before anything is asked.
+            if let Some(file) = save.as_deref().filter(|file| file.exists()) {
+                return Err(Error::Invalid(format!(
+                    "{} is there already. Choose a new name",
+                    file.display()
+                )));
+            }
+            let before = compare.as_deref().map(read_report).transpose()?;
+            let address = saved_or(find(given)?)?;
+            let began = Instant::now();
+            let request = Request::Check { json: true };
+            let answer = ask(&dir, &address, &request).await.and_then(|mut answer| {
+                // It is empty when nothing was checked.
+                if let Some(text) = answer.text.take().filter(|text| !text.is_empty()) {
+                    answer.text = Some(use_report(&text, save.as_deref(), before, out.json)?);
+                }
+                Ok(answer)
+            });
+            let kind = history::kind(&request);
+            return finish(&dir, kind, answer, None, out, began);
+        }
         command => {
             let mut asked = request(command)?;
             use_aliases(&dir, &mut asked.0)?;
@@ -1443,7 +1475,7 @@ fn request(command: Command) -> Result<Asked> {
             out,
         ),
         Command::Screen { image, out, .. } => (Request::Screen, image, out),
-        Command::Check { out } => (Request::Check { json: out.json }, None, out),
+        Command::Check { out, .. } => (Request::Check { json: out.json }, None, out),
         Command::Tap {
             x,
             y,
@@ -1604,6 +1636,59 @@ fn read_file(file: &Path) -> Result<String> {
     }
     std::fs::read_to_string(file)
         .map_err(|e| Error::Invalid(format!("cannot read {}: {e}", file.display())))
+}
+
+/// A report that `ohand check --save` made.
+fn read_report(file: &Path) -> Result<Report> {
+    // Far more than any screen needs.
+    const MOST: u64 = 16 * 1024 * 1024;
+    let broken = |why: String| Error::Invalid(format!("cannot use {}: {why}", file.display()));
+    let mut text = String::new();
+    std::fs::File::open(file)
+        .and_then(|file| file.take(MOST).read_to_string(&mut text))
+        .map_err(|e| broken(e.to_string()))?;
+    compare::read(&text).map_err(|why| broken(why.plain(Language::English).into()))
+}
+
+/// Saves the report in `text`, and says what to print.
+fn use_report(
+    text: &str,
+    save: Option<&Path>,
+    before: Option<Report>,
+    json: bool,
+) -> Result<String> {
+    let unlike = |why: Unlike| {
+        let why = why.plain(Language::English);
+        Error::Invalid(format!("nothing was compared: {why}"))
+    };
+    let now = compare::read(text).map_err(unlike)?;
+    if let Some(file) = save {
+        if !now.complete {
+            return Err(Error::Invalid(
+                "nothing was saved, because part of the screen did not arrive. Try again".into(),
+            ));
+        }
+        saved::write_new(file, text.as_bytes())
+            .map_err(|e| Error::Invalid(format!("cannot save {}: {e}", file.display())))?;
+    }
+    Ok(match before {
+        Some(before) => {
+            let compared = compare::compare(before, now).map_err(|why| match save {
+                Some(file) => {
+                    let saved = format!("The new report was saved in {}", file.display());
+                    Error::Invalid(format!("{}. {saved}", unlike(why)))
+                }
+                None => unlike(why),
+            })?;
+            if json {
+                compared.json()
+            } else {
+                compared.plain(Language::English)
+            }
+        }
+        None if json => text.to_owned(),
+        None => now.plain(Language::English),
+    })
 }
 
 /// Without the line break that `echo` and most editors add at the end.
