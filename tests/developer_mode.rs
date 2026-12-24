@@ -315,6 +315,7 @@ async fn asks_nothing_without_trust() {
     let done = developer_mode::show(&iphone, Duration::ZERO, &|_| {}).await;
     let error = done.unwrap_err().to_string();
     assert!(error.contains("does not trust this computer"), "{error}");
+    assert!(error.contains("unplug the cable"), "{error}");
     assert_eq!(cable.requests(), ["ReadPairRecord"]);
 }
 

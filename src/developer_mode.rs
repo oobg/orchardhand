@@ -44,7 +44,8 @@ pub async fn show(
         if Instant::now() >= until {
             return Err(Error::Invalid(
                 "the iPhone does not trust this computer yet, so it was not asked. Unlock it, \
-                 choose Trust, and try again"
+                 choose Trust, and try again. If you chose not to trust it before, the question \
+                 may not come back by itself. Then unplug the cable and plug it in again"
                     .into(),
             ));
         }
