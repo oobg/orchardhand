@@ -11,7 +11,7 @@ use orchardhand::{
     phone::Point,
     serve::{
         access::Caller,
-        desk::{Answer, Desk, Order},
+        desk::{Answer, Desk, Move, Order},
         handover,
         state::{Rights, Store},
         view,
@@ -59,7 +59,7 @@ async fn show() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// Taps, types and opens an app, with a few requests waiting most of the time.
+/// Taps, types, sends batches and opens an app, with a few requests waiting most of the time.
 async fn work(desk: Desk, caller: Caller) {
     for round in 0..=usize::MAX {
         let Answer::View(seen) = desk.submit(caller.clone(), Order::Screenshot).await else {
@@ -78,11 +78,20 @@ async fn work(desk: Desk, caller: Caller) {
             keyboard: Layout::English,
             capture,
         };
+        let step = |x| Move::Tap {
+            at: Point::new(x, 0.33).expect("it is on the screen"),
+            press: Press::Once,
+        };
+        let batch = Order::Batch {
+            steps: vec![step(0.3), step(0.6), Move::Home],
+            capture: Some(capture),
+            show: false,
+        };
         // A capture is good for one input, and opening an app needs none.
         let input = match round % 3 {
             0 => tap(0.5, 0.89),
             1 => text,
-            _ => tap(0.3, 0.33),
+            _ => batch,
         };
         let open = Order::Open {
             app: "com.example.orchard".into(),

@@ -1,0 +1,392 @@
+//! Several steps in one request. The control module runs them, and before each one
+//! the owner's rules are checked again.
+
+use std::pin::Pin;
+
+use super::*;
+use crate::control::{Batch, Condition, Gate, Go, Halt, Next, Step};
+
+/// Each picture is a few megabytes.
+const PICTURES: usize = 3;
+
+pub const NOTHING: &str = "nothing in this batch does anything. Use iphone_screenshot to look";
+pub const NO_CAPTURE: &str =
+    "a batch that taps or scrolls needs the number of your newest screenshot";
+
+/// One step of a batch.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Move {
+    Tap {
+        at: Point,
+        press: Press,
+    },
+    Scroll(Direction),
+    /// A bundle ID or the exact name of an installed app.
+    Open(String),
+    Home,
+    Back,
+    /// Until this app is in front.
+    WaitFor {
+        app: String,
+        at_most: Duration,
+    },
+    Pause(Duration),
+    /// For the agent to look at afterwards.
+    Picture,
+}
+
+impl Move {
+    fn is_input(&self) -> bool {
+        !matches!(self, Self::WaitFor { .. } | Self::Pause(_) | Self::Picture)
+    }
+
+    /// Whether the agent has to have seen where it goes.
+    fn needs_look(&self) -> bool {
+        matches!(self, Self::Tap { .. } | Self::Scroll(_))
+    }
+}
+
+/// How a batch ended.
+#[derive(Debug, PartialEq)]
+pub struct Batched {
+    pub outcome: Outcome,
+    /// How many steps were done, from the first on.
+    pub done: usize,
+    pub of: usize,
+    /// `None` when all of them were done.
+    pub stopped: Option<Stopped>,
+    pub detail: Option<String>,
+    /// The steps that asked for a picture, counted from 0.
+    pub pictures: Vec<(usize, Vec<u8>)>,
+    /// The screen at the end.
+    pub view: Option<View>,
+    /// It was stopped or refused because the owner has taken control.
+    pub taken_over: bool,
+}
+
+/// The step after the ones that were done.
+#[derive(Debug, PartialEq)]
+pub struct Stopped {
+    pub outcome: Outcome,
+    /// Taps after it that may have reached the iPhone too.
+    pub more: usize,
+    pub why: String,
+}
+
+impl Batched {
+    pub fn failed(of: usize, sent: bool, why: String) -> Self {
+        let outcome = if sent {
+            Outcome::Unknown
+        } else {
+            Outcome::NotSent
+        };
+        Self {
+            outcome,
+            done: 0,
+            of,
+            stopped: Some(Stopped {
+                outcome,
+                more: 0,
+                why,
+            }),
+            detail: None,
+            pictures: Vec::new(),
+            view: None,
+            taken_over: false,
+        }
+    }
+
+    pub fn log(&self) -> String {
+        match self.outcome {
+            Outcome::NotSent => "not_sent".into(),
+            Outcome::Sent => format!("sent {} of {}", self.done, self.of),
+            Outcome::Unknown => format!("unknown after {} of {}", self.done, self.of),
+        }
+    }
+}
+
+fn overall(steps: &[Move], done: usize, stopped: Option<&Stopped>) -> Outcome {
+    match stopped.map(|s| s.outcome) {
+        Some(Outcome::Unknown) => Outcome::Unknown,
+        Some(Outcome::NotSent) if !steps.iter().take(done).any(Move::is_input) => Outcome::NotSent,
+        _ => Outcome::Sent,
+    }
+}
+
+#[derive(Default)]
+struct Counts {
+    begun: usize,
+    done: usize,
+    /// How the step ended that was not done.
+    failed: Option<Outcome>,
+}
+
+/// How far a batch got, also when nobody waits for its report any more.
+#[derive(Clone, Default)]
+pub struct Progress(Arc<Mutex<Counts>>);
+
+impl Progress {
+    fn counts(&self) -> MutexGuard<'_, Counts> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The answer when the server ended the batch.
+    pub fn cut(&self, steps: &[Move], why: String) -> Batched {
+        let counts = self.counts();
+        let (done, begun) = (counts.done, counts.begun);
+        let open = steps.get(done..begun).unwrap_or_default();
+        let outcome = counts.failed.unwrap_or(if open.iter().any(Move::is_input) {
+            Outcome::Unknown
+        } else {
+            Outcome::NotSent
+        });
+        let stopped = Stopped {
+            outcome,
+            more: open.len().saturating_sub(1),
+            why: why.clone(),
+        };
+        Batched {
+            outcome: overall(steps, done, Some(&stopped)),
+            done,
+            stopped: Some(stopped),
+            ..Batched::failed(steps.len(), false, why)
+        }
+    }
+}
+
+/// Asks for the owner's permission before every step.
+struct Guard {
+    access: Arc<dyn Access>,
+    caller: Caller,
+    /// How often the owner had taken control when the batch was asked for.
+    takes: u64,
+    progress: Progress,
+}
+
+impl std::fmt::Debug for Guard {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Guard")
+    }
+}
+
+impl Guard {
+    fn check(&self, next: &Next<'_>) -> Result<(), String> {
+        check_allowed(&*self.access, &self.caller, Need::Act, self.takes)?;
+        if matches!(next.action, Step::Capture) {
+            self.access.permit(&self.caller, Need::Look)?;
+        }
+        if let Some(Expect::App(app)) = next.app {
+            check_protected(&*self.access, std::slice::from_ref(app))?;
+        }
+        Ok(())
+    }
+}
+
+impl Gate for Guard {
+    fn before<'a>(
+        &'a self,
+        next: Next<'a>,
+    ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'a>> {
+        let answer = self.check(&next);
+        if answer.is_ok() {
+            self.progress.counts().begun = next.step + 1;
+        }
+        Box::pin(std::future::ready(answer))
+    }
+
+    fn after(&self, step: usize, report: &Report) {
+        let mut counts = self.progress.counts();
+        let is_done = report.outcome != Outcome::Unknown
+            && matches!(report.reason, None | Some(Reason::AppNotChecked));
+        if is_done {
+            counts.done = counts.done.max(step + 1);
+        } else {
+            // The first one decides, not a later tap.
+            counts.failed.get_or_insert(report.outcome);
+        }
+    }
+}
+
+impl Hands<'_> {
+    pub(super) async fn batch(
+        &mut self,
+        run: &Run<'_>,
+        reply: &oneshot::Sender<Answer>,
+        (steps, capture, show): (&[Move], Option<u64>, bool),
+    ) -> Result<Batched, String> {
+        if self.must_look.contains(&run.caller.connection) {
+            return Err(LEFT.into());
+        }
+        if !steps.iter().any(Move::is_input) {
+            return Err(NOTHING.into());
+        }
+        let pictures = steps.iter().filter(|s| **s == Move::Picture).count();
+        if pictures > PICTURES {
+            return Err(format!("a batch can take at most {PICTURES} pictures"));
+        }
+        if pictures > 0 {
+            self.access.permit(run.caller, Need::Look)?;
+        }
+        if capture.is_none() && steps.iter().any(Move::needs_look) {
+            return Err(NO_CAPTURE.into());
+        }
+        // From here on, protecting another app ends the batch.
+        let keep_out = self.access.protected()?;
+        *run.keep_out.borrow_mut() = Some(keep_out.clone());
+        let front = self.front(run).await?;
+        let expect = match &front {
+            Front::Locked => return Err(LOCKED.into()),
+            Front::App(id) => {
+                self.live.aim(run.input, id);
+                Expect::App(id.clone())
+            }
+            _ => Expect::Home,
+        };
+        let mut plan = Vec::with_capacity(steps.len());
+        for step in steps {
+            plan.push(self.plan(run, step).await?);
+        }
+        let seen = match capture {
+            Some(number) => Some(self.seen(run, number, &front).await?),
+            None => {
+                self.check_looked(run)?;
+                None
+            }
+        };
+        if reply.is_closed() {
+            return Err("the agent left".into());
+        }
+        check_allowed(&**self.access, run.caller, Need::Act, run.takes)?;
+        let halt = Halt::default();
+        let batch = Batch {
+            expect: Some(expect),
+            seen,
+            keep_out,
+            halt: halt.clone(),
+            gate: Some(Arc::new(Guard {
+                access: self.access.clone(),
+                caller: run.caller.clone(),
+                takes: run.takes,
+                progress: run.progress.clone(),
+            })),
+            show,
+            steps: plan,
+        };
+        run.given.set(true);
+        let mut report = {
+            let mut running = std::pin::pin!(self.phone.batch(batch));
+            let mut left = false;
+            loop {
+                tokio::select! {
+                    biased;
+                    report = &mut running => break report,
+                    // Nobody would learn how the rest went.
+                    () = sleep(WATCH), if !left => if reply.is_closed() {
+                        halt.stop();
+                        left = true;
+                    },
+                }
+            }
+        };
+        let stopped = report.stopped.as_ref();
+        let last = stopped.map_or(Outcome::Sent, |s| s.report.outcome);
+        run.ended.set(Some(last));
+        if run.stopping.get() {
+            return Err("it was stopped".into());
+        }
+        // The report of a quick tap does not say if its finger was lifted.
+        if stopped.is_some_and(|s| s.report.outcome == Outcome::Unknown) && !stop(self.phone).await
+        {
+            run.held.set(true);
+        }
+        let stopped = stopped.map(|s| Stopped {
+            outcome: s.report.outcome,
+            more: s.more_sent,
+            why: s
+                .report
+                .reason
+                .as_ref()
+                .map_or_else(|| "nobody could check this step".into(), explain),
+        });
+        let done = report.done.len();
+        let mut batched = Batched {
+            outcome: overall(steps, done, stopped.as_ref()),
+            done,
+            of: steps.len(),
+            stopped,
+            detail: run.held.get().then(|| HELD.to_owned()),
+            pictures: Vec::new(),
+            view: None,
+            taken_over: false,
+        };
+        if batched.outcome != Outcome::NotSent {
+            self.captures.clear();
+        }
+        let may_look = self.access.permit(run.caller, Need::Look).is_ok();
+        for (i, step) in report.done.iter_mut().enumerate() {
+            if steps.get(i) == Some(&Move::Picture)
+                && let Some(shot) = step.capture.take()
+            {
+                *self.latest = Some(shot.id);
+                if may_look && self.may_show(step.front.as_ref())? {
+                    batched.pictures.push((i, shot.png));
+                }
+            }
+        }
+        let shot = report.capture.take();
+        if let Some(shot) = &shot {
+            *self.latest = Some(shot.id);
+        }
+        if show && may_look && batched.outcome != Outcome::NotSent {
+            let at = Instant::now();
+            let view = match (shot, report.front.take()) {
+                (Some(shot), Some(front)) => self.view(run, front, shot, at).await,
+                _ => self.screenshot(run).await,
+            };
+            match view {
+                Ok(view) => batched.view = Some(view),
+                Err(why) => {
+                    let before = batched.detail.take();
+                    let before = before.map_or(String::new(), |d| format!("{d}. "));
+                    batched.detail = Some(format!("{before}No picture: {why}"));
+                }
+            }
+        }
+        Ok(batched)
+    }
+
+    /// Only what surely shows an app that is not protected.
+    fn may_show(&self, front: Option<&Front>) -> Result<bool, String> {
+        Ok(match front {
+            Some(Front::App(app)) => !self.access.is_protected(app)?,
+            Some(Front::Home) => true,
+            _ => false,
+        })
+    }
+
+    async fn plan(&mut self, run: &Run<'_>, step: &Move) -> Result<Step, String> {
+        Ok(match step {
+            Move::Tap { at, press } => Step::Tap {
+                target: Target::Point(*at),
+                press: *press,
+            },
+            Move::Scroll(direction) => Step::Scroll {
+                direction: *direction,
+                until: None,
+                max_steps: 1,
+            },
+            Move::Open(app) => Step::Open(Launch {
+                app: self.app_to_open(run, app).await?,
+                ..Launch::default()
+            }),
+            Move::Home => Step::Go(Go::Home),
+            Move::Back => Step::Go(Go::Back),
+            Move::WaitFor { app, at_most } => {
+                let app = self.app_to_open(run, app).await?;
+                Step::Wait(Condition::Front(Expect::App(app)), *at_most)
+            }
+            Move::Pause(time) => Step::Pause(*time),
+            Move::Picture => Step::Capture,
+        })
+    }
+}

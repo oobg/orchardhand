@@ -120,6 +120,7 @@ function whatStopped() {
   const ended = now.events.filter((event) => event.seq > from && before.has(event.input));
   const said = [];
   if (ended.some((event) => event.state === "unknown")) said.push("The action that was running may have arrived.");
+  if (ended.some((event) => event.state === "partly_sent")) said.push("Only the first of the running steps were sent.");
   if (ended.some((event) => event.state === "not_sent")) said.push("Waiting actions were cancelled.");
   return said;
 }
@@ -222,6 +223,7 @@ const STATES = {
   queued: "Waiting",
   sent: "Sent",
   not_sent: "Not sent",
+  partly_sent: "Partly sent",
   unknown: "May have arrived",
 };
 
@@ -231,6 +233,7 @@ function describe(event) {
     case "input.scroll": return "Scroll";
     case "input.open": return "Open app";
     case "input.text": return `Type ${event.length} ${event.length === 1 ? "character" : "characters"}`;
+    case "input.batch": return `${event.steps} ${event.steps === 1 ? "step" : "steps"} at once`;
     case "control.taken": return "You took control";
     case "control.returned": return "You gave control back";
     default: return null;
@@ -281,7 +284,7 @@ function row(event, running) {
   const app = name ? `${name} (${event.app})` : event.app;
   add("small", [app, event.agent].filter(Boolean).join(", "));
   add("small", time);
-  if (event.state === "not_sent" || event.state === "unknown") {
+  if (["not_sent", "partly_sent", "unknown"].includes(event.state)) {
     item.classList.add("odd");
     if (event.reason) add("small", event.reason === "taken_over" ? "You took control" : event.reason);
   }

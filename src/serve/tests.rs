@@ -16,16 +16,18 @@ use url::Url;
 
 use super::{
     access::{Access, Caller, Need},
-    desk::{Answer, Order},
+    desk::{Answer, Move, Order},
     live::Live,
     state::{ACCESS_TOKEN_LIFE, APPROVAL_LIFE, Tokens, temporary},
     *,
 };
 use crate::{
-    control::{Front, Outcome, Press, keys::Layout},
+    control::{Direction, Front, Outcome, Press, keys::Layout},
     fake::{Fake, SLOW, Trouble},
     phone::Point,
 };
+
+mod batch;
 
 const NAME: &str = "orchard.example.ts.net";
 const APP: &str = "com.example.orchard";
@@ -207,7 +209,8 @@ async fn result(request: reqwest::RequestBuilder) -> Value {
     message["result"].take()
 }
 
-const TOOLS: [&str; 6] = [
+const TOOLS: [&str; 7] = [
+    "iphone_batch",
     "iphone_enter_text",
     "iphone_open_app",
     "iphone_screenshot",
@@ -486,7 +489,7 @@ async fn rejects_huge_requests() {
 
 /// No accounts, only who has control.
 #[derive(Clone, Default)]
-struct Switch {
+pub(super) struct Switch {
     taken: Arc<AtomicBool>,
     takes: Arc<AtomicU64>,
     /// What the desk said after each take.
@@ -494,12 +497,12 @@ struct Switch {
 }
 
 impl Switch {
-    fn take(&self) {
+    pub(super) fn take(&self) {
         self.taken.store(true, Ordering::SeqCst);
         self.takes.fetch_add(1, Ordering::SeqCst);
     }
 
-    fn give(&self) {
+    pub(super) fn give(&self) {
         self.taken.store(false, Ordering::SeqCst);
     }
 
@@ -529,6 +532,10 @@ impl Access for Switch {
         Ok(false)
     }
 
+    fn protected(&self) -> std::result::Result<Vec<String>, String> {
+        Ok(Vec::new())
+    }
+
     fn takes(&self) -> std::result::Result<(u64, bool), String> {
         let taken = self.taken.load(Ordering::SeqCst);
         Ok((self.takes.load(Ordering::SeqCst), taken))
@@ -543,17 +550,17 @@ impl Access for Switch {
 
 /// Waits until the iPhone received something. With [`Trouble::Slow`] it is then
 /// busy for [`SLOW`].
-async fn in_use(phone: &Fake) {
+pub(super) async fn in_use(phone: &Fake) {
     while phone.actions().is_empty() {
         sleep(Duration::from_millis(5)).await;
     }
 }
 
-fn open(app: &str) -> Order {
+pub(super) fn open(app: &str) -> Order {
     Order::Open { app: app.into() }
 }
 
-fn caller() -> Caller {
+pub(super) fn caller() -> Caller {
     Caller {
         connection: "test".into(),
         app: "Test".into(),
@@ -791,9 +798,11 @@ async fn taking_control_lets_go_of_what_is_held_down() {
             desk.submit(caller(), open(APP)),
             async {
                 in_use(&phone).await;
+                assert!(phone.is_ready());
                 access.take();
                 assert!(access.answer(1).await);
                 assert!(!phone.is_held(), "typing: {typing}");
+                assert!(!phone.is_ready(), "the owner needs the keyboard");
             }
         );
         assert_eq!(outcome(&running), Outcome::Unknown);
@@ -2407,4 +2416,43 @@ async fn the_picture_comes_as_video_and_as_an_image() {
     let still = window.get("/still").send().await.unwrap();
     assert_eq!(still.headers()["content-type"], "image/png");
     assert!(still.bytes().await.unwrap().starts_with(b"\x89PNG"));
+}
+
+#[tokio::test]
+async fn the_page_shows_a_batch_as_one_action() {
+    let window = window().await;
+    let (id, _) = connect(&window.store, Rights::ALL, "http://100.64.0.1/mcp");
+    let caller = Caller {
+        connection: id,
+        app: "Test".into(),
+    };
+    let wait = Move::WaitFor {
+        app: "com.example.other".into(),
+        at_most: Duration::ZERO,
+    };
+    for (steps, state) in [
+        (vec![Move::Home, Move::Home], "sent"),
+        (vec![Move::Home, wait], "partly_sent"),
+        (vec![Move::Scroll(Direction::Down)], "not_sent"),
+    ] {
+        let of = steps.len();
+        let batch = Order::Batch {
+            steps,
+            capture: None,
+            show: false,
+        };
+        window.desk.submit(caller.clone(), batch).await;
+        let last = |now: &Value| now["events"].as_array().unwrap().last().cloned();
+        let now = window
+            .until(|now| last(now).is_some_and(|e| e["state"] == state))
+            .await;
+        let last = last(&now).unwrap();
+        assert_eq!(
+            (&last["type"], &last["steps"]),
+            (&"input.batch".into(), &of.into())
+        );
+        assert_eq!(last["reason"].is_null(), state == "sent", "{last}");
+        let why = last["reason"].as_str().unwrap_or_default();
+        assert!(!why.contains("newest screenshot"), "{why}");
+    }
 }

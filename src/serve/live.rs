@@ -15,7 +15,7 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 use super::{
     access::Caller,
-    desk::{Acted, Answer, Order, for_owner},
+    desk::{Answer, Order, for_owner},
 };
 use crate::control::{App, Outcome};
 
@@ -43,6 +43,8 @@ pub struct Event {
     pub agent: Option<String>,
     /// How many characters were typed.
     pub length: Option<usize>,
+    /// How many steps a batch has.
+    pub steps: Option<usize>,
 }
 
 /// From 0 to 1.
@@ -112,6 +114,7 @@ fn event(kind: &'static str) -> Event {
         reason: None,
         agent: None,
         length: None,
+        steps: None,
     }
 }
 
@@ -141,6 +144,10 @@ impl Live {
                 length: Some(text.chars().count()),
                 ..event("input.text")
             },
+            Order::Batch { steps, .. } => Event {
+                steps: Some(steps.len()),
+                ..event("input.batch")
+            },
         };
         let mut inner = self.inner();
         inner.inputs += 1;
@@ -166,24 +173,29 @@ impl Live {
         let Some(mut event) = input.and_then(|input| inner.open.remove(&input)) else {
             return;
         };
-        if let Answer::Acted(Acted {
-            outcome,
-            detail,
-            taken_over,
-            ..
-        }) = answer
-        {
-            event.state = Some(match outcome {
-                Outcome::Sent => "sent",
-                Outcome::NotSent => "not_sent",
-                Outcome::Unknown => "unknown",
-            });
-            event.reason = if *taken_over {
-                Some("taken_over".into())
-            } else {
-                detail.as_deref().map(for_owner)
-            };
-        }
+        let (outcome, why, taken_over) = match answer {
+            Answer::Acted(acted) => (acted.outcome, acted.detail.as_ref(), acted.taken_over),
+            Answer::Batch(batch) => {
+                let stopped = batch.stopped.as_ref().map(|stopped| &stopped.why);
+                let why = stopped.or(batch.detail.as_ref());
+                (batch.outcome, why, batch.taken_over)
+            }
+            Answer::Status(_) | Answer::View(_) | Answer::Failed(_) => {
+                return inner.send(event);
+            }
+        };
+        let is_cut = matches!(answer, Answer::Batch(batch) if batch.stopped.is_some());
+        event.state = Some(match outcome {
+            Outcome::Sent if is_cut => "partly_sent",
+            Outcome::Sent => "sent",
+            Outcome::NotSent => "not_sent",
+            Outcome::Unknown => "unknown",
+        });
+        event.reason = if taken_over {
+            Some("taken_over".into())
+        } else {
+            why.map(|why| for_owner(why))
+        };
         inner.send(event);
     }
 

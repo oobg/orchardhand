@@ -148,8 +148,8 @@ pub fn run(command: Manage) -> Result<()> {
     Ok(())
 }
 
-/// Stopping can take the server up to 30 seconds when the iPhone does not answer.
-const STOPPING: Duration = Duration::from_secs(35);
+/// Stopping can take the server up to 35 seconds when the iPhone does not answer.
+const STOPPING: Duration = Duration::from_secs(40);
 
 fn take(store: &Store) -> Result<()> {
     let take = handover::take(store)?;
