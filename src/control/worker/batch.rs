@@ -123,9 +123,8 @@ impl<C: Connect> Worker<C> {
             let reason = |last: &Report| last.reason.as_ref().and_then(Reason::front).cloned();
             report.front = last.and_then(|last| last.front.clone().or_else(|| reason(last)));
         }
-        if tx.send(report).is_err() && run.sent {
-            self.distrust();
-        }
+        self.touched = run.sent;
+        let _ = tx.send(report);
     }
 
     /// Tell how the batch ended, and the taps that it did not finish.
