@@ -755,7 +755,7 @@ fn a_runner_is_never_mixed_with_the_saved_iphone() {
     refused(&["--runner", url, "shell"], "does not work with a runner");
     refused(
         &["--runner", url, "status", "--proxy", "127.0.0.1:1"],
-        "--proxy",
+        "a proxy",
     );
     refused(
         &["--host", "100.64.0.0", "status", "--runner", url],
@@ -767,6 +767,30 @@ fn a_runner_is_never_mixed_with_the_saved_iphone() {
         .output()
         .unwrap();
     assert!(!out.status.success());
+}
+
+#[test]
+fn stopping_works_whatever_is_in_the_environment() {
+    let folder = Folder::new();
+    for environment in [
+        &[("OHAND_PROXY", "bad")][..],
+        &[("OHAND_HOST", "bad"), ("OHAND_PAIRING_FILE", "")],
+        &[
+            ("OHAND_HOST", "100.64.0.0"),
+            ("OHAND_RUNNER", "http://127.0.0.1:1"),
+        ],
+    ] {
+        for command in [&["pause"][..], &["stop"], &["disconnect", "--all"]] {
+            let mut ohand = common::ohand(&folder);
+            let out = ohand.envs(environment.to_vec()).args(command).output();
+            let out = out.unwrap();
+            let error = String::from_utf8_lossy(&out.stderr).into_owned();
+            assert!(out.status.success(), "{environment:?} {command:?}: {error}");
+        }
+        let mut status = common::ohand(&folder);
+        let out = status.envs(environment.to_vec()).arg("status").output();
+        assert!(!out.unwrap().status.success(), "{environment:?}");
+    }
 }
 
 #[test]
@@ -794,6 +818,24 @@ fn a_saved_proxy_counts_for_the_same_address_until_it_is_forgotten() {
     );
     assert!(with(&["--direct"]).status.success());
     assert!(!saved().contains("127.0.0.1:1"));
+
+    // One on another computer has to be typed, and is then kept with its kind.
+    let near = "http://192.168.0.1:1";
+    assert!(!with(&["--proxy", near]).status.success());
+    let from_outside = |more: &[&str]| {
+        let mut command = common::ohand(&folder);
+        command.env("OHAND_PROXY", near).args(use_it).args(more);
+        command.output().unwrap().status.success()
+    };
+    assert!(!from_outside(&[]) && !from_outside(&["--proxy-trusted"]));
+    assert!(!saved().contains(near));
+    let trust = ["--proxy", near, "--proxy-trusted"];
+    assert!(with(&trust).status.success());
+    let out = String::from_utf8(with(&[]).stdout).unwrap();
+    assert!(out.contains("http://192.168.0.1:1 (trusted)"), "{out}");
+    assert!(!with(&[&["--direct"], &trust[..]].concat()).status.success());
+    assert!(with(&["--direct"]).status.success());
+    assert!(!saved().contains(near));
 }
 
 #[test]
@@ -810,6 +852,6 @@ fn status_and_lock_do_not_connect_beside_another_ohand() {
             &[&["--host", "100.64.0.0", command], &to[..]].concat(),
         );
         let error = String::from_utf8(out.stderr).unwrap();
-        assert!(error.contains("connected already"), "{error}");
+        assert!(error.contains("another ohand"), "{error}");
     }
 }

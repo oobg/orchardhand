@@ -14,7 +14,7 @@ use super::{
     keeper,
     saved::{self, Address},
 };
-use crate::{media, native::Native, phone::Phone};
+use crate::{media, native::Native, phone::Phone, proxy::LocalProxy};
 
 const CONNECT: Duration = Duration::from_secs(30);
 const ASK: Duration = Duration::from_secs(10);
@@ -25,6 +25,11 @@ pub struct Found {
     /// `saved` for the one from `ohand use`, or the end of the identifier.
     pub iphone: String,
     pub over: String,
+    /// Every connection to it goes through this proxy.
+    pub proxy: Option<String>,
+    /// The proxy is on another computer, which the user said to trust.
+    #[serde(default)]
+    pub proxy_trusted: bool,
     pub connected: bool,
     pub developer_mode: Option<bool>,
     pub developer_image: Option<bool>,
@@ -36,10 +41,20 @@ impl Found {
         Self {
             iphone: iphone.into(),
             over: over.into(),
+            proxy: None,
+            proxy_trusted: false,
             connected: false,
             developer_mode: None,
             developer_image: None,
             error: None,
+        }
+    }
+
+    pub fn through(self, proxy: Option<LocalProxy>) -> Self {
+        Self {
+            proxy: proxy.map(|p| p.to_string()),
+            proxy_trusted: proxy.is_some_and(LocalProxy::is_trusted),
+            ..self
         }
     }
 
@@ -71,6 +86,10 @@ impl Found {
             }
             .into(),
         ];
+        if let Some(proxy) = &self.proxy {
+            let word = if self.proxy_trusted { " (trusted)" } else { "" };
+            parts.push(format!("proxy: {proxy}{word}"));
+        }
         if self.connected {
             parts.push(state("Developer Mode", self.developer_mode, "on", "off"));
             parts.push(state(
@@ -106,7 +125,7 @@ pub async fn list(dir: &Path, saved: Option<&Address>) -> Vec<Found> {
             Ok(Some(_claim)) => over_tailscale(address).await,
             _ => Found {
                 error: Some("another ohand process uses it".into()),
-                ..Found::new("saved", "tailscale")
+                ..Found::new("saved", "tailscale").through(address.proxy)
             },
         }),
         (None, None) => {}
@@ -135,14 +154,8 @@ async fn over_cable() -> Vec<Found> {
 }
 
 async fn over_tailscale(address: &Address) -> Found {
-    let mut found = Found::new("saved", "tailscale");
-    let proxy = match address.proxy() {
-        Ok(proxy) => proxy,
-        Err(e) => {
-            found.error = Some(e.to_string());
-            return found;
-        }
-    };
+    let mut found = Found::new("saved", "tailscale").through(address.proxy);
+    let proxy = address.proxy;
     if proxy.is_none()
         && let Err(e) = saved::only_tailscale(address.host, address.port)
     {

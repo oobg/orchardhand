@@ -185,6 +185,20 @@ impl Command {
             Self::Devices { .. } | Self::Use { .. } | Self::Shell | Self::Stop | Self::Keep
         )
     }
+
+    /// Whether options that name an iPhone mean nothing to it.
+    pub fn needs_no_iphone(&self) -> bool {
+        matches!(self, Self::Stop | Self::Keep)
+    }
+
+    /// `ohand key lock`.
+    pub fn lock() -> Self {
+        Self::Key {
+            key: Key::Lock,
+            look: Look::default(),
+            out: Out::default(),
+        }
+    }
 }
 
 impl Command {
@@ -199,7 +213,7 @@ impl Command {
     }
 }
 
-#[derive(Args)]
+#[derive(Args, Default)]
 pub struct Look {
     /// The picture this input is based on, if it must not be a newer one
     #[arg(long, value_name = "NAME")]
@@ -251,8 +265,9 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
             keeper::stop(&dir).await?;
             address.save(&dir)?;
             println!("Saved. Commands without options now use this iPhone.");
-            if let Some(proxy) = address.proxy()? {
-                println!("They reach it through the proxy at {}.", proxy.address());
+            if let Some(proxy) = address.proxy {
+                let word = if proxy.is_trusted() { " (trusted)" } else { "" };
+                println!("They reach it through the proxy at {proxy}{word}.");
             }
             return Ok(ExitCode::SUCCESS);
         }
