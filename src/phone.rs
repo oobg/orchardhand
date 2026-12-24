@@ -1,0 +1,94 @@
+//! What every way of controlling an iPhone has in common.
+
+use std::fmt;
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("cannot reach the iPhone: {0}")]
+    Connect(String),
+    #[error("the iPhone refused the request: {0}")]
+    Device(String),
+    #[error("{0} is not supported by the {1} backend")]
+    Unsupported(&'static str, &'static str),
+    #[error("{0}")]
+    Invalid(String),
+}
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+/// A position as a fraction of the screen: (0, 0) is the top left corner and
+/// (1, 1) the bottom right. Backends use different units, so callers never see them.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Point {
+    x: f64,
+    y: f64,
+}
+
+impl Point {
+    pub fn new(x: f64, y: f64) -> Result<Self> {
+        if (0.0..=1.0).contains(&x) && (0.0..=1.0).contains(&y) {
+            Ok(Self { x, y })
+        } else {
+            Err(Error::Invalid(format!(
+                "({x}, {y}) is off screen; use fractions from 0 to 1"
+            )))
+        }
+    }
+
+    pub fn x(self) -> f64 {
+        self.x
+    }
+
+    pub fn y(self) -> f64 {
+        self.y
+    }
+}
+
+/// One thing on screen that a person could name.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Node {
+    pub kind: String,
+    pub label: String,
+    pub center: Point,
+}
+
+impl fmt::Display for Node {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{:.3} {:.3} {} {:?}",
+            self.center.x, self.center.y, self.kind, self.label
+        )
+    }
+}
+
+#[allow(async_fn_in_trait)] // used generically inside this crate, never as `dyn`
+pub trait Phone {
+    /// One line that says the iPhone can be controlled right now.
+    async fn status(&mut self) -> Result<String>;
+    /// The visible screen as text.
+    async fn read(&mut self) -> Result<Vec<Node>>;
+    /// The screen as a PNG.
+    async fn screenshot(&mut self) -> Result<Vec<u8>>;
+    async fn tap(&mut self, at: Point) -> Result<()>;
+    /// Bring an app to the front by its bundle ID.
+    async fn open(&mut self, bundle_id: &str) -> Result<()>;
+    /// Turn the screen off. Only the owner can unlock it again.
+    async fn lock(&mut self) -> Result<()>;
+    /// Put text into whichever field has the keyboard. The native backend
+    /// pastes, which replaces the clipboard.
+    async fn type_text(&mut self, text: &str) -> Result<()>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn points_must_be_on_screen() {
+        assert!(Point::new(0.0, 1.0).is_ok());
+        for (x, y) in [(-0.1, 0.5), (0.5, 1.1), (f64::NAN, 0.5), (200.0, 300.0)] {
+            assert!(Point::new(x, y).is_err(), "({x}, {y})");
+        }
+    }
+}
