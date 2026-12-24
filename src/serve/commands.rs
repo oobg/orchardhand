@@ -72,7 +72,7 @@ pub async fn serve(
                     clients.spawn(async move { door.answer(client).await });
                 }
                 Err(e) => {
-                    eprintln!("warning: a command could not reach the server: {e}");
+                    complain!("warning: a command could not reach the server: {e}");
                     sleep(AFTER_AN_ERROR).await;
                 }
             },
@@ -98,7 +98,7 @@ impl Door {
             (address.host, address.port) != (self.address.host, self.address.port)
         };
         let reply = match message {
-            ToKeeper::Stop => refused(RUNNING),
+            ToKeeper::Stop | ToKeeper::HandOver { .. } => refused(RUNNING),
             ToKeeper::Describe => FromKeeper::Described(self.describe().await),
             ToKeeper::Work { address, .. }
             | ToKeeper::Watch { address, .. }
@@ -109,7 +109,9 @@ impl Door {
                 refused(OTHER_IPHONE)
             }
             ToKeeper::Check { .. } => FromKeeper::Described(self.describe().await),
-            ToKeeper::Work { request, .. } => return self.work(client, request).await,
+            ToKeeper::Work { request, asked, .. } => {
+                return self.work(client, request, asked).await;
+            }
             ToKeeper::Watch { .. } => return self.watch(client).await,
             ToKeeper::Net { .. } => refused(NO_NET),
             // Only means something after another message.
@@ -147,12 +149,12 @@ impl Door {
         }
     }
 
-    async fn work(&self, client: Server, request: Request) {
+    async fn work(&self, client: Server, request: Request, before: Option<u64>) {
         let (mut from, mut to) = tokio::io::split(client);
         // Before waiting for the turn, so that going on again allows nothing that
         // came while the owner had control.
         let asked = match self.rules.arrive() {
-            Ok(asked) => asked,
+            Ok(asked) => before.unwrap_or(asked),
             Err(_) if request.only_locks() => 0,
             Err(why) => {
                 let answer = FromKeeper::Done(Box::new(Answer::refused(&request, why)));

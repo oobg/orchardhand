@@ -23,8 +23,10 @@ use super::{
     rules::{Policy, Rules},
     status::{self, Health},
     switcher::{Apart, Memory, Watched},
+    times::Observer,
 };
 use crate::{
+    check,
     control::{
         self, Batch, BatchReport, Change, Connect, Control, Direction, Expect, Field, Front, Halt,
         KeyPress, Launch, Limits, Link, Method, Outcome, Reason, Report, Say, Scroll, Shot, ShotId,
@@ -202,6 +204,11 @@ impl Session {
         }
     }
 
+    /// Learns from what passes by how long an app takes.
+    pub(super) fn observer(&self) -> Observer {
+        self.calls.observer().clone()
+    }
+
     /// Asks for the owner's permission again right before every input.
     fn asking(&self) -> Control {
         let rules = self.rules.clone();
@@ -289,6 +296,7 @@ impl Session {
             Request::Apps => self.apps(timer).await,
             Request::Screen => self.screen(timer).await,
             Request::Read { json, ids } => self.read(*json, *ids, timer).await,
+            Request::Check { json } => self.check(*json, timer).await,
             Request::Open { app, show } => self.open(app, *show, timer).await,
             Request::Batch {
                 steps,
@@ -534,6 +542,30 @@ impl Session {
             elements::json(&tree)
         } else {
             elements::text(&tree)
+        });
+        Ok(answer)
+    }
+
+    /// What is wrong on the screen for people who use it with VoiceOver, without the
+    /// names on it.
+    async fn check(&mut self, json: bool, timer: &mut Timer) -> Result<Answer, Why> {
+        let (front, tree) = self.tree(false, timer).await?;
+        if front == Front::Home {
+            return Err(Why::new(
+                Code::NotInFront,
+                "the Home Screen is in front, and only apps are checked. Open one first",
+            ));
+        }
+        let policy = self.still_permitted()?;
+        let report = check::check(&tree.json(), policy.protected());
+        let report = report.map_err(|refusal| Why::from(&refusal))?;
+        let report = report.without_names();
+        let mut answer = Answer::new(Ending::Ok, None);
+        answer.app = name_of(&front);
+        answer.text = Some(if json {
+            report.json()
+        } else {
+            report.plain(check::Language::English)
         });
         Ok(answer)
     }

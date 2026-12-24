@@ -41,6 +41,12 @@ pub enum ToKeeper {
         version: String,
         address: Address,
         request: Request,
+        /// How often the owner had taken control when this was asked for, if that is known.
+        asked: Option<u64>,
+    },
+    /// The server wants the iPhone. What runs may end first.
+    HandOver {
+        version: String,
     },
     /// Asks for everything that happens to inputs from now on.
     Watch {
@@ -80,6 +86,9 @@ pub enum FromKeeper {
     Net(Option<Why>),
     OtherVersion,
     OtherIphone,
+    /// Nothing was begun, and the server takes over. For a request, how often the owner
+    /// had taken control when it came, so that a take ends it there too.
+    HandingOver(Option<u64>),
     /// Trying again does not help. Says what the person can do.
     Refused(String),
     Described(Found),

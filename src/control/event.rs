@@ -59,6 +59,25 @@ pub enum Kind {
     Taken,
     #[serde(rename = "control.returned")]
     Returned,
+    /// A whole command of `ohand` that sends something, such as a tap, typed text or
+    /// several steps. These have no `input`, `state` or `app`, and `reason` is the
+    /// code that the command gets.
+    #[serde(rename = "command.started")]
+    CommandStarted,
+    #[serde(rename = "command.done")]
+    CommandDone,
+    /// The owner's rules or the locked iPhone were in the way. Also for commands that
+    /// only look.
+    #[serde(rename = "command.refused")]
+    CommandRefused,
+    #[serde(rename = "command.failed")]
+    CommandFailed,
+    /// The first steps went out, and the rest was not sent.
+    #[serde(rename = "command.partial")]
+    CommandPartial,
+    /// Nobody knows if it arrived.
+    #[serde(rename = "command.unclear")]
+    CommandUnclear,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

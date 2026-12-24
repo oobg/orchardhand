@@ -3,6 +3,9 @@
 //! `/authorize` shows who is asking, and a number. The owner approves that number
 //! with `ohand approve`, which only a user of this computer can run. The number
 //! is no secret: the login continues only on the page that showed it.
+//!
+//! An invitation from `ohand invite` takes the place of that approval, on the page
+//! or directly at `/token`. It is a secret, and works once.
 
 use std::{
     collections::HashMap,
@@ -35,10 +38,11 @@ use super::{
     connections::Peer,
     journal::{self, Kind},
     state::{
-        ACCESS_TOKEN_LIFE, APPROVAL_LIFE, Asking, RefreshError, Registered, Rights, Store, Tokens,
-        TooMany, hash, same, secret,
+        ACCESS_TOKEN_LIFE, APPROVAL_LIFE, Accepted, Asking, RefreshError, Registered, Rights,
+        Store, Tokens, TooMany, Uninvited, hash, same, secret,
     },
 };
+use crate::notices::{Feed, Kind as Notable};
 
 /// How long an app has to pick up its tokens.
 const CODE_LIFE: u64 = 60;
@@ -51,6 +55,12 @@ const READING_FOR_ONE_DEVICE: usize = 2;
 const READING: usize = 8;
 /// Seconds until the page looks again whether the owner answered.
 const LOOK_AGAIN: u8 = 3;
+
+/// The grant for an invitation, from OpenID for Verifiable Credential Issuance.
+pub const INVITATION: &str = "urn:ietf:params:oauth:grant-type:pre-authorized_code";
+/// What an agent without a registration calls itself.
+pub const INVITED: &str = "ohand-invited";
+const MAX_CLIENT_ID: usize = 200;
 
 /// This server as one agent addresses it, such as `http://100.64.0.1:7717`.
 /// Always one of the configured names, never just what a request said.
@@ -89,6 +99,8 @@ struct Page {
     rights: Rights,
     site: Site,
     until: u64,
+    /// What let it in, if not the owner's approval.
+    invited: Option<Accepted>,
 }
 
 /// An authorization code, by its hash.
@@ -109,6 +121,8 @@ struct Open {
 
 pub struct Login {
     store: Store,
+    /// Tells the owner's hooks.
+    feed: Feed,
     /// Lost on restart, which only means to start the login again.
     open: Mutex<Open>,
     reading: Mutex<Vec<IpAddr>>,
@@ -116,9 +130,10 @@ pub struct Login {
 
 type Shared = std::sync::Arc<Login>;
 
-pub fn routes(store: Store) -> Router {
+pub fn routes(store: Store, feed: Feed) -> Router {
     let login = Login {
         store,
+        feed,
         open: Mutex::default(),
         reading: Mutex::default(),
     };
@@ -135,6 +150,7 @@ pub fn routes(store: Store) -> Router {
         .route("/register", post(register))
         .route("/authorize", get(authorize).post(cancel))
         .route("/authorize/wait", get(wait))
+        .route("/authorize/invitation", get(ask_invitation).post(invited))
         .route("/token", post(token))
         .route_layer(from_fn(in_time))
         .with_state(std::sync::Arc::new(login))
@@ -167,7 +183,7 @@ async fn server_metadata(Extension(site): Extension<Site>) -> impl IntoResponse 
         "scopes_supported": [Rights::READ, Rights::CONTROL],
         "response_types_supported": ["code"],
         "response_modes_supported": ["query"],
-        "grant_types_supported": ["authorization_code", "refresh_token"],
+        "grant_types_supported": ["authorization_code", "refresh_token", INVITATION],
         "token_endpoint_auth_methods_supported": ["none"],
         "code_challenge_methods_supported": ["S256"],
         "authorization_response_iss_parameter_supported": true,
@@ -316,6 +332,7 @@ async fn authorize(
         rights,
         site,
         until,
+        invited: None,
     };
     let shown = show(&page, &id);
     let mut open = login.open();
@@ -444,6 +461,62 @@ async fn cancel(
     denied(&page)
 }
 
+/// A page of its own, because the other one loads again every few seconds.
+async fn ask_invitation(
+    State(login): State<Shared>,
+    shown: Result<Query<Shown>, QueryRejection>,
+) -> Response {
+    let Ok(Query(Shown { page: id })) = shown else {
+        return problem(GONE);
+    };
+    match login.page(&id) {
+        Some(page) => show_invitation(&page, &id, None),
+        None => problem(GONE),
+    }
+}
+
+#[derive(Deserialize)]
+struct Invited {
+    page: String,
+    invitation: String,
+}
+
+async fn invited(
+    State(login): State<Shared>,
+    Extension(Peer(device)): Extension<Peer>,
+    given: Result<Form<Invited>, FormRejection>,
+) -> Response {
+    let Ok(Form(Invited {
+        page: id,
+        invitation,
+    })) = given
+    else {
+        return problem(GONE);
+    };
+    let (now, own) = (login.store.now(), hash(&id));
+    // Held until the end, so that the page does not go on in between.
+    let mut open = login.open();
+    let Some(page) = open.pages.get_mut(&id).filter(|p| p.until > now) else {
+        return problem(GONE);
+    };
+    let code = invitation.trim();
+    let answered = login
+        .store
+        .update(|s| s.answer_invited(now, &page.number, &own, code, device));
+    match answered {
+        Err(_) => unavailable(),
+        Ok(None) => problem(GONE),
+        Ok(Some(Ok(accepted))) => {
+            let (kind, name) = (Kind::Login, &accepted.name);
+            journal::write(&login.store, kind, "-", name, "invitation", "used");
+            login.tell_used(name, device);
+            page.invited = Some(accepted);
+            see_other(&format!("/authorize/wait?page={id}"))
+        }
+        Ok(Some(Err(why))) => show_invitation(page, &id, Some(login.uninvited(why))),
+    }
+}
+
 fn denied(page: &Page) -> Response {
     let denied = [("error", "access_denied")];
     let answer = answer(&page.redirect_uri, &page.site, &page.state, &denied);
@@ -458,6 +531,8 @@ struct Exchange {
     client_id: Option<String>,
     client_secret: Option<String>,
     code: Option<String>,
+    #[serde(rename = "pre-authorized_code")]
+    invitation: Option<String>,
     code_verifier: Option<String>,
     redirect_uri: Option<String>,
     refresh_token: Option<String>,
@@ -468,6 +543,7 @@ struct Exchange {
 async fn token(
     State(login): State<Shared>,
     Extension(site): Extension<Site>,
+    Extension(Peer(device)): Extension<Peer>,
     headers: HeaderMap,
     exchange: Result<Form<Exchange>, FormRejection>,
 ) -> Response {
@@ -490,8 +566,9 @@ async fn token(
         return oauth_error(error, why);
     }
     let result = match exchange.grant_type.as_deref() {
-        Some("authorization_code") => login.exchange_code(&exchange, client_id, &site),
+        Some("authorization_code") => login.exchange_code(&exchange, client_id, &site, device),
         Some("refresh_token") => login.refresh(&exchange, client_id, &site),
+        Some(INVITATION) => login.accept(&exchange, client_id, &site, device),
         _ => return oauth_error("unsupported_grant_type", "use code or refresh_token"),
     };
     match result {
@@ -511,6 +588,106 @@ type Exchanged = Result<Tokens, Box<Response>>;
 impl Login {
     fn open(&self) -> MutexGuard<'_, Open> {
         self.open.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The page with this secret name, while it is open.
+    fn page(&self, id: &str) -> Option<Page> {
+        let now = self.store.now();
+        let open = self.open();
+        open.pages.get(id).filter(|p| p.until > now).cloned()
+    }
+
+    /// The owner did not see it happen.
+    fn tell_used(&self, name: &str, device: IpAddr) {
+        say!(
+            "The invitation for {name:?} was used from {device}. If that was not your agent, run \
+             `ohand connections` and `ohand disconnect <ID>`."
+        );
+        self.feed.tell(Notable::Invited);
+    }
+
+    /// What someone with this invitation is told.
+    fn uninvited(&self, why: Uninvited) -> &'static str {
+        match why {
+            Uninvited::Unknown => {
+                "the invitation is wrong or its 10 minutes are over. Ask the owner for a new one"
+            }
+            Uninvited::Used { name, is_news } => {
+                // Whoever has it could send it again and again.
+                if is_news {
+                    let kind = Kind::Login;
+                    journal::write(&self.store, kind, "-", &name, "invitation", "disconnected");
+                    say!(
+                        "The invitation for {name:?} came a second time, so its agent is \
+                         disconnected. If the agent did not do that itself, someone else has the \
+                         text."
+                    );
+                    self.feed.tell(Notable::Reused);
+                } else {
+                    let kind = Kind::Other;
+                    journal::write(&self.store, kind, "-", &name, "invitation", "came_again");
+                }
+                "the invitation was used before, so whoever used it is disconnected now. Ask the \
+                 owner for a new one"
+            }
+            Uninvited::Elsewhere => {
+                let kind = Kind::Other;
+                journal::write(&self.store, kind, "-", "-", "invitation", "other_device");
+                "this page was opened on another device. Open it yourself, on the device where \
+                 you use the invitation"
+            }
+            Uninvited::Nothing => "the invitation does not allow what the app asks for",
+        }
+    }
+
+    /// Lets in whoever has an invitation, without a page.
+    fn accept(
+        &self,
+        exchange: &Exchange,
+        client_id: &str,
+        site: &Site,
+        device: IpAddr,
+    ) -> Exchanged {
+        let refuse = |error: &str, why: &str| Err(Box::new(oauth_error(error, why)));
+        if client_id.is_empty()
+            || client_id.len() > MAX_CLIENT_ID
+            || !client_id.bytes().all(|b| b.is_ascii_graphic())
+        {
+            return refuse(
+                "invalid_request",
+                "client_id is empty, too long or not text",
+            );
+        }
+        let wanted = match exchange.scope.as_deref() {
+            None | Some("") => Rights::ALL,
+            Some(scope) => match Rights::parse(scope) {
+                Some(rights) => rights,
+                None => return refuse("invalid_scope", "unknown scope"),
+            },
+        };
+        let code = exchange.invitation.as_deref().unwrap_or_default().trim();
+        let now = self.store.now();
+        let accepted = self.store.update(|s| {
+            let Accepted {
+                name,
+                rights,
+                invitation,
+            } = s.accept(now, code, wanted)?;
+            let client_id = client_id.to_owned();
+            let connected = s.connect(now, name.clone(), client_id, rights, site.resource());
+            s.came(&connected.0, device, Some(invitation));
+            Ok((name, connected))
+        });
+        match accepted {
+            Ok(Ok((name, (id, tokens)))) => {
+                let kind = Kind::Login;
+                journal::write(&self.store, kind, &id, &name, "invitation", "connected");
+                self.tell_used(&name, device);
+                Ok(tokens)
+            }
+            Ok(Err(why)) => refuse("invalid_grant", self.uninvited(why)),
+            Err(_) => Err(Box::new(unavailable())),
+        }
     }
 
     async fn client(&self, id: &str, device: IpAddr) -> Result<Client, String> {
@@ -542,7 +719,13 @@ impl Login {
         })
     }
 
-    fn exchange_code(&self, exchange: &Exchange, client_id: &str, site: &Site) -> Exchanged {
+    fn exchange_code(
+        &self,
+        exchange: &Exchange,
+        client_id: &str,
+        site: &Site,
+        device: IpAddr,
+    ) -> Exchanged {
         let invalid = || {
             let why = "the code is wrong, used, expired or for another client";
             Err(Box::new(oauth_error("invalid_grant", why)))
@@ -582,18 +765,34 @@ impl Login {
             return invalid();
         }
         let page = page.clone();
-        let name = page.client.name.clone();
+        let invited = page.invited;
+        // The owner knows it by the name of the invitation.
+        let name = invited
+            .as_ref()
+            .map_or(page.client.name, |i| i.name.clone());
+        let how = if invited.is_some() {
+            "invitation"
+        } else {
+            "connect"
+        };
         let generation = issued.generation;
         let connected = self.store.update(|s| {
-            let client = (page.client.name, page.client.id);
-            s.connect_approved(generation, now, client, page.rights, site.resource())
+            let invitation = invited.map(|i| i.invitation);
+            if invitation.as_ref().is_some_and(|i| !s.is_invited(i)) {
+                return None;
+            }
+            let client = (name.clone(), page.client.id);
+            let connected =
+                s.connect_approved(generation, now, client, page.rights, site.resource())?;
+            s.came(&connected.0, device, invitation);
+            Some(connected)
         });
         let (id, tokens) = match connected {
             Ok(Some(connected)) => connected,
             Ok(None) => return invalid(),
             Err(_) => return Err(Box::new(unavailable())),
         };
-        journal::write(&self.store, Kind::Login, &id, &name, "connect", "connected");
+        journal::write(&self.store, Kind::Login, &id, &name, how, "connected");
         issued.used = Some(id);
         Ok(tokens)
     }
@@ -790,7 +989,8 @@ fn show(page: &Page, id: &str) -> Response {
          <dt>Asks to</dt><dd>{rights}</dd></dl>\
          <form method=\"post\" action=\"/authorize\">\
          <input type=\"hidden\" name=\"page\" value=\"{id}\"><button>Cancel</button></form>\
-         <p><a href=\"/authorize/wait?page={id}\">Continue now</a></p>",
+         <p><a href=\"/authorize/wait?page={id}\">Continue now</a></p>\
+         <p><a href=\"/authorize/invitation?page={id}\">I have an invitation</a></p>",
         name = escape(&page.client.name),
         number = page.number,
         minutes = APPROVAL_LIFE / 60,
@@ -802,14 +1002,58 @@ fn show(page: &Page, id: &str) -> Response {
     let again = format!(
         "<meta http-equiv=\"refresh\" content=\"{LOOK_AGAIN};url=/authorize/wait?page={id}\">"
     );
-    // Browsers apply the policy to the redirect that follows too. An IPv6
-    // address cannot be written in a policy.
-    let app = if host.starts_with('[') {
-        "http:".into()
+    html(StatusCode::OK, &again, &body, &leads_to(page))
+}
+
+/// Browsers apply the policy to the redirect that follows a form too. An IPv6
+/// address cannot be written in a policy.
+fn leads_to(page: &Page) -> String {
+    let host = page.redirect.host_str().unwrap_or_default();
+    if host.starts_with('[') {
+        "'self' http:".into()
     } else {
-        page.redirect.origin().ascii_serialization()
+        format!("'self' {}", page.redirect.origin().ascii_serialization())
+    }
+}
+
+/// `id` is the secret name of the page, and `why` what was wrong with the last try.
+fn show_invitation(page: &Page, id: &str, why: Option<&str>) -> Response {
+    let why = why.map_or(String::new(), |why| {
+        format!(
+            "<p class=\"note\" role=\"alert\">Not accepted: {}.</p>",
+            escape(why)
+        )
+    });
+    let warnings: String = clients::warnings(&page.client.id, &page.redirect)
+        .iter()
+        .map(|warning| format!("<p class=\"note\">{}</p>", escape(warning)))
+        .collect();
+    let body = format!(
+        "<h1>Use an invitation for “{name}”</h1>{why}\
+         <p>The owner makes one with <code>ohand invite</code>. It works once.</p>\
+         <p class=\"note\"><strong>Continue only if you opened this page yourself, on this \
+         device.</strong> The invitation lets in the app below.</p>{warnings}\
+         <dl><dt>App</dt><dd>{name}</dd><dt>App ID</dt><dd>{client}</dd>\
+         <dt>Returns to</dt><dd><strong>{host}</strong><br>{uri}</dd>\
+         <dt>Asks to</dt><dd>{rights}</dd></dl>\
+         <form method=\"post\" action=\"/authorize/invitation\" autocomplete=\"off\">\
+         <input type=\"hidden\" name=\"page\" value=\"{id}\">\
+         <p><label>Invitation <input type=\"password\" name=\"invitation\" required></label></p>\
+         <button>Connect</button></form>\
+         <p><a href=\"/authorize/wait?page={id}\">Back</a></p>",
+        name = escape(&page.client.name),
+        client = escape(&page.client.id),
+        host = escape(page.redirect.host_str().unwrap_or_default()),
+        uri = escape(&page.redirect_uri),
+        rights = page.rights,
+        id = escape(id),
+    );
+    let status = if why.is_empty() {
+        StatusCode::OK
+    } else {
+        StatusCode::BAD_REQUEST
     };
-    html(StatusCode::OK, &again, &body, &format!("'self' {app}"))
+    html(status, "", &body, &leads_to(page))
 }
 
 #[cfg(test)]
@@ -851,8 +1095,11 @@ mod tests {
 
     #[test]
     fn one_device_cannot_use_up_reading_documents() {
+        let store = crate::serve::state::temporary();
+        let feed = Feed::new(store.dir(), tokio_util::sync::CancellationToken::new());
         let login = Login {
-            store: crate::serve::state::temporary(),
+            store,
+            feed,
             open: Mutex::default(),
             reading: Mutex::default(),
         };

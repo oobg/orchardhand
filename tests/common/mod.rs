@@ -11,7 +11,7 @@ use std::{
 
 use orchardhand::{
     cli::{
-        keeper,
+        keeper::{self, Claim},
         saved::{Address, write_private},
     },
     control::{
@@ -75,6 +75,8 @@ pub struct Phone {
     pub others: Vec<String>,
     /// Opening an app does nothing until the Home button is pressed.
     pub stuck: bool,
+    /// The iPhone refuses to open an app.
+    pub refuses: bool,
     /// The Home button does nothing.
     pub ignores_home: bool,
     /// How long after it was asked for another app covers the screen. `None` when
@@ -149,6 +151,7 @@ impl Fake {
             launched: Vec::new(),
             others: Vec::new(),
             stuck: false,
+            refuses: false,
             ignores_home: false,
             covers_after: Some(Duration::ZERO),
             banner_after: None,
@@ -359,6 +362,9 @@ impl Device for Fake {
 
     async fn launch(&mut self, app: &Launch) -> Result<(), Fault> {
         let mut phone = self.at();
+        if phone.refuses {
+            return Err(Fault::Failed("refused".into()));
+        }
         phone.launched.push(app.app.clone());
         if !phone.stuck {
             phone.front = Front::App(app.app.clone());
@@ -525,8 +531,20 @@ pub async fn keep(
     phone: &Fake,
     idle: Duration,
 ) -> JoinHandle<std::io::Result<()>> {
+    let claim = keeper::claim(&folder.0).unwrap();
+    keep_claimed(claim.expect("nobody else has it"), folder, phone, idle).await
+}
+
+/// Without a moment in which another process could get the iPhone.
+pub async fn keep_claimed(
+    claim: Claim,
+    folder: &Folder,
+    phone: &Fake,
+    idle: Duration,
+) -> JoinHandle<std::io::Result<()>> {
     let (dir, address, phone) = (folder.0.clone(), save(folder), phone.clone());
-    let keeping = tokio::spawn(async move { keeper::keep(&dir, address, phone, idle).await });
+    let keeping = async move { keeper::keep_claimed(claim, &dir, address, phone, idle).await };
+    let keeping = tokio::spawn(keeping);
     while keeper::describe(&folder.0).await.is_none() {
         assert!(!keeping.is_finished());
         sleep(Duration::from_millis(5)).await;
