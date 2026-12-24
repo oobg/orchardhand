@@ -9,9 +9,15 @@
 macro_rules! say {
     ($($what:tt)*) => {{
         use std::io::Write as _;
-        let _ = writeln!(std::io::stdout(), $($what)*);
+        if !crate::IS_QUIET.load(std::sync::atomic::Ordering::Relaxed) {
+            let _ = writeln!(std::io::stdout(), $($what)*);
+        }
     }};
 }
+
+/// While `ohand setup` talks with the owner, the server in the same process does not.
+/// Its warnings still come.
+static IS_QUIET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Like `eprintln!`, in the same way.
 macro_rules! complain {

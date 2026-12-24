@@ -67,9 +67,10 @@ pub const MORE: &[More] = &[
         notes: &[
             "For the owner. Looks for Tailscale, the iPhone, the pairing and Developer Mode, and looks at the screen once. It says one thing to do at a time.",
             "In a terminal it notices what you did and goes on. Otherwise it ends with exit code 1 when the owner has to do something, and goes on when it is run again. Only for the pairing it waits up to 5 minutes then.",
-            "Never writes over a pairing file. It changes no settings and starts nothing with the computer.",
+            "Never writes over a pairing file, and changes no settings of the iPhone or of Tailscale.",
+            "In a terminal it then runs the server in that window and lets the first agent in. After that agent used the iPhone, it asks whether the server should start when you log in. It never does that unasked, only with --at-login. --not-at-login turns it off.",
         ],
-        examples: &["ohand setup"],
+        examples: &["ohand setup", "ohand setup --not-at-login"],
         ..NONE
     },
     More {
@@ -707,7 +708,7 @@ pub const MORE: &[More] = &[
         group: "For the owner: agents that use the MCP server",
         notes: &[
             "Needs `ohand serve`. The text is a secret until the agent has used it, or for 10 minutes.",
-            "In a terminal, press Return and ohand opens a page on the iPhone with one button. Or type c, and it copies the text on this computer. Until the agent is connected, no other agent can use the iPhone.",
+            "In a terminal, press Return and ohand opens a page on the iPhone with one button. Or type c, and it copies the text on this computer. The letter a gives a short address to type on the iPhone, and q a QR code. Until the agent is connected, no other agent can use the iPhone.",
             "--text only prints the text, as without a terminal. The other agents go on.",
             "Only the owner runs this. An agent that invites itself or another one breaks the rules.",
         ],

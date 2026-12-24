@@ -5,13 +5,13 @@
 //! looks again and again and goes on when that is done. Without a terminal it says what
 //! is missing and ends.
 
+pub mod end;
 pub mod words;
 
 use std::{
     cell::{Cell, RefCell},
     fs,
     future::pending,
-    io::IsTerminal,
     net::IpAddr,
     path::{Path, PathBuf},
     pin::pin,
@@ -19,7 +19,7 @@ use std::{
 };
 
 use tokio::{
-    sync::{Mutex, mpsc},
+    sync::mpsc,
     time::{Instant, sleep},
 };
 
@@ -29,6 +29,7 @@ use super::{
     choose, keeper,
     rules::Rules,
     saved::{self, Address, write_new},
+    terminal::Terminal,
     way::{self, Tailnet},
 };
 use crate::{
@@ -38,7 +39,7 @@ use crate::{
     phone::{Error, Result},
     serve::{handover, state::Store},
 };
-use words::{Language, Line, Words};
+use words::{Line, Words};
 
 /// Between two looks at what this computer knows by itself. The iPhone hears nothing
 /// of them.
@@ -638,7 +639,8 @@ fn explain(message: &str, address: Option<&Address>) -> Stop {
     Stop::Todo(words, Watch::Iphone(address.cloned()))
 }
 
-fn sentence(text: &str) -> String {
+/// For what is only known as a part of an error.
+pub(crate) fn sentence(text: &str) -> String {
     let mut chars = text.trim().chars();
     let first = chars.next().map(|c| c.to_uppercase().to_string());
     let text = first.unwrap_or_default() + chars.as_str();
@@ -677,48 +679,26 @@ fn unsaved_pairing(dir: &Path) -> Option<PathBuf> {
 
 pub struct Real<'a> {
     dir: &'a Path,
-    language: Language,
-    /// How to call this program here.
-    ohand: String,
-    is_there: bool,
-    /// Every line that someone types. Reading cannot be stopped, so it has one thread
-    /// for all of setup, and no Return is lost between two questions.
-    lines: Mutex<Option<mpsc::UnboundedReceiver<()>>>,
+    terminal: &'a Terminal,
 }
 
 impl<'a> Real<'a> {
-    pub fn new(dir: &'a Path) -> Self {
-        Self {
-            dir,
-            language: Language::of_this_computer(),
-            ohand: words::this_program(),
-            is_there: std::io::stdin().is_terminal() && std::io::stdout().is_terminal(),
-            lines: Mutex::default(),
-        }
+    pub fn new(dir: &'a Path, terminal: &'a Terminal) -> Self {
+        Self { dir, terminal }
     }
-}
-
-fn read_lines() -> mpsc::UnboundedReceiver<()> {
-    let (pressed, lines) = mpsc::unbounded_channel();
-    std::thread::spawn(move || {
-        let read = || std::io::stdin().read_line(&mut String::new());
-        while read().is_ok_and(|bytes| bytes > 0) && pressed.send(()).is_ok() {}
-    });
-    lines
 }
 
 impl World for Real<'_> {
     fn say(&self, words: &Words) {
-        println!("{}", words.told_in(self.language, &self.ohand));
+        self.terminal.say(words);
     }
 
     fn is_there(&self) -> bool {
-        self.is_there
+        self.terminal.is_there()
     }
 
     async fn returned(&self) -> bool {
-        let mut lines = self.lines.lock().await;
-        lines.get_or_insert_with(read_lines).recv().await.is_some()
+        self.terminal.line().await.is_some()
     }
 
     async fn tailnet(&self) -> Tailnet {

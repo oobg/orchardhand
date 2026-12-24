@@ -15,13 +15,7 @@
 //! answer without the right `Origin`, do not know the code, and cannot show the page
 //! in a frame. The code is behind a `#`, so it is never sent as part of an address.
 
-use std::{
-    future::Future,
-    io::{self, IsTerminal, Write},
-    pin::Pin,
-    process::Stdio,
-    time::Duration,
-};
+use std::{future::Future, io::Write, pin::Pin, process::Stdio, time::Duration};
 
 use axum::{
     Extension, Json, Router,
@@ -44,7 +38,16 @@ use super::{
     state::{Rights, Step, Store, Welcome},
 };
 use crate::{
-    cli::{saved::Address, way},
+    cli::{
+        cause::Cause,
+        saved::Address,
+        setup::{
+            sentence,
+            words::{Line, Words as Said},
+        },
+        terminal::{Terminal, letter},
+        way::{self, Device},
+    },
     control::{Control, Front, Limits},
     ending::asked_to_end,
     identity::Pairing,
@@ -60,6 +63,8 @@ const STOPPING: Duration = Duration::from_secs(40);
 const POLL: Duration = Duration::from_millis(200);
 /// From when Safari was told until the page is there.
 const OPENING: Duration = Duration::from_secs(8);
+/// Between two looks whether the iPhone is still locked.
+const LOCKED: Duration = Duration::from_secs(3);
 
 // --- The page ---
 
@@ -312,33 +317,59 @@ pub struct Invite {
     /// What the owner calls the agent.
     pub name: String,
     pub rights: Rights,
-    /// Show the QR code too. Screen readers would read every block of it.
-    pub qr: bool,
 }
+
+/// Why the page is not on the iPhone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum NotOpen {
+    /// It opens once the owner unlocked the iPhone.
+    Locked,
+    Because(String),
+}
+
+impl From<Error> for NotOpen {
+    fn from(e: Error) -> Self {
+        let why = e.to_string();
+        match Cause::of(&why) {
+            Cause::Locked => Self::Locked,
+            _ => Self::Because(why),
+        }
+    }
+}
+
+type Opened = std::result::Result<(), NotOpen>;
 
 /// What this needs from outside. The tests put a pretend owner in its place.
 pub(super) trait Owner {
-    fn say(&self, line: &str);
+    fn say(&self, words: &Said);
+    /// What nobody wants to hear, as it is.
+    fn show(&self, text: &str);
     /// The next line that the owner types. `None` when there will be none.
     fn line(&self) -> impl Future<Output = Option<String>>;
     /// Opens this address on the iPhone.
-    fn open(&self, url: &str) -> impl Future<Output = Result<()>>;
+    fn open(&self, url: &str) -> impl Future<Output = Opened>;
     /// `false` when this computer has no clipboard.
     fn copy(&self, text: &str) -> bool;
 }
 
-/// Lets one agent in, with the owner at this terminal and at the iPhone. For `ohand
-/// invite` and the end of `ohand setup`. `ohand serve` has to run. Returns whether
-/// an agent is connected.
-pub async fn let_in(store: &Store, invite: Invite) -> Result<bool> {
-    let real = Real::new(store);
-    tokio::select! {
-        done = let_in_with(store, invite, &real) => done,
-        () = asked_to_end() => {
-            real.say("\nStopped. The invitation is worth nothing now.");
-            Ok(false)
-        }
+/// Lets one agent in, with the owner at this terminal and at the iPhone. `ohand serve`
+/// has to run. Returns the hash of the invitation when an agent used it. Ends the
+/// invitation when it is dropped.
+pub async fn let_in(store: &Store, invite: Invite, terminal: &Terminal) -> Result<Option<String>> {
+    let_in_with(store, invite, &Real { store, terminal }).await
+}
+
+/// [`let_in`] as a command of its own, until Ctrl-C.
+pub async fn let_in_until_stopped(store: &Store, invite: Invite) -> Result<bool> {
+    let terminal = Terminal::new();
+    let done = tokio::select! {
+        done = let_in(store, invite, &terminal) => Some(done?.is_some()),
+        () = asked_to_end() => None,
+    };
+    if done.is_none() {
+        terminal.say(&Line::InviteStopped.into());
     }
+    Ok(done.unwrap_or(false))
 }
 
 /// Ends it and returns control to the agents, however this command ends.
@@ -364,10 +395,15 @@ impl Drop for Going<'_> {
     }
 }
 
-pub(super) async fn let_in_with(store: &Store, invite: Invite, owner: &impl Owner) -> Result<bool> {
+pub(super) async fn let_in_with(
+    store: &Store,
+    invite: Invite,
+    owner: &impl Owner,
+) -> Result<Option<String>> {
     let serving = serving(store).ok_or_else(|| {
         Error::Invalid("`ohand serve` is not running. Start it first, then invite".into())
     })?;
+    let has_others = !store.read()?.connections.is_empty();
     let going = Going {
         store,
         take: handover::take(store)?,
@@ -381,19 +417,35 @@ pub(super) async fn let_in_with(store: &Store, invite: Invite, owner: &impl Owne
         ));
     }
     let take = &going.take;
-    let whom = (invite.name.clone(), invite.rights);
+    let whom = (invite.name, invite.rights);
     let code = store.update(|s| s.welcome(store.now(), whom, (take.count, take.is_new)))?;
     let code = code.ok_or_else(|| {
         Error::Invalid("nobody was invited, because control of the iPhone changed hands".into())
     })?;
-    introduce(owner, &invite, &serving, &code);
-    let page = serving.page.as_ref().ok();
-    let url = page.map(|page| format!("{}/#{code}", page[0]));
-    let connected = follow(store, owner, url.as_deref()).await?;
-    if !take.is_new {
-        owner.say("You still have control. `ohand give` returns it to the agents.");
+    owner.say(&may(invite.rights).into());
+    if has_others {
+        owner.say(&Line::OthersWait.into());
     }
-    Ok(connected)
+    let talk = Talk {
+        store,
+        owner,
+        code: &code,
+        page: serving.page,
+        rights: invite.rights,
+    };
+    let invitation = talk.follow().await?;
+    if invitation.is_some() && !take.is_new {
+        owner.say(&Line::YouHaveControl.into());
+    }
+    Ok(invitation)
+}
+
+fn may(rights: Rights) -> Line {
+    match rights {
+        Rights { control: false, .. } => Line::MaySee,
+        Rights { read: false, .. } => Line::MayControl,
+        _ => Line::MayBoth,
+    }
 }
 
 /// Whether nothing from before is running or held down.
@@ -408,174 +460,224 @@ async fn stopped(store: &Store, take: &Take) -> bool {
     }
 }
 
-const COPY: &str = "Type c and press Return, and ohand copies the text for your agent here.";
+type Opening<'a> = Pin<Box<dyn Future<Output = Opened> + 'a>>;
 
-const ONCE: &str = "The invitation is made already, and ohand gives its text only once. To start \
-                    again, press Control-C here and run the command again.";
-
-/// The ways, in words first.
-fn introduce(owner: &impl Owner, invite: &Invite, serving: &Serving, code: &str) {
-    owner.say(&format!("Invite an agent. It may {}.", invite.rights));
-    owner.say("Until it is connected, no other agent can use the iPhone.\n");
-    let page = match &serving.page {
-        Ok(page) => page,
-        Err(why) => {
-            owner.say(COPY);
-            return owner.say(&format!("The iPhone cannot open the page: {why}."));
-        }
-    };
-    owner.say("Unlock the iPhone and press Return here. ohand opens a page on it.\n");
-    owner.say("Other ways:");
-    owner.say(COPY);
-    let shortest = page.last().unwrap_or(&page[0]);
-    // With spaces, screen readers say one digit at a time.
-    let digits: Vec<String> = code.chars().map(String::from).collect();
-    owner.say(&format!(
-        "On the iPhone, open {shortest} in Safari and enter the code {}.",
-        digits.join(" ")
-    ));
-    if invite.qr
-        && let Some(lines) = qr::lines(&format!("{}/#{code}", page[0]))
-    {
-        owner.say("Point the camera of the iPhone at this:\n");
-        lines.iter().for_each(|line| owner.say(line));
-    }
-    owner.say("");
+/// What the owner hears and types while one invitation goes on.
+struct Talk<'a, O> {
+    store: &'a Store,
+    owner: &'a O,
+    code: &'a str,
+    /// The addresses of the page, the shortest one last.
+    page: std::result::Result<Vec<String>, String>,
+    rights: Rights,
 }
 
-type Opening<'a> = Pin<Box<dyn Future<Output = Result<()>> + 'a>>;
+impl<O: Owner> Talk<'_, O> {
+    fn url(&self) -> Option<String> {
+        let page = self.page.as_ref().ok()?;
+        Some(format!("{}/#{}", page.first()?, self.code))
+    }
 
-/// Until an agent is connected or it is over.
-async fn follow(store: &Store, owner: &impl Owner, url: Option<&str>) -> Result<bool> {
-    let mut opening: Option<Opening> = None;
-    // Safari was told, but the page did not say anything yet.
-    let mut until: Option<Instant> = None;
-    let mut listens = true;
-    let mut before = (Step::Waiting, false);
-    loop {
-        let line = tokio::select! {
-            line = owner.line(), if listens => Some(line),
-            opened = async { opening.as_mut().expect("there is one").await }, if opening.is_some() => {
+    fn say(&self, line: Line) {
+        self.owner.say(&line.into());
+    }
+
+    fn say_ways(&self) {
+        match &self.page {
+            Ok(_) => {
+                self.say(Line::PressReturn);
+                self.say(Line::OtherWays);
+            }
+            Err(why) => self.owner.say(&Said::with(Line::NoPage, sentence(why))),
+        }
+    }
+
+    /// Until an agent is connected or it is over.
+    async fn follow(&self) -> Result<Option<String>> {
+        self.say_ways();
+        let url = self.url();
+        let mut opening: Option<Opening> = None;
+        // Safari was told, but the page did not say anything yet.
+        let mut until: Option<Instant> = None;
+        let mut listens = true;
+        let mut is_locked = false;
+        let mut before = (Step::Waiting, false);
+        loop {
+            let line = tokio::select! {
+                line = self.owner.line(), if listens => {
+                    listens = line.is_some();
+                    line
+                }
+                opened = async { opening.as_mut().expect("there is one").await }, if opening.is_some() => {
+                    opening = None;
+                    match opened {
+                        Ok(()) => until = Some(Instant::now() + OPENING),
+                        Err(NotOpen::Locked) => {
+                            if !std::mem::replace(&mut is_locked, true) {
+                                self.say(Line::PageLocked);
+                            }
+                            // It asks everything again, and not after the code ended.
+                            opening = url.as_deref().map(|url| self.open_later(url));
+                        }
+                        Err(NotOpen::Because(why)) => self.say_not_open(&why),
+                    }
+                    None
+                }
+                () = sleep(POLL) => None,
+            };
+            let state = self.store.read()?;
+            let Some(welcome) = state.welcomed() else {
+                self.say(Line::NobodyCameIn);
+                return Ok(None);
+            };
+            // Whether it is open only matters until the button is pressed.
+            let is_open = welcome.is_open && welcome.step == Step::Waiting;
+            let now = (welcome.step, is_open);
+            if now != before {
+                until = None;
                 opening = None;
-                match opened {
-                    Ok(()) => until = Some(Instant::now() + OPENING),
-                    Err(why) => owner.say(&not_open(&why.to_string())),
-                }
-                None
-            }
-            () = sleep(POLL) => None,
-        };
-        let state = store.read()?;
-        let Some(welcome) = state.welcomed() else {
-            return Ok(over(owner));
-        };
-        // Whether it is open only matters until the button is pressed.
-        let is_open = welcome.is_open && welcome.step == Step::Waiting;
-        let now = (welcome.step, is_open);
-        if now != before {
-            match now {
-                (Step::Waiting, _) => {
-                    until = None;
-                    owner.say("The page is open on the iPhone. Press “Invite an agent” there.");
-                }
-                (Step::Invited, _) => {
-                    until = None;
-                    owner.say("The invitation is made. Paste the text to your agent.");
-                }
-                (Step::Connected, _) => {
-                    owner.say(&connected(&state, welcome).await);
-                    return Ok(true);
-                }
-                (Step::Over, _) => return Ok(over(owner)),
-            }
-            before = now;
-        }
-        if until.is_some_and(|until| until < Instant::now()) {
-            until = None;
-            owner.say(&not_open("the iPhone did not load it"));
-        }
-        match line {
-            None => {}
-            Some(None) => listens = false,
-            Some(Some(line)) => match (line.trim(), url) {
-                ("c" | "C", _) => match write(store, welcome.rights)? {
-                    Some(text) if owner.copy(&text) => {
-                        before = (Step::Invited, false);
-                        owner.say("Copied. Paste the text to your agent.");
+                match welcome.step {
+                    Step::Waiting => self.say(Line::IsOpen),
+                    Step::Invited => self.say(Line::Invited),
+                    Step::Connected => {
+                        self.owner.say(&connected(&state, welcome).await);
+                        return Ok(Some(welcome.invitation.clone().unwrap_or_default()));
                     }
-                    Some(text) => {
-                        before = (Step::Invited, false);
-                        owner.say("Give this text to your agent:\n");
-                        owner.say(&text);
+                    Step::Over => {
+                        self.say(Line::NobodyCameIn);
+                        return Ok(None);
                     }
-                    None => owner.say(ONCE),
+                }
+                before = now;
+            }
+            if until.is_some_and(|until| until < Instant::now()) {
+                until = None;
+                self.say_not_open("the iPhone did not load it");
+            }
+            let Some(line) = line else { continue };
+            match (letter(&line).as_str(), &url) {
+                ("c", _) => {
+                    if self.copy()? {
+                        opening = None;
+                        before = (Step::Invited, false);
+                    }
+                }
+                ("a", Some(_)) => self.say_address(),
+                ("s", Some(_)) => {
+                    let spelled = spell(self.shortest());
+                    self.owner.say(&Said::with(Line::Spelled, spelled));
+                }
+                ("q", Some(url)) => match qr::lines(url) {
+                    Some(lines) => {
+                        self.say(Line::QrBelow);
+                        lines.iter().for_each(|line| self.owner.show(line));
+                    }
+                    None => self.say_address(),
                 },
-                ("", Some(url)) if opening.is_none() && until.is_none() => {
-                    owner.say("Opening the page on the iPhone.");
-                    opening = Some(Box::pin(owner.open(url)));
+                ("", Some(url)) if before == (Step::Waiting, false) => {
+                    // Pressing it again tries at once.
+                    if until.is_none() && (opening.is_none() || is_locked) {
+                        if !is_locked {
+                            self.say(Line::Opening);
+                        }
+                        opening = Some(Box::pin(self.owner.open(url)));
+                    }
                 }
-                _ => owner.say(COPY),
-            },
+                ("", _) if before.0 == Step::Invited => self.say(Line::Invited),
+                ("", _) if before.1 => self.say(Line::IsOpen),
+                _ => self.say_ways(),
+            }
         }
+    }
+
+    fn open_later<'b>(&'b self, url: &'b str) -> Opening<'b> {
+        Box::pin(async move {
+            sleep(LOCKED).await;
+            self.owner.open(url).await
+        })
+    }
+
+    fn say_not_open(&self, why: &str) {
+        self.owner.say(&Said::with(Line::NotOpen, sentence(why)));
+    }
+
+    fn shortest(&self) -> &str {
+        let last = self.page.as_ref().ok().and_then(|page| page.last());
+        last.map_or("", String::as_str)
+    }
+
+    fn say_address(&self) {
+        // Safari adds it by itself.
+        let short = self.shortest().trim_start_matches("http://");
+        self.owner.say(&Said::with(Line::ShortAddress, short));
+        let digits: Vec<String> = self.code.chars().map(String::from).collect();
+        let digits = digits.join(", ");
+        self.owner.say(&Said::with(Line::PageDigits, digits));
+    }
+
+    /// Whether this made the invitation.
+    fn copy(&self) -> Result<bool> {
+        let Some(text) = write(self.store, self.rights)? else {
+            self.say(Line::OnlyOnce);
+            return Ok(false);
+        };
+        if self.owner.copy(&text) {
+            self.say(Line::Copied);
+        } else {
+            self.say(Line::GiveText);
+            self.owner.show(&text);
+        }
+        Ok(true)
     }
 }
 
-fn not_open(why: &str) -> String {
-    format!("The page did not open: {why}. Press Return to try again. Or: {COPY}")
+/// For whoever writes an address down by ear.
+fn spell(address: &str) -> String {
+    let address = address.trim_start_matches("http://");
+    let letters = address.chars().map(|c| match c {
+        '-' => "hyphen".to_owned(),
+        '.' => "dot".to_owned(),
+        ':' => "colon".to_owned(),
+        '/' => "slash".to_owned(),
+        c => c.to_string(),
+    });
+    letters.collect::<Vec<_>>().join(", ")
 }
 
-fn over(owner: &impl Owner) -> bool {
-    owner.say("The invitation is over, and nobody used it. Run `ohand invite` for a new one.");
-    false
-}
-
-async fn connected(state: &super::state::State, welcome: &Welcome) -> String {
+async fn connected(state: &super::state::State, welcome: &Welcome) -> Said {
     let came = |c: &&super::state::Connection| {
         c.invitation.is_some() && c.invitation == welcome.invitation
     };
     let device = state.connections.values().find(came).and_then(|c| c.device);
-    let from = match device {
-        Some(ip) => format!(" from {}", way::devices(&[ip]).await[0]),
-        // An app that opened a login page is still on its way.
-        None => String::new(),
+    // An app that opened a login page is still on its way.
+    let Some(ip) = device else {
+        return Line::AgentConnected.into();
     };
-    format!("Your agent is connected{from}. Try asking it to open the Calculator.")
+    let device = way::devices(&[ip]).await.into_iter().next();
+    let device = device.unwrap_or(Device::Unknown(ip));
+    Said::with(Line::AgentConnectedFrom, device.to_string())
 }
 
 struct Real<'a> {
     store: &'a Store,
-    lines: tokio::sync::Mutex<tokio::sync::mpsc::UnboundedReceiver<String>>,
-}
-
-impl<'a> Real<'a> {
-    fn new(store: &'a Store) -> Self {
-        let (typed, lines) = tokio::sync::mpsc::unbounded_channel();
-        // Waiting for a line cannot be stopped, so it gets a thread of its own.
-        std::thread::spawn(move || {
-            for line in io::stdin().lines().map_while(io::Result::ok) {
-                if typed.send(line).is_err() {
-                    break;
-                }
-            }
-        });
-        Self {
-            store,
-            lines: tokio::sync::Mutex::new(lines),
-        }
-    }
+    terminal: &'a Terminal,
 }
 
 impl Owner for Real<'_> {
-    fn say(&self, line: &str) {
-        say!("{line}");
+    fn say(&self, words: &Said) {
+        self.terminal.say(words);
+    }
+
+    fn show(&self, text: &str) {
+        self.terminal.show(text);
     }
 
     async fn line(&self) -> Option<String> {
-        self.lines.lock().await.recv().await
+        self.terminal.line().await
     }
 
-    async fn open(&self, url: &str) -> Result<()> {
-        let failed = |why: &str| Error::Invalid(why.into());
+    async fn open(&self, url: &str) -> Opened {
+        let failed = |why: &str| NotOpen::Because(why.into());
         let serving = serving(self.store).ok_or_else(|| failed("`ohand serve` ended"))?;
         if serving.iphone == super::PRETEND {
             return Err(failed(&format!(
@@ -600,8 +702,8 @@ impl Owner for Real<'_> {
 /// Opens a page in Safari, after the same questions as before every input. The
 /// server let go of the iPhone and does nothing with it, because the owner has
 /// control.
-async fn open(store: &Store, iphone: &Address, url: &str) -> Result<()> {
-    let failed = |why: &str| Err(Error::Invalid(why.into()));
+async fn open(store: &Store, iphone: &Address, url: &str) -> Opened {
+    let failed = |why: &str| Err(NotOpen::Because(why.into()));
     let Address {
         host,
         port,
@@ -618,7 +720,7 @@ async fn open(store: &Store, iphone: &Address, url: &str) -> Result<()> {
     let mut native = native?;
     let state = store.read()?;
     match front {
-        Ok(Front::Locked) => return failed("the iPhone is locked. Unlock it first"),
+        Ok(Front::Locked) => return Err(NotOpen::Locked),
         Ok(Front::App(app)) if state.is_protected(&app) => {
             return failed("a protected app is open on the iPhone. Leave it first");
         }
@@ -631,7 +733,7 @@ async fn open(store: &Store, iphone: &Address, url: &str) -> Result<()> {
     if !state.welcomed().is_some_and(|w| w.step == Step::Waiting) {
         return failed("it is not needed any more");
     }
-    native.open_page(SAFARI, url).await
+    Ok(native.open_page(SAFARI, url).await?)
 }
 
 /// Puts it where the owner can paste it.
@@ -660,12 +762,15 @@ fn copy(text: &str) -> bool {
     })
 }
 
-/// Whether the owner can answer here.
-pub fn is_at_terminal() -> bool {
-    io::stdin().is_terminal() && io::stdout().is_terminal()
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-/// Whether a QR code would be more than noise here.
-pub fn shows_pictures() -> bool {
-    std::env::var_os("TERM").is_none_or(|kind| kind != "dumb")
+    #[test]
+    fn an_address_can_be_written_down_by_ear() {
+        assert_eq!(
+            spell("http://my-mac.x:77"),
+            "m, y, hyphen, m, a, c, dot, x, colon, 7, 7"
+        );
+    }
 }

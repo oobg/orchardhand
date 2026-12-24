@@ -1,7 +1,8 @@
-//! Every sentence of `ohand setup`, in each language, side by side.
+//! Every sentence of `ohand setup` and `ohand invite`, in each language, side by side.
 //!
-//! They are meant to be heard: whole sentences, one or two at a time, and never an
-//! address, the name of a device or a key.
+//! They are meant to be heard: whole sentences, one or two at a time, and never a key
+//! or the text of an invitation. Only two name a device: the address that the owner
+//! types on the iPhone, and where a new agent is.
 
 use std::path::{Path, PathBuf};
 
@@ -230,13 +231,126 @@ lines! {
         "Nobody answered, so I did not connect. Run `{ohand} setup` again in a terminal to go on."
         "답이 없어 연결하지 않았습니다. 이어 가려면 터미널에서 `{ohand} setup` 명령을 다시 실행하세요.";
 
-    // The end, until setup can start the server and invite an agent (#111).
-    TryIt
-        "To try it, run `{ohand} open com.apple.calculator`."
-        "시험해 보려면 `{ohand} open com.apple.calculator` 명령을 실행하세요.";
-    LetAgentsIn
-        "To let an agent on another computer use it, read `ohand help serve`."
-        "다른 컴퓨터의 에이전트가 쓰게 하려면 `ohand help serve` 명령으로 도움말을 읽으세요.";
+    // Letting an agent in.
+    MayBoth
+        "Now let your agent in. It may see the iPhone and control it."
+        "이제 에이전트를 초대합니다. 에이전트가 아이폰을 보고 조작할 수 있게 됩니다.";
+    MaySee
+        "Now let your agent in. It may see the iPhone, but not control it."
+        "이제 에이전트를 초대합니다. 에이전트가 아이폰을 볼 수 있지만 조작하지는 못합니다.";
+    MayControl
+        "Now let your agent in. It may control the iPhone, but not see it."
+        "이제 에이전트를 초대합니다. 에이전트가 아이폰을 조작할 수 있지만 보지는 못합니다.";
+    OthersWait
+        "Until it is connected, your other agents cannot use the iPhone."
+        "연결될 때까지 다른 에이전트는 아이폰을 쓸 수 없습니다.";
+    PressReturn
+        "Unlock the iPhone and press Return here. The invitation opens on the iPhone."
+        "아이폰의 잠금을 풀고 여기서 Return을 누르세요. 아이폰에 초대 화면이 열립니다.";
+    OtherWays
+        "To do it another way, type one letter and press Return. The letter c copies the invitation here, a tells you a short address, and q shows a QR code."
+        "다른 방법을 쓰려면 글자 하나를 넣고 Return을 누르세요. c는 초대를 여기서 복사하고, a는 짧은 주소를 알려 주고, q는 QR 코드를 보여 줍니다.";
+    NoPage
+        "The iPhone cannot open the invitation. {detail} To copy it here, type c and press Return."
+        "아이폰에서 초대 화면을 열 수 없습니다. 이유는 영어로 이렇습니다. {detail} 여기서 복사하려면 c를 넣고 Return을 누르세요.";
+    Opening
+        "Opening the invitation on the iPhone."
+        "아이폰에 초대 화면을 여는 중입니다.";
+    IsOpen
+        "The invitation is open on the iPhone. Choose Invite an agent there, then Copy, and paste it to your agent."
+        "아이폰에 초대 화면이 열렸습니다. 거기서 에이전트 초대하기, 복사하기를 차례로 누르고 에이전트에게 붙여 넣으세요.";
+    PageLocked
+        "The iPhone is locked. Unlock it, and the invitation opens."
+        "아이폰이 잠겨 있습니다. 잠금을 풀면 초대 화면이 열립니다.";
+    NotOpen
+        "The invitation did not open on the iPhone. {detail} To copy it here instead, type c and press Return. To try again, only press Return."
+        "아이폰에 초대 화면이 열리지 않았습니다. 이유는 영어로 이렇습니다. {detail} 대신 여기서 복사하려면 c를 넣고 Return을 누르세요. 다시 열어 보려면 Return만 누르세요.";
+    Invited
+        "The invitation is made on the iPhone. Choose Copy there, and paste it to your agent."
+        "아이폰에서 초대를 만들었습니다. 거기서 복사하기를 누르고 에이전트에게 붙여 넣으세요.";
+    Copied
+        "Copied. Paste it to your agent. It works once, for 10 minutes."
+        "복사했습니다. 에이전트에게 붙여 넣으세요. 10분 동안 한 번만 쓸 수 있습니다.";
+    GiveText
+        "This computer has no clipboard. Give your agent the text below. It works once, for 10 minutes."
+        "이 컴퓨터에서는 복사할 수 없습니다. 아래 글을 에이전트에게 주세요. 10분 동안 한 번만 쓸 수 있습니다.";
+    OnlyOnce
+        "The invitation is made already, and I give its text only once. To start again, press Control-C and run `{ohand} invite`."
+        "초대는 이미 만들었고, 글은 한 번만 드립니다. 다시 시작하려면 Control-C를 누르고 `{ohand} invite` 명령을 실행하세요.";
+    ShortAddress
+        "On the iPhone, open {detail} in Safari."
+        "아이폰의 Safari에서 {detail} 주소를 여세요.";
+    PageDigits
+        "Then type these six digits there: {detail}. To hear the address letter by letter, type s and press Return."
+        "그다음 거기에 이 숫자 여섯 개를 넣으세요. {detail}. 주소를 한 글자씩 들으려면 s를 넣고 Return을 누르세요.";
+    Spelled
+        "Letter by letter, the address is {detail}."
+        "주소를 한 글자씩 말하면 {detail}.";
+    QrBelow
+        "Point the camera of the iPhone at the QR code below."
+        "아이폰의 카메라로 아래 QR 코드를 비추세요.";
+    AgentConnected
+        "Your agent is connected."
+        "에이전트가 연결됐습니다.";
+    AgentConnectedFrom
+        "Your agent is connected. It runs on {detail}."
+        "에이전트가 연결됐습니다. 에이전트가 있는 곳은 {detail}.";
+    AskIt
+        "Ask it to open the Calculator and press 7."
+        "계산기를 열고 7을 눌러 달라고 해 보세요.";
+    YouHaveControl
+        "You still have control of the iPhone. To let your agent use it, run `{ohand} give`."
+        "아이폰의 제어권은 아직 사용자에게 있습니다. 에이전트가 쓰게 하려면 `{ohand} give` 명령을 실행하세요.";
+    NobodyCameIn
+        "The invitation is over, and nobody used it."
+        "초대가 끝났고, 아무도 쓰지 않았습니다.";
+    InviteStopped
+        "Stopped. The invitation is worth nothing now."
+        "멈췄습니다. 이 초대는 이제 쓸 수 없습니다.";
+
+    // The end of setup.
+    HasAgent
+        "An agent has been let in before. To let in another one, run `{ohand} invite`."
+        "전에 초대한 에이전트가 있습니다. 다른 에이전트를 초대하려면 `{ohand} invite` 명령을 실행하세요.";
+    InviteAgain
+        "For a new invitation, press Return."
+        "새로 초대하려면 Return을 누르세요.";
+    NotInvited
+        "Nobody was invited. {detail}"
+        "초대하지 못했습니다. 이유는 영어로 이렇습니다. {detail}";
+    WhileOpen
+        "Your agent can use the iPhone while this window is open."
+        "이 창이 열려 있는 동안 에이전트가 아이폰을 쓸 수 있습니다.";
+    AllSet
+        "Your agent just used your iPhone, so you are all set. To take the iPhone back at any time, run `{ohand} take`."
+        "에이전트가 방금 아이폰을 썼습니다. 준비가 끝났습니다. 언제든 아이폰을 되찾으려면 `{ohand} take` 명령을 실행하세요.";
+    AtLogin
+        "Start ohand by itself when you log in to this computer? Then you can close this window. For yes, type y and press Return. For no, only press Return."
+        "이 컴퓨터에 로그인하면 ohand가 저절로 시작되게 할까요? 그러면 이 창을 닫아도 됩니다. 그렇게 하려면 y를 넣고 Return을 누르세요. 아니면 Return만 누르세요.";
+    KeepOpen
+        "Then keep this window open. To stop ohand, press Control-C."
+        "그러면 이 창을 열어 두세요. ohand를 멈추려면 Control-C를 누르세요.";
+    StartsAtLogin
+        "ohand runs now, and starts by itself when you log in. You can close this window. To turn that off, run `{ohand} setup --not-at-login`."
+        "ohand가 실행 중이고, 로그인하면 저절로 시작됩니다. 이 창은 닫아도 됩니다. 끄려면 `{ohand} setup --not-at-login` 명령을 실행하세요.";
+    NotAtLogin
+        "ohand could not be made to start by itself. {detail} To let your agent go on, run `{ohand} serve` and keep that window open."
+        "ohand가 저절로 시작되게 하지 못했습니다. 이유는 영어로 이렇습니다. {detail} 에이전트가 계속 쓰게 하려면 `{ohand} serve` 명령을 실행하고 그 창을 열어 두세요.";
+    NoLongerAtLogin
+        "ohand no longer starts by itself."
+        "이제 ohand가 저절로 시작되지 않습니다.";
+    NotServed
+        "ohand stopped. {detail} To start it again, run `{ohand} serve`."
+        "ohand가 멈췄습니다. 이유는 영어로 이렇습니다. {detail} 다시 시작하려면 `{ohand} serve` 명령을 실행하세요.";
+    Ended
+        "ohand stopped. To start it again, run `{ohand} serve`."
+        "ohand가 멈췄습니다. 다시 시작하려면 `{ohand} serve` 명령을 실행하세요.";
+    StartIt
+        "To let an agent use it, run `{ohand} serve`. Then run `{ohand} invite` in another window."
+        "에이전트가 쓰게 하려면 `{ohand} serve` 명령을 실행하세요. 그다음 다른 창에서 `{ohand} invite` 명령을 실행하세요.";
+    InviteLater
+        "To let an agent use it, run `{ohand} invite` in a terminal."
+        "에이전트가 쓰게 하려면 터미널에서 `{ohand} invite` 명령을 실행하세요.";
 }
 
 /// One line, ready to be said in any language.

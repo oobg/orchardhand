@@ -48,9 +48,6 @@ pub enum Manage {
         /// works once, within 10 minutes. Agents go on meanwhile
         #[arg(long)]
         text: bool,
-        /// Leave out the QR code, which a screen reader would read block by block
-        #[arg(long)]
-        no_qr: bool,
     },
     /// Show the address and the certificate that `ohand serve` made
     Certificate {
@@ -183,22 +180,16 @@ pub async fn run(command: Manage) -> Result<()> {
     let now = store.now();
     match command {
         Manage::Approve { number, only } => approve(&store, &number, only).await?,
-        Manage::Invite {
-            name,
-            only,
-            text,
-            no_qr,
-        } => {
+        Manage::Invite { name, only, text } => {
             let name = plain(&name)?;
-            if text || !welcome::is_at_terminal() {
+            if text || !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
                 return invite(&store, name, only);
             }
             let invite = welcome::Invite {
                 name: name.into(),
                 rights: chosen(only),
-                qr: !no_qr && welcome::shows_pictures(),
             };
-            if !welcome::let_in(&store, invite).await? {
+            if !welcome::let_in_until_stopped(&store, invite).await? {
                 return Err(Error::Invalid("no agent was let in".into()));
             }
         }
