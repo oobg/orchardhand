@@ -604,7 +604,8 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
     finish(&dir, kind, answer, image.as_deref(), out, began)
 }
 
-/// From now on, commands without options use this iPhone.
+/// From now on, commands without options use this iPhone. True when a running server
+/// goes on with its own.
 async fn choose(dir: &Path, address: &Address) -> Result<bool> {
     // It may be connected to the iPhone that was saved before.
     let stopped = keeper::stop_unless_served(dir).await?;
