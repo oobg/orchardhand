@@ -24,7 +24,7 @@ mod script;
 pub mod session;
 pub mod status;
 pub(crate) mod switcher;
-mod times;
+pub(crate) mod times;
 pub mod way;
 pub mod wire;
 
@@ -489,9 +489,12 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
             // It may be connected to the iPhone that was saved before.
             let stopped = keeper::stop_unless_served(&dir).await?;
             let is_served = matches!(stopped, keeper::Stopped::Refused(_));
+            // The server can go on measuring the one from before, so nothing may be
+            // noted until the new one is saved.
+            let mut _unnoted = None;
             if !address.is_saved_in(&dir) {
+                _unnoted = Some(times::forget(&dir)?);
                 cause::LastFailure::forget(&dir);
-                times::forget(&dir)?;
             }
             address.save(&dir)?;
             println!("Saved. Commands without options now use this iPhone.");
@@ -600,7 +603,7 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
         }
         Command::Stats { action, json } => return show_times(&dir, action, json),
         Command::Forget => {
-            times::forget(&dir)?;
+            drop(times::forget(&dir)?);
             println!("The times were deleted.");
             return Ok(ExitCode::SUCCESS);
         }

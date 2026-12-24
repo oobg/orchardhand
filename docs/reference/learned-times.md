@@ -24,7 +24,9 @@ The numbers above are made up. **Nothing uses these times yet**, and this was on
   change that began before the finger was lifted, as in a long press.
 - So a change that comes later than the second that `ohand` watches is missing. The slow value can be too low for a slow app.
 - Taps in a `run` have no `change` and no `still`, because nobody can tell which tap changed the screen.
-- Only commands over Tailscale to the iPhone from `ohand use` count. `--runner` and `ohand serve` are not measured yet.
+- Only the iPhone from `ohand use` counts, over Tailscale. `--runner` and `ohand serve --fake` are not measured.
+- **While `ohand serve` runs, the server measures**, both your commands and what agents do. The list does not say who used
+  an app. The steps of `iphone_batch` count like those of `run`.
 
 ## What is stored
 
@@ -33,22 +35,27 @@ kind of time, three numbers: how many were measured, the middle one and a slow o
 
 - **Never** typed text, names on the screen, messages, places, pictures, addresses or anything that identifies the iPhone.
 - **No protected app.** One that you protect later is removed at the next look or the next measurement.
-- **The list shows which apps you used through `ohand`.**
+- **The list shows which apps you and your agents used through `ohand`.**
 - At most 100 apps. The one that was not used for the longest time goes first.
 - The numbers are estimates that move with each new time, so no single time is kept. The slow one rises at once and falls slowly.
 - The file is for one iPhone. Saving another one with `ohand use` deletes it.
 - The version of the app is not stored, because `ohand` does not read it yet. After an update the numbers follow slowly.
 
-`ohand forget` deletes the file. `ohand stats off` deletes it and stops measuring, until `ohand stats on`. Agents have no
-tool to read it.
+`ohand forget` deletes the file, and what is being measured at that moment is not written any more. The next use of an app
+is measured again. `ohand stats off` deletes the file and stops measuring, until `ohand stats on`. Both work at once, also
+while the server runs. Agents have no tool to read the times.
+
+If the file cannot be deleted, `ohand use` does not save another iPhone, and says why. Otherwise the times of one iPhone
+would count for the other.
 
 ## How it will be used
 
 **Planned, not built** ([#82](https://github.com/oobg/orchardhand/issues/82)). It changes the control module, where other
 work is going on.
 
-1. **A learned time only makes a wait shorter, never longer.** The wait is the slow value and half of it again, but never
-   more than the fixed wait of today. It counts from 10 measurements on.
+1. **A learned time only changes how long a wait is, and only makes it shorter.** It never skips a look at the screen.
+   The wait is the slow value and half of it again, but never more than the fixed wait of today. It counts from 10
+   measurements on.
 2. **It never touches a safety check.** The app in front, protected apps, the lock, a still screen before a picture or a
    second tap, and how long a picture counts stay as they are.
 3. **A shorter wait never claims more.** If no change was seen by then, the tap ends as `sent` and not as `no_change`.

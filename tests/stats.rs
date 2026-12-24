@@ -151,10 +151,26 @@ async fn it_can_be_deleted_and_turned_off() {
     let known = until(&folder, |all| !all[0]["open"].is_null()).await;
     assert_eq!(known[0]["open"]["count"], 1);
 
-    // The times of one iPhone say nothing about another one.
+    // A folder is not from ohand, so it stays and the old iPhone too.
+    let saved = std::fs::read(folder.0.join("iphone.json")).unwrap();
+    let measured = std::fs::read(&file).unwrap();
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
     let pairing = folder.0.join("pairing.plist");
     let other = ["use", "100.64.0.1", "--pairing-file"];
     let other = [&other[..], &[pairing.to_str().unwrap()]].concat();
+    for args in [&other[..], &["forget"], &["stats", "off"]] {
+        let failed = run(&folder, args).await;
+        let why = text(&failed.stderr);
+        assert!(!failed.status.success(), "{args:?}");
+        assert!(why.contains("times.json: it is a folder"), "{why}");
+    }
+    assert!(run(&folder, &["stats", "on"]).await.status.success());
+    assert_eq!(std::fs::read(folder.0.join("iphone.json")).unwrap(), saved);
+    std::fs::remove_dir(&file).unwrap();
+    std::fs::write(&file, measured).unwrap();
+
+    // The times of one iPhone say nothing about another one.
     assert!(run(&folder, &other).await.status.success());
     assert!(!file.exists());
 }

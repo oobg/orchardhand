@@ -10,10 +10,11 @@
 //! No tool for agents may read this.
 
 use std::{
-    fs, io,
+    fs,
+    io::{self, Read, Seek, Write},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use serde::{Deserialize, Serialize};
@@ -204,13 +205,14 @@ struct Sample {
     took: Duration,
 }
 
-fn note(dir: &Path, address: &Address, sample: &Sample) -> Result<()> {
+/// `began`: when the input went out that this is about.
+fn note(dir: &Path, address: &Address, sample: &Sample, began: SystemTime) -> Result<()> {
     if !is_known(&sample.app) || sample.took >= LONGEST || !is_on(dir) {
         return Ok(());
     }
-    let _lock = saved::lock(dir, FILE)?;
+    let lock = saved::lock(dir, FILE)?;
     // Another iPhone may have been saved, or the owner may have turned it off.
-    if !is_on(dir) || !address.is_saved_in(dir) {
+    if !is_on(dir) || !address.is_saved_in(dir) || was_forgotten(&lock, began) {
         return Ok(());
     }
     // Without the rules, nobody knows which apps are protected.
@@ -252,10 +254,38 @@ pub fn list(dir: &Path) -> Result<Vec<App>> {
     Ok(times.apps)
 }
 
-pub fn forget(dir: &Path) -> Result<()> {
-    let _lock = saved::lock(dir, FILE)?;
+/// Writes down when, into the file that is the lock. What was under way by then is not
+/// noted any more.
+fn forget_with(mut lock: &fs::File, dir: &Path) -> Result<()> {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    let now = now.unwrap_or_default().as_nanos().to_string();
+    let mut write = || {
+        lock.rewind()?;
+        lock.set_len(0)?;
+        lock.write_all(now.as_bytes())
+    };
+    write().map_err(|e: io::Error| Error::Invalid(format!("cannot change {FILE}.lock: {e}")))?;
     saved::sweep(&dir.join(FILE));
     remove(&dir.join(FILE))
+}
+
+fn was_forgotten(lock: &fs::File, began: SystemTime) -> bool {
+    let mut at = String::new();
+    // Longer than any time.
+    let _ = lock.take(64).read_to_string(&mut at);
+    let nanos = |time: SystemTime| time.duration_since(UNIX_EPOCH).map_or(0, |t| t.as_nanos());
+    // One that is still to come is from a clock that was wrong.
+    at.parse()
+        .is_ok_and(|at: u128| nanos(began) < at && at <= nanos(SystemTime::now()))
+}
+
+/// Nothing is noted until the answer is dropped.
+pub struct Forgotten(#[expect(dead_code, reason = "only held")] fs::File);
+
+pub fn forget(dir: &Path) -> Result<Forgotten> {
+    let lock = saved::lock(dir, FILE)?;
+    forget_with(&lock, dir)?;
+    Ok(Forgotten(lock))
 }
 
 /// Turning it off also deletes it, like the history.
@@ -263,18 +293,26 @@ pub fn switch(dir: &Path, on: bool) -> Result<()> {
     if on {
         return remove(&dir.join(OFF));
     }
-    let _lock = saved::lock(dir, FILE)?;
+    let lock = saved::lock(dir, FILE)?;
     saved::write_private(&dir.join(OFF), b"")
         .map_err(|e| Error::Invalid(format!("cannot turn it off: {e}")))?;
-    saved::sweep(&dir.join(FILE));
-    remove(&dir.join(FILE))
+    forget_with(&lock, dir)
 }
 
 fn remove(file: &PathBuf) -> Result<()> {
     match fs::remove_file(file) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => {
+            let is_folder = fs::symlink_metadata(file).is_ok_and(|about| about.is_dir());
             let file = file.display();
-            Err(Error::Invalid(format!("cannot delete {file}: {e}")))
+            Err(Error::Invalid(if is_folder {
+                // It is not from ohand, so nobody knows what is in it.
+                format!(
+                    "cannot delete {file}: it is a folder, and ohand only deletes its own file. \
+                     Move it away and repeat the command"
+                )
+            } else {
+                format!("cannot delete {file}: {e}")
+            }))
         }
         _ => Ok(()),
     }
@@ -385,8 +423,10 @@ pub async fn follow(dir: PathBuf, address: Address, observer: Observer, mut even
     let mut opened = observer.listen();
     let keep = |sample: Sample| {
         let (dir, address) = (dir.clone(), address.clone());
+        let now = SystemTime::now();
+        let began = now.checked_sub(sample.took).unwrap_or(now);
         tokio::task::spawn_blocking(move || {
-            if let Err(e) = note(&dir, &address, &sample) {
+            if let Err(e) = note(&dir, &address, &sample, began) {
                 eprintln!("warning: a time is missing in `ohand stats`: {e}");
             }
         });
@@ -431,6 +471,10 @@ mod tests {
     use tokio::sync::watch;
 
     const APP: &str = "com.example.notes";
+
+    fn note(dir: &Path, address: &Address, sample: &Sample) -> Result<()> {
+        super::note(dir, address, sample, SystemTime::now())
+    }
 
     fn summary(all: impl IntoIterator<Item = f64>) -> Summary {
         let mut all = all.into_iter();
@@ -534,6 +578,56 @@ mod tests {
         assert_eq!(Times::load(&dir).apps, known);
     }
 
+    /// The server goes on with the iPhone from before while another one is saved.
+    #[test]
+    fn nothing_comes_back_between_deleting_and_saving_another_iphone() {
+        let store = temporary();
+        let (dir, address) = (store.dir().to_owned(), saved_iphone(store.dir()));
+        note(&dir, &address, &sample(APP, 150)).unwrap();
+        let mut other = address.clone();
+        other.host = "100.64.0.1".parse().unwrap();
+        let forgotten = forget(&dir).unwrap();
+        let (tell, begins) = std::sync::mpsc::channel();
+        let noting = std::thread::spawn({
+            let (dir, address) = (dir.clone(), address.clone());
+            move || {
+                tell.send(()).unwrap();
+                note(&dir, &address, &sample(APP, 150)).unwrap();
+            }
+        });
+        begins.recv().unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!dir.join(FILE).exists());
+        other.save(&dir).unwrap();
+        drop(forgotten);
+        noting.join().unwrap();
+        assert!(!dir.join(FILE).exists());
+    }
+
+    #[test]
+    fn what_was_under_way_when_it_was_deleted_is_not_noted() {
+        let store = temporary();
+        let (dir, address) = (store.dir(), saved_iphone(store.dir()));
+        let count = || Times::load(dir).apps.len();
+        let began = SystemTime::now();
+        std::thread::sleep(Duration::from_millis(5));
+        drop(forget(dir).unwrap());
+        super::note(dir, &address, &sample(APP, 150), began).unwrap();
+        assert_eq!(count(), 0);
+        note(dir, &address, &sample(APP, 150)).unwrap();
+        assert_eq!(count(), 1);
+        switch(dir, false).unwrap();
+        switch(dir, true).unwrap();
+        super::note(dir, &address, &sample(APP, 150), began).unwrap();
+        assert_eq!(count(), 0);
+        // The clock was wrong when it was deleted, or the file is damaged.
+        for text in ["9".repeat(30), "x".repeat(99)] {
+            fs::write(dir.join(format!("{FILE}.lock")), text).unwrap();
+            super::note(dir, &address, &sample(APP, 150), began).unwrap();
+        }
+        assert_eq!(Times::load(dir).apps[0].change.unwrap().count, 2);
+    }
+
     #[test]
     fn it_keeps_the_apps_that_were_used_last() {
         let mut times = Times::load(Path::new("no such folder"));
@@ -562,7 +656,7 @@ mod tests {
         let count = || Times::load(dir).apps.len();
         let add = || note(dir, &address, &sample(APP, 150)).unwrap();
         add();
-        forget(dir).unwrap();
+        drop(forget(dir).unwrap());
         assert!(is_on(dir) && !dir.join(FILE).exists());
         add();
         switch(dir, false).unwrap();

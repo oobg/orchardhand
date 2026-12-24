@@ -443,7 +443,7 @@ pub const MORE: &[More] = &[
         notes: &[
             "Bundle IDs and times of the saved iPhone, only from what worked: until an app is in front, until the screen changes after a tap, and until it is still again.",
             "No text, no names on the screen, no places, no pictures and no protected apps. The oldest of more than 100 apps goes.",
-            "Nothing waits shorter because of them yet. What agents do through `ohand serve` is not measured.",
+            "Nothing waits shorter because of them yet. While `ohand serve` runs, it measures what agents do too.",
             "--json prints a list with app, open, change and still. The last three are null, or have count, median_ms and slow_ms. The app that was used last comes last.",
         ],
         examples: &["ohand stats", "ohand stats --json"],

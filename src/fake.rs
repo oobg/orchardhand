@@ -177,6 +177,11 @@ impl Fake {
         fake
     }
 
+    #[cfg(test)]
+    pub fn set_pace(&self, pace: Pace) {
+        self.state().pace = Some(pace);
+    }
+
     /// How often it was asked what is in front.
     pub fn questions(&self) -> usize {
         self.state().questions

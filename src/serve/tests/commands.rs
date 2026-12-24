@@ -13,7 +13,7 @@ use crate::{
 
 /// A server with the socket for commands.
 pub(super) struct Both {
-    server: Server,
+    pub(super) server: Server,
     desk: Desk,
     pub(super) address: Address,
     pub(super) dir: std::path::PathBuf,
@@ -52,9 +52,10 @@ async fn both_with(phone: Fake, before: impl FnOnce(&Store)) -> Both {
     let store = Store::open(&dir).unwrap();
     before(&store);
     let (used, access) = (phone.clone(), Arc::new(store.clone()));
-    let desk = Desk::open(move || used, access, quick(), Some(dir.clone())).unwrap();
-    let server = start_at(phone, tailnet::allow, store, desk.clone()).await;
     let address = address(&dir);
+    let home = Some((dir.clone(), address.clone()));
+    let desk = Desk::open(move || used, access, quick(), home).unwrap();
+    let server = start_at(phone, tailnet::allow, store, desk.clone()).await;
     let listener = Listener::open(&dir).unwrap();
     let answering = {
         let (desk, dir, address) = (desk.clone(), dir.clone(), address.clone());
@@ -71,7 +72,7 @@ async fn both_with(phone: Fake, before: impl FnOnce(&Store)) -> Both {
 }
 
 impl Both {
-    async fn ask(&self, request: Request) -> Told {
+    pub(super) async fn ask(&self, request: Request) -> Told {
         keeper::ask(&self.dir, &self.address, &request, &|_| {}, &|| {})
             .await
             .unwrap()
