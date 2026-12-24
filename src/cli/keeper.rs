@@ -631,7 +631,7 @@ async fn converse(
             Ok((FromKeeper::Started, _)) => started = true,
             Ok((FromKeeper::Say(message), _)) => say(&message),
             Ok((FromKeeper::Done(mut answer), attachment)) => {
-                if matches!(request, Request::Read { .. }) {
+                if matches!(request, Request::Read { .. } | Request::Check { .. }) {
                     answer.text = String::from_utf8(attachment).ok();
                 } else if !attachment.is_empty() {
                     answer.png = Some(attachment);

@@ -1,8 +1,13 @@
 # Accessibility check
 
-Finds buttons without a name, small touch areas and names that are used twice on one iPhone screen. It checks a [screen tree](spec/screen-tree-format.md) and never touches the iPhone.
+Finds buttons without a name, small touch areas and names that are used twice on the iPhone screen that is open now. It only reads, and changes nothing on the iPhone.
 
-> **Not a command yet.** `orchardhand::check` is a library function for now. So far it has only seen made-up screens.
+```sh
+ohand open com.example.shop
+ohand check          # or ohand check --json
+```
+
+> **Tried with a pretend iPhone only.** It needs Developer Mode, and does not work with a runner or on the Home Screen.
 
 ## What it finds
 
@@ -17,18 +22,27 @@ Controls are buttons, switches, links, keys, fields, sliders and tabs. The size 
 
 ## Output
 
-The plain text has one thing per line, the result first. Names are shown as they are on the screen.
+The plain text has one thing per line, the result first.
 
 ```text
 "Shop", 6 elements. 2 possible problems, 1 to confirm, 1 recommendation.
-1. Possible problem. Button without a name, e5. Give it a name that says what it does. WCAG 4.1.2.
-2. Possible problem. Button "Less", e6. Small, 24 by 24 points. Apple's minimum is 28 by 28.
-3. To confirm. 2 elements are called "삭제", e3, e4. Can they be told apart by ear?
-4. Recommendation. Button "Help", e2. Small, 40 by 44 points. Apple recommends 44 by 44.
+1. Possible problem. Button without a name, e5 @350,80. Give it a name that says what it does. WCAG 4.1.2.
+2. Possible problem. Button, e6 @40,700. Small, 24 by 24 points. Apple's minimum is 28 by 28.
+3. To confirm. 2 elements have the same name, e3 @350,200, e4 @350,260. Can they be told apart by ear?
+4. Recommendation. Button, e2 @40,80. Small, 40 by 44 points. Apple recommends 44 by 44.
 Not checked: contrast, cut-off text, pictures without a description, elements that a screen reader does not get.
+Names are left out, because they can be private.
 ```
 
-The JSON (`ohand.check`, version 1) has the same in `findings`, `not_judged` and `not_checked`, without sentences.
+`@350,80` is the place in points from the top left. To see the name, look for the same place in
+[`ohand screen`](cli.md#read-the-screen), as long as the screen has not changed.
+
+The JSON (`ohand.check`, version 1) has the same in `findings`, `not_judged` and `not_checked`, without sentences. If the
+screen could not be checked, the answer has a `reason` like that of any other command. The exit code says whether the
+check ran, not whether it found something.
+
+The library function `orchardhand::check::check` checks a [screen tree](spec/screen-tree-format.md) that you already
+have. Its report has the names, unless you call `without_names`.
 
 Both show characters that cannot be seen, such as zero-width spaces and marks that change the reading direction, as `\u` escapes. Some of them are normal: `\u{200d}` and `\u{fe0f}` belong to many emoji.
 
@@ -39,6 +53,8 @@ Both show characters that cannot be seen, such as zero-width spaces and marks th
 
 ## Private data
 
+- **`ohand check` shows no names from the screen**, because a button can be called like a message or a person. Only the
+  name of the app is there. The next points about names are for the library function.
 - Values and identifiers are never read, so what someone typed into a field cannot appear. An app that puts typed text into a *name* still shows it, except in a password field.
 - A password field, or any element whose value the tree withholds, appears only as its type and number. So does a field that does not clearly say what happened to its value.
 - Other elements with the same name appear that way too. From 4 characters on, so do those whose name contains it or is part of it. Upper case, spaces (also between letters), characters that cannot be seen and other ways to write the same character make no difference. This can hide a harmless name, such as "Forgot password?" next to a field called "Password".

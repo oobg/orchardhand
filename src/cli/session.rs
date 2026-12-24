@@ -22,6 +22,7 @@ use super::{
     switcher::{Watch, Watched},
 };
 use crate::{
+    check,
     control::{
         self, Batch, BatchReport, Change, Connect, Control, Direction, Expect, Field, Front,
         KeyPress, Launch, Limits, Link, Method, Outcome, Reason, Report, Say, Scroll, Shot, ShotId,
@@ -263,7 +264,37 @@ impl Session {
             } => self.lock(*show, timer).await,
             Request::Apps => self.apps(timer).await,
             Request::Screen => self.screen(timer).await,
-            Request::Read { json, ids } => self.read(*json, *ids, timer).await,
+            Request::Read { json, ids } => {
+                let (json, ids) = (*json, *ids);
+                self.read(ids, timer, |tree, _, _| {
+                    Ok(if json {
+                        elements::json(tree)
+                    } else {
+                        elements::text(tree)
+                    })
+                })
+                .await
+            }
+            Request::Check { json } => {
+                let json = *json;
+                self.read(false, timer, |tree, policy, front| {
+                    if *front == Front::Home {
+                        return Err(Why::new(
+                            Code::NotInFront,
+                            "the Home Screen is in front, and only apps are checked. Open one first",
+                        ));
+                    }
+                    let report = check::check(&tree.json(), policy.protected());
+                    let report = report.map_err(|refusal| Why::from(&refusal))?;
+                    let report = report.without_names();
+                    Ok(if json {
+                        report.json()
+                    } else {
+                        report.plain(check::Language::English)
+                    })
+                })
+                .await
+            }
             Request::Open { app, show } => self.open(app, *show, timer).await,
             Request::Batch {
                 steps,
@@ -541,8 +572,13 @@ impl Session {
     }
 
     /// The same rules as for a picture. It does not count as one, so an input still
-    /// needs a picture.
-    async fn read(&mut self, json: bool, ids: bool, timer: &mut Timer) -> Result<Answer, Why> {
+    /// needs a picture. `write` makes the text of the answer.
+    async fn read(
+        &mut self,
+        ids: bool,
+        timer: &mut Timer,
+        write: impl FnOnce(&Tree, &Policy, &Front) -> Result<String, Why>,
+    ) -> Result<Answer, Why> {
         self.recheck_switcher(timer).await;
         let before = timer.time("front", self.front()).await?;
         let how = Read {
@@ -561,7 +597,7 @@ impl Session {
         {
             return Err(Why::from(unread));
         }
-        self.still_permitted()?;
+        let policy = self.still_permitted()?;
         let after = timer.time("check", self.front()).await?;
         if after != before {
             return Err(Why::new(
@@ -572,11 +608,7 @@ impl Session {
         let tree = tree.map_err(|unread| Why::from(&unread))?;
         let mut answer = Answer::new(Ending::Ok, None);
         answer.app = name_of(&after);
-        answer.text = Some(if json {
-            elements::json(&tree)
-        } else {
-            elements::text(&tree)
-        });
+        answer.text = Some(write(&tree, &policy, &after)?);
         Ok(answer)
     }
 

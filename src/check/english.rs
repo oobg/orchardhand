@@ -32,7 +32,7 @@ pub(super) fn report(report: &Report) -> String {
             .findings
             .iter()
             .enumerate()
-            .map(|(i, f)| format!("{}. {}", i + 1, finding(f))),
+            .map(|(i, f)| format!("{}. {}", i + 1, finding(f, report.names_left_out))),
     );
     lines.extend(report.not_judged.iter().map(|open| {
         let why = match open.why {
@@ -57,6 +57,9 @@ pub(super) fn report(report: &Report) -> String {
         })
         .collect();
     lines.push(format!("Not checked: {}.", unchecked.join(", ")));
+    if report.names_left_out && !report.findings.is_empty() {
+        lines.push("Names are left out, because they can be private.".into());
+    }
     lines.extend(report.warnings.iter().map(|w| match w.as_str() {
         "cleanup_unconfirmed" => {
             "Warning: the iPhone did not confirm that reading ended. It may become slow.".to_owned()
@@ -88,13 +91,22 @@ fn summary(report: &Report) -> String {
     format!("{app}, {elements}. {}.", found.join(", "))
 }
 
-fn finding(finding: &Finding) -> String {
+/// With `places`, it says where each element is.
+fn finding(finding: &Finding, places: bool) -> String {
     let level = match finding.level {
         Level::Problem => "Possible problem",
         Level::Confirm => "To confirm",
         Level::Advice => "Recommendation",
     };
-    let refs: Vec<_> = finding.elements.iter().map(|e| e.id.as_str()).collect();
+    let refs: Vec<_> = finding
+        .elements
+        .iter()
+        .map(|e| match e.at.filter(|_| places) {
+            // Like the place in `ohand screen`.
+            Some(at) => format!("{} @{:.0},{:.0}", e.id, at.x, at.y),
+            None => e.id.clone(),
+        })
+        .collect();
     let refs = refs.join(", ");
     let Some(first) = finding.elements.first() else {
         return level.into();

@@ -1213,6 +1213,7 @@ fn no_command_goes_around_tailscale() {
         &["devices"],
         &["apps"],
         &["screen"],
+        &["check"],
         &["screen", "--image", "-"],
         &["tap", "0.5", "0.5"],
         &["swipe", "up"],

@@ -57,6 +57,11 @@ pub enum Command {
         #[arg(long)]
         direct: bool,
     },
+    /// Look for accessibility problems on the screen, such as buttons without a name
+    Check {
+        #[command(flatten)]
+        out: Out,
+    },
     /// Read the texts and buttons on the screen, or take a picture of it with --image.
     /// Inputs rely on the last picture you took
     Screen {
@@ -303,7 +308,11 @@ impl Command {
     pub fn needs_no_runner(&self) -> bool {
         matches!(
             self,
-            Self::Shell | Self::Use { .. } | Self::Net { .. } | Self::Screen { ids: true, .. }
+            Self::Shell
+                | Self::Use { .. }
+                | Self::Net { .. }
+                | Self::Check { .. }
+                | Self::Screen { ids: true, .. }
         )
     }
 
@@ -883,6 +892,7 @@ fn request(command: Command) -> Result<Asked> {
             out,
         ),
         Command::Screen { image, out, .. } => (Request::Screen, image, out),
+        Command::Check { out } => (Request::Check { json: out.json }, None, out),
         Command::Tap {
             x,
             y,

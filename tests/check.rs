@@ -77,7 +77,7 @@ fn says_the_result_first_and_the_most_serious_first() {
 #[test]
 fn json_has_the_same_findings_without_sentences() {
     let screen = tree(vec![element("e1", "button", json!(""), 20.0, 50.0)]);
-    let found = json!([{ "ref": "e1", "type": "button", "name": "", "size": { "width": 20.0, "height": 50.0 } }]);
+    let found = json!([{ "ref": "e1", "type": "button", "name": "", "size": { "width": 20.0, "height": 50.0 }, "at": null }]);
     assert_eq!(
         serde_json::to_value(run(&screen)).unwrap(),
         json!({
@@ -94,9 +94,46 @@ fn json_has_the_same_findings_without_sentences() {
                 "contrast", "cut_off_text", "pictures_without_description",
                 "elements_missing_from_tree",
             ],
-            "warnings": []
+            "names_left_out": false, "warnings": []
         })
     );
+}
+
+#[test]
+fn without_names_it_says_where_things_are() {
+    let mut elements = vec![
+        element("e1", "button", json!("Mina: see you at 8"), 40.0, 40.0),
+        element("e2", "link", json!("Delete"), 44.0, 44.0),
+        element("e3", "button", json!("Delete"), 44.0, 44.0),
+        element("e4", "button", json!("\u{e0073}\u{200b}"), 44.0, 44.0),
+        element("e5", "password_field", json!("hunter2"), 20.0, 20.0),
+    ];
+    for (i, element) in elements.iter_mut().enumerate() {
+        element["tap"] = json!({ "x": 195.04, "y": 100 * i, "source": "device" });
+    }
+    let report = run(&tree(elements)).without_names();
+    assert_eq!(
+        report.plain(Language::English),
+        "\"Shop\", 5 elements. 2 possible problems, 1 to confirm, 1 recommendation.\n\
+         1. Possible problem. Button without a name, e4 @195,300. Give it a name that says what it does. WCAG 4.1.2.\n\
+         2. Possible problem. Password field, e5 @195,400. Small, 20 by 20 points. Apple's minimum is 28 by 28.\n\
+         3. To confirm. 2 elements have the same name, e2 @195,100, e3 @195,200. Can they be told apart by ear?\n\
+         4. Recommendation. Button, e1 @195,0. Small, 40 by 40 points. Apple recommends 44 by 44.\n\
+         Not checked: contrast, cut-off text, pictures without a description, \
+         elements that a screen reader does not get.\n\
+         Names are left out, because they can be private.\n"
+    );
+    let json: Value = serde_json::from_str(&report.json()).unwrap();
+    assert_eq!(json["names_left_out"], true);
+    for finding in json["findings"].as_array().unwrap() {
+        for element in finding["elements"].as_array().unwrap() {
+            assert_eq!(element["name"], Value::Null);
+            assert_eq!(element["at"]["x"], 195.0);
+        }
+    }
+    for name in ["Mina", "Delete", "hunter2", "e0073", "200b"] {
+        assert!(!report.json().contains(name), "{name}");
+    }
 }
 
 #[test]

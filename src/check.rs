@@ -144,6 +144,8 @@ pub struct Report {
     pub not_judged: Vec<NotJudged>,
     /// What no tree can show.
     pub not_checked: [Unchecked; 4],
+    /// Whether [`Report::without_names`] took the names out.
+    pub names_left_out: bool,
     /// Passed on from the tree.
     pub warnings: Vec<String>,
 }
@@ -193,6 +195,15 @@ pub struct Found {
     pub name: Option<String>,
     /// In points, to one decimal.
     pub size: Option<Size>,
+    /// Where to press, in points from the top left. Without a name, it tells where
+    /// the element is.
+    pub at: Option<Place>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct Place {
+    pub x: f64,
+    pub y: f64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
@@ -299,8 +310,19 @@ impl Report {
                 Unchecked::PicturesWithoutDescription,
                 Unchecked::ElementsMissingFromTree,
             ],
+            names_left_out: false,
             warnings: tree.warnings,
         }
+    }
+
+    /// Takes out every name from the screen, because a button can be called like a
+    /// message or a person. The name of the app stays.
+    pub fn without_names(mut self) -> Self {
+        for found in self.findings.iter_mut().flat_map(|f| &mut f.elements) {
+            found.name = None;
+        }
+        self.names_left_out = true;
+        self
     }
 
     pub fn count(&self, level: Level) -> usize {
@@ -521,6 +543,13 @@ struct Element {
     name: Option<String>,
     value_status: Option<String>,
     frame: Option<Frame>,
+    tap: Option<Tap>,
+}
+
+#[derive(Deserialize)]
+struct Tap {
+    x: f64,
+    y: f64,
 }
 
 #[derive(Deserialize)]
@@ -542,7 +571,6 @@ impl Element {
     }
 
     fn size(&self) -> Option<Size> {
-        let tenths = |points: f64| (points * 10.0).round() / 10.0;
         let frame = self.frame.as_ref()?;
         let size = Size {
             width: tenths(frame.width),
@@ -557,8 +585,16 @@ impl Element {
             kind: self.kind,
             name: self.name.clone(),
             size: self.size(),
+            at: self.tap.as_ref().map(|tap| Place {
+                x: tenths(tap.x),
+                y: tenths(tap.y),
+            }),
         }
     }
+}
+
+fn tenths(points: f64) -> f64 {
+    (points * 10.0).round() / 10.0
 }
 
 fn is_ref(id: &str) -> bool {
