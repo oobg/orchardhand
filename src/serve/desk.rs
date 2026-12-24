@@ -39,8 +39,10 @@ use crate::{
         calls::{Calls, Measured},
         rules::Rules,
         runs,
+        saved::Address,
         session::Session,
         switcher::{Memory, Watched},
+        times,
     },
     control::{
         Connect, Control, Direction, Expect, Fault, Field, Front, Halt, Launch, Limits, Link,
@@ -485,13 +487,13 @@ pub struct Desk {
 impl Desk {
     /// The connection that `phone` makes is opened at once and stays open. While
     /// the owner has control, that waits until an agent may ask for something.
-    /// `folder` is where the commands keep their rules. `None` for a pretend iPhone,
-    /// which they do not use.
+    /// `home` is where the commands keep their rules, and the iPhone that they ask for.
+    /// `None` for a pretend one, which they do not use.
     pub fn open<C: Connect>(
         phone: impl FnOnce() -> C + Send + 'static,
         access: Arc<dyn Access>,
         limits: Limits,
-        folder: Option<PathBuf>,
+        home: Option<(PathBuf, Address)>,
     ) -> std::io::Result<Self> {
         let (jobs, queue) = mpsc::channel(QUEUE);
         let (lock, locks) = mpsc::channel(QUEUE_OF_ONE);
@@ -516,7 +518,7 @@ impl Desk {
         let shown = live.clone();
         let started = Arc::<OnceLock<_>>::default();
         let start = started.clone();
-        let switcher = Memory::new(folder.clone());
+        let switcher = Memory::new(home.as_ref().map(|(folder, _)| folder.clone()));
         let known = limits.clone();
         let shared = switcher.clone();
         std::thread::Builder::new()
@@ -547,7 +549,7 @@ impl Desk {
                         clock: Clock::default(),
                         started: start,
                         switcher: Switcher::new(shared),
-                        folder,
+                        home,
                         session: None,
                     };
                     if worker.access.takes().is_ok_and(|(_, taken)| !taken) {
@@ -764,7 +766,7 @@ struct Worker<F> {
     switcher: Switcher,
     clock: Clock,
     /// Until it is used.
-    folder: Option<PathBuf>,
+    home: Option<(PathBuf, Address)>,
     /// Carries out the commands, on the same control module.
     session: Option<Session>,
 }
@@ -1230,7 +1232,15 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
             let calls = Calls::default();
             let phone = Measured::new(phone, calls.clone());
             let control = Control::start(phone, self.limits.clone());
-            self.session = self.folder.take().map(|folder| {
+            self.session = self.home.take().map(|(folder, address)| {
+                // Agents and commands use the same connection, so this hears both.
+                let observer = calls.observer().clone();
+                tokio::spawn(times::follow(
+                    folder.clone(),
+                    address,
+                    observer,
+                    control.events(),
+                ));
                 let (rules, memory) = (Rules::in_folder(folder), self.switcher.memory.clone());
                 Session::over(control.clone(), calls, rules, memory, self.limits.seen)
             });
@@ -1673,7 +1683,7 @@ impl Hands<'_> {
                     (Some(Reason::NotPicked(_)), _) => why().map(|why| (NOT_ONE, why.to_string())),
                     (_, Some(tree)) => {
                         self.give(run, &tree);
-                        Some((MOVED, elements::text(&tree)))
+                        Some((CHOOSE_AGAIN, elements::text(&tree)))
                     }
                     _ => None,
                 };
@@ -1887,6 +1897,8 @@ const LOOK_FIRST: &str =
 const NOT_ONE: &str = "nothing was tapped, because it is not clear what to tap";
 const MOVED: &str = "nothing was tapped, because the screen changed before the tap or keeps moving. Look \
 at it again";
+const CHOOSE_AGAIN: &str = "nothing was tapped, because the screen changed before the tap or keeps moving. \
+Choose again from the screen below, with its number";
 const OLD_SCREEN: &str = "nothing was tapped, because that screen is not one of the last 8 that were read. Read \
 it again and choose from that";
 const OVERLAPPED: &str = "nothing was tapped, because something else on the screen is in the same place. Take a \
@@ -1898,7 +1910,7 @@ const NO_EARLIER_APP: &str = "no earlier app is known. Open the one you mean ins
 pub(super) const TOO_MANY: &str = "too many of your requests are waiting. Send one after the other";
 
 /// Reasons that tell the agent what to do, and what the owner reads instead.
-const FOR_OWNER: [(&str, &str); 21] = [
+const FOR_OWNER: [(&str, &str); 22] = [
     (DISCONNECTED, "You disconnected this agent."),
     (
         NO_PERMISSION,
@@ -1927,6 +1939,7 @@ const FOR_OWNER: [(&str, &str); 21] = [
         "The screen did not have exactly one thing with the name that the agent gave.",
     ),
     (MOVED, "The screen changed before the tap."),
+    (CHOOSE_AGAIN, "The screen changed before the tap."),
     (
         OLD_SCREEN,
         "The agent chose from a screen that it had read too long ago.",
@@ -2031,7 +2044,7 @@ mod tests {
             latest: None,
             dead: false,
             clock: Clock::default(),
-            folder: None,
+            home: None,
             session: None,
         };
         (worker, jobs)

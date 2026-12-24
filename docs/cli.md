@@ -144,6 +144,8 @@ for people who cannot.
   `ohand screen`. Then an `OK` of another dialog, which came since, is not tapped. **Without `--screen`, it is tapped**, because `ohand` only knows the screen from
   right before the tap. The last 8 screens are known
   (`old_screen`). The same app has to be in front (`wrong_app`).
+- **Only what you were shown is compared with that screen.** If just a `withheld` value is another one by now, you are not told.
+- **After typing, or after `unknown`, choose from a new reading.** After `unknown`, no earlier number counts.
 - The iPhone does not say which of two things is on top. When something else is in the same place, nothing is tapped
   (`overlapped`).
 - If another app comes to the front in between, or the owner protects the app or takes control, nothing is tapped.
@@ -164,6 +166,7 @@ screen was moving anyway, nobody can tell, and it only says `sent`. None of this
 - `ohand events` in a second terminal shows every tap as it happens. With `--json` it prints one object per line. Skip
   objects whose `type` you do not know. For `run`, each tap ends at `sent`, and `input.batch` tells whether the screen
   changed.
+- `ohand events --speak` also [says it aloud](reference/events.md#spoken) on the computer.
 - `ohand wait control.returned` waits until the owner gives control back. See [Events](reference/events.md).
 - `--timing` also lists every call to the iPhone, such as `app in front`, `get ready` and `touch`, and when it began.
   With `--json` they are in `calls`. They hold no app names, no text and no positions.
