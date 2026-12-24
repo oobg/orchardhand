@@ -13,6 +13,7 @@
 * { box-sizing: border-box; }
 [hidden], #digits.known, p:empty { display: none; }
 body { margin: 0; }
+:lang(ko) { word-break: keep-all; overflow-wrap: anywhere; }
 main { max-width: 32rem; margin: 0 auto; padding: 2.5rem 1.25rem; }
 h1 { margin: 0 0 .5rem; font-size: 1.65rem; line-height: 1.2; outline: none; }
 label { display: block; margin-bottom: .4rem; font-weight: 600; }
