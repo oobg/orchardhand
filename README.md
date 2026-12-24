@@ -47,11 +47,8 @@ cargo build --release            # makes target/release/ohand
 ```
 
 `scripts/install.sh`, or `scripts\install.ps1` on Windows, [installs it for your user](docs/start/install.md#install).
-<<<<<<< HEAD
-Windows also needs Apple's Apple Devices app and [Strawberry Perl](https://strawberryperl.com), and Linux needs `usbmuxd` and `perl`.
-=======
+Building also needs Perl: [Strawberry Perl](https://strawberryperl.com) on Windows, `perl` on Linux.
 For the cable, Windows also needs Apple's Apple Devices app, and Linux needs `usbmuxd`.
->>>>>>> origin/main
 
 ## First steps
 
