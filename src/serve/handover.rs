@@ -21,7 +21,7 @@ use uuid::Uuid;
 
 use super::{
     invite, journal, private,
-    state::{STATE, State, Store},
+    state::{STATE, State, Store, Taken},
 };
 use crate::phone::{Error, Result};
 
@@ -47,8 +47,11 @@ struct Answer {
 
 /// The owner has taken control. [`wait`] says what became of it.
 pub struct Take {
-    /// How often that has happened.
+    /// How often that has happened. 0 when nobody can tell.
     pub count: u64,
+    /// Why the settings could not be changed. The owner has control all the same, and
+    /// cannot return it before that is solved.
+    pub trouble: Option<Error>,
     /// The answer that was there before.
     earlier: Option<Uuid>,
 }
@@ -67,6 +70,8 @@ pub enum LetGo {
     NoAnswer,
     /// The same for the background process of the command line.
     NoAnswerFromCommands,
+    /// The settings cannot be read, so nobody can answer.
+    Unknown,
 }
 
 /// Shows that a server runs, until it is dropped. Two servers would answer for
@@ -183,8 +188,8 @@ pub(crate) fn note_released(dir: &Path, holder: Uuid, released: bool) {
 }
 
 /// The owner has looked at the screen, and nothing is pressed.
-pub fn checked(store: &Store) -> Result<()> {
-    match fs::remove_file(store.dir().join(HELD)) {
+pub fn checked(dir: &Path) -> Result<()> {
+    match fs::remove_file(dir.join(HELD)) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => {
             Err(Error::Invalid(format!("cannot delete {HELD}: {e}")))
         }
@@ -201,9 +206,15 @@ pub fn answer(store: &Store, take: u64, released: bool) {
         released,
         id: Uuid::new_v4(),
     };
+    // Without the lock, which somebody may keep. Only a whole file ever gets its place.
+    let new = store.dir().join(format!("{FILE}.{}.new", answer.id));
     let save = || {
-        let _lock = store.lock(true).map_err(io::Error::other)?;
-        store.replace(FILE, &serde_json::to_vec(&answer)?)
+        let mut file = private::options().write(true).create_new(true).open(&new)?;
+        file.write_all(&serde_json::to_vec(&answer)?)?;
+        drop(file);
+        fs::rename(&new, store.dir().join(FILE)).inspect_err(|_| {
+            let _ = fs::remove_file(&new);
+        })
     };
     if let Err(e) = save() {
         eprintln!("warning: cannot tell `ohand take` that everything stopped: {e}");
@@ -230,8 +241,27 @@ pub fn take(store: &Store) -> Result<Take> {
 /// The same. The activity log shows what it came `from`.
 pub fn take_from(store: &Store, from: &str) -> Result<Take> {
     let earlier = read(store).map(|answer| answer.id);
-    let (count, is_new) = store.update(|s| s.take())?;
-    if is_new {
+    let taken = store.take().map_err(|why| not_taken(store.dir(), &why))?;
+    Ok(note(store, from, earlier, taken))
+}
+
+/// The same for a folder that may not be usable for anything else.
+pub fn take_in(dir: &Path) -> Result<(Store, Take)> {
+    match Store::open_to_take(dir) {
+        Ok(store) => take(&store).map(|take| (store, take)),
+        Err(why) => {
+            let store = Store::unchecked(dir);
+            let earlier = read(&store).map(|answer| answer.id);
+            let taken = store.take_by_mark(why);
+            let taken = taken.map_err(|why| not_taken(dir, &why))?;
+            let take = note(&store, "owner", earlier, taken);
+            Ok((store, take))
+        }
+    }
+}
+
+fn note(store: &Store, from: &str, earlier: Option<Uuid>, taken: Taken) -> Take {
+    if taken.is_new {
         journal::write(
             store,
             journal::Kind::Login,
@@ -241,7 +271,11 @@ pub fn take_from(store: &Store, from: &str) -> Result<Take> {
             "ok",
         );
     }
-    Ok(Take { count, earlier })
+    Take {
+        count: taken.count.unwrap_or_default(),
+        trouble: taken.trouble,
+        earlier,
+    }
 }
 
 /// Whether nobody can send an input because the state cannot be read. When there is no
@@ -279,7 +313,7 @@ pub fn not_taken(dir: &Path, why: &Error) -> Error {
 
 /// Returns control to the agents. `false` when they had it already.
 pub fn give(store: &Store) -> Result<bool> {
-    let given = store.update(|s| s.give())?;
+    let given = store.give()?;
     if given {
         owner_did(store, "control.returned", "ok");
     }
@@ -301,6 +335,9 @@ pub fn wait_and_tell(store: &Store, take: &Take, longest: Duration, waits: impl 
     let mut waits = Some(waits);
     let begin = Instant::now();
     let mut silent = None;
+    if take.count == 0 {
+        return LetGo::Unknown;
+    }
     loop {
         // Looked at before the answer, which is there before they end.
         let is_running = if is_served(store) {

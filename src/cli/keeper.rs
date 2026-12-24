@@ -260,13 +260,9 @@ impl Keeper {
         if takes == 0 {
             return;
         }
-        match Store::open(self.rules.folder()) {
-            Ok(mut store) => {
-                store.holder = self.holder;
-                handover::answer(&store, takes, released);
-            }
-            Err(e) => eprintln!("warning: cannot tell `ohand take` that everything stopped: {e}"),
-        }
+        let mut store = Store::unchecked(self.rules.folder());
+        store.holder = self.holder;
+        handover::answer(&store, takes, released);
     }
 
     /// Stops everything when the owner takes control, and says so. Requests see the

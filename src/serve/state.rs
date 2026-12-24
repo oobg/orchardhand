@@ -30,6 +30,8 @@ use crate::phone::{Error, Result};
 /// How long to wait for another process that changes something. That takes a moment,
 /// unless it was suspended.
 const LOCK: Duration = Duration::from_secs(3);
+/// The same for the owner who takes control. A mark does it after this.
+const TAKING: Duration = Duration::from_millis(300);
 /// The same for a file that could not be read. Every request reads several.
 const REPLACING: Duration = Duration::from_millis(300);
 
@@ -292,6 +294,10 @@ pub struct State {
     /// no longer counts. Older versions did not count.
     #[serde(rename = "pauses", default)]
     takes: u64,
+    /// The marks that `takes` has counted. Older versions do not know it, so it is only
+    /// there when needed.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    counted: BTreeSet<String>,
     /// An older version wrote this. It means nothing any more.
     #[serde(default, skip_serializing, rename = "trust_captures")]
     _trust_captures: IgnoredAny,
@@ -314,6 +320,7 @@ impl Default for State {
             version: 1,
             taken: false,
             takes: 0,
+            counted: BTreeSet::new(),
             _trust_captures: IgnoredAny,
             protected: RECOMMENDED.iter().map(|id| (*id).to_owned()).collect(),
             generation: 0,
@@ -348,9 +355,22 @@ impl State {
         (self.takes, !std::mem::replace(&mut self.taken, true))
     }
 
-    /// Returns control to the agents. `false` when they had it already.
+    /// Returns control to the agents, once no mark is left. `false` when they had it
+    /// already.
     pub fn give(&mut self) -> bool {
         std::mem::take(&mut self.taken)
+    }
+
+    /// So that whatever was asked for before these takes stays refused without the marks.
+    fn count(&mut self, marks: &Marks) {
+        self.takes += marks.uncounted(&self.counted);
+        self.counted.extend(marks.0.iter().cloned());
+    }
+
+    fn with(mut self, marks: &Marks) -> Self {
+        self.taken |= marks.are_there();
+        self.takes += marks.uncounted(&self.counted);
+        self
     }
 
     /// Whether this device may open another approval page.
@@ -699,6 +719,59 @@ fn six_digits() -> String {
 
 pub(super) const STATE: &str = "state.json";
 
+/// Files that say that the owner took control, each with a random name. Making one needs
+/// no lock and no state that can be read. Only returning control deletes them, so whoever
+/// writes an older state later changes nothing about it.
+///
+/// They have to be read before the state. Otherwise control could be returned in between,
+/// and it would look as if nobody had taken it.
+#[derive(Debug, Default)]
+pub(crate) struct Marks(BTreeSet<String>);
+
+impl Marks {
+    const FOLDER: &str = "taken";
+
+    pub fn read(dir: &Path) -> io::Result<Self> {
+        let entries = match fs::read_dir(dir.join(Self::FOLDER)) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
+            entries => entries?,
+        };
+        let name = |entry: io::Result<fs::DirEntry>| {
+            entry.map(|entry| entry.file_name().to_string_lossy().into_owned())
+        };
+        entries.map(name).collect::<io::Result<_>>().map(Self)
+    }
+
+    fn add(dir: &Path) -> io::Result<()> {
+        let folder = dir.join(Self::FOLDER);
+        fs::create_dir_all(&folder)?;
+        let name = uuid::Uuid::new_v4().to_string();
+        let mut file = private::options();
+        let file = file.write(true).create_new(true).open(folder.join(name))?;
+        // It counts already. This is only for a computer that loses its power now.
+        let _ = file.sync_all();
+        Ok(())
+    }
+
+    fn remove(&self, dir: &Path) -> io::Result<()> {
+        for name in &self.0 {
+            match fs::remove_file(dir.join(Self::FOLDER).join(name)) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    pub fn are_there(&self) -> bool {
+        !self.0.is_empty()
+    }
+
+    pub fn uncounted(&self, counted: &BTreeSet<String>) -> u64 {
+        self.0.difference(counted).count() as u64
+    }
+}
+
 /// The state on disk. Clones share the clock.
 #[derive(Clone)]
 pub struct Store {
@@ -725,13 +798,26 @@ impl Store {
     }
 
     pub fn open(dir: &Path) -> Result<Self> {
-        private::secure_dir(dir).map_err(|e| broken("secure the folder", &e))?;
-        let store = Self {
+        Self::open_within(dir, LOCK)
+    }
+
+    pub(super) fn open_to_take(dir: &Path) -> Result<Self> {
+        Self::open_within(dir, TAKING)
+    }
+
+    /// Without looking whether anything in it can be used.
+    pub(crate) fn unchecked(dir: &Path) -> Self {
+        Self {
             dir: dir.to_owned(),
             ahead: Arc::default(),
             holder: uuid::Uuid::new_v4(),
-        };
-        let lock = store.lock(true)?;
+        }
+    }
+
+    fn open_within(dir: &Path, longest: Duration) -> Result<Self> {
+        private::secure_dir(dir).map_err(|e| broken("secure the folder", &e))?;
+        let store = Self::unchecked(dir);
+        let lock = store.lock_within(true, longest)?;
         if !store.file().exists() {
             let mut state = State::default();
             // The owner deleted the state, but the shortcut still works.
@@ -765,7 +851,12 @@ impl Store {
     }
 
     pub fn read(&self) -> Result<State> {
-        self.parse(self.whole(STATE))
+        let marks = self.marks()?;
+        Ok(self.parse(self.whole(STATE))?.with(&marks))
+    }
+
+    fn marks(&self) -> Result<Marks> {
+        Marks::read(&self.dir).map_err(|e| broken("see whether you have control", &e))
     }
 
     /// Reads a file that is only ever changed with [`Store::replace`]. That does not
@@ -793,10 +884,70 @@ impl Store {
 
     /// Change the state. Nothing else can change it in between, and it is on
     /// disk when this returns.
+    ///
+    /// `change` does not see the marks.
     pub fn update<T>(&self, change: impl FnOnce(&mut State) -> T) -> Result<T> {
-        let lock = self.lock(true)?;
+        self.update_within(LOCK, change)
+    }
+
+    /// Gives control to the owner, and does not need the settings for that. Returns how
+    /// often that has happened, if it can tell, whether it is new, and why the settings
+    /// were not changed.
+    pub(super) fn take(&self) -> Result<Taken> {
+        let had_control = self.read().is_ok_and(|state| state.is_taken());
+        match self.update_within(TAKING, |state| state.take()) {
+            Ok(_) => Ok(Taken {
+                count: self.read().ok().map(|state| state.takes()),
+                is_new: !had_control,
+                trouble: None,
+            }),
+            Err(why) => self.take_by_mark(why),
+        }
+    }
+
+    pub(super) fn take_by_mark(&self, why: Error) -> Result<Taken> {
+        let had_control = self.read().is_ok_and(|state| state.is_taken());
+        if Marks::add(&self.dir).is_err() {
+            return Err(why);
+        }
+        Ok(Taken {
+            count: self.read().ok().map(|state| state.takes()),
+            is_new: !had_control,
+            trouble: Some(why),
+        })
+    }
+
+    /// Returns control to the agents. `false` when they had it already. A take that comes
+    /// meanwhile stays.
+    pub(super) fn give(&self) -> Result<bool> {
+        // Before the wait for the lock, during which the owner may take control again.
+        let marks = self.marks()?;
+        self.give_up(&marks)
+    }
+
+    fn give_up(&self, marks: &Marks) -> Result<bool> {
+        let given = self.update(|state| {
+            state.count(marks);
+            state.give()
+        })?;
+        marks
+            .remove(&self.dir)
+            .map_err(|e| broken("return control", &e))?;
+        Ok(given || marks.are_there())
+    }
+
+    fn update_within<T>(
+        &self,
+        longest: Duration,
+        change: impl FnOnce(&mut State) -> T,
+    ) -> Result<T> {
+        let lock = self.lock_within(true, longest)?;
         let before = self.load_locked(&lock)?;
         let mut state = before.clone();
+        if !state.counted.is_empty() {
+            let marks = self.marks()?;
+            state.counted.retain(|name| marks.0.contains(name));
+        }
         let result = change(&mut state);
         if state != before {
             self.write(&state)?;
@@ -856,8 +1007,8 @@ impl Store {
         let file = self.file();
         let file = file.display();
         // Starting over would return control to the agents, so only the owner does it.
-        let delete = "delete it. That disconnects every agent, protects only the recommended apps, \
-                      and lets agents use the iPhone until you run `ohand take`";
+        let delete = "delete it. That disconnects every agent and protects only the recommended \
+                      apps. Run `ohand take` first, or agents can use the iPhone after that";
         let data = data.map_err(|e| match e.kind() {
             io::ErrorKind::NotFound => broken("read the state", &e),
             _ => Error::Invalid(format!(
@@ -892,6 +1043,13 @@ impl Store {
         drop(file);
         fs::rename(new, self.dir.join(name))
     }
+}
+
+/// What came of [`Store::take`].
+pub(super) struct Taken {
+    pub count: Option<u64>,
+    pub is_new: bool,
+    pub trouble: Option<Error>,
 }
 
 fn broken(what: &str, e: &io::Error) -> Error {
@@ -1153,6 +1311,91 @@ mod tests {
         state.register(now, client(now, 1)).unwrap();
         assert_eq!(state.clients.len(), 1 + MAX_CLIENTS);
         assert!(state.clients.contains_key(&connected));
+    }
+
+    #[test]
+    fn a_take_without_the_lock_lasts_until_control_is_returned() {
+        let store = temporary();
+        let rules = crate::cli::rules::Rules::in_folder(store.dir().to_owned());
+        let now = || {
+            let state = store.read().unwrap();
+            let seen = (state.takes(), state.is_taken());
+            assert_eq!(rules.takes().unwrap(), seen);
+            seen
+        };
+        store.take().unwrap();
+        store.give().unwrap();
+        let older = fs::read(store.file()).unwrap();
+        let lock = store.lock(true).unwrap();
+        let taken = store.take().unwrap();
+        assert!(taken.is_new && taken.trouble.is_some());
+        assert_eq!((taken.count, now()), (Some(2), (2, true)));
+        assert!(store.give().is_err());
+        // Whoever kept the lock saves what it had read before.
+        store.replace(STATE, &older).unwrap();
+        drop(lock);
+        assert_eq!(now(), (2, true));
+        store.update(State::forget_asking).unwrap();
+        assert_eq!(now(), (2, true));
+
+        // This one only knows of the first take.
+        let seen = store.marks().unwrap();
+        store.take_by_mark(Error::Invalid("again".into())).unwrap();
+        assert!(store.give_up(&seen).unwrap());
+        assert_eq!(now(), (3, true));
+        assert!(store.give().unwrap());
+        assert_eq!(now(), (3, false));
+        assert!(!store.give().unwrap());
+        store.take().unwrap();
+        assert_eq!(now(), (4, true));
+        // Older versions can read it again.
+        assert!(
+            !fs::read_to_string(store.file())
+                .unwrap()
+                .contains("counted")
+        );
+
+        // It is not lost with the state either.
+        fs::write(store.file(), "{").unwrap();
+        let taken = store.take().unwrap();
+        assert!(taken.count.is_none());
+        assert!(store.read().is_err() && rules.takes().is_err());
+        fs::remove_file(store.file()).unwrap();
+        assert_eq!(rules.takes().unwrap(), (1, true));
+        Store::open(store.dir()).unwrap();
+        assert_eq!(now(), (1, true));
+        assert!(store.give().unwrap());
+        assert_eq!(now(), (1, false));
+    }
+
+    /// For a person: `cargo test --release --lib how_long_a_look -- --ignored --nocapture`
+    #[test]
+    #[ignore = "checks nothing"]
+    fn how_long_a_look_at_the_state_takes() {
+        let store = temporary();
+        let rules = crate::cli::rules::Rules::in_folder(store.dir().to_owned());
+        for marks in [0, 1, 10] {
+            for _ in 0..marks {
+                store.take_by_mark(Error::Invalid("busy".into())).unwrap();
+            }
+            let time = |look: &dyn Fn()| {
+                let mut all: Vec<_> = (0..5000)
+                    .map(|_| {
+                        let begin = Instant::now();
+                        look();
+                        begin.elapsed()
+                    })
+                    .collect();
+                all.sort();
+                (all[2500], all[4950])
+            };
+            println!(
+                "{marks} more marks, half and 99%: only the file {:?}, server {:?}, commands {:?}",
+                time(&|| drop(store.parse(store.whole(STATE)).unwrap())),
+                time(&|| drop(store.read().unwrap())),
+                time(&|| assert!(rules.takes().is_ok())),
+            );
+        }
     }
 
     #[test]
