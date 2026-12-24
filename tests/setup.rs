@@ -974,6 +974,8 @@ mod program {
         let path = [folder.0.join("bin"), "/bin".into()];
         command
             .env("PATH", std::env::join_paths(path).unwrap())
+            // Otherwise it speaks the language of this computer.
+            .env("LC_ALL", "en_US.UTF-8")
             .stdin(std::process::Stdio::null())
             .arg("setup")
             .args(args);

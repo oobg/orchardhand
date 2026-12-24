@@ -78,6 +78,8 @@ pub enum Event {
     /// The 6 digits that the owner types on the iPhone. The ones before are void.
     Code(String),
     WrongCode,
+    /// The owner chose this computer again. Another code follows.
+    Again,
     /// Too often, so nobody can pair for a moment.
     WrongCodes,
     /// Nobody typed the code in time.
@@ -115,6 +117,7 @@ pub async fn over_wifi(how: &[&str], say: &dyn Fn(&str)) -> Result<Pairing> {
         )),
         Event::NotStarted => say("An iPhone connected but did not start to pair. Still waiting."),
         Event::CannotStart(why) => say(&format!("An iPhone could not start to pair: {why}")),
+        Event::Again => say("The iPhone started again. The code before no longer works."),
         // These end it, and the error says so.
         Event::WrongCodes | Event::TooOld | Event::Ended => {}
     };
@@ -261,6 +264,7 @@ async fn accept(
                 () = never_starts => None,
                 connection = same_again(listener, from.ip(), &may_begin_anew, limits) => {
                     again = Some(connection);
+                    tell(Event::Again);
                     continue;
                 }
             };
@@ -647,7 +651,12 @@ mod tests {
             })
             .await;
             result.unwrap();
-            assert_eq!(events.len(), 1 + usize::from(begins), "{events:?}");
+            let again = events
+                .iter()
+                .filter(|event| **event == Event::Again)
+                .count();
+            assert_eq!(again, usize::from(begins), "{events:?}");
+            assert_eq!(events.len(), 1 + 2 * again, "{events:?}");
         }
     }
 

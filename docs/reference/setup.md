@@ -62,4 +62,5 @@ It needs no administrator rights, changes no settings, and starts nothing with t
 - It pairs over Wi-Fi only. For the cable, use `ohand pair --cable`.
 
 **How it was tested:** only with a pretend iPhone, a pretend pairing and a stand-in for the `tailscale` command. Not yet
-with a real iPhone or a screen reader.
+with a real iPhone or a screen reader. The menu names were read on one iPhone in Korean (iOS 27.2.1). Where `orchardhand`
+appears in its list was not checked.

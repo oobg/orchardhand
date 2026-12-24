@@ -77,7 +77,7 @@ lines! {
     // Pairing.
     SameWifi
         "Now pair the iPhone, only this once. Put it on the same Wi-Fi as this computer."
-        "이제 아이폰을 짝짓습니다. 한 번만 하면 됩니다. 아이폰을 이 컴퓨터와 같은 와이파이에 연결하세요.";
+        "이제 아이폰을 페어링합니다. 한 번만 하면 됩니다. 아이폰을 이 컴퓨터와 같은 와이파이에 연결하세요.";
     Choose
         "On the iPhone, open {settings}, then {privacy}, then {developer_mode}. Choose orchardhand in the list of devices there."
         "아이폰에서 {settings}, {privacy}, {developer_mode} 순서로 여세요. 그 화면의 기기 목록에서 orchardhand를 고르세요.";
@@ -104,10 +104,10 @@ lines! {
         "그 숫자는 시간이 지나 쓸 수 없습니다. 아이폰에서 orchardhand를 다시 고르면 새 숫자가 나옵니다.";
     Cancelled
         "The iPhone stopped the pairing. Choose orchardhand there again."
-        "아이폰에서 짝짓기가 멈췄습니다. 아이폰에서 orchardhand를 다시 고르세요.";
+        "아이폰에서 페어링이 멈췄습니다. 아이폰에서 orchardhand를 다시 고르세요.";
     NotStarted
         "An iPhone came, but the pairing did not start. Choose orchardhand there again."
-        "아이폰이 왔지만 짝짓기가 시작되지 않았습니다. 아이폰에서 orchardhand를 다시 고르세요.";
+        "아이폰이 왔지만 페어링이 시작되지 않았습니다. 아이폰에서 orchardhand를 다시 고르세요.";
     OtherWifi
         "Is orchardhand not in the list? Then the iPhone is on another Wi-Fi. Guest networks also keep devices apart."
         "목록에 orchardhand가 없나요? 그러면 아이폰이 다른 와이파이에 있습니다. 손님용 와이파이에서도 서로 보이지 않습니다.";
@@ -128,31 +128,31 @@ lines! {
         "케이블로 아이폰에 요청하지 못했습니다. 케이블을 뽑았다가 다시 꽂으세요.";
     NobodyCame
         "No iPhone was paired in five minutes, so I stopped waiting."
-        "5분 동안 짝지은 아이폰이 없어 기다리기를 멈췄습니다.";
+        "5분 동안 페어링한 아이폰이 없어 기다리기를 멈췄습니다.";
     PairingFailed
         "The pairing did not work: {detail}"
-        "짝짓기가 되지 않았습니다. 이유는 영어로 이렇습니다. {detail}";
+        "페어링이 되지 않았습니다. 이유는 영어로 이렇습니다. {detail}";
     NotSaved
         "The pairing could not be saved: {detail} The iPhone now lists a pairing that this computer lost. Remove it there."
-        "짝짓기를 저장하지 못했습니다. 이유는 영어로 이렇습니다. {detail} 아이폰의 목록에 남은 짝짓기는 쓸 수 없으니 지우세요.";
+        "페어링을 저장하지 못했습니다. 이유는 영어로 이렇습니다. {detail} 아이폰의 목록에 남은 페어링은 쓸 수 없으니 지우세요.";
     Paired
         "Paired. You will not need digits again."
-        "짝지었습니다. 숫자는 다시 넣지 않아도 됩니다.";
+        "페어링했습니다. 숫자는 다시 넣지 않아도 됩니다.";
     AlreadyPaired
         "Your iPhone is already paired."
-        "아이폰은 이미 짝지어 있습니다.";
+        "아이폰은 이미 페어링되어 있습니다.";
     PairNew
         "The iPhone no longer accepts the pairing from before, so I make a new one."
-        "아이폰이 예전 짝짓기를 받아 주지 않아 새로 짝짓습니다.";
+        "아이폰이 예전 페어링을 받아 주지 않아 새로 페어링합니다.";
     PairingRefused
         "The iPhone refused this pairing. Only if you removed the pairing on the iPhone or erased it, run `ohand setup --pair-again`."
-        "아이폰이 이 짝짓기를 거절했습니다. 아이폰에서 짝짓기를 지웠거나 아이폰을 초기화했을 때만 `ohand setup --pair-again` 명령을 실행하세요.";
+        "아이폰이 이 페어링을 거절했습니다. 아이폰에서 페어링을 지웠거나 아이폰을 초기화했을 때만 `ohand setup --pair-again` 명령을 실행하세요.";
     PairingFile
         "The saved pairing cannot be used. {detail} To pair again, run `ohand setup --pair-again`."
-        "저장된 짝짓기를 쓸 수 없습니다. 이유는 영어로 이렇습니다. {detail} 새로 짝지으려면 `ohand setup --pair-again` 명령을 실행하세요.";
+        "저장된 페어링을 쓸 수 없습니다. 이유는 영어로 이렇습니다. {detail} 새로 페어링하려면 `ohand setup --pair-again` 명령을 실행하세요.";
     OtherIphone
         "The iPhone that you paired is not in Tailscale yet. Open the Tailscale app on that one and turn it on."
-        "짝지은 아이폰이 아직 Tailscale에 없습니다. 그 아이폰에서 Tailscale 앱을 열고 켜세요.";
+        "페어링한 아이폰이 아직 Tailscale에 없습니다. 그 아이폰에서 Tailscale 앱을 열고 켜세요.";
     OtherDevice
         "Something else answered in place of your iPhone, so I stopped. Only if you erased the iPhone, run `ohand setup --pair-again`."
         "아이폰이 아닌 다른 기기가 대신 답해서 멈췄습니다. 아이폰을 초기화했을 때만 `ohand setup --pair-again` 명령을 실행하세요.";

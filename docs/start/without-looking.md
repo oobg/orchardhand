@@ -81,8 +81,8 @@ You move between the computer and the iPhone here. Read this step to the end fir
 **After you choose `orchardhand` on the iPhone, you have 2 minutes to enter the code.** The whole step has to be done
 within 5 minutes. If the time runs out, nothing is saved, and you start again.
 
-1. On the iPhone, open Settings, "Privacy & Security", and then "Developer Mode". Stay there. The list of devices is
-   on that page. Not checked with VoiceOver.
+1. On the iPhone, open Settings, "Privacy & Security", and then "Developer Mode". Stay there. The list of devices should
+   be on that page. Not checked.
 2. On the computer, run:
 
    ```sh

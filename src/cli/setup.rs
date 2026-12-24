@@ -466,6 +466,8 @@ impl<W: World> Flow<'_, W> {
                 self.now
                     .replace(vec![Words::with(Line::DigitsAgain, digits)]);
             }
+            // The next digits say so.
+            Event::Again => {}
             Event::WrongCode => self.ask(Line::WrongDigits.into()),
             Event::WrongCodes => self.ask(Line::ThreeWrong.into()),
             Event::TooOld => self.ask(Line::DigitsTooOld.into()),
@@ -769,5 +771,24 @@ impl World for Real<'_> {
     async fn is_locked(&self, address: &Address) -> bool {
         let found = keeper::check(self.dir, address).await;
         matches!(found, Ok(Some(found)) if found.connected && found.locked == Some(true))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The words come from another module, and a new pairing depends on them.
+    #[test]
+    fn only_an_iphone_that_proved_itself_can_ask_for_a_new_pairing() {
+        let refused = Error::Invalid(crate::identity::FORGOTTEN.into()).to_string();
+        assert!(matches!(explain(&refused, None), Stop::Refused));
+        for other in [
+            "it refused the pairing",
+            "whatever answered refused the connection before it proved that it is your iPhone",
+            "whatever answered is not the iPhone that was paired, so nothing was sent to it",
+        ] {
+            assert!(matches!(explain(other, None), Stop::End(_)), "{other}");
+        }
     }
 }
