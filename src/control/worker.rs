@@ -216,6 +216,8 @@ pub(super) struct Worker<C: Connect> {
     has_keyboard: bool,
     /// The phone may be busy with the last keys until then.
     keys_until: Option<Instant>,
+    /// Typing was stopped, and the phone may still be writing.
+    letters_follow: bool,
     /// The owner had the iPhone since the last request.
     handed_over: bool,
     /// When the connection stopped answering.
@@ -305,6 +307,7 @@ impl<C: Connect> Worker<C> {
             armed_at: None,
             has_keyboard: false,
             keys_until: None,
+            letters_follow: false,
             handed_over: false,
             quiet_since: None,
             readings: 0,
@@ -696,7 +699,8 @@ impl<C: Connect> Worker<C> {
             Ask::Type(text, wait, tx) => {
                 self.name(text.seen);
                 let result = self.type_text(text, after_keys(wait)).await;
-                if wait == Wait::Settled {
+                let is_done = matches!(&result, Ok(report) if report.outcome == Outcome::Sent);
+                if wait == Wait::Settled || !is_done {
                     // The on-screen keyboard is hidden until then, and whoever looks
                     // next would see everything in another place.
                     self.release().await;
@@ -762,6 +766,7 @@ impl<C: Connect> Worker<C> {
         if report.outcome != Outcome::NotSent {
             report.basis = self.basis;
         }
+        report.letters_follow = std::mem::take(&mut self.letters_follow);
         if report.outcome == Outcome::Unknown {
             self.distrust();
         }

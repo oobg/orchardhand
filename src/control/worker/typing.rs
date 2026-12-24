@@ -5,6 +5,9 @@ use super::*;
 
 /// Before Return or a shortcut, the right app was in front this recently.
 const FOR_SHORTCUTS: Duration = Duration::from_millis(1500);
+/// After an input that was stopped, the keyboard goes away this soon, even if the
+/// phone is still writing.
+const STOPPED: Duration = Duration::from_millis(300);
 
 /// All keys that are down from a moment on. One of these is one report to the phone,
 /// so the next key can go down in the same report that lets go of the last one.
@@ -13,6 +16,10 @@ pub(super) struct Frame {
     /// The time since the frame before.
     wait: Duration,
     down: Vec<u8>,
+    /// With the first frame of a stroke, how many keys go down in all of it.
+    starts: usize,
+    /// How long the phone may be busy from this frame on.
+    behind: Duration,
 }
 
 /// What goes to the phone for some strokes. It ends with nothing down.
@@ -53,16 +60,23 @@ impl Schedule {
                 // Letters that the phone has not written yet would change too.
                 before += plan.behind;
             }
-            wait = wait.max(before);
+            // The phone cannot take back what it has, so it never has much.
+            let ahead = limits.key_lag * limits.keys_ahead.saturating_sub(1);
+            wait = wait.max(before).max(plan.behind.saturating_sub(ahead));
+            let first = plan.frames.len();
             if let Some(modifier) = s.modifier {
                 plan.push(wait, vec![modifier]);
                 plan.push(Duration::ZERO, vec![modifier, s.key]);
                 plan.behind += limits.key_lag;
                 plan.push(limits.key_hold, vec![modifier]);
                 plan.push(Duration::ZERO, vec![]);
+                plan.frames[first].starts = 2;
+                plan.frames[first + 1].behind = plan.frames[first + 1].behind.max(plan.behind);
             } else {
                 plan.push(wait, vec![s.key]);
                 plan.behind += limits.key_lag;
+                plan.frames[first].starts = 1;
+                plan.frames[first].behind = plan.behind;
                 if !is_apart {
                     down = Some(s.key);
                     wait = limits.key_hold + limits.key_gap;
@@ -87,7 +101,12 @@ impl Schedule {
         if let Some(since) = &mut self.since_switch {
             *since += wait;
         }
-        self.frames.push(Frame { wait, down });
+        self.frames.push(Frame {
+            wait,
+            down,
+            starts: 0,
+            behind: self.behind,
+        });
     }
 
     /// Until the phone has written everything.
@@ -159,27 +178,42 @@ impl<C: Connect> Worker<C> {
         };
         let plan = Schedule::of(strokes, &self.limits);
         let mut down = Vec::new();
-        let result = self.send_keys(expect, &plan.frames, known, &mut down).await;
-        self.keys_until = Some(Instant::now() + plan.behind + self.limits.key_rest);
-        if down.is_empty() {
-            result?;
+        let mut behind = Duration::ZERO;
+        let mut result = self
+            .send_keys(expect, &plan.frames, known, &mut down, &mut behind)
+            .await;
+        let written = Instant::now() + behind;
+        self.keys_until = Some(written + self.limits.key_rest);
+        if !down.is_empty() {
+            let released = self.let_go(|i| Event::Key(down[i]), down.len()).await;
+            result = result.and(released);
+        } else if result.is_ok() {
             // Whatever comes next must not overtake the letters.
-            return self.hold(plan.behind).await;
+            let left = written.saturating_duration_since(Instant::now());
+            result = self.hold(left).await;
         }
-        let released = self.let_go(|i| Event::Key(down[i]), down.len()).await;
-        result.and(released)
+        if result.is_err() && !behind.is_zero() {
+            self.keys_until = Some(written.min(Instant::now() + STOPPED));
+            self.letters_follow = is_text;
+        }
+        result
     }
 
     /// Asks about the app in front all along, and stops at the first wrong answer.
-    /// `down` holds every key that may be down, also when this fails.
+    /// Only [`Limits::unproven_keys`] go out after the last question that was answered
+    /// well. `down` holds every key that may be down, and `behind` how long the phone
+    /// may still be writing, also when this fails.
     async fn send_keys(
         &mut self,
         expect: &Expect,
         frames: &[Frame],
         known: Instant,
         down: &mut Vec<u8>,
+        behind: &mut Duration,
     ) -> Result<(), Reason> {
-        let mut question: Option<Question> = None;
+        let mut question: Option<Asked> = None;
+        // Keys so far, and those from before the last question with a good answer.
+        let (mut sent, mut proven) = (0, 0);
         let mut next_question = known + self.limits.recheck;
         let mut last = Instant::now();
         for frame in frames {
@@ -188,20 +222,65 @@ impl<C: Connect> Worker<C> {
                 .await?;
             if question.is_none() && Instant::now() >= next_question {
                 next_question = Instant::now() + self.limits.recheck;
-                question = Some(self.question()?);
+                question = Some(self.ask_after(sent)?);
             }
-            if let Some(mut asking) = question.take_if(|q| q.is_finished()) {
-                match self.answer(&mut asking, Duration::ZERO).await? {
-                    Some(Ok(front)) => self.judge(front, expect)?,
-                    None | Some(Err(Fault::Slow)) => {}
-                    Some(Err(fault)) => return Err(Reason::Phone(fault)),
+            if let Some(asked) = question.take_if(|q| q.answer.is_finished()) {
+                proven = self.proven_by(asked, expect).await?.unwrap_or(proven);
+            }
+            let most = self.limits.unproven_keys;
+            let is_too_much = |proven| sent + frame.starts > proven + most;
+            if frame.starts > 0 && is_too_much(proven) {
+                // A key that stays down would repeat.
+                self.set_keys(&[], down).await?;
+                // The first answer may be slow only because its service had to be
+                // opened.
+                for _ in 0..2 {
+                    if !is_too_much(proven) {
+                        break;
+                    }
+                    let asked = match question.take() {
+                        Some(asked) => asked,
+                        None => self.ask_after(sent)?,
+                    };
+                    proven = self.proven_by(asked, expect).await?.unwrap_or(proven);
                 }
+                if is_too_much(proven) {
+                    return Err(Reason::TooSlow);
+                }
+                next_question = Instant::now();
             }
+            sent += frame.starts;
+            // The phone may have caught up during a wait, which only makes this less.
+            *behind = frame.behind;
             last = Instant::now();
             self.begin_input();
             self.set_keys(&frame.down, down).await?;
         }
         Ok(())
+    }
+
+    fn ask_after(&mut self, sent: usize) -> Result<Asked, Reason> {
+        Ok(Asked {
+            at: Instant::now(),
+            sent,
+            answer: self.question()?,
+        })
+    }
+
+    /// Waits for the answer. Gives how many keys certainly went to the right app, or
+    /// `None` when it came too late to say so.
+    async fn proven_by(
+        &mut self,
+        mut asked: Asked,
+        expect: &Expect,
+    ) -> Result<Option<usize>, Reason> {
+        match self.answer(&mut asked.answer, self.limits.call).await? {
+            Some(Ok(front)) => self.judge(front, expect)?,
+            None | Some(Err(Fault::Slow)) => return Err(Reason::TooSlow),
+            Some(Err(fault)) => return Err(Reason::Phone(fault)),
+        }
+        let is_fresh = asked.at.elapsed() <= self.limits.fresh;
+        Ok(is_fresh.then_some(asked.sent))
     }
 
     async fn set_keys(&mut self, keys: &[u8], down: &mut Vec<u8>) -> Result<(), Reason> {
@@ -213,6 +292,13 @@ impl<C: Connect> Worker<C> {
         down.retain(|k| keys.contains(k));
         Ok(())
     }
+}
+
+/// A question about the app in front, and how many keys had gone out before it.
+struct Asked {
+    at: Instant,
+    sent: usize,
+    answer: Question,
 }
 
 #[cfg(test)]
@@ -288,6 +374,9 @@ mod tests {
         let at = plan.frames.iter().position(|f| f.down == [control]);
         let until: Duration = plan.frames[..=at.unwrap()].iter().map(|f| f.wait).sum();
         assert!(until >= limits.key_lag * 40, "{until:?}");
+        // The phone never has more than it writes in a moment.
+        let most = plan.frames.iter().map(|f| f.behind).max().unwrap();
+        assert!(most <= limits.key_lag * 8, "{most:?}");
         // And the whole takes at least as long as the phone needs for it.
         assert!(plan.time() >= limits.key_lag * 42);
     }

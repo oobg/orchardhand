@@ -242,6 +242,11 @@ pub struct Limits {
     /// The phone writes letters slower than they are sent, at most this long for
     /// each key.
     pub key_lag: Duration,
+    /// At most this many keys wait on the phone to be written.
+    pub keys_ahead: u32,
+    /// At most this many keys go out after the last question about the app in front
+    /// that was answered well. Then typing waits for an answer.
+    pub unproven_keys: usize,
     /// From the last letter until the keyboard may go away.
     pub key_rest: Duration,
     /// Around spaces.
@@ -251,8 +256,8 @@ pub struct Limits {
     /// From a change of keyboard to the next space. On a phone, spaces within
     /// about a second went missing, while letters did not.
     pub switch_to_space: Duration,
-    /// Where the phone does not tell what is in front on its own, ask again after
-    /// this long while typing. The keys go on meanwhile.
+    /// Ask again what is in front after this long while typing. The keys go on
+    /// meanwhile, up to [`Limits::unproven_keys`].
     pub recheck: Duration,
 }
 
@@ -287,6 +292,8 @@ impl Default for Limits {
             button_hold: ms(200),
             key_gap: ms(10),
             key_lag: ms(35),
+            keys_ahead: 8,
+            unproven_keys: 30,
             key_rest: ms(500),
             space_gap: ms(25),
             switch_gap: ms(400),
@@ -519,6 +526,9 @@ pub struct Report {
     pub settled: Option<bool>,
     pub scrolled: Option<Scrolled>,
     pub typed: Option<Typed>,
+    /// Typing was stopped, and letters that were already sent may still appear for a
+    /// moment.
+    pub letters_follow: bool,
     /// For opening an app: whether it was quit first.
     pub restarted: Option<bool>,
     /// For opening an app: its bundle ID.
@@ -541,6 +551,7 @@ impl Report {
             settled: None,
             scrolled: None,
             typed: None,
+            letters_follow: false,
             restarted: None,
             opened: None,
         }

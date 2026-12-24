@@ -515,7 +515,7 @@ impl Questions {
             return Ok(front_without_list(locked));
         };
         let has_emoji = processes_in_front(&list)
-            .is_some_and(|shown| shown.iter().any(|p| p.name == EMOJI_KEYBOARD));
+            .is_some_and(|shown| shown.iter().any(InFront::is_emoji_keyboard));
         self.has_emoji_keyboard.store(has_emoji, Ordering::Relaxed);
         Ok(front_of(&list, locked, &self.system_screens))
     }
@@ -811,7 +811,7 @@ fn front_of(list: &[Dictionary], locked: Option<bool>, system_screens: &[String]
     in_front.retain(|p| {
         let draws_widgets = |id: &String| id.starts_with(WIDGETS);
         !system_screens.contains(&p.name)
-            && p.name != EMOJI_KEYBOARD
+            && !p.is_emoji_keyboard()
             && !p.bundle_id.as_ref().is_some_and(draws_widgets)
     });
     let is_page = |p: &Dictionary| is_in_front(p) == Some(true) && shows_web_pages(p);
@@ -841,6 +841,13 @@ fn shows_web_pages(p: &Dictionary) -> bool {
         && text("realAppName").is_some_and(|path| path.starts_with(SYSTEM_EXTENSIONS))
         && text("bundleIdentifier").is_none_or(str::is_empty)
         && p.get("isApplication").and_then(Value::as_boolean) == Some(false)
+}
+
+impl InFront {
+    /// An app could have the same name, but it has a bundle ID too.
+    fn is_emoji_keyboard(&self) -> bool {
+        self.name == EMOJI_KEYBOARD && self.bundle_id.is_none()
+    }
 }
 
 /// Processes marked as in front, or `None` when no process carries the mark.
@@ -945,6 +952,10 @@ mod tests {
             let over = with_it(calculator.clone());
             assert_eq!(front(&over, Some(false)), Front::App(app.into()));
         }
+        // An app that only has the name of the emoji keyboard.
+        let same_name = vec![process(EMOJI_KEYBOARD, "com.example.bank", Some(true))];
+        let bank = Front::App("com.example.bank".into());
+        assert_eq!(front(&[home(), same_name].concat(), Some(false)), bank);
         // What a phone answered while locked.
         assert_eq!(front(&home(), Some(true)), Front::Locked);
         assert_eq!(front(&calculator, Some(true)), Front::Locked);
