@@ -1,6 +1,9 @@
 //! Checks made-up screens. No text here comes from a real app.
 
-use orchardhand::check::{Language, Level, Refusal, Report, Rule, Why, check};
+use orchardhand::check::{
+    Language, Level, Refusal, Report, Rule, Why, check,
+    compare::{self, Comparison, Unlike},
+};
 use serde_json::{Value, json};
 
 const APP: &str = "com.example.shop";
@@ -84,7 +87,8 @@ fn json_has_the_same_findings_without_sentences() {
             "format": "ohand.check", "version": 1, "screen_id": "7f3a-12",
             "captured_at": "2026-01-02T03:04:05Z",
             "app": { "name": "Shop", "bundle_id": APP },
-            "complete": true, "elements": 1, "controls": 1,
+            "complete": true, "elements": 1, "controls": 1, "placed": 1,
+            "rules": ["no_name", "small_target", "same_name", "reading_order"],
             "screen": { "width": 390.0, "height": 844.0 },
             "findings": [
                 { "level": "problem", "rule": "no_name", "elements": found },
@@ -940,4 +944,241 @@ fn reads_the_examples_of_the_format() {
         read += 1;
     }
     assert_eq!(read, 2);
+}
+
+/// A button without a problem of its own, except the ones that a test gives it.
+fn button(name: &str, at: [i32; 2], side: i32) -> Value {
+    let [x, y] = at;
+    let mut new = element("e1", "button", json!(name), side.into(), side.into());
+    new["frame"]["x"] = json!(x - side / 2);
+    new["frame"]["y"] = json!(y - side / 2);
+    new["tap"] = json!({ "x": x, "y": y, "source": "device" });
+    new
+}
+
+/// Saves a report of each screen like a file, and compares them.
+fn compared(before: &[Value], now: &[Value]) -> Comparison {
+    let [before, now] = [before, now].map(|elements| {
+        let mut elements = elements.to_vec();
+        for (i, element) in elements.iter_mut().enumerate() {
+            element["ref"] = json!(format!("e{}", i + 1));
+        }
+        let saved = run(&tree(elements)).without_names().json();
+        compare::read(&saved).unwrap()
+    });
+    compare::compare(before, now).unwrap()
+}
+
+fn counts(it: &Comparison) -> [usize; 3] {
+    [it.new.len(), it.still_there.len(), it.not_found.len()]
+}
+
+#[test]
+fn says_what_is_new_still_there_and_not_found() {
+    let fine = button("Pay", [195, 100], 60);
+    let stays = button("Help", [40, 300], 20);
+    let goes = button("Less", [350, 400], 20);
+    let comes = button("", [195, 700], 60);
+    let it = compared(&[fine.clone(), stays.clone(), goes], &[fine, stays, comes]);
+    assert_eq!(
+        it.plain(Language::English),
+        "\"Shop\", compared with the report of 2026-01-02. 1 new, 1 still there, 1 not found any more.\n\
+         1. New. Possible problem. Button without a name. Give it a name that says what it does. WCAG 4.1.2. \
+         Where: e3 at the bottom, 195 across and 700 down.\n\
+         2. Still there. Possible problem. Button is small, 20 by 20 points. Apple's minimum is 28 by 28. \
+         Where: e2 on the left, 40 across and 300 down.\n\
+         3. Not found any more. Possible problem. Button is small, 20 by 20 points. Apple's minimum is 28 by 28. \
+         Where: e3 on the right, 350 across and 400 down.\n\
+         New can also mean that it was outside the screen or not judged before.\n\
+         Not found any more can mean fixed, outside the screen, or not judged this time.\n\
+         Things were matched by kind, size and place, because reports have no names. Compare the same screen in the same state.\n\
+         Not checked: contrast, cut-off text, pictures without a description, \
+         whether the names make sense, elements that a screen reader does not get.\n"
+    );
+    let json: Value = serde_json::from_str(&it.json()).unwrap();
+    assert_eq!(json["format"], "ohand.check_comparison");
+    assert_eq!(json["not_found"][0]["elements"][0]["at"]["x"], 350.0);
+}
+
+#[test]
+fn finds_a_problem_again_that_moved_or_got_better() {
+    let small = button("Help", [40, 300], 20);
+    // Further down, because something came above it.
+    assert_eq!(
+        counts(&compared(
+            std::slice::from_ref(&small),
+            &[button("Help", [40, 380], 20)]
+        )),
+        [0, 1, 0]
+    );
+    // Larger, and still under what Apple recommends.
+    let better = compared(
+        std::slice::from_ref(&small),
+        &[button("Help", [40, 300], 36)],
+    );
+    assert_eq!(counts(&better), [0, 1, 0]);
+    assert_eq!(better.still_there[0].level, Level::Advice);
+    // Another column is another button.
+    assert_eq!(
+        counts(&compared(
+            std::slice::from_ref(&small),
+            &[button("Help", [200, 300], 20)]
+        )),
+        [1, 0, 1]
+    );
+    // One like it above it is the new one.
+    let above = button("More", [40, 200], 20);
+    let it = compared(std::slice::from_ref(&small), &[above, small.clone()]);
+    assert_eq!(counts(&it), [1, 1, 0]);
+    assert_eq!(it.new[0].elements[0].at.unwrap().y, 200.0);
+    // One more with the same name is not a new problem.
+    let named = |y| button("Delete", [195, y], 60);
+    assert_eq!(
+        counts(&compared(
+            &[named(100), named(200)],
+            &[named(100), named(200), named(300)]
+        )),
+        [0, 1, 0]
+    );
+    // Neither is one more, or one less, after the screen moved a little.
+    let three = [named(100), named(200), named(300)];
+    let four = [named(80), named(180), named(280), named(380)];
+    assert_eq!(counts(&compared(&three, &four)), [0, 1, 0]);
+    assert_eq!(counts(&compared(&four, &three)), [0, 1, 0]);
+    // In another column they are others.
+    let others = [button("Edit", [40, 80], 60), button("Edit", [40, 180], 60)];
+    assert_eq!(counts(&compared(&three, &others)), [1, 0, 1]);
+}
+
+#[test]
+fn does_not_compare_what_is_not_alike() {
+    let screen = tree(vec![button("Mina: see you at 8", [40, 300], 20)]);
+    let report = |change: &dyn Fn(&mut Value)| {
+        let mut screen = screen.clone();
+        change(&mut screen);
+        let report = check(&screen.to_string(), NONE).unwrap();
+        compare::read(&report.json()).unwrap()
+    };
+    let same = || report(&|_| {});
+    // Also the names of a report that had them.
+    assert!(!same().json().contains("Mina"));
+    for (why, other) in [
+        (
+            Unlike::Incomplete,
+            report(&|s| s["complete"] = json!(false)),
+        ),
+        (
+            Unlike::OtherApp,
+            report(&|s| s["app"]["bundle_id"] = json!("com.example.other")),
+        ),
+        (
+            Unlike::OtherSize,
+            report(&|s| s["screen"]["width"] = json!(400)),
+        ),
+    ] {
+        assert_eq!(compare::compare(other.clone(), same()), Err(why));
+        assert_eq!(compare::compare(same(), other), Err(why));
+    }
+
+    let mut older: Value = serde_json::from_str(&same().json()).unwrap();
+    older["rules"] = json!(["no_name"]);
+    let it = compare::compare(compare::read(&older.to_string()).unwrap(), same()).unwrap();
+    assert_eq!(counts(&it), [0, 0, 0]);
+    assert!(
+        it.plain(Language::English)
+            .contains("only one report has them: small touch areas, ")
+    );
+
+    for (key, bad) in [
+        ("format", json!("ohand.tree")),
+        ("version", json!(2)),
+        ("captured_at", json!("\n1. New.")),
+        (
+            "findings",
+            json!([{ "level": "problem", "rule": "no_name", "elements": [] }]),
+        ),
+    ] {
+        let mut file: Value = serde_json::from_str(&same().json()).unwrap();
+        file[key] = bad;
+        assert_eq!(
+            compare::read(&file.to_string()),
+            Err(Unlike::NotAReport),
+            "{key}"
+        );
+    }
+    assert_eq!(compare::read(""), Err(Unlike::NotAReport));
+}
+
+/// Without a place, or with a name that did not come this time.
+#[test]
+fn an_unchanged_screen_has_nothing_new() {
+    let mut nowhere = button("Help", [40, 300], 20);
+    nowhere["tap"] = Value::Null;
+    let mut nameless = button("Pay", [195, 600], 60);
+    nameless["name"] = Value::Null;
+    nameless["withheld"] = json!(["name"]);
+    let screen = [nowhere, nameless];
+    let it = compared(&screen, &screen);
+    assert_eq!(counts(&it), [0, 1, 0]);
+    let said = it.plain(Language::English);
+    let first = " 0 new, 1 still there, 0 not found any more, 1 not fully judged before, 1 not fully judged now.\n";
+    assert!(said.contains(first), "{said}");
+    assert!(
+        said.contains("Where: e2 at the bottom, 195 across and 600 down.\n"),
+        "{said}"
+    );
+}
+
+/// What is not found any more is not fixed when the buttons are gone.
+#[test]
+fn a_comparison_says_when_there_are_no_buttons() {
+    let small: Vec<_> = (1..=4).map(|i| button("a", [40, 100 * i], 20)).collect();
+    let mut text = button("Hello", [195, 600], 60);
+    text["type"] = json!("text");
+    let first = |before: &[Value], now: &[Value]| {
+        let said = compared(before, now).plain(Language::English);
+        let line = said.lines().next().unwrap().to_owned();
+        line.split_once(". ").unwrap().1.to_owned()
+    };
+    let text = [text];
+    assert_eq!(
+        first(&small, &text),
+        "0 new, 0 still there, 5 not found any more in 2 lines. Buttons and fields: 4 before, 0 now."
+    );
+    assert_eq!(
+        first(&text, &small),
+        "5 new in 2 lines, 0 still there, 0 not found any more. \
+         Buttons and fields: 0 before, 4 now."
+    );
+    assert_eq!(
+        first(&text, &text),
+        "0 new, 0 still there, 0 not found any more. No buttons or fields found, before or now."
+    );
+}
+
+/// It may not sound as if the app became worse.
+#[test]
+fn what_was_not_judged_before_is_not_simply_new() {
+    let named = button("", [195, 600], 60);
+    let mut unknown = named.clone();
+    unknown["name"] = Value::Null;
+    unknown["withheld"] = json!(["name"]);
+    let said = compared(&[unknown], &[named]).plain(Language::English);
+    let first = " 1 new, 0 still there, 0 not found any more, 1 not fully judged before.\n";
+    assert!(said.contains(first), "{said}");
+    assert!(
+        said.contains("\nNew can also mean that it was outside the screen or not judged before.\n"),
+        "{said}"
+    );
+}
+
+/// `--save` prints the report from what it saved.
+#[test]
+fn a_saved_report_says_the_same() {
+    let text = element("e1", "text", json!("a"), 10.0, 10.0);
+    let mut other = text.clone();
+    other["ref"] = json!("e2");
+    let report = run(&tree(vec![text, other])).without_names();
+    let saved = compare::read(&report.json()).unwrap();
+    assert_eq!(saved, report);
 }
