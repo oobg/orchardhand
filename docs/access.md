@@ -64,7 +64,8 @@ reached the iPhone, and `unknown` if something may have.
 4. `ohand` closes its keyboard, because the iPhone may not show its own while that is connected.
 
 The command then says whether the iPhone confirmed the lift. If it did not, look at the screen: something may still be
-pressed. `ohand take` keeps failing like this, also after a restart, until one of these happens:
+pressed. The same goes when `ohand` was killed during an input. `ohand take` keeps failing like this, also after a
+restart, until one of these happens:
 
 - The same process reaches the iPhone again and lifts it. `ohand` tries that by itself.
 - You look at the iPhone itself and run `ohand take --checked`, which says that nothing is pressed. If it still fails, end

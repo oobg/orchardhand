@@ -118,7 +118,7 @@ pub async fn list(dir: &Path, saved: Option<&Address>) -> Vec<Found> {
     let mut found = Vec::new();
     match (keeper::describe(dir).await, saved) {
         (Some(kept), _) => found.push(kept),
-        (None, Some(address)) => found.push(match keeper::claim(dir) {
+        (None, Some(address)) => found.push(match keeper::claim_to_look(dir) {
             Ok(Some(_claim)) => over_tailscale(address).await,
             _ => Found {
                 error: Some("another ohand process uses it".into()),
