@@ -49,7 +49,7 @@ use crate::{
         Language, Report,
         compare::{self, Unlike},
     },
-    elements::{Kind as ElementKind, Named},
+    elements::{Kind as ElementKind, Named, Part},
     notices::{self, Feed, Kind, Told},
     phone::{Error, Phone, Point, Result},
     serve::{handover, state::Store},
@@ -103,6 +103,12 @@ pub enum Command {
         /// seconds, and some apps send none
         #[arg(long, conflicts_with = "image")]
         ids: bool,
+        /// Only list the sections, which begin at headings
+        #[arg(long, conflicts_with_all = ["image", "json"])]
+        outline: bool,
+        /// Only read the section with this name, as in --outline
+        #[arg(long, value_name = "NAME", conflicts_with_all = ["image", "json", "outline"])]
+        section: Option<String>,
         #[command(flatten)]
         out: Out,
     },
@@ -507,6 +513,11 @@ impl Command {
                 | Self::Net { .. }
                 | Self::Check { .. }
                 | Self::Screen { ids: true, .. }
+                | Self::Screen { outline: true, .. }
+                | Self::Screen {
+                    section: Some(_),
+                    ..
+                }
                 | Self::Tap { name: Some(_), .. }
         )
     }
@@ -1446,11 +1457,18 @@ fn request(command: Command) -> Result<Asked> {
         Command::Screen {
             image: None,
             ids,
+            outline,
+            section,
             out,
         } => (
             Request::Read {
                 json: out.json,
                 ids,
+                part: match section {
+                    Some(name) => Part::Section(name),
+                    None if outline => Part::Outline,
+                    None => Part::All,
+                },
             },
             None,
             out,
