@@ -4,6 +4,7 @@
 //! [`control`], which keeps one connection open. Policy that must hold for every
 //! agent (login, protected apps, pause) belongs in [`serve`].
 
+pub mod check;
 pub mod control;
 pub mod developer_image;
 pub mod fake;

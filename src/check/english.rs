@@ -1,0 +1,148 @@
+//! Every English word of the plain text.
+
+use super::{
+    Finding, Kind, Level, MINIMUM, RECOMMENDED, Refusal, Report, Rule, Unchecked, Why, quoted,
+};
+
+pub(super) fn refusal(refusal: &Refusal) -> String {
+    match refusal {
+        Refusal::Protected => "Not checked. The owner protects this app.".into(),
+        Refusal::AppUnknown => {
+            "Not checked. It is not known which app this is, so it could be a protected one.".into()
+        }
+        Refusal::NotRead(code) => {
+            format!(
+                "Not checked. The screen could not be read: {}.",
+                quoted(code)
+            )
+        }
+        Refusal::UnknownFormat => "Not checked. This is not a screen tree that ohand knows.".into(),
+        Refusal::BadTree => "Not checked. The screen tree is broken.".into(),
+    }
+}
+
+pub(super) fn report(report: &Report) -> String {
+    let mut lines = vec![summary(report)];
+    lines.extend(
+        report
+            .findings
+            .iter()
+            .enumerate()
+            .map(|(i, f)| format!("{}. {}", i + 1, finding(f))),
+    );
+    lines.extend(report.not_judged.iter().map(|open| {
+        let why = match open.why {
+            Why::ScreenIncomplete => {
+                return "Not judged: part of the screen did not arrive. Read it again.".to_owned();
+            }
+            Why::TypeUnknown => "the iPhone did not say what kind of element it is",
+            Why::NameUnknown => "no name arrived. Check it by ear",
+            Why::SizeUnknown => "no size arrived",
+            Why::KeySize => "keys are not measured",
+        };
+        format!("Not judged: {}, because {why}.", open.elements.join(", "))
+    }));
+    let unchecked: Vec<_> = report
+        .not_checked
+        .iter()
+        .map(|part| match part {
+            Unchecked::Contrast => "contrast",
+            Unchecked::CutOffText => "cut-off text",
+            Unchecked::PicturesWithoutDescription => "pictures without a description",
+            Unchecked::ElementsMissingFromTree => "elements that a screen reader does not get",
+        })
+        .collect();
+    lines.push(format!("Not checked: {}.", unchecked.join(", ")));
+    lines.extend(report.warnings.iter().map(|w| match w.as_str() {
+        "cleanup_unconfirmed" => {
+            "Warning: the iPhone did not confirm that reading ended. It may become slow.".to_owned()
+        }
+        other => format!("Warning: {}.", quoted(other)),
+    }));
+    lines.join("\n") + "\n"
+}
+
+fn summary(report: &Report) -> String {
+    let app = report.app.name.as_deref().map_or("App".into(), quoted);
+    let elements = count(report.elements, "element", "elements");
+    if !report.complete {
+        return format!("{app}, {elements}. Nothing was judged.");
+    }
+    if report.findings.is_empty() {
+        return format!("{app}, {elements}. Nothing found by the checks that ran.");
+    }
+    let found: Vec<_> = [
+        (Level::Problem, "possible problem", "possible problems"),
+        (Level::Confirm, "to confirm", "to confirm"),
+        (Level::Advice, "recommendation", "recommendations"),
+    ]
+    .into_iter()
+    .map(|(level, one, many)| (report.count(level), one, many))
+    .filter(|(n, ..)| *n > 0)
+    .map(|(n, one, many)| count(n, one, many))
+    .collect();
+    format!("{app}, {elements}. {}.", found.join(", "))
+}
+
+fn finding(finding: &Finding) -> String {
+    let level = match finding.level {
+        Level::Problem => "Possible problem",
+        Level::Confirm => "To confirm",
+        Level::Advice => "Recommendation",
+    };
+    let refs: Vec<_> = finding.elements.iter().map(|e| e.id.as_str()).collect();
+    let refs = refs.join(", ");
+    let Some(first) = finding.elements.first() else {
+        return level.into();
+    };
+    let named = first.name.as_deref().filter(|n| !n.trim().is_empty());
+    let what = named.map_or_else(
+        || format!("{} without a name", kind(first.kind)),
+        |name| format!("{} {}", kind(first.kind), quoted(name)),
+    );
+    match finding.rule {
+        Rule::NoName => {
+            format!("{level}. {what}, {refs}. Give it a name that says what it does. WCAG 4.1.2.")
+        }
+        Rule::SmallTarget => {
+            let size = first
+                .size
+                .map(|s| format!("{} by {} points", s.width, s.height))
+                .unwrap_or_default();
+            let limit = match finding.level {
+                Level::Problem => format!("Apple's minimum is {MINIMUM} by {MINIMUM}"),
+                _ => format!("Apple recommends {RECOMMENDED} by {RECOMMENDED}"),
+            };
+            format!("{level}. {what}, {refs}. Small, {size}. {limit}.")
+        }
+        Rule::SameName => {
+            let name = quoted(named.unwrap_or_default().trim());
+            let n = finding.elements.len();
+            format!(
+                "{level}. {n} elements are called {name}, {refs}. Can they be told apart by ear?"
+            )
+        }
+    }
+}
+
+fn kind(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Switch => "Switch",
+        Kind::SearchField => "Search field",
+        Kind::Link => "Link",
+        Kind::Key => "Key",
+        Kind::Button => "Button",
+        Kind::Heading => "Heading",
+        Kind::Text => "Text",
+        Kind::TextField => "Text field",
+        Kind::PasswordField => "Password field",
+        Kind::Image => "Picture",
+        Kind::Slider => "Slider",
+        Kind::Tab => "Tab",
+        Kind::Unknown => "Element",
+    }
+}
+
+fn count(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}

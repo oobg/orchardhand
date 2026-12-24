@@ -1,150 +1,150 @@
-# DroidPod 기능 비교
+# DroidPod feature comparison
 
-기준은 [HyunSeob/droidpod](https://github.com/HyunSeob/droidpod)의 README, `docs/tools.md`, `docs/security.md`(2026-12-23, `34b66fc`)다.
-이 문서는 계획을 위한 조사 결과다. **여기 적힌 기능 대부분은 아직 구현하지 않았다.** 지금 있는 것은 [feasibility.md](feasibility.md)에 있다.
+Based on the README, `docs/tools.md` and `docs/security.md` of [HyunSeob/droidpod](https://github.com/HyunSeob/droidpod) (2026-12-23, `34b66fc`).
+This is research for planning. **Most of the features here are not implemented yet.** [feasibility.md](feasibility.md) says what exists now.
 
-## 비교하는 두 방식
+## The two methods compared
 
-- **A. 네이티브:** iOS 27에 내장된 개발자 서비스(CoreDevice)를 PC에서 쓴다. 아이폰에 설치하는 것이 없고 서명도 필요 없다. PC와 아이폰 사이에 터널이 계속 있어야 한다.
-- **B. 러너:** 서명한 WebDriverAgent를 아이폰에 설치하고 HTTP로 부른다. 무료 Apple ID면 7일마다 다시 서명해야 한다.
+- **A. Native:** the computer uses the developer services built into iOS 27 (CoreDevice). Nothing is installed on the iPhone and nothing is signed. A tunnel between the computer and the iPhone has to stay open.
+- **B. Runner:** a signed WebDriverAgent is installed on the iPhone and called over HTTP. With a free Apple ID it has to be signed again every 7 days.
 
-두 방식 모두 개발자 모드가 켜져 있고 개발자 디스크 이미지(DDI)가 마운트돼 있어야 한다. DDI는 재시동하면 사라진다. `ohand`의 자동 복구는 아직 [재시동 뒤에 멈춘다](observations.md#재시동).
+Both need Developer Mode on and the developer disk image (DDI) mounted. The DDI is gone after a restart. When this was written, the automatic restore of `ohand` still [hung after a restart](observations.md#restart). It was fixed later and [has worked once](spec/sources-control.md).
 
-## 판정
+## Verdicts
 
-- **가능:** 쓸 API나 코드가 있다.
-- **다른 방식:** 결과는 비슷하지만 DroidPod와 동작이나 조건이 다르다.
-- **불가능:** iOS에 방법이 없다.
-- **미확인:** 방법은 보이지만 근거가 부족하다.
+- **Possible:** there is an API or code to use.
+- **Different:** the result is similar, but the behavior or conditions differ from DroidPod.
+- **Impossible:** iOS has no way to do it.
+- **Not confirmed:** there seems to be a way, but not enough evidence.
 
-판정은 문서와 소스 코드로 했다. A의 캡처, 누르기, 앱 열기, 잠금, 붙여 넣기만 실기기로 확인했다. B는 실기기로 확인하지 않았다.
+The verdicts come from documents and source code. Only capture, tapping, opening apps, locking and pasting with A were confirmed on a real iPhone. B was not confirmed on a real iPhone.
 
-## 결론
+## Conclusion
 
-1. **화면을 다루는 기능은 A와 B 모두 대부분 가능하다.** 글자를 읽고 쓰는 것은 B가 낫다. 앱 목록, 멀티터치, 클립보드, 화면 영상은 A가 낫고 B만으로는 앱 목록을 얻을 수 없다.
-2. **보안 기능은 A와 B의 차이가 거의 없다.** OAuth, 페어링 코드, 권한, Pause, Revoke All, 앱 차단은 아이폰이 아니라 앞단 게이트웨이에서 처리한다.
-3. **그대로 옮길 수 없는 것은 네 가지다.** 알림을 놓치지 않고 모두 받기, 앱을 열지 않는 알림 답장, 화면을 검게 덮은 채 조작하기, 볼륨 키 두 번으로 멈추기.
-4. **A를 기본으로 두고, PC가 연결을 계속 유지한다.** 셀룰러에서는 새 연결이 거부되지만 Wi-Fi에서 미리 연 연결은 5G에서도 이어졌다. 밖에서 끊기면 Wi-Fi로 돌아올 때까지 다시 열 수 없다는 약점이 있다. 이것이 문제가 되면 자체 서버인 B를 더한다. B가 셀룰러에서 되는지는 미확인이다.
+1. **Both A and B can do most of what concerns the screen.** B is better at reading and writing text. A is better at the app list, multi-touch, the clipboard and screen video, and B alone cannot get the app list.
+2. **For security features, A and B hardly differ.** OAuth, pairing codes, permissions, Pause, Revoke All and app blocking are handled by a gateway in front, not on the iPhone.
+3. **Four things cannot be carried over as they are.** Receiving every notification without missing any, replying to a notification without opening the app, controlling behind a black screen, and stopping by pressing a volume key twice.
+4. **A is the default, and the computer keeps the connection open.** New connections are refused on cellular, but one opened earlier on Wi-Fi continued on 5G. The weakness is that a connection lost away from home cannot be opened again until the iPhone is back on Wi-Fi. If that becomes a problem, add B, which is a server of its own. Whether B works on cellular is not confirmed.
 
-## 도구
+## Tools
 
-| DroidPod 도구 | A | B | 근거와 차이 |
+| DroidPod tool | A | B | Evidence and differences |
 | --- | --- | --- | --- |
-| `phone_status` | 가능 | 가능 | A: 터널의 서비스 목록. B: `/status`, `/wda/locked`, `/wda/activeAppInfo` |
-| `phone_get_tree` | 다른 방식 | 가능 | A: `axAuditDaemon`으로 요소를 하나씩 옮겨 가며 읽는 코드가 go-ios에 있고, mobilerun 문서는 네이티브 방식에서 접근성 트리를 지원한다고 적었다. idevice에는 아직 없다. B: `/source` |
-| `phone_screenshot` | 가능 | 가능 | A: `screencaptureservice`. B: `/screenshot`. 격자, 확대, 자르기는 게이트웨이에서 처리 |
-| `phone_wait` | 다른 방식 | 가능 | 화면 읽기를 반복한다. A는 트리 읽기에 달려 있다 |
-| `phone_click` | 가능 | 가능 | A: 좌표만 직접 가능하고 이름으로 누르기는 트리 읽기가 필요하다. B: 좌표와 요소 모두 |
-| `phone_type` | 가능 | 가능 | A: 자판 순서대로 키를 눌러 한글과 영문을 넣는 것을 실기기로 확인했다. 지금 자판을 알아야 하고 이모지는 안 된다. 붙여 넣기는 매번 허용 창이 뜬다. B: `/wda/keys` |
-| `phone_key` | 가능 | 다른 방식 | A: USB 키보드 키 전체. B: 하드웨어 버튼과 일부 특수 키 |
-| `phone_scroll`, `phone_drag` | 가능 | 가능 | A: 터치 끌기. B: W3C actions |
-| `phone_pinch` | 가능 | 가능 | A: 최대 다섯 손가락 터치 보고. B: W3C actions |
-| `phone_read_list` | 다른 방식 | 가능 | 스크롤하며 읽어 합친다. 게이트웨이에서 구현 |
-| `phone_global_action` 홈, 잠금, 깨우기 | 가능 | 다른 방식 | A: 홈, 전원 버튼. B: `/wda/homescreen`, `/wda/lock`. B의 잠금은 iOS 27에서 화면을 잠그지 않고 Siri를 연다는 버그 보고가 있다([WDA #1301](https://github.com/appium/WebDriverAgent/issues/1301)). 고친 PR은 병합되지 않았고, 쓰는 버전(v16.15.3)에도 그대로 있다 |
-| `phone_global_action` 뒤로 | 다른 방식 | 다른 방식 | iOS에는 공통 뒤로 버튼이 없다. 왼쪽 가장자리를 밀거나 화면의 뒤로 버튼을 누른다. 모든 앱에서 되지는 않는다 |
-| `phone_global_action` 앱 전환, 알림, 제어 센터 | 미확인 | 미확인 | 가장자리 밀기가 필요하다. SideTap은 B의 터치가 홈 표시줄 영역에 닿지 않는다고 적었다 |
-| `phone_clipboard` | 가능 | 다른 방식 | A: `pasteboardservice`로 읽기와 쓰기. B: `/wda/getPasteboard`가 있지만 iOS가 앞에 있는 앱에만 읽기를 허용한다 |
-| `phone_list_apps` | 가능 | 불가능 | A: 앱 목록 서비스. B: 다른 앱 목록을 주는 공개 API가 없어 A의 터널이 필요하다 |
-| `phone_open_app` | 가능 | 가능 | A: `appservice`. B: `/wda/apps/launch` |
-| `phone_open_url` | 다른 방식 | 가능 | A: 열 앱을 지정해야 한다. mobilerun은 앱을 지정하지 않는 링크를 네이티브에서 아직 지원하지 않는다. B: `/url` |
-| `phone_files` | 다른 방식 | 다른 방식 | 사진 폴더와 파일 공유를 켠 앱의 문서만 터널로 옮길 수 있다. DroidPod의 공유함처럼 하려면 전용 앱이 필요하다 |
-| `phone_notifications` | 미확인 | 미확인 | [알림](#알림) 참고 |
-| `phone_notification_action` | 미확인 | 미확인 | [알림](#알림) 참고 |
-| `phone_reply_notification` | 미확인 | 미확인 | [알림](#알림) 참고 |
-| `phone_request_control`, Take Control | 가능 | 가능 | 게이트웨이의 웹 화면. A: HEVC 영상. B: MJPEG 영상. 둘 다 이 프로젝트에서 구현하지 않았다 |
-| `phone_release`, 한 번에 한 클라이언트 | 가능 | 가능 | 게이트웨이에서 처리 |
-| `phone_script` 등 스크립트 | 가능 | 가능 | 게이트웨이에서 처리 |
-| `phone_update` | 가능 | 다른 방식 | A: PC 프로그램만 갱신한다. B: 러너는 다시 서명하고 설치해야 한다 |
+| `phone_status` | Possible | Possible | A: the list of services in the tunnel. B: `/status`, `/wda/locked`, `/wda/activeAppInfo` |
+| `phone_get_tree` | Different | Possible | A: go-ios has code that reads elements one at a time through `axAuditDaemon`, and the mobilerun documentation says its native method supports the accessibility tree. idevice does not have it yet. B: `/source` |
+| `phone_screenshot` | Possible | Possible | A: `screencaptureservice`. B: `/screenshot`. Grid, zoom and crop are done in the gateway |
+| `phone_wait` | Different | Possible | Reads the screen repeatedly. For A it depends on reading the tree |
+| `phone_click` | Possible | Possible | A: only points directly. Tapping by name needs the tree. B: both points and elements |
+| `phone_type` | Possible | Possible | A: entering Korean and English by pressing keys in keyboard order was confirmed on a real iPhone. The current keyboard has to be known, and emoji do not work. Pasting shows a permission prompt every time. B: `/wda/keys` |
+| `phone_key` | Possible | Different | A: all USB keyboard keys. B: hardware buttons and some special keys |
+| `phone_scroll`, `phone_drag` | Possible | Possible | A: dragging a touch. B: W3C actions |
+| `phone_pinch` | Possible | Possible | A: touch reports with up to five fingers. B: W3C actions |
+| `phone_read_list` | Different | Possible | Scrolls, reads and merges. Done in the gateway |
+| `phone_global_action` home, lock, wake | Possible | Different | A: home and power buttons. B: `/wda/homescreen`, `/wda/lock`. There is a bug report that B's lock opens Siri on iOS 27 instead of locking the screen ([WDA #1301](https://github.com/appium/WebDriverAgent/issues/1301)). The pull request that fixes it is not merged, and the version we use (v16.15.3) still has the bug |
+| `phone_global_action` back | Different | Different | iOS has no common back button. Swipe from the left edge or press the back button on screen. This does not work in every app |
+| `phone_global_action` app switcher, notifications, Control Center | Not confirmed | Not confirmed | Needs swipes from the edge. SideTap says that B's touches do not reach the area of the home indicator |
+| `phone_clipboard` | Possible | Different | A: reading and writing through `pasteboardservice`. B: there is `/wda/getPasteboard`, but iOS lets only the app in front read it |
+| `phone_list_apps` | Possible | Impossible | A: the app list service. B: no public API gives the list of other apps, so it needs A's tunnel |
+| `phone_open_app` | Possible | Possible | A: `appservice`. B: `/wda/apps/launch` |
+| `phone_open_url` | Different | Possible | A: the app to open has to be named. mobilerun's native method does not support links without an app yet. B: `/url` |
+| `phone_files` | Different | Different | Only the photo folder and the documents of apps with file sharing turned on can be moved through the tunnel. Something like DroidPod's shared box needs an app of its own |
+| `phone_notifications` | Not confirmed | Not confirmed | See [Notifications](#notifications) |
+| `phone_notification_action` | Not confirmed | Not confirmed | See [Notifications](#notifications) |
+| `phone_reply_notification` | Not confirmed | Not confirmed | See [Notifications](#notifications) |
+| `phone_request_control`, Take Control | Possible | Possible | A web page of the gateway. A: HEVC video. B: MJPEG video. This project has implemented neither |
+| `phone_release`, one client at a time | Possible | Possible | Handled in the gateway |
+| Scripts such as `phone_script` | Possible | Possible | Handled in the gateway |
+| `phone_update` | Possible | Different | A: only the program on the computer is updated. B: the runner has to be signed and installed again |
 
-## 보안과 연결
+## Security and connection
 
-| DroidPod 기능 | 판정 | 어디서, 어떻게 |
+| DroidPod feature | Verdict | Where and how |
 | --- | --- | --- |
-| MCP(Streamable HTTP), 여러 에이전트 호환 | 가능 | 게이트웨이. 아이폰과 상관없다 |
-| OAuth 2.0 + PKCE S256, Device Flow, 동적 등록 | 가능 | 게이트웨이 |
-| 6자리 페어링 코드와 시도 제한 | 다른 방식 | 코드를 아이폰이 아니라 PC 화면에 보여 준다. 에이전트가 아이폰 화면으로 코드를 읽을 수 없다는 장점이 있지만, 에이전트가 같은 PC에서 돌면 터미널에서 읽을 수 있으니 따로 막아야 한다 |
-| `phone:read`, `phone:control` 권한 | 가능 | 게이트웨이 |
-| Pause | 가능 | 게이트웨이가 모든 호출을 거절한다. 재시동 뒤에도 유지되게 저장한다 |
-| Revoke All | 가능 | 게이트웨이의 토큰과 등록을 모두 지운다. 아이폰의 PC 페어링을 끊는 것은 별개다 |
-| Tailnet Only | 가능 | 게이트웨이를 Tailscale 주소에서만 열거나 `tailscale serve`를 쓴다 |
-| Public Funnel | 다른 방식 | 아이폰이 아니라 PC에서 연다. [Funnel](#funnel을-어디서-열지) 참고 |
-| 민감 앱 차단 | 다른 방식 | 입력과 캡처 직전에 앞에 있는 앱을 확인해 막는다. B는 `/wda/activeAppInfo`로 알 수 있고, A는 실행 중인 앱 목록에서 앞에 있는 앱을 읽을 수 있었다. 제어 센터처럼 위를 덮는 화면까지 구분되는지는 미확인이다. 확인과 실행 사이에 앱이 바뀔 틈이 있다. 브라우저 안의 사이트는 DroidPod처럼 구분하지 못한다 |
-| 보호된 앱의 알림 숨기기 | 다른 방식 | 화면 위 배너는 이미지에 그대로 찍힌다. 오너가 iOS 설정에서 해당 앱의 미리보기를 끄는 것이 확실하다 |
-| 최근 활동 기록 | 가능 | 게이트웨이 |
-| 기기에서 즉시 중단 | 다른 방식 | [즉시 중단](#기기에서-즉시-중단) 참고 |
-| 검은 화면 | 불가능 | [화면 가림](#화면-가림) 참고 |
-| 조작 중 화면 켜 두기 | 다른 방식 | 자동 잠금을 안 함으로 둔다. 조작이 자동 잠금을 미루는지는 미확인 |
-| 잠금 해제, 결제 확인 | 불가능 | 어느 방식에서도 대신하지 않는다. 사람이 직접 한다 |
-| PC 없이 폰 하나로 동작 | 미확인 | [2단계](#2단계-아이폰-앱으로-옮기기) 참고 |
+| MCP (Streamable HTTP), works with several agents | Possible | Gateway. Has nothing to do with the iPhone |
+| OAuth 2.0 + PKCE S256, Device Flow, dynamic registration | Possible | Gateway |
+| 6-digit pairing code and a limit on attempts | Different | The code is shown on the computer's screen, not the iPhone's. The advantage is that an agent cannot read it from the iPhone's screen. But an agent on the same computer can read it in the terminal, so that has to be prevented separately |
+| `phone:read` and `phone:control` permissions | Possible | Gateway |
+| Pause | Possible | The gateway refuses every call. It is saved so that it survives a restart |
+| Revoke All | Possible | Deletes all tokens and registrations of the gateway. Removing the iPhone's pairing with the computer is separate |
+| Tailnet Only | Possible | Open the gateway only on the Tailscale address, or use `tailscale serve` |
+| Public Funnel | Different | Opened on the computer, not the iPhone. See [Funnel](#where-to-open-funnel) |
+| Blocking sensitive apps | Different | Check the app in front right before input and capture, and block it. B can tell through `/wda/activeAppInfo`, and with A we could read the app in front from the list of running apps. Whether it can tell screens on top, such as Control Center, is not confirmed. The app can change between the check and the action. Like DroidPod, it cannot tell sites inside a browser apart |
+| Hiding notifications of protected apps | Different | Banners at the top of the screen are in the image as they are. The sure way is that the owner turns off previews for those apps in the iOS settings |
+| Recent activity log | Possible | Gateway |
+| Stopping at once on the device | Different | See [Stopping at once](#stopping-at-once-on-the-device) |
+| Black screen | Impossible | See [Covering the screen](#covering-the-screen) |
+| Keeping the screen on while controlling | Different | Set Auto-Lock to Never. Whether control delays Auto-Lock is not confirmed |
+| Unlocking, confirming payments | Impossible | Neither method does it for you. A person does it |
+| Working with just the phone, without a computer | Not confirmed | See [Stage 2](#stage-2-moving-into-an-iphone-app) |
 
-## 특히 확인한 것
+## Points checked in detail
 
-### 알림
+### Notifications
 
-iOS에는 다른 앱의 알림을 읽거나 답장하는 앱용 공개 API가 없다. 안드로이드의 알림 접근 권한에 해당하는 것이 없어서 DroidPod 방식은 옮길 수 없다. 남는 길은 세 가지다.
+iOS has no public API that lets an app read or reply to notifications of other apps. Nothing corresponds to Android's notification access permission, so DroidPod's method cannot be carried over. Three ways remain.
 
-| 방법 | 읽기 | 버튼 누르기 | 답장 | 한계 |
+| Method | Reading | Pressing buttons | Replying | Limits |
 | --- | --- | --- | --- | --- |
-| 알림 센터 화면을 연다(A, B) | 미확인 | 미확인 | 미확인 | 화면 위를 쓸어내려 알림 센터를 열 수 있는지부터 확인해야 한다. 된다고 해도 잠금이 풀려 있어야 하고 화면을 차지한다. 미리보기를 끈 알림과 이미 지운 알림은 못 읽는다. 답장은 알림을 길게 눌러 나오는 입력칸에 쓴다 |
-| 블루투스 ANCS(A, B와 무관) | 가능 | 다른 방식 | 불가능 | PC가 아이폰과 블루투스로 페어링하고 가까이 있어야 한다. 실시간으로 제목과 본문을 받는다. 버튼은 긍정과 부정 두 가지뿐이고 글자를 보낼 수 없다. Apple은 서비스가 항상 있다고 보장하지 않는다 |
-| 단축어의 알림 자동화(A, B와 무관) | 미확인 | 불가능 | 불가능 | 고른 앱의 알림이 오면 단축어가 돌고, URL 요청 동작으로 PC에 보내는 방법이다. DDI가 필요 없다 |
+| Open the Notification Center screen (A, B) | Not confirmed | Not confirmed | Not confirmed | First check whether Notification Center can be opened by swiping down from the top. Even then the iPhone has to be unlocked and the screen is in use. Notifications without previews and ones already cleared cannot be read. Replies are written into the field that appears after a long press on the notification |
+| Bluetooth ANCS (independent of A and B) | Possible | Different | Impossible | The computer has to be paired with the iPhone over Bluetooth and be near it. It receives titles and texts in real time. There are only two buttons, positive and negative, and no text can be sent. Apple does not guarantee that the service is always there |
+| Notification automation in Shortcuts (independent of A and B) | Not confirmed | Impossible | Impossible | A shortcut runs when a chosen app gets a notification and sends it to the computer with a URL request action. It does not need the DDI |
 
-ANCS는 Apple이 공개한 [규격](https://developer.apple.com/library/archive/documentation/CoreBluetooth/Reference/AppleNotificationCenterServiceSpecification/Specification/Specification.html)이다. 오래된 문서라 iOS 27에서 그대로인지와 세 OS의 블루투스에서 되는지는 확인하지 못했다.
+ANCS is a [specification](https://developer.apple.com/library/archive/documentation/CoreBluetooth/Reference/AppleNotificationCenterServiceSpecification/Specification/Specification.html) published by Apple. The document is old, and we could not confirm whether it still holds on iOS 27 or whether it works with Bluetooth on all three operating systems.
 
-단축어 자동화는 후보일 뿐 시험하지 않았다. [Apple](https://support.apple.com/en-us/149045)이 iOS 27의 새 자동화로 소개했고, 제목과 내용을 거르고 단축어에 넘긴다는 것은 [보도](https://appdook.com/news/ios-27-shortcuts-new-actions)로만 확인했다. 앱마다 설정해야 하는지, 확인 없이 도는지는 미확인이다. 일부 알림에서 실행되지 않는다는 [개발자 포럼 글](https://developer.apple.com/forums/thread/852334)도 있지만 원문은 열어 보지 못했다.
+The Shortcuts automation is only a candidate and was not tested. [Apple](https://support.apple.com/en-us/149045) introduced it as a new automation in iOS 27. That it filters titles and contents and passes them to the shortcut is known only from a [report](https://appdook.com/news/ios-27-shortcuts-new-actions). Whether it has to be set up for each app and whether it runs without asking is not confirmed. There is also a [developer forum post](https://developer.apple.com/forums/thread/852334) saying that it does not run for some notifications, but we could not open the original.
 
-**권장:** 알림 센터를 열 수 있으면 먼저 그 화면으로 읽기와 답장을 만들고, 놓치지 않는 실시간 알림이 꼭 필요하면 ANCS를 더한다. 답장은 어느 쪽이든 화면을 쓰므로 DroidPod처럼 화면 점유 없이 보낼 수 없다.
+**Recommendation:** if Notification Center can be opened, build reading and replying on that screen first. Add ANCS if real-time notifications without gaps are really needed. Replies use the screen either way, so they cannot be sent without taking over the screen as in DroidPod.
 
-### Siri에서 부르기
+### Calling from Siri
 
-iOS 27.3의 `@AppIntent(.tool)`을 쓰면 Siri가 orchardhand 앱의 기능을 부를 수 있다고 한다. 미확인이다. 방향은 Siri에서 우리 쪽이며, Siri로 다른 앱의 화면을 조작하는 방법은 아니다. 반대로 PC에서 Siri 앱을 열어 글로 묻고 답을 화면으로 읽는 것은 실기기에서 한 번 됐다. "즉시 중단"을 말로 부르는 데 쓸 수 있다.
+With `@AppIntent(.tool)` in iOS 27.3, Siri is said to be able to call features of an orchardhand app. This is not confirmed. The direction is from Siri to us, and it is not a way to control the screens of other apps through Siri. The other way round, opening the Siri app from the computer, asking in writing and reading the answer on screen, worked once on a real iPhone. It could be used to call "stop now" by voice.
 
-### 화면 가림
+### Covering the screen
 
-iOS 앱은 다른 앱 위에 화면을 덮을 수 없다. 그래서 DroidPod의 검은 화면은 A와 B 모두 불가능하다.
+An iOS app cannot cover other apps. So DroidPod's black screen is impossible with both A and B.
 
-- 화면을 잠그면 가려지지만, 잠긴 동안 다른 앱을 조작할 수 없다.
-- 밝기를 최저로 낮추면 덜 보일 뿐 가려지지 않는다.
-- 색상 필터나 확대 기능의 어둡게 하기로 거의 검게 만들 수 있는지는 미확인이다.
+- Locking the screen covers it, but other apps cannot be controlled while it is locked.
+- Setting the brightness to the lowest only makes it harder to see and does not cover it.
+- Whether color filters or the dimming in Zoom can make it almost black is not confirmed.
 
-### 기기에서 즉시 중단
+### Stopping at once on the device
 
-DroidPod의 볼륨 키 두 번 누르기는 옮길 수 없다. iOS 앱은 뒤에 있을 때 볼륨 키를 받을 수 없다.
+Pressing a volume key twice, as in DroidPod, cannot be carried over. An iOS app in the background cannot receive the volume keys.
 
-| 방법 | A | B | 비고 |
+| Method | A | B | Notes |
 | --- | --- | --- | --- |
-| 아이폰에서 Tailscale을 끈다 | 가능 | 가능 | 무선 연결만 끊는다. 케이블이나 같은 Wi-Fi 연결은 남을 수 있다 |
-| 앱 전환 화면에서 러너를 닫는다 | 해당 없음 | 가능 | 앱을 강제 종료한다. A에는 닫을 앱이 없다 |
-| 동작 버튼이나 뒷면 탭에 단축어를 건다 | 다른 방식 | 다른 방식 | 단축어가 게이트웨이의 Pause 주소를 부른다. 게이트웨이까지 네트워크가 돼야 한다. 가장 DroidPod에 가깝다 |
-| 재시동한다 | 가능 | 가능 | DDI가 사라져 둘 다 멈춘다. 확실하지만 느리다 |
+| Turn off Tailscale on the iPhone | Possible | Possible | Only ends the wireless connection. A cable or the same Wi-Fi may still be connected |
+| Close the runner in the app switcher | Does not apply | Possible | Force-quits the app. A has no app to close |
+| Put a shortcut on the Action button or Back Tap | Different | Different | The shortcut calls the gateway's Pause address. The network has to reach the gateway. This is closest to DroidPod |
+| Restart | Possible | Possible | The DDI is gone and both stop. Sure but slow |
 
-**권장:** 단축어로 Pause를 부르고, 안 될 때를 위해 Tailscale 끄기를 함께 안내한다. 이미 보낸 입력은 DroidPod처럼 되돌릴 수 없다.
+**Recommendation:** call Pause with a shortcut, and also explain turning off Tailscale for when that does not work. As in DroidPod, input that was already sent cannot be taken back.
 
-### Funnel을 어디서 열지
+### Where to open Funnel
 
-[Tailscale 문서](https://tailscale.com/kb/1223/funnel)에 따르면 Funnel은 Tailscale CLI를 실행할 수 있는 플랫폼에서만 된다. 아이폰의 Tailscale 앱에는 CLI가 없으므로 앱으로는 열 수 없다.
+According to the [Tailscale documentation](https://tailscale.com/kb/1223/funnel), Funnel works only on platforms that can run the Tailscale CLI. The Tailscale app on the iPhone has no CLI, so it cannot open Funnel.
 
-- **1단계(PC):** PC의 게이트웨이 앞에서 Funnel을 연다. 세 OS 모두 CLI가 있다. macOS는 설치한 Tailscale 종류에 따라 제한이 다르니 실제로 확인해야 한다. 포트는 443, 8443, 10000만 된다.
-- **2단계(아이폰):** DroidPod처럼 Tailscale을 프로그램 안에 넣는다. [libtailscale](https://github.com/tailscale/libtailscale)에 Funnel을 켜는 함수가 있다. iOS 앱 안에서 되는지는 미확인이다.
+- **Stage 1 (computer):** open Funnel in front of the gateway on the computer. All three operating systems have the CLI. On macOS the limits depend on which Tailscale is installed, so this has to be checked in practice. Only ports 443, 8443 and 10000 work.
+- **Stage 2 (iPhone):** put Tailscale inside the program, as DroidPod does. [libtailscale](https://github.com/tailscale/libtailscale) has a function that turns on Funnel. Whether it works inside an iOS app is not confirmed.
 
-**러너(B)의 포트나 A의 터널은 절대 Funnel로 직접 열면 안 된다.** 러너에는 인증이 없다. 밖에 여는 것은 OAuth가 있는 게이트웨이뿐이다.
+**Never open the port of the runner (B) or the tunnel of A directly through Funnel.** The runner has no authentication. Only a gateway with OAuth may be open to the outside.
 
-## 2단계: 아이폰 앱으로 옮기기
+## Stage 2: moving into an iPhone app
 
-DroidPod의 장점인 "PC 없이 폰 하나로"에는 아직 확인하지 못한 문제가 있다.
+DroidPod's advantage, "just the phone, without a computer", still has open problems here.
 
-- 아이폰 앱이 자기 자신의 개발자 서비스에 접속하려면 지금 알려진 방법은 LocalDevVPN 같은 로컬 VPN이다. iOS는 [VPN을 한 번에 하나만](https://tailscale.com/kb/1105/other-vpns) 켤 수 있어 **Tailscale 앱과 동시에 쓸 수 없다.** Tailscale을 앱 안에 넣어야 풀린다.
-- 일반 앱은 뒤로 가면 곧 멈춘다. B의 러너는 뒤에서도 계속 돈다는 공개 사례([iCTRL](https://github.com/OpenMinis/iCTRL))가 있어, 2단계에서는 B가 더 유리할 수 있다.
-- 무료 Apple ID는 앱을 세 개까지만 설치할 수 있고 7일마다 갱신해야 한다.
+- For an iPhone app to reach the developer services of its own device, the only known way now is a local VPN such as LocalDevVPN. iOS can have [only one VPN on at a time](https://tailscale.com/kb/1105/other-vpns), so **it cannot be used together with the Tailscale app.** Putting Tailscale inside the app would solve this.
+- Ordinary apps are suspended soon after going to the background. There is a public example ([iCTRL](https://github.com/OpenMinis/iCTRL)) of B's runner continuing in the background, so B may have the advantage in stage 2.
+- A free Apple ID can install only three apps, which have to be renewed every 7 days.
 
-## 지금 구조가 막지 않게 한 것
+## What the current structure leaves open
 
 ```
-에이전트 ─ MCP + OAuth ─ 게이트웨이(인증, 권한, 앱 차단, Pause, 기록) ─ Phone ─┬─ A 네이티브
-          (아직 없음)     (아직 없음)                                      └─ B 러너
+Agent ─ MCP + OAuth ─ Gateway (login, permissions, app blocking, Pause, log) ─ Phone ─┬─ A native
+        (not yet)     (not yet)                                                      └─ B runner
 ```
 
-- `src/phone.rs`의 `Phone`이 유일한 경계다. 두 방식이 같은 동작을 제공하므로 게이트웨이는 어느 쪽인지 몰라도 된다.
-- 좌표는 화면 비율(0~1)이다. DroidPod처럼 이미지 좌표를 받는 일은 게이트웨이에서 바꾸면 된다.
-- 못 하는 동작은 `Unsupported`로 답한다. 한 방식에 없는 기능만 다른 방식으로 보내는 혼합 구성도 할 수 있다.
-- 인증이 없는 러너는 아이폰 안이나 Tailscale 주소에서만 듣는다.
+- `Phone` in `src/phone.rs` is the only boundary. Both methods offer the same actions, so the gateway does not need to know which one it is.
+- Coordinates are fractions of the screen (0 to 1). Taking image coordinates as DroidPod does can be converted in the gateway.
+- Actions that are not possible answer `Unsupported`. A mix is possible too, where only features missing from one method go to the other.
+- The runner, which has no authentication, listens only inside the iPhone or on the Tailscale address.

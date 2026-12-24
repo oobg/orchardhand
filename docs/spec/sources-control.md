@@ -8,7 +8,7 @@
 |---|---|
 | `oobg/cleanroom-spec` 브랜치의 `docs/spec/device-control.md` | 기능과 받아들이는 기준 |
 | [실기기 관찰 기록](../observations.md) | 앞에 있는 앱 표시, 두벌식 키 순서, Control-공백, 빠진 공백, 연결이 멈췄다 이어지는 시간 |
-| 관찰 기록의 [재시동](../observations.md#재시동) 절 | 이미지 서비스 연결은 한 번에 하나, 남은 서명, 잠금 거절, 71초 |
+| 관찰 기록의 [재시동](../observations.md#restart) 절 | 이미지 서비스 연결은 한 번에 하나, 남은 서명, 잠금 거절, 71초 |
 | 커밋 84289b0의 `src/`, `tests/`, `runner/` | Tailscale 접속, 화면 스트림, 클립보드, `100.64.0.0/10`을 통신사도 쓴다는 점 |
 | [idevice](https://github.com/jkcoxson/idevice) 49e95846 | 터치 보고서, 가상 키보드 만들기와 떼기, 앱 목록과 열기, 캡처, 실행 중인 프로세스 요청, lockdown 값 읽기, 이미지 확인과 올리기, 이미지 서비스의 오류를 바꾸는 방법(`lib.rs`), 개발자 모드 메뉴 보이기(`amfi.rs`), 화면 스트림이 있어야 입력이 들어간다는 설명, `tools/src/hid.rs`의 영문 키 코드와 끌기 간격 |
 | jktcp 0.1.8 | 서비스 연결은 재전송 5번 뒤 끊기고 터널은 남는다는 점 |
@@ -38,7 +38,7 @@ idevice의 주석에는 다른 도구의 이름과 동작을 언급한 곳이 �
 | 재시동 뒤 이미지 자동 복구, 잠금은 풀린 상태 | 한 번 해서 성공함. 이미지 찾기부터 올리기까지 23초(서명 받기 2.3초, 올리기 17.6초). 서비스가 뜬 것을 확인하기까지 전체 27.6초 |
 | 계산기에서 65ms씩 누르기 16번 | 모두 한 번씩 들어감 |
 | 저장된 서명이 없는 폰에 서명을 요청 | `NotFound`가 아니라 `InternalError`와 `Failed to find a cached manifest`로 답함 |
-| 개발자 모드를 끈 채 재시동한 뒤 이미지 올리기 | iOS가 `Developer mode is not enabled.`로 거절함. [관찰 기록](../observations.md#개발자-모드를-끄고-재시동)에 순서가 있음 |
+| 개발자 모드를 끈 채 재시동한 뒤 이미지 올리기 | iOS가 `Developer mode is not enabled.`로 거절함. [관찰 기록](../observations.md#restart-with-developer-mode-off)에 순서가 있음 |
 | `com.apple.amfi.lockdown`에 개발자 모드 메뉴를 보이게 요청 | Tailscale로 한 번 보냈고 성공으로 답함. 개발자 모드는 꺼진 그대로였음. 메뉴가 나타났는지는 아직 확인하지 못함 |
 
 **제어 센터를 알려 주는 값은 찾지 못했습니다.** 그래서 화면 읽기가 덮은 화면이 없다고 말하거나, 부르는 쪽이 60초 안에 찍은 가장 새 캡처를 보고 밝힐 때만 입력을 보냅니다.

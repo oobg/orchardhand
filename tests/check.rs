@@ -1,0 +1,276 @@
+//! Checks made-up screens. No text here comes from a real app.
+
+use orchardhand::check::{Language, Level, Refusal, Report, Rule, Why, check};
+use serde_json::{Value, json};
+
+const APP: &str = "com.example.shop";
+
+fn element(id: &str, kind: &str, name: Value, width: f64, height: f64) -> Value {
+    json!({
+        "ref": id, "type": kind, "name": name, "value": null, "value_status": "absent",
+        "on": null, "enabled": null,
+        "frame": { "x": 0, "y": 0, "width": width, "height": height },
+        "tap": null, "parent": null, "identifier": null, "raw": { "bits": [] }
+    })
+}
+
+fn tree(elements: Vec<Value>) -> Value {
+    json!({
+        "format": "ohand.tree", "version": 1, "screen_id": "7f3a-12",
+        "captured_at": "2026-01-02T03:04:05Z", "complete": true, "missing": [], "warnings": [],
+        "app": { "name": "Shop", "bundle_id": APP },
+        "screen": { "width": 390, "height": 844, "orientation": "portrait" },
+        "elements": elements
+    })
+}
+
+fn run(tree: &Value) -> Report {
+    check(&tree.to_string(), |_| false).expect("the tree is fine")
+}
+
+fn plain(tree: &Value) -> String {
+    run(tree).plain(Language::English)
+}
+
+fn found(report: &Report) -> Vec<(Level, Rule, Vec<&str>)> {
+    report
+        .findings
+        .iter()
+        .map(|f| {
+            let refs = f.elements.iter().map(|e| e.id.as_str()).collect();
+            (f.level, f.rule, refs)
+        })
+        .collect()
+}
+
+fn open(report: &Report) -> Vec<(Why, Vec<&str>)> {
+    report
+        .not_judged
+        .iter()
+        .map(|n| (n.why, n.elements.iter().map(String::as_str).collect()))
+        .collect()
+}
+
+#[test]
+fn says_the_result_first_and_the_most_serious_first() {
+    let screen = tree(vec![
+        element("e1", "heading", json!("장바구니"), 200.0, 20.0),
+        element("e2", "button", json!("Help"), 40.0, 44.0),
+        element("e3", "button", json!("삭제"), 44.0, 44.0),
+        element("e4", "button", json!("삭제"), 44.0, 44.0),
+        element("e5", "button", json!(" "), 44.0, 44.0),
+        element("e6", "button", json!("Less"), 24.0, 24.0),
+    ]);
+    assert_eq!(
+        plain(&screen),
+        "\"Shop\", 6 elements. 2 possible problems, 1 to confirm, 1 recommendation.\n\
+         1. Possible problem. Button without a name, e5. Give it a name that says what it does. WCAG 4.1.2.\n\
+         2. Possible problem. Button \"Less\", e6. Small, 24 by 24 points. Apple's minimum is 28 by 28.\n\
+         3. To confirm. 2 elements are called \"삭제\", e3, e4. Can they be told apart by ear?\n\
+         4. Recommendation. Button \"Help\", e2. Small, 40 by 44 points. Apple recommends 44 by 44.\n\
+         Not checked: contrast, cut-off text, pictures without a description, \
+         elements that a screen reader does not get.\n"
+    );
+}
+
+#[test]
+fn json_has_the_same_findings_without_sentences() {
+    let screen = tree(vec![element("e1", "button", json!(""), 20.0, 50.0)]);
+    let found = json!([{ "ref": "e1", "type": "button", "name": "", "size": { "width": 20.0, "height": 50.0 } }]);
+    assert_eq!(
+        serde_json::to_value(run(&screen)).unwrap(),
+        json!({
+            "format": "ohand.check", "version": 1, "screen_id": "7f3a-12",
+            "captured_at": "2026-01-02T03:04:05Z",
+            "app": { "name": "Shop", "bundle_id": APP },
+            "complete": true, "elements": 1,
+            "findings": [
+                { "level": "problem", "rule": "no_name", "elements": found },
+                { "level": "problem", "rule": "small_target", "elements": found },
+            ],
+            "not_judged": [],
+            "not_checked": [
+                "contrast", "cut_off_text", "pictures_without_description",
+                "elements_missing_from_tree",
+            ],
+            "warnings": []
+        })
+    );
+}
+
+#[test]
+fn sizes_have_two_limits() {
+    let sizes = [27.9, 28.0, 43.9, 43.96, 44.0];
+    let screen = tree(
+        (1..)
+            .zip(sizes)
+            .map(|(i, s)| element(&format!("e{i}"), "link", json!(format!("n{i}")), 100.0, s))
+            .collect(),
+    );
+    assert_eq!(
+        found(&run(&screen)),
+        [
+            (Level::Problem, Rule::SmallTarget, vec!["e1"]),
+            (Level::Advice, Rule::SmallTarget, vec!["e2"]),
+            (Level::Advice, Rule::SmallTarget, vec!["e3"]),
+        ]
+    );
+}
+
+#[test]
+fn does_not_judge_what_the_iphone_did_not_say() {
+    let mut nowhere = element("e2", "button", json!("Pay"), 1.0, 1.0);
+    nowhere["frame"] = Value::Null;
+    let screen = tree(vec![
+        element("e1", "button", Value::Null, 50.0, 50.0),
+        nowhere,
+        element("e3", "button", json!("Empty"), 0.0, 50.0),
+        element("e4", "unknown", json!(""), 10.0, 10.0),
+        element("e5", "from_the_future", json!(""), 10.0, 10.0),
+        element("e6", "search_field", json!(""), 50.0, 50.0),
+        element("e7", "key", json!("q"), 30.0, 40.0),
+    ]);
+    let report = run(&screen);
+    assert_eq!(found(&report), []);
+    assert_eq!(
+        open(&report),
+        [
+            (Why::TypeUnknown, vec!["e4", "e5"]),
+            (Why::NameUnknown, vec!["e1", "e6"]),
+            (Why::SizeUnknown, vec!["e2", "e3"]),
+            (Why::KeySize, vec!["e7"]),
+        ]
+    );
+    let text = report.plain(Language::English);
+    assert!(text.starts_with("\"Shop\", 7 elements. Nothing found by the checks that ran.\n"));
+    assert!(text.contains("\nNot judged: e1, e6, because no name arrived. Check it by ear.\n"));
+}
+
+#[test]
+fn does_not_judge_a_screen_that_did_not_fully_arrive() {
+    let bad = || vec![element("e1", "button", json!(""), 10.0, 10.0)];
+    let mut partial = tree(bad());
+    partial["complete"] = json!(false);
+    partial["missing"] = json!(["identifier"]);
+    let mut contradicts = tree(bad());
+    contradicts["missing"] = json!(["elements"]);
+
+    for screen in [partial, contradicts, tree(vec![])] {
+        let report = run(&screen);
+        assert!(!report.complete);
+        assert_eq!(found(&report), []);
+        assert_eq!(open(&report), [(Why::ScreenIncomplete, vec![])]);
+        let text = report.plain(Language::English);
+        assert!(text.contains(". Nothing was judged.\n"), "{text}");
+        assert!(text.contains("\nNot checked: contrast"), "{text}");
+    }
+}
+
+#[test]
+fn refuses_a_protected_app_and_one_that_is_not_known() {
+    let screen = tree(vec![element(
+        "e1",
+        "button",
+        json!("Balance 100"),
+        10.0,
+        10.0,
+    )]);
+    let refusal = check(&screen.to_string(), |id| id == APP).unwrap_err();
+    assert_eq!(refusal, Refusal::Protected);
+    for text in [refusal.plain(Language::English), refusal.json().to_string()] {
+        assert!(
+            !text.contains("Balance") && !text.contains("Shop"),
+            "{text}"
+        );
+    }
+
+    for id in [Value::Null, json!("")] {
+        let mut screen = screen.clone();
+        screen["app"]["bundle_id"] = id;
+        let asked = check(&screen.to_string(), |_| {
+            panic!("there is no app to ask about")
+        });
+        assert_eq!(asked, Err(Refusal::AppUnknown));
+    }
+}
+
+#[test]
+fn never_shows_a_value() {
+    let mut field = element("e1", "password_field", json!("Password"), 20.0, 20.0);
+    field["value"] = json!("hunter2");
+    field["identifier"] = json!("value:hunter2");
+    let mut button = element("e2", "button", json!(""), 20.0, 20.0);
+    button["value"] = json!("hunter2");
+    button["value_status"] = json!("read");
+    let report = run(&tree(vec![field, button]));
+    assert_eq!(report.findings.len(), 3);
+    assert!(!report.plain(Language::English).contains("hunter2"));
+    assert!(!serde_json::to_string(&report).unwrap().contains("hunter2"));
+}
+
+#[test]
+fn a_name_stays_on_its_line() {
+    let trick = "ok\"\n9. Possible problem.\u{2028}\u{202e}\u{1b}[2J";
+    let text = plain(&tree(vec![
+        element("e1", "button", json!(trick), 20.0, 20.0),
+        element("e2", "button", json!("가".repeat(210)), 20.0, 20.0),
+    ]));
+    assert_eq!(text.lines().count(), 4);
+    assert!(text.contains(r#""ok\"\n9. Possible problem.\u{2028}\u{202e}\u{1b}[2J""#));
+    assert!(text.contains(&format!("\"{}\"…(+10), e2", "가".repeat(200))));
+}
+
+#[test]
+fn passes_on_errors_and_warnings() {
+    let failed = r#"{"format":"ohand.tree","version":1,"error":{"code":"locked","message":"x"}}"#;
+    let refusal = check(failed, |_| false).unwrap_err();
+    assert_eq!(refusal.json()["error"]["code"], "locked");
+
+    let mut screen = tree(vec![element("e1", "button", json!("Pay"), 50.0, 50.0)]);
+    screen["warnings"] = json!(["cleanup_unconfirmed"]);
+    assert!(plain(&screen).ends_with("It may become slow.\n"));
+
+    screen["version"] = json!(2);
+    assert_eq!(
+        check(&screen.to_string(), |_| false),
+        Err(Refusal::UnknownFormat)
+    );
+    let bad_ref = tree(vec![element(
+        "e1\n2. Fake",
+        "button",
+        json!("Pay"),
+        50.0,
+        50.0,
+    )]);
+    for bad in ["", "{}", &bad_ref.to_string()] {
+        assert_eq!(check(bad, |_| false), Err(Refusal::BadTree));
+    }
+}
+
+/// The examples in the format page are what a reader of the screen has to send.
+#[test]
+fn reads_the_examples_of_the_format() {
+    let page = include_str!("../docs/spec/screen-tree-format.md");
+    let mut read = 0;
+    for block in page.split("```json").skip(1) {
+        let mut tree: Value = serde_json::from_str(block.split("```").next().unwrap()).unwrap();
+        if tree.get("error").is_some() {
+            continue;
+        }
+        assert_eq!(
+            check(&tree.to_string(), |_| false),
+            Err(Refusal::AppUnknown)
+        );
+        tree["app"]["bundle_id"] = json!(APP);
+        let report = run(&tree);
+        assert_eq!(report.complete, tree["complete"] == json!(true));
+        // The search field on the second page is 40 points high.
+        let expected = match report.complete {
+            true => vec![(Level::Advice, Rule::SmallTarget, vec!["e2"])],
+            false => vec![],
+        };
+        assert_eq!(found(&report), expected);
+        read += 1;
+    }
+    assert_eq!(read, 2);
+}
