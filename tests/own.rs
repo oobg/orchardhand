@@ -318,6 +318,18 @@ async fn a_name_like_next_needs_a_person_when_the_screen_says_something_risky() 
         let answer = on.run(&steps, &[], None).await;
         (answer.outcome, on.phone.taps())
     };
+    // None of them is in a step.
+    let around = [
+        "Cancel your order?",
+        "주문을 확정할까요?",
+        "Your card will be charged",
+        "削除しますか",
+    ];
+    for text in around {
+        let things = [(text, TEXT), ("다음", BUTTON)];
+        let there = next("--type button --name 다음", &things).await;
+        assert_eq!(there, (Ending::NotSent, 0), "{text}");
+    }
     let ((), (), social, payment) = tokio::join!(
         risky,
         harmless,

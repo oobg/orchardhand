@@ -33,7 +33,7 @@ use crate::{
     control::tree::names_a_secret,
     elements::{self, Kind, Named, written},
     phone::{Error, Result},
-    risk::{Asks, asks, is_foreign, is_risky, is_vague},
+    risk::{Asks, asks, is_risky, is_vague},
     serve::state::is_bundle_id,
 };
 
@@ -289,8 +289,7 @@ impl Own {
             Step::See { thing } => Some(&thing.name),
             _ => None,
         });
-        let is_near = |name: &String| is_risky(name) || is_foreign(name);
-        step.always_asks() || step.asks_near_risk() && sees.any(is_near)
+        step.always_asks() || step.asks_near_risk() && sees.any(|name| is_risky(name))
     }
 
     fn asks(&self) -> bool {
