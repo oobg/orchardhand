@@ -4,13 +4,10 @@
 use std::process::Command;
 
 fn refuses(args: &[&str]) -> String {
-    refuses_exactly(&[&["--fake"], args].concat())
-}
-
-fn refuses_exactly(args: &[&str]) -> String {
     let state = std::env::temp_dir().join(format!("ohand-serve-{}", uuid::Uuid::new_v4()));
     let output = Command::new(env!("CARGO_BIN_EXE_ohand"))
         .env("OHAND_STATE_DIR", state)
+        .env_remove("OHAND_HOST")
         .arg("serve")
         .args(args)
         .output()
@@ -23,7 +20,7 @@ fn refuses_exactly(args: &[&str]) -> String {
 #[test]
 fn does_not_start_on_other_networks() {
     for address in ["0.0.0.0", "::", "127.0.0.1", "::1", "192.168.0.2"] {
-        let reason = refuses(&["--address", address]);
+        let reason = refuses(&["--fake", "--address", address]);
         assert!(reason.contains("Tailscale addresses"), "{reason}");
     }
 }
@@ -37,22 +34,29 @@ fn says_why_it_does_not_start_without_tailscale() {
         assert!(std::env::var_os("CI").is_none());
         return;
     }
-    let reason = refuses(&[]);
+    let reason = refuses(&["--fake"]);
     assert!(reason.contains("Tailscale is not connected"), "{reason}");
+}
+
+/// The cable and the runner cannot keep a connection open or say what is in front.
+#[test]
+fn needs_an_iphone_on_the_tailnet() {
+    for args in [&[][..], &["--runner", "http://127.0.0.1:9"]] {
+        let reason = refuses(args);
+        assert!(reason.contains("--host"), "{reason}");
+    }
 }
 
 #[test]
 fn a_real_iphone_is_not_served_over_http_without_asking() {
-    let cable: &[&str] = &[];
-    let network = &["--host", "127.0.0.1", "--pairing-file", "missing.plist"];
-    for args in [cable, network] {
-        let reason = refuses_exactly(args);
-        for part in ["tailscale cert", "public logs", "--insecure-http"] {
-            assert!(reason.contains(part), "{reason}");
-        }
+    let phone = ["--host", "127.0.0.1", "--pairing-file", "missing.plist"];
+    let reason = refuses(&phone);
+    for part in ["tailscale cert", "public logs", "--insecure-http"] {
+        assert!(reason.contains(part), "{reason}");
     }
     // Asking for it goes on to the next check.
-    let reason = refuses_exactly(&["--insecure-http", "--address", "127.0.0.1"]);
+    let insecure = ["--insecure-http", "--address", "127.0.0.1"];
+    let reason = refuses(&[&phone[..], &insecure].concat());
     assert!(reason.contains("warning: this is plain HTTP"), "{reason}");
     assert!(reason.contains("Tailscale addresses"), "{reason}");
 }

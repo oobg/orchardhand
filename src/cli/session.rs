@@ -61,6 +61,8 @@ pub struct Session {
     fresh: Duration,
     /// Whether there has been a connection.
     was_up: bool,
+    /// How often the owner had paused at the last request.
+    pauses: Option<u64>,
 }
 
 /// Whether an input ended because of [`Control::stop`].
@@ -110,6 +112,7 @@ impl Session {
             seen: None,
             fresh,
             was_up: false,
+            pauses: None,
         }
     }
 
@@ -151,6 +154,25 @@ impl Session {
     /// When this is dropped halfway, the control module stops the input and lets
     /// go of whatever is held down.
     pub async fn handle(&mut self, request: &Request, say: Say<'_>) -> Answer {
+        let asked = self.rules.pauses();
+        self.handle_asked(request, asked, say).await
+    }
+
+    /// Like [`Session::handle`], for a request that has waited. `asked` is what
+    /// [`Rules::pauses`] said when it came.
+    pub(super) async fn handle_asked(
+        &mut self,
+        request: &Request,
+        asked: Option<u64>,
+        say: Say<'_>,
+    ) -> Answer {
+        self.rules.asked_at(asked);
+        let pauses = self.rules.pauses();
+        if self.pauses != pauses {
+            // The owner may have used the iPhone meanwhile.
+            self.seen = None;
+            self.pauses = pauses;
+        }
         let mut timer = Timer::default();
         let start = tokio::time::Instant::now();
         self.calls.clear();

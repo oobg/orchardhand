@@ -17,7 +17,7 @@ New here? Read the pages under Start in order.
 5. [Connect through a local proxy](guides/proxy.md), when Tailscale runs without root
 6. [Accessibility check](check.md) of one screen, not a command yet
 7. [Login and access control](access.md): connect an AI agent to the MCP server, pause it and protect apps
-8. [MCP server and install scripts](serve.md) (Korean, partly English)
+8. [MCP server and install scripts](serve.md)
 
 ## Reference
 
@@ -60,7 +60,7 @@ Research and rules:
 
 | Planned | Issue |
 | --- | --- |
-| Use a real iPhone through the MCP server, with batches and code mode | [#18](https://github.com/oobg/orchardhand/issues/18), [#19](https://github.com/oobg/orchardhand/issues/19) |
+| Batches and code mode in the MCP server | [#19](https://github.com/oobg/orchardhand/issues/19) |
 | Take control back from an agent | [#26](https://github.com/oobg/orchardhand/issues/26) |
 | Watch the iPhone in a browser | [#27](https://github.com/oobg/orchardhand/issues/27) |
 | Aliases and presets | [#35](https://github.com/oobg/orchardhand/issues/35) |

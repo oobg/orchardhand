@@ -369,3 +369,41 @@ async fn a_saved_proxy_is_always_used() {
     }
     run(&folder, &["stop"]).await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_waited_during_a_pause_is_dropped() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let _keeping = keep(&folder, &phone, LONG).await;
+    let picture = folder.0.join("now.png");
+    let screen = ["screen", "--image", picture.to_str().unwrap()];
+    run(&folder, &screen).await;
+    let mut held = ohand(&folder)
+        .args(["tap", "0.5", "0.5", "--hold", "8"])
+        .spawn()
+        .unwrap();
+    while !phone.is_held() {
+        sleep(Duration::from_millis(10)).await;
+    }
+    // This one waits for its turn.
+    let waiting = ohand(&folder)
+        .args(["home", "--json"])
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    sleep(Duration::from_millis(700)).await;
+    for command in ["pause", "resume"] {
+        assert!(run(&folder, &[command]).await.status.success());
+    }
+    assert!(!held.wait().unwrap().success(), "the tap went on");
+    let waited = spawn_blocking(|| waiting.wait_with_output().unwrap()).await;
+    let waited = waited.unwrap();
+    assert_eq!(waited.status.code(), Some(3), "{}", text(&waited.stdout));
+    assert!(text(&waited.stdout).contains("paused"));
+    assert!(phone.at().buttons.is_empty(), "it went home");
+    // What was seen before the pause does not count, and new requests work.
+    let tap = run(&folder, &["tap", "0.5", "0.5"]).await;
+    assert_eq!(tap.status.code(), Some(3), "{}", text(&tap.stdout));
+    assert!(run(&folder, &screen).await.status.success());
+    let tap = run(&folder, &["tap", "0.5", "0.5"]).await;
+    assert!(tap.status.success(), "{}", text(&tap.stdout));
+}

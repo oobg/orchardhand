@@ -223,7 +223,9 @@ impl Folder {
 
     pub fn rules(&self, paused: bool) {
         let mut state = orchardhand::serve::state::State::default();
-        state.paused = paused;
+        if paused {
+            state.pause();
+        }
         state.protected = [BANK.to_owned()].into();
         let text = serde_json::to_vec(&state).unwrap();
         // Renamed into place, as `ohand` does it.

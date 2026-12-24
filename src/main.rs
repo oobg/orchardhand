@@ -9,6 +9,7 @@ use orchardhand::{
         self, keeper,
         saved::{self, Address, write_private},
     },
+    control::iphone::Tailscale,
     fake::Fake,
     launch,
     native::{Native, NativeAt, REMOTE_PAIRING_PORT},
@@ -216,30 +217,47 @@ async fn run(target: Target, command: Command) -> Result<()> {
             tls_key,
             insecure_http,
         } => {
-            if !fake && tls_cert.is_none() {
+            let options = || {
+                Ok(serve::Options {
+                    port,
+                    address,
+                    names: allow_host,
+                    tls: tls_cert.clone().zip(tls_key),
+                    store: Store::open_default()?,
+                })
+            };
+            if fake {
+                return serve::run(options()?, Fake::default).await;
+            }
+            let (Some(host), Some(pairing_file), None) =
+                (target.host, target.pairing_file, target.runner)
+            else {
+                return Err(Error::Invalid(
+                    "ohand serve reaches the iPhone over Tailscale only. Give --host and \
+                     --pairing-file, or --fake to try it"
+                        .into(),
+                ));
+            };
+            if tls_cert.is_none() {
                 if !insecure_http {
                     return Err(Error::Invalid(NEEDS_HTTPS.into()));
                 }
                 eprintln!("{INSECURE}");
             }
-            let options = serve::Options {
-                port,
-                address,
-                names: allow_host,
-                tls: tls_cert.zip(tls_key),
-                store: Store::open_default()?,
+            let (port, proxy) = (target.host_port, target.proxy);
+            let phone = move || {
+                println!(
+                    "Connecting to the iPhone now. If its developer image is missing, it is restored."
+                );
+                let phone = Tailscale::new(host, pairing_file).port(port);
+                match proxy {
+                    Some(proxy) => phone.proxy(proxy),
+                    None => phone,
+                }
             };
-            if fake {
-                return serve::run(options, Fake::default()).await;
-            }
+            let options = options()?;
             // The commands and the server would both send inputs to the iPhone.
-            let dir = options.store.dir().to_owned();
-            if let Some(url) = target.runner {
-                let _claim = keeper::take_over(&dir).await?;
-                return serve::run(options, RunnerAt(url)).await;
-            }
-            let phone = native_at(target)?;
-            let _claim = keeper::take_over(&dir).await?;
+            let _claim = keeper::take_over(options.store.dir()).await?;
             return serve::run(options, phone).await;
         }
         _ => {}

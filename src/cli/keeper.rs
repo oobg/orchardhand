@@ -90,10 +90,11 @@ pub async fn keep<C: Connect>(
     };
     let mut listener = Listener::open(dir)?;
     let rules = Rules::in_folder(dir.to_owned());
-    let session = Session::start(connect, Limits::default(), rules);
+    let session = Session::start(connect, Limits::default(), rules.clone());
     let keeper = Arc::new(Keeper {
         address,
         control: session.control(),
+        rules,
         session: Mutex::new(session),
         watching: AtomicUsize::new(0),
         stop: Notify::new(),
@@ -155,6 +156,7 @@ async fn told_to_end() {
 struct Keeper {
     address: Address,
     control: Control,
+    rules: Rules,
     session: Mutex<Session>,
     /// How many clients only listen. They do not keep the connection open.
     watching: AtomicUsize,
@@ -235,13 +237,15 @@ impl Keeper {
     async fn work(&self, client: Server, request: &Request) {
         let (mut from, mut to) = tokio::io::split(client);
         let (say, mut said) = tokio::sync::mpsc::unbounded_channel();
+        // Before waiting for the turn.
+        let asked = self.rules.pauses();
         let work = async {
             let mut session = self.session.lock().await;
             wire::send(&mut to, &FromKeeper::Started, &[]).await.ok()?;
             let tell = |message: &str| {
                 let _ = say.send(message.to_owned());
             };
-            let mut working = std::pin::pin!(session.handle(request, &tell));
+            let mut working = std::pin::pin!(session.handle_asked(request, asked, &tell));
             loop {
                 tokio::select! {
                     biased;

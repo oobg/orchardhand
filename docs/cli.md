@@ -134,7 +134,8 @@ output, and the result goes to standard error.
 
 The commands follow the same file as `ohand serve`.
 
-- While control is paused, every command that uses the iPhone is refused, and a running input stops.
+- While control is paused, every command that uses the iPhone is refused, and a running input stops. What was asked for
+  or seen before a pause does not count after `ohand resume`.
 - While a protected app is in front, there is no picture and no input. `home` and `open` still work, so that you can leave
   it. `open` refuses to open a protected app.
 - A locked iPhone gets no input.
