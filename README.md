@@ -38,11 +38,14 @@ ohand screen --image screen.png
 ohand tap 0.5 0.25               # fractions of the screen, from the top left
 ohand type "hello"
 
-ohand pair ~/iphone.plist        # once, over the cable
+ohand pair ~/iphone.plist        # once, on the same Wi-Fi; or --cable
 ohand --pairing-file ~/iphone.plist --host <iphone Tailscale IP> tap 0.5 0.25
 
 ohand --runner http://<iphone>:8100 screen   # visible text, through a runner
 ```
+
+`ohand pair` shows a 6-digit code. On the iPhone, open **Settings > Privacy & Security > Developer Mode >
+Remote Device Pairing**, choose `orchardhand` and type the code. After that, the iPhone can be on any network with Tailscale.
 
 ### For AI agents
 
