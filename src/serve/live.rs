@@ -15,7 +15,7 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 use super::{
     access::Caller,
-    desk::{Acted, Answer, Order},
+    desk::{Acted, Answer, Order, for_owner},
 };
 use crate::control::{App, Outcome};
 
@@ -181,7 +181,7 @@ impl Live {
             event.reason = if *taken_over {
                 Some("taken_over".into())
             } else {
-                detail.clone()
+                detail.as_deref().map(for_owner)
             };
         }
         inner.send(event);

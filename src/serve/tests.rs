@@ -2279,6 +2279,29 @@ async fn the_page_knows_what_apps_are_called() {
     window.until(|now| now["names"] == named).await;
 }
 
+#[tokio::test]
+async fn the_page_does_not_tell_the_owner_what_the_agent_should_do() {
+    let window = window().await;
+    let (id, _) = connect(&window.store, Rights::ALL, "http://100.64.0.1/mcp");
+    let caller = Caller {
+        connection: id,
+        app: "Test".into(),
+    };
+    let text = Order::Type {
+        text: "a".into(),
+        keyboard: Layout::English,
+        capture: 99,
+    };
+    let Answer::Acted(told) = window.desk.submit(caller, text).await else {
+        panic!("not an action");
+    };
+    assert!(told.detail.unwrap().contains("Take a new screenshot"));
+    let ended = |now: &Value| now["events"][1]["state"] == "not_sent";
+    let now = window.until(ended).await;
+    let said = "The agent's picture of the screen was out of date.";
+    assert_eq!(now["events"][1]["reason"], said);
+}
+
 #[test]
 fn an_iphone_that_does_not_name_its_apps_is_not_asked_all_the_time() {
     let live = Live::default();

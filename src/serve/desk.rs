@@ -357,8 +357,7 @@ impl Desk {
             Err(why) => return Err(refuse(&*self.access, &caller, &order, &why, false)),
         };
         let Some(place) = self.places.take(&caller.connection) else {
-            let why = "too many of your requests are waiting. Send one after the other";
-            return Err(order.failed(false, why));
+            return Err(order.failed(false, TOO_MANY));
         };
         let (reply, answer) = oneshot::channel();
         let job = Job {
@@ -898,9 +897,7 @@ impl Hands<'_> {
         }
         let seen = match named {
             None if front == Front::Hidden => {
-                return Err(
-                    "this iPhone does not say which app is in front, so name a new capture".into(),
-                );
+                return Err(UNNAMED.into());
             }
             None => {
                 self.check_looked(run)?;
@@ -987,7 +984,7 @@ impl Hands<'_> {
         if looked || self.access.permit(run.caller, Need::Look).is_err() {
             return Ok(());
         }
-        Err("the user had control of the iPhone. Take a new screenshot first".into())
+        Err(NOT_LOOKED.into())
     }
 
     /// Checks the picture that the agent decided on, and returns the one to name
@@ -997,7 +994,7 @@ impl Hands<'_> {
             .captures
             .get(&run.caller.connection)
             .filter(|c| c.number == number && c.takes == run.takes)
-            .ok_or("that is not your newest capture. Take a new screenshot")?;
+            .ok_or(NOT_NEWEST)?;
         if capture.front != *front {
             return Err(CHANGED.into());
         }
@@ -1021,16 +1018,12 @@ impl Hands<'_> {
         let id = match self.phone.resolve(app).await {
             Ok(id) if is_bundle_id(&id) => id,
             Ok(_) | Err(Reason::AppChoice(_)) => {
-                return Err(
-                    "no single installed app has this name. Give its bundle ID, such as \
-                            com.apple.calculator"
-                        .into(),
-                );
+                return Err(NO_SUCH_APP.into());
             }
             Err(reason) => return Err(explain(&reason)),
         };
         if self.access.is_protected(&id)? {
-            return Err("blocked: the user protects this app. Ask the user to do this".into());
+            return Err(PROTECTED_TO_OPEN.into());
         }
         run.apps.borrow_mut().push(id.clone());
         Ok(id)
@@ -1096,6 +1089,53 @@ impl Hands<'_> {
 
 const LOCKED: &str = "the iPhone is locked. Ask the user to unlock it";
 const OLD: &str = "that capture is too old or was already used. Take a new screenshot";
+const NOT_NEWEST: &str = "that is not your newest capture. Take a new screenshot";
+const NOT_LOOKED: &str = "the user had control of the iPhone. Take a new screenshot first";
+const LOOK_FIRST: &str =
+    "an earlier input may or may not have arrived. Take a new screenshot first";
+const UNNAMED: &str = "this iPhone does not say which app is in front, so name a new capture";
+const NO_SUCH_APP: &str = "no single installed app has this name. Give its bundle ID, such as \
+com.apple.calculator";
+const PROTECTED_TO_OPEN: &str = "blocked: the user protects this app. Ask the user to do this";
+const TOO_MANY: &str = "too many of your requests are waiting. Send one after the other";
+
+/// Reasons that tell the agent what to do, and what the owner reads instead.
+const FOR_OWNER: [(&str, &str); 12] = [
+    (CHANGED, "The screen had changed to another app."),
+    (OLD, "The agent's picture of the screen was too old."),
+    (
+        NOT_NEWEST,
+        "The agent's picture of the screen was out of date.",
+    ),
+    (
+        NOT_LOOKED,
+        "The agent had not looked at the screen since you gave control back.",
+    ),
+    (
+        LOOK_FIRST,
+        "The agent had not checked whether its last action arrived.",
+    ),
+    (
+        UNNAMED,
+        "The agent did not say which picture of the screen it used.",
+    ),
+    (NO_SUCH_APP, "No single installed app has this name."),
+    (PROTECTED, "You protect the app that is in front."),
+    (PROTECTED_TO_OPEN, "You protect this app."),
+    (HIDDEN, "The iPhone does not say which app is in front."),
+    (LOCKED, "The iPhone is locked."),
+    (TOO_MANY, "The agent sent too many requests at once."),
+];
+
+/// The same reason in words for the owner.
+pub fn for_owner(why: &str) -> String {
+    let said = FOR_OWNER.iter().find_map(|(agent, owner)| {
+        // Something about the finger may follow.
+        let rest = why.strip_prefix(agent)?.trim_start_matches(". ");
+        Some(format!("{owner} {rest}").trim_end().to_owned())
+    });
+    said.unwrap_or_else(|| why.to_owned())
+}
 
 fn result_name(answer: &Answer) -> &'static str {
     match answer {
@@ -1117,9 +1157,7 @@ fn explain(reason: &Reason) -> String {
         Reason::NotInFront(_) => "the app was opened, but something else is in front".into(),
         Reason::MayBeCovered | Reason::NeedsNewCapture => OLD.into(),
         Reason::AppHidden => HIDDEN.into(),
-        Reason::LookFirst => "an earlier input may or may not have arrived. Take a new \
-                              screenshot first"
-            .into(),
+        Reason::LookFirst => LOOK_FIRST.into(),
         reason => reason.to_string(),
     }
 }

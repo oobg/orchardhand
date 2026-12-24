@@ -295,7 +295,8 @@ function showMarks() {
   for (const [input, event] of latest) {
     const isSending = event.state === "queued" && input === now.working?.input;
     const hasLanded = ["sent", "unknown"].includes(event.state) && Date.now() - Date.parse(event.at) < MARK;
-    if (isOpen && (isSending || hasLanded)) wanted.set(String(input), [event.point, isSending]);
+    // Once the owner has control, a mark would look like a finger still down.
+    if (isOpen && !isTaken() && (isSending || hasLanded)) wanted.set(String(input), [event.point, isSending]);
   }
   for (const mark of [...$("marks").children]) if (!wanted.has(mark.dataset.input)) mark.remove();
   for (const [input, [point, isSending]] of wanted) {
