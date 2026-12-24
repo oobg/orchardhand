@@ -320,6 +320,9 @@ async fn a_command_gets_the_same_answer_through_the_server() {
             let without = named("Secret plan", Some(&from[1]));
             let without = session.handle(&without, &|_| {}).await;
             assert_eq!(code(&with), "screen_changed");
+            let said = crate::cli::describe(&with);
+            let next = "from the screen below, with its number in --screen.\nThe screen now: ";
+            assert!(said.contains(next), "{said}");
             assert_eq!(told(with), told(without));
         }
         for phone in [&both.server.phone, &alone] {

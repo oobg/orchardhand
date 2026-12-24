@@ -1594,6 +1594,9 @@ fn present(answer: &Answer, image: Option<&Path>, out: Out, began: Instant) -> R
 }
 
 fn next_of(answer: &Answer) -> Option<String> {
+    if answer.screen.is_some() {
+        return Some(reason::CHOOSE_AGAIN.into());
+    }
     let code = answer.reason.as_ref().map_or("", |why| &why.code);
     let next = reason::next(answer.outcome, code)?;
     // Cells only count in a picture with a grid.
@@ -1613,7 +1616,7 @@ fn forget_picture(file: &Path) -> bool {
     is_picture && std::fs::remove_file(file).is_ok()
 }
 
-fn describe(answer: &Answer) -> String {
+pub(crate) fn describe(answer: &Answer) -> String {
     if let Some(apps) = &answer.apps {
         let lines = apps.iter().map(|a| format!("{}  {}", a.bundle_id, a.name));
         return lines.collect::<Vec<_>>().join("\n");
