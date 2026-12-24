@@ -21,7 +21,7 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use unicode_normalization::UnicodeNormalization;
 use uuid::Uuid;
 
-use super::{Front, Reason};
+use super::{Front, Layout, Reason};
 use crate::{
     check::{comparable, is_hidden},
     phone::Point,
@@ -119,6 +119,97 @@ pub struct RawTree {
     /// When this arrived, and how long it took from asking.
     pub arrived: Option<OffsetDateTime>,
     pub took: Duration,
+}
+
+/// Where the letters go now.
+#[derive(Debug, PartialEq)]
+pub(super) enum Focus {
+    Field(FocusedField),
+    Password,
+    /// No field, or more than one.
+    Unclear,
+}
+
+/// What it holds is only to compare. It never leaves the control module.
+#[derive(PartialEq)]
+pub(super) struct FocusedField {
+    kind: Kind,
+    name: Option<String>,
+    /// Left edge and width. The rest moves with the keyboard and with the text.
+    across: Option<[f64; 2]>,
+    pub(super) value: String,
+    /// It gives its name as its value, as some empty fields do.
+    is_hint: bool,
+}
+
+impl FocusedField {
+    /// Before anything is typed, a value like the name counts as empty.
+    pub(super) fn before_typing(mut self) -> Self {
+        if self.is_hint {
+            self.value.clear();
+        }
+        self
+    }
+
+    /// What it holds later. `None` when it started with a hint and `text` is the same as
+    /// that, so that nobody can tell whether the text is there.
+    pub(super) fn compared<'a>(&self, value: &'a str, text: &str) -> Option<&'a str> {
+        let is_name = |text: &str| self.is_hint && self.name.as_deref() == Some(text);
+        match is_name(value) {
+            true if is_name(text) => None,
+            true => Some(""),
+            false => Some(value),
+        }
+    }
+
+    pub(super) fn is_same_field(&self, other: &Self) -> bool {
+        (self.kind, &self.name, self.across) == (other.kind, &other.name, other.across)
+    }
+}
+
+impl std::fmt::Debug for FocusedField {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FocusedField")
+            .field("kind", &self.kind)
+            .finish_non_exhaustive()
+    }
+}
+
+impl RawTree {
+    pub(super) fn focus(self) -> Focus {
+        let is_focused = |e: &RawElement| {
+            let traits = e.traits.unwrap_or_default();
+            traits & FOCUSED != 0 && Kind::of(traits).is_field()
+        };
+        let mut focused: Vec<_> = self.elements.into_iter().filter(is_focused).collect();
+        let (Some(field), true) = (focused.pop(), focused.is_empty()) else {
+            return Focus::Unclear;
+        };
+        let kind = Kind::of(field.traits.unwrap_or_default());
+        let value = field.value.unwrap_or_default();
+        if kind == Kind::PasswordField || is_only_dots(&value) {
+            return Focus::Password;
+        }
+        Focus::Field(FocusedField {
+            kind,
+            is_hint: field.name.as_ref() == Some(&value),
+            name: field.name,
+            across: field.frame.map(|[x, _, width, _]| [x, width]),
+            value,
+        })
+    }
+
+    /// Which keyboard is up, going by the letters on its keys.
+    pub(super) fn keyboard(&self) -> Option<Layout> {
+        Layout::with_keys(|letter| {
+            self.elements.iter().any(|e| {
+                Kind::of(e.traits.unwrap_or_default()) == Kind::Key
+                    && e.name
+                        .as_deref()
+                        .is_some_and(|name| name.eq_ignore_ascii_case(letter))
+            })
+        })
+    }
 }
 
 #[derive(Clone, Default)]

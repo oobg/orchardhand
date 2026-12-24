@@ -105,6 +105,10 @@ reopening an app has to wait.
 | `ReturnHeldBack` | The text went out, but not Return, because the field did not confirm the text |
 | `NotConfirmed` | The keys went out, but nobody checked the field |
 | `SpacesMissing` | Spaces were lost. Compare the field with the text |
+| `OtherText` | The field holds something else than the text |
+| `Restyled` | The iPhone or the app changed quotes, dots, dashes or capitals of the text |
+| `FieldChanged` | The keyboard went to another field, so typing stopped |
+| `CapsHeld` | Caps Lock went up late, so the capitals may be locked. Typing stopped |
 
 ### Other
 
