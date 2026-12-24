@@ -18,7 +18,7 @@ use crate::{
 struct Home {
     server: Server,
     page: String,
-    serving: Option<std::fs::File>,
+    serving: Option<handover::Running>,
     /// What the command that invites holds.
     command: std::sync::Mutex<Option<handover::Inviting>>,
 }
@@ -33,6 +33,7 @@ async fn home() -> Home {
     let sites = std::slice::from_ref(&server.site);
     let (page, none) = (door.pages(), Err("none".into()));
     let address = page[0].clone();
+    server.store.update(|s| s.serves("one")).unwrap();
     note(&server.store, sites, Trust::Nothing, "one", none, Ok(page)).unwrap();
     tokio::spawn(door.serve(server.store.clone(), server.stop.clone()));
     let store = server.store.clone();
@@ -58,7 +59,7 @@ impl Home {
     /// As when the owner has begun, and what an agent would have to know.
     fn begin(&self) -> String {
         let store = &self.server.store;
-        let inviting = handover::take_to_invite(store, "Cloud".into(), Rights::ALL).unwrap();
+        let inviting = handover::take_to_invite(store, "one", "Cloud".into(), Rights::ALL).unwrap();
         let code = inviting.keys.code.clone();
         *self.command.lock().unwrap() = Some(inviting);
         code
@@ -364,6 +365,38 @@ async fn an_invitation_ends_with_its_command() {
     home.is_over().await;
     assert!(home.is_taken());
     handover::give(store).unwrap();
+}
+
+/// When the agent from before did not surely stop.
+#[tokio::test]
+async fn the_owner_can_keep_control_after_an_invitation() {
+    let home = home().await;
+    let store = &home.server.store;
+    for is_locked in [false, true] {
+        home.begin();
+        {
+            let _held = is_locked.then(|| store.lock(true).unwrap());
+            let command = home.command.lock().unwrap();
+            handover::keep(store, command.as_ref().unwrap()).unwrap();
+        }
+        home.command_dies();
+        home.is_over().await;
+        assert!(home.is_taken(), "locked: {is_locked}");
+        assert!(handover::give(store).unwrap());
+        assert!(!home.is_taken());
+    }
+}
+
+#[tokio::test]
+async fn says_that_another_program_keeps_the_lock() {
+    let home = home().await;
+    let store = &home.server.store;
+    let lock = std::fs::File::create(store.dir().join("inviting.lock")).unwrap();
+    lock.lock().unwrap();
+    let begun = handover::take_to_invite(store, "one", "Cloud".into(), Rights::ALL);
+    let why = begun.err().unwrap().to_string();
+    assert!(why.contains("inviting.lock"), "{why}");
+    assert!(!home.is_taken(), "agents go on");
 }
 
 #[tokio::test]
