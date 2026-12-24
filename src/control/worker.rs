@@ -19,8 +19,8 @@ use tokio::{
 use super::{
     Ask, Basis, Button, Candidate, Change, Changes, Connect, Device, Direction, Expect, Fault,
     Field, Front, Go, Halt, Input, Job, Key, KeyPress, Launch, Limits, Link, Look, Method, Outcome,
-    Pick, Power, Powering, Press, Reason, Report, Scene, Scroll, Scrolled, Shot, ShotId, Swipe,
-    Tap, TapRead, Target, Ticket, Touch, Tracks, Turn, Type, Typed, Wait,
+    Pick, Power, Powering, Press, Reason, Report, SCREENS_KEPT, Scene, Scroll, Scrolled, Shot,
+    ShotId, Swipe, Tap, TapRead, Target, Ticket, Touch, Tracks, Turn, Type, Typed, Wait,
     event::{Evidence, State, Track},
     keys::{self, Layout, Stroke, Verdict},
     screen::{Element, Mark, RawScreen, Screen, Selector},
@@ -63,8 +63,6 @@ const PICTURE_CALM: Duration = Duration::from_secs(1);
 const PICTURE_AFTER: Duration = Duration::from_millis(300);
 /// How often [`Worker::tap_read`] reads the screen at most, because it changed.
 const TAP_READINGS: u32 = 3;
-/// How many screens a caller can still name, because somebody read them.
-const SCREENS_KEPT: usize = 8;
 /// One scroll step, as positions down the screen. It ends with a pause, so the
 /// list stops with the finger instead of gliding on.
 const SWIPE: (f64, f64) = (0.70, 0.35);
@@ -199,6 +197,17 @@ impl Watched {
     }
 }
 
+/// A screen that a caller got.
+struct Known {
+    id: String,
+    front: Option<Front>,
+    /// `None` once it has to be read again before anything is chosen from it: after an
+    /// input, unless the caller saw all of it, and after one that may have arrived.
+    says: Option<Says>,
+    /// Nothing in it is withheld.
+    is_whole: bool,
+}
+
 /// A reading to tap on.
 struct Shown {
     tree: Tree,
@@ -258,7 +267,7 @@ pub(super) struct Worker<C: Connect> {
     pending: Option<Pending>,
     /// The names of the last screens that callers got, what was in front and what they
     /// said.
-    screens: VecDeque<(String, Option<Front>, Says)>,
+    screens: VecDeque<Known>,
     /// The app on the screen the caller read last.
     last_app: Option<String>,
     captures: u64,
@@ -809,6 +818,9 @@ impl<C: Connect> Worker<C> {
         self.told = None;
         self.input_at = Some(Instant::now());
         self.shot = None;
+        for known in self.screens.iter_mut().filter(|known| !known.is_whole) {
+            known.says = None;
+        }
         if let Some(batch) = &self.tracks.batch {
             // However it ends from here, it is not safe to repeat.
             batch.begin(None, None);
@@ -860,6 +872,9 @@ impl<C: Connect> Worker<C> {
     fn distrust(&mut self) {
         self.look_after = Some(self.readings);
         self.shot = None;
+        for known in &mut self.screens {
+            known.says = None;
+        }
     }
 
     /// The caller left, or someone stopped the request.
@@ -1832,30 +1847,30 @@ impl<C: Connect> Worker<C> {
         let seen = match &tap.seen {
             None => None,
             Some(id) => {
-                let kept = self.screens.iter().find(|(kept, ..)| kept == id);
-                let (_, front, says) = kept.ok_or(Reason::OldMark)?;
-                let of = match front {
+                let kept = self.screens.iter().find(|kept| kept.id == *id);
+                let kept = kept.ok_or(Reason::OldMark)?;
+                let of = match &kept.front {
                     Some(Front::App(app)) => Expect::App(app.clone()),
                     Some(Front::Home) => Expect::Home,
                     _ => return Err(Reason::NoExpectedApp),
                 };
-                Some((of, says.clone()))
+                Some((of, kept.says.clone()))
             }
         };
         let mut expect = tap.expect;
         let mut shown = self.read_to_tap(&tap.how, &mut expect).await?;
         let expect = expect.ok_or(Reason::NoExpectedApp)?;
         let says = match seen {
-            None => shown.tree.says(),
+            None => Some(shown.tree.says()),
             Some((of, says)) => {
                 // Another app may say the same.
                 self.judge(shown.front.clone(), &of)?;
                 says
             }
         };
-        if shown.tree.says() != says {
+        let Some(says) = says.filter(|says| *says == shown.tree.says()) else {
             return Ok(self.moved(shown));
-        }
+        };
         let picked = choose(&mut pick, &shown.tree)?;
         let mut readings = 1;
         loop {
@@ -1901,8 +1916,12 @@ impl<C: Connect> Worker<C> {
 
     fn keep(&mut self, tree: &Tree, front: Option<Front>) {
         self.screens.truncate(SCREENS_KEPT - 1);
-        self.screens
-            .push_front((tree.screen_id.clone(), front, tree.says()));
+        self.screens.push_front(Known {
+            id: tree.screen_id.clone(),
+            front,
+            says: Some(tree.says()),
+            is_whole: !tree.withholds(),
+        });
     }
 
     /// Read a screen that is good enough to tap on. Without `expect`, the app that is

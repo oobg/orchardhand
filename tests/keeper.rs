@@ -15,7 +15,10 @@ use orchardhand::cli::{
     saved::{Address, write_private},
 };
 use orchardhand::{
-    control::{Front, tree::Unread},
+    control::{
+        Front,
+        tree::{RawElement, RawTree, Unread},
+    },
     serve::{
         handover::{self, LetGo},
         state::Store,
@@ -628,6 +631,32 @@ async fn the_screen_is_read_as_text() {
             "[e3] unknown \"\" @195,320",
         ]
     );
+    let outline = run(&folder, &["screen", "--outline"]).await;
+    let said = text(&outline.stdout);
+    let sections: Vec<_> = said.lines().skip(2).collect();
+    let start = "start: 3 of 3 elements (1 button, 1 password_field, 1 unknown), from e1 to e3";
+    assert_eq!(sections, ["sections: 1", start]);
+    let section = run(&folder, &["screen", "--section", "start"]).await;
+    let said = text(&section.stdout);
+    assert!(
+        said.contains("[e1] button \"Save\"") && said.contains("value=withheld"),
+        "{said}"
+    );
+    let none = run(&folder, &["screen", "--section", "Start"]).await;
+    assert_eq!(none.status.code(), Some(1));
+    assert!(text(&none.stdout).contains("no section has this name"));
+    phone.at().tree = Some(RawTree {
+        elements: vec![RawElement::default()],
+        has_gaps: true,
+        ..RawTree::default()
+    });
+    let none = run(&folder, &["screen", "--section", "Start"]).await;
+    let said = text(&none.stdout);
+    assert!(
+        said.contains("did not arrive") && said.contains("repeat"),
+        "{said}"
+    );
+    phone.at().tree = None;
     let screen = run(&folder, &["screen", "--ids"]).await;
     let said = text(&screen.stdout);
     assert!(said.contains("| complete |"), "{said}");
@@ -1147,4 +1176,18 @@ async fn events_show_who_has_control_while_the_server_has_the_iphone() {
     events.wait().unwrap();
     let event: serde_json::Value = serde_json::from_str(&line).unwrap();
     assert!(event["type"].as_str().unwrap().starts_with("control."));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn steps_that_end_in_the_middle_leave_no_doubt() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let _keeping = keep(&folder, &phone, LONG).await;
+    phone.at().front = Front::Home;
+    // There is no app to go back to.
+    let steps = folder.0.join("steps");
+    std::fs::write(&steps, "home\nback\n").unwrap();
+    let out = run(&folder, &["run", steps.to_str().unwrap(), "--json"]).await;
+    let answer: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(answer["outcome"], "partial", "{answer}");
+    assert!(!handover::may_be_held(&folder.0));
 }

@@ -17,7 +17,7 @@ use orchardhand::{
         Button, Front, Limits, Touch,
         tree::{Orientation, RawElement, RawTree, Unread},
     },
-    elements::{Kind, List, NOTE, Named},
+    elements::{Kind, List, NOTE, Named, Part},
 };
 use tokio::time::sleep;
 
@@ -851,6 +851,7 @@ async fn a_tap_that_nobody_can_judge_comes_back_as_sent() {
 const READ: Request = Request::Read {
     json: false,
     ids: false,
+    part: Part::All,
 };
 
 /// Two things are called "7", a button and a text below it.
@@ -1027,11 +1028,7 @@ async fn a_name_is_tapped_on_the_screen_that_it_was_chosen_from() {
             show,
         }
     };
-    let read = Request::Read {
-        json: false,
-        ids: false,
-    };
-    let text = ask(&mut session, read).await.text.unwrap();
+    let text = ask(&mut session, READ).await.text.unwrap();
     let sent = ask(&mut session, from(&text)).await;
     assert_eq!(sent.outcome, Ending::Sent, "{:?}", sent.reason);
     assert_eq!(sent.screen, None);
@@ -1231,11 +1228,7 @@ async fn another_amount_in_a_field_is_noticed_without_telling_it() {
         Some(tree)
     };
     phone.at().tree = with("1000");
-    let read = Request::Read {
-        json: false,
-        ids: false,
-    };
-    let text = ask(&mut session, read).await.text.unwrap();
+    let text = ask(&mut session, READ).await.text.unwrap();
     phone.at().tree = with("9000");
     let mut tap = named("Save", None, None);
     if let Request::TapNamed { named, .. } = &mut tap {
@@ -1287,6 +1280,7 @@ async fn nothing_is_tapped_by_name_where_the_owner_does_not_want_it() {
                 let read = Request::Read {
                     json: true,
                     ids: false,
+                    part: Part::All,
                 };
                 let read = ask(&mut session, read).await.text.unwrap();
                 let read: serde_json::Value = serde_json::from_str(&read).unwrap();
@@ -1652,7 +1646,13 @@ fn a_runner_is_never_mixed_with_the_saved_iphone() {
             "{args:?}: {error}"
         );
     };
-    refused(&["--runner", url, "shell"], "does not work with a runner");
+    for args in [
+        &["--runner", url, "shell"][..],
+        &["--runner", url, "screen", "--outline"],
+        &["--runner", url, "screen", "--section", "start"],
+    ] {
+        refused(args, "does not work with a runner");
+    }
     refused(
         &["--runner", url, "tap", "--name", "7"],
         "does not work with a runner",

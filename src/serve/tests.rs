@@ -27,12 +27,13 @@ use crate::{
         keys::Layout,
         tree::{Orientation, RawElement, RawTree},
     },
-    elements::Named,
+    elements::{Named, Part},
     fake::{Fake, SLOW, Trouble},
     phone::Point,
 };
 
 mod batch;
+mod commands;
 mod speed;
 
 const NAME: &str = "orchard.example.ts.net";
@@ -69,13 +70,22 @@ async fn start(phone: Fake) -> Server {
 }
 
 async fn start_with(phone: Fake, allow: fn(IpAddr, IpAddr) -> bool) -> Server {
+    let store = temporary();
+    let desk = desk_for(&phone, store.clone());
+    start_at(phone, allow, store, desk).await
+}
+
+async fn start_at(
+    phone: Fake,
+    allow: fn(IpAddr, IpAddr) -> bool,
+    store: Store,
+    desk: Desk,
+) -> Server {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let sites = sites(address, &[NAME.into()], false).unwrap();
     let site = sites[0].clone();
-    let store = temporary();
     let (id, tokens) = connect(&store, Rights::ALL, &site.resource());
-    let desk = desk_for(&phone, store.clone());
     let stop = CancellationToken::new();
     let feed = Feed::new(store.dir(), stop.clone()).that_knows_all();
     let app = app(sites, desk, store.clone(), feed.clone(), store.dir().into());
@@ -1756,6 +1766,23 @@ async fn the_screen_is_read_as_text_and_that_is_no_look() {
     assert!(text.contains("\"Password\" value=withheld"), "{text}");
     assert!(!read.to_string().contains("hunter2"));
     assert!(!text.contains("value:56"), "{text}");
+    let read = |part| result(server.call("iphone_read_screen", part));
+    let outline = read(json!({ "outline": true })).await.to_string();
+    assert!(outline.contains("start: 3 of 3 elements"), "{outline}");
+    assert!(!outline.contains("Pick"), "{outline}");
+    let section = read(json!({ "section": "start" })).await.to_string();
+    assert!(section.contains("Pick"), "{section}");
+    let none = read(json!({ "section": "Other" })).await;
+    assert_eq!(none["isError"], true);
+    let partly = start(Fake::default()).await;
+    partly.phone.shows(RawTree {
+        elements: vec![RawElement::default()],
+        has_gaps: true,
+        ..RawTree::default()
+    });
+    let none = partly.call("iphone_read_screen", json!({ "section": "Other" }));
+    let none = result(none).await;
+    assert!(none.to_string().contains("Read it again"), "{none}");
     let with_ids = result(server.call("iphone_read_screen", json!({ "ids": true }))).await;
     assert!(with_ids.to_string().contains("value:56"), "{with_ids}");
     assert_eq!(server.phone.looks(), 0);
@@ -1822,7 +1849,10 @@ async fn an_agent_taps_something_by_its_name_without_a_picture() {
         json!({ "name": "7", "type": "button", "screen": screen, "show": false }),
         json!({ "name": "7", "number": 2, "screen": screen, "show": false }),
     ] {
-        assert_eq!(server.outcome("iphone_tap", tap).await.0, "sent");
+        let tapped = result(server.call("iphone_tap", tap)).await;
+        assert_eq!(tapped["structuredContent"]["outcome"], "sent");
+        // Nobody asked for a picture.
+        assert!(!tapped.to_string().contains("picture"), "{tapped}");
     }
     let actions = server.phone.actions();
     let downs: Vec<_> = actions.iter().filter(|a| a.starts_with("down")).collect();
@@ -2053,6 +2083,13 @@ async fn reading_the_whole_screen_counts_as_looking_for_a_tap_by_name() {
         "not_sent"
     );
     assert_eq!(server.phone.actions(), before);
+    // A dialog may be in another part.
+    for part in [json!({ "outline": true }), json!({ "section": "start" })] {
+        let read = result(server.call("iphone_read_screen", part)).await;
+        assert_ne!(read["isError"], true, "{read}");
+        let again = server.outcome("iphone_tap", tap.clone()).await;
+        assert_eq!(again.0, "not_sent");
+    }
     result(server.call("iphone_read_screen", json!({}))).await;
     assert_eq!(server.outcome("iphone_tap", tap).await.0, "sent");
 }
@@ -3342,7 +3379,10 @@ async fn the_app_switcher_can_be_left_by_hand_or_without_protected_apps() {
         other => panic!("{other:?}"),
     }
     hides_switcher(&desk.submit(me(), Order::Screenshot).await);
-    let read = || Order::Read { ids: false };
+    let read = || Order::Read {
+        ids: false,
+        part: Part::All,
+    };
     hides_switcher(&desk.submit(me(), read()).await);
     let sent = phone.actions().len();
     let named = Order::TapNamed {
