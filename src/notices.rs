@@ -7,7 +7,10 @@
 
 use std::{
     path::Path,
-    sync::{Arc, Mutex, PoisonError},
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -113,6 +116,20 @@ pub struct Notice {
     pub at: String,
     #[serde(rename = "type")]
     pub kind: Kind,
+    /// How often the owner had taken control when it was noticed.
+    #[serde(skip)]
+    takes: Option<u64>,
+}
+
+impl Notice {
+    /// Whether it was so before somebody who then saw this many takes. The notice of a
+    /// short take can come late.
+    fn is_older_than(&self, seen: u64) -> bool {
+        self.takes.is_some_and(|takes| match self.kind {
+            Kind::Taken => takes <= seen,
+            _ => takes < seen,
+        })
+    }
 }
 
 /// How waiting ended.
@@ -219,6 +236,10 @@ impl Feed {
 
     /// Never waits for a listener.
     pub fn tell(&self, kind: Kind) {
+        self.tell_after(kind, None);
+    }
+
+    fn tell_after(&self, kind: Kind, takes: Option<u64>) {
         // Held while sending, so that they come out in the order of their numbers.
         let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
         *last += 1;
@@ -230,6 +251,7 @@ impl Feed {
                 .format(&Rfc3339)
                 .unwrap_or_default(),
             kind,
+            takes,
         });
     }
 
@@ -245,7 +267,7 @@ impl Feed {
             if let Some(before) = before {
                 changes(before, now)
                     .iter()
-                    .for_each(|kind| self.tell(*kind));
+                    .for_each(|kind| self.tell_after(*kind, Some(now.0)));
             }
             before = Some(now);
         }
@@ -279,9 +301,13 @@ impl Feed {
             Err(unknown) => return unknown,
             Ok(before) => before,
         };
+        // Known from its own look. Nothing that comes later can change that.
+        let is_seen = AtomicBool::new(false);
+        let is_old = |notice: &Notice| before.is_some_and(|(_, takes)| notice.is_older_than(takes));
         let come = async {
             loop {
                 match notices.recv().await {
+                    Ok(notice) if is_old(&notice) => {}
                     Ok(notice) if notice.kind == kind => return Waited::Came(Some(notice)),
                     Ok(_) => {}
                     Err(RecvError::Lagged(_)) => return Waited::Unknown(MISSED),
@@ -293,13 +319,14 @@ impl Feed {
             loop {
                 sleep(LOOK_AGAIN).await;
                 if let Ok(Some((true, _))) = self.is_so(kind) {
+                    is_seen.store(true, Ordering::Relaxed);
                     // On a busy computer this look can be before the one that tells.
                     sleep(LOOK_AGAIN).await;
                     return Waited::Came(None);
                 }
             }
         };
-        tokio::select! {
+        let waited = tokio::select! {
             biased;
             () = self.stop.cancelled() => Waited::Unknown(STOPPING),
             come = timeout(at_most, come) => come.unwrap_or_else(|_| match self.is_so(kind) {
@@ -310,6 +337,12 @@ impl Feed {
                 Ok(_) => Waited::TimedOut,
             }),
             came = is_so => came,
+        };
+        match waited {
+            Waited::Unknown(_) | Waited::TimedOut if is_seen.load(Ordering::Relaxed) => {
+                Waited::Came(None)
+            }
+            waited => waited,
         }
     }
 }
@@ -435,6 +468,71 @@ mod tests {
             panic!("{taken:?}")
         };
         assert_eq!((notice.kind, notice.seq), (Kind::Taken, 1));
+    }
+
+    /// It ends before anyone told, or control goes back meanwhile.
+    #[tokio::test(start_paused = true)]
+    async fn what_was_seen_is_not_forgotten() {
+        for change in 0..4 {
+            let store = temporary();
+            let feed = feed(&store);
+            let at_most = LOOK_AGAIN + if change == 0 { 4 * SHORT } else { LONG };
+            let (taken, ()) = tokio::join!(feed.wait(Kind::Taken, at_most), async {
+                sleep(SHORT).await;
+                store.update(|s| s.take()).unwrap();
+                sleep(LOOK_AGAIN).await;
+                match change {
+                    0 => drop(store.update(|s| s.give()).unwrap()),
+                    1 => feed.stop.cancel(),
+                    2 => (0..=KEPT).for_each(|_| feed.tell(Kind::Returned)),
+                    _ => std::fs::write(store.dir().join("state.json"), "{").unwrap(),
+                }
+            });
+            assert_eq!(taken, Waited::Came(None), "{change}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_late_notice_of_an_earlier_change_does_not_count() {
+        let store = temporary();
+        let feed = feed(&store);
+        let _following =
+            tokio_util::task::AbortOnDropHandle::new(tokio::spawn(feed.clone().follow()));
+        let mut heard = feed.listen();
+        // The first look has to be before the change.
+        sleep(SHORT).await;
+        let short = |s: &mut crate::serve::state::State| {
+            s.take();
+            s.give();
+        };
+        store.update(short).unwrap();
+        assert_eq!(feed.wait(Kind::Taken, LONG).await, Waited::TimedOut);
+        assert_eq!(heard.recv().await.unwrap().kind, Kind::Taken);
+        // One that comes while it waits still does.
+        let (taken, ()) = tokio::join!(feed.wait(Kind::Taken, LONG), async {
+            sleep(SHORT).await;
+            store.update(short).unwrap();
+        });
+        assert!(matches!(taken, Waited::Came(Some(_))), "{taken:?}");
+    }
+
+    #[test]
+    fn a_notice_from_before_is_known_by_the_takes() {
+        for (kind, takes, seen, is_older) in [
+            (Kind::Taken, 2, 2, true),
+            (Kind::Taken, 3, 2, false),
+            (Kind::Returned, 1, 2, true),
+            (Kind::Returned, 2, 2, false),
+        ] {
+            let notice = Notice {
+                v: 1,
+                seq: 1,
+                at: String::new(),
+                kind,
+                takes: Some(takes),
+            };
+            assert_eq!(notice.is_older_than(seen), is_older, "{kind:?} {takes}");
+        }
     }
 
     #[tokio::test]

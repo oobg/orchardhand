@@ -615,6 +615,22 @@ async fn a_process_that_is_ending_does_not_use_the_iphone() {
     }
 }
 
+/// Nobody waits long just to hear what is there.
+#[tokio::test]
+async fn a_process_that_never_ends_uses_the_iphone() {
+    let dir = &folder();
+    let _claim = keeper::claim(dir).unwrap().unwrap();
+    let mut listener = Listener::open(dir).unwrap();
+    let start = tokio::time::Instant::now();
+    // The first one is cut off, and nobody answers the next one.
+    let (found, _) = tokio::join!(keeper::describe(dir), async {
+        drop(listener.accept().await.unwrap());
+    });
+    assert_eq!(found, Some(Found::busy()));
+    assert!(start.elapsed() < Duration::from_secs(12));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A picture that is under way still comes, so that the connection is quiet when it
 /// is closed.
 #[tokio::test]

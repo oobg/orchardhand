@@ -22,7 +22,7 @@ use std::{
 use tokio::{
     sync::{Mutex, MutexGuard, Notify},
     task::JoinSet,
-    time::{Instant, sleep, sleep_until, timeout},
+    time::{Instant, sleep, sleep_until, timeout, timeout_at},
 };
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -64,6 +64,8 @@ const DESCRIBING: Duration = Duration::from_secs(25);
 /// From taking the lock to listening.
 const ANSWERING: Duration = Duration::from_secs(1);
 const STOPPING: Duration = Duration::from_secs(15);
+/// The same for whoever only looks. After it, the iPhone counts as in use.
+const ENDING: Duration = Duration::from_secs(5);
 /// A request is there as soon as someone connects.
 pub(crate) const HEARING: Duration = Duration::from_secs(5);
 const POLL: Duration = Duration::from_millis(20);
@@ -771,16 +773,20 @@ pub fn interrupted(request: &Request, why: Why) -> Answer {
 /// What the background process says about its iPhone. `None` when there is no
 /// such process.
 pub async fn describe(dir: &Path) -> Option<Found> {
+    let mut until = Instant::now() + DESCRIBING;
     for _ in 0..3 {
         let mut keeper = wire::connect(dir).await.ok()?;
         let asked = async {
             wire::send(&mut keeper, &ToKeeper::Describe, &[]).await?;
             wire::receive(&mut keeper).await
         };
-        match timeout(DESCRIBING, asked).await {
+        match timeout_at(until, asked).await {
             Ok(Ok((FromKeeper::Described(found), _))) => return Some(found),
             // It is ending, because the command before this one was its last.
-            Ok(Err(_)) => until_it_ended(dir).await,
+            Ok(Err(_)) => {
+                until = until.min(Instant::now() + ENDING);
+                let _ = timeout_at(until, until_it_ended(dir)).await;
+            }
             _ => break,
         }
     }
