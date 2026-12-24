@@ -1,7 +1,70 @@
 # Events
 
-`Control::events` in the [Rust module](../guides/open-connection.md) reports taps, batches and lost control as they happen.
-Subscribe before you send an input, because earlier events are not repeated. The commands of `ohand` do not print events yet.
+There are three ways to hear what happens, besides the Rust module:
+
+| Way | For |
+| --- | --- |
+| `ohand events` | Watching everything in a terminal |
+| `ohand wait <event>`, or `iphone_wait_event` over MCP | Waiting for one thing instead of asking again and again |
+| `ohand hook add <event> -- <program>` | Running a program every time |
+
+## Wait and hooks
+
+| Event | Meaning | Noticed today |
+| --- | --- | --- |
+| `control.taken` | The owner took control | Yes |
+| `control.returned` | The owner gave control back | Yes |
+| `app.changed` | Another app came to the front | [Not yet](https://github.com/oobg/orchardhand/issues/75) |
+| `control.lost` | The connection to the iPhone was lost | [Not yet](https://github.com/oobg/orchardhand/issues/75) |
+
+```sh
+ohand wait control.returned --timeout 300
+ohand hook add control.taken -- say "You have the iPhone"
+ohand hook list
+ohand hook remove 1
+```
+
+**Silence does not mean that nothing changed.** `wait` says which it was:
+
+| Outcome | Meaning | Exit code |
+| --- | --- | --- |
+| `came` | It happened while you waited | 0 |
+| `already` | It was so before you asked. Only for the first two events | 0 |
+| `timed_out` | Nothing was noticed in this time | 6 |
+| `unknown` | Nobody can tell. It comes at once when `ohand` does not notice this event yet, and at the end when the owner took control again in between, maybe after returning it for a moment | 4 |
+
+What happens between two calls can be missed. Look at the screen before you rely on it.
+
+A hook gets the event as one line of JSON on its standard input:
+
+```json
+{"v":1,"seq":1,"at":"2026-01-02T03:04:05.678Z","type":"control.taken"}
+```
+
+- It never holds typed text or the name of an app.
+- Only the owner adds hooks, on this computer. MCP has no tool for it. A program that runs as your user can add one too.
+- **A hook can run late**, for example 20 seconds after the event when others are slow. Look at `at`, or check how things
+  are now.
+- A return that lasts less than 0.2 seconds can run no hook.
+- No shell reads the command. The program starts in your home folder, and what it prints is thrown away.
+- It gets no other environment variables of `ohand`, because they may hold keys and passwords. It only gets `PATH`, `HOME`,
+  `TMPDIR`, `LANG` and `LC_*`, and on Windows `Path` and the usual system and user folders.
+- At most 4 hooks run at the same time, and each is ended after 10 seconds. There can be 20.
+- When a hook ends, everything that it started is ended too. The same happens when `ohand serve` stops or its terminal is
+  closed. On macOS and Linux, a program that leaves the process group of the hook goes on. When `ohand` is killed with
+  `SIGKILL` there, running hooks go on too.
+- Hooks run apart from everything that stops an input, so a slow one does not delay `ohand take`. When too many events
+  come at once, some are left out with a warning.
+- **Hooks only run while `ohand serve` or the connection of the commands is open.** With neither, `ohand take` runs no hook.
+  `ohand wait` for the first two events needs neither.
+
+While `ohand serve` runs, `ohand events` only shows who has control, with the same four fields that a hook gets.
+
+## Taps and batches
+
+`Control::events` in the [Rust module](../guides/open-connection.md) reports taps, batches and lost control as they
+happen. Subscribe before you send an input, because earlier events are not repeated.
+`ohand events --json` prints the same objects.
 
 As JSON, one event looks like this. The values are made up.
 
