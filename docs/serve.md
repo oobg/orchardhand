@@ -15,6 +15,8 @@ ohand serve
 ohand invite                                     # in another terminal: a text for your agent
 ```
 
+[`ohand setup`](reference/setup.md) does all of this step by step, also for a real iPhone.
+
 The server prints its address, such as `https://100.64.0.1:7717/mcp`. Give the text from `ohand invite` to your agent.
 It has the address, the certificate and an [invitation](access.md#invite-an-agent) that works once.
 

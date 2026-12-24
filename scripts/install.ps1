@@ -279,7 +279,12 @@ if (Get-Autostart) {
 if ($NoSetup -or -not $isFirst -or (Get-Autostart)) {
     # Nothing to begin.
 } elseif ([Environment]::UserInteractive -and -not [Console]::IsInputRedirected -and -not [Console]::IsOutputRedirected) {
-    & $Bin setup
+    # Not with "&": where the output of this script goes into a variable or a pipe, the
+    # owner would not see what setup asks. This one always has the window itself.
+    $start = New-Object Diagnostics.ProcessStartInfo $Bin, 'setup'
+    $start.UseShellExecute = $false
+    $setup = [Diagnostics.Process]::Start($start)
+    $setup.WaitForExit()
     # The installation is done, however this ended.
     $global:LASTEXITCODE = 0
 } else {

@@ -191,8 +191,11 @@ lines! {
         "To choose another iPhone, type 0 and press Return."
         "다른 아이폰을 고르려면 0을 넣고 Return을 누르세요.";
     ManyAlone
-        "Several of your iPhones are in Tailscale, and I do not try them all. Run `{ohand} setup` in a terminal to choose one."
-        "Tailscale에 아이폰이 여러 대 있어서 모두 접속해 보지는 않습니다. 터미널에서 `{ohand} setup` 명령을 실행해 하나를 고르세요.";
+        "Several of your iPhones are in Tailscale, and I do not try them all. To choose one, run `{ohand} setup --iphone NAME` with one of these names. {detail}"
+        "Tailscale에 아이폰이 여러 대 있어서 모두 접속해 보지는 않습니다. 다음 이름 가운데 하나를 NAME 자리에 넣어 `{ohand} setup --iphone NAME` 명령을 실행하세요. {detail}";
+    NoSuchIphone
+        "None of your iPhones in Tailscale has the name that you gave. These are online. {detail}"
+        "Tailscale에 그 이름의 아이폰이 없습니다. 지금 켜져 있는 것은 이렇습니다. {detail}";
     OtherIphone
         "The iPhone that you paired is not in Tailscale yet. Open the Tailscale app on that one and turn it on. If you never typed digits, press Control-C and run `{ohand} setup --pair-again`."
         "페어링한 아이폰이 아직 Tailscale에 없습니다. 그 아이폰에서 Tailscale 앱을 열고 켜세요. 숫자를 넣은 적이 없으면 Control-C를 누르고 `{ohand} setup --pair-again` 명령을 실행하세요.";

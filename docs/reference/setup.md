@@ -17,9 +17,14 @@ It goes through these steps:
    6 digits from the computer. Both have to be on the same Wi-Fi for this.
 4. The iPhone that was paired is found in Tailscale and saved, as with `ohand use`. If several of your iPhones or iPads
    are online, setup shows their names and asks which one it is, and does not connect to the others. The one you choose has
-   to prove that it is the paired one. Without a terminal, setup ends there. The same check finds a saved iPhone that came back with a new address.
+   to prove that it is the paired one. Without a terminal, setup ends there and says the names. `ohand setup --iphone NAME` names
+   the one in advance. The same check finds a saved iPhone that came back with a new address.
 5. Developer Mode is on and Apple's developer image is there.
 6. It looks at the screen once. The picture is not kept.
+7. In a terminal, it starts the server for agents in this window, and [invites your agent](../access.md#invite-an-agent).
+   You make the invitation yourself, on the iPhone or by typing `c`. Setup never makes one unasked.
+8. When your agent has used the iPhone for the first time, it asks whether the server should start by itself when you log in.
+   The answer is no unless you type `y`. Without that, the server runs as long as the window is open.
 
 When you have to do something, it says one thing, and where it is on the iPhone. You do not have to come back to the
 computer: it notices when that is done, and goes on. Press Return to hear the present thing again, for example the digits.
@@ -46,7 +51,11 @@ waits up to 5 minutes.
 It speaks English or Korean, like the computer. To choose, set `LC_ALL`, for example `LC_ALL=en_US.UTF-8 ohand setup`.
 Reasons that come from other parts of `ohand` are in English in both.
 
-It does not start a server or invite an agent yet ([#111](https://github.com/oobg/orchardhand/issues/111)).
+If a server for this iPhone runs already, setup uses that one and does not ask about the login. If an agent was let in
+before, it invites no other one. Use `ohand invite` for that.
+
+Without a terminal it starts no server and invites nobody. `ohand setup --at-login` starts the server now and at every
+login without asking, also without a terminal. `ohand setup --not-at-login` ends that.
 
 ## What it keeps
 
@@ -65,7 +74,8 @@ If the file with the saved iPhone is damaged, this repairs it. `ohand` then cann
 and connects without one. If that ends before the iPhone was found, the next run asks first. Without a terminal it stops
 there.
 
-It needs no administrator rights, changes no settings, and starts nothing with the computer.
+It needs no administrator rights and changes no settings. Only after your `y`, or with `--at-login`, the server starts with
+your login. For that, setup installs `ohand` as [the install script](../serve.md#install) does.
 
 ## What it cannot do
 

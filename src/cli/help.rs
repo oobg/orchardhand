@@ -70,7 +70,11 @@ pub const MORE: &[More] = &[
             "Never writes over a pairing file, and changes no settings of the iPhone or of Tailscale.",
             "In a terminal it then runs the server in that window and lets the first agent in. After that agent used the iPhone, it asks whether the server should start when you log in. It never does that unasked, only with --at-login. --not-at-login turns it off.",
         ],
-        examples: &["ohand setup", "ohand setup --not-at-login"],
+        examples: &[
+            "ohand setup",
+            "ohand setup --iphone my-iphone",
+            "ohand setup --not-at-login",
+        ],
         ..NONE
     },
     More {

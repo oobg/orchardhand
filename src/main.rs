@@ -104,11 +104,15 @@ enum Command {
         /// pairing file
         #[arg(long)]
         pair_again: bool,
+        /// Which of your iPhones it is, by its name in Tailscale. Otherwise setup asks
+        /// when several are online
+        #[arg(long, value_name = "NAME")]
+        iphone: Option<String>,
         /// Start the server when you log in to this computer, without asking
         #[arg(long)]
         at_login: bool,
         /// Only stop starting the server when you log in
-        #[arg(long, conflicts_with_all = ["at_login", "pair_again"])]
+        #[arg(long, conflicts_with_all = ["at_login", "pair_again", "iphone"])]
         not_at_login: bool,
     },
     /// Check that the iPhone can be controlled, or say why not
@@ -261,8 +265,9 @@ fn start(
         Command::Setup {
             pair_again,
             at_login,
+            iphone,
             ..
-        } => set_up(&target, pair_again, at_login).unwrap_or_else(|e| fail(&e)),
+        } => set_up(&target, pair_again, iphone.as_deref(), at_login).unwrap_or_else(|e| fail(&e)),
         Command::Status { verbose, json } => status(&target, verbose, json),
         command => finish(run(target, command)),
     }
@@ -642,7 +647,12 @@ async fn control(mut phone: impl Phone, command: Command) -> Result<()> {
 }
 
 #[tokio::main]
-async fn set_up(target: &Target, pair_again: bool, at_login: bool) -> Result<ExitCode> {
+async fn set_up(
+    target: &Target,
+    pair_again: bool,
+    iphone: Option<&str>,
+    at_login: bool,
+) -> Result<ExitCode> {
     let given = |name: &str| std::env::var_os(name).is_some_and(|value| !value.is_empty());
     let elsewhere = [
         "OHAND_HOST",
@@ -673,7 +683,7 @@ async fn set_up(target: &Target, pair_again: bool, at_login: bool) -> Result<Exi
             world.say(&Line::Stopped.into());
             None
         }
-        done = Box::pin(setup::run(&dir, pair_again, &world)) => done?,
+        done = Box::pin(setup::run(&dir, pair_again, iphone, &world)) => done?,
     };
     if done.is_none() {
         return Ok(ExitCode::FAILURE);

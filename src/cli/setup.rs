@@ -120,7 +120,15 @@ fn todo<T>(line: Line, watch: Watch) -> Step<T> {
 
 /// The iPhone that is ready now, or `None` when something is left to do. That was
 /// said then. `again` makes a new pairing and leaves the old file alone.
-pub async fn run(dir: &Path, again: bool, world: &impl World) -> Result<Option<Address>> {
+///
+/// With `again`, it makes a new pairing. `iphone` is the name of the only one that it may
+/// look at when it has to find the paired one, as Tailscale calls it.
+pub async fn run(
+    dir: &Path,
+    again: bool,
+    iphone: Option<&str>,
+    world: &impl World,
+) -> Result<Option<Address>> {
     let _only_one = saved::lock(dir, "setup")?;
     let is_damaged = saved::is_damaged(dir)?;
     if is_damaged && again {
@@ -146,6 +154,7 @@ pub async fn run(dir: &Path, again: bool, world: &impl World) -> Result<Option<A
         is_paired_one_away: Cell::new(false),
         others: RefCell::default(),
         chosen: Cell::new(None),
+        wanted: iphone,
         tailnet: RefCell::default(),
         pause: Cell::new(FIRST_PAUSE),
     };
@@ -181,6 +190,8 @@ struct Flow<'a, W> {
     others: RefCell<Vec<IpAddr>>,
     /// Which one the owner says it is.
     chosen: Cell<Option<IpAddr>>,
+    /// The name of the one that the owner named before.
+    wanted: Option<&'a str>,
     /// What Tailscale said a moment ago.
     tailnet: RefCell<Option<Tailnet>>,
     pause: Cell<Duration>,
@@ -483,6 +494,17 @@ impl<W: World> Flow<'_, W> {
     /// no other one hears of this. `None` when all of them are others.
     async fn which(&self, online: &[&Iphone]) -> Step<Option<IpAddr>> {
         let others = self.others.borrow().clone();
+        let names = || {
+            let names: Vec<_> = online.iter().map(|i| i.name.as_str()).collect();
+            names.join(", ") + "."
+        };
+        if let Some(wanted) = self.wanted {
+            let is_it = |i: &&&Iphone| i.name.eq_ignore_ascii_case(wanted);
+            let Some(iphone) = online.iter().find(is_it) else {
+                return Err(Stop::End(Words::with(Line::NoSuchIphone, names())));
+            };
+            return Ok(Some(iphone.address).filter(|address| !others.contains(address)));
+        }
         let left = || online.iter().filter(|i| !others.contains(&i.address));
         let left: Vec<_> = left().collect();
         let [_, _, ..] = left[..] else {
@@ -494,7 +516,7 @@ impl<W: World> Flow<'_, W> {
             return Ok(Some(chosen));
         }
         if !self.world.is_there() {
-            return Err(Stop::End(Line::ManyAlone.into()));
+            return Err(Stop::End(Words::with(Line::ManyAlone, names())));
         }
         let mut words = vec![Words::from(Line::ManyIphones)];
         for (n, iphone) in left.iter().enumerate() {
@@ -510,7 +532,7 @@ impl<W: World> Flow<'_, W> {
                 biased;
                 typed = self.world.typed() => {
                     let Some(typed) = typed else {
-                        return Err(Stop::End(Line::ManyAlone.into()));
+                        return Err(Stop::End(Words::with(Line::ManyAlone, names())));
                     };
                     let number = typed.trim().parse::<usize>().ok();
                     if let Some(iphone) = number.and_then(|n| left.get(n.checked_sub(1)?)) {

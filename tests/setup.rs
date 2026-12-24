@@ -61,6 +61,8 @@ struct Pretend {
     at: IpAddr,
     /// What the others say.
     others: &'static str,
+    /// With `--iphone`.
+    named: Option<&'static str>,
     /// What the paired iPhone says instead of proving itself.
     unproven: RefCell<VecDeque<&'static str>>,
     /// Why there is no picture, one after the other.
@@ -94,6 +96,7 @@ impl Pretend {
             tailnets: RefCell::new([tailnet].into()),
             at: FIRST,
             others: OTHER,
+            named: None,
             unproven: RefCell::default(),
             refuses: RefCell::default(),
             locked: Cell::new(0),
@@ -141,7 +144,11 @@ impl Pretend {
     /// `false` also when it still waits after an hour.
     async fn run_with(&self, folder: &Folder, again: bool) -> bool {
         self.said.borrow_mut().clear();
-        let done = timeout(seconds(3600), setup::run(&folder.0, again, self)).await;
+        let done = timeout(
+            seconds(3600),
+            setup::run(&folder.0, again, self.named, self),
+        )
+        .await;
         let done = done.map_or(None, |done| done.unwrap());
         for words in self.said.borrow().iter() {
             for language in [Language::English, Language::Korean] {
@@ -939,6 +946,29 @@ async fn asks_which_iphone_it_is_when_there_are_several() {
     assert!(world.proofs.borrow().is_empty());
 }
 
+/// Also without a terminal, and no other one is asked for its proof.
+#[tokio::test(start_paused = true)]
+async fn looks_only_at_the_iphone_that_was_named() {
+    let both = || Tailnet::On(vec![iphone(FIRST), iphone(SECOND)]);
+    for (named, proofs, last) in [
+        ("iPhone-two", vec![SECOND], None),
+        ("iphone-nine", vec![], Some(Line::NoSuchIphone)),
+    ] {
+        let folder = Folder::new();
+        let world = Pretend {
+            at: SECOND,
+            named: Some(named),
+            ..Pretend::new(both())
+        };
+        assert_eq!(world.run(&folder).await, last.is_none(), "{named}");
+        assert_eq!(*world.proofs.borrow(), proofs);
+        if let Some(last) = last {
+            assert_eq!(world.lines().last(), Some(&last));
+            assert!(world.heard("iphone-one, iphone-two."));
+        }
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_new_address_needs_no_new_pairing() {
     let folder = Folder::new();
@@ -1046,7 +1076,7 @@ async fn a_damaged_file_does_not_keep_anyone_from_pairing_again() {
     let folder = Folder::new();
     fs::create_dir(folder.0.join("iphone.json")).unwrap();
     let world = Pretend::ready();
-    assert!(setup::run(&folder.0, true, &world).await.is_err());
+    assert!(setup::run(&folder.0, true, None, &world).await.is_err());
     assert_eq!(world.pairs.get(), 0);
 }
 

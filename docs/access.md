@@ -9,7 +9,8 @@ Every agent needs an invitation or your approval before it can use `ohand serve`
 ## Invite an agent
 
 1. On the computer that runs `ohand serve`, run `ohand invite`. It says what the agent may do.
-2. Unlock the iPhone and press Return on the computer. `ohand` opens a page in Safari on the iPhone.
+2. Unlock the iPhone and press Return on the computer. `ohand` opens a page in Safari on the iPhone. If it is still
+   locked, the page opens by itself after you unlock it.
 3. Press **Invite an agent** there, then **Copy**.
 4. Paste the text to your agent. The page and the terminal say when it is connected.
 
@@ -17,8 +18,9 @@ These ways lead to the same invitation:
 
 - **Without the iPhone:** type `c` and press Return. `ohand` copies the text on the computer, or prints it if there is no
   clipboard.
-- **By typing:** open the short address from the terminal in Safari, and enter the 6 digits.
-- **With the camera:** scan the QR code, which comes last. `--no-qr` leaves it out for a screen reader.
+- **By typing:** type `a`. Open the short address that you hear in Safari, and enter the 6 digits. `s` says the address
+  letter by letter.
+- **With the camera:** type `q` and scan the QR code. It is shown only then.
 - **In a script:** `ohand invite --text` only prints the text. That also happens without a terminal.
 
 The text has the address, the [certificate](#https) and an invitation, and tells the agent what to do. You do not have to
