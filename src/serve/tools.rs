@@ -500,7 +500,7 @@ impl Tools {
             Answer::Acted(acted) => report(acted),
             Answer::Batch(batch) => {
                 let at = batch.done;
-                batch_report(batch, at)
+                batch_report(*batch, at)
             }
         }
     }

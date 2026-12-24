@@ -28,9 +28,10 @@ HTTP server. The agent opens a page with a number, and you run `ohand approve <n
 
 ## Who can connect
 
-A request is checked in this order.
+A request from an agent is checked in this order. The [owner's page](access.md#watch-in-a-browser) is separate: it
+listens on `127.0.0.1`, and has no tools for agents.
 
-1. **The address it arrives on.** The server listens on one Tailscale address of this computer. It refuses `0.0.0.0`,
+1. **The address it arrives on.** The MCP server listens on one Tailscale address of this computer. It refuses `0.0.0.0`,
    `::`, LAN addresses and `127.0.0.1`, does not start without Tailscale, and stops about 15 seconds after the address
    is gone.
 2. **The address it comes from.** Connections from outside the Tailscale ranges are closed before any HTTP is read. Only
