@@ -1177,13 +1177,27 @@ impl Hands<'_> {
             self.wait_for_switcher(&before).await;
         }
         let at = Instant::now();
-        let shot = self.picture(run).await?;
-        self.view(run, before, shot, at).await
+        if before == Front::Locked {
+            // No app is there to keep out of.
+            let shot = self.picture(run, None).await?;
+            return self.view(run, before, shot, at).await;
+        }
+        let shot = self.picture(run, Some(before.clone())).await?;
+        self.view_checked(run, before, shot, at)
+    }
+
+    /// The control module, which leaves the protected apps alone. From here on,
+    /// protecting another one ends the request.
+    fn apart(&self, run: &Run<'_>) -> Result<Control, String> {
+        let apps = self.access.protected()?;
+        *run.keep_out.borrow_mut() = Some(apps.clone());
+        Ok(self.phone.keeping_out(apps))
     }
 
     /// A picture, or what the agent may know about why there is none.
-    async fn picture(&mut self, run: &Run<'_>) -> Result<Shot, String> {
-        let reason = match self.capture().await {
+    /// With `front`, it is one to show. Without, nobody sees it.
+    async fn picture(&mut self, run: &Run<'_>, front: Option<Front>) -> Result<Shot, String> {
+        let reason = match self.capture(run, front).await? {
             Ok(shot) => return Ok(shot),
             Err(reason) => reason,
         };
@@ -1227,12 +1241,21 @@ impl Hands<'_> {
         }
     }
 
-    async fn capture(&mut self) -> Result<Shot, Reason> {
+    async fn capture(
+        &mut self,
+        run: &Run<'_>,
+        front: Option<Front>,
+    ) -> Result<Result<Shot, Reason>, String> {
         if self.may_be_in_switcher() {
-            return Err(Reason::AppSwitcher);
+            return Ok(Err(Reason::AppSwitcher));
         }
-        let shot = self.phone.capture().await?;
-        *self.latest = Some(shot.id);
+        let shot = match front {
+            Some(front) => self.apart(run)?.capture_of(front).await,
+            None => self.phone.capture().await,
+        };
+        if let Ok(shot) = &shot {
+            *self.latest = Some(shot.id);
+        }
         Ok(shot)
     }
 
@@ -1340,7 +1363,7 @@ impl Hands<'_> {
             return Err("the agent left".into());
         }
         check_allowed(&**self.access, run.caller, Need::Act, run.takes)?;
-        let control = self.phone;
+        let control = self.apart(run)?;
         run.give(&**self.access);
         let report = match run.order.clone() {
             Order::Tap {
@@ -1427,7 +1450,7 @@ impl Hands<'_> {
         }
         // Another agent has looked since, but nobody sent an input. The control
         // module accepts only the newest picture of all, so it needs one.
-        Ok(self.picture(run).await?.id)
+        Ok(self.picture(run, None).await?.id)
     }
 
     /// The bundle ID, unless the owner protects that app.
@@ -1484,31 +1507,50 @@ impl Hands<'_> {
         if opened && report.reason.is_none() {
             self.leave_switcher(report.front.as_ref()).await;
         }
-        let is_wanted = !matches!(run.order, Order::Open { show: false, .. });
+        let is_wanted = !matches!(
+            run.order,
+            Order::Open { show: false, .. } | Order::Tap { show: false, .. }
+        );
         let may_look = is_wanted && self.access.permit(run.caller, Need::Look).is_ok();
         let at = Instant::now();
-        let shot = match report.capture.filter(|_| !early) {
-            Some(shot) => {
-                *self.latest = Some(shot.id);
-                Some(shot)
-            }
-            None if opened && may_look => {
+        // With a reading, the front could be from another moment.
+        let has_apps = run
+            .keep_out
+            .borrow()
+            .as_ref()
+            .is_some_and(|k| !k.is_empty());
+        let is_checked = has_apps && report.screen.is_none();
+        let shot = report.capture.filter(|_| !early);
+        if let Some(shot) = &shot {
+            *self.latest = Some(shot.id);
+        }
+        let view = match (shot, report.front) {
+            _ if !may_look => return acted,
+            (Some(shot), Some(front)) if is_checked => self.view_checked(run, front, shot, at),
+            (Some(shot), Some(front)) => self.view(run, front, shot, at).await,
+            (None, Some(front)) if opened => {
                 let opened = self.clock.launched().unwrap_or(at);
                 sleep_until(opened + OPENING).await;
-                self.capture().await.ok()
-            }
-            None => None,
-        };
-        if let (Some(shot), Some(front), true) = (shot, report.front, may_look) {
-            match self.view(run, front, shot, at).await {
-                Ok(view) => acted.view = Some(view),
-                Err(why) => {
-                    let detail = acted
-                        .detail
-                        .take()
-                        .map_or(String::new(), |d| format!("{d}. "));
-                    acted.detail = Some(format!("{detail}No picture: {why}"));
+                match self.picture(run, Some(front.clone())).await {
+                    Ok(shot) => self.view_checked(run, front, shot, at),
+                    Err(why) => Err(why),
                 }
+            }
+            _ if report.outcome != Outcome::Sent => return acted,
+            _ => Err(
+                "the screen kept moving, or another app came to the front. Take a new \
+                      screenshot"
+                    .into(),
+            ),
+        };
+        match view {
+            Ok(view) => acted.view = Some(view),
+            Err(why) => {
+                let detail = acted
+                    .detail
+                    .take()
+                    .map_or(String::new(), |d| format!("{d}. "));
+                acted.detail = Some(format!("{detail}No picture: {why}"));
             }
         }
         acted

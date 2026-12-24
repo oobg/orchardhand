@@ -159,7 +159,7 @@ built-in name in its letters. If `aliases.json` is damaged, only commands that n
 the file is.
 
 `ohand alias add down "swipe up" --command` makes `ohand down`. It can only stand for a command of `ohand`, never for a
-shell command or another alias.
+shell command or another alias. An alias stands for up to 200 characters.
 
 Agents see and use the names for apps too: [Short names and presets](serve.md#short-names-and-presets).
 

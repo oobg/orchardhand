@@ -78,6 +78,9 @@ and the same app must still be in front. Each capture is good for one input. Any
 capture. `iphone_tap`, `iphone_open_app` and `iphone_batch` with `"show": false` skip it, which is faster when the
 agent does not need to look.
 
+With protected apps, a picture only counts if nothing moved while it was taken, and is tried up to 3 times. So there is
+none of a screen that keeps moving, such as a film. The answer then says why.
+
 Pictures have half the width and height of the screen, so that they arrive sooner. Positions are parts of the screen and
 do not depend on that.
 
