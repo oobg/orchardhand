@@ -62,7 +62,8 @@ The first picture then comes after 2 seconds or more, once the screen has change
 open another app.
 
 Two presses of the Home button that follow each other soon open the app switcher. So `ohand` leaves at least one second
-between them, also between commands and agents. Whether one second is enough was not checked on an iPhone.
+between them, also between commands and agents. After every new connection the first press waits too, because another
+process may have pressed it right before. Whether one second is enough was not checked on an iPhone.
 
 `back` only knows apps that this connection has seen in front. `open` works from any app and reports success only once
 the new app is in front. If another app stays in front, `ohand` goes home and opens it once more. None of these needs a
@@ -424,7 +425,7 @@ process. A command that runs then has up to 15 seconds to end, and those that wa
 - `ohand run` keeps its 2 minutes, and agents wait meanwhile. If the waits and the text alone take longer, nothing is sent.
 - `ohand view` shows your commands as `Your command` and writes `Agent` before the name of every agent. In
   `ohand activity` they are called `commands`, and no agent gets that name.
-- `ohand stop` does not end the server, and `ohand net` does not work. A command for another iPhone, or from another version
+- `ohand stop` does not end the server, and `ohand net` does not work. A command for another iPhone, or from another build
   of `ohand`, is refused and says what to do.
 - When the server ends, a running command is stopped, and one that only looks gets its answer first.
 
