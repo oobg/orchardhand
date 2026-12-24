@@ -78,6 +78,33 @@ try {
     Assert ((Get-Task).Actions[0].Execute -eq 'notepad.exe') 'touched a task it does not own'
     Unregister-ScheduledTask -TaskName orchardhand -Confirm:$false
 
+    # From a release, here a folder.
+    $release = Join-Path $tmp 'a release'
+    $zip = Join-Path $release 'ohand-x86_64-pc-windows-msvc.zip'
+    New-Item -ItemType Directory $release, "$tmp\packed" | Out-Null
+    Copy-Item $Ohand "$tmp\packed\ohand.exe"
+    Compress-Archive -Path "$tmp\packed\*" -DestinationPath $zip
+    $env:OHAND_DOWNLOADS = $release
+    Assert-Refused { & $install -Download -InstallDir $dir } 'a release without checksums'
+    "$((Get-FileHash $zip).Hash.ToLower())  $(Split-Path -Leaf $zip)" | Set-Content -Encoding ascii "$release\SHA256SUMS"
+    & $install -Download -InstallDir $dir
+    Assert ((Get-FileHash $Ohand).Hash -eq (Get-FileHash $bin).Hash) 'installed something else'
+    & $install -Uninstall
+    # Without a checkout around it, the script needs no option for that.
+    $alone = [scriptblock]::Create((Get-Content -Raw $install))
+    & $alone -InstallDir $dir
+    Assert (Test-Path $bin) 'did not download by itself'
+    & $alone -Uninstall
+    Add-Content $zip 'x'
+    Assert-Refused { & $install -Download -InstallDir $dir } 'a wrong checksum'
+    Assert-Refused { & $install -Download -From $Ohand -InstallDir $dir } 'two sources'
+    foreach ($from in 'http://a.example', 'downloads') {
+        $env:OHAND_DOWNLOADS = $from
+        Assert-Refused { & $install -Download -InstallDir $dir } "downloads from $from"
+    }
+    Assert (-not (Test-Path $dir)) 'installed something that was not checked'
+    Remove-Item Env:OHAND_DOWNLOADS
+
     New-Item -ItemType Directory $dir | Out-Null
     Set-Content $bin 'someone else'
     Assert-Refused { & $install -Uninstall -InstallDir $dir } 'removing a file it does not own'
@@ -85,6 +112,7 @@ try {
     Assert (Test-Path $bin) 'removed a file it does not own'
     Write-Output "ok: PowerShell $($PSVersionTable.PSVersion)"
 } finally {
+    Remove-Item Env:OHAND_DOWNLOADS -ErrorAction SilentlyContinue
     if (Test-Path $record) { Remove-Item $record }
     if (Get-Task) { Unregister-ScheduledTask -TaskName orchardhand -Confirm:$false }
     Remove-Item -Recurse -Force $tmp
