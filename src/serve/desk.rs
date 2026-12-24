@@ -1683,7 +1683,7 @@ impl Hands<'_> {
                     (Some(Reason::NotPicked(_)), _) => why().map(|why| (NOT_ONE, why.to_string())),
                     (_, Some(tree)) => {
                         self.give(run, &tree);
-                        Some((MOVED, elements::text(&tree)))
+                        Some((CHOOSE_AGAIN, elements::text(&tree)))
                     }
                     _ => None,
                 };
@@ -1897,6 +1897,8 @@ const LOOK_FIRST: &str =
 const NOT_ONE: &str = "nothing was tapped, because it is not clear what to tap";
 const MOVED: &str = "nothing was tapped, because the screen changed before the tap or keeps moving. Look \
 at it again";
+const CHOOSE_AGAIN: &str = "nothing was tapped, because the screen changed before the tap or keeps moving. \
+Choose again from the screen below, with its number";
 const OLD_SCREEN: &str = "nothing was tapped, because that screen is not one of the last 8 that were read. Read \
 it again and choose from that";
 const OVERLAPPED: &str = "nothing was tapped, because something else on the screen is in the same place. Take a \
@@ -1908,7 +1910,7 @@ const NO_EARLIER_APP: &str = "no earlier app is known. Open the one you mean ins
 pub(super) const TOO_MANY: &str = "too many of your requests are waiting. Send one after the other";
 
 /// Reasons that tell the agent what to do, and what the owner reads instead.
-const FOR_OWNER: [(&str, &str); 21] = [
+const FOR_OWNER: [(&str, &str); 22] = [
     (DISCONNECTED, "You disconnected this agent."),
     (
         NO_PERMISSION,
@@ -1937,6 +1939,7 @@ const FOR_OWNER: [(&str, &str); 21] = [
         "The screen did not have exactly one thing with the name that the agent gave.",
     ),
     (MOVED, "The screen changed before the tap."),
+    (CHOOSE_AGAIN, "The screen changed before the tap."),
     (
         OLD_SCREEN,
         "The agent chose from a screen that it had read too long ago.",
