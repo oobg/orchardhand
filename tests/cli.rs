@@ -1052,7 +1052,7 @@ async fn a_name_is_tapped_on_the_screen_that_it_was_chosen_from() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn another_amount_in_a_field_is_noticed_without_telling_it() {
+async fn nobody_is_told_that_something_withheld_changed() {
     let (phone, folder) = with_keypad();
     let mut session = start(&phone, &folder);
     let with = |amount: &str| {
@@ -1073,12 +1073,10 @@ async fn another_amount_in_a_field_is_noticed_without_telling_it() {
         let screen = text.split("screen ").nth(1).unwrap();
         named.screen = Some(screen.split(' ').next().unwrap().into());
     }
-    let changed = ask(&mut session, tap).await;
-    assert_refused(&changed, "screen_changed");
-    let now = changed.screen.unwrap();
-    assert!(now.contains("value=withheld"), "{now}");
-    assert!(!now.contains("9000"), "{now}");
-    assert_eq!(phone.taps(), 0);
+    assert!(text.contains("value=withheld") && !text.contains("1000"));
+    let sent = ask(&mut session, tap).await;
+    assert_eq!(sent.outcome, Ending::Sent, "{:?}", sent.reason);
+    assert_eq!((sent.reason, sent.screen), (None, None));
 }
 
 #[tokio::test(start_paused = true)]

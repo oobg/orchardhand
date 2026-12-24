@@ -195,7 +195,7 @@ pub struct Element {
     /// that is withheld here, or a password from elsewhere on the screen.
     pub withheld: Vec<&'static str>,
     pub raw: Bits,
-    /// Made by [`sealed`].
+    /// Made by [`sealed`], also of what is hidden from callers.
     #[serde(skip)]
     says: u64,
 }
@@ -283,10 +283,11 @@ impl fmt::Debug for RawTree {
 #[derive(Clone, PartialEq)]
 pub(super) struct Says(Vec<u64>);
 
-/// What an element says, also what is hidden from callers. Nobody can try out texts
-/// against it, because the key is new each time this program starts.
+/// Nobody can try out texts against a hash, because this is new each time this program
+/// starts.
+static KEY: LazyLock<RandomState> = LazyLock::new(RandomState::new);
+
 fn sealed(kind: Kind, name: Option<&str>, value: Option<&str>) -> u64 {
-    static KEY: LazyLock<RandomState> = LazyLock::new(RandomState::new);
     // A clock goes on by itself. What is in a field does not.
     let value = value.map(|text| match kind {
         _ if kind.is_field() => text,
@@ -409,10 +410,18 @@ impl Tree {
         Says(self.elements.iter().map(|e| e.says).collect())
     }
 
-    /// Whether callers do not get everything that it says.
-    pub(super) fn withholds(&self) -> bool {
-        let mut elements = self.elements.iter();
-        elements.any(|e| e.value_status == ValueStatus::Withheld || !e.withheld.is_empty())
+    /// The same for what callers get, so that no answer depends on the rest.
+    pub(super) fn shows(&self) -> Says {
+        let shown = |e: &Element| {
+            let says = sealed(e.kind, e.name.as_deref(), e.value.as_deref());
+            let is_withheld = e.value_status == ValueStatus::Withheld;
+            KEY.hash_one((says, is_withheld, e.withheld.contains(&"name")))
+        };
+        Says(self.elements.iter().map(shown).collect())
+    }
+
+    pub(super) fn is_quick(&self) -> bool {
+        self.not_requested.contains(&"identifier")
     }
 
     /// Where to tap this element. The list does not say what is on top, so nothing
@@ -1273,6 +1282,20 @@ mod tests {
             [&e.name, &e.identifier, &e.value].map(|text| text.as_deref())
         };
         tree.elements.iter().map(texts).collect()
+    }
+
+    #[test]
+    fn what_is_shown_tells_a_withheld_name_from_none() {
+        let shows = |password, name| {
+            let password = element(&[17, 18, 24], Some("Password"), password);
+            let tree = tree(vec![password, element(&[6], name, None)]);
+            (tree.elements[1].name.clone(), tree.shows())
+        };
+        let withheld = shows(Some("hunter22"), Some("hunter22"));
+        assert!(withheld == shows(Some("other words"), Some("other words")));
+        let none = shows(Some("hunter22"), None);
+        assert_eq!((&withheld.0, &none.0), (&None, &None));
+        assert!(withheld.1 != none.1);
     }
 
     #[test]
