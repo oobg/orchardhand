@@ -92,8 +92,7 @@ has to be on, and `ohand serve` has to run.
 Do not share the shortcut, because the key is in it. If someone else got it, run `ohand shortcut on` again for a new
 key, or `ohand shortcut off`. With the key, someone in your tailnet can stop your agents, but nothing more.
 
-While there is a key, the Shortcuts app stays protected. With `ohand trust-captures on`, protected apps are not blocked,
-so agents can reach the shortcut then.
+While there is a key, the Shortcuts app stays protected.
 
 ## Protected apps
 
