@@ -12,7 +12,7 @@ const FILE: &str = "aliases.json";
 /// something else just when the iPhone has to stop.
 const SAFETY: [&str; 4] = ["take", "give", "stop", "lock"];
 /// Commands of the program that are not in this module.
-const OTHER_COMMANDS: [&str; 15] = [
+const OTHER_COMMANDS: [&str; 16] = [
     "help",
     "lock",
     "pair",
@@ -27,6 +27,7 @@ const OTHER_COMMANDS: [&str; 15] = [
     "pause",
     "resume",
     "protected",
+    "view",
     "activity",
 ];
 
