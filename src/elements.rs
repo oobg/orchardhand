@@ -3,7 +3,10 @@
 //! Only looks at the reading. Whether the app may be used and is still in front is
 //! up to whoever presses.
 
-use std::fmt;
+use std::{
+    fmt,
+    sync::{Arc, Mutex, PoisonError},
+};
 
 use rmcp::schemars::{self, JsonSchema};
 use serde::{Deserialize, Serialize};
@@ -84,18 +87,6 @@ pub enum Unclear {
     NotTappable,
 }
 
-impl Unclear {
-    pub fn code(&self) -> &'static str {
-        match self {
-            Self::NoName => "invalid",
-            Self::Incomplete => "incomplete",
-            Self::NotFound | Self::NoSuchNumber(_) => "not_found",
-            Self::Ambiguous(_) => "ambiguous",
-            Self::NotTappable => "not_tappable",
-        }
-    }
-}
-
 impl fmt::Display for Unclear {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -127,13 +118,38 @@ impl fmt::Display for Unclear {
     }
 }
 
+/// For [`Control::tap_read`], which only passes on a text. The second part says why
+/// nothing was chosen.
+///
+/// [`Control::tap_read`]: crate::control::Control::tap_read
+pub fn picker(
+    wanted: Named,
+) -> (
+    impl FnOnce(&Tree) -> Result<String, String> + Send + 'static,
+    impl FnOnce() -> Option<Unclear>,
+) {
+    let unclear = Arc::new(Mutex::new(None));
+    let kept = unclear.clone();
+    let pick = move |tree: &Tree| {
+        find(tree, &wanted).map(|e| e.id.clone()).map_err(|why| {
+            *kept.lock().unwrap_or_else(PoisonError::into_inner) = Some(why);
+            "it is not clear what to tap".into()
+        })
+    };
+    let why = move || {
+        let mut why = unclear.lock().unwrap_or_else(PoisonError::into_inner);
+        why.take()
+    };
+    (pick, why)
+}
+
 /// The element, only when there is no doubt which one it is.
 pub fn find<'a>(tree: &'a Tree, wanted: &Named) -> Result<&'a Element, Unclear> {
     if wanted.name.trim().is_empty() {
         return Err(Unclear::NoName);
     }
     // Identifiers that were not asked for do not matter here.
-    if tree.missing.contains(&"elements") {
+    if !tree.has_all_elements() {
         return Err(Unclear::Incomplete);
     }
     let fits = |e: &&Element| {
@@ -234,7 +250,6 @@ mod tests {
         assert_eq!(id(&named(" ")), Err(Unclear::NoName));
 
         let several = id(&named("Save")).unwrap_err();
-        assert_eq!(several.code(), "ambiguous");
         assert!(
             several
                 .to_string()

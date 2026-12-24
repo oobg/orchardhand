@@ -22,7 +22,12 @@ use super::{
     *,
 };
 use crate::{
-    control::{Direction, Front, Outcome, Press, keys::Layout},
+    control::{
+        Direction, Front, Outcome, Press,
+        keys::Layout,
+        tree::{Orientation, RawElement, RawTree},
+    },
+    elements::Named,
     fake::{Fake, SLOW, Trouble},
     phone::Point,
 };
@@ -1744,6 +1749,195 @@ async fn the_screen_is_read_as_text_and_that_is_no_look() {
     assert!(got.contains(&("iphone_read_screen", "failed")), "{got:?}");
 }
 
+/// Two things are called "7", a button and a text below it.
+fn keypad() -> Fake {
+    let element = |name: &str, y, traits| RawElement {
+        name: Some(name.into()),
+        frame: Some([175.0, y, 40.0, 40.0]),
+        traits: Some(traits),
+        ..RawElement::default()
+    };
+    let phone = Fake::default();
+    phone.shows(RawTree {
+        size: Some((390.0, 800.0)),
+        orientation: Some(Orientation::Portrait),
+        app_name: Some("Orchard".into()),
+        elements: vec![
+            element("7", 180.0, 1),
+            element("7", 580.0, 1 << 6),
+            element("Secret plan", 380.0, 1),
+        ],
+        has_ended: true,
+        ..RawTree::default()
+    });
+    phone
+}
+
+#[tokio::test]
+async fn an_agent_taps_something_by_its_name_without_a_picture() {
+    let server = start(keypad()).await;
+    let (_, other) = connect(&server.store, Rights::ALL, &server.site.resource());
+    for tap in [
+        json!({ "name": "Secret plan", "show": false }),
+        json!({ "name": "7", "type": "button", "show": false }),
+        json!({ "name": "7", "number": 2, "show": false }),
+    ] {
+        assert_eq!(server.outcome("iphone_tap", tap).await.0, "sent");
+    }
+    let actions = server.phone.actions();
+    let downs: Vec<_> = actions.iter().filter(|a| a.starts_with("down")).collect();
+    assert_eq!(downs, ["down 0.5 0.5", "down 0.5 0.25", "down 0.5 0.75"]);
+    assert_eq!(server.phone.looks(), 0);
+
+    // It chooses when there are several, and nobody else learns what is there.
+    let several = result(server.call("iphone_tap", json!({ "name": "7" }))).await;
+    assert_eq!(several["structuredContent"]["outcome"], "not_sent");
+    let why = several["structuredContent"]["detail"].as_str().unwrap();
+    assert!(
+        why.contains("1: button at 195,200; 2: text at 195,600"),
+        "{why}"
+    );
+    let none = result(server.call("iphone_tap", json!({ "name": "Nowhere" }))).await;
+    assert!(none.to_string().contains("nothing on the screen"), "{none}");
+    assert_eq!(server.phone.actions(), actions);
+    let mut told = std::fs::read_to_string(server.store.dir().join("actions.jsonl")).unwrap();
+    let status = server.call_as(Some(&other.access), "iphone_status", json!({}));
+    told.push_str(&result(status).await.to_string());
+    // The owner's page neither.
+    let desk = desk_for(&keypad(), Switch::default());
+    for name in ["7", "Nowhere"] {
+        let named = Order::TapNamed {
+            named: Named {
+                name: name.into(),
+                kind: None,
+                number: None,
+            },
+            press: Press::Once,
+            show: false,
+        };
+        desk.submit(caller(), named).await;
+    }
+    for event in desk.live().events() {
+        told.push_str(&serde_json::to_string(&event).unwrap());
+    }
+    assert!(
+        told.contains("iphone_tap") && told.contains("input.tap"),
+        "{told}"
+    );
+    for hidden in ["Secret", "Nowhere", "195", "exactly this name", "button"] {
+        assert!(!told.contains(hidden), "{hidden}: {told}");
+    }
+}
+
+#[tokio::test]
+async fn a_tap_by_name_needs_both_permissions() {
+    let server = start(keypad()).await;
+    let control = Rights {
+        read: false,
+        control: true,
+    };
+    let (_, tokens) = connect(&server.store, control, &server.site.resource());
+    for name in ["Secret plan", "7", "Nowhere"] {
+        let tap = json!({ "name": name });
+        let tap = result(server.call_as(Some(&tokens.access), "iphone_tap", tap)).await;
+        assert_eq!(tap["structuredContent"]["outcome"], "not_sent");
+        assert_eq!(tap["structuredContent"]["detail"], access::NO_PERMISSION);
+    }
+    server.assert_untouched();
+}
+
+#[tokio::test]
+async fn a_tap_names_either_a_point_or_a_thing() {
+    let server = start(keypad()).await;
+    let capture = server.look().await;
+    for tap in [
+        json!({}),
+        json!({ "x": 0.5, "y": 0.5 }),
+        json!({ "x": 0.5, "capture": capture }),
+        json!({ "name": "7", "number": 1, "x": 0.5, "y": 0.5, "capture": capture }),
+        json!({ "name": "7", "number": 1, "capture": capture }),
+        json!({ "x": 0.5, "y": 0.5, "capture": capture, "number": 1 }),
+        json!({ "name": " " }),
+        json!({ "name": "7", "number": 0 }),
+    ] {
+        assert_eq!(server.outcome("iphone_tap", tap).await.0, "not_sent");
+    }
+    server.assert_untouched();
+}
+
+#[tokio::test]
+async fn a_tap_by_name_stops_when_something_changed_while_reading() {
+    for name in ["Secret plan", "7"] {
+        let tap = || json!({ "name": name });
+        for app in [VAULT, "com.example.other"] {
+            let server = start(keypad()).await;
+            server.phone.show_during_look(app_in_front(app));
+            let tap = result(server.call("iphone_tap", tap())).await;
+            assert_eq!(tap["structuredContent"]["outcome"], "not_sent");
+            assert!(!tap.to_string().contains("195"), "{tap}");
+            assert!(!tap.to_string().contains(app), "{tap}");
+            server.assert_untouched();
+        }
+        let changes: [fn(&mut state::State); 4] = [
+            |s| {
+                s.take();
+            },
+            |s| s.connections.clear(),
+            |s| {
+                s.protected.insert(APP.into());
+            },
+            |s| {
+                for connection in s.connections.values_mut() {
+                    connection.rights.read = false;
+                }
+            },
+        ];
+        for change in changes {
+            let phone = keypad();
+            phone.trouble(Trouble::Slow);
+            let server = start(phone).await;
+            let later = async {
+                while server.phone.connections() == 0 {
+                    sleep(Duration::from_millis(5)).await;
+                }
+                sleep(Duration::from_millis(200)).await;
+                server.store.update(change).unwrap();
+            };
+            let (tap, ()) = tokio::join!(result(server.call("iphone_tap", tap())), later);
+            assert_eq!(tap["structuredContent"]["outcome"], "not_sent", "{tap}");
+            assert!(!tap.to_string().contains("195"), "{tap}");
+            server.assert_untouched();
+        }
+    }
+}
+
+/// For agents that cannot see pictures.
+#[tokio::test]
+async fn reading_the_whole_screen_counts_as_looking_for_a_tap_by_name() {
+    let server = start(keypad()).await;
+    let tap = json!({ "name": "Secret plan", "show": false });
+    abandon(&server, "iphone_tap", tap.clone()).await;
+    let before = server.phone.actions();
+    assert_eq!(
+        server.outcome("iphone_tap", tap.clone()).await.0,
+        "not_sent"
+    );
+    assert_eq!(server.phone.actions(), before);
+    result(server.call("iphone_read_screen", json!({}))).await;
+    assert_eq!(server.outcome("iphone_tap", tap.clone()).await.0, "sent");
+
+    server.store.update(|s| s.take()).unwrap();
+    server.store.update(|s| s.give()).unwrap();
+    let before = server.phone.actions();
+    assert_eq!(
+        server.outcome("iphone_tap", tap.clone()).await.0,
+        "not_sent"
+    );
+    assert_eq!(server.phone.actions(), before);
+    result(server.call("iphone_read_screen", json!({}))).await;
+    assert_eq!(server.outcome("iphone_tap", tap).await.0, "sent");
+}
+
 #[tokio::test]
 async fn text_that_was_read_while_something_changed_is_not_shown() {
     // Another app came to the front meanwhile, protected or not.
@@ -3007,10 +3201,28 @@ async fn the_app_switcher_can_be_left_by_hand_or_without_protected_apps() {
     hides_switcher(&desk.submit(me(), Order::Screenshot).await);
     let read = || Order::Read { ids: false };
     hides_switcher(&desk.submit(me(), read()).await);
+    let sent = phone.actions().len();
+    let named = Order::TapNamed {
+        named: Named {
+            name: "Pick".into(),
+            kind: None,
+            number: None,
+        },
+        press: Press::Once,
+        show: false,
+    };
+    match desk.submit(me(), named).await {
+        Answer::Acted(acted) => {
+            assert!(acted.detail.unwrap().contains("app switcher"));
+            assert_eq!((acted.outcome, acted.found), (Outcome::NotSent, None));
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(phone.actions().len(), sent);
     phone.trouble(Trouble::None);
     phone.stops_moving();
     let text = desk.submit(me(), read()).await;
-    assert!(matches!(text, Answer::Text(_)), "{text:?}");
+    assert!(matches!(text, Answer::Text { .. }), "{text:?}");
     let last = desk.submit(me(), Order::Screenshot).await;
     assert!(is_view(&last), "{last:?}");
 }

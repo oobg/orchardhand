@@ -173,6 +173,8 @@ impl Live {
                 }),
                 ..event("input.tap")
             },
+            // Not its name, which is on the screen.
+            Order::TapNamed { .. } => event("input.tap"),
             Order::Scroll { .. } => event("input.scroll"),
             Order::Open { .. } => event("input.open"),
             Order::Type { text, .. } => Event {
@@ -217,7 +219,7 @@ impl Live {
                 (batch.outcome, why, batch.taken_over)
             }
             Answer::Failed(why) => (Outcome::NotSent, Some(why), false),
-            Answer::Status(_) | Answer::View(_) | Answer::Text(_) => return,
+            Answer::Status(_) | Answer::View(_) | Answer::Text { .. } => return,
         };
         let is_cut = matches!(answer, Answer::Batch(batch) if batch.stopped.is_some());
         event.state = Some(match outcome {

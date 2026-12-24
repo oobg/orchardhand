@@ -61,16 +61,26 @@ not supported.
 | `iphone_status` | says whether the iPhone can be controlled |
 | `iphone_screenshot` | takes a picture and gives it a number, the capture |
 | `iphone_read_screen` | lists the [texts and buttons](cli.md#read-the-screen) on the screen. It is no capture. `"ids": true` works like `--ids` |
-| `iphone_tap` | taps, double-taps or presses for one second |
+| `iphone_tap` | taps, double-taps or presses for one second, at a point or [by name](#tap-by-name) |
 | `iphone_scroll` | scrolls up or down by about a third of the screen |
 | `iphone_open_app` | opens an app by its bundle ID or exact name |
 | `iphone_enter_text` | types Korean, English, digits and symbols with a keyboard |
 | `iphone_batch` | does [several steps](#several-steps-at-once) in one request |
 
-Tap, scroll and text name the capture the agent decided on. It must be the agent's newest one, less than 60 seconds old,
+A tap at a point, a scroll and text name the capture the agent decided on. It must be the agent's newest one, less than 60 seconds old,
 and the same app must still be in front. Each capture is good for one input. Any input, also from another agent, and
 `ohand take` make earlier captures invalid. A screenshot by another agent does not. Most actions answer with a new
 capture. `iphone_tap` with `"show": false` skips it.
+
+### Tap by name
+
+`{ "name": "7", "type": "button" }` instead of a point and a capture taps the one thing with exactly this name, by the
+[rules of `ohand tap --name`](cli.md#tap-by-name). `type` is optional. If several have the name, nothing is tapped, the
+answer lists them, and `number` chooses one.
+
+The agent needs both permissions, because the answer says what is on the screen. The activity log and the owner's page
+do not show the name. After an action that may have arrived, or after the owner had control, reading the whole screen
+with `iphone_read_screen` is enough before the next tap by name. `iphone_batch` takes only points.
 
 If `ohand recents` left the [app switcher](cli.md) open before the server started, there is no picture and no input on
 one until an agent opens an app. The first picture then comes after 2 seconds or more, once the screen has changed and

@@ -37,7 +37,7 @@ codes! {
         "Run `ohand screen --image now.png`, look at it, then repeat the command.";
     LookFirst "look_first"
         "An earlier input ended in unknown, and nobody has looked at the screen since."
-        "Run `ohand screen --image now.png` and see what the earlier input did.";
+        "Run `ohand screen --image now.png`, or `ohand screen`, and see what the earlier input did.";
     ScreenChanged "screen_changed"
         "The screen does not look like your last picture any more."
         "Run `ohand screen --image now.png`, look at it, and choose the point again.";
@@ -101,6 +101,24 @@ codes! {
     ScreenUnreadable "screen_unreadable"
         "It is not known which keyboard is on the screen."
         "Look at the picture and add --keyboard korean or --keyboard english.";
+    NotFound "not_found"
+        "Nothing on the screen has exactly this name, or not that many do."
+        "See the names with `ohand screen`. It may also be further down: swipe, then try again.";
+    Ambiguous "ambiguous"
+        "Several things on the screen have this name, so nothing was tapped."
+        "Choose one of the listed ones with --number, or narrow it down with --type.";
+    Incomplete "incomplete"
+        "A part of the screen did not arrive, so there may be another one with this name."
+        "Repeat the command once, or tap a point in a picture: `ohand screen --image now.png`.";
+    NotTappable "not_tappable"
+        "It is turned off, or not on the screen."
+        "See the screen with `ohand screen`. Something else may have to be done or filled in first.";
+    OrientationUnknown "orientation_unknown"
+        "The iPhone did not say which way its screen is turned."
+        "Hold the iPhone upright and repeat the command, or tap a point in a picture.";
+    Covered "covered"
+        "Control Center, Notification Center or something else of the system covers the app."
+        "Look with `ohand screen --image now.png`. Leave it with `ohand home`, then open the app again.";
     ServiceMissing "service_missing"
         "The iPhone does not offer its screen as text. This happens when Developer Mode is off."
         "Look at a picture instead: `ohand screen --image now.png`.";

@@ -132,7 +132,7 @@ pub const MORE: &[More] = &[
         time: "2 to 4 s",
         fields: &["app", "capture", "reason", "next"],
         notes: &[
-            "Without --image it lists the texts and buttons instead, one per line. That is no picture, so a tap still needs one. @195,120 is a place in points: divide it by the size in the first line to get the two numbers for tap.",
+            "Without --image it lists the texts and buttons instead, one per line. That is no picture, so a tap at a point still needs one, but `ohand tap --name` does not. @195,120 is a place in points: divide it by the size in the first line to get the two numbers for tap.",
             "value=withheld may be a password. Do not try to find it out.",
             "Calculator has the number on its display only with --ids.",
             "Reading the texts was tried with a pretend iPhone only.",
@@ -157,9 +157,14 @@ pub const MORE: &[More] = &[
         command: "tap",
         group: "Touch and type",
         picture: true,
-        time: "1 s, 3 to 4 s for a second tap on the same picture, 4 to 15 s with --image",
-        fields: &["state", "app", "capture", "input", "reason", "next"],
+        time: "1 s, 3 to 4 s for a second tap on the same picture or with --name, 4 to 15 s with --image",
+        fields: &[
+            "state", "app", "capture", "input", "choices", "reason", "next",
+        ],
         notes: &[
+            "--name needs no picture. It reads the screen right before the tap, and taps only when exactly one thing there has this name, letter for letter. Take the name from `ohand screen`.",
+            "Several have the name? Then nothing is tapped and the answer lists them. Choose with --type or --number.",
+            "It works with the iPhone upright, and does not notice a dialog for a permission that covers the app.",
             "Aim at the middle of a button.",
             "--hold takes up to 10 seconds.",
         ],
@@ -167,6 +172,9 @@ pub const MORE: &[More] = &[
             "ohand tap 0.5 0.25 --image now.png",
             "ohand tap 0.5 0.25 --hold 1",
             "ohand tap 0.5 0.25 --double",
+            "ohand tap --name Save",
+            "ohand tap --name 7 --type button",
+            "ohand tap --name Reply --number 2",
         ],
     },
     More {
@@ -665,7 +673,6 @@ It can: take pictures of the screen, list its texts and buttons, tap, swipe, typ
 back to the app before, and run several steps at once.
 
 It cannot:
-- tap something by its name. A tap needs a picture and a point
 - unlock the iPhone, type passwords, or confirm payments. Leave these to the owner
 - read the data of other apps, install apps, or run a shell on the iPhone
 - turn, zoom or pinch. It works with the iPhone upright
@@ -699,6 +706,8 @@ Which way is best:
 - With --image after every input: when you need to see what happened. This is the normal way.
 - Without --image: 1 to 4 seconds instead of 4 to 15. For taps on the same screen, such as digits. Before each further
   tap, ohand compares the screen with your picture by itself, and refuses with screen_changed when it looks different.
+- With --name: when you cannot see pictures, or `ohand screen` lists a clear name. `ohand tap --name Save` needs no
+  picture. Look at the result with `ohand screen` or --image.
 - `ohand run`: for several taps on one screen that you have a picture of, such as the keys of a calculator. It is the
   fastest way. Look at the picture after the last step.
 

@@ -4,7 +4,10 @@
 use serde::{Deserialize, Serialize};
 
 use super::{calls::Call, reason::Code};
-use crate::control::{self, Front, Outcome, Reason, tree::Unread};
+use crate::{
+    control::{self, Front, Outcome, Reason, tree::Unread},
+    elements::{Choice, Named, Unclear},
+};
 
 /// `capture` names the picture the caller has just looked at. Without it, the
 /// last picture that was handed out counts.
@@ -18,6 +21,13 @@ pub enum Request {
         json: bool,
         /// Wait for the identifiers, which some apps never send.
         ids: bool,
+    },
+    /// Reads the screen right before it, so it needs no picture.
+    TapNamed {
+        named: Named,
+        press: Press,
+        wait: Wait,
+        show: bool,
     },
     Tap {
         x: f64,
@@ -289,6 +299,19 @@ impl From<&Unread> for Why {
     }
 }
 
+impl From<&Unclear> for Why {
+    fn from(unclear: &Unclear) -> Self {
+        let code = match unclear {
+            Unclear::NoName => Code::Invalid,
+            Unclear::Incomplete => Code::Incomplete,
+            Unclear::NotFound | Unclear::NoSuchNumber(_) => Code::NotFound,
+            Unclear::Ambiguous(_) => Code::Ambiguous,
+            Unclear::NotTappable => Code::NotTappable,
+        };
+        Self::new(code, unclear.to_string())
+    }
+}
+
 /// The text of these leaves out which app is in front, because it may be one
 /// that the owner protects.
 impl From<&Reason> for Why {
@@ -373,6 +396,9 @@ impl From<&Reason> for Why {
             }
             Reason::OutOfTime | Reason::TooSlow => Code::Timeout,
             Reason::Interrupted | Reason::StoppedBecause(_) | Reason::Halted => Code::Stopped,
+            Reason::Disabled | Reason::OffScreen => Code::NotTappable,
+            Reason::OrientationUnknown => Code::OrientationUnknown,
+            Reason::CoveredBySystem => Code::Covered,
             Reason::Phone(_) => Code::Iphone,
             _ => Code::Refused,
         };
@@ -400,7 +426,7 @@ pub struct Step {
     pub ms: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Answer {
     pub outcome: Ending,
     pub reason: Option<Why>,
@@ -419,6 +445,9 @@ pub struct Answer {
     pub done: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub apps: Option<Vec<Installed>>,
+    /// Those that have the wanted name.
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub choices: Vec<Choice>,
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub timing: Vec<Step>,
     /// What a preset relied on without being able to check it.
@@ -446,6 +475,7 @@ impl Answer {
             capture: None,
             done: None,
             apps: None,
+            choices: Vec::new(),
             timing: Vec::new(),
             calls: Vec::new(),
             unchecked: Vec::new(),

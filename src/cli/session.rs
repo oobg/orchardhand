@@ -25,10 +25,11 @@ use crate::{
     control::{
         self, Batch, BatchReport, Change, Connect, Control, Direction, Expect, Field, Front,
         KeyPress, Launch, Limits, Link, Method, Outcome, Reason, Report, Say, Scroll, Shot, ShotId,
-        Swipe, Tap, Target,
+        Swipe, Tap, TapRead, Target,
         keys::Layout,
         tree::{Read, Tree, Unread},
     },
+    elements::{self, Named, Unclear},
     phone::Point,
 };
 
@@ -39,6 +40,7 @@ const CONNECTING: Duration = Duration::from_secs(45);
 const SOON: Duration = Duration::from_secs(5);
 const SWITCHER: &str = "the app switcher may be open; open an app first, and another one if that is not enough. \
                         Going home only counts when an app was in front before";
+const CHANGED_WHILE_READING: &str = "the app in front changed while the screen was read";
 /// Restoring the developer image can wait for the owner to unlock the iPhone.
 const PREPARING: Duration = Duration::from_secs(20 * 60);
 /// An app needs a moment to draw itself.
@@ -261,6 +263,12 @@ impl Session {
             Request::Key { key, show, .. } if key.is_button() => {
                 self.button(*key, *show, timer).await
             }
+            Request::TapNamed {
+                named,
+                press,
+                wait,
+                show,
+            } => self.tap_named(named, *press, *wait, *show, timer).await,
             Request::Tap { capture, show, .. }
             | Request::Key { capture, show, .. }
             | Request::Swipe { capture, show, .. }
@@ -533,10 +541,7 @@ impl Session {
         self.still_permitted()?;
         let after = timer.time("check", self.front()).await?;
         if after != before {
-            return Err(Why::new(
-                Code::AppChanged,
-                "the app in front changed while the screen was read",
-            ));
+            return Err(Why::new(Code::AppChanged, CHANGED_WHILE_READING));
         }
         Ok((after, tree.map_err(|unread| Why::from(&unread))?))
     }
@@ -623,11 +628,7 @@ impl Session {
                     seen: shot,
                     target: Target::Point(point(*x, *y)?),
                     press: press_of(*press)?,
-                    wait: match wait {
-                        _ if show => control::Wait::Settled,
-                        Wait::Sent => control::Wait::Sent,
-                        Wait::Seen => control::Wait::Seen,
-                    },
+                    wait: wait_of(*wait, show),
                 };
                 timer.time("input", self.watched(control.tap(tap))).await
             }
@@ -696,6 +697,65 @@ impl Session {
         if reusable && self.seen.is_none() {
             seen.is_used |= answer.outcome == Ending::Sent;
             self.seen = Some(seen);
+        }
+        Ok(answer)
+    }
+
+    /// The control module reads the screen and taps in one go. What it read right
+    /// before stands in for a picture.
+    async fn tap_named(
+        &mut self,
+        named: &Named,
+        press: Press,
+        wait: Wait,
+        show: bool,
+        timer: &mut Timer,
+    ) -> Result<Answer, Why> {
+        let press = press_of(press)?;
+        self.recheck_switcher(timer).await;
+        let front = timer.time("front", self.front()).await?;
+        let expect = expected(&front).ok_or_else(|| Why::from(&Unread::Locked))?;
+        let tap = TapRead {
+            how: Read {
+                keep_out: self.still_permitted()?.protected(),
+                quick: true,
+            },
+            expect: Some(expect),
+            press,
+            wait: wait_of(wait, show),
+        };
+        let (pick, unclear) = elements::picker(named.clone());
+        let seen = self.seen.take();
+        let control = self.control.clone();
+        let mut done = timer
+            .time("input", self.watched(control.tap_read(tap, pick)))
+            .await;
+        // Says what is on the screen, so it only comes back while the rules hold.
+        let why = unclear().filter(|_| done.1.is_none());
+        if let Some(why) = &why {
+            self.still_permitted()?;
+            self.front().await?;
+            done.1 = Some(Why::from(why));
+        }
+        // These say something about pictures and keyboards elsewhere.
+        if done.1.is_none() {
+            done.1 = match &done.0.reason {
+                Some(Reason::ScreenMoved) => {
+                    Some(Why::new(Code::AppChanged, CHANGED_WHILE_READING))
+                }
+                Some(reason @ Reason::NoScreen(_)) => {
+                    Some(Why::new(Code::NoData, reason.to_string()))
+                }
+                _ => None,
+            };
+        }
+        let was_sent = done.0.outcome != Outcome::NotSent;
+        let mut answer = self.conclude(done, show, timer).await;
+        if let Some(Unclear::Ambiguous(choices)) = why {
+            answer.choices = choices;
+        }
+        if !was_sent {
+            self.seen = seen;
         }
         Ok(answer)
     }
@@ -1073,6 +1133,14 @@ pub(super) fn shown(name: &str) -> String {
 fn is_behind((report, stopped): &(Report, Option<Why>)) -> bool {
     let elsewhere = |front: &Front| matches!(front, Front::App(_) | Front::Home);
     stopped.is_none() && matches!(&report.reason, Some(Reason::NotInFront(f)) if elsewhere(f))
+}
+
+fn wait_of(wait: Wait, show: bool) -> control::Wait {
+    match wait {
+        _ if show => control::Wait::Settled,
+        Wait::Sent => control::Wait::Sent,
+        Wait::Seen => control::Wait::Seen,
+    }
 }
 
 /// `None` when it is locked.

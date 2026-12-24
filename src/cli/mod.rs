@@ -29,7 +29,10 @@ use std::{
 
 use clap::{Args, Subcommand};
 
-use crate::phone::{Error, Phone, Point, Result};
+use crate::{
+    elements::{Kind, Named},
+    phone::{Error, Phone, Point, Result},
+};
 use alias::{Alias, Aliases};
 use answer::{Answer, Ending, Go, Key, Keyboard, Noticed, Press, Request, Wait, Way, Why};
 use preset::{Measured, Preset};
@@ -68,12 +71,24 @@ pub enum Command {
         #[command(flatten)]
         out: Out,
     },
-    /// Tap a point, given as fractions of the screen (0.5 0.5 is the center)
+    /// Tap a point, given as fractions of the screen (0.5 0.5 is the center), or
+    /// something by its name
     Tap {
         /// How far from the left, from 0 to 1
-        x: f64,
+        #[arg(required_unless_present = "name")]
+        x: Option<f64>,
         /// How far from the top, from 0 to 1
-        y: f64,
+        #[arg(required_unless_present = "name")]
+        y: Option<f64>,
+        /// Tap what has exactly this name in `ohand screen`. Needs no picture
+        #[arg(long, value_name = "NAME", conflicts_with_all = ["x", "y", "capture"])]
+        name: Option<String>,
+        /// Only something of this type, like in `ohand screen`
+        #[arg(long = "type", value_name = "TYPE", requires = "name", conflicts_with_all = ["x", "y"])]
+        kind: Option<Kind>,
+        /// Which one, if several have that name: 1 is the first
+        #[arg(long, value_name = "N", requires = "name", conflicts_with_all = ["x", "y"], value_parser = clap::value_parser!(u16).range(1..))]
+        number: Option<u16>,
         /// Tap twice
         #[arg(long, conflicts_with = "hold")]
         double: bool,
@@ -296,7 +311,10 @@ impl Command {
     pub fn needs_no_runner(&self) -> bool {
         matches!(
             self,
-            Self::Shell | Self::Use { .. } | Self::Screen { ids: true, .. }
+            Self::Shell
+                | Self::Use { .. }
+                | Self::Screen { ids: true, .. }
+                | Self::Tap { name: Some(_), .. }
         )
     }
 
@@ -876,19 +894,37 @@ fn request(command: Command) -> Result<Asked> {
         Command::Tap {
             x,
             y,
+            name,
+            kind,
+            number,
             double,
             hold,
             wait,
             look,
             out,
         } => {
-            let request = Request::Tap {
-                x,
-                y,
-                press: Press::from_options(double, hold),
-                wait,
-                capture: look.capture,
-                show: look.image.is_some(),
+            let press = Press::from_options(double, hold);
+            let show = look.image.is_some();
+            let request = match (x, y, name) {
+                (_, _, Some(name)) => Request::TapNamed {
+                    named: Named {
+                        name,
+                        kind,
+                        number: number.map(usize::from),
+                    },
+                    press,
+                    wait,
+                    show,
+                },
+                (Some(x), Some(y), None) => Request::Tap {
+                    x,
+                    y,
+                    press,
+                    wait,
+                    capture: look.capture,
+                    show,
+                },
+                _ => return Err(Error::Invalid("give a point or --name".into())),
             };
             (request, look.image, out)
         }
