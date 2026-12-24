@@ -1,12 +1,12 @@
 //! Every English word of the plain text.
 
 use super::{
-    Finding, Kind, Level, MINIMUM, NotJudged, RECOMMENDED, Refusal, Report, Rule, Unchecked, Why,
-    is_blank, quoted,
+    Finding, Found, Kind, Level, MINIMUM, NotJudged, RECOMMENDED, Refusal, Report, Rule, Size,
+    Unchecked, Why, is_blank, quoted,
 };
 
-/// Of the elements in one line.
-const MOST_LISTED: usize = 5;
+/// Of the elements in one line. More are hard to follow by ear.
+const MOST_LISTED: usize = 3;
 
 pub(super) fn refusal(refusal: &Refusal) -> String {
     match refusal {
@@ -35,9 +35,14 @@ pub(super) fn report(report: &Report) -> String {
         groups
             .iter()
             .enumerate()
-            .map(|(i, group)| format!("{}. {}", i + 1, finding(group, report.names_left_out))),
+            .map(|(i, group)| format!("{}. {}", i + 1, finding(group, report.screen))),
     );
-    lines.extend(report.not_judged.iter().map(not_judged));
+    lines.extend(
+        report
+            .not_judged
+            .iter()
+            .map(|open| not_judged(open, report.screen)),
+    );
     let unchecked: Vec<_> = report
         .not_checked
         .iter()
@@ -91,7 +96,11 @@ fn summary(report: &Report, groups: &[Vec<&Finding>]) -> String {
     let open = report.not_fully_judged();
     let open = (open > 0).then(|| format!("{open} not fully judged"));
     let found: Vec<_> = found.chain(open).collect();
-    format!("{app}, {elements}. {}.", found.join(", "))
+    let but = match report.controls {
+        0 => " No buttons or fields found.",
+        _ => "",
+    };
+    format!("{app}, {elements}. {}.{but}", found.join(", "))
 }
 
 /// It must not sound as if all is well when little or nothing was judged.
@@ -101,7 +110,7 @@ fn nothing_found(report: &Report) -> String {
     let some = count(open, "element", "elements");
     if open == all {
         let fully = match report.not_judged_at_all() {
-            n if n == all => "",
+            n if n == all && !report.has_order() => "",
             _ => "fully ",
         };
         return match all {
@@ -110,7 +119,15 @@ fn nothing_found(report: &Report) -> String {
         };
     }
     match (report.controls, open) {
+        (0, 0) if report.has_order() => {
+            "No buttons or fields found, so only the reading order was \
+                                         checked, and nothing was found there"
+                .into()
+        }
         (0, 0) => "No buttons or fields found, so nothing was checked".into(),
+        (0, _) if report.has_order() => {
+            format!("No buttons or fields found, and {some} {were} not fully judged")
+        }
         (0, _) => format!("No buttons or fields found, and {some} {were} not judged"),
         (_, 0) => "Nothing found by the checks that ran".into(),
         _ => format!("Nothing found by the checks that ran, but {some} {were} not fully judged"),
@@ -126,7 +143,8 @@ fn groups(findings: &[Finding], names_left_out: bool) -> Vec<Vec<&Finding>> {
             let size = size.map(|(kind, size)| (kind, size.filter(|_| f.rule != Rule::NoName)));
             (f.level, f.rule, size)
         };
-        let is_alone = finding.rule == Rule::SameName || !names_left_out;
+        let is_alone =
+            matches!(finding.rule, Rule::SameName | Rule::ReadingOrder) || !names_left_out;
         let same = groups
             .iter_mut()
             .find(|group| !is_alone && sounds(group[0]) == sounds(finding));
@@ -138,8 +156,8 @@ fn groups(findings: &[Finding], names_left_out: bool) -> Vec<Vec<&Finding>> {
     groups
 }
 
-/// With `places`, it says where each element is.
-fn finding(group: &[&Finding], places: bool) -> String {
+/// What is wrong comes first and where it is last, for people who listen.
+fn finding(group: &[&Finding], screen: Option<Size>) -> String {
     let finding = group[0];
     let level = match finding.level {
         Level::Problem => "Possible problem",
@@ -147,33 +165,21 @@ fn finding(group: &[&Finding], places: bool) -> String {
         Level::Advice => "Recommendation",
     };
     let elements: Vec<_> = group.iter().flat_map(|f| &f.elements).collect();
-    let refs = elements
-        .iter()
-        .map(|e| match e.at.filter(|_| places) {
-            // Like the place in `ohand screen`.
-            Some(at) => format!("{} @{:.0},{:.0}", e.id, at.x, at.y),
-            None => e.id.clone(),
-        })
-        .collect();
-    let refs = some(refs);
     let Some(first) = elements.first() else {
         return level.into();
     };
+    let is_one = group.len() == 1;
     let named = first.name.as_deref().filter(|n| !is_blank(n));
-    let what = match (named, group.len()) {
-        (Some(name), _) => format!("{} {}", kind(first.kind), quoted(name)),
+    let what = match named {
+        Some(name) => format!("{} {}", kind(first.kind), quoted(name)),
         // It has none, or it was left out of the report.
-        (None, 1) => kind(first.kind).into(),
-        (None, n) => format!("{n} {}", kinds(first.kind)),
+        None if is_one => kind(first.kind).into(),
+        None => format!("{} {}", group.len(), kinds(first.kind)),
     };
-    match finding.rule {
+    let text = match finding.rule {
         Rule::NoName => format!(
-            "{level}. {what} without a name, {refs}. Give {} that says what it does. WCAG 4.1.2.",
-            if group.len() == 1 {
-                "it a name"
-            } else {
-                "each a name"
-            }
+            "{what} without a name. Give {} that says what it does. WCAG 4.1.2.",
+            if is_one { "it a name" } else { "each a name" }
         ),
         Rule::SmallTarget => {
             let is_under = |least: f64| {
@@ -193,19 +199,29 @@ fn finding(group: &[&Finding], places: bool) -> String {
                 Level::Confirm => " A link inside of a text may be smaller.",
                 _ => "",
             };
-            format!("{level}. {what}, {refs}. Small, {size}. {limit}.{but}")
+            let is = if is_one { "is" } else { "are" };
+            format!("{what} {is} small, {size}. {limit}.{but}")
         }
         Rule::SameName => {
             let n = elements.len();
             let same = named.map_or("have the same name".into(), |name| {
                 format!("are called {}", quoted(name.trim()))
             });
-            format!("{level}. {n} elements {same}, {refs}. Can they be told apart by ear?")
+            format!("{n} elements {same}. Can they be told apart by ear?")
         }
-    }
+        Rule::ReadingOrder => {
+            let place: Vec<_> = elements.iter().map(|e| place(e, screen)).collect();
+            return format!(
+                "{level}. {what} is read after something further down. Does this order make sense \
+                 by ear? Where: {}.",
+                place.join(". It comes right after ")
+            );
+        }
+    };
+    format!("{level}. {text} Where: {}.", places(elements, screen))
 }
 
-fn not_judged(open: &NotJudged) -> String {
+fn not_judged(open: &NotJudged, screen: Option<Size>) -> String {
     let number = count(open.elements.len(), "element", "elements");
     let (what, why) = match open.why {
         Why::ScreenIncomplete => {
@@ -219,22 +235,59 @@ fn not_judged(open: &NotJudged) -> String {
         Why::TypeUnknown => (number, "the iPhone did not say what kind of element it is"),
         Why::NameUnknown => (
             format!("the name of {number}"),
-            "none arrived, or it was left out because it may be secret. Check it by ear",
+            "none arrived. Check it by ear",
+        ),
+        Why::NameWithheld => (
+            format!("the name of {number}"),
+            "it was left out, as it may have something secret in it. Check it by ear",
         ),
         Why::SizeUnknown => (format!("the size of {number}"), "none arrived"),
     };
-    let which = some(open.elements.clone());
-    format!("Not judged: {what}, because {why}. Which: {which}.")
+    let places = places(open.elements.iter().collect(), screen);
+    format!("Not judged: {what}, because {why}. Where: {places}.")
 }
 
-/// The first few, because more are hard to follow by ear. The JSON has all of them.
-fn some(mut parts: Vec<String>) -> String {
-    let more = parts.len().saturating_sub(MOST_LISTED);
+/// Of the first few. All of them are in the JSON.
+fn places(elements: Vec<&Found>, screen: Option<Size>) -> String {
+    let more = elements.len().saturating_sub(MOST_LISTED);
+    let first = elements.into_iter().take(MOST_LISTED);
+    let mut places: Vec<_> = first.map(|e| place(e, screen)).collect();
     if more > 0 {
-        parts.truncate(MOST_LISTED);
-        parts.push(format!("and {more} more"));
+        places.push(format!("and {more} more"));
     }
-    parts.join(", ")
+    places.join("; ")
+}
+
+/// In words first. The numbers are the same as in `ohand screen`.
+fn place(element: &Found, screen: Option<Size>) -> String {
+    let id = &element.id;
+    let Some(at) = element.at else {
+        return format!("{id}, without a place");
+    };
+    let third = |at: f64, whole: f64| match at / whole * 3.0 {
+        at if at < 1.0 => 0,
+        at if at <= 2.0 => 1,
+        _ => 2,
+    };
+    let area = match screen {
+        // A list goes on above and below the screen. Numbers would not help there.
+        Some(screen)
+            if !(0.0..=screen.width).contains(&at.x) || !(0.0..=screen.height).contains(&at.y) =>
+        {
+            return format!("{id}, not on the screen");
+        }
+        Some(screen) => [
+            [" at the top left", " at the top", " at the top right"],
+            [" on the left", " in the middle", " on the right"],
+            [
+                " at the bottom left",
+                " at the bottom",
+                " at the bottom right",
+            ],
+        ][third(at.y, screen.height)][third(at.x, screen.width)],
+        None => "",
+    };
+    format!("{id}{area}, {:.0} across and {:.0} down", at.x, at.y)
 }
 
 fn kinds(of: Kind) -> &'static str {
