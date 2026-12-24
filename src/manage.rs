@@ -202,6 +202,14 @@ fn take(store: &Store) -> Result<()> {
                  running may have arrived."
             );
         }
+        LetGo::OnlyCommands => {
+            return Err(Error::Invalid(
+                "`ohand serve` is not running, but the background process of the command line is. \
+                 It is not known whether something still runs or is held down. Run `ohand stop` \
+                 and check the iPhone's screen"
+                    .into(),
+            ));
+        }
         LetGo::NotConfirmed => {
             return Err(Error::Invalid(
                 "agents are stopped, but the iPhone did not confirm that the last finger or \

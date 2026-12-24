@@ -102,6 +102,16 @@ fn taking_control_says_what_the_server_did() {
     }
     drop(serving);
     assert!(handover::serve(&store).is_ok());
+    // The background process of the command line gives no answer.
+    let commands = std::fs::File::create(owner.0.join("phone.lock")).unwrap();
+    commands.lock().unwrap();
+    let (ok, text) = owner.run("take");
+    assert!(
+        !ok && text.contains("not known") && text.contains("ohand stop"),
+        "{text}"
+    );
+    commands.unlock().unwrap();
+    assert!(owner.ok("take").contains("nothing had to stop"));
 }
 
 #[test]

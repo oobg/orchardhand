@@ -16,6 +16,8 @@ use super::{private, state::Store};
 use crate::phone::{Error, Result};
 
 const FILE: &str = "handover.json";
+/// Held by the background process of the command line while it runs.
+const COMMANDS_LOCK: &str = "phone.lock";
 const POLL: Duration = Duration::from_millis(50);
 
 #[derive(Serialize, Deserialize)]
@@ -28,8 +30,11 @@ struct Answer {
 /// What became of the input that was running.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum LetGo {
-    /// No server runs, so nothing was running either.
+    /// Nothing that uses the iPhone runs, so there was nothing to stop.
     NoServer,
+    /// No server runs, but the background process of the command line does. It
+    /// follows the same settings but gives no answer.
+    OnlyCommands,
     /// Everything stopped, and nothing is held down.
     Released,
     /// Everything stopped, but a finger or key may still be down.
@@ -70,6 +75,13 @@ fn is_served(store: &Store) -> bool {
     !open(store).is_ok_and(|file| file.try_lock_shared().is_ok())
 }
 
+fn is_used_by_commands(store: &Store) -> bool {
+    match fs::File::open(store.dir().join(COMMANDS_LOCK)) {
+        Ok(file) => file.try_lock_shared().is_err(),
+        Err(e) => e.kind() != io::ErrorKind::NotFound,
+    }
+}
+
 pub fn answer(store: &Store, take: u64, released: bool) {
     let save = || {
         let _lock = store.lock(true).map_err(io::Error::other)?;
@@ -104,7 +116,13 @@ pub fn wait(store: &Store, take: u64, longest: Duration) -> LetGo {
                     LetGo::NotConfirmed
                 };
             }
-            _ if !is_served(store) => return LetGo::NoServer,
+            _ if !is_served(store) => {
+                return if is_used_by_commands(store) {
+                    LetGo::OnlyCommands
+                } else {
+                    LetGo::NoServer
+                };
+            }
             _ if begin.elapsed() > longest => return LetGo::NoAnswer,
             _ => sleep(POLL),
         }
