@@ -36,6 +36,9 @@ png = "0.18.1"
 regex = { version = "1", default-features = false, features = ["std", "perf", "unicode"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-native-roots"] }
 rmcp = { version = "3.17", default-features = false, features = ["macros", "server", "transport-streamable-http-server"] }
+# Built from source, so that every computer gets the same version. It needs Perl.
+openssl = { version = "0.10", features = ["vendored"] }
+openssl-sys = "0.9"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -45,6 +48,7 @@ subtle = "2"
 thiserror = "2"
 time = { version = "0.3", features = ["formatting"] }
 tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-openssl = "0.6"
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 tokio-util = { version = "0.7", features = ["io", "rt"] }
 tower-service = "0.3"
@@ -60,7 +64,7 @@ libc = "0.2"
 # To end a hook with all it started, and to keep the background process from holding
 # on to a caller's pipes.
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Diagnostics_ToolHelp", "Win32_System_JobObjects", "Win32_System_Threading"] }
 
 [dev-dependencies]
 # The fake iPhones in the tests speak the iPhone's side with this.

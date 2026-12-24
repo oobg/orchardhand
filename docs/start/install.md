@@ -7,6 +7,9 @@
 - [Tailscale](https://tailscale.com) on both the computer and the iPhone.
 - The same Wi-Fi for both, once, to pair them. A cable works too.
 - [Rust](https://rustup.rs) 1.89 or later, because there are no downloads yet.
+- To build it, Perl and a C compiler, because OpenSSL is built too. macOS has Perl, and its compiler comes with
+  `xcode-select --install`. On Windows, install [Strawberry Perl](https://strawberryperl.com) and the C++ build tools that
+  Rust asks for. On Linux, install `perl`, `make` and `gcc`.
 - Only for the cable: Apple's Apple Devices app on Windows, or `usbmuxd` on Linux.
 
 You do not need Xcode, a paid Apple developer account or an app on the iPhone.
