@@ -1,10 +1,12 @@
 # Use a cloud agent with its own Linux computer
 
-Some agents, such as Meta Muse, have a Linux computer (VM) of their own in the cloud. `ohand` can run there and reach
-the iPhone over Tailscale. No computer has to stay on at home, and nothing is open to the internet.
+Some agents have a Linux computer (VM) of their own in the cloud. `ohand` can run there and reach
+the iPhone over Tailscale. Then no computer has to stay on at home, and nothing is open to the internet.
 
 **No agent has controlled an iPhone this way yet.** In one such VM, an agent built `ohand` and reached the iPhone by
-itself. Then the VM's proxy closed the second connection, which `ohand` also needs. Step 4 says what to do then.
+itself. The second connection, which `ohand` also needs, was opened by the VM's HTTP proxy and then closed. **Behind
+some HTTP proxies this way does not work.** Then a computer in the tailnet that is always on runs `ohand serve`, and the
+agent connects to that. [Step 4](#when-the-second-connection-fails) says more.
 
 Steps marked **Agent** are for the agent, and it can follow them alone. Steps marked **Owner** are for the person who
 owns the iPhone. None of them needs a look at the iPhone's screen.
@@ -38,18 +40,18 @@ This was found in one VM. Yours can differ, so check:
 | --- | --- |
 | Processor | `x86_64` |
 | Tailscale interface | None |
-| Proxy | HTTP `CONNECT` at `http://198.19.0.1:3130` |
+| Proxy | HTTP `CONNECT`, at a private address outside the VM |
 | Time to reach the iPhone's port 49152 through it | 0.32 seconds |
 
 Test one connection, with your own proxy. It sends nothing to the iPhone and ends after 10 seconds:
 
 ```sh
-curl -s -o /dev/null --max-time 10 --proxytunnel --proxy http://198.19.0.1:3130 \
+curl -s -o /dev/null --max-time 10 --proxytunnel --proxy <http://address:port> \
   -w 'proxy answered %{http_connect}\n' telnet://<iPhone Tailscale IP>:49152 < /dev/null
 ```
 
 - `200` means that the proxy opened the way to this one port. **It does not mean that `ohand` can connect.** `ohand`
-  needs a second connection to another port, and sends encrypted data there. Only step 4 tests that.
+  needs a second connection, which is encrypted in another way. Only step 4 tests that.
 - `403` means that the proxy does not allow it. Tell the owner.
 - Another number, or `000`: the iPhone may be off, locked since a restart, on cellular data or without Tailscale. Ask
   the owner to check that.
@@ -113,7 +115,7 @@ Use the proxy that you found in step 1:
 chmod 600 ~/cloud-agent.plist
 cd orchardhand
 ./target/release/ohand use <iPhone Tailscale IP> --pairing-file ~/cloud-agent.plist \
-  --proxy http://198.19.0.1:3130 --proxy-trusted
+  --proxy <http://address:port> --proxy-trusted
 ./target/release/ohand status --verbose
 ```
 
@@ -131,15 +133,15 @@ much is sent, and can end the connection. They cannot pretend to be the iPhone, 
 - **It failed at `connecting to port 49152`:** the first connection. Check the proxy's answer in step 1, then the
   iPhone.
 - **It failed at a later step with `the tunnel` in its name:** the second connection. The iPhone has already answered,
-  so look at your own network and its proxy first. **Do not ask the owner to turn on Wi-Fi.**
+  so the iPhone's Wi-Fi is fine. **Do not ask the owner to turn it on.**
 
 | What you read | What to do |
 | --- | --- |
 | `the proxy is not on this computer` | Run `ohand use` again with `--proxy` and `--proxy-trusted` |
 | `the proxy did not connect to port 49152: not allowed (HTTP 403)` | The proxy refuses the iPhone. Tell the owner |
 | `the proxy did not connect to port 49152: it could not connect to the iPhone` | Ask the owner to unlock the iPhone and to check Tailscale and Wi-Fi. Try once more |
-| `the first connection worked, but not the second one` | Your proxy or network refuses the second port. See below |
-| `the proxy closed the tunnel connection to port ...` | Your proxy opened the second port and closed it when encrypted data came. See below |
+| `the first connection worked, but not the second one` | The second port did not open. See below |
+| `the first connection worked, but the second one ... was closed` | It opened, and ended when the encryption started. See below |
 | `it did not answer in time`, at `connecting to port 49152` or `checking the iPhone's key` | Ask the owner to unlock the iPhone and to check Tailscale and Wi-Fi. Try once more |
 | `it did not answer in time`, at a later step with `the tunnel` | The second connection got no answer. See below |
 | `this pairing was refused` | Ask the owner if they removed the pairing. Only then ask for a new one. Not checked with a real iPhone |
@@ -149,11 +151,22 @@ much is sent, and can end the connection. They cannot pretend to be the iPhone, 
 | `other users can open the pairing file` | Run the `chmod` line above |
 | `The iPhone is locked. Unlock it to continue.` | Ask the owner to unlock it. The command waits up to 10 minutes |
 
-**When the second connection fails,** do not try to get around the proxy. Tell the owner that the first connection
-reached the iPhone, and that they can choose:
+### When the second connection fails
 
-- ask whoever runs the VM's network to allow all TCP ports of the iPhone's address, with encrypted data, or
-- run [`ohand serve`](../access.md) on another computer in the tailnet, and connect you to that.
+This can happen behind some HTTP proxies. In one VM, normal text and usual HTTPS went through to the same ports, and the
+start of `ohand`'s encryption never arrived. Why is not known, so opening more ports may not help.
+
+Do not try to get around the proxy. Tell the owner that the first connection reached the iPhone and the second one did
+not work, and that there is another way:
+
+1. The owner runs [`ohand serve`](../serve.md) on a computer in the tailnet that is always on. That computer connects to
+   the iPhone, and needs no proxy.
+2. You connect to its [MCP server](../access.md). The pairing file then stays on the owner's computer, and the owner can
+   delete the one of the VM.
+
+That a cloud agent reaches `ohand serve` through such a proxy is not tried yet.
+
+If the proxy refused the second port with `403`, the owner can also ask whoever runs the VM's network to allow it.
 
 The first command after a restart of the iPhone also downloads and mounts Apple's developer disk image. That download
 does not use the saved proxy. If it works in such a VM is not checked.

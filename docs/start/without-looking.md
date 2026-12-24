@@ -155,8 +155,8 @@ on a line of its own, so you hear how far it got.
 - **"connection refused"**. Connect the iPhone to Wi-Fi. iOS refuses new connections on cellular data. You can tell
   Siri: "Turn on Wi-Fi."
 - **"turn on Developer Mode in Settings > Privacy & Security"**. Do step 1 again.
-- **"the first connection worked, but not the second one"**. The iPhone's Wi-Fi is fine. A proxy or a firewall on the
-  computer's side stops the second connection. The same is true if you hear "the tunnel" before "it did not answer in
+- **"the first connection worked, but not the second one"**. The iPhone's Wi-Fi is fine. Often a proxy or a firewall
+  on the computer's side is the reason. The same is true if you hear "the tunnel" before "it did not answer in
   time".
 - **"this pairing file was made before ohand could check that it talks to your iPhone"**. The file is too old. Pair
   again as in step 3, with a new file name.

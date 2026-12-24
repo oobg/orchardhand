@@ -42,11 +42,13 @@ const TUNNEL_SERVICE: &str = "com.apple.internal.dt.coredevice.untrusted.tunnels
 /// For the whole way to the iPhone. A proxy can accept a connection and then
 /// stay silent.
 const CONNECT: Duration = Duration::from_secs(30);
-/// What to do when a proxy does not carry the tunnel. That is up to whoever runs
+/// What to do when a proxy does not open the way for the tunnel. That is up to whoever runs
 /// the proxy, so there is nothing here to get around it.
 const ASK_PROXY: &str = "Ask whoever runs the proxy to allow it, or run `ohand serve` on another \
     computer in your tailnet and connect to that";
 const FIREWALL: &str = "A firewall or a proxy on the way may block it";
+const CLOSED: &str = "The iPhone or something on the way ended it. If this happens every time, run \
+    `ohand serve` on another computer in your tailnet and connect to that";
 /// USB keyboard usages.
 const LEFT_COMMAND: u64 = 0xE3;
 const V: u64 = 0x19;
@@ -219,8 +221,7 @@ impl Native {
         let port = steps
             .take("asking for a tunnel", iphone.tunnel_port())
             .await?;
-        // A proxy may allow the first port and not this one, or look at the
-        // first bytes and close the connection when they are encrypted.
+        // A proxy may allow the first port and not this one.
         let name = format!("connecting to port {port} for the tunnel{through}");
         let connecting = async {
             dial(host, port, proxy).await.map_err(|e| match e {
@@ -242,15 +243,10 @@ impl Native {
             connect_tls_psk_tunnel_native(stream, iphone.secret())
                 .await
                 .map_err(|e| match e {
-                    IdeviceError::Socket(e) if proxy.is_some() && is_closed(&e) => {
-                        Error::Invalid(format!(
-                            "the proxy closed the tunnel connection to port {port} when the \
-                             encryption started. {ASK_PROXY}"
-                        ))
-                    }
+                    // Who closed it cannot be seen from here.
                     IdeviceError::Socket(e) if is_closed(&e) => Error::Invalid(format!(
                         "the first connection worked, but the second one, for the tunnel, to port \
-                         {port} was closed when the encryption started. {FIREWALL}"
+                         {port}{through} was closed when the encryption started. {CLOSED}"
                     )),
                     e => connect_error(e),
                 })
@@ -658,7 +654,7 @@ mod tests {
             (
                 Second::CloseOnTls,
                 "encrypting the tunnel on port 50123",
-                "the proxy closed the tunnel connection to port 50123",
+                "to port 50123 through the proxy was closed when the encryption started",
             ),
             (
                 Second::AcceptAndStaySilent,
