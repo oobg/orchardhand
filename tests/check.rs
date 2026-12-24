@@ -789,7 +789,7 @@ fn finds_a_problem_again_that_moved_or_got_better() {
     );
     // One like it above it is the new one.
     let above = button("More", [40, 200], 20);
-    let it = compared(std::slice::from_ref(&small), &[above, small]);
+    let it = compared(std::slice::from_ref(&small), &[above, small.clone()]);
     assert_eq!(counts(&it), [1, 1, 0]);
     assert_eq!(it.new[0].elements[0].at.unwrap().y, 200.0);
     // One more with the same name is not a new problem.
