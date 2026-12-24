@@ -13,7 +13,7 @@ use std::{
     path::Path,
     process::{Child, Command, Stdio},
     sync::{
-        Arc,
+        Arc, Mutex as StdMutex, PoisonError,
         atomic::{AtomicUsize, Ordering},
     },
     time::Duration,
@@ -24,6 +24,7 @@ use tokio::{
     task::JoinSet,
     time::{Instant, sleep, sleep_until, timeout},
 };
+use uuid::Uuid;
 
 use super::{
     answer::{Answer, Ending, Request, Why},
@@ -37,6 +38,7 @@ use super::{
 use crate::{
     control::{Connect, Control, Limits, Link, iphone::Tailscale},
     phone::{Error, Result},
+    serve::{desk, handover, state::Store},
 };
 
 /// Hidden from the help, because only `ohand` itself uses it.
@@ -55,6 +57,12 @@ const STOPPING: Duration = Duration::from_secs(15);
 /// A request is there as soon as someone connects.
 const HEARING: Duration = Duration::from_secs(5);
 const POLL: Duration = Duration::from_millis(20);
+/// How often it looks whether the owner took control.
+const WATCH: Duration = Duration::from_millis(100);
+/// How long everything may take to stop then. `ohand take` waits a little longer.
+const LETTING_GO: Duration = Duration::from_secs(35);
+/// How long turning the screen off waits for that, because it would be stopped too.
+const BEFORE_LOCK: Duration = Duration::from_secs(5);
 
 /// The right to connect to the iPhone, until this is dropped.
 pub struct Claim(#[allow(dead_code)] File);
@@ -97,9 +105,17 @@ pub async fn keep<C: Connect>(
         control: session.control(),
         rules,
         session: Mutex::new(session),
+        inputs: Mutex::new(()),
+        stopped_for: StdMutex::default(),
+        holder: Uuid::new_v4(),
         watching: AtomicUsize::new(0),
         stop: Notify::new(),
     });
+    // Nothing has run yet.
+    if let Ok((takes, _)) = keeper.rules.takes() {
+        keeper.has_stopped(takes, true);
+    }
+    let mut follow_owner = std::pin::pin!(keeper.follow_owner());
     let mut clients = JoinSet::new();
     let mut last_used = Instant::now();
     let mut told_to_end = std::pin::pin!(told_to_end());
@@ -134,11 +150,19 @@ pub async fn keep<C: Connect>(
             }
             () = keeper.stop.notified() => break,
             () = &mut told_to_end => break,
+            () = &mut follow_owner => {}
         }
     }
     // Dropping a request stops its input and lets go of what is held down.
     clients.shutdown().await;
-    keeper.session.lock().await.close().await;
+    let released = keeper.session.lock().await.close().await;
+    handover::note_released(dir, keeper.holder, released);
+    // `ohand take` may be waiting for this.
+    if let Ok((takes, _)) = keeper.rules.takes()
+        && keeper.stopped_for() != Some(takes)
+    {
+        keeper.has_stopped(takes, released);
+    }
     Ok(())
 }
 
@@ -159,6 +183,13 @@ struct Keeper {
     control: Control,
     rules: Rules,
     session: Mutex<Session>,
+    /// Held by a request that the owner can end by taking control. Turning the
+    /// screen off is none.
+    inputs: Mutex<()>,
+    /// The latest take after which everything stopped.
+    stopped_for: StdMutex<Option<u64>>,
+    /// For what its inputs may leave down.
+    holder: Uuid,
     /// How many clients only listen. They do not keep the connection open.
     watching: AtomicUsize,
     stop: Notify,
@@ -171,6 +202,77 @@ impl Keeper {
 
     fn is_idle(&self, clients: usize) -> bool {
         clients <= self.watching.load(Ordering::SeqCst)
+    }
+
+    fn stopped_for(&self) -> Option<u64> {
+        *self
+            .stopped_for
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Answers `ohand take`, like the server does. `released`: nothing from this
+    /// process is held down.
+    fn has_stopped(&self, takes: u64, released: bool) {
+        *self
+            .stopped_for
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(takes);
+        if takes == 0 {
+            return;
+        }
+        match Store::open(self.rules.folder()) {
+            Ok(mut store) => {
+                store.holder = self.holder;
+                handover::answer(&store, takes, released);
+            }
+            Err(e) => eprintln!("warning: cannot tell `ohand take` that everything stopped: {e}"),
+        }
+    }
+
+    /// Stops everything when the owner takes control, and says so. Requests see the
+    /// rules themselves, so nothing new begins meanwhile. Never ends.
+    async fn follow_owner(&self) {
+        let mut handed_over = false;
+        loop {
+            sleep(WATCH).await;
+            // Without rules every request is refused. The count may start over then.
+            let Ok((takes, taken)) = self.rules.takes() else {
+                *self
+                    .stopped_for
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner) = None;
+                continue;
+            };
+            if self.stopped_for() != Some(takes) {
+                let let_go = self.let_go(!handed_over);
+                handed_over = true;
+                let released = timeout(LETTING_GO, let_go).await.unwrap_or(false);
+                self.has_stopped(takes, released);
+            }
+            if !taken && std::mem::take(&mut handed_over) {
+                self.control.hand_back();
+            }
+        }
+    }
+
+    async fn owner_was_noticed(&self) {
+        while let Ok((takes, _)) = self.rules.takes()
+            && self.stopped_for() != Some(takes)
+        {
+            sleep(POLL).await;
+        }
+    }
+
+    /// `false` when the iPhone did not confirm that nothing is held down.
+    async fn let_go(&self, is_new: bool) -> bool {
+        if is_new {
+            desk::hand_over(&self.control).await;
+        }
+        // A request that was allowed just before could still have sent an input.
+        // It notices the owner by itself.
+        let _ended = self.inputs.lock().await;
+        desk::stop(&self.control).await
     }
 
     /// A client that leaves or stays silent only ends its own request.
@@ -248,7 +350,10 @@ impl Keeper {
         // came while the owner had control.
         let asked = match self.rules.arrive() {
             Ok(asked) => asked,
-            Err(_) if request.only_locks() => 0,
+            Err(_) if request.only_locks() => {
+                let _ = timeout(BEFORE_LOCK, self.owner_was_noticed()).await;
+                0
+            }
             Err(why) => {
                 let answer = FromKeeper::Done(Answer::refused(request, why));
                 let _ = wire::send(&mut to, &answer, &[]).await;
@@ -257,6 +362,16 @@ impl Keeper {
         };
         let work = async {
             let mut session = self.session.lock().await;
+            let _input = match request.only_locks() {
+                true => None,
+                false => Some(self.inputs.lock().await),
+            };
+            // Also for the case that this process is killed meanwhile.
+            let dir = self.rules.folder();
+            let is_marked = request.is_input() && !handover::may_be_held(dir);
+            if is_marked {
+                handover::mark_held(dir, self.holder);
+            }
             wire::send(&mut to, &FromKeeper::Started, &[]).await.ok()?;
             let tell = |message: &str| {
                 let _ = say.send(message.to_owned());
@@ -268,7 +383,13 @@ impl Keeper {
                     Some(message) = said.recv() => {
                         wire::send(&mut to, &FromKeeper::Say(message), &[]).await.ok()?;
                     }
-                    answer = &mut working => return Some((answer, to)),
+                    answer = &mut working => {
+                        // Otherwise the next take or the end of this process tells.
+                        if is_marked && matches!(answer.outcome, Ending::Sent | Ending::NotSent) {
+                            handover::unmark_held(dir, self.holder);
+                        }
+                        return Some((answer, to));
+                    }
                 }
             }
         };

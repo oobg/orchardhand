@@ -238,6 +238,11 @@ async fn names_added_at_the_same_time_are_all_kept() {
             command.stdout(std::process::Stdio::null()).spawn().unwrap()
         })
         .collect();
+    // Nobody reads half a file meanwhile.
+    for _ in 0..5 {
+        let list = run(&folder, &["alias", "list"]).await;
+        assert!(list.status.success(), "{}", text(&list.stderr));
+    }
     for mut one in adding {
         assert!(one.wait().unwrap().success());
     }
@@ -246,6 +251,52 @@ async fn names_added_at_the_same_time_are_all_kept() {
     let left = std::fs::read_dir(&folder.0).unwrap();
     let left = left.filter(|f| f.as_ref().unwrap().path().extension() == Some("new".as_ref()));
     assert_eq!(left.count(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_suspended_process_holds_up_no_command() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let _keeping = keep(&folder, &phone, LONG).await;
+    let add = ["alias", "add", "memo", "com.example.notes"];
+    assert!(run(&folder, &add).await.status.success());
+    let file = folder.0.join("aliases.json");
+    let before = std::fs::read(&file).unwrap();
+
+    let lock = folder.0.join("aliases.json.lock");
+    let lock = std::fs::File::options().write(true).open(lock).unwrap();
+    lock.lock().unwrap();
+    let began = std::time::Instant::now();
+    assert!(run(&folder, &["open", "memo"]).await.status.success());
+    assert_eq!(run(&folder, &["nothing"]).await.status.code(), Some(2));
+    assert!(run(&folder, &["alias", "list"]).await.status.success());
+    let took = began.elapsed();
+    assert!(took < Duration::from_secs(3), "{took:?}");
+
+    let add = run(&folder, &["alias", "add", "b", BANK]).await;
+    let why = text(&add.stderr);
+    assert_eq!(add.status.code(), Some(1), "{why}");
+    assert!(
+        why.contains("nothing was changed") && why.contains("fg"),
+        "{why}"
+    );
+    assert_eq!(std::fs::read(&file).unwrap(), before);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_a_killed_process_left_is_removed_with_the_next_change() {
+    let folder = Folder::new();
+    let left = folder.0.join("aliases.0123abcd.new");
+    let others = ["aliases.mine.new", "calc.0123abcd.new", "aliases.json.bak"];
+    let others = others.map(|name| folder.0.join(name));
+    for file in others.iter().chain([&left]) {
+        std::fs::write(file, "{").unwrap();
+    }
+    run(&folder, &["alias", "list"]).await;
+    assert!(left.exists());
+    let add = run(&folder, &["alias", "add", "b", BANK]).await;
+    assert!(add.status.success(), "{}", text(&add.stderr));
+    assert!(!left.exists());
+    assert!(others.iter().all(|file| file.exists()));
 }
 
 #[tokio::test(flavor = "multi_thread")]

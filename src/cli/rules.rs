@@ -71,6 +71,11 @@ impl Rules {
         }
     }
 
+    /// How often the owner took control, and whether the owner has it now.
+    pub fn takes(&self) -> Result<(u64, bool), Why> {
+        self.read().map(|policy| (policy.pauses, policy.paused))
+    }
+
     /// Whether a request may come in now, and how often the owner took control before
     /// it did.
     pub fn arrive(&self) -> Result<u64, Why> {
