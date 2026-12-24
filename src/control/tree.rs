@@ -4,6 +4,7 @@
 
 use std::{
     fmt,
+    hash::{BuildHasher, RandomState},
     sync::{
         LazyLock,
         atomic::{AtomicU64, Ordering},
@@ -182,9 +183,12 @@ pub struct Element {
     pub parent: Option<String>,
     pub identifier: Option<String>,
     pub raw: Bits,
+    /// Made by [`sealed`].
+    #[serde(skip)]
+    says: u64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
     Switch,
@@ -263,16 +267,20 @@ impl fmt::Debug for RawTree {
     }
 }
 
+/// What a screen says. It is kept for a while, so there is no text in it.
 #[derive(Clone, PartialEq)]
-pub(super) struct Says(Vec<Said>);
+pub(super) struct Says(Vec<u64>);
 
-#[derive(Clone, PartialEq)]
-struct Said {
-    kind: Kind,
-    name: Option<String>,
-    value: Option<String>,
-    status: ValueStatus,
-    on: Option<bool>,
+/// What an element says, also what is hidden from callers. Nobody can try out texts
+/// against it, because the key is new each time this program starts.
+fn sealed(kind: Kind, name: Option<&str>, value: Option<&str>) -> u64 {
+    static KEY: LazyLock<RandomState> = LazyLock::new(RandomState::new);
+    // A clock goes on by itself. What is in a field does not.
+    let value = value.map(|text| match kind {
+        _ if kind.is_field() => text,
+        _ => without_time(text),
+    });
+    KEY.hash_one((kind, name.map(without_time), value))
 }
 
 /// The same for every time and every percentage that stands alone, such as 9:59, 오후
@@ -373,21 +381,10 @@ impl Tree {
         self.says() == other.says()
     }
 
-    /// What the screen says. Two readings that say the same are equal, also when a clock,
-    /// a timer or a percentage went on.
+    /// Two readings that say the same are equal, also when a clock, a timer or a
+    /// percentage went on.
     pub(super) fn says(&self) -> Says {
-        let without_time = |text: &Option<String>| {
-            let text = text.as_deref().map(without_time);
-            text.map(ToOwned::to_owned)
-        };
-        let elements = self.elements.iter().map(|e| Said {
-            kind: e.kind,
-            name: without_time(&e.name),
-            value: without_time(&e.value),
-            status: e.value_status,
-            on: e.on,
-        });
-        Says(elements.collect())
+        Says(self.elements.iter().map(|e| e.says).collect())
     }
 
     /// Where to tap this element. The list does not say what is on top, so nothing
@@ -473,6 +470,7 @@ impl Element {
             Kind::SearchField => is_named_secret,
             _ => false,
         };
+        let says = sealed(kind, raw.name.as_deref(), raw.value.as_deref());
         let (value, value_status) = shown(kind, is_private, raw.value);
         Self {
             id: format!("e{number}"),
@@ -503,6 +501,7 @@ impl Element {
             raw: Bits {
                 bits: (0..u64::BITS).filter(|b| traits >> b & 1 != 0).collect(),
             },
+            says,
         }
     }
 

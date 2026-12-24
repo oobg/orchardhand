@@ -5171,6 +5171,86 @@ async fn a_tap_can_name_the_screen_that_it_was_chosen_from() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_change_that_callers_cannot_see_counts_too() {
+    fn amount(phone: &mut Phone) -> &mut RawElement {
+        &mut tree_of(phone).elements[1]
+    }
+    let other: Then = |p| amount(p).value = Some("9000".into());
+    let share: Then = |p| amount(p).value = Some("90%".into());
+    let field = 1 << 18;
+    for (traits, before, change) in [
+        (Some(field), "1000", other),
+        (Some(1 << 24 | field), "1000", other),
+        // Unknown things.
+        (Some(0), "1000", other),
+        (None, "1000", other),
+        // Somebody typed it, so it is no clock or progress.
+        (Some(field), "10%", share),
+        (Some(1 << 10), "10%", share),
+    ] {
+        for was_read_before in [true, false] {
+            let phone = phone();
+            at(&phone).stream = None;
+            add(&mut at(&phone), "금액", TOP);
+            amount(&mut at(&phone)).traits = traits;
+            amount(&mut at(&phone)).value = Some(before.into());
+            let control = start(&phone);
+            let mut tap = reading();
+            if was_read_before {
+                let tree = control.read_tree(Read::default()).await.unwrap();
+                assert!(!tree.json().contains("1000"));
+                tap.seen = Some(tree.screen_id);
+                change(&mut at(&phone));
+            } else {
+                at(&phone).at_arm = [change].into();
+            }
+            let report = control.tap_read(tap, first).await;
+            assert_not_sent(&report, &phone);
+            assert_eq!(report.reason, Some(Reason::Moved), "{traits:?}");
+            assert!(!report.tree.unwrap().json().contains("9000"));
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_screen_of_another_app_is_another_screen() {
+    let app = |id: &str| Front::App(id.into());
+    // With the app in the request, and without.
+    for expect in [Some(Expect::App(WEB.into())), None] {
+        for (read_in, tapped_in) in [(app(APP), app(WEB)), (Front::Home, app(WEB))] {
+            let phone = phone();
+            at(&phone).front = read_in;
+            let control = start(&phone);
+            let tree = control.read_tree(Read::default()).await.unwrap();
+            at(&phone).front = tapped_in.clone();
+            let tap = TapRead {
+                seen: Some(tree.screen_id),
+                expect: expect.clone(),
+                ..reading()
+            };
+            let report = control.tap_read(tap, |_| panic!()).await;
+            assert_not_sent(&report, &phone);
+            let reason = report.reason.unwrap();
+            assert!(matches!(reason, Reason::WrongApp { .. }), "{reason:?}");
+            assert_eq!(reason.front(), Some(&tapped_in));
+        }
+    }
+    // Nobody knows which app was read.
+    let phone = phone();
+    let control = start(&phone);
+    at(&phone).during_tree = Some(|p| p.front = Front::App(WEB.into()));
+    let tree = control.read_tree(Read::default()).await.unwrap();
+    let tap = TapRead {
+        seen: Some(tree.screen_id),
+        expect: None,
+        ..reading()
+    };
+    let report = control.tap_read(tap, |_| panic!()).await;
+    assert_not_sent(&report, &phone);
+    assert_eq!(report.reason, Some(Reason::NoExpectedApp));
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_reading_of_nobody_knows_which_app_is_no_look() {
     let phone = phone();
     let control = start(&phone);
