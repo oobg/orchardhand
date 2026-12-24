@@ -40,11 +40,13 @@ A request is checked in this order.
 4. **Login and permission.** See [Login and access control](access.md).
 
 The server keeps at most 48 connections from one device and 96 in total. At the limit, it closes the oldest connection
-that never had an accepted request, then the oldest idle one. A connection that sends no complete request header within
-30 seconds, or no complete body within 15, is closed too.
+that never had an accepted request, then the oldest idle one. Beyond these limits, up to 8 closing connections may take
+at most a second to finish sending an answer. A connection that sends no complete request header within 30 seconds, or
+no complete body within 15, is closed too.
 
 One agent can use 8 connections at a time, so that others on the same device get through. Further requests get
-`503` until one is free.
+`503` until one is free. The answer says whether the agent has too many requests or its connection was closed to make
+room for others.
 
 Carriers and other VPNs use 100.64.0.0/10 too, so the network interface is checked as well. On Linux and Windows its
 name must start with `tailscale`. On macOS it must also have a Tailscale IPv6 address. The server does not start if you

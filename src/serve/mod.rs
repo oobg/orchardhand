@@ -273,8 +273,7 @@ async fn check_token(State(store): State<Store>, request: Request, next: Next) -
         Err(status) => return status.into_response(),
     };
     let claim = parts.extensions.get::<Claim>();
-    if claim.is_some_and(|claim| !claim.accept(id)) {
-        let why = "too many requests of this agent at once";
+    if let Some(Err(why)) = claim.map(|claim| claim.accept(id)) {
         return (StatusCode::SERVICE_UNAVAILABLE, why).into_response();
     }
     // Tells the agent how to ask for more. The desk decides again on its own.
