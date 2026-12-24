@@ -409,6 +409,12 @@ impl Tree {
         Says(self.elements.iter().map(|e| e.says).collect())
     }
 
+    /// Whether callers do not get everything that it says.
+    pub(super) fn withholds(&self) -> bool {
+        let mut elements = self.elements.iter();
+        elements.any(|e| e.value_status == ValueStatus::Withheld || !e.withheld.is_empty())
+    }
+
     /// Where to tap this element. The list does not say what is on top, so nothing
     /// else may be there, not even something that may be under it.
     pub fn point_of(&self, element: &Element) -> Result<Point, Reason> {

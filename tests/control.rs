@@ -5257,6 +5257,61 @@ async fn a_change_that_callers_cannot_see_counts_too() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn after_an_input_a_screen_counts_only_if_all_of_it_was_shown() {
+    for (traits, counts) in [(1 << 6, true), (1 << 24, false)] {
+        let phone = phone();
+        add(&mut at(&phone), "다른 것", TOP);
+        tree_of(&mut at(&phone)).elements[1].traits = Some(traits);
+        let control = start(&phone);
+        let read = async || {
+            let tree = control.read_tree(Read::default()).await.unwrap();
+            TapRead {
+                seen: Some(tree.screen_id),
+                ..reading()
+            }
+        };
+        let known = read().await;
+        // Nothing went out, so it still counts.
+        let refused = control.tap_read(known.clone(), |_| Err("no".into())).await;
+        assert_not_sent(&refused, &phone);
+        let sent = control.tap_read(known.clone(), first).await;
+        assert_eq!(sent.outcome, Outcome::Sent, "{:?}", sent.reason);
+        let again = control.tap_read(known, first).await;
+        assert_eq!(again.outcome == Outcome::Sent, counts);
+        if !counts {
+            assert_eq!(again.reason, Some(Reason::Moved));
+            // The answer already has the new one.
+            let now = TapRead {
+                seen: again.tree.map(|tree| tree.screen_id),
+                ..reading()
+            };
+            let sent = control.tap_read(now, first).await;
+            assert_eq!(sent.outcome, Outcome::Sent, "{:?}", sent.reason);
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn after_an_unknown_input_a_look_of_someone_else_is_not_enough() {
+    let phone = phone();
+    let control = start(&phone);
+    let tree = control.read_tree(Read::default()).await.unwrap();
+    let old = TapRead {
+        seen: Some(tree.screen_id),
+        ..reading()
+    };
+    at(&phone).broken = Some((1, Break::Lose));
+    let report = control.tap_read(old.clone(), first).await;
+    assert_eq!(report.outcome, Outcome::Unknown);
+    sleep(Duration::from_secs(5)).await;
+    let downs = at(&phone).events.len();
+    control.read_tree(Read::default()).await.unwrap();
+    let report = control.tap_read(old, first).await;
+    assert_eq!(report.reason, Some(Reason::Moved));
+    assert_eq!(at(&phone).events.len(), downs);
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_screen_of_another_app_is_another_screen() {
     let app = |id: &str| Front::App(id.into());
     // With the app in the request, and without.

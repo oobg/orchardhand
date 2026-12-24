@@ -92,7 +92,7 @@ do not depend on that.
 `{ "name": "7", "type": "key", "screen": "7f3a9c21-12" }` instead of a point and a capture taps the one thing with
 exactly this name, by the [rules of `ohand tap --name`](cli.md#tap-by-name). `type` is optional. `screen` is not: it is
 the number of the screen that `iphone_read_screen` gave to this agent. Numbers from other agents or from your commands
-do not count. If the screen says something else by the time of the tap,
+do not count. After typing, choose from a new reading. If the screen says something else by the time of the tap,
 nothing is tapped, and the answer has the new screen with its number. If several have the name, nothing is tapped, the
 answer lists them, and `number` chooses one. A change that the screen stream missed, and a change after the last reading, are not noticed.
 

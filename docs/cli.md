@@ -144,6 +144,7 @@ for people who cannot.
   `ohand screen`. Then an `OK` of another dialog, which came since, is not tapped. **Without `--screen`, it is tapped**, because `ohand` only knows the screen from
   right before the tap. The last 8 screens are known
   (`old_screen`). The same app has to be in front (`wrong_app`).
+- **After typing, choose from a new reading.** A screen with something withheld counts as changed after any input.
 - The iPhone does not say which of two things is on top. When something else is in the same place, nothing is tapped
   (`overlapped`).
 - If another app comes to the front in between, or the owner protects the app or takes control, nothing is tapped.

@@ -117,7 +117,7 @@ Getting ready takes about a second, and a dialog may open meanwhile. `Control::t
 3. **Everything else has to say the same too**, because an `OK` may belong to another dialog by then: the same elements in the same order, with the same `type`, `name` and `value`. Only a time or a percentage may differ, when it is the whole text, like `9:59`, `오후 3:05` or `87%`. Any other number may be an amount to pay. What is in a field always counts, also a time or a percentage. A value that is `withheld` is compared too, but stays hidden: only a hash is kept, with a key that is new each time the program starts.
 4. If the screen changed since the start of that reading too, read once more, three times in all. A change after the last reading means that nothing is sent. One during it is taken for something that keeps moving, like a cursor that blinks.
 
-If rule 2 or 3 fails, the reason is `Moved`, and the new screen comes with the answer. A caller who chose from an earlier reading can give its `screen_id`. Then rule 3 also compares with that one, and the same app has to be in front, or the reason is `WrongApp`. The last 8 are kept.
+If rule 2 or 3 fails, the reason is `Moved`, and the new screen comes with the answer. A caller who chose from an earlier reading can give its `screen_id`. Then rule 3 also compares with that one, and the same app has to be in front, or the reason is `WrongApp`. The last 8 are kept. After an input, a reading in which something is `withheld` counts as changed, and after an input with an unknown result, all of them do.
 
 What this does not notice:
 
