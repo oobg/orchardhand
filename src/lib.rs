@@ -10,6 +10,7 @@ pub mod cli;
 pub mod control;
 pub mod developer_image;
 pub mod developer_mode;
+pub mod elements;
 mod ending;
 pub mod fake;
 pub mod hooks;

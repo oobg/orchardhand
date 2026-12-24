@@ -31,7 +31,8 @@ iPhone was found, the next run uses that file, so you type the code only once.
 
 `ohand setup --pair-again` makes a new pairing in a new file, for example after the iPhone was erased. The old file stays.
 If the file with the saved iPhone is damaged, this repairs it. `ohand` then cannot tell if you had set up a proxy, says so,
-and connects without one.
+and connects without one. If that ends before the iPhone was found, the next run asks first. Without a terminal it stops
+there.
 
 It needs no administrator rights, changes no settings, and starts nothing with the computer.
 

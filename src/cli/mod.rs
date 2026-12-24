@@ -24,6 +24,7 @@ pub mod saved;
 mod script;
 pub mod session;
 pub mod setup;
+pub mod speak;
 pub mod status;
 pub(crate) mod switcher;
 pub mod way;
@@ -42,6 +43,7 @@ use tokio::sync::broadcast::error::RecvError;
 use tokio_util::{sync::CancellationToken, task::AbortOnDropHandle};
 
 use crate::{
+    elements::{Kind as ElementKind, Named},
     notices::{self, Feed, Kind, Told},
     phone::{Error, Phone, Point, Result},
     serve::{handover, state::Store},
@@ -54,6 +56,7 @@ use reason::Code;
 use rules::Rules;
 use runs::Run;
 use saved::Address;
+use speak::{News, Speaker};
 
 /// Slow enough that a list does not glide far.
 const SWIPE_SECONDS: f64 = 0.5;
@@ -73,20 +76,42 @@ pub enum Command {
         #[arg(long)]
         direct: bool,
     },
-    /// Take a picture of the screen. Inputs rely on the last one you took
+    /// Read the texts and buttons on the screen, or take a picture of it with --image.
+    /// Inputs rely on the last picture you took
     Screen {
-        /// Save it as a PNG, or use - for standard output
+        /// Take a picture and save it as a PNG, or use - for standard output
         #[arg(long, value_name = "FILE")]
         image: Option<PathBuf>,
+        /// Also wait for the identifiers that an app gave its elements. This can take 3
+        /// seconds, and some apps send none
+        #[arg(long, conflicts_with = "image")]
+        ids: bool,
         #[command(flatten)]
         out: Out,
     },
-    /// Tap a point, given as fractions of the screen (0.5 0.5 is the center)
+    /// Tap a point, given as fractions of the screen (0.5 0.5 is the center), or
+    /// something by its name
     Tap {
         /// How far from the left, from 0 to 1
-        x: f64,
+        #[arg(required_unless_present = "name")]
+        x: Option<f64>,
         /// How far from the top, from 0 to 1
-        y: f64,
+        #[arg(required_unless_present = "name")]
+        y: Option<f64>,
+        /// Tap what has exactly this name in `ohand screen`. Needs no picture
+        #[arg(long, value_name = "NAME", conflicts_with_all = ["x", "y", "capture"])]
+        name: Option<String>,
+        /// Only something of this type, like in `ohand screen`
+        #[arg(long = "type", value_name = "TYPE", requires = "name", conflicts_with_all = ["x", "y"])]
+        kind: Option<ElementKind>,
+        /// Which one, if several have that name: 1 is the first
+        #[arg(long, value_name = "N", requires = "name", conflicts_with_all = ["x", "y"], value_parser = clap::value_parser!(u16).range(1..))]
+        number: Option<u16>,
+        /// The number after "screen" in what `ohand screen` printed. Taps only if the
+        /// screen still says the same. Without it, the same name in another dialog that
+        /// opened since is tapped
+        #[arg(long, value_name = "SCREEN", requires = "name", conflicts_with_all = ["x", "y"])]
+        screen: Option<String>,
         /// Tap twice
         #[arg(long, conflicts_with = "hold")]
         double: bool,
@@ -237,6 +262,10 @@ pub enum Command {
         /// Print one JSON object per line
         #[arg(long)]
         json: bool,
+        /// Also say aloud on this computer when commands start, end or are refused
+        /// and who has control. Never says the name of an app or typed text
+        #[arg(long)]
+        speak: bool,
     },
     /// Wait until something happens
     Wait {
@@ -421,7 +450,14 @@ fn place(text: &str) -> std::result::Result<(String, (f64, f64)), String> {
 impl Command {
     /// Whether it uses the saved iPhone and not a runner.
     pub fn needs_no_runner(&self) -> bool {
-        matches!(self, Self::Shell | Self::Use { .. } | Self::Net { .. })
+        matches!(
+            self,
+            Self::Shell
+                | Self::Use { .. }
+                | Self::Net { .. }
+                | Self::Screen { ids: true, .. }
+                | Self::Tap { name: Some(_), .. }
+        )
     }
 
     /// Whether it is about this computer and not about a runner.
@@ -594,8 +630,12 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
             timeout,
             json,
         } => return wait(&dir, event, timeout, json).await,
-        Command::Events { json } => {
+        Command::Events { json, speak } => {
+            let speaker = speak.then(Speaker::start).transpose()?;
             let each = |event: &serde_json::Value| {
+                if let Some(speaker) = &speaker {
+                    speaker.hear(event);
+                }
                 let line = if json {
                     event.to_string()
                 } else {
@@ -617,6 +657,9 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
                 ended = keeper::watch(&dir, &address, each) => {
                     ended?;
                     eprintln!("The connection was closed.");
+                    if let Some(speaker) = speaker {
+                        speaker.finish(News::Control("The connection was closed.")).await;
+                    }
                 }
                 _ = tokio::signal::ctrl_c() => {}
             }
@@ -1250,28 +1293,55 @@ type Asked = (Request, Option<PathBuf>, Out);
 fn request(command: Command) -> Result<Asked> {
     Ok(match command {
         Command::Apps { out } => (Request::Apps, None, out),
-        Command::Screen { image: None, .. } => {
-            return Err(Error::Invalid(
-                "the screen cannot be read as text yet; use --image FILE".into(),
-            ));
-        }
-        Command::Screen { image, out } => (Request::Screen, image, out),
+        Command::Screen {
+            image: None,
+            ids,
+            out,
+        } => (
+            Request::Read {
+                json: out.json,
+                ids,
+            },
+            None,
+            out,
+        ),
+        Command::Screen { image, out, .. } => (Request::Screen, image, out),
         Command::Tap {
             x,
             y,
+            name,
+            kind,
+            number,
+            screen,
             double,
             hold,
             wait,
             look,
             out,
         } => {
-            let request = Request::Tap {
-                x,
-                y,
-                press: Press::from_options(double, hold),
-                wait,
-                capture: look.capture,
-                show: look.image.is_some(),
+            let press = Press::from_options(double, hold);
+            let show = look.image.is_some();
+            let request = match (x, y, name) {
+                (_, _, Some(name)) => Request::TapNamed {
+                    named: Named {
+                        name,
+                        kind,
+                        number: number.map(usize::from),
+                        screen,
+                    },
+                    press,
+                    wait,
+                    show,
+                },
+                (Some(x), Some(y), None) => Request::Tap {
+                    x,
+                    y,
+                    press,
+                    wait,
+                    capture: look.capture,
+                    show,
+                },
+                _ => return Err(Error::Invalid("give a point or --name".into())),
             };
             (request, look.image, out)
         }
@@ -1429,7 +1499,10 @@ fn present(answer: &Answer, image: Option<&Path>, out: Out, began: Instant) -> R
     {
         eprintln!("The old picture was removed, because it does not show the screen any more.");
     }
-    let text = if out.json {
+    let read = answer.text.as_ref().filter(|text| !text.is_empty());
+    let text = if let Some(text) = read {
+        text.trim_end().to_owned()
+    } else if out.json {
         let mut value = serde_json::to_value(answer).map_err(|e| Error::Invalid(e.to_string()))?;
         if let Some(next) = next_of(answer) {
             value["next"] = next.into();
@@ -1519,6 +1592,9 @@ fn describe(answer: &Answer) -> String {
     }
     if let Some(next) = next_of(answer) {
         text += &format!("\nNext: {next}");
+    }
+    if let Some(screen) = &answer.screen {
+        text += &format!("\nThe screen now: {}", screen.trim_end());
     }
     text
 }

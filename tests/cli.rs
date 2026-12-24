@@ -13,7 +13,11 @@ use orchardhand::{
         rules::Rules,
         session::Session,
     },
-    control::{Button, Front, Limits, Touch},
+    control::{
+        Button, Front, Limits, Touch,
+        tree::{Orientation, RawElement, RawTree, Unread},
+    },
+    elements::{Kind, Named},
 };
 use tokio::time::sleep;
 
@@ -536,9 +540,12 @@ async fn without_a_sign_that_the_app_switcher_is_gone_it_counts_as_open() {
         for session in [&mut session, &mut start(&phone, &folder)] {
             let screen = ask(session, Request::Screen).await;
             assert_eq!(screen.reason.unwrap().code, "app_switcher");
+            let read = ask(session, READ).await;
+            assert_eq!(read.reason.unwrap().code, "app_switcher");
             assert_refused(&ask(session, tap()).await, "no_capture");
         }
         assert_eq!(phone.at().captures, captures);
+        assert_eq!(phone.at().trees, 0);
         let lock = ask(&mut session, key(Key::Lock)).await;
         assert_eq!(lock.outcome, Ending::Sent);
         phone.at().front = Front::App(APP.into());
@@ -547,6 +554,32 @@ async fn without_a_sign_that_the_app_switcher_is_gone_it_counts_as_open() {
         let other = ask(&mut session, open("com.example.other")).await;
         assert!(other.png.is_some(), "{:?}", other.reason);
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn text_is_shown_once_an_app_that_kept_moving_is_still() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let mut session = start(&phone, &folder);
+    let recents = Request::Go {
+        to: Go::Recents,
+        show: false,
+    };
+    ask(&mut session, recents).await;
+    // It covers the app switcher and goes on moving, like a film.
+    phone.at().covers_after = None;
+    let opening = async {
+        while phone.at().launched.is_empty() {
+            sleep(Duration::from_millis(5)).await;
+        }
+        phone.at().plays();
+    };
+    tokio::join!(ask(&mut session, open(APP)), opening);
+    let read = ask(&mut session, READ).await;
+    assert_eq!(read.reason.unwrap().code, "app_switcher");
+    phone.at().stops_moving();
+    let read = ask(&mut session, READ).await;
+    assert_eq!(read.outcome, Ending::Ok, "{:?}", read.reason);
+    assert!(read.text.unwrap().contains("Save"));
 }
 
 #[tokio::test(start_paused = true)]
@@ -813,6 +846,342 @@ async fn a_tap_that_nobody_can_judge_comes_back_as_sent() {
     let answer = ask(&mut session, tap()).await;
     assert_eq!((answer.outcome, answer.state), (Ending::Sent, None));
     assert!(began.elapsed() < Duration::from_secs(5));
+}
+
+const READ: Request = Request::Read {
+    json: false,
+    ids: false,
+};
+
+/// Two things are called "7", a button and a text below it.
+fn keypad() -> RawTree {
+    let element = |name: &str, y, traits| RawElement {
+        name: Some(name.into()),
+        frame: Some([175.0, y, 40.0, 40.0]),
+        traits: Some(traits),
+        ..RawElement::default()
+    };
+    RawTree {
+        size: Some((390.0, 800.0)),
+        orientation: Some(Orientation::Portrait),
+        app_name: Some("Notes".into()),
+        elements: vec![
+            element("7", 180.0, 1),
+            element("7", 580.0, 1 << 6),
+            element("Save", 380.0, 1),
+            element("Off", 480.0, 1 | 1 << 8),
+        ],
+        has_ended: true,
+        ..RawTree::default()
+    }
+}
+
+fn named(name: &str, kind: Option<Kind>, number: Option<usize>) -> Request {
+    Request::TapNamed {
+        named: Named {
+            name: name.into(),
+            kind,
+            number,
+            screen: None,
+        },
+        press: Press::Once,
+        wait: Wait::Seen,
+        show: false,
+    }
+}
+
+fn with_keypad() -> (Fake, Folder) {
+    let phone = Fake::new();
+    phone.at().tree = Some(keypad());
+    (phone, Folder::new())
+}
+
+#[tokio::test(start_paused = true)]
+async fn something_is_tapped_by_its_name_without_a_picture() {
+    let (phone, folder) = with_keypad();
+    let mut session = start(&phone, &folder);
+    for (request, y) in [
+        (named("Save", None, None), 0.5),
+        (named("7", Some(Kind::Button), None), 0.25),
+        (named("7", None, Some(2)), 0.75),
+    ] {
+        let answer = ask(&mut session, request).await;
+        assert_eq!(answer.outcome, Ending::Sent, "{:?}", answer.reason);
+        let last = phone.at().touches.last().copied();
+        let Some(Touch::Up(at)) = last else {
+            panic!("{last:?}")
+        };
+        assert_eq!((at.x(), at.y()), (0.5, y));
+    }
+    assert_eq!(phone.taps(), 3);
+    assert_eq!(phone.at().captures, 0);
+    // Nobody has seen a picture, so a point is still refused.
+    assert_refused(&ask(&mut session, tap()).await, "no_capture");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_tap_by_name_uses_up_the_last_picture_unless_nothing_was_sent() {
+    let (phone, folder) = with_keypad();
+    let mut session = start(&phone, &folder);
+    ask(&mut session, Request::Screen).await;
+    ask(&mut session, named("7", None, None)).await;
+    assert_eq!(ask(&mut session, tap()).await.outcome, Ending::Sent);
+    ask(&mut session, Request::Screen).await;
+    ask(&mut session, named("Save", None, None)).await;
+    assert_refused(&ask(&mut session, tap()).await, "no_capture");
+}
+
+#[tokio::test(start_paused = true)]
+async fn nothing_is_tapped_when_it_is_not_clear_what() {
+    let (phone, folder) = with_keypad();
+    let mut session = start(&phone, &folder);
+    let several = ask(&mut session, named("7", None, None)).await;
+    assert_refused(&several, "ambiguous");
+    let choices: Vec<_> = several.choices.iter().map(|c| (c.number, c.kind)).collect();
+    assert_eq!(choices, [(1, Kind::Button), (2, Kind::Text)]);
+    let why = several.reason.unwrap().message;
+    assert!(why.contains("1: button at 195,200"), "{why}");
+    for (request, code) in [
+        (named("7", None, Some(3)), "not_found"),
+        (named("save", None, None), "not_found"),
+        (named("Save", Some(Kind::Link), None), "not_found"),
+        (named("Off", None, None), "not_tappable"),
+        (named(" ", None, None), "invalid"),
+    ] {
+        assert_refused(&ask(&mut session, request).await, code);
+    }
+    type Change = fn(&mut RawTree);
+    let changes: [(Change, &str); 5] = [
+        (|t| t.has_gaps = true, "incomplete"),
+        (
+            |t| {
+                t.elements.push(RawElement {
+                    name: Some("Dialog".into()),
+                    frame: Some([0.0, 0.0, 390.0, 844.0]),
+                    ..RawElement::default()
+                });
+            },
+            "overlapped",
+        ),
+        (|t| t.orientation = None, "orientation_unknown"),
+        (|t| t.app_name = Some(" ".into()), "covered"),
+        (|t| t.size = None, "not_tappable"),
+    ];
+    for (change, code) in changes {
+        let mut tree = keypad();
+        change(&mut tree);
+        phone.at().tree = Some(tree);
+        assert_refused(&ask(&mut session, named("Save", None, None)).await, code);
+    }
+    phone.at().tree = Some(keypad());
+    phone.at().scrolls = true;
+    phone.at().tree_time = Duration::from_secs(1);
+    assert_refused(
+        &ask(&mut session, named("Save", None, None)).await,
+        "screen_changed",
+    );
+    phone.at().scrolls = false;
+    phone.at().tree_time = Duration::ZERO;
+    // Control Center over the Home Screen looks the same as the Home Screen.
+    phone.at().front = Front::Home;
+    for app_name in [Some(" ".into()), None] {
+        phone.at().tree = Some(RawTree {
+            app_name,
+            ..keypad()
+        });
+        let answer = ask(&mut session, named("Save", None, None)).await;
+        assert_refused(&answer, "covered");
+    }
+    phone.at().front = Front::App(APP.into());
+    phone.at().no_tree = Some(Unread::ServiceMissing);
+    assert_refused(
+        &ask(&mut session, named("Save", None, None)).await,
+        "no_data",
+    );
+    assert_eq!(phone.taps(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_name_is_tapped_on_the_screen_that_it_was_chosen_from() {
+    let (phone, folder) = with_keypad();
+    let mut session = start(&phone, &folder);
+    let from = |text: &str| {
+        let Request::TapNamed {
+            named,
+            press,
+            wait,
+            show,
+        } = named("Save", None, None)
+        else {
+            unreachable!()
+        };
+        let screen = text.split("screen ").nth(1).unwrap();
+        let screen = screen.split(' ').next().unwrap().to_owned();
+        Request::TapNamed {
+            named: Named {
+                screen: Some(screen),
+                ..named
+            },
+            press,
+            wait,
+            show,
+        }
+    };
+    let read = Request::Read {
+        json: false,
+        ids: false,
+    };
+    let text = ask(&mut session, read).await.text.unwrap();
+    let sent = ask(&mut session, from(&text)).await;
+    assert_eq!(sent.outcome, Ending::Sent, "{:?}", sent.reason);
+    assert_eq!(sent.screen, None);
+    let mut other = keypad();
+    other.elements[3].name = Some("Delete everything?".into());
+    phone.at().tree = Some(other);
+    let changed = ask(&mut session, from(&text)).await;
+    assert_refused(&changed, "screen_changed");
+    let now = changed.screen.unwrap();
+    assert!(now.contains("Delete everything?"), "{now}");
+    assert_eq!(phone.taps(), 1);
+    let sent = ask(&mut session, from(&now)).await;
+    assert_eq!(sent.outcome, Ending::Sent, "{:?}", sent.reason);
+    let unknown = ask(&mut session, from("screen 1-1 |")).await;
+    assert_refused(&unknown, "old_screen");
+    // Another app says the same.
+    phone.at().front = Front::App("com.example.other".into());
+    let other = ask(&mut session, from(&now)).await;
+    assert_refused(&other, "wrong_app");
+    assert_eq!(phone.taps(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn another_amount_in_a_field_is_noticed_without_telling_it() {
+    let (phone, folder) = with_keypad();
+    let mut session = start(&phone, &folder);
+    let with = |amount: &str| {
+        let mut tree = keypad();
+        tree.elements.push(RawElement {
+            name: Some("Amount".into()),
+            value: Some(amount.into()),
+            traits: Some(1 << 18),
+            ..RawElement::default()
+        });
+        Some(tree)
+    };
+    phone.at().tree = with("1000");
+    let read = Request::Read {
+        json: false,
+        ids: false,
+    };
+    let text = ask(&mut session, read).await.text.unwrap();
+    phone.at().tree = with("9000");
+    let mut tap = named("Save", None, None);
+    if let Request::TapNamed { named, .. } = &mut tap {
+        let screen = text.split("screen ").nth(1).unwrap();
+        named.screen = Some(screen.split(' ').next().unwrap().into());
+    }
+    let changed = ask(&mut session, tap).await;
+    assert_refused(&changed, "screen_changed");
+    let now = changed.screen.unwrap();
+    assert!(now.contains("value=withheld"), "{now}");
+    assert!(!now.contains("9000"), "{now}");
+    assert_eq!(phone.taps(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn nothing_is_tapped_by_name_where_the_owner_does_not_want_it() {
+    for (front, code) in [
+        (Front::App(BANK.into()), "protected"),
+        (Front::Hidden, "app_hidden"),
+        (Front::Locked, "locked"),
+    ] {
+        // Before the screen is read, and while it is read.
+        for name in ["Save", "7"] {
+            let (phone, folder) = with_keypad();
+            let mut session = start(&phone, &folder);
+            phone.at().front = front.clone();
+            let answer = ask(&mut session, named(name, None, None)).await;
+            assert_refused(&answer, code);
+            assert_eq!(phone.at().trees, 0);
+            phone.at().front = Front::App(APP.into());
+            phone.at().front_after_tree = Some(front.clone());
+            let answer = ask(&mut session, named(name, None, None)).await;
+            assert_eq!((answer.outcome, phone.taps()), (Ending::NotSent, 0));
+            assert!(answer.choices.is_empty());
+        }
+    }
+    let (phone, folder) = with_keypad();
+    let mut session = start(&phone, &folder);
+    phone.at().front_after_tree = Some(Front::App("com.example.other".into()));
+    let answer = ask(&mut session, named("Save", None, None)).await;
+    assert_refused(&answer, "app_changed");
+    // The owner takes control or protects the app while the screen is read.
+    for (is_taken, code) in [(true, "taken_over"), (false, "protected")] {
+        for (name, has_changed) in [("Save", false), ("7", false), ("Save", true)] {
+            let (phone, folder) = with_keypad();
+            let mut session = start(&phone, &folder);
+            let mut request = named(name, None, None);
+            if let (Request::TapNamed { named, .. }, true) = (&mut request, has_changed) {
+                let read = Request::Read {
+                    json: true,
+                    ids: false,
+                };
+                let read = ask(&mut session, read).await.text.unwrap();
+                let read: serde_json::Value = serde_json::from_str(&read).unwrap();
+                named.screen = read["screen_id"].as_str().map(Into::into);
+                let mut other = keypad();
+                other.elements.pop();
+                phone.at().tree = Some(other);
+            }
+            phone.at().tree_time = Duration::from_secs(1);
+            let before = phone.at().trees;
+            let change = async {
+                while phone.at().trees == before {
+                    sleep(Duration::from_millis(10)).await;
+                }
+                match is_taken {
+                    true => folder.rules(true),
+                    false => folder.protect(false, &[APP]),
+                };
+            };
+            let (answer, ()) = tokio::join!(ask(&mut session, request), change);
+            assert_refused(&answer, code);
+            assert!(answer.choices.is_empty() && answer.screen.is_none());
+            assert_eq!(phone.taps(), 0);
+        }
+    }
+    assert_eq!(phone.taps(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn nothing_is_tapped_by_name_while_the_app_switcher_may_be_open() {
+    let (phone, folder) = with_keypad();
+    let recents = Request::Go {
+        to: Go::Recents,
+        show: false,
+    };
+    ask(&mut start(&phone, &folder), recents).await;
+    phone.at().front = Front::App(APP.into());
+    let taps = phone.taps();
+    let mut session = start(&phone, &folder);
+    let answer = ask(&mut session, named("Save", None, None)).await;
+    assert_refused(&answer, "app_switcher");
+    assert_eq!(phone.taps(), taps);
+}
+
+#[tokio::test(start_paused = true)]
+async fn after_an_unknown_tap_by_name_the_screen_has_to_be_read_first() {
+    let (phone, folder) = with_keypad();
+    let mut session = start(&phone, &folder);
+    phone.at().breaks = true;
+    let answer = ask(&mut session, named("Save", None, None)).await;
+    assert_eq!(answer.outcome, Ending::Unknown);
+    let again = ask(&mut session, named("Save", None, None)).await;
+    assert_refused(&again, "look_first");
+    assert_eq!(phone.taps(), 0);
+    ask(&mut session, READ).await;
+    let answer = ask(&mut session, named("Save", None, None)).await;
+    assert_eq!((answer.outcome, phone.taps()), (Ending::Sent, 1));
 }
 
 fn batch(steps: Vec<Move>) -> Request {
@@ -1090,6 +1459,26 @@ async fn the_app_switcher_stays_hidden_until_something_else_is_in_front() {
 }
 
 #[test]
+fn a_tap_has_either_a_point_or_a_name() {
+    let folder = Folder::new();
+    for args in [
+        &["tap"][..],
+        &["tap", "0.5"],
+        &["tap", "0.5", "0.5", "--name", "7"],
+        &["tap", "--name", "7", "--capture", "1"],
+        &["tap", "0.5", "0.5", "--type", "button"],
+        &["tap", "0.5", "0.5", "--number", "1"],
+        &["tap", "--name", "7", "--number", "0"],
+        &["tap", "--name", "7", "--type", "thing"],
+    ] {
+        assert_eq!(run(&folder, args).status.code(), Some(2), "{args:?}");
+    }
+    let out = run(&folder, &["tap", "--name", "7", "--type", "text_field"]);
+    let error = String::from_utf8(out.stderr).unwrap();
+    assert!(error.contains("ohand use"), "{error}");
+}
+
+#[test]
 fn a_runner_is_never_mixed_with_the_saved_iphone() {
     let folder = Folder::new();
     let url = "http://127.0.0.1:1";
@@ -1102,6 +1491,10 @@ fn a_runner_is_never_mixed_with_the_saved_iphone() {
         );
     };
     refused(&["--runner", url, "shell"], "does not work with a runner");
+    refused(
+        &["--runner", url, "tap", "--name", "7"],
+        "does not work with a runner",
+    );
     refused(
         &["--runner", url, "status", "--proxy", "127.0.0.1:1"],
         "a proxy",
@@ -1178,6 +1571,7 @@ fn no_command_goes_around_tailscale() {
         &["lock"],
         &["devices"],
         &["apps"],
+        &["screen"],
         &["screen", "--image", "-"],
         &["tap", "0.5", "0.5"],
         &["swipe", "up"],
