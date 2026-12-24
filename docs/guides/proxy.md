@@ -20,6 +20,8 @@ ohand --host <iphone Tailscale IP> --pairing-file iphone.plist --proxy 127.0.0.1
 - `ohand` cannot tell whether the proxy belongs to Tailscale. Only give it one that you started.
 - Only connections to the iPhone use the proxy. If the iPhone has no developer image, it is still downloaded over the normal internet connection.
 
+`ohand serve` does not start in userspace mode, because it only listens on a Tailscale interface.
+
 The pairing file is a key to the iPhone. Whoever runs the cloud computer could copy it.
 
 Not tried yet with a real iPhone.
