@@ -41,6 +41,7 @@ Both show characters that cannot be seen, such as zero-width spaces and marks th
 
 - Values and identifiers are never read, so what someone typed into a field cannot appear. An app that puts typed text into a *name* still shows it, except in a password field.
 - A password field, or any element whose value the tree withholds, appears only as its type and number. So does a field that does not clearly say what happened to its value.
-- Other elements with the same name appear that way too, and from 4 characters on also those that contain it. Upper case and characters that cannot be seen make no difference. This can hide a harmless name, such as "Forgot password?" next to a field called "Password".
+- Other elements with the same name appear that way too. From 4 characters on, so do those whose name contains it or is part of it. Upper case, spaces (also between letters), characters that cannot be seen and other ways to write the same character make no difference. This can hide a harmless name, such as "Forgot password?" next to a field called "Password".
+- Next to such a field, a name with more than 1,000 characters is left out too. If the field itself has one, no name is shown.
 - A protected app is refused, and so is a tree without a usable `app.bundle_id`, because it could be a protected one. The refusal names no app.
 - An entry in the list of protected apps that is not a bundle ID is refused too, because it could never match. Spaces around it do not matter.

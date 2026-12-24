@@ -331,7 +331,10 @@ pub const MORE: &[More] = &[
     },
     More {
         command: "alias add",
-        notes: &["Replaces the one that you had under this name."],
+        notes: &[
+            "Replaces the one that you had under this name.",
+            "Refuses a built-in name, and names close to take, give, stop and lock.",
+        ],
         examples: &[
             "ohand alias add 당근 com.towneers.www",
             "ohand alias add down \"swipe up\" --command",
@@ -355,24 +358,13 @@ pub const MORE: &[More] = &[
         ..NONE
     },
     More {
-        command: "preset save",
-        notes: &["Refuses a name that you have already. Remove the old one first."],
-        examples: &["ohand preset save timer steps.txt"],
-        ..NONE
-    },
-    More {
         command: "preset list",
         examples: &["ohand preset list"],
         ..NONE
     },
     More {
         command: "preset show",
-        examples: &["ohand preset show calc", "ohand preset show calc --json"],
-        ..NONE
-    },
-    More {
-        command: "preset remove",
-        examples: &["ohand preset remove timer"],
+        examples: &["ohand preset show calc"],
         ..NONE
     },
     More {
@@ -381,7 +373,7 @@ pub const MORE: &[More] = &[
         examples: &[
             "ohand preset measure calc --image marked.png",
             "ohand preset measure calc --image marked.png --at 7=0.15,0.56",
-            "ohand preset measure calc --accept",
+            "ohand preset measure calc --accept 4821",
         ],
         ..NONE
     },
@@ -596,10 +588,12 @@ A name for a command saves typing. This one makes `ohand down` do the same as `o
 It can only stand for a command of ohand, not for a shell command or another alias.
 
 - A name has up to 40 letters, digits, - and _, in any language, and begins with a letter or digit.
-- When names are the same: yours comes before a built-in one, and removing yours brings the built-in one back. A name
-  for a command cannot be the name of a command that ohand has already.
+- A built-in name always stands for the same app. A name for a command cannot be the name of a command that ohand has
+  already.
+- Names close to take, give, stop or lock are refused, such as Take or tkae, so that a slip never runs something else.
 - Each name stands for one app or one command. Adding it again replaces it without asking.
-- They are saved in aliases.json in the folder of ohand, which `ohand help agent` names at the end.
+- They are saved in aliases.json in the folder of ohand, which `ohand help agent` names at the end. If that file is
+  damaged, only commands that need a name stop, and bundle IDs still work.
 - An agent may add names. Ask the owner before you replace or remove one that you did not add.
 - A name does not get around the rules: a protected app stays closed.
 ";
@@ -607,7 +601,7 @@ It can only stand for a command of ohand, not for a shell command or another ali
 const PRESET: &str = "\
 Presets, step by step
 
-A preset is a few presses on the first screen of one app, with blanks to fill. `calc` is built in.
+A preset is a few presses on the first screen of one app, with blanks to fill. There is one: `calc`.
 
 1. See what there is and what it does:
      ohand preset list
@@ -616,26 +610,18 @@ A preset is a few presses on the first screen of one app, with blanks to fill. `
      ohand preset measure calc --image marked.png
 3. Look at marked.png. Every cross has to be on its button. Move one that is off, then look again:
      ohand preset measure calc --image marked.png --at 7=0.15,0.56
-4. Only when all are right:
-     ohand preset measure calc --accept
+4. Only when all are right, with the number that step 2 or 3 printed last:
+     ohand preset measure calc --accept 4821
 5. Use it:
      ohand do calc \"12+3\" --image now.png
 
-Make your own from steps. The file begins with `open` and a bundle ID, and then only has single taps and waits:
-     ohand preset save timer steps.txt
-Then measure it like above. For blanks, print the built-in one, change it, and save it under a new name:
-     ohand preset show calc --json
+You cannot make your own yet, because ohand cannot check a button by its name.
 
-- To change one, remove it and save it again. Then it has to be measured again:
-     ohand preset remove timer
-- When names are the same: yours comes before a built-in one, and removing yours brings the built-in one back.
 - Before each use, ohand compares how every place looks now with how it looked when it was measured. If one differs, it
   presses nothing and says screen_differs.
 - The text size, the iOS version and the app version cannot be checked. Every result says so.
-- They are saved in the folders presets and measured in the folder of ohand, which `ohand help agent` names at the end.
-- An agent may save and measure presets. Use --accept only after you have looked at marked.png yourself.
-- Do not put a press that sends, pays, posts or deletes into a preset. ohand cannot tell what a button does and will not
-  stop to ask.
+- The places are saved in the folder measured in the folder of ohand, which `ohand help agent` names at the end.
+- An agent may measure presets. Use --accept only after you have looked at marked.png yourself.
 ";
 
 const LABS: &str = "\
@@ -710,7 +696,7 @@ If your tool shows the picture smaller, divide by the size that it shows.
 
 The points in the examples below are from another iPhone. Always measure in your own picture.
 
-Aliases are short names for apps and commands. Presets are saved presses with blanks. Both are explained below.
+Aliases are short names for apps and commands. Presets are ready-made presses with blanks. Both are explained below.
 ";
 
 const RULES: &str = "\
@@ -1195,12 +1181,12 @@ fn here(dir: &Path) -> Value {
             Alias::Command(line) => json!({"name": name, "command": line, "built_in": built_in}),
         })
         .collect();
-    let presets: Vec<Value> = preset::list(dir)
+    let presets: Vec<Value> = preset::list()
         .unwrap_or_default()
         .iter()
-        .map(|(name, about, _)| {
+        .map(|(name, about)| {
             let measured = address.as_ref().is_some_and(|address| {
-                let preset = preset::load(dir, name);
+                let preset = preset::load(name);
                 preset.is_ok_and(|p| preset::Measured::load(dir, name, &p, address).is_ok())
             });
             json!({"name": name, "about": about, "measured": measured})
@@ -1416,7 +1402,7 @@ pub fn unknown(root: &clap::Command, word: &str) -> Error {
 }
 
 /// How many letters have to be added, removed, changed, or swapped with the next.
-fn distance(a: &str, b: &str) -> usize {
+pub(super) fn distance(a: &str, b: &str) -> usize {
     let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
     let mut rows = vec![(0..=b.len()).collect::<Vec<usize>>()];
     for i in 1..=a.len() {
