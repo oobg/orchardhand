@@ -302,8 +302,9 @@ impl Report {
     fn of(tree: Tree) -> Self {
         // An app without elements is a reading that failed, not an empty screen.
         let complete = tree.complete && tree.missing.is_empty() && !tree.elements.is_empty();
+        let screen = tree.screen.and_then(|screen| screen.size());
         let (findings, not_judged) = if complete {
-            judge(&tree.elements)
+            judge(&tree.elements, screen)
         } else {
             let whole = NotJudged {
                 why: Why::ScreenIncomplete,
@@ -319,9 +320,9 @@ impl Report {
             app: tree.app,
             complete,
             elements: tree.elements.len(),
-            screen: tree.screen.and_then(|screen| screen.size()),
+            screen,
             controls: tree.elements.iter().filter(|e| e.kind.takes_taps()).count(),
-            placed: tree.elements.iter().filter(|e| e.size().is_some()).count(),
+            placed: placed(&tree.elements, screen).count(),
             findings,
             not_judged,
             not_checked: [
@@ -388,7 +389,7 @@ impl Report {
     }
 }
 
-fn judge(elements: &[Element]) -> (Vec<Finding>, Vec<NotJudged>) {
+fn judge(elements: &[Element], screen: Option<Size>) -> (Vec<Finding>, Vec<NotJudged>) {
     let mut findings = Vec::new();
     let mut open: BTreeMap<Why, Vec<Found>> = BTreeMap::new();
     let mut names: Vec<Vec<&Element>> = Vec::new();
@@ -403,8 +404,8 @@ fn judge(elements: &[Element]) -> (Vec<Finding>, Vec<NotJudged>) {
             continue;
         }
 
-        match element.name.as_deref().map(str::trim) {
-            None if element.withheld.iter().any(|what| what == "name") => skip(Why::NameWithheld),
+        match element.name().map(str::trim) {
+            None if element.is_name_withheld() => skip(Why::NameWithheld),
             None => skip(Why::NameUnknown),
             Some(name) if is_blank(name) => {
                 if element.kind.is_field() {
@@ -444,7 +445,7 @@ fn judge(elements: &[Element]) -> (Vec<Finding>, Vec<NotJudged>) {
         }
     }
 
-    findings.extend(jumps(elements).map(|(element, before)| Finding {
+    findings.extend(jumps(elements, screen).map(|(element, before)| Finding {
         level: Level::Confirm,
         rule: Rule::ReadingOrder,
         elements: vec![element.found(), before.found()],
@@ -461,7 +462,7 @@ fn judge(elements: &[Element]) -> (Vec<Finding>, Vec<NotJudged>) {
     );
     let secrets: Option<HashSet<_>> = elements
         .iter()
-        .filter(|e| e.may_be_password())
+        .filter(|e| e.may_be_password() || e.is_name_withheld())
         .filter_map(|e| e.name.as_deref().map(comparable))
         .filter(|name| name.as_deref() != Some(""))
         .collect();
@@ -480,22 +481,37 @@ fn judge(elements: &[Element]) -> (Vec<Finding>, Vec<NotJudged>) {
     (findings, open)
 }
 
+/// The elements that have a place in the reading order. A list goes on above and below
+/// the screen, and what is there comes before or after everything else.
+fn placed(elements: &[Element], screen: Option<Size>) -> impl Iterator<Item = (&Element, &Frame)> {
+    let is_seen = move |frame: &Frame| {
+        screen.is_none_or(|screen| {
+            frame.x < screen.width
+                && frame.y < screen.height
+                && frame.x + frame.width > 0.0
+                && frame.y + frame.height > 0.0
+        })
+    };
+    elements
+        .iter()
+        .filter(|e| e.size().is_some())
+        .filter_map(|e| Some((e, e.frame.as_ref()?)))
+        .filter(move |(_, frame)| is_seen(frame))
+}
+
 /// Every element that comes after one further down, with that one. The iPhone sends
 /// them in the order in which a screen reader goes through them.
-fn jumps(elements: &[Element]) -> impl Iterator<Item = (&Element, &Element)> {
+fn jumps(elements: &[Element], screen: Option<Size>) -> impl Iterator<Item = (&Element, &Element)> {
     let is_rtl = |name: &str| {
         name.chars().any(|c| {
             matches!(c, '\u{590}'..='\u{8ff}' | '\u{fb1d}'..='\u{fdff}' | '\u{fe70}'..='\u{fefc}')
         })
     };
-    let names = elements.iter().filter_map(|e| e.name.as_deref());
+    let names = elements.iter().filter_map(Element::name);
     let named = names.clone().filter(|name| !is_blank(name)).count();
     let from_right = names.filter(|name| is_rtl(name)).count() * 2 > named;
 
-    let placed: Vec<_> = elements
-        .iter()
-        .filter_map(|e| Some((e, e.frame.as_ref().filter(|_| e.size().is_some())?)))
-        .collect();
+    let placed: Vec<_> = placed(elements, screen).collect();
     let jumps: Vec<_> = placed
         .windows(2)
         .filter(|pair| {
@@ -676,6 +692,15 @@ impl Element {
         }
     }
 
+    fn is_name_withheld(&self) -> bool {
+        self.withheld.iter().any(|what| what == "name")
+    }
+
+    /// Without one that the tree says it left out and still has.
+    fn name(&self) -> Option<&str> {
+        self.name.as_deref().filter(|_| !self.is_name_withheld())
+    }
+
     fn size(&self) -> Option<Size> {
         let frame = self.frame.as_ref()?;
         let size = Size {
@@ -689,7 +714,7 @@ impl Element {
         Found {
             id: self.id.clone(),
             kind: self.kind,
-            name: self.name.clone(),
+            name: self.name().map(str::to_owned),
             size: self.size(),
             at: self.tap.as_ref().map(|tap| Place {
                 x: tap.x.round_ties_even(),

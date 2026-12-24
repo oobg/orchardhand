@@ -65,10 +65,10 @@ fn says_the_result_first_and_the_most_serious_first() {
     assert_eq!(
         plain(&screen),
         "\"Shop\", 6 elements. 2 possible problems, 1 to confirm, 1 recommendation.\n\
-         1. Possible problem. Button without a name. Give it a name that says what it does. WCAG 4.1.2. Where: e5.\n\
-         2. Possible problem. Button \"Less\" is small, 24 by 24 points. Apple's minimum is 28 by 28. Where: e6.\n\
-         3. To confirm. 2 elements are called \"삭제\". Can they be told apart by ear? Where: e3; e4.\n\
-         4. Recommendation. Button \"Help\" is small, 40 by 44 points. Apple recommends 44 by 44. Where: e2.\n\
+         1. Possible problem. Button without a name. Give it a name that says what it does. WCAG 4.1.2. Where: e5, without a place.\n\
+         2. Possible problem. Button \"Less\" is small, 24 by 24 points. Apple's minimum is 28 by 28. Where: e6, without a place.\n\
+         3. To confirm. 2 elements are called \"삭제\". Can they be told apart by ear? Where: e3, without a place; e4, without a place.\n\
+         4. Recommendation. Button \"Help\" is small, 40 by 44 points. Apple recommends 44 by 44. Where: e2, without a place.\n\
          Not checked: contrast, cut-off text, pictures without a description, \
          whether the names make sense, elements that a screen reader does not get.\n"
     );
@@ -210,6 +210,48 @@ fn columns_and_rows_are_a_normal_order() {
     );
 }
 
+/// A list goes on above and below the screen.
+#[test]
+fn what_is_not_on_the_screen_has_no_place_in_the_order() {
+    let row = |name, y| (name, [20, y, 350, 60]);
+    // Its rows come before the tabs at the bottom.
+    let below = [
+        row("a", 700),
+        row("b", 900),
+        row("c", 1500),
+        row("Tab", 780),
+    ];
+    assert_eq!(jumps(&below), NONE);
+    // The title stays, and the first rows went up.
+    let above = [
+        row("Title", 60),
+        row("a", -900),
+        row("b", -80),
+        row("c", 140),
+    ];
+    assert_eq!(jumps(&above), NONE);
+    // Half of a row still counts.
+    let half = [row("Title", 200), row("a", -30)];
+    assert_eq!(jumps(&half), ["e2"]);
+    // Next to the screen, like the next page.
+    let beside = [("a", [20, 700, 350, 60]), ("b", [-370, 60, 350, 60])];
+    assert_eq!(jumps(&beside), NONE);
+    let said = plain(&placed(&[row("Title", 60), row("a", 900)]));
+    assert!(said.contains(" so nothing was checked.\n"), "{said}");
+}
+
+/// A program that makes such a tree has a mistake.
+#[test]
+fn a_name_that_should_have_been_left_out_is_left_out() {
+    let mut hidden = element("e1", "text_field", json!("hunter2"), 20.0, 20.0);
+    hidden["withheld"] = json!(["name"]);
+    let other = element("e2", "button", json!("Show hunter2"), 20.0, 20.0);
+    let report = run(&tree(vec![hidden, other]));
+    assert_eq!(open(&report), [(Why::NameWithheld, vec!["e1"])]);
+    let said = report.plain(Language::English) + &report.json();
+    assert!(!said.contains("hunter2"), "{said}");
+}
+
 /// Nobody can look at a table or a sign when listening.
 #[test]
 fn the_report_can_be_read_by_ear() {
@@ -229,8 +271,8 @@ fn the_report_can_be_read_by_ear() {
         assert!(line.len() < 400, "{line}");
         assert!(line.ends_with('.'), "{line}");
     }
-    assert!(said.contains("; and 33 more.\n"), "{said}");
-    assert!(said.contains("e39 outside the screen, "), "{said}");
+    assert!(said.contains("; and 35 more.\n"), "{said}");
+    assert!(said.contains("e17, not on the screen"), "{said}");
 }
 
 #[test]
@@ -294,9 +336,7 @@ fn it_is_short_enough_to_listen_to() {
          1. To confirm. 40 elements have the same name. Can they be told apart by ear? \
          Where: e1 at the top right, 350 across and 20 down; \
          e2 at the top right, 350 across and 40 down; \
-         e3 at the top right, 350 across and 60 down; \
-         e4 at the top right, 350 across and 80 down; \
-         e5 at the top right, 350 across and 100 down; and 35 more.\n\
+         e3 at the top right, 350 across and 60 down; and 37 more.\n\
          2. Recommendation. 40 buttons are small, 44 by 30 points. Apple recommends 44 by 44. \
          Where: e1 at the top right, "
         ),
@@ -408,7 +448,7 @@ fn elements_that_differ_are_not_put_together() {
     assert_eq!(lines(&report), 4 + 1);
     let said = report.plain(Language::English);
     assert!(said.contains("1. Possible problem. 2 buttons are small, 20 by 20"));
-    assert!(said.contains(" Where: e1; e5.\n"));
+    assert!(said.contains(" Where: e1, without a place; e5, without a place.\n"));
 }
 
 #[test]
@@ -428,7 +468,7 @@ fn a_small_link_may_be_inside_of_a_text() {
     assert!(
         said.contains(
             "1. To confirm. Link \"terms\" is small, 60 by 17 points. Apple's minimum is 28 by 28. \
-         A link inside of a text may be smaller. Where: e1.\n"
+         A link inside of a text may be smaller. Where: e1, without a place.\n"
         ),
         "{said}"
     );
@@ -479,7 +519,7 @@ fn does_not_judge_what_the_iphone_did_not_say() {
     );
     let text = report.plain(Language::English);
     assert!(text.starts_with("\"Shop\", 7 elements. None of the 7 elements was fully judged.\n"));
-    assert!(text.contains("\nNot judged: the name of 2 elements, because none arrived. Check it by ear. Where: e1; e6.\n"));
+    assert!(text.contains("\nNot judged: the name of 2 elements, because none arrived. Check it by ear. Where: e1, without a place; e6, without a place.\n"));
     assert!(text.contains("\nNot judged: the size of 1 key, because keys are not measured.\n"));
 }
 
@@ -570,7 +610,7 @@ fn never_shows_the_name_of_a_password_field() {
         "{text}"
     );
     assert!(
-        text.contains("2. To confirm. 2 elements have the same name. Can they be told apart by ear? Where: e1; e2."),
+        text.contains("2. To confirm. 2 elements have the same name. Can they be told apart by ear? Where: e1, without a place; e2, without a place."),
         "{text}"
     );
     assert!(

@@ -24,14 +24,15 @@ Controls are buttons, switches, links, keys, fields, sliders and tabs. The size 
 
 The reading order is the order in which the iPhone sends the elements. That should be the order of VoiceOver, but nobody
 has compared the two in many apps. The start of a second column is not reported. In Hebrew, Arabic and similar
-languages, that is the one on the left. Something that is read too early or too late within a row is not found.
+languages, that is the one on the left. Something that is read too early or too late within a row is not found. What is
+not on the screen, such as the rest of a list, is left out.
 
 ## Output
 
 The plain text is made for listening: the result first, then one thing per line, the most serious first. Each line says what
 is wrong before it says where. There are no tables or signs. The first line also says how many elements were not fully judged,
 and when there are no buttons or fields. Findings that would sound the same share a line, as in "18 possible problems in 3
-lines". After five elements, a line only says how many more there are.
+lines". After three elements, a line only says how many more there are.
 
 ```text
 "Shop", 6 elements. 2 possible problems, 1 to confirm, 1 recommendation.

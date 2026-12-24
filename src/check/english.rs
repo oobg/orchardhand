@@ -6,7 +6,7 @@ use super::{
 };
 
 /// Of the elements in one line. More are hard to follow by ear.
-const MOST_LISTED: usize = 5;
+const MOST_LISTED: usize = 3;
 
 pub(super) fn refusal(refusal: &Refusal) -> String {
     match refusal {
@@ -262,19 +262,21 @@ fn places(elements: Vec<&Found>, screen: Option<Size>) -> String {
 fn place(element: &Found, screen: Option<Size>) -> String {
     let id = &element.id;
     let Some(at) = element.at else {
-        return id.clone();
+        return format!("{id}, without a place");
     };
     let third = |at: f64, whole: f64| match at / whole * 3.0 {
         at if at < 1.0 => 0,
         at if at <= 2.0 => 1,
         _ => 2,
     };
-    let area = screen.map(|screen| {
-        // A list can go on below the screen.
-        if !(0.0..=screen.width).contains(&at.x) || !(0.0..=screen.height).contains(&at.y) {
-            return " outside the screen";
+    let area = match screen {
+        // A list goes on above and below the screen. Numbers would not help there.
+        Some(screen)
+            if !(0.0..=screen.width).contains(&at.x) || !(0.0..=screen.height).contains(&at.y) =>
+        {
+            return format!("{id}, not on the screen");
         }
-        [
+        Some(screen) => [
             [" at the top left", " at the top", " at the top right"],
             [" on the left", " in the middle", " on the right"],
             [
@@ -282,14 +284,10 @@ fn place(element: &Found, screen: Option<Size>) -> String {
                 " at the bottom",
                 " at the bottom right",
             ],
-        ][third(at.y, screen.height)][third(at.x, screen.width)]
-    });
-    format!(
-        "{id}{}, {:.0} across and {:.0} down",
-        area.unwrap_or_default(),
-        at.x,
-        at.y
-    )
+        ][third(at.y, screen.height)][third(at.x, screen.width)],
+        None => "",
+    };
+    format!("{id}{area}, {:.0} across and {:.0} down", at.x, at.y)
 }
 
 fn kinds(of: Kind) -> &'static str {
