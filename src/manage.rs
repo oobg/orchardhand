@@ -167,7 +167,11 @@ pub enum Hook {
 }
 
 pub fn run(command: Manage) -> Result<()> {
-    let store = Store::open_default()?;
+    let is_take = matches!(command, Manage::Take { .. });
+    let store = match Store::open_default() {
+        Err(why) if is_take => return Err(handover::not_taken(&Store::default_dir()?, &why)),
+        store => store?,
+    };
     let now = store.now();
     match command {
         Manage::Approve { number, only } => approve(&store, &number, only)?,
@@ -226,12 +230,22 @@ pub fn run(command: Manage) -> Result<()> {
                 let key = shortcut::turn_on(&store)?;
                 handover::owner_did(&store, "shortcut", "on");
                 println!("{key}");
+                let place = match invite::serving(&store).map(|serving| serving.shortcut) {
+                    Some(Ok(address)) => format!("The shortcut sends a POST to {address}"),
+                    Some(Err(why)) => format!(
+                        "But {}. Solve that and start `ohand serve` again, which then prints the \
+                         address. The shortcut sends a POST to it",
+                        shortcut::closed(&why)
+                    ),
+                    None => "`ohand serve` is not running. It prints the address that ends in \
+                             /take when it starts. The shortcut sends a POST to it"
+                        .into(),
+                };
                 eprintln!(
                     "\nThis key can only take control. It is shown once, and any key from before \
-                     no longer works.\nThe shortcut sends a POST to the address of `ohand serve`, \
-                     with {} in place of /mcp, and the header\n  Authorization: Bearer <key>\n\
-                     Do not share the shortcut, because the key is in it.",
-                    shortcut::PATH
+                     no longer works.\n{place}, and the header\n  \
+                     Authorization: Bearer <key>\nDo not share the shortcut, because the key is in \
+                     it."
                 );
             } else if shortcut::turn_off(&store)? {
                 handover::owner_did(&store, "shortcut", "off");
@@ -282,7 +296,7 @@ pub fn run(command: Manage) -> Result<()> {
 const STOPPING: Duration = Duration::from_secs(40);
 
 fn take(store: &Store) -> Result<()> {
-    let take = handover::take(store)?;
+    let take = handover::take(store).map_err(|why| handover::not_taken(store.dir(), &why))?;
     println!("You have control. Agents can do nothing until `ohand give`.");
     let waits = || println!("Waiting until everything has stopped.");
     match handover::wait_and_tell(store, &take, STOPPING, waits) {

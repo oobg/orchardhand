@@ -17,6 +17,7 @@ fn serving(server: &Server, trust: Trust) -> std::fs::File {
         std::slice::from_ref(&server.site),
         trust,
         "one",
+        Err("none".into()),
     )
     .unwrap();
     serving
@@ -37,6 +38,7 @@ async fn nobody_is_invited_to_the_address_of_an_earlier_server() {
         std::slice::from_ref(&server.site),
         Trust::Nothing,
         "one",
+        Err("none".into()),
     )
     .unwrap();
     assert!(is_invited());
@@ -255,7 +257,8 @@ async fn the_setup_invites_to_a_server_that_runs_already() {
     assert!(why.contains("another iPhone"), "{why}");
 
     let sites = std::slice::from_ref(&server.site);
-    note(store, sites, Trust::Nothing, &pairing.iphone()).unwrap();
+    let place = Err("none".into());
+    note(store, sites, Trust::Nothing, &pairing.iphone(), place).unwrap();
     let texts = set_up().await.unwrap();
     assert_eq!(texts.len(), 1);
     assert!(texts[0].contains(&server.url("/mcp")), "{}", texts[0]);
@@ -297,7 +300,11 @@ async fn start_own() -> Server {
     let feed = Feed::new(store.dir(), stop.clone()).that_knows_all();
     let app = app(sites, desk, store.clone(), feed.clone(), store.dir().into());
     let allow = tailnet::allow;
-    let listener = TailnetOnly { listener, allow };
+    let listener = TailnetOnly {
+        listener,
+        allow,
+        only: None,
+    };
     let done = connections::serve(listener, Some(tls), app, stop.clone());
     Server {
         site,

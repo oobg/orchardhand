@@ -34,14 +34,23 @@ pub struct Serving {
     pub trust: Trust,
     /// Which one it controls, see [`crate::identity::Pairing::iphone`].
     pub iphone: String,
+    /// Where the shortcut on the iPhone takes control, or why it cannot.
+    pub shortcut: std::result::Result<String, String>,
 }
 
-pub fn note(store: &Store, sites: &[Site], trust: Trust, iphone: &str) -> Result<()> {
+pub fn note(
+    store: &Store,
+    sites: &[Site],
+    trust: Trust,
+    iphone: &str,
+    shortcut: std::result::Result<String, String>,
+) -> Result<()> {
     let addresses = sites.iter().map(Site::resource).collect();
     let serving = Serving {
         addresses,
         trust,
         iphone: iphone.to_owned(),
+        shortcut,
     };
     let _lock = store.lock(true)?;
     serde_json::to_vec(&serving)
