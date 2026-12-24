@@ -5,14 +5,13 @@
 
 use std::{
     fs, io,
-    io::Write,
     thread::sleep,
     time::{Duration, Instant},
 };
 
 use serde::{Deserialize, Serialize};
 
-use super::{private, state::Store};
+use super::{journal, private, state::Store};
 use crate::phone::{Error, Result};
 
 const FILE: &str = "handover.json";
@@ -85,30 +84,47 @@ fn is_used_by_commands(store: &Store) -> bool {
 pub fn answer(store: &Store, take: u64, released: bool) {
     let save = || {
         let _lock = store.lock(true).map_err(io::Error::other)?;
-        let new = store.dir().join("handover.new");
-        let mut file = private::options()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(&new)?;
-        file.write_all(&serde_json::to_vec(&Answer { take, released })?)?;
-        drop(file);
-        fs::rename(new, store.dir().join(FILE))
+        store.replace(FILE, &serde_json::to_vec(&Answer { take, released })?)
     };
     if let Err(e) = save() {
         eprintln!("warning: cannot tell `ohand take` that everything stopped: {e}");
     }
 }
 
+fn read(store: &Store) -> Option<Answer> {
+    let _lock = store.lock(false).ok()?;
+    let data = fs::read(store.dir().join(FILE)).ok()?;
+    serde_json::from_slice(&data).ok()
+}
+
+/// Gives control to the owner. Returns the number of this take.
+pub fn take(store: &Store) -> Result<u64> {
+    let (take, new) = store.update(|s| s.take())?;
+    if new {
+        owner_did(store, "control.taken", "ok");
+    }
+    Ok(take)
+}
+
+/// Returns control to the agents. `false` when they had it already.
+pub fn give(store: &Store) -> Result<bool> {
+    let given = store.update(|s| s.give())?;
+    if given {
+        owner_did(store, "control.returned", "ok");
+    }
+    Ok(given)
+}
+
+/// Notes in the activity log what the owner changed.
+pub fn owner_did(store: &Store, what: &str, result: &str) {
+    journal::write(store, journal::Kind::Login, "-", "owner", what, result);
+}
+
 /// Waits until the server has stopped everything from before this take.
 pub fn wait(store: &Store, take: u64, longest: Duration) -> LetGo {
     let begin = Instant::now();
     loop {
-        let answer = store.lock(false).ok().and_then(|_lock| {
-            let data = fs::read(store.dir().join(FILE)).ok()?;
-            serde_json::from_slice::<Answer>(&data).ok()
-        });
-        match answer {
+        match read(store) {
             Some(answer) if answer.take >= take => {
                 return if answer.released {
                     LetGo::Released

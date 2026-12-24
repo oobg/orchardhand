@@ -13,7 +13,7 @@ use orchardhand::{
     serve::{
         approval_warnings,
         handover::{self, LetGo},
-        journal,
+        journal, shortcut,
         state::{Rights, Store, is_bundle_id},
     },
 };
@@ -45,6 +45,9 @@ pub enum Manage {
     Take,
     /// Return control to the agents. Nothing that was dropped is sent
     Give,
+    /// Let a shortcut on the iPhone take control. `on` prints a new key for it,
+    /// and `off` removes the key
+    Shortcut { setting: Setting },
     /// Apps that agents can neither see nor use
     #[command(subcommand)]
     Protected(Protected),
@@ -121,18 +124,36 @@ pub fn run(command: Manage) -> Result<()> {
         }
         Manage::Take => take(&store)?,
         Manage::Give => {
-            if store.update(|s| s.give())? {
-                owner_did(&store, "control.returned", "ok");
+            if handover::give(&store)? {
                 println!("Agents have control. They have to look at the screen again first.");
             } else {
                 println!("Agents already have control.");
+            }
+        }
+        Manage::Shortcut { setting } => {
+            if setting == Setting::On {
+                let key = shortcut::turn_on(&store)?;
+                handover::owner_did(&store, "shortcut", "on");
+                println!("{key}");
+                eprintln!(
+                    "\nThis key can only take control. It is shown once, and any key from before \
+                     no longer works.\nThe shortcut sends a POST to the address of `ohand serve`, \
+                     with {} in place of /mcp, and the header\n  Authorization: Bearer <key>\n\
+                     Do not share the shortcut, because the key is in it.",
+                    shortcut::PATH
+                );
+            } else if shortcut::turn_off(&store)? {
+                handover::owner_did(&store, "shortcut", "off");
+                println!("The shortcut no longer works.");
+            } else {
+                println!("There was no key.");
             }
         }
         Manage::Protected(command) => protected(&store, command)?,
         Manage::TrustCaptures { setting } => {
             let on = setting == Setting::On;
             store.update(|s| s.trust_captures = on)?;
-            owner_did(&store, "trust_captures", if on { "on" } else { "off" });
+            handover::owner_did(&store, "trust_captures", if on { "on" } else { "off" });
             if on {
                 println!("{}", HiddenApp::WARNING);
                 println!(
@@ -189,10 +210,7 @@ pub fn notice() {
 const STOPPING: Duration = Duration::from_secs(35);
 
 fn take(store: &Store) -> Result<()> {
-    let (take, new) = store.update(|s| s.take())?;
-    if new {
-        owner_did(store, "control.taken", "ok");
-    }
+    let take = handover::take(store)?;
     println!("You have control. Agents can do nothing until `ohand give`.");
     match handover::wait(store, take, STOPPING) {
         LetGo::NoServer => println!("`ohand serve` is not running, so nothing had to stop."),
@@ -226,10 +244,6 @@ fn take(store: &Store) -> Result<()> {
         }
     }
     Ok(())
-}
-
-fn owner_did(store: &Store, what: &str, result: &str) {
-    journal::write(store, journal::Kind::Login, "-", "owner", what, result);
 }
 
 fn approve(store: &Store, number: &str, only: Option<Only>) -> Result<()> {
@@ -298,11 +312,18 @@ fn protected(store: &Store, command: Protected) -> Result<()> {
         }
         Protected::Remove { bundle_id } => {
             let removed = store.update(|s| {
+                if bundle_id.eq_ignore_ascii_case(shortcut::APP) && shortcut::is_on(store) {
+                    return Err(Error::Invalid(
+                        "agents could change the shortcut that takes control. Turn it off first: \
+                         ohand shortcut off"
+                            .into(),
+                    ));
+                }
                 let before = s.protected.len();
                 s.protected
                     .retain(|id| !id.eq_ignore_ascii_case(&bundle_id));
-                before != s.protected.len()
-            })?;
+                Ok(before != s.protected.len())
+            })??;
             if !removed {
                 return Err(Error::Invalid("this app is not protected".into()));
             }

@@ -6,6 +6,9 @@
 //! one that its agent has too many of makes room, then the oldest that has not
 //! shown what it is for, and then the oldest idle one. One with a running accepted
 //! request is never closed for another.
+//!
+//! When all of them are busy, a few extra ones are still let in, but not for
+//! agents. So the owner can always take control.
 
 use std::{
     collections::HashMap,
@@ -50,6 +53,9 @@ const FROM_ONE_DEVICE: usize = 48;
 /// requests of an agent do not wait for the iPhone anyway.
 const FROM_ONE_AGENT: usize = 8;
 const TOGETHER: usize = 96;
+/// Extra connections, beyond the limits above.
+const EXTRA_FROM_ONE_DEVICE: usize = 2;
+const EXTRA: usize = 8;
 /// How long a connection may wait before the headers of its first or next
 /// request are complete.
 const HEADERS: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 30 });
@@ -104,7 +110,13 @@ impl Claim {
     pub fn accept(&self, agent: &str) -> bool {
         let mut table = self.all.table();
         let own = |entry: &Entry| entry.id == self.id;
-        if !table.entries.iter().any(own) {
+        let Some(entry) = table.entries.iter().find(|e| own(e)) else {
+            return false;
+        };
+        if entry.extra {
+            // Kept open, it would be refused forever.
+            entry.finish.store(true, Ordering::SeqCst);
+            entry.leave.cancel();
             return false;
         }
         let others: Vec<_> = table
@@ -121,6 +133,15 @@ impl Claim {
         entry.agent = Some(agent.to_owned());
         entry.standing.set(if full { SPARE } else { BUSY });
         !full
+    }
+
+    /// For the owner, who has no limit.
+    pub fn hold(&self) {
+        let mut table = self.all.table();
+        if let Some(entry) = table.entries.iter_mut().find(|e| e.id == self.id) {
+            entry.agent = None;
+            entry.standing.set(BUSY);
+        }
     }
 }
 
@@ -159,6 +180,8 @@ impl hyper::body::Body for Answer {
 struct Entry {
     id: u64,
     device: IpAddr,
+    /// Not for agents.
+    extra: bool,
     /// Who sent its last accepted request.
     agent: Option<String>,
     standing: Standing,
@@ -196,24 +219,15 @@ impl Connections {
     /// `None` when there is no room and nobody has to make any.
     fn admit(&self, device: IpAddr) -> Option<Seat> {
         let mut table = self.table();
-        let mut counts = HashMap::<IpAddr, usize>::new();
-        for entry in &table.entries {
-            *counts.entry(entry.device).or_default() += 1;
-        }
-        if counts.get(&device).is_some_and(|n| *n >= FROM_ONE_DEVICE) {
-            table.make_room(|entry| entry.device == device)?;
-        } else if table.entries.len() >= TOGETHER {
-            // From whoever has the most, so that a single connection is safe.
-            let mut devices: Vec<_> = counts.into_iter().collect();
-            devices.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
-            devices
-                .into_iter()
-                .find_map(|(busiest, _)| table.make_room(|entry| entry.device == busiest))?;
+        let extra = table.fit(device, false).is_none();
+        if extra {
+            table.fit(device, true)?;
         }
         table.next += 1;
         let entry = Entry {
             id: table.next,
             device,
+            extra,
             agent: None,
             standing: Standing::default(),
             leave: CancellationToken::new(),
@@ -233,6 +247,32 @@ impl Connections {
 }
 
 impl Table {
+    /// Makes sure that there is room for one more, among the extra ones or the
+    /// others.
+    fn fit(&mut self, device: IpAddr, extra: bool) -> Option<()> {
+        let (from_one, together) = if extra {
+            (EXTRA_FROM_ONE_DEVICE, EXTRA)
+        } else {
+            (FROM_ONE_DEVICE, TOGETHER)
+        };
+        let mut counts = HashMap::<IpAddr, usize>::new();
+        for entry in self.entries.iter().filter(|e| e.extra == extra) {
+            *counts.entry(entry.device).or_default() += 1;
+        }
+        if counts.get(&device).is_some_and(|n| *n >= from_one) {
+            return self.make_room(|e| e.extra == extra && e.device == device);
+        }
+        if counts.values().sum::<usize>() < together {
+            return Some(());
+        }
+        // From whoever has the most, so that a single connection is safe.
+        let mut devices: Vec<_> = counts.into_iter().collect();
+        devices.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
+        devices
+            .into_iter()
+            .find_map(|(busiest, _)| self.make_room(|e| e.extra == extra && e.device == busiest))
+    }
+
     /// Closes the oldest connection of the first kind that there is.
     fn make_room(&mut self, from: impl Fn(&Entry) -> bool) -> Option<()> {
         let (oldest, was) = [SPARE, NEW, IDLE].iter().find_map(|was| {
@@ -355,6 +395,16 @@ mod tests {
             Claim { id: self.id, all }.accept(&agent.to_string())
         }
 
+        fn hold(&self) {
+            let all = self.all.clone();
+            Claim { id: self.id, all }.hold();
+        }
+
+        fn is_extra(&self) -> bool {
+            let table = self.all.table();
+            table.entries.iter().any(|e| e.id == self.id && e.extra)
+        }
+
         fn answered(&self) {
             drop(Answer {
                 body: Body::empty(),
@@ -387,11 +437,11 @@ mod tests {
         assert!(seats[0].leave.is_cancelled());
         let last = all.admit(device(1)).unwrap();
         assert!(last.accept(9) && last.accept(9));
-        assert!(all.admit(device(1)).is_none());
+        assert!(all.admit(device(1)).unwrap().is_extra());
         assert!(!seats[1..].iter().any(|s| s.leave.is_cancelled()));
         assert!(all.admit(device(2)).is_some());
         drop(last);
-        assert!(all.admit(device(1)).is_some());
+        assert!(!all.admit(device(1)).unwrap().is_extra());
     }
 
     #[test]
@@ -422,7 +472,7 @@ mod tests {
             assert_eq!(closed(), expected);
         }
         assert!(!seats[2].accept(2));
-        assert!(all.admit(device(1)).is_none());
+        assert!(all.admit(device(1)).unwrap().is_extra());
     }
 
     #[test]
@@ -452,6 +502,49 @@ mod tests {
         assert!(last.accept(1));
         assert!(!seats[3].accept(1));
         assert!(!seats.iter().any(|s| s.leave.is_cancelled()));
+    }
+
+    #[test]
+    fn the_owner_gets_in_while_every_connection_is_busy() {
+        let all = Connections::default();
+        let busy: Vec<_> = (0..TOGETHER)
+            .map(|n| {
+                let seat = all.admit(device(1 + n / FROM_ONE_DEVICE)).unwrap();
+                assert!(seat.accept(n));
+                seat
+            })
+            .collect();
+        let agent = all.admit(device(1)).unwrap();
+        assert!(agent.is_extra() && !agent.accept(0), "not for agents");
+        assert!(agent.leave.is_cancelled(), "so that it connects again");
+        drop(agent);
+
+        let phone = all.admit(device(9)).unwrap();
+        phone.hold();
+        let storm: Vec<_> = (0..200)
+            .filter_map(|n| all.admit(device(1 + n % 8)))
+            .collect();
+        assert_eq!(storm.len(), 200);
+        assert!(all.table().entries.len() <= TOGETHER + EXTRA);
+        let again = all.admit(device(9)).unwrap();
+        assert!(!again.leave.is_cancelled() && !phone.leave.is_cancelled());
+        assert!(!busy.iter().any(|s| s.leave.is_cancelled()));
+    }
+
+    #[test]
+    fn many_connections_of_agents_do_not_close_the_only_one_of_the_phone() {
+        let all = Connections::default();
+        // It has connected and its request is still on the way.
+        let phone = all.admit(device(9)).unwrap();
+        let storm: Vec<_> = (0..500)
+            .map(|n| all.admit(device(1 + n % 2)).unwrap())
+            .collect();
+        assert!(!phone.leave.is_cancelled());
+        // One that an agent used before does not count for that agent any more.
+        assert!(phone.accept(1));
+        phone.hold();
+        assert_eq!(all.table().entries[0].agent, None);
+        drop(storm);
     }
 
     #[test]

@@ -270,6 +270,12 @@ impl Default for State {
 }
 
 impl State {
+    pub fn is_protected(&self, bundle_id: &str) -> bool {
+        self.protected
+            .iter()
+            .any(|id| id.eq_ignore_ascii_case(bundle_id))
+    }
+
     /// Whether the owner has control.
     pub fn is_taken(&self) -> bool {
         self.taken
@@ -652,20 +658,24 @@ impl Store {
     }
 
     fn write(&self, state: &State) -> Result<()> {
-        let save = || {
-            let data = serde_json::to_vec_pretty(state)?;
-            let new = self.dir.join("state.new");
-            let mut file = private::options()
-                .write(true)
-                .create(true)
-                .truncate(true)
-                .open(&new)?;
-            file.write_all(&data)?;
-            file.sync_all()?;
-            drop(file);
-            fs::rename(new, self.file())
-        };
-        save().map_err(|e: io::Error| broken("save the state", &e))
+        serde_json::to_vec_pretty(state)
+            .map_err(io::Error::from)
+            .and_then(|data| self.replace("state.json", &data))
+            .map_err(|e| broken("save the state", &e))
+    }
+
+    /// Writes a whole file, or nothing. The caller holds the lock.
+    pub fn replace(&self, name: &str, data: &[u8]) -> io::Result<()> {
+        let new = self.dir.join(format!("{name}.new"));
+        let mut file = private::options()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&new)?;
+        file.write_all(data)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(new, self.dir.join(name))
     }
 }
 

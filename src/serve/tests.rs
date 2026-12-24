@@ -2056,3 +2056,93 @@ async fn serves_https_with_a_certificate() {
     assert!(request.await.is_err());
     assert!(!got.load(Ordering::SeqCst));
 }
+
+// --- The shortcut that takes control ---
+
+impl Server {
+    async fn take(&self, key: &str) -> (u16, String) {
+        let address = format!("http://{}{}", self.address, shortcut::PATH);
+        let answer = http().post(address).bearer_auth(key).send().await.unwrap();
+        (answer.status().as_u16(), answer.text().await.unwrap())
+    }
+
+    fn shortcut(&self) -> String {
+        self.store
+            .update(|s| s.protected.insert(shortcut::APP.into()))
+            .unwrap();
+        shortcut::turn_on(&self.store).unwrap()
+    }
+}
+
+#[tokio::test]
+async fn a_shortcut_stops_an_agent_and_says_what_came_of_it() {
+    let tap = json!({ "x": 0.5, "y": 0.5 });
+    let text = json!({ "text": "a".repeat(300), "keyboard": "english" });
+    for (phone, tool, mut input, words) in [
+        (
+            Fake::default(),
+            "iphone_enter_text",
+            text,
+            "Nothing is held",
+        ),
+        (
+            Fake::with(Trouble::Lift),
+            "iphone_tap",
+            tap,
+            "may still be held",
+        ),
+    ] {
+        let server = start(phone.clone()).await;
+        let _serving = handover::serve(&server.store).unwrap();
+        let key = server.shortcut();
+        input["capture"] = server.look().await.into();
+        let running = server.call(tool, input);
+        let running = tokio::spawn(async move { result(running).await });
+        in_use(&phone).await;
+        let (status, said) = server.take(&key).await;
+        assert_eq!(status, 200);
+        assert!(
+            said.starts_with("You have control") && said.contains(words),
+            "{said}"
+        );
+        let ended = running.await.unwrap();
+        assert_eq!(ended["structuredContent"]["reason"], "taken_over");
+        assert!(server.store.read().unwrap().is_taken());
+        // Pressing it again is fine.
+        assert_eq!(server.take(&key).await.0, 200);
+    }
+}
+
+#[tokio::test]
+async fn the_key_of_the_shortcut_only_takes_control() {
+    let server = start(Fake::default()).await;
+    let _serving = handover::serve(&server.store).unwrap();
+    let refused = async |key: &str| {
+        let (status, said) = server.take(key).await;
+        assert_eq!(status, 401);
+        assert!(said.contains("NOT have control"), "{said}");
+        assert!(!server.store.read().unwrap().is_taken());
+    };
+    refused("").await;
+    let old = server.shortcut();
+    let key = shortcut::turn_on(&server.store).unwrap();
+    for wrong in ["", "x", &old, &server.tokens.access, &state::hash(&key)] {
+        refused(wrong).await;
+    }
+    let stored = std::fs::read_to_string(server.store.dir().join("shortcut.key"));
+    assert!(!stored.unwrap().contains(&key));
+
+    let address = format!("http://{}{}", server.address, shortcut::PATH);
+    let looked = http().get(&address).bearer_auth(&key).send().await.unwrap();
+    assert_eq!(looked.status(), 405);
+    let elsewhere = http().post(&address).bearer_auth(&key);
+    for (name, value) in [("Host", "evil.example"), ("Origin", "http://evil.example")] {
+        let request = elsewhere.try_clone().unwrap().header(name, value);
+        assert_eq!(request.send().await.unwrap().status(), 403, "{name}");
+    }
+    assert_eq!(server.refusal(Some(&key), "iphone_tap").await.0, 401);
+    assert!(!server.store.read().unwrap().is_taken());
+
+    assert!(shortcut::turn_off(&server.store).unwrap());
+    refused(&key).await;
+}

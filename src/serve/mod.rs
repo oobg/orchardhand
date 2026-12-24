@@ -17,6 +17,7 @@ pub mod handover;
 pub mod journal;
 mod login;
 mod private;
+pub mod shortcut;
 pub mod state;
 pub mod tailnet;
 #[cfg(test)]
@@ -196,7 +197,8 @@ fn app(sites: Vec<Site>, desk: Desk, store: Store) -> Router {
     Router::new()
         .route_service(PATH, mcp)
         .route_layer(from_fn_with_state(store.clone(), check_token))
-        .merge(login::routes(store))
+        .merge(login::routes(store.clone()))
+        .merge(shortcut::routes(store))
         .layer(axum::extract::DefaultBodyLimit::max(MAX_LOGIN_BODY))
         .layer(from_fn_with_state(Arc::<[Site]>::from(sites), check_site))
 }
