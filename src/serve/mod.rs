@@ -181,8 +181,9 @@ pub async fn run_until<C: Connect>(
         );
     }
     if adopted > 0 {
-        say!(
-            "ohand did not note for which iPhone {adopted} connected agents are, so they count for \
+        // Said only once, so also while the setup talks.
+        complain!(
+            "warning: ohand did not note for which iPhone {adopted} connected agents are, so they count for \
              this one. If they are for another one, run `ohand disconnect --all`."
         );
     }
