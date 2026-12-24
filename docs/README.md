@@ -22,6 +22,7 @@ New here? Read the pages under Start in order.
 2. [Results and reasons](reference/results.md)
 3. [Screen elements](reference/screen-elements.md)
 4. [Events](reference/events.md)
+5. [Accessibility check](check.md): a library function, not a command yet
 
 ## Safety
 
