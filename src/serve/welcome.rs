@@ -355,10 +355,15 @@ pub async fn let_in(store: &Store, invite: Invite) -> Result<bool> {
 struct Going<'a> {
     store: &'a Store,
     inviting: Inviting,
+    /// The owner keeps control when this ends.
+    keeps: bool,
 }
 
 impl Drop for Going<'_> {
     fn drop(&mut self) {
+        if self.keeps {
+            return;
+        }
         let take = self.inviting.take.count;
         if self.store.update(|s| s.end_welcome_of(take)).is_err() {
             complain!("warning: agents may still be kept out. `ohand give` lets them in again");
@@ -369,19 +374,21 @@ impl Drop for Going<'_> {
 pub(super) async fn let_in_with(store: &Store, invite: Invite, owner: &impl Owner) -> Result<bool> {
     let serving = look(store).map_err(|why| Error::Invalid(why.into()))?;
     let (iphone, name) = (&serving.iphone, invite.name.clone());
-    let going = Going {
+    let mut going = Going {
         store,
         inviting: handover::take_to_invite(store, iphone, name, invite.rights)?,
+        keeps: false,
     };
-    let Inviting { take, keys, .. } = &going.inviting;
-    if !stopped(store, take).await {
-        store.update(|s| s.keep_from_welcome(take.count))?;
+    if !stopped(store, &going.inviting.take).await {
+        going.keeps = true;
+        handover::keep(store, &going.inviting)?;
         return Err(Error::Invalid(
             "nobody was invited, because the agent that used the iPhone did not surely stop. You \
              have control now. Look at the iPhone, then run `ohand give` and try again"
                 .into(),
         ));
     }
+    let Inviting { take, keys, .. } = &going.inviting;
     introduce(owner, &invite, &serving, keys);
     let page = serving.page.as_ref().ok();
     let url = page.map(|page| format!("{}/#{}", page[0], keys.link));

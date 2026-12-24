@@ -35,6 +35,8 @@ const COMMANDS_LOCK: &str = "phone.lock";
 pub(crate) const LOOKING_LOCK: &str = "looking.lock";
 /// Held by `ohand invite` for as long as it runs. More than one can hold it.
 const INVITING_LOCK: &str = "inviting.lock";
+/// How long another program may keep that lock.
+const INVITING: Duration = Duration::from_secs(3);
 const POLL: Duration = Duration::from_millis(50);
 
 #[derive(Serialize, Deserialize)]
@@ -305,7 +307,21 @@ pub(super) fn take_to_invite(
     let failed = |e: io::Error| Error::Invalid(format!("nobody was invited: cannot lock: {e}"));
     let runs = open_named(store, INVITING_LOCK).map_err(failed)?;
     // Before the invitation is there. The server holds it only while it looks.
-    runs.lock_shared().map_err(failed)?;
+    let begin = Instant::now();
+    loop {
+        match runs.try_lock_shared() {
+            Ok(()) => break,
+            Err(fs::TryLockError::WouldBlock) if begin.elapsed() < INVITING => sleep(POLL),
+            Err(fs::TryLockError::WouldBlock) => {
+                return Err(Error::Invalid(format!(
+                    "nobody was invited, because another program keeps {} locked. End it and try \
+                     again",
+                    store.dir().join(INVITING_LOCK).display()
+                )));
+            }
+            Err(fs::TryLockError::Error(e)) => return Err(failed(e)),
+        }
+    }
     let earlier = read(store).map(|answer| answer.id);
     let (count, is_new, keys) = store.welcome(iphone, name, rights)?;
     let taken = Taken {
@@ -318,6 +334,17 @@ pub(super) fn take_to_invite(
         keys,
         _runs: runs,
     })
+}
+
+/// Ends the invitation, and the owner keeps control. While the settings cannot be changed,
+/// the server would return it once the command is gone. So this takes it again then,
+/// which does not need them.
+pub(super) fn keep(store: &Store, inviting: &Inviting) -> Result<()> {
+    let count = inviting.take.count;
+    if store.update(|s| s.keep_from_welcome(count)).is_err() {
+        take(store)?;
+    }
+    Ok(())
 }
 
 /// Whether a command that invites an agent runs. Also when nobody can tell.

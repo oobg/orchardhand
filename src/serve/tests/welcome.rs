@@ -367,6 +367,38 @@ async fn an_invitation_ends_with_its_command() {
     handover::give(store).unwrap();
 }
 
+/// When the agent from before did not surely stop.
+#[tokio::test]
+async fn the_owner_can_keep_control_after_an_invitation() {
+    let home = home().await;
+    let store = &home.server.store;
+    for is_locked in [false, true] {
+        home.begin();
+        {
+            let _held = is_locked.then(|| store.lock(true).unwrap());
+            let command = home.command.lock().unwrap();
+            handover::keep(store, command.as_ref().unwrap()).unwrap();
+        }
+        home.command_dies();
+        home.is_over().await;
+        assert!(home.is_taken(), "locked: {is_locked}");
+        assert!(handover::give(store).unwrap());
+        assert!(!home.is_taken());
+    }
+}
+
+#[tokio::test]
+async fn says_that_another_program_keeps_the_lock() {
+    let home = home().await;
+    let store = &home.server.store;
+    let lock = std::fs::File::create(store.dir().join("inviting.lock")).unwrap();
+    lock.lock().unwrap();
+    let begun = handover::take_to_invite(store, "one", "Cloud".into(), Rights::ALL);
+    let why = begun.err().unwrap().to_string();
+    assert!(why.contains("inviting.lock"), "{why}");
+    assert!(!home.is_taken(), "agents go on");
+}
+
 #[tokio::test]
 async fn a_take_during_an_invitation_stays() {
     let home = home().await;
