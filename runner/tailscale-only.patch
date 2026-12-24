@@ -1,0 +1,91 @@
+diff --git a/WebDriverAgentLib/Routing/FBTCPSocket.m b/WebDriverAgentLib/Routing/FBTCPSocket.m
+index b4541f1..380b896 100644
+--- a/WebDriverAgentLib/Routing/FBTCPSocket.m
++++ b/WebDriverAgentLib/Routing/FBTCPSocket.m
+@@ -8,6 +8,8 @@
+ 
+ #import "FBTCPSocket.h"
+ 
++#include <netinet/in.h>
++
+ @interface FBTCPSocket()
+ @property (readonly, nonatomic) dispatch_queue_t socketQueue;
+ @property (nullable, nonatomic) nw_listener_t listener;
+@@ -114,8 +116,29 @@
+   return YES;
+ }
+ 
++// orchardhand: a second check in case a packet for our address arrives over another network.
++static BOOL FBIsAllowedPeer(nw_connection_t connection)
++{
++  nw_endpoint_t endpoint = nw_connection_copy_endpoint(connection);
++  if (nil == endpoint || nw_endpoint_type_address != nw_endpoint_get_type(endpoint)) {
++    return NO;
++  }
++  const struct sockaddr *address = nw_endpoint_get_address(endpoint);
++  if (AF_INET != address->sa_family) {
++    return NO;
++  }
++  struct sockaddr_in ipv4;
++  memcpy(&ipv4, address, sizeof(ipv4));
++  uint32_t ip = ntohl(ipv4.sin_addr.s_addr);
++  return 0x7F000001 == ip || 0x64400000 == (ip & 0xFFC00000);
++}
++
+ - (void)acceptConnection:(nw_connection_t)connection
+ {
++  if (!FBIsAllowedPeer(connection)) {
++    nw_connection_cancel(connection);
++    return;
++  }
+   @synchronized (self.connectedClients) {
+     [self.connectedClients addObject:connection];
+   }
+diff --git a/WebDriverAgentLib/Utilities/FBConfiguration.m b/WebDriverAgentLib/Utilities/FBConfiguration.m
+index 26c1524..62fe85f 100644
+--- a/WebDriverAgentLib/Utilities/FBConfiguration.m
++++ b/WebDriverAgentLib/Utilities/FBConfiguration.m
+@@ -12,7 +12,9 @@
+ #import "UIKeyboardImpl.h"
+ #import "TIPreferencesController.h"
+ 
++#include <arpa/inet.h>
+ #include <dlfcn.h>
++#include <ifaddrs.h>
+ #include <limits.h>
+ #import <UIKit/UIKit.h>
+ 
+@@ -142,7 +144,32 @@ static NSString *const axSettingsClassName = @"AXSettings";
+     return NSProcessInfo.processInfo.environment[@"USE_IP"];
+   }
+ 
+-  return nil;
++  // orchardhand: never listen on every interface. There is no authentication.
++  return [self.class tailscaleIPAddress] ?: @"127.0.0.1";
++}
++
++// orchardhand: carriers also hand out 100.64.0.0/10, so only a VPN interface counts.
+++ (nullable NSString *)tailscaleIPAddress
++{
++  struct ifaddrs *interfaces = NULL;
++  if (0 != getifaddrs(&interfaces)) {
++    return nil;
++  }
++  NSString *address = nil;
++  for (struct ifaddrs *item = interfaces; NULL != item && nil == address; item = item->ifa_next) {
++    if (NULL == item->ifa_addr || AF_INET != item->ifa_addr->sa_family || 0 != strncmp(item->ifa_name, "utun", 4)) {
++      continue;
++    }
++    struct sockaddr_in ipv4;
++    memcpy(&ipv4, item->ifa_addr, sizeof(ipv4));
++    char text[INET_ADDRSTRLEN];
++    if (0x64400000 == (ntohl(ipv4.sin_addr.s_addr) & 0xFFC00000)
++        && NULL != inet_ntop(AF_INET, &ipv4.sin_addr, text, sizeof(text))) {
++      address = [NSString stringWithUTF8String:text];
++    }
++  }
++  freeifaddrs(interfaces);
++  return address;
+ }
+ 
+ - (NSInteger)mjpegServerPort
