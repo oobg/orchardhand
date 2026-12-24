@@ -168,12 +168,15 @@ pub const MORE: &[More] = &[
             "Without --image it lists the texts and buttons instead, one per line. That is no picture, so a tap at a point still needs one, but `ohand tap --name` does not. @195,120 is a place in points: divide it by the size in the second line to get the two numbers for tap.",
             "value=withheld may be a password, and name=withheld has one in it. Do not try to find it out. Without --ids, what is in the fields of web pages is withheld too.",
             "Calculator has the number on its display only with --ids.",
+            "On a long screen, --outline lists the sections, and --section reads one of them. A section begins at a heading. A dialog is not marked.",
             "Reading the texts was tried with a pretend iPhone only.",
         ],
         examples: &[
             "ohand screen",
             "ohand screen --image now.png",
             "ohand screen --image now.png --json",
+            "ohand screen --outline",
+            "ohand screen --section keyboard",
         ],
         ..NONE
     },
@@ -193,8 +196,8 @@ pub const MORE: &[More] = &[
             "next",
         ],
         notes: &[
-            "Finds buttons without a name, small touch areas and names that are used twice, on this one screen. Open the screen first.",
-            "It shows no names, because they can be private. @195,120 is the same place as in `ohand screen`.",
+            "Finds buttons without a name, small touch areas, names that are used twice and jumps in the reading order, on this one screen. Open the screen first.",
+            "It shows no names, because they can be private. To see one, look in `ohand screen` for the same place: 195 across and 120 down is @195,120 there.",
             "In JSON, each of the `findings` has a `level` (problem, confirm or advice), a `rule` and its `elements`. `reason` is only there when nothing could be checked.",
             "Nothing found does not mean that the app is easy to use. The answer always lists what was not checked.",
             "Tried with a pretend iPhone only.",

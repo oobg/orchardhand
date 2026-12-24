@@ -218,7 +218,8 @@ apps. Protect it if agents do not need it: `ohand protected add com.apple.shortc
   leave the app yourself.
 - The front app is checked right before an action, and about every 0.5 seconds while typing. Adding an app to the list
   also stops an action that is running in it.
-- Control Center is not detected. An agent has to look for it in the screenshot.
+- A tap at a point does not notice Control Center, so an agent has to look for it in the screenshot. A tap by name is
+  refused when it covers the app.
 - A WebDriverAgent runner has no login and ignores this list. Do not leave one reachable while you use `ohand serve`.
 - A notification from a protected app is still visible while another app is in front.
 

@@ -15,7 +15,10 @@ use orchardhand::cli::{
     saved::{Address, write_private},
 };
 use orchardhand::{
-    control::{Front, tree::Unread},
+    control::{
+        Front,
+        tree::{RawElement, RawTree, Unread},
+    },
     serve::{
         handover::{self, LetGo},
         state::Store,
@@ -663,6 +666,32 @@ async fn the_screen_is_read_as_text() {
             "[e3] unknown \"\" @195,320",
         ]
     );
+    let outline = run(&folder, &["screen", "--outline"]).await;
+    let said = text(&outline.stdout);
+    let sections: Vec<_> = said.lines().skip(2).collect();
+    let start = "start: 3 of 3 elements (1 button, 1 password_field, 1 unknown), from e1 to e3";
+    assert_eq!(sections, ["sections: 1", start]);
+    let section = run(&folder, &["screen", "--section", "start"]).await;
+    let said = text(&section.stdout);
+    assert!(
+        said.contains("[e1] button \"Save\"") && said.contains("value=withheld"),
+        "{said}"
+    );
+    let none = run(&folder, &["screen", "--section", "Start"]).await;
+    assert_eq!(none.status.code(), Some(1));
+    assert!(text(&none.stdout).contains("no section has this name"));
+    phone.at().tree = Some(RawTree {
+        elements: vec![RawElement::default()],
+        has_gaps: true,
+        ..RawTree::default()
+    });
+    let none = run(&folder, &["screen", "--section", "Start"]).await;
+    let said = text(&none.stdout);
+    assert!(
+        said.contains("did not arrive") && said.contains("repeat"),
+        "{said}"
+    );
+    phone.at().tree = None;
     let screen = run(&folder, &["screen", "--ids"]).await;
     let said = text(&screen.stdout);
     assert!(said.contains("| complete |"), "{said}");
@@ -698,7 +727,7 @@ async fn a_check_shows_no_text_of_the_screen() {
     assert_eq!(
         lines.next(),
         Some(
-            "1. Recommendation. Button, e1 @195,120. Small, 350 by 40 points. Apple recommends 44 by 44."
+            "1. Recommendation. Button is small, 350 by 40 points. Apple recommends 44 by 44. Where: e1 at the top, 195 across and 120 down."
         )
     );
     assert!(said.contains("\nNot checked: contrast"), "{said}");
@@ -1014,8 +1043,16 @@ async fn a_command_that_only_looks_has_nothing_to_stop() {
     }
     looking.await.unwrap();
 
-    // Another command that holds the iPhone may send something.
-    let _claim = keeper::claim(&folder.0).unwrap().unwrap();
+    // Another command that holds the iPhone may send something. A program that another
+    // test starts can have a file open for a moment longer.
+    let until = Instant::now() + Duration::from_secs(1);
+    let _claim = loop {
+        match keeper::claim(&folder.0).unwrap() {
+            Some(claim) => break claim,
+            None => assert!(Instant::now() < until, "nobody else has it"),
+        }
+        sleep(Duration::from_millis(5)).await;
+    };
     let take = handover::take(&store).unwrap();
     let let_go = handover::wait(&store, &take, Duration::from_millis(200));
     assert_eq!(let_go, LetGo::NoAnswerFromCommands);
