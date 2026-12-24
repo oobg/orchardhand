@@ -1,0 +1,110 @@
+# Results and reasons
+
+These are the results of the [Rust module](../guides/open-connection.md). The commands of `ohand` only have
+[exit codes](commands.md#exit-codes).
+
+## Outcomes
+
+| `Outcome` | Meaning | What to do |
+| --- | --- | --- |
+| `Sent` | Everything went out. The app may still have ignored it | Look at the screen |
+| `NotSent` | Nothing reached the iPhone | Fix the reason and try again |
+| `Unknown` | Some of it may have reached the iPhone | **Do not repeat it.** Look at the screen first |
+
+After `Unknown`, touches, keys and text are refused with `LookFirst` until you capture or read the screen. Opening an
+app, going home or back, the app switcher and Lock still work, because doing them twice does no harm. Quitting and
+reopening an app has to wait.
+
+## What a report contains
+
+| Field | Meaning |
+| --- | --- |
+| `outcome`, `reason` | How the input ended, and what went wrong or still has to be checked |
+| `front`, `front_changed` | The app in front afterwards, and whether it changed |
+| `change` | `Changed`, `Same` or `NotCompared` |
+| `screen`, `capture` | The screen afterwards. A capture only stands in when the screen could not be read |
+| `basis`, `checked` | What the check before and after rests on: elements, a capture or the screen stream |
+| `settled` | Whether the screen stopped changing in time |
+| `input` | Number of the input in the [events](events.md) |
+| `scrolled`, `typed`, `opened`, `restarted` | Details of that kind of input |
+
+## Reasons
+
+### Connection and waiting
+
+| `Reason` | Meaning |
+| --- | --- |
+| `NotConnected` | There is no connection to the iPhone |
+| `Busy` | Too many requests are waiting. The limit is 16 |
+| `Waited` | Other requests took too long. The limit is 30 seconds |
+| `TooSlow` | The iPhone answers too slowly to send an input safely |
+| `OutOfTime` | The request took too long |
+| `NoScreen` | The screen could not be read |
+| `Phone` | A call to the iPhone failed |
+
+### Stopped from outside
+
+| `Reason` | Meaning |
+| --- | --- |
+| `CallerLeft` | Whoever asked is gone |
+| `Interrupted`, `StoppedBecause` | `Control::stop` or `stop_because` ended it |
+| `Halted` | `Halt` ended the batch |
+| `Stopped` | The connection was closed for good |
+
+### The app in front
+
+| `Reason` | Meaning |
+| --- | --- |
+| `NoExpectedApp` | Name the app the input is for |
+| `WrongApp` | Another app is in front, or the iPhone is locked |
+| `NotInFront` | The app was opened but is not in front |
+| `NotMoved` | The button went out, but the iPhone is still somewhere else |
+| `NoEarlierApp` | No earlier app was seen, so there is none to go back to. Open one by name |
+| `AppNotChecked` | Sent, but nobody could check the app in front |
+| `AppHidden` | This iPhone does not say which app is in front. Check that Developer Mode is on |
+| `KeptOut` | The app is on the list to leave alone |
+| `Refused` | The `Gate` refused the step |
+
+`Reason::front` returns the app that was in front. The message leaves it out, because it may name a private app.
+
+### The screen
+
+| `Reason` | Meaning |
+| --- | --- |
+| `LookFirst` | An earlier input is unknown. Capture or read the screen first |
+| `MayBeCovered` | The screen does not say whether Control Center covers the app. Capture it, look, and name that capture |
+| `CoveredBySystem` | Control Center or something else of the system covers the app |
+| `Landscape` | Landscape screens are not supported |
+
+### Finding an element
+
+| `Reason` | Meaning |
+| --- | --- |
+| `BlankSelector` | Give at least one condition |
+| `NotFound` | Nothing matches. It lists what is on screen |
+| `Ambiguous` | Several match. It lists them |
+| `OldMark` | The mark is from an earlier reading |
+| `Moved`, `Covered`, `Disabled`, `OffScreen` | The element cannot be tapped now |
+| `StillThere` | The element did not go away |
+
+### Touch and text
+
+| `Reason` | Meaning |
+| --- | --- |
+| `StillDown` | A finger or key may still be down, because the iPhone did not confirm the release |
+| `SecondTapUnsafe` | Nobody could tell in time that a second tap would go to the same screen |
+| `NoField` | No text field has the keyboard |
+| `SecureField` | The field hides its text. Its owner has to fill it in |
+| `KeyboardUnknown` | The text depends on the keyboard, which is not known |
+| `CannotType` | The text has characters without keys. Nothing was typed |
+| `NotCleared` | The field could not be emptied |
+| `ReturnHeldBack` | The text went out, but not Return, because the field did not confirm the text |
+| `NotConfirmed` | The keys went out, but nobody checked the field |
+| `SpacesMissing` | Spaces were lost. Compare the field with the text |
+
+### Other
+
+| `Reason` | Meaning |
+| --- | --- |
+| `Invalid` | The request itself is wrong. The message says how |
+| `AppChoice` | Not exactly one installed app has that name |
