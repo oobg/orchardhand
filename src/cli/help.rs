@@ -193,6 +193,8 @@ pub const MORE: &[More] = &[
             "By naming it you also say that the field is not for a password. Never type passwords.",
             "It adds to what the field holds already, and it does not send or submit.",
             "Emoji and other characters without a key are refused with cannot_type.",
+            "While the emoji keyboard is open, nothing is typed and it ends with screen_unreadable. Close that keyboard first.",
+            "After a stop, letters that were already sent may still appear for a moment.",
             "The result says not_confirmed, because ohand cannot read the field. Look at the picture.",
         ],
         examples: &[

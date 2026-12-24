@@ -952,15 +952,11 @@ impl Session {
         timer: &mut Timer,
     ) -> Answer {
         let why = stopped.or_else(|| report.reason.as_ref().map(Why::from));
-        let why = why.map(|why| match report.letters_follow {
-            true => Why::new(
-                &why.code,
-                format!(
-                    "{}. Letters that were already sent may still appear for a moment",
-                    why.message
-                ),
-            ),
-            false => why,
+        let why = why.map(|mut why| {
+            if report.letters_follow {
+                why.message += ". Letters that were already sent may still appear for a moment";
+            }
+            why
         });
         let mut answer = Answer::new(report.outcome.into(), why);
         answer.input = report.input;
