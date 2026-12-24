@@ -9,7 +9,7 @@ mod hide;
 mod log;
 mod report;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 mod wire;
 
 use std::{collections::HashMap, time::Duration};
@@ -22,7 +22,7 @@ use tokio::time::{Instant, sleep, timeout, timeout_at};
 use uuid::Uuid;
 
 pub use self::report::{
-    Body, Cookie, Counts, Ended, Header, Report, Request, SLOW, State, VERSION,
+    Body, Cookie, Counts, Ended, FORMAT, Header, Report, Request, SLOW, State, VERSION,
 };
 use self::{
     hide::{Hider, site},
@@ -30,14 +30,14 @@ use self::{
     wire::{Form, Incoming, Relay, Wire},
 };
 use crate::{
-    native::Native,
+    control::Opening,
     phone::{Error, Result},
     serve::state::is_bundle_id,
 };
 
 pub type Socket = Box<dyn ReadWrite>;
 
-const SERVICE: &str = "com.apple.webinspector.shim.remote";
+pub const SERVICE: &str = "com.apple.webinspector.shim.remote";
 pub const SAFARI: &str = "com.apple.mobilesafari";
 /// The iPhone does not say whether it is on, so this is only offered as a reason.
 const SETTING: &str = "Web Inspector may be off. Its owner can turn it on in Settings > Apps > \
@@ -64,7 +64,7 @@ const PAGE: &str = "WIRPageIdentifierKey";
 const SENDER: &str = "WIRSenderKey";
 
 /// A tab that is open in Safari.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Tab {
     pub number: u64,
     pub title: String,
@@ -74,7 +74,7 @@ pub struct Tab {
     pub taken: bool,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Asked {
     /// How long to listen, at most [`LONGEST`].
     pub time: Duration,
@@ -129,35 +129,13 @@ pub struct Inspector {
 }
 
 impl Inspector {
-    /// `protected` are the bundle IDs of the apps that the owner protects. When
-    /// Safari is one of them, or an entry can never match, nothing is sent.
-    pub async fn open<I>(iphone: &mut Native, protected: I) -> Result<Self>
-    where
-        I: IntoIterator<Item: AsRef<str>>,
-    {
-        Self::over(async || iphone.stream(SERVICE).await, protected).await
-    }
-
-    /// Like [`Inspector::open`], over streams from somewhere else. A second one is
-    /// asked for when the iPhone does not answer on the first.
-    pub async fn over<I>(
-        mut connect: impl AsyncFnMut() -> Result<Socket>,
-        protected: I,
-    ) -> Result<Self>
-    where
-        I: IntoIterator<Item: AsRef<str>>,
-    {
-        for entry in protected {
-            let entry = entry.as_ref().trim();
-            if entry.eq_ignore_ascii_case(SAFARI) {
-                return Err(Error::Invalid("the owner protects Safari".into()));
-            }
-            if !is_bundle_id(entry) {
-                return Err(Error::Invalid(
-                    "an entry in the list of protected apps is not a bundle ID".into(),
-                ));
-            }
-        }
+    /// Over streams to [`SERVICE`]. A second one is asked for when the iPhone does
+    /// not answer on the first. Nothing is sent when [`allows`] refuses `protected`.
+    pub async fn over(
+        mut connect: impl FnMut() -> Opening,
+        protected: Vec<String>,
+    ) -> Result<Self> {
+        allows(&protected)?;
         for form in [Form::Plain, Form::Wrapped] {
             let checking_in = async { Wire::new(connect().await?, form).await };
             let wire = timeout(ANSWER, checking_in).await.map_err(|_| silent())??;
@@ -276,9 +254,10 @@ impl Inspector {
             return None;
         }
         let address = text("WIRURLKey").unwrap_or("about:blank");
-        self.hider.site = site(address, address);
+        let number = page.get(PAGE)?.as_unsigned_integer()?;
+        self.hider.site = site(&format!("tab {number}"), address, address);
         Some(Tab {
-            number: page.get(PAGE)?.as_unsigned_integer()?,
+            number,
             title: self.hider.title(text("WIRTitleKey").unwrap_or_default()),
             address: self.hider.address(address),
             taken: text(CONNECTION).is_some_and(|id| id != self.connection),
@@ -286,24 +265,30 @@ impl Inspector {
     }
 
     /// Listens to one tab until the time is over or `stop` is done, and lets go of
-    /// it again also after an error. Dropping this before it is done only closes
-    /// the connection.
+    /// it again also after an error. `began` is called once it hears the tab. As
+    /// soon as `refused` is done, it asks for nothing more, and what was heard is
+    /// gone. Dropping this before it is done only closes the connection.
     pub async fn watch(
         &mut self,
         number: u64,
         asked: &Asked,
+        began: impl FnOnce(),
         stop: impl Future<Output = ()>,
+        refused: impl Future<Output = ()>,
     ) -> Result<Report> {
         if asked.time > LONGEST {
             let most = LONGEST.as_secs();
             return Err(Error::Invalid(format!("listen for at most {most} seconds")));
         }
         let mut stop = std::pin::pin!(stop);
-        let tab = self
-            .tabs()
-            .await?
-            .into_iter()
-            .find(|tab| tab.number == number);
+        let mut refused = std::pin::pin!(refused);
+        let not_allowed = || Error::Invalid("the owner does not allow this any more".into());
+        let tabs = tokio::select! {
+            biased;
+            () = &mut refused => return Err(not_allowed()),
+            tabs = self.tabs() => tabs?,
+        };
+        let tab = tabs.into_iter().find(|tab| tab.number == number);
         let tab = tab.ok_or_else(|| {
             Error::Invalid(format!("Safari has no tab {number}. List the tabs again"))
         })?;
@@ -331,10 +316,30 @@ impl Inspector {
             refused: false,
             gone: false,
         };
-        let result = page.listen(tab, &mut stop).await;
+        let result = tokio::select! {
+            biased;
+            () = &mut refused => Err(not_allowed()),
+            result = page.listen(tab, began, &mut stop) => result,
+        };
         page.leave().await;
         result
     }
+}
+
+/// Fails when Safari is one of the apps that the owner protects, or when an entry
+/// can never match.
+pub fn allows(protected: &[String]) -> Result<()> {
+    for entry in protected.iter().map(|entry| entry.trim()) {
+        if entry.eq_ignore_ascii_case(SAFARI) {
+            return Err(Error::Invalid("the owner protects Safari".into()));
+        }
+        if !is_bundle_id(entry) {
+            return Err(Error::Invalid(
+                "an entry in the list of protected apps is not a bundle ID".into(),
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn silent() -> Error {
@@ -412,6 +417,7 @@ impl Page<'_> {
     async fn listen(
         &mut self,
         tab: Tab,
+        said: impl FnOnce(),
         stop: &mut (impl Future<Output = ()> + Unpin),
     ) -> Result<Report> {
         self.relay("_rpc_forwardSocketSetup:", None).await?;
@@ -433,6 +439,7 @@ impl Page<'_> {
             }
         }
 
+        said();
         let began = Instant::now();
         let until = began + self.asked.time;
         let mut ended = loop {
@@ -784,7 +791,7 @@ impl Page<'_> {
             }
         }
         Report {
-            format: "ohand.net",
+            format: FORMAT,
             version: VERSION,
             tab,
             seconds: (seconds * 10.0).round() / 10.0,

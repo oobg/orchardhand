@@ -11,6 +11,7 @@ pub mod help;
 pub mod keeper;
 pub mod labs;
 mod names;
+pub mod net;
 pub(crate) mod picture;
 mod preset;
 pub mod reason;
@@ -201,6 +202,11 @@ pub enum Command {
         #[command(subcommand)]
         action: PresetAction,
     },
+    /// What a Safari tab sends and receives, for listening. Shows no values
+    Net {
+        #[command(subcommand)]
+        action: net::NetAction,
+    },
     /// Show what happens to every tap, as it happens. Ends with Ctrl-C
     Events {
         /// Print one JSON object per line
@@ -297,7 +303,7 @@ impl Command {
     pub fn needs_no_runner(&self) -> bool {
         matches!(
             self,
-            Self::Shell | Self::Use { .. } | Self::Screen { ids: true, .. }
+            Self::Shell | Self::Use { .. } | Self::Net { .. } | Self::Screen { ids: true, .. }
         )
     }
 
@@ -466,6 +472,9 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
                 _ = tokio::signal::ctrl_c() => {}
             }
             return Ok(ExitCode::SUCCESS);
+        }
+        Command::Net { action } => {
+            return net::run(&dir, action, || saved_or(find(given)?)).await;
         }
         Command::Alias { action } => return change_aliases(&dir, action),
         Command::Preset { action } => return use_preset(&dir, action, || find(given)).await,
@@ -967,6 +976,7 @@ fn request(command: Command) -> Result<Asked> {
         | Command::Use { .. }
         | Command::Shell
         | Command::Events { .. }
+        | Command::Net { .. }
         | Command::Labs { .. }
         | Command::Alias { .. }
         | Command::Do { .. }

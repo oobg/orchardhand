@@ -192,7 +192,17 @@ pub trait Connect: Send + 'static {
     /// Sets its own time limits, because waiting for the owner may take minutes.
     fn connect(&mut self, say: Say<'_>)
     -> impl Future<Output = Result<Self::Device, Fault>> + Send;
+    /// Opens more services over the same connection. `None` when it cannot.
+    fn services(&self) -> Option<Services> {
+        None
+    }
 }
+
+/// Opens a service by its name over the connection that is there at that moment,
+/// for what this module does not cover.
+pub type Services = Arc<dyn Fn(&'static str) -> Opening + Send + Sync>;
+pub type Opening =
+    Pin<Box<dyn Future<Output = crate::phone::Result<Box<dyn idevice::ReadWrite>>> + Send>>;
 
 /// Waiting times and sizes. The defaults are first guesses to be tuned on a phone.
 #[derive(Debug, Clone)]
