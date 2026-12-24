@@ -247,6 +247,16 @@ fn never_shows_the_name_of_a_password_field() {
 }
 
 #[test]
+fn never_shows_the_name_of_an_element_with_a_withheld_value() {
+    let mut field = element("e1", "text_field", json!("hunter2"), 20.0, 20.0);
+    field["value_status"] = json!("withheld");
+    let report = run(&tree(vec![field]));
+    let text = report.plain(Language::English);
+    assert!(text.contains("Text field, e1. Small"), "{text}");
+    assert!(!text.contains("hunter2") && !report.json().contains("hunter2"));
+}
+
+#[test]
 fn shows_characters_that_cannot_be_seen() {
     let hidden = [
         '\u{7f}',

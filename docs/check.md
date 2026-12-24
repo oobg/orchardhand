@@ -40,5 +40,5 @@ Both show characters that cannot be seen, such as zero-width spaces and marks th
 ## Private data
 
 - Values and identifiers are never read, so what someone typed into a field cannot appear. An app that puts typed text into a *name* still shows it, except in a password field.
-- A password field appears only as its type and number. Other elements with the same name appear that way too.
+- A password field, or any element whose value the tree withholds, appears only as its type and number. Other elements with the same name appear that way too.
 - A protected app is refused, and so is a tree without a usable `app.bundle_id`, because it could be a protected one. The refusal names no app.

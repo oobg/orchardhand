@@ -166,8 +166,8 @@ pub struct Found {
     pub id: String,
     #[serde(rename = "type")]
     pub kind: Kind,
-    /// Left out for a password field, and for every element that shares its name
-    /// with one.
+    /// Left out for a field that may hold a password, and for every element that
+    /// shares its name with one.
     pub name: Option<String>,
     /// In points, to one decimal.
     pub size: Option<Size>,
@@ -352,10 +352,10 @@ fn judge(elements: &[Element]) -> (Vec<Finding>, Vec<NotJudged>) {
                 elements: same.into_iter().map(Element::found).collect(),
             }),
     );
-    // An app can put what was typed into the name of its password field.
+    // An app can put what was typed into the name of a password field.
     let secret: Vec<_> = elements
         .iter()
-        .filter(|e| e.kind == Kind::PasswordField)
+        .filter(|e| e.may_be_password())
         .filter_map(|e| e.name.as_deref().map(str::trim))
         .filter(|name| !name.is_empty())
         .collect();
@@ -417,6 +417,7 @@ struct Element {
     #[serde(rename = "type")]
     kind: Kind,
     name: Option<String>,
+    value_status: Option<String>,
     frame: Option<Frame>,
 }
 
@@ -427,6 +428,11 @@ struct Frame {
 }
 
 impl Element {
+    /// The tree withholds a value that may be a password, whatever the type.
+    fn may_be_password(&self) -> bool {
+        self.kind == Kind::PasswordField || self.value_status.as_deref() == Some("withheld")
+    }
+
     fn size(&self) -> Option<Size> {
         let tenths = |points: f64| (points * 10.0).round() / 10.0;
         let frame = self.frame.as_ref()?;
