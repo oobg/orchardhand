@@ -85,7 +85,8 @@ pub struct RawScreen {
     /// Width and height in points.
     pub size: (f64, f64),
     pub elements: Vec<Element>,
-    /// Whether something of the system, like Control Center, covers the app.
+    /// Whether something of the system covers the app: Control Center,
+    /// Notification Center, or a lock screen that is unlocked but still showing.
     /// `None` when the reading cannot tell. Never guess `false`.
     pub covered: Option<bool>,
 }
