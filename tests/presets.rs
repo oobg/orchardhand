@@ -154,7 +154,7 @@ async fn nothing_is_pressed_when_the_screen_differs_or_the_value_is_wrong() {
     phone.at().front = Front::Home;
     let out = run(&folder, &["preset", "check", "calc"]).await;
     assert!(text(&out.stdout).contains("another app"));
-    folder.rules(true, false);
+    folder.rules(true);
     let out = run(&folder, &["do", "calc", "1+1"]).await;
     assert_eq!(out.status.code(), Some(3));
     assert_eq!((phone.taps(), phone.at().launched.len()), (0, launched));

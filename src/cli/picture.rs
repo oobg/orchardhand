@@ -188,6 +188,8 @@ pub fn mark(png: &[u8], points: &[Point]) -> Option<Vec<u8>> {
     let (width, height) = (picture.width as u32, picture.height as u32);
     let mut encoder = png::Encoder::new(&mut out, width, height);
     encoder.set_color(color);
+    // Only looked at once, so time matters more than size.
+    encoder.set_compression(png::Compression::Fastest);
     let mut writer = encoder.write_header().ok()?;
     writer.write_image_data(&picture.data).ok()?;
     writer.finish().ok()?;
