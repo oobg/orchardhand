@@ -49,7 +49,8 @@ Windows also needs Apple's Apple Devices app, and Linux needs `usbmuxd`.
 
 1. Turn on Developer Mode on the iPhone, in Settings > Privacy & Security.
 2. Connect the iPhone by cable, unlock it and run `ohand status`.
-3. To go without the cable, pair once and use the iPhone's Tailscale address:
+3. To go without the cable, [pair once on the same Wi-Fi](docs/start/connect.md#3-pair-for-tailscale) and use the
+   iPhone's Tailscale address:
 
    ```sh
    ohand pair ~/iphone.plist

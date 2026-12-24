@@ -7,7 +7,7 @@ use orchardhand::{
     STACK_SIZE,
     cli::{
         self, help, keeper,
-        saved::{self, Address, write_private},
+        saved::{self, Address, write_new},
     },
     control::iphone::Tailscale,
     fake::Fake,
@@ -81,10 +81,13 @@ enum Command {
     Other(Vec<String>),
     /// Turn the screen off. Only you can unlock it again
     Lock,
-    /// Pair over the cable, so that the iPhone can be reached without one later
+    /// Pair a new iPhone over Wi-Fi so --host works later. No cable needed
     Pair {
-        /// Where to save the pairing file. It must not exist yet
+        /// Where to save the pairing. The file must not exist yet
         file: PathBuf,
+        /// Pair over the USB cable instead
+        #[arg(long)]
+        cable: bool,
     },
     /// Start a runner that is already installed
     Start {
@@ -249,7 +252,7 @@ fn no_pairing_file() -> Error {
 #[tokio::main]
 async fn run(target: Target, command: Command) -> Result<()> {
     match command {
-        Command::Pair { file } => return pair(file).await,
+        Command::Pair { file, cable } => return pair(file, cable).await,
         Command::Start {
             bundle_id,
             bind,
@@ -353,14 +356,29 @@ async fn control(mut phone: impl Phone, command: Command) -> Result<()> {
     Ok(())
 }
 
-async fn pair(file: PathBuf) -> Result<()> {
+async fn pair(file: PathBuf, cable: bool) -> Result<()> {
     if file.exists() {
         return Err(Error::Invalid(format!("{} already exists", file.display())));
     }
-    println!("Unlock the iPhone and allow the request if it shows one.");
-    let pairing = Native::over_usb().await?.pair("orchardhand").await?;
-    write_private(&file, &pairing.to_bytes())
-        .map_err(|e| Error::Invalid(format!("cannot write {}: {e}", file.display())))?;
+    // Find out now, not after the iPhone has accepted the pairing.
+    let folder = file.parent().filter(|f| !f.as_os_str().is_empty());
+    if folder.is_some_and(|f| !f.is_dir()) || file.file_name().is_none() {
+        return Err(Error::Invalid(format!("cannot save {}", file.display())));
+    }
+    let pairing = if cable {
+        println!("Unlock the iPhone and allow the request if it shows one.");
+        Native::over_usb().await?.pair("orchardhand").await?
+    } else {
+        orchardhand::pair::over_wifi(&|line| println!("{line}"))
+            .await
+            .inspect_err(|_| eprintln!("To pair over the USB cable instead, add --cable."))?
+    };
+    // Waiting can take minutes. Do not write over a file that appeared since.
+    write_new(&file, &pairing.to_bytes())
+        .map_err(|e| Error::Invalid(format!("cannot write {}: {e}", file.display())))
+        .inspect_err(|_| {
+            eprintln!("The iPhone now lists a pairing that this computer lost. Remove it there.");
+        })?;
     println!("Saved. Anyone with this file can control the iPhone, so keep it private.");
     Ok(())
 }

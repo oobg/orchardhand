@@ -83,7 +83,10 @@ pub const MORE: &[More] = &[
         command: "pair",
         group: "Connect",
         time: "as long as the owner needs",
-        notes: &["Needs the cable, once. Whoever has the file can control the iPhone."],
+        notes: &[
+            "The owner does this once: the iPhone and this computer are on the same Wi-Fi, and the owner types a code on the iPhone. --cable pairs over the cable instead.",
+            "Whoever has the file can control the iPhone.",
+        ],
         examples: &["ohand pair ~/iphone.plist"],
         ..NONE
     },
@@ -806,7 +809,7 @@ const PROBLEMS: &str = "\
 
 const FIRST_STEPS: &str = "\
 First steps
-  ohand pair ~/iphone.plist               # once, with the cable
+  ohand pair ~/iphone.plist               # once, on the same Wi-Fi
   ohand use 100.101.102.103 --pairing-file ~/iphone.plist   # once, the address is from Tailscale
   ohand open calculator --image now.png   # opens an app and saves a picture
   ohand tap 0.5 0.6 --image now.png       # half way across, 60 % down

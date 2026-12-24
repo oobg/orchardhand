@@ -63,6 +63,9 @@ pub struct Session {
     fresh: Duration,
     /// Whether there has been a connection.
     was_up: bool,
+    /// The app switcher may be open. No service says so, and the app from before
+    /// still counts as in front.
+    in_switcher: bool,
     /// How often the owner had paused at the last request.
     pauses: Option<u64>,
 }
@@ -114,6 +117,7 @@ impl Session {
             seen: None,
             fresh,
             was_up: false,
+            in_switcher: false,
             pauses: None,
         }
     }
@@ -302,8 +306,22 @@ impl Session {
         wanted.iter().map(find).collect()
     }
 
+    /// Remembers whether these steps can have left the app switcher open.
+    fn went(&mut self, moves: &[Move], all_done: bool) {
+        for step in moves {
+            match step {
+                Move::Go { to: Go::Recents } => self.in_switcher = true,
+                Move::Go { .. } | Move::Open { .. } if all_done => self.in_switcher = false,
+                _ => {}
+            }
+        }
+    }
+
     fn allowed(&self, front: &Front) -> Result<(), Why> {
         let policy = self.rules.permit()?;
+        if self.in_switcher && !policy.protected().is_empty() {
+            return Err(Why::from(&Reason::AppSwitcher));
+        }
         match front {
             Front::App(id) if policy.protects(id) => Err(Why::new(
                 Code::Protected,
@@ -511,10 +529,12 @@ impl Session {
             return self.batch(&[Move::Go { to }], None, show, timer).await;
         }
         let control = self.control.clone();
+        let keep_out = self.rules.permit()?.protected();
         self.seen = None;
         let report = timer
-            .time("input", self.watched(control.go(to.into())))
+            .time("input", self.watched(control.go(to.into(), keep_out)))
             .await;
+        self.went(&[Move::Go { to }], report.0.outcome == Outcome::Sent);
         Ok(self.conclude(report, show, timer).await)
     }
 
@@ -660,6 +680,7 @@ impl Session {
         let (report, stopped) = timer
             .time("input", self.watched(control.batch(batch)))
             .await;
+        self.went(moves, report.stopped.is_none());
         let done = report.done.len();
         let mut last = match report.stopped {
             None => {
@@ -717,15 +738,18 @@ impl Session {
         if is_behind(&report) {
             // Opening twice does no harm, and from the Home Screen nothing is in
             // the way.
-            let home = timer
-                .time("home", self.watched(control.go(control::Go::Home)))
-                .await;
+            let keep_out = self.rules.permit().map(|rules| rules.protected());
+            let going = control.go(control::Go::Home, keep_out.unwrap_or_default());
+            let home = timer.time("home", self.watched(going)).await;
             if home.0.outcome == Outcome::Sent && home.1.is_none() {
                 tries = "the app was opened twice, the second time from the Home Screen,";
                 report = timer
                     .time("input again", self.watched(control.open(launch)))
                     .await;
             }
+        }
+        if report.0.outcome == Outcome::Sent {
+            self.in_switcher = false;
         }
         let is_behind = is_behind(&report);
         let mut answer = self.conclude(report, show, timer).await;
