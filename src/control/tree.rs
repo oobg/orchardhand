@@ -3,7 +3,9 @@
 //! Text on the screen may be private, so nothing here has a `Debug` that shows it.
 
 use std::{
+    collections::HashSet,
     fmt,
+    hash::{BuildHasher, RandomState},
     sync::{
         LazyLock,
         atomic::{AtomicU64, Ordering},
@@ -11,16 +13,23 @@ use std::{
     time::Duration,
 };
 
+use aho_corasick::AhoCorasick;
 use serde::Serialize;
 use serde_json::json;
 use thiserror::Error;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+use unicode_normalization::UnicodeNormalization;
 use uuid::Uuid;
 
 use super::{Front, Reason};
+use crate::{
+    check::{comparable, is_hidden},
+    phone::Point,
+};
 
 const FORMAT: &str = "ohand.tree";
 const VERSION: u32 = 1;
+const UNCONFIRMED: &str = "cleanup_unconfirmed";
 /// More than this many elements are left out, and the tree says so.
 const MOST_ELEMENTS: usize = 3000;
 /// The short text cuts names and values after this many characters.
@@ -33,7 +42,8 @@ pub struct Read {
     /// answer about what is in front, nothing is read either.
     pub keep_out: Vec<String>,
     /// Come back with the first data, which has no [`Element::identifier`]. Saves
-    /// about half a second.
+    /// about half a second. The values of fields on web pages are withheld then,
+    /// because only the identifier may say that one takes a password.
     pub quick: bool,
 }
 
@@ -92,6 +102,8 @@ impl Unread {
 pub struct RawTree {
     /// Width and height in points.
     pub size: Option<(f64, f64)>,
+    /// Only when the phone said so.
+    pub orientation: Option<Orientation>,
     pub app_name: Option<String>,
     /// Without the app itself.
     pub elements: Vec<RawElement>,
@@ -116,6 +128,8 @@ pub struct RawElement {
     /// Where the phone says to press.
     pub point: Option<[f64; 2]>,
     pub traits: Option<u64>,
+    /// The name or the identifier came in a form that is not known.
+    pub is_odd: bool,
 }
 
 #[derive(Clone, PartialEq, Serialize)]
@@ -147,7 +161,8 @@ pub struct App {
 pub struct Size {
     pub width: Option<f64>,
     pub height: Option<f64>,
-    /// Not known yet.
+    /// Which way the screen was turned when it was read, or `None` when the phone did
+    /// not say.
     pub orientation: Option<Orientation>,
 }
 
@@ -176,10 +191,16 @@ pub struct Element {
     pub tap: Option<Place>,
     pub parent: Option<String>,
     pub identifier: Option<String>,
+    /// Which of `name` and `identifier` are left out, because they contain the value
+    /// that is withheld here, or a password from elsewhere on the screen.
+    pub withheld: Vec<&'static str>,
     pub raw: Bits,
+    /// Made by [`sealed`].
+    #[serde(skip)]
+    says: u64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
     Switch,
@@ -211,6 +232,13 @@ pub struct Frame {
     pub y: f64,
     pub width: f64,
     pub height: f64,
+}
+
+impl Frame {
+    fn has(&self, place: Place) -> bool {
+        (self.x..=self.x + self.width).contains(&place.x)
+            && (self.y..=self.y + self.height).contains(&place.y)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
@@ -251,6 +279,42 @@ impl fmt::Debug for RawTree {
     }
 }
 
+/// What a screen says. It is kept for a while, so there is no text in it.
+#[derive(Clone, PartialEq)]
+pub(super) struct Says(Vec<u64>);
+
+/// What an element says, also what is hidden from callers. Nobody can try out texts
+/// against it, because the key is new each time this program starts.
+fn sealed(kind: Kind, name: Option<&str>, value: Option<&str>) -> u64 {
+    static KEY: LazyLock<RandomState> = LazyLock::new(RandomState::new);
+    // A clock goes on by itself. What is in a field does not.
+    let value = value.map(|text| match kind {
+        _ if kind.is_field() => text,
+        _ => without_time(text),
+    });
+    KEY.hash_one((kind, name.map(without_time), value))
+}
+
+/// The same for every time and every percentage that stands alone, such as 9:59, 오후
+/// 3:05 or 87%. Any other number may be an amount to pay.
+fn without_time(text: &str) -> &str {
+    let mut rest = text.to_owned();
+    for half in ["오전", "오후", "AM", "PM"] {
+        rest = rest.replacen(half, "", 1);
+    }
+    let is_time = rest.contains(':') || rest != text;
+    let is_plain =
+        |c: char| c.is_ascii_digit() || c.is_whitespace() || matches!(c, ':' | '.' | '%');
+    if !rest.chars().all(is_plain) || !rest.contains(|c: char| c.is_ascii_digit()) {
+        return text;
+    }
+    match (is_time, rest.contains('%')) {
+        (true, false) => "0:00",
+        (false, true) => "0%",
+        _ => text,
+    }
+}
+
 /// Never the same for two readings, also when this program starts again.
 fn next_screen() -> String {
     static START: LazyLock<String> =
@@ -272,7 +336,19 @@ impl Tree {
         if raw.has_gaps || raw.elements.is_empty() || raw.elements.len() > MOST_ELEMENTS {
             missing.push("elements");
         }
-        let elements = raw.elements.into_iter().take(MOST_ELEMENTS).enumerate();
+        let mut elements = Vec::with_capacity(raw.elements.len());
+        let mut secrets = Vec::new();
+        for (i, element) in raw.elements.into_iter().enumerate() {
+            let (element, password) = Element::new(i + 1, element, raw.size, raw.has_ids);
+            elements.push(element);
+            secrets.extend(password);
+        }
+        elements.truncate(MOST_ELEMENTS);
+        if let Some(secrets) = Secrets::of(&secrets) {
+            for element in &mut elements {
+                element.leave_out(|text| secrets.are_in(text));
+            }
+        }
         let arrived = raw.arrived.unwrap_or_else(OffsetDateTime::now_utc);
         Self {
             format: FORMAT,
@@ -286,7 +362,7 @@ impl Tree {
             warnings: if raw.has_ended {
                 Vec::new()
             } else {
-                vec!["cleanup_unconfirmed"]
+                vec![UNCONFIRMED]
             },
             app: App {
                 name: raw.app_name,
@@ -298,12 +374,67 @@ impl Tree {
             screen: Size {
                 width: raw.size.map(|(width, _)| width),
                 height: raw.size.map(|(_, height)| height),
-                orientation: None,
+                orientation: raw.orientation,
             },
-            elements: elements
-                .map(|(i, e)| Element::new(i + 1, e, raw.size))
-                .collect(),
+            elements,
         }
+    }
+
+    pub fn has_all_elements(&self) -> bool {
+        !self.missing.contains(&"elements")
+    }
+
+    /// The phone confirmed that it stopped reading its screen.
+    pub(super) fn has_ended(&self) -> bool {
+        !self.warnings.contains(&UNCONFIRMED)
+    }
+
+    /// Whether this shows an app. For the Home Screen, Control Center, Notification
+    /// Center and the app switcher, a phone gave a name of only a space, also while it
+    /// still said that the app below was in front.
+    pub(crate) fn is_of_an_app(&self) -> bool {
+        let name = self.app.name.as_deref().unwrap_or_default();
+        !name.chars().all(|c| c.is_whitespace() || is_hidden(c))
+    }
+
+    /// Whether [`Control::tap_read`](super::Control::tap_read) takes this for the same
+    /// screen, wherever its elements are.
+    pub fn says_the_same(&self, other: &Self) -> bool {
+        self.says() == other.says()
+    }
+
+    /// Two readings that say the same are equal, also when a clock, a timer or a
+    /// percentage went on.
+    pub(super) fn says(&self) -> Says {
+        Says(self.elements.iter().map(|e| e.says).collect())
+    }
+
+    /// Whether callers do not get everything that it says.
+    pub(super) fn withholds(&self) -> bool {
+        let mut elements = self.elements.iter();
+        elements.any(|e| e.value_status == ValueStatus::Withheld || !e.withheld.is_empty())
+    }
+
+    /// Where to tap this element. The list does not say what is on top, so nothing
+    /// else may be there, not even something that may be under it.
+    pub fn point_of(&self, element: &Element) -> Result<Point, Reason> {
+        if element.enabled == Some(false) {
+            return Err(Reason::Disabled);
+        }
+        let tap = element.tap.ok_or(Reason::OffScreen)?;
+        let (Some(width), Some(height)) = (self.screen.width, self.screen.height) else {
+            return Err(Reason::OffScreen);
+        };
+        match self.screen.orientation {
+            Some(Orientation::Portrait) if width <= height => {}
+            None => return Err(Reason::OrientationUnknown),
+            _ => return Err(Reason::Landscape),
+        }
+        let mut others = self.elements.iter().filter(|e| e.id != element.id);
+        if others.any(|e| e.frame.is_some_and(|frame| frame.has(tap))) {
+            return Err(Reason::Covered);
+        }
+        Point::new(tap.x / width, tap.y / height).map_err(|_| Reason::OffScreen)
     }
 
     pub fn json(&self) -> String {
@@ -346,22 +477,39 @@ impl Tree {
 }
 
 impl Element {
-    fn new(number: usize, raw: RawElement, size: Option<(f64, f64)>) -> Self {
+    /// Whether this is the same as in an earlier reading, in the same place.
+    pub(super) fn is_still(&self, old: &Self) -> bool {
+        (self.kind, &self.name, &self.identifier) == (old.kind, &old.name, &old.identifier)
+            && (self.frame, self.tap) == (old.frame, old.tap)
+            && (self.on, self.enabled) == (old.on, old.enabled)
+    }
+
+    /// Also gives the value if it is surely a password or a code. It must not leave
+    /// this module.
+    fn new(
+        number: usize,
+        raw: RawElement,
+        size: Option<(f64, f64)>,
+        has_ids: bool,
+    ) -> (Self, Option<String>) {
         let traits = raw.traits.unwrap_or_default();
         let kind = Kind::of(traits);
-        let is_named_secret = [&raw.name, &raw.identifier]
-            .into_iter()
-            .flatten()
-            .any(|text| names_a_secret(text));
+        let is_web = traits & WEB != 0;
+        let says = || [&raw.name, &raw.identifier].into_iter().flatten();
+        let is_password =
+            kind == Kind::PasswordField || says().any(|text| names_a_secret(text) == Some(true));
+        let is_named_secret = raw.is_odd || says().any(|text| names_a_secret(text) != Some(false));
+        let is_nameless = says().all(|text| comparable(text).is_some_and(|text| text.is_empty()));
         let is_private = match kind {
             Kind::Unknown | Kind::PasswordField => true,
             // In an app, no password field was seen yet that says it is one.
-            Kind::TextField => traits & WEB == 0 || is_named_secret,
-            Kind::SearchField => is_named_secret,
+            Kind::TextField => !is_web || !has_ids || is_nameless || is_named_secret,
+            Kind::SearchField => is_web && !has_ids || is_named_secret,
             _ => false,
         };
-        let (value, value_status) = shown(kind, is_private, raw.value);
-        Self {
+        let says = sealed(kind, raw.name.as_deref(), raw.value.as_deref());
+        let (value, value_status, secret) = shown(kind, is_private, raw.value);
+        let mut element = Self {
             id: format!("e{number}"),
             kind,
             name: raw.name,
@@ -387,9 +535,38 @@ impl Element {
             tap: place(raw.point, raw.frame, size),
             parent: None,
             identifier: raw.identifier,
+            withheld: Vec::new(),
             raw: Bits {
                 bits: (0..u64::BITS).filter(|b| traits >> b & 1 != 0).collect(),
             },
+            says,
+        };
+        let secret = secret.filter(|secret| {
+            !is_only_dots(secret) && !(is_password && is_hint(secret, element.name.as_deref()))
+        });
+        if let Some(secret) = &secret {
+            // Without the name, a person does not know what the field is.
+            let name = element
+                .name
+                .take_if(|name| !is_password && !takes_name(name, secret));
+            element.leave_out(|text| repeats(text, secret));
+            element.name = name.or(element.name);
+        }
+        (element, secret.filter(|_| is_password))
+    }
+
+    /// Leaves out the texts that contain something secret.
+    fn leave_out(&mut self, is_secret: impl Fn(&str) -> bool) {
+        for (what, text) in [
+            ("name", &mut self.name),
+            ("identifier", &mut self.identifier),
+        ] {
+            if text.take_if(|text| is_secret(text)).is_some() {
+                self.withheld.push(what);
+            }
+        }
+        if self.value.take_if(|value| is_secret(value)).is_some() {
+            self.value_status = ValueStatus::Withheld;
         }
     }
 
@@ -398,6 +575,9 @@ impl Element {
         let kind = serde_json::to_value(self.kind).unwrap_or_default();
         let kind = kind.as_str().unwrap_or("unknown");
         let mut line = format!("[{}] {kind} {}", self.id, quoted(name));
+        if self.withheld.contains(&"name") {
+            line += " name=withheld";
+        }
         if name.is_empty()
             && let Some(id) = &self.identifier
         {
@@ -480,49 +660,272 @@ impl Kind {
     }
 }
 
-/// Whether a field with this name or identifier takes a password or a code.
-fn names_a_secret(text: &str) -> bool {
-    let text = text.to_lowercase();
-    let is_word = |word: &str| {
-        text.split(|c: char| !c.is_alphanumeric())
-            .any(|w| w == word)
+/// Whether a text of an element contains the value that is withheld there.
+fn repeats(text: &str, secret: &str) -> bool {
+    let (in_text, secret) = match (comparable(text), comparable(secret)) {
+        (Some(text), Some(secret)) => (text.contains(&secret), secret),
+        // Too long to look closer.
+        _ => (text.contains(secret.trim()), secret.trim().to_owned()),
     };
-    [
-        "암호",
-        "비밀번호",
-        "비번",
-        "인증번호",
-        "인증 번호",
-        "보안 코드",
-        "password",
-        "passcode",
-        "passphrase",
-        "passwd",
-        "secure",
-        "secret",
-        "security code",
-        "verification code",
-    ]
-    .iter()
-    .any(|part| text.contains(part))
-        || ["pin", "cvc", "cvv", "otp"].into_iter().any(is_word)
+    in_text && !secret.is_empty()
 }
 
-/// The only place that decides whether a value may be passed on.
-fn shown(kind: Kind, is_private: bool, value: Option<String>) -> (Option<String>, ValueStatus) {
-    let Some(value) = value else {
-        return (None, ValueStatus::Absent);
+fn is_same(text: &str, secret: &str) -> bool {
+    match (comparable(text), comparable(secret)) {
+        (Some(text), Some(secret)) => text == secret,
+        _ => text == secret,
+    }
+}
+
+/// Whether a value that is only withheld to be careful has to be left out of the
+/// name of its element. One letter in it does not matter, and an empty field may
+/// give its name as the value.
+fn takes_name(name: &str, value: &str) -> bool {
+    if is_same(name, value) {
+        return value.contains(char::is_numeric);
+    }
+    comparable(value).is_none_or(|value| value.chars().count() >= FOUND_INSIDE)
+}
+
+/// Whether the value of a password field only says what to type there, as an empty
+/// one may do. Then the same words elsewhere are no secret.
+fn is_hint(value: &str, name: Option<&str>) -> bool {
+    let Some(same) = comparable(value) else {
+        return false;
     };
-    let is_dots = |text: &str| !text.is_empty() && text.chars().all(|c| "•●*".contains(c));
-    if is_private || is_dots(value.trim()) {
-        return (None, ValueStatus::Withheld);
+    let word = same.trim_end_matches([':', '…']);
+    if PARTS.contains(&word) || WORDS.contains(&word) || HINTS.contains(&word) {
+        return true;
+    }
+    // An app can also put a typed password into the name. So the name has to speak
+    // of one, and a digit is more likely typed.
+    name.is_some_and(|name| is_same(name, value))
+        && names_a_secret(value) == Some(true)
+        && !value.contains(char::is_numeric)
+}
+
+/// Other whole texts that an empty field for a secret may show.
+const HINTS: [&str; 6] = ["required", "optional", "code", "필수", "선택", "코드"];
+
+/// A shorter password is only looked for as a whole text. That one letter of it is
+/// inside of a name tells nobody anything, and would take most names away.
+const FOUND_INSIDE: usize = 4;
+
+/// The passwords and codes on one screen. An app can repeat them in the texts of
+/// other elements.
+struct Secrets {
+    whole: HashSet<String>,
+    inside: Option<AhoCorasick>,
+}
+
+impl Secrets {
+    /// `None` when there is nothing to look for.
+    fn of(passwords: &[String]) -> Option<Self> {
+        let same: Vec<_> = passwords
+            .iter()
+            .map(|password| comparable(password))
+            .filter(|password| password.as_deref() != Some(""))
+            .collect();
+        if same.is_empty() {
+            return None;
+        }
+        // One that is too long to compare can only be in a text that is too.
+        let whole: HashSet<_> = same.into_iter().flatten().collect();
+        let long = whole
+            .iter()
+            .filter(|password| password.chars().count() >= FOUND_INSIDE);
+        let inside = AhoCorasick::new(long).ok();
+        Some(Self { whole, inside })
+    }
+
+    /// Also when nobody can tell.
+    fn are_in(&self, text: &str) -> bool {
+        match (&self.inside, comparable(text)) {
+            (Some(inside), Some(text)) => self.whole.contains(&text) || inside.is_match(&text),
+            _ => true,
+        }
+    }
+}
+
+/// Whether a field with this name or identifier takes a password or a code, or
+/// something else that should not be passed on. `None` if it is too long to tell.
+fn names_a_secret(text: &str) -> Option<bool> {
+    let same = comparable(text)?;
+    let letters: String = same.chars().filter(|c| c.is_alphanumeric()).collect();
+    let is_named = PARTS.iter().any(|part| letters.contains(part))
+        || WORDS.contains(&letters.as_str())
+        || words(text).any(|word| {
+            // `2fa` is a word, but the 1 in `otp1pin` is not part of one.
+            let bare = word.trim_start_matches(|c: char| c.is_ascii_digit());
+            WORDS.contains(&word.as_str()) || WORDS.contains(&bare)
+        });
+    Some(is_named)
+}
+
+/// Without spaces, and compared without signs like `-` and `_`.
+const PARTS: [&str; 59] = [
+    "암호",
+    "비밀번호",
+    "비번",
+    "패스워드",
+    "패스코드",
+    "인증번호",
+    "인증코드",
+    "확인코드",
+    "보안코드",
+    "보안번호",
+    "보안문자",
+    "승인번호",
+    "일회용",
+    "핀번호",
+    "핀코드",
+    "카드번호",
+    "계좌번호",
+    "주민등록번호",
+    "주민번호",
+    "외국인등록번호",
+    "여권번호",
+    "면허번호",
+    "토큰",
+    "비밀키",
+    "개인키",
+    "복구코드",
+    "복구키",
+    "api키",
+    "password",
+    "passcode",
+    "passphrase",
+    "passwd",
+    "secure",
+    "secret",
+    "securitycode",
+    "verificationcode",
+    "verifycode",
+    "authcode",
+    "authenticationcode",
+    "confirmationcode",
+    "approvalcode",
+    "accesscode",
+    "recoverycode",
+    "onetimecode",
+    "onetimepass",
+    "otpcode",
+    "pincode",
+    "pinnumber",
+    "cardnumber",
+    "ccnumber",
+    "creditcard",
+    "accountnumber",
+    "socialsecurity",
+    "residentregistration",
+    "token",
+    "apikey",
+    "accesskey",
+    "privatekey",
+    "credential",
+];
+
+/// Only as whole words, because they are also inside of others, like `shipping`.
+const WORDS: [&str; 17] = [
+    "pin", "pins", "cvc", "cvv", "cvn", "csc", "otp", "totp", "pw", "pwd", "pass", "passkey",
+    "ssn", "rrn", "2fa", "mfa", "iban",
+];
+
+/// What names of fields often end with, also without a sign or upper case between.
+const ENDINGS: [&str; 9] = [
+    "field", "input", "entry", "text", "box", "view", "code", "number", "value",
+];
+
+/// The words of a name, also of one like `cardPin2`, `PINEntry` or `PIN번호`.
+fn words(text: &str) -> impl Iterator<Item = String> {
+    let text: Vec<char> = text.chars().filter(|c| !is_hidden(*c)).nfkc().collect();
+    let mut words = vec![String::new()];
+    let mut last = ' ';
+    for (i, &c) in text.iter().enumerate() {
+        let ends_capitals = || text.get(i + 1).is_some_and(|next| next.is_lowercase());
+        let starts = !c.is_alphanumeric()
+            || c.is_uppercase() && last.is_lowercase()
+            || c.is_uppercase() && last.is_uppercase() && ends_capitals()
+            || c.is_numeric() && last.is_alphabetic()
+            || last.is_ascii() != c.is_ascii();
+        if starts {
+            words.push(String::new());
+        }
+        if let Some(word) = words.last_mut()
+            && c.is_alphanumeric()
+        {
+            word.extend(c.to_lowercase());
+        }
+        last = c;
+    }
+    words.into_iter().map(|word| {
+        let mut word = word.as_str();
+        loop {
+            let digits = word.trim_end_matches(|c: char| c.is_ascii_digit());
+            let shorter = ENDINGS.iter().find_map(|end| digits.strip_suffix(end));
+            word = match shorter {
+                Some(shorter) => shorter,
+                None => return digits.to_owned(),
+            };
+        }
+    })
+}
+
+/// What stands in for the characters of a password.
+const DOTS: &str = "•●*∙⋅·・･⦁⬤⚫⏺◦○◯‧﹡＊∗✱✻";
+
+fn is_only_dots(value: &str) -> bool {
+    let mut seen = value
+        .chars()
+        .filter(|c| !c.is_whitespace() && !is_hidden(*c));
+    let is_empty = seen.clone().next().is_none();
+    !is_empty && seen.all(|c| DOTS.contains(c))
+}
+
+/// A password that is partly hidden, like when its last character still shows.
+fn has_dots(kind: Kind, value: &str) -> bool {
+    let is_dot = |c: &char| DOTS.contains(*c);
+    if kind.is_field() {
+        return value.chars().any(|c| is_dot(&c));
+    }
+    // Elsewhere, a single one may separate words.
+    let seen: Vec<char> = value.chars().filter(|c| !is_hidden(*c)).collect();
+    seen.windows(2).any(|two| two.iter().all(is_dot))
+}
+
+/// Four to eight digits and nothing else, like a code from a message.
+fn may_be_code(value: &str) -> bool {
+    let Some(same) = comparable(value) else {
+        return false;
+    };
+    let mut rest = same.chars().filter(|c| c.is_alphanumeric());
+    let digits = rest.clone().count();
+    (4..=8).contains(&digits) && rest.all(char::is_numeric)
+}
+
+/// The only place that decides whether a value may be passed on. The last part is
+/// the value if it may not.
+fn shown(
+    kind: Kind,
+    is_private: bool,
+    value: Option<String>,
+) -> (Option<String>, ValueStatus, Option<String>) {
+    let Some(value) = value else {
+        return (None, ValueStatus::Absent, None);
+    };
+    if is_private
+        || is_only_dots(&value)
+        || has_dots(kind, &value)
+        || kind.is_field() && may_be_code(&value)
+    {
+        return (None, ValueStatus::Withheld, Some(value));
     }
     let status = if kind == Kind::SearchField {
         ValueStatus::MaybePlaceholder
     } else {
         ValueStatus::Read
     };
-    (Some(value), status)
+    (Some(value), status, None)
 }
 
 fn place(
@@ -724,7 +1127,7 @@ mod tests {
     #[test]
     fn fields_are_told_apart_as_a_phone_marks_them() {
         let tree = tree(vec![
-            element(&[17, 18, 21, 33, 37], None, Some("abc")),
+            element(&[17, 18, 21, 33, 37], Some("City"), Some("abc")),
             element(&[17, 18, 24, 33, 37], None, Some("xyz")),
             element(&[10, 17, 18, 33, 37], None, Some("find")),
             element(&[17, 18, 33, 37], None, Some("•••")),
@@ -745,7 +1148,7 @@ mod tests {
         );
         assert!(
             tree.short()
-                .contains("text_field \"\" focused value=\"abc\"")
+                .contains("text_field \"City\" focused value=\"abc\"")
         );
         assert!(!tree.json().contains("xyz"));
     }
@@ -764,11 +1167,277 @@ mod tests {
             assert_eq!(field(&web, name, None), ValueStatus::Withheld, "{name}");
             assert_eq!(field(&[10], name, None), ValueStatus::Withheld, "{name}");
         }
-        assert_eq!(field(&web, "", Some("login-pin")), ValueStatus::Withheld);
-        assert_eq!(field(&web, "", Some("userPassword")), ValueStatus::Withheld);
+        for name in [
+            "비밀 번호",
+            "비\u{200b}밀번호",
+            "\u{1107}\u{1175}번",
+            "ＰＩＮ",
+            "PIN번호",
+            "인증 번호 입력",
+            "카드 번호",
+            "계좌번호",
+            "주민등록번호 앞자리",
+            "승인번호",
+            "Security-Code",
+            "one time code",
+            "API Key",
+        ] {
+            assert_eq!(field(&web, name, None), ValueStatus::Withheld, "{name}");
+            assert_eq!(field(&[10], name, None), ValueStatus::Withheld, "{name}");
+        }
+        for id in [
+            "login-pin",
+            "userPassword",
+            "cardPin2",
+            "otp_1",
+            "api_key",
+            "accessToken",
+            "cc-number",
+            "MyOTPField",
+            "PINEntryView",
+            "CVVInput",
+            "otpinput",
+            "pinTextField",
+            "OTP1Field",
+            "PINs",
+            "use2FA",
+            "2FACode",
+            "row1PIN",
+            "2fa",
+        ] {
+            assert_eq!(field(&web, "", Some(id)), ValueStatus::Withheld, "{id}");
+        }
+        for name in [
+            "Spinner",
+            "Shopping",
+            "도시",
+            "PINEAPPLE",
+            "Passenger",
+            "text field",
+        ] {
+            assert_eq!(field(&web, name, None), ValueStatus::Read, "{name}");
+        }
+        // Nobody says what it is.
+        assert_eq!(field(&web, " ", None), ValueStatus::Withheld);
         // Not on a web page.
         assert_eq!(field(&[18, 33], "메모", None), ValueStatus::Withheld);
         assert_eq!(field(&[10, 33], "", None), ValueStatus::MaybePlaceholder);
+    }
+
+    #[test]
+    fn a_web_field_is_only_shown_when_its_identifier_could_be_read() {
+        let status = |bits: &[u32], has_ids, is_odd| {
+            let mut raw = raw(vec![element(bits, Some("City"), Some("Seoul"))]);
+            raw.has_ids = has_ids;
+            raw.elements[0].is_odd = is_odd;
+            Tree::new(raw, !has_ids, None).elements[0].value_status
+        };
+        let (web, web_search) = ([17, 18], [10, 17, 18]);
+        assert_eq!(status(&web, true, false), ValueStatus::Read);
+        for (has_ids, is_odd) in [(false, false), (true, true)] {
+            assert_eq!(status(&web, has_ids, is_odd), ValueStatus::Withheld);
+            assert_eq!(status(&web_search, has_ids, is_odd), ValueStatus::Withheld);
+        }
+        // In an app, a search field says what it is.
+        assert_eq!(status(&[10], false, false), ValueStatus::MaybePlaceholder);
+    }
+
+    #[test]
+    fn a_value_that_looks_like_a_code_or_is_partly_hidden_is_not_shown() {
+        let status = |bits: &[u32], value| {
+            let tree = tree(vec![element(bits, Some("City"), Some(value))]);
+            tree.elements[0].value_status
+        };
+        let web = [17, 18];
+        for value in ["1234", "123 456", "123-456", "１２３４５６", "12345678"] {
+            assert_eq!(status(&web, value), ValueStatus::Withheld, "{value}");
+            assert_eq!(status(&[10], value), ValueStatus::Withheld, "{value}");
+            assert_eq!(status(&[6], value), ValueStatus::Read, "{value}");
+        }
+        for value in ["123", "123456789", "1234 A"] {
+            assert_eq!(status(&web, value), ValueStatus::Read, "{value}");
+        }
+        for value in ["••••••a", "∙∙∙7", "⬤⬤⬤⬤", "a*"] {
+            assert_eq!(status(&web, value), ValueStatus::Withheld, "{value}");
+        }
+        for value in ["••••••a", "**** 4242", "◦◦◦"] {
+            assert_eq!(status(&[6], value), ValueStatus::Withheld, "{value}");
+        }
+        assert_eq!(status(&[6], "뉴스 • 3시간 전"), ValueStatus::Read);
+    }
+
+    /// The name, the identifier and the value of every element.
+    fn texts(tree: &Tree) -> Vec<[Option<&str>; 3]> {
+        let texts = |e| {
+            let e: &Element = e;
+            [&e.name, &e.identifier, &e.value].map(|text| text.as_deref())
+        };
+        tree.elements.iter().map(texts).collect()
+    }
+
+    #[test]
+    fn a_password_is_left_out_of_every_other_text() {
+        for (bits, name) in [(&[17, 18, 24][..], "hunter22"), (&[17, 18], "Password")] {
+            let mut elements = vec![
+                element(bits, Some(name), Some("hunter22")),
+                element(&[6], Some("You typed H\u{200b}UNTER 22!"), Some("ok")),
+                element(&[6], Some("Hint"), Some("not hunter22")),
+                element(&[0], Some("Sign in"), Some("again")),
+            ];
+            elements[3].identifier = Some("button-hunter22".into());
+            let tree = tree(elements);
+            assert_eq!(
+                texts(&tree)[1..],
+                [
+                    [None, None, Some("ok")],
+                    [Some("Hint"), None, None],
+                    [Some("Sign in"), None, Some("again")],
+                ]
+            );
+            assert_eq!(tree.elements[1].withheld, ["name"]);
+            assert_eq!(tree.elements[2].value_status, ValueStatus::Withheld);
+            assert_eq!(tree.elements[3].withheld, ["identifier"]);
+            for text in [tree.json(), tree.short(), format!("{tree:?}")] {
+                assert!(!text.to_lowercase().contains("hunter"), "{text}");
+            }
+            assert!(tree.short().contains("[e2] text \"\" name=withheld"));
+        }
+    }
+
+    #[test]
+    fn a_value_that_is_withheld_to_be_careful_only_takes_texts_of_its_own_element() {
+        let mut display = element(&[33], Some("Total"), Some("56"));
+        display.identifier = Some("StandardInputView;value:56".into());
+        let mut elements = vec![display, element(&[33], Some("Row 7007"), Some("7007"))];
+        let others: Vec<_> = (0..10)
+            .map(|n| element(&[5], Some(&format!("{n}56")), None))
+            .collect();
+        elements.extend(others);
+        let tree = tree(elements);
+        assert_eq!(texts(&tree)[0], [Some("Total"), None, None]);
+        assert_eq!(tree.elements[0].withheld, ["identifier"]);
+        assert_eq!(texts(&tree)[1], [None, None, None]);
+        assert!(tree.elements[2..].iter().all(|e| e.name.is_some()));
+    }
+
+    #[test]
+    fn a_few_typed_letters_do_not_take_the_name_of_their_own_field() {
+        let of = |bits: &[u32], name, value| {
+            let mut field = element(bits, Some(name), Some(value));
+            field.identifier = Some(format!("field-{value}"));
+            let tree = tree(vec![field]);
+            let e = &tree.elements[0];
+            assert_eq!(
+                (&e.identifier, e.value_status),
+                (&None, ValueStatus::Withheld)
+            );
+            e.name.is_some()
+        };
+        assert!(of(&[18], "Name", "a") && of(&[18], "이름", "이") && of(&[33], "Name", "nam"));
+        assert!(!of(&[18], "Names", "Name") && !of(&[33], "Row 7007", "7007"));
+        // An empty field may give its name. With a digit, it was more likely typed.
+        assert!(of(&[18], "City name", "City name") && of(&[18], "메모", "메모"));
+        assert!(!of(&[18], "Room 12", "Room 12") && !of(&[33], "7", "7"));
+        assert!(!of(&[24], "Name", "a") && !of(&[18], "PIN 12", "1"));
+    }
+
+    #[test]
+    fn the_hint_of_a_password_field_takes_no_other_text() {
+        let left = |name, value| {
+            let password = element(&[17, 18, 24], Some(name), Some(value));
+            let text = format!("Forgot? {value}");
+            let tree = tree(vec![password, element(&[0], Some(&text), None)]);
+            let [field, button] = &tree.elements[..] else {
+                unreachable!()
+            };
+            assert_eq!(
+                (&field.value, field.value_status),
+                (&None, ValueStatus::Withheld)
+            );
+            assert!(!tree.short().contains("value=\""));
+            (field.name.is_some(), button.name.is_some())
+        };
+        for (name, value) in [
+            ("Password", "Password"),
+            ("Sign in", "passcode"),
+            ("암호", "암호"),
+            ("비밀번호", "비밀 번호"),
+            ("", "인증번호"),
+            ("Password", "Required"),
+            ("Enter your password", "Enter your password"),
+            ("비밀번호를 입력하세요", "비밀번호를 입력하세요"),
+            ("Password", "••••••••"),
+        ] {
+            assert_eq!(left(name, value), (true, true), "{value}");
+        }
+        // These may have been typed, also where the app repeats them as the name.
+        for value in ["hunter22", "Password123", "mypassword!7"] {
+            assert_eq!(left(value, value), (false, false), "{value}");
+            assert_eq!(left("Password", value), (true, false), "{value}");
+        }
+    }
+
+    #[test]
+    fn one_typed_letter_takes_no_name_from_another_element() {
+        let names = ["Save", "Cancel", "Search", "이름", "이", "a", "취소"];
+        let left = |bits: &[u32], name, value, has_ids| {
+            let mut all = vec![element(bits, name, Some(value))];
+            all.extend(names.map(|name| element(&[0], Some(name), Some("a이"))));
+            let mut raw = raw(all);
+            raw.has_ids = has_ids;
+            let tree = Tree::new(raw, !has_ids, None);
+            let left = tree.elements[1..].iter();
+            left.filter(|e| e.name.is_some() && e.value.is_some())
+                .count()
+        };
+        for value in ["a", "이"] {
+            // A search field, one on a web page, and text fields in both.
+            for bits in [&[10][..], &[10, 17, 18], &[18], &[17, 18]] {
+                for has_ids in [true, false] {
+                    for name in [None, Some("Search")] {
+                        assert_eq!(left(bits, name, value, has_ids), names.len(), "{bits:?}");
+                    }
+                }
+            }
+            // Of a password, only the text that is the same is gone.
+            for (bits, name) in [(&[24][..], None), (&[18], Some("PIN"))] {
+                assert_eq!(left(bits, name, value, true), names.len() - 1, "{bits:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_password_is_looked_for_inside_of_texts_from_four_characters_on() {
+        let name = |password| {
+            let field = element(&[24], None, Some(password));
+            let tree = tree(vec![field, element(&[0], Some("Row 1234 가나다라"), None)]);
+            tree.elements[1].name.is_some()
+        };
+        for password in ["", " ", "\u{200b}", "••••", "123", "가나다", "9999"] {
+            assert!(name(password), "{password:?}");
+        }
+        for password in ["1234", "가나다라", "1 2 3 4"] {
+            assert!(!name(password), "{password:?}");
+        }
+    }
+
+    #[test]
+    fn a_text_that_is_too_long_to_compare_is_only_left_out_next_to_a_password() {
+        let long = "long ".repeat(300);
+        let name = |bits: &[u32], value| {
+            let field = element(bits, None, value);
+            let tree = tree(vec![field, element(&[0], Some(&long), None)]);
+            tree.elements[1].name.is_some()
+        };
+        assert!(name(&[24], None) && name(&[24], Some("•••")));
+        assert!(name(&[18], Some("hunter22")) && name(&[33], Some("1")));
+        assert!(!name(&[24], Some("hunter22")) && !name(&[24], Some(&long)));
+        // In the element itself, a long text is left out when it has the value.
+        let own = |value: &str| {
+            let tree = tree(vec![element(&[18], Some(&long), Some(value))]);
+            tree.elements[0].name.is_some()
+        };
+        assert!(own("hunter22") && !own("long") && own(&long));
     }
 
     #[test]
@@ -840,5 +1509,32 @@ mod tests {
         let message = json["error"]["message"].as_str().unwrap();
         assert_eq!(message, "the iPhone sent no screen data in 8 seconds");
         assert_eq!(json["version"], 1);
+    }
+
+    #[test]
+    fn only_a_time_or_a_percentage_alone_may_change() {
+        for (a, b) in [
+            ("9:59", "10:00"),
+            ("오전 11:59", "오후 12:00"),
+            ("11:59 AM", "1:00 PM"),
+            ("59:59", "1:00:00"),
+            ("0:03.2", "0:04.1"),
+            ("99%", "100 %"),
+        ] {
+            assert_eq!(without_time(a), without_time(b), "{a} {b}");
+        }
+        for (a, b) in [
+            ("$1", "$900"),
+            ("1,000원", "900,000원"),
+            ("1,000", "900,000"),
+            ("5000", "9000"),
+            ("1.50", "9.50"),
+            ("Pay at 9:59", "Pay at 10:00"),
+            ("5%", "9:59"),
+            ("50% off", "10% off"),
+            ("AM", "PM"),
+        ] {
+            assert_ne!(without_time(a), without_time(b), "{a} {b}");
+        }
     }
 }

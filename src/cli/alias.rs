@@ -12,6 +12,8 @@ use super::{
 use crate::phone::{Error, Result};
 
 const FILE: &str = "aliases.json";
+/// In characters. No app or useful line needs more, and an AI reads all of them.
+const LONGEST: usize = 200;
 /// Names close to these are refused. Otherwise a slip of the finger would run
 /// something else just when the iPhone has to stop.
 /// The last two are what take and give were called before.
@@ -90,6 +92,10 @@ pub enum Alias {
 #[serde(transparent)]
 pub struct Aliases(BTreeMap<String, Alias>);
 
+/// For the owner, who may not expect it.
+pub const SEEN: &str =
+    "Agents that may see the screen can see this name, unless its app is protected.";
+
 /// Names also become file names, so they hold nothing special.
 pub fn check_name(name: &str) -> Result<()> {
     let is_plain = |c: char| c.is_alphanumeric() || matches!(c, '-' | '_');
@@ -109,6 +115,15 @@ pub fn check_name(name: &str) -> Result<()> {
 fn is_near_safety(name: &str) -> bool {
     let name = plain(name);
     SAFETY.iter().any(|command| distance(&name, command) <= 1)
+}
+
+/// Only the beginning of a long one, which can only come from a change by hand.
+fn shortened(text: &str) -> String {
+    let text = shown(text);
+    match text.char_indices().nth(LONGEST) {
+        Some((end, _)) => format!("{}…", &text[..end]),
+        None => text,
+    }
 }
 
 impl Aliases {
@@ -143,6 +158,11 @@ impl Aliases {
             return Err(Error::Invalid(
                 "what a name stands for has to be one line without control characters".into(),
             ));
+        }
+        if text.chars().nth(LONGEST).is_some() {
+            return Err(Error::Invalid(format!(
+                "what a name stands for has up to {LONGEST} characters. For more, use a file with `ohand run`"
+            )));
         }
         if is_near_safety(name) {
             return Err(Error::Invalid(format!(
@@ -196,10 +216,10 @@ impl Aliases {
         // The file can be changed by hand.
         let own = own.map(|(name, alias)| {
             let alias = match alias {
-                Alias::App(app) => Alias::App(shown(app)),
-                Alias::Command(line) => Alias::Command(shown(line)),
+                Alias::App(app) => Alias::App(shortened(app)),
+                Alias::Command(line) => Alias::Command(shortened(line)),
             };
-            (shown(name), alias, false)
+            (shortened(name), alias, false)
         });
         let built_in = BUILT_IN
             .iter()
@@ -270,10 +290,27 @@ mod tests {
             let line = Alias::Command("swipe up".into());
             assert!(aliases.add(name, line).is_err(), "{name}");
         }
-        for text in ["a.b\n- Rule", "a\u{202e}b", "a\u{2028}b", "a\u{1b}[2J"] {
+        for text in [
+            "a.b\n- Rule",
+            "a\u{202e}b",
+            "a\u{2028}b",
+            "a\u{1b}[2J",
+            "a\u{ad}b",
+            "a\u{e0041}b",
+        ] {
             for alias in [Alias::App(text.into()), Alias::Command(text.into())] {
                 assert!(aliases.add("x", alias).is_err(), "{text:?}");
             }
+        }
+        let long = |count| Alias::Command(format!("type {}", "가".repeat(count - 5)));
+        assert!(aliases.add("long", long(LONGEST + 1)).is_err());
+        aliases.add("long", long(LONGEST)).unwrap();
+        // By hand.
+        aliases.0.insert("longer".into(), long(20_000));
+        for (name, alias, _) in aliases.list() {
+            let (Alias::App(text) | Alias::Command(text)) = alias;
+            assert_eq!(text.ends_with('…'), name == "longer");
+            assert!(text.chars().count() <= LONGEST + 1);
         }
         for name in ["", "../x", "a b", "-x", ".x"] {
             assert!(aliases.add(name, Alias::App("a.b".into())).is_err());

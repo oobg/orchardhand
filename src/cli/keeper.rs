@@ -64,7 +64,7 @@ const DESCRIBING: Duration = Duration::from_secs(25);
 const ANSWERING: Duration = Duration::from_secs(1);
 const STOPPING: Duration = Duration::from_secs(15);
 /// A request is there as soon as someone connects.
-const HEARING: Duration = Duration::from_secs(5);
+pub(crate) const HEARING: Duration = Duration::from_secs(5);
 const POLL: Duration = Duration::from_millis(20);
 /// How often it looks whether the owner took control.
 const WATCH: Duration = Duration::from_millis(100);
@@ -381,7 +381,7 @@ impl Keeper {
             ToKeeper::Enough => return,
             ToKeeper::Watch { .. } => {
                 self.watching.fetch_add(1, Ordering::SeqCst);
-                self.watch(client).await;
+                pass_on(&self.control, client).await;
                 self.watching.fetch_sub(1, Ordering::SeqCst);
                 return;
             }
@@ -396,23 +396,6 @@ impl Keeper {
             Err(_) => Found::busy(),
         };
         found.through(self.address.proxy)
-    }
-
-    async fn watch(&self, client: Server) {
-        let (mut from, mut to) = tokio::io::split(client);
-        let mut events = self.control.events();
-        let pass_on = async {
-            wire::send(&mut to, &FromKeeper::Started, &[]).await?;
-            while let Some(event) = events.next().await {
-                let event = FromKeeper::Event(serde_json::to_value(event)?);
-                wire::send(&mut to, &event, &[]).await?;
-            }
-            io::Result::Ok(())
-        };
-        tokio::select! {
-            _ = pass_on => {}
-            _ = wire::receive::<ToKeeper>(&mut from) => {}
-        }
     }
 
     /// Does not wait for its turn, so that inputs work meanwhile.
@@ -458,7 +441,7 @@ impl Keeper {
                 0
             }
             Err(why) => {
-                let answer = FromKeeper::Done(Answer::refused(request, why));
+                let answer = FromKeeper::Done(Box::new(Answer::refused(request, why)));
                 let _ = wire::send(&mut to, &answer, &[]).await;
                 return;
             }
@@ -488,7 +471,8 @@ impl Keeper {
                     }
                     answer = &mut working => {
                         // Otherwise the next take or the end of this process tells.
-                        if is_marked && matches!(answer.outcome, Ending::Sent | Ending::NotSent) {
+                        let is_known = matches!(answer.outcome, Ending::Sent | Ending::NotSent);
+                        if is_marked && (is_known || desk::stop(&self.control).await) {
                             handover::unmark_held(dir, self.holder);
                         }
                         return Some((answer, to));
@@ -502,10 +486,27 @@ impl Keeper {
             _ = wire::receive::<ToKeeper>(&mut from) => None,
         };
         if let Some((mut answer, mut to)) = finished {
-            let text = answer.text.take().map(String::into_bytes);
-            let attachment = answer.png.take().or(text).unwrap_or_default();
-            let _ = wire::send(&mut to, &FromKeeper::Done(answer), &attachment).await;
+            let attachment = answer.attachment();
+            let _ = wire::send(&mut to, &FromKeeper::Done(Box::new(answer)), &attachment).await;
         }
+    }
+}
+
+/// Tells a client about every input, until it leaves.
+pub(crate) async fn pass_on(control: &Control, client: Server) {
+    let (mut from, mut to) = tokio::io::split(client);
+    let mut events = control.events();
+    let telling = async {
+        wire::send(&mut to, &FromKeeper::Started, &[]).await?;
+        while let Some(event) = events.next().await {
+            let event = FromKeeper::Event(serde_json::to_value(event)?);
+            wire::send(&mut to, &event, &[]).await?;
+        }
+        io::Result::Ok(())
+    };
+    tokio::select! {
+        _ = telling => {}
+        _ = wire::receive::<ToKeeper>(&mut from) => {}
     }
 }
 
@@ -573,6 +574,7 @@ pub async fn watch(
                     Ok((FromKeeper::Started, _)) => started = true,
                     Ok((FromKeeper::Event(event), _)) => each(&event)?,
                     Ok((FromKeeper::OtherIphone, _)) => return Err(other_iphone()),
+                    Ok((FromKeeper::Refused(why), _)) => return Err(Error::Invalid(why)),
                     _ if started => return Ok(()),
                     _ => break,
                 }
@@ -624,6 +626,7 @@ pub async fn net(
             Ok((FromKeeper::Net(None), result)) => return Ok(Ok(result)),
             Ok((FromKeeper::Net(Some(why)), _)) => return Ok(Err(why)),
             Ok((FromKeeper::OtherIphone, _)) => return Err(other_iphone()),
+            Ok((FromKeeper::Refused(why), _)) => return Err(Error::Invalid(why)),
             // It is from another version or was about to end.
             Ok(_) => {}
             Err(_) if !started.load(Ordering::Relaxed) => {}
@@ -674,11 +677,10 @@ async fn converse(
                 } else if !attachment.is_empty() {
                     answer.png = Some(attachment);
                 }
-                return Ok(Some(answer));
+                return Ok(Some(*answer));
             }
-            Ok((FromKeeper::OtherIphone, _)) => {
-                return Err(other_iphone());
-            }
+            Ok((FromKeeper::OtherIphone, _)) => return Err(other_iphone()),
+            Ok((FromKeeper::Refused(why), _)) => return Err(Error::Invalid(why)),
             Ok(_) => return Ok(None),
             Err(_) if !started => return Ok(None),
             Err(_) => {
@@ -730,6 +732,7 @@ pub async fn check(dir: &Path, address: &Address) -> Result<Option<Found>> {
     match timeout(DESCRIBING, asked).await {
         Ok(Ok((FromKeeper::Described(found), _))) => Ok(Some(found)),
         Ok(Ok((FromKeeper::OtherIphone, _))) => Err(other_iphone()),
+        Ok(Ok((FromKeeper::Refused(why), _))) => Err(Error::Invalid(why)),
         Err(_) => Ok(Some(Found::busy())),
         _ => {
             stop(dir).await?;
@@ -738,18 +741,40 @@ pub async fn check(dir: &Path, address: &Address) -> Result<Option<Found>> {
     }
 }
 
+/// What became of the process that keeps the connection.
+pub enum Stopped {
+    /// There was none.
+    None,
+    Ended,
+    /// It is the server, which only ends where it runs. Says so.
+    Refused(String),
+}
+
 /// Ends the background process and waits until it let go of the iPhone. False
 /// when there was none.
 pub async fn stop(dir: &Path) -> Result<bool> {
+    match stop_unless_served(dir).await? {
+        Stopped::None => Ok(false),
+        Stopped::Ended => Ok(true),
+        Stopped::Refused(why) => Err(Error::Invalid(why)),
+    }
+}
+
+pub async fn stop_unless_served(dir: &Path) -> Result<Stopped> {
     let Ok(mut keeper) = wire::connect(dir).await else {
-        return Ok(false);
+        return Ok(Stopped::None);
     };
     // It may be ending already, and then the lock tells.
-    let _ = wire::send(&mut keeper, &ToKeeper::Stop, &[]).await;
+    if wire::send(&mut keeper, &ToKeeper::Stop, &[]).await.is_ok()
+        && let Ok(Ok((FromKeeper::Refused(why), _))) =
+            timeout(HEARING, wire::receive(&mut keeper)).await
+    {
+        return Ok(Stopped::Refused(why));
+    }
     let until = Instant::now() + STOPPING;
     while Instant::now() < until {
         match claim(dir) {
-            Ok(Some(_)) => return Ok(true),
+            Ok(Some(_)) => return Ok(Stopped::Ended),
             Ok(None) => sleep(POLL).await,
             Err(e) => return Err(Error::Invalid(format!("cannot look for ohand: {e}"))),
         }

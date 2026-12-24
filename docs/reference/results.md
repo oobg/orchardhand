@@ -1,7 +1,8 @@
 # Results and reasons
 
-These are the results of the [Rust module](../guides/open-connection.md). The commands of `ohand` only have
-[exit codes](commands.md#exit-codes).
+These are the results of the [Rust module](../guides/open-connection.md). The commands of `ohand` have
+[results](../cli.md#results), reasons and [exit codes](commands.md#exit-codes) of their own. `ohand help results` lists
+them all.
 
 ## Outcomes
 
@@ -75,6 +76,9 @@ reopening an app has to wait.
 | `MayBeCovered` | The screen does not say whether Control Center covers the app. Capture it, look, and name that capture |
 | `CoveredBySystem` | Control Center or something else of the system covers the app |
 | `Landscape` | Landscape screens are not supported |
+| `OrientationUnknown` | The iPhone did not say which way its screen is turned, so a place that was read is not tapped |
+| `Incomplete` | The iPhone did not send everything that is on its screen, so nothing of it is tapped |
+| `NotPicked` | No element of the screen that was read could be chosen. The text says why |
 
 ### Finding an element
 
@@ -84,7 +88,7 @@ reopening an app has to wait.
 | `NotFound` | Nothing matches. It lists what is on screen |
 | `Ambiguous` | Several match. It lists them |
 | `OldMark` | The mark is from an earlier reading |
-| `Moved`, `Covered`, `Disabled`, `OffScreen` | The element cannot be tapped now |
+| `Moved`, `Covered`, `Disabled`, `OffScreen` | The element cannot be tapped now. For a screen that was read as text, `Covered` also means that another element is in the same place, whichever is on top |
 | `StillThere` | The element did not go away |
 
 ### Touch and text

@@ -12,7 +12,7 @@
 
 use std::{
     collections::{BTreeMap, HashMap, VecDeque},
-    fs, io,
+    io,
     net::Ipv4Addr,
     sync::{
         Arc, Mutex, PoisonError,
@@ -110,8 +110,7 @@ struct Door {
 }
 
 fn read_door(store: &Store) -> io::Result<Door> {
-    let data = fs::read(store.dir().join(FILE))?;
-    Ok(serde_json::from_slice(&data)?)
+    Ok(serde_json::from_slice(&store.whole(FILE)?)?)
 }
 
 fn change_door<T>(store: &Store, change: impl FnOnce(&mut Door) -> T) -> io::Result<T> {
@@ -495,12 +494,8 @@ impl Opened {
 impl Page {
     /// Whether the page with this token may go on. False when nobody can tell.
     fn is_open(&self, Token(token): &Token) -> bool {
-        let door = self
-            .store
-            .lock(false)
-            .ok()
-            .and_then(|_lock| read_door(&self.store).ok());
-        let (Some(door), now) = (door, self.store.now()) else {
+        let door = read_door(&self.store);
+        let (Ok(door), now) = (door, self.store.now()) else {
             return false;
         };
         let tokens = self.tokens.lock().unwrap_or_else(PoisonError::into_inner);
@@ -528,16 +523,17 @@ impl Page {
         let live = self.desk.live();
         live.want_names();
         let events = live.events();
+        // Read once, so that the two below never contradict each other.
+        let released = state
+            .as_ref()
+            .and_then(|s| handover::released(&self.store, s.takes()));
         Now {
             control: state
                 .as_ref()
                 .map(|s| if s.is_taken() { "owner" } else { "agent" }),
-            held: state
-                .as_ref()
-                .is_some_and(|s| handover::is_in_doubt(&self.store, s.takes())),
-            released: state
-                .filter(|s| s.is_taken())
-                .and_then(|s| handover::released(&self.store, s.takes())),
+            // Also once the owner has returned control.
+            held: released == Some(false) && handover::may_be_held(self.store.dir()),
+            released: released.filter(|_| state.is_some_and(|s| s.is_taken())),
             working: live.working(),
             waiting: self.desk.waiting(),
             connected: live.is_connected(),

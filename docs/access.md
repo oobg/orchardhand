@@ -3,7 +3,8 @@
 Every agent needs your approval before it can use `ohand serve`. There is no option to turn this off.
 
 > **Do not run an agent as the same user on the computer that runs `ohand serve`.** It could run the commands below
-> and approve itself. Use another computer or another user account.
+> and approve itself. While the server runs, any program of the same user can also use the iPhone without approval,
+> because its commands look like yours. Use another computer or another user account.
 
 ## Connect an agent
 
@@ -24,12 +25,12 @@ Over plain HTTP, `ohand` cannot tell whether a browser really shows a page, so h
 
 | Permission | Allows |
 | --- | --- |
-| See the screen (`iphone.read`) | status, screenshot, reading the screen as text, waiting for `app.changed` |
+| See the screen (`iphone.read`) | status, screenshot, reading the screen as text, short names, waiting for `app.changed` |
 | Control (`iphone.control`) | tap, scroll, type, open apps |
 
 Every connected agent may [wait](reference/events.md#wait-and-hooks) until control changes hands or the connection is lost.
 
-Tapping, scrolling and typing need a screenshot first, so an agent with only the control permission can only open apps.
+Tapping, scrolling and typing need a screenshot first, and a tap by name needs both permissions. So an agent with only the control permission can only open apps.
 
 `ohand approve <number> --only see` or `--only control` gives only one of them. To change permissions, disconnect the
 agent and connect it again. Renewing a token always returns all the permissions you approved, even if the app asks for
@@ -52,7 +53,7 @@ ohand protected list
 ohand protected add com.example.bank
 ohand protected remove com.example.bank
 ohand hook add control.taken -- <program>  # run a program when it happens
-ohand activity                       # what agents did
+ohand activity                       # what agents did, and commands while the server runs
 ```
 
 `take` and `disconnect` also stop a running action within about 0.1 seconds. The agent gets `not_sent` if nothing had

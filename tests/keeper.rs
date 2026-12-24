@@ -158,7 +158,16 @@ async fn it_ends_when_nobody_uses_it_and_only_one_can_run() {
         .unwrap()
         .unwrap();
     assert_eq!(phone.at().connections, 1);
-    assert!(keeper::claim(&folder.0).unwrap().is_some());
+    // A program that another test starts has our open files for a moment, and with them
+    // the lock.
+    let free = async {
+        while keeper::claim(&folder.0).unwrap().is_none() {
+            sleep(Duration::from_millis(5)).await;
+        }
+    };
+    timeout(Duration::from_secs(5), free)
+        .await
+        .expect("it still has the lock");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1167,4 +1176,18 @@ async fn events_show_who_has_control_while_the_server_has_the_iphone() {
     events.wait().unwrap();
     let event: serde_json::Value = serde_json::from_str(&line).unwrap();
     assert!(event["type"].as_str().unwrap().starts_with("control."));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn steps_that_end_in_the_middle_leave_no_doubt() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let _keeping = keep(&folder, &phone, LONG).await;
+    phone.at().front = Front::Home;
+    // There is no app to go back to.
+    let steps = folder.0.join("steps");
+    std::fs::write(&steps, "home\nback\n").unwrap();
+    let out = run(&folder, &["run", steps.to_str().unwrap(), "--json"]).await;
+    let answer: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(answer["outcome"], "partial", "{answer}");
+    assert!(!handover::may_be_held(&folder.0));
 }
