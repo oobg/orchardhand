@@ -16,12 +16,16 @@ base64 = "0.22"
 clap = { version = "4", features = ["derive", "env"] }
 dirs = "6"
 plist = "1.8"
+regex = { version = "1", default-features = false, features = ["std", "perf", "unicode"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-native-roots"] }
 serde_json = "1"
 sha2 = "0.10"
 thiserror = "2"
-tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "time"] }
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }
 
 # Pinned past v0.1.68 for tunnel fixes that are not in a release yet.
 [dependencies.idevice]

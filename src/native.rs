@@ -40,8 +40,8 @@ const POWER: (u64, u64) = (0x0C, 0x30);
 const CLIPBOARD: &str = "general";
 
 pub struct Native {
-    adapter: AdapterHandle,
-    rsd: RsdHandshake,
+    pub(crate) adapter: AdapterHandle,
+    pub(crate) rsd: RsdHandshake,
     rsd_port: u16,
 }
 
@@ -290,7 +290,7 @@ impl Phone for Native {
     }
 
     async fn tap(&mut self, at: Point) -> Result<()> {
-        let mut stream = media::start(&mut self.adapter, &mut self.rsd).await?;
+        let mut stream = media::start(&mut self.adapter, &self.rsd).await?;
         stream.wait_until_live().await;
         let sent = async {
             UniversalHidServiceClient::connect_rsd(&mut self.adapter, &mut self.rsd)
@@ -343,7 +343,7 @@ enum Press {
 impl Native {
     /// Hold everything down together, then let go in reverse order.
     async fn press(&mut self, presses: &[Press], hold: Duration) -> Result<()> {
-        let mut stream = media::start(&mut self.adapter, &mut self.rsd).await?;
+        let mut stream = media::start(&mut self.adapter, &self.rsd).await?;
         stream.wait_until_live().await;
         let sent = async {
             let mut hid = IndigoHidClient::connect_rsd(&mut self.adapter, &mut self.rsd).await?;
