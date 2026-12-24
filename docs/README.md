@@ -13,6 +13,7 @@ New here? Read the pages under Start in order.
 1. [Keep one connection open](guides/open-connection.md) with the Rust module
 2. [Send several steps at once](guides/batches.md)
 3. [Use a runner](guides/runner.md) to read the screen as text
+4. [MCP server and install scripts](serve.md) (Korean, partly English), for AI agents
 
 ## Reference
 
@@ -34,8 +35,9 @@ Records of what we saw and measured:
 1. [Observations on a real iPhone](observations.md)
 2. [Feasibility](feasibility.md) (Korean): what was tested, what was only read about, and what is unknown
 3. [Control module: sources and measurements](spec/sources-control.md) (Korean)
-4. [Without the developer image](without-ddi.md): what still works, and how the image is restored
-5. [Access and authentication](security.md) (Korean): how the runner was restricted and tested
+4. [MCP server: sources](spec/sources-server.md) (Korean)
+5. [Without the developer image](without-ddi.md): what still works, and how the image is restored
+6. [Access and authentication](security.md) (Korean): how the runner was restricted and tested
 
 Specifications. **They describe goals, not what `ohand` does today:**
 
@@ -55,7 +57,7 @@ Research and rules:
 | Planned | Issue |
 | --- | --- |
 | More commands, over one connection that stays open | [#12](https://github.com/oobg/orchardhand/issues/12) |
-| MCP server for agents, with login and approval | [#18](https://github.com/oobg/orchardhand/issues/18), [#19](https://github.com/oobg/orchardhand/issues/19) |
+| Login, approval, batches and code mode for the MCP server | [#18](https://github.com/oobg/orchardhand/issues/18), [#19](https://github.com/oobg/orchardhand/issues/19) |
 | Take control back from an agent | [#26](https://github.com/oobg/orchardhand/issues/26) |
 | Watch the iPhone in a browser | [#27](https://github.com/oobg/orchardhand/issues/27) |
 | Aliases and presets | [#35](https://github.com/oobg/orchardhand/issues/35) |

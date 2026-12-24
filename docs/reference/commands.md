@@ -30,9 +30,20 @@ They work before or after the command. Without any, `ohand` uses the iPhone on t
 | `lock` | Turns the screen off. Only you can unlock it | Real iPhone | Not supported |
 | `pair <FILE>` | Makes a pairing file over the cable. Refuses an existing file | Real iPhone | |
 | `start <BUNDLE_ID>` | Starts an installed runner and stays connected until Ctrl-C | | Not tried |
+| `serve` | Runs the [MCP server](../serve.md) (Korean) for agents until Ctrl-C | Pretend iPhone | Not tried |
 
 `start` has two more options: `--bind <IP>`, the iPhone address on which the runner listens (default `127.0.0.1`), and
 `--port <PORT>` (default `8100`).
+
+`serve` listens only on this computer's Tailscale address and has no login. Its options:
+
+| Option | Meaning |
+| --- | --- |
+| `--port <PORT>` | Default `7717`, and at least `1024` |
+| `--address <IP>` | Which of this computer's Tailscale addresses to use, if not the first |
+| `--allow-host <NAME>` | Another name that agents use for this computer, like its MagicDNS name. Can be repeated |
+| `--fake` | Uses a pretend iPhone. Not together with `--runner` or `--host` |
+| `--insecure-http` | Needed for a real iPhone. An agent cannot tell then whether it talks to `ohand` or to another program on that address |
 
 Without a runner, every command except `pair`, even `status`, mounts the developer disk image when it is missing.
 
@@ -46,4 +57,5 @@ On macOS and Linux, only your user can read a new PNG or pairing file. On Window
 | 1 | It failed. The reason is on standard error, after `error:` |
 | 2 | Wrong arguments |
 
-The three results `sent`, `not sent` and `unknown` belong to the [Rust module](results.md), not to these commands yet.
+The three results `sent`, `not sent` and `unknown` belong to the [Rust module](results.md) and the MCP server. The commands
+only print a message.

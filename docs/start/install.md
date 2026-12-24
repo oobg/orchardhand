@@ -21,7 +21,20 @@ cargo build --release
 ./target/release/ohand --help
 ```
 
-On Windows the program is `target\release\ohand.exe`. Put it in a folder on your `PATH` to call it as `ohand`, as the
-other pages do.
+On Windows the program is `target\release\ohand.exe`.
+
+## Install
+
+```sh
+scripts/install.sh               # macOS and Linux
+scripts\install.ps1              # Windows
+```
+
+This builds `ohand` and puts it in `~/.local/bin`, or `%LOCALAPPDATA%\Programs\orchardhand` on Windows. It needs no
+administrator rights and does not change your `PATH`. Add that folder to your `PATH` to call it as `ohand`, as the other
+pages do.
+
+`--uninstall` (`-Uninstall`) removes it. Your pairing file stays. `--autostart` (`-Autostart`) also starts the MCP server
+when you log in. Read [the server page](../serve.md) (Korean) before you use that.
 
 Next: [connect an iPhone](connect.md).

@@ -1,0 +1,64 @@
+#!/bin/bash
+# Runs the real `ohand serve` on a stand-in Tailscale interface, and tries to
+# reach it from a separate "LAN computer". Changes this computer's network with
+# sudo, so it is meant for CI.
+set -euo pipefail
+ohand=$1
+ip=100.101.102.103 port=17717
+url="http://$ip:$port/mcp"
+log=$(mktemp)
+fail() { echo "FAILED: $*" >&2; cat "$log" >&2; exit 1; }
+[ ! -e /sys/class/net/tailscale0 ] || fail "this computer has a real Tailscale"
+
+cleanup() {
+  [ -z "${server:-}" ] || kill "$server" 2>/dev/null || true
+  sudo ip netns del lan 2>/dev/null || true
+  sudo ip link del tailscale0 2>/dev/null || true
+  rm -f "$log"
+}
+trap cleanup EXIT
+sudo ip link add tailscale0 type dummy
+sudo ip addr add "$ip/32" dev tailscale0
+sudo ip link set tailscale0 up
+# The LAN computer knows that this one also has the Tailscale address.
+sudo ip netns add lan
+sudo ip link add lan0 type veth peer name eth0 netns lan
+sudo ip addr add 10.77.0.1/24 dev lan0
+sudo ip link set lan0 up
+sudo ip netns exec lan ip addr add 10.77.0.2/24 dev eth0
+sudo ip netns exec lan ip link set eth0 up
+sudo ip netns exec lan ip route add "$ip/32" via 10.77.0.1
+
+"$ohand" serve --fake --port "$port" > "$log" 2>&1 &
+server=$!
+for _ in $(seq 50); do grep -q Serving "$log" && break; sleep 0.1; done
+
+call() {
+  curl -s -m 5 "$url" -H 'Accept: application/json, text/event-stream' \
+    -H 'Content-Type: application/json' \
+    -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"iphone_tap","arguments":{"x":0.5,"y":0.5}}}' "$@"
+}
+code() { call -o /dev/null -w '%{http_code}' "$@" || true; }
+
+call | grep -q '"outcome":"sent"' || fail "a tailnet request did not work"
+[ "$(code -H 'Host: evil.example')" = 403 ] || fail "accepted a wrong Host"
+[ "$(code -H 'Origin: http://evil.example')" = 403 ] || fail "accepted a wrong Origin"
+for other in 127.0.0.1 10.77.0.1; do
+  if curl -s -m 5 -o /dev/null "http://$other:$port/mcp"; then fail "answers on $other"; fi
+done
+
+# 52: connected, but the server hung up without an answer. Any other error could
+# mean that this test never reached the server.
+result=0
+sudo ip netns exec lan curl -s -m 5 -o /dev/null "$url" || result=$?
+[ "$result" = 52 ] || [ "$result" = 56 ] || fail "a LAN computer got result $result"
+grep -q 'outside the tailnet' "$log" || fail "the refusal is not in the log"
+
+# Losing the address ends the server.
+sudo ip link del tailscale0
+for _ in $(seq 45); do kill -0 "$server" 2>/dev/null || break; sleep 1; done
+if kill -0 "$server" 2>/dev/null; then fail "still running without Tailscale"; fi
+if wait "$server"; then fail "ended as if nothing was wrong"; fi
+server=
+grep -q 'lost its Tailscale address' "$log" || fail "did not say why it stopped"
+echo "ok: tailnet only"
