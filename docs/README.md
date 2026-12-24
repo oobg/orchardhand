@@ -51,6 +51,7 @@ Specifications. **They describe goals, not what `ohand` does today:**
 1. [Device control](spec/device-control.md) and [its sources](spec/sources.md)
 2. [Screen reading protocol](spec/screen-reading-protocol.md)
 3. [Screen tree format](spec/screen-tree-format.md) and its [JSON Schema](spec/screen-tree.schema.json)
+4. [Web Inspector protocol](spec/web-inspector-protocol.md): reading Safari's network activity
 
 Research and rules:
 
