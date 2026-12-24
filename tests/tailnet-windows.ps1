@@ -123,9 +123,30 @@ try {
     $server = Start-Ohand
     Start-Sleep 2
     if ($server.HasExited) { throw "the server did not start: $(Get-Content $err)" }
+    & 'C:\Program Files\Git\bin\bash.exe' tests/invited.sh ($Ohand -replace '\\', '/') $url
+    if ($LASTEXITCODE -ne 0) { throw 'an invited agent could not connect' }
     $token = & 'C:\Program Files\Git\bin\bash.exe' tests/connect.sh ($Ohand -replace '\\', '/') $url
     if ($LASTEXITCODE -ne 0 -or -not $token) { throw 'could not connect' }
-    # connect.sh checked the certificate. This cannot be told to trust just one.
+    # PowerShell itself, or rather .NET.
+    $file = Join-Path ([IO.Path]::GetTempPath()) "ohand-ca-$([Guid]::NewGuid()).pem"
+    & $Ohand certificate save $file
+    $trust = [Security.Cryptography.X509Certificates.X509ChainPolicy]::new()
+    $trust.TrustMode = 'CustomRootTrust'
+    $null = $trust.CustomTrustStore.Add([Security.Cryptography.X509Certificates.X509Certificate2]::new($file))
+    $trust.RevocationMode = 'NoCheck' # the certificate names no list of revoked ones
+    Remove-Item $file
+    foreach ($policy in $trust, $null) {
+        $handler = [Net.Http.SocketsHttpHandler]::new()
+        $handler.UseProxy = $false
+        if ($policy) { $handler.SslOptions.CertificateChainPolicy = $policy }
+        $client = [Net.Http.HttpClient]::new($handler)
+        $answer = try { [int] $client.GetAsync($url).GetAwaiter().GetResult().StatusCode } catch { "$($_.Exception.GetBaseException())" }
+        $client.Dispose()
+        if ($policy -and $answer -ne 401) { throw "PowerShell got $answer" }
+        if (-not $policy -and $answer -notmatch 'certificate') { throw "PowerShell without the certificate got $answer" }
+    }
+    Write-Output "ok: PowerShell $($PSVersionTable.PSVersion)"
+    # connect.sh checked the certificate. Invoke-WebRequest cannot be told to trust just one.
     function Call([hashtable] $Extra = @{}) {
         $body = '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"iphone_open_app","arguments":{"app":"com.example.app"}}}'
         $headers = @{ Authorization = "Bearer $token"; Accept = 'application/json, text/event-stream' } + $Extra

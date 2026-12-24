@@ -261,9 +261,9 @@ The agent uses it for this address only, and never turns the check off:
 
 | Program | How |
 | --- | --- |
-| curl | `--cacert ohand-ca.pem`, never `-k` |
+| curl | `--cacert ohand-ca.pem`, never `-k`. On Windows also `--ssl-revoke-best-effort`, because the certificate names no list of revoked ones |
 | Python | `ssl.create_default_context(cafile="ohand-ca.pem")` |
-| Node.js | `NODE_EXTRA_CA_CERTS=ohand-ca.pem`. That process then accepts it for every address. Not tried |
+| Node.js | `NODE_EXTRA_CA_CERTS=ohand-ca.pem`. That process then accepts it for every address |
 
 Do not add it to the certificates that a whole computer trusts. Whoever has the key could then pose as any website there.
 

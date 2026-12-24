@@ -3450,6 +3450,8 @@ async fn an_agent_that_may_not_see_only_hears_who_has_control() {
         ("control.returned", "already"),
         ("control.taken", "timed_out"),
         ("control.lost", "timed_out"),
+        // Only hooks are told.
+        ("invitation.used", "unknown"),
     ] {
         let told = result(wait(event.into())).await;
         assert_eq!(told["structuredContent"]["outcome"], outcome, "{event}");

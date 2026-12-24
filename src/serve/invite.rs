@@ -110,7 +110,11 @@ fn text(
 ) -> String {
     let address = &addresses[0];
     let site = address.strip_suffix(super::PATH).unwrap_or(address);
-    let trust = certificate.map_or("", |_| " --cacert ohand-ca.pem");
+    // The curl of Windows wants a list of revoked certificates, and there is none.
+    let trust = certificate.map_or(
+        "",
+        |_| " --cacert ohand-ca.pem $(curl -V | grep -q Schannel && echo --ssl-revoke-best-effort)",
+    );
     let mut text = format!(
         "You may use my iPhone through ohand, an MCP server (Streamable HTTP).\n\n\
          Address: {address}\n\
@@ -128,8 +132,8 @@ fn text(
             "\n{}. Save the certificate at the end of this message as ohand-ca.pem. Use it for this \
              address and nothing else. Do not add it to the certificates that your computer trusts, \
              and never turn the check of certificates off, such as with curl -k. If the check \
-             fails, stop and tell me. curl takes the file with --cacert, and Python with \
-             ssl.create_default_context(cafile=\"ohand-ca.pem\").\n",
+             fails, stop and tell me. curl takes the file with --cacert (the one of Windows \
+             also needs --ssl-revoke-best-effort), and Python with ssl.create_default_context(cafile=\"ohand-ca.pem\").\n",
             next()
         );
     }
