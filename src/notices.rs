@@ -7,7 +7,10 @@
 
 use std::{
     path::Path,
-    sync::{Arc, Mutex, PoisonError},
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -26,8 +29,8 @@ use crate::cli::rules::Rules;
 /// How often to look who has control. Apart from the look that stops an input, so
 /// that nothing here can delay that.
 const LOOK: Duration = Duration::from_millis(200);
-/// How often whoever waits looks for itself. A change just before the first look of
-/// [`Feed::follow`] would never be told.
+/// How often whoever waits looks for itself, and then how long the notice may still take.
+/// A change just before the first look of [`Feed::follow`] would never be told.
 const LOOK_AGAIN: Duration = Duration::from_secs(1);
 /// How many notices wait for a slow listener.
 const KEPT: usize = 64;
@@ -113,12 +116,27 @@ pub struct Notice {
     pub at: String,
     #[serde(rename = "type")]
     pub kind: Kind,
+    /// How often the owner had taken control when it was noticed.
+    #[serde(skip)]
+    takes: Option<u64>,
+}
+
+impl Notice {
+    /// Whether it was so before somebody who then saw this many takes. The notice of a
+    /// short take can come late.
+    fn is_older_than(&self, seen: u64) -> bool {
+        self.takes.is_some_and(|takes| match self.kind {
+            Kind::Taken => takes <= seen,
+            _ => takes < seen,
+        })
+    }
 }
 
 /// How waiting ended.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Waited {
-    Came(Notice),
+    /// Without the notice when nobody told, and only a look shows that it is so now.
+    Came(Option<Notice>),
     /// It was so before anyone waited.
     Already,
     /// It did not come while this could tell.
@@ -154,7 +172,7 @@ pub struct Told {
 impl From<Waited> for Told {
     fn from(waited: Waited) -> Self {
         let (outcome, event, reason) = match waited {
-            Waited::Came(notice) => (Outcome::Came, Some(notice), None),
+            Waited::Came(notice) => (Outcome::Came, notice, None),
             Waited::Already => (Outcome::Already, None, None),
             Waited::TimedOut => (Outcome::TimedOut, None, None),
             Waited::Unknown(why) => (Outcome::Unknown, None, Some(why)),
@@ -218,6 +236,10 @@ impl Feed {
 
     /// Never waits for a listener.
     pub fn tell(&self, kind: Kind) {
+        self.tell_after(kind, None);
+    }
+
+    fn tell_after(&self, kind: Kind, takes: Option<u64>) {
         // Held while sending, so that they come out in the order of their numbers.
         let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
         *last += 1;
@@ -229,6 +251,7 @@ impl Feed {
                 .format(&Rfc3339)
                 .unwrap_or_default(),
             kind,
+            takes,
         });
     }
 
@@ -244,7 +267,7 @@ impl Feed {
             if let Some(before) = before {
                 changes(before, now)
                     .iter()
-                    .for_each(|kind| self.tell(*kind));
+                    .for_each(|kind| self.tell_after(*kind, Some(now.0)));
             }
             before = Some(now);
         }
@@ -278,10 +301,14 @@ impl Feed {
             Err(unknown) => return unknown,
             Ok(before) => before,
         };
+        // Known from its own look. Nothing that comes later can change that.
+        let is_seen = AtomicBool::new(false);
+        let is_old = |notice: &Notice| before.is_some_and(|(_, takes)| notice.is_older_than(takes));
         let come = async {
             loop {
                 match notices.recv().await {
-                    Ok(notice) if notice.kind == kind => return Waited::Came(notice),
+                    Ok(notice) if is_old(&notice) => {}
+                    Ok(notice) if notice.kind == kind => return Waited::Came(Some(notice)),
                     Ok(_) => {}
                     Err(RecvError::Lagged(_)) => return Waited::Unknown(MISSED),
                     Err(RecvError::Closed) => return Waited::Unknown(STOPPING),
@@ -292,20 +319,30 @@ impl Feed {
             loop {
                 sleep(LOOK_AGAIN).await;
                 if let Ok(Some((true, _))) = self.is_so(kind) {
-                    return Waited::Already;
+                    is_seen.store(true, Ordering::Relaxed);
+                    // On a busy computer this look can be before the one that tells.
+                    sleep(LOOK_AGAIN).await;
+                    return Waited::Came(None);
                 }
             }
         };
-        tokio::select! {
+        let waited = tokio::select! {
+            biased;
             () = self.stop.cancelled() => Waited::Unknown(STOPPING),
-            already = is_so => already,
             come = timeout(at_most, come) => come.unwrap_or_else(|_| match self.is_so(kind) {
                 // It came at the last moment.
-                Ok(Some((true, _))) => Waited::Already,
+                Ok(Some((true, _))) => Waited::Came(None),
                 Err(unknown) => unknown,
                 Ok(now) if now != before => Waited::Unknown(TOO_QUICK),
                 Ok(_) => Waited::TimedOut,
             }),
+            came = is_so => came,
+        };
+        match waited {
+            Waited::Unknown(_) | Waited::TimedOut if is_seen.load(Ordering::Relaxed) => {
+                Waited::Came(None)
+            }
+            waited => waited,
         }
     }
 }
@@ -369,7 +406,7 @@ mod tests {
             sleep(SHORT).await;
             store.update(|s| s.take()).unwrap();
         });
-        let Waited::Came(notice) = taken else {
+        let Waited::Came(Some(notice)) = taken else {
             panic!("{taken:?}")
         };
         assert_eq!((notice.kind, notice.seq), (Kind::Taken, 1));
@@ -398,7 +435,7 @@ mod tests {
         assert_eq!(feed.wait(Kind::Returned, SHORT).await, Waited::TimedOut);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn notices_a_change_that_nobody_told() {
         let store = temporary();
         let feed = feed(&store);
@@ -406,7 +443,96 @@ mod tests {
             sleep(SHORT).await;
             store.update(|s| s.take()).unwrap();
         });
-        assert_eq!(taken, Waited::Already);
+        assert_eq!(taken, Waited::Came(None));
+        // Also when the time is up before anyone looks again.
+        store.update(|s| s.give()).unwrap();
+        let (taken, ()) = tokio::join!(feed.wait(Kind::Taken, 4 * SHORT), async {
+            sleep(SHORT).await;
+            store.update(|s| s.take()).unwrap();
+        });
+        assert_eq!(taken, Waited::Came(None));
+    }
+
+    /// As on a computer that is so busy that the look of whoever waits is the first.
+    #[tokio::test(start_paused = true)]
+    async fn a_change_while_waiting_was_not_so_already() {
+        let store = temporary();
+        let feed = feed(&store);
+        let (taken, ()) = tokio::join!(feed.wait(Kind::Taken, LONG), async {
+            sleep(SHORT).await;
+            store.update(|s| s.take()).unwrap();
+            sleep(LOOK_AGAIN + 4 * SHORT).await;
+            feed.tell(Kind::Taken);
+        });
+        let Waited::Came(Some(notice)) = taken else {
+            panic!("{taken:?}")
+        };
+        assert_eq!((notice.kind, notice.seq), (Kind::Taken, 1));
+    }
+
+    /// It ends before anyone told, or control goes back meanwhile.
+    #[tokio::test(start_paused = true)]
+    async fn what_was_seen_is_not_forgotten() {
+        for change in 0..4 {
+            let store = temporary();
+            let feed = feed(&store);
+            let at_most = LOOK_AGAIN + if change == 0 { 4 * SHORT } else { LONG };
+            let (taken, ()) = tokio::join!(feed.wait(Kind::Taken, at_most), async {
+                sleep(SHORT).await;
+                store.update(|s| s.take()).unwrap();
+                sleep(LOOK_AGAIN).await;
+                match change {
+                    0 => drop(store.update(|s| s.give()).unwrap()),
+                    1 => feed.stop.cancel(),
+                    2 => (0..=KEPT).for_each(|_| feed.tell(Kind::Returned)),
+                    _ => std::fs::write(store.dir().join("state.json"), "{").unwrap(),
+                }
+            });
+            assert_eq!(taken, Waited::Came(None), "{change}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_late_notice_of_an_earlier_change_does_not_count() {
+        let store = temporary();
+        let feed = feed(&store);
+        let _following =
+            tokio_util::task::AbortOnDropHandle::new(tokio::spawn(feed.clone().follow()));
+        let mut heard = feed.listen();
+        // The first look has to be before the change.
+        sleep(SHORT).await;
+        let short = |s: &mut crate::serve::state::State| {
+            s.take();
+            s.give();
+        };
+        store.update(short).unwrap();
+        assert_eq!(feed.wait(Kind::Taken, LONG).await, Waited::TimedOut);
+        assert_eq!(heard.recv().await.unwrap().kind, Kind::Taken);
+        // One that comes while it waits still does.
+        let (taken, ()) = tokio::join!(feed.wait(Kind::Taken, LONG), async {
+            sleep(SHORT).await;
+            store.update(short).unwrap();
+        });
+        assert!(matches!(taken, Waited::Came(Some(_))), "{taken:?}");
+    }
+
+    #[test]
+    fn a_notice_from_before_is_known_by_the_takes() {
+        for (kind, takes, seen, is_older) in [
+            (Kind::Taken, 2, 2, true),
+            (Kind::Taken, 3, 2, false),
+            (Kind::Returned, 1, 2, true),
+            (Kind::Returned, 2, 2, false),
+        ] {
+            let notice = Notice {
+                v: 1,
+                seq: 1,
+                at: String::new(),
+                kind,
+                takes: Some(takes),
+            };
+            assert_eq!(notice.is_older_than(seen), is_older, "{kind:?} {takes}");
+        }
     }
 
     #[tokio::test]

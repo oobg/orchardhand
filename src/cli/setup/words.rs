@@ -304,6 +304,12 @@ lines! {
     NobodyCameIn
         "The invitation is over, and nobody used it."
         "초대가 끝났고, 아무도 쓰지 않았습니다.";
+    GuessedOut
+        "The invitation is over, because a wrong code was entered on the iPhone five times."
+        "아이폰에서 틀린 숫자를 다섯 번 넣어 초대가 끝났습니다.";
+    ServerEnded
+        "`{ohand} serve` ended, so the invitation is over."
+        "`{ohand} serve` 명령이 끝나서 초대도 끝났습니다.";
     InviteStopped
         "Stopped. The invitation is worth nothing now."
         "멈췄습니다. 이 초대는 이제 쓸 수 없습니다.";

@@ -31,11 +31,11 @@ use sha2::{Digest, Sha256};
 use tokio::time::{Instant, sleep};
 
 use super::{
-    handover::{self, LetGo, Take},
+    handover::{self, Inviting, LetGo, Take},
     invite::{self, serving},
     login::Site,
     only,
-    state::{Rights, Step, Store, Welcome},
+    state::{Keys, Rights, Step, Store, Welcome},
 };
 use crate::{
     cli::{
@@ -284,7 +284,9 @@ async fn make(State(store): State<Store>, Extension(_): Extension<Site>, code: S
         return StatusCode::FORBIDDEN.into_response();
     };
     match write(&store, rights) {
-        Ok(text) => Json(json!({ "step": Step::Invited, "text": text })).into_response(),
+        Ok(Some(text)) => Json(json!({ "step": Step::Invited, "text": text })).into_response(),
+        // Someone else was first, or it is over.
+        Ok(None) => step(State(store), code).await,
         Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
     }
 }
@@ -304,8 +306,15 @@ pub(super) async fn end_in_time(store: &Store) {
     loop {
         sleep(Duration::from_secs(1)).await;
         let now = store.now();
-        if store.read().is_ok_and(|state| state.is_lapsed(now)) {
+        let Ok(state) = store.read() else { continue };
+        if state.is_lapsed(now) {
             let _ = store.update(|s| s.lapse(now));
+        } else if let Some(welcome) = state.welcomed().filter(|w| w.is_going_on()) {
+            // The owner may take control without the settings, which hold this.
+            let is_owners = state.takes() != welcome.take();
+            if is_owners || !handover::is_inviting(store) {
+                let _ = store.update(|s| s.end_welcome_of(welcome.take()));
+            }
         }
     }
 }
@@ -375,21 +384,13 @@ pub async fn let_in_until_stopped(store: &Store, invite: Invite) -> Result<bool>
 /// Ends it and returns control to the agents, however this command ends.
 struct Going<'a> {
     store: &'a Store,
-    take: Take,
+    inviting: Inviting,
 }
 
 impl Drop for Going<'_> {
     fn drop(&mut self) {
-        let end = self.store.update(|s| {
-            // Otherwise the owner took control meanwhile, which ended it as well.
-            if s.takes() == self.take.count {
-                s.end_welcome(Step::Over);
-                if self.take.is_new {
-                    s.give();
-                }
-            }
-        });
-        if end.is_err() {
+        let take = self.inviting.take.count;
+        if self.store.update(|s| s.end_welcome_of(take)).is_err() {
             complain!("warning: agents may still be kept out. `ohand give` lets them in again");
         }
     }
@@ -406,22 +407,17 @@ pub(super) async fn let_in_with(
     let has_others = !store.read()?.connections.is_empty();
     let going = Going {
         store,
-        take: handover::take(store)?,
+        inviting: handover::take_to_invite(store, invite.name.clone(), invite.rights)?,
     };
-    if !stopped(store, &going.take).await {
-        std::mem::forget(going);
+    let Inviting { take, keys, .. } = &going.inviting;
+    if !stopped(store, take).await {
+        store.update(|s| s.keep_from_welcome(take.count))?;
         return Err(Error::Invalid(
             "nobody was invited, because the agent that used the iPhone did not surely stop. You \
              have control now. Look at the iPhone, then run `ohand give` and try again"
                 .into(),
         ));
     }
-    let take = &going.take;
-    let whom = (invite.name, invite.rights);
-    let code = store.update(|s| s.welcome(store.now(), whom, (take.count, take.is_new)))?;
-    let code = code.ok_or_else(|| {
-        Error::Invalid("nobody was invited, because control of the iPhone changed hands".into())
-    })?;
     owner.say(&may(invite.rights).into());
     if has_others {
         owner.say(&Line::OthersWait.into());
@@ -429,12 +425,15 @@ pub(super) async fn let_in_with(
     let talk = Talk {
         store,
         owner,
-        code: &code,
+        take: take.count,
+        keys,
         page: serving.page,
         rights: invite.rights,
     };
     let invitation = talk.follow().await?;
-    if invitation.is_some() && !take.is_new {
+    // This returns control, unless it was the owner's before or is by now.
+    drop(going);
+    if store.read()?.is_taken() {
         owner.say(&Line::YouHaveControl.into());
     }
     Ok(invitation)
@@ -466,7 +465,9 @@ type Opening<'a> = Pin<Box<dyn Future<Output = Opened> + 'a>>;
 struct Talk<'a, O> {
     store: &'a Store,
     owner: &'a O,
-    code: &'a str,
+    /// Which invitation this is about.
+    take: u64,
+    keys: &'a Keys,
     /// The addresses of the page, the shortest one last.
     page: std::result::Result<Vec<String>, String>,
     rights: Rights,
@@ -475,7 +476,7 @@ struct Talk<'a, O> {
 impl<O: Owner> Talk<'_, O> {
     fn url(&self) -> Option<String> {
         let page = self.page.as_ref().ok()?;
-        Some(format!("{}/#{}", page.first()?, self.code))
+        Some(format!("{}/#{}", page.first()?, self.keys.link))
     }
 
     fn say(&self, line: Line) {
@@ -526,10 +527,15 @@ impl<O: Owner> Talk<'_, O> {
                 () = sleep(POLL) => None,
             };
             let state = self.store.read()?;
-            let Some(welcome) = state.welcomed() else {
+            // There may be a newer one, which another terminal began.
+            let Some(welcome) = state.welcomed().filter(|w| w.take() == self.take) else {
                 self.say(Line::NobodyCameIn);
                 return Ok(None);
             };
+            if welcome.is_going_on() && !handover::is_served(self.store) {
+                self.say(Line::ServerEnded);
+                return Ok(None);
+            }
             // Whether it is open only matters until the button is pressed.
             let is_open = welcome.is_open && welcome.step == Step::Waiting;
             let now = (welcome.step, is_open);
@@ -544,7 +550,10 @@ impl<O: Owner> Talk<'_, O> {
                         return Ok(Some(welcome.invitation.clone().unwrap_or_default()));
                     }
                     Step::Over => {
-                        self.say(Line::NobodyCameIn);
+                        self.say(match welcome.is_guessed_out() {
+                            true => Line::GuessedOut,
+                            false => Line::NobodyCameIn,
+                        });
                         return Ok(None);
                     }
                 }
@@ -610,7 +619,7 @@ impl<O: Owner> Talk<'_, O> {
         // Safari adds it by itself.
         let short = self.shortest().trim_start_matches("http://");
         self.owner.say(&Said::with(Line::ShortAddress, short));
-        let digits: Vec<String> = self.code.chars().map(String::from).collect();
+        let digits: Vec<String> = self.keys.code.chars().map(String::from).collect();
         let digits = digits.join(", ");
         self.owner.say(&Said::with(Line::PageDigits, digits));
     }

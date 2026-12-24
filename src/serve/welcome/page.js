@@ -1,8 +1,10 @@
 "use strict";
 const $ = (id) => document.getElementById(id);
-// Safari is asked by the owner to open this page, so the digits come with the
-// address. They are gone from it before anything else happens.
-let code = location.hash.slice(1).replace(/\D/g, "");
+// Safari is asked by the owner to open this page, so a key comes with the address. It
+// is gone from there before anything else happens. Digits only count when someone types
+// them, because any other page could open this one with wrong ones.
+let code = location.hash.slice(1);
+if (!/^[\w-]{22}$/.test(code)) code = "";
 history.replaceState(null, "", location.pathname);
 let text = "", step = "waiting", asking = false, pressed = false, copied = false, timer;
 
@@ -72,7 +74,7 @@ async function look() {
   later();
 }
 
-// A wrong code in the address is asked for again.
+// After a wrong key in the address, the digits are asked for.
 function refused() {
   if (step !== "waiting") return show("over", true);
   code = "";
