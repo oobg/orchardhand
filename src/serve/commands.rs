@@ -72,7 +72,7 @@ pub async fn serve(
                     clients.spawn(async move { door.answer(client).await });
                 }
                 Err(e) => {
-                    eprintln!("warning: a command could not reach the server: {e}");
+                    complain!("warning: a command could not reach the server: {e}");
                     sleep(AFTER_AN_ERROR).await;
                 }
             },
