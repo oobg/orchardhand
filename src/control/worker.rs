@@ -201,11 +201,10 @@ impl Watched {
 struct Known {
     id: String,
     front: Option<Front>,
-    /// `None` once it has to be read again before anything is chosen from it: after an
-    /// input, unless the caller saw all of it, and after one that may have arrived.
-    says: Option<Says>,
-    /// Nothing in it is withheld.
-    is_whole: bool,
+    /// Only what the caller got. `None` once nobody knows what an input did since, so
+    /// it has to be read again before anything is chosen from it.
+    shows: Option<Says>,
+    is_quick: bool,
 }
 
 /// A reading to tap on.
@@ -477,6 +476,8 @@ impl<C: Connect> Worker<C> {
             self.armed_at = Some(Instant::now());
             let mut result = call!(self, self.limits.open, arm(input));
             if result.is_ok() {
+                // What was held down may do something only now.
+                self.outdate_screens();
                 result = self.lift(event).await;
             }
             if result.is_err() {
@@ -818,9 +819,6 @@ impl<C: Connect> Worker<C> {
         self.told = None;
         self.input_at = Some(Instant::now());
         self.shot = None;
-        for known in self.screens.iter_mut().filter(|known| !known.is_whole) {
-            known.says = None;
-        }
         if let Some(batch) = &self.tracks.batch {
             // However it ends from here, it is not safe to repeat.
             batch.begin(None, None);
@@ -872,8 +870,12 @@ impl<C: Connect> Worker<C> {
     fn distrust(&mut self) {
         self.look_after = Some(self.readings);
         self.shot = None;
+        self.outdate_screens();
+    }
+
+    fn outdate_screens(&mut self) {
         for known in &mut self.screens {
-            known.says = None;
+            known.shows = None;
         }
     }
 
@@ -1854,23 +1856,25 @@ impl<C: Connect> Worker<C> {
                     Some(Front::Home) => Expect::Home,
                     _ => return Err(Reason::NoExpectedApp),
                 };
-                Some((of, kept.says.clone()))
+                Some((of, kept.shows.clone(), kept.is_quick))
             }
         };
+        let mut how = tap.how;
+        if let Some((_, _, is_quick)) = seen {
+            // With identifiers, less is withheld.
+            how.quick &= is_quick;
+        }
         let mut expect = tap.expect;
-        let mut shown = self.read_to_tap(&tap.how, &mut expect).await?;
+        let mut shown = self.read_to_tap(&how, &mut expect).await?;
         let expect = expect.ok_or(Reason::NoExpectedApp)?;
-        let says = match seen {
-            None => Some(shown.tree.says()),
-            Some((of, says)) => {
-                // Another app may say the same.
-                self.judge(shown.front.clone(), &of)?;
-                says
+        if let Some((of, shows, _)) = seen {
+            // Another app may say the same.
+            self.judge(shown.front.clone(), &of)?;
+            if shows != Some(shown.tree.shows()) {
+                return Ok(self.moved(shown));
             }
-        };
-        let Some(says) = says.filter(|says| *says == shown.tree.says()) else {
-            return Ok(self.moved(shown));
-        };
+        }
+        let says = shown.tree.says();
         let picked = choose(&mut pick, &shown.tree)?;
         let mut readings = 1;
         loop {
@@ -1892,9 +1896,7 @@ impl<C: Connect> Worker<C> {
             if is_last {
                 return Ok(self.moved(shown));
             }
-            shown = self
-                .read_to_tap(&tap.how, &mut Some(expect.clone()))
-                .await?;
+            shown = self.read_to_tap(&how, &mut Some(expect.clone())).await?;
             // The same name in the same place may be a button of another dialog.
             let is_same = shown.tree.says() == says
                 && choose(&mut pick, &shown.tree).is_ok_and(|now| now.is_still(&picked));
@@ -1919,8 +1921,8 @@ impl<C: Connect> Worker<C> {
         self.screens.push_front(Known {
             id: tree.screen_id.clone(),
             front,
-            says: Some(tree.says()),
-            is_whole: !tree.withholds(),
+            shows: Some(tree.shows()),
+            is_quick: tree.is_quick(),
         });
     }
 

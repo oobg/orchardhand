@@ -5215,7 +5215,7 @@ async fn a_tap_can_name_the_screen_that_it_was_chosen_from() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_change_that_callers_cannot_see_counts_too() {
+async fn a_change_that_callers_cannot_see_only_counts_right_before_the_tap() {
     fn amount(phone: &mut Phone) -> &mut RawElement {
         &mut tree_of(phone).elements[1]
     }
@@ -5240,15 +5240,22 @@ async fn a_change_that_callers_cannot_see_counts_too() {
             amount(&mut at(&phone)).value = Some(before.into());
             let control = start(&phone);
             let mut tap = reading();
+            let mut is_told = true;
             if was_read_before {
                 let tree = control.read_tree(Read::default()).await.unwrap();
                 assert!(!tree.json().contains("1000"));
+                is_told = tree.json().contains(before);
                 tap.seen = Some(tree.screen_id);
                 change(&mut at(&phone));
             } else {
                 at(&phone).at_arm = [change].into();
             }
             let report = control.tap_read(tap, first).await;
+            if !is_told {
+                // An answer would tell what was withheld.
+                assert_eq!(report.outcome, Outcome::Sent, "{traits:?}");
+                continue;
+            }
             assert_not_sent(&report, &phone);
             assert_eq!(report.reason, Some(Reason::Moved), "{traits:?}");
             assert!(!report.tree.unwrap().json().contains("9000"));
@@ -5257,38 +5264,84 @@ async fn a_change_that_callers_cannot_see_counts_too() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn after_an_input_a_screen_counts_only_if_all_of_it_was_shown() {
-    for (traits, counts) in [(1 << 6, true), (1 << 24, false)] {
-        let phone = phone();
-        add(&mut at(&phone), "다른 것", TOP);
-        tree_of(&mut at(&phone)).elements[1].traits = Some(traits);
-        let control = start(&phone);
-        let read = async || {
-            let tree = control.read_tree(Read::default()).await.unwrap();
-            TapRead {
+async fn one_reading_is_good_for_many_taps() {
+    fn field(phone: &mut Phone) -> &mut RawElement {
+        &mut tree_of(phone).elements[1]
+    }
+    let phone = phone();
+    add(&mut at(&phone), "Note", TOP);
+    // On a web page, where the identifier decides whether the value is withheld.
+    field(&mut at(&phone)).traits = Some(1 << 17 | 1 << 18);
+    field(&mut at(&phone)).value = Some("some words".into());
+    let control = start(&phone);
+    let changes: [(Then, bool); 5] = [
+        (|_| {}, true),
+        (|p| field(p).value = Some("others".into()), false),
+        (|p| field(p).name = Some("Password".into()), false),
+        (|p| field(p).value = Some("hunter2".into()), true),
+        // Now nothing is withheld, because nothing is there.
+        (|p| field(p).value = None, false),
+    ];
+    for quick in [true, false] {
+        field(&mut at(&phone)).traits = Some(1 << 17 | 1 << 18);
+        field(&mut at(&phone)).name = Some("Note".into());
+        field(&mut at(&phone)).value = Some("some words".into());
+        at(&phone).tree.as_mut().unwrap().has_ids = !quick;
+        for (i, (change, counts)) in changes.into_iter().enumerate() {
+            let how = Read {
+                quick,
+                ..Read::default()
+            };
+            let tree = control.read_tree(how).await.unwrap();
+            let is_shown = tree.elements[1].value.is_some();
+            assert_eq!(is_shown, !quick && i < 3);
+            let tap = TapRead {
+                how: Read {
+                    quick: true,
+                    ..Read::default()
+                },
                 seen: Some(tree.screen_id),
                 ..reading()
-            }
-        };
-        let known = read().await;
-        // Nothing went out, so it still counts.
-        let refused = control.tap_read(known.clone(), |_| Err("no".into())).await;
-        assert_not_sent(&refused, &phone);
-        let sent = control.tap_read(known.clone(), first).await;
-        assert_eq!(sent.outcome, Outcome::Sent, "{:?}", sent.reason);
-        let again = control.tap_read(known, first).await;
-        assert_eq!(again.outcome == Outcome::Sent, counts);
-        if !counts {
-            assert_eq!(again.reason, Some(Reason::Moved));
-            // The answer already has the new one.
-            let now = TapRead {
-                seen: again.tree.map(|tree| tree.screen_id),
-                ..reading()
             };
-            let sent = control.tap_read(now, first).await;
-            assert_eq!(sent.outcome, Outcome::Sent, "{:?}", sent.reason);
+            for _ in 0..2 {
+                let sent = control.tap_read(tap.clone(), first).await;
+                assert_eq!(sent.outcome, Outcome::Sent, "{i}: {:?}", sent.reason);
+            }
+            change(&mut at(&phone));
+            let report = control.tap_read(tap, first).await;
+            // Nobody is told about what was not shown.
+            let counts = counts || quick && i == 1;
+            assert_eq!(report.outcome == Outcome::Sent, counts, "{quick} {i}");
+            if !counts {
+                assert_eq!(report.reason, Some(Reason::Moved));
+            }
         }
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_finger_that_is_lifted_late_makes_every_reading_old() {
+    let phone = phone();
+    let control = start(&phone);
+    let task = running(&control, long_press()).await;
+    at(&phone).deaf = true;
+    task.await.unwrap();
+    let read = async || {
+        let tree = control.read_tree(Read::default()).await.unwrap();
+        TapRead {
+            seen: Some(tree.screen_id),
+            ..reading()
+        }
+    };
+    let while_down = read().await;
+    assert_ne!(at(&phone).events.last(), Some(&Event::Up));
+    at(&phone).deaf = false;
+    let report = control.tap_read(while_down, first).await;
+    assert_eq!(report.outcome, Outcome::NotSent);
+    assert_eq!(report.reason, Some(Reason::Moved));
+    assert_eq!(at(&phone).events.last(), Some(&Event::Up));
+    let report = control.tap_read(read().await, first).await;
+    assert_eq!(report.outcome, Outcome::Sent, "{:?}", report.reason);
 }
 
 #[tokio::test(start_paused = true)]

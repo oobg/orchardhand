@@ -2028,6 +2028,10 @@ async fn an_agent_gets_the_new_screen_when_it_changed_since_it_chose() {
         detail.contains("Delete everything?") && detail.contains(crate::elements::NOTE),
         "{detail}"
     );
+    assert!(
+        detail.contains("Choose again from the screen below, with its number"),
+        "{detail}"
+    );
     let old = result(server.call("iphone_tap", tap("1-1"))).await;
     assert!(old.to_string().contains("last 8"), "{old}");
     assert_eq!(server.phone.actions(), actions);
