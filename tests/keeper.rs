@@ -491,7 +491,7 @@ async fn what_waited_while_the_owner_took_control_is_dropped() {
     assert!(text(&taken.stdout).contains("nothing is held down"));
     let refused = run(&folder, &["home"]).await;
     assert!(
-        text(&refused.stdout).contains("Run `ohand give` to hand it back"),
+        text(&refused.stdout).contains("Only the owner returns it"),
         "{refused:?}"
     );
     assert!(run(&folder, &["give"]).await.status.success());
