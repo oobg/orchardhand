@@ -51,7 +51,7 @@ codes! {
         "The app in front is not the one in your last picture."
         "Run `ohand screen --image now.png` and check where you are.";
     AppNotFound "app_not_found"
-        "No app has exactly this name, or several do."
+        "No app has a name like this, or several do."
         "Find it with `ohand apps`, then use the bundle ID.";
     NotInFront "not_in_front"
         "The app was opened or left, but the iPhone shows something else."

@@ -1,14 +1,14 @@
 # Connect an iPhone
 
-Start with the cable, or skip step 2 and pair over Wi-Fi. Pair once, and the iPhone also works over Tailscale.
+Pair once over Wi-Fi, and the iPhone works over Tailscale. You need no cable, so you can skip step 2.
 
 ## 1. Turn on Developer Mode
 
 On the iPhone, open Settings > Privacy & Security > Developer Mode and turn it on. The iPhone restarts.
 
-If the entry is missing, `ohand` cannot show it yet ([#16](https://github.com/oobg/orchardhand/issues/16)).
+If the entry is missing, `ohand` cannot show it yet ([#66](https://github.com/oobg/orchardhand/issues/66)).
 
-## 2. Check the cable connection
+## 2. Check the cable connection (optional)
 
 Connect one iPhone, unlock it and run:
 
@@ -47,14 +47,7 @@ else until it matches. **Files made before this check are refused**, so pair aga
 Turn on Tailscale on both devices and use the iPhone's Tailscale address:
 
 ```sh
-ohand --pairing-file ~/iphone.plist --host <iPhone Tailscale IP> status
-```
-
-To leave the options out, set them once per terminal:
-
-```sh
-export OHAND_PAIRING_FILE=~/iphone.plist
-export OHAND_HOST=<iPhone Tailscale IP>
+ohand use <iPhone Tailscale IP> --pairing-file ~/iphone.plist     # once, saves both
 ohand status
 ```
 
