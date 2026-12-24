@@ -20,7 +20,7 @@ use std::{
     pin::Pin,
     sync::{
         Arc,
-        atomic::{AtomicU8, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -66,7 +66,7 @@ pub enum HiddenApp {
     #[default]
     Refuse,
     /// Send an input when the caller names a capture it has just looked at. Each
-    /// capture is good for one input. Only the owner of the phone may choose this.
+    /// capture is good for one input, or for a few taps of one [`Batch`]. Only the owner of the phone may choose this.
     TrustCapture,
 }
 
@@ -206,7 +206,17 @@ pub struct Limits {
     pub settle: Duration,
     /// Everything a single request does, except letting go and checking.
     pub action: Duration,
+    /// The same for a whole batch.
+    pub batch: Duration,
+    pub batch_steps: usize,
+    /// Taps in one batch that may rely on one capture of a hidden app.
+    pub hidden_taps: usize,
     pub tap_hold: Duration,
+    /// Between two taps on points that follow each other in a batch.
+    pub tap_gap: Duration,
+    /// Such taps do not wait for the check of the app in front. When it changes,
+    /// at most this many can still go to whatever came to the front.
+    pub quick_taps: usize,
     pub key_hold: Duration,
     pub key_gap: Duration,
     /// Around spaces.
@@ -242,7 +252,12 @@ impl Default for Limits {
             seen_hidden: s(30),
             settle: s(5),
             action: s(120),
+            batch: s(120),
+            batch_steps: 20,
+            hidden_taps: 8,
             tap_hold: ms(50),
+            tap_gap: ms(150),
+            quick_taps: 6,
             key_hold: ms(30),
             key_gap: ms(40),
             space_gap: ms(120),
@@ -364,6 +379,16 @@ pub enum Reason {
     NotConfirmed,
     #[error("spaces went missing; compare the field with the text")]
     SpacesMissing,
+    /// The text leaves out which. [`Reason::front`] has it.
+    #[error("this is one of the apps to leave alone")]
+    KeptOut(Front),
+    /// A [`Gate`] refused the step, for this reason.
+    #[error("{0}")]
+    Refused(String),
+    #[error("it is still there")]
+    StillThere,
+    #[error("the owner paused control")]
+    Halted,
     #[error("ran out of time")]
     OutOfTime,
     #[error("the screen could not be read: {0}")]
@@ -378,7 +403,7 @@ impl Reason {
     pub fn front(&self) -> Option<&Front> {
         match self {
             Self::WrongApp { actual, .. } => Some(actual),
-            Self::NotInFront(front) => Some(front),
+            Self::NotInFront(front) | Self::KeptOut(front) => Some(front),
             _ => None,
         }
     }
@@ -392,9 +417,10 @@ pub enum Change {
     NotCompared,
 }
 
-/// Names one capture.
+/// Names one capture. The number may be passed on and back, but only the number
+/// of the newest capture is ever accepted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ShotId(u64);
+pub struct ShotId(pub u64);
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct Shot {
@@ -605,6 +631,177 @@ impl fmt::Debug for Launch {
     }
 }
 
+/// Stops a [`Batch`] from outside, for example when the owner pauses control or
+/// closes the connection. It is heard between steps and while waiting, never
+/// with a finger down.
+#[derive(Debug, Clone, Default)]
+pub struct Halt(Arc<AtomicBool>);
+
+impl Halt {
+    pub fn stop(&self) {
+        self.0.store(true, Ordering::Release);
+    }
+
+    fn is_set(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+}
+
+/// Something to look for between two inputs.
+#[derive(Debug, Clone)]
+pub enum Condition {
+    /// On screen. Stops the batch when the screen cannot be read.
+    Shown(Selector),
+    /// No longer on screen. Stops the batch when the screen cannot be read.
+    Gone(Selector),
+    /// In front. From then on the batch expects this app.
+    Front(Expect),
+}
+
+#[derive(Clone)]
+pub enum Step {
+    /// An element is waited for until it is there and has stopped moving. A
+    /// point is tapped at once, so wait for something before it if the screen
+    /// is about to change.
+    Tap { target: Target, press: Press },
+    /// Closes the input session, because the on-screen keyboard is hidden until
+    /// then. The next input opens it again.
+    Type {
+        text: String,
+        /// [`Field::Vouched`] is only for a first step, because nobody has seen
+        /// the screen after any other.
+        field: Field,
+        clear: bool,
+        submit: bool,
+    },
+    Scroll {
+        direction: Direction,
+        until: Option<Selector>,
+        max_steps: u32,
+    },
+    /// From then on the batch expects this app.
+    Open(Launch),
+    /// Go on as soon as this holds, and stop if it does not in time.
+    Wait(Condition, Duration),
+    /// Stop unless this holds now.
+    Check(Condition),
+    /// A fixed wait, for screens that cannot be read.
+    Pause(Duration),
+    /// For the caller to look at later. It does not allow any further step.
+    Capture,
+}
+
+impl fmt::Debug for Step {
+    /// The text may be private, so it stays out of logs.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Tap { target, press } => write!(f, "Tap({target:?}, {press:?})"),
+            Self::Type { text, field, .. } => {
+                write!(f, "Type({} characters, {field:?})", text.chars().count())
+            }
+            Self::Scroll {
+                direction, until, ..
+            } => write!(f, "Scroll({direction:?}, {until:?})"),
+            Self::Open(app) => write!(f, "Open({app:?})"),
+            Self::Wait(condition, time) => write!(f, "Wait({condition:?}, {time:?})"),
+            Self::Check(condition) => write!(f, "Check({condition:?})"),
+            Self::Pause(time) => write!(f, "Pause({time:?})"),
+            Self::Capture => write!(f, "Capture"),
+        }
+    }
+}
+
+/// The step that a [`Gate`] decides on.
+#[derive(Debug, Clone, Copy)]
+pub struct Next<'a> {
+    /// Counted from 0.
+    pub step: usize,
+    pub action: &'a Step,
+    /// The app it is for. For opening an app, this is its bundle ID even when the
+    /// step gave a name. `None` when nobody said yet.
+    pub app: Option<&'a Expect>,
+}
+
+/// Lets whoever offers batches apply their own rules to every step and keep a
+/// record.
+pub trait Gate: fmt::Debug + Send + Sync {
+    /// Asked right before each step. An error refuses it and ends the batch.
+    ///
+    /// This may wait, for example for the owner. The time counts for the batch,
+    /// and the app in front and the age of the capture are checked afterwards.
+    /// It is dropped when the batch is stopped.
+    fn before<'a>(
+        &'a self,
+        next: Next<'a>,
+    ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'a>>;
+
+    /// Told how each step ended, also a refused one and also when the caller has
+    /// left. For taps in quick succession this comes after later ones have begun.
+    /// It should return soon, because the iPhone waits meanwhile.
+    fn after(&self, step: usize, report: &Report);
+}
+
+/// Several steps in one request. Before every step the app in front and the lock
+/// are checked. The first step that fails, or whose result is not certain, ends
+/// the batch, and nothing after it is sent.
+#[derive(Debug, Clone, Default)]
+pub struct Batch {
+    /// Like [`Tap::expect`]. Not needed when the first step opens an app or
+    /// waits for one.
+    pub expect: Option<Expect>,
+    /// Like [`Tap::seen`], for all steps. It is checked once at the start, and it
+    /// expires as it would for single inputs. Captures taken during the batch do
+    /// not replace it, because nobody has looked at them yet.
+    ///
+    /// On a phone that hides the app in front, it is good for a few short taps
+    /// on the screen it shows. After anything else, a new request has to name a
+    /// new capture.
+    pub seen: Option<ShotId>,
+    /// Bundle IDs. The batch stops when one of them is in front and never opens
+    /// one. This cannot work on a phone that hides the app in front.
+    pub keep_out: Vec<String>,
+    /// Finishes a press that has begun. [`Control::stop`] cuts it short.
+    pub halt: Halt,
+    /// Not asked when the batch is refused as a whole before its first step.
+    pub gate: Option<Arc<dyn Gate>>,
+    pub steps: Vec<Step>,
+}
+
+impl Batch {
+    /// For the description of any tool that offers batches.
+    pub const GUIDE: &str = "Put anything that is hard to undo, such as sending, paying or deleting, in a request of its own or at the very end, and check the screen again right before it. A batch stops at the first surprise, but it cannot take back what it already did.";
+}
+
+/// How a batch ended.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BatchReport {
+    /// The steps that were done, in order.
+    pub done: Vec<Report>,
+    /// `None` when every step was done.
+    pub stopped: Option<Stopped>,
+    /// What is in front now, when the phone said so.
+    pub front: Option<Front>,
+    /// The screen now. Only one of `screen` and `capture` is given, and neither
+    /// when the batch never started, the phone is locked or an app to leave alone
+    /// is in front.
+    pub screen: Option<Screen>,
+    /// The next request can name this one, after a look at it.
+    pub capture: Option<Shot>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Stopped {
+    /// Counted from 0.
+    pub step: usize,
+    /// Quick taps after this step that may have reached the phone too. They are
+    /// sent before the app in front is known, see [`Limits::quick_taps`].
+    pub more_sent: usize,
+    /// [`Report::reason`] says why, or [`Report::typed`] when the field holds
+    /// something else than the text. [`Outcome::Unknown`] means that this step may
+    /// have reached the phone.
+    pub report: Report,
+}
+
 /// Points at a reading that had not finished yet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Ticket(u64);
@@ -652,6 +849,7 @@ enum Ask {
     Tap(Tap, oneshot::Sender<Report>),
     Scroll(Scroll, oneshot::Sender<Report>),
     Type(Type, oneshot::Sender<Report>),
+    Batch(Batch, oneshot::Sender<BatchReport>),
 }
 
 struct Job {
@@ -832,15 +1030,27 @@ impl Control {
         self.input(|tx| Ask::Type(text, tx)).await
     }
 
+    /// Several steps without coming back to the caller in between.
+    pub async fn batch(&self, batch: Batch) -> BatchReport {
+        self.ask(|tx| Ask::Batch(batch, tx))
+            .await
+            .unwrap_or_else(|(started, reason)| BatchReport {
+                done: Vec::new(),
+                stopped: Some(Stopped {
+                    step: 0,
+                    more_sent: 0,
+                    report: failed(started, reason),
+                }),
+                front: None,
+                screen: None,
+                capture: None,
+            })
+    }
+
     async fn input(&self, make: impl FnOnce(oneshot::Sender<Report>) -> Ask) -> Report {
-        self.ask(make).await.unwrap_or_else(|(started, reason)| {
-            let outcome = if started {
-                Outcome::Unknown
-            } else {
-                Outcome::NotSent
-            };
-            Report::new(outcome, Some(reason))
-        })
+        self.ask(make)
+            .await
+            .unwrap_or_else(|(started, reason)| failed(started, reason))
     }
 
     /// Queue a request. An error says whether the worker had started on it.
@@ -880,4 +1090,13 @@ impl Control {
             _ => (true, Reason::Stopped),
         })
     }
+}
+
+fn failed(started: bool, reason: Reason) -> Report {
+    let outcome = if started {
+        Outcome::Unknown
+    } else {
+        Outcome::NotSent
+    };
+    Report::new(outcome, Some(reason))
 }

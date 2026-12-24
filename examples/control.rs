@@ -10,8 +10,8 @@ use std::{io::BufRead, net::IpAddr, time::Duration};
 
 use orchardhand::{
     control::{
-        Connect, Control, Direction, Expect, Field, HiddenApp, Launch, Limits, Method, Press,
-        Scroll, Shot, ShotId, Tap, Target, Type, iphone::Tailscale, keys::Layout,
+        Batch, Connect, Control, Direction, Expect, Field, HiddenApp, Launch, Limits, Method,
+        Press, Scroll, Shot, ShotId, Step, Tap, Target, Type, iphone::Tailscale, keys::Layout,
     },
     phone::Point,
 };
@@ -26,6 +26,7 @@ capture FILE                 save the screen as a PNG; look at it before the nex
                              which counts as saying that nothing covers the app
 open APP                     bring an app to the front
 tap APP|home X Y             tap a point, in fractions of the screen
+taps APP|home X,Y X,Y...     tap points in one batch, with one capture at the end
 scroll APP|home up|down      scroll one step
 type APP korean|english TEXT type into the focused field, never a password
 wait SECONDS";
@@ -144,6 +145,35 @@ async fn run(control: &Control, words: &[&str], line: &str, last: &mut Seen) {
                 settle: true,
             };
             control.tap(tap).await
+        }
+        ["taps", app, ref points @ ..] => {
+            let point = |p: &str| {
+                let (x, y) = p.split_once(',')?;
+                Point::new(x.parse().ok()?, y.parse().ok()?).ok()
+            };
+            let Some(points) = points.iter().map(|p| point(p)).collect::<Option<Vec<_>>>() else {
+                return println!("{HELP}");
+            };
+            let tap = |point| Step::Tap {
+                target: Target::Point(point),
+                press: Press::Once,
+            };
+            let batch = Batch {
+                expect: expect(app),
+                seen,
+                steps: points.into_iter().map(tap).collect(),
+                ..Batch::default()
+            };
+            let report = control.batch(batch).await;
+            println!("{} done, in front: {:?}", report.done.len(), report.front);
+            if let Some(stopped) = report.stopped {
+                let (outcome, reason) = (stopped.report.outcome, stopped.report.reason);
+                println!("stopped at step {}: {outcome:?}, {reason:?}", stopped.step);
+            }
+            if let (Some(shot), Some((file, _))) = (report.capture, last.clone()) {
+                save(shot, file, last);
+            }
+            return;
         }
         ["scroll", app, way @ ("up" | "down")] => {
             let direction = if way == "up" {

@@ -1,0 +1,365 @@
+//! Taps in quick succession. The app in front is asked about while they go out,
+//! because on a real iPhone every answer takes a second or more.
+
+use super::{batch::Run, *};
+use crate::control::{Batch, BatchReport, Step, Stopped};
+
+/// What is known about the taps so far.
+struct Watch {
+    expect: Expect,
+    question: Option<(Instant, Question)>,
+    /// When the last question with the right answer was asked. Everything before
+    /// it went to the right app.
+    known: Instant,
+    /// Taps after that, and when each was over.
+    open: VecDeque<(usize, Instant)>,
+    /// A tap that was cut off. No answer can make it certain.
+    cut: Option<usize>,
+}
+
+impl<C: Connect> Worker<C> {
+    /// How many steps from here on are plain taps on points.
+    pub(super) fn quick_steps(&self, steps: &[Step]) -> usize {
+        let is_quick = |step: &&Step| {
+            matches!(
+                step,
+                Step::Tap {
+                    target: Target::Point(_),
+                    press: Press::Once,
+                }
+            )
+        };
+        if self.careful {
+            return 0;
+        }
+        steps.iter().take_while(is_quick).count()
+    }
+
+    /// Run the steps `first..end`. Whatever ends them early is in the report.
+    pub(super) async fn quick(
+        &mut self,
+        batch: &mut Batch,
+        (first, end): (usize, usize),
+        run: &mut Run,
+        report: &mut BatchReport,
+    ) {
+        let mut watch = None;
+        let mut before = None;
+        let mut result = Ok(());
+        let mut step = first;
+        while step < end {
+            result = self
+                .quick_tap(batch, step, run, &mut watch, &mut before, report)
+                .await;
+            if self.touched {
+                run.sent = true;
+                run.inputs += 1;
+            }
+            step += 1;
+            if result.is_err() || self.careful {
+                break;
+            }
+        }
+        let Some(mut watch) = watch else {
+            // Refused before the first tap, or this phone needs more care.
+            let last = match result {
+                Ok(()) => {
+                    return self
+                        .quick_single(batch, first, before.as_ref(), run, report)
+                        .await;
+                }
+                Err(reason) => self.conclude(Err(reason)),
+            };
+            return end_step(batch, first, last, report);
+        };
+        // A stopped request asks nothing more, but an answer may be there already.
+        if result.is_err()
+            && let Some((asked, question)) = watch.question.take_if(|(_, q)| q.is_finished())
+            && let Ok(Ok(front)) = question.await
+        {
+            result = result.and(self.hear(batch, &mut watch, asked, front, report));
+        }
+        let failed = result.err();
+        let gone = matches!(failed, Some(Reason::WrongApp { .. } | Reason::KeptOut(_)));
+        let mut last = None;
+        let mut why = failed.clone();
+        if !watch.open.is_empty() && !gone {
+            let asked = Instant::now();
+            let after = if run.last && failed.is_none() {
+                After::Settled
+            } else {
+                After::Front
+            };
+            match self.aftermath(&watch.expect, before.as_ref(), after).await {
+                // One tap may open another app, like any last input.
+                Ok(seen) if seen.front_changed == Some(false) || watch.open.len() == 1 => {
+                    let alone = watch.open.pop_back().map(|(step, _)| step);
+                    watch.known = asked;
+                    self.settle_open(batch, &mut watch, report);
+                    last = alone.map(|step| (step, seen));
+                }
+                Ok(seen) => {
+                    let wrong = seen
+                        .front
+                        .clone()
+                        .and_then(|front| self.judge(front, &watch.expect).err());
+                    why = why.or(wrong);
+                    report.screen = seen.screen;
+                    report.capture = seen.capture;
+                }
+                Err(reason) => {
+                    why.get_or_insert(reason);
+                }
+            }
+        }
+        if let Some((step, mut seen)) = last {
+            seen.basis = self.basis;
+            if let Some(gate) = &batch.gate {
+                gate.after(step, &seen);
+            }
+            report.done.push(seen);
+        }
+        let open = watch.open.iter().map(|(step, _)| *step);
+        let open: Vec<usize> = open.chain(watch.cut).collect();
+        self.touched = !open.is_empty();
+        match (open.first(), why) {
+            (None, None) => {}
+            // This step was refused, and everything before it is certain.
+            (None, Some(reason)) => {
+                let refused = self.conclude(Err(reason));
+                end_step(batch, step - 1, refused, report);
+            }
+            (Some(&unsure), why) => {
+                let why = why.unwrap_or(Reason::Phone(Fault::Slow));
+                let unknown = self.conclude(Err(why));
+                for &step in &open[1..] {
+                    if let Some(gate) = &batch.gate {
+                        gate.after(step, &unknown);
+                    }
+                }
+                end_step(batch, unsure, unknown, report);
+                if let Some(stopped) = &mut report.stopped {
+                    stopped.more_sent = open.len() - 1;
+                }
+            }
+        }
+    }
+
+    async fn quick_tap(
+        &mut self,
+        batch: &mut Batch,
+        i: usize,
+        run: &Run,
+        watch: &mut Option<Watch>,
+        before: &mut Option<Screen>,
+        report: &mut BatchReport,
+    ) -> Result<(), Reason> {
+        self.touched = false;
+        if let Some(gate) = batch.gate.clone() {
+            self.pass(gate.as_ref(), i, &mut batch.steps[i], run)
+                .await?;
+        }
+        self.go_on()?;
+        let Step::Tap {
+            target: Target::Point(point),
+            ..
+        } = batch.steps[i]
+        else {
+            return Err(Reason::Invalid("not a tap on a point".into()));
+        };
+        let watch = match watch {
+            Some(watch) => {
+                self.uncovered(before.as_ref())?;
+                self.keep_watch(batch, watch, report).await?;
+                watch
+            }
+            None => {
+                self.start_input();
+                let expect = self.expected(Some(run.expect()?))?;
+                *before = self.read_screen().await.ok();
+                if before.as_ref().is_some_and(Screen::is_landscape) {
+                    return Err(Reason::Landscape);
+                }
+                self.uncovered(before.as_ref())?;
+                // A screen that can tell is worth reading before every tap.
+                self.careful = before.as_ref().is_some_and(|s| s.covered.is_some());
+                self.arm(&expect, Input::Touch).await?;
+                let known = Instant::now();
+                self.check_front(&expect).await?;
+                // Where the app stays unknown, every tap relies on the capture.
+                self.careful |= self.unchecked;
+                if self.careful {
+                    return Ok(());
+                }
+                watch.insert(Watch {
+                    expect,
+                    question: None,
+                    known,
+                    open: VecDeque::new(),
+                    cut: None,
+                })
+            }
+        };
+        self.go_on()?;
+        if let Err(reason) = self.gesture(&[(point, self.limits.tap_hold)]).await {
+            watch.cut = Some(i);
+            return Err(reason);
+        }
+        watch.open.push_back((i, Instant::now()));
+        if watch.question.is_none() {
+            // On a fast connection the answer is there before the next tap.
+            watch.question = Some((Instant::now(), self.question()?));
+        }
+        self.hold(self.limits.tap_gap).await
+    }
+
+    /// Look at the answers that have come, keep one question on its way, and wait
+    /// only when too much has gone out since the last good answer.
+    async fn keep_watch(
+        &mut self,
+        batch: &Batch,
+        watch: &mut Watch,
+        report: &mut BatchReport,
+    ) -> Result<(), Reason> {
+        let give_up = Instant::now() + self.limits.call;
+        loop {
+            self.go_on()?;
+            let (asked, mut question) = match watch.question.take() {
+                Some(question) => question,
+                None => (Instant::now(), self.question()?),
+            };
+            let must_wait = watch.open.len() >= self.limits.quick_taps
+                || watch.known.elapsed() > self.limits.fresh;
+            let wait = if must_wait { NOTICE } else { Duration::ZERO };
+            match self.answer(&mut question, wait).await? {
+                None => {
+                    watch.question = Some((asked, question));
+                    if !must_wait {
+                        return Ok(());
+                    }
+                    if Instant::now() >= give_up {
+                        return Err(Reason::TooSlow);
+                    }
+                }
+                Some(Ok(front)) => {
+                    self.hear(batch, watch, asked, front, report)?;
+                    if asked.elapsed() > self.limits.fresh {
+                        return Err(Reason::TooSlow);
+                    }
+                    if watch.open.is_empty() {
+                        // The next question comes after the next tap, so that its
+                        // answer is about that tap.
+                        return Ok(());
+                    }
+                }
+                Some(Err(Fault::Slow)) => return Err(Reason::TooSlow),
+                Some(Err(fault)) => return Err(Reason::Phone(fault)),
+            }
+        }
+    }
+
+    /// Draw the conclusions from an answer.
+    fn hear(
+        &mut self,
+        batch: &Batch,
+        watch: &mut Watch,
+        asked: Instant,
+        front: Front,
+        report: &mut BatchReport,
+    ) -> Result<(), Reason> {
+        if let Err(reason) = self.judge(front.clone(), &watch.expect) {
+            // A single tap that opened something else is certain.
+            if watch.open.len() == 1 && watch.open[0].1 <= asked {
+                let step = watch.open[0].0;
+                watch.open.clear();
+                self.file_sent(batch, step, front, true, report);
+            }
+            return Err(reason);
+        }
+        watch.known = asked;
+        self.settle_open(batch, watch, report);
+        Ok(())
+    }
+
+    /// Taps that were over before the last good question are certain.
+    fn settle_open(&self, batch: &Batch, watch: &mut Watch, report: &mut BatchReport) {
+        while let Some(&(step, over)) = watch.open.front()
+            && over <= watch.known
+        {
+            watch.open.pop_front();
+            let front = match &watch.expect {
+                Expect::App(app) => Front::App(app.clone()),
+                Expect::Home => Front::Home,
+            };
+            self.file_sent(batch, step, front, false, report);
+        }
+    }
+
+    fn file_sent(
+        &self,
+        batch: &Batch,
+        step: usize,
+        front: Front,
+        changed: bool,
+        report: &mut BatchReport,
+    ) {
+        let mut sent = Report::new(Outcome::Sent, None);
+        sent.basis = self.basis;
+        sent.front = Some(front);
+        sent.front_changed = Some(changed);
+        if let Some(gate) = &batch.gate {
+            gate.after(step, &sent);
+        }
+        report.done.push(sent);
+    }
+
+    /// The first tap on a phone that turned out to need one check for each. The
+    /// gate and all checks for this one have passed.
+    async fn quick_single(
+        &mut self,
+        batch: &Batch,
+        step: usize,
+        before: Option<&Screen>,
+        run: &mut Run,
+        report: &mut BatchReport,
+    ) {
+        let Step::Tap {
+            target: Target::Point(point),
+            ..
+        } = batch.steps[step]
+        else {
+            return;
+        };
+        let after = if step + 1 == batch.steps.len() {
+            After::Settled
+        } else {
+            After::Front
+        };
+        let result = async {
+            let expect = run.expect()?;
+            self.gesture(&[(point, self.limits.tap_hold)]).await?;
+            self.aftermath(&expect, before, after).await
+        }
+        .await;
+        run.sent |= self.touched;
+        run.inputs += usize::from(self.touched);
+        let last = self.conclude(result);
+        end_step(batch, step, last, report);
+    }
+}
+
+/// File a finished step where it belongs.
+fn end_step(batch: &Batch, step: usize, last: Report, report: &mut BatchReport) {
+    if let Some(gate) = &batch.gate {
+        gate.after(step, &last);
+    }
+    if batch::goes_on(&last) && last.outcome == Outcome::Sent {
+        report.done.push(last);
+    } else {
+        report.stopped = Some(Stopped {
+            step,
+            report: last,
+            more_sent: 0,
+        });
+    }
+}
