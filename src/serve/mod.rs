@@ -22,6 +22,7 @@ pub mod state;
 pub mod tailnet;
 #[cfg(test)]
 mod tests;
+mod timing;
 mod tls;
 mod tools;
 pub mod view;

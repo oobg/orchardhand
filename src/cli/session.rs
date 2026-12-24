@@ -29,6 +29,7 @@ use crate::{
         keys::Layout,
         tree::{Read, Tree, Unread},
     },
+    elements,
     phone::Point,
     serve::state::is_bundle_id,
 };
@@ -571,7 +572,11 @@ impl Session {
         let tree = tree.map_err(|unread| Why::from(&unread))?;
         let mut answer = Answer::new(Ending::Ok, None);
         answer.app = name_of(&after);
-        answer.text = Some(if json { tree.json() } else { tree.short() });
+        answer.text = Some(if json {
+            elements::json(&tree)
+        } else {
+            elements::text(&tree)
+        });
         Ok(answer)
     }
 
