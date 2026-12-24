@@ -167,7 +167,11 @@ pub enum Hook {
 }
 
 pub fn run(command: Manage) -> Result<()> {
-    let store = Store::open_default()?;
+    let is_take = matches!(command, Manage::Take { .. });
+    let store = match Store::open_default() {
+        Err(why) if is_take => return Err(handover::not_taken(&Store::default_dir()?, &why)),
+        store => store?,
+    };
     let now = store.now();
     match command {
         Manage::Approve { number, only } => approve(&store, &number, only)?,
@@ -292,7 +296,7 @@ pub fn run(command: Manage) -> Result<()> {
 const STOPPING: Duration = Duration::from_secs(40);
 
 fn take(store: &Store) -> Result<()> {
-    let take = handover::take(store)?;
+    let take = handover::take(store).map_err(|why| handover::not_taken(store.dir(), &why))?;
     println!("You have control. Agents can do nothing until `ohand give`.");
     let waits = || println!("Waiting until everything has stopped.");
     match handover::wait_and_tell(store, &take, STOPPING, waits) {
