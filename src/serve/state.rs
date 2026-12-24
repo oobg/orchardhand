@@ -13,7 +13,7 @@ use std::{
     net::IpAddr,
     path::{Path, PathBuf},
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize, de::IgnoredAny};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
-use super::{invite, private, shortcut};
+use super::{invite, journal, private, shortcut};
 use crate::phone::{Error, Result};
 
 /// How long to wait for another process that changes something. That takes a moment,
@@ -1066,12 +1066,14 @@ pub(super) struct Known {
     takes: u64,
 }
 
-/// The state on disk. Clones share the clock.
+/// The state on disk. Clones share the clock and what is held back.
 #[derive(Clone)]
 pub struct Store {
     dir: PathBuf,
     /// Only tests move it.
     ahead: Arc<AtomicU64>,
+    /// What the activity log could not take yet.
+    pub(super) held_back: Arc<Mutex<journal::HeldBack>>,
     /// Tells apart who may have left a finger down, see `handover`.
     pub(crate) holder: uuid::Uuid,
 }
@@ -1104,6 +1106,7 @@ impl Store {
         Self {
             dir: dir.to_owned(),
             ahead: Arc::default(),
+            held_back: Arc::default(),
             holder: uuid::Uuid::new_v4(),
         }
     }

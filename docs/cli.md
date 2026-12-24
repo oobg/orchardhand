@@ -62,7 +62,8 @@ The first picture then comes after 2 seconds or more, once the screen has change
 open another app.
 
 Two presses of the Home button that follow each other soon open the app switcher. So `ohand` leaves at least one second
-between them, also between commands and agents. Whether one second is enough was not checked on an iPhone.
+between them, also between commands and agents. After every new connection the first press waits too, because another
+process may have pressed it right before. Whether one second is enough was not checked on an iPhone.
 
 `back` only knows apps that this connection has seen in front. `open` works from any app and reports success only once
 the new app is in front. If another app stays in front, `ohand` goes home and opens it once more. None of these needs a
