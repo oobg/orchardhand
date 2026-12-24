@@ -17,7 +17,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::time::{Instant, sleep};
 
-use super::{answer::Why, keeper, rules::Rules, saved};
+use super::{
+    answer::{Ending, Why},
+    keeper,
+    reason::{self, Code},
+    rules::Rules,
+    saved,
+};
 use crate::{
     check::visible_json,
     control::{Control, Link, Services},
@@ -43,6 +49,7 @@ pub enum NetAction {
     Listen {
         /// The number of the tab, from `ohand net tabs`
         tab: u64,
+        /// How long to listen
         #[arg(long, default_value_t = 20, value_parser = clap::value_parser!(u64).range(1..=network::LONGEST.as_secs()))]
         seconds: u64,
         /// Also read the names in the bodies of requests whose address contains this
@@ -81,7 +88,7 @@ pub enum Ask {
 /// The owner's rules, unless they forbid this now.
 fn allowed(rules: &Rules) -> std::result::Result<Vec<String>, Why> {
     let protected = rules.permit()?.protected();
-    network::allows(&protected).map_err(|e| Why::new("protected", e.to_string()))?;
+    network::allows(&protected).map_err(|e| Why::new(Code::Protected, e.to_string()))?;
     Ok(protected)
 }
 
@@ -120,7 +127,7 @@ pub(super) async fn answer(
     let mut inspector = tokio::select! {
         biased;
         why = refused(&rules) => return Err(why),
-        () = &mut left => return Err(Why::new("stopped", "stopped before it began")),
+        () = &mut left => return Err(Why::new(Code::Stopped, "stopped before it began")),
         inspector = opening => inspector?,
     };
     let done = match ask {
@@ -180,7 +187,7 @@ async fn connected(control: &Control, say: &impl Fn(&str)) -> std::result::Resul
 }
 
 fn failed(why: &str) -> Why {
-    Why::new("net_failed", why)
+    Why::new(Code::NetFailed, why)
 }
 
 // --- The commands ---
@@ -231,14 +238,19 @@ pub(super) async fn run(
         }
         Err(why) => why,
     };
-    if why.code == "protected" {
+    if why.code == Code::Protected.as_str() {
         forget(dir);
     }
+    // Nothing was sent, so it only depends on the reason.
+    let next = reason::next(Ending::Failed, &why.code);
     if as_json {
-        let error = json!({"format": network::FORMAT, "version": network::VERSION, "error": why});
+        let error = json!({"format": network::FORMAT, "version": network::VERSION, "error": why, "next": next});
         println!("{}", visible_json(&error));
     } else {
         eprintln!("error: {}", why.message);
+        if let Some(next) = next {
+            eprintln!("Next: {next}");
+        }
     }
     Ok(ExitCode::FAILURE)
 }
@@ -291,7 +303,7 @@ fn heard(dir: &Path, answer: &[u8], keep: u64, as_json: bool) -> std::result::Re
 fn show(dir: &Path, number: Option<usize>, as_json: bool) -> std::result::Result<String, Why> {
     let nothing = || {
         Why::new(
-            "nothing_kept",
+            Code::NothingKept,
             "nothing is kept. Listen first: ohand net listen TAB",
         )
     };
@@ -307,7 +319,7 @@ fn show(dir: &Path, number: Option<usize>, as_json: bool) -> std::result::Result
     let request = request.ok_or_else(|| {
         let count = report.requests.len();
         Why::new(
-            "no_such_request",
+            Code::NoSuchRequest,
             format!("there is no request {number}. The last one has the number {count}"),
         )
     })?;

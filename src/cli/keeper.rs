@@ -30,6 +30,7 @@ use super::{
     answer::{Answer, Ending, Request, Why},
     devices::Found,
     net::{self, Ask},
+    reason::Code,
     rules::Rules,
     saved::{self, Address},
     session::Session,
@@ -564,7 +565,7 @@ pub async fn net(
             Err(_) if !started.load(Ordering::Relaxed) => {}
             Err(_) => {
                 let why = "the background process ended meanwhile";
-                return Ok(Err(Why::new("stopped", why)));
+                return Ok(Err(Why::new(Code::Stopped, why)));
             }
         }
         stop(dir).await?;
@@ -609,7 +610,7 @@ async fn converse(
             Ok(_) => return Ok(None),
             Err(_) if !started => return Ok(None),
             Err(_) => {
-                let why = Why::new("stopped", "the background process ended meanwhile");
+                let why = Why::new(Code::Stopped, "the background process ended meanwhile");
                 return Ok(Some(interrupted(request, why)));
             }
         }
