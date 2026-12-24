@@ -13,6 +13,7 @@ pub mod launch;
 mod media;
 pub mod native;
 pub mod phone;
+pub mod proxy;
 pub mod runner;
 pub mod serve;
 
