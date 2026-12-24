@@ -202,7 +202,12 @@ async fn discover(adapter: &mut AdapterHandle, port: u16) -> Result<RsdHandshake
 
 async fn dial(host: IpAddr, port: u16) -> Result<TcpStream> {
     match timeout(Duration::from_secs(10), TcpStream::connect((host, port))).await {
-        Ok(Ok(stream)) => Ok(stream),
+        Ok(Ok(stream)) => {
+            // Everything goes through this one connection in small pieces, and
+            // each would otherwise wait until the one before it has arrived.
+            let _ = stream.set_nodelay(true);
+            Ok(stream)
+        }
         Ok(Err(e)) => Err(Error::Connect(e.kind().to_string())),
         Err(_) => Err(Error::Connect("timed out".into())),
     }

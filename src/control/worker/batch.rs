@@ -4,16 +4,16 @@ use super::*;
 use crate::control::{Batch, BatchReport, Condition, Gate, Next, Step, Stopped};
 
 /// What earlier steps leave for later ones.
-struct Run {
-    expect: Option<Expect>,
-    last: bool,
+pub(super) struct Run {
+    pub expect: Option<Expect>,
+    pub last: bool,
     /// Something was sent, so the screen may still be changing.
-    sent: bool,
-    inputs: usize,
+    pub sent: bool,
+    pub inputs: usize,
 }
 
 impl Run {
-    fn expect(&self) -> Result<Expect, Reason> {
+    pub fn expect(&self) -> Result<Expect, Reason> {
         self.expect.clone().ok_or(Reason::NoExpectedApp)
     }
 
@@ -28,14 +28,15 @@ impl Run {
 }
 
 impl<C: Connect> Worker<C> {
-    pub(super) async fn batch(&mut self, batch: Batch, tx: oneshot::Sender<BatchReport>) {
+    pub(super) async fn batch(&mut self, mut batch: Batch, tx: oneshot::Sender<BatchReport>) {
         self.deadline = Instant::now() + self.limits.batch;
         self.name(batch.seen);
-        self.keep_out = batch.keep_out;
-        self.halt = batch.halt;
+        self.keep_out = std::mem::take(&mut batch.keep_out);
+        self.halt = batch.halt.clone();
         let mut run = Run {
             expect: batch
                 .expect
+                .clone()
                 .or_else(|| self.last_app.clone().map(Expect::App)),
             last: false,
             sent: false,
@@ -52,13 +53,24 @@ impl<C: Connect> Worker<C> {
             report.stopped = Some(Stopped {
                 step,
                 report: Report::new(Outcome::NotSent, Some(reason)),
+                more_sent: 0,
             });
             let _ = tx.send(report);
             return;
         }
         let count = batch.steps.len();
-        for (i, mut step) in batch.steps.into_iter().enumerate() {
+        let mut i = 0;
+        while i < count && report.stopped.is_none() {
+            let quick = self.quick_steps(&batch.steps[i..]);
+            if quick > 1 {
+                run.last = i + quick == count;
+                // Boxed, because the futures of all steps together are large.
+                Box::pin(self.quick(&mut batch, (i, i + quick), &mut run, &mut report)).await;
+                i = report.done.len();
+                continue;
+            }
             run.last = i + 1 == count;
+            let mut step = batch.steps[i].clone();
             self.start_input();
             let short_tap = matches!(
                 step,
@@ -70,7 +82,6 @@ impl<C: Connect> Worker<C> {
             // On a phone that hides the app in front, the named capture is only
             // good for a few taps on the screen it shows.
             self.spent |= run.inputs >= self.limits.hidden_taps || (run.sent && !short_tap);
-            // Boxed, because the futures of all steps together are large.
             let result = Box::pin(async {
                 if let Some(gate) = &batch.gate {
                     self.pass(gate.as_ref(), i, &mut step, &run).await?;
@@ -91,9 +102,10 @@ impl<C: Connect> Worker<C> {
                 report.stopped = Some(Stopped {
                     step: i,
                     report: step,
+                    more_sent: 0,
                 });
-                break;
             }
+            i += 1;
         }
         self.show_now(&mut report, run.sent).await;
         if tx.send(report).is_err() && run.sent {
@@ -187,7 +199,7 @@ impl<C: Connect> Worker<C> {
     }
 
     /// Ask the gate about one step.
-    async fn pass(
+    pub(super) async fn pass(
         &mut self,
         gate: &dyn Gate,
         i: usize,
@@ -322,7 +334,7 @@ impl<C: Connect> Worker<C> {
         expect: Option<&Expect>,
         fallback: &Expect,
     ) -> Result<Front, Reason> {
-        let front = ask!(self, self.limits.call, front()).map_err(Reason::Phone)?;
+        let front = ask!(self, self.limits.call, ask_front()).map_err(Reason::Phone)?;
         self.belongs(&front, expect, fallback)?;
         Ok(front)
     }
@@ -429,7 +441,7 @@ impl<C: Connect> Worker<C> {
             self.go_on()?;
             let missing = match condition {
                 Condition::Front(wanted) => {
-                    let front = ask!(self, self.limits.call, front()).map_err(Reason::Phone)?;
+                    let front = ask!(self, self.limits.call, ask_front()).map_err(Reason::Phone)?;
                     self.allowed(&front)?;
                     if front == Front::Hidden {
                         return Err(Reason::NeedsNewCapture);
@@ -497,7 +509,7 @@ impl<C: Connect> Worker<C> {
             last.front.clone()
         });
         if report.screen.is_none() && report.capture.is_none() {
-            let Ok(front) = ask!(self, self.limits.call, front()) else {
+            let Ok(front) = ask!(self, self.limits.call, ask_front()) else {
                 return;
             };
             report.front = Some(front.clone());
@@ -542,7 +554,7 @@ impl<C: Connect> Worker<C> {
 }
 
 /// Only what nobody can check on this phone at all may stay open.
-fn goes_on(step: &Report) -> bool {
+pub(super) fn goes_on(step: &Report) -> bool {
     step.outcome != Outcome::Unknown
         && matches!(step.reason, None | Some(Reason::AppNotChecked))
         && step

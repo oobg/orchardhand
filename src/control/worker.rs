@@ -24,8 +24,9 @@ use crate::phone::Point;
 const MAX_STEPS: u32 = 50;
 const MAX_LONG_PRESS: Duration = Duration::from_secs(10);
 const DOUBLE_TAP_GAP: Duration = Duration::from_millis(100);
-/// Later than this, iOS may take the second tap for a new one.
-const DOUBLE_TAP_LATEST: Duration = Duration::from_millis(300);
+/// The most to wait between the two for news about the app in front. Any later,
+/// iOS may take the second tap for a new one.
+const DOUBLE_TAP_LATEST: Duration = Duration::from_millis(250);
 /// How soon a request that is no longer wanted is given up.
 const NOTICE: Duration = Duration::from_millis(20);
 /// How often to look again while waiting for the screen or an app.
@@ -91,6 +92,7 @@ async fn over(turn: Option<Arc<Turn>>, closing: watch::Receiver<bool>) {
 
 // After the macros, because they are used there too.
 mod batch;
+mod quick;
 
 /// A reading that goes on while the worker does other things.
 struct Pending {
@@ -105,6 +107,11 @@ impl Drop for Pending {
         self.task.abort();
     }
 }
+
+/// A question about the app in front that goes on while touches go out. When
+/// nobody waits any more it still runs to its end, because cutting it off costs
+/// the open service.
+type Question = JoinHandle<Result<Front, Fault>>;
 
 pub(super) struct Worker<C: Connect> {
     connect: C,
@@ -138,6 +145,8 @@ pub(super) struct Worker<C: Connect> {
     shot: Option<(ShotId, Instant)>,
     /// This device has no way to read the screen, so do not ask every time.
     unreadable: bool,
+    /// This phone needs a check of its own before every tap of a batch.
+    careful: bool,
     /// Set by an unknown outcome to the number of the last reading before it.
     look_after: Option<u64>,
 
@@ -188,6 +197,7 @@ impl<C: Connect> Worker<C> {
             captures: 0,
             shot: None,
             unreadable: false,
+            careful: false,
             latest: None,
             pending: None,
             last_app: None,
@@ -277,7 +287,7 @@ impl<C: Connect> Worker<C> {
             .is_some_and(|since| now >= since + self.limits.quiet);
         if self.device.is_some() && !(given_up && now >= self.retry_at) {
             // Any answer will do; a failure is noted by the call itself.
-            let _ = call!(self, self.limits.call, front());
+            let _ = call!(self, self.limits.call, ask_front());
             return true;
         }
         if self.device.is_none() && self.failures == 0 {
@@ -308,6 +318,7 @@ impl<C: Connect> Worker<C> {
             Ok(device) => {
                 self.device = Some(device);
                 self.unreadable = false;
+                self.careful = false;
                 self.armed_at = None;
                 self.failures = 0;
                 self.last_call = Instant::now();
@@ -391,8 +402,8 @@ impl<C: Connect> Worker<C> {
         self.start_input();
         match job.ask {
             Ask::Front(tx) => {
-                let front =
-                    ask!(self, self.limits.call, front()).map_err(|e| self.why(Reason::Phone(e)));
+                let front = ask!(self, self.limits.call, ask_front())
+                    .map_err(|e| self.why(Reason::Phone(e)));
                 let _ = tx.send(front);
             }
             Ask::Apps(tx) => {
@@ -555,7 +566,7 @@ impl<C: Connect> Worker<C> {
 
     /// Reading still helps when the app in front is not clear, so say so and go on.
     async fn front_or_unclear(&mut self) -> Result<Front, Reason> {
-        match ask!(self, self.limits.call, front()) {
+        match ask!(self, self.limits.call, ask_front()) {
             Ok(front) => Ok(front),
             Err(fault @ Fault::Lost(_)) => Err(Reason::Phone(fault)),
             Err(fault) => Ok(Front::Unclear(fault.to_string())),
@@ -741,13 +752,44 @@ impl<C: Connect> Worker<C> {
         Ok(())
     }
 
+    fn question(&mut self) -> Result<Question, Reason> {
+        let device = self
+            .device
+            .as_mut()
+            .ok_or_else(|| Reason::Phone(Fault::Lost("not connected".into())))?;
+        let asking = timeout(self.limits.call, device.ask_front());
+        Ok(tokio::spawn(async {
+            asking.await.unwrap_or(Err(Fault::Slow))
+        }))
+    }
+
+    /// The answer, or `None` when there is none after `wait`.
+    async fn answer(
+        &mut self,
+        question: &mut Question,
+        wait: Duration,
+    ) -> Result<Option<Result<Front, Fault>>, Reason> {
+        let over = over(self.turn.clone(), self.closing.clone());
+        let result = tokio::select! {
+            biased;
+            () = over => return Err(self.why(Reason::Interrupted)),
+            result = timeout(wait, question) => result,
+        };
+        let Ok(result) = result else {
+            return Ok(None);
+        };
+        let result = result.unwrap_or_else(|e| Err(Fault::Failed(e.to_string())));
+        self.note(&result);
+        Ok(Some(result))
+    }
+
     /// The last thing before an input: the right app is in front right now.
     async fn check_front(&mut self, expect: &Expect) -> Result<(), Reason> {
         // The first answer may be slow only because its service had to be opened.
         for _ in 0..2 {
             self.still_wanted()?;
             let asked = Instant::now();
-            let front = match ask!(self, self.limits.call, front()) {
+            let front = match ask!(self, self.limits.call, ask_front()) {
                 Ok(front) => front,
                 Err(Fault::Slow) => continue,
                 Err(fault) => return Err(Reason::Phone(fault)),
@@ -755,13 +797,7 @@ impl<C: Connect> Worker<C> {
             if front == Front::Hidden {
                 return self.trust_capture();
             }
-            self.allowed(&front)?;
-            if !is_expected(&front, expect) {
-                return Err(Reason::WrongApp {
-                    expected: expect.clone(),
-                    actual: front,
-                });
-            }
+            self.judge(front, expect)?;
             if asked.elapsed() <= self.limits.fresh {
                 return self.still_wanted();
             }
@@ -793,6 +829,20 @@ impl<C: Connect> Worker<C> {
         self.still_wanted()
     }
 
+    fn judge(&mut self, front: Front, expect: &Expect) -> Result<(), Reason> {
+        self.allowed(&front)?;
+        if front == Front::Hidden {
+            return self.trust_capture();
+        }
+        if is_expected(&front, expect) {
+            return Ok(());
+        }
+        Err(Reason::WrongApp {
+            expected: expect.clone(),
+            actual: front,
+        })
+    }
+
     /// Getting ready shows on the phone, so an input that is going to be refused
     /// must not start it. The caller still checks again right before the input.
     async fn arm(&mut self, expect: &Expect, input: Input) -> Result<(), Reason> {
@@ -807,9 +857,9 @@ impl<C: Connect> Worker<C> {
     /// Inputs are never acknowledged. An answer to a later question at least
     /// proves that the connection carried everything before it.
     async fn confirm(&mut self) -> Result<Front, Reason> {
-        let first = ask!(self, self.limits.call, front());
+        let first = ask!(self, self.limits.call, ask_front());
         let front = match first {
-            Err(Fault::Slow | Fault::Failed(_)) => ask!(self, self.limits.call, front()),
+            Err(Fault::Slow | Fault::Failed(_)) => ask!(self, self.limits.call, ask_front()),
             other => other,
         };
         front.map_err(Reason::Phone)
@@ -822,6 +872,7 @@ impl<C: Connect> Worker<C> {
         after: After,
     ) -> Result<Report, Reason> {
         let settle = after == After::Settled;
+        let sent = Instant::now();
         let front = self.confirm().await?;
         let mut report = Report::new(Outcome::Sent, None);
         let look = match after {
@@ -843,7 +894,9 @@ impl<C: Connect> Worker<C> {
             report.screen = Some(screen);
         }
         if settle && report.checked.is_none() {
-            let _ = self.hold(BEFORE_CAPTURE).await;
+            let _ = self
+                .hold(BEFORE_CAPTURE.saturating_sub(sent.elapsed()))
+                .await;
             // It only informs, so without it the input still counts as sent.
             report.capture = self.capture(self.limits.read).await.ok();
             report.checked = report.capture.as_ref().map(|_| Basis::Capture);
@@ -961,12 +1014,16 @@ impl<C: Connect> Worker<C> {
             Press::Twice => {
                 self.gesture(&[(point, self.limits.tap_hold)]).await?;
                 let lifted = Instant::now();
-                self.check_front(&expect).await?;
+                // Over a relay, an answer takes longer than iOS waits for the
+                // second tap. The check after the input then has to do.
+                let mut question = self.question()?;
+                match self.answer(&mut question, DOUBLE_TAP_LATEST).await? {
+                    Some(Ok(front)) => self.judge(front, &expect)?,
+                    None | Some(Err(Fault::Slow)) => {}
+                    Some(Err(fault)) => return Err(Reason::Phone(fault)),
+                }
                 self.hold(DOUBLE_TAP_GAP.saturating_sub(lifted.elapsed()))
                     .await?;
-                if lifted.elapsed() > DOUBLE_TAP_LATEST {
-                    return Err(Reason::TooSlow);
-                }
                 self.gesture(&[(point, self.limits.tap_hold)]).await?;
             }
         }

@@ -8,10 +8,10 @@ use std::{
 
 use orchardhand::{
     control::{
-        App, Basis, Batch, BatchReport, Change, Condition, Connect, Control, Device, Direction,
-        Expect, Fault, Field, Front, Gate, Halt, HiddenApp, Input, Launch, Limits, Link, Look,
-        Method, Next, Outcome, Press, Reading, Reason, Report, Say, Scroll, ShotId, Step, Tap,
-        Target, Touch, Type,
+        App, Asking, Basis, Batch, BatchReport, Change, Condition, Connect, Control, Device,
+        Direction, Expect, Fault, Field, Front, Gate, Halt, HiddenApp, Input, Launch, Limits, Link,
+        Look, Method, Next, Outcome, Press, Reading, Reason, Report, Say, Scroll, ShotId, Step,
+        Tap, Target, Touch, Type,
         keys::{Layout, Verdict},
         screen::{Element, Frame, Kind, RawScreen, Selector},
     },
@@ -163,16 +163,18 @@ impl Phone {
 }
 
 impl Device for Line {
-    async fn front(&mut self) -> Result<Front, Fault> {
+    fn ask_front(&mut self) -> Asking {
         let (front, delay) = {
             let mut p = self.0.lock().unwrap();
             if std::mem::take(&mut p.front_lost) {
-                return Err(Fault::Lost("cut".into()));
+                return Box::pin(async { Err(Fault::Lost("cut".into())) });
             }
             (p.front.clone(), p.front_delay)
         };
-        sleep(delay).await;
-        Ok(front)
+        Box::pin(async move {
+            sleep(delay).await;
+            Ok(front)
+        })
     }
 
     fn read(&mut self) -> Reading {
@@ -2328,23 +2330,23 @@ async fn an_app_is_not_opened_on_a_locked_phone_and_is_known_by_its_id() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn the_second_tap_of_two_needs_the_app_too_and_must_not_come_late() {
+async fn the_second_tap_of_two_comes_in_time_and_stops_when_the_app_is_known_to_have_gone() {
     let twice = || Tap {
         press: Press::Twice,
         ..middle()
     };
-    for (delay, taps) in [(50, 2), (200, 2), (400, 1)] {
+    for delay in [50, 200, 1500] {
         let phone = phone();
         at(&phone).front_delay = Duration::from_millis(delay);
         let report = start(&phone).tap(twice()).await;
-        assert_eq!(at(&phone).events.len(), 2 * taps, "{delay}");
-        if taps == 1 {
-            assert_eq!(report.outcome, Outcome::Unknown);
-            assert_eq!(report.reason, Some(Reason::TooSlow));
-        } else {
-            assert_eq!(report.outcome, Outcome::Sent);
-        }
+        assert_eq!(report.outcome, Outcome::Sent, "{delay}");
+        let p = at(&phone);
+        assert_eq!(p.events, [Event::Down, Event::Up, Event::Down, Event::Up]);
+        let gap = p.times[2] - p.times[1];
+        let range = Duration::from_millis(100)..=Duration::from_millis(260);
+        assert!(range.contains(&gap), "{delay}: {gap:?}");
     }
+    // Known in time, so the second one stays back.
     let phone = phone();
     at(&phone).front_after_touch = Some(Front::Home);
     let report = start(&phone).tap(twice()).await;
@@ -2515,4 +2517,112 @@ async fn stopping_control_cuts_a_batch_short() {
     let report = task.await.unwrap();
     assert_eq!(stop(&report), (1, Outcome::Unknown, Reason::Interrupted));
     assert_eq!(taps(&phone), 2);
+}
+
+/// Taps for a phone like the real one, whose screen does not tell what covers it.
+async fn many_points(phone: &Shared, control: &Control, count: usize) -> Batch {
+    at(phone).covered = None;
+    let seen = Some(control.capture().await.unwrap().id);
+    Batch {
+        seen,
+        ..steps(vec![point(); count])
+    }
+}
+
+fn downs(phone: &Shared) -> usize {
+    let p = at(phone);
+    p.events.iter().filter(|e| **e == Event::Down).count()
+}
+
+#[tokio::test(start_paused = true)]
+async fn quick_taps_do_not_wait_for_slow_answers() {
+    let phone = phone();
+    let control = start(&phone);
+    control.front().await.unwrap();
+    at(&phone).front_delay = Duration::from_millis(1100);
+    let report = control.batch(many_points(&phone, &control, 6).await).await;
+    assert_eq!((report.done.len(), report.stopped), (6, None));
+    assert!(report.done.iter().all(|r| r.outcome == Outcome::Sent));
+    assert!(report.screen.is_some());
+    let p = at(&phone);
+    assert_eq!(p.events.len(), 12);
+    let time = *p.times.last().unwrap() - p.times[0];
+    assert!(time < Duration::from_millis(1500), "{time:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn only_a_few_quick_taps_go_out_after_the_app_has_gone() {
+    // How slow the answers are, and the most taps after the change.
+    for (delay, most) in [(50, 0), (300, 3), (1100, 6), (2500, 6)] {
+        for lifted in 1..=8 {
+            let phone = phone();
+            at(&phone).front_delay = Duration::from_millis(delay);
+            at(&phone).after_touches = Some((lifted, |p| {
+                p.front = Front::App("com.example.web".into());
+            }));
+            let control = start(&phone);
+            let report = control.batch(many_points(&phone, &control, 20).await).await;
+            let more = taps(&phone) - lifted;
+            assert!(more <= most, "{delay} {lifted}: {more}");
+            let stopped = report.stopped.unwrap();
+            // Every tap is accounted for, and nothing uncertain counts as done.
+            assert!(report.done.len() <= lifted, "{delay} {lifted}");
+            assert_eq!(stopped.step, report.done.len());
+            if stopped.report.outcome == Outcome::Unknown {
+                assert_eq!(stopped.step + 1 + stopped.more_sent, taps(&phone));
+            } else {
+                assert_eq!((stopped.step, stopped.more_sent), (taps(&phone), 0));
+            }
+            assert!(matches!(
+                stopped.report.reason,
+                Some(Reason::WrongApp { .. })
+            ));
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn quick_taps_end_at_once_when_paused_or_without_an_answer() {
+    for how in 0..3 {
+        let phone = phone();
+        at(&phone).front_delay = Duration::from_millis(1100);
+        let control = start(&phone);
+        let halt = Halt::default();
+        let batch = Batch {
+            halt: halt.clone(),
+            ..many_points(&phone, &control, 20).await
+        };
+        let task = tokio::spawn({
+            let control = control.clone();
+            async move { control.batch(batch).await }
+        });
+        while downs(&phone) < 3 {
+            sleep(Duration::from_millis(10)).await;
+        }
+        match how {
+            0 => halt.stop(),
+            1 => assert!(control.stop().await),
+            _ => at(&phone).front_delay = Duration::from_secs(60),
+        }
+        let sent = downs(&phone);
+        sleep(Duration::from_millis(400)).await;
+        if how < 2 {
+            assert!(downs(&phone) <= sent + 1, "{how}");
+        }
+        let report = task.await.unwrap();
+        let stopped = report.stopped.unwrap();
+        match how {
+            // Nothing is sent after the pause, and one question makes the rest certain.
+            0 => assert_eq!(
+                (stopped.report.outcome, stopped.report.reason),
+                (Outcome::NotSent, Some(Reason::Halted))
+            ),
+            1 => assert_eq!(stopped.report.reason, Some(Reason::Interrupted)),
+            _ => {
+                assert_eq!(stopped.report.outcome, Outcome::Unknown);
+                // One good answer from before, then six on trust at most.
+                assert!(stopped.more_sent < 6, "{}", stopped.more_sent);
+            }
+        }
+    }
 }

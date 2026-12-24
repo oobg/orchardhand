@@ -31,11 +31,11 @@ use idevice::{
 };
 use plist::{Dictionary, Value};
 use tokio::{
-    sync::{oneshot, watch},
+    sync::{Mutex, oneshot, watch},
     time::{Instant, sleep, timeout},
 };
 
-use super::{App, Connect, Device, Fault, Front, Input, Launch, Reading, Say, Touch};
+use super::{App, Asking, Connect, Device, Fault, Front, Input, Launch, Reading, Say, Touch};
 use crate::{
     media,
     native::{Native, REMOTE_PAIRING_PORT},
@@ -150,12 +150,10 @@ fn route_to(host: IpAddr, port: u16) -> Option<IpAddr> {
 pub struct IPhone {
     adapter: AdapterHandle,
     rsd: RsdHandshake,
-    system_screens: Vec<String>,
+    questions: Arc<Mutex<Questions>>,
     // Services stay open between calls. Each is taken out while in use, so one
     // that was interrupted halfway is never used again.
     apps: Option<AppServiceClient<Socket>>,
-    processes: Option<RemoteServerClient<Socket>>,
-    settings: Option<LockdownClient>,
     images: Option<ScreenCaptureServiceClient<Socket>>,
     touches: Option<UniversalHidServiceClient<Socket>>,
     keyboard: Option<Keyboard>,
@@ -197,13 +195,18 @@ pub struct ProcessReport {
 
 impl IPhone {
     fn new(adapter: AdapterHandle, rsd: RsdHandshake, system_screens: Vec<String>) -> Self {
+        let questions = Questions {
+            adapter: adapter.clone(),
+            rsd: rsd.clone(),
+            system_screens,
+            processes: None,
+            settings: None,
+        };
         Self {
             adapter,
             rsd,
-            system_screens,
+            questions: Arc::new(Mutex::new(questions)),
             apps: None,
-            processes: None,
-            settings: None,
             images: None,
             touches: None,
             keyboard: None,
@@ -215,86 +218,12 @@ impl IPhone {
         media::open_service(&mut self.adapter, &self.rsd).await
     }
 
-    /// Asking for a local port does not involve the phone; it only fails when the
-    /// tunnel's own task has ended.
-    async fn fault(&self, error: IdeviceError) -> Fault {
-        let port = timeout(Duration::from_secs(1), self.adapter.bind_udp(0)).await;
-        fault_from(&error, !matches!(port, Ok(Err(_))))
-    }
-
-    async fn try_processes(&mut self) -> Result<Vec<Dictionary>, IdeviceError> {
-        let mut client = match self.processes.take() {
-            Some(client) => client,
-            None => {
-                let mut client: RemoteServerClient<Socket> = self.connect().await?;
-                client.make_channel(DEVICE_INFO).await?;
-                client
-            }
-        };
-        client
-            .call_method(
-                DEVICE_INFO_CHANNEL,
-                Some(Value::from("runningProcesses")),
-                None,
-                true,
-            )
-            .await?;
-        let reply = client.read_message(DEVICE_INFO_CHANNEL).await?;
-        self.processes = Some(client);
-        reply
-            .data
-            .and_then(Value::into_array)
-            .map(|all| {
-                all.into_iter()
-                    .filter_map(Value::into_dictionary)
-                    .collect::<Vec<_>>()
-            })
-            .ok_or_else(|| IdeviceError::UnexpectedResponse("no process list".into()))
-    }
-
-    /// Asking changes nothing, so a service that went stale is replaced once.
-    async fn process_list(&mut self) -> Result<Vec<Dictionary>, Fault> {
-        let reused = self.processes.is_some();
-        match self.try_processes().await {
-            Err(_) if reused => match self.try_processes().await {
-                Err(e) => Err(self.fault(e).await),
-                Ok(list) => Ok(list),
-            },
-            Err(e) => Err(self.fault(e).await),
-            Ok(list) => Ok(list),
-        }
-    }
-
-    async fn try_locked(&mut self) -> Result<Option<bool>, IdeviceError> {
-        let mut client: LockdownClient = match self.settings.take() {
-            Some(client) => client,
-            None => self.connect().await?,
-        };
-        // Despite its name, this follows the lock and not whether a passcode is
-        // set: on a phone it changed with every lock and unlock.
-        let locked = client.get_value(Some("PasswordProtected"), None).await?;
-        self.settings = Some(client);
-        Ok(locked.as_boolean())
-    }
-
-    async fn locked(&mut self) -> Result<Option<bool>, Fault> {
-        let reused = self.settings.is_some();
-        let mut locked = self.try_locked().await;
-        if locked.is_err() && reused {
-            locked = self.try_locked().await;
-        }
-        match locked {
-            Ok(locked) => Ok(locked),
-            Err(e) => Err(self.fault(e).await),
-        }
-    }
-
     /// Show the field names and the processes in front, and nothing else.
     pub async fn describe_processes(&mut self) -> Result<ProcessReport, Fault> {
-        let list = self.process_list().await?;
+        let list = self.questions.lock().await.process_list().await?;
         let other = match self.try_app_service_list().await {
             Ok(other) => other,
-            Err(e) => return Err(self.fault(e).await),
+            Err(e) => return Err(fault(&self.adapter, e).await),
         };
         Ok(ProcessReport {
             fields: field_names(&list),
@@ -453,21 +382,125 @@ impl IPhone {
     }
 }
 
-impl Device for IPhone {
+/// Asking changes nothing, so a service that went stale is replaced once.
+macro_rules! retried {
+    ($ask:ident, $adapter:expr, $rsd:expr, $service:expr) => {{
+        let mut opener = $adapter.clone();
+        let reused = $service.is_some();
+        let mut answer = $ask(&mut opener, $rsd, $service).await;
+        if answer.is_err() && reused {
+            answer = $ask(&mut opener, $rsd, $service).await;
+        }
+        match answer {
+            Ok(answer) => Ok(answer),
+            Err(e) => Err(fault($adapter, e).await),
+        }
+    }};
+}
+
+/// The services that say what is in front. They are apart from the rest, so that
+/// they can be asked while touches go out.
+struct Questions {
+    adapter: AdapterHandle,
+    rsd: RsdHandshake,
+    system_screens: Vec<String>,
+    processes: Option<RemoteServerClient<Socket>>,
+    settings: Option<LockdownClient>,
+}
+
+impl Questions {
     async fn front(&mut self) -> Result<Front, Fault> {
-        let locked = self.locked().await?;
+        let service = RemoteServerClient::<Socket>::rsd_service_name();
+        let has_list = self.rsd.services.contains_key(&*service);
+        // Both at once, because each takes a trip to the iPhone and back.
+        let (list, locked) = tokio::join!(
+            async {
+                if !has_list {
+                    return Ok(None);
+                }
+                retried!(try_processes, &self.adapter, &self.rsd, &mut self.processes).map(Some)
+            },
+            async { retried!(try_locked, &self.adapter, &self.rsd, &mut self.settings) },
+        );
+        let (list, locked) = (list?, locked?);
         if locked.is_none() {
             // Not `Unclear`, because an app may still be opened over that.
             return Err(Fault::Failed(
                 "the iPhone did not say if it is locked".into(),
             ));
         }
-        let service = RemoteServerClient::<Socket>::rsd_service_name();
-        if !self.rsd.services.contains_key(&*service) {
+        let Some(list) = list else {
             return Ok(front_without_list(locked));
-        }
-        let list = self.process_list().await?;
+        };
         Ok(front_of(&list, locked, &self.system_screens))
+    }
+
+    async fn process_list(&mut self) -> Result<Vec<Dictionary>, Fault> {
+        retried!(try_processes, &self.adapter, &self.rsd, &mut self.processes)
+    }
+}
+
+async fn try_processes(
+    adapter: &mut AdapterHandle,
+    rsd: &RsdHandshake,
+    service: &mut Option<RemoteServerClient<Socket>>,
+) -> Result<Vec<Dictionary>, IdeviceError> {
+    let mut client = match service.take() {
+        Some(client) => client,
+        None => {
+            let mut client: RemoteServerClient<Socket> = media::open_service(adapter, rsd).await?;
+            client.make_channel(DEVICE_INFO).await?;
+            client
+        }
+    };
+    client
+        .call_method(
+            DEVICE_INFO_CHANNEL,
+            Some(Value::from("runningProcesses")),
+            None,
+            true,
+        )
+        .await?;
+    let reply = client.read_message(DEVICE_INFO_CHANNEL).await?;
+    *service = Some(client);
+    reply
+        .data
+        .and_then(Value::into_array)
+        .map(|all| {
+            all.into_iter()
+                .filter_map(Value::into_dictionary)
+                .collect::<Vec<_>>()
+        })
+        .ok_or_else(|| IdeviceError::UnexpectedResponse("no process list".into()))
+}
+
+async fn try_locked(
+    adapter: &mut AdapterHandle,
+    rsd: &RsdHandshake,
+    service: &mut Option<LockdownClient>,
+) -> Result<Option<bool>, IdeviceError> {
+    let mut client: LockdownClient = match service.take() {
+        Some(client) => client,
+        None => media::open_service(adapter, rsd).await?,
+    };
+    // Despite its name, this follows the lock and not whether a passcode is
+    // set: on a phone it changed with every lock and unlock.
+    let locked = client.get_value(Some("PasswordProtected"), None).await?;
+    *service = Some(client);
+    Ok(locked.as_boolean())
+}
+
+/// Asking for a local port does not involve the phone; it only fails when the
+/// tunnel's own task has ended.
+async fn fault(adapter: &AdapterHandle, error: IdeviceError) -> Fault {
+    let port = timeout(Duration::from_secs(1), adapter.bind_udp(0)).await;
+    fault_from(&error, !matches!(port, Ok(Err(_))))
+}
+
+impl Device for IPhone {
+    fn ask_front(&mut self) -> Asking {
+        let questions = self.questions.clone();
+        Box::pin(async move { questions.lock().await.front().await })
     }
 
     /// Not possible yet: no service we may build on returns the screen as text.
@@ -483,7 +516,7 @@ impl Device for IPhone {
         }
         match image {
             Ok(image) => Ok(image),
-            Err(e) => Err(self.fault(e).await),
+            Err(e) => Err(fault(&self.adapter, e).await),
         }
     }
 
@@ -495,7 +528,7 @@ impl Device for IPhone {
         }
         match apps {
             Ok(apps) => Ok(apps),
-            Err(e) => Err(self.fault(e).await),
+            Err(e) => Err(fault(&self.adapter, e).await),
         }
     }
 
@@ -505,7 +538,7 @@ impl Device for IPhone {
             Err(IdeviceError::CoreDevice(CoreDeviceError::DeviceError(_))) => Err(Fault::Failed(
                 "the iPhone refused to open the app. Check the bundle ID, and unlock the iPhone if it is locked".into(),
             )),
-            Err(e) => Err(match self.fault(e).await {
+            Err(e) => Err(match fault(&self.adapter, e).await {
                 Fault::Failed(_) => Fault::Slow,
                 lost => lost,
             }),
@@ -524,13 +557,13 @@ impl Device for IPhone {
                 }
                 Err(e) => {
                     let error = IdeviceError::UnexpectedResponse(e.to_string());
-                    return Err(self.fault(error).await);
+                    return Err(fault(&self.adapter, error).await);
                 }
             }
         }
         match self.try_arm(input).await {
             Ok(()) => Ok(()),
-            Err(e) => Err(self.fault(e).await),
+            Err(e) => Err(fault(&self.adapter, e).await),
         }
     }
 
@@ -545,14 +578,14 @@ impl Device for IPhone {
     async fn touch(&mut self, touch: Touch) -> Result<(), Fault> {
         match self.try_touch(touch).await {
             Ok(()) => Ok(()),
-            Err(e) => Err(self.fault(e).await),
+            Err(e) => Err(fault(&self.adapter, e).await),
         }
     }
 
     async fn key(&mut self, usage: u8, down: bool) -> Result<(), Fault> {
         match self.try_key(usage, down).await {
             Ok(()) => Ok(()),
-            Err(e) => Err(self.fault(e).await),
+            Err(e) => Err(fault(&self.adapter, e).await),
         }
     }
 
@@ -564,7 +597,7 @@ impl Device for IPhone {
         .await;
         match set {
             Ok(_) => Ok(()),
-            Err(e) => Err(self.fault(e).await),
+            Err(e) => Err(fault(&self.adapter, e).await),
         }
     }
 }

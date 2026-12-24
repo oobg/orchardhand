@@ -134,7 +134,9 @@ pub struct App {
 /// What a phone must be able to do. Every call may be dropped halfway when it
 /// takes too long, and the next call must still work.
 pub trait Device: Send + 'static {
-    fn front(&mut self) -> impl Future<Output = Result<Front, Fault>> + Send;
+    /// Ask what is in front. Like a reading, the returned future does not hold on
+    /// to the device, so that touches can go out meanwhile.
+    fn ask_front(&mut self) -> Asking;
     /// Start reading the screen as text. The returned future does not hold on to
     /// the device, so other calls work while the phone is still answering.
     fn read(&mut self) -> Reading;
@@ -153,6 +155,7 @@ pub trait Device: Send + 'static {
     fn set_clipboard(&mut self, text: &str) -> impl Future<Output = Result<(), Fault>> + Send;
 }
 
+pub type Asking = Pin<Box<dyn Future<Output = Result<Front, Fault>> + Send>>;
 pub type Reading = Pin<Box<dyn Future<Output = Result<RawScreen, Fault>> + Send>>;
 
 /// Opens connections. Called again whenever the last one is gone.
@@ -209,6 +212,11 @@ pub struct Limits {
     /// Taps in one batch that may rely on one capture of a hidden app.
     pub hidden_taps: usize,
     pub tap_hold: Duration,
+    /// Between two taps on points that follow each other in a batch.
+    pub tap_gap: Duration,
+    /// Such taps do not wait for the check of the app in front. When it changes,
+    /// at most this many can still go to whatever came to the front.
+    pub quick_taps: usize,
     pub key_hold: Duration,
     pub key_gap: Duration,
     /// Around spaces.
@@ -248,6 +256,8 @@ impl Default for Limits {
             batch_steps: 20,
             hidden_taps: 8,
             tap_hold: ms(50),
+            tap_gap: ms(150),
+            quick_taps: 6,
             key_hold: ms(30),
             key_gap: ms(40),
             space_gap: ms(120),
@@ -726,7 +736,8 @@ pub trait Gate: fmt::Debug + Send + Sync {
     ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'a>>;
 
     /// Told how each step ended, also a refused one and also when the caller has
-    /// left. It should return soon, because the iPhone waits meanwhile.
+    /// left. For taps in quick succession this comes after later ones have begun.
+    /// It should return soon, because the iPhone waits meanwhile.
     fn after(&self, step: usize, report: &Report);
 }
 
@@ -782,6 +793,9 @@ pub struct BatchReport {
 pub struct Stopped {
     /// Counted from 0.
     pub step: usize,
+    /// Quick taps after this step that may have reached the phone too. They are
+    /// sent before the app in front is known, see [`Limits::quick_taps`].
+    pub more_sent: usize,
     /// [`Report::reason`] says why, or [`Report::typed`] when the field holds
     /// something else than the text. [`Outcome::Unknown`] means that this step may
     /// have reached the phone.
@@ -1024,6 +1038,7 @@ impl Control {
                 done: Vec::new(),
                 stopped: Some(Stopped {
                     step: 0,
+                    more_sent: 0,
                     report: failed(started, reason),
                 }),
                 front: None,
