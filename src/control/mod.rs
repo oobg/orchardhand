@@ -153,9 +153,7 @@ pub trait Device: Send + 'static {
     fn key(&mut self, usage: u8, down: bool) -> impl Future<Output = Result<(), Fault>> + Send;
     /// The emoji keyboard was open at the last answer about the app in front. Keys
     /// then write Latin letters, whatever the keyboard was before.
-    fn has_emoji_keyboard(&self) -> bool {
-        false
-    }
+    fn has_emoji_keyboard(&self) -> bool;
     /// Hold down exactly these keys, and let go of all others in the same moment.
     fn keys(&mut self, down: &[u8]) -> impl Future<Output = Result<(), Fault>> + Send;
     fn button(

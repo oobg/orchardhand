@@ -186,6 +186,14 @@ impl<D: Device> Device for Watched<D> {
         self.inner.key(usage, down).await
     }
 
+    async fn keys(&mut self, down: &[u8]) -> Result<(), Fault> {
+        self.inner.keys(down).await
+    }
+
+    fn has_emoji_keyboard(&self) -> bool {
+        self.inner.has_emoji_keyboard()
+    }
+
     async fn set_clipboard(&mut self, text: &str) -> Result<(), Fault> {
         self.inner.set_clipboard(text).await
     }

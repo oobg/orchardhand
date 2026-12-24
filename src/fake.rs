@@ -260,6 +260,10 @@ impl Device for Fake {
         Some(self.state().screen.subscribe())
     }
 
+    fn has_emoji_keyboard(&self) -> bool {
+        false
+    }
+
     async fn button(&mut self, button: Button, down: bool) -> Result<(), Fault> {
         if button != Button::Home {
             return Err(Fault::Unsupported);

@@ -180,6 +180,10 @@ impl<D: Device> Device for Measured<D> {
         self.inner.keys(down).await
     }
 
+    fn has_emoji_keyboard(&self) -> bool {
+        self.inner.has_emoji_keyboard()
+    }
+
     async fn button(&mut self, button: Button, down: bool) -> Result<(), Fault> {
         let _running = self.calls.begin("button");
         self.inner.button(button, down).await

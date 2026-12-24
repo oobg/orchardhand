@@ -253,6 +253,10 @@ impl Device for Fake {
         Ok(())
     }
 
+    fn has_emoji_keyboard(&self) -> bool {
+        false
+    }
+
     async fn button(&mut self, button: Button, down: bool) -> Result<(), Fault> {
         let mut phone = self.at();
         phone.buttons.push((button, down));
