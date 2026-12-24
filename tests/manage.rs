@@ -333,6 +333,9 @@ fn an_invitation_needs_a_server_and_a_plain_name() {
 #[test]
 fn the_certificate_is_shown_saved_and_replaced_without_its_key() {
     let owner = Owner::new();
+    let (ok, text) = owner.run("certificate");
+    assert!(!ok && text.contains("ohand serve"), "{text}");
+    owner.ok("certificate replace");
     let shown = owner.ok("certificate");
     assert!(
         shown.contains("SHA-256: ") && shown.contains("Valid until: "),

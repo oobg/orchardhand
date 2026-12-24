@@ -73,6 +73,7 @@ pub fn invite(store: &Store, name: &str, rights: Rights) -> Result<Message> {
         rights,
         until: now + INVITATION_LIFE,
         used: false,
+        ended: false,
     };
     let until = clock(invitation.until);
     store.update(|s| s.invite(now, hash(&code), invitation))?;
@@ -136,11 +137,11 @@ fn text(
         text,
         "\n{}. Log in with the invitation. Do not print the answer, because it holds your tokens. \
          Keep them in a file that only you can read.\n\n\
-         (umask 077; curl -sS{trust} {site}/token -o ohand-login.json -w '%{{http_code}}' --data @- <<'END'\n\
+         (umask 077; d=$(mktemp -d) && curl -sS{trust} {site}/token -o \"$d/login.json\" -w '%{{http_code}} %{{filename_effective}}' --data @- <<'END'\n\
          grant_type={INVITATION}&client_id={INVITED}&pre-authorized_code={code}\n\
          END\n)\n\n\
-         It worked if this shows 200. If not, the file says why. Do not run it again after a 200, \
-         because that replaces your tokens.\n",
+         It worked if this shows 200, and then the file with your tokens. If not, that file says \
+         why. Do not run it again after a 200, because an invitation that comes back ends the login.\n",
         next()
     );
     let _ = write!(

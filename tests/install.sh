@@ -145,8 +145,8 @@ registered || fail "an update lost the autostart"
 cmp "$file" "$tmp/before"
 if [ -n "${OHAND_EXPECT_URL:-}" ]; then
   # The server at login uses the usual settings folder.
-  env -u OHAND_STATE_DIR "$bin" certificate save "$tmp/ca.pem"
   for _ in $(seq 20); do
+    [ -e "$tmp/ca.pem" ] || env -u OHAND_STATE_DIR "$bin" certificate save "$tmp/ca.pem" || true
     code=$(curl -s --cacert "$tmp/ca.pem" -o /dev/null -w '%{http_code}' "$OHAND_EXPECT_URL" || true)
     [ "$code" = 000 ] || break
     sleep 0.5
