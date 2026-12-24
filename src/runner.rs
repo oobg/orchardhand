@@ -6,7 +6,18 @@ use base64::{Engine, prelude::BASE64_STANDARD};
 use reqwest::{Client, Method};
 use serde_json::{Value, json};
 
-use crate::phone::{Error, Node, Phone, Point, Result};
+use crate::phone::{Error, Node, Phone, Point, Reach, Result};
+
+/// The address of a runner.
+pub struct RunnerAt(pub String);
+
+impl Reach for RunnerAt {
+    type Phone = Runner;
+
+    async fn reach(&self) -> Result<Runner> {
+        Runner::new(&self.0)
+    }
+}
 
 pub struct Runner {
     base: String,
@@ -21,6 +32,8 @@ impl Runner {
             .timeout(Duration::from_secs(60))
             // The address is a phone on a private network. Never hand it to a proxy.
             .no_proxy()
+            // A second copy of a tap is a second tap.
+            .retry(reqwest::retry::never())
             .build()
             .map_err(|e| Error::Connect(e.to_string()))?;
         Ok(Self {
@@ -31,26 +44,50 @@ impl Runner {
     }
 
     async fn call(&self, method: Method, path: &str, body: Option<Value>) -> Result<Value> {
+        self.exchange(method, path, body).await.map_err(|(_, e)| e)
+    }
+
+    /// The step that touches the iPhone. Unless the connection was never made,
+    /// a failure does not tell whether the runner acted before it.
+    async fn act(&self, path: &str, body: Value) -> Result<()> {
+        match self.exchange(Method::POST, path, Some(body)).await {
+            Ok(_) => Ok(()),
+            Err((Reached::No, e)) => Err(e),
+            Err((Reached::Maybe, Error::Connect(m) | Error::Device(m))) => Err(Error::Uncertain(m)),
+            Err((Reached::Maybe, e)) => Err(Error::Uncertain(e.to_string())),
+        }
+    }
+
+    async fn exchange(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+    ) -> std::result::Result<Value, (Reached, Error)> {
         let mut request = self.http.request(method, format!("{}{path}", self.base));
         if let Some(body) = body {
             request = request.json(&body);
         }
         // `without_url`: the address must not end up in logs people paste.
-        let response = request
-            .send()
-            .await
-            .map_err(|e| Error::Connect(e.without_url().to_string()))?;
+        let response = request.send().await.map_err(|e| {
+            let reached = if e.is_connect() || e.is_builder() {
+                Reached::No
+            } else {
+                Reached::Maybe
+            };
+            (reached, Error::Connect(e.without_url().to_string()))
+        })?;
         let ok = response.status().is_success();
         let mut reply: Value = response
             .json()
             .await
-            .map_err(|e| Error::Device(e.without_url().to_string()))?;
+            .map_err(|e| (Reached::Maybe, Error::Device(e.without_url().to_string())))?;
         let value = reply["value"].take();
         if ok && value.get("error").is_none_or(Value::is_null) {
             return Ok(value);
         }
         let message = value["message"].as_str().unwrap_or("unknown error");
-        Err(Error::Device(message.to_owned()))
+        Err((Reached::Maybe, Error::Device(message.to_owned())))
     }
 
     /// Input needs a session. It is made without an app, so no app is launched.
@@ -77,6 +114,12 @@ impl Runner {
             )),
         }
     }
+}
+
+/// Whether a request can have reached the runner.
+enum Reached {
+    No,
+    Maybe,
 }
 
 impl Phone for Runner {
@@ -110,21 +153,14 @@ impl Phone for Runner {
         let (w, h) = self.screen_size().await?;
         let session = self.session().await?;
         let body = json!({ "x": at.x() * w, "y": at.y() * h });
-        self.call(
-            Method::POST,
-            &format!("/session/{session}/wda/tap"),
-            Some(body),
-        )
-        .await?;
-        Ok(())
+        self.act(&format!("/session/{session}/wda/tap"), body).await
     }
 
     async fn open(&mut self, bundle_id: &str) -> Result<()> {
         let session = self.session().await?;
         let path = format!("/session/{session}/wda/apps/launch");
         let body = json!({ "bundleId": bundle_id });
-        self.call(Method::POST, &path, Some(body)).await?;
-        Ok(())
+        self.act(&path, body).await
     }
 
     /// WebDriverAgent opens Siri instead of locking on iOS 27 (WDA issue 1301).
@@ -135,13 +171,8 @@ impl Phone for Runner {
     async fn type_text(&mut self, text: &str) -> Result<()> {
         let session = self.session().await?;
         let body = json!({ "value": [text] });
-        self.call(
-            Method::POST,
-            &format!("/session/{session}/wda/keys"),
-            Some(body),
-        )
-        .await?;
-        Ok(())
+        self.act(&format!("/session/{session}/wda/keys"), body)
+            .await
     }
 }
 

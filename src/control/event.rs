@@ -53,6 +53,12 @@ pub enum Kind {
     /// because a change cannot be told apart from that of the tap before.
     #[serde(rename = "input.batch")]
     Batch,
+    /// The owner uses the iPhone now. It comes before the end of the inputs that
+    /// this stopped, and has neither `input` nor `state`.
+    #[serde(rename = "control.taken")]
+    Taken,
+    #[serde(rename = "control.returned")]
+    Returned,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -182,6 +188,23 @@ impl Hub {
 
     pub fn subscribe(&self) -> Events {
         Events(self.out.subscribe())
+    }
+
+    /// Something that is not about one input.
+    pub fn tell(&self, kind: Kind, reason: Option<String>) {
+        self.send(Event {
+            v: VERSION,
+            seq: 0,
+            at: UNIX_EPOCH,
+            kind,
+            input: None,
+            state: None,
+            app: None,
+            point: None,
+            since_ms: None,
+            evidence: None,
+            reason,
+        });
     }
 
     fn next_input(&self) -> u64 {

@@ -35,13 +35,14 @@ pub struct More {
     pub examples: &'static [&'static str],
 }
 
-const GROUPS: [&str; 7] = [
+const GROUPS: [&str; 8] = [
     "Connect",
     "Look",
     "Touch and type",
     "Apps",
     "Several steps",
     "Your own names",
+    "For the owner: agents that use the MCP server",
     "Help",
 ];
 
@@ -108,7 +109,6 @@ pub const MORE: &[More] = &[
         group: "Connect",
         notes: &[
             "The next command connects again. Without it, the connection closes 30 minutes after the last command.",
-            "Run it before `ohand serve`, which needs the iPhone for itself.",
         ],
         examples: &["ohand stop"],
         ..NONE
@@ -402,6 +402,84 @@ pub const MORE: &[More] = &[
     More {
         command: "labs off",
         examples: &["ohand labs off NAME"],
+        ..NONE
+    },
+    More {
+        command: "serve",
+        group: "For the owner: agents that use the MCP server",
+        time: "until you stop it",
+        notes: &[
+            "It takes the iPhone for itself: the commands that need the iPhone fail until it ends.",
+            "On a real iPhone, agents only get the status for now. --fake shows everything with a pretend one.",
+        ],
+        examples: &["ohand serve --fake"],
+        ..NONE
+    },
+    More {
+        command: "approve",
+        group: "For the owner: agents that use the MCP server",
+        notes: &[
+            "Only the owner runs this. An agent that approves itself or another one breaks the rules.",
+        ],
+        examples: &["ohand approve 123456", "ohand approve 123456 --only see"],
+        ..NONE
+    },
+    More {
+        command: "connections",
+        group: "For the owner: agents that use the MCP server",
+        examples: &["ohand connections"],
+        ..NONE
+    },
+    More {
+        command: "disconnect",
+        group: "For the owner: agents that use the MCP server",
+        examples: &["ohand disconnect --all"],
+        ..NONE
+    },
+    More {
+        command: "pause",
+        group: "For the owner: agents that use the MCP server",
+        notes: &[
+            "Also stops the commands here, not only the server. An agent may run it when something goes wrong.",
+        ],
+        examples: &["ohand pause"],
+        ..NONE
+    },
+    More {
+        command: "resume",
+        group: "For the owner: agents that use the MCP server",
+        notes: &["Only the owner runs this."],
+        examples: &["ohand resume"],
+        ..NONE
+    },
+    More {
+        command: "protected",
+        group: "For the owner: agents that use the MCP server",
+        notes: &["Also counts for the commands here. Only the owner changes the list."],
+        examples: &["ohand protected list"],
+        ..NONE
+    },
+    More {
+        command: "protected list",
+        examples: &["ohand protected list"],
+        ..NONE
+    },
+    More {
+        command: "protected add",
+        examples: &["ohand protected add com.example.bank"],
+        ..NONE
+    },
+    More {
+        command: "protected remove",
+        notes: &["Only the owner runs this."],
+        examples: &["ohand protected remove com.example.bank"],
+        ..NONE
+    },
+    More {
+        command: "activity",
+        group: "For the owner: agents that use the MCP server",
+        notes: &["Shows what came through the server, not the commands here."],
+        examples: &["ohand activity", "ohand activity --limit 10"],
         ..NONE
     },
     More {
@@ -703,8 +781,7 @@ const PROBLEMS: &str = "\
 - A tap did nothing (`no_change`, or the picture is the same): you may have missed the button. Measure the point again in
   the newest picture. Some buttons only react after the page has finished loading, so take another picture first.
 - `app_not_found`: names have to be exact, and some are in English. Look in `ohand apps` and use the bundle ID.
-- `app_unclear` in Safari and in apps that show web pages: this version cannot tell which app is in front then, so it
-  gives no picture. Leave with `ohand home`.
+- `app_unclear`: the iPhone names several apps at once, so ohand gives no picture. Leave with `ohand home`.
 - The wrong letters came out: --keyboard did not name the keyboard on the screen. Remove them with `ohand key backspace`,
   one press per command, and look at the keyboard again.
 - A banner, an advertisement or a question covers the screen: close it with its own button, unless it asks for a login, a

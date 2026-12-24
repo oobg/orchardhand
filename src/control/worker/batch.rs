@@ -377,7 +377,13 @@ impl<C: Connect> Worker<C> {
                 let expect = run.expect()?;
                 let front = self.still_in(Some(&expect), &expect).await?;
                 let mut report = Report::new(Outcome::NotSent, None);
-                report.capture = Some(self.capture(self.limits.capture).await?);
+                let unseen = self.look_after;
+                let shot = self.capture(self.limits.capture).await?;
+                if let Err(reason) = self.still_shows(&front).await {
+                    self.unsee(unseen);
+                    return Err(reason);
+                }
+                report.capture = Some(shot);
                 report.checked = Some(Basis::Capture);
                 report.front = Some(front);
                 Ok(report)
@@ -565,11 +571,18 @@ impl<C: Connect> Worker<C> {
         }
     }
 
+    /// A picture was dropped, so it did not show anyone what an input did.
+    fn unsee(&mut self, look_after: Option<u64>) {
+        self.look_after = look_after;
+        self.shot = None;
+    }
+
     /// Show the caller where the batch ended. The last step has often done that.
     async fn show_now(&mut self, report: &mut BatchReport, sent: bool) {
         if self.unwanted().is_some() {
             return;
         }
+        let unseen = self.look_after;
         let last = match &mut report.stopped {
             Some(stopped) => Some(&mut stopped.report),
             None => report.done.last_mut(),
@@ -604,6 +617,20 @@ impl<C: Connect> Worker<C> {
             }
         } else {
             report.front = shown;
+        }
+        if report.capture.is_some() {
+            let before = report.front.clone();
+            let shows = match &before {
+                Some(before) => self.still_shows(before).await,
+                None => Err(Reason::OutdatedPicture(Front::Unclear(
+                    "nobody asked".into(),
+                ))),
+            };
+            if let Err(reason) = shows {
+                report.capture = None;
+                report.front = reason.front().cloned();
+                self.unsee(unseen);
+            }
         }
         if report
             .front

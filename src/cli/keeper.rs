@@ -49,6 +49,8 @@ pub const IDLE: Duration = Duration::from_secs(30 * 60);
 /// The same without a connection. The next command then tries again at once.
 const IDLE_OFFLINE: Duration = Duration::from_secs(60);
 const STARTING: Duration = Duration::from_secs(10);
+/// From taking the lock to listening.
+const ANSWERING: Duration = Duration::from_secs(1);
 const STOPPING: Duration = Duration::from_secs(15);
 /// A request is there as soon as someone connects.
 const HEARING: Duration = Duration::from_secs(5);
@@ -84,7 +86,7 @@ pub async fn keep<C: Connect>(
 ) -> io::Result<()> {
     let Some(_claim) = claim(dir)? else {
         return Err(io::Error::other(
-            "another ohand process uses the iPhone already",
+            "another ohand uses the iPhone, for example `ohand serve`; stop that one first",
         ));
     };
     let mut listener = Listener::open(dir)?;
@@ -417,13 +419,24 @@ pub async fn stop(dir: &Path) -> Result<bool> {
     ))
 }
 
+/// For `ohand serve`: ends the background process of the commands, and keeps new
+/// ones away from the iPhone until the claim is dropped.
+pub async fn take_over(dir: &Path) -> Result<Claim> {
+    stop(dir).await?;
+    claim(dir)
+        .map_err(|e| Error::Invalid(format!("cannot claim the iPhone: {e}")))?
+        .ok_or_else(|| {
+            Error::Invalid("another ohand uses the iPhone already; stop that one first".into())
+        })
+}
+
 async fn reach(dir: &Path, address: &Address) -> Result<Client> {
     if let Ok(keeper) = wire::connect(dir).await {
         return Ok(keeper);
     }
     let failed = |e: io::Error| Error::Invalid(format!("cannot start in the background: {e}"));
     let mut child = spawn(dir, address).map_err(failed)?;
-    let until = Instant::now() + STARTING;
+    let mut until = Instant::now() + STARTING;
     loop {
         // Another command may have started one at the same moment, and then
         // this child ends at once.
@@ -431,6 +444,10 @@ async fn reach(dir: &Path, address: &Address) -> Result<Client> {
             return Ok(keeper);
         }
         let ended = child.try_wait().map_err(failed)?.is_some();
+        if ended {
+            // If someone else has the iPhone, there may never be an answer.
+            until = until.min(Instant::now() + ANSWERING);
+        }
         if ended && claim(dir).map_err(failed)?.is_some() || Instant::now() >= until {
             let log = std::fs::read_to_string(dir.join(LOG)).unwrap_or_default();
             return Err(Error::Invalid(format!(

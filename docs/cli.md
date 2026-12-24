@@ -22,8 +22,7 @@ everything on one page, or with `ohand help --json`. After a refusal, the line `
 
 > **Tried on one real iPhone**, over Tailscale: `devices`, `apps`, `open`, `home`, `back`, `recents`, `screen`, `tap`,
 > `swipe`, `key return`, `type`, `run`, `events` and `stop`. The other keys were only tried with a pretend one.
-> **Safari and apps that show web pages do not work yet:** with one in front, the iPhone does not clearly say which app
-> that is, so only `home`, `back`, `recents` and `open` are possible. #54 fixes this.
+> Web pages in Safari and Naver were tried too, and are slow when they show many photos.
 
 ## Set up
 
@@ -143,8 +142,8 @@ refuses it on cellular data.
 - It remembers the last picture. A new process starts without one.
 - Ctrl-C on a command stops its input and lifts the finger. The result is `unknown` then.
 
-It holds a lock on `phone.lock` in the folder of `ohand serve`. The server does not look at that lock yet, so **run
-`ohand stop` before `ohand serve`**, and do not use these commands while the server runs.
+Only one `ohand` uses the iPhone at a time. When `ohand serve` starts, it ends this process, and the commands that need
+the iPhone fail until the server ends. `ohand serve --fake` uses no iPhone and changes nothing here.
 
 ## Results
 
