@@ -3,7 +3,7 @@
 //! Each command becomes a [`Request`] for a [`Session`], and its [`Answer`] is
 //! printed. Results go to standard output, everything else to standard error.
 
-mod alias;
+pub(crate) mod alias;
 pub mod answer;
 pub mod calls;
 pub mod devices;
@@ -11,7 +11,7 @@ pub mod help;
 pub mod keeper;
 pub mod labs;
 mod picture;
-mod preset;
+pub(crate) mod preset;
 pub mod reason;
 pub mod rules;
 pub mod saved;

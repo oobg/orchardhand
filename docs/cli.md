@@ -126,6 +126,8 @@ the file is.
 `ohand alias add down "swipe up" --command` makes `ohand down`. It can only stand for a command of `ohand`, never for a
 shell command or another alias.
 
+Agents see and use the names for apps too: [Short names and presets](serve.md#short-names-and-presets).
+
 ## Presets
 
 A preset is a few presses in one app under a name, with blanks to fill. There is one, `calc` for Apple's calculator:

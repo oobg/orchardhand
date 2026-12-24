@@ -209,9 +209,10 @@ async fn result(request: reqwest::RequestBuilder) -> Value {
     message["result"].take()
 }
 
-const TOOLS: [&str; 7] = [
+const TOOLS: [&str; 8] = [
     "iphone_batch",
     "iphone_enter_text",
+    "iphone_names",
     "iphone_open_app",
     "iphone_screenshot",
     "iphone_scroll",
@@ -2934,4 +2935,89 @@ async fn the_app_switcher_can_be_left_by_hand_or_without_protected_apps() {
     phone.stops_moving();
     let last = desk.submit(me(), Order::Screenshot).await;
     assert!(is_view(&last), "{last:?}");
+}
+
+#[tokio::test]
+async fn an_agent_sees_and_uses_the_same_names_as_the_commands() {
+    let server = start(Fake::default()).await;
+    let file = server.store.dir().join("aliases.json");
+    let own = json!({
+        "memo": { "app": "com.example.notes" },
+        "vault": { "app": "com.apple.Passwords" },
+        "bank": { "app": "My Bank" },
+        "home-address": { "command": "type \"1 Secret Street\" --keyboard english" },
+    });
+    std::fs::write(&file, own.to_string()).unwrap();
+    let list = async || result(server.call("iphone_names", json!({}))).await;
+    let names = list().await;
+    let apps = names["structuredContent"]["apps"].as_array().unwrap();
+    let shown: Vec<_> = apps
+        .iter()
+        .map(|app| app["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(shown[0], "memo", "the owner's names come first");
+    assert!(
+        shown.contains(&"calculator") && shown.contains(&"계산기"),
+        "{shown:?}"
+    );
+    // Settings is protected from the start.
+    for hidden in [
+        "vault",
+        "bank",
+        "settings",
+        "Secret",
+        "home-address",
+        "com.apple.P",
+    ] {
+        assert!(!names.to_string().contains(hidden), "{hidden}: {names}");
+    }
+    let presets = &names["structuredContent"]["presets"];
+    assert_eq!(
+        (&presets[0]["name"], &presets[0]["values"][0]["name"]),
+        (&"calc".into(), &"sum".into())
+    );
+
+    let open = server
+        .outcome("iphone_open_app", json!({ "app": "memo" }))
+        .await;
+    assert_eq!(open, ("sent".into(), false));
+    let steps = json!({ "steps": [{ "action": "open_app", "app": "계산기" }] });
+    assert_eq!(server.outcome("iphone_batch", steps).await.0, "sent");
+    let vault = server
+        .outcome("iphone_open_app", json!({ "app": "vault" }))
+        .await;
+    assert_eq!(vault, ("not_sent".into(), true));
+    assert_eq!(
+        server.phone.actions(),
+        ["open com.example.notes", "open com.apple.calculator"]
+    );
+
+    std::fs::write(&file, "{").unwrap();
+    let damaged = list().await;
+    let text = damaged["content"][0]["text"].as_str().unwrap();
+    assert!(
+        damaged["isError"] == true && !text.contains("aliases.json"),
+        "{text}"
+    );
+    server.store.update(|s| s.take()).unwrap();
+    let taken = list().await;
+    assert!(
+        taken["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("took control"),
+        "{taken}"
+    );
+}
+
+#[tokio::test]
+async fn the_names_need_the_permission_to_see() {
+    let server = start(Fake::default()).await;
+    let rights = Rights {
+        read: false,
+        control: true,
+    };
+    let (_, tokens) = connect(&server.store, rights, &server.site.resource());
+    let (status, _) = server.refusal(Some(&tokens.access), "iphone_names").await;
+    assert_eq!(status, 403);
 }

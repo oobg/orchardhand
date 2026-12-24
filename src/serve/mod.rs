@@ -17,6 +17,7 @@ pub mod handover;
 pub mod journal;
 pub mod live;
 mod login;
+mod names;
 pub(crate) mod private;
 pub mod state;
 pub mod tailnet;
@@ -214,6 +215,7 @@ fn sites(address: SocketAddr, names: &[String], tls: bool) -> Result<Vec<Site>> 
 }
 
 fn app(sites: Vec<Site>, desk: Desk, store: Store) -> Router {
+    let names = store.clone();
     let origins: Vec<String> = sites.iter().map(|site| site.0.clone()).collect();
     let hosts = origins
         .iter()
@@ -227,7 +229,12 @@ fn app(sites: Vec<Site>, desk: Desk, store: Store) -> Router {
         .with_allowed_origins(origins.clone())
         .enforce_origin_validation();
     let mcp = StreamableHttpService::new(
-        move || Ok(Tools { desk: desk.clone() }),
+        move || {
+            Ok(Tools {
+                desk: desk.clone(),
+                store: names.clone(),
+            })
+        },
         Arc::new(NeverSessionManager::default()),
         config,
     );

@@ -17,7 +17,8 @@ use tokio_util::sync::CancellationToken;
 use super::{
     access::Caller,
     desk::{Acted, Answer, Batched, Desk, Move, Order, View},
-    state::Rights,
+    names::{self, Names},
+    state::{Rights, Store},
 };
 use crate::{
     control::{self, keys::Layout},
@@ -116,7 +117,8 @@ struct Scroll {
 
 #[derive(Deserialize, JsonSchema)]
 struct Open {
-    /// The app's bundle ID, such as com.apple.calculator, or its exact name.
+    /// The app's bundle ID, such as com.apple.calculator, its exact name or a name
+    /// from iphone_names.
     app: String,
 }
 
@@ -153,7 +155,7 @@ enum Step {
     Scroll { direction: Direction },
     /// Bring an app to the front. The next steps are for this app.
     OpenApp {
-        /// Its bundle ID or exact name.
+        /// Its bundle ID, its exact name or a name from iphone_names.
         app: String,
     },
     /// Go to the Home Screen.
@@ -163,7 +165,7 @@ enum Step {
     /// Go on as soon as this app is in front, for a tap that leads to another
     /// app. The next steps are for this app.
     WaitForApp {
-        /// Its bundle ID or exact name.
+        /// Its bundle ID, its exact name or a name from iphone_names.
         app: String,
         /// Stop the batch after this long, at most 10. 0 only checks.
         #[serde(default = "a_moment")]
@@ -298,6 +300,7 @@ pub fn called(message: &[u8]) -> Option<(String, Rights)> {
 #[derive(Clone)]
 pub struct Tools {
     pub desk: Desk,
+    pub store: Store,
 }
 
 #[tool_router]
@@ -316,6 +319,23 @@ impl Tools {
         left: CancellationToken,
     ) -> CallToolResult {
         self.submit(&parts, left, Order::Status).await
+    }
+
+    #[tool(
+        description = "List the short names that the user gave to apps, and the user's presets. It \
+                       does not ask the iPhone. An app without a short name opens by its bundle ID \
+                       or exact name.",
+        annotations(title = "Names", read_only_hint = true, open_world_hint = false),
+        output_schema = rmcp::handler::server::tool::schema_for_type::<Names>()
+    )]
+    async fn iphone_names(&self, Extension(parts): Extension<Parts>) -> CallToolResult {
+        let Some(caller) = parts.extensions.get::<Caller>() else {
+            return CallToolResult::error(vec![ContentBlock::text(UNCHECKED)]);
+        };
+        match names::list(&self.store, caller) {
+            Ok(names) => CallToolResult::structured(serde_json::json!(names)),
+            Err(why) => CallToolResult::error(vec![ContentBlock::text(why)]),
+        }
     }
 
     #[tool(
@@ -382,7 +402,7 @@ impl Tools {
         left: CancellationToken,
         Parameters(Open { app }): Parameters<Open>,
     ) -> CallToolResult {
-        self.submit(&parts, left, Order::Open { app }).await
+        self.submit(&parts, left, self.open(app)).await
     }
 
     #[tool(
@@ -435,7 +455,7 @@ impl Tools {
         let mut steps = Vec::new();
         for (i, step) in batch.steps.into_iter().enumerate() {
             match step.plan() {
-                Ok(step) => steps.push(step),
+                Ok(step) => steps.push(self.named(step)),
                 Err(why) => return batch_report(Batched::failed(0, false, why), i),
             }
         }
@@ -477,11 +497,30 @@ impl From<control::Outcome> for Outcome {
     }
 }
 
+const UNCHECKED: &str = "nobody checked who sent this";
+
 impl Tools {
+    fn open(&self, app: String) -> Order {
+        Order::Open {
+            app: names::app(&self.store, app),
+        }
+    }
+
+    fn named(&self, step: Move) -> Move {
+        match step {
+            Move::Open(app) => Move::Open(names::app(&self.store, app)),
+            Move::WaitFor { app, at_most } => Move::WaitFor {
+                app: names::app(&self.store, app),
+                at_most,
+            },
+            step => step,
+        }
+    }
+
     /// `left` is how rmcp says that the agent hung up.
     async fn submit(&self, parts: &Parts, left: CancellationToken, order: Order) -> CallToolResult {
         let Some(caller) = parts.extensions.get::<Caller>() else {
-            return refused("nobody checked who sent this".into());
+            return refused(UNCHECKED.into());
         };
         let answer = tokio::select! {
             biased;
