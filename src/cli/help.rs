@@ -591,6 +591,7 @@ It can only stand for a command of ohand, not for a shell command or another ali
 - A built-in name always stands for the same app. A name for a command cannot be the name of a command that ohand has
   already.
 - Names close to take, give, stop or lock are refused, such as Take or tkae, so that a slip never runs something else.
+  So are names close to pause and resume, and Safari next to the built-in safari.
 - Each name stands for one app or one command. Adding it again replaces it without asking.
 - They are saved in aliases.json in the folder of ohand, which `ohand help agent` names at the end. If that file is
   damaged, only commands that need a name stop, and bundle IDs still work.
