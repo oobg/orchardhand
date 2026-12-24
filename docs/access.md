@@ -92,6 +92,10 @@ The page shows what agents do, what waits, and two buttons that take and return 
 sent have a list of their own and are counted there. The red line around the screen
 moves while an agent works. The page stores no pictures. The [activity log](#activity-log) works as before.
 
+Screen readers hear when control, the connection or the reason for a missing picture changes, but not every pause of an
+agent. If something may still be held down on the iPhone, the page says so and how to clear it, also after you gave
+control back. This was not tried with a real screen reader yet.
+
 > **Never let an agent use the browser that shows this page.** It could press **Give control back** itself.
 
 - **A real iPhone has no picture on the page yet.** The actions and the buttons work. `--fake` shows a pretend one.

@@ -2598,6 +2598,17 @@ async fn the_page_says_when_something_may_still_be_held_down() {
     let events = now["events"].as_array().unwrap();
     let tap = events.iter().find(|e| e["type"] == "input.tap").unwrap();
     assert_eq!(tap["point"], point);
+
+    // It stays after control was returned, until somebody has looked.
+    assert_eq!(now["held"], true);
+    handover::give(&window.store).unwrap();
+    let now = window.until(|now| now["control"] == "agent").await;
+    assert_eq!(
+        (&now["held"], &now["released"]),
+        (&json!(true), &Value::Null)
+    );
+    handover::checked(&window.store).unwrap();
+    window.until(|now| now["held"] == false).await;
 }
 
 #[tokio::test]

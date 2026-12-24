@@ -12,7 +12,7 @@
 <body data-state="lost">
 <header>
   <img src="/logo.png" alt="" width="44" height="44">
-  <div class="status" role="status">
+  <div class="status">
     <h1 id="title">Connecting</h1>
     <p id="detail"></p>
   </div>
@@ -22,6 +22,7 @@
     <button id="give" type="button" aria-disabled="true">Give control back</button>
   </div>
 </header>
+<p id="held" hidden></p>
 <p id="error" role="alert" hidden></p>
 <main>
   <section class="phone" aria-label="iPhone screen">
@@ -66,5 +67,12 @@
   </section>
   </div>
 </main>
+<!-- For screen readers. Each line is read when it changes. The title above also says when an agent pauses, which nobody wants to hear. -->
+<div class="spoken">
+  <p id="say-control" role="status"></p>
+  <p id="say-link" role="status"></p>
+  <p id="say-held" role="status"></p>
+  <p id="say-picture" role="status"></p>
+</div>
 </body>
 </html>
