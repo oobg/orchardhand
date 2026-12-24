@@ -39,6 +39,11 @@ impl Policy {
         self.protected.iter().cloned().collect()
     }
 
+    /// Whether apps are protected that were not `before`.
+    pub fn protects_more_than(&self, before: &Self) -> bool {
+        !self.protected.is_subset(&before.protected)
+    }
+
     pub fn protects(&self, bundle_id: &str) -> bool {
         self.protected
             .iter()
@@ -50,7 +55,7 @@ impl Policy {
 #[derive(Debug, Clone)]
 pub struct Rules {
     file: PathBuf,
-    /// What [`Rules::pauses`] said when the current request came.
+    /// What [`Rules::arrive`] said when the current request came.
     asked: Option<u64>,
 }
 
@@ -62,15 +67,25 @@ impl Rules {
         }
     }
 
-    /// `None` when the rules cannot be read, and then nothing is allowed anyway.
-    pub fn pauses(&self) -> Option<u64> {
-        self.read().ok().map(|policy| policy.pauses)
+    /// Whether a request may come in now, and how often the owner paused before
+    /// it did.
+    pub fn arrive(&self) -> Result<u64, Why> {
+        let policy = Self {
+            asked: None,
+            ..self.clone()
+        };
+        policy.permit().map(|policy| policy.pauses)
     }
 
     /// From now on, refuses when the owner paused after that, even if control goes
     /// on again.
-    pub fn asked_at(&mut self, pauses: Option<u64>) {
-        self.asked = pauses;
+    pub fn asked_at(&mut self, pauses: u64) {
+        self.asked = Some(pauses);
+    }
+
+    /// A file next to the rules.
+    pub fn beside(&self, name: &str) -> PathBuf {
+        self.file.with_file_name(name)
     }
 
     pub fn read(&self) -> Result<Policy, Why> {

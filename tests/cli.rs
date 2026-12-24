@@ -220,6 +220,71 @@ async fn pausing_refuses_new_requests_and_stops_a_running_one() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn protecting_the_app_in_front_stops_a_running_input() {
+    let taps = batch(vec![Move::Wait { seconds: 1.0 }, tap_step(), tap_step()]);
+    for request in [
+        pressing(Press::Seconds(5.0)),
+        typing(&"a".repeat(400)),
+        taps,
+    ] {
+        let (phone, folder) = (Fake::new(), Folder::new());
+        let mut session = start(&phone, &folder);
+        ask(&mut session, Request::Screen).await;
+        let protect = async {
+            sleep(Duration::from_millis(500)).await;
+            folder.protect(false, &[BANK, APP]);
+        };
+        let (answer, ()) = tokio::join!(ask(&mut session, request), protect);
+        assert_eq!(answer.reason.unwrap().code, "protected");
+        assert_eq!(answer.app, None);
+        let keys = phone.at().keys;
+        let taps = phone.taps();
+        assert!(!phone.is_held() && keys < 400 && taps < 2, "{keys} {taps}");
+        let screen = ask(&mut session, Request::Screen).await;
+        assert_eq!(screen.reason.unwrap().code, "protected");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn protecting_fewer_apps_stops_nothing() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let mut session = start(&phone, &folder);
+    ask(&mut session, Request::Screen).await;
+    let relax = async {
+        sleep(Duration::from_millis(500)).await;
+        folder.protect(false, &[]);
+    };
+    let hold = pressing(Press::Seconds(2.0));
+    let (answer, ()) = tokio::join!(ask(&mut session, hold), relax);
+    assert_eq!(answer.outcome, Ending::Sent);
+}
+
+#[tokio::test(start_paused = true)]
+async fn another_process_knows_that_the_app_switcher_is_open() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let go = |to| Request::Go { to, show: false };
+    ask(&mut start(&phone, &folder), go(Go::Recents)).await;
+    let screen = ask(&mut start(&phone, &folder), Request::Screen).await;
+    assert_eq!(screen.reason.unwrap().code, "app_switcher");
+    assert_eq!(phone.at().captures, 0);
+    ask(&mut start(&phone, &folder), go(Go::Home)).await;
+    let screen = ask(&mut start(&phone, &folder), Request::Screen).await;
+    assert!(screen.png.is_some());
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_name_of_an_app_cannot_write_lines_of_its_own() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let mut session = start(&phone, &folder);
+    let apps = ask(&mut session, Request::Apps).await.apps.unwrap();
+    assert!(apps.iter().any(|app| app.name.starts_with("Odd ok")));
+    let near = ask(&mut session, open("odd")).await.reason.unwrap().message;
+    assert!(near.contains("com.example.odd"), "{near}");
+    let odd = |c: char| c.is_control() || c == '\u{202e}';
+    assert!(!near.contains(odd) && !apps.iter().any(|app| app.name.contains(odd)));
+}
+
+#[tokio::test(start_paused = true)]
 async fn an_unknown_result_needs_a_new_picture_and_is_never_repeated() {
     let (phone, folder) = (Fake::new(), Folder::new());
     let mut session = start(&phone, &folder);
@@ -629,4 +694,78 @@ async fn the_app_switcher_stays_hidden_until_something_else_is_in_front() {
     phone.at().ignores_home = false;
     assert_eq!(ask(&mut session, open(APP)).await.outcome, Ending::Sent);
     assert!(ask(&mut session, Request::Screen).await.png.is_some());
+}
+
+#[test]
+fn a_runner_is_never_mixed_with_the_saved_iphone() {
+    let folder = Folder::new();
+    let url = "http://127.0.0.1:1";
+    let refused = |args: &[&str], what: &str| {
+        let out = run(&folder, args);
+        let error = String::from_utf8(out.stderr).unwrap();
+        assert!(
+            !out.status.success() && error.contains(what),
+            "{args:?}: {error}"
+        );
+    };
+    refused(&["--runner", url, "shell"], "does not work with a runner");
+    refused(
+        &["--runner", url, "status", "--proxy", "127.0.0.1:1"],
+        "--proxy",
+    );
+    refused(
+        &["--host", "100.64.0.0", "status", "--runner", url],
+        "--host",
+    );
+    let out = common::ohand(&folder)
+        .env("OHAND_RUNNER", url)
+        .arg("shell")
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+}
+
+#[test]
+fn a_saved_proxy_counts_for_the_same_address_until_it_is_forgotten() {
+    let folder = Folder::new();
+    let file = folder.0.join("pairing.plist");
+    // Broken, so that nothing gets further than the proxy.
+    orchardhand::cli::saved::write_new(&file, b"x").unwrap();
+    let file = file.to_str().unwrap();
+    let use_it = ["use", "100.64.0.0", "--pairing-file", file];
+    let saved = || std::fs::read_to_string(folder.0.join("iphone.json")).unwrap();
+    let with = |more: &[&str]| run(&folder, &[&use_it[..], more].concat());
+    assert!(with(&["--proxy", "127.0.0.1:1"]).status.success());
+    let out = with(&[]);
+    assert!(
+        String::from_utf8(out.stdout)
+            .unwrap()
+            .contains("127.0.0.1:1")
+    );
+    assert!(saved().contains("127.0.0.1:1"));
+    assert!(
+        !with(&["--direct", "--proxy", "127.0.0.1:1"])
+            .status
+            .success()
+    );
+    assert!(with(&["--direct"]).status.success());
+    assert!(!saved().contains("127.0.0.1:1"));
+}
+
+#[test]
+fn status_and_lock_do_not_connect_beside_another_ohand() {
+    let folder = Folder::new();
+    let _claim = orchardhand::cli::keeper::claim(&folder.0).unwrap().unwrap();
+    let file = folder.0.join("pairing.plist");
+    orchardhand::cli::saved::write_new(&file, b"x").unwrap();
+    let file = file.to_str().unwrap();
+    let to = ["--pairing-file", file, "--proxy", "127.0.0.1:1"];
+    for command in ["status", "lock"] {
+        let out = run(
+            &folder,
+            &[&["--host", "100.64.0.0", command], &to[..]].concat(),
+        );
+        let error = String::from_utf8(out.stderr).unwrap();
+        assert!(error.contains("connected already"), "{error}");
+    }
 }

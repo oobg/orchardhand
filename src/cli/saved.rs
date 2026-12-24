@@ -2,7 +2,7 @@
 
 use std::{
     fs, io,
-    net::{IpAddr, SocketAddr},
+    net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket},
     path::{Path, PathBuf},
 };
 
@@ -33,9 +33,22 @@ pub fn folder() -> Result<PathBuf> {
     }
 }
 
-/// Create `dir`, or take away everyone else's access to it. On Windows, the
-/// default folder is inside the user's own profile, which others cannot open.
+/// Create `dir`, or take away everyone else's access to it. On Windows this is
+/// slow, so each process does it once, and leaves out the default folder, which is
+/// inside the user's own profile.
 pub fn secure(dir: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        use std::{collections::BTreeSet, sync::Mutex};
+        static DONE: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+        let is_default = std::env::var_os("OHAND_STATE_DIR").is_none()
+            && folder().is_ok_and(|default| default == dir);
+        let mut done = DONE.lock().unwrap_or_else(|e| e.into_inner());
+        if !(is_default && dir.is_dir()) && !done.contains(dir) {
+            crate::serve::private::secure_dir(dir)?;
+            done.insert(dir.to_owned());
+        }
+    }
     fs::create_dir_all(dir)?;
     #[cfg(unix)]
     {
@@ -142,9 +155,7 @@ impl Address {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(Error::Invalid(format!("cannot read the saved iPhone: {e}"))),
         };
-        let saved: Self = serde_json::from_slice(&data).map_err(|_| {
-            Error::Invalid("the saved iPhone is damaged; run `ohand use` again".into())
-        })?;
+        let saved: Self = serde_json::from_slice(&data).map_err(|_| damaged())?;
         let proxy = saved.proxy()?;
         let address = Self::new(saved.host, saved.port, &saved.pairing_file)?;
         Ok(Some(address.through(proxy)))
@@ -152,6 +163,44 @@ impl Address {
 }
 
 const FILE: &str = "iphone.json";
+
+/// The proxy that was saved for this iPhone. Without it, the iPhone would be
+/// reached directly although the owner set up a proxy.
+pub fn proxy_for(dir: &Path, host: IpAddr) -> Result<Option<LocalProxy>> {
+    let data = match fs::read(dir.join(FILE)) {
+        Ok(data) => data,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(Error::Invalid(format!("cannot read the saved iPhone: {e}"))),
+    };
+    let saved: Address = serde_json::from_slice(&data).map_err(|_| damaged())?;
+    match saved.host == host {
+        true => saved.proxy(),
+        false => Ok(None),
+    }
+}
+
+fn damaged() -> Error {
+    Error::Invalid("the saved iPhone is damaged; run `ohand use` with --direct or --proxy".into())
+}
+
+/// Carriers use the addresses of Tailscale too, so without a proxy this computer
+/// has to have one of its own on the way there. Asking for the way sends nothing.
+pub fn only_tailscale(host: IpAddr, port: u16) -> Result<()> {
+    let is_v4 = |ip: IpAddr| ip.is_ipv4() && crate::serve::tailnet::in_range(ip);
+    if !is_v4(host) {
+        return Err(Error::Invalid(
+            "give the iPhone's Tailscale IPv4 address, which starts with 100".into(),
+        ));
+    }
+    let ours = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).and_then(|socket| {
+        socket.connect((host, port))?;
+        socket.local_addr()
+    });
+    match ours {
+        Ok(ours) if is_v4(ours.ip()) => Ok(()),
+        _ => Err(Error::Connect("Tailscale is not running here".into())),
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -174,6 +223,12 @@ mod tests {
         let proxied = address.through(Some("127.0.0.1:1055".parse().unwrap()));
         proxied.save(&dir).unwrap();
         assert!(Address::load(&dir).unwrap() == Some(proxied));
+        let proxy = Some("127.0.0.1:1055".parse().unwrap());
+        assert_eq!(proxy_for(&dir, host).unwrap(), proxy);
+        assert_eq!(
+            proxy_for(&dir, "100.64.0.1".parse().unwrap()).unwrap(),
+            None
+        );
         let saved = fs::read_to_string(dir.join(FILE)).unwrap();
         fs::write(dir.join(FILE), saved.replace("127.0.0.1", "192.0.2.1")).unwrap();
         assert!(Address::load(&dir).is_err(), "not on this computer");

@@ -31,14 +31,18 @@ impl Drop for PairingFile {
 /// Returns what `ohand status` says when it fails.
 fn status(host: &str, proxy: SocketAddr) -> String {
     let pairing = PairingFile::new();
+    // Not the one of whoever runs this.
+    let state = std::env::temp_dir().join(format!("ohand-proxy-{}", uuid::Uuid::new_v4()));
     let output = Command::new(env!("CARGO_BIN_EXE_ohand"))
         .args(["--host", host, "--proxy", &proxy.to_string()])
         .arg("--pairing-file")
         .arg(&pairing.0)
         .arg("status")
+        .env("OHAND_STATE_DIR", &state)
         .env_remove("OHAND_RUNNER")
         .output()
         .unwrap();
+    let _ = std::fs::remove_dir_all(state);
     assert!(!output.status.success());
     String::from_utf8(output.stderr).unwrap()
 }
@@ -82,4 +86,21 @@ fn refuses_other_networks() {
     assert!(error.contains("Tailscale IPv4 address"), "{error}");
     let error = status("100.64.0.1", "192.0.2.1:1055".parse().unwrap());
     assert!(error.contains("on this computer"), "{error}");
+}
+
+#[test]
+fn without_a_proxy_only_tailscale_is_used_too() {
+    let state = std::env::temp_dir().join(format!("ohand-proxy-{}", uuid::Uuid::new_v4()));
+    let pairing = PairingFile::new();
+    let output = Command::new(env!("CARGO_BIN_EXE_ohand"))
+        .args(["--host", "192.0.2.1", "status", "--pairing-file"])
+        .arg(&pairing.0)
+        .env("OHAND_STATE_DIR", &state)
+        .env_remove("OHAND_RUNNER")
+        .env_remove("OHAND_PROXY")
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(state);
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(error.contains("Tailscale IPv4 address"), "{error}");
 }

@@ -17,6 +17,8 @@ use tokio::{sync::watch, time::Instant};
 
 pub const APP: &str = "com.example.notes";
 pub const BANK: &str = "com.example.bank";
+/// A name that tries to look like a line of its own.
+pub const ODD: &str = "Odd\nok  app: home\u{1b}[2J\u{202e}";
 pub const PNG: &[u8] = b"\x89PNG\r\n\x1a\n....IEND\xAE\x42\x60\x82";
 
 pub struct Phone {
@@ -140,7 +142,11 @@ impl Device for Fake {
             name: name.into(),
             bundle_id: id.into(),
         };
-        Ok(vec![app("Notes", APP), app("Bank", BANK)])
+        Ok(vec![
+            app("Notes", APP),
+            app("Bank", BANK),
+            app(ODD, "com.example.odd"),
+        ])
     }
 
     async fn launch(&mut self, app: &Launch) -> Result<(), Fault> {
@@ -225,11 +231,15 @@ impl Folder {
     }
 
     pub fn rules(&self, paused: bool) {
+        self.protect(paused, &[BANK]);
+    }
+
+    pub fn protect(&self, paused: bool, apps: &[&str]) {
         let mut state = orchardhand::serve::state::State::default();
         if paused {
             state.pause();
         }
-        state.protected = [BANK.to_owned()].into();
+        state.protected = apps.iter().map(|id| (*id).to_owned()).collect();
         let text = serde_json::to_vec(&state).unwrap();
         // Renamed into place, as `ohand` does it.
         let new = self.0.join("state.new");

@@ -151,6 +151,9 @@ fn main() -> ExitCode {
 }
 
 fn start(Cli { target, command }: Cli) -> ExitCode {
+    if let Err(e) = target.check(&command) {
+        return fail(&e);
+    }
     match command {
         Command::Phone(command) if target.runner.is_none() || command.is_local() => {
             match target.address(&command) {
@@ -171,16 +174,52 @@ fn fail(e: &Error) -> ExitCode {
 }
 
 impl Target {
+    /// clap does not see a conflict when one option comes before the command and
+    /// the other after it.
+    fn check(&self, command: &Command) -> Result<()> {
+        let both = |other| {
+            Err(Error::Invalid(format!(
+                "a runner and {other} cannot be used together; leave out one of them, also in the \
+                 environment"
+            )))
+        };
+        match command {
+            _ if self.runner.is_none() => Ok(()),
+            _ if self.host.is_some() => both("--host"),
+            _ if self.proxy.is_some() => both("--proxy"),
+            Command::Phone(command) if command.needs_no_runner() => Err(Error::Invalid(
+                "this command does not work with a runner; leave out --runner or OHAND_RUNNER"
+                    .into(),
+            )),
+            _ => Ok(()),
+        }
+    }
+
+    /// The proxy for this iPhone, also when only `ohand use` was told about it.
+    fn proxy_to(&self, host: IpAddr) -> Result<Option<LocalProxy>> {
+        match self.proxy {
+            Some(proxy) => Ok(Some(proxy)),
+            None => saved::proxy_for(&saved::folder()?, host),
+        }
+    }
+
     /// The iPhone that the command line names.
     fn address(&self, command: &cli::Command) -> Result<Option<Address>> {
         let host = match command {
-            cli::Command::Use { address } => Some(*address),
+            cli::Command::Use { address, .. } => Some(*address),
             _ => self.host,
         };
         match (host, &self.pairing_file) {
             (Some(host), Some(file)) => {
                 let address = Address::new(host, self.host_port, file)?;
-                Ok(Some(address.through(self.proxy)))
+                let proxy = match command {
+                    cli::Command::Use { direct: true, .. } if self.proxy.is_none() => None,
+                    cli::Command::Use { direct: true, .. } => {
+                        return Err(Error::Invalid("use either --direct or --proxy".into()));
+                    }
+                    _ => self.proxy_to(host)?,
+                };
+                Ok(Some(address.through(proxy)))
             }
             (Some(_), None) => Err(no_pairing_file()),
             // Without the proxy the iPhone would be reached directly.
@@ -235,6 +274,7 @@ async fn run(target: Target, command: Command) -> Result<()> {
             if fake {
                 return serve::run(options()?, Fake::default).await;
             }
+            let proxy = target.host.map(|host| target.proxy_to(host)).transpose()?;
             let (Some(host), Some(pairing_file), None) =
                 (target.host, target.pairing_file, target.runner)
             else {
@@ -250,7 +290,7 @@ async fn run(target: Target, command: Command) -> Result<()> {
                 }
                 eprintln!("{INSECURE}");
             }
-            let (port, proxy) = (target.host_port, target.proxy);
+            let (port, proxy) = (target.host_port, proxy.flatten());
             let phone = move || {
                 println!(
                     "Connecting to the iPhone now. If its developer image is missing, it is restored."
@@ -272,17 +312,39 @@ async fn run(target: Target, command: Command) -> Result<()> {
         return control(RunnerAt(url).reach().await?, command).await;
     }
     let phone = native_at(target)?;
+    // Two connections would disturb each other.
+    let _claim = match &phone {
+        NativeAt::Cable => None,
+        NativeAt::Network { .. } => Some(
+            keeper::claim(&saved::folder()?)
+                .map_err(|e| Error::Invalid(format!("cannot claim the iPhone: {e}")))?
+                .ok_or_else(|| {
+                    Error::Invalid(
+                        "another ohand is connected already. Use `ohand devices` or `ohand key \
+                         lock`, or end it first, for example with `ohand stop`"
+                            .into(),
+                    )
+                })?,
+        ),
+    };
     control(phone.reach().await?, command).await
 }
 
 fn native_at(target: Target) -> Result<NativeAt> {
+    let proxy = target.host.map(|host| target.proxy_to(host)).transpose()?;
+    let proxy = proxy.flatten();
     match (target.host, target.pairing_file) {
-        (Some(host), Some(pairing_file)) => Ok(NativeAt::Network {
-            host,
-            port: target.host_port,
-            pairing_file,
-            proxy: target.proxy,
-        }),
+        (Some(host), Some(pairing_file)) => {
+            if proxy.is_none() {
+                saved::only_tailscale(host, target.host_port)?;
+            }
+            Ok(NativeAt::Network {
+                host,
+                port: target.host_port,
+                pairing_file,
+                proxy,
+            })
+        }
         (Some(_), None) => Err(no_pairing_file()),
         (None, _) if target.proxy.is_some() => {
             Err(Error::Invalid("--proxy also needs --host".into()))

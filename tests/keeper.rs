@@ -407,3 +407,48 @@ async fn what_waited_during_a_pause_is_dropped() {
     let tap = run(&folder, &["tap", "0.5", "0.5"]).await;
     assert!(tap.status.success(), "{}", text(&tap.stdout));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_comes_during_a_pause_is_refused_at_once() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let _keeping = keep(&folder, &phone, LONG).await;
+    let picture = folder.0.join("now.png");
+    run(&folder, &["screen", "--image", picture.to_str().unwrap()]).await;
+    // Even a pause cannot stop this touch, so others have to wait for their turn.
+    phone.at().touch_time = Duration::from_secs(4);
+    let mut busy = ohand(&folder).args(["tap", "0.5", "0.5"]).spawn().unwrap();
+    while phone.taps() == 0 {
+        sleep(Duration::from_millis(10)).await;
+    }
+    for damaged in [false, true] {
+        folder.rules(true);
+        if damaged {
+            std::fs::write(folder.0.join("state.json"), "{").unwrap();
+        }
+        let out = run(&folder, &["home", "--json"]).await;
+        assert_eq!(out.status.code(), Some(3), "{}", text(&out.stdout));
+        assert!(
+            busy.try_wait().unwrap().is_none(),
+            "it did not have to wait"
+        );
+    }
+    folder.rules(false);
+    busy.wait().unwrap();
+    assert!(phone.at().buttons.is_empty(), "it went home");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_process_in_the_background_starts_without_the_options_around_it() {
+    let folder = Folder::new();
+    let file = folder.0.join("pairing.plist");
+    write_private(&file, b"x").unwrap();
+    let out = ohand(&folder)
+        .env("OHAND_HOST", "100.64.0.0")
+        .env("OHAND_PROXY", "127.0.0.1:1")
+        .args(["apps", "--pairing-file", file.to_str().unwrap()])
+        .output()
+        .unwrap();
+    let (said, error) = (text(&out.stdout), text(&out.stderr));
+    assert!(said.contains("not_connected"), "{said} {error}");
+    run(&folder, &["stop"]).await;
+}

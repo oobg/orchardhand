@@ -15,7 +15,7 @@ mod connections;
 pub mod desk;
 pub mod journal;
 mod login;
-mod private;
+pub(crate) mod private;
 pub mod state;
 pub mod tailnet;
 #[cfg(test)]

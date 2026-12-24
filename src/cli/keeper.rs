@@ -237,8 +237,16 @@ impl Keeper {
     async fn work(&self, client: Server, request: &Request) {
         let (mut from, mut to) = tokio::io::split(client);
         let (say, mut said) = tokio::sync::mpsc::unbounded_channel();
-        // Before waiting for the turn.
-        let asked = self.rules.pauses();
+        // Before waiting for the turn, so that going on again allows nothing that
+        // came while control was paused.
+        let asked = match self.rules.arrive() {
+            Ok(asked) => asked,
+            Err(why) => {
+                let answer = FromKeeper::Done(Answer::refused(request, why));
+                let _ = wire::send(&mut to, &answer, &[]).await;
+                return;
+            }
+        };
         let work = async {
             let mut session = self.session.lock().await;
             wire::send(&mut to, &FromKeeper::Started, &[]).await.ok()?;
@@ -473,6 +481,11 @@ fn spawn(dir: &Path, address: &Address) -> io::Result<Child> {
     command
         .arg(COMMAND)
         .env("OHAND_STATE_DIR", std::path::absolute(dir)?)
+        // It gets the iPhone below, and half of these would stop it.
+        .env_remove("OHAND_HOST")
+        .env_remove("OHAND_PAIRING_FILE")
+        .env_remove("OHAND_PROXY")
+        .env_remove("OHAND_RUNNER")
         // Otherwise the folder of the first command could not be removed.
         .current_dir(dir)
         .stdin(Stdio::piped())

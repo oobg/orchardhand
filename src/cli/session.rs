@@ -16,7 +16,8 @@ use super::{
     calls::{Calls, Measured},
     devices::Found,
     picture,
-    rules::Rules,
+    rules::{Policy, Rules},
+    saved,
 };
 use crate::{
     control::{
@@ -66,7 +67,13 @@ pub struct Session {
     in_switcher: bool,
     /// How often the owner had paused at the last request.
     pauses: Option<u64>,
+    /// The rules when the current request began.
+    policy: Option<Policy>,
 }
+
+/// Is there while the app switcher may be open, because the next process cannot
+/// find out.
+const SWITCHER: &str = "app-switcher";
 
 /// Whether an input ended because of [`Control::stop`].
 trait Interrupted {
@@ -107,6 +114,7 @@ impl Session {
         let id = uuid::Uuid::new_v4().simple().to_string();
         let calls = Calls::default();
         let fresh = limits.seen;
+        let in_switcher = rules.beside(SWITCHER).exists();
         Self {
             control: Control::start(Measured::new(connect, calls.clone()), limits),
             calls,
@@ -115,8 +123,9 @@ impl Session {
             seen: None,
             fresh,
             was_up: false,
-            in_switcher: false,
+            in_switcher,
             pauses: None,
+            policy: None,
         }
     }
 
@@ -158,20 +167,22 @@ impl Session {
     /// When this is dropped halfway, the control module stops the input and lets
     /// go of whatever is held down.
     pub async fn handle(&mut self, request: &Request, say: Say<'_>) -> Answer {
-        let asked = self.rules.pauses();
-        self.handle_asked(request, asked, say).await
+        match self.rules.arrive() {
+            Ok(asked) => self.handle_asked(request, asked, say).await,
+            Err(why) => Answer::refused(request, why),
+        }
     }
 
     /// Like [`Session::handle`], for a request that has waited. `asked` is what
-    /// [`Rules::pauses`] said when it came.
+    /// [`Rules::arrive`] said when it came.
     pub(super) async fn handle_asked(
         &mut self,
         request: &Request,
-        asked: Option<u64>,
+        asked: u64,
         say: Say<'_>,
     ) -> Answer {
         self.rules.asked_at(asked);
-        let pauses = self.rules.pauses();
+        let pauses = self.rules.arrive().ok();
         if self.pauses != pauses {
             // The owner may have used the iPhone meanwhile.
             self.seen = None;
@@ -195,7 +206,7 @@ impl Session {
         say: Say<'_>,
         timer: &mut Timer,
     ) -> Result<Answer, Why> {
-        self.rules.permit()?;
+        self.policy = Some(self.rules.permit()?);
         timer.time("connect", self.connected(say)).await?;
         match request {
             Request::Apps => self.apps(timer).await,
@@ -287,7 +298,7 @@ impl Session {
         let near = apps.iter().filter(|app| plain(&app.name).contains(&wanted));
         let near: Vec<_> = near
             .take(MOST)
-            .map(|app| format!("{} ({})", app.name, app.bundle_id))
+            .map(|app| format!("{} ({})", shown(&app.name), app.bundle_id))
             .collect();
         let mut why = Why::from(&Reason::AppChoice(Vec::new()));
         if !near.is_empty() {
@@ -296,14 +307,46 @@ impl Session {
         why
     }
 
+    /// Right before steps that can open the app switcher.
+    fn will_go(&mut self, moves: &[Move]) -> Result<(), Why> {
+        let recents = |step: &Move| matches!(step, Move::Go { to: Go::Recents });
+        if moves.iter().any(recents) {
+            self.in_switcher = true;
+            saved::write_private(&self.rules.beside(SWITCHER), b"").map_err(|e| {
+                Why::new(
+                    "refused",
+                    format!("cannot remember that the app switcher is open: {e}"),
+                )
+            })?;
+        }
+        Ok(())
+    }
+
     /// Remembers whether these steps can have left the app switcher open.
     fn went(&mut self, moves: &[Move], all_done: bool) {
-        for step in moves {
-            match step {
-                Move::Go { to: Go::Recents } => self.in_switcher = true,
-                Move::Go { .. } | Move::Open { .. } if all_done => self.in_switcher = false,
-                _ => {}
-            }
+        let last = moves
+            .iter()
+            .rfind(|step| matches!(step, Move::Go { .. } | Move::Open { .. }));
+        if all_done && last.is_some_and(|step| !matches!(step, Move::Go { to: Go::Recents })) {
+            self.left_switcher();
+        }
+    }
+
+    fn left_switcher(&mut self) {
+        self.in_switcher = false;
+        // If it stays, the next process only refuses until something is opened.
+        let _ = std::fs::remove_file(self.rules.beside(SWITCHER));
+    }
+
+    /// The rules, unless the owner made them stricter since the request began.
+    fn still_permitted(&self) -> Result<Policy, Why> {
+        let now = self.rules.permit()?;
+        match &self.policy {
+            Some(before) if now.protects_more_than(before) => Err(Why::new(
+                "protected",
+                "the owner protected another app meanwhile. Look again before you go on",
+            )),
+            _ => Ok(now),
         }
     }
 
@@ -335,7 +378,7 @@ impl Session {
             .map_err(|r| Why::from(&r))?
             .into_iter()
             .map(|a| Installed {
-                name: a.name,
+                name: shown(&a.name),
                 bundle_id: a.bundle_id,
             })
             .collect();
@@ -518,7 +561,8 @@ impl Session {
             return self.batch(&[Move::Go { to }], None, show, timer).await;
         }
         let control = self.control.clone();
-        let keep_out = self.rules.permit()?.protected();
+        let keep_out = self.still_permitted()?.protected();
+        self.will_go(&[Move::Go { to }])?;
         self.seen = None;
         let report = timer
             .time("input", self.watched(control.go(to.into(), keep_out)))
@@ -572,7 +616,7 @@ impl Session {
         timer: &mut Timer,
     ) -> Result<(), Why> {
         if !seen.is_used {
-            return Ok(());
+            return self.still_permitted().map(|_| ());
         }
         if seen.at.elapsed() > self.fresh {
             return Err(Why::from(&Reason::MayBeCovered));
@@ -597,7 +641,7 @@ impl Session {
             ));
         }
         seen.shot = shot;
-        Ok(())
+        self.still_permitted().map(|_| ())
     }
 
     /// The control module compares this with the app in front right before every
@@ -639,11 +683,12 @@ impl Session {
         let batch = Batch {
             expect,
             seen: seen.map(|seen| seen.shot),
-            keep_out: self.rules.permit()?.protected(),
+            keep_out: self.still_permitted()?.protected(),
             show,
             steps,
             ..Batch::default()
         };
+        self.will_go(moves)?;
         let control = self.control.clone();
         self.seen = None;
         let (report, stopped) = timer
@@ -722,7 +767,7 @@ impl Session {
             }
         }
         if report.0.outcome == Outcome::Sent {
-            self.in_switcher = false;
+            self.left_switcher();
         }
         let is_behind = is_behind(&report);
         let mut answer = self.conclude(report, show, timer).await;
@@ -746,7 +791,7 @@ impl Session {
                 biased;
                 report = &mut input => return (report, None),
                 () = sleep(WATCH) => {
-                    let Err(why) = self.rules.permit() else {
+                    let Err(why) = self.still_permitted() else {
                         continue;
                     };
                     // The report still says whether anything was sent.
@@ -809,6 +854,16 @@ impl Session {
         }
         answer
     }
+}
+
+/// An app chooses its own name, so line breaks and characters that change how a
+/// terminal shows the rest are left out.
+fn shown(name: &str) -> String {
+    let harmful = |c: char| {
+        c.is_control()
+            || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')
+    };
+    name.replace(harmful, " ").trim().into()
 }
 
 /// Whether an app was opened and something else is in front.
