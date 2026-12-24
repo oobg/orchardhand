@@ -920,6 +920,14 @@ fn check_allowed(
     Ok(())
 }
 
+/// Like [`check_allowed`], but it also fails when the count cannot be read.
+fn may_begin(access: &dyn Access, caller: &Caller, takes: u64) -> Result<(), String> {
+    match access.takes()? {
+        (now, false) if now == takes => access.permit(caller, Need::Act),
+        _ => Err(TAKEN.into()),
+    }
+}
+
 /// Answers everything that was asked for before the owner took control.
 fn drop_waiting(
     access: &dyn Access,
@@ -1445,6 +1453,12 @@ impl Hands<'_> {
         Ok(self.phone.keeping_out(apps))
     }
 
+    /// Asks for the owner's permission again right before every input.
+    fn asking(&self, run: &Run<'_>, control: &Control) -> Control {
+        let (access, caller, takes) = (self.access.clone(), run.caller.clone(), run.takes);
+        control.asking_first(move || may_begin(&*access, &caller, takes))
+    }
+
     /// A picture, or what the agent may know about why there is none.
     /// With `front`, it is one to show. Without, nobody sees it.
     async fn picture(&mut self, run: &Run<'_>, front: Option<Front>) -> Result<Shot, String> {
@@ -1631,7 +1645,7 @@ impl Hands<'_> {
             return Err("the agent left".into());
         }
         run.order.check(&**self.access, run.caller, run.takes)?;
-        let control = self.apart(run)?;
+        let control = self.asking(run, &self.apart(run)?);
         run.give(&**self.access);
         let mut found = None;
         let report = match run.order.clone() {

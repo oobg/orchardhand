@@ -590,6 +590,14 @@ impl Access for Switch {
     fn record(&self, _: &Caller, _: &str, _: &str) {}
 }
 
+/// The owner has control only for a moment, too short for anything to notice by itself.
+pub(super) fn take_and_give(store: &Store) -> impl FnOnce() + Send + 'static {
+    let store = store.clone();
+    move || {
+        store.update(|s| (s.take(), s.give())).unwrap();
+    }
+}
+
 /// Waits until the iPhone received something. With [`Trouble::Slow`] it is then
 /// busy for [`SLOW`].
 pub(super) async fn in_use(phone: &Fake) {
