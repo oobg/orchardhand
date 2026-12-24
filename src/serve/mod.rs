@@ -17,6 +17,7 @@ pub mod handover;
 pub mod journal;
 pub mod live;
 mod login;
+mod names;
 pub(crate) mod private;
 pub mod shortcut;
 pub mod state;

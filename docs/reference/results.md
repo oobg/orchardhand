@@ -1,7 +1,8 @@
 # Results and reasons
 
-These are the results of the [Rust module](../guides/open-connection.md). The commands of `ohand` only have
-[exit codes](commands.md#exit-codes).
+These are the results of the [Rust module](../guides/open-connection.md). The commands of `ohand` have
+[results](../cli.md#results), reasons and [exit codes](commands.md#exit-codes) of their own. `ohand help results` lists
+them all.
 
 ## Outcomes
 

@@ -1203,10 +1203,11 @@ impl Session {
     }
 }
 
-/// Line breaks and characters that change how a terminal shows the rest.
+/// Line breaks, characters that change how a terminal shows the rest, and those that
+/// only a program sees.
 pub(super) fn is_harmful(c: char) -> bool {
     c.is_control()
-        || matches!(c, '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')
+        || matches!(c, '\u{ad}' | '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}' | '\u{e0000}'..='\u{e007f}')
 }
 
 /// Without these, because apps and other people choose such texts.

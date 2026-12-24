@@ -690,7 +690,7 @@ mod tests {
                 more.command
             );
             for field in more.fields.iter().filter(|_| {
-                !["devices", "events", "runs", "status", "wait"].contains(&more.command)
+                !["devices", "events", "history", "runs", "status", "wait"].contains(&more.command)
                     && !more.command.starts_with("net")
             }) {
                 assert!(
