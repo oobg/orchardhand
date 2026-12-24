@@ -1308,6 +1308,11 @@ impl Control {
         self.hub.tell(EventKind::Returned, None);
     }
 
+    /// For whoever knows more about a command than its inputs.
+    pub(crate) fn tell(&self, kind: EventKind, reason: Option<String>) {
+        self.hub.tell(kind, reason);
+    }
+
     /// Like [`Control::stop`], and then close the screen stream and the
     /// connection for good. Every later request is refused.
     pub async fn close(&self) -> bool {
