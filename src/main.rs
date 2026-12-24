@@ -59,36 +59,34 @@ struct Target {
     /// Reach the iPhone's Tailscale address through this proxy: 127.0.0.1:1055
     /// for SOCKS5, http://127.0.0.1:1055 for HTTP. For Tailscale in userspace
     /// mode. It has to run on this computer, and nothing connects without it
-    /// when it fails
-    #[arg(
-        long,
-        env = "OHAND_PROXY",
-        value_name = "[http://]IP:PORT",
-        global = true
-    )]
+    /// when it fails [env: OHAND_PROXY]
+    // Not read by clap, which could not tell `--proxy-trusted` where it is from.
+    #[arg(long, value_name = "[http://]IP:PORT", global = true)]
     proxy: Option<String>,
-    /// Also accept a --proxy with a private address of another computer. Whoever
-    /// runs it sees when and how much is sent, and could pretend to be the
-    /// iPhone. No environment variable can turn this on
+    /// Also accept a private address of another computer in --proxy, but not in
+    /// OHAND_PROXY. Whoever runs the proxy sees when and how much is sent, and
+    /// could pretend to be the iPhone
     #[arg(long, global = true)]
     proxy_trusted: bool,
 }
 
 impl Target {
-    /// What it needs is not left to clap, which does not see options before the
-    /// command when the proxy comes from the environment.
     fn proxy(&self) -> Result<Option<LocalProxy>> {
-        if self.proxy_trusted && self.proxy.is_none() {
-            return Err(Error::Invalid("--proxy-trusted also needs --proxy".into()));
+        match (&self.proxy, self.proxy_trusted) {
+            (Some(text), true) => LocalProxy::trusted(text).map(Some),
+            (Some(text), false) => text.parse().map(Some).map_err(Error::Invalid),
+            (None, true) => Err(Error::Invalid(
+                "--proxy-trusted only works together with --proxy, not with OHAND_PROXY".into(),
+            )),
+            (None, false) => match std::env::var_os("OHAND_PROXY") {
+                Some(text) => text
+                    .to_string_lossy()
+                    .parse()
+                    .map(Some)
+                    .map_err(|e| Error::Invalid(format!("OHAND_PROXY: {e}"))),
+                None => Ok(None),
+            },
         }
-        let read = |text: &String| {
-            if self.proxy_trusted {
-                LocalProxy::trusted(text)
-            } else {
-                text.parse().map_err(Error::Invalid)
-            }
-        };
-        self.proxy.as_ref().map(read).transpose()
     }
 }
 
@@ -196,6 +194,18 @@ fn main() -> ExitCode {
 }
 
 async fn run(Cli { target, command }: Cli) -> Result<()> {
+    let needs_none = matches!(
+        command,
+        Command::Pair { .. }
+            | Command::Start { .. }
+            | Command::Manage(_)
+            | Command::Serve { fake: true, .. }
+    );
+    if needs_none && (target.proxy.is_some() || target.proxy_trusted) {
+        return Err(Error::Invalid(
+            "this command does not use a proxy. Leave out --proxy and --proxy-trusted".into(),
+        ));
+    }
     match command {
         Command::Pair { file, cable } => return pair(file, cable).await,
         Command::Start {
@@ -261,11 +271,11 @@ async fn run(Cli { target, command }: Cli) -> Result<()> {
         }
         _ => {}
     }
-    if let Some(url) = target.runner {
-        if target.proxy.is_some() {
+    if let Some(url) = &target.runner {
+        if target.proxy()?.is_some() {
             return Err(no_host());
         }
-        return control(RunnerAt(url).reach().await?, command).await;
+        return control(RunnerAt(url.clone()).reach().await?, command).await;
     }
     let phone = native_at(target)?;
     control(phone.reach().await?, command).await

@@ -34,7 +34,7 @@ ohand --host <iphone Tailscale IP> --pairing-file iphone.plist \
   --proxy http://192.168.0.1:3128 --proxy-trusted status
 ```
 
-This accepts private IPv4 addresses only: `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `169.254.0.0/16` and `198.18.0.0/15`. Public addresses and names stay refused. No environment variable can replace the option.
+This accepts private IPv4 addresses only: `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `169.254.0.0/16` and `198.18.0.0/15`. Public addresses and names stay refused. It only counts for a `--proxy` on the command line, not for `OHAND_PROXY`.
 
 | Whoever runs the proxy | |
 | --- | --- |

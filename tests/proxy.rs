@@ -102,33 +102,41 @@ fn says_that_the_proxy_failed() {
 
 #[test]
 fn a_proxy_on_another_computer_needs_the_users_word() {
-    let ohand = |arguments: &[&str]| {
+    let ohand = |arguments: &[&str], environment: Option<&str>| {
         let pairing = PairingFile::new();
-        let output = Command::new(env!("CARGO_BIN_EXE_ohand"))
+        let mut ohand = Command::new(env!("CARGO_BIN_EXE_ohand"));
+        ohand
             .arg("--pairing-file")
             .arg(&pairing.0)
             .args(arguments)
             .arg("status")
             .env_remove("OHAND_RUNNER")
-            .env("OHAND_PROXY", "http://198.18.0.1:1")
-            .env("OHAND_PROXY_TRUSTED", "true")
-            .output()
-            .unwrap();
+            .env_remove("OHAND_PROXY")
+            .env("OHAND_PROXY_TRUSTED", "true");
+        if let Some(proxy) = environment {
+            ohand.env("OHAND_PROXY", proxy);
+        }
+        let output = ohand.output().unwrap();
         assert!(!output.status.success());
         String::from_utf8(output.stderr).unwrap()
     };
-    assert!(ohand(&["--host", "100.64.0.1"]).contains("add --proxy-trusted"));
-    let public = ohand(&[
-        "--host",
-        "100.64.0.1",
-        "--proxy",
-        "http://192.0.2.1:1",
-        "--proxy-trusted",
-    ]);
-    assert!(public.contains("must be on this computer"), "{public}");
+    let near = "http://198.18.0.1:1";
+    let host = ["--host", "100.64.0.1"];
+    let given = [&host[..], &["--proxy", near]].concat();
+    for error in [ohand(&given, None), ohand(&host, Some(near))] {
+        assert!(error.contains("not on this computer"), "{error}");
+    }
+    // The word counts for the command line only.
+    let word = [&host[..], &["--proxy-trusted"]].concat();
+    let error = ohand(&word, Some(near));
+    assert!(error.contains("not with OHAND_PROXY"), "{error}");
+    let public = [&word[..], &["--proxy", "http://192.0.2.1:1"]].concat();
+    let error = ohand(&public, None);
+    assert!(error.contains("must be on this computer"), "{error}");
     // Allowed now. The iPhone's address is refused before anything is sent.
-    let trusted = ohand(&["--proxy-trusted", "--host", "192.0.2.1"]);
-    assert!(trusted.contains("Tailscale IPv4 address"), "{trusted}");
+    let elsewhere = ["--host", "192.0.2.1", "--proxy", near, "--proxy-trusted"];
+    let error = ohand(&elsewhere, None);
+    assert!(error.contains("Tailscale IPv4 address"), "{error}");
 }
 
 #[test]
@@ -155,5 +163,30 @@ fn a_proxy_is_never_left_out_without_a_word() {
         let error = String::from_utf8(output.stderr).unwrap();
         assert!(!output.status.success());
         assert!(error.contains("a proxy also needs --host"), "{error}");
+    }
+}
+
+#[test]
+fn commands_without_a_proxy_refuse_one() {
+    let file = std::env::temp_dir().join(format!("ohand-{}.plist", uuid::Uuid::new_v4()));
+    let file = file.to_str().unwrap();
+    for command in [
+        &["pair", file][..],
+        &["start", "com.example.runner"],
+        &["activity"],
+        &["serve", "--fake"],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_ohand"))
+            .args(command)
+            .args(["--proxy", "127.0.0.1:1"])
+            .env_remove("OHAND_HOST")
+            .output()
+            .unwrap();
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert!(!output.status.success());
+        assert!(
+            error.contains("does not use a proxy"),
+            "{command:?}: {error}"
+        );
     }
 }
