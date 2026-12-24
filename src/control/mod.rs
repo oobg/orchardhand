@@ -1038,8 +1038,8 @@ enum Ask {
         Duration,
         oneshot::Sender<Result<Look, Reason>>,
     ),
+    Capture(Option<Front>, oneshot::Sender<Result<Shot, Reason>>),
     Tree(Read, oneshot::Sender<Result<Tree, Unread>>),
-    Capture(oneshot::Sender<Result<Shot, Reason>>),
     Open(Launch, oneshot::Sender<Report>),
     Tap(Tap, Arc<Track>, oneshot::Sender<Report>),
     Scroll(Scroll, oneshot::Sender<Report>),
@@ -1056,7 +1056,7 @@ impl Ask {
             Self::Open(..) | Self::Tap(..) | Self::Scroll(..) | Self::Swipe(..) => true,
             Self::Go(..) | Self::Key(..) | Self::Type(..) | Self::Batch(..) => true,
             Self::Front(_) | Self::FrontAndPower(_) | Self::Apps(_) | Self::Resolve(..) => false,
-            Self::Look(..) | Self::Tree(..) | Self::Capture(_) => false,
+            Self::Look(..) | Self::Tree(..) | Self::Capture(..) => false,
         }
     }
 }
@@ -1071,6 +1071,8 @@ struct Tracks {
 
 struct Job {
     ask: Ask,
+    /// From [`Control::keeping_out`].
+    keep_out: Vec<String>,
     turn: Arc<Turn>,
 }
 
@@ -1186,6 +1188,7 @@ pub struct Control {
     /// Not part of `jobs`, which may be full, and whose callers may leave.
     rests: mpsc::UnboundedSender<oneshot::Sender<bool>>,
     hub: Arc<Hub>,
+    keep_out: Vec<String>,
 }
 
 impl Control {
@@ -1208,6 +1211,7 @@ impl Control {
             released,
             rests,
             hub: Arc::new(Hub::new()),
+            keep_out: Vec::new(),
         }
     }
 
@@ -1317,7 +1321,29 @@ impl Control {
 
     /// The screen as a complete PNG.
     pub async fn capture(&self) -> Result<Shot, Reason> {
-        self.ask(Ask::Capture).await.unwrap_or_else(|(_, e)| Err(e))
+        self.ask(|tx| Ask::Capture(None, tx))
+            .await
+            .unwrap_or_else(|(_, e)| Err(e))
+    }
+
+    /// The same, but only if `front` is still in front after it. The caller has just
+    /// asked for that.
+    pub async fn capture_of(&self, front: Front) -> Result<Shot, Reason> {
+        self.ask(|tx| Ask::Capture(Some(front), tx))
+            .await
+            .unwrap_or_else(|(_, e)| Err(e))
+    }
+
+    /// Requests through this handle leave these bundle IDs alone, like those of
+    /// [`Batch::keep_out`]. No input goes to one, and their pictures, except those
+    /// of [`Control::capture`], certainly show none of them. A batch and
+    /// [`Control::go`] have their own list.
+    #[must_use]
+    pub fn keeping_out(&self, apps: Vec<String>) -> Self {
+        Self {
+            keep_out: apps,
+            ..self.clone()
+        }
     }
 
     pub async fn open(&self, app: Launch) -> Report {
@@ -1457,6 +1483,7 @@ impl Control {
         let (tx, mut rx) = oneshot::channel();
         let job = Job {
             ask: make(tx),
+            keep_out: self.keep_out.clone(),
             turn: turn.clone(),
         };
         self.jobs.try_send(job).map_err(|e| match e {

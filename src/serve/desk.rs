@@ -43,8 +43,8 @@ use crate::{
         switcher::{Memory, Watched},
     },
     control::{
-        Connect, Control, Direction, Expect, Fault, Field, Front, Launch, Limits, Link, Method,
-        Outcome, Press, Reason, Report, Scroll, Shot, ShotId, Tap, Target, Type, Wait,
+        Connect, Control, Direction, Expect, Fault, Field, Front, Halt, Launch, Limits, Link,
+        Method, Outcome, Press, Reason, Report, Scroll, Shot, ShotId, Tap, Target, Type, Wait,
         keys::Layout,
     },
     phone::Point,
@@ -316,6 +316,65 @@ impl Turn {
     }
 }
 
+const SCREEN_OFF: &str = "the owner turned the screen off with a command";
+
+/// Ends the batch that is running, between two of its steps.
+#[derive(Clone, Default)]
+struct Halting(Arc<Mutex<Halted>>);
+
+#[derive(Default)]
+struct Halted {
+    halt: Halt,
+    /// Because the screen is to be turned off.
+    for_lock: bool,
+}
+
+impl Halted {
+    fn stop(&mut self) {
+        self.for_lock = true;
+        self.halt.stop();
+    }
+}
+
+fn without_turn(e: mpsc::error::TrySendError<Turn>) -> mpsc::error::TrySendError<()> {
+    match e {
+        mpsc::error::TrySendError::Full(_) => mpsc::error::TrySendError::Full(()),
+        mpsc::error::TrySendError::Closed(_) => mpsc::error::TrySendError::Closed(()),
+    }
+}
+
+impl Halting {
+    fn now(&self) -> MutexGuard<'_, Halted> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// For the next batch. `locks` could have come just now.
+    fn begin(&self, locks: &mpsc::Receiver<Turn>) -> Halt {
+        let mut now = self.now();
+        *now = Halted::default();
+        if !locks.is_empty() {
+            now.stop();
+        }
+        now.halt.clone()
+    }
+
+    fn is_for_lock(&self) -> bool {
+        self.now().for_lock
+    }
+
+    /// In one go, so that this can only end a batch that began before.
+    fn send(
+        &self,
+        locks: &mpsc::Sender<Turn>,
+        turn: Turn,
+    ) -> Result<(), mpsc::error::TrySendError<()>> {
+        let mut now = self.now();
+        locks.try_send(turn).map_err(without_turn)?;
+        now.stop();
+        Ok(())
+    }
+}
+
 /// How many requests each connection has here.
 #[derive(Clone, Default)]
 pub(super) struct Places(Arc<Mutex<HashMap<String, usize>>>);
@@ -364,6 +423,9 @@ impl Drop for Place {
 #[derive(Clone)]
 pub struct Desk {
     jobs: mpsc::Sender<Turn>,
+    /// Commands that turn the screen off. They come before everything else.
+    locks: mpsc::Sender<Turn>,
+    halting: Halting,
     access: Arc<dyn Access>,
     limits: Limits,
     live: Live,
@@ -390,6 +452,9 @@ impl Desk {
         folder: Option<PathBuf>,
     ) -> std::io::Result<Self> {
         let (jobs, queue) = mpsc::channel(QUEUE);
+        let (lock, locks) = mpsc::channel(QUEUE_OF_ONE);
+        let halting = Halting::default();
+        let halts = halting.clone();
         // Asking for permission reads a file. The control module times presses,
         // so it runs on other threads than that.
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -421,6 +486,8 @@ impl Desk {
                     let mut worker = Worker {
                         phone: Some(phone),
                         queue,
+                        locks,
+                        halting: halts,
                         waiting: VecDeque::new(),
                         access,
                         live,
@@ -460,6 +527,10 @@ impl Desk {
                         }
                     }
                     worker.queue.close();
+                    worker.locks.close();
+                    while let Ok(turn) = worker.locks.try_recv() {
+                        worker.waiting.push_back(turn);
+                    }
                     while let Ok(turn) = worker.queue.try_recv() {
                         worker.waiting.push_back(turn);
                     }
@@ -471,6 +542,8 @@ impl Desk {
             })?;
         Ok(Self {
             jobs,
+            locks: lock,
+            halting,
             access: asked,
             limits: known,
             live: shown,
@@ -618,6 +691,9 @@ struct Worker<F> {
     /// Until it is used.
     phone: Option<F>,
     queue: mpsc::Receiver<Turn>,
+    /// These come before everything else.
+    locks: mpsc::Receiver<Turn>,
+    halting: Halting,
     /// Taken out of the queue already. They come first.
     waiting: VecDeque<Turn>,
     access: Arc<dyn Access>,
@@ -838,9 +914,16 @@ pub(crate) async fn hand_over(control: &Control) -> bool {
 
 impl<C: Connect, F: FnOnce() -> C> Worker<F> {
     async fn next(&mut self) -> Option<Turn> {
-        match self.waiting.pop_front() {
-            Some(turn) => Some(turn),
-            None => self.queue.recv().await,
+        if let Ok(turn) = self.locks.try_recv() {
+            return Some(turn);
+        }
+        if let Some(turn) = self.waiting.pop_front() {
+            return Some(turn);
+        }
+        tokio::select! {
+            biased;
+            Some(turn) = self.locks.recv() => Some(turn),
+            turn = self.queue.recv() => turn,
         }
     }
 
@@ -925,6 +1008,7 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
         let began = Instant::now();
         self.live.work(Some(Working {
             agent: caller.app.clone(),
+            is_command: false,
             input: *input,
         }));
         let (given, held) = (Cell::new(false), Cell::new(false));
@@ -977,6 +1061,8 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
             dead: &mut self.dead,
             switcher: &mut self.switcher,
             clock: &self.clock,
+            locks: &self.locks,
+            halting: &self.halting,
         };
         let mut work = Box::pin(hands.work(&run, reply));
         let answer = tokio::select! {
@@ -1148,6 +1234,8 @@ struct Hands<'a> {
     dead: &'a mut bool,
     switcher: &'a mut Switcher,
     clock: &'a Clock,
+    locks: &'a mpsc::Receiver<Turn>,
+    halting: &'a Halting,
 }
 
 impl Hands<'_> {
@@ -1234,13 +1322,27 @@ impl Hands<'_> {
             self.wait_for_switcher(&before).await;
         }
         let at = Instant::now();
-        let shot = self.picture(run).await?;
-        self.view(run, before, shot, at).await
+        if before == Front::Locked {
+            // No app is there to keep out of.
+            let shot = self.picture(run, None).await?;
+            return self.view(run, before, shot, at).await;
+        }
+        let shot = self.picture(run, Some(before.clone())).await?;
+        self.view_checked(run, before, shot, at)
+    }
+
+    /// The control module, which leaves the protected apps alone. From here on,
+    /// protecting another one ends the request.
+    fn apart(&self, run: &Run<'_>) -> Result<Control, String> {
+        let apps = self.access.protected()?;
+        *run.keep_out.borrow_mut() = Some(apps.clone());
+        Ok(self.phone.keeping_out(apps))
     }
 
     /// A picture, or what the agent may know about why there is none.
-    async fn picture(&mut self, run: &Run<'_>) -> Result<Shot, String> {
-        let reason = match self.capture().await {
+    /// With `front`, it is one to show. Without, nobody sees it.
+    async fn picture(&mut self, run: &Run<'_>, front: Option<Front>) -> Result<Shot, String> {
+        let reason = match self.capture(run, front).await? {
             Ok(shot) => return Ok(shot),
             Err(reason) => reason,
         };
@@ -1289,12 +1391,21 @@ impl Hands<'_> {
         }
     }
 
-    async fn capture(&mut self) -> Result<Shot, Reason> {
+    async fn capture(
+        &mut self,
+        run: &Run<'_>,
+        front: Option<Front>,
+    ) -> Result<Result<Shot, Reason>, String> {
         if self.may_be_in_switcher() {
-            return Err(Reason::AppSwitcher);
+            return Ok(Err(Reason::AppSwitcher));
         }
-        let shot = self.phone.capture().await?;
-        *self.latest = Some(shot.id);
+        let shot = match front {
+            Some(front) => self.apart(run)?.capture_of(front).await,
+            None => self.phone.capture().await,
+        };
+        if let Ok(shot) = &shot {
+            *self.latest = Some(shot.id);
+        }
         Ok(shot)
     }
 
@@ -1402,7 +1513,7 @@ impl Hands<'_> {
             return Err("the agent left".into());
         }
         check_allowed(&**self.access, run.caller, Need::Act, run.takes)?;
-        let control = self.phone;
+        let control = self.apart(run)?;
         run.give(&**self.access);
         let report = match run.order.clone() {
             Order::Tap {
@@ -1489,7 +1600,7 @@ impl Hands<'_> {
         }
         // Another agent has looked since, but nobody sent an input. The control
         // module accepts only the newest picture of all, so it needs one.
-        Ok(self.picture(run).await?.id)
+        Ok(self.picture(run, None).await?.id)
     }
 
     /// The bundle ID, unless the owner protects that app.
@@ -1546,31 +1657,50 @@ impl Hands<'_> {
         if opened && report.reason.is_none() {
             self.leave_switcher(report.front.as_ref()).await;
         }
-        let is_wanted = !matches!(run.order, Order::Open { show: false, .. });
+        let is_wanted = !matches!(
+            run.order,
+            Order::Open { show: false, .. } | Order::Tap { show: false, .. }
+        );
         let may_look = is_wanted && self.access.permit(run.caller, Need::Look).is_ok();
         let at = Instant::now();
-        let shot = match report.capture.filter(|_| !early) {
-            Some(shot) => {
-                *self.latest = Some(shot.id);
-                Some(shot)
-            }
-            None if opened && may_look => {
+        // With a reading, the front could be from another moment.
+        let has_apps = run
+            .keep_out
+            .borrow()
+            .as_ref()
+            .is_some_and(|k| !k.is_empty());
+        let is_checked = has_apps && report.screen.is_none();
+        let shot = report.capture.filter(|_| !early);
+        if let Some(shot) = &shot {
+            *self.latest = Some(shot.id);
+        }
+        let view = match (shot, report.front) {
+            _ if !may_look => return acted,
+            (Some(shot), Some(front)) if is_checked => self.view_checked(run, front, shot, at),
+            (Some(shot), Some(front)) => self.view(run, front, shot, at).await,
+            (None, Some(front)) if opened => {
                 let opened = self.clock.launched().unwrap_or(at);
                 sleep_until(opened + OPENING).await;
-                self.capture().await.ok()
-            }
-            None => None,
-        };
-        if let (Some(shot), Some(front), true) = (shot, report.front, may_look) {
-            match self.view(run, front, shot, at).await {
-                Ok(view) => acted.view = Some(view),
-                Err(why) => {
-                    let detail = acted
-                        .detail
-                        .take()
-                        .map_or(String::new(), |d| format!("{d}. "));
-                    acted.detail = Some(format!("{detail}No picture: {why}"));
+                match self.picture(run, Some(front.clone())).await {
+                    Ok(shot) => self.view_checked(run, front, shot, at),
+                    Err(why) => Err(why),
                 }
+            }
+            _ if report.outcome != Outcome::Sent => return acted,
+            _ => Err(
+                "the screen kept moving, or another app came to the front. Take a new \
+                      screenshot"
+                    .into(),
+            ),
+        };
+        match view {
+            Ok(view) => acted.view = Some(view),
+            Err(why) => {
+                let detail = acted
+                    .detail
+                    .take()
+                    .map_or(String::new(), |d| format!("{d}. "));
+                acted.detail = Some(format!("{detail}No picture: {why}"));
             }
         }
         acted
@@ -1690,6 +1820,8 @@ mod tests {
         let worker = Worker {
             phone: Some(|| phone),
             queue,
+            locks: mpsc::channel(1).1,
+            halting: Halting::default(),
             waiting: VecDeque::new(),
             access: Arc::new(access.clone()),
             live: Live::default(),

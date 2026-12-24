@@ -25,6 +25,7 @@ pub mod proxy;
 pub mod runner;
 pub mod serve;
 pub mod steps;
+mod tunnel_tls;
 
 /// For threads that talk to the iPhone, whose futures are large.
 pub const STACK_SIZE: usize = 8 * 1024 * 1024;

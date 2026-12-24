@@ -60,6 +60,9 @@ switcher can show protected apps, so there is no picture of it and no input unti
 The first picture then comes after 2 seconds or more, once the screen has changed and is still. If it never changes,
 open another app.
 
+Two presses of the Home button that follow each other soon open the app switcher. So `ohand` leaves at least one second
+between them, also between commands and agents. Whether one second is enough was not checked on an iPhone.
+
 `back` only knows apps that this connection has seen in front. `open` works from any app and reports success only once
 the new app is in front. If another app stays in front, `ohand` goes home and opens it once more. None of these needs a
 picture, and none unlocks the iPhone.
@@ -160,7 +163,7 @@ built-in name in its letters. If `aliases.json` is damaged, only commands that n
 the file is.
 
 `ohand alias add down "swipe up" --command` makes `ohand down`. It can only stand for a command of `ohand`, never for a
-shell command or another alias.
+shell command or another alias. An alias stands for up to 200 characters.
 
 Agents see and use the names for apps too: [Short names and presets](serve.md#short-names-and-presets).
 
@@ -185,6 +188,25 @@ ohand do calc "12+3" --image result.png
   names of the buttons, which `ohand` cannot read yet ([#104](https://github.com/oobg/orchardhand/issues/104)).
 - The owner's rules count as for any input. Values are not saved or logged, but your shell may keep them in its history.
 
+## History
+
+`ohand history` shows what the commands did in the last 7 days:
+
+```text
+2026-01-02T03:04:05Z  tap      sent         812 ms
+2026-01-02T03:04:09Z  open     not_sent      95 ms  protected
+```
+
+- **It only holds the time, the kind of command, how it ended, the reason code and how long it took.** Never what was
+  typed, where was tapped, the name of an app or an alias, an address, or a message. It is a file on this computer that
+  only your user can read, and it has no log of the libraries that `ohand` uses.
+- `ohand history clear` deletes it. `ohand history off` deletes it and stops it, until `ohand history on`.
+- Entries older than 7 days are deleted by the next command that uses the iPhone, or when you look. Above 1 MB, the oldest go first.
+- If it cannot be written, the command works as usual and prints a warning. It waits at most 0.2 seconds for that.
+- `--json` prints one object per line. `v` changes when a field changes its meaning, and `ms` includes connecting.
+- `status`, `events`, `wait`, `net` and commands with `--runner` are not in it, nor is what agents do through `ohand serve`. For that, see
+  [`ohand activity`](access.md#commands). Agents have no tool to read the history.
+
 ## The connection
 
 The first command starts a background process that keeps one connection open, because a new one takes time and iOS
@@ -206,11 +228,14 @@ process. A command that runs then has up to 15 seconds to end, and those that wa
 
 - **Commands and agents wait for each other in one queue.** At most 4 commands wait or run at once. The next one is
   refused with `busy`.
+- `ohand key lock` goes first and has places of its own. A running batch, also one of an agent, ends before its next step
+  and says that the screen was turned off. A single input that is running, like a long text, ends first.
 - An input of an agent makes your last picture old, and the other way around. Only looking does not. Neither gets the
   other's pictures.
 - `ohand run` has 45 seconds instead of 2 minutes. If the waits and the text alone take longer, nothing is sent. Split the
   steps, or stop the server.
-- `ohand view` and `ohand activity` show your commands as `commands`.
+- `ohand view` shows your commands as `Your command` and writes `Agent` before the name of every agent. In
+  `ohand activity` they are called `commands`, and no agent gets that name.
 - `ohand stop` does not end the server, and `ohand net` does not work. A command for another iPhone, or from another version
   of `ohand`, is refused and says what to do.
 - When the server ends, a running command is stopped, and one that only looks gets its answer first.

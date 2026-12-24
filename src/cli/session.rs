@@ -4,7 +4,10 @@
 //! lock right before each input. A session adds what the control module does not
 //! know: pausing, protected apps, and which picture the caller has seen.
 
-use std::time::{Duration, Instant};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use tokio::time::sleep;
 
@@ -19,11 +22,11 @@ use super::{
     reason::Code,
     rules::{Policy, Rules},
     status::{self, Health},
-    switcher::{Memory, Watched},
+    switcher::{Apart, Memory, Watched},
 };
 use crate::{
     control::{
-        self, Batch, BatchReport, Change, Connect, Control, Direction, Expect, Field, Front,
+        self, Batch, BatchReport, Change, Connect, Control, Direction, Expect, Field, Front, Halt,
         KeyPress, Launch, Limits, Link, Method, Outcome, Reason, Report, Say, Scroll, Shot, ShotId,
         Swipe, Tap, Target, keys::Layout,
     },
@@ -76,6 +79,8 @@ pub struct Session {
     pauses: Option<u64>,
     /// The rules when the current request began.
     policy: Option<Policy>,
+    /// Ends a batch before its next step.
+    halt: Halt,
 }
 
 /// An app that was looked up by name.
@@ -165,7 +170,13 @@ impl Session {
             switcher,
             pauses: None,
             policy: None,
+            halt: Halt::default(),
         }
+    }
+
+    /// For the next request.
+    pub(crate) fn stop_with(&mut self, halt: Halt) {
+        self.halt = halt;
     }
 
     /// Someone else has used the iPhone. After an input the last picture is worth
@@ -647,6 +658,7 @@ impl Session {
             // It is known which app is next, but not whether it is protected.
             return self.batch(&[Move::Go { to }], None, show, timer).await;
         }
+        self.switcher.watch.home_rested().await;
         let control = self.control.clone();
         let keep_out = self.still_permitted()?.protected();
         self.will_go(&[Move::Go { to }])?;
@@ -835,7 +847,8 @@ impl Session {
             keep_out: self.still_permitted()?.protected(),
             show: show && switcher_from.is_none(),
             steps,
-            ..Batch::default()
+            halt: self.halt.clone(),
+            gate: Some(Arc::new(Apart(self.switcher.watch.clone()))),
         };
         self.will_go(&moves)?;
         let before = self.under_switcher().await;
@@ -851,6 +864,11 @@ impl Session {
             self.leave_switcher(report.front.as_ref(), timer).await;
         }
         let done = report.done.len();
+        // Whoever ended it wants something else now.
+        let was_halted = report
+            .stopped
+            .as_ref()
+            .is_some_and(|stopped| stopped.report.reason == Some(Reason::Halted));
         let mut last = match report.stopped {
             None => {
                 let mut last = report
@@ -880,7 +898,8 @@ impl Session {
             // Only for the picture, which shows what the first steps did.
             last.outcome = Outcome::Sent;
         }
-        let mut answer = self.conclude((last, stopped), show && sent, timer).await;
+        let show = show && sent && !was_halted;
+        let mut answer = self.conclude((last, stopped), show, timer).await;
         if partial {
             answer.outcome = Ending::Partial;
         }
@@ -911,6 +930,7 @@ impl Session {
         if is_behind(&report) {
             // Opening twice does no harm, and from the Home Screen nothing is in
             // the way.
+            self.switcher.watch.home_rested().await;
             let keep_out = self.rules.permit().map(|rules| rules.protected());
             let going = control.go(control::Go::Home, keep_out.unwrap_or_default());
             let home = timer.time("home", self.watched(going)).await;
@@ -1102,10 +1122,11 @@ pub(crate) async fn until_connected(
     }
 }
 
-/// Line breaks and characters that change how a terminal shows the rest.
+/// Line breaks, characters that change how a terminal shows the rest, and those that
+/// only a program sees.
 pub(super) fn is_harmful(c: char) -> bool {
     c.is_control()
-        || matches!(c, '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')
+        || matches!(c, '\u{ad}' | '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}' | '\u{e0000}'..='\u{e007f}')
 }
 
 /// Without these, because apps and other people choose such texts.
