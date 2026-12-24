@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::calls::Call;
-use crate::control::{self, Front, Outcome, Reason};
+use crate::control::{self, Front, Outcome, Reason, tree::Unread};
 
 /// `capture` names the picture the caller has just looked at. Without it, the
 /// last picture that was handed out counts.
@@ -13,6 +13,10 @@ use crate::control::{self, Front, Outcome, Reason};
 pub enum Request {
     Apps,
     Screen,
+    /// The elements on the screen as text, one per line, or as `ohand.tree` JSON.
+    Read {
+        json: bool,
+    },
     Tap {
         x: f64,
         y: f64,
@@ -83,7 +87,7 @@ pub enum Move {
 
 impl Request {
     pub fn is_input(&self) -> bool {
-        !matches!(self, Self::Apps | Self::Screen)
+        !matches!(self, Self::Apps | Self::Screen | Self::Read { .. })
     }
 
     /// Turning the screen off shows and sends nothing, so the owner can always do
@@ -268,6 +272,18 @@ impl Why {
     }
 }
 
+impl From<&Unread> for Why {
+    fn from(unread: &Unread) -> Self {
+        let code = match unread {
+            Unread::Refused(reason) => return Self::from(reason),
+            Unread::Locked => return Self::new("locked", "the iPhone is locked"),
+            Unread::Disconnected(_) => "not_connected",
+            unread => unread.code().unwrap_or("refused"),
+        };
+        Self::new(code, unread.to_string())
+    }
+}
+
 /// The text of these leaves out which app is in front, because it may be one
 /// that the owner protects.
 impl From<&Reason> for Why {
@@ -408,6 +424,9 @@ pub struct Answer {
     /// Travels beside the rest.
     #[serde(skip)]
     pub png: Option<Vec<u8>>,
+    /// What was read. Travels beside the rest too.
+    #[serde(skip)]
+    pub text: Option<String>,
 }
 
 impl Answer {
@@ -424,6 +443,7 @@ impl Answer {
             timing: Vec::new(),
             calls: Vec::new(),
             png: None,
+            text: None,
         }
     }
 

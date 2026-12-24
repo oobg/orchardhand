@@ -24,7 +24,9 @@ use crate::{
     control::{
         self, Batch, BatchReport, Change, Connect, Control, Direction, Expect, Field, Front,
         KeyPress, Launch, Limits, Link, Method, Outcome, Reason, Report, Say, Scroll, Shot, ShotId,
-        Swipe, Tap, Target, keys::Layout,
+        Swipe, Tap, Target,
+        keys::Layout,
+        tree::{Read, Tree, Unread},
     },
     phone::Point,
 };
@@ -83,6 +85,12 @@ trait Interrupted {
 impl Interrupted for Report {
     fn was_interrupted(&self) -> bool {
         self.reason == Some(Reason::Interrupted)
+    }
+}
+
+impl Interrupted for Result<Tree, Unread> {
+    fn was_interrupted(&self) -> bool {
+        matches!(self, Err(Unread::Refused(Reason::Interrupted)))
     }
 }
 
@@ -229,6 +237,7 @@ impl Session {
             } => self.lock(*show, timer).await,
             Request::Apps => self.apps(timer).await,
             Request::Screen => self.screen(timer).await,
+            Request::Read { json } => self.read(*json, timer).await,
             Request::Open { app, show } => self.open(app, *show, timer).await,
             Request::Batch {
                 steps,
@@ -460,6 +469,35 @@ impl Session {
         timer
             .time("check", self.hand_out(before, shot, &mut answer))
             .await?;
+        Ok(answer)
+    }
+
+    /// The same rules as for a picture. It does not count as one, so an input still
+    /// needs a picture.
+    async fn read(&mut self, json: bool, timer: &mut Timer) -> Result<Answer, Why> {
+        let before = timer.time("front", self.front()).await?;
+        let how = Read {
+            keep_out: self.still_permitted()?.protected(),
+            quick: false,
+        };
+        let control = self.control.clone();
+        let reading = self.watched(control.read_tree(how));
+        let (tree, stopped) = timer.time("read", reading).await;
+        if let Some(why) = stopped {
+            return Err(why);
+        }
+        let tree = tree.map_err(|unread| Why::from(&unread))?;
+        self.still_permitted()?;
+        let after = timer.time("check", self.front()).await?;
+        if after != before {
+            return Err(Why::new(
+                "app_changed",
+                "the app in front changed while the screen was read",
+            ));
+        }
+        let mut answer = Answer::new(Ending::Ok, None);
+        answer.app = name_of(&after);
+        answer.text = Some(if json { tree.json() } else { tree.short() });
         Ok(answer)
     }
 

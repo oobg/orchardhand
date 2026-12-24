@@ -40,6 +40,7 @@ use crate::{
         Connect, Control, Direction, Expect, Fault, Field, Front, Launch, Limits, Link, Method,
         Outcome, Press, Reason, Report, Scroll, Shot, ShotId, Tap, Target, Type, Wait,
         keys::Layout,
+        tree::{Read, Unread},
     },
     phone::Point,
 };
@@ -70,6 +71,8 @@ const REST: Duration = Duration::from_secs(4);
 pub enum Order {
     Status,
     Screenshot,
+    /// The texts and buttons on the screen.
+    Read,
     Tap {
         at: Point,
         press: Press,
@@ -105,6 +108,7 @@ impl Order {
         match self {
             Self::Status => "iphone_status",
             Self::Screenshot => "iphone_screenshot",
+            Self::Read => "iphone_read_screen",
             Self::Tap { .. } => "iphone_tap",
             Self::Scroll { .. } => "iphone_scroll",
             Self::Open { .. } => "iphone_open_app",
@@ -115,7 +119,7 @@ impl Order {
 
     fn need(&self) -> Need {
         match self {
-            Self::Status | Self::Screenshot => Need::Look,
+            Self::Status | Self::Screenshot | Self::Read => Need::Look,
             _ => Need::Act,
         }
     }
@@ -146,6 +150,9 @@ impl Order {
 pub enum Answer {
     Status(String),
     View(View),
+    /// The elements on the screen as text. Not a look, so an input still needs a
+    /// picture.
+    Text(String),
     /// Looking did not work.
     Failed(String),
     Acted(Acted),
@@ -165,22 +172,24 @@ impl Answer {
     /// Whether everything that was asked for was done.
     fn is_whole(&self) -> bool {
         match self {
-            Self::Status(_) | Self::View(_) => true,
+            Self::Status(_) | Self::View(_) | Self::Text(_) => true,
             Self::Failed(_) => false,
             Self::Acted(acted) => acted.outcome == Outcome::Sent,
             Self::Batch(batch) => batch.stopped.is_none(),
         }
     }
 
-    /// Whether a picture is in it, also one that does not count as a look.
+    /// Whether it says what is on the screen, also when it does not count as a look.
     fn shows_anything(&self) -> bool {
-        self.shows() || matches!(self, Self::Batch(batch) if !batch.pictures.is_empty())
+        self.shows()
+            || matches!(self, Self::Text(_))
+            || matches!(self, Self::Batch(batch) if !batch.pictures.is_empty())
     }
 
-    /// Leaves out every picture, because the agent may not see it any more.
+    /// Leaves out every picture and text, because the agent may not see it any more.
     fn hide(&mut self, why: &str) {
         let (view, detail) = match self {
-            Self::View(_) => {
+            Self::View(_) | Self::Text(_) => {
                 *self = Self::Failed(why.into());
                 return;
             }
@@ -831,6 +840,7 @@ impl Hands<'_> {
         let result = match run.order {
             Order::Status => Ok(Answer::Status(self.status(run).await)),
             Order::Screenshot => self.screenshot(run).await.map(Answer::View),
+            Order::Read => self.read(run).await.map(Answer::Text),
             Order::Batch {
                 steps,
                 capture,
@@ -880,6 +890,32 @@ impl Hands<'_> {
                                       could be one that the user protects"
                 .into()),
         }
+    }
+
+    /// The same rules as for a picture.
+    async fn read(&mut self, run: &Run<'_>) -> Result<String, String> {
+        let before = self.front(run).await?;
+        if self.may_be_in_switcher() {
+            return Err(SWITCHER.into());
+        }
+        let keep_out = self.access.protected()?;
+        *run.keep_out.borrow_mut() = Some(keep_out.clone());
+        let how = Read {
+            keep_out,
+            quick: false,
+        };
+        let tree = self.phone.read_tree(how).await;
+        // A protected app could have come to the front.
+        let after = self.front(run).await?;
+        let tree = tree.map_err(|unread| match unread {
+            Unread::Refused(reason) => explain(&reason),
+            Unread::Locked => LOCKED.into(),
+            unread => unread.to_string(),
+        })?;
+        if after != before {
+            return Err("the app in front changed while the screen was read. Try again".into());
+        }
+        Ok(tree.short())
     }
 
     async fn screenshot(&mut self, run: &Run<'_>) -> Result<View, String> {
@@ -1062,7 +1098,7 @@ impl Hands<'_> {
                 }
                 control.open(app).await
             }
-            Order::Status | Order::Screenshot | Order::Batch { .. } => {
+            Order::Status | Order::Screenshot | Order::Read | Order::Batch { .. } => {
                 return Err("this is not an action".into());
             }
         };
@@ -1184,7 +1220,7 @@ const OLD: &str = "that capture is too old or was already used. Take a new scree
 fn result_name(answer: &Answer) -> String {
     let name = match answer {
         Answer::Batch(batch) => return batch.log(),
-        Answer::Status(_) | Answer::View(_) => "ok",
+        Answer::Status(_) | Answer::View(_) | Answer::Text(_) => "ok",
         Answer::Failed(_) => "failed",
         Answer::Acted(acted) => match acted.outcome {
             Outcome::Sent => "sent",

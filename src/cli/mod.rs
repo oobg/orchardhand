@@ -47,9 +47,10 @@ pub enum Command {
         #[arg(long)]
         direct: bool,
     },
-    /// Take a picture of the screen. Inputs rely on the last one you took
+    /// Read the texts and buttons on the screen, or take a picture of it with --image.
+    /// Inputs rely on the last picture you took
     Screen {
-        /// Save it as a PNG, or use - for standard output
+        /// Take a picture and save it as a PNG, or use - for standard output
         #[arg(long, value_name = "FILE")]
         image: Option<PathBuf>,
         #[command(flatten)]
@@ -473,11 +474,7 @@ type Asked = (Request, Option<PathBuf>, Out);
 fn request(command: Command) -> Result<Asked> {
     Ok(match command {
         Command::Apps { out } => (Request::Apps, None, out),
-        Command::Screen { image: None, .. } => {
-            return Err(Error::Invalid(
-                "the screen cannot be read as text yet; use --image FILE".into(),
-            ));
-        }
+        Command::Screen { image: None, out } => (Request::Read { json: out.json }, None, out),
         Command::Screen { image, out } => (Request::Screen, image, out),
         Command::Tap {
             x,
@@ -638,7 +635,10 @@ fn present(answer: &Answer, image: Option<&Path>, out: Out, began: Instant) -> R
     {
         eprintln!("The old picture was removed, because it does not show the screen any more.");
     }
-    let text = if out.json {
+    let read = answer.text.as_ref().filter(|text| !text.is_empty());
+    let text = if let Some(text) = read {
+        text.trim_end().to_owned()
+    } else if out.json {
         json(answer)?
     } else {
         describe(answer)

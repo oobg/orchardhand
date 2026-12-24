@@ -277,8 +277,9 @@ impl Keeper {
             _ = wire::receive::<ToKeeper>(&mut from) => None,
         };
         if let Some((mut answer, mut to)) = finished {
-            let png = answer.png.take().unwrap_or_default();
-            let _ = wire::send(&mut to, &FromKeeper::Done(answer), &png).await;
+            let text = answer.text.take().map(String::into_bytes);
+            let attachment = answer.png.take().or(text).unwrap_or_default();
+            let _ = wire::send(&mut to, &FromKeeper::Done(answer), &attachment).await;
         }
     }
 }
@@ -382,8 +383,12 @@ async fn converse(
         match wire::receive(keeper).await {
             Ok((FromKeeper::Started, _)) => started = true,
             Ok((FromKeeper::Say(message), _)) => say(&message),
-            Ok((FromKeeper::Done(mut answer), png)) => {
-                answer.png = (!png.is_empty()).then_some(png);
+            Ok((FromKeeper::Done(mut answer), attachment)) => {
+                if matches!(request, Request::Read { .. }) {
+                    answer.text = String::from_utf8(attachment).ok();
+                } else if !attachment.is_empty() {
+                    answer.png = Some(attachment);
+                }
                 return Ok(Some(answer));
             }
             Ok((FromKeeper::OtherIphone, _)) => {
