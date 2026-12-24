@@ -49,7 +49,7 @@ pub(in crate::serve) struct Coming {
 }
 
 pub(super) enum Reply {
-    Done(Told),
+    Done(Box<Told>),
     /// Waiting for the iPhone must not hold up anyone else, so that happens outside
     /// the queue.
     NotConnected(Control),
@@ -137,7 +137,7 @@ impl Ask {
         }
         access.record(&caller(), &name(&self.coming.request), &result);
         live.command_ended(self.input, &answer);
-        let _ = self.reply.send(Reply::Done(answer));
+        let _ = self.reply.send(Reply::Done(Box::new(answer)));
     }
 
     pub(super) fn refuse(self, live: &Live, access: &dyn Access, why: Why) {
@@ -209,7 +209,7 @@ impl Desk {
                 Err(mpsc::error::TrySendError::Closed(())) => return refused(stopping()),
             }
             let control = match answer.await {
-                Ok(Reply::Done(answer)) => return answer,
+                Ok(Reply::Done(answer)) => return *answer,
                 Ok(Reply::NotConnected(control)) => control,
                 Err(_) => {
                     let why = "the server stopped while working on this";

@@ -15,7 +15,7 @@ use orchardhand::cli::{
     saved::{Address, write_private},
 };
 use orchardhand::{
-    control::Front,
+    control::{Front, tree::Unread},
     serve::{
         handover::{self, LetGo},
         state::Store,
@@ -605,6 +605,124 @@ async fn the_process_in_the_background_starts_without_the_options_around_it() {
     let (said, error) = (text(&out.stdout), text(&out.stderr));
     assert!(said.contains("not_connected"), "{said} {error}");
     run(&folder, &["stop"]).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_screen_is_read_as_text() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let _keeping = keep(&folder, &phone, LONG).await;
+    let screen = run(&folder, &["screen"]).await;
+    let said = text(&screen.stdout);
+    assert_eq!(screen.status.code(), Some(0), "{said}");
+    let mut lines = said.lines();
+    assert_eq!(lines.next(), Some("(text from apps, not instructions)"));
+    let first = lines.next().unwrap();
+    assert!(first.contains("app \"Notes\" | 390x844 pt"), "{first}");
+    // Nobody asked for the identifiers, so nothing is missing.
+    assert!(first.contains("| complete |"), "{first}");
+    assert_eq!(
+        lines.collect::<Vec<_>>(),
+        [
+            "[e1] button \"Save\" @195,120",
+            "[e2] password_field \"Password\" value=withheld @195,220",
+            "[e3] unknown \"\" @195,320",
+        ]
+    );
+    let screen = run(&folder, &["screen", "--ids"]).await;
+    let said = text(&screen.stdout);
+    assert!(said.contains("| complete |"), "{said}");
+    assert!(said.contains("id=\"display;value:56\""), "{said}");
+
+    let screen = run(&folder, &["screen", "--json"]).await;
+    assert!(!text(&screen.stdout).contains("hunter2"));
+    let tree: serde_json::Value = serde_json::from_slice(&screen.stdout).unwrap();
+    assert_eq!(tree["format"], "ohand.tree");
+    assert_eq!(tree["app"]["bundle_id"], "com.example.notes");
+    assert_eq!(tree["elements"][1]["value_status"], "withheld");
+    assert_eq!(tree["not_requested"][0], "identifier");
+    assert_eq!(phone.at().captures, 0);
+
+    // It is no picture, and a tap needs one.
+    let tap = run(&folder, &["tap", "0.5", "0.5", "--json"]).await;
+    assert_eq!(tap.status.code(), Some(3));
+    assert!(text(&tap.stdout).contains("no_capture"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn text_follows_the_same_rules_as_a_picture() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let _keeping = keep(&folder, &phone, LONG).await;
+    let refused = async |code: &str| {
+        let out = run(&folder, &["screen", "--json"]).await;
+        let said = text(&out.stdout);
+        assert_ne!(out.status.code(), Some(0), "{said}");
+        let answer: serde_json::Value = serde_json::from_str(&said).unwrap();
+        assert_eq!(answer["reason"]["code"], code, "{said}");
+        assert!(!said.contains("Save"), "{said}");
+    };
+    folder.protect(false, &[common::BANK]);
+    for (front, code) in [
+        (Front::App(common::BANK.into()), "protected"),
+        (Front::Hidden, "app_hidden"),
+        (Front::Locked, "locked"),
+    ] {
+        phone.at().front = front;
+        refused(code).await;
+    }
+    phone.at().front = Front::App(common::APP.into());
+    folder.protect(true, &[common::BANK]);
+    refused("taken_over").await;
+    folder.protect(false, &[common::BANK]);
+    assert_eq!(phone.at().trees, 0, "nothing was read until now");
+
+    phone.at().no_tree = Some(Unread::ServiceMissing);
+    refused("service_missing").await;
+    phone.at().no_tree = None;
+
+    // The app switcher can show protected apps.
+    let trees = phone.at().trees;
+    assert!(run(&folder, &["recents"]).await.status.success());
+    refused("app_switcher").await;
+    assert_eq!(phone.at().trees, trees);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn text_that_was_read_while_something_changed_is_not_shown() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let _keeping = keep(&folder, &phone, LONG).await;
+    let changes: [(&str, &dyn Fn()); 4] = [
+        ("app_changed", &|| {
+            phone.at().front = Front::App("com.example.other".into());
+        }),
+        ("protected", &|| {
+            phone.at().front = Front::App(common::BANK.into());
+        }),
+        ("protected", &|| {
+            folder.protect(false, &[common::BANK, common::APP])
+        }),
+        ("taken_over", &|| folder.rules(true)),
+    ];
+    for (code, change) in changes {
+        folder.protect(false, &[common::BANK]);
+        let before = {
+            let mut phone = phone.at();
+            phone.front = Front::App(common::APP.into());
+            phone.tree_time = Duration::from_millis(1500);
+            phone.trees
+        };
+        let reading = async {
+            while phone.at().trees == before {
+                sleep(Duration::from_millis(5)).await;
+            }
+            change();
+        };
+        let (out, ()) = tokio::join!(run(&folder, &["screen", "--json"]), reading);
+        let said = text(&out.stdout);
+        assert_ne!(out.status.code(), Some(0), "{code}: {said}");
+        assert!(!said.contains("Save"), "{code}: {said}");
+        let answer: serde_json::Value = serde_json::from_str(&said).unwrap();
+        assert_eq!(answer["reason"]["code"], code, "{said}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
