@@ -38,6 +38,9 @@ const NOTICE: Duration = Duration::from_millis(20);
 const WHILE_OPENING: Duration = Duration::from_millis(1500);
 /// How old the question from after the last tap may be for the next one to use it.
 const STILL_GOOD: Duration = Duration::from_millis(500);
+/// No change is from a tap sooner than this after the touch, as long as nobody
+/// knows how fast the phone answers. On a real one it took at least 132 ms.
+const SOONEST: Duration = Duration::from_millis(100);
 /// How often to look again while waiting for the screen or an app.
 const POLL: Duration = Duration::from_millis(300);
 /// Without a readable screen nobody knows when it stops changing.
@@ -992,6 +995,11 @@ impl<C: Connect> Worker<C> {
         Ok(asked)
     }
 
+    /// How long the change from a tap takes at least.
+    fn soonest(&self) -> Duration {
+        self.trip.unwrap_or(SOONEST)
+    }
+
     /// Look at the screen stream right before a touch.
     fn watch(&mut self) -> Watched {
         let changes = self.device.as_mut().and_then(Device::changes);
@@ -1022,7 +1030,7 @@ impl<C: Connect> Worker<C> {
         }
         track.sent(Instant::now(), None);
         let (limit, doubt) = (self.limits.change, self.doubt.clone());
-        let trip = self.trip.unwrap_or_default();
+        let (soonest, trip) = (self.soonest(), self.trip.unwrap_or_default());
         let last_down = self.last_down.subscribe();
         Some(tokio::spawn(async move {
             let mut is_same = false;
@@ -1035,7 +1043,8 @@ impl<C: Connect> Worker<C> {
                         let last = (*last_down.borrow()).unwrap_or(down);
                         // Not faster than the phone can answer, and too early for
                         // a tap after this one.
-                        let is_mine = |at| at >= down + trip && (last == down || at < last + trip);
+                        let is_mine =
+                            |at| at >= down + soonest && (last == down || at < last + trip);
                         if at.is_some_and(is_mine) {
                             return track.seen(Evidence::Stream);
                         }

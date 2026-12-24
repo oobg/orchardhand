@@ -2790,6 +2790,46 @@ async fn what_cannot_be_judged_is_never_called_seen_or_unchanged() {
     }
 }
 
+/// The change of one tap must never be told as that of the next.
+#[tokio::test(start_paused = true)]
+async fn taps_in_a_row_never_take_the_change_of_another() {
+    let mut seen = 0;
+    for change in (60..=360).step_by(60) {
+        for pause in (0..=700).step_by(50) {
+            let phone = changing(change);
+            at(&phone).arm_delay = Duration::from_millis(120);
+            let control = start(&phone);
+            let mut events = control.events();
+            for _ in 0..4 {
+                let report = control.tap(waiting(Wait::Sent)).await;
+                assert_eq!(report.outcome, Outcome::Sent);
+                sleep(Duration::from_millis(pause)).await;
+            }
+            sleep(Duration::from_secs(3)).await;
+            for e in told(&mut events).await {
+                if e.state == Some(State::Seen) {
+                    let since = e.since_ms.unwrap();
+                    assert!(since.abs_diff(change) <= 1, "{change} {pause}: {since}");
+                    seen += 1;
+                }
+            }
+        }
+    }
+    assert!(seen > 80, "{seen}");
+}
+
+/// Before the time of an answer is known, a change this soon is not from the tap.
+#[tokio::test(start_paused = true)]
+async fn the_first_tap_does_not_take_a_change_that_comes_at_once() {
+    let phone = changing(9);
+    let control = start(&phone);
+    let mut events = control.events();
+    let report = control.tap(waiting(Wait::Sent)).await;
+    sleep(Duration::from_secs(3)).await;
+    let told = told(&mut events).await;
+    assert_eq!(states(&told, report.input), [State::Queued, State::Sent]);
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_change_from_before_the_touch_does_not_count() {
     let phone = phone();
