@@ -865,7 +865,9 @@ async fn says_that_a_server_is_in_the_way_before_the_code() {
     let stop = async {
         sleep(seconds(30)).await;
         assert_eq!(world.pairs.get(), 0);
-        drop(lock);
+        // Only closing it is not enough. A program that another test starts has our open
+        // files for a moment, and with them the lock.
+        lock.unlock().unwrap();
     };
     let (done, ()) = tokio::join!(world.run_with(&folder, true), stop);
     assert!(done && world.pairs.get() == 1);
