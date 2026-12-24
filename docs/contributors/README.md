@@ -11,6 +11,10 @@ python3 scripts/check-docs.py
 
 No test needs an iPhone. They use a pretend one. CI runs the same commands on Linux, Windows and macOS. For a draft pull request it only uses Linux, and does the rest once the draft is marked as ready.
 
+`build.rs` gives every build a version from the content of `src` and `Cargo.lock`, so there is no number to raise. A
+command from another build waits until the background process has done its request, and then replaces it. If you use two
+builds in turns, each change connects to the iPhone again.
+
 To try the control module on your own iPhone, use the [example](../guides/open-connection.md#try-it). Read
 [Safety](../safety.md) first.
 

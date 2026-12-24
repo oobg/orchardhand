@@ -11,8 +11,10 @@ use std::{
 
 use common::{Fake, Folder, PNG, ohand};
 use orchardhand::cli::{
+    answer::Request,
     keeper,
     saved::{Address, write_private},
+    wire::{self, FromKeeper},
 };
 use orchardhand::{
     control::{
@@ -107,6 +109,34 @@ async fn commands_share_one_connection_and_the_last_picture() {
         .unwrap();
     let again = run(&folder, &["stop"]).await;
     assert!(text(&again.stdout).contains("No connection"));
+}
+
+/// Several commands of another build can come at once. One of them starts the next
+/// process while the others still wait for the end of the old one.
+#[tokio::test(flavor = "multi_thread")]
+async fn stopping_does_not_wait_for_a_process_that_started_since() {
+    for _ in 0..3 {
+        let (phone, folder) = (Fake::new(), Folder::new());
+        let old = keep(&folder, &phone, LONG).await;
+        let (dir, address, other) = (folder.0.clone(), save(&folder), phone.clone());
+        let next = tokio::spawn(async move {
+            loop {
+                if let Some(claim) = keeper::claim(&dir).unwrap() {
+                    return keeper::keep_claimed(claim, &dir, address, other, LONG).await;
+                }
+                sleep(Duration::from_millis(1)).await;
+            }
+        });
+        let stopping = timeout(Duration::from_secs(5), keeper::stop(&folder.0));
+        assert!(stopping.await.expect("it waits for the next one").unwrap());
+        timeout(Duration::from_secs(1), old)
+            .await
+            .expect("the old one still runs")
+            .unwrap()
+            .unwrap();
+        assert!(!next.is_finished());
+        next.abort();
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -753,6 +783,73 @@ async fn a_check_shows_no_text_of_the_screen() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_check_is_saved_without_names_and_compared() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let _keeping = keep(&folder, &phone, LONG).await;
+    let file = folder.0.join("before.json");
+    let file = file.to_str().unwrap();
+    let saving = run(&folder, &["check", "--save", file]).await;
+    let said = text(&saving.stdout);
+    assert_eq!(saving.status.code(), Some(0), "{said}");
+    assert!(said.starts_with("\"Notes\", 3 elements."), "{said}");
+    let saved = std::fs::read_to_string(file).unwrap();
+    for private in ["Save", "\"Password", "hunter2", "value:56"] {
+        assert!(!saved.contains(private), "{private}: {saved}");
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+
+    let it = run(&folder, &["check", "--compare", file]).await;
+    let said = text(&it.stdout);
+    assert_eq!(it.status.code(), Some(0), "{said}");
+    assert!(
+        said.contains(" 0 new, 2 still there, 0 not found any more, 1 not fully judged before, 1 not fully judged now.\n"),
+        "{said}"
+    );
+    let it = run(&folder, &["check", "--compare", file, "--json"]).await;
+    let it: serde_json::Value = serde_json::from_slice(&it.stdout).unwrap();
+    assert_eq!(it["still_there"].as_array().unwrap().len(), 2);
+
+    // Another app, so only the saving works, and it says so.
+    let mut other: serde_json::Value = serde_json::from_str(&saved).unwrap();
+    other["app"]["bundle_id"] = "com.example.other".into();
+    let [old, new] = ["other.json", "after.json"].map(|name| folder.0.join(name));
+    std::fs::write(&old, other.to_string()).unwrap();
+    let [old, after] = [&old, &new].map(|file| file.to_str().unwrap());
+    let it = run(&folder, &["check", "--compare", old, "--save", after]).await;
+    let said = text(&it.stderr);
+    assert_eq!(it.status.code(), Some(1), "{said}");
+    assert!(said.contains("about another app"), "{said}");
+    assert!(said.contains("The new report was saved in "), "{said}");
+    assert!(new.exists());
+
+    // Nothing is read for these.
+    let trees = phone.at().trees;
+    let again = run(&folder, &["check", "--save", file]).await;
+    assert_eq!(again.status.code(), Some(1));
+    assert!(text(&again.stderr).contains("is there already"));
+    assert_eq!(std::fs::read_to_string(file).unwrap(), saved);
+    std::fs::write(file, "{}").unwrap();
+    let bad = run(&folder, &["check", "--compare", file]).await;
+    assert_eq!(bad.status.code(), Some(1));
+    assert!(text(&bad.stderr).contains("not a report"));
+    assert_eq!(phone.at().trees, trees);
+
+    // A refusal is the same as without these options, and saves nothing.
+    phone.at().front = Front::App(common::BANK.into());
+    let new = folder.0.join("new.json");
+    let refused = run(&folder, &["check", "--save", new.to_str().unwrap()]).await;
+    let said = text(&refused.stdout) + &text(&refused.stderr);
+    assert_ne!(refused.status.code(), Some(0));
+    assert!(said.contains("protected"), "{said}");
+    assert!(!new.exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn text_follows_the_same_rules_as_a_picture() {
     let (phone, folder) = (Fake::new(), Folder::new());
     let _keeping = keep(&folder, &phone, LONG).await;
@@ -915,6 +1012,195 @@ async fn hold(folder: &Folder, phone: &Fake, seconds: &str) -> std::process::Chi
         sleep(Duration::from_millis(10)).await;
     }
     held
+}
+
+/// The other version ends this process as soon as it has heard back.
+#[tokio::test(flavor = "multi_thread")]
+async fn another_version_waits_until_a_running_input_has_ended() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let keeping = keep(&folder, &phone, LONG).await;
+    for request in [
+        serde_json::json!({ "version": "0.0.1-1", "request": { "do": "dance" } }),
+        serde_json::json!({ "version": "0.0.1-1" }),
+    ] {
+        let held = hold(&folder, &phone, "1").await;
+        let mut other = wire::connect(&folder.0).await.unwrap();
+        let work = serde_json::json!({ "work": request });
+        wire::send(&mut other, &work, &[]).await.unwrap();
+        let (reply, _) = wire::receive::<FromKeeper>(&mut other).await.unwrap();
+        assert!(matches!(reply, FromKeeper::OtherVersion));
+        assert!(!phone.is_held());
+        let held = held.wait_with_output().unwrap();
+        assert!(held.status.success(), "{}", text(&held.stdout));
+
+        // Nothing begins before the process ends or the other one leaves.
+        let captures = phone.at().captures;
+        let screen = ["screen", "--image", "-"];
+        let next = run(&folder, &screen);
+        let leaves = async {
+            sleep(Duration::from_millis(500)).await;
+            assert_eq!(phone.at().captures, captures);
+            drop(other);
+        };
+        let (next, ()) = tokio::join!(next, leaves);
+        assert!(next.status.success(), "{}", text(&next.stderr));
+    }
+    run(&folder, &["stop"]).await;
+    keeping.await.unwrap().unwrap();
+}
+
+/// Asks for a picture that is too big for the socket, and does not take the answer yet.
+async fn wants_a_big_picture(folder: &Folder, phone: &Fake) -> (wire::Client, usize) {
+    let mut picture = vec![b'.'; 3_000_000];
+    picture[..8].copy_from_slice(&PNG[..8]);
+    let end = picture.len() - 8;
+    picture[end..].copy_from_slice(&PNG[PNG.len() - 8..]);
+    let size = picture.len();
+    phone.at().picture = picture;
+    let captures = phone.at().captures;
+    let mut client = wire::connect(&folder.0).await.unwrap();
+    let work = wire::ToKeeper::Work {
+        version: wire::VERSION.into(),
+        address: Address::load(&folder.0).unwrap().unwrap(),
+        request: Request::Screen,
+        asked: None,
+    };
+    wire::send(&mut client, &work, &[]).await.unwrap();
+    while phone.at().captures == captures {
+        sleep(Duration::from_millis(10)).await;
+    }
+    // Until the answer is on its way.
+    sleep(Duration::from_millis(300)).await;
+    (client, size)
+}
+
+/// How much of the picture arrives.
+async fn takes_it(mut client: wire::Client) -> usize {
+    loop {
+        let (reply, attachment) = wire::receive::<FromKeeper>(&mut client).await.unwrap();
+        if matches!(reply, FromKeeper::Done(_)) {
+            return attachment.len();
+        }
+    }
+}
+
+/// A command of another build, which ends the process once it has heard back.
+async fn other_version(folder: &Folder) -> wire::Client {
+    let mut other = wire::connect(&folder.0).await.unwrap();
+    let work = serde_json::json!({ "work": { "version": "0.0.1-1" } });
+    wire::send(&mut other, &work, &[]).await.unwrap();
+    other
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_that_is_on_its_way_arrives_whole() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let keeping = keep(&folder, &phone, LONG).await;
+    let (client, size) = wants_a_big_picture(&folder, &phone).await;
+    let mut other = other_version(&folder).await;
+    let early = timeout(
+        Duration::from_millis(500),
+        wire::receive::<FromKeeper>(&mut other),
+    );
+    assert!(early.await.is_err());
+    assert_eq!(takes_it(client).await, size);
+    let (reply, _) = wire::receive::<FromKeeper>(&mut other).await.unwrap();
+    assert!(matches!(reply, FromKeeper::OtherVersion));
+    drop(other);
+
+    let (client, size) = wants_a_big_picture(&folder, &phone).await;
+    let mut stops = wire::connect(&folder.0).await.unwrap();
+    wire::send(&mut stops, &wire::ToKeeper::Stop, &[])
+        .await
+        .unwrap();
+    let (reply, _) = wire::receive::<FromKeeper>(&mut stops).await.unwrap();
+    assert!(matches!(reply, FromKeeper::Stopping));
+    sleep(Duration::from_millis(200)).await;
+    assert_eq!(takes_it(client).await, size);
+    keeping.await.unwrap().unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_command_that_takes_no_answer_holds_nobody_up_for_long() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let keeping = keep(&folder, &phone, LONG).await;
+    let (_client, _) = wants_a_big_picture(&folder, &phone).await;
+    let mut other = other_version(&folder).await;
+    let heard = wire::receive::<FromKeeper>(&mut other);
+    let (reply, _) = timeout(Duration::from_secs(12), heard)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(reply, FromKeeper::OtherVersion));
+    // It does not end the process after all.
+    let start = Instant::now();
+    let locked = run(&folder, &["lock"]).await;
+    assert!(locked.status.success(), "{}", text(&locked.stderr));
+    assert!(start.elapsed() < Duration::from_secs(4));
+    // Neither does one that waits for its picture when the process is told to end.
+    let (_client, _) = wants_a_big_picture(&folder, &phone).await;
+    let start = Instant::now();
+    assert!(run(&folder, &["stop"]).await.status.success());
+    assert!(start.elapsed() < Duration::from_secs(4));
+    keeping.await.unwrap().unwrap();
+}
+
+/// It says so only after the input that is running.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_server_waits_for_an_input_of_another_version() {
+    let folder = Folder::new();
+    save(&folder);
+    let claim = keeper::claim(&folder.0).unwrap().unwrap();
+    let mut old = wire::Listener::open(&folder.0).unwrap();
+    let runs = async {
+        let mut server = old.accept().await.unwrap();
+        wire::receive::<serde_json::Value>(&mut server)
+            .await
+            .unwrap();
+        let ended = timeout(Duration::from_secs(6), old.accept()).await;
+        assert!(ended.is_err(), "nobody ends it meanwhile");
+        wire::send(&mut server, &FromKeeper::OtherVersion, &[])
+            .await
+            .unwrap();
+        let mut stops = old.accept().await.unwrap();
+        let (message, _) = wire::receive::<serde_json::Value>(&mut stops)
+            .await
+            .unwrap();
+        assert_eq!(message, "stop");
+        wire::send(&mut stops, &FromKeeper::Stopping, &[])
+            .await
+            .unwrap();
+        drop(claim);
+    };
+    let (taken, ()) = tokio::join!(keeper::take_over(&folder.0), runs);
+    assert!(taken.is_ok());
+}
+
+/// Two builds in turns: while a command waits, its process is replaced by another one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_command_that_lost_its_process_leaves_the_next_one_alone() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    save(&folder);
+    let claim = keeper::claim(&folder.0).unwrap().unwrap();
+    let mut old = wire::Listener::open(&folder.0).unwrap();
+    let mut keeping = None;
+    let replaced = async {
+        let mut client = old.accept().await.unwrap();
+        wire::receive::<serde_json::Value>(&mut client)
+            .await
+            .unwrap();
+        drop(claim);
+        keeping = Some(keep(&folder, &phone, LONG).await);
+        drop(client);
+    };
+    let screen = ["screen", "--image", "-"];
+    let (out, ()) = tokio::join!(run(&folder, &screen), replaced);
+    let keeping = keeping.unwrap();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(phone.at().captures, 1);
+    assert!(!keeping.is_finished());
+    run(&folder, &["stop"]).await;
+    keeping.await.unwrap().unwrap();
 }
 
 /// Without and with a new background process, until the owner has looked.
