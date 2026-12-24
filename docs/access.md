@@ -1,0 +1,121 @@
+# Login and access control
+
+Every agent needs your approval before it can use `ohand serve`. There is no option to turn this off.
+
+> **Do not run an agent as the same user on the computer that runs `ohand serve`.** It could run the commands below
+> and approve itself. Use another computer or another user account.
+
+## Connect an agent
+
+1. Add the address that `ohand serve` prints to the agent. The agent opens a page in a browser with a 6-digit number.
+2. On the computer that runs `ohand serve`, run `ohand approve <number>`.
+3. Check what it shows: the app, where it returns to, the device that opened the page, and the permissions. Answer `y`.
+
+The page then continues by itself. The number is valid for 10 minutes. It is not a secret: only the page that shows it
+can continue. **Approve only a number from a page that you opened yourself.** Someone else can open a page on their
+device and ask you to approve its number.
+
+Nobody checks the app's name, and any app can choose any name. Look at the app ID and the return address. Letters that
+are easy to mistake for Latin ones are shown as `�`.
+
+One device can have 10 pages and 10 new registrations open within 10 minutes. After that it has to wait.
+`ohand disconnect --all` closes all open pages at once.
+Over plain HTTP, `ohand` cannot tell whether a browser really shows a page, so hidden ones count too.
+
+| Permission | Allows |
+| --- | --- |
+| See the screen (`iphone.read`) | status, screenshot, screen text |
+| Control (`iphone.control`) | tap, type, open apps, lock |
+
+`ohand approve <number> --only see` or `--only control` gives only one of them. To change permissions, disconnect the
+agent and connect it again. Renewing a token always returns all the permissions you approved, even if the app asks for
+fewer.
+
+## Commands
+
+They work on local files, so nothing on the network, including MCP, can use them. They take effect without a restart.
+
+```sh
+ohand approve 123456                 # allow or refuse the agent whose page shows this number
+ohand connections                    # list agents and their IDs
+ohand disconnect <ID>                # or --all, which also ends logins that are going on
+ohand pause                          # stays paused after a restart
+ohand resume
+ohand protected list
+ohand protected add com.example.bank
+ohand protected remove com.example.bank
+ohand activity                       # what agents did
+```
+
+`pause` and `disconnect` also stop a running action within about 0.1 seconds. The agent gets `not_sent` if nothing had
+reached the iPhone, and `unknown` if something may have.
+
+## Protected apps
+
+While a protected app is in front, agents cannot look, tap, type or open anything. `iphone_open_app` refuses to open
+one. The list starts with common password, sign-in, banking and payment apps, Apple Wallet and Settings. Check it
+and add your own.
+
+**Shortcuts, Messages, Mail, App Store, Safari and Phone are not on the list.** Shortcuts can run actions of other
+apps. Protect it if agents do not need it: `ohand protected add com.apple.shortcuts`.
+
+- **If `ohand` cannot tell which app is in front, it blocks.** Neither way to reach a real iPhone can tell yet, so for
+  now only `iphone_status` works on a real iPhone.
+- A tap on an icon or a link can still bring a protected app to the front. Agents are then blocked, and you have to
+  leave the app yourself.
+- The front app is checked before an action starts, not while it runs. Adding an app to the list stops an action that
+  was started in it.
+- A WebDriverAgent runner has no login and ignores this list. Do not leave one reachable while you use `ohand serve`.
+- A notification from a protected app is still visible while another app is in front.
+
+## Activity log
+
+It records the time, the agent, the tool and the result. It never records screen contents, typed text, coordinates,
+tokens or codes. A look or a refusal that repeats within 10 minutes is counted in one entry with the last time.
+
+Logins, actions, and looks with refusals have a file of up to 1 MB each. When a file is full, every agent keeps its
+latest entries in an equal share of half of it.
+
+## Where it is stored
+
+| System | Folder |
+| --- | --- |
+| macOS | `~/Library/Application Support/orchardhand` |
+| Linux | `~/.local/share/orchardhand` |
+| Windows | `%LOCALAPPDATA%\orchardhand` |
+
+`OHAND_STATE_DIR` changes the folder. Set it for both the server and the commands.
+
+Only your user can open the folder, and tokens are stored as hashes. `ohand` stops if someone else was given access to
+the folder on macOS or Windows. If `state.json` is damaged, `ohand` refuses
+everything until you delete it.
+
+## HTTPS
+
+A real iPhone needs HTTPS. Tailscale encrypts plain HTTP between devices, but agents cannot tell whether they talk to
+`ohand` or to another program that took its address while it was off.
+
+`tailscale cert` makes the certificate. **It puts the name of this computer and of your tailnet in public logs, and they
+stay there.** If the name should not be public, rename the computer in Tailscale first. HTTPS has to be
+[turned on for the tailnet](https://tailscale.com/docs/how-to/set-up-https-certificates). Then run:
+
+```sh
+tailscale cert my-mac.example.ts.net
+ohand serve --allow-host my-mac.example.ts.net \
+  --tls-cert my-mac.example.ts.net.crt --tls-key my-mac.example.ts.net.key
+```
+
+- `ohand` does not start if others can read the key.
+- Agents must use the name, not the IP address.
+- The certificate lasts 90 days. Run `tailscale cert` again before that, and restart the server.
+- `--insecure-http` serves a real iPhone without a certificate and accepts the risk above. `--fake` needs neither.
+
+## For client developers
+
+- OAuth 2.1 authorization code with PKCE S256, for public clients only.
+- Client ID Metadata Documents and dynamic client registration both work.
+- Redirect URIs must match exactly and be `https://` or loopback. Only the port of a loopback URI may differ. This
+  includes `localhost`, which RFC 8252 does not, because current MCP clients register it without a port. Custom schemes
+  such as `myapp://` are refused.
+- Access tokens last 1 hour and work only for the address they were issued for. Refresh tokens last 30 days and change
+  on every use. Using an old one again ends the connection.

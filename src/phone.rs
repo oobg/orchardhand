@@ -2,6 +2,14 @@
 
 use std::fmt;
 
+/// Opens a connection to one iPhone.
+#[allow(async_fn_in_trait)] // used generically inside this crate, never as `dyn`
+pub trait Reach {
+    type Phone: Phone;
+    /// Must not tap, type or change what is on screen.
+    async fn reach(&self) -> Result<Self::Phone>;
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("cannot reach the iPhone: {0}")]
@@ -12,6 +20,10 @@ pub enum Error {
     Unsupported(&'static str, &'static str),
     #[error("{0}")]
     Invalid(String),
+    /// Only actions return this. Every other error promises that the action
+    /// never left this computer, so trying again cannot do it twice.
+    #[error("the iPhone may or may not have done this: {0}")]
+    Uncertain(String),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -62,10 +74,24 @@ impl fmt::Display for Node {
     }
 }
 
+/// From `tap` down these are actions. Once any part of an action may have reached
+/// the iPhone, its errors must be [`Error::Uncertain`]. Nothing here retries.
+///
+/// The server drops a running call at any `await` when the user pauses. Input
+/// that is held down at that moment must still be released.
 #[allow(async_fn_in_trait)] // used generically inside this crate, never as `dyn`
 pub trait Phone {
     /// One line that says the iPhone can be controlled right now.
     async fn status(&mut self) -> Result<String>;
+    /// The bundle ID of the app in front; the home and lock screens count as
+    /// `com.apple.springboard`. Must be an error when this is not certain, for
+    /// example while another app covers part of the screen: the server then
+    /// refuses to look or act, because the app could be one the user protects.
+    async fn front_app(&mut self) -> Result<String> {
+        Err(Error::Invalid(
+            "this backend cannot tell which app is in front".into(),
+        ))
+    }
     /// The visible screen as text.
     async fn read(&mut self) -> Result<Vec<Node>>;
     /// The screen as a PNG.
