@@ -136,7 +136,7 @@ fn taking_control_says_what_the_server_did() {
     // Nobody runs any more who could know it.
     let (ok, text) = owner.run("take");
     assert!(!ok && text.contains("take --checked"), "{text}");
-    handover::checked(&store).unwrap();
+    handover::checked(store.dir()).unwrap();
     // The background process of the commands gives no answer.
     let commands = std::fs::File::create(owner.0.join("phone.lock")).unwrap();
     commands.lock().unwrap();
@@ -370,7 +370,7 @@ fn a_state_that_cannot_be_read_ends_every_command_and_says_what_to_do() {
         for (command, ok, text) in soon(&owner, &COMMANDS) {
             assert!(!ok && text.contains(why), "{command}: {text}");
             assert!(text.contains("state.json") && text.contains("delete it"));
-            let is_told = text.contains("agents can send no input now");
+            let is_told = text.contains("You have control") && text.contains("Look at the iPhone");
             assert_eq!(is_told, command == "take", "{command}: {text}");
         }
         if file.is_dir() {
@@ -378,27 +378,27 @@ fn a_state_that_cannot_be_read_ends_every_command_and_says_what_to_do() {
         } else {
             std::fs::remove_file(&file).unwrap();
         }
-        assert!(soon(&owner, &["take"])[0].1);
+        assert!(owner.ok("connections").contains("You have control"));
+        assert!(owner.ok("give").contains("Agents have control"));
+        assert!(!owner.ok("connections").contains("You have control"));
     }
 }
 
 #[test]
-fn a_process_that_keeps_the_lock_holds_nobody_up_for_long() {
+fn the_owner_takes_control_while_another_process_keeps_the_lock() {
     let owner = Owner::new();
     let store = Store::open(&owner.0).unwrap();
-    for is_taken in [false, true] {
-        let lock = store.lock(true).unwrap();
-        for (command, ok, text) in soon(&owner, &COMMANDS) {
-            assert!(!ok && text.contains("suspended"), "{command}: {text}");
-            let words = match is_taken {
-                false => "you do NOT have control",
-                true => "you had control already",
-            };
-            assert_eq!(text.contains(words), command == "take", "{text}");
-        }
-        drop(lock);
-        assert!(soon(&owner, &["take"])[0].1);
+    let lock = store.lock(true).unwrap();
+    for (command, ok, text) in soon(&owner, &COMMANDS) {
+        assert!(text.contains("suspended"), "{command}: {text}");
+        assert_eq!(ok, command == "take", "{command}: {text}");
+        assert_eq!(text.contains("You have control"), ok, "{text}");
     }
+    assert!(store.read().unwrap().is_taken());
+    drop(lock);
+    assert!(owner.ok("connections").contains("You have control"));
+    owner.ok("give");
+    assert!(!store.read().unwrap().is_taken());
 }
 
 #[test]
