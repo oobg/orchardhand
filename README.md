@@ -27,7 +27,7 @@
 - **Runner** talks to a [WebDriverAgent](https://github.com/appium/WebDriverAgent) app that you sign and install.
 
 Both need Developer Mode. They also need Apple's developer disk image, which is gone after every restart, so
-`ohand` [downloads and mounts it](docs/without-ddi.md) when it is missing.
+`ohand` tries to [download and mount it](docs/without-ddi.md) when it is missing. After a restart this currently hangs.
 
 ```sh
 ohand status                     # iPhone on the USB cable, native
