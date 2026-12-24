@@ -198,8 +198,8 @@ ohand tap 0.5 0.25 --image after.png     # also saves what the screen shows afte
 
 - Tell the owner in words: the app, the title of the screen, and what can be done there. If a button has no name, say
   so and do not guess.
-- Reading the screen as text needs a [runner](runner.md) for now ([#15](https://github.com/oobg/orchardhand/issues/15)).
-  Without one, `ohand screen` says `the screen cannot be read as text yet; use --image FILE`. Do not try that again.
+- `ohand screen` without `--image` lists the [texts and buttons](../cli.md#read-the-screen). It is no picture, but
+  `ohand tap --name Save` [taps by such a name](../cli.md#tap-by-name) without one. If the answer says that the iPhone does not offer it, do not try again and use pictures.
 
 **Send several steps together** when you know the screen, such as a keypad. Write them in a file and take a picture just
 before:
