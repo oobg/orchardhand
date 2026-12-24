@@ -248,6 +248,7 @@ async fn only_an_agent_with_the_certificate_connects_and_a_new_one_needs_a_new_i
     server.done.await.unwrap();
 }
 
+#[cfg(unix)]
 fn is_there(program: &str) -> bool {
     std::process::Command::new(program)
         .arg("--version")
