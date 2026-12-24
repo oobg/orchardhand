@@ -738,7 +738,7 @@ const HELD: &str = "The iPhone did not confirm that the finger or key was lifted
 const LEFT: &str = "your connection ended before you learned what your last action did. Take a new screenshot or read \
                     the screen first";
 const CHANGED: &str =
-    "the app in front is no longer the one in that capture. Take a new screenshot";
+    "the app in front is no longer the one that you looked at. Look at the screen again";
 
 /// Answers a request that never got its turn.
 fn refuse(access: &dyn Access, caller: &Caller, order: &Order, why: &str, taken: bool) -> Answer {
