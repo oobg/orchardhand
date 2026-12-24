@@ -8,6 +8,8 @@ New here? Read the pages under Start in order.
 2. [Connect an iPhone](start/connect.md)
 3. [First commands](start/first-commands.md)
 
+With VoiceOver: [Set up without looking at the screen](start/without-looking.md)
+
 ## Guides
 
 1. [Keep one connection open](guides/open-connection.md) with the Rust module
@@ -17,6 +19,7 @@ New here? Read the pages under Start in order.
 5. [Accessibility check](check.md) of one screen, not a command yet
 6. [Login and access control](access.md): connect an AI agent to the MCP server, pause it and protect apps
 7. [MCP server and install scripts](serve.md)
+8. [Use a cloud agent](guides/cloud-agent.md) with its own Linux computer, and how it works fast
 
 ## Reference
 
@@ -66,4 +69,6 @@ Research and rules:
 | Aliases and presets | [#35](https://github.com/oobg/orchardhand/issues/35) |
 | Commands to go home, go back and switch apps. The [Rust module](guides/open-connection.md#move-between-apps) can | [#29](https://github.com/oobg/orchardhand/issues/29) |
 | Read the screen as text without a runner | [#15](https://github.com/oobg/orchardhand/issues/15) |
+| Pair over Wi-Fi, without a cable | [#66](https://github.com/oobg/orchardhand/issues/66) |
+| Reach the iPhone from a cloud agent through an HTTP proxy | [#67](https://github.com/oobg/orchardhand/issues/67) |
 | Guided first setup | [#16](https://github.com/oobg/orchardhand/issues/16) |

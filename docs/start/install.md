@@ -37,4 +37,4 @@ pages do.
 `--uninstall` (`-Uninstall`) removes it. Your pairing file stays. `--autostart` (`-Autostart`) also starts the MCP server
 when you log in. Read [Login and access control](../access.md) before you use that.
 
-Next: [connect an iPhone](connect.md).
+Next: [connect an iPhone](connect.md), or [set up without looking at the screen](without-looking.md) with VoiceOver.
