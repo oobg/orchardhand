@@ -42,8 +42,10 @@ pub enum Manage {
     },
     /// Take control: stop the running input, drop everything that waits, and
     /// keep agents out until `ohand give`
+    #[command(alias = "pause")]
     Take,
     /// Return control to the agents. Nothing that was dropped is sent
+    #[command(alias = "resume")]
     Give,
     /// Show the iPhone in a browser on this computer, with a button to take
     /// control. Prints an address that works once
@@ -114,6 +116,7 @@ pub fn run(command: Manage) -> Result<()> {
         Manage::Give => {
             if handover::give(&store)? {
                 println!("Agents have control. They have to look at the screen again first.");
+                println!("An agent that may not see the screen can open apps right away.");
             } else {
                 println!("Agents already have control.");
             }
@@ -154,7 +157,7 @@ const STOPPING: Duration = Duration::from_secs(40);
 fn take(store: &Store) -> Result<()> {
     let take = handover::take(store)?;
     println!("You have control. Agents can do nothing until `ohand give`.");
-    match handover::wait(store, take, STOPPING) {
+    match handover::wait(store, &take, STOPPING) {
         LetGo::NoServer => println!("`ohand serve` is not running, so nothing had to stop."),
         LetGo::Released => {
             println!(

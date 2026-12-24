@@ -23,11 +23,7 @@ They work before or after the command. Without any, `ohand` uses the iPhone on t
 | Command | What it does | Tried without a runner | Tried with a runner |
 | --- | --- | --- | --- |
 | `status` | Checks that the iPhone can be controlled | Real iPhone | Pretend |
-| `screen --image <FILE>` | Saves the screen as a PNG. Replaces the file | Real iPhone | Pretend |
-| `screen` | Prints the visible text and where it is | Not supported | Pretend |
-| `tap <X> <Y>` | Taps a point, in fractions of the screen from 0 to 1 | Real iPhone | Pretend |
-| `open <BUNDLE_ID>` | Brings an app to the front, like `com.apple.calculator` | Real iPhone | Not tried |
-| `type <TEXT>` | Puts text into the focused field. Without a runner it replaces the clipboard and pastes | Real iPhone | Pretend |
+| `devices`, `use`, `screen`, `tap`, `swipe`, `key`, `type`, `home`, `back`, `recents`, `open`, `apps`, `events`, `shell`, `run`, `stop` | [Control the iPhone from a terminal](../cli.md). Over Tailscale only, not over the cable | Real iPhone, [in part](../cli.md) | `screen`, `tap` and `type` with a pretend one |
 | `lock` | Turns the screen off. Only you can unlock it | Real iPhone | Not supported |
 | `pair <FILE> [--cable]` | Makes a pairing file over Wi-Fi with a 6-digit code, or over the cable. Refuses an existing file | Real iPhone | |
 | `start <BUNDLE_ID>` | Starts an installed runner and stays connected until Ctrl-C | | Not tried |
@@ -49,7 +45,7 @@ They work before or after the command. Without any, `ohand` uses the iPhone on t
 | `--tls-cert <FILE>`, `--tls-key <FILE>` | Certificate and key for HTTPS. Both need `--allow-host` with the name in the certificate |
 | `--insecure-http` | Serves a real iPhone without a certificate. An agent cannot tell then whether it talks to `ohand` or to another program on that address |
 
-Without a runner, every command that uses the iPhone, even `status`, mounts the developer disk image when it is missing.
+Without a runner, every command that connects to the iPhone, even `status`, mounts the developer disk image when it is missing.
 `pair` does not.
 
 On macOS and Linux, only your user can read a new PNG or pairing file. On Windows the folder decides.
@@ -61,6 +57,4 @@ On macOS and Linux, only your user can read a new PNG or pairing file. On Window
 | 0 | The command was carried out. For inputs this does not mean that the app reacted |
 | 1 | It failed. The reason is on standard error, after `error:` |
 | 2 | Wrong arguments |
-
-The three results `sent`, `not sent` and `unknown` belong to the [Rust module](results.md) and the MCP server. The commands
-only print a message. `the iPhone may or may not have done this` means unknown: look at the screen before you try again.
+| 3, 4, 5 | For inputs: nothing was sent, nobody knows, or only a part was sent. See [Results](../cli.md#results) |

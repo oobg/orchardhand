@@ -8,12 +8,12 @@ use std::{
 };
 
 use base64::{Engine, prelude::BASE64_STANDARD};
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, watch};
 
 use crate::{
     control::{
         App, Asking, Button, Changes, Connect, Device, Fault, Front, Input, Launch, Reading, Say,
-        Touch,
+        Scene, Touch,
     },
     phone::Point,
     serve::view::{Frame, Screen},
@@ -72,6 +72,8 @@ struct State {
     keys: BTreeSet<u8>,
     /// Every tap changes between the light and the dark screen.
     is_dark: bool,
+    /// A screen on which nothing ever moves.
+    screen: watch::Sender<Scene>,
 }
 
 impl State {
@@ -104,6 +106,10 @@ impl Default for Fake {
             finger: false,
             keys: BTreeSet::new(),
             is_dark: false,
+            screen: watch::Sender::new(Scene {
+                is_still: true,
+                changed: None,
+            }),
         })))
     }
 }
@@ -282,7 +288,7 @@ impl Device for Fake {
     }
 
     fn changes(&mut self) -> Option<Changes> {
-        None
+        Some(self.state().screen.subscribe())
     }
 
     async fn button(&mut self, button: Button, down: bool) -> Result<(), Fault> {

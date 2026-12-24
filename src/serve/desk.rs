@@ -168,6 +168,30 @@ impl Answer {
         }
     }
 
+    /// Whether a picture is in it, also one that does not count as a look.
+    fn shows_anything(&self) -> bool {
+        self.shows() || matches!(self, Self::Batch(batch) if !batch.pictures.is_empty())
+    }
+
+    /// Leaves out every picture, because the agent may not see it any more.
+    fn hide(&mut self, why: &str) {
+        let (view, detail) = match self {
+            Self::View(_) => {
+                *self = Self::Failed(why.into());
+                return;
+            }
+            Self::Acted(acted) => (&mut acted.view, &mut acted.detail),
+            Self::Batch(batch) => {
+                batch.pictures.clear();
+                (&mut batch.view, &mut batch.detail)
+            }
+            Self::Status(_) | Self::Failed(_) => return,
+        };
+        *view = None;
+        let before = detail.take().map_or(String::new(), |d| format!("{d}. "));
+        *detail = Some(format!("{before}No picture: {why}"));
+    }
+
     fn shows(&self) -> bool {
         match self {
             Self::View(_) => true,
@@ -605,6 +629,8 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
     async fn notice_take(&mut self) {
         self.live.connected(self.control.as_ref().map(is_connected));
         let Ok((takes, taken)) = self.access.takes() else {
+            // The count may start over.
+            self.stopped_for = None;
             return;
         };
         self.live.control(taken);
@@ -761,6 +787,13 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
             }
         };
         drop(work);
+        if answer.shows_anything()
+            && let Err(why) = check_allowed(&*access, caller, Need::Look, takes)
+                .and_then(|()| check_protected(&*access, &apps.borrow()))
+        {
+            answer.hide(&why);
+            self.captures.remove(&caller.connection);
+        }
         if stopping.get() {
             self.captures.clear();
         }
@@ -1247,7 +1280,14 @@ fn explain(reason: &Reason) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{super::tests::*, *};
+    use super::{
+        super::{
+            handover::{self, LetGo},
+            state::Store,
+            tests::*,
+        },
+        *,
+    };
     use crate::{
         control::event::{Event, Events, Kind},
         fake::{Fake, Trouble},
@@ -1333,5 +1373,93 @@ mod tests {
         });
         worker.notice_take().await;
         assert_eq!(told(&mut events).await, [Kind::Taken]);
+    }
+
+    #[tokio::test]
+    async fn a_picture_that_is_ready_when_the_owner_takes_control_stays_here() {
+        let (access, phone) = (Switch::default(), Fake::default());
+        let (mut worker, _jobs) = worker(phone.clone(), &access);
+        worker.control();
+        worker.notice_take().await;
+        // The app in front is checked before and after the picture.
+        access.take_after(2);
+        let (reply, answer) = oneshot::channel();
+        let job = Job {
+            caller: caller(),
+            order: Order::Screenshot,
+            reply,
+            takes: 0,
+            input: None,
+            _place: Places::default().take("test").unwrap(),
+        };
+        worker.handle(job, &CancellationToken::new()).await;
+        assert_eq!(phone.looks(), 1, "it was taken");
+        assert_eq!(answer.await.unwrap(), Answer::Failed("taken".into()));
+        assert!(worker.captures.is_empty());
+    }
+
+    #[test]
+    fn hides_every_picture_and_keeps_what_was_done() {
+        let view = || {
+            Some(View {
+                png: vec![1],
+                capture: 1,
+                app: None,
+            })
+        };
+        let mut acted = Answer::Acted(Acted {
+            outcome: Outcome::Sent,
+            detail: Some("Before".into()),
+            view: view(),
+            taken_over: false,
+        });
+        let mut batch = Answer::Batch(Box::new(Batched {
+            outcome: Outcome::Sent,
+            stopped: None,
+            pictures: vec![(0, vec![1])],
+            view: view(),
+            ..Batched::failed(1, true, String::new())
+        }));
+        for answer in [&mut acted, &mut batch] {
+            assert!(answer.shows_anything());
+            answer.hide("why");
+            assert!(!answer.shows_anything());
+            assert_eq!(answer.outcome(), Some(Outcome::Sent));
+        }
+        let Answer::Acted(acted) = acted else {
+            panic!()
+        };
+        assert_eq!(acted.detail.unwrap(), "Before. No picture: why");
+    }
+
+    #[tokio::test]
+    async fn answers_again_when_the_count_starts_over() {
+        let store =
+            Store::open(&std::env::temp_dir().join(format!("ohand-{}", uuid::Uuid::new_v4())))
+                .unwrap();
+        let (_jobs, queue) = mpsc::channel(QUEUE);
+        let switch = Switch::default();
+        let mut worker = Worker {
+            queue,
+            access: Arc::new(store.clone()),
+            ..self::worker(Fake::default(), &switch).0
+        };
+        worker.control();
+        let longest = Duration::from_millis(300);
+        let _serving = handover::serve(&store).unwrap();
+        let take = handover::take(&store).unwrap();
+        worker.notice_take().await;
+        assert_eq!(handover::wait(&store, &take, longest), LetGo::Released);
+
+        // The owner deletes the damaged file while the server runs.
+        std::fs::remove_file(store.dir().join("state.json")).unwrap();
+        worker.notice_take().await;
+        let store = Store::open(store.dir()).unwrap();
+        let again = handover::take(&store).unwrap();
+        assert_eq!(again.count, take.count);
+        assert_eq!(handover::wait(&store, &again, longest), LetGo::NoAnswer);
+        worker.notice_take().await;
+        assert_eq!(handover::wait(&store, &again, longest), LetGo::Released);
+        std::fs::remove_dir_all(store.dir()).unwrap();
     }
 }

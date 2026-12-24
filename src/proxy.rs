@@ -38,6 +38,10 @@ impl LocalProxy {
         Ok(Self(address))
     }
 
+    pub fn address(self) -> SocketAddr {
+        self.0
+    }
+
     pub(crate) async fn connect(self, host: IpAddr, port: u16) -> Result<TcpStream> {
         match host {
             IpAddr::V4(ip) if in_range(host) => self.ask(ip, port, TIMEOUT).await,

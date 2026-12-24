@@ -10,6 +10,7 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
 use super::{journal, private, state::Store};
 use crate::phone::{Error, Result};
@@ -24,6 +25,17 @@ struct Answer {
     /// The latest take that this is about.
     take: u64,
     released: bool,
+    /// Random, so that no two answers are the same. The count alone is not
+    /// enough: it starts over when the owner deletes a damaged state.
+    id: Uuid,
+}
+
+/// The owner has taken control. [`wait`] says what became of it.
+pub struct Take {
+    /// How often that has happened.
+    pub count: u64,
+    /// The answer that was there before.
+    earlier: Option<Uuid>,
 }
 
 /// What became of the input that was running.
@@ -50,7 +62,10 @@ pub fn serve(store: &Store) -> Result<fs::File> {
     // `ohand take` holds the lock for a moment when it looks.
     for _ in 0..20 {
         match file.try_lock() {
-            Ok(()) => return Ok(file),
+            Ok(()) => {
+                forget(store)?;
+                return Ok(file);
+            }
             Err(fs::TryLockError::WouldBlock) => sleep(POLL),
             Err(fs::TryLockError::Error(e)) => return Err(failed(e)),
         }
@@ -58,6 +73,17 @@ pub fn serve(store: &Store) -> Result<fs::File> {
     Err(Error::Invalid(
         "not started: another `ohand serve` runs with the same settings folder".into(),
     ))
+}
+
+/// The answers of an earlier server are worth nothing.
+fn forget(store: &Store) -> Result<()> {
+    let _lock = store.lock(true)?;
+    match fs::remove_file(store.dir().join(FILE)) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(Error::Invalid(format!(
+            "not started: cannot delete {FILE}: {e}"
+        ))),
+        _ => Ok(()),
+    }
 }
 
 fn open(store: &Store) -> io::Result<fs::File> {
@@ -82,9 +108,14 @@ fn is_used_by_commands(store: &Store) -> bool {
 }
 
 pub fn answer(store: &Store, take: u64, released: bool) {
+    let answer = Answer {
+        take,
+        released,
+        id: Uuid::new_v4(),
+    };
     let save = || {
         let _lock = store.lock(true).map_err(io::Error::other)?;
-        store.replace(FILE, &serde_json::to_vec(&Answer { take, released })?)
+        store.replace(FILE, &serde_json::to_vec(&answer)?)
     };
     if let Err(e) = save() {
         eprintln!("warning: cannot tell `ohand take` that everything stopped: {e}");
@@ -97,21 +128,22 @@ fn read(store: &Store) -> Option<Answer> {
     serde_json::from_slice(&data).ok()
 }
 
-/// Whether the iPhone confirmed that nothing is held down after this take.
-/// `None` until everything has stopped.
+/// Whether the iPhone confirmed that nothing is held down after this take, which
+/// is the latest one. `None` until everything has stopped.
 pub fn released(store: &Store, take: u64) -> Option<bool> {
     read(store)
-        .filter(|answer| answer.take >= take)
+        .filter(|answer| answer.take == take)
         .map(|answer| answer.released)
 }
 
-/// Gives control to the owner. Returns the number of this take.
-pub fn take(store: &Store) -> Result<u64> {
-    let (take, new) = store.update(|s| s.take())?;
-    if new {
+/// Gives control to the owner.
+pub fn take(store: &Store) -> Result<Take> {
+    let earlier = read(store).map(|answer| answer.id);
+    let (count, is_new) = store.update(|s| s.take())?;
+    if is_new {
         owner_did(store, "control.taken", "ok");
     }
-    Ok(take)
+    Ok(Take { count, earlier })
 }
 
 /// Returns control to the agents. `false` when they had it already.
@@ -129,11 +161,11 @@ pub fn owner_did(store: &Store, what: &str, result: &str) {
 }
 
 /// Waits until the server has stopped everything from before this take.
-pub fn wait(store: &Store, take: u64, longest: Duration) -> LetGo {
+pub fn wait(store: &Store, take: &Take, longest: Duration) -> LetGo {
     let begin = Instant::now();
     loop {
         match read(store) {
-            Some(answer) if answer.take >= take => {
+            Some(answer) if answer.take >= take.count && Some(answer.id) != take.earlier => {
                 return if answer.released {
                     LetGo::Released
                 } else {

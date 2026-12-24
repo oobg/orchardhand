@@ -66,12 +66,42 @@ fn the_owner_keeps_control_until_giving_it_back() {
     assert!(owner.ok("take").contains("not running"));
     owner.ok("take");
     assert!(owner.ok("connections").contains("You have control"));
-    owner.ok("give");
+    let given = owner.ok("give");
+    assert!(
+        given.contains("may not see the screen can open apps"),
+        "{given}"
+    );
     assert!(!owner.ok("connections").contains("You have control"));
     let log = owner.ok("activity");
     // Taking it twice changes nothing.
     assert_eq!(log.matches("control.taken").count(), 1, "{log}");
     assert_eq!(log.matches("control.returned").count(), 1, "{log}");
+    // Their names in an earlier version.
+    owner.ok("pause");
+    assert!(owner.ok("connections").contains("You have control"));
+    owner.ok("resume");
+    assert!(!owner.ok("connections").contains("You have control"));
+}
+
+/// The count starts over when the owner deletes a damaged file.
+#[test]
+fn an_old_answer_says_nothing_about_a_new_take() {
+    let owner = Owner::new();
+    let store = Store::open(&owner.0).unwrap();
+    let longest = std::time::Duration::from_millis(200);
+    let serving = handover::serve(&store).unwrap();
+    handover::answer(&store, 5, true);
+    let take = handover::take(&store).unwrap();
+    assert_eq!(take.count, 1);
+    let wait = || handover::wait(&store, &take, longest);
+    assert_eq!(wait(), handover::LetGo::NoAnswer, "from before");
+    assert_eq!(handover::released(&store, take.count), None);
+    handover::answer(&store, 1, false);
+    assert_eq!(wait(), handover::LetGo::NotConfirmed);
+    // A new server does not keep the answers of the last one.
+    drop(serving);
+    let _serving = handover::serve(&store).unwrap();
+    assert_eq!(wait(), handover::LetGo::NoAnswer);
 }
 
 /// Answers like the server, and holds its lock.
