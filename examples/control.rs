@@ -11,8 +11,10 @@ use std::{io::BufRead, net::IpAddr, time::Duration};
 use orchardhand::{
     control::{
         Batch, Button, Connect, Control, Direction, Expect, Field, Go, Key, KeyPress, Launch,
-        Limits, Method, Press, Scroll, Shot, ShotId, Step, Swipe, Tap, Target, Type, Wait,
-        iphone::Tailscale, keys::Layout, tree::Read,
+        Limits, Method, Press, Scroll, Shot, ShotId, Step, Swipe, Tap, TapRead, Target, Type, Wait,
+        iphone::Tailscale,
+        keys::Layout,
+        tree::{Read, Tree},
     },
     phone::Point,
 };
@@ -27,6 +29,7 @@ connect                      open the connection that the rest uses
 link | front | apps          show the connection, the app in front, the apps
 tree [quick|json]            print the elements on screen; `quick` does not wait for
                              identifiers
+pick APP|home NAME           read the screen and tap the one element with this name
 capture FILE                 save the screen as a PNG; look at it before the next input,
                              which counts as saying that nothing covers the app
                              and is good for one command
@@ -172,6 +175,25 @@ async fn run(control: &Control, words: &[&str], line: &str, last: &mut Seen) {
                 Ok(tree) => println!("{}read in {} ms", tree.short(), tree.took_ms),
                 Err(why) => println!("{why}"),
             };
+        }
+        ["pick", app, name] => {
+            let tap = TapRead {
+                how: Read::default(),
+                expect: expect(app),
+                press: Press::Once,
+                wait: Wait::Seen,
+            };
+            let name = name.to_owned();
+            let pick = move |tree: &Tree| {
+                let mut same = tree.elements.iter();
+                let mut same = same.by_ref().filter(|e| e.name.as_ref() == Some(&name));
+                match (same.next(), same.next()) {
+                    (Some(one), None) => Ok(one.id.clone()),
+                    (None, _) => Err("nothing has that name".into()),
+                    _ => Err("several have that name".into()),
+                }
+            };
+            control.tap_read(tap, pick).await
         }
         ["capture", file] => {
             return match control.capture().await {

@@ -18,6 +18,7 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use uuid::Uuid;
 
 use super::{Front, Reason};
+use crate::phone::Point;
 
 const FORMAT: &str = "ohand.tree";
 const VERSION: u32 = 1;
@@ -92,6 +93,8 @@ impl Unread {
 pub struct RawTree {
     /// Width and height in points.
     pub size: Option<(f64, f64)>,
+    /// Only when the phone said so.
+    pub orientation: Option<Orientation>,
     pub app_name: Option<String>,
     /// Without the app itself.
     pub elements: Vec<RawElement>,
@@ -147,7 +150,8 @@ pub struct App {
 pub struct Size {
     pub width: Option<f64>,
     pub height: Option<f64>,
-    /// Not known yet.
+    /// Which way the screen was turned when it was read, or `None` when the phone did
+    /// not say.
     pub orientation: Option<Orientation>,
 }
 
@@ -298,12 +302,44 @@ impl Tree {
             screen: Size {
                 width: raw.size.map(|(width, _)| width),
                 height: raw.size.map(|(_, height)| height),
-                orientation: None,
+                orientation: raw.orientation,
             },
             elements: elements
                 .map(|(i, e)| Element::new(i + 1, e, raw.size))
                 .collect(),
         }
+    }
+
+    pub fn has_all_elements(&self) -> bool {
+        !self.missing.contains(&"elements")
+    }
+
+    /// Whether this shows an app. For the Home Screen, Control Center, Notification
+    /// Center and the app switcher, a phone gave a name of only a space, also while it
+    /// still said that the app below was in front.
+    pub(super) fn is_of_an_app(&self) -> bool {
+        let name = self.app.name.as_deref().unwrap_or_default();
+        !name.trim().is_empty()
+    }
+
+    /// Where to tap the element with this [`Element::id`].
+    pub(super) fn point_of(&self, id: &str) -> Result<Point, Reason> {
+        let element = self.elements.iter().find(|e| e.id == id);
+        let element =
+            element.ok_or_else(|| Reason::NotPicked(format!("no element is called {id}")))?;
+        if element.enabled == Some(false) {
+            return Err(Reason::Disabled);
+        }
+        let tap = element.tap.ok_or(Reason::OffScreen)?;
+        let (Some(width), Some(height)) = (self.screen.width, self.screen.height) else {
+            return Err(Reason::OffScreen);
+        };
+        match self.screen.orientation {
+            Some(Orientation::Portrait) if width <= height => {}
+            None => return Err(Reason::OrientationUnknown),
+            _ => return Err(Reason::Landscape),
+        }
+        Point::new(tap.x / width, tap.y / height).map_err(|_| Reason::OffScreen)
     }
 
     pub fn json(&self) -> String {

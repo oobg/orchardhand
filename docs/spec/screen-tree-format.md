@@ -126,13 +126,19 @@ This applies to pressing one at a time and to batches.
 - `tap` is `null` or `enabled` is false. The reason is `not_tappable`.
 - Portrait was not confirmed. The reason is `orientation_unknown`.
 
-All the reasons above are `not_sent`. If the result after pressing is not known, it is `unknown`, and it is not pressed again. The tree does not prove that nothing covers the app, so the app in front and the lock are checked separately.
+All the reasons above are `not_sent`. If the result after pressing is not known, it is `unknown`, and it is not pressed again. The app in front and the lock are checked separately, right before the press.
+
+### Whether something covers the app
+
+On an iPhone 13 Pro Max with iOS 27.2.1, `app.name` was the name of the app whenever the elements were those of an app. It was a single space for the Home Screen, Control Center, Notification Center and the app switcher. The elements were then those of the covering screen, while the question about the app in front could still name the app below.
+
+So a reading whose `app.name` is empty or only spaces is not used for a press in an app. The reason is `covered_by_system`. On the Home Screen this cannot tell whether Control Center is open, but only what is on top is in the list.
 
 ### How to confirm the orientation
 
 | Method | Image | Verdict |
 | --- | --- | --- |
-| Asking `springboardservices` for the orientation | Assumed not needed | **Try this first.** idevice (MIT) has the command `getInterfaceOrientation`. `1` is portrait, `2` upside down, `3` and `4` landscape, `0` unknown. We have not tested it. We also have to check that it gives the orientation of the app in front, not of the Home Screen. |
+| Asking `springboardservices` for the orientation | Assumed not needed | **Try this first.** idevice (MIT) has the command `getInterfaceOrientation`. `1` is portrait, `2` upside down, `3` and `4` landscape, `0` unknown. On a real iPhone it answered `1` in portrait, for the Home Screen and an app, without making a reading longer. Landscape is not tested yet. The control module asks with every reading. |
 | Screen capture | As for the capture path in use | Use it after confirming that a capture turns with the screen. Do not decide from the width and height of the picture alone. |
 | Screen size in the tree | Not needed | **Do not use it as evidence for portrait.** We do not know how the size arrives in landscape. Only watch whether it changes. |
 

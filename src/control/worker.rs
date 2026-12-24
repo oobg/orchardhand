@@ -18,8 +18,8 @@ use tokio::{
 use super::{
     Ask, Basis, Button, Candidate, Change, Changes, Connect, Device, Direction, Expect, Fault,
     Field, Front, Go, Halt, Input, Job, Key, KeyPress, Launch, Limits, Link, Look, Method, Outcome,
-    Press, Reason, Report, Scene, Scroll, Scrolled, Shot, ShotId, Swipe, Tap, Target, Ticket,
-    Touch, Tracks, Turn, Type, Typed, Wait,
+    Pick, Press, Reason, Report, Scene, Scroll, Scrolled, Shot, ShotId, Swipe, Tap, TapRead,
+    Target, Ticket, Touch, Tracks, Turn, Type, Typed, Wait,
     event::{Evidence, State, Track},
     keys::{self, Layout, Stroke, Verdict},
     screen::{Element, Mark, RawScreen, Screen, Selector},
@@ -663,6 +663,10 @@ impl<C: Connect> Worker<C> {
                     Unread::Refused(reason) => Unread::Refused(self.why(reason)),
                     unread => unread,
                 });
+                let tree = tree.map(|(tree, _)| tree);
+                if tree.as_ref().is_ok_and(Tree::has_all_elements) {
+                    self.look_after = None;
+                }
                 let _ = tx.send(tree);
             }
             Ask::Capture(tx) => {
@@ -677,13 +681,13 @@ impl<C: Connect> Worker<C> {
             Ask::Tap(tap, track, tx) => {
                 self.name(tap.seen);
                 self.track = Some(track);
-                let after = match tap.wait {
-                    Wait::Sent => After::Nothing,
-                    Wait::Seen => After::Change,
-                    Wait::Checked => After::Once,
-                    Wait::Settled => After::Settled,
-                };
+                let after = after_tap(tap.wait);
                 let result = self.tap(tap, after, None).await;
+                self.finish(result, tx);
+            }
+            Ask::TapRead(tap, pick, track, tx) => {
+                self.track = Some(track);
+                let result = self.tap_read(tap, pick).await;
                 self.finish(result, tx);
             }
             Ask::Scroll(scroll, tx) => {
@@ -830,7 +834,8 @@ impl<C: Connect> Worker<C> {
 
     // --- Reading ---
 
-    async fn read_tree(&mut self, how: Read) -> Result<Tree, Unread> {
+    /// Also what was in front both before and after the reading, if that is known.
+    async fn read_tree(&mut self, how: Read) -> Result<(Tree, Option<Front>), Unread> {
         let is_open = how.keep_out.is_empty();
         self.keep_out = how.keep_out;
         self.may_show().map_err(Unread::Refused)?;
@@ -857,11 +862,8 @@ impl<C: Connect> Worker<C> {
         if !is_open && after != before {
             return Err(Unread::Refused(Reason::ScreenMoved));
         }
-        Ok(Tree::new(
-            raw,
-            how.quick,
-            (after == before).then_some(&after),
-        ))
+        let front = (after == before).then_some(after);
+        Ok((Tree::new(raw, how.quick, front.as_ref()), front))
     }
 
     /// With apps to keep out of, only what is certainly none of them is read.
@@ -1660,20 +1662,63 @@ impl<C: Connect> Worker<C> {
             return Err(Reason::Landscape);
         }
         self.uncovered(before.as_ref())?;
-        self.arm_touch(&expect).await?;
-        if tap.press == Press::Twice {
-            self.calm(&expect).await?;
+        self.press_at(&expect, point, tap.press, before.as_ref(), after)
+            .await
+    }
+
+    /// Tap what `pick` chooses on a screen read just now.
+    async fn tap_read(&mut self, tap: TapRead, pick: Pick) -> Result<Report, Reason> {
+        self.is_settled()?;
+        check_press(tap.press)?;
+        let (tree, front) = self
+            .read_tree(tap.how)
+            .await
+            .map_err(|unread| match unread {
+                Unread::Refused(reason) => reason,
+                Unread::Locked => Reason::NotInFront(Front::Locked),
+                unread => Reason::NoScreen(Fault::Failed(unread.to_string())),
+            })?;
+        // Otherwise nobody knows what was read.
+        let front = front.ok_or(Reason::ScreenMoved)?;
+        let expect = match (tap.expect, &front) {
+            (Some(expect), _) => expect,
+            (None, Front::App(app)) => Expect::App(app.clone()),
+            _ => return Err(Reason::NoExpectedApp),
+        };
+        self.judge(front, &expect)?;
+        if matches!(expect, Expect::App(_)) && !tree.is_of_an_app() {
+            return Err(Reason::CoveredBySystem);
+        }
+        let id = pick(&tree).map_err(Reason::NotPicked)?;
+        let point = tree.point_of(&id)?;
+        self.basis = Some(Basis::Tree);
+        self.press_at(&expect, point, tap.press, None, after_tap(tap.wait))
+            .await
+    }
+
+    /// The end of every tap, once nothing covers the app.
+    async fn press_at(
+        &mut self,
+        expect: &Expect,
+        point: Point,
+        press: Press,
+        before: Option<&Screen>,
+        after: After,
+    ) -> Result<Report, Reason> {
+        self.arm_touch(expect).await?;
+        if press == Press::Twice {
+            self.calm(expect).await?;
         }
         if let Some(track) = &self.track {
-            track.begin(Some(&expect), Some(point));
+            track.begin(Some(expect), Some(point));
         }
         let watched = self.watch();
-        match tap.press {
+        match press {
             Press::Once => self.gesture(&[(point, self.limits.tap_hold)]).await?,
             Press::Long(time) => self.gesture(&[(point, time)]).await?,
             Press::Twice => {
                 self.gesture(&[(point, self.limits.tap_hold)]).await?;
-                self.may_tap_again(&expect, &watched).await?;
+                self.may_tap_again(expect, &watched).await?;
                 self.gesture(&[(point, self.limits.tap_hold)]).await?;
             }
         }
@@ -1681,7 +1726,7 @@ impl<C: Connect> Worker<C> {
             return self.follow_alone(watched, after).await;
         }
         self.follow(watched, None);
-        self.aftermath(&expect, before.as_ref(), after).await
+        self.aftermath(expect, before, after).await
     }
 
     /// Find one element on a screen read just now.
@@ -2289,6 +2334,15 @@ enum Event {
     Touch(Touch),
     Key(u8),
     Button(Button),
+}
+
+fn after_tap(wait: Wait) -> After {
+    match wait {
+        Wait::Sent => After::Nothing,
+        Wait::Seen => After::Change,
+        Wait::Checked => After::Once,
+        Wait::Settled => After::Settled,
+    }
 }
 
 fn check_press(press: Press) -> Result<(), Reason> {
