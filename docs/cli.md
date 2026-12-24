@@ -84,11 +84,33 @@ password. While it runs, other users of this computer can see `type "text"` in t
 keeps it in its history. For anything private, use `type -`, which reads the text from standard input.
 
 The iPhone writes letters more slowly than they can be sent, so `type` stays only a few letters ahead of it. That takes about
-35 ms for each key press, and most Korean syllables need two or three. Each change between Korean and English adds about 3 seconds. While
-the emoji keyboard is open, `type` sends nothing and ends with `screen_unreadable`. Close that keyboard first.
+35 ms for each key press, and most Korean syllables need two or three. Each change between Korean and English adds about 0.4
+seconds. While the emoji keyboard is open, `type` sends nothing and ends with `screen_unreadable`. Close that keyboard first.
+
+`type` changes the keyboard with Caps Lock. That can be turned off in the iPhone's settings, and then Caps Lock locks the
+capitals. So with the first change after `ohand` connects, `type` looks at the letters that come after it. If they
+came out on the wrong keyboard, it deletes them and presses Caps Lock again. Where Caps Lock locks the capitals, it uses
+Control-Space from then on, and each of those changes adds about 3 seconds. If the field cannot be read, `type` presses Caps Lock before the text and
+looks at the keyboard on the screen, which takes about 7 seconds. This was tested with one Korean and one English keyboard.
+With a third language, the wrong keyboard may come up, and the check at the end then says that the text is wrong.
+
+At the end `type` reads the field and compares it with the text. What the field holds is never shown or kept.
+
+| Result | Meaning |
+| --- | --- |
+| `sent`, no reason | The field holds the text |
+| `sent`, `restyled` | The iPhone or the app changed quotes, dots, dashes or capitals, such as `WiFi` for `wifi` |
+| `sent`, `not_confirmed` | The field could not be read, or the text is the same as the hint of the empty field. Look at a picture |
+| `partial`, `other_text` or `spaces_missing` | The field holds something else, and `type` may have stopped early. Look at a picture and correct it |
+
+Those first letters are the only thing that `type` deletes, at most 6 of them, and only while everything around them is as
+it was. Otherwise it stops and leaves the field as it is. If it has to stop while it deletes, the message says that some of
+the text may be deleted. It never types into a field that hides its text, and it stops if the keyboard goes to another field. If the iPhone cannot be read and the
+second press of Caps Lock gets lost, the capitals may stay locked, and `ohand` cannot see that.
 
 At most 30 keys go out before the iPhone has confirmed again that the right app is in front. If it does not answer, typing
-stops and ends as `unknown`. After a stop, letters that were already sent may still appear for a moment.
+stops and ends as `unknown`. After a stop, letters that were already sent may still appear for a moment, and the other
+keyboard may be up or the capitals may be locked. The message says so.
 
 ## Read the screen
 

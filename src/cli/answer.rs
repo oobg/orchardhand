@@ -384,6 +384,11 @@ impl From<&Reason> for Why {
             }
             Reason::NotInFront(_) => Code::NotInFront,
             Reason::NotConfirmed => Code::NotConfirmed,
+            Reason::OtherText => Code::OtherText,
+            Reason::SpacesMissing => Code::SpacesMissing,
+            Reason::Restyled => Code::Restyled,
+            Reason::FieldChanged => Code::FieldChanged,
+            Reason::CapsHeld => Code::CapsHeld,
             Reason::NotMoved => Code::NotInFront,
             Reason::NoEarlierApp => Code::NoEarlierApp,
             Reason::OutdatedPicture(_) => {

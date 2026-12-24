@@ -160,14 +160,7 @@ impl Screen {
                         .is_some_and(|n| n.eq_ignore_ascii_case(letter))
             })
         };
-        match (
-            ["ㅁ", "ㄴ", "ㅇ"].into_iter().all(has),
-            ["a", "s", "d"].into_iter().all(has),
-        ) {
-            (true, false) => Some(Layout::Korean),
-            (false, true) => Some(Layout::English),
-            _ => None,
-        }
+        Layout::with_keys(has)
     }
 
     fn is_inside(&self, mut index: usize, outer: usize) -> bool {

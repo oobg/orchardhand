@@ -36,6 +36,7 @@ mod image_restore;
 pub mod launch;
 mod media;
 pub mod native;
+mod native_page;
 pub mod network;
 pub mod notices;
 pub mod pair;

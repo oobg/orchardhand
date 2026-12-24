@@ -17,6 +17,8 @@ ROOT = Path(__file__).resolve().parent.parent
 IS_LICENSE = re.compile(r"(?i)^((un)?licen[sc]e|copying|notice|copyright)(?!.*\.(pm|rs)$)")
 # They come without the text. Same author and license as idevice.
 LIKE_IDEVICE = {"idevice", "ns-keyed-archive", "plist-macro"}
+# They have the text only in the comment at the top of their code.
+IN_CODE = {"qrcodegen"}
 # Only used while OpenSSL is built, or not at all.
 NOT_PART = {"external", "test", "tests", "demos"}
 
@@ -64,6 +66,11 @@ def texts(package):
         found += [Path(folder, name) for name in sorted(files) if IS_LICENSE.match(name)]
     if not found and package["name"] in LIKE_IDEVICE and package["license"].startswith("MIT"):
         found = [ROOT / "LICENSES" / "idevice.txt"]
+    if not found and package["name"] in IN_CODE:
+        code = (top / "src" / "lib.rs").read_text("utf-8")
+        comment = re.match(r"/\*(.*?)\*/", code, re.S)
+        if comment and "Permission is hereby granted" in comment[1]:
+            return [re.sub(r"(?m)^ \* ?|[ \t]+$", "", comment[1]).strip()]
     return [file.read_text("utf-8", "replace").strip() for file in found]
 
 

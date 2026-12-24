@@ -682,11 +682,14 @@ impl<C: Connect> Worker<C> {
 /// Only what nobody can check on this phone at all may stay open.
 pub(super) fn goes_on(step: &Report) -> bool {
     step.outcome != Outcome::Unknown
-        && matches!(step.reason, None | Some(Reason::AppNotChecked))
+        && matches!(
+            step.reason,
+            None | Some(Reason::AppNotChecked | Reason::Restyled)
+        )
         && step
             .typed
             .as_ref()
-            .is_none_or(|typed| typed.verdict == Verdict::Exact)
+            .is_none_or(|typed| matches!(typed.verdict, Verdict::Exact | Verdict::Restyled))
 }
 
 fn typing(step: &Step, expect: Option<Expect>) -> Option<Type> {
