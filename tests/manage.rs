@@ -82,12 +82,12 @@ fn taking_control_says_what_the_server_did() {
     let serving = handover::serve(&store).unwrap();
     assert!(handover::serve(&store).is_err(), "only one server");
     for (released, words) in [(true, "nothing is held down"), (false, "did not confirm")] {
+        let takes = store.read().unwrap().takes();
         let take = owner
             .command("take")
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn();
-        let takes = store.read().unwrap().takes();
         while store.read().unwrap().takes() == takes {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
