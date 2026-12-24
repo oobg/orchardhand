@@ -1871,7 +1871,7 @@ impl<C: Connect> Worker<C> {
     fn since(&mut self, shown: &Shown) -> Since {
         // It may be another stream by now.
         let now = self.scene().unwrap_or_default();
-        if let Some(at) = now.changed.filter(|at| *at >= shown.began) {
+        if let Some(at) = now.changed.filter(|at| *at > shown.began) {
             return Since::Changed(at);
         }
         match &shown.changes {

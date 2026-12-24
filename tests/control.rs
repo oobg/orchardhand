@@ -4949,6 +4949,14 @@ async fn a_watched_screen_is_read_again_only_after_a_change() {
         assert_eq!(at(&phone).trees_read, readings);
         assert_eq!(at(&phone).events.is_empty(), reason.is_some());
     }
+    // What the tap before did, right when this one begins.
+    let phone = watched();
+    let control = start(&phone);
+    control.front().await.unwrap();
+    flicker(&mut at(&phone));
+    let report = control.tap_read(reading(), first).await;
+    assert_eq!(report.reason, None);
+    assert_eq!(at(&phone).trees_read, 1);
     // A cursor that blinks, for example, in every reading.
     let phone = watched();
     let blinking = phone.clone();
