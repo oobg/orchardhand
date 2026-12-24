@@ -41,6 +41,9 @@ use keys::{Layout, Verdict};
 use screen::{Element, Frame, Kind, RawScreen, Screen, Selector};
 use tree::{RawTree, Read, Tree, Unread};
 
+/// How many screens a caller can still name, because somebody read them.
+pub(crate) const SCREENS_KEPT: usize = 8;
+
 /// What is in front on the phone.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Front {
@@ -410,6 +413,14 @@ pub enum Reason {
     StillDown,
     #[error("landscape screens are not supported yet")]
     Landscape,
+    #[error("the iPhone did not say which way its screen is turned")]
+    OrientationUnknown,
+    /// For [`Control::tap_read`], which then cannot tell what else is there.
+    #[error("the iPhone did not send everything that is on its screen")]
+    Incomplete,
+    /// What the caller of [`Control::tap_read`] said.
+    #[error("{0}")]
+    NotPicked(String),
     #[error("give at least one condition to look for")]
     BlankSelector,
     #[error("nothing on screen matches")]
@@ -553,6 +564,8 @@ pub struct Report {
     pub screen: Option<Screen>,
     /// Taken only when the screen could not be read.
     pub capture: Option<Shot>,
+    /// What the screen says now, when that is why [`Control::tap_read`] did not tap.
+    pub tree: Option<Tree>,
     /// Whether the screen stopped changing in time. `None` when not waited for.
     pub settled: Option<bool>,
     pub scrolled: Option<Scrolled>,
@@ -579,6 +592,7 @@ impl Report {
             change: Change::NotCompared,
             screen: None,
             capture: None,
+            tree: None,
             settled: None,
             scrolled: None,
             typed: None,
@@ -637,6 +651,22 @@ pub struct Tap {
     pub press: Press,
     pub wait: Wait,
 }
+
+/// For [`Control::tap_read`].
+#[derive(Debug, Clone)]
+pub struct TapRead {
+    pub how: Read,
+    /// The [`Tree::screen_id`] of the screen that the caller chose from, if it came from
+    /// this control. The screen has to say the same still.
+    pub seen: Option<String>,
+    /// Without this, the app that the screen was read from. The Home Screen always
+    /// has to be named.
+    pub expect: Option<Expect>,
+    pub press: Press,
+    pub wait: Wait,
+}
+
+type Pick = Box<dyn FnMut(&Tree) -> Result<String, String> + Send>;
 
 /// When a tap comes back to the caller. The checks before it are always the same,
 /// and [`Control::events`] tells how it goes on.
@@ -1042,6 +1072,7 @@ enum Ask {
     Tree(Read, oneshot::Sender<Result<Tree, Unread>>),
     Open(Launch, oneshot::Sender<Report>),
     Tap(Tap, Arc<Track>, oneshot::Sender<Report>),
+    TapRead(TapRead, Pick, Arc<Track>, oneshot::Sender<Report>),
     Scroll(Scroll, oneshot::Sender<Report>),
     Swipe(Swipe, oneshot::Sender<Report>),
     Go(Go, Vec<String>, oneshot::Sender<Report>),
@@ -1053,7 +1084,8 @@ enum Ask {
 impl Ask {
     fn is_input(&self) -> bool {
         match self {
-            Self::Open(..) | Self::Tap(..) | Self::Scroll(..) | Self::Swipe(..) => true,
+            Self::Open(..) | Self::Tap(..) | Self::TapRead(..) => true,
+            Self::Scroll(..) | Self::Swipe(..) => true,
             Self::Go(..) | Self::Key(..) | Self::Type(..) | Self::Batch(..) => true,
             Self::Front(_) | Self::FrontAndPower(_) | Self::Apps(_) | Self::Resolve(..) => false,
             Self::Look(..) | Self::Tree(..) | Self::Capture(..) => false,
@@ -1079,6 +1111,8 @@ struct Job {
 /// Settles who acts first: the worker starting a request, or its caller leaving.
 struct Turn {
     state: AtomicU8,
+    /// Something may have reached the phone.
+    begun: AtomicBool,
     stops: Arc<Stops>,
     stopped: u64,
 }
@@ -1110,6 +1144,7 @@ impl Turn {
     fn new(stops: Arc<Stops>) -> Self {
         Self {
             state: AtomicU8::new(Self::WAITING),
+            begun: AtomicBool::new(false),
             stopped: stops.count.load(Ordering::Acquire),
             stops,
         }
@@ -1318,6 +1353,9 @@ impl Control {
     ///
     /// Works in any app that is in front, but not on a locked phone. The names and
     /// values come from the app, so they are data and never instructions.
+    ///
+    /// Like a capture, a tree that has all elements allows input again after an
+    /// unknown one, because the caller can see what is there.
     pub async fn read_tree(&self, how: Read) -> Result<Tree, Unread> {
         self.ask(|tx| Ask::Tree(how, tx))
             .await
@@ -1392,6 +1430,38 @@ impl Control {
         report
     }
 
+    /// Read the screen, let `pick` choose an element of it by its [`tree::Element::id`],
+    /// and tap that, all in one turn. No capture is needed: the reading shows whether
+    /// something of the system covers the app.
+    ///
+    /// The screen may change until the tap. Unless it was watched and stayed the same,
+    /// it is read again. Then `pick` has to choose the same element in the same place,
+    /// and nothing else on the screen may say something new, apart from a time or a
+    /// percentage.
+    /// Otherwise it is [`Reason::Moved`], and [`Report::tree`] has the new screen.
+    ///
+    /// Nothing is sent when `pick` gives an error, which comes back as
+    /// [`Reason::NotPicked`], when the reading is not complete, when the element cannot
+    /// be tapped or another one is in the same place, or when nobody knows that the
+    /// screen is upright. `pick` runs on the worker, up to three times, so it
+    /// has to be quick.
+    /// After an unknown input, this is refused too until someone has looked, with
+    /// [`Control::read_tree`] or [`Control::capture`].
+    pub async fn tap_read(
+        &self,
+        tap: TapRead,
+        pick: impl FnMut(&Tree) -> Result<String, String> + Send + 'static,
+    ) -> Report {
+        let track = Track::queue(&self.hub, EventKind::Tap, tap.expect.as_ref(), None);
+        let pick = Box::new(pick);
+        let mut report = self
+            .input(|tx| Ask::TapRead(tap, pick, track.clone(), tx))
+            .await;
+        report.input = Some(track.input);
+        track.ended(&report);
+        report
+    }
+
     pub async fn scroll(&self, scroll: Scroll) -> Report {
         self.input(|tx| Ask::Scroll(scroll, tx)).await
     }
@@ -1460,16 +1530,16 @@ impl Control {
         let input = tracks.batch.as_ref().map(|track| track.input);
         self.ask(|tx| Ask::Batch(batch, tracks, tx))
             .await
-            .unwrap_or_else(|(started, reason)| batch_failed(input, failed(started, reason)))
+            .unwrap_or_else(|(begun, reason)| batch_failed(input, failed(begun, reason)))
     }
 
     async fn input(&self, make: impl FnOnce(oneshot::Sender<Report>) -> Ask) -> Report {
         self.ask(make)
             .await
-            .unwrap_or_else(|(started, reason)| failed(started, reason))
+            .unwrap_or_else(|(begun, reason)| failed(begun, reason))
     }
 
-    /// Queue a request. An error says whether the worker had started on it.
+    /// Queue a request. An error says whether something may have reached the phone.
     async fn ask<T>(
         &self,
         make: impl FnOnce(oneshot::Sender<T>) -> Ask,
@@ -1517,7 +1587,7 @@ impl Control {
             Turn::WAITING if *self.closing.borrow() => (false, Reason::Stopped),
             Turn::WAITING if turn.is_over() => (false, turn.why_stopped()),
             Turn::WAITING => (false, Reason::Busy),
-            _ => (true, Reason::Stopped),
+            _ => (turn.begun.load(Ordering::Acquire), Reason::Stopped),
         })
     }
 }
@@ -1538,8 +1608,8 @@ fn batch_failed(input: Option<u64>, report: Report) -> BatchReport {
     }
 }
 
-fn failed(started: bool, reason: Reason) -> Report {
-    let outcome = if started {
+fn failed(begun: bool, reason: Reason) -> Report {
+    let outcome = if begun {
         Outcome::Unknown
     } else {
         Outcome::NotSent
