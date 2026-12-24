@@ -1,0 +1,409 @@
+//! The process that keeps the connection between commands. The commands run as
+//! real programs, and the process runs here, with a pretend iPhone.
+
+mod common;
+
+use std::{path::PathBuf, process::Output, time::Duration};
+
+use common::{Fake, Folder, PNG, ohand};
+use orchardhand::cli::{
+    keeper,
+    saved::{Address, write_private},
+};
+use tokio::{
+    task::{JoinHandle, spawn_blocking},
+    time::{sleep, timeout},
+};
+
+const LONG: Duration = Duration::from_secs(600);
+
+/// Saved like `ohand use` does it. The address is nobody's, and the pairing file
+/// is not one, so a real connection can never begin.
+fn save(folder: &Folder) -> Address {
+    let pairing = folder.0.join("pairing.plist");
+    write_private(&pairing, b"not a pairing").unwrap();
+    let address = Address::new("100.64.0.0".parse().unwrap(), 1, &pairing).unwrap();
+    address.save(&folder.0).unwrap();
+    address
+}
+
+async fn keep(folder: &Folder, phone: &Fake, idle: Duration) -> JoinHandle<std::io::Result<()>> {
+    let (dir, address, phone) = (folder.0.clone(), save(folder), phone.clone());
+    let keeping = tokio::spawn(async move { keeper::keep(&dir, address, phone, idle).await });
+    while keeper::describe(&folder.0).await.is_none() {
+        assert!(!keeping.is_finished());
+        sleep(Duration::from_millis(5)).await;
+    }
+    keeping
+}
+
+async fn run(folder: &Folder, args: &[&str]) -> Output {
+    let mut command = ohand(folder);
+    command.args(args);
+    let output = spawn_blocking(move || command.output().unwrap());
+    timeout(Duration::from_secs(30), output)
+        .await
+        .expect("the command hangs")
+        .unwrap()
+}
+
+fn text(output: &[u8]) -> String {
+    String::from_utf8_lossy(output).into_owned()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn commands_share_one_connection_and_the_last_picture() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let keeping = keep(&folder, &phone, LONG).await;
+
+    let tap = run(&folder, &["tap", "0.5", "0.5", "--json"]).await;
+    assert_eq!(tap.status.code(), Some(3));
+    let answer: serde_json::Value = serde_json::from_slice(&tap.stdout).unwrap();
+    assert_eq!(answer["outcome"], "not_sent");
+    assert_eq!(answer["reason"]["code"], "no_capture");
+
+    let screen = run(&folder, &["screen", "--image", "-", "--timing"]).await;
+    assert_eq!(screen.stdout, PNG, "nothing else may be in there");
+    assert!(text(&screen.stderr).contains("total"));
+    for _ in 0..2 {
+        let tap = run(&folder, &["tap", "0.5", "0.5"]).await;
+        assert_eq!(tap.status.code(), Some(0), "{}", text(&tap.stdout));
+    }
+    assert_eq!((phone.taps(), phone.at().connections), (2, 1));
+    let apps = run(&folder, &["apps"]).await;
+    assert!(text(&apps.stdout).contains("com.example.notes  Notes"));
+    let devices = run(&folder, &["devices"]).await;
+    let line = text(&devices.stdout);
+    assert!(
+        line.contains("connected") && !line.contains("100."),
+        "{line}"
+    );
+
+    assert!(run(&folder, &["stop"]).await.status.success());
+    timeout(Duration::from_secs(5), keeping)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let again = run(&folder, &["stop"]).await;
+    assert!(text(&again.stdout).contains("No connection"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_command_that_is_killed_leaves_no_finger_down() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let _keeping = keep(&folder, &phone, LONG).await;
+    let picture = folder.0.join("now.png");
+    run(&folder, &["screen", "--image", picture.to_str().unwrap()]).await;
+    assert_eq!(std::fs::read(&picture).unwrap(), PNG);
+
+    let mut hold = ohand(&folder)
+        .args(["tap", "0.5", "0.5", "--hold", "8"])
+        .spawn()
+        .unwrap();
+    while !phone.is_held() {
+        sleep(Duration::from_millis(10)).await;
+    }
+    hold.kill().unwrap();
+    hold.wait().unwrap();
+    let lifted = async {
+        while phone.is_held() {
+            sleep(Duration::from_millis(10)).await;
+        }
+    };
+    timeout(Duration::from_secs(3), lifted).await.unwrap();
+    // Nobody heard how it ended, so the next input needs a new picture.
+    let tap = run(&folder, &["tap", "0.5", "0.5"]).await;
+    assert_eq!(tap.status.code(), Some(3));
+    assert_eq!((phone.taps(), phone.at().connections), (1, 1));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn it_ends_when_nobody_uses_it_and_only_one_can_run() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let keeping = keep(&folder, &phone, Duration::from_millis(500)).await;
+    assert!(keeper::claim(&folder.0).unwrap().is_none());
+    let second = keeper::keep(&folder.0, save(&folder), phone.clone(), LONG).await;
+    assert!(second.is_err());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |file: PathBuf| std::fs::metadata(file).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(folder.0.join("phone.sock")), 0o600);
+        assert_eq!(mode(folder.0.clone()), 0o700);
+    }
+    timeout(Duration::from_secs(5), keeping)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(phone.at().connections, 1);
+    assert!(keeper::claim(&folder.0).unwrap().is_some());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn shell_and_run_use_the_same_connection() {
+    use std::io::Write;
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let _keeping = keep(&folder, &phone, LONG).await;
+    let mut shell = ohand(&folder)
+        .arg("shell")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let picture = folder.0.join("with space.png");
+    let script = format!(
+        "# look first\nscreen --image '{}'\nno-such-command\ntap 0.5 0.5\nexit\ntap 0.1 0.1\n",
+        picture.display()
+    );
+    shell
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(script.as_bytes())
+        .unwrap();
+    let output = spawn_blocking(move || shell.wait_with_output().unwrap());
+    let output = timeout(Duration::from_secs(30), output)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert!(text(&output.stdout).contains("sent"));
+    assert_eq!(phone.taps(), 1);
+
+    let steps = folder.0.join("steps");
+    std::fs::write(&steps, "tap 0.5 0.5\ntap 0.5 0.5\nswipe").unwrap();
+    let run_steps = ["run", steps.to_str().unwrap(), "--json"];
+    let broken = run(&folder, &run_steps).await;
+    assert_eq!(broken.status.code(), Some(1));
+    assert!(text(&broken.stderr).contains("line 3"));
+    assert_eq!(
+        phone.taps(),
+        1,
+        "nothing may go out before all lines are read"
+    );
+    std::fs::write(&steps, "tap 0.5 0.5\ntap 0.5 0.5\n").unwrap();
+    let done = run(&folder, &run_steps).await;
+    let answer: serde_json::Value = serde_json::from_slice(&done.stdout).unwrap();
+    assert_eq!(
+        (&answer["outcome"], &answer["done"]),
+        (&"sent".into(), &2.into())
+    );
+    assert_eq!((phone.taps(), phone.at().connections), (3, 1));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn another_iphone_is_refused_while_one_is_connected() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let _keeping = keep(&folder, &phone, LONG).await;
+    let pairing: PathBuf = folder.0.join("pairing.plist");
+    let options = ["--host", "100.64.0.1", "--pairing-file"];
+    let args = [&options[..], &[pairing.to_str().unwrap(), "apps"]].concat();
+    let apps = run(&folder, &args).await;
+    assert_eq!(apps.status.code(), Some(1));
+    assert!(text(&apps.stderr).contains("another iPhone"));
+}
+
+/// Ends with a test that fails, which would wait for it forever otherwise.
+struct Listener(std::process::Child);
+
+impl Drop for Listener {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn events_show_every_tap_and_do_not_keep_the_connection() {
+    use std::io::{BufRead, BufReader};
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let keeping = keep(&folder, &phone, Duration::from_secs(4)).await;
+    let mut listener = Listener(
+        ohand(&folder)
+            .args(["events", "--json"])
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let mut lines = BufReader::new(listener.0.stdout.take().unwrap()).lines();
+    let (first_line, mut heard) = tokio::sync::oneshot::channel();
+    let events = spawn_blocking(move || {
+        let read = |l: std::io::Result<String>| serde_json::from_str(&l.unwrap()).unwrap();
+        let mut events: Vec<serde_json::Value> = lines.by_ref().take(1).map(read).collect();
+        let _ = first_line.send(());
+        events.extend(lines.map(read));
+        events
+    });
+    let picture = folder.0.join("now.png");
+    run(&folder, &["screen", "--image", picture.to_str().unwrap()]).await;
+    // It only hears what happens after it has connected.
+    while heard.try_recv().is_err() {
+        let tap = run(&folder, &["tap", "0.5", "0.5"]).await;
+        assert!(tap.status.success(), "{}", text(&tap.stdout));
+    }
+
+    let sent = run(&folder, &["tap", "0.5", "0.5", "--json"]).await;
+    let sent: serde_json::Value = serde_json::from_slice(&sent.stdout).unwrap();
+    assert_eq!(
+        (&sent["outcome"], &sent["state"]),
+        (&"sent".into(), &"seen".into()),
+        "{sent}"
+    );
+    phone.at().reacts = false;
+    let still = run(&folder, &["tap", "0.5", "0.5"]).await;
+    assert!(text(&still.stdout).contains("no change"));
+    let quick = run(&folder, &["tap", "0.5", "0.5", "--wait", "sent"]).await;
+    assert_eq!(quick.status.code(), Some(0));
+
+    timeout(Duration::from_secs(20), keeping)
+        .await
+        .expect("a listener keeps it running")
+        .unwrap()
+        .unwrap();
+    let events = events.await.unwrap();
+    assert!(listener.0.wait().unwrap().success());
+    let states = |input: &serde_json::Value| -> Vec<&str> {
+        let of_input = events.iter().filter(|e| e["input"] == *input);
+        of_input.map(|e| e["state"].as_str().unwrap()).collect()
+    };
+    let first = sent["input"].as_u64().unwrap();
+    assert_eq!(states(&first.into()), ["queued", "sent", "seen"]);
+    assert_eq!(states(&(first + 1).into()), ["queued", "sent", "no_change"]);
+    assert_eq!(states(&(first + 2).into()), ["queued", "sent", "no_change"]);
+}
+
+/// Here the program starts the process itself.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_first_command_starts_it_and_does_not_wait_for_its_end() {
+    let folder = Folder::new();
+    save(&folder);
+    // The pairing file is not one, so this fails before anything is dialed.
+    let apps = run(&folder, &["apps"]).await;
+    assert_eq!(apps.status.code(), Some(1));
+    let said = text(&apps.stdout) + &text(&apps.stderr);
+    assert!(said.contains("not_connected"), "{said}");
+    run(&folder, &["stop"]).await;
+    let ended = async {
+        while keeper::claim(&folder.0).unwrap().is_none() {
+            sleep(Duration::from_millis(10)).await;
+        }
+    };
+    timeout(Duration::from_secs(5), ended).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_server_takes_the_iphone_from_the_commands() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let keeping = keep(&folder, &phone, LONG).await;
+    let claim = keeper::take_over(&folder.0).await.unwrap();
+    timeout(Duration::from_secs(5), keeping)
+        .await
+        .expect("the background process is still there")
+        .unwrap()
+        .unwrap();
+
+    let refused = run(&folder, &["home"]).await;
+    assert_eq!(refused.status.code(), Some(1), "{}", text(&refused.stdout));
+    let said = text(&refused.stdout) + &text(&refused.stderr);
+    assert!(said.contains("ohand serve"), "{said}");
+    assert!(keeper::take_over(&folder.0).await.is_err());
+
+    drop(claim);
+    // A program that another test is starting can hold a copy of the lock for a
+    // moment.
+    let free = async {
+        while keeper::claim(&folder.0).unwrap().is_none() {
+            sleep(Duration::from_millis(10)).await;
+        }
+    };
+    timeout(Duration::from_secs(5), free).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_old_picture_is_not_left_as_the_result() {
+    for (old, is_left) in [(PNG, false), (&b"my own notes"[..], true)] {
+        let (phone, folder) = (Fake::new(), Folder::new());
+        let _keeping = keep(&folder, &phone, LONG).await;
+        let file = folder.0.join("now.png");
+        std::fs::write(&file, old).unwrap();
+        let tap = ["tap", "0.5", "0.5", "--image", file.to_str().unwrap()];
+        // Nothing was sent, so it still shows the screen.
+        assert_eq!(run(&folder, &tap).await.status.code(), Some(3));
+        assert!(file.exists());
+
+        let other = folder.0.join("other.png");
+        run(&folder, &["screen", "--image", other.to_str().unwrap()]).await;
+        phone.at().breaks = true;
+        let unknown = run(&folder, &tap).await;
+        assert_eq!(unknown.status.code(), Some(4), "{}", text(&unknown.stdout));
+        assert_eq!(file.exists(), is_left);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_saved_proxy_is_always_used() {
+    let folder = Folder::new();
+    save(&folder);
+    let pairing = folder.0.join("pairing.plist");
+    std::fs::write(
+        &pairing,
+        idevice::remote_pairing::RpPairingFile::generate("test").to_bytes(),
+    )
+    .unwrap();
+    // Nothing listens there.
+    let used = [
+        "use",
+        "100.64.0.0",
+        "--proxy",
+        "127.0.0.1:1",
+        "--pairing-file",
+    ];
+    let used = run(&folder, &[&used[..], &[pairing.to_str().unwrap()]].concat()).await;
+    assert!(used.status.success(), "{}", text(&used.stderr));
+    for args in [&["devices"][..], &["apps"]] {
+        let out = run(&folder, args).await;
+        let said = text(&out.stdout) + &text(&out.stderr);
+        assert!(said.contains("the proxy at 127.0.0.1:1"), "{said}");
+    }
+    run(&folder, &["stop"]).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_waited_during_a_pause_is_dropped() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let _keeping = keep(&folder, &phone, LONG).await;
+    let picture = folder.0.join("now.png");
+    let screen = ["screen", "--image", picture.to_str().unwrap()];
+    run(&folder, &screen).await;
+    let mut held = ohand(&folder)
+        .args(["tap", "0.5", "0.5", "--hold", "8"])
+        .spawn()
+        .unwrap();
+    while !phone.is_held() {
+        sleep(Duration::from_millis(10)).await;
+    }
+    // This one waits for its turn.
+    let waiting = ohand(&folder)
+        .args(["home", "--json"])
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    sleep(Duration::from_millis(700)).await;
+    for command in ["pause", "resume"] {
+        assert!(run(&folder, &[command]).await.status.success());
+    }
+    assert!(!held.wait().unwrap().success(), "the tap went on");
+    let waited = spawn_blocking(|| waiting.wait_with_output().unwrap()).await;
+    let waited = waited.unwrap();
+    assert_eq!(waited.status.code(), Some(3), "{}", text(&waited.stdout));
+    assert!(text(&waited.stdout).contains("paused"));
+    assert!(phone.at().buttons.is_empty(), "it went home");
+    // What was seen before the pause does not count, and new requests work.
+    let tap = run(&folder, &["tap", "0.5", "0.5"]).await;
+    assert_eq!(tap.status.code(), Some(3), "{}", text(&tap.stdout));
+    assert!(run(&folder, &screen).await.status.success());
+    let tap = run(&folder, &["tap", "0.5", "0.5"]).await;
+    assert!(tap.status.success(), "{}", text(&tap.stdout));
+}
