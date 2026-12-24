@@ -10,7 +10,10 @@ use std::{
 use base64::{Engine, prelude::BASE64_STANDARD};
 
 use crate::{
-    control::{App, Asking, Connect, Device, Fault, Front, Input, Launch, Reading, Say, Touch},
+    control::{
+        App, Asking, Button, Changes, Connect, Device, Fault, Front, Input, Launch, Reading, Say,
+        Touch,
+    },
     phone::Point,
 };
 
@@ -200,6 +203,14 @@ impl Device for Fake {
     }
 
     async fn release(&mut self) {}
+
+    fn changes(&mut self) -> Option<Changes> {
+        None
+    }
+
+    async fn button(&mut self, _: Button, _: bool) -> Result<(), Fault> {
+        Err(Fault::Unsupported)
+    }
 
     async fn touch(&mut self, touch: Touch) -> Result<(), Fault> {
         match touch {

@@ -63,9 +63,12 @@ not supported.
 | `iphone_enter_text` | types Korean, English, digits and symbols with a keyboard |
 
 Tap, scroll and text name the capture the agent decided on. It must be the agent's newest one, less than 60 seconds old,
-and the same app must still be in front. Most actions answer with a new capture. `iphone_tap` with `"show": false` skips
-it, and the old capture stays valid for the next tap. An input from another agent or a pause makes a capture invalid. A
-screenshot by another agent does not.
+and the same app must still be in front. Each capture is good for one input. Any input, also from another agent, and a
+pause make earlier captures invalid. A screenshot by another agent does not. Most actions answer with a new capture.
+`iphone_tap` with `"show": false` skips it.
+
+An agent whose connection ends before it gets the answer to an action has to take a new screenshot before the next one.
+If it may not see the screen, disconnect it and connect it again.
 
 An action reports its `outcome`.
 

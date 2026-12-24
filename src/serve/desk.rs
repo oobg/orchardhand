@@ -8,7 +8,7 @@
 
 use std::{
     cell::{Cell, RefCell},
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{
         Arc, Mutex, MutexGuard,
         atomic::{AtomicBool, Ordering},
@@ -28,8 +28,8 @@ use super::{
 };
 use crate::{
     control::{
-        Connect, Control, Direction, Expect, Fault, Field, Front, HiddenApp, Launch, Limits, Link,
-        Method, Outcome, Press, Reason, Report, Scroll, Shot, ShotId, Tap, Target, Type,
+        Connect, Control, Direction, Expect, Fault, Field, Front, Launch, Limits, Link, Method,
+        Outcome, Press, Reason, Report, Scroll, Shot, ShotId, Tap, Target, Type, Wait,
         keys::Layout,
     },
     phone::Point,
@@ -67,7 +67,6 @@ pub enum Order {
     Open {
         /// A bundle ID or the exact name of an installed app.
         app: String,
-        capture: Option<u64>,
     },
     Type {
         text: String,
@@ -231,8 +230,8 @@ impl Desk {
                         access,
                         limits,
                         control: None,
-                        trust: Cell::new(false),
                         captures: HashMap::new(),
+                        must_look: HashSet::new(),
                         numbers: 0,
                         latest: None,
                         dead: false,
@@ -323,10 +322,10 @@ struct Worker<F> {
     access: Arc<dyn Access>,
     limits: Limits,
     control: Option<Control>,
-    /// The owner's choice for hidden apps, as the control module knows it.
-    trust: Cell<bool>,
-    /// By connection. Nobody else sent an input since any of them.
+    /// By connection. Nobody sent an input since any of them.
     captures: HashMap<String, Capture>,
+    /// Connections that left before they learned how their input ended.
+    must_look: HashSet<String>,
     numbers: u64,
     /// The only picture that the control module accepts.
     latest: Option<ShotId>,
@@ -340,17 +339,19 @@ struct Run<'a> {
     order: &'a Order,
     /// Whether the iPhone may have received something.
     given: &'a Cell<bool>,
-    /// Nobody knows which app is in front, and the owner accepts that.
-    unchecked: &'a Cell<bool>,
+    /// A finger or key may still be down.
+    held: &'a Cell<bool>,
     /// The apps that this is about. The owner can protect one at any time.
     apps: &'a RefCell<Vec<String>>,
 }
 
 const HIDDEN: &str = "blocked: this iPhone does not say which app is in front, so it could be one \
-that the user protects. Only the user can allow this, on the computer that runs ohand";
+that the user protects. Ask the user to turn on Developer Mode";
 const PROTECTED: &str =
     "blocked: the user protects the app that is in front. Ask the user to do this step";
 const HELD: &str = "The iPhone did not confirm that the finger or key was lifted";
+const LEFT: &str = "your connection ended before you learned what your last action did. Take a new \
+screenshot first";
 const CHANGED: &str =
     "the app in front is no longer the one in that capture. Take a new screenshot";
 
@@ -374,13 +375,13 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
             let _ = job.reply.send(answer);
             return;
         }
-        let (given, unchecked) = (Cell::new(false), Cell::new(false));
+        let (given, held) = (Cell::new(false), Cell::new(false));
         let apps = RefCell::new(Vec::new());
         let run = Run {
             caller,
             order,
             given: &given,
-            unchecked: &unchecked,
+            held: &held,
             apps: &apps,
         };
         let control = self.control();
@@ -392,9 +393,6 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
                 if let Err(why) = check_protected(&*access, &apps.borrow()) {
                     break why;
                 }
-                if !update_trust(&*access, &control, &self.trust) && unchecked.get() {
-                    break HIDDEN.into();
-                }
                 sleep(WATCH).await;
             }
         };
@@ -403,6 +401,7 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
             access: &*access,
             limits: &self.limits,
             captures: &mut self.captures,
+            must_look: &self.must_look,
             numbers: &mut self.numbers,
             latest: &mut self.latest,
             dead: &mut self.dead,
@@ -414,15 +413,14 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
             () = sleep(LONGEST) => Err("the iPhone did not answer in time".into()),
             answer = hands.work(&run, reply) => Ok(answer),
         };
-        let mut held = false;
         let answer = match answer {
             Ok(answer) => answer,
             Err(mut why) => {
                 if given.get() {
                     self.captures.clear();
                     let released = timeout(LET_GO, control.stop()).await;
-                    held = released != Ok(true);
-                    if held {
+                    if released != Ok(true) {
+                        held.set(true);
                         why = format!("{why}. {HELD}");
                     }
                 }
@@ -430,24 +428,32 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
             }
         };
         let mut result = result_name(&answer).to_owned();
-        if unchecked.get() {
-            result.push_str(" (app not checked)");
-        }
-        if held {
+        if held.get() {
             result.push_str(" (may still be pressed)");
             eprintln!("warning: {HELD}. Check its screen");
         }
         access.record(caller, order.name(), &result);
-        let _ = job.reply.send(answer);
+        let shown = match &answer {
+            Answer::View(_) => true,
+            Answer::Acted(acted) => acted.view.is_some(),
+            _ => false,
+        };
+        let connection = caller.connection.clone();
+        if let Err(answer) = job.reply.send(answer) {
+            // It has not seen the picture, and does not know about its input.
+            self.captures.remove(&connection);
+            if matches!(answer, Answer::Acted(acted) if acted.outcome != Outcome::NotSent) {
+                self.must_look.insert(connection);
+            }
+        } else if shown {
+            self.must_look.remove(&connection);
+        }
     }
 
     /// The control module, which connects as soon as it is started.
     fn control(&mut self) -> Control {
         if let Some(phone) = self.phone.take() {
-            let trust = self.access.trusts_captures() == Ok(true);
-            self.trust.set(trust);
-            let control =
-                Control::start_with(phone(), self.limits.clone(), hidden_app(trust), &say);
+            let control = Control::start(phone(), self.limits.clone());
             self.control = Some(control);
         }
         self.control.clone().expect("it was started just now")
@@ -460,28 +466,6 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
             None => true,
         }
     }
-}
-
-fn say(message: &str) {
-    eprintln!("warning: {message}");
-}
-
-fn hidden_app(trust: bool) -> HiddenApp {
-    if trust {
-        HiddenApp::TrustCapture
-    } else {
-        HiddenApp::Refuse
-    }
-}
-
-/// Passes on the owner's current choice, and returns it. A running input follows
-/// it from its next step.
-fn update_trust(access: &dyn Access, control: &Control, known: &Cell<bool>) -> bool {
-    let trust = access.trusts_captures() == Ok(true);
-    if known.replace(trust) != trust {
-        control.set_hidden(hidden_app(trust), &say);
-    }
-    trust
 }
 
 fn check_protected(access: &dyn Access, apps: &[String]) -> Result<(), String> {
@@ -499,6 +483,7 @@ struct Hands<'a> {
     access: &'a dyn Access,
     limits: &'a Limits,
     captures: &'a mut HashMap<String, Capture>,
+    must_look: &'a HashSet<String>,
     numbers: &'a mut u64,
     latest: &'a mut Option<ShotId>,
     dead: &'a mut bool,
@@ -522,24 +507,14 @@ impl Hands<'_> {
             Link::Preparing(what) => Some(format!("connected, but not ready: {what}")),
             Link::Down { error, .. } => Some(format!("not connected, trying again: {error}")),
         };
-        let mut status = match not_yet {
+        match not_yet {
             Some(why) => why,
             None => match self.front(run).await {
                 Ok(Front::Locked) => LOCKED.into(),
-                Ok(Front::Hidden) => "ready, but the iPhone does not say which app is in front. \
-                                      Name a new capture for every action, within 30 seconds"
-                    .into(),
                 Ok(_) => "ready".into(),
                 Err(why) => why,
             },
-        };
-        if self.access.trusts_captures() == Ok(true) {
-            status.push_str(
-                ". The user allows inputs that rely on a capture alone, which cannot be kept away \
-                 from protected apps",
-            );
         }
-        status
     }
 
     /// What is in front, unless it is or could be a protected app.
@@ -556,15 +531,7 @@ impl Hands<'_> {
                 Ok(front)
             }
             Front::Home | Front::Locked => Ok(front),
-            Front::Hidden => {
-                if !self.access.trusts_captures()? {
-                    return Err(HIDDEN.into());
-                }
-                // Then the agent's own look at the screen is the only check.
-                self.access.permit(run.caller, Need::Look)?;
-                run.unchecked.set(true);
-                Ok(front)
-            }
+            Front::Hidden => Err(HIDDEN.into()),
             Front::Unclear(_) => Err("blocked: it is not clear which app is in front, and it \
                                       could be one that the user protects"
                 .into()),
@@ -645,25 +612,18 @@ impl Hands<'_> {
         run: &Run<'_>,
         reply: &oneshot::Sender<Answer>,
     ) -> Result<Acted, String> {
-        let named = match run.order {
-            Order::Tap { capture, .. }
-            | Order::Scroll { capture, .. }
-            | Order::Type { capture, .. } => Some(*capture),
-            Order::Open { capture, .. } => *capture,
-            Order::Status | Order::Screenshot => None,
-        };
+        if self.must_look.contains(&run.caller.connection) {
+            return Err(LEFT.into());
+        }
         let front = self.front(run).await?;
         if front == Front::Locked {
             return Err(LOCKED.into());
         }
-        let seen = match named {
-            None if front == Front::Hidden => {
-                return Err(
-                    "this iPhone does not say which app is in front, so name a new capture".into(),
-                );
-            }
-            None => None,
-            Some(number) => Some(self.seen(run, number, &front).await?),
+        let seen = match run.order {
+            Order::Tap { capture, .. }
+            | Order::Scroll { capture, .. }
+            | Order::Type { capture, .. } => Some(self.seen(run, *capture, &front).await?),
+            _ => None,
         };
         let opened = match run.order {
             Order::Open { app, .. } => Some(self.app_to_open(run, app).await?),
@@ -672,9 +632,7 @@ impl Hands<'_> {
         // The control module compares this again right before every input.
         let expect = Some(match &front {
             Front::App(id) => Expect::App(id.clone()),
-            Front::Home => Expect::Home,
-            // No app has this ID, so it stops when the iPhone does name one.
-            _ => Expect::App("hidden".into()),
+            _ => Expect::Home,
         });
         if reply.is_closed() {
             return Err("the agent left".into());
@@ -691,7 +649,7 @@ impl Hands<'_> {
                     seen,
                     target: Target::Point(at),
                     press,
-                    settle: show,
+                    wait: if show { Wait::Settled } else { Wait::Checked },
                 };
                 control.tap(tap).await
             }
@@ -726,7 +684,7 @@ impl Hands<'_> {
             }
             Order::Status | Order::Screenshot => return Err("this is not an action".into()),
         };
-        Ok(self.outcome(run, &front, report).await)
+        Ok(self.outcome(run, report).await)
     }
 
     /// Checks the picture that the agent decided on, and returns the one to name
@@ -741,11 +699,7 @@ impl Hands<'_> {
         if capture.front != *front {
             return Err(CHANGED.into());
         }
-        let longest = match front {
-            Front::Hidden => self.limits.seen_hidden,
-            _ => self.limits.seen,
-        };
-        if capture.at.elapsed() > longest {
+        if capture.at.elapsed() > self.limits.seen {
             return Err(OLD.into());
         }
         if *self.latest == Some(capture.shot) {
@@ -777,38 +731,26 @@ impl Hands<'_> {
     }
 
     /// What the agent learns about an input, with a picture where possible.
-    async fn outcome(&mut self, run: &Run<'_>, before: &Front, report: Report) -> Acted {
+    async fn outcome(&mut self, run: &Run<'_>, report: Report) -> Acted {
         let mut acted = Acted {
             outcome: report.outcome,
             detail: report.reason.as_ref().map(explain),
             view: None,
         };
+        if report.reason == Some(Reason::StillDown) {
+            run.held.set(true);
+        }
         if report.outcome == Outcome::NotSent {
             return acted;
         }
-        // It can also stop saying so while an input runs.
-        let hidden = matches!(
-            report.reason,
-            Some(Reason::AppNotChecked | Reason::AppHidden)
-        );
-        if hidden || report.front == Some(Front::Hidden) {
-            run.unchecked.set(true);
-        }
-        let opened = matches!(run.order, Order::Open { .. });
-        if report.outcome == Outcome::Unknown || *before == Front::Hidden || opened {
-            self.captures.clear();
-        } else {
-            // The others have not seen what this one did.
-            let own = &run.caller.connection;
-            self.captures.retain(|connection, _| connection == own);
-        }
-        let opened = opened && report.outcome == Outcome::Sent;
+        // They show the screen as it was before this.
+        self.captures.clear();
+        let opened = matches!(run.order, Order::Open { .. }) && report.outcome == Outcome::Sent;
         let may_look = self.access.permit(run.caller, Need::Look).is_ok();
         let at = Instant::now();
         let shot = match report.capture {
             Some(shot) => {
                 *self.latest = Some(shot.id);
-                self.captures.clear();
                 Some(shot)
             }
             None if opened && may_look => {
@@ -854,7 +796,7 @@ fn explain(reason: &Reason) -> String {
     match reason {
         Reason::WrongApp { .. } => CHANGED.into(),
         Reason::NotInFront(_) => "the app was opened, but something else is in front".into(),
-        Reason::MayBeCovered | Reason::NeedsNewCapture => OLD.into(),
+        Reason::MayBeCovered => OLD.into(),
         Reason::AppHidden => HIDDEN.into(),
         Reason::LookFirst => "an earlier input may or may not have arrived. Take a new \
                               screenshot first"

@@ -26,7 +26,7 @@ use crate::{
 
 const INSTRUCTIONS: &str = "Controls one real iPhone that belongs to the user. Every screenshot has a \
 number, its capture. Every tap, scroll and text names the capture you decided on, which must be \
-your newest one and less than a minute old. Look at it first: the app you mean must be in front and \
+your newest one, less than a minute old and not used for another input. Look at it first: the app you mean must be in front and \
 nothing like Control Center may cover it. Most actions answer with a new capture. Every action \
 reports an outcome. \"sent\": it was handed to the iPhone, which does not confirm the effect, so \
 look. \"not_sent\": nothing happened. \"unknown\": it may have happened, so take a screenshot before \
@@ -77,8 +77,7 @@ struct Tap {
     #[serde(default)]
     press: Press,
     /// Answer with a picture of the result, which takes a few seconds. Without
-    /// it the same capture stays valid for the next tap, which is good for
-    /// keypads.
+    /// it, take a new screenshot before the next input.
     #[serde(default = "yes")]
     show: bool,
 }
@@ -107,9 +106,6 @@ struct Scroll {
 struct Open {
     /// The app's bundle ID, such as com.apple.calculator, or its exact name.
     app: String,
-    /// The number of your newest screenshot. Only needed when the iPhone does
-    /// not say which app is in front.
-    capture: Option<u64>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -248,10 +244,9 @@ impl Tools {
         &self,
         Extension(parts): Extension<Parts>,
         left: CancellationToken,
-        Parameters(Open { app, capture }): Parameters<Open>,
+        Parameters(Open { app }): Parameters<Open>,
     ) -> CallToolResult {
-        self.submit(&parts, left, Order::Open { app, capture })
-            .await
+        self.submit(&parts, left, Order::Open { app }).await
     }
 
     #[tool(

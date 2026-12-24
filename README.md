@@ -11,8 +11,7 @@
 > to allow each paste on the phone, and every command makes a new connection, which iOS **refuses on cellular**.
 > After the iPhone restarts, `ohand` restores the developer image, which has worked once. The runner has not been tried
 > on a real iPhone.
-> `ohand serve`, the MCP server, has only been tried with a pretend iPhone. It reaches a real one over Tailscale only,
-> not over the cable or through a runner. See [what is and is not verified](docs/feasibility.md) (Korean).
+> `ohand serve`, the MCP server, has only been tried with a pretend iPhone. See [what is and is not verified](docs/feasibility.md) (Korean).
 
 ## Goals
 
@@ -50,12 +49,8 @@ ohand serve --fake               # try it with a pretend iPhone
 ohand approve <number>           # in another terminal: let in the agent whose page shows this number
 ```
 
-Add the printed address to your agent as a Streamable HTTP MCP server. It opens a page with a number.
-You approve that number in the terminal, after checking the app and what it may do. Agents cannot see or use protected
-apps, and `ohand pause` stops all of them. See [login and access control](docs/access.md).
-
-A real iPhone needs [HTTPS](docs/access.md#https). The server listens on Tailscale only and does not start without it.
-See [the server guide](docs/serve.md).
+Add the printed address to your agent as a Streamable HTTP MCP server. For a real iPhone, see
+[the server guide](docs/serve.md) and [login and access control](docs/access.md).
 
 The runner has no authentication. Read [access and authentication](docs/security.md) (Korean) before you expose it to a network.
 
@@ -65,12 +60,8 @@ The runner has no authentication. Read [access and authentication](docs/security
 cargo build --release
 ```
 
-To install for your user only, without administrator rights, and optionally start `ohand serve` at login:
-
-```sh
-scripts/install.sh               # macOS and Linux; --autostart, --uninstall
-scripts\install.ps1              # Windows; -Autostart, -Uninstall
-```
+To install it for your user, run `scripts/install.sh`, or `scripts\install.ps1` on Windows. See
+[installation](docs/serve.md#install).
 
 Windows also needs Apple's Apple Devices app, and Linux needs `usbmuxd`.
 

@@ -189,30 +189,3 @@ fn disconnecting_everyone_forgets_the_numbers() {
     owner.ok("disconnect --all");
     assert!(!owner.approve(&number, "y\n").0);
 }
-
-#[test]
-fn relying_on_captures_is_off_until_the_owner_turns_it_on() {
-    let owner = Owner::new();
-    let trusts = || {
-        let state = Store::open(&owner.0).unwrap().read().unwrap();
-        state.trust_captures
-    };
-    assert!(!trusts());
-    assert!(!owner.ok("connections").contains("trust-captures"));
-    // It says what this means before anything else can happen.
-    let text = owner.ok("trust-captures on");
-    assert!(text.contains("cannot be blocked by name") && text.contains("banking"));
-    assert!(trusts());
-    for command in ["connections", "activity"] {
-        let text = owner.ok(command);
-        assert!(text.contains("Protected apps are not blocked"), "{text}");
-    }
-    // Here `status` finds no iPhone, but it still says this first.
-    let (_, text) = owner.run("--runner http://127.0.0.1:9 status");
-    assert!(text.contains("Protected apps are not blocked"), "{text}");
-    owner.ok("trust-captures off");
-    assert!(!trusts());
-    let log = owner.ok("activity");
-    assert!(log.contains("trust_captures  on") && log.contains("trust_captures  off"));
-    owner.refused("trust-captures");
-}

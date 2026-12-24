@@ -460,13 +460,12 @@ async fn an_action_needs_the_newest_capture_of_the_same_agent_and_app() {
     refused(mine, new).await;
     server.phone.show(Front::Locked);
     refused(mine, new).await;
-    // Without a picture in between, one capture is enough for a keypad.
+    // Each capture is good for one input, also without a picture of the result.
     server.phone.show(app_in_front(APP));
-    for _ in 0..3 {
-        let tap = json!({ "x": 0.5, "y": 0.5, "capture": new, "show": false });
-        assert_eq!(server.outcome("iphone_tap", tap).await.0, "sent");
-    }
-    assert_eq!(server.phone.actions().len(), 6);
+    let tap = json!({ "x": 0.5, "y": 0.5, "capture": new, "show": false });
+    assert_eq!(server.outcome("iphone_tap", tap.clone()).await.0, "sent");
+    assert_eq!(server.outcome("iphone_tap", tap).await.0, "not_sent");
+    assert_eq!(server.phone.actions().len(), 2);
 }
 
 #[tokio::test]
@@ -499,10 +498,6 @@ impl Access for Switch {
         Ok(false)
     }
 
-    fn trusts_captures(&self) -> std::result::Result<bool, String> {
-        Ok(false)
-    }
-
     fn pauses(&self) -> std::result::Result<(u64, bool), String> {
         Ok((0, self.paused.load(Ordering::SeqCst)))
     }
@@ -519,10 +514,7 @@ async fn in_use(phone: &Fake) {
 }
 
 fn open(app: &str) -> Order {
-    Order::Open {
-        app: app.into(),
-        capture: None,
-    }
+    Order::Open { app: app.into() }
 }
 
 fn caller() -> Caller {
@@ -562,7 +554,11 @@ async fn an_agent_that_leaves_stops_waiting_work_but_not_started_work() {
     started.abort();
     waiting.abort();
     // Handled after both, so nothing is still on its way.
-    desk.submit(caller(), open("com.example.third")).await;
+    let other = Caller {
+        connection: "other".into(),
+        app: "Other".into(),
+    };
+    desk.submit(other, open("com.example.third")).await;
     assert_eq!(
         phone.actions(),
         ["open com.example.first", "open com.example.third"]
@@ -604,7 +600,8 @@ async fn a_waiting_request_ends_with_its_http_connection() {
     drop((started, waiting));
     sleep(SLOW).await;
     // Handled after both, so nothing is still on its way.
-    server.outcome("iphone_open_app", open_app()).await;
+    let (_, other) = connect(&server.store, Rights::ALL, &server.site.resource());
+    result(server.call_as(Some(&other.access), "iphone_open_app", open_app())).await;
     let opened = ["open com.example.first".to_owned(), format!("open {APP}")];
     assert_eq!(server.phone.actions(), opened);
 }
@@ -799,6 +796,20 @@ async fn stopping_the_server_lets_go_of_what_is_held_down() {
         assert_eq!(outcome(&late), Outcome::NotSent);
     };
     tokio::join!(stop(false), stop(true));
+}
+
+#[test]
+fn the_server_ends_with_a_warning_when_a_finger_may_still_be_down() {
+    let lost = || Err(Error::Invalid("lost its address".into()));
+    assert!(ended(Ok(()), true).is_ok());
+    assert_eq!(
+        ended(lost(), true).unwrap_err().to_string(),
+        "lost its address"
+    );
+    let warned = |result| ended(result, false).unwrap_err().to_string();
+    assert!(warned(Ok(())).contains("may still be pressed"));
+    let both = warned(lost());
+    assert!(both.contains("lost its address") && both.contains("may still be pressed"));
 }
 
 #[tokio::test]
@@ -1561,78 +1572,116 @@ async fn a_tap_that_leads_to_a_protected_app_shows_no_picture() {
 }
 
 #[tokio::test]
-async fn only_the_owner_can_allow_inputs_that_rely_on_a_capture() {
+async fn typing_stops_when_the_app_in_front_becomes_hidden() {
     let server = start(Fake::default()).await;
-    server.phone.show(Front::Hidden);
-    assert_blocked(&server, 1).await;
+    let text = json!({
+        "text": "long text ".repeat(10),
+        "keyboard": "english",
+        "capture": server.look().await,
+    });
+    let (typed, ()) = tokio::join!(result(server.call("iphone_enter_text", text)), async {
+        in_use(&server.phone).await;
+        server.phone.show(Front::Hidden);
+    });
+    assert_eq!(typed["structuredContent"]["outcome"], "unknown", "{typed}");
+    assert!(server.phone.actions().len() < 60);
+    assert!(!server.phone.is_held());
+}
 
-    server.store.update(|s| s.trust_captures = true).unwrap();
-    let status = result(server.call("iphone_status", json!({}))).await;
-    let status = status["content"][0]["text"].as_str().unwrap();
-    assert!(status.contains("rely on a capture alone"), "{status}");
-    // Not without a capture, and each capture is good for one input.
-    let open = result(server.call("iphone_open_app", open_app())).await;
-    assert_eq!(open["structuredContent"]["outcome"], "not_sent");
-    assert_eq!(server.tap().await.0, "sent");
-    let capture = server.look().await;
-    let tap = json!({ "x": 0.5, "y": 0.5, "capture": capture, "show": false });
-    assert_eq!(server.outcome("iphone_tap", tap.clone()).await.0, "sent");
-    assert_eq!(server.outcome("iphone_tap", tap).await.0, "not_sent");
-    let open = json!({ "app": APP, "capture": server.look().await });
-    assert_eq!(server.outcome("iphone_open_app", open).await.0, "sent");
-    // A protected app is refused where it has a name, and a locked iPhone always.
-    let open = json!({ "app": VAULT, "capture": server.look().await });
-    assert_eq!(server.outcome("iphone_open_app", open).await.0, "not_sent");
-    let capture = server.look().await;
-    server.phone.show(Front::Locked);
-    let tap = json!({ "x": 0.5, "y": 0.5, "capture": capture });
-    assert_eq!(server.outcome("iphone_tap", tap).await.0, "not_sent");
-    server.phone.show(Front::Unclear("two apps".into()));
-    assert_blocked(&server, capture).await;
-    server.phone.show(Front::Hidden);
-
-    // Being allowed to control is not enough.
-    let control = Rights {
-        read: false,
-        control: true,
+/// Its agent hangs up while it runs.
+async fn abandon(server: &Server, tool: &str, arguments: Value) {
+    let before = server.phone.actions().len();
+    let connection = server.send(&server.raw(tool, arguments)).await;
+    while server.phone.actions().len() == before {
+        sleep(Duration::from_millis(5)).await;
+    }
+    drop(connection);
+    let done = || {
+        let entries = journal::read(&server.store, 1).unwrap();
+        entries.last().is_some_and(|e| e.action == tool)
     };
-    let (_, tokens) = connect(&server.store, control, &server.site.resource());
-    let open = json!({ "app": APP, "capture": server.look().await });
-    let open = result(server.call_as(Some(&tokens.access), "iphone_open_app", open)).await;
-    assert_eq!(open["structuredContent"]["outcome"], "not_sent");
-
-    let entries = journal::read(&server.store, 100).unwrap();
-    let marked = |e: &&journal::Entry| e.result == "sent (app not checked)";
-    assert_eq!(entries.iter().filter(marked).count(), 3);
-
-    let capture = server.look().await;
-    server.store.update(|s| s.trust_captures = false).unwrap();
-    assert_blocked(&server, capture).await;
+    while !done() {
+        sleep(Duration::from_millis(5)).await;
+    }
 }
 
 #[tokio::test]
-async fn an_app_that_becomes_hidden_follows_the_owners_choice() {
-    for (allowed, outcome) in [(true, "sent"), (false, "unknown")] {
-        let server = start(Fake::default()).await;
-        server.store.update(|s| s.trust_captures = true).unwrap();
-        let text = json!({
-            "text": "long text ".repeat(10),
-            "keyboard": "english",
-            "capture": server.look().await,
-        });
-        let (typed, ()) = tokio::join!(result(server.call("iphone_enter_text", text)), async {
-            in_use(&server.phone).await;
-            server.phone.show(Front::Hidden);
-            if !allowed {
-                server.store.update(|s| s.trust_captures = false).unwrap();
-            }
-        });
-        assert_eq!(typed["structuredContent"]["outcome"], outcome, "{typed}");
-        assert_eq!(server.phone.actions().len() == 100, allowed);
-        assert!(!server.phone.is_held());
-        let entries = journal::read(&server.store, 1).unwrap();
-        assert_eq!(entries[0].result, format!("{outcome} (app not checked)"));
+async fn an_agent_that_missed_an_answer_has_to_look_first() {
+    let server = start(Fake::default()).await;
+    let (_, other) = connect(&server.store, Rights::ALL, &server.site.resource());
+    let capture = server.look().await;
+    let tap = json!({ "x": 0.5, "y": 0.5, "capture": capture, "show": false });
+    abandon(&server, "iphone_tap", tap.clone()).await;
+    let before = server.phone.actions();
+    assert_eq!(before.len(), 2, "it is finished");
+    // Neither the same input again nor one that needs no capture, even when
+    // someone else has looked.
+    let look = server.call_as(Some(&other.access), "iphone_screenshot", json!({}));
+    result(look).await;
+    assert_eq!(server.outcome("iphone_tap", tap).await.0, "not_sent");
+    let open = result(server.call("iphone_open_app", open_app())).await;
+    assert_eq!(open["structuredContent"]["outcome"], "not_sent");
+    let why = open["structuredContent"]["detail"].as_str().unwrap();
+    assert!(why.contains("Take a new screenshot"), "{why}");
+    // A guessed number does not help, nor does asking for the status.
+    for guess in capture..capture + 4 {
+        let tap = json!({ "x": 0.5, "y": 0.5, "capture": guess });
+        assert_eq!(server.outcome("iphone_tap", tap).await.0, "not_sent");
     }
+    result(server.call("iphone_status", json!({}))).await;
+    assert_eq!(
+        server.outcome("iphone_open_app", open_app()).await.0,
+        "not_sent"
+    );
+    assert_eq!(server.phone.actions(), before);
+    // The other agent is not held up, and a look is enough for this one.
+    let open = server.call_as(Some(&other.access), "iphone_open_app", open_app());
+    let open = result(open).await;
+    assert_eq!(open["structuredContent"]["outcome"], "sent");
+    server.look().await;
+    assert_eq!(
+        server.outcome("iphone_open_app", open_app()).await.0,
+        "sent"
+    );
+}
+
+#[tokio::test]
+async fn an_input_ends_every_earlier_capture() {
+    let server = start(Fake::default()).await;
+    let capture = server.look().await;
+    // Opening an app needs no capture, but changes what an earlier one showed.
+    // Without the permission to see, no new one comes with the answer.
+    let blind = Rights {
+        read: false,
+        control: true,
+    };
+    let (_, blind) = connect(&server.store, blind, &server.site.resource());
+    result(server.call_as(Some(&blind.access), "iphone_open_app", open_app())).await;
+    let before = server.phone.actions();
+    let tap = json!({ "x": 0.5, "y": 0.5, "capture": capture });
+    assert_eq!(server.outcome("iphone_tap", tap).await.0, "not_sent");
+
+    let capture = server.look().await;
+    server.outcome("iphone_open_app", open_app()).await;
+    let tap = json!({ "x": 0.5, "y": 0.5, "capture": capture });
+    assert_eq!(server.outcome("iphone_tap", tap).await.0, "not_sent");
+    assert_eq!(server.phone.actions().len(), before.len() + 1);
+}
+
+#[tokio::test]
+async fn nobody_else_learns_where_an_agent_tapped() {
+    let server = start(Fake::default()).await;
+    let (_, other) = connect(&server.store, Rights::ALL, &server.site.resource());
+    let tap = json!({ "x": 0.123, "y": 0.456, "capture": server.look().await });
+    let tapped = result(server.call("iphone_tap", tap)).await;
+    assert_eq!(tapped["structuredContent"]["outcome"], "sent");
+    let mut seen = std::fs::read_to_string(server.store.dir().join("actions.jsonl")).unwrap();
+    for tool in ["iphone_status", "iphone_screenshot", "iphone_open_app"] {
+        let answer = server.call_as(Some(&other.access), tool, open_app());
+        seen.push_str(&result(answer).await.to_string());
+    }
+    assert!(seen.contains("iphone_tap"));
+    assert!(!seen.contains("0.123") && !seen.contains("0.456"), "{seen}");
 }
 
 #[tokio::test]
@@ -1650,6 +1699,7 @@ async fn others_may_look_but_not_act_between_a_capture_and_its_input() {
     let capture = server.look().await;
     other("iphone_screenshot", json!({})).await;
     assert_eq!(tap(capture, false).await, "sent");
+    assert_eq!(tap(capture, false).await, "not_sent");
 
     // Neither an app they opened nor a tap without a picture goes unnoticed.
     let capture = server.look().await;
@@ -1707,21 +1757,6 @@ async fn says_when_a_finger_may_still_be_down() {
     assert!(why.contains("did not confirm"), "{why}");
     let entries = journal::read(&server.store, 1).unwrap();
     assert_eq!(entries[0].result, "unknown (may still be pressed)");
-}
-
-#[tokio::test]
-async fn taking_the_permission_back_stops_a_running_input() {
-    let server = start(Fake::with(Trouble::Silence)).await;
-    server.phone.show(Front::Hidden);
-    server.store.update(|s| s.trust_captures = true).unwrap();
-    let open = json!({ "app": APP, "capture": server.look().await });
-    let (open, ()) = tokio::join!(result(server.call("iphone_open_app", open)), async {
-        in_use(&server.phone).await;
-        server.store.update(|s| s.trust_captures = false).unwrap();
-    });
-    assert_eq!(open["structuredContent"]["outcome"], "unknown");
-    let why = open["structuredContent"]["detail"].as_str().unwrap();
-    assert!(why.contains("blocked"), "{why}");
 }
 
 #[tokio::test]
