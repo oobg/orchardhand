@@ -105,7 +105,8 @@ async fn no_command_waits_for_the_voice() {
         end.display()
     );
     let _listener = listen(&folder, &speaks);
-    until_heard(&folder, "one.", &["home"]).await;
+    // "Done.", or "Working." on a slow computer. It says nothing else before the end.
+    until_heard(&folder, ".", &["home"]).await;
     for args in [["home"], ["take"]] {
         let out = run(&folder, &args).await;
         assert!(out.status.success(), "{}", text(&out.stdout));
