@@ -19,7 +19,7 @@ With VoiceOver: [Set up without looking at the screen](start/without-looking.md)
 3. [Send several steps at once](guides/batches.md)
 4. [Use a runner](guides/runner.md) to read the screen as text
 5. [Connect through a local proxy](guides/proxy.md), when Tailscale runs without root
-6. [Accessibility check](check.md) of one screen, not a command yet
+6. [Accessibility check](check.md) of one screen
 7. [Network activity](network.md) of a Safari tab, for listening
 8. [Login and access control](access.md): connect an AI agent to the MCP server, take control back, also [from the
    iPhone](access.md#from-the-iphone), and protect apps

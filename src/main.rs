@@ -741,7 +741,10 @@ mod tests {
                 more.command
             );
             for field in more.fields.iter().filter(|_| {
-                !["devices", "events", "history", "runs", "status", "wait"].contains(&more.command)
+                ![
+                    "check", "devices", "events", "history", "runs", "status", "wait",
+                ]
+                .contains(&more.command)
                     && !more.command.starts_with("net")
             }) {
                 assert!(
