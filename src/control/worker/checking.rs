@@ -8,8 +8,8 @@ use crate::control::tree::{Focus, FocusedField};
 const APPEARS: Duration = Duration::from_secs(3);
 /// Once it stays the same for this long, nothing more comes.
 const SETTLES: Duration = Duration::from_millis(400);
-/// The most readings in a row that may fail.
-const FAILURES: usize = 2;
+/// How often to read again before the first key when the phone gives an empty screen.
+const EMPTY: usize = 5;
 /// The most keys after the first change of the keyboard, before a look whether it
 /// did change.
 const FIRST_LETTERS: usize = 6;
@@ -67,7 +67,16 @@ impl<C: Connect> Worker<C> {
         self.may_show()?;
         let reading = self.start_reading()?;
         let known = self.arm_keys(expect).await?;
-        match self.wait_for_tree(reading).await?.map(RawTree::focus) {
+        let mut tree = self.wait_for_tree(reading).await?;
+        for _ in 0..EMPTY {
+            if !tree.as_ref().is_some_and(|tree| tree.elements.is_empty()) {
+                break;
+            }
+            self.hold(NOTICE).await?;
+            let reading = self.start_reading()?;
+            tree = self.wait_for_tree(reading).await?;
+        }
+        match tree.map(RawTree::focus) {
             Some(Focus::Field(field)) => Ok((known, Some(field.before_typing()))),
             Some(Focus::Password) => {
                 self.release().await;
@@ -230,7 +239,6 @@ impl<C: Connect> Worker<C> {
     ) -> Result<Option<String>, Reason> {
         let until = Instant::now() + APPEARS;
         let mut same: Option<(String, Instant)> = None;
-        let mut failures = 0;
         loop {
             let started = Instant::now();
             let reading = self.start_reading()?;
@@ -240,7 +248,6 @@ impl<C: Connect> Worker<C> {
                     return Err(Reason::FieldChanged);
                 }
                 Some(Focus::Field(now)) => {
-                    failures = 0;
                     if is_done(&now.value) {
                         return Ok(Some(now.value));
                     }
@@ -253,9 +260,10 @@ impl<C: Connect> Worker<C> {
                         return Ok(Some(value));
                     }
                 }
-                Some(Focus::Unclear) | None => failures += 1,
+                // Right after some keys, the phone may give an empty screen for a moment.
+                Some(Focus::Unclear) | None => same = None,
             }
-            if failures >= FAILURES || Instant::now() >= until {
+            if Instant::now() >= until {
                 return Ok(None);
             }
             self.hold(NOTICE).await?;
