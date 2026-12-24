@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ohand:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+      - run: cargo build --locked --release
+      - run: ./target/release/ohand --help
+        shell: bash
+
+  # Shows that users do not need a Mac to build the runner. The result is
+  # unsigned and does not install until its owner signs it.
+  runner:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - run: scripts/install-runner-macos.sh build-unsigned
+        env:
+          OHAND_WORK_DIR: ${{ runner.temp }}/ohand
+      - name: Package as an unsigned IPA
+        run: |
+          mkdir Payload
+          cp -R "$RUNNER_TEMP/ohand/derived/Build/Products/Debug-iphoneos/WebDriverAgentRunner-Runner.app" Payload/
+          cp "$RUNNER_TEMP/ohand/WebDriverAgent/LICENSE" Payload/WebDriverAgentRunner-Runner.app/WebDriverAgent-LICENSE
+          zip -qr runner-unsigned.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: runner-unsigned
+          path: runner-unsigned.ipa
