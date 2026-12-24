@@ -6,9 +6,15 @@
 //! So nothing has to be decoded. This says that something changed, never what.
 //!
 //! While the screen is shared, an iPhone with a notch shows a pill in its status
-//! bar that pulses all the time. Its frames were between 950 and 1750 bytes, and the
-//! first ones after a tap at least 3600. So small frames count as still too, and a
-//! change has to stand out from the largest of them.
+//! bar that pulses all the time, so its frames never have the same size. How large
+//! they are depends on the screen: 950 to 1750 bytes in Calculator and 2450 to 2950
+//! on the Home Screen. So the pulse is learned from the screen at rest, and a change
+//! has to stand out from it. The first frames after a tap had 3600 bytes and more,
+//! and a change between two dark apps had some of 22000 and more.
+//!
+//! A change that is smaller than the pulse goes unnoticed. The other way round, only
+//! this stream can notice an app that came and went between two answers about the
+//! app in front.
 
 use std::collections::VecDeque;
 
@@ -23,14 +29,18 @@ const VIDEO: u8 = 100;
 const STILL_FRAMES: u32 = 5;
 /// Sizes this close are the same. Seen on a still screen: 646 to 657 bytes.
 const SAME: usize = 16;
-/// A frame up to this size shows no more than the pulsing pill.
-const SMALL: usize = 2000;
-/// This many small frames in a row are a still screen too. The first time it takes
-/// longer, because the frames are also small while the pill fades in.
-const SMALL_FRAMES: u32 = 8;
-const SMALL_FRAMES_FIRST: u32 = 30;
-/// One pulse took about 41 frames.
+/// When this many frames in a row are smaller, that is what is normal from now on.
+const LOWER_FRAMES: u32 = 8;
+/// One pulse of the pill took about 41 frames.
 const PULSE: usize = 45;
+/// The frames of one pulse are not all closer together than this.
+const PULSE_SPREAD: usize = 150;
+/// The largest frame that may belong to a pulse.
+const PULSE_LARGEST: usize = 4000;
+/// Once the pulse is known, this many frames in a row that do not stand out from it
+/// are a still screen. With 15, a slow part in
+/// the middle of a change of app counted as still.
+const PULSE_FRAMES: u32 = 20;
 
 #[derive(Default)]
 pub struct Motion {
@@ -38,9 +48,15 @@ pub struct Motion {
     /// The size of the last frame, and how many before it had the same.
     size: usize,
     same: u32,
-    /// The last small frames, and how many of them came in a row.
-    small: VecDeque<usize>,
-    small_in_a_row: u32,
+    /// The last frames that were smaller than that, and the largest of them.
+    lower: (u32, usize),
+    /// The last frames, and how many of them came after the last that rested.
+    last: VecDeque<usize>,
+    restless: usize,
+    /// The largest frame of a pulse, where a still screen has one.
+    pulse: Option<usize>,
+    /// This many frames in a row fit the pulse.
+    fitting: u32,
     scene: Scene,
 }
 
@@ -80,16 +96,22 @@ impl Motion {
         frame.bytes += packet.payload.len();
         frame.is_key |= matches!(kind, 16..=23 | 32..=34);
         // It counts as soon as enough of it is there.
-        let usual = self.small.iter().copied().fold(self.size, usize::max);
-        if self.scene.is_still && !frame.is_key && frame.bytes > usual + usual / 2 + SAME {
+        let (bytes, is_key) = (frame.bytes, frame.is_key);
+        if self.scene.is_still && !is_key && self.stands_out(bytes) {
             self.scene = Scene {
                 is_still: false,
                 changed: Some(now),
             };
             self.same = 0;
-            self.small_in_a_row = 0;
+            self.lower = (0, 0);
+            self.fitting = 0;
         }
         (self.scene != before).then_some(self.scene)
+    }
+
+    fn stands_out(&self, bytes: usize) -> bool {
+        let usual = self.pulse.unwrap_or_default().max(self.size);
+        bytes > usual + usual / 2 + SAME
     }
 
     fn finish(&mut self, bytes: usize) {
@@ -98,28 +120,58 @@ impl Motion {
         } else {
             self.same = 0;
         }
-        if bytes <= SMALL {
-            self.small_in_a_row += 1;
-            self.small.push_back(bytes);
-            if self.small.len() > PULSE {
-                self.small.pop_front();
-            }
+        let rests = self.same >= STILL_FRAMES;
+        let is_new = self.learn_pulse(bytes, rests);
+        // A pulse that was learned on another screen may be too large. A new one
+        // follows as soon as this screen rests.
+        if self
+            .pulse
+            .is_some_and(|pulse| bytes <= (pulse + pulse / 2).min(PULSE_LARGEST))
+        {
+            self.fitting += 1;
         } else {
-            self.small_in_a_row = 0;
+            self.fitting = 0;
         }
-        let enough = if self.scene.changed.is_none() {
-            SMALL_FRAMES_FIRST
+        if rests || is_new || self.fitting >= PULSE_FRAMES {
+            self.scene.is_still = true;
+        }
+        self.lower = if bytes + SAME < self.size {
+            (self.lower.0 + 1, self.lower.1.max(bytes))
         } else {
-            SMALL_FRAMES
+            (0, 0)
         };
         // A frame that is a little larger now and then changes nothing. What is
         // normal stays as it was until there is something new to compare with.
-        if self.same >= STILL_FRAMES || self.small_in_a_row >= enough {
-            self.scene.is_still = true;
-        }
         if !self.scene.is_still || self.same > 0 {
             self.size = bytes;
+        } else if self.lower.0 >= LOWER_FRAMES {
+            self.size = self.lower.1;
+            self.lower = (0, 0);
         }
+    }
+
+    /// Whether this frame completes the first pulse. A screen that also rests in
+    /// between has none.
+    fn learn_pulse(&mut self, bytes: usize, rests: bool) -> bool {
+        self.restless = if rests { 0 } else { self.restless + 1 };
+        self.last.push_back(bytes);
+        if self.last.len() > PULSE {
+            self.last.pop_front();
+        }
+        let smallest = self.last.iter().copied().min().unwrap_or_default();
+        let largest = self.last.iter().copied().max().unwrap_or_default();
+        if self.last.len() < PULSE || largest > PULSE_LARGEST || largest > smallest * 5 / 2 {
+            return false;
+        }
+        if largest - smallest <= PULSE_SPREAD {
+            self.pulse = None;
+            return false;
+        }
+        let is_known = self.pulse.is_some();
+        if is_known || self.restless >= PULSE {
+            self.pulse = Some(largest);
+        }
+        !is_known && self.pulse.is_some()
     }
 }
 
@@ -213,6 +265,18 @@ mod tests {
         1570, 1986, 1385, 1810, 1333, 1365, 1179, 1679, 1201, 1547,
     ];
 
+    /// The Home Screen at rest with the pill.
+    const PILL_HOME: [usize; 28] = [
+        2871, 2876, 2864, 2865, 2848, 2906, 2591, 2812, 2804, 2823, 2675, 2701, 2600, 2508, 2614,
+        2489, 2544, 2608, 2652, 2718, 2772, 2774, 2835, 2846, 2838, 2921, 2880, 2904,
+    ];
+    /// Calculator with the pill gives way to Clock, which is as dark.
+    const PILL_OPEN: [usize; 40] = [
+        1034, 1251, 1028, 65117, 43144, 26339, 12087, 3168, 2360, 2574, 2100, 2384, 1795, 1857,
+        2723, 2822, 3389, 3414, 3449, 3467, 3764, 3877, 4089, 4278, 4567, 4744, 5222, 5696, 5931,
+        7572, 8143, 8550, 9092, 11131, 12211, 10094, 10091, 10843, 10537, 11414,
+    ];
+
     #[test]
     fn a_pulsing_pill_is_a_still_screen_and_a_tap_stands_out() {
         let mut motion = Motion::default();
@@ -221,8 +285,62 @@ mod tests {
             for _ in 0..5 {
                 assert_eq!(count(&mut motion, &PILL), (0, true));
             }
-            assert_eq!(count(&mut motion, &PILL_TAP), (1, true));
+            assert_eq!(count(&mut motion, &PILL_TAP), (1, false));
         }
+    }
+
+    #[test]
+    fn the_pulse_is_learned_again_on_another_screen() {
+        let mut motion = Motion::default();
+        for _ in 0..3 {
+            count(&mut motion, &PILL);
+            assert_eq!(count(&mut motion, &PILL), (0, true));
+            assert_eq!(count(&mut motion, &PILL_OPEN).0, 1);
+            count(&mut motion, &PILL_HOME);
+            count(&mut motion, &PILL_HOME);
+            assert_eq!(count(&mut motion, &PILL_HOME), (0, true));
+            assert_eq!(count(&mut motion, &PILL_OPEN).0, 1);
+        }
+    }
+
+    #[test]
+    fn without_a_pulse_small_frames_alone_are_no_still_screen() {
+        // It fades slowly, and rested before.
+        let fade: Vec<usize> = (0..40).map(|i| 1900 - 30 * i).collect();
+        let mut motion = Motion::default();
+        for _ in 0..3 {
+            count(&mut motion, &STILL);
+            assert_eq!(count(&mut motion, &TAP), (1, false));
+            assert_eq!(count(&mut motion, &fade), (0, false));
+            assert_eq!(motion.pulse, None);
+            // Right after that, a small change stands out as well as ever.
+            assert_eq!(count(&mut motion, &STILL), (0, true));
+            assert_eq!(count(&mut motion, &[1100]), (1, false));
+        }
+    }
+
+    #[test]
+    fn a_pulse_that_ended_is_forgotten() {
+        let mut motion = Motion::default();
+        count(&mut motion, &PILL);
+        assert!(motion.pulse.is_some());
+        for _ in 0..6 {
+            count(&mut motion, &STILL);
+        }
+        assert_eq!(motion.pulse, None);
+        assert_eq!(count(&mut motion, &[1100]), (1, false));
+    }
+
+    #[test]
+    fn a_screen_that_calms_down_after_large_frames_shows_smaller_changes_again() {
+        let mut motion = Motion::default();
+        assert_eq!(count(&mut motion, &[50_000; 7]), (0, true));
+        // One smaller frame says nothing yet.
+        assert_eq!(count(&mut motion, &[650, 50_000]), (0, true));
+        for _ in 0..18 {
+            assert_eq!(count(&mut motion, &STILL), (0, true));
+        }
+        assert_eq!(count(&mut motion, &[1100]), (1, false));
     }
 
     #[test]
