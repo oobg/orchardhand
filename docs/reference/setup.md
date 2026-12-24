@@ -13,9 +13,11 @@ It goes through these steps:
 
 1. Tailscale is on, on this computer.
 2. Your iPhone is in Tailscale and online.
-3. The iPhone is paired. If not, you type 6 digits on the iPhone. Both have to be on the same Wi-Fi for this.
-4. The iPhone that was paired is found in Tailscale and saved, as with `ohand use`. If you have several iPhones or iPads,
-   it takes the one that proves to be the paired one. The same check finds a saved iPhone that came back with a new address.
+3. The iPhone is paired. If not, you choose **Pair with orchardhand** on the iPhone, type its passcode there, and then the
+   6 digits from the computer. Both have to be on the same Wi-Fi for this.
+4. The iPhone that was paired is found in Tailscale and saved, as with `ohand use`. If several of your iPhones or iPads
+   are online, setup shows their names and asks which one it is, and does not connect to the others. The one you choose has
+   to prove that it is the paired one. Without a terminal, setup ends there. The same check finds a saved iPhone that came back with a new address.
 5. Developer Mode is on and Apple's developer image is there.
 6. It looks at the screen once. The picture is not kept.
 
@@ -27,9 +29,16 @@ While it waits, it reads the state of Tailscale on this computer every 2 seconds
 asks the iPhone itself, for example if it is still locked, after 5 seconds and then less and less often, up to every 40
 seconds.
 
-For the pairing it waits until you stop it. The digits work for up to 5 minutes. After wrong or old digits, choose
-`orchardhand` on the iPhone again and new ones appear. If no iPhone comes, it says what can be the reason. After 3 minutes
+For the pairing it waits until you stop it. **Type the passcode of the iPhone only on the iPhone.** `ohand` never asks for
+it. There are 5 minutes for the passcode, and then 5 minutes for the digits. After wrong or old digits, choose **Pair with
+orchardhand** on the iPhone again and new ones appear. If no iPhone comes, setup says what can be the reason. After 3 minutes
 it also looks for an iPhone on the cable and asks it to show Developer Mode, as `ohand pair --show-developer-mode` does.
+
+- After three wrong tries it waits 30 seconds, then 1 minute, 2, 4 and 8. After that it goes on only when you press Return.
+- If a pairing stops again and again before anybody types digits, it no longer says every new number. Press Return to hear
+  the present one.
+- **If it says "Paired" and you typed no digits**, press Control-C and run `ohand setup --pair-again`. Somebody else on the
+  Wi-Fi may have typed them. They cannot control your iPhone with that.
 
 Without a terminal it does not wait. It ends with exit code 1, and you run it again afterwards. Only for the pairing it
 waits up to 5 minutes.
@@ -48,6 +57,9 @@ iPhone was found, the next run uses that file, so you type the code only once.
 If the iPhone proves to be the paired one and then refuses the pairing, setup says so and makes a new one by itself, once.
 It never does that because another device answered, or for an iPhone that is saved with a proxy.
 
+If the iPhone of the newest pairing is not in Tailscale, the next run goes on with the saved iPhone from before, once that
+one has proved itself. It keeps the newest pairing and looks for its iPhone first every time.
+
 `ohand setup --pair-again` makes a new pairing in a new file, for example after the iPhone was erased. The old file stays.
 If the file with the saved iPhone is damaged, this repairs it. `ohand` then cannot tell if you had set up a proxy, says so,
 and connects without one. If that ends before the iPhone was found, the next run asks first. Without a terminal it stops
@@ -64,5 +76,6 @@ It needs no administrator rights, changes no settings, and starts nothing with t
 - It pairs over Wi-Fi only. For the cable, use `ohand pair --cable`.
 
 **How it was tested:** only with a pretend iPhone, a pretend pairing and a stand-in for the `tailscale` command. Not yet
-with a real iPhone or a screen reader. The menu names were read on one iPhone in Korean (iOS 27.2.1). Where `orchardhand`
-appears in its list was not checked.
+to the end with a real iPhone, or with a screen reader. The way to the passcode was followed on one iPhone in Korean (iOS
+27.2.1). What follows the passcode was not seen, and neither were the English names
+of the two lists and of the button to confirm.
