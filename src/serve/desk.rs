@@ -172,6 +172,7 @@ impl Order {
                 } else {
                     Outcome::NotSent
                 },
+                is_partial: false,
                 detail: Some(why.into()),
                 found: None,
                 view: None,
@@ -228,7 +229,7 @@ impl Answer {
         match self {
             Self::Status(_) | Self::View(_) | Self::Text { .. } => true,
             Self::Failed(_) => false,
-            Self::Acted(acted) => acted.outcome == Outcome::Sent,
+            Self::Acted(acted) => acted.outcome == Outcome::Sent && !acted.is_partial,
             Self::Batch(batch) => batch.stopped.is_none(),
         }
     }
@@ -285,6 +286,8 @@ pub struct View {
 #[derive(Debug, PartialEq)]
 pub struct Acted {
     pub outcome: Outcome,
+    /// It was sent, but not all of it is there.
+    pub is_partial: bool,
     pub detail: Option<String>,
     /// What the screen has instead of the one thing to tap. Only for the agent.
     pub found: Option<String>,
@@ -849,6 +852,8 @@ struct Run<'a> {
     stopping: &'a Cell<bool>,
     /// A finger or key may still be down.
     held: &'a Cell<bool>,
+    /// What typing may have left behind, in words.
+    left_behind: &'a RefCell<Vec<&'static str>>,
     /// The apps that this is about. The owner can protect one at any time.
     apps: &'a RefCell<Vec<String>>,
     /// The protected apps when a batch began, which could lead to any app.
@@ -1067,6 +1072,7 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
             input: *input,
         }));
         let (given, held) = (Cell::new(false), Cell::new(false));
+        let left_behind = RefCell::default();
         let marked = Cell::new(false);
         let (ended, stopping) = (Cell::new(None), Cell::new(false));
         let apps = RefCell::new(Vec::new());
@@ -1081,6 +1087,7 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
             ended: &ended,
             stopping: &stopping,
             held: &held,
+            left_behind: &left_behind,
             apps: &apps,
             keep_out: &keep_out,
             progress: &progress,
@@ -1154,6 +1161,9 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
                     if !released {
                         held.set(true);
                         why = format!("{why}. {HELD}");
+                    }
+                    for left in left_behind.take() {
+                        why = format!("{why}. {left}");
                     }
                 }
                 let mut answer = match order {
@@ -1726,6 +1736,7 @@ impl Hands<'_> {
             }
         };
         run.ended.set(Some(report.outcome));
+        run.left_behind.replace(report.left_behind().collect());
         if run.stopping.get() {
             return Err("it was stopped".into());
         }
@@ -1810,9 +1821,15 @@ impl Hands<'_> {
 
     /// What the agent learns about an input, with a picture where possible.
     async fn outcome(&mut self, run: &Run<'_>, report: Report) -> Acted {
+        let why = report.reason.as_ref().map(|r| self.explain(r));
+        let detail: Vec<_> = why
+            .into_iter()
+            .chain(report.left_behind().map(Into::into))
+            .collect();
         let mut acted = Acted {
             outcome: report.outcome,
-            detail: report.reason.as_ref().map(|r| self.explain(r)),
+            is_partial: report.is_partial(),
+            detail: (!detail.is_empty()).then(|| detail.join(". ")),
             found: None,
             view: None,
             taken_over: false,
@@ -1978,6 +1995,7 @@ fn result_name(answer: &Answer) -> String {
         Answer::Status(_) | Answer::View(_) | Answer::Text { .. } => "ok",
         Answer::Failed(_) => "failed",
         Answer::Acted(acted) => match acted.outcome {
+            Outcome::Sent if acted.is_partial => "sent in part",
             Outcome::Sent => "sent",
             Outcome::NotSent => "not_sent",
             Outcome::Unknown => "unknown",
@@ -2171,6 +2189,7 @@ mod tests {
         };
         let mut acted = Answer::Acted(Acted {
             outcome: Outcome::Sent,
+            is_partial: false,
             detail: Some("Before".into()),
             found: None,
             view: view(),

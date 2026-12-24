@@ -165,7 +165,7 @@ codes! {
         "The keys went out, but nobody checked what the field holds now."
         "Look at a picture before you send or save the text.";
     OtherText "other_text"
-        "The keys went out, but the field holds something else than the text. The app may have changed it."
+        "Letters went out, but the field holds something else than the text. The app or a person may have changed it."
         "Look at a picture and correct the text. Do not type all of it again.";
     SpacesMissing "spaces_missing"
         "The text is in the field, but without some of its spaces."

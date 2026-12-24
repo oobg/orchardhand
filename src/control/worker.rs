@@ -268,6 +268,7 @@ pub(super) struct Worker<C: Connect> {
     letters_follow: bool,
     /// A key that changes the keyboard went down, and nobody has seen what it did.
     keyboard_left: bool,
+    text_deleted: bool,
     /// The owner had the iPhone since the last request.
     handed_over: bool,
     /// When the connection stopped answering.
@@ -385,6 +386,7 @@ impl<C: Connect> Worker<C> {
             keys_until: None,
             letters_follow: false,
             keyboard_left: false,
+            text_deleted: false,
             handed_over: false,
             quiet_since: None,
             readings: 0,
@@ -930,6 +932,7 @@ impl<C: Connect> Worker<C> {
         }
         report.letters_follow = std::mem::take(&mut self.letters_follow);
         report.keyboard_left = std::mem::take(&mut self.keyboard_left);
+        report.text_deleted = std::mem::take(&mut self.text_deleted);
         if report.outcome == Outcome::Unknown {
             self.distrust();
         }
@@ -2738,7 +2741,8 @@ impl<C: Connect> Worker<C> {
             } else {
                 self.press_text(&expect, &planned.strokes, known).await?;
             }
-            self.keyboard_left = false;
+            // When something else is there, a change of the keyboard may have got lost.
+            self.keyboard_left &= seen.as_ref().is_some_and(Verdict::is_other);
             // Without a reading, there is nothing to compare anyway.
             let after = if vouched && !request.submit {
                 after
@@ -2759,10 +2763,10 @@ impl<C: Connect> Worker<C> {
             Verdict::Exact => None,
             // Here the caller gets to see what the field holds.
             Verdict::Different | Verdict::Restyled if !vouched => None,
-            Verdict::Different => Some(Reason::OtherText),
+            other if vouched && other.is_other() => Some(Reason::OtherText),
             Verdict::Restyled => Some(Reason::Restyled),
             Verdict::MissingSpaces(_) => Some(Reason::SpacesMissing),
-            Verdict::Unchanged | Verdict::Empty | Verdict::NotCompared => {
+            Verdict::Different | Verdict::Unchanged | Verdict::Empty | Verdict::NotCompared => {
                 Some(Reason::NotConfirmed)
             }
         };

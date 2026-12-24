@@ -1168,18 +1168,15 @@ impl Session {
     ) -> Answer {
         let why = stopped.or_else(|| report.reason.as_ref().map(Why::from));
         let why = why.map(|mut why| {
-            if report.letters_follow {
-                why.message += ". Letters that were already sent may still appear for a moment";
-            }
-            if report.keyboard_left {
-                why.message += ". The other keyboard may be up now, or the capitals may be locked";
+            for left in report.left_behind() {
+                why.message += ". ";
+                why.message += left;
             }
             why
         });
-        let ending = match (report.outcome, &report.reason) {
-            // All keys went out, but not all of the text is there.
-            (Outcome::Sent, Some(Reason::OtherText | Reason::SpacesMissing)) => Ending::Partial,
-            (outcome, _) => outcome.into(),
+        let ending = match report.is_partial() {
+            true => Ending::Partial,
+            false => report.outcome.into(),
         };
         let mut answer = Answer::new(ending, why);
         answer.input = report.input;

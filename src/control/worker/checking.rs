@@ -1,7 +1,7 @@
 //! Typing that is checked: the field is read before the first key and after the last
 //! one. What it holds is only compared here and never leaves the control module.
 
-use super::{keys::Progress, typing::check_length, *};
+use super::{typing::check_length, *};
 use crate::control::tree::{Focus, FocusedField};
 
 /// The most to wait until the field shows the text.
@@ -13,8 +13,6 @@ const FAILURES: usize = 2;
 /// The most keys after the first change of the keyboard, before a look whether it
 /// did change.
 const FIRST_LETTERS: usize = 6;
-/// Backspace may take away a letter of a syllable or all of it, so it goes in rounds.
-const ROUNDS: usize = 4;
 
 /// The keys for a text and the keyboard they start on.
 #[derive(Clone)]
@@ -79,9 +77,8 @@ impl<C: Connect> Worker<C> {
         }
     }
 
-    /// Type and see that the field shows it. When a change of the keyboard got lost,
-    /// everything after it is typed again, once. Gives how the field compares and the
-    /// keyboard that is up at the end.
+    /// Type and see that the field shows it. Gives how the field compares and the
+    /// keyboard that is up at the end. A field that holds something else stays as it is.
     pub(super) async fn type_checked(
         &mut self,
         expect: &Expect,
@@ -92,16 +89,16 @@ impl<C: Connect> Worker<C> {
     ) -> Result<(Verdict, Option<Layout>), Reason> {
         let text = keys::compose(text);
         let mut rest = planned.strokes.clone();
-        let first = planned.first_letters();
-        let mut whole = planned;
+        let mut end = planned.end;
         let mut known = Some(known);
         if self.caps_switches.is_none()
-            && let Some((first, until)) = first
+            && let Some((first, until)) = planned.first_letters()
         {
-            let start = whole.starts_on();
-            let begun = &whole.strokes[..until];
+            let start = planned.starts_on();
+            let begun = &planned.strokes[..until];
             self.press_all(expect, begun, known.take()).await?;
-            let Some(value) = self.wait_for_text(field, begun, start).await? else {
+            let so_far = keys::play(begun, start);
+            let Some(value) = self.wait_for_text(field, &so_far).await? else {
                 return Err(Reason::NotConfirmed);
             };
             match keys::did_switch(&field.value, &value, begun, first, start) {
@@ -109,49 +106,34 @@ impl<C: Connect> Worker<C> {
                     self.caps_switches = Some(true);
                     rest.drain(..until);
                 }
-                Some(keys::Switched::No { wrong }) => {
-                    let kept = self.take_back(expect, field, &text, &value, wrong).await?;
+                Some(keys::Switched::No(steps)) => {
+                    let is_letter = |s: &&Stroke| **s != Stroke::SHIFT;
+                    let sent = begun[first + 1..].iter().filter(is_letter).count();
+                    if !self.take_back(expect, field, &steps, sent).await? {
+                        return Ok((Verdict::Different, None));
+                    }
                     // If that press locked the capitals, this one unlocks them. If it
                     // got lost, this one changes the keyboard.
                     self.press_all(expect, &[Stroke::SWITCH], None).await?;
                     let up = self.see_keyboard(expect, field).await?;
                     self.caps_switches = Some(up != start);
-                    rest = Planned::new(&text[kept..], Some(up))?.strokes;
-                    whole = Planned::new(&text, Some(up))?;
+                    let right = keys::play(&begun[..first], start);
+                    let missing = text.strip_prefix(&*right).ok_or(Reason::NotConfirmed)?;
+                    let again = Planned::new(missing, Some(up))?;
+                    (rest, end) = (again.strokes, again.end);
                 }
-                None => return Err(Reason::OtherText),
+                None => return Ok((Verdict::Different, None)),
             }
         }
         if !rest.is_empty() {
             self.press_text(expect, &rest, known.take()).await?;
         }
-        let mut end = whole.end;
-        let mut may_repair = true;
-        loop {
-            let start = whole.starts_on();
-            let seen = self.wait_for_text(field, &whole.strokes, start).await?;
-            let Some(value) = seen else {
-                return Ok((Verdict::NotCompared, end));
-            };
-            let verdict = match keys::progress(&field.value, &value, &whole.strokes, start) {
-                Progress::Done => Verdict::Exact,
-                Progress::Restyled => Verdict::Restyled,
-                Progress::Slipped { wrong } => {
-                    if std::mem::take(&mut may_repair) {
-                        let kept = self.take_back(expect, field, &text, &value, wrong).await?;
-                        let up = self.see_keyboard(expect, field).await?;
-                        let again = Planned::new(&text[kept..], Some(up))?;
-                        self.press_text(expect, &again.strokes, None).await?;
-                        end = again.end;
-                        continue;
-                    }
-                    end = None;
-                    Verdict::Different
-                }
-                Progress::Other(verdict) => verdict,
-            };
-            return Ok((verdict, end));
-        }
+        let Some(value) = self.wait_for_text(field, &text).await? else {
+            return Ok((Verdict::NotCompared, end));
+        };
+        let verdict = keys::judge(Some(&field.value), Some(&value), &text);
+        let end = end.filter(|_| !verdict.is_other());
+        Ok((verdict, end))
     }
 
     /// Changes the keyboard in the way that works on this iPhone.
@@ -187,47 +169,61 @@ impl<C: Connect> Worker<C> {
         }
     }
 
-    /// Delete the last characters, which are wrong. Gives how much of the text is
-    /// there then, in bytes, and fails when anything else is.
+    /// Delete the letters after the first change of the keyboard, at most as many as
+    /// were sent. `steps` are the texts from what is there now to what is right. Stops
+    /// and gives `false` when the field holds anything else.
     async fn take_back(
         &mut self,
         expect: &Expect,
         field: &FocusedField,
-        text: &str,
-        value: &str,
-        wrong: usize,
-    ) -> Result<usize, Reason> {
-        let count = |value: &str| keys::compose(value).chars().count();
-        // Never more than what is ours.
-        let right = count(value).saturating_sub(wrong);
-        let mut left = wrong;
-        for _ in 0..ROUNDS {
-            self.press_all(expect, &vec![Stroke::BACKSPACE; left], None)
-                .await?;
-            let Some(value) = self.wait_until(field, |_| false).await? else {
-                break;
-            };
-            if let Some(kept) = keys::holds(&field.value, &value, text) {
-                return Ok(kept);
-            }
-            left = count(&value).saturating_sub(right);
+        steps: &[String],
+        sent: usize,
+    ) -> Result<bool, Reason> {
+        let [wrong, .., right] = steps else {
+            return Ok(true);
+        };
+        let holds = |value: &str, text: &str| keys::holds(&field.value, value, text);
+        let mut now = wrong;
+        let mut left = sent;
+        // The first one shows whether the cursor is behind our letters.
+        let mut count = 1;
+        while now != right {
             if left == 0 {
-                break;
+                return Ok(false);
             }
+            count = count.min(left);
+            left -= count;
+            self.text_deleted = true;
+            let presses = vec![Stroke::BACKSPACE; count];
+            self.press_all(expect, &presses, None).await?;
+            let is_done = |value: &str| match now == wrong {
+                true => steps.iter().any(|step| step != wrong && holds(value, step)),
+                false => holds(value, right),
+            };
+            let Some(value) = self.wait_until(field, is_done).await? else {
+                return Err(Reason::NotConfirmed);
+            };
+            let Some(step) = steps.iter().rfind(|step| holds(&value, step)) else {
+                return Ok(false);
+            };
+            if step == now {
+                return Ok(false);
+            }
+            now = step;
+            // One Backspace takes away a letter of a syllable or all of it.
+            let over = now.chars().count().saturating_sub(right.chars().count());
+            count = over.max(1);
         }
-        Err(Reason::OtherText)
+        self.text_deleted = false;
+        Ok(true)
     }
 
     async fn wait_for_text(
         &mut self,
         field: &FocusedField,
-        strokes: &[Stroke],
-        start: Layout,
+        text: &str,
     ) -> Result<Option<String>, Reason> {
-        let is_done = |value: &str| {
-            let progress = keys::progress(&field.value, value, strokes, start);
-            progress == Progress::Done
-        };
+        let is_done = |value: &str| keys::holds(&field.value, value, text);
         self.wait_until(field, is_done).await
     }
 

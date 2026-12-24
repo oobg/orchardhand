@@ -89,8 +89,8 @@ seconds. While the emoji keyboard is open, `type` sends nothing and ends with `s
 
 `type` changes the keyboard with Caps Lock. That can be turned off in the iPhone's settings, and then Caps Lock locks the
 capitals. So with the first change after `ohand` connects, `type` looks at the letters that come after it. If they
-are wrong, it deletes them, presses Caps Lock again so that the capitals are not locked, and uses Control-Space from then
-on. Each of those changes adds about 3 seconds. If the field cannot be read, `type` presses Caps Lock before the text and
+came out on the wrong keyboard, it deletes them and presses Caps Lock again. Where Caps Lock locks the capitals, it uses
+Control-Space from then on, and each of those changes adds about 3 seconds. If the field cannot be read, `type` presses Caps Lock before the text and
 looks at the keyboard on the screen, which takes about 7 seconds. This was tested with one Korean and one English keyboard.
 With a third language, the wrong keyboard may come up, and the check at the end then says that the text is wrong.
 
@@ -101,10 +101,11 @@ At the end `type` reads the field and compares it with the text. What the field 
 | `sent`, no reason | The field holds the text |
 | `sent`, `restyled` | The iPhone or the app changed quotes, dots, dashes or capitals, such as `WiFi` for `wifi` |
 | `sent`, `not_confirmed` | The field could not be read. Look at a picture |
-| `partial`, `other_text` or `spaces_missing` | The field holds something else. Look at a picture and correct it |
+| `partial`, `other_text` or `spaces_missing` | The field holds something else, and `type` may have stopped early. Look at a picture and correct it |
 
-If a change of the keyboard got lost, `type` deletes what came after it and types that again, once. It never types
-into a field that hides its text, and it stops if the keyboard goes to another field. If the iPhone cannot be read and the
+Those first letters are the only thing that `type` deletes, at most 6 of them, and only while everything around them is as
+it was. Otherwise it stops and leaves the field as it is. If it has to stop while it deletes, the message says that some of
+the text may be deleted. It never types into a field that hides its text, and it stops if the keyboard goes to another field. If the iPhone cannot be read and the
 second press of Caps Lock gets lost, the capitals may stay locked, and `ohand` cannot see that.
 
 At most 30 keys go out before the iPhone has confirmed again that the right app is in front. If it does not answer, typing
