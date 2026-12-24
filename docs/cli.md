@@ -425,7 +425,7 @@ process. A command that runs then has up to 15 seconds to end, and those that wa
 - `ohand run` keeps its 2 minutes, and agents wait meanwhile. If the waits and the text alone take longer, nothing is sent.
 - `ohand view` shows your commands as `Your command` and writes `Agent` before the name of every agent. In
   `ohand activity` they are called `commands`, and no agent gets that name.
-- `ohand stop` does not end the server, and `ohand net` does not work. A command for another iPhone, or from another version
+- `ohand stop` does not end the server, and `ohand net` does not work. A command for another iPhone, or from another build
   of `ohand`, is refused and says what to do.
 - When the server ends, a running command is stopped, and one that only looks gets its answer first.
 
