@@ -7,8 +7,9 @@
 <p align="center">Give your AI agent a real iPhone. Let it see, tap, and type.</p>
 
 > **Status:** early experiment, tried on one iPhone (iOS 27.2.1) from a Mac. Without a cable, `ohand` can
-> take screenshots, tap and open apps over Tailscale, but **only while the iPhone is on Wi-Fi**. Typing needs
-> someone to allow each paste on the phone. The runner has not been tried on a real iPhone.
+> take screenshots, tap and open apps over Tailscale. Known problems: some taps are lost, `type` needs someone
+> to allow each paste on the phone, and every command makes a new connection, which iOS **refuses on cellular**.
+> Restoring the developer image after a restart, and the runner, have not been tried on a real iPhone.
 > There is no MCP server and no authentication. See [what is and is not verified](docs/feasibility.md) (Korean).
 
 ## Goals
@@ -54,6 +55,7 @@ Windows also needs Apple's Apple Devices app, and Linux needs `usbmuxd`.
 These documents are in Korean.
 
 - [Feasibility](docs/feasibility.md): what was tested, what was only read about, and what is unknown
+- [Device observations](docs/observations.md) and [clean-room rules and sources](docs/clean-room.md)
 - [Access and authentication](docs/security.md)
 - [Developer disk image](docs/without-ddi.md): what works without it, and how it is restored
 - [DroidPod feature comparison](docs/droidpod-parity.md)
@@ -65,4 +67,5 @@ orchard + farmhand: a hand that works the orchard for you.
 ## License
 
 [MIT](LICENSE). It uses [idevice](https://github.com/jkcoxson/idevice) (MIT). The runner is built from
-WebDriverAgent (BSD 3-Clause), which is downloaded at build time. This repository contains only a small patch to it.
+WebDriverAgent (BSD 3-Clause), which is downloaded at build time. This repository contains only a small patch to it
+(see [LICENSES](LICENSES)).

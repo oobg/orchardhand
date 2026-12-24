@@ -35,6 +35,7 @@
 
 - Apple은 iOS 27.3 베타부터 모든 앱이 App Intents로 Siri에 동작을 연결할 수 있게 한다고 [보도됐다](https://www.eyerys.com/articles/news/apple-opens-siri-ai-integration-third-party-apps-expanded-app-intents-ios-27p3). 앱마다 지원을 넣어야 하고, 2차 자료라 Apple 문서로 다시 확인해야 한다.
 - **PC에서 Siri를 부르는 길이 문제다.** Siri 버튼을 누르거나 글로 요청을 넣는 방법은 지금은 좌표 누르기와 같은 서비스라 DDI가 필요하다. iOS 27.3의 App Intents로 orchardhand 앱의 기능을 Siri가 부르게 할 수도 있지만, 방향은 Siri에서 우리 쪽이다. DDI 없이 시작하려면 아이폰 쪽에서 먼저 요청을 가져가야 한다. 예를 들면 단축어가 PC의 주소를 불러 할 일을 받는 방식이다.
+- 실기기에서 PC로 Siri 앱(`com.apple.campo`)을 열어 글로 묻고 답을 받았다. 음성 Siri는 열렸지만 글자를 받지 않았다. 앱 열기, 누르기, 키 입력에 DDI가 필요하므로 **DDI 없이 되는 방법은 아니다.**
 - 잠긴 아이폰에서는 단축어가 막히는 경우가 있다는 [사용자 보고](https://talk.macpowerusers.com/t/shortcut-wont-run-unless-iphone-is-unlocked/34878)가 있다. iOS 27에서는 확인하지 않았다.
 
 그래서 Siri와 단축어는 **화면 조작을 대신하는 것이 아니라 빠른 길**로 두는 것이 맞다. 일정 추가나 메시지처럼 단축어로 되는 일은 단축어로 하고, 나머지는 화면 조작으로 한다. 오너의 "즉시 중단"도 Siri로 단축어를 불러 만들 수 있다.
