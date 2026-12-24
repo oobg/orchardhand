@@ -2223,10 +2223,9 @@ fn serve_from(phone: &Fake, store: &Store) -> Desk {
     Desk::open(move || phone.clone(), access, quick(), folder).unwrap()
 }
 
-#[tokio::test]
-async fn the_app_switcher_that_a_command_left_open_is_not_shown() {
-    use super::desk::Move;
-    let refused = |answer: &Answer| match answer {
+/// Not shown, because the app switcher may be open.
+fn hides_switcher(answer: &Answer) {
+    match answer {
         Answer::Failed(why) => assert!(why.contains("app switcher"), "{why}"),
         Answer::Batch(batch) => {
             assert_eq!((batch.outcome, batch.pictures.len()), (Outcome::NotSent, 0));
@@ -2237,13 +2236,21 @@ async fn the_app_switcher_that_a_command_left_open_is_not_shown() {
             );
         }
         other => panic!("{other:?}"),
-    };
+    }
+}
+
+fn is_view(answer: &Answer) -> bool {
+    matches!(answer, Answer::View(_))
+}
+
+#[tokio::test]
+async fn the_app_switcher_that_a_command_left_open_is_not_shown() {
+    use super::desk::Move;
     let batch = |steps: Vec<Move>| Order::Batch {
         steps,
         capture: None,
         show: true,
     };
-    let is_view = |answer: &Answer| matches!(answer, Answer::View(_));
 
     for leave in [Move::Open("com.example.other".into()), Move::Home] {
         let (phone, store) = (Fake::default(), temporary());
@@ -2254,8 +2261,8 @@ async fn the_app_switcher_that_a_command_left_open_is_not_shown() {
         };
         let desk = after_recents(&phone, &store).await;
         let sent = phone.actions().len();
-        refused(&desk.submit(me(), Order::Screenshot).await);
-        refused(
+        hides_switcher(&desk.submit(me(), Order::Screenshot).await);
+        hides_switcher(
             &desk
                 .submit(me(), batch(vec![Move::Picture, leave.clone()]))
                 .await,
@@ -2264,10 +2271,10 @@ async fn the_app_switcher_that_a_command_left_open_is_not_shown() {
         // A server that starts again does not forget it.
         desk.close().await;
         let desk = serve_from(&phone, &store);
-        refused(&desk.submit(me(), Order::Screenshot).await);
+        hides_switcher(&desk.submit(me(), Order::Screenshot).await);
 
         // The app switcher could still show for a moment.
-        refused(
+        hides_switcher(
             &desk
                 .submit(me(), batch(vec![leave.clone(), Move::Picture]))
                 .await,
@@ -2296,7 +2303,7 @@ async fn the_app_switcher_that_a_command_left_open_is_not_shown() {
     };
     let desk = after_recents(&phone, &store).await;
     phone.show(Front::Home);
-    refused(
+    hides_switcher(
         &desk
             .submit(me(), batch(vec![Move::Home, Move::Picture]))
             .await,
@@ -2306,7 +2313,7 @@ async fn the_app_switcher_that_a_command_left_open_is_not_shown() {
     };
     assert_eq!((home.outcome, home.done), (Outcome::Sent, 1), "{home:?}");
     assert!(home.view.is_none());
-    refused(&desk.submit(me(), Order::Screenshot).await);
+    hides_switcher(&desk.submit(me(), Order::Screenshot).await);
     let open_first = vec![Move::Home, Move::Open("com.example.other".into())];
     let Answer::Batch(opened) = desk.submit(me(), batch(open_first)).await else {
         panic!()
@@ -2330,22 +2337,33 @@ async fn the_app_switcher_that_a_command_left_open_is_not_shown() {
     }
     assert!(began.elapsed() >= Duration::from_millis(1500));
     desk.close().await;
+}
 
+#[tokio::test]
+async fn the_app_switcher_is_shown_to_nobody_until_it_is_gone() {
+    let (phone, store) = (Fake::default(), temporary());
+    let (id, _) = connect(&store, Rights::ALL, "test");
+    let me = || Caller {
+        connection: id.clone(),
+        app: "Test".into(),
+    };
     // The owner had control in between, so an agent has to look first, but it cannot.
     let desk = after_recents(&phone, &store).await;
     store.update(|s| s.take()).unwrap();
     store.update(|s| s.give()).unwrap();
-    refused(&desk.submit(me(), Order::Screenshot).await);
+    hides_switcher(&desk.submit(me(), Order::Screenshot).await);
     // Nothing shows that the app switcher is gone.
     phone.trouble(Trouble::Frozen);
-    match desk.submit(me(), open("com.example.before")).await {
-        Answer::Acted(acted) => {
-            assert_eq!(acted.outcome, Outcome::Sent, "{acted:?}");
-            assert!(acted.view.is_none());
+    for app in ["com.example.before", "com.example.other"] {
+        match desk.submit(me(), open(app)).await {
+            Answer::Acted(acted) => {
+                assert_eq!(acted.outcome, Outcome::Sent, "{acted:?}");
+                assert!(acted.view.is_none());
+            }
+            other => panic!("{other:?}"),
         }
-        other => panic!("{other:?}"),
+        hides_switcher(&desk.submit(me(), Order::Screenshot).await);
     }
-    refused(&desk.submit(me(), Order::Screenshot).await);
     phone.trouble(Trouble::None);
 
     // One agent that may not look opens an app, and another one looks at once.
@@ -2372,10 +2390,103 @@ async fn the_app_switcher_that_a_command_left_open_is_not_shown() {
     assert!(is_view(&seen), "{seen:?}");
     assert!(began.elapsed() >= Duration::from_millis(1500));
     desk.close().await;
+}
+
+#[tokio::test]
+async fn the_app_switcher_can_be_left_by_hand_or_without_protected_apps() {
+    let (phone, store) = (Fake::default(), temporary());
+    let (id, _) = connect(&store, Rights::ALL, "test");
+    let me = || Caller {
+        connection: id.clone(),
+        app: "Test".into(),
+    };
+    // The owner leaves it on the iPhone, and nobody there may open an app.
+    let (looker, _) = connect(
+        &store,
+        Rights {
+            control: false,
+            ..Rights::ALL
+        },
+        "looker",
+    );
+    let looker = || Caller {
+        connection: looker.clone(),
+        app: "Looker".into(),
+    };
+    let (before, other) = ("com.example.before", "com.example.other");
+    // Where the owner goes, when the screen changes after that, and when it may be
+    // seen at the earliest.
+    for (fronts, change, earliest) in [
+        (vec![Front::App(other.into())], None, Some(3000)),
+        (vec![Front::App(other.into())], Some(200), Some(1700)),
+        (vec![Front::App(other.into())], Some(2000), Some(3000)),
+        (vec![Front::App(before.into())], None, None),
+        (vec![Front::Home], None, None),
+        // For a moment, in which somebody asked.
+        (
+            vec![Front::App(other.into()), Front::App(before.into())],
+            None,
+            None,
+        ),
+    ] {
+        let desk = after_recents(&phone, &store).await;
+        hides_switcher(&desk.submit(looker(), Order::Screenshot).await);
+        let (last, first) = fronts.split_last().unwrap();
+        for front in first {
+            phone.show(front.clone());
+            desk.submit(looker(), Order::Status).await;
+        }
+        phone.show(last.clone());
+        let began = std::time::Instant::now();
+        let changing = async {
+            if let Some(after) = change {
+                sleep(Duration::from_millis(after)).await;
+                phone.stops_moving();
+            }
+        };
+        let looking = desk.submit(looker(), Order::Screenshot);
+        let (seen, ()) = tokio::join!(looking, changing);
+        match earliest {
+            Some(earliest) => {
+                assert!(is_view(&seen), "{fronts:?} {seen:?}");
+                let took = began.elapsed();
+                assert!(took >= Duration::from_millis(earliest), "{took:?}");
+            }
+            None => hides_switcher(&seen),
+        }
+        desk.close().await;
+    }
 
     // Without protected apps there is nothing to hide.
     let desk = after_recents(&phone, &store).await;
     store.update(|s| s.protected.clear()).unwrap();
+    let last = desk.submit(me(), Order::Screenshot).await;
+    assert!(is_view(&last), "{last:?}");
+    // But the owner can protect one right after somebody left it.
+    let began = std::time::Instant::now();
+    desk.submit(me(), open("com.example.before")).await;
+    assert!(began.elapsed() < Duration::from_millis(1500));
+    store
+        .update(|s| s.protected.insert("com.example.bank".into()))
+        .unwrap();
+    assert!(is_view(&desk.submit(me(), Order::Screenshot).await));
+    assert!(began.elapsed() >= Duration::from_millis(1500));
+    desk.close().await;
+
+    // A screen that kept moving is shown once it is still.
+    let desk = after_recents(&phone, &store).await;
+    phone.trouble(Trouble::Playing);
+    match desk.submit(me(), open("com.example.before")).await {
+        Answer::Acted(acted) => assert!(acted.view.is_none(), "{acted:?}"),
+        other => panic!("{other:?}"),
+    }
+    hides_switcher(&desk.submit(me(), Order::Screenshot).await);
+    let read = || Order::Read { ids: false };
+    hides_switcher(&desk.submit(me(), read()).await);
+    phone.trouble(Trouble::None);
+    phone.stops_moving();
+    let text = desk.submit(me(), read()).await;
+    assert!(matches!(text, Answer::Text(_)), "{text:?}");
     let last = desk.submit(me(), Order::Screenshot).await;
     assert!(is_view(&last), "{last:?}");
 }
