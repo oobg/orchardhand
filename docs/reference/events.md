@@ -34,6 +34,7 @@ ohand hook remove 1
 | `unknown` | Nobody can tell. It comes at once when `ohand` does not notice this event yet, and at the end when the owner took control again in between, maybe after returning it for a moment | 4 |
 
 What happens between two calls can be missed. Look at the screen before you rely on it.
+One agent can wait 4 times at once, and all agents together 24 times. Further calls get an error at once.
 
 A hook gets the event as one line of JSON on its standard input:
 
@@ -48,7 +49,8 @@ A hook gets the event as one line of JSON on its standard input:
 - A return that lasts less than 0.2 seconds can run no hook.
 - No shell reads the command. The program starts in your home folder, and what it prints is thrown away.
 - It gets no other environment variables of `ohand`, because they may hold keys and passwords. It only gets `PATH`, `HOME`,
-  `TMPDIR`, `LANG` and `LC_*`, and on Windows `Path` and the usual system and user folders.
+  `TMPDIR`, `LANG` and `LC_*`. On Linux it also gets `DISPLAY`, `WAYLAND_DISPLAY`, `DBUS_SESSION_BUS_ADDRESS` and
+  `XDG_RUNTIME_DIR`, which `notify-send` needs. On Windows it gets `Path` and the usual system and user folders.
 - At most 4 hooks run at the same time, and each is ended after 10 seconds. There can be 20.
 - When a hook ends, everything that it started is ended too. The same happens when `ohand serve` stops or its terminal is
   closed. On macOS and Linux, a program that leaves the process group of the hook goes on. When `ohand` is killed with

@@ -446,6 +446,7 @@ pub const MORE: &[More] = &[
         notes: &[
             "Replaces the one that you had under this name.",
             "Refuses a built-in name, and names close to take, give, stop and lock.",
+            "Agents that may see the screen can see the names of apps that are not protected.",
         ],
         examples: &[
             "ohand alias add 당근 com.towneers.www",
@@ -509,6 +510,33 @@ pub const MORE: &[More] = &[
     More {
         command: "labs off",
         examples: &["ohand labs off NAME"],
+        ..NONE
+    },
+    More {
+        command: "history",
+        group: "Look",
+        fields: &["v", "at", "command", "outcome", "reason", "ms"],
+        notes: &[
+            "It holds no text, no places, no names of apps and no messages. `ms` includes connecting.",
+            "Entries are deleted after 7 days, by the next command, and the oldest go first above 1 MB.",
+            "Commands with --runner and what agents do through `ohand serve` are not in it. For agents, see `ohand activity`.",
+        ],
+        examples: &["ohand history", "ohand history --limit 100 --json"],
+        ..NONE
+    },
+    More {
+        command: "history clear",
+        examples: &["ohand history clear"],
+        ..NONE
+    },
+    More {
+        command: "history off",
+        examples: &["ohand history off"],
+        ..NONE
+    },
+    More {
+        command: "history on",
+        examples: &["ohand history on"],
         ..NONE
     },
     More {
