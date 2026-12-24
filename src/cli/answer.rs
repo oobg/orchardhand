@@ -42,6 +42,10 @@ pub enum Request {
         app: String,
         show: bool,
     },
+    Go {
+        to: Go,
+        show: bool,
+    },
     /// Several steps without coming back in between.
     Batch {
         steps: Vec<Move>,
@@ -68,6 +72,9 @@ pub enum Move {
     },
     Open {
         app: String,
+    },
+    Go {
+        to: Go,
     },
     Wait {
         seconds: f64,
@@ -106,6 +113,26 @@ pub enum Wait {
     Sent,
     /// Once the screen changed, or did not within a second
     Seen,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Go {
+    Home,
+    /// To the app that was in front before.
+    Back,
+    /// To the app switcher.
+    Recents,
+}
+
+impl From<Go> for control::Go {
+    fn from(go: Go) -> Self {
+        match go {
+            Go::Home => Self::Home,
+            Go::Back => Self::Back,
+            Go::Recents => Self::Recents,
+        }
+    }
 }
 
 /// Where the finger moves.
@@ -277,8 +304,20 @@ impl From<&Reason> for Why {
                     "not exactly one app has that name; use a bundle ID from `ohand apps`",
                 );
             }
+            Reason::NotInFront(Front::Unclear(_)) => {
+                return Self::new(
+                    "app_unclear",
+                    "the app was opened, but the iPhone does not clearly say which app is in \
+                     front now, so nothing can be shown or pressed. `ohand home` still works",
+                );
+            }
             Reason::NotInFront(_) => "not_in_front",
             Reason::NotConfirmed => "not_confirmed",
+            Reason::NotMoved => "not_in_front",
+            Reason::NoEarlierApp => "no_earlier_app",
+            Reason::KeptOut(_) => {
+                return Self::new("protected", "the owner protects that app");
+            }
             Reason::SecondTapUnsafe => {
                 return Self::new(
                     "second_tap_unsafe",

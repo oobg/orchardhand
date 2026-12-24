@@ -8,6 +8,8 @@ use super::{saved, script};
 use crate::phone::{Error, Result};
 
 const FILE: &str = "aliases.json";
+/// Commands of the program that are not in this module.
+const OTHER_COMMANDS: [&str; 5] = ["help", "lock", "pair", "start", "status"];
 
 /// For Apple's own apps, whose IDs are the same everywhere.
 const BUILT_IN: [(&str, &str); 12] = [
@@ -71,6 +73,9 @@ impl Aliases {
     pub fn add(&mut self, name: &str, alias: Alias) -> Result<()> {
         check_name(name)?;
         if let Alias::Command(line) = &alias {
+            if OTHER_COMMANDS.contains(&name) || script::is_command(name) {
+                return Err(Error::Invalid(format!("{name} is a command already")));
+            }
             // Also keeps an alias from naming another one.
             script::command(line)?
                 .ok_or_else(|| Error::Invalid("give a command, like \"swipe up\"".into()))?;
@@ -132,6 +137,10 @@ mod tests {
         assert_eq!(aliases.command("down"), Some("swipe up"));
         for line in ["down", "rm -r x", ""] {
             assert!(aliases.add("x", Alias::Command(line.into())).is_err());
+        }
+        for name in ["tap", "start"] {
+            let line = Alias::Command("swipe up".into());
+            assert!(aliases.add(name, line).is_err(), "{name}");
         }
         for name in ["", "../x", "a b", "-x", ".x"] {
             assert!(aliases.add(name, Alias::App("a.b".into())).is_err());

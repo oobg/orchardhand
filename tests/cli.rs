@@ -7,7 +7,9 @@ use std::time::Duration;
 use common::{APP, BANK, Fake, Folder, PNG};
 use orchardhand::{
     cli::{
-        answer::{Answer, Ending, Key, Keyboard, Move, Noticed, Path, Press, Request, Wait, Way},
+        answer::{
+            Answer, Ending, Go, Key, Keyboard, Move, Noticed, Path, Press, Request, Wait, Way,
+        },
         rules::Rules,
         session::Session,
     },
@@ -227,7 +229,9 @@ async fn an_unknown_result_needs_a_new_picture_and_is_never_repeated() {
     sleep(Duration::from_secs(120)).await;
     assert_eq!(phone.taps(), 0);
     assert_refused(&ask(&mut session, tap()).await, "no_capture");
-    assert_refused(&ask(&mut session, open(APP)).await, "look_first");
+    // Going elsewhere is safe, but it does not show what the tap did.
+    assert_eq!(ask(&mut session, open(APP)).await.outcome, Ending::Sent);
+    assert_refused(&ask(&mut session, tap()).await, "no_capture");
     ask(&mut session, Request::Screen).await;
     assert_eq!(ask(&mut session, tap()).await.outcome, Ending::Sent);
 }
@@ -362,7 +366,6 @@ async fn home_works_from_a_protected_app_and_without_a_picture() {
 }
 
 #[tokio::test(start_paused = true)]
-#[ignore = "the control module refuses Home after an unknown result"]
 async fn an_app_that_stays_behind_is_opened_once_more_from_the_home_screen() {
     let (phone, folder) = (Fake::new(), Folder::new());
     let mut session = start(&phone, &folder);
@@ -375,6 +378,26 @@ async fn an_app_that_stays_behind_is_opened_once_more_from_the_home_screen() {
     );
     assert_eq!(phone.at().launched, [APP, APP]);
     assert_eq!(phone.at().buttons.len(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_app_that_the_iphone_does_not_name_can_be_left() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let mut session = start(&phone, &folder);
+    let unclear = || Front::Unclear("two at once".into());
+    phone.at().front = unclear();
+    phone.at().stuck = true;
+    let answer = ask(&mut session, open(APP)).await;
+    assert_eq!(answer.reason.unwrap().code, "app_unclear");
+    assert_eq!(phone.at().launched.len(), 1, "a second try cannot help");
+    let answer = ask(&mut session, Request::Screen).await;
+    assert_eq!((answer.outcome, answer.png), (Ending::Failed, None));
+    assert_eq!(
+        ask(&mut session, key(Key::Home)).await.app.as_deref(),
+        Some("home")
+    );
+    phone.at().front = unclear();
+    assert_eq!(ask(&mut session, open(APP)).await.outcome, Ending::Sent);
 }
 
 #[tokio::test(start_paused = true)]
@@ -412,6 +435,37 @@ fn batch(steps: Vec<Move>) -> Request {
         capture: None,
         show: false,
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn one_request_goes_from_app_to_app() {
+    const OTHER: &str = "com.example.other";
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let mut session = start(&phone, &folder);
+    let go = |to| Request::Go { to, show: false };
+    let answer = ask(&mut session, go(Go::Back)).await;
+    assert_refused(&answer, "no_earlier_app");
+    ask(&mut session, Request::Screen).await;
+    let steps = vec![
+        open_step(OTHER),
+        tap_step(),
+        Move::Go { to: Go::Home },
+        open_step(APP),
+        tap_step(),
+    ];
+    let answer = ask(&mut session, batch(steps)).await;
+    assert_eq!((answer.outcome, answer.done), (Ending::Sent, Some(5)));
+    assert_eq!((answer.app.as_deref(), phone.taps()), (Some(APP), 2));
+    let answer = ask(&mut session, go(Go::Back)).await;
+    assert_eq!(answer.app.as_deref(), Some(OTHER), "{:?}", answer.reason);
+
+    // A protected app is not the way back.
+    phone.at().front = Front::App(BANK.into());
+    ask(&mut session, open(APP)).await;
+    let launched = phone.at().launched.len();
+    let answer = ask(&mut session, go(Go::Back)).await;
+    assert_refused(&answer, "protected");
+    assert_eq!(phone.at().launched.len(), launched);
 }
 
 fn tap_step() -> Move {

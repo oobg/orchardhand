@@ -6,7 +6,7 @@ use clap::{Parser, Subcommand};
 
 use super::{
     Command,
-    answer::{Keyboard, Move, Press, Way},
+    answer::{Go, Keyboard, Move, Press, Way},
 };
 use crate::phone::{Error, Result};
 
@@ -67,6 +67,13 @@ pub fn command(line: &str) -> Result<Option<Command>> {
     Ok(parse::<Line>(line)?.map(|line| line.command))
 }
 
+/// Whether a word is a command, so that an alias would never be asked.
+pub fn is_command(word: &str) -> bool {
+    <Line as clap::CommandFactory>::command()
+        .find_subcommand(word)
+        .is_some()
+}
+
 /// A line with more words after it, which are taken as they are.
 pub fn command_with(line: &str, rest: &[String]) -> Result<Command> {
     let mut words = words(line)?;
@@ -108,6 +115,9 @@ enum StepCommand {
     Open {
         app: String,
     },
+    Home,
+    Back,
+    Recents,
     /// Wait for this many seconds
     Wait {
         seconds: f64,
@@ -134,6 +144,9 @@ pub fn steps(text: &str) -> Result<Vec<(usize, Move)>> {
             StepCommand::Swipe { way } => Move::Swipe { way },
             StepCommand::Type { text, keyboard } => Move::Type { text, keyboard },
             StepCommand::Open { app } => Move::Open { app },
+            StepCommand::Home => Move::Go { to: Go::Home },
+            StepCommand::Back => Move::Go { to: Go::Back },
+            StepCommand::Recents => Move::Go { to: Go::Recents },
             StepCommand::Wait { seconds } => {
                 if Duration::try_from_secs_f64(seconds).is_err() {
                     return Err(Error::Invalid(format!(

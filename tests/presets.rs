@@ -227,20 +227,20 @@ async fn aliases_stand_for_apps_and_commands() {
     assert!(run(&folder, &["open", "계산기"]).await.status.success());
     assert_eq!(phone.at().launched, [CALC, "com.example.notes"]);
 
-    let add = ["alias", "add", "start", "open 계산기", "--command"];
+    let add = ["alias", "add", "notes", "open 계산기", "--command"];
     assert!(run(&folder, &add).await.status.success());
-    let out = run(&folder, &["start", "--json"]).await;
+    let out = run(&folder, &["notes", "--json"]).await;
     assert!(out.status.success() && text(&out.stdout).starts_with('{'));
     assert_eq!(phone.at().launched.len(), 3);
     let out = run(&folder, &["nothing"]).await;
     assert_eq!(out.status.code(), Some(2));
     assert!(
-        run(&folder, &["alias", "remove", "start"])
+        run(&folder, &["alias", "remove", "notes"])
             .await
             .status
             .success()
     );
-    assert_eq!(run(&folder, &["start"]).await.status.code(), Some(2));
+    assert_eq!(run(&folder, &["notes"]).await.status.code(), Some(2));
     // An alias does not get around the owner's rules.
     let add = ["alias", "add", "b", BANK];
     assert!(run(&folder, &add).await.status.success());
