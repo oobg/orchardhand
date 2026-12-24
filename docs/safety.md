@@ -27,6 +27,8 @@ and no approval step. The MCP server has both.
 - **Taps can hit the wrong thing.** `ohand` checks which app is in front, but it cannot tell when Control Center covers
   the app ([#17](https://github.com/oobg/orchardhand/issues/17)).
 - **Screenshots show everything**, including notification banners. Turn off previews for private apps.
+- To stop your agents, run [`ohand take`](access.md#take-control). It stops the running input and refuses everything until
+  `ohand give`. A [shortcut on the iPhone](access.md#from-the-iphone) can do it too, but that was not tried on a real one.
 - To stop the wireless connection, turn off Tailscale on the iPhone. A cable or the same Wi-Fi may still work. A restart
   stops everything until you unlock the iPhone. An input that has gone out cannot be taken back.
 
