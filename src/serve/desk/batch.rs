@@ -294,7 +294,7 @@ impl Hands<'_> {
         };
         run.given.set(true);
         if self.switcher.is_open() {
-            self.switcher.watch.begin();
+            self.switcher.begins();
         }
         let mut report = {
             let mut running = std::pin::pin!(self.phone.batch(batch));

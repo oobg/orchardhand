@@ -298,7 +298,8 @@ pub struct Desk {
     places: Places,
     /// The control module, once it is started.
     started: Arc<OnceLock<Control>>,
-    switcher: Switcher,
+    /// Whether the app switcher may be open.
+    in_switcher: Arc<AtomicBool>,
     closing: CancellationToken,
     /// Whether nothing is held down any more, once it is closed.
     released: Arc<AtomicBool>,
@@ -335,7 +336,7 @@ impl Desk {
         let started = Arc::<OnceLock<_>>::default();
         let start = started.clone();
         let switcher = Switcher::new(switcher);
-        let in_switcher = switcher.clone();
+        let in_switcher = switcher.is_open.clone();
         std::thread::Builder::new()
             .name("desk".into())
             .stack_size(crate::STACK_SIZE)
@@ -359,7 +360,7 @@ impl Desk {
                         latest: None,
                         dead: false,
                         started: start,
-                        switcher: in_switcher,
+                        switcher,
                     };
                     if worker.access.takes().is_ok_and(|(_, taken)| !taken) {
                         worker.control();
@@ -394,7 +395,7 @@ impl Desk {
             live: shown,
             places: Places::default(),
             started,
-            switcher,
+            in_switcher,
             closing,
             released,
             stopped,
@@ -411,7 +412,7 @@ impl Desk {
     pub async fn may_show(&self) -> Result<(), Hidden> {
         let control = self.started.get().ok_or(Hidden::NotConnected)?;
         let front = control.front().await.map_err(|_| Hidden::NoAnswer)?;
-        if self.switcher.may_show_protected(&*self.access) {
+        if self.in_switcher.load(Ordering::SeqCst) && protects_any(&*self.access) {
             return Err(Hidden::Switcher);
         }
         match front {
@@ -536,35 +537,56 @@ struct Worker<F> {
 
 /// Whether a command left the app switcher open before the server started. It
 /// shows other apps, also protected ones, while the app from before still counts as
-/// in front. Clones share this.
-#[derive(Clone)]
+/// in front.
 struct Switcher {
     folder: Option<PathBuf>,
-    open: Arc<AtomicBool>,
+    /// The owner's page reads this too.
+    is_open: Arc<AtomicBool>,
     watch: Watch,
+    /// What counted as in front at first, or after the last input.
+    under: Option<Front>,
 }
 
 impl Switcher {
     fn new(folder: Option<PathBuf>) -> Self {
-        let open = folder.as_deref().is_some_and(saved::in_switcher);
+        let is_open = folder.as_deref().is_some_and(saved::in_switcher);
         Self {
             folder,
-            open: Arc::new(AtomicBool::new(open)),
+            is_open: Arc::new(AtomicBool::new(is_open)),
             watch: Watch::default(),
+            under: None,
+        }
+    }
+
+    /// Before an input.
+    fn begins(&mut self) {
+        self.under = None;
+        self.watch.begin();
+    }
+
+    /// Another app in front means that the owner opened it. The Home Screen does
+    /// not, because it can be named while the app switcher is still there.
+    fn saw(&mut self, front: &Front) {
+        if !self.is_open() {
+            return;
+        }
+        if self.under.is_none() && matches!(front, Front::App(_) | Front::Home) {
+            self.under = Some(front.clone());
+        }
+        let is_new = self.under.as_ref().is_some_and(|under| under != front);
+        if is_new && matches!(front, Front::App(_)) {
+            self.watch.was_left_by_hand();
+        } else {
+            self.watch.may_be_back();
         }
     }
 
     fn is_open(&self) -> bool {
-        self.open.load(Ordering::SeqCst)
+        self.is_open.load(Ordering::SeqCst)
     }
 
-    /// Whether the screen could show an app that the user protects.
-    fn may_show_protected(&self, access: &dyn Access) -> bool {
-        self.is_open() && !access.protected().is_ok_and(|apps| apps.is_empty())
-    }
-
-    fn is_gone(&self) {
-        self.open.store(false, Ordering::SeqCst);
+    fn is_gone(&mut self) {
+        self.is_open.store(false, Ordering::SeqCst);
         self.watch.end();
         if let Some(folder) = &self.folder {
             saved::left_switcher(folder);
@@ -831,7 +853,7 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
             numbers: &mut self.numbers,
             latest: &mut self.latest,
             dead: &mut self.dead,
-            switcher: &self.switcher,
+            switcher: &mut self.switcher,
         };
         let mut work = Box::pin(hands.work(&run, reply));
         let answer = tokio::select! {
@@ -939,6 +961,10 @@ fn is_connected(control: &Control) -> bool {
     matches!(control.link(), Link::Up | Link::Quiet)
 }
 
+fn protects_any(access: &dyn Access) -> bool {
+    !access.protected().is_ok_and(|apps| apps.is_empty())
+}
+
 fn check_protected(access: &dyn Access, apps: &[String]) -> Result<(), String> {
     for app in apps {
         if access.is_protected(app)? {
@@ -971,7 +997,7 @@ struct Hands<'a> {
     numbers: &'a mut u64,
     latest: &'a mut Option<ShotId>,
     dead: &'a mut bool,
-    switcher: &'a Switcher,
+    switcher: &'a mut Switcher,
 }
 
 impl Hands<'_> {
@@ -1015,6 +1041,7 @@ impl Hands<'_> {
             *self.dead = reason == Reason::Stopped;
             explain(&reason)
         })?;
+        self.switcher.saw(&front);
         run.apps.borrow_mut().clear();
         match &front {
             Front::App(id) => {
@@ -1032,6 +1059,10 @@ impl Hands<'_> {
 
     async fn screenshot(&mut self, run: &Run<'_>) -> Result<View, String> {
         let before = self.front(run).await?;
+        // The screen may have kept moving when an app was opened.
+        if self.switcher.watch.is_leaving() {
+            self.wait_for_switcher(&before).await;
+        }
         let at = Instant::now();
         let shot = self.picture(run).await?;
         self.view(run, before, shot, at).await
@@ -1055,24 +1086,32 @@ impl Hands<'_> {
     }
 
     fn may_be_in_switcher(&self) -> bool {
-        self.switcher.may_show_protected(&**self.access)
+        self.switcher.is_open() && protects_any(&**self.access)
     }
 
     /// Right after something that left the app switcher, whoever asked for it.
     /// Forgets it once it is surely gone from the screen.
     async fn leave_switcher(&mut self, front: Option<&Front>) {
-        let (Some(front), true) = (front, self.switcher.is_open()) else {
-            return;
-        };
-        let Ok(keep_out) = self.access.protected() else {
-            return;
-        };
-        if !keep_out.is_empty() {
-            let gone = self.switcher.watch.gone(self.phone, front, keep_out).await;
-            let Ok(shot) = gone else { return };
-            *self.latest = shot.map(|shot| shot.id);
+        self.switcher.watch.has_left();
+        // Not by hand.
+        self.switcher.under = front.cloned();
+        if let Some(front) = front {
+            self.wait_for_switcher(front).await;
         }
-        self.switcher.is_gone();
+    }
+
+    /// Without protected apps nobody waits, but it is not forgotten either, because
+    /// the user could protect one at any time.
+    async fn wait_for_switcher(&mut self, front: &Front) {
+        let keep_out = match self.access.protected() {
+            Ok(apps) if self.switcher.is_open() && !apps.is_empty() => apps,
+            _ => return,
+        };
+        let gone = self.switcher.watch.gone(self.phone, front, keep_out).await;
+        if let Ok(shot) = gone {
+            *self.latest = shot.map(|shot| shot.id);
+            self.switcher.is_gone();
+        }
     }
 
     async fn capture(&mut self) -> Result<Shot, Reason> {
@@ -1209,7 +1248,7 @@ impl Hands<'_> {
                     ..Launch::default()
                 };
                 if self.switcher.is_open() {
-                    self.switcher.watch.begin();
+                    self.switcher.begins();
                 }
                 control.open(app).await
             }

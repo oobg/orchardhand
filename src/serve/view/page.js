@@ -323,7 +323,7 @@ function showMarks() {
 
 const HIDDEN = {
   protected: "You protect the app that is in front, so it is not shown here.",
-  switcher: "The app switcher may be open. It can show protected apps, so it is not shown here until an agent opens an app.",
+  switcher: "The app switcher may be open. It can show protected apps, so it is not shown here. An agent can open an app to leave it.",
   unclear: "ohand cannot tell which app is in front. It could be a protected one, so it is not shown here.",
   not_connected: "ohand connects to the iPhone once you give control back.",
 };
