@@ -23,6 +23,8 @@ use crate::{
     phone::Point,
 };
 
+mod batch;
+
 const NAME: &str = "orchard.example.ts.net";
 const APP: &str = "com.example.orchard";
 const VAULT: &str = "com.apple.Passwords";
@@ -203,7 +205,8 @@ async fn result(request: reqwest::RequestBuilder) -> Value {
     message["result"].take()
 }
 
-const TOOLS: [&str; 6] = [
+const TOOLS: [&str; 7] = [
+    "iphone_batch",
     "iphone_enter_text",
     "iphone_open_app",
     "iphone_screenshot",
@@ -496,6 +499,10 @@ impl Access for Switch {
 
     fn is_protected(&self, _: &str) -> std::result::Result<bool, String> {
         Ok(false)
+    }
+
+    fn protected(&self) -> std::result::Result<Vec<String>, String> {
+        Ok(Vec::new())
     }
 
     fn pauses(&self) -> std::result::Result<(u64, bool), String> {
