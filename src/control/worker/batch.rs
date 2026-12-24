@@ -1,12 +1,14 @@
 //! Runs the steps of a [`Batch`] with the same rules as single requests.
 
 use super::*;
-use crate::control::{Batch, BatchReport, Condition, Gate, Next, Step, Stopped};
+use crate::control::{Batch, BatchReport, Condition, Gate, Next, Step, Stopped, event::Evidence};
 
 /// What earlier steps leave for later ones.
 pub(super) struct Run {
     pub expect: Option<Expect>,
     pub last: bool,
+    /// The last step shows the screen to the caller.
+    pub show: bool,
     /// Something was sent, so the screen may still be changing.
     pub sent: bool,
     pub inputs: usize,
@@ -17,9 +19,8 @@ impl Run {
         self.expect.clone().ok_or(Reason::NoExpectedApp)
     }
 
-    /// The last step shows the result to the caller.
     fn after(&self) -> After {
-        if self.last {
+        if self.last && self.show {
             After::Settled
         } else {
             After::Front
@@ -39,12 +40,15 @@ impl<C: Connect> Worker<C> {
                 .clone()
                 .or_else(|| self.last_app.clone().map(Expect::App)),
             last: false,
+            show: batch.show,
             sent: false,
             inputs: 0,
         };
         let mut report = BatchReport {
+            input: self.tracks.batch.as_ref().map(|track| track.input),
             done: Vec::new(),
             stopped: None,
+            change: Change::NotCompared,
             front: None,
             screen: None,
             capture: None,
@@ -72,6 +76,7 @@ impl<C: Connect> Worker<C> {
             run.last = i + 1 == count;
             let mut step = batch.steps[i].clone();
             self.start_input();
+            self.track = self.tracks.steps.get(i).cloned().flatten();
             let short_tap = matches!(
                 step,
                 Step::Tap {
@@ -107,9 +112,76 @@ impl<C: Connect> Worker<C> {
             }
             i += 1;
         }
-        self.show_now(&mut report, run.sent).await;
+        self.end_tracks(&mut report, run.sent).await;
+        if batch.show {
+            self.show_now(&mut report, run.sent).await;
+        } else {
+            let last = match &report.stopped {
+                Some(stopped) => Some(&stopped.report),
+                None => report.done.last(),
+            };
+            let reason = |last: &Report| last.reason.as_ref().and_then(Reason::front).cloned();
+            report.front = last.and_then(|last| last.front.clone().or_else(|| reason(last)));
+        }
         if tx.send(report).is_err() && run.sent {
             self.distrust();
+        }
+    }
+
+    /// Tell how the batch ended, and the taps that it did not finish.
+    async fn end_tracks(&mut self, report: &mut BatchReport, sent: bool) {
+        self.track = None;
+        let tracks = std::mem::take(&mut self.tracks);
+        if let Some(stopped) = &report.stopped {
+            let open = tracks.steps.iter().skip(stopped.step);
+            for track in open.take(1 + stopped.more_sent).flatten() {
+                track.ended(&stopped.report);
+            }
+        }
+        let up = Instant::now();
+        // The rest never had its turn, which dropping says.
+        drop(tracks.steps);
+        let Some(track) = tracks.batch else {
+            return;
+        };
+        let stopped = report.stopped.as_ref().map(|s| &s.report);
+        if !sent {
+            return stopped.into_iter().for_each(|report| track.ended(report));
+        }
+        track.begin(None, None);
+        if let Some(stopped) = stopped.filter(|s| s.outcome == Outcome::Unknown) {
+            track.ended(stopped);
+        } else {
+            let last_up = self.last_up.filter(|at| *at <= up).unwrap_or(up);
+            let reason = stopped.and_then(|s| s.reason.as_ref());
+            track.sent(last_up, reason.map(ToString::to_string));
+        }
+        report.change = self.batch_change().await;
+        match report.change {
+            Change::Changed => track.seen(Evidence::Stream),
+            Change::Same => track.no_change(),
+            Change::NotCompared => {}
+        }
+    }
+
+    /// Whether the screen changed since the first tap, waiting for it if needed.
+    async fn batch_change(&mut self) -> Change {
+        let Some((mut changes, first, was_still)) = self.batch_watch.take() else {
+            return Change::NotCompared;
+        };
+        let first = first + self.soonest();
+        let last = self.last_down.borrow().unwrap_or(first);
+        let left = (last + self.limits.change).saturating_duration_since(Instant::now());
+        let over = over(self.turn.clone(), self.closing.clone());
+        let change = changes.wait_for(|scene| scene.changed.is_some_and(|at| at >= first));
+        tokio::select! {
+            biased;
+            () = over => Change::NotCompared,
+            change = timeout(left, change) => match change {
+                Ok(Ok(_)) => Change::Changed,
+                Err(_) if was_still => Change::Same,
+                _ => Change::NotCompared,
+            },
         }
     }
 
@@ -247,7 +319,7 @@ impl<C: Connect> Worker<C> {
                     seen: None,
                     target,
                     press,
-                    settle: run.last,
+                    wait: Wait::Checked,
                 };
                 self.tap(tap, run.after(), found).await
             }

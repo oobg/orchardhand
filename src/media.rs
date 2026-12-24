@@ -1,5 +1,5 @@
 //! Opens the CoreDevice screen stream that iOS 27 requires before it accepts
-//! touches and keys from a computer. The video itself is thrown away.
+//! touches and keys from a computer. The video is never decoded or kept.
 //!
 //! Adapted from `tools/src/coredevice_stream.rs` in jkcoxson/idevice.
 //! MIT License, see LICENSES/idevice.txt.
@@ -24,6 +24,11 @@ use crate::phone::Error;
 const CLIENT_SUPPORTED_FEATURES: u64 = 140;
 const MAIN_DISPLAY: i64 = 1;
 
+pub enum Packet {
+    Video(Vec<u8>),
+    Audio,
+}
+
 pub struct Stream {
     client: DisplayServiceClient<Box<dyn ReadWrite>>,
     /// Closing these ports ends the stream.
@@ -39,12 +44,12 @@ impl Stream {
         sleep(Duration::from_millis(300)).await;
     }
 
-    /// Take the next packet and throw it away. A stream that stays open needs
-    /// this, because unread packets pile up in memory. False once it is closed.
-    pub async fn discard_one(&self) -> bool {
+    /// The next packet, or `None` once the stream is closed. A stream that stays
+    /// open needs this, because unread packets pile up in memory.
+    pub async fn next(&self) -> Option<Packet> {
         tokio::select! {
-            packet = self.video.recv() => packet.is_ok(),
-            packet = self.audio.recv() => packet.is_ok(),
+            packet = self.video.recv() => packet.ok().map(|p| Packet::Video(p.data)),
+            packet = self.audio.recv() => packet.ok().map(|_| Packet::Audio),
         }
     }
 
