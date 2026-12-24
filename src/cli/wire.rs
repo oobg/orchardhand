@@ -18,7 +18,7 @@ use super::{
 /// Changes with these messages, so that an updated `ohand` replaces an old
 /// process instead of misunderstanding it. Also when that process learns to do more
 /// by itself.
-pub const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "-9");
+pub const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "-10");
 
 const LONGEST_TEXT: usize = 4 * 1024 * 1024;
 const LONGEST_ATTACHMENT: usize = 64 * 1024 * 1024;
@@ -30,6 +30,12 @@ pub enum ToKeeper {
         version: String,
         address: Address,
         request: Request,
+        /// What [`FromKeeper::HandingOver`] said, when this was asked for before.
+        asked: Option<u64>,
+    },
+    /// The server wants the iPhone. What runs may end first.
+    HandOver {
+        version: String,
     },
     /// Asks for everything that happens to inputs from now on.
     Watch {
@@ -69,6 +75,9 @@ pub enum FromKeeper {
     Net(Option<Why>),
     OtherVersion,
     OtherIphone,
+    /// Nothing was begun, and the server takes over. For a request, how often the owner
+    /// had taken control when it came, so that a take ends it there too.
+    HandingOver(Option<u64>),
     /// Trying again does not help. Says what the person can do.
     Refused(String),
     Described(Found),

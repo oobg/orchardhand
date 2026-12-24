@@ -347,6 +347,41 @@ async fn the_server_takes_the_iphone_from_the_commands() {
     timeout(Duration::from_secs(5), free).await.unwrap();
 }
 
+/// The background process is killed while a server waits for it, and then the server
+/// goes away too.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_processes_that_die_during_a_handover_leave_nothing_locked() {
+    let folder = Folder::new();
+    let address = save(&folder);
+    let mut background = ohand(&folder)
+        .arg(keeper::COMMAND)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let input = background.stdin.take().unwrap();
+    serde_json::to_writer(input, &address).unwrap();
+    while keeper::describe(&folder.0).await.is_none() {
+        assert!(background.try_wait().unwrap().is_none());
+        sleep(Duration::from_millis(5)).await;
+    }
+    let dir = folder.0.clone();
+    let server = tokio::spawn(async move { keeper::take_over(&dir).await });
+    background.kill().unwrap();
+    background.wait().unwrap();
+    server.abort();
+    let _ = server.await;
+    let began = Instant::now();
+    let taken = run(&folder, &["take"]).await;
+    assert!(taken.status.success(), "{}", text(&taken.stderr));
+    assert!(began.elapsed() < Duration::from_secs(3));
+    run(&folder, &["give"]).await;
+    // The old socket is still a file, and in nobody's way.
+    let phone = Fake::new();
+    let keeping = keep(&folder, &phone, LONG).await;
+    assert!(run(&folder, &["home"]).await.status.success());
+    keeping.abort();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_old_picture_is_not_left_as_the_result() {
     for (old, is_left) in [(PNG, false), (&b"my own notes"[..], true)] {
