@@ -102,6 +102,8 @@ struct Phone {
     /// Tells when the screen changes, this long after a finger lifts.
     stream: Option<Arc<watch::Sender<Scene>>>,
     change_delay: Option<Duration>,
+    /// The stream may miss small changes.
+    flickers: bool,
     /// More changes of the screen: from when to when, in milliseconds after an event.
     moves: Vec<(Event, u64, u64)>,
     /// Taking a picture takes this long. It shows the screen as it was at the end.
@@ -375,6 +377,10 @@ impl Device for Line {
         p.stream.as_ref().map(|s| s.subscribe())
     }
 
+    fn is_flickering(&mut self) -> bool {
+        self.0.lock().unwrap().flickers
+    }
+
     fn fronts(&mut self) -> Option<Fronts> {
         let p = self.0.lock().unwrap();
         p.heard.as_ref().map(|heard| heard.subscribe())
@@ -494,6 +500,7 @@ fn phone() -> Shared {
         emoji_keyboard: false,
         stream: Some(Arc::new(watch::Sender::new(STILL))),
         change_delay: None,
+        flickers: false,
         moves: Vec::new(),
         picture_delay: Duration::ZERO,
         pictured: Vec::new(),
@@ -5223,10 +5230,10 @@ async fn an_answer_that_comes_before_the_news_is_enough() {
 
 #[tokio::test(start_paused = true)]
 async fn late_news_never_makes_an_input_into_another_app_look_right() {
-    for late in [0, 300, 500, 900] {
+    // The answers are no faster. Right after connecting, both are that slow at once.
+    for late in [0, 300, 500, 900, 1100, 1400, 1700] {
         let phone = phone();
         telling_late(&phone, Duration::from_millis(late));
-        // The answers are no faster.
         at(&phone).front_delay = Duration::from_millis(1500);
         let (typing, _) = typing_told(&phone).await;
         let before = key_downs(&phone).len();
@@ -5261,12 +5268,62 @@ async fn late_news_never_makes_an_input_into_another_app_look_right() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_tap_into_another_app_is_never_reported_as_the_app_from_before() {
+    for late in [0, 900, 1100, 1400, 1700] {
+        for delay in [50, 500, 1500] {
+            let phone = phone();
+            at(&phone).front_delay = Duration::from_millis(delay);
+            telling_late(&phone, Duration::from_millis(late));
+            at(&phone).front_after_touch = Some(Front::App("com.example.bank".into()));
+            let control = start(&phone);
+            look(&control).await;
+            let batch = Batch {
+                keep_out: vec!["com.example.bank".into()],
+                show: false,
+                ..steps([point()])
+            };
+            let report = control.batch(batch).await;
+            let stopped = report.stopped.map(|s| s.report);
+            let last = stopped.as_ref().or(report.done.last()).unwrap();
+            let is_told =
+                last.front_changed == Some(true) || matches!(last.reason, Some(Reason::KeptOut(_)));
+            assert!(is_told, "{late} {delay}: {last:?}");
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_screen_that_only_seems_still_does_not_make_old_news_true() {
+    for (flickers, most) in [(true, 0), (false, 1)] {
+        let phone = phone();
+        at(&phone).stream = Some(Arc::new(watch::Sender::new(STILL)));
+        at(&phone).flickers = flickers;
+        telling_late(&phone, Duration::from_millis(1700));
+        let control = start(&phone);
+        look(&control).await;
+        assert_eq!(control.tap(middle()).await.outcome, Outcome::Sent);
+        sleep(Duration::from_secs(5)).await;
+        look(&control).await;
+        let before = taps(&phone);
+        // Nothing on the screen shows this, and the news is on its way.
+        at(&phone).front = Front::Home;
+        let report = control.tap(middle()).await;
+        assert_eq!(taps(&phone) - before, most);
+        if flickers {
+            assert_eq!(report.outcome, Outcome::NotSent);
+            assert!(matches!(report.reason, Some(Reason::WrongApp { .. })));
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn late_news_never_lets_a_picture_of_another_app_out() {
     for late in [0, 300, 500, 1000, 1700] {
-        for is_moving in [true, false] {
+        for (is_moving, flickers) in [(true, false), (false, false), (false, true)] {
             let phone = phone();
             telling_late(&phone, Duration::from_millis(late));
-            // Another app never comes without a change on screen.
+            at(&phone).flickers = flickers;
+            // Another app comes without a change on screen only where it flickers.
             let scene = Scene {
                 is_still: !is_moving,
                 changed: None,
@@ -5274,7 +5331,9 @@ async fn late_news_never_lets_a_picture_of_another_app_out() {
             at(&phone).stream = Some(Arc::new(watch::Sender::new(scene)));
             at(&phone).before_picture = Some(|p| {
                 p.front = Front::App("com.example.bank".into());
-                flash(p, Duration::ZERO);
+                if !p.flickers {
+                    flash(p, Duration::ZERO);
+                }
             });
             let batch = Batch {
                 keep_out: vec!["com.example.bank".into()],

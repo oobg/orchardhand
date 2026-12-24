@@ -289,6 +289,10 @@ impl<D: Device> Device for Timed<D> {
         self.inner.changes()
     }
 
+    fn is_flickering(&mut self) -> bool {
+        self.inner.is_flickering()
+    }
+
     fn fronts(&mut self) -> Option<Fronts> {
         self.inner.fronts()
     }

@@ -297,6 +297,10 @@ impl Device for Fake {
         Some(self.at().changes.subscribe())
     }
 
+    fn is_flickering(&mut self) -> bool {
+        false
+    }
+
     async fn touch(&mut self, touch: Touch) -> Result<(), Fault> {
         let time = {
             let mut phone = self.at();

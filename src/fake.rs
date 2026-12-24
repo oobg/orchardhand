@@ -487,6 +487,10 @@ impl Device for Fake {
         Some(self.state().screen.subscribe())
     }
 
+    fn is_flickering(&mut self) -> bool {
+        false
+    }
+
     fn fronts(&mut self) -> Option<Fronts> {
         let state = self.state();
         state.heard.as_ref().map(watch::Sender::subscribe)

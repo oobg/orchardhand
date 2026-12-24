@@ -183,6 +183,10 @@ impl<D: Device> Device for Measured<D> {
         self.inner.changes()
     }
 
+    fn is_flickering(&mut self) -> bool {
+        self.inner.is_flickering()
+    }
+
     async fn touch(&mut self, touch: Touch) -> Result<(), Fault> {
         let _running = self.calls.begin("touch");
         self.inner.touch(touch).await

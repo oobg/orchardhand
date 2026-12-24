@@ -866,6 +866,12 @@ impl Device for IPhone {
         self.stream.as_ref().map(|s| s.changes.subscribe())
     }
 
+    fn is_flickering(&mut self) -> bool {
+        self.stream
+            .as_ref()
+            .is_some_and(|s| s.is_flickering.load(Ordering::Acquire))
+    }
+
     async fn touch(&mut self, touch: Touch) -> Result<(), Fault> {
         match self.try_touch(touch).await {
             Ok(()) => Ok(()),
@@ -914,6 +920,7 @@ impl Device for IPhone {
 struct LiveStream {
     stop: oneshot::Sender<()>,
     last_packet: Arc<watch::Sender<Instant>>,
+    is_flickering: Arc<AtomicBool>,
     changes: Arc<watch::Sender<Scene>>,
     task: tokio::task::JoinHandle<()>,
 }
@@ -925,6 +932,8 @@ impl LiveStream {
         let seen = last_packet.clone();
         let changes = Arc::new(watch::Sender::new(Scene::default()));
         let changed = changes.clone();
+        let is_flickering = Arc::new(AtomicBool::new(false));
+        let flickers = is_flickering.clone();
         let task = tokio::spawn(async move {
             let mut motion = Motion::default();
             loop {
@@ -935,10 +944,13 @@ impl LiveStream {
                         let Some(packet) = packet else { return };
                         let now = Instant::now();
                         seen.send_replace(now);
-                        if let media::Packet::Video(data) = packet
-                            && let Some(scene) = motion.take(&data, now)
-                        {
-                            changed.send_replace(scene);
+                        if let media::Packet::Video(data) = packet {
+                            let scene = motion.take(&data, now);
+                            // Before the scene, which counts for less then.
+                            flickers.store(motion.is_flickering(), Ordering::Release);
+                            if let Some(scene) = scene {
+                                changed.send_replace(scene);
+                            }
                         }
                     }
                 }
@@ -949,6 +961,7 @@ impl LiveStream {
             stop,
             last_packet,
             changes,
+            is_flickering,
             task,
         }
     }

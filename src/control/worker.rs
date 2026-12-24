@@ -1047,9 +1047,8 @@ impl<C: Connect> Worker<C> {
         let changes = self.device.as_mut().and_then(Device::changes);
         let scene = || changes.as_ref().map(|c| *c.borrow());
         // A screen that moves is fine too where the phone tells which app comes. For
-        // this long before and after the picture there must be no news. A picture that
-        // is out cannot be taken back, so news may be twice as late as anywhere else.
-        let news = self.limits.news * 2;
+        // this long before and after the picture there must be no news.
+        let news = self.limits.news;
         let mut until = Instant::now() + PICTURE_CALM;
         if self.news().is_some() {
             until += news + self.limits.unseen;
@@ -1057,7 +1056,7 @@ impl<C: Connect> Worker<C> {
         let (is_still, scene_before, since) = loop {
             let heard = self.news();
             let is_still = match heard {
-                Some(_) => self.is_proven(),
+                Some(_) => self.seems_proven(),
                 None => scene().is_some_and(|scene| scene.is_still),
             };
             // Since when the phone has told of nothing new.
@@ -1081,7 +1080,14 @@ impl<C: Connect> Worker<C> {
         };
         let shot = self.capture(wait).await?;
         let taken = Instant::now();
-        let mut after = self.shown_front().await?;
+        // The screen may only seem still. Then the phone has to say it now, because
+        // news of another app may be on its way.
+        let mut after = if is_still && self.is_flickering() {
+            let front = ask!(self, self.limits.call, ask_front()).map_err(Reason::Phone)?;
+            self.may_be_shown(front)?
+        } else {
+            self.shown_front().await?
+        };
         self.hold(PICTURE_AFTER.saturating_sub(taken.elapsed()))
             .await?;
         // A stream that broke off says nothing. Then this starts another one, and
@@ -1591,7 +1597,7 @@ impl<C: Connect> Worker<C> {
                 Some(Err(Fault::Slow)) => return Err(Reason::SecondTapUnsafe),
                 Some(Err(fault)) => return Err(Reason::Phone(fault)),
                 None if lifted.elapsed() < DOUBLE_TAP_LATEST => {}
-                None if first.is_unmoved() => break,
+                None if first.is_unmoved() && !self.is_flickering() => break,
                 None => return Err(Reason::SecondTapUnsafe),
             }
         }

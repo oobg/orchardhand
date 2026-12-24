@@ -162,6 +162,10 @@ pub trait Device: Send + 'static {
     /// Tells when the screen changes, for as long as the phone is ready for input.
     /// `None` when it cannot. It may miss a change, and it never says what changed.
     fn changes(&mut self) -> Option<Changes>;
+    /// Something small on the screen moves all the time, so [`Device::changes`] may
+    /// miss another small change. Then a still screen alone never shows that the
+    /// same app is in front. A device around another one has to pass this on.
+    fn is_flickering(&mut self) -> bool;
     /// Tells what is in front without being asked, for as long as the phone is ready
     /// for input. `None` when it cannot, and then only [`Device::ask_front`] says. A
     /// device around another one has to pass this on, or input is slower.
@@ -364,7 +368,7 @@ impl Default for Limits {
             switch_to_space: ms(2500),
             recheck: ms(100),
             unseen: s(1),
-            news: s(1),
+            news: s(2),
         }
     }
 }

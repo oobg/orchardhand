@@ -307,6 +307,10 @@ impl<D: Device> Device for Watched<D> {
         self.inner.changes()
     }
 
+    fn is_flickering(&mut self) -> bool {
+        self.inner.is_flickering()
+    }
+
     async fn touch(&mut self, touch: Touch) -> Result<(), Fault> {
         self.inner.touch(touch).await
     }

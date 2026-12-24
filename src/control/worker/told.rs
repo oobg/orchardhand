@@ -106,8 +106,18 @@ impl<C: Connect> Worker<C> {
     }
 
     /// Whether the last news is still true. News of a change may be on its way, but
-    /// another app cannot come without the screen moving.
+    /// another app cannot come without the screen moving. Where a small change may go
+    /// unnoticed, the phone has to be asked.
     pub(super) fn is_proven(&mut self) -> bool {
+        !self.is_flickering() && self.seems_proven()
+    }
+
+    pub(super) fn is_flickering(&mut self) -> bool {
+        self.device.as_mut().is_some_and(Device::is_flickering)
+    }
+
+    /// The same, but a small change of the screen may have gone unnoticed.
+    pub(super) fn seems_proven(&mut self) -> bool {
         let still_since = self.still_since();
         let heard = self.news();
         let (Some(since), Some(heard)) = (still_since, heard) else {
