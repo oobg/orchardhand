@@ -31,7 +31,8 @@ hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 if-addrs = "0.16"
 mdns-sd = { version = "0.23", default-features = false, features = ["async"] }
-plist = "1.8"
+# From this version on, a list with lists far inside each other is an error.
+plist = "1.11"
 png = "0.18.1"
 regex = { version = "1", default-features = false, features = ["std", "perf", "unicode"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-native-roots"] }
@@ -78,4 +79,4 @@ x25519-dalek = { version = "3", features = ["static_secrets"] }
 git = "https://github.com/jkcoxson/idevice"
 rev = "49e95846aede47a819177fcd51fcfbf92f1087a1"
 default-features = false
-features = ["ring", "usbmuxd", "tcp", "rsd", "core_device", "core_device_proxy", "display_stream", "mobile_image_mounter", "tss", "remote_pairing", "tunnel_tcp_stack", "xctest"]
+features = ["ring", "usbmuxd", "tcp", "rsd", "core_device", "core_device_proxy", "display_stream", "mobile_image_mounter", "tss", "remote_pairing", "tunnel_tcp_stack", "xctest", "springboardservices"]

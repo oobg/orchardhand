@@ -50,6 +50,7 @@ A reader ignores keys it does not know. Adding keys or new kinds of `type` keeps
 | `tap` | object or `null` | Where to press. `x`, `y` and its basis `source` |
 | `parent` | string or `null` | The `ref` of the parent. Only confirmed relations. |
 | `identifier` | string or `null` | Attribute 25. A name set by the app. Many apps set none. |
+| `withheld` | list of strings | Which of `name` and `identifier` were left out because they contain a hidden value (section 4). They are `null` then. May be missing in trees made before it was added. |
 | `raw.bits` | list of integers | Positions of the bits that are set in attribute 77, smallest first |
 
 - **`on` and `enabled` were compared with the picture on an iPhone 13 Pro Max with iOS 27.2.1**: one switch that was on and one that was off in Settings, a checked checkbox on a web page, and a disabled and an enabled button in Safari and on a web page.
@@ -107,6 +108,24 @@ The 3 seconds are a starting value, to be set by measuring on a real iPhone. The
 
 Pressing by name uses a screen read under the same conditions. It presses only if exactly one element has the identical `name`. If there is none, the reason is `not_found`. If there are two or more, the reason is `ambiguous` and the `ref` of the candidates is returned.
 
+### When the screen changes before the press
+
+Getting ready takes about a second, and a dialog may open meanwhile. `Control::tap_read` reads the screen and presses in one turn, and keeps to these rules instead of the 3 seconds.
+
+1. If the screen stream was already open and the screen stayed still from the start of the reading until the press, press.
+2. If not, read again. Everything about the screen is checked again, and the caller chooses again. It has to be the same element: the same `type`, `name`, `identifier`, `frame`, `tap`, `on` and `enabled`.
+3. **Everything else has to say the same too**, because an `OK` may belong to another dialog by then: the same elements in the same order, with the same `type`, `name` and `value`. Only a time or a percentage may differ, when it is the whole text, like `9:59`, `오후 3:05` or `87%`. Any other number may be an amount to pay. What is in a field always counts, also a time or a percentage. A value that is `withheld` is compared too, but stays hidden: only a hash is kept, with a key that is new each time the program starts.
+4. If the screen changed since the start of that reading too, read once more, three times in all. A change after the last reading means that nothing is sent. One during it is taken for something that keeps moving, like a cursor that blinks.
+
+If rule 2 or 3 fails, the reason is `Moved`, and the new screen comes with the answer. A caller who chose from an earlier reading can give its `screen_id`. Then rule 3 also compares with that one, and the same app has to be in front, or the reason is `WrongApp`. The last 8 are kept.
+
+What this does not notice:
+
+- **A change between the last reading and the press**, when the screen keeps moving or there is no stream. That can be about 1.2 seconds.
+- A change that the stream missed. It says that something changed, not what.
+
+How often an iPhone needs the second or third reading was not measured.
+
 ### Pressing in a batch
 
 **A batch reads the screen once and presses several times.** For example: check, three taps, check.
@@ -125,14 +144,23 @@ This applies to pressing one at a time and to batches.
 
 - `tap` is `null` or `enabled` is false. The reason is `not_tappable`.
 - Portrait was not confirmed. The reason is `orientation_unknown`.
+- `complete` is false. The reason is `incomplete`.
+- `warnings` has `cleanup_unconfirmed`, or it is not known which app was read.
+- The place to press lies in the `frame` of another element. The list does not say which of them is on top. The reason is `covered`.
 
-All the reasons above are `not_sent`. If the result after pressing is not known, it is `unknown`, and it is not pressed again. The tree does not prove that nothing covers the app, so the app in front and the lock are checked separately.
+All the reasons above are `not_sent`. If the result after pressing is not known, it is `unknown`, and it is not pressed again. The app in front and the lock are checked separately, right before the press.
+
+### Whether something covers the app
+
+On an iPhone 13 Pro Max with iOS 27.2.1, `app.name` was the name of the app whenever the elements were those of an app. It was a single space for the Home Screen, Control Center, Notification Center and the app switcher. The elements were then those of the covering screen, while the question about the app in front could still name the app below.
+
+So a reading whose `app.name` is empty or has nothing to see in it, like a space, is not used for a press in an app. The reason is `covered_by_system`. On the Home Screen this cannot tell whether Control Center is open, but only what is on top is in the list.
 
 ### How to confirm the orientation
 
 | Method | Image | Verdict |
 | --- | --- | --- |
-| Asking `springboardservices` for the orientation | Assumed not needed | **Try this first.** idevice (MIT) has the command `getInterfaceOrientation`. `1` is portrait, `2` upside down, `3` and `4` landscape, `0` unknown. We have not tested it. We also have to check that it gives the orientation of the app in front, not of the Home Screen. |
+| Asking `springboardservices` for the orientation | Assumed not needed | **Try this first.** idevice (MIT) has the command `getInterfaceOrientation`. `1` is portrait, `2` upside down, `3` and `4` landscape, `0` unknown. On a real iPhone it answered `1` in portrait, for the Home Screen and an app, without making a reading longer. Landscape is not tested yet. The control module asks with every reading. |
 | Screen capture | As for the capture path in use | Use it after confirming that a capture turns with the screen. Do not decide from the width and height of the picture alone. |
 | Screen size in the tree | Not needed | **Do not use it as evidence for portrait.** We do not know how the size arrives in landscape. Only watch whether it changes. |
 
@@ -151,17 +179,23 @@ A confirmed orientation is fetched once per connection and reused. It is dropped
 | `read` | string | The value the device sent |
 | `absent` | `null` | The device sent no value |
 | `maybe_placeholder` | string | We do not know whether it is a hint or text that was entered. Used for search fields. |
-| `withheld` | `null` | A value came but was left out because it may be a password |
+| `withheld` | `null` | A value came but was left out because it may be a password, or contains one |
 
 **A password field was recognized only on a web page so far.** So the rules stay on the safe side.
 
 - If `type` is `unknown` or `password_field` and a value came, it is `withheld`.
 - The value of a `text_field` is given only on a web page, which is trait bit 17. In an app it is `withheld`.
-- The value of a `text_field` or `search_field` is `withheld` when its `name` or `identifier` looks like one for a password or a code, like `암호`, `password` or `PIN`.
-- Whatever the kind, a value made only of `•`, `●` or `*` is `withheld`.
+- On a web page, the value of a `text_field` is given only when the identifiers arrived, and it has a `name` or an `identifier` that says what it is. A `search_field` on a web page needs only the identifiers. A quick reading has none, so it gives neither.
+- The value of a `text_field` or `search_field` is `withheld` when its `name` or `identifier` looks like one for a password, a code, a key, or the number of a card, an account or a person, like `암호`, `카드번호`, `api_key` or `PIN`. Spaces, signs, upper case and different ways to write a character make no difference. It is also `withheld` when one of the two came in an unknown form or has more than 1000 characters.
+- The value of a `text_field` or `search_field` is `withheld` when it is only 4 to 8 digits, or has a character that stands for a hidden one, like `•`, `●` or `*`.
+- Whatever the kind, a value made only of such characters, or with two of them in a row, is `withheld`.
+- **A hidden value is also left out of the `name` and `identifier` of its own element** where they contain it. They become `null` and are listed in `withheld`. If the value is not a password, as in the next point, the `name` stays when the value has fewer than 4 characters, or when both are the same and have no digit. An empty field may give its name as the value.
+- **A password is also left out of every other element.** This is the value of a `password_field`, or a hidden value whose `name` or `identifier` looks like one for a secret, as above. A `name` or `identifier` that contains it becomes `null` and is listed in `withheld`, and a `value` that contains it becomes `withheld`. If it has fewer than 4 characters, only a text that is the same as a whole is left out, so other names stay. On a screen with such a value, a text of more than 1000 characters is left out without a look inside.
+- A password field may show a hint while it is empty. Its value is hidden, but changes no `name`, `identifier` or other element if it is only a common word like `Password`, `암호` or `Required`, or only characters like `•`. The same holds if it is equal to the `name`, speaks of a secret and has no digit, like `Enter your password`.
+- Any other hidden value, like one of unknown kind, changes nothing in other elements. So the app may still show it there.
 - A hidden value is not written to logs, error messages or `warnings` either. Its length is not given.
 
-`name` and `identifier` are set by the app and are passed on as they are. We cannot prevent an app from putting an entered value there. Calculator puts the displayed number after `value:` in `identifier`.
+Everything else in `name` and `identifier` is passed on as the app set it. An app can still put an entered value there without giving it as a value anywhere, or in another form. Calculator puts the displayed number after `value:` in `identifier`.
 
 ## 5. Incomplete data and errors
 
@@ -217,7 +251,7 @@ screen 7f3a-13 | app "설정" | 390x844 pt | portrait | complete | 5 elements
 
 - The order in a line is number, kind, name, identifier, state, value, point to press.
 - Names and values are quoted like JSON strings, with line breaks and quotes written as `\n` and `\"`. **This keeps text from an app from looking like a new line or a fake element.**
-- A name that is `null` or `""` is written as `""`. If there is an `identifier` then, `id="…"` is added.
+- A name that is `null` or `""` is written as `""`. If it was left out, `name=withheld` follows. If there is an `identifier` then, `id="…"` is added.
 - A switch has one of `on`, `off`, `on=?`. If `enabled` is false, write `disabled`. The value of a switch is added, like `value="1"`, only with `on=?`.
 - If `tap` is `null`, write `@none`. Coordinates are rounded to integers.
 - If the orientation is not known, write `orientation=?` in the first line. If the app name is not known, write `app=?`.
@@ -252,14 +286,14 @@ A quick reading. The number on the display is in the identifier, so it cannot be
       "on": null, "enabled": null, "focused": null,
       "frame": { "x": 20, "y": 250, "width": 350, "height": 90 },
       "tap": { "x": 195, "y": 295, "source": "center" },
-      "parent": null, "identifier": null, "raw": { "bits": [33, 42] }
+      "parent": null, "identifier": null, "withheld": [], "raw": { "bits": [33, 42] }
     },
     {
       "ref": "e2", "type": "key", "name": "5", "value": null, "value_status": "absent",
       "on": null, "enabled": null, "focused": null,
       "frame": { "x": 110, "y": 540, "width": 80, "height": 80 },
       "tap": { "x": 150, "y": 580, "source": "center" },
-      "parent": null, "identifier": null, "raw": { "bits": [5, 33] }
+      "parent": null, "identifier": null, "withheld": [], "raw": { "bits": [5, 33] }
     }
   ]
 }
@@ -293,35 +327,35 @@ The same screen as the short text in section 6.
       "on": null, "enabled": null, "focused": null,
       "frame": { "x": 20, "y": 98, "width": 100, "height": 40 },
       "tap": { "x": 70, "y": 118, "source": "center" },
-      "parent": null, "identifier": null, "raw": { "bits": [16, 33] }
+      "parent": null, "identifier": null, "withheld": [], "raw": { "bits": [16, 33] }
     },
     {
       "ref": "e2", "type": "search_field", "name": "", "value": "검색", "value_status": "maybe_placeholder",
       "on": null, "enabled": null, "focused": false,
       "frame": { "x": 20, "y": 150, "width": 350, "height": 40 },
       "tap": { "x": 195, "y": 170, "source": "center" },
-      "parent": null, "identifier": "example.search", "raw": { "bits": [10, 33] }
+      "parent": null, "identifier": "example.search", "withheld": [], "raw": { "bits": [10, 33] }
     },
     {
       "ref": "e3", "type": "switch", "name": "비행기 모드", "value": "0", "value_status": "read",
       "on": false, "enabled": null, "focused": null,
       "frame": { "x": 20, "y": 214, "width": 350, "height": 52 },
       "tap": { "x": 195, "y": 240, "source": "center" },
-      "parent": null, "identifier": "example.airplane", "raw": { "bits": [0, 6, 33, 53] }
+      "parent": null, "identifier": "example.airplane", "withheld": [], "raw": { "bits": [0, 6, 33, 53] }
     },
     {
       "ref": "e4", "type": "button", "name": "Wi-Fi", "value": "우리집", "value_status": "read",
       "on": null, "enabled": true, "focused": null,
       "frame": { "x": 20, "y": 266, "width": 350, "height": 52 },
       "tap": { "x": 195, "y": 292, "source": "center" },
-      "parent": null, "identifier": "example.wifi", "raw": { "bits": [0, 33] }
+      "parent": null, "identifier": "example.wifi", "withheld": [], "raw": { "bits": [0, 33] }
     },
     {
       "ref": "e5", "type": "unknown", "name": "", "value": null, "value_status": "withheld",
       "on": null, "enabled": null, "focused": null,
       "frame": { "x": 20, "y": 318, "width": 350, "height": 52 },
       "tap": { "x": 195, "y": 344, "source": "center" },
-      "parent": null, "identifier": null, "raw": { "bits": [33] }
+      "parent": null, "identifier": null, "withheld": [], "raw": { "bits": [33] }
     }
   ]
 }

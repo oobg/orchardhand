@@ -24,7 +24,7 @@ The numbers above are made up. **Nothing uses these times yet**, and this was on
   change that began before the finger was lifted, as in a long press.
 - So a change that comes later than the second that `ohand` watches is missing. The slow value can be too low for a slow app.
 - Taps in a `run` have no `change` and no `still`, because nobody can tell which tap changed the screen.
-- Only the iPhone from `ohand use` counts, over Tailscale. `--runner` and `ohand serve --fake` are not measured.
+- Only the iPhone from `ohand use` or `ohand setup` counts, over Tailscale. `--runner` and `ohand serve --fake` are not measured.
 - **While `ohand serve` runs, the server measures**, both your commands and what agents do. The list does not say who used
   an app. The steps of `iphone_batch` count like those of `run`.
 
@@ -38,14 +38,14 @@ kind of time, three numbers: how many were measured, the middle one and a slow o
 - **The list shows which apps you and your agents used through `ohand`.**
 - At most 100 apps. The one that was not used for the longest time goes first.
 - The numbers are estimates that move with each new time, so no single time is kept. The slow one rises at once and falls slowly.
-- The file is for one iPhone. Saving another one with `ohand use` deletes it.
+- The file is for one iPhone. Saving another one, or another address, with `ohand use` or `ohand setup` deletes it.
 - The version of the app is not stored, because `ohand` does not read it yet. After an update the numbers follow slowly.
 
 `ohand forget` deletes the file, and what is being measured at that moment is not written any more. The next use of an app
 is measured again. `ohand stats off` deletes the file and stops measuring, until `ohand stats on`. Both work at once, also
 while the server runs. Agents have no tool to read the times.
 
-If the file cannot be deleted, `ohand use` does not save another iPhone, and says why. Otherwise the times of one iPhone
+If the file cannot be deleted, neither of the two saves another iPhone, and they say why. Otherwise the times of one iPhone
 would count for the other.
 
 ## How it will be used

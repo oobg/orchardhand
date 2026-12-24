@@ -17,16 +17,16 @@ const STATUS_BAR: f64 = 0.06;
 /// Around a point, as a part of the width: about the size of a button.
 const NEAR: f64 = 0.07;
 
-struct Picture {
-    width: usize,
-    height: usize,
+pub(super) struct Picture {
+    pub width: usize,
+    pub height: usize,
     /// Bytes per pixel, and per line.
-    pixel: usize,
-    line: usize,
-    data: Vec<u8>,
+    pub pixel: usize,
+    pub line: usize,
+    pub data: Vec<u8>,
 }
 
-fn decode(png: &[u8]) -> Option<Picture> {
+pub(super) fn decode(png: &[u8]) -> Option<Picture> {
     let mut decoder = png::Decoder::new(Cursor::new(png));
     decoder.set_transformations(png::Transformations::normalize_to_color8());
     let mut reader = decoder.read_info().ok()?;
@@ -223,7 +223,7 @@ pub fn shrink(png: &[u8], longest: usize) -> Option<Vec<u8>> {
     encode(&small, png::Compression::Balanced)
 }
 
-fn encode(picture: &Picture, compression: png::Compression) -> Option<Vec<u8>> {
+pub(super) fn encode(picture: &Picture, compression: png::Compression) -> Option<Vec<u8>> {
     let color = match picture.pixel {
         1 => png::ColorType::Grayscale,
         2 => png::ColorType::GrayscaleAlpha,

@@ -25,12 +25,12 @@ Over plain HTTP, `ohand` cannot tell whether a browser really shows a page, so h
 
 | Permission | Allows |
 | --- | --- |
-| See the screen (`iphone.read`) | status, screenshot, short names, waiting for `app.changed` |
+| See the screen (`iphone.read`) | status, screenshot, reading the screen as text, short names, waiting for `app.changed` |
 | Control (`iphone.control`) | tap, scroll, type, open apps |
 
 Every connected agent may [wait](reference/events.md#wait-and-hooks) until control changes hands or the connection is lost.
 
-Tapping, scrolling and typing need a screenshot first, so an agent with only the control permission can only open apps.
+Tapping, scrolling and typing need a screenshot first, and a tap by name needs both permissions. So an agent with only the control permission can only open apps.
 
 `ohand approve <number> --only see` or `--only control` gives only one of them. To change permissions, disconnect the
 agent and connect it again. Renewing a token always returns all the permissions you approved, even if the app asks for

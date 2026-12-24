@@ -13,7 +13,8 @@ use tokio::sync::{broadcast, watch};
 use crate::{
     control::{
         App, Asking, Button, Changes, Connect, Device, Fault, Front, Input, Launch, Reading, Say,
-        Scene, Touch, TreeReading, tree::Unread,
+        Scene, Touch, TreeReading,
+        tree::{RawElement, RawTree, Unread},
     },
     phone::Point,
     serve::view::{Frame, Screen},
@@ -64,6 +65,8 @@ pub enum Trouble {
     Look,
     /// Nothing on the screen ever changes.
     Frozen,
+    /// The screen can be seen, but not read as text.
+    NoText,
     /// What is opened keeps moving, like a film.
     Playing,
 }
@@ -93,6 +96,8 @@ struct State {
     trouble: Trouble,
     front: Front,
     next_front: Option<Front>,
+    /// What reading the screen gives, instead of [`elements`].
+    tree: Option<RawTree>,
     /// Something shows for a moment during the next picture.
     flashes: bool,
     actions: Vec<String>,
@@ -142,6 +147,7 @@ impl Default for Fake {
             trouble: Trouble::None,
             front: Front::App("com.example.orchard".into()),
             next_front: None,
+            tree: None,
             flashes: false,
             actions: Vec::new(),
             connections: 0,
@@ -257,6 +263,11 @@ impl Fake {
         self.state().next_front = Some(front);
     }
 
+    /// What reading its screen gives from now on.
+    pub fn shows(&self, tree: RawTree) {
+        self.state().tree = Some(tree);
+    }
+
     /// Another app shows for a moment while the next picture is taken. By the next
     /// question, the one from before is back.
     pub fn flash_during_look(&self) {
@@ -337,6 +348,33 @@ fn place(what: &str, at: Point) -> String {
     format!("{what} {} {}", short(at.x()), short(at.y()))
 }
 
+/// A button, a password field with something in it, and a display like the one of
+/// Calculator, which has its number in the identifier.
+fn elements(quick: bool) -> RawTree {
+    let element = |name: &str, value: Option<&str>, y, traits| RawElement {
+        name: Some(name.into()),
+        value: value.map(Into::into),
+        frame: Some([20.0, y, 350.0, 40.0]),
+        traits: Some(traits),
+        ..RawElement::default()
+    };
+    RawTree {
+        size: Some((390.0, 844.0)),
+        app_name: Some("Orchard".into()),
+        elements: vec![
+            element("Pick", None, 100.0, 1),
+            element("Password", Some("hunter2"), 200.0, 1 << 24),
+            RawElement {
+                identifier: (!quick).then(|| "display;value:56".into()),
+                ..element("", None, 300.0, 1 << 33)
+            },
+        ],
+        has_ids: !quick,
+        has_ended: true,
+        ..RawTree::default()
+    }
+}
+
 impl Screen for Fake {
     /// Like a real one, it sends frames even when nothing changes.
     fn watch(&self) -> broadcast::Receiver<Frame> {
@@ -397,8 +435,21 @@ impl Device for Fake {
         Box::pin(async { Err(Fault::Unsupported) })
     }
 
-    fn read_tree(&mut self, _: bool) -> TreeReading {
-        Box::pin(async { Err(Unread::ServiceMissing) })
+    fn read_tree(&mut self, quick: bool) -> TreeReading {
+        let mut state = self.state();
+        if let Some(next) = state.next_front.take() {
+            state.front = next;
+        }
+        let trouble = state.trouble;
+        let tree = state.tree.clone();
+        Box::pin(async move {
+            match trouble {
+                Trouble::NoText => return Err(Unread::ServiceMissing),
+                Trouble::Slow => tokio::time::sleep(SLOW).await,
+                _ => {}
+            }
+            Ok(tree.unwrap_or_else(|| elements(quick)))
+        })
     }
 
     async fn finish(&mut self) {}
