@@ -71,14 +71,6 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: tests/tailnet-windows.ps1 target/release/ohand.exe
-      - name: TEMPORARY with an added adapter
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: tests/tailnet-windows.ps1 target/release/ohand.exe -Adapter New
-      - name: TEMPORARY without any adapter
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: tests/tailnet-windows.ps1 target/release/ohand.exe -Adapter None
       - name: Install, update and remove (Windows PowerShell)
         if: runner.os == 'Windows'
         shell: powershell
