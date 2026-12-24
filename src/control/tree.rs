@@ -135,9 +135,30 @@ pub(super) struct FocusedField {
     /// Left edge and width. The rest moves with the keyboard and with the text.
     across: Option<[f64; 2]>,
     pub(super) value: String,
+    /// It gives its name as its value, as some empty fields do.
+    is_hint: bool,
 }
 
 impl FocusedField {
+    /// Before anything is typed, a value like the name counts as empty.
+    pub(super) fn before_typing(mut self) -> Self {
+        if self.is_hint {
+            self.value.clear();
+        }
+        self
+    }
+
+    /// What it holds later. `None` when it started with a hint and `text` is the same as
+    /// that, so that nobody can tell whether the text is there.
+    pub(super) fn compared<'a>(&self, value: &'a str, text: &str) -> Option<&'a str> {
+        let is_name = |text: &str| self.is_hint && self.name.as_deref() == Some(text);
+        match is_name(value) {
+            true if is_name(text) => None,
+            true => Some(""),
+            false => Some(value),
+        }
+    }
+
     pub(super) fn is_same_field(&self, other: &Self) -> bool {
         (self.kind, &self.name, self.across) == (other.kind, &other.name, other.across)
     }
@@ -162,16 +183,13 @@ impl RawTree {
             return Focus::Unclear;
         };
         let kind = Kind::of(field.traits.unwrap_or_default());
-        // Some empty fields give their hint, which is their name too.
-        let value = field
-            .value
-            .filter(|value| field.name.as_ref() != Some(value));
-        let value = value.unwrap_or_default();
+        let value = field.value.unwrap_or_default();
         if kind == Kind::PasswordField || is_only_dots(&value) {
             return Focus::Password;
         }
         Focus::Field(FocusedField {
             kind,
+            is_hint: field.name.as_ref() == Some(&value),
             name: field.name,
             across: field.frame.map(|[x, _, width, _]| [x, width]),
             value,

@@ -100,7 +100,7 @@ At the end `type` reads the field and compares it with the text. What the field 
 | --- | --- |
 | `sent`, no reason | The field holds the text |
 | `sent`, `restyled` | The iPhone or the app changed quotes, dots, dashes or capitals, such as `WiFi` for `wifi` |
-| `sent`, `not_confirmed` | The field could not be read. Look at a picture |
+| `sent`, `not_confirmed` | The field could not be read, or the text is the same as the hint of the empty field. Look at a picture |
 | `partial`, `other_text` or `spaces_missing` | The field holds something else, and `type` may have stopped early. Look at a picture and correct it |
 
 Those first letters are the only thing that `type` deletes, at most 6 of them, and only while everything around them is as
