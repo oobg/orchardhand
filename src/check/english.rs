@@ -29,9 +29,10 @@ pub(super) fn refusal(refusal: &Refusal) -> String {
 }
 
 pub(super) fn report(report: &Report) -> String {
-    let mut lines = vec![summary(report)];
+    let groups = groups(&report.findings, report.names_left_out);
+    let mut lines = vec![summary(report, &groups)];
     lines.extend(
-        groups(&report.findings, report.names_left_out)
+        groups
             .iter()
             .enumerate()
             .map(|(i, group)| format!("{}. {}", i + 1, finding(group, report.names_left_out))),
@@ -62,40 +63,58 @@ pub(super) fn report(report: &Report) -> String {
 }
 
 /// Someone who only hears this line has to know what was not judged too.
-fn summary(report: &Report) -> String {
+fn summary(report: &Report, groups: &[Vec<&Finding>]) -> String {
     let app = report.app.name.as_deref().map_or("App".into(), quoted);
     let elements = count(report.elements, "element", "elements");
     if !report.complete {
         return format!("{app}, {elements}. Nothing was judged.");
     }
-    let open = report.not_fully_judged();
     if report.findings.is_empty() {
-        let open = match open {
-            0 => String::new(),
-            1 => ", but 1 element was not fully judged".into(),
-            n => format!(", but {n} elements were not fully judged"),
-        };
-        return format!("{app}, {elements}. Nothing found by the checks that ran{open}.");
+        return format!("{app}, {elements}. {}.", nothing_found(report));
     }
-    let found: Vec<_> = [
-        (
-            report.count(Level::Problem),
-            "possible problem",
-            "possible problems",
-        ),
-        (report.count(Level::Confirm), "to confirm", "to confirm"),
-        (
-            report.count(Level::Advice),
-            "recommendation",
-            "recommendations",
-        ),
-        (open, "not fully judged", "not fully judged"),
+    let found = [
+        (Level::Problem, "possible problem", "possible problems"),
+        (Level::Confirm, "to confirm", "to confirm"),
+        (Level::Advice, "recommendation", "recommendations"),
     ]
     .into_iter()
-    .filter(|(n, ..)| *n > 0)
-    .map(|(n, one, many)| count(n, one, many))
-    .collect();
+    .filter_map(|(level, one, many)| {
+        let n = report.count(level);
+        let lines = groups.iter().filter(|g| g[0].level == level).count();
+        let found = count(n, one, many);
+        match n {
+            0 => None,
+            _ if lines < n => Some(format!("{found} in {}", count(lines, "line", "lines"))),
+            _ => Some(found),
+        }
+    });
+    let open = report.not_fully_judged();
+    let open = (open > 0).then(|| format!("{open} not fully judged"));
+    let found: Vec<_> = found.chain(open).collect();
     format!("{app}, {elements}. {}.", found.join(", "))
+}
+
+/// It must not sound as if all is well when little or nothing was judged.
+fn nothing_found(report: &Report) -> String {
+    let (all, open) = (report.elements, report.not_fully_judged());
+    let were = if open == 1 { "was" } else { "were" };
+    let some = count(open, "element", "elements");
+    if open == all {
+        let fully = match report.not_judged_at_all() {
+            n if n == all => "",
+            _ => "fully ",
+        };
+        return match all {
+            1 => format!("The only element was not {fully}judged"),
+            _ => format!("None of the {all} elements was {fully}judged"),
+        };
+    }
+    match (report.controls, open) {
+        (0, 0) => "No buttons or fields found, so nothing was checked".into(),
+        (0, _) => format!("No buttons or fields found, and {some} {were} not judged"),
+        (_, 0) => "Nothing found by the checks that ran".into(),
+        _ => format!("Nothing found by the checks that ran, but {some} {were} not fully judged"),
+    }
 }
 
 /// Findings that would sound the same, one after the other. With names they differ.

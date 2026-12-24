@@ -23,8 +23,8 @@ Controls are buttons, switches, links, keys, fields, sliders and tabs. The size 
 
 ## Output
 
-The plain text has one thing per line, the result first. The first line also says how many elements were not fully judged.
-Findings that would sound the same share a line. After five elements, a line only says how many more there are.
+The plain text has one thing per line, the result first. The first line also says how many elements were not fully judged, and when there was nothing to check.
+Findings that would sound the same share a line, as in "18 possible problems in 3 lines". After five elements, a line only says how many more there are.
 
 ```text
 "Shop", 6 elements. 2 possible problems, 1 to confirm, 1 recommendation.
@@ -39,9 +39,8 @@ Names are left out, because they can be private.
 `@350,80` is the place in points from the top left. To see the name, look for the same place in
 [`ohand screen`](cli.md#read-the-screen), as long as the screen has not changed.
 
-The JSON (`ohand.check`, version 1) has the same in `findings`, `not_judged` and `not_checked`, without sentences and with every element. If the
-screen could not be checked, the answer has a `reason` like that of any other command. The exit code says whether the
-check ran, not whether it found something.
+The JSON (`ohand.check`, version 1) has the same in `findings`, `not_judged` and `not_checked`, without sentences and with every element. `controls` is how many
+of the `elements` can be tapped. With 0, nothing was checked. If the screen could not be checked, the answer has a `reason` like that of any other command. The exit code says whether the check ran, not whether it found something.
 
 The library function `orchardhand::check::check` checks a [screen tree](spec/screen-tree-format.md) that you already
 have. Its report has the names, unless you call `without_names`.

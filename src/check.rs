@@ -139,6 +139,8 @@ pub struct Report {
     /// Whether the whole screen arrived. If not, nothing on it was judged.
     pub complete: bool,
     pub elements: usize,
+    /// How many of them can be tapped, such as buttons and fields. Only these are judged.
+    pub controls: usize,
     /// The most serious first, then in the order of the screen.
     pub findings: Vec<Finding>,
     pub not_judged: Vec<NotJudged>,
@@ -304,6 +306,7 @@ impl Report {
             app: tree.app,
             complete,
             elements: tree.elements.len(),
+            controls: tree.elements.iter().filter(|e| e.kind.takes_taps()).count(),
             findings,
             not_judged,
             not_checked: [
@@ -332,6 +335,17 @@ impl Report {
     pub fn not_fully_judged(&self) -> usize {
         let open: HashSet<_> = self.not_judged.iter().flat_map(|n| &n.elements).collect();
         open.len()
+    }
+
+    /// How many elements no check could judge.
+    pub fn not_judged_at_all(&self) -> usize {
+        let of = |why| {
+            let open = self.not_judged.iter().filter(move |n| n.why == why);
+            open.flat_map(|n| &n.elements).collect::<HashSet<_>>()
+        };
+        let mut size = of(Why::SizeUnknown);
+        size.extend(of(Why::KeySize));
+        of(Why::TypeUnknown).len() + of(Why::NameUnknown).intersection(&size).count()
     }
 
     pub fn count(&self, level: Level) -> usize {

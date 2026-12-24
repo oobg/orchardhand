@@ -84,7 +84,7 @@ fn json_has_the_same_findings_without_sentences() {
             "format": "ohand.check", "version": 1, "screen_id": "7f3a-12",
             "captured_at": "2026-01-02T03:04:05Z",
             "app": { "name": "Shop", "bundle_id": APP },
-            "complete": true, "elements": 1,
+            "complete": true, "elements": 1, "controls": 1,
             "findings": [
                 { "level": "problem", "rule": "no_name", "elements": found },
                 { "level": "problem", "rule": "small_target", "elements": found },
@@ -152,7 +152,7 @@ fn it_is_short_enough_to_listen_to() {
     assert_eq!(small.findings.len(), 41);
     assert!(
         said.starts_with(
-            "\"Shop\", 40 elements. 1 to confirm, 40 recommendations.\n\
+            "\"Shop\", 40 elements. 1 to confirm, 40 recommendations in 1 line.\n\
          1. To confirm. 40 elements have the same name, e1 @350,20, e2 @350,40, e3 @350,60, \
          e4 @350,80, e5 @350,100, and 35 more. Can they be told apart by ear?\n\
          2. Recommendation. 40 buttons, e1 @350,20, e2 @350,40, e3 @350,60, e4 @350,80, \
@@ -173,12 +173,77 @@ fn it_is_short_enough_to_listen_to() {
     let said = unknown.plain(Language::English);
     assert!(
         said.starts_with(
-            "\"Shop\", 40 elements. Nothing found by the checks that ran, but 40 elements were not \
-         fully judged.\nNot judged: 40 elements, because the iPhone did not say what kind of \
+            "\"Shop\", 40 elements. None of the 40 elements was judged.\nNot judged: 40 elements, because the iPhone did not say what kind of \
          element it is. Which: e1, e2, e3, e4, e5, and 35 more.\n"
         ),
         "{said}"
     );
+}
+
+/// An app that announces none of its buttons looks like this.
+#[test]
+fn nothing_found_does_not_sound_as_if_all_is_well() {
+    let text = |id| element(id, "text", json!("Hello"), 10.0, 10.0);
+    let button = |id| element(id, "button", json!(id), 44.0, 44.0);
+    let unknown = |id| element(id, "unknown", json!("x"), 44.0, 44.0);
+    let key = |id| element(id, "key", json!(id), 30.0, 40.0);
+    let nothing = || {
+        let mut element = element("e2", "button", Value::Null, 1.0, 1.0);
+        element["frame"] = Value::Null;
+        element
+    };
+    for (elements, said) in [
+        (
+            vec![text("e1"), element("e2", "image", json!(""), 9.0, 9.0)],
+            "2 elements. No buttons or fields found, so nothing was checked.",
+        ),
+        (
+            vec![text("e1"), unknown("e2")],
+            "2 elements. No buttons or fields found, and 1 element was not judged.",
+        ),
+        (
+            vec![unknown("e1"), nothing()],
+            "2 elements. None of the 2 elements was judged.",
+        ),
+        (
+            vec![unknown("e1"), key("e2")],
+            "2 elements. None of the 2 elements was fully judged.",
+        ),
+        (
+            vec![unknown("e1")],
+            "1 element. The only element was not judged.",
+        ),
+        (
+            vec![button("e1"), key("e2")],
+            "2 elements. Nothing found by the checks that ran, but 1 element was not fully judged.",
+        ),
+        (
+            vec![button("e1"), text("e2")],
+            "2 elements. Nothing found by the checks that ran.",
+        ),
+    ] {
+        let all = plain(&tree(elements));
+        assert_eq!(all.lines().next(), Some(&*format!("\"Shop\", {said}")));
+    }
+}
+
+/// Otherwise the numbers of the first line and of the lines do not fit.
+#[test]
+fn says_in_how_many_lines_the_findings_are() {
+    let mut elements = Vec::new();
+    for (i, size) in [20.0, 20.0, 21.0, 21.0, 22.0, 40.0].iter().enumerate() {
+        elements.push(element(
+            &format!("e{}", i + 1),
+            "button",
+            json!(format!("n{i}")),
+            *size,
+            *size,
+        ));
+    }
+    let report = run(&tree(elements)).without_names();
+    let said = report.plain(Language::English);
+    let first = "\"Shop\", 6 elements. 5 possible problems in 3 lines, 1 recommendation.\n1. ";
+    assert!(said.starts_with(first), "{said}");
 }
 
 #[test]
@@ -264,7 +329,7 @@ fn does_not_judge_what_the_iphone_did_not_say() {
         ]
     );
     let text = report.plain(Language::English);
-    assert!(text.starts_with("\"Shop\", 7 elements. Nothing found by the checks that ran, but 7 elements were not fully judged.\n"));
+    assert!(text.starts_with("\"Shop\", 7 elements. None of the 7 elements was fully judged.\n"));
     assert!(text.contains("\nNot judged: the name of 2 elements, because none arrived, or it was left out because it may be secret. Check it by ear. Which: e1, e6.\n"));
     assert!(text.contains("\nNot judged: the size of 1 key, because keys are not measured.\n"));
 }
@@ -550,7 +615,7 @@ fn many_names_do_not_take_long() {
                 "password_field"
             };
             element(
-                &format!("e{i}"),
+                &format!("e{}", i + 1),
                 kind,
                 json!(format!("name {i}")),
                 20.0,
