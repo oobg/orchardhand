@@ -1,0 +1,822 @@
+//! Drives one iPhone over a connection that stays open.
+//!
+//! [`Control`] is a cheap handle. A single worker behind it owns the connection
+//! and runs one request at a time, in order. It never repeats an input: when it
+//! cannot tell whether an input arrived, the outcome is [`Outcome::Unknown`] and
+//! every further input is refused until the caller looks at the screen again.
+//!
+//! The phone is reached through [`Device`] and [`Connect`], so the rules here are
+//! tested against a fake phone. [`iphone`] is the real one.
+
+pub mod iphone;
+pub mod keys;
+pub mod screen;
+mod worker;
+
+use std::{
+    collections::BTreeMap,
+    fmt,
+    future::Future,
+    pin::Pin,
+    sync::{
+        Arc,
+        atomic::{AtomicU8, AtomicU64, Ordering},
+    },
+    time::Duration,
+};
+
+use tokio::sync::{Mutex, mpsc, oneshot, watch};
+
+/// Tells callers why connecting takes long, for example that the owner has to
+/// unlock the phone.
+pub use crate::image_restore::Say;
+use crate::phone::Point;
+use keys::{Layout, Verdict};
+use screen::{Element, Frame, Kind, RawScreen, Screen, Selector};
+
+/// What is in front on the phone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Front {
+    /// An app, by bundle ID.
+    App(String),
+    Home,
+    /// Nothing is ever sent here.
+    Locked,
+    /// The phone answered, but the answer does not name one app.
+    Unclear(String),
+}
+
+impl fmt::Display for Front {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::App(id) => write!(f, "{id}"),
+            Self::Home => write!(f, "the Home Screen"),
+            Self::Locked => write!(f, "the lock screen"),
+            Self::Unclear(why) => write!(f, "something unclear ({why})"),
+        }
+    }
+}
+
+/// Where an input is meant to go.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Expect {
+    App(String),
+    Home,
+}
+
+/// Why a call to the phone gave no answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Fault {
+    /// The connection is gone and a new one is needed.
+    Lost(String),
+    /// No answer in time. The connection may still recover.
+    Slow,
+    /// This call failed. The connection itself is fine.
+    Failed(String),
+    /// This device cannot do that at all.
+    Unsupported,
+}
+
+impl fmt::Display for Fault {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Lost(why) => write!(f, "the connection was lost: {why}"),
+            Self::Slow => write!(f, "the iPhone did not answer in time"),
+            Self::Failed(why) => write!(f, "{why}"),
+            Self::Unsupported => write!(f, "this connection cannot do that"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Touch {
+    Down(Point),
+    Move(Point),
+    Up(Point),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Input {
+    Touch,
+    Keys,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct App {
+    pub name: String,
+    pub bundle_id: String,
+}
+
+/// What a phone must be able to do. Every call may be dropped halfway when it
+/// takes too long, and the next call must still work.
+pub trait Device: Send + 'static {
+    /// Ask what is in front. Like a reading, the returned future does not hold on
+    /// to the device, so that touches can go out meanwhile.
+    fn ask_front(&mut self) -> Asking;
+    /// Start reading the screen as text. The returned future does not hold on to
+    /// the device, so other calls work while the phone is still answering.
+    fn read(&mut self) -> Reading;
+    /// The screen as a PNG.
+    fn capture(&mut self) -> impl Future<Output = Result<Vec<u8>, Fault>> + Send;
+    fn apps(&mut self) -> impl Future<Output = Result<Vec<App>, Fault>> + Send;
+    /// `Failed` means that the phone refused and nothing happened. Anything less
+    /// certain has to be `Slow` or `Lost`.
+    fn launch(&mut self, app: &Launch) -> impl Future<Output = Result<(), Fault>> + Send;
+    /// Get ready for touches or keys without sending any.
+    fn arm(&mut self, input: Input) -> impl Future<Output = Result<(), Fault>> + Send;
+    /// Undo [`Device::arm`], so that the phone goes back to how its owner left it.
+    fn release(&mut self) -> impl Future<Output = ()> + Send;
+    fn touch(&mut self, touch: Touch) -> impl Future<Output = Result<(), Fault>> + Send;
+    fn key(&mut self, usage: u8, down: bool) -> impl Future<Output = Result<(), Fault>> + Send;
+    fn set_clipboard(&mut self, text: &str) -> impl Future<Output = Result<(), Fault>> + Send;
+}
+
+pub type Asking = Pin<Box<dyn Future<Output = Result<Front, Fault>> + Send>>;
+pub type Reading = Pin<Box<dyn Future<Output = Result<RawScreen, Fault>> + Send>>;
+
+/// Opens connections. Called again whenever the last one is gone.
+pub trait Connect: Send + 'static {
+    type Device: Device;
+    /// Sets its own time limits, because waiting for the owner may take minutes.
+    fn connect(&mut self, say: Say<'_>)
+    -> impl Future<Output = Result<Self::Device, Fault>> + Send;
+}
+
+/// Waiting times and sizes. The defaults are first guesses to be tuned on a phone.
+#[derive(Debug, Clone)]
+pub struct Limits {
+    /// How long a request may wait for its turn, including for a connection.
+    pub queue: Duration,
+    /// How many requests may wait at once.
+    pub queue_length: usize,
+    /// The first pause after a failed connection. It doubles up to `retry_max`.
+    pub retry_first: Duration,
+    pub retry_max: Duration,
+    /// How often an unused connection is checked.
+    pub ping: Duration,
+    /// A connection can go quiet for a minute and recover, and on cellular a new
+    /// one is refused. So only look for a new one after this long, and keep the
+    /// old one until the new one works.
+    pub quiet: Duration,
+    /// Opening an app, listing apps, or getting ready for input.
+    pub open: Duration,
+    /// One question to the phone.
+    pub call: Duration,
+    pub capture: Duration,
+    /// Reading the screen within another action.
+    pub read: Duration,
+    /// How long the phone stays ready for more input. Meanwhile it streams its
+    /// screen and may hide the on-screen keyboard.
+    pub idle: Duration,
+    /// One touch or key event.
+    pub event: Duration,
+    /// An answer about the app in front that took longer than this is too old to
+    /// send an input on.
+    pub fresh: Duration,
+    /// How long a capture shows that nothing covers the app. The owner may open
+    /// Control Center at any time.
+    pub seen: Duration,
+    /// How long to wait for the screen to stop changing after an input.
+    pub settle: Duration,
+    /// Everything a single request does, except letting go and checking.
+    pub action: Duration,
+    pub tap_hold: Duration,
+    pub key_hold: Duration,
+    pub key_gap: Duration,
+    /// Around spaces.
+    pub space_gap: Duration,
+    /// Around a change of keyboard.
+    pub switch_gap: Duration,
+    /// From a change of keyboard to the next space. On a phone, spaces within
+    /// about a second went missing, while letters did not.
+    pub switch_to_space: Duration,
+    /// While typing, check the app in front again after this long.
+    pub recheck: Duration,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        let s = Duration::from_secs;
+        let ms = Duration::from_millis;
+        Self {
+            queue: s(30),
+            queue_length: 16,
+            open: s(30),
+            retry_first: s(1),
+            retry_max: s(60),
+            ping: s(60),
+            quiet: s(180),
+            call: s(10),
+            capture: s(60),
+            read: s(20),
+            idle: s(5),
+            event: s(3),
+            fresh: s(3),
+            seen: s(60),
+            settle: s(5),
+            action: s(120),
+            tap_hold: ms(50),
+            key_hold: ms(30),
+            key_gap: ms(40),
+            space_gap: ms(120),
+            switch_gap: ms(400),
+            switch_to_space: ms(2500),
+            recheck: ms(500),
+        }
+    }
+}
+
+/// How an input ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    /// Everything went out. The app may still have ignored it.
+    Sent,
+    /// Nothing reached the phone. Trying again is safe.
+    NotSent,
+    /// Some of it may have reached the phone. Do not repeat it; look first.
+    Unknown,
+}
+
+/// An element offered as an answer to an ambiguous or failed search.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Candidate {
+    pub kind: Kind,
+    pub name: Option<String>,
+    pub value: Option<String>,
+    pub frame: Frame,
+}
+
+impl From<&Element> for Candidate {
+    fn from(e: &Element) -> Self {
+        Self {
+            kind: e.kind,
+            name: e.name.clone(),
+            value: if e.secure { None } else { e.value.clone() },
+            frame: e.frame,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+pub enum Reason {
+    #[error("not connected to the iPhone: {0}")]
+    NotConnected(String),
+    #[error("too many requests are waiting")]
+    Busy,
+    #[error("other requests took too long")]
+    Waited,
+    #[error("the caller left")]
+    CallerLeft,
+    #[error("the control worker stopped")]
+    Stopped,
+    #[error("the request was stopped")]
+    Interrupted,
+    #[error("an earlier input may or may not have arrived; read or capture the screen first")]
+    LookFirst,
+    #[error("say which app this is for, or read its screen first")]
+    NoExpectedApp,
+    /// The text leaves out what is in front. [`Reason::front`] has it.
+    #[error("{}", if *actual == Front::Locked { "the iPhone is locked" } else { "the expected app is not in front" })]
+    WrongApp { expected: Expect, actual: Front },
+    #[error("Control Center or something else of the system covers the app")]
+    CoveredBySystem,
+    #[error(
+        "the screen does not say if Control Center covers the app; capture it, look, and name that capture in the request"
+    )]
+    MayBeCovered,
+    #[error("the iPhone is answering too slowly to send an input safely")]
+    TooSlow,
+    #[error("landscape screens are not supported yet")]
+    Landscape,
+    #[error("give at least one condition to look for")]
+    BlankSelector,
+    #[error("nothing on screen matches")]
+    NotFound { on_screen: Vec<Candidate> },
+    #[error("{} elements match; choose one", .0.len())]
+    Ambiguous(Vec<Candidate>),
+    #[error("that mark is from an older screen")]
+    OldMark,
+    #[error("the element is no longer where it was")]
+    Moved,
+    #[error("something else covers the element")]
+    Covered,
+    #[error("the element is turned off")]
+    Disabled,
+    #[error("the element is off screen")]
+    OffScreen,
+    #[error("no text field has the keyboard")]
+    NoField,
+    #[error("this field hides its text, so its owner has to fill it in")]
+    SecureField,
+    #[error("the current keyboard is not known, and the text depends on it")]
+    KeyboardUnknown,
+    #[error("cannot type this text: {0}")]
+    CannotType(keys::Refused),
+    #[error("{0}")]
+    Invalid(String),
+    #[error("apps with that name: {}", .0.len())]
+    AppChoice(Vec<App>),
+    /// The text leaves out what is in front. [`Reason::front`] has it.
+    #[error("the app was opened, but it is not in front")]
+    NotInFront(Front),
+    #[error("the field could not be emptied")]
+    NotCleared,
+    #[error("the text was typed, but Return was held back because the field did not confirm it")]
+    ReturnHeldBack,
+    #[error("the keys went out, but nobody checked what the field holds now")]
+    NotConfirmed,
+    #[error("spaces went missing; compare the field with the text")]
+    SpacesMissing,
+    #[error("ran out of time")]
+    OutOfTime,
+    #[error("the screen could not be read: {0}")]
+    NoScreen(Fault),
+    #[error("{0}")]
+    Phone(Fault),
+}
+
+impl Reason {
+    /// What was in front instead. It may name a private app, so the text of the
+    /// error leaves it out and the caller decides who gets to see it.
+    pub fn front(&self) -> Option<&Front> {
+        match self {
+            Self::WrongApp { actual, .. } => Some(actual),
+            Self::NotInFront(front) => Some(front),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Change {
+    Changed,
+    Same,
+    /// The screen could not be read before or after.
+    NotCompared,
+}
+
+/// Names one capture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ShotId(u64);
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct Shot {
+    pub id: ShotId,
+    pub png: Vec<u8>,
+}
+
+impl fmt::Debug for Shot {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:?}, {} bytes", self.id, self.png.len())
+    }
+}
+
+/// What a decision rests on. The elements of the screen always come first, and
+/// a capture only stands in where they are missing or do not say enough.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Basis {
+    Tree,
+    Capture,
+}
+
+/// What came of an input.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Report {
+    pub outcome: Outcome,
+    /// How it was known, before the input, that nothing covers the app.
+    pub basis: Option<Basis>,
+    /// What shows the result: [`Report::screen`] or [`Report::capture`].
+    pub checked: Option<Basis>,
+    /// What went wrong, or what the caller still has to check.
+    pub reason: Option<Reason>,
+    /// The app in front afterwards, when the phone said so.
+    pub front: Option<Front>,
+    pub front_changed: Option<bool>,
+    pub change: Change,
+    /// The screen afterwards. `None` means it was not read.
+    pub screen: Option<Screen>,
+    /// Taken only when the screen could not be read.
+    pub capture: Option<Shot>,
+    /// Whether the screen stopped changing in time. `None` when not waited for.
+    pub settled: Option<bool>,
+    pub scrolled: Option<Scrolled>,
+    pub typed: Option<Typed>,
+    /// For opening an app: whether it was quit first.
+    pub restarted: Option<bool>,
+    /// For opening an app: its bundle ID.
+    pub opened: Option<String>,
+}
+
+impl Report {
+    fn new(outcome: Outcome, reason: Option<Reason>) -> Self {
+        Self {
+            outcome,
+            basis: None,
+            checked: None,
+            reason,
+            front: None,
+            front_changed: None,
+            change: Change::NotCompared,
+            screen: None,
+            capture: None,
+            settled: None,
+            scrolled: None,
+            typed: None,
+            restarted: None,
+            opened: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Scrolled {
+    /// Swipes that went out.
+    pub steps: u32,
+    /// The element looked for, if it came into view.
+    pub found: Option<screen::Mark>,
+}
+
+/// Text that went out as keys or as a paste.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Typed {
+    /// `None` means the field could not be read, which is not the same as empty.
+    pub before: Option<String>,
+    pub after: Option<String>,
+    pub verdict: Verdict,
+    /// The keyboard the phone was left on.
+    pub layout: Option<Layout>,
+    pub returned: bool,
+}
+
+#[derive(Debug, Clone)]
+pub enum Target {
+    Point(Point),
+    Element(Selector),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Press {
+    Once,
+    Twice,
+    Long(Duration),
+}
+
+#[derive(Debug, Clone)]
+pub struct Tap {
+    /// Without this, the app whose screen was read last is expected.
+    /// The Home Screen always has to be named.
+    pub expect: Option<Expect>,
+    /// The caller has just looked at this capture, and nothing like Control
+    /// Center covers the app. Only needed when the screen cannot tell.
+    pub seen: Option<ShotId>,
+    pub target: Target,
+    pub press: Press,
+    /// Wait for the screen to stop changing. Turn off for keypads.
+    pub settle: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Direction {
+    /// Toward the top of the content.
+    Up,
+    /// Toward the bottom of the content.
+    Down,
+}
+
+#[derive(Debug, Clone)]
+pub struct Scroll {
+    pub expect: Option<Expect>,
+    /// The caller has just looked at this capture, and nothing like Control
+    /// Center covers the app. Only needed when the screen cannot tell.
+    pub seen: Option<ShotId>,
+    pub direction: Direction,
+    /// Keep going until this is on screen. Without it, scroll one step.
+    pub until: Option<Selector>,
+    pub max_steps: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Field {
+    /// Find the focused field and its keyboard by reading the screen.
+    Read,
+    /// The caller has looked: an ordinary text field, not a password, has the
+    /// keyboard, and this keyboard is up. The result cannot be checked.
+    Vouched(Layout),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Method {
+    Keys,
+    /// Replaces the clipboard, and iOS asks the owner to allow it. Only for
+    /// callers who chose it, for text that has no keys.
+    Paste,
+}
+
+#[derive(Clone)]
+pub struct Type {
+    pub expect: Option<Expect>,
+    /// The caller has just looked at this capture, and nothing like Control
+    /// Center covers the app. Only needed when the screen cannot tell.
+    pub seen: Option<ShotId>,
+    pub text: String,
+    pub field: Field,
+    pub method: Method,
+    /// Empty the field first.
+    pub clear: bool,
+    /// Press Return, but only after the field confirms the text.
+    pub submit: bool,
+}
+
+impl fmt::Debug for Type {
+    /// The text may be private, so it stays out of logs.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Type")
+            .field("expect", &self.expect)
+            .field("seen", &self.seen)
+            .field("characters", &self.text.chars().count())
+            .field("field", &self.field)
+            .field("method", &self.method)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct Launch {
+    /// A bundle ID, or the exact name of one installed app.
+    pub app: String,
+    /// Quit the app first. Always done when there are arguments or variables.
+    pub fresh: bool,
+    pub arguments: Vec<String>,
+    pub environment: BTreeMap<String, String>,
+}
+
+impl Launch {
+    fn restarts(&self) -> bool {
+        self.fresh || !self.arguments.is_empty() || !self.environment.is_empty()
+    }
+}
+
+impl fmt::Debug for Launch {
+    /// Arguments and values may be secrets.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Launch")
+            .field("app", &self.app)
+            .field("restarts", &self.restarts())
+            .field("arguments", &self.arguments.len())
+            .field("environment", &self.environment.keys())
+            .finish()
+    }
+}
+
+/// Points at a reading that had not finished yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Ticket(u64);
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Look {
+    Ready {
+        screen: Screen,
+        /// A newer screen has been read since this one was asked for.
+        outdated: bool,
+        /// Only the app itself was there, even after reading again.
+        empty: bool,
+    },
+    /// The phone is still answering. Ask again with the ticket. This does not
+    /// mean that the phone is locked or stuck.
+    Pending(Ticket),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Link {
+    Connecting,
+    /// Connected, but this has to happen first.
+    Preparing(String),
+    Up,
+    /// The connection has stopped answering but may recover.
+    Quiet,
+    Down {
+        error: String,
+        failures: u32,
+        retry_in: Duration,
+    },
+}
+
+enum Ask {
+    Front(oneshot::Sender<Result<Front, Reason>>),
+    Apps(oneshot::Sender<Result<Vec<App>, Reason>>),
+    Resolve(String, oneshot::Sender<Result<String, Reason>>),
+    Look(
+        Option<Ticket>,
+        Duration,
+        oneshot::Sender<Result<Look, Reason>>,
+    ),
+    Capture(oneshot::Sender<Result<Shot, Reason>>),
+    Open(Launch, oneshot::Sender<Report>),
+    Tap(Tap, oneshot::Sender<Report>),
+    Scroll(Scroll, oneshot::Sender<Report>),
+    Type(Type, oneshot::Sender<Report>),
+}
+
+struct Job {
+    ask: Ask,
+    turn: Arc<Turn>,
+}
+
+/// Settles who acts first: the worker starting a request, or its caller leaving.
+struct Turn {
+    state: AtomicU8,
+    /// Counts calls of [`Control::stop`]. More than `stopped` means that this
+    /// request was there before one of them.
+    stops: Arc<AtomicU64>,
+    stopped: u64,
+}
+
+impl Turn {
+    const WAITING: u8 = 0;
+    const STARTED: u8 = 1;
+    const LEFT: u8 = 2;
+
+    fn new(stops: Arc<AtomicU64>) -> Self {
+        Self {
+            state: AtomicU8::new(Self::WAITING),
+            stopped: stops.load(Ordering::Acquire),
+            stops,
+        }
+    }
+
+    fn change(&self, to: u8) -> bool {
+        self.state
+            .compare_exchange(Self::WAITING, to, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    }
+
+    fn start(&self) -> bool {
+        self.change(Self::STARTED)
+    }
+
+    fn has_left(&self) -> bool {
+        self.state.load(Ordering::Acquire) == Self::LEFT
+    }
+
+    /// Nobody waits for it any more, or it was stopped.
+    fn is_over(&self) -> bool {
+        self.has_left() || self.stops.load(Ordering::Acquire) != self.stopped
+    }
+}
+
+/// Marks the caller as gone when its future is dropped.
+struct Leave(Arc<Turn>);
+
+impl Drop for Leave {
+    fn drop(&mut self) {
+        self.0.state.store(Turn::LEFT, Ordering::Release);
+    }
+}
+
+#[derive(Clone)]
+pub struct Control {
+    jobs: mpsc::Sender<Job>,
+    link: watch::Receiver<Link>,
+    queue: Duration,
+    stops: Arc<AtomicU64>,
+    closing: Arc<watch::Sender<bool>>,
+    released: Arc<Mutex<bool>>,
+}
+
+impl Control {
+    /// Start connecting in the background. The worker ends when every handle is gone.
+    pub fn start(connect: impl Connect, limits: Limits) -> Self {
+        let (jobs, waiting) = mpsc::channel(limits.queue_length.max(1));
+        let (link_tx, link) = watch::channel(Link::Connecting);
+        let queue = limits.queue;
+        let (closing_tx, closing) = watch::channel(false);
+        let released = Arc::new(Mutex::new(true));
+        let worker = worker::Worker::new(connect, limits, link_tx, closing, released.clone());
+        tokio::spawn(worker.run(waiting));
+        Self {
+            jobs,
+            link,
+            queue,
+            stops: Arc::default(),
+            closing: Arc::new(closing_tx),
+            released,
+        }
+    }
+
+    pub fn link(&self) -> Link {
+        self.link.borrow().clone()
+    }
+
+    /// Stop every request made so far, running or waiting, and come back once no
+    /// finger or key is held down. Later requests run as usual.
+    ///
+    /// False when the phone never confirmed the last release, so a finger or key
+    /// may still be down.
+    pub async fn stop(&self) -> bool {
+        self.stops.fetch_add(1, Ordering::AcqRel);
+        *self.released.lock().await
+    }
+
+    /// Like [`Control::stop`], and then close the screen stream and the
+    /// connection for good. Every later request is refused.
+    pub async fn close(&self) -> bool {
+        self.closing.send_replace(true);
+        let released = self.stop().await;
+        self.jobs.closed().await;
+        released
+    }
+
+    pub async fn front(&self) -> Result<Front, Reason> {
+        self.ask(Ask::Front).await.unwrap_or_else(|(_, e)| Err(e))
+    }
+
+    /// Installed apps. iOS leaves some of its own out.
+    pub async fn apps(&self) -> Result<Vec<App>, Reason> {
+        self.ask(Ask::Apps).await.unwrap_or_else(|(_, e)| Err(e))
+    }
+
+    /// The bundle ID of the one installed app with exactly this name, to check
+    /// before opening it. A bundle ID is returned as it is.
+    pub async fn resolve(&self, app: &str) -> Result<String, Reason> {
+        self.ask(|tx| Ask::Resolve(app.into(), tx))
+            .await
+            .unwrap_or_else(|(_, e)| Err(e))
+    }
+
+    /// Read the screen as text, waiting at most `wait` for the phone.
+    pub async fn look(&self, ticket: Option<Ticket>, wait: Duration) -> Result<Look, Reason> {
+        self.ask(|tx| Ask::Look(ticket, wait, tx))
+            .await
+            .unwrap_or_else(|(_, e)| Err(e))
+    }
+
+    /// The screen as a complete PNG.
+    pub async fn capture(&self) -> Result<Shot, Reason> {
+        self.ask(Ask::Capture).await.unwrap_or_else(|(_, e)| Err(e))
+    }
+
+    pub async fn open(&self, app: Launch) -> Report {
+        self.input(|tx| Ask::Open(app, tx)).await
+    }
+
+    pub async fn tap(&self, tap: Tap) -> Report {
+        self.input(|tx| Ask::Tap(tap, tx)).await
+    }
+
+    pub async fn scroll(&self, scroll: Scroll) -> Report {
+        self.input(|tx| Ask::Scroll(scroll, tx)).await
+    }
+
+    pub async fn type_text(&self, text: Type) -> Report {
+        self.input(|tx| Ask::Type(text, tx)).await
+    }
+
+    async fn input(&self, make: impl FnOnce(oneshot::Sender<Report>) -> Ask) -> Report {
+        self.ask(make).await.unwrap_or_else(|(started, reason)| {
+            let outcome = if started {
+                Outcome::Unknown
+            } else {
+                Outcome::NotSent
+            };
+            Report::new(outcome, Some(reason))
+        })
+    }
+
+    /// Queue a request. An error says whether the worker had started on it.
+    async fn ask<T>(
+        &self,
+        make: impl FnOnce(oneshot::Sender<T>) -> Ask,
+    ) -> Result<T, (bool, Reason)> {
+        let turn = Arc::new(Turn::new(self.stops.clone()));
+        let _leave = Leave(turn.clone());
+        let (tx, mut rx) = oneshot::channel();
+        let job = Job {
+            ask: make(tx),
+            turn: turn.clone(),
+        };
+        self.jobs.try_send(job).map_err(|e| match e {
+            mpsc::error::TrySendError::Full(_) => (false, Reason::Busy),
+            mpsc::error::TrySendError::Closed(_) => (false, Reason::Stopped),
+        })?;
+        let answer = tokio::select! {
+            answer = &mut rx => answer,
+            () = tokio::time::sleep(self.queue) => {
+                if turn.change(Turn::LEFT) {
+                    return Err((false, match self.link() {
+                        Link::Up | Link::Quiet => Reason::Waited,
+                        Link::Connecting => Reason::NotConnected("still connecting".into()),
+                        Link::Preparing(error) | Link::Down { error, .. } => Reason::NotConnected(error),
+                    }));
+                }
+                // Already started, and the worker limits every step it takes.
+                rx.await
+            }
+        };
+        answer.map_err(|_| match turn.state.load(Ordering::Acquire) {
+            Turn::WAITING if *self.closing.borrow() => (false, Reason::Stopped),
+            Turn::WAITING if turn.is_over() => (false, Reason::Interrupted),
+            Turn::WAITING => (false, Reason::Busy),
+            _ => (true, Reason::Stopped),
+        })
+    }
+}
