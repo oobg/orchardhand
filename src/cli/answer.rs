@@ -319,6 +319,13 @@ impl From<&Reason> for Why {
                     "something else came to the front while the picture was taken",
                 );
             }
+            Reason::AppSwitcher => {
+                return Self::new(
+                    Code::AppSwitcher,
+                    "the app switcher may be open, and it can show protected apps, so there is no \
+                     picture and no input; use `ohand open` or `ohand home` first",
+                );
+            }
             Reason::KeptOut(_) => {
                 return Self::new(Code::Protected, "the owner protects that app");
             }

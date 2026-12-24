@@ -48,11 +48,23 @@ pub fn secure(dir: &Path) -> io::Result<()> {
 
 /// Writes a file that only the current user can read.
 pub fn write_private(file: &Path, data: &[u8]) -> io::Result<()> {
+    write(
+        fs::OpenOptions::new().create(true).truncate(true),
+        file,
+        data,
+    )
+}
+
+/// The same, but never writes over a file.
+pub fn write_new(file: &Path, data: &[u8]) -> io::Result<()> {
+    write(fs::OpenOptions::new().create_new(true), file, data)
+}
+
+fn write(options: &mut fs::OpenOptions, file: &Path, data: &[u8]) -> io::Result<()> {
     use io::Write;
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
+    options.write(true);
     #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    std::os::unix::fs::OpenOptionsExt::mode(options, 0o600);
     let mut file = options.open(file)?;
     #[cfg(unix)]
     {
@@ -162,7 +174,9 @@ mod tests {
         assert!(Address::load(&dir).unwrap().is_none());
         secure(&dir).unwrap();
         let pairing = dir.join("pairing.plist");
-        write_private(&pairing, b"secret").unwrap();
+        write_new(&pairing, b"secret").unwrap();
+        assert!(write_new(&pairing, b"other").is_err());
+        assert_eq!(fs::read(&pairing).unwrap(), b"secret");
         // The first address of the range, not anyone's.
         let host = "100.64.0.0".parse().unwrap();
         let address = Address::new(host, 1, &pairing).unwrap();

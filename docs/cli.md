@@ -27,7 +27,7 @@ everything on one page, or with `ohand help --json`. After a refusal, the line `
 ## Set up
 
 ```sh
-ohand pair ~/iphone.plist                                  # once, over the cable
+ohand pair ~/iphone.plist                                  # once, on the same Wi-Fi
 ohand use <iPhone Tailscale IP> --pairing-file ~/iphone.plist
 ohand devices
 ```
@@ -53,7 +53,8 @@ someone else may have taken a picture in between.
 `swipe up` moves the finger up, so it shows what is further down. `swipe X1 Y1 X2 Y2` drags from one point to another in
 half a second, or in `--time SECONDS`.
 
-`home` goes to the Home Screen, `back` to the app that was in front before, and `recents` to the app switcher. `back` only
+`home` goes to the Home Screen, `back` to the app that was in front before, and `recents` to the app switcher. The
+switcher can show protected apps, so there is no picture of it and no input until you `open` an app or go `home`. `back` only
 knows apps that this connection has seen in front. `open` works from any app and reports success only once the new app is
 in front. If another app stays in front, `ohand` goes home and opens it once more. None of these needs a picture, and none
 unlocks the iPhone. App names have to be exact, and some iPhones list them in English.

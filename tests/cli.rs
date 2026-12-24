@@ -626,3 +626,32 @@ fn the_help_is_the_same_everywhere_and_needs_no_iphone() {
     assert_eq!(wrong.status.code(), Some(2));
     assert!(text(&wrong.stderr).contains("Did you mean `ohand tap`?"));
 }
+
+#[tokio::test(start_paused = true)]
+async fn the_app_switcher_is_opened_but_never_shown() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let mut session = start(&phone, &folder);
+    let recents = || Request::Go {
+        to: Go::Recents,
+        show: true,
+    };
+    let steps = vec![Move::Go { to: Go::Home }, Move::Go { to: Go::Recents }];
+    for request in [recents(), batch(steps)] {
+        let answer = ask(&mut session, request).await;
+        assert_eq!(answer.outcome, Ending::Sent);
+        assert!(answer.png.is_none());
+        let screen = ask(&mut session, Request::Screen).await;
+        assert!(screen.png.is_none());
+        assert_eq!(screen.reason.unwrap().code, "app_switcher");
+        assert_eq!(phone.at().captures, 0);
+    }
+
+    assert_eq!(ask(&mut session, open(APP)).await.outcome, Ending::Sent);
+    assert!(ask(&mut session, Request::Screen).await.png.is_some());
+    ask(&mut session, recents()).await;
+    let home = Request::Go {
+        to: Go::Home,
+        show: true,
+    };
+    assert!(ask(&mut session, home).await.png.is_some());
+}

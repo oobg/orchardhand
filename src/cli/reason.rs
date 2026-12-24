@@ -65,6 +65,9 @@ codes! {
     AppHidden "app_hidden"
         "The iPhone does not say which app is in front. This happens when Developer Mode is off."
         "Ask the owner to turn on Developer Mode.";
+    AppSwitcher "app_switcher"
+        "The app switcher may be open. It can show protected apps, so there is no picture and no input."
+        "Go on with `ohand open` or `ohand home`.";
     Protected "protected"
         "The owner protects this app: no pictures and no input."
         "Do not look for a way around it. Leave with `ohand home` and tell the owner.";

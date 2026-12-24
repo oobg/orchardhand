@@ -144,7 +144,7 @@ pub enum Command {
         #[command(flatten)]
         out: Out,
     },
-    /// Open the app switcher. A picture of it can show what is in other apps
+    /// Open the app switcher. It gives no picture, because protected apps can be in it
     Recents {
         /// Save a picture of the result, or use - for standard output
         #[arg(long, value_name = "FILE")]
