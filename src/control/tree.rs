@@ -18,10 +18,11 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use uuid::Uuid;
 
 use super::{Front, Reason};
-use crate::phone::Point;
+use crate::{check::is_hidden, phone::Point};
 
 const FORMAT: &str = "ohand.tree";
 const VERSION: u32 = 1;
+const UNCONFIRMED: &str = "cleanup_unconfirmed";
 /// More than this many elements are left out, and the tree says so.
 const MOST_ELEMENTS: usize = 3000;
 /// The short text cuts names and values after this many characters.
@@ -262,6 +263,36 @@ impl fmt::Debug for RawTree {
     }
 }
 
+#[derive(Clone, PartialEq)]
+pub(super) struct Says(Vec<Said>);
+
+#[derive(Clone, PartialEq)]
+struct Said {
+    kind: Kind,
+    name: Option<String>,
+    value: Option<String>,
+    status: ValueStatus,
+    on: Option<bool>,
+}
+
+/// With 0 for every number, like 9:59 or 1,000.5.
+fn without_numbers(text: &str) -> String {
+    let mut out = String::new();
+    for c in text.chars() {
+        if !c.is_numeric() {
+            out.push(c);
+            continue;
+        }
+        if out.ends_with(['.', ',', ':']) && out[..out.len() - 1].ends_with('0') {
+            out.pop();
+        }
+        if !out.ends_with('0') {
+            out.push('0');
+        }
+    }
+    out
+}
+
 /// Never the same for two readings, also when this program starts again.
 fn next_screen() -> String {
     static START: LazyLock<String> =
@@ -297,7 +328,7 @@ impl Tree {
             warnings: if raw.has_ended {
                 Vec::new()
             } else {
-                vec!["cleanup_unconfirmed"]
+                vec![UNCONFIRMED]
             },
             app: App {
                 name: raw.app_name,
@@ -321,26 +352,31 @@ impl Tree {
         !self.missing.contains(&"elements")
     }
 
+    /// The phone confirmed that it stopped reading its screen.
+    pub(super) fn has_ended(&self) -> bool {
+        !self.warnings.contains(&UNCONFIRMED)
+    }
+
     /// Whether this shows an app. For the Home Screen, Control Center, Notification
     /// Center and the app switcher, a phone gave a name of only a space, also while it
     /// still said that the app below was in front.
     pub(super) fn is_of_an_app(&self) -> bool {
         let name = self.app.name.as_deref().unwrap_or_default();
-        !name.trim().is_empty()
+        !name.chars().all(|c| c.is_whitespace() || is_hidden(c))
     }
 
-    pub(super) fn element(&self, id: &str) -> Option<&Element> {
-        self.elements.iter().find(|e| e.id == id)
-    }
-
-    /// The only element that is the same as this one of an earlier reading.
-    pub(super) fn again(&self, old: &Element) -> Option<&Element> {
-        let is_same = |e: &&Element| {
-            (e.kind, &e.name, &e.identifier) == (old.kind, &old.name, &old.identifier)
-                && (e.frame, e.on, e.enabled) == (old.frame, old.on, old.enabled)
-        };
-        let mut same = self.elements.iter().filter(is_same);
-        same.next().filter(|_| same.next().is_none())
+    /// What the screen says. Two readings that say the same are equal, also when only
+    /// numbers changed, as in a clock or a timer.
+    pub(super) fn says(&self) -> Says {
+        let without_numbers = |text: &Option<String>| text.as_deref().map(without_numbers);
+        let elements = self.elements.iter().map(|e| Said {
+            kind: e.kind,
+            name: without_numbers(&e.name),
+            value: without_numbers(&e.value),
+            status: e.value_status,
+            on: e.on,
+        });
+        Says(elements.collect())
     }
 
     /// Where to tap this element. The list does not say what is on top, so nothing
@@ -405,6 +441,13 @@ impl Tree {
 }
 
 impl Element {
+    /// Whether this is the same as in an earlier reading, in the same place.
+    pub(super) fn is_still(&self, old: &Self) -> bool {
+        (self.kind, &self.name, &self.identifier) == (old.kind, &old.name, &old.identifier)
+            && (self.frame, self.tap) == (old.frame, old.tap)
+            && (self.on, self.enabled) == (old.on, old.enabled)
+    }
+
     fn new(number: usize, raw: RawElement, size: Option<(f64, f64)>) -> Self {
         let traits = raw.traits.unwrap_or_default();
         let kind = Kind::of(traits);

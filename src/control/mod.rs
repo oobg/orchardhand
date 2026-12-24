@@ -561,6 +561,8 @@ pub struct Report {
     pub screen: Option<Screen>,
     /// Taken only when the screen could not be read.
     pub capture: Option<Shot>,
+    /// What the screen says now, when that is why [`Control::tap_read`] did not tap.
+    pub tree: Option<Tree>,
     /// Whether the screen stopped changing in time. `None` when not waited for.
     pub settled: Option<bool>,
     pub scrolled: Option<Scrolled>,
@@ -587,6 +589,7 @@ impl Report {
             change: Change::NotCompared,
             screen: None,
             capture: None,
+            tree: None,
             settled: None,
             scrolled: None,
             typed: None,
@@ -650,6 +653,9 @@ pub struct Tap {
 #[derive(Debug, Clone)]
 pub struct TapRead {
     pub how: Read,
+    /// The [`Tree::screen_id`] of the screen that the caller chose from, if it came from
+    /// this control. The screen has to say the same still.
+    pub seen: Option<String>,
     /// Without this, the app that the screen was read from. The Home Screen always
     /// has to be named.
     pub expect: Option<Expect>,
@@ -657,7 +663,7 @@ pub struct TapRead {
     pub wait: Wait,
 }
 
-type Pick = Box<dyn FnOnce(&Tree) -> Result<String, String> + Send>;
+type Pick = Box<dyn FnMut(&Tree) -> Result<String, String> + Send>;
 
 /// When a tap comes back to the caller. The checks before it are always the same,
 /// and [`Control::events`] tells how it goes on.
@@ -1395,18 +1401,21 @@ impl Control {
     /// something of the system covers the app.
     ///
     /// The screen may change until the tap. Unless it was watched and stayed the same,
-    /// it is read again, and the element has to be there still, in the same place.
+    /// it is read again. Then `pick` has to choose the same element in the same place,
+    /// and nothing else on the screen may say something new, apart from numbers.
+    /// Otherwise it is [`Reason::Moved`], and [`Report::tree`] has the new screen.
     ///
     /// Nothing is sent when `pick` gives an error, which comes back as
     /// [`Reason::NotPicked`], when the reading is not complete, when the element cannot
     /// be tapped or another one is in the same place, or when nobody knows that the
-    /// screen is upright. `pick` runs on the worker, so it has to be quick.
+    /// screen is upright. `pick` runs on the worker, up to three times, so it
+    /// has to be quick.
     /// After an unknown input, this is refused too until someone has looked, with
     /// [`Control::read_tree`] or [`Control::capture`].
     pub async fn tap_read(
         &self,
         tap: TapRead,
-        pick: impl FnOnce(&Tree) -> Result<String, String> + Send + 'static,
+        pick: impl FnMut(&Tree) -> Result<String, String> + Send + 'static,
     ) -> Report {
         let track = Track::queue(&self.hub, EventKind::Tap, tap.expect.as_ref(), None);
         let pick = Box::new(pick);

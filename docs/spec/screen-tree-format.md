@@ -112,10 +112,19 @@ Pressing by name uses a screen read under the same conditions. It presses only i
 Getting ready takes about a second, and a dialog may open meanwhile. `Control::tap_read` reads the screen and presses in one turn, and keeps to these rules instead of the 3 seconds.
 
 1. If the screen stream was already open and the screen stayed still from the start of the reading until the press, press.
-2. If not, read again. Everything about the screen is checked again, and exactly one element has to have the same `type`, `name`, `identifier`, `frame`, `on` and `enabled`. Otherwise nothing is sent.
-3. If the screen changed since the start of that reading too, read once more, three times in all. A change after the last reading means that nothing is sent. One during it is taken for something that keeps moving, like a cursor that blinks.
+2. If not, read again. Everything about the screen is checked again, and the caller chooses again. It has to be the same element: the same `type`, `name`, `identifier`, `frame`, `tap`, `on` and `enabled`.
+3. **Everything else has to say the same too**, because an `OK` may belong to another dialog by then: the same elements in the same order, with the same `type`, `name`, `value`, `value_status` and `on`. Numbers may differ, as in a clock or a timer.
+4. If the screen changed since the start of that reading too, read once more, three times in all. A change after the last reading means that nothing is sent. One during it is taken for something that keeps moving, like a cursor that blinks.
 
-The stream says that something changed, not what, and it may miss a change. How often an iPhone needs the second or third reading was not measured.
+If rule 2 or 3 fails, the reason is `Moved`, and the new screen comes with the answer. A caller who chose from an earlier reading can give its `screen_id`. Then rule 3 also compares with that one. The last 8 are kept.
+
+What this does not notice:
+
+- **A change between the last reading and the press**, when the screen keeps moving or there is no stream. That was up to about 1.2 seconds in a test with a pretend iPhone.
+- Another number in the same text, such as an amount to pay.
+- A change that the stream missed. It says that something changed, not what.
+
+How often an iPhone needs the second or third reading was not measured.
 
 ### Pressing in a batch
 
@@ -136,6 +145,7 @@ This applies to pressing one at a time and to batches.
 - `tap` is `null` or `enabled` is false. The reason is `not_tappable`.
 - Portrait was not confirmed. The reason is `orientation_unknown`.
 - `complete` is false. The reason is `incomplete`.
+- `warnings` has `cleanup_unconfirmed`, or it is not known which app was read.
 - The place to press lies in the `frame` of another element. The list does not say which of them is on top. The reason is `covered`.
 
 All the reasons above are `not_sent`. If the result after pressing is not known, it is `unknown`, and it is not pressed again. The app in front and the lock are checked separately, right before the press.
@@ -144,7 +154,7 @@ All the reasons above are `not_sent`. If the result after pressing is not known,
 
 On an iPhone 13 Pro Max with iOS 27.2.1, `app.name` was the name of the app whenever the elements were those of an app. It was a single space for the Home Screen, Control Center, Notification Center and the app switcher. The elements were then those of the covering screen, while the question about the app in front could still name the app below.
 
-So a reading whose `app.name` is empty or only spaces is not used for a press in an app. The reason is `covered_by_system`. On the Home Screen this cannot tell whether Control Center is open, but only what is on top is in the list.
+So a reading whose `app.name` is empty or has nothing to see in it, like a space, is not used for a press in an app. The reason is `covered_by_system`. On the Home Screen this cannot tell whether Control Center is open, but only what is on top is in the list.
 
 ### How to confirm the orientation
 
