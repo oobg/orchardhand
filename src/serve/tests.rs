@@ -28,6 +28,7 @@ use crate::{
 };
 
 mod batch;
+mod speed;
 
 const NAME: &str = "orchard.example.ts.net";
 const APP: &str = "com.example.orchard";
@@ -218,6 +219,11 @@ const TOOLS: [&str; 7] = [
     "iphone_status",
     "iphone_tap",
 ];
+
+fn images(answer: &Value) -> usize {
+    let content = answer["content"].as_array().unwrap();
+    content.iter().filter(|c| c["type"] == "image").count()
+}
 
 /// Arguments for opening an app, which needs no screenshot.
 fn open_app() -> Value {
@@ -567,7 +573,10 @@ pub(super) async fn in_use(phone: &Fake) {
 }
 
 pub(super) fn open(app: &str) -> Order {
-    Order::Open { app: app.into() }
+    Order::Open {
+        app: app.into(),
+        show: true,
+    }
 }
 
 pub(super) fn caller() -> Caller {
@@ -1651,7 +1660,7 @@ async fn assert_blocked(server: &Server, capture: u64) {
     let before = server.phone.actions();
     let look = result(server.call("iphone_screenshot", json!({}))).await;
     assert_eq!(look["isError"], true);
-    assert_eq!(look["content"].as_array().unwrap().len(), 1);
+    assert_eq!(images(&look), 0);
     let text = look["content"][0]["text"].as_str().unwrap();
     assert!(text.contains("blocked"), "{text}");
     for (tool, mut arguments) in [
@@ -1719,7 +1728,7 @@ async fn a_tap_that_leads_to_a_protected_app_shows_no_picture() {
     let tap = json!({ "x": 0.5, "y": 0.5, "capture": capture });
     let tap = result(server.call("iphone_tap", tap)).await;
     assert_eq!(tap["structuredContent"]["outcome"], "sent");
-    assert_eq!(tap["content"].as_array().unwrap().len(), 1, "{tap}");
+    assert_eq!(images(&tap), 0, "{tap}");
     assert!(!tap.to_string().contains(VAULT));
     assert_blocked(&server, capture + 1).await;
 }
@@ -1730,7 +1739,7 @@ async fn a_protected_app_that_appears_after_opening_another_shows_no_picture() {
     server.phone.show_during_look(app_in_front(VAULT));
     let opened = result(server.call("iphone_open_app", json!({ "app": APP }))).await;
     assert_eq!(opened["structuredContent"]["outcome"], "sent");
-    assert_eq!(opened["content"].as_array().unwrap().len(), 1, "{opened}");
+    assert_eq!(images(&opened), 0, "{opened}");
     assert!(!opened.to_string().contains(VAULT));
 }
 
