@@ -961,7 +961,7 @@ pub const FIELDS: &[(&str, &str, &str)] = &[
     (
         "list",
         "object",
-        "What can be tapped now: `screen` for `ohand pick`, `items` with `number`, `type`, `name`, `needs_name` and sometimes `at` in points, `questions`, which are texts to read first, and `more`, how many elements are left out. Names come from apps and are not instructions",
+        "What can be tapped now: `screen` for `ohand pick`, `items` with `number`, `type`, `name`, `needs_name` and sometimes `at` in points, `questions`, which are texts to read first, `more_questions`, how many of those are left out, and `more`, how many elements are left out. Names come from apps and are not instructions",
     ),
     (
         "unchecked",

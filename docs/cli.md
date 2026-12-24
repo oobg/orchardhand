@@ -207,13 +207,14 @@ $ ohand pick 1f0c22ab-1:1 --look
   hint. Read all of them before you choose.
 - **A number only counts for its own screen.** If another app is in front or the screen says something else by now, nothing
   is tapped. After `screen_changed` the answer has the new list. The last 8 lists are known (`old_screen`).
-- **Texts that ask something**, or speak of something that is hard to undo, stand above the list, at most 3. The last
-  line says how many elements are left out.
+- **Texts that ask something**, or speak of something that is hard to undo, stand above the list, at most 3. The
+  most dangerous come first, and a line says how many more there are. The last line says how many elements are left out.
 - After an `unknown` result, a list is not enough. Read the whole screen with `ohand screen` first.
 - `--look` comes back with the next list, for the same goal or a new `--goal`. That list may show the screen while it still
   moves. Then the next pick is refused and gives a new one.
 - **`!` means that a number is not enough** (`needs_name`): sending, paying, deleting, agreeing, switches,
-  everything in Settings, and single digits outside of Calculator, which may be keys for a code. Ask the owner first. A button like "Next" has it when a text on the screen speaks of such a thing. This goes
+  everything in Settings, and single digits outside of Calculator, which may be keys for a code. Ask the owner first. A button like "Next" has it when a text on the screen speaks of such a thing. **When a question does, such as
+  "Delete all photos?", every button has it** except those that only leave, such as "Cancel" and "Close". This goes
   by words in Korean and English, and everything in other scripts is marked. **It can miss one**, for example a button with a
   harmless name, so it does not replace the owner's decision.
 - Things without a name, or with something else in the same place, are not in the list.
