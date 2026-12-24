@@ -177,7 +177,9 @@ async fn with_bash(program: &Path, at_login: bool) -> io::Result<bool> {
 fn bash(program: &Path, at_login: bool) -> Command {
     let mut command = Command::new("bash");
     // Setup itself may be what runs this.
-    command.args(["-s", "--", "--no-setup", "--from"]).arg(program);
+    command
+        .args(["-s", "--", "--no-setup", "--from"])
+        .arg(program);
     command.args(at_login.then_some("--autostart"));
     command
 }
