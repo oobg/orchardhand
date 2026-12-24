@@ -140,14 +140,9 @@ pub trait Device: Send + 'static {
     fn read(&mut self) -> Reading;
     /// The screen in the form that callers get. A reading that is dropped has to
     /// clean up by itself.
-    fn read_tree(&mut self, quick: bool) -> TreeReading {
-        let _ = quick;
-        Box::pin(async { Err(Unread::ServiceMissing) })
-    }
+    fn read_tree(&mut self, quick: bool) -> TreeReading;
     /// The last call. Come back once nothing is left running on the phone.
-    fn finish(&mut self) -> impl Future<Output = ()> + Send {
-        async {}
-    }
+    fn finish(&mut self) -> impl Future<Output = ()> + Send;
     /// The screen as a PNG.
     fn capture(&mut self) -> impl Future<Output = Result<Vec<u8>, Fault>> + Send;
     fn apps(&mut self) -> impl Future<Output = Result<Vec<App>, Fault>> + Send;

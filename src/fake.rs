@@ -13,7 +13,7 @@ use tokio::sync::watch;
 use crate::{
     control::{
         App, Asking, Button, Changes, Connect, Device, Fault, Front, Input, Launch, Reading, Say,
-        Scene, Touch,
+        Scene, Touch, TreeReading, tree::Unread,
     },
     phone::Point,
 };
@@ -204,6 +204,12 @@ impl Device for Fake {
     fn read(&mut self) -> Reading {
         Box::pin(async { Err(Fault::Unsupported) })
     }
+
+    fn read_tree(&mut self, _: bool) -> TreeReading {
+        Box::pin(async { Err(Unread::ServiceMissing) })
+    }
+
+    async fn finish(&mut self) {}
 
     async fn capture(&mut self) -> Result<Vec<u8>, Fault> {
         let mut state = self.state();
