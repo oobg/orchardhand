@@ -27,7 +27,10 @@ use orchardhand::{
     pair::{Event, NOBODY, TOO_MANY},
     phone::{Error, Result},
 };
-use tokio::time::{Instant, sleep, timeout};
+use tokio::{
+    sync::Notify,
+    time::{Instant, sleep, timeout},
+};
 
 const FIRST: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(100, 64, 0, 1));
 const SECOND: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(100, 64, 0, 2));
@@ -74,6 +77,8 @@ struct Pretend {
     pairing_fails: Cell<bool>,
     /// How many pairings end because of too many wrong digits.
     guessed: Cell<usize>,
+    /// How often the owner let go of an iPhone without digits.
+    let_go: Cell<usize>,
     /// The iPhone of every pairing that setup made is not in Tailscale.
     newest_is_away: Cell<bool>,
     /// What happens while it pairs, and how long after the event before.
@@ -104,6 +109,7 @@ impl Pretend {
             pairs: Cell::new(0),
             pairing_fails: Cell::new(false),
             guessed: Cell::new(0),
+            let_go: Cell::new(0),
             newest_is_away: Cell::new(false),
             events: RefCell::default(),
             cable: RefCell::default(),
@@ -157,6 +163,8 @@ impl Pretend {
                     !line.contains("100.") && line.ends_with(['.', '?']),
                     "{line}"
                 );
+                // Nobody can press it.
+                assert!(self.is_there() || !line.contains("Return"), "{line}");
                 assert_no_key(folder, &line);
             }
         }
@@ -221,7 +229,12 @@ impl World for Pretend {
         }
     }
 
-    async fn pair(&self, total: Option<Duration>, tell: &dyn Fn(Event)) -> Result<Vec<u8>> {
+    async fn pair(
+        &self,
+        total: Option<Duration>,
+        leave: &Notify,
+        tell: &dyn Fn(Event),
+    ) -> Result<Vec<u8>> {
         self.pairs.set(self.pairs.get() + 1);
         tell(Event::Listening);
         if self.pairing_fails.get() {
@@ -232,7 +245,14 @@ impl World for Pretend {
             return Err(Error::Connect(NOBODY.into()));
         }
         for (after, event) in self.events.take() {
-            sleep(after).await;
+            tokio::select! {
+                () = sleep(after) => {}
+                // It waits for the next one.
+                () = leave.notified() => {
+                    self.let_go.set(self.let_go.get() + 1);
+                    sleep(seconds(1)).await;
+                }
+            }
             tell(event);
         }
         if let Some(left) = self.guessed.get().checked_sub(1) {
@@ -583,7 +603,7 @@ async fn goes_on_after_many_wrong_digits_only_when_somebody_is_there() {
     let (folder, world) = (Folder::new(), Pretend::ready());
     world.guessed.set(1);
     assert!(!world.run(&folder).await);
-    assert_eq!(world.lines().last(), Some(&Line::NotAnswered));
+    assert_eq!(world.lines().last(), Some(&Line::ManyWrongAlone));
 }
 
 /// Somebody else on the Wi-Fi was faster, or it is an iPhone for later.
@@ -863,6 +883,39 @@ async fn a_failed_pairing_leaves_nothing() {
     assert_eq!(files(&folder), []);
 }
 
+/// Something else on the Wi-Fi may have come first.
+#[tokio::test(start_paused = true)]
+async fn return_lets_go_of_an_iphone_without_digits() {
+    let code = || Event::Code("123456".into());
+    let folder = Folder::new();
+    let events = [(10, Event::Came), (100, Event::Came), (100, code())];
+    let world = Pretend::ready().there().during_the_pairing(events);
+    world.presses.replace([seconds(20)].into());
+    assert!(world.run(&folder).await);
+    assert_eq!(world.let_go.get(), 1);
+    assert_eq!(world.count(Line::LetGo), 1);
+    assert_eq!(world.count(Line::Came), 2);
+
+    // With digits, it says them again.
+    let folder = Folder::new();
+    let events = [
+        (10, Event::Came),
+        (1, code()),
+        (100, Event::Ended),
+        (1, code()),
+    ];
+    let world = Pretend::ready().there().during_the_pairing(events);
+    world.presses.replace([seconds(20)].into());
+    assert!(world.run(&folder).await);
+    assert_eq!((world.let_go.get(), world.count(Line::DigitsAgain)), (0, 1));
+
+    // Without a terminal, the general check sees that no line asks for Return.
+    let folder = Folder::new();
+    let world = Pretend::ready().during_the_pairing([(10, Event::Came), (9, code())]);
+    assert!(world.run(&folder).await);
+    assert_eq!(world.count(Line::CameAlone), 1);
+}
+
 #[tokio::test(start_paused = true)]
 async fn saves_only_the_iphone_that_proves_itself() {
     let folder = Folder::new();
@@ -899,14 +952,22 @@ async fn asks_which_iphone_it_is_when_there_are_several() {
     assert_eq!(*world.proofs.borrow(), [SECOND]);
     assert_eq!(saved(&folder).host, SECOND);
 
-    // The wrong one, and then only one is left.
+    // The wrong one, and then only one is left. It keeps its number, and is not used
+    // before the owner says so.
     let folder = Folder::new();
     let world = at(Pretend::new(several(2)).there());
     world.presses.replace([seconds(1)].into());
     world.types.replace(["1"].into());
+    assert!(!world.run(&folder).await);
+    assert_eq!(*world.proofs.borrow(), [FIRST]);
+    let folder = Folder::new();
+    let world = at(Pretend::new(several(2)).there());
+    world.presses.replace([seconds(1); 2].into());
+    world.types.replace(["1", "2"].into());
     assert!(world.run(&folder).await);
     assert_eq!(world.count(Line::NotThatOne), 1);
     assert_eq!(world.count(Line::ManyIphones), 1);
+    assert_eq!(world.count(Line::OneLeft), 1);
     assert_eq!(*world.proofs.borrow(), [FIRST, SECOND]);
 
     // The wrong one does not answer at all, so nobody knows that it is another one.
@@ -937,6 +998,43 @@ async fn asks_which_iphone_it_is_when_there_are_several() {
     assert!(world.run(&folder).await);
     assert!(world.heard("Number 3, "));
     assert_eq!(*world.proofs.borrow(), [third]);
+
+    // One goes away while the question waits, and then the first one comes back.
+    let folder = Folder::new();
+    let only = Tailnet::On(vec![iphone(SECOND)]);
+    let mut all = vec![several(2); 4];
+    all.extend(vec![only; 4]);
+    all.push(several(2));
+    let world = at(Pretend::ready().there().sees(all));
+    assert!(!world.run(&folder).await);
+    assert_eq!(world.count(Line::OneLeft), 1);
+    assert_eq!(world.count(Line::ManyIphones), 2);
+    assert!(world.proofs.borrow().is_empty());
+    assert!(!world.heard("Number 1, iphone-two.") && !world.heard("Number 3, "));
+
+    // What other people's devices do is no reason to ask again.
+    let folder = Folder::new();
+    let someone = Iphone {
+        is_own: false,
+        ..iphone(third)
+    };
+    let with_theirs = Tailnet::On(
+        [FIRST, SECOND]
+            .map(iphone)
+            .into_iter()
+            .chain([someone])
+            .collect(),
+    );
+    let all = (0..20).map(|n| {
+        if n % 2 == 0 {
+            several(2)
+        } else {
+            with_theirs.clone()
+        }
+    });
+    let world = at(Pretend::ready().there().sees(all));
+    assert!(!world.run(&folder).await);
+    assert_eq!(world.count(Line::ManyIphones), 1);
 
     // Nobody can say it.
     let folder = Folder::new();
@@ -1059,7 +1157,7 @@ async fn a_damaged_file_does_not_keep_anyone_from_pairing_again() {
     // Only when somebody says that no proxy is needed.
     let before = files(&folder);
     assert!(!world.run(&folder).await);
-    assert!(world.heard("Nobody answered"), "{:?}", world.said);
+    assert!(world.heard("I did not connect"), "{:?}", world.said);
     assert!(world.proofs.borrow().is_empty() && world.looks.get() == 0);
     assert_eq!(files(&folder), before);
     let world = world.there();

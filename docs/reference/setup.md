@@ -16,9 +16,10 @@ It goes through these steps:
 3. The iPhone is paired. If not, you choose **Pair with orchardhand** on the iPhone, type its passcode there, and then the
    6 digits from the computer. Both have to be on the same Wi-Fi for this.
 4. The iPhone that was paired is found in Tailscale and saved, as with `ohand use`. If several of your iPhones or iPads
-   are online, setup shows their names and asks which one it is, and does not connect to the others. The one you choose has
-   to prove that it is the paired one. Without a terminal, setup ends there and says the names. `ohand setup --iphone NAME` names
-   the one in advance. The same check finds a saved iPhone that came back with a new address.
+   are online, setup shows their names and asks which one it is. From then on it connects only to one that you chose, also
+   when only one is left. If only one is online from the start, it does not ask. The one you choose has to prove that it
+   is the paired one. Without a terminal, setup ends there and says the names. `ohand setup --iphone NAME` names the one
+   in advance. The same check finds a saved iPhone that came back with a new address.
 5. Developer Mode is on and Apple's developer image is there.
 6. It looks at the screen once. The picture is not kept.
 7. In a terminal, it starts the server for agents in this window, and [invites your agent](../access.md#invite-an-agent).

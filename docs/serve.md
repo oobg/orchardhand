@@ -71,7 +71,7 @@ not supported.
 | `iphone_status` | says whether the iPhone can be controlled |
 | `iphone_names` | lists [short names](#short-names-and-presets) for apps, and presets |
 | `iphone_screenshot` | takes a picture and gives it a number, the capture |
-| `iphone_read_screen` | lists the [texts and buttons](cli.md#read-the-screen) on the screen. It is no capture. `"ids": true` works like `--ids` |
+| `iphone_read_screen` | lists the [texts and buttons](cli.md#read-the-screen) on the screen. It is no capture. `"ids": true` works like `--ids`, and `outline` and `section` [like there](cli.md#section-by-section) |
 | `iphone_tap` | taps, double-taps or presses for one second, at a point or [by name](#tap-by-name) |
 | `iphone_scroll` | scrolls up or down by about a third of the screen |
 | `iphone_open_app` | opens an app by its bundle ID, exact name or short name |
@@ -120,6 +120,7 @@ An action reports its `outcome`.
 | Value | Meaning | Safe to try again |
 | --- | --- | --- |
 | `sent` | handed to the iPhone, which does not confirm the effect. Look at the screen | - |
+| `partly_sent` | for text: letters went out, but the field does not hold all of the text, or something else. `detail` says more | no. Look, and correct the text |
 | `not_sent` | nothing happened on the iPhone | yes |
 | `unknown` | it may have happened, for example because the connection was lost or you took control | look first |
 

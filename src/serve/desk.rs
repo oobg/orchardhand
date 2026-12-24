@@ -51,7 +51,7 @@ use crate::{
         keys::Layout,
         tree::{Read, Tree, Unread},
     },
-    elements::{self, Given, Named},
+    elements::{self, Given, Named, NoSection, Part},
     phone::Point,
 };
 
@@ -87,6 +87,7 @@ pub enum Order {
     Read {
         /// Wait for the identifiers, which some apps never send.
         ids: bool,
+        part: Part,
     },
     Tap {
         at: Point,
@@ -172,6 +173,7 @@ impl Order {
                 } else {
                     Outcome::NotSent
                 },
+                is_partial: false,
                 detail: Some(why.into()),
                 found: None,
                 view: None,
@@ -228,7 +230,7 @@ impl Answer {
         match self {
             Self::Status(_) | Self::View(_) | Self::Text { .. } => true,
             Self::Failed(_) => false,
-            Self::Acted(acted) => acted.outcome == Outcome::Sent,
+            Self::Acted(acted) => acted.outcome == Outcome::Sent && !acted.is_partial,
             Self::Batch(batch) => batch.stopped.is_none(),
         }
     }
@@ -285,6 +287,8 @@ pub struct View {
 #[derive(Debug, PartialEq)]
 pub struct Acted {
     pub outcome: Outcome,
+    /// It was sent, but not all of it is there.
+    pub is_partial: bool,
     pub detail: Option<String>,
     /// What the screen has instead of the one thing to tap. Only for the agent.
     pub found: Option<String>,
@@ -849,6 +853,8 @@ struct Run<'a> {
     stopping: &'a Cell<bool>,
     /// A finger or key may still be down.
     held: &'a Cell<bool>,
+    /// What typing may have left behind, in words.
+    left_behind: &'a RefCell<Vec<&'static str>>,
     /// The apps that this is about. The owner can protect one at any time.
     apps: &'a RefCell<Vec<String>>,
     /// The protected apps when a batch began, which could lead to any app.
@@ -1067,6 +1073,7 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
             input: *input,
         }));
         let (given, held) = (Cell::new(false), Cell::new(false));
+        let left_behind = RefCell::default();
         let marked = Cell::new(false);
         let (ended, stopping) = (Cell::new(None), Cell::new(false));
         let apps = RefCell::new(Vec::new());
@@ -1081,6 +1088,7 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
             ended: &ended,
             stopping: &stopping,
             held: &held,
+            left_behind: &left_behind,
             apps: &apps,
             keep_out: &keep_out,
             progress: &progress,
@@ -1154,6 +1162,9 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
                     if !released {
                         held.set(true);
                         why = format!("{why}. {HELD}");
+                    }
+                    for left in left_behind.take() {
+                        why = format!("{why}. {left}");
                     }
                 }
                 let mut answer = match order {
@@ -1319,13 +1330,7 @@ impl Hands<'_> {
         let result = match run.order {
             Order::Status => Ok(Answer::Status(self.status(run).await)),
             Order::Screenshot => self.screenshot(run).await.map(Answer::View),
-            Order::Read { ids } => self.tree(run, *ids).await.map(|(_, tree)| {
-                self.give(run, &tree);
-                Answer::Text {
-                    text: elements::text(&tree),
-                    is_complete: tree.has_all_elements(),
-                }
-            }),
+            Order::Read { ids, part } => self.read(run, *ids, part).await,
             Order::Batch {
                 steps,
                 capture,
@@ -1398,9 +1403,31 @@ impl Hands<'_> {
         }
     }
 
+    async fn read(&mut self, run: &Run<'_>, ids: bool, part: &Part) -> Result<Answer, String> {
+        let (_, tree) = self.tree(run, ids, *part != Part::All).await?;
+        let text = elements::part(&tree, part).map_err(|none| match none {
+            NoSection::Unknown => "no section has this name now. Ask for the outline",
+            NoSection::Incomplete => {
+                "a part of the screen did not arrive, and what did has no section with this name. \
+                 Read it again"
+            }
+        })?;
+        self.give(run, &tree);
+        Ok(Answer::Text {
+            text,
+            // A dialog may be in another section.
+            is_complete: *part == Part::All && tree.has_all_elements(),
+        })
+    }
+
     /// What is on the screen, and the app that was in front all the time. The same
     /// rules as for a picture.
-    async fn tree(&mut self, run: &Run<'_>, ids: bool) -> Result<(Front, Tree), String> {
+    async fn tree(
+        &mut self,
+        run: &Run<'_>,
+        ids: bool,
+        is_part: bool,
+    ) -> Result<(Front, Tree), String> {
         let before = self.front(run).await?;
         if self.switcher.memory.watch.is_leaving() {
             self.wait_for_switcher(&before).await;
@@ -1413,6 +1440,7 @@ impl Hands<'_> {
         let how = Read {
             keep_out,
             quick: !ids,
+            is_part,
         };
         let tree = self.phone.read_tree(how).await;
         // A protected app could have come to the front.
@@ -1666,6 +1694,7 @@ impl Hands<'_> {
                     how: Read {
                         keep_out: run.keep_out.borrow().clone().unwrap_or_default(),
                         quick: true,
+                        ..Read::default()
                     },
                     seen: named.screen.clone(),
                     expect,
@@ -1726,6 +1755,7 @@ impl Hands<'_> {
             }
         };
         run.ended.set(Some(report.outcome));
+        run.left_behind.replace(report.left_behind().collect());
         if run.stopping.get() {
             return Err("it was stopped".into());
         }
@@ -1810,9 +1840,15 @@ impl Hands<'_> {
 
     /// What the agent learns about an input, with a picture where possible.
     async fn outcome(&mut self, run: &Run<'_>, report: Report) -> Acted {
+        let why = report.reason.as_ref().map(|r| self.explain(r));
+        let detail: Vec<_> = why
+            .into_iter()
+            .chain(report.left_behind().map(Into::into))
+            .collect();
         let mut acted = Acted {
             outcome: report.outcome,
-            detail: report.reason.as_ref().map(|r| self.explain(r)),
+            is_partial: report.is_partial(),
+            detail: (!detail.is_empty()).then(|| detail.join(". ")),
             found: None,
             view: None,
             taken_over: false,
@@ -1978,6 +2014,7 @@ fn result_name(answer: &Answer) -> String {
         Answer::Status(_) | Answer::View(_) | Answer::Text { .. } => "ok",
         Answer::Failed(_) => "failed",
         Answer::Acted(acted) => match acted.outcome {
+            Outcome::Sent if acted.is_partial => "sent in part",
             Outcome::Sent => "sent",
             Outcome::NotSent => "not_sent",
             Outcome::Unknown => "unknown",
@@ -2123,7 +2160,10 @@ mod tests {
         let (reply, answer) = oneshot::channel();
         let job = Job {
             caller: caller(),
-            order: Order::Read { ids: false },
+            order: Order::Read {
+                ids: false,
+                part: Part::All,
+            },
             reply,
             takes: 0,
             came: Instant::now(),
@@ -2171,6 +2211,7 @@ mod tests {
         };
         let mut acted = Answer::Acted(Acted {
             outcome: Outcome::Sent,
+            is_partial: false,
             detail: Some("Before".into()),
             found: None,
             view: view(),

@@ -80,7 +80,7 @@ pub const DEFAULT_PORT: u16 = 7717;
 const PATH: &str = "/mcp";
 /// Stands for the pretend iPhone where others have a key.
 const PRETEND: &str = "pretend";
-/// Many agents give up on an answer after a minute.
+/// For agents. Many give up on an answer after a minute.
 const LONGEST_BATCH: Duration = Duration::from_secs(45);
 const MAX_BODY: usize = 256 * 1024;
 const MAX_LOGIN_BODY: usize = 16 * 1024;

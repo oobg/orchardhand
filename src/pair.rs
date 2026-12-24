@@ -3,6 +3,7 @@
 
 use std::{
     cell::Cell,
+    future::pending,
     net::{IpAddr, Ipv4Addr, SocketAddr},
     time::Duration,
 };
@@ -17,6 +18,7 @@ use idevice::{
 use mdns_sd::{IfKind, IfPredicate, ServiceDaemon, ServiceInfo};
 use tokio::{
     net::{TcpListener, TcpStream},
+    sync::Notify,
     time::{Instant, sleep, sleep_until, timeout, timeout_at},
 };
 use uuid::Uuid;
@@ -142,23 +144,32 @@ pub async fn over_wifi(how: &[&str], say: &dyn Fn(&str)) -> Result<Pairing> {
         Event::WrongCode => say(&format!(
             "That code was wrong. Choose \"Pair with {NAME}\" on the iPhone again to get a new one."
         )),
-        Event::Came => say("An iPhone is here. The code appears once it is ready for it."),
+        Event::Came => say(
+            "An iPhone is here. The code appears once it is ready for it. If nothing shows on your \
+             iPhone, this may be another device.",
+        ),
         Event::NotStarted => say("An iPhone connected but did not start to pair. Still waiting."),
         Event::CannotStart(why) => say(&format!("An iPhone could not start to pair: {why}")),
         Event::Again => say("The iPhone started again. The code before no longer works."),
         // These end it, and the error says so.
         Event::WrongCodes(_) | Event::GoesOn | Event::TooOld | Event::Ended => {}
     };
+    let leave = Notify::new();
     tokio::select! {
-        result = wait(&LIMITS, &tell) => result,
+        result = wait(&LIMITS, &leave, &tell) => result,
         _ = tokio::signal::ctrl_c() => Err(Error::Invalid("cancelled, nothing was paired".into())),
     }
 }
 
 /// Like [`over_wifi`], but what goes wrong on the iPhone does not end it. Only `total`
-/// does, or dropping this, or so many wrong codes that somebody may be guessing.
-pub async fn until_paired(total: Option<Duration>, tell: &dyn Fn(Event)) -> Result<Pairing> {
-    wait(&Limits { total, ..PATIENT }, tell).await
+/// does, or dropping this, or so many wrong codes that somebody may be guessing. `leave`
+/// lets go of an iPhone that has no code yet, and the next one can come.
+pub async fn until_paired(
+    total: Option<Duration>,
+    leave: &Notify,
+    tell: &dyn Fn(Event),
+) -> Result<Pairing> {
+    wait(&Limits { total, ..PATIENT }, leave, tell).await
 }
 
 /// The digits of a code one by one.
@@ -167,7 +178,7 @@ pub fn spread(code: &str, between: &str) -> String {
     digits.join(between)
 }
 
-async fn wait(limits: &Limits, tell: &dyn Fn(Event)) -> Result<Pairing> {
+async fn wait(limits: &Limits, leave: &Notify, tell: &dyn Fn(Event)) -> Result<Pairing> {
     // A name of its own for every pairing. iOS may replace a pairing that has the
     // same name, and that could be the one of another computer.
     let pairing = RpPairingFile::generate(&Uuid::new_v4().to_string());
@@ -180,7 +191,7 @@ async fn wait(limits: &Limits, tell: &dyn Fn(Event)) -> Result<Pairing> {
         .map_err(cannot_announce)?;
 
     tell(Event::Listening);
-    let result = accept(&listener, &host, pairing, tell, limits).await;
+    let result = accept(&listener, &host, pairing, tell, leave, limits).await;
     drop(listener);
     announced.stop().await;
     result
@@ -246,34 +257,40 @@ async fn accept(
     host: &PairableHostInfo,
     mut pairing: RpPairingFile,
     tell: &dyn Fn(Event),
+    leave: &Notify,
     limits: &Limits,
 ) -> Result<Pairing> {
     let until = limits.total.map(|total| Instant::now() + total);
-    // It is never over while an iPhone is there, whose owner may be typing.
-    let next_in_time = async || {
-        let Some(until) = until else {
-            return Ok(next(listener).await);
-        };
-        timeout_at(until, next(listener)).await.map_err(|_| {
-            Error::Connect(format!(
-                "{NOBODY}. Check that it is on the same Wi-Fi as this computer"
-            ))
-        })
+    let is_over = || until.is_some_and(|until| until <= Instant::now());
+    let nobody = || {
+        Error::Connect(format!(
+            "{NOBODY}. Check that it is on the same Wi-Fi as this computer"
+        ))
+    };
+    let next_iphone = async || {
+        loop {
+            let (stream, from) = next(listener).await;
+            if is_iphone(&stream, limits.first_word).await {
+                return (stream, from);
+            }
+        }
     };
     {
         let mut wrong = 0;
         let mut pauses = 0;
         let mut again = None;
         loop {
-            let (stream, from) = match again.take() {
-                Some(connection) => connection,
-                None => {
-                    let (stream, from) = next_in_time().await?;
-                    if !is_iphone(&stream, limits.first_word).await {
-                        continue;
-                    }
-                    (stream, from)
-                }
+            // The one that is there may finish, because its owner may be typing. After
+            // that no other one counts, however many come.
+            if is_over() {
+                return Err(nobody());
+            }
+            let (stream, from) = match (again.take(), until) {
+                (Some(connection), _) => connection,
+                (None, None) => next_iphone().await,
+                (None, Some(until)) => timeout_at(until, next_iphone())
+                    .await
+                    .map_err(|_| nobody())?,
             };
             let came = Instant::now();
             let shown = Cell::new(None::<Instant>);
@@ -294,6 +311,10 @@ async fn accept(
             let too_long = async {
                 let mut is_told = false;
                 loop {
+                    // The iPhone has it already, so it must not be lost here.
+                    if is_paired.get() {
+                        pending::<()>().await;
+                    }
                     if !is_told && shown.get().is_none() && came.elapsed() >= limits.slow {
                         is_told = true;
                         tell(Event::Came);
@@ -309,6 +330,14 @@ async fn accept(
                     sleep_until(until.min(Instant::now() + CHECK)).await;
                 }
             };
+            let is_let_go = async {
+                loop {
+                    leave.notified().await;
+                    if shown.get().is_none() {
+                        return;
+                    }
+                }
+            };
             let may_begin_anew = |other: IpAddr| {
                 let shown = shown.get().map(|at| at.elapsed());
                 !is_paired.get() && limits.makes_room(other == from.ip(), came.elapsed(), shown)
@@ -318,6 +347,10 @@ async fn accept(
                 biased;
                 done = one => Some(done),
                 () = too_long => None,
+                () = is_let_go => {
+                    sleep(limits.rest).await;
+                    continue;
+                }
                 connection = same_again(listener, &may_begin_anew, limits) => {
                     again = Some(connection);
                     if shown.get().is_some() {
@@ -346,7 +379,11 @@ async fn accept(
                     let pause = pause * 2u32.pow(pauses);
                     pauses += 1;
                     tell(Event::WrongCodes(pause));
-                    sleep(pause).await;
+                    let goes_on = Instant::now() + pause;
+                    sleep_until(until.map_or(goes_on, |until| until.min(goes_on))).await;
+                    if is_over() {
+                        return Err(nobody());
+                    }
                     tell(Event::GoesOn);
                     wrong = 0;
                     continue;
@@ -430,7 +467,7 @@ mod tests {
     use idevice_srp::{client::SrpClient, groups::G_3072};
     use serde_json::json;
     use sha2::Sha512;
-    use tokio::sync::mpsc;
+    use tokio::{io::AsyncWriteExt, sync::mpsc};
 
     use super::*;
 
@@ -597,11 +634,24 @@ mod tests {
         limits: Limits,
         phone: impl FnOnce(u16, mpsc::UnboundedReceiver<String>) -> F,
     ) -> (Result<Pairing>, Vec<Event>) {
+        with_owner(limits, false, phone).await
+    }
+
+    /// With `leaves`, the owner lets go of whatever came and has no code.
+    async fn with_owner<F: Future<Output = ()>>(
+        limits: Limits,
+        leaves: bool,
+        phone: impl FnOnce(u16, mpsc::UnboundedReceiver<String>) -> F,
+    ) -> (Result<Pairing>, Vec<Event>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let (codes, shown) = mpsc::unbounded_channel();
         let events = RefCell::new(Vec::new());
+        let leave = Notify::new();
         let tell = |event: Event| {
+            if leaves && event == Event::Came {
+                leave.notify_waiters();
+            }
             if let Event::Code(code) = &event {
                 let _ = codes.send(code.clone());
             }
@@ -613,7 +663,7 @@ mod tests {
         let both = async {
             tokio::join!(
                 async {
-                    let result = accept(&listener, &host, pairing, &tell, &limits).await;
+                    let result = accept(&listener, &host, pairing, &tell, &leave, &limits).await;
                     drop(listener);
                     result
                 },
@@ -801,12 +851,12 @@ mod tests {
     async fn there_is_time_for_the_passcode() {
         let limits = Limits {
             slow: Duration::from_millis(50),
-            one: Duration::from_secs(1),
+            one: Duration::from_secs(3),
             ..PATIENT
         };
         let (result, events) = with(limits, |port, mut codes| async move {
             let phone = FakeIPhone::connect(port).await;
-            sleep(Duration::from_millis(1500)).await;
+            sleep(Duration::from_secs(4)).await;
             let mut phone = phone.ask_for_a_code().await;
             let code = codes.recv().await.unwrap();
             assert!(phone.type_code(&code).await);
@@ -843,6 +893,57 @@ mod tests {
         ] {
             let room = super::PATIENT.makes_room(is_same, seconds(since), code.map(seconds));
             assert_eq!(room, makes_room, "{is_same} {since} {code:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_owner_can_let_go_of_one_without_a_code() {
+        let limits = Limits {
+            slow: Duration::from_millis(100),
+            // Nobody takes the place of the first one by itself.
+            settled: Duration::from_secs(60),
+            ..PATIENT
+        };
+        let (result, events) = with_owner(limits, true, |port, mut codes| async move {
+            let mut silent = FakeIPhone::connect(port).await;
+            assert!(silent.socket.recv_plain().await.is_err());
+            let mut phone = FakeIPhone::choose_computer(port).await;
+            let code = codes.recv().await.unwrap();
+            assert!(phone.type_code(&code).await);
+        })
+        .await;
+        result.unwrap();
+        assert!(
+            matches!(events[..], [Event::Came, Event::Code(_)]),
+            "{events:?}"
+        );
+    }
+
+    /// The time is up, however many still come.
+    #[tokio::test]
+    async fn connections_do_not_make_it_wait_longer() {
+        for is_iphone in [false, true] {
+            let limits = Limits {
+                total: Some(Duration::from_millis(500)),
+                start: Duration::from_millis(100),
+                ..PATIENT
+            };
+            let began = Instant::now();
+            let (result, _) = with(limits, |port, _codes| async move {
+                let until = Instant::now() + Duration::from_secs(3);
+                while Instant::now() < until {
+                    let Ok(mut stream) = TcpStream::connect(("127.0.0.1", port)).await else {
+                        break;
+                    };
+                    if is_iphone {
+                        let _ = stream.write_all(MAGIC).await;
+                    }
+                    sleep(Duration::from_millis(20)).await;
+                }
+                assert!(began.elapsed() < Duration::from_secs(2), "{is_iphone}");
+            })
+            .await;
+            assert!(result.err().unwrap().to_string().contains(NOBODY));
         }
     }
 

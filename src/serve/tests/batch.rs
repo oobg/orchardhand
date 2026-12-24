@@ -19,7 +19,7 @@ fn act(action: &str) -> Value {
 
 impl Server {
     /// Looks first and then sends these steps.
-    async fn batch(&self, steps: Value) -> Value {
+    pub(super) async fn batch(&self, steps: Value) -> Value {
         let capture = self.look().await;
         let batch = json!({ "steps": steps, "capture": capture });
         result(self.call("iphone_batch", batch)).await

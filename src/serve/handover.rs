@@ -129,13 +129,21 @@ fn open_named(store: &Store, name: &str) -> io::Result<fs::File> {
 
 pub fn is_served(store: &Store) -> bool {
     // When in doubt, wait for an answer.
-    !open(store).is_ok_and(|file| file.try_lock_shared().is_ok())
+    !open(store).is_ok_and(|file| is_free(&file).is_ok())
+}
+
+/// Only looks. A program that this process starts at the same moment has the file open
+/// as well, so closing it would not always give the lock back.
+fn is_free(file: &fs::File) -> std::result::Result<(), fs::TryLockError> {
+    file.try_lock_shared()?;
+    let _ = file.unlock();
+    Ok(())
 }
 
 fn is_used_by_commands(store: &Store) -> bool {
     let is_used = || {
         let is_locked = match fs::File::open(store.dir().join(COMMANDS_LOCK)) {
-            Ok(file) => file.try_lock_shared().is_err(),
+            Ok(file) => is_free(&file).is_err(),
             Err(e) => e.kind() != io::ErrorKind::NotFound,
         };
         is_locked && !is_only_looked(store)
@@ -152,7 +160,7 @@ fn is_used_by_commands(store: &Store) -> bool {
 
 fn is_only_looked(store: &Store) -> bool {
     fs::File::open(store.dir().join(LOOKING_LOCK))
-        .is_ok_and(|file| matches!(file.try_lock_shared(), Err(fs::TryLockError::WouldBlock)))
+        .is_ok_and(|file| matches!(is_free(&file), Err(fs::TryLockError::WouldBlock)))
 }
 
 /// Whether something may still be pressed, whoever left it. Also when nobody can
@@ -426,5 +434,21 @@ pub fn wait_and_tell(store: &Store, take: &Take, longest: Duration, waits: impl 
                 sleep(POLL);
             }
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_look_does_not_keep_a_lock() {
+        let store = super::super::state::temporary();
+        let file = open(&store).unwrap();
+        // As a program has it that this process starts at the same moment.
+        let _open = file.try_clone().unwrap();
+        is_free(&file).unwrap();
+        drop(file);
+        assert!(open(&store).unwrap().try_lock().is_ok());
     }
 }

@@ -27,7 +27,7 @@ use crate::{
         keys::Layout,
         tree::{Orientation, RawElement, RawTree},
     },
-    elements::Named,
+    elements::{Named, Part},
     fake::{Fake, SLOW, Trouble},
     phone::Point,
 };
@@ -1784,6 +1784,23 @@ async fn the_screen_is_read_as_text_and_that_is_no_look() {
     assert!(text.contains("\"Password\" value=withheld"), "{text}");
     assert!(!read.to_string().contains("hunter2"));
     assert!(!text.contains("value:56"), "{text}");
+    let read = |part| result(server.call("iphone_read_screen", part));
+    let outline = read(json!({ "outline": true })).await.to_string();
+    assert!(outline.contains("start: 3 of 3 elements"), "{outline}");
+    assert!(!outline.contains("Pick"), "{outline}");
+    let section = read(json!({ "section": "start" })).await.to_string();
+    assert!(section.contains("Pick"), "{section}");
+    let none = read(json!({ "section": "Other" })).await;
+    assert_eq!(none["isError"], true);
+    let partly = start(Fake::default()).await;
+    partly.phone.shows(RawTree {
+        elements: vec![RawElement::default()],
+        has_gaps: true,
+        ..RawTree::default()
+    });
+    let none = partly.call("iphone_read_screen", json!({ "section": "Other" }));
+    let none = result(none).await;
+    assert!(none.to_string().contains("Read it again"), "{none}");
     let with_ids = result(server.call("iphone_read_screen", json!({ "ids": true }))).await;
     assert!(with_ids.to_string().contains("value:56"), "{with_ids}");
     assert_eq!(server.phone.looks(), 0);
@@ -2101,6 +2118,13 @@ async fn reading_the_whole_screen_counts_as_looking_for_a_tap_by_name() {
         "not_sent"
     );
     assert_eq!(server.phone.actions(), before);
+    // A dialog may be in another part.
+    for part in [json!({ "outline": true }), json!({ "section": "start" })] {
+        let read = result(server.call("iphone_read_screen", part)).await;
+        assert_ne!(read["isError"], true, "{read}");
+        let again = server.outcome("iphone_tap", tap.clone()).await;
+        assert_eq!(again.0, "not_sent");
+    }
     result(server.call("iphone_read_screen", json!({}))).await;
     assert_eq!(server.outcome("iphone_tap", tap).await.0, "sent");
 }
@@ -2186,6 +2210,30 @@ async fn typing_stops_when_the_app_in_front_becomes_hidden() {
     assert_eq!(typed["structuredContent"]["outcome"], "unknown", "{typed}");
     assert!(server.phone.actions().len() < 60);
     assert!(!server.phone.is_held());
+}
+
+#[tokio::test]
+async fn an_agent_hears_when_the_field_does_not_hold_what_it_typed() {
+    let server = start(Fake::default()).await;
+    let mut tree = RawTree::default();
+    tree.elements.push(RawElement {
+        value: Some("before".into()),
+        frame: Some([20.0, 100.0, 300.0, 40.0]),
+        traits: Some(1 << 18 | 1 << 21),
+        ..RawElement::default()
+    });
+    server.phone.shows(tree);
+    let text = json!({
+        "text": "hello",
+        "keyboard": "english",
+        "capture": server.look().await,
+    });
+    let typed = result(server.call("iphone_enter_text", text)).await;
+    let report = &typed["structuredContent"];
+    assert_eq!(typed["isError"], true, "{typed}");
+    assert_eq!(report["outcome"], "partly_sent", "{typed}");
+    let detail = report["detail"].as_str().unwrap();
+    assert!(detail.contains("something else than the text"), "{typed}");
 }
 
 /// Its agent hangs up while it runs.
@@ -3399,7 +3447,10 @@ async fn the_app_switcher_can_be_left_by_hand_or_without_protected_apps() {
         other => panic!("{other:?}"),
     }
     hides_switcher(&desk.submit(me(), Order::Screenshot).await);
-    let read = || Order::Read { ids: false };
+    let read = || Order::Read {
+        ids: false,
+        part: Part::All,
+    };
     hides_switcher(&desk.submit(me(), read()).await);
     let sent = phone.actions().len();
     let named = Order::TapNamed {
