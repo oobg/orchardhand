@@ -90,10 +90,9 @@ fn date(seconds: u64) -> Result<OffsetDateTime> {
     OffsetDateTime::from_unix_timestamp(seconds).map_err(failed)
 }
 
-fn params(name: String, from: u64, life: u64) -> Result<CertificateParams> {
+fn params(from: u64, life: u64) -> Result<CertificateParams> {
     let mut params = CertificateParams::default();
     params.distinguished_name = DistinguishedName::new();
-    params.distinguished_name.push(DnType::CommonName, name);
     params.not_before = date(from.saturating_sub(EARLY))?;
     params.not_after = date(from + life)?;
     let mut serial = random::<16>();
@@ -110,7 +109,9 @@ impl Authority {
     /// limited, because the Python that comes with macOS then refuses all of them.
     fn params(key: &KeyPair, made: u64, names: &[String]) -> Result<CertificateParams> {
         let name = hex(&Sha256::digest(key.public_key_raw())[..4], "");
-        let mut params = params(format!("ohand {name}"), made, LIFE)?;
+        let mut params = params(made, LIFE)?;
+        let name = format!("ohand {name}");
+        params.distinguished_name.push(DnType::CommonName, name);
         params.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
         params.key_usages = vec![KeyUsagePurpose::KeyCertSign];
         let names = names.iter().map(String::as_str).chain([TAILSCALE]);
@@ -191,7 +192,9 @@ impl Authority {
         let all: Vec<_> = iter::once(ip.to_string())
             .chain(names.iter().cloned())
             .collect();
-        let mut params = params("ohand serve".into(), now, SERVER_LIFE)?;
+        // It has no name of its own, because Windows takes that for a DNS name when
+        // there are only addresses, and one that the authority may not sign.
+        let mut params = params(now, SERVER_LIFE)?;
         params.subject_alt_names = CertificateParams::new(all)
             .map_err(failed)?
             .subject_alt_names;

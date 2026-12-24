@@ -138,3 +138,32 @@ impl<'a> Item<'a> {
         .into()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_list_with_lists_far_inside_each_other_is_refused() {
+        let archive = |depth| {
+            let mut inner = Value::Boolean(true);
+            for _ in 0..depth {
+                inner = Value::Array(vec![inner]);
+            }
+            let top: Dictionary = [("root".to_owned(), Value::Boolean(true))]
+                .into_iter()
+                .collect();
+            let list: Dictionary = [
+                ("$objects".to_owned(), Value::Array(vec![inner])),
+                ("$top".to_owned(), Value::Dictionary(top)),
+            ]
+            .into_iter()
+            .collect();
+            let mut bytes = Vec::new();
+            plist::to_writer_binary(&mut bytes, &Value::Dictionary(list)).unwrap();
+            Archive::open(&bytes).is_some()
+        };
+        assert!(archive(8));
+        assert!(!archive(1000));
+    }
+}

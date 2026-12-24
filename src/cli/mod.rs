@@ -8,6 +8,7 @@ pub mod answer;
 pub mod calls;
 pub mod cause;
 pub mod devices;
+mod grid;
 pub mod help;
 mod history;
 pub mod keeper;
@@ -46,6 +47,7 @@ use crate::{
 };
 use alias::{Alias, Aliases};
 use answer::{Answer, Ending, Go, Key, Keyboard, Noticed, Press, Request, Wait, Way, Why};
+use grid::Grid;
 use preset::{Measured, Preset};
 use reason::Code;
 use rules::Rules;
@@ -262,10 +264,73 @@ pub enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Tap and swipe by the cells of a grid, on screens that only a picture shows
+    Grid {
+        #[command(subcommand)]
+        action: GridAction,
+    },
     /// Close the connection that is kept open between commands
     Stop,
     #[command(name = keeper::COMMAND, hide = true)]
     Keep,
+}
+
+#[derive(Subcommand)]
+pub enum GridAction {
+    /// Take a picture with a grid and the name of every cell on it
+    Screen {
+        /// Save it as a PNG, or use - for standard output
+        #[arg(long, value_name = "FILE")]
+        image: PathBuf,
+        /// How many columns. More of them make smaller cells
+        #[arg(long, value_name = "COLUMNS", default_value_t = 16, value_parser = clap::value_parser!(u16).range(2..=i64::from(grid::MOST)))]
+        size: u16,
+        #[command(flatten)]
+        out: Out,
+    },
+    /// Tap the middle of a cell
+    Tap {
+        /// Like H12, or H12.3 for one ninth of it: 1 is its top left, 9 its bottom right
+        cell: String,
+        /// Tap twice
+        #[arg(long, conflicts_with = "hold")]
+        double: bool,
+        /// Keep the finger down for this long
+        #[arg(long, value_name = "SECONDS")]
+        hold: Option<f64>,
+        /// When to come back
+        #[arg(
+            long,
+            value_name = "STATE",
+            default_value = "seen",
+            conflicts_with = "image"
+        )]
+        wait: Wait,
+        /// Refuse it if the last grid has another number of columns
+        #[arg(long, value_name = "COLUMNS")]
+        size: Option<u16>,
+        #[command(flatten)]
+        look: Look,
+        #[command(flatten)]
+        out: Out,
+    },
+    /// Move a finger from the middle of one cell to another
+    Swipe {
+        /// Where it starts
+        from: String,
+        /// Where it ends
+        to: String,
+        /// How long it takes, up to 10. A short one lets a list glide on
+        #[arg(long, value_name = "SECONDS", default_value_t = SWIPE_SECONDS)]
+        time: f64,
+        /// Refuse it if the last grid has another number of columns
+        #[arg(long, value_name = "COLUMNS")]
+        size: Option<u16>,
+        #[command(flatten)]
+        look: Look,
+        #[command(flatten)]
+        out: Out,
+    },
 }
 
 #[derive(Subcommand)]
@@ -464,12 +529,16 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
         Command::Use { .. } => {
             let address = given.ok_or_else(|| Error::Invalid("give --pairing-file".into()))?;
             // It may be connected to the iPhone that was saved before.
-            keeper::stop(&dir).await?;
+            let stopped = keeper::stop_unless_served(&dir).await?;
+            let is_served = matches!(stopped, keeper::Stopped::Refused(_));
             if !address.is_saved_in(&dir) {
                 cause::LastFailure::forget(&dir);
             }
             address.save(&dir)?;
             println!("Saved. Commands without options now use this iPhone.");
+            if is_served {
+                println!("`ohand serve` goes on with the iPhone that it was started with.");
+            }
             if let Some(proxy) = address.proxy {
                 let word = if proxy.is_trusted() { " (trusted)" } else { "" };
                 println!("They reach it through the proxy at {proxy}{word}.");
@@ -574,6 +643,7 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
             return net::run(&dir, action, || saved_or(find(given)?)).await;
         }
         Command::Alias { action } => return change_aliases(&dir, action),
+        Command::Grid { action } => return use_grid(&dir, action, || find(given)).await,
         Command::Preset { action } => return use_preset(&dir, action, || find(given)).await,
         Command::Do {
             name,
@@ -779,6 +849,79 @@ fn change_aliases(dir: &Path, action: AliasAction) -> Result<ExitCode> {
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// Turns cells into points. Everything after that is the same as for other inputs.
+async fn use_grid(
+    dir: &Path,
+    action: GridAction,
+    find: impl FnOnce() -> Result<Option<Address>>,
+) -> Result<ExitCode> {
+    let began = Instant::now();
+    let (made, image, out, kind) = match action {
+        GridAction::Screen { image, size, out } => (
+            Ok((Request::Screen, size, None)),
+            Some(image),
+            out,
+            "screen",
+        ),
+        GridAction::Tap {
+            cell,
+            double,
+            hold,
+            wait,
+            size,
+            look,
+            out,
+        } => {
+            let made = Grid::wanted(dir, size, look.capture.as_deref()).and_then(|grid| {
+                let (x, y) = grid.point(&cell)?;
+                let request = Request::Tap {
+                    x,
+                    y,
+                    press: Press::from_options(double, hold),
+                    wait,
+                    capture: Some(grid.capture),
+                    show: look.image.is_some(),
+                };
+                Ok((request, grid.size.columns, Some(grid.size)))
+            });
+            (made, look.image, out, "tap")
+        }
+        GridAction::Swipe {
+            from,
+            to,
+            time,
+            size,
+            look,
+            out,
+        } => {
+            let made = Grid::wanted(dir, size, look.capture.as_deref()).and_then(|grid| {
+                let request = Request::Swipe {
+                    path: answer::Path::Points {
+                        from: grid.point(&from)?,
+                        to: grid.point(&to)?,
+                        seconds: time,
+                    },
+                    capture: Some(grid.capture),
+                    show: look.image.is_some(),
+                };
+                Ok((request, grid.size.columns, Some(grid.size)))
+            });
+            (made, look.image, out, "swipe")
+        }
+    };
+    refuse_terminal(image.as_deref())?;
+    let address = saved_or(find()?)?;
+    let answer = match made {
+        Ok((request, columns, size)) => ask(dir, &address, &request).await.map(|mut answer| {
+            answer.grid = size;
+            grid::put_on(dir, &mut answer, columns);
+            answer
+        }),
+        Err(why) => Ok(Answer::new(Ending::NotSent, Some(why))),
+    };
+    finish(dir, kind, answer, image.as_deref(), out, began)
 }
 
 async fn use_preset(
@@ -1209,6 +1352,7 @@ fn request(command: Command) -> Result<Asked> {
         | Command::Do { .. }
         | Command::Runs { .. }
         | Command::Preset { .. }
+        | Command::Grid { .. }
         | Command::Stop
         | Command::Keep => {
             return Err(Error::Invalid("this command does not work here".into()));
@@ -1306,9 +1450,14 @@ fn present(answer: &Answer, image: Option<&Path>, out: Out, began: Instant) -> R
     Ok(ExitCode::from(answer.outcome.exit_code()))
 }
 
-fn next_of(answer: &Answer) -> Option<&'static str> {
+fn next_of(answer: &Answer) -> Option<String> {
     let code = answer.reason.as_ref().map_or("", |why| &why.code);
-    reason::next(answer.outcome, code)
+    let next = reason::next(answer.outcome, code)?;
+    // Cells only count in a picture with a grid.
+    Some(match answer.grid {
+        Some(_) => next.replace("`ohand screen ", "`ohand grid screen "),
+        None => next.into(),
+    })
 }
 
 /// Someone could take an old picture for the result, and repeat what they did.
@@ -1348,6 +1497,9 @@ fn describe(answer: &Answer) -> String {
     }
     if let Some(capture) = &answer.capture {
         text += &format!("  capture: {capture}");
+    }
+    if let Some(answer::Size { columns, rows }) = answer.grid {
+        text += &format!("  grid: {columns} x {rows}");
     }
     if let Some(why) = &answer.reason {
         text += &format!("  {}: {}", why.code, why.message);

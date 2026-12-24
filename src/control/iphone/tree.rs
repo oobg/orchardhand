@@ -154,7 +154,7 @@ async fn session<S: AsyncRead + AsyncWrite + Unpin>(
         result = screen(stream, &mut inbox, quick, &mut found) => result,
         () = caller.closed() => Err(Unread::Disconnected("the reading was given up".into())),
     };
-    let end = timeout(END, stop(stream, &mut inbox)).await;
+    let end = timeout(END, stop(stream, &mut inbox, Instant::now() + END)).await;
     // A screen without identifiers is better than none.
     let result = found.map_or_else(|| result.and(Err(Unread::NoData(ANSWER))), Ok);
     (result, end.unwrap_or(End::Unknown))
@@ -179,6 +179,10 @@ async fn screen<S: AsyncRead + AsyncWrite + Unpin>(
         .map_err(failed)?;
     loop {
         let until = asked + if found.is_some() { IDS } else { ANSWER };
+        // Messages that are there already would never let the time run out.
+        if Instant::now() >= until {
+            return Ok(());
+        }
         let Ok(message) = timeout_at(until, inbox.next(stream)).await else {
             return Ok(());
         };
@@ -207,7 +211,11 @@ async fn screen<S: AsyncRead + AsyncWrite + Unpin>(
     }
 }
 
-async fn stop<S: AsyncRead + AsyncWrite + Unpin>(stream: &mut S, inbox: &mut Inbox) -> End {
+async fn stop<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: &mut S,
+    inbox: &mut Inbox,
+    until: Instant,
+) -> End {
     let hung_up = |e: io::Error| match e.kind() {
         // The network gave up, which says nothing about the phone.
         io::ErrorKind::TimedOut => End::Unknown,
@@ -219,6 +227,9 @@ async fn stop<S: AsyncRead + AsyncWrite + Unpin>(stream: &mut S, inbox: &mut Inb
         return hung_up(e);
     }
     loop {
+        if Instant::now() >= until {
+            return End::Unknown;
+        }
         match inbox.next(stream).await {
             Ok(Some(message)) if message.answers(LAST_CALL) => return End::Confirmed,
             Ok(Some(message)) => {
@@ -372,6 +383,9 @@ impl<'a> Found<'a> {
             frame: self.numbers(&FRAME, "NS.rectval"),
             point: self.numbers(&POINT, "NS.pointval"),
             traits: self.find(&TRAITS, Item::bits),
+            is_odd: self.0.iter().any(|(key, item)| {
+                (NAME.contains(key) || ID.contains(key)) && item.text().is_none()
+            }),
         }
     }
 }
@@ -564,6 +578,36 @@ mod tests {
         let quick = read_from(Phone::Whole, &log, &turns, true).await.unwrap();
         assert!(!quick.has_ids);
         assert_eq!(quick.elements.len(), 1);
+    }
+
+    #[test]
+    fn a_name_or_identifier_in_an_unknown_form_is_told() {
+        let of = |key, value: Value| {
+            let mut m = Maker(vec!["$null".into()]);
+            let app = m.element("a", "{{0, 0}, {420, 912}}", vec![]);
+            let value = m.add(value);
+            let field = m.element("City", "{{0, 0}, {9, 9}}", vec![(key, value)]);
+            let tree = tree_from(&m.dump(vec![app, field])).unwrap().unwrap();
+            (tree.elements[0].identifier.clone(), tree.elements[0].is_odd)
+        };
+        assert_eq!(of(25, "city".into()), (Some("city".into()), false));
+        let data = || Value::Data(b"password".to_vec());
+        assert_eq!(of(25, data()), (None, true));
+        // The name has two places, and the other one is fine.
+        assert_eq!(of(NAME[1], data()), (None, true));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn messages_that_wait_do_not_extend_the_time() {
+        let asked = dtx::call(LAST_CALL, START, false, true);
+        let asked = Inbox::default().next(&mut &asked[..]).await.unwrap();
+        let confirmed = asked.unwrap().acknowledgement();
+        for (time, expected) in [(Duration::ZERO, End::Unknown), (END, End::Confirmed)] {
+            let (mut ours, mut theirs) = tokio::io::duplex(1 << 20);
+            theirs.write_all(&confirmed).await.unwrap();
+            let end = stop(&mut ours, &mut Inbox::default(), Instant::now() + time).await;
+            assert!(end == expected);
+        }
     }
 
     #[tokio::test(start_paused = true)]

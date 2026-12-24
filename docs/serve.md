@@ -23,6 +23,8 @@ It has the address, the certificate and an [invitation](access.md#invite-an-agen
 - `--host` and `--pairing-file` use another iPhone than the saved one.
 - `--allow-host my-mac.example.ts.net` also accepts this computer's MagicDNS name.
 - The server reaches the iPhone over Tailscale only. The cable and the runner work with the other commands, not here.
+- Your own commands go on working. They use the [connection of the server](cli.md#while-ohand-serve-runs) and wait in the
+  same queue as the agents.
 - **Starting the server connects to the iPhone at once and restores its developer image if it is missing.** While you
   have [control](access.md#take-control), it waits until you return it and an agent asks for something.
 - It keeps the connection open and reconnects by itself. After the iPhone restarts, unlock it once.
@@ -141,7 +143,7 @@ The [short names](cli.md#short-names) from `ohand alias` also work for agents, w
 `iphone_names` lists them, with the [presets](cli.md#presets). It does not ask the iPhone, and works from the next request
 on after you change a name.
 
-- Agents cannot run a preset yet. You run it with `ohand do` while the server is off.
+- Agents cannot run a preset yet. You run it with `ohand do`.
 - It leaves out what you [protect](access.md#protected-apps), and names for commands, because those can hold text that
   you type.
 - It also leaves out a name that stands for the name of an app instead of a bundle ID, because nobody can tell then
