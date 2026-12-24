@@ -56,12 +56,21 @@ someone else may have taken a picture in between.
 half a second, or in `--time SECONDS`.
 
 `home` goes to the Home Screen, `back` to the app that was in front before, and `recents` to the app switcher. The
-switcher can show protected apps, so there is no picture of it and no input until you `open` an app, also after `ohand
-stop`. `home` is enough only if an app was in front before, because nothing else shows that the button worked. The first
-picture then comes after 2 seconds or more, once the screen has changed and is still. If it never changes, open another
-app. `back` only knows apps that this connection has seen in front. `open` works from any app and reports success only once the new app is in front. If another app stays in
-front, `ohand` goes home and opens it once more. None of these needs a picture, and none unlocks the iPhone. App names
-have to be exact, and some iPhones list them in English.
+switcher can show protected apps, so there is no picture of it and no input until you `open` an app, also after
+`ohand stop`. `home` is enough only if an app was in front before, because nothing else shows that the button worked.
+The first picture then comes after 2 seconds or more, once the screen has changed and is still. If it never changes,
+open another app.
+
+`back` only knows apps that this connection has seen in front. `open` works from any app and reports success only once
+the new app is in front. If another app stays in front, `ohand` goes home and opens it once more. None of these needs a
+picture, and none unlocks the iPhone.
+
+Some iPhones list app names in English. Case, spaces and marks in a name do not matter, and a name can be written as it
+sounds in Korean: `ohand open 노션` opens Notion. The answer then says `found by sound: Notion`, because it can be the
+wrong app. If several apps fit, or it is not sure enough, none is opened and the answer lists them. `run` never opens an
+app by its sound. A Korean name of one of Apple's apps, such as 메모, always means that app. Another translated name, such
+as 당근 for Karrot, needs an [alias](#short-names). The bundle ID decides whether an app is protected, whatever name was
+used.
 
 `key` presses one key: `return`, `backspace`, `tab`, `up`, `down`, `left` or `right`. It also presses the buttons `home`,
 `lock`, `volume-up` and `volume-down`, which need no picture. `key lock` turns the screen off, and only you can unlock it.
@@ -185,7 +194,9 @@ refuses it on cellular data.
 - It remembers the last picture. A new process starts without one.
 - Ctrl-C on a command stops its input and lifts the finger. The result is `unknown` then.
 
-Only one `ohand` uses the iPhone at a time. When `ohand serve` starts, it ends this process, and the commands that need
+**Two computers that use the same iPhone do not know about each other.** Their inputs can mix, so use one at a time.
+
+On one computer, only one `ohand` uses the iPhone at a time. When `ohand serve` starts, it ends this process, and the commands that need
 the iPhone fail until the server ends. `ohand serve --fake` uses no iPhone and changes nothing here.
 
 ## Results

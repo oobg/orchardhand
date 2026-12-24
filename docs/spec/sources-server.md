@@ -1,37 +1,37 @@
-# 서버와 설치 스크립트를 만들 때 참고한 것
+# Sources for the server and the install scripts
 
-`ohand serve`와 설치 스크립트는 비슷한 도구의 코드를 보지 않고 만들었다. 확인한 날짜는 2026-12-24다.
+`ohand serve` and the install scripts were written without looking at the code of similar tools. Checked on 2026-12-24.
 
-## 이 저장소
+## This repository
 
-- 커밋 `84289b0`의 `src/`, `tests/`, `scripts/`, CI, `README.md`, `docs/security.md`
-- 열지 않은 것: `docs/droidpod-parity.md`, 문서에 링크된 다른 아이폰 조작 도구, 다른 브랜치와 작업 폴더
-- 예외: `main`과 합치면서 `docs/clean-room.md`를 한 번 읽었다. 다른 도구의 소스는 없고, 동작을 설명한 문장 두 개(셀룰러에서의 연결 유지, 붙여넣기 허용 창)가 있었다. 서버를 다 만든 뒤였고 코드에 반영하지 않았다
+- `src/`, `tests/`, `scripts/`, CI, `README.md` and `docs/security.md` of commit `84289b0`
+- Not opened: `docs/droidpod-parity.md`, other tools for controlling an iPhone that the documents link to, other branches and working folders
+- Exception: `docs/clean-room.md` was read once while merging `main`. It has no source of other tools, but two sentences about behavior (keeping a connection on cellular, and the question to allow a paste). The server was finished by then, and nothing of it went into the code
 
-## 규격과 공식 문서
+## Specifications and official documentation
 
-| 주제 | 문서 | 쓴 곳 |
+| Topic | Document | Used for |
 | --- | --- | --- |
-| MCP 전송 | [2026-07-28 Streamable HTTP](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http) | Origin 검사, 세션 없음 |
-| MCP 도구 | [2026-07-28 Tools](https://modelcontextprotocol.io/specification/2026-07-28/server/tools), [Schema](https://modelcontextprotocol.io/specification/2026-07-28/schema) | `isError`, `structuredContent`, 도구 표시 |
-| Tailscale 주소 | [IP and DNS addresses](https://tailscale.com/docs/concepts/ip-and-dns-addresses), [Reserved IP addresses](https://tailscale.com/docs/reference/reserved-ip-addresses), [100.x addresses](https://tailscale.com/kb/1015/100.x-addresses) | 범위, 예약 구간, 다른 VPN과의 충돌 |
-| Tailscale 모드 | [Userspace networking](https://tailscale.com/kb/1112/userspace-networking), [MagicDNS](https://tailscale.com/kb/1054/magicdns), [CLI](https://tailscale.com/kb/1080/cli) | 지원하지 않는 모드, `--allow-host` |
-| launchd | [Creating Launch Daemons and Agents](https://developer.apple.com/library/archive/documentation/MacOSX/Conceptual/BPSystemStartup/Chapters/CreatingLaunchdJobs.html), macOS 27의 `launchd.plist(5)`, `launchctl(1)`, `plutil(1)` | `install.sh` |
+| MCP transport | [2026-07-28 Streamable HTTP](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http) | Origin check, no sessions |
+| MCP tools | [2026-07-28 Tools](https://modelcontextprotocol.io/specification/2026-07-28/server/tools), [Schema](https://modelcontextprotocol.io/specification/2026-07-28/schema) | `isError`, `structuredContent`, tool annotations |
+| Tailscale addresses | [IP and DNS addresses](https://tailscale.com/docs/concepts/ip-and-dns-addresses), [Reserved IP addresses](https://tailscale.com/docs/reference/reserved-ip-addresses), [100.x addresses](https://tailscale.com/kb/1015/100.x-addresses) | ranges, reserved parts, conflicts with other VPNs |
+| Tailscale modes | [Userspace networking](https://tailscale.com/kb/1112/userspace-networking), [MagicDNS](https://tailscale.com/kb/1054/magicdns), [CLI](https://tailscale.com/kb/1080/cli) | modes that are not supported, `--allow-host` |
+| launchd | [Creating Launch Daemons and Agents](https://developer.apple.com/library/archive/documentation/MacOSX/Conceptual/BPSystemStartup/Chapters/CreatingLaunchdJobs.html), `launchd.plist(5)`, `launchctl(1)` and `plutil(1)` of macOS 27 | `install.sh` |
 | systemd | [systemd.unit(5)](https://man7.org/linux/man-pages/man5/systemd.unit.5.html), [systemd.service(5)](https://man7.org/linux/man-pages/man5/systemd.service.5.html), [loginctl(1)](https://man7.org/linux/man-pages/man1/loginctl.1.html) | `install.sh` |
-| 작업 스케줄러 | [New-ScheduledTaskTrigger](https://learn.microsoft.com/powershell/module/scheduledtasks/new-scheduledtasktrigger), [New-ScheduledTaskSettingsSet](https://learn.microsoft.com/powershell/module/scheduledtasks/new-scheduledtasksettingsset), [Register-ScheduledTask](https://learn.microsoft.com/powershell/module/scheduledtasks/register-scheduledtask) | `install.ps1` |
+| Task Scheduler | [New-ScheduledTaskTrigger](https://learn.microsoft.com/powershell/module/scheduledtasks/new-scheduledtasktrigger), [New-ScheduledTaskSettingsSet](https://learn.microsoft.com/powershell/module/scheduledtasks/new-scheduledtasksettingsset), [Register-ScheduledTask](https://learn.microsoft.com/powershell/module/scheduledtasks/register-scheduledtask) | `install.ps1` |
 
-## 라이브러리의 문서와 소스
+## Documentation and source of libraries
 
-- [rmcp 3.17.0](https://github.com/modelcontextprotocol/rust-sdk) (공식 Rust MCP SDK): Streamable HTTP 서버의 설정과 Host·Origin 검사 코드, 시험
-- [if-addrs 0.16.0](https://github.com/messense/if-addrs): 네트워크 주소 목록. Windows에서는 어댑터의 표시 이름(FriendlyName)을 준다
-- [reqwest 0.12.28](https://github.com/seanmonstar/reqwest): 자동 재전송 정책
-- axum 0.8: 서버와 `Listener`
-- [MCP Inspector](https://github.com/modelcontextprotocol/inspector): 소스는 보지 않았다. 공식 클라이언트로 접속되는지 확인하는 데만 썼다
+- [rmcp 3.17.0](https://github.com/modelcontextprotocol/rust-sdk) (the official Rust MCP SDK): settings of the Streamable HTTP server, the code that checks Host and Origin, and its tests
+- [if-addrs 0.16.0](https://github.com/messense/if-addrs): the list of network addresses. On Windows it gives the display name of the adapter (FriendlyName)
+- [reqwest 0.12.28](https://github.com/seanmonstar/reqwest): when it repeats a request by itself
+- axum 0.8: the server and `Listener`
+- [MCP Inspector](https://github.com/modelcontextprotocol/inspector): its source was not read. It was only used to check that an official client can connect
 
-## 문서로 확인하지 못해 시험이나 추정에 기댄 것
+## Not found in documents, so it rests on tests or assumptions
 
-- Windows에서 Tailscale 어댑터 이름이 `Tailscale`로 시작한다는 점. 공식 문서에서 찾지 못했다. 다르면 서버는 시작하지 않는다.
-- 관리자가 아닌 사용자가 로그온 작업을 등록할 수 있는지. `schtasks` 문서는 관리자만 된다고 적고, PowerShell 문서에는 언급이 없다. CI에서 일반 사용자로 시험했고 등록됐다.
+- That the name of the Tailscale adapter on Windows starts with `Tailscale`. We did not find it in the official documentation. If it differs, the server does not start.
+- Whether a user who is not an administrator can register a logon task. The `schtasks` documentation says that only administrators can, and the PowerShell documentation does not mention it. In CI we tried it as a normal user, and it was registered.
 
 ## Login and access control
 

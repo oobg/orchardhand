@@ -43,7 +43,7 @@ pub enum Request {
         capture: Option<String>,
         show: bool,
     },
-    /// A bundle ID, or the exact name of an app.
+    /// A bundle ID, or the name of an app.
     Open {
         app: String,
         show: bool,
@@ -326,7 +326,7 @@ impl From<&Reason> for Why {
             Reason::AppChoice(_) => {
                 return Self::new(
                     Code::AppNotFound,
-                    "not exactly one app has that name; use a bundle ID from `ohand apps`",
+                    "it is not clear which app that is; use a bundle ID from `ohand apps`",
                 );
             }
             Reason::NotInFront(Front::Unclear(_)) => {
@@ -412,6 +412,10 @@ pub struct Answer {
     pub state: Option<Noticed>,
     /// The app in front, when the iPhone says it and the owner does not protect it.
     pub app: Option<String>,
+    /// The name of the app that was opened, when only its sound fits what was
+    /// asked for. It can be the wrong one.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub found_by_sound: Option<String>,
     /// Names the picture in `png` for the next input.
     pub capture: Option<String>,
     /// For several steps: how many were done.
@@ -449,6 +453,7 @@ impl Answer {
             timing: Vec::new(),
             calls: Vec::new(),
             unchecked: Vec::new(),
+            found_by_sound: None,
             png: None,
             text: None,
         }

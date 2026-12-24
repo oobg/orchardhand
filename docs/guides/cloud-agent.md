@@ -95,8 +95,8 @@ current `ohand` on your computer, and make a new file as below.
    **Do not copy the file of another computer.** With a pairing of its own, you can end the VM's access without
    cutting off the other computer. Use the way over Wi-Fi: with the cable, all pairings get the same identifier.
 3. Move the file to the VM in a private way that the service offers, such as an upload to the VM's disk outside the
-   chat. Do not use chat, email or a repository. If there is no such way, stop here and tell us in
-   [#67](https://github.com/oobg/orchardhand/issues/67). Which ways a service offers is not checked here.
+   chat. Do not use chat, email or a repository. If there is no such way, stop here and use
+   [`ohand serve` instead](#when-the-second-connection-fails), which needs no file in the VM. Which ways a service offers is not checked here.
 4. Tell the agent where the file is, but not what is in it. The agent asks you to confirm that the file is from you.
 5. When step 4 below has worked, delete `cloud-agent.plist` from your computer.
 

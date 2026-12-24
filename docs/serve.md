@@ -9,7 +9,7 @@
 
 ```sh
 ohand serve --fake                               # try it with a pretend iPhone
-ohand pair ~/iphone.plist                        # once, over the cable
+ohand pair ~/iphone.plist                        # once, on the same Wi-Fi
 ohand serve --host <iPhone Tailscale IP> --pairing-file ~/iphone.plist \
   --allow-host my-mac.example.ts.net --tls-cert my-mac.crt --tls-key my-mac.key
 ```
