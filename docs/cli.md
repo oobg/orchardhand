@@ -241,9 +241,8 @@ screen was moving anyway, nobody can tell, and it only says `sent`. None of this
 ## A grid over the picture
 
 For screens that say nothing about their buttons in the accessibility tree, such as many games. It is a second choice:
-commands cannot tap a button by its name yet ([#15](https://github.com/oobg/orchardhand/issues/15)), but that will be
-the better way wherever it works. **Only tried with a pretend iPhone.** How often an agent picks the right cell in a real
-app was not measured.
+wherever [`ohand screen`](#read-the-screen) lists the button, [tap it by its name](#tap-by-name). **Only tried with a
+pretend iPhone.** How often an agent picks the right cell in a real app was not measured.
 
 ```sh
 ohand grid screen --image now.png            # a picture with 16 columns and a name in every cell
