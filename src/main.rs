@@ -17,6 +17,7 @@ use orchardhand::{
     proxy::LocalProxy,
     runner::RunnerAt,
     serve::{self, state::Store},
+    steps::Steps,
 };
 
 /// Give your AI agent a real iPhone.
@@ -86,7 +87,12 @@ impl Target {
 #[derive(Subcommand)]
 enum Command {
     /// Check that the iPhone can be controlled
-    Status,
+    Status {
+        /// Show every step of connecting, with its port and time. Shows
+        /// neither the iPhone's address nor keys
+        #[arg(long, short)]
+        verbose: bool,
+    },
     #[command(flatten)]
     Phone(cli::Command),
     /// Turn the screen off. Only you can unlock it again
@@ -400,19 +406,35 @@ async fn run(target: Target, command: Command) -> Result<()> {
     if let Some(url) = target.runner {
         return control(RunnerAt(url).reach().await?, command).await;
     }
-    if matches!(command, Command::Status)
+    let verbose = matches!(command, Command::Status { verbose: true });
+    if matches!(command, Command::Status { .. })
         && let Some(address) = target.over_network()?
     {
-        return status_of(address).await;
+        return status_of(address, verbose).await;
     }
-    control(NativeAt::Cable.reach().await?, command).await
+    control(reach(&NativeAt::Cable, verbose).await?, command).await
+}
+
+async fn reach(phone: &NativeAt, verbose: bool) -> Result<Native> {
+    let say = |line: &str| {
+        if verbose {
+            println!("{line}");
+        }
+    };
+    phone.reach_in_steps(&Steps::new(&say)).await
 }
 
 /// Only one `ohand` may connect to the iPhone, so the background process answers
 /// if it runs.
-async fn status_of(address: Address) -> Result<()> {
+async fn status_of(address: Address, verbose: bool) -> Result<()> {
     let dir = saved::folder()?;
     if let Some(found) = keeper::check(&dir, &address).await? {
+        if verbose {
+            println!(
+                "The background process has a connection already. To see the steps of a new one, \
+                 run `ohand stop` first."
+            );
+        }
         match (found.connected, found.error) {
             (true, None) => println!("ready (native)"),
             (true, Some(what)) => println!("connected, {what}"),
@@ -429,21 +451,18 @@ async fn status_of(address: Address) -> Result<()> {
         .ok_or_else(|| {
             Error::Invalid("another ohand uses the iPhone, for example `ohand serve`".into())
         })?;
-    if address.proxy.is_none() {
-        saved::only_tailscale(address.host, address.port)?;
-    }
     let phone = NativeAt::Network {
         host: address.host,
         port: address.port,
         pairing_file: address.pairing_file,
         proxy: address.proxy,
     };
-    control(phone.reach().await?, Command::Status).await
+    control(reach(&phone, verbose).await?, Command::Status { verbose }).await
 }
 
 async fn control(mut phone: impl Phone, command: Command) -> Result<()> {
     match command {
-        Command::Status => println!("{}", phone.status().await?),
+        Command::Status { .. } => println!("{}", phone.status().await?),
         Command::Phone(command) => cli::run_on(phone, command).await?,
         Command::Lock => phone.lock().await?,
         Command::Pair { .. }

@@ -793,6 +793,61 @@ fn stopping_works_whatever_is_in_the_environment() {
     }
 }
 
+/// Where Tailscale runs, these would really connect, so there this only counts for
+/// computers without it, such as the ones that check pull requests.
+#[test]
+fn no_command_goes_around_tailscale() {
+    let way = std::net::UdpSocket::bind("0.0.0.0:0").and_then(|socket| {
+        socket.connect("100.64.0.0:1")?;
+        socket.local_addr()
+    });
+    if way.is_ok_and(|ours| orchardhand::serve::tailnet::in_range(ours.ip())) {
+        eprintln!("skipped, because Tailscale runs here");
+        return;
+    }
+    let folder = Folder::new();
+    let file = folder.0.join("pairing.plist");
+    let pairing = idevice::remote_pairing::RpPairingFile::generate("test").to_bytes();
+    orchardhand::cli::saved::write_new(&file, &pairing).unwrap();
+    let steps = folder.0.join("steps.txt");
+    std::fs::write(&steps, "home").unwrap();
+    let options = ["--host-port", "1", "--pairing-file", file.to_str().unwrap()];
+    assert!(
+        run(&folder, &[&["use", "100.64.0.0"], &options[..]].concat())
+            .status
+            .success()
+    );
+    let named = [&["--host", "100.64.0.0"], &options[..]].concat();
+    for command in [
+        &["status"][..],
+        &["status", "-v"],
+        &["lock"],
+        &["devices"],
+        &["apps"],
+        &["screen", "--image", "-"],
+        &["tap", "0.5", "0.5"],
+        &["swipe", "up"],
+        &["type", "a", "--keyboard", "english"],
+        &["key", "lock"],
+        &["open", "com.example.notes"],
+        &["home"],
+        &["back"],
+        &["recents"],
+        &["run", steps.to_str().unwrap()],
+    ] {
+        for options in [&[][..], &named[..]] {
+            let out = run(&folder, &[options, command].concat());
+            let said = [out.stdout, out.stderr].concat();
+            let said = String::from_utf8_lossy(&said);
+            assert!(
+                said.contains("Tailscale is not running here"),
+                "{command:?} {options:?}: {said}"
+            );
+        }
+    }
+    run(&folder, &["stop"]);
+}
+
 #[test]
 fn a_saved_proxy_counts_for_the_same_address_until_it_is_forgotten() {
     let folder = Folder::new();

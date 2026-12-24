@@ -2,7 +2,7 @@
 
 use std::{
     fs, io,
-    net::{IpAddr, Ipv4Addr, UdpSocket},
+    net::IpAddr,
     path::{Path, PathBuf},
 };
 
@@ -195,25 +195,6 @@ pub fn proxy_for(dir: &Path, host: IpAddr) -> Result<Option<LocalProxy>> {
 
 fn damaged() -> Error {
     Error::Invalid("the saved iPhone is damaged; run `ohand use` with --direct or --proxy".into())
-}
-
-/// Carriers use the addresses of Tailscale too, so without a proxy this computer
-/// has to have one of its own on the way there. Asking for the way sends nothing.
-pub fn only_tailscale(host: IpAddr, port: u16) -> Result<()> {
-    let is_v4 = |ip: IpAddr| ip.is_ipv4() && crate::serve::tailnet::in_range(ip);
-    if !is_v4(host) {
-        return Err(Error::Invalid(
-            "give the iPhone's Tailscale IPv4 address, which starts with 100".into(),
-        ));
-    }
-    let ours = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).and_then(|socket| {
-        socket.connect((host, port))?;
-        socket.local_addr()
-    });
-    match ours {
-        Ok(ours) if is_v4(ours.ip()) => Ok(()),
-        _ => Err(Error::Connect("Tailscale is not running here".into())),
-    }
 }
 
 #[cfg(test)]

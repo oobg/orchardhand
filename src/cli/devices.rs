@@ -10,10 +10,7 @@ use idevice::{
 use serde::{Deserialize, Serialize};
 use tokio::time::timeout;
 
-use super::{
-    keeper,
-    saved::{self, Address},
-};
+use super::{keeper, saved::Address};
 use crate::{media, native::Native, phone::Phone, proxy::LocalProxy};
 
 const CONNECT: Duration = Duration::from_secs(30);
@@ -156,12 +153,6 @@ async fn over_cable() -> Vec<Found> {
 async fn over_tailscale(address: &Address) -> Found {
     let mut found = Found::new("saved", "tailscale").through(address.proxy);
     let proxy = address.proxy;
-    if proxy.is_none()
-        && let Err(e) = saved::only_tailscale(address.host, address.port)
-    {
-        found.error = Some(e.to_string());
-        return found;
-    }
     let connecting = Native::over_network(address.host, address.port, &address.pairing_file, proxy);
     let mut phone = match timeout(CONNECT, connecting).await {
         Ok(Ok(phone)) => phone,

@@ -114,12 +114,9 @@ impl LocalProxy {
     }
 
     async fn ask(self, host: Ipv4Addr, port: u16, limit: Duration) -> Result<TcpStream> {
-        let failed = |why: &str| {
-            Error::Connect(format!(
-                "the proxy at {}, for port {port}: {why}",
-                self.address
-            ))
-        };
+        // Without the address of the proxy, because people paste errors in public.
+        let failed =
+            |why: &str| Error::Connect(format!("the proxy did not connect to port {port}: {why}"));
         let asking = async {
             let mut stream = TcpStream::connect(self.address).await?;
             // See `dial` in native.rs.
