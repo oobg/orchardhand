@@ -680,6 +680,60 @@ async fn a_check_shows_no_text_of_the_screen() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_check_is_saved_without_names_and_compared() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let _keeping = keep(&folder, &phone, LONG).await;
+    let file = folder.0.join("before.json");
+    let file = file.to_str().unwrap();
+    let saving = run(&folder, &["check", "--save", file]).await;
+    let said = text(&saving.stdout);
+    assert_eq!(saving.status.code(), Some(0), "{said}");
+    assert!(said.starts_with("\"Notes\", 3 elements."), "{said}");
+    let saved = std::fs::read_to_string(file).unwrap();
+    for private in ["Save", "\"Password", "hunter2", "value:56"] {
+        assert!(!saved.contains(private), "{private}: {saved}");
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+
+    let it = run(&folder, &["check", "--compare", file]).await;
+    let said = text(&it.stdout);
+    assert_eq!(it.status.code(), Some(0), "{said}");
+    assert!(
+        said.contains(" 0 new, 2 still there, 0 not found any more.\n"),
+        "{said}"
+    );
+    let it = run(&folder, &["check", "--compare", file, "--json"]).await;
+    let it: serde_json::Value = serde_json::from_slice(&it.stdout).unwrap();
+    assert_eq!(it["still_there"].as_array().unwrap().len(), 2);
+
+    // Nothing is read for these.
+    let trees = phone.at().trees;
+    let again = run(&folder, &["check", "--save", file]).await;
+    assert_eq!(again.status.code(), Some(1));
+    assert!(text(&again.stderr).contains("is there already"));
+    assert_eq!(std::fs::read_to_string(file).unwrap(), saved);
+    std::fs::write(file, "{}").unwrap();
+    let bad = run(&folder, &["check", "--compare", file]).await;
+    assert_eq!(bad.status.code(), Some(1));
+    assert!(text(&bad.stderr).contains("not a report"));
+    assert_eq!(phone.at().trees, trees);
+
+    // A refusal is the same as without these options, and saves nothing.
+    phone.at().front = Front::App(common::BANK.into());
+    let new = folder.0.join("new.json");
+    let refused = run(&folder, &["check", "--save", new.to_str().unwrap()]).await;
+    let said = text(&refused.stdout) + &text(&refused.stderr);
+    assert_ne!(refused.status.code(), Some(0));
+    assert!(said.contains("protected"), "{said}");
+    assert!(!new.exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn text_follows_the_same_rules_as_a_picture() {
     let (phone, folder) = (Fake::new(), Folder::new());
     let _keeping = keep(&folder, &phone, LONG).await;

@@ -52,6 +52,30 @@ have. Its report has the names, unless you call `without_names`.
 
 Both show characters that cannot be seen, such as zero-width spaces and marks that change the reading direction, as `\u` escapes. Some of them are normal: `\u{200d}` and `\u{fe0f}` belong to many emoji.
 
+## Compare with an earlier version
+
+```sh
+ohand check --save before.json       # refuses a file that is there already
+ohand check --compare before.json    # later, on the same screen
+```
+
+```text
+"Shop", compared with the report of 2026-01-02. 1 new, 1 still there, 1 not found any more.
+1. New. Possible problem. Button without a name. Give it a name that says what it does. WCAG 4.1.2. Where: e3 at the bottom, 195 across and 700 down.
+2. Still there. Possible problem. Button is small, 20 by 20 points. Apple's minimum is 28 by 28. Where: e2 on the left, 40 across and 300 down.
+3. Not found any more. Possible problem. Button is small, 20 by 20 points. Apple's minimum is 28 by 28. Where: e3 on the right, 350 across and 400 down.
+Not found any more can mean fixed, outside the screen, or not judged this time.
+```
+
+- **The saved file has no names and no text from the screen**, only kinds, sizes and places. It has the name and bundle ID of the
+  app and the time. Only your user can read it on macOS and Linux.
+- So things are matched by kind, size and place. Something that moved up or down is found again, but not when it also moved
+  sideways or changed its size. Then it is once "new" and once "not found any more". Two alike things can be mixed up.
+- Open the same screen in the same state, scrolled to the same place. Nothing can tell whether it is the same screen.
+- Reports about different apps, screen sizes or versions of the report are not compared, and neither is one where part of the
+  screen did not arrive.
+- `--json` prints `ohand.check_comparison` with `new`, `still_there` and `not_found`.
+
 ## What it does not say
 
 - **Nothing found does not mean that the app is easy to use.** Contrast, cut-off text, pictures without a description and elements missing from the tree are never checked, and every report says so.

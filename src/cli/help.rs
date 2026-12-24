@@ -179,10 +179,16 @@ pub const MORE: &[More] = &[
             "Finds buttons without a name, small touch areas, names that are used twice and jumps in the reading order, on this one screen. Open the screen first.",
             "It shows no names, because they can be private. To see one, look in `ohand screen` for the same place: 195 across and 120 down is @195,120 there.",
             "In JSON, each of the `findings` has a `level` (problem, confirm or advice), a `rule` and its `elements`. `reason` is only there when nothing could be checked.",
+            "To compare, save a report first, and later open the same screen in the same state. Things are matched by kind, size and place, so a person has to judge what changed.",
             "Nothing found does not mean that the app is easy to use. The answer always lists what was not checked.",
             "Tried with a pretend iPhone only.",
         ],
-        examples: &["ohand check", "ohand check --json"],
+        examples: &[
+            "ohand check",
+            "ohand check --save before.json",
+            "ohand check --compare before.json",
+            "ohand check --json",
+        ],
         ..NONE
     },
     More {

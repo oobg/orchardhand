@@ -1,7 +1,9 @@
 //! Every English word of the plain text.
 
 use super::{
-    Finding, Found, Kind, Level, MINIMUM, RECOMMENDED, Refusal, Report, Rule, Size, Unchecked, Why,
+    Finding, Found, Kind, Level, MINIMUM, NotJudged, RECOMMENDED, Refusal, Report, Rule, Size,
+    Unchecked, Why,
+    compare::{Comparison, Unlike},
     is_blank, quoted,
 };
 
@@ -37,22 +39,35 @@ pub(super) fn report(report: &Report) -> String {
             .enumerate()
             .map(|(i, f)| format!("{}. {}", i + 1, finding(f, report.screen))),
     );
-    lines.extend(report.not_judged.iter().map(|open| {
-        let why = match open.why {
-            Why::ScreenIncomplete => {
-                return "Not judged: part of the screen did not arrive. Read it again.".to_owned();
-            }
-            Why::TypeUnknown => "the iPhone did not say what kind they are",
-            Why::NameUnknown => "no name arrived. Check them by ear",
-            Why::SizeUnknown => "no size arrived",
-            Why::KeySize => "keys are not measured",
-        };
-        let number = count(open.elements.len(), "element", "elements");
-        let which = some(open.elements.clone(), ", ");
-        format!("Not judged: {number}, because {why}. Which: {which}.")
-    }));
-    let unchecked: Vec<_> = report
-        .not_checked
+    lines.extend(limits(&report.not_judged, &report.not_checked));
+    if report.names_left_out && !report.findings.is_empty() {
+        lines.push("Names are left out, because they can be private.".into());
+    }
+    lines.extend(warnings(&report.warnings));
+    lines.join("\n") + "\n"
+}
+
+/// What nobody should take for being fine.
+fn limits(not_judged: &[NotJudged], not_checked: &[Unchecked]) -> Vec<String> {
+    let mut lines: Vec<_> = not_judged
+        .iter()
+        .map(|open| {
+            let why = match open.why {
+                Why::ScreenIncomplete => {
+                    return "Not judged: part of the screen did not arrive. Read it again."
+                        .to_owned();
+                }
+                Why::TypeUnknown => "the iPhone did not say what kind they are",
+                Why::NameUnknown => "no name arrived. Check them by ear",
+                Why::SizeUnknown => "no size arrived",
+                Why::KeySize => "keys are not measured",
+            };
+            let number = count(open.elements.len(), "element", "elements");
+            let which = some(open.elements.clone(), ", ");
+            format!("Not judged: {number}, because {why}. Which: {which}.")
+        })
+        .collect();
+    let unchecked: Vec<_> = not_checked
         .iter()
         .map(|part| match part {
             Unchecked::Contrast => "contrast",
@@ -62,15 +77,83 @@ pub(super) fn report(report: &Report) -> String {
         })
         .collect();
     lines.push(format!("Not checked: {}.", unchecked.join(", ")));
-    if report.names_left_out && !report.findings.is_empty() {
-        lines.push("Names are left out, because they can be private.".into());
-    }
-    lines.extend(report.warnings.iter().map(|w| match w.as_str() {
-        "cleanup_unconfirmed" => {
-            "Warning: the iPhone did not confirm that reading ended. It may become slow.".to_owned()
+    lines
+}
+
+fn warnings(warnings: &[String]) -> Vec<String> {
+    warnings
+        .iter()
+        .map(|w| match w.as_str() {
+            "cleanup_unconfirmed" => {
+                "Warning: the iPhone did not confirm that reading ended. It may become slow."
+                    .to_owned()
+            }
+            other => format!("Warning: {}.", quoted(other)),
+        })
+        .collect()
+}
+
+pub(super) fn unlike(why: Unlike) -> &'static str {
+    match why {
+        Unlike::NotAReport => {
+            "the file is not a report of this version of ohand. Make one with `ohand check --save FILE`"
         }
-        other => format!("Warning: {}.", quoted(other)),
-    }));
+        Unlike::Incomplete => {
+            "part of the screen did not arrive, now or before, so nothing was compared"
+        }
+        Unlike::OtherApp => "the report is about another app",
+        Unlike::OtherSize => {
+            "the report is from a screen of another size, so places cannot be compared"
+        }
+    }
+}
+
+pub(super) fn comparison(it: &Comparison) -> String {
+    let app = it.app.name.as_deref().map_or("App".into(), quoted);
+    let day = it.before.get(..10).unwrap_or_default();
+    let mut lines = vec![format!(
+        "{app}, compared with the report of {day}. {} new, {} still there, {} not found any more.",
+        it.new.len(),
+        it.still_there.len(),
+        it.not_found.len()
+    )];
+    let all = [
+        ("New", &it.new),
+        ("Still there", &it.still_there),
+        ("Not found any more", &it.not_found),
+    ];
+    let all = all
+        .into_iter()
+        .flat_map(|(state, findings)| findings.iter().map(move |f| (state, f)));
+    lines.extend(
+        all.enumerate()
+            .map(|(i, (state, f))| format!("{}. {state}. {}", i + 1, finding(f, it.screen))),
+    );
+    if !it.not_found.is_empty() {
+        lines.push(
+            "Not found any more can mean fixed, outside the screen, or not judged this time."
+                .into(),
+        );
+    }
+    let rules = it.rules_not_compared.iter().map(|rule| match rule {
+        Rule::NoName => "missing names",
+        Rule::SmallTarget => "small touch areas",
+        Rule::SameName => "names that are used twice",
+        Rule::ReadingOrder => "the reading order",
+    });
+    let rules: Vec<_> = rules.collect();
+    if !rules.is_empty() {
+        lines.push(format!(
+            "Not compared, because only one report has them: {}.",
+            rules.join(", ")
+        ));
+    }
+    lines.push(
+        "Things were matched by kind, size and place, because reports have no names. Compare the same screen in the same state."
+            .into(),
+    );
+    lines.extend(limits(&it.not_judged, &it.not_checked));
+    lines.extend(warnings(&it.warnings));
     lines.join("\n") + "\n"
 }
 
