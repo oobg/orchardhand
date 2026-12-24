@@ -154,7 +154,12 @@ impl Section<'_> {
             .iter()
             .map(|(kind, n)| format!("{n} {kind}"))
             .collect();
-        let name = if self.is_heading {
+        let is_withheld = elements
+            .first()
+            .is_some_and(|e| e.withheld.contains(&"name"));
+        let name = if self.is_heading && is_withheld {
+            "\"\" name=withheld".into()
+        } else if self.is_heading {
             serde_json::Value::from(self.name).to_string()
         } else {
             self.name.into()
@@ -274,6 +279,35 @@ mod tests {
             lines(&part(&empty, &Part::Outline).unwrap()),
             ["sections: 0"]
         );
+    }
+
+    #[tokio::test]
+    async fn a_heading_without_its_name_says_why() {
+        let phone = crate::fake::Fake::default();
+        let element = |name: Option<&str>, value: Option<&str>, traits| RawElement {
+            name: name.map(Into::into),
+            value: value.map(Into::into),
+            traits: Some(traits),
+            ..RawElement::default()
+        };
+        phone.shows(RawTree {
+            elements: vec![
+                element(Some("Password"), Some("hunter22"), 1 << 24 | FIELD),
+                element(Some("Is it hunter22?"), None, HEADING),
+                element(None, None, HEADING),
+            ],
+            has_ended: true,
+            ..RawTree::default()
+        });
+        let control = Control::start(phone, Limits::default());
+        let tree = control.read_tree(Read::default()).await.unwrap();
+        let outline = part(&tree, &Part::Outline).unwrap();
+        let lines = &lines(&outline)[2..];
+        assert!(
+            lines[0].starts_with("\"\" name=withheld: 1 of 3"),
+            "{outline}"
+        );
+        assert!(lines[1].starts_with("\"\": 1 of 3"), "{outline}");
     }
 
     #[tokio::test]

@@ -1185,6 +1185,78 @@ async fn a_number_alone_never_sends_pays_or_changes_a_setting() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_list_says_what_a_button_answers() {
+    let (phone, folder) = with_keypad();
+    let mut session = start(&phone, &folder);
+    for (text, traits, is_shown, needs_name) in [
+        ("Delete all photos?", 1 << 6, true, true),
+        ("사진을 모두 삭제합니다", 1 << 16, true, true),
+        ("Which one?", 1 << 6, true, false),
+        ("Page 2", 1 << 6, false, false),
+        // It is there to read, but as something to tap.
+        ("Delete", 1, false, true),
+    ] {
+        let mut tree = menu(&["Next", "다음", "Photos", text, ""]);
+        tree.elements[3].traits = Some(traits);
+        phone.at().tree = Some(tree);
+        let list = list(&mut session, "").await;
+        let needs = |name| {
+            list.items
+                .iter()
+                .find(|i| i.name == name)
+                .unwrap()
+                .needs_name
+        };
+        assert_eq!([needs("Next"), needs("다음")], [needs_name; 2], "{text}");
+        assert!(!needs("Photos"));
+        assert_eq!(list.questions, if is_shown { vec![text] } else { vec![] });
+        let line = format!("\ntext \"{text}\"\n1");
+        assert_eq!(list.text().contains(&line), is_shown, "{}", list.text());
+        // Also the button without a name.
+        assert_eq!(list.more, 5 - list.items.len());
+    }
+    // Nobody can say what a text was that is withheld, or what a sign does.
+    let mut tree = menu(&["Next", "+", "Password", "It is hunter22"]);
+    tree.elements[2].traits = Some(1 << 18 | 1 << 24);
+    tree.elements[2].value = Some("hunter22".into());
+    phone.at().tree = Some(tree);
+    let list = list(&mut session, "").await;
+    let marked = |name| list.items.iter().any(|i| i.name == name && i.needs_name);
+    assert!(marked("Next") && marked("+"), "{}", list.text());
+}
+
+#[tokio::test(start_paused = true)]
+async fn names_that_look_the_same_have_a_place() {
+    let (phone, folder) = with_keypad();
+    let mut session = start(&phone, &folder);
+    let long = "A long name of a recipe that goes on and on with ";
+    let names = [format!("{long}rice"), format!("{long}beans"), "Rice".into()];
+    phone.at().tree = Some(menu(&names.each_ref().map(|name| &**name)));
+    let list = list(&mut session, "").await;
+    assert_eq!(list.items[0].name, list.items[1].name);
+    let places = list.items.iter().map(|item| item.at.is_some());
+    assert_eq!(places.collect::<Vec<_>>(), [true, true, false]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn after_an_unknown_input_a_short_list_is_not_enough() {
+    let (phone, folder) = with_keypad();
+    let mut session = start(&phone, &folder);
+    phone.at().tree = Some(menu(&["Photos"]));
+    let first = list(&mut session, "").await;
+    phone.at().breaks = true;
+    let answer = ask(&mut session, pick(&first.screen, 1, true)).await;
+    assert_eq!(answer.outcome, Ending::Unknown);
+    let now = list(&mut session, "").await;
+    let answer = ask(&mut session, pick(&now.screen, 1, true)).await;
+    assert_refused(&answer, "look_first");
+    assert_eq!(phone.taps(), 0);
+    ask(&mut session, READ).await;
+    let answer = ask(&mut session, pick(&now.screen, 1, false)).await;
+    assert_eq!(answer.outcome, Ending::Sent, "{:?}", answer.reason);
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_list_is_short_and_has_only_what_can_be_tapped() {
     let (phone, folder) = with_keypad();
     let mut session = start(&phone, &folder);
@@ -1195,7 +1267,7 @@ async fn a_list_is_short_and_has_only_what_can_be_tapped() {
     phone.at().tree = Some(menu(&many));
     let short = list(&mut session, "").await;
     assert_eq!((short.items.len(), short.more), (12, 3));
-    assert!(short.text().contains("3 more"));
+    assert!(short.text().contains("\n(3 elements are not in this list"));
     phone.at().front = Front::App(BANK.into());
     let choices = || Request::Choices {
         goal: String::new(),
@@ -1214,7 +1286,7 @@ async fn a_list_is_short_and_has_only_what_can_be_tapped() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn another_amount_in_a_field_is_noticed_without_telling_it() {
+async fn nobody_is_told_that_something_withheld_changed() {
     let (phone, folder) = with_keypad();
     let mut session = start(&phone, &folder);
     let with = |amount: &str| {
@@ -1235,12 +1307,10 @@ async fn another_amount_in_a_field_is_noticed_without_telling_it() {
         let screen = text.split("screen ").nth(1).unwrap();
         named.screen = Some(screen.split(' ').next().unwrap().into());
     }
-    let changed = ask(&mut session, tap).await;
-    assert_refused(&changed, "screen_changed");
-    let now = changed.screen.unwrap();
-    assert!(now.contains("value=withheld"), "{now}");
-    assert!(!now.contains("9000"), "{now}");
-    assert_eq!(phone.taps(), 0);
+    assert!(text.contains("value=withheld") && !text.contains("1000"));
+    let sent = ask(&mut session, tap).await;
+    assert_eq!(sent.outcome, Ending::Sent, "{:?}", sent.reason);
+    assert_eq!((sent.reason, sent.screen), (None, None));
 }
 
 #[tokio::test(start_paused = true)]
@@ -1334,6 +1404,17 @@ async fn after_an_unknown_tap_by_name_the_screen_has_to_be_read_first() {
     assert_eq!(answer.outcome, Ending::Unknown);
     let again = ask(&mut session, named("Save", None, None)).await;
     assert_refused(&again, "look_first");
+    // What happened may be in another part.
+    for part in [Part::Outline, Part::Section("start".into())] {
+        let read = Request::Read {
+            json: false,
+            ids: false,
+            part,
+        };
+        assert_eq!(ask(&mut session, read).await.outcome, Ending::Ok);
+        let again = ask(&mut session, named("Save", None, None)).await;
+        assert_refused(&again, "look_first");
+    }
     assert_eq!(phone.taps(), 0);
     ask(&mut session, READ).await;
     let answer = ask(&mut session, named("Save", None, None)).await;

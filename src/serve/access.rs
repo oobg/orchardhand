@@ -1,5 +1,7 @@
 //! Who may do what, checked for every request and again while it runs.
 
+use std::collections::HashSet;
+
 use super::{
     handover,
     journal::{self, Kind},
@@ -34,6 +36,11 @@ pub trait Access: Send + Sync + 'static {
 
     /// How often the owner took control, and whether the owner has it now.
     fn takes(&self) -> Result<(u64, bool), String>;
+
+    /// Which of these connections have ended for good.
+    fn ended(&self, _connections: &HashSet<String>) -> Vec<String> {
+        Vec::new()
+    }
 
     /// Everything from before this take has stopped. `released`: the iPhone
     /// confirmed that nothing is held down.
@@ -82,6 +89,18 @@ impl Access for Store {
     fn protected(&self) -> Result<Vec<String>, String> {
         let state = self.read().map_err(|_| REFUSED)?;
         Ok(state.protected.into_iter().collect())
+    }
+
+    fn ended(&self, connections: &HashSet<String>) -> Vec<String> {
+        let (Ok(state), now) = (self.read(), self.now()) else {
+            return Vec::new();
+        };
+        let is_live = |id: &String| state.connections.get(id).is_some_and(|c| c.is_live(now));
+        connections
+            .iter()
+            .filter(|id| !is_live(id))
+            .cloned()
+            .collect()
     }
 
     fn takes(&self) -> Result<(u64, bool), String> {

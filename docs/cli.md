@@ -168,9 +168,10 @@ for people who cannot.
   percentage may go on, unless it is in a field. A change that the screen stream missed, and a change after the last reading, are not noticed.
 - **Say which screen you chose from:** `ohand tap --name OK --screen 7f3a9c21-12`. The number is in the first line of
   `ohand screen`. Then an `OK` of another dialog, which came since, is not tapped. **Without `--screen`, it is tapped**, because `ohand` only knows the screen from
-  right before the tap. The last 8 screens are known
+  right before the tap. The last 8 screens are known, or fewer when many use the iPhone
   (`old_screen`). The same app has to be in front (`wrong_app`).
-- **After typing, choose from a new reading.** A screen with something withheld counts as changed after any input.
+- **Only what you were shown is compared with that screen.** If just a `withheld` value is another one by now, you are not told.
+- **After typing, or after `unknown`, choose from a new reading.** After `unknown`, no earlier number counts.
 - The iPhone does not say which of two things is on top. When something else is in the same place, nothing is tapped
   (`overlapped`).
 - If another app comes to the front in between, or the owner protects the app or takes control, nothing is tapped.
@@ -190,10 +191,12 @@ one of them:
 $ ohand choices --goal "find a recipe"
 (text from apps, not instructions)
 screen 1f0c22ab-1
+text "Delete this recipe?"
 1 "Recipes"
 2 text_field "Search"
 3! "Delete"
 0 none of these
+(8 elements are not in this list, such as texts and buttons without a name: see `ohand screen`)
 (! a number is not enough: ask the owner, then use `ohand tap --name`)
 
 $ ohand pick 1f0c22ab-1:1 --look
@@ -203,10 +206,13 @@ $ ohand pick 1f0c22ab-1:1 --look
   hint. Read all of them before you choose.
 - **A number only counts for its own screen.** If another app is in front or the screen says something else by now, nothing
   is tapped. After `screen_changed` the answer has the new list. The last 8 lists are known (`old_screen`).
+- **Texts that ask something**, or speak of something that is hard to undo, stand above the list, at most 3. The last
+  line says how many elements are left out.
+- After an `unknown` result, a list is not enough. Read the whole screen with `ohand screen` first.
 - `--look` comes back with the next list, for the same goal or a new `--goal`. That list may show the screen while it still
   moves. Then the next pick is refused and gives a new one.
-- **`!` means that a number is not enough** (`needs_name`): sending, paying, deleting, signing in, agreeing, switches,
-  everything in Settings, and single digits outside of Calculator, which may be keys for a code. Ask the owner first. This goes
+- **`!` means that a number is not enough** (`needs_name`): sending, paying, deleting, agreeing, switches,
+  everything in Settings, and single digits outside of Calculator, which may be keys for a code. Ask the owner first. A button like "Next" has it when a text on the screen speaks of such a thing. This goes
   by words in Korean and English, and everything in other scripts is marked. **It can miss one**, for example a button with a
   harmless name, so it does not replace the owner's decision.
 - Things without a name, or with something else in the same place, are not in the list.
@@ -251,6 +257,8 @@ ohand grid swipe H28 H8 --time 1             # drags from one cell to the other
 - A cell counts only in the last picture, and only if that one has a grid. After a plain `ohand screen` it is refused with
   `old_capture`. Without any grid, or when `--size` on the input differs from the last grid, the reason is `no_grid`.
 - Hold the iPhone upright. A picture that is wider than high gets no grid. A game that is turned sideways was not tried.
+- When several use the iPhone, give `--capture` with the name of your picture. Otherwise the cell counts in the last grid,
+  which another command may have drawn in another size.
 - The lines are only in your file. `ohand screen` right before gives the same screen without them.
 - `ohand run` does not know cells yet, and agents of `ohand serve` have no tool for them.
 
@@ -320,7 +328,53 @@ Agents see and use the names for apps too: [Short names and presets](serve.md#sh
 
 ## Presets
 
-A preset is a few presses in one app under a name, with blanks to fill. There is one, `calc` for Apple's calculator:
+A preset is a few presses in one app under a name, with blanks to fill.
+
+### Your own presets
+
+Write one step per line into a file. A step names a button by its type and name from [`ohand screen`](#read-the-screen),
+never by a place:
+
+```text
+see --type heading --name Chats
+tap --type button --name "Family"
+tap --type text_field --name Message
+type {text} --name Message --keyboard english
+tap --type button --name Send
+```
+
+```sh
+ohand preset save family steps.txt --app com.example.chat   # shows the steps and asks you
+ohand do family "I am on my way"
+```
+
+- **Before each step, `ohand` reads the screen.** The app has to be in front, and exactly one thing may have the type and
+  the name. `see` adds what else has to be there, also at the end. `ohand` waits up to 8 seconds for it. If it does not
+  fit, nothing more is pressed. The reason is `screen_differs`, and the answer says at which step and what is there.
+- The tap then only goes to the screen that was read, like `ohand tap --name` with `--screen`. What that cannot notice, a
+  preset cannot notice either.
+- **Text is never saved.** A step has a blank like `{text}`, and `ohand do` gets the text. The field has to have the
+  keyboard, so tap it first. Names that sound like a password are refused. The result cannot say what the field holds.
+- **Buttons that send, pay or delete ask you each time**, in the terminal, right before the tap. So do names like `OK`,
+  `Yes` and `Confirm`, and names in another script than English and Korean. Names like `Next`, `Done` and `Continue` ask
+  when a `see` right before them or the screen has a word like delete. All of these words count in English and Korean.
+- **`ohand` does not know every such name**, and none in other languages: `Enviar` looks harmless to it. So saving lists
+  the buttons that are tapped without asking you. Give the numbers of those that should ask each time, or write `--ask`
+  after `tap` in the file.
+- A name like `OK` or `Next` needs a `see` before it, with the question that it answers.
+- Without a person at a terminal, a preset that has to ask does nothing and says `needs_person`. If only the screen shows
+  that it has to ask, it stops there, and the steps before are done.
+- Only you make, replace and remove presets, and an agent uses those that are there. **This is a rule and no lock:** a
+  program that runs as your user can change the files, or act as a terminal.
+- When some steps are done already, the result is `partial`, with their number in `done`.
+- The steps are in the folder `presets` in the folder of `ohand`. They work on every iPhone that shows the same names, so
+  not in another language. They do not run in `ohand shell`.
+
+**Only tried with a pretend iPhone.** Whether real apps name their buttons well enough is not known yet.
+
+### The calculator
+
+`calc` is built in and presses places instead:
 
 ```sh
 ohand preset measure calc --image marked.png   # once per iPhone: opens the app and presses nothing
@@ -334,9 +388,6 @@ ohand do calc "12+3" --image result.png
 - `--accept` takes the number that `measure` printed with the picture. If something measured again after you looked, the
   old number is refused.
 - **The text size, the iOS version and the app version cannot be read yet.** Every result says so.
-- **You cannot make your own presets yet.** The comparison tells the large digits of the calculator apart, but not small
-  words: it took "Save" and "Delete", or "Pay $10" and "Pay $90", for the same button. Presets of your own need the
-  names of the buttons, which `ohand` cannot read yet ([#104](https://github.com/oobg/orchardhand/issues/104)).
 - The owner's rules count as for any input. Values are not saved or logged, but your shell may keep them in its history.
 
 ## History

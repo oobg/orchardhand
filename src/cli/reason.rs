@@ -45,8 +45,11 @@ codes! {
         "The screen does not look like your last picture any more, or it changed before a tap by name."
         "Look again: `ohand screen --image now.png` for a point, or `ohand screen` for a name. Then choose again.";
     ScreenDiffers "screen_differs"
-        "The app does not look as it did when the preset was measured."
-        "Look with `ohand screen --image now.png`. If it is the right page, measure the preset again.";
+        "The screen is not the one that the preset needs."
+        "Look with `ohand screen --image now.png`. The message says what is different.";
+    NeedsPerson "needs_person"
+        "A step of this preset may not be undone, and nobody is at a terminal to agree."
+        "Ask the owner to run it in a terminal. Do not press the button in another way.";
     AppChanged "app_changed"
         "Another app came to the front while the picture was taken or the screen was read."
         "Repeat the command.";
@@ -132,7 +135,7 @@ codes! {
         "It is turned off, or not on the screen."
         "See the screen with `ohand screen`. Something else may have to be done or filled in first.";
     OldScreen "old_screen"
-        "The screen that --screen names is not one of the last 8 that were read."
+        "The screen that --screen names is not one of the last 8 that were read. When many use the iPhone, fewer are known."
         "Read it again with `ohand screen`, and choose from that.";
     NeedsName "needs_name"
         "This may send, pay, delete, sign in or change a setting, or its name does not say. A number is not enough for that."
@@ -189,6 +192,12 @@ codes! {
         "Something else is in the way."
         "Read the message, then look with `ohand screen --image now.png`.";
 }
+
+/// When the answer already has the new list.
+pub const PICK_AGAIN: &str = "Choose again from the list below, with its screen and number.";
+
+/// When the answer already has the new screen.
+pub const CHOOSE_AGAIN: &str = "Choose again from the screen below, with its number in --screen.";
 
 /// What to do now. How it ended counts more than why.
 pub fn next(outcome: Ending, code: &str) -> Option<&'static str> {

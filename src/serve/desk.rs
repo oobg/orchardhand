@@ -537,6 +537,7 @@ impl Desk {
                         stopped_for: None,
                         handed_over: false,
                         looked: HashMap::new(),
+                        readers: HashSet::new(),
                         limits,
                         control: None,
                         captures: HashMap::new(),
@@ -747,6 +748,8 @@ struct Worker<F> {
     handed_over: bool,
     /// After which take each connection last saw the screen.
     looked: HashMap<String, u64>,
+    /// Connections that may still name a screen they have read.
+    readers: HashSet<String>,
     limits: Limits,
     control: Option<Control>,
     /// By connection. Nobody sent an input since any of them.
@@ -914,6 +917,14 @@ fn check_allowed(
         return Err(TAKEN.into());
     }
     Ok(())
+}
+
+/// Like [`check_allowed`], but it also fails when the count cannot be read.
+fn may_begin(access: &dyn Access, caller: &Caller, takes: u64) -> Result<(), String> {
+    match access.takes()? {
+        (now, false) if now == takes => access.permit(caller, Need::Act),
+        _ => Err(TAKEN.into()),
+    }
 }
 
 /// Answers everything that was asked for before the owner took control.
@@ -1098,6 +1109,7 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
             limits: &self.limits,
             captures: &mut self.captures,
             looked: &mut self.looked,
+            readers: &mut self.readers,
             must_look: &self.must_look,
             numbers: &mut self.numbers,
             latest: &mut self.latest,
@@ -1282,6 +1294,7 @@ struct Hands<'a> {
     limits: &'a Limits,
     captures: &'a mut HashMap<String, Capture>,
     looked: &'a mut HashMap<String, u64>,
+    readers: &'a mut HashSet<String>,
     must_look: &'a HashSet<String>,
     numbers: &'a mut u64,
     latest: &'a mut Option<ShotId>,
@@ -1371,7 +1384,7 @@ impl Hands<'_> {
     }
 
     async fn read(&mut self, run: &Run<'_>, ids: bool, part: &Part) -> Result<Answer, String> {
-        let (_, tree) = self.tree(run, ids).await?;
+        let (_, tree) = self.tree(run, ids, *part != Part::All).await?;
         let text = elements::part(&tree, part).map_err(|none| match none {
             NoSection::Unknown => "no section has this name now. Ask for the outline",
             NoSection::Incomplete => {
@@ -1388,7 +1401,12 @@ impl Hands<'_> {
 
     /// What is on the screen, and the app that was in front all the time. The same
     /// rules as for a picture.
-    async fn tree(&mut self, run: &Run<'_>, ids: bool) -> Result<(Front, Tree), String> {
+    async fn tree(
+        &mut self,
+        run: &Run<'_>,
+        ids: bool,
+        is_part: bool,
+    ) -> Result<(Front, Tree), String> {
         let before = self.front(run).await?;
         if self.switcher.memory.watch.is_leaving() {
             self.wait_for_switcher(&before).await;
@@ -1398,10 +1416,15 @@ impl Hands<'_> {
         }
         let keep_out = self.access.protected()?;
         *run.keep_out.borrow_mut() = Some(keep_out.clone());
+        let gone = self.access.ended(self.readers);
+        self.readers.retain(|reader| !gone.contains(reader));
+        self.readers.insert(run.caller.connection.clone());
         let how = Read {
             keep_out,
+            gone,
             quick: !ids,
             reader: run.caller.connection.clone(),
+            is_part,
         };
         let tree = self.phone.read_tree(how).await;
         // A protected app could have come to the front.
@@ -1440,6 +1463,12 @@ impl Hands<'_> {
         let apps = self.access.protected()?;
         *run.keep_out.borrow_mut() = Some(apps.clone());
         Ok(self.phone.keeping_out(apps))
+    }
+
+    /// Asks for the owner's permission again right before every input.
+    fn asking(&self, run: &Run<'_>, control: &Control) -> Control {
+        let (access, caller, takes) = (self.access.clone(), run.caller.clone(), run.takes);
+        control.asking_first(move || may_begin(&*access, &caller, takes))
     }
 
     /// A picture, or what the agent may know about why there is none.
@@ -1624,7 +1653,7 @@ impl Hands<'_> {
             return Err("the agent left".into());
         }
         run.order.check(&**self.access, run.caller, run.takes)?;
-        let control = self.apart(run)?;
+        let control = self.asking(run, &self.apart(run)?);
         run.give(&**self.access);
         let mut found = None;
         let report = match run.order.clone() {
@@ -1646,6 +1675,7 @@ impl Hands<'_> {
                         keep_out: run.keep_out.borrow().clone().unwrap_or_default(),
                         quick: true,
                         reader: run.caller.connection.clone(),
+                        ..Read::default()
                     },
                     seen: named.screen.clone(),
                     expect,
@@ -1661,7 +1691,7 @@ impl Hands<'_> {
                 }
                 found = match (&report.reason, report.tree.take()) {
                     (Some(Reason::NotPicked(_)), _) => why().map(|why| (NOT_ONE, why.to_string())),
-                    (_, Some(tree)) => Some((MOVED, elements::text(&tree))),
+                    (_, Some(tree)) => Some((CHOOSE_AGAIN, elements::text(&tree))),
                     _ => None,
                 };
                 report
@@ -1869,8 +1899,10 @@ const LOOK_FIRST: &str =
 const NOT_ONE: &str = "nothing was tapped, because it is not clear what to tap";
 const MOVED: &str = "nothing was tapped, because the screen changed before the tap or keeps moving. Look \
 at it again";
-const OLD_SCREEN: &str = "nothing was tapped, because that screen is not one of the last 8 that were read. Read \
-it again and choose from that";
+const CHOOSE_AGAIN: &str = "nothing was tapped, because the screen changed before the tap or keeps moving. \
+Choose again from the screen below, with its number";
+const OLD_SCREEN: &str = "nothing was tapped, because that screen is not one of the last 8 that you read. When \
+many agents use the iPhone, fewer are known. Read it again and choose from that";
 const OVERLAPPED: &str = "nothing was tapped, because something else on the screen is in the same place. Take a \
 screenshot and tap a point";
 const NO_SUCH_APP: &str = "no single installed app has this name. Give its bundle ID, such as \
@@ -1880,7 +1912,7 @@ const NO_EARLIER_APP: &str = "no earlier app is known. Open the one you mean ins
 pub(super) const TOO_MANY: &str = "too many of your requests are waiting. Send one after the other";
 
 /// Reasons that tell the agent what to do, and what the owner reads instead.
-const FOR_OWNER: [(&str, &str); 21] = [
+const FOR_OWNER: [(&str, &str); 22] = [
     (DISCONNECTED, "You disconnected this agent."),
     (
         NO_PERMISSION,
@@ -1909,6 +1941,7 @@ const FOR_OWNER: [(&str, &str); 21] = [
         "The screen did not have exactly one thing with the name that the agent gave.",
     ),
     (MOVED, "The screen changed before the tap."),
+    (CHOOSE_AGAIN, "The screen changed before the tap."),
     (
         OLD_SCREEN,
         "The agent chose from a screen that it had read too long ago.",
@@ -2004,6 +2037,7 @@ mod tests {
             stopped_for: None,
             handed_over: false,
             looked: HashMap::new(),
+            readers: HashSet::new(),
             limits: Limits::default(),
             control: None,
             captures: HashMap::new(),

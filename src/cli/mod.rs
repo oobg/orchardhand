@@ -15,6 +15,7 @@ pub mod keeper;
 pub mod labs;
 mod names;
 pub mod net;
+pub mod own;
 pub(crate) mod picture;
 pub(crate) mod preset;
 pub mod reason;
@@ -23,6 +24,7 @@ pub mod runs;
 pub mod saved;
 mod script;
 pub mod session;
+pub mod setup;
 pub mod status;
 pub(crate) mod switcher;
 pub mod way;
@@ -438,6 +440,21 @@ pub enum PresetAction {
         /// From `ohand preset list`
         name: String,
     },
+    /// Make one of your own, from steps that name buttons. Only the owner does this
+    Save {
+        /// The new name
+        name: String,
+        /// One step per line, such as: tap --type button --name New
+        file: PathBuf,
+        /// The bundle ID of the app, from `ohand apps`
+        #[arg(long, value_name = "BUNDLE_ID")]
+        app: String,
+    },
+    /// Remove one of your own. Only the owner does this
+    Remove {
+        /// From `ohand preset list`
+        name: String,
+    },
     /// Find out where its places are on this iPhone. Opens the app, presses nothing
     Measure {
         /// From `ohand preset list`
@@ -542,6 +559,14 @@ impl Command {
     fn reads_input(&self) -> bool {
         match self {
             Self::Shell | Self::Keep => true,
+            // They may ask a person.
+            Self::Do { name, .. } => !preset::is_built_in(name),
+            Self::Preset { action } => {
+                matches!(
+                    action,
+                    PresetAction::Save { .. } | PresetAction::Remove { .. }
+                )
+            }
             Self::Type { text, .. } => text == "-",
             Self::Run { file, .. } => file == Path::new("-"),
             _ => false,
@@ -601,13 +626,7 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
     let (request, image, out) = match command {
         Command::Use { .. } => {
             let address = given.ok_or_else(|| Error::Invalid("give --pairing-file".into()))?;
-            // It may be connected to the iPhone that was saved before.
-            let stopped = keeper::stop_unless_served(&dir).await?;
-            let is_served = matches!(stopped, keeper::Stopped::Refused(_));
-            if !address.is_saved_in(&dir) {
-                cause::LastFailure::forget(&dir);
-            }
-            address.save(&dir)?;
+            let is_served = choose(&dir, &address).await?;
             println!("Saved. Commands without options now use this iPhone.");
             if is_served {
                 println!("`ohand serve` goes on with the iPhone that it was started with.");
@@ -746,6 +765,18 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
     };
     let kind = history::kind(&request);
     finish(&dir, kind, answer, image.as_deref(), out, began)
+}
+
+/// From now on, commands without options use this iPhone. True when a running server
+/// goes on with its own.
+async fn choose(dir: &Path, address: &Address) -> Result<bool> {
+    // It may be connected to the iPhone that was saved before.
+    let stopped = keeper::stop_unless_served(dir).await?;
+    if !address.is_saved_in(dir) {
+        cause::LastFailure::forget(dir);
+    }
+    address.save(dir)?;
+    Ok(matches!(stopped, keeper::Stopped::Refused(_)))
 }
 
 /// Notes the command in the history while its answer is printed.
@@ -1007,8 +1038,29 @@ async fn use_preset(
             for (name, about) in preset::list()? {
                 println!("{name}  {about}");
             }
+            for (name, about) in own::list(dir) {
+                println!("{name}  {about}");
+            }
+        }
+        PresetAction::Show { name } if !preset::is_built_in(&name) => {
+            println!("{}", own::Own::load(dir, &name)?.describe());
         }
         PresetAction::Show { name } => println!("{}", preset::load(&name)?.describe()),
+        PresetAction::Save { name, file, app } => {
+            let made = own::Own::read(&app, &read_file(&file)?)?;
+            if own::save(dir, &name, made, own::person().as_deref()).await? {
+                println!("Saved. `ohand do {name}` runs it.");
+            } else {
+                println!("Nothing was saved.");
+            }
+        }
+        PresetAction::Remove { name } => {
+            if own::remove(dir, &name, own::person().as_deref()).await? {
+                println!("Removed.");
+            } else {
+                println!("Nothing was removed.");
+            }
+        }
         PresetAction::Measure {
             name,
             accept: Some(number),
@@ -1105,6 +1157,10 @@ async fn run_preset(
     values: &[String],
     show: bool,
 ) -> Result<Answer> {
+    if !preset::is_built_in(name) {
+        let own = own::Own::load(dir, name)?;
+        return own::run(dir, address, &own, values, show, own::person().as_deref()).await;
+    }
     let preset = preset::load(name)?;
     let measured = Measured::load(dir, name, &preset, address)?;
     // Before anything is sent.
@@ -1577,6 +1633,12 @@ fn present(answer: &Answer, image: Option<&Path>, out: Out, began: Instant) -> R
 }
 
 fn next_of(answer: &Answer) -> Option<String> {
+    if answer.screen.is_some() {
+        return Some(reason::CHOOSE_AGAIN.into());
+    }
+    if answer.list.is_some() && answer.outcome == Ending::NotSent {
+        return Some(reason::PICK_AGAIN.into());
+    }
     let code = answer.reason.as_ref().map_or("", |why| &why.code);
     let next = reason::next(answer.outcome, code)?;
     // Cells only count in a picture with a grid.
@@ -1596,7 +1658,7 @@ fn forget_picture(file: &Path) -> bool {
     is_picture && std::fs::remove_file(file).is_ok()
 }
 
-fn describe(answer: &Answer) -> String {
+pub(crate) fn describe(answer: &Answer) -> String {
     if let Some(apps) = &answer.apps {
         let lines = apps.iter().map(|a| format!("{}  {}", a.bundle_id, a.name));
         return lines.collect::<Vec<_>>().join("\n");

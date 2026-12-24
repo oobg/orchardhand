@@ -474,7 +474,7 @@ pub enum Reason {
     /// The app from before still counts as in front then.
     #[error("the app switcher may be open; open an app or go home first")]
     AppSwitcher,
-    /// A [`Gate`] refused the step, for this reason.
+    /// A [`Gate`] or [`Control::asking_first`] refused it, for this reason.
     #[error("{0}")]
     Refused(String),
     #[error("it is still there")]
@@ -1103,8 +1103,13 @@ struct Tracks {
     steps: Vec<Option<Arc<Track>>>,
 }
 
+/// Says why not.
+type Permit = Arc<dyn Fn() -> Result<(), String> + Send + Sync>;
+
 struct Job {
     ask: Ask,
+    /// From [`Control::asking_first`].
+    permit: Option<Permit>,
     /// From [`Control::keeping_out`].
     keep_out: Vec<String>,
     turn: Arc<Turn>,
@@ -1226,6 +1231,7 @@ pub struct Control {
     rests: mpsc::UnboundedSender<oneshot::Sender<bool>>,
     hub: Arc<Hub>,
     keep_out: Vec<String>,
+    permit: Option<Permit>,
 }
 
 impl Control {
@@ -1249,6 +1255,7 @@ impl Control {
             rests,
             hub: Arc::new(Hub::new()),
             keep_out: Vec::new(),
+            permit: None,
         }
     }
 
@@ -1382,6 +1389,23 @@ impl Control {
     pub fn keeping_out(&self, apps: Vec<String>) -> Self {
         Self {
             keep_out: apps,
+            ..self.clone()
+        }
+    }
+
+    /// Requests through this handle ask this right before a finger or button goes down
+    /// and before an app is opened, each time. An error means that it does not happen,
+    /// and becomes [`Reason::Refused`]. Lifting is never asked about. Keys of a keyboard
+    /// are not either, so those still need [`Control::stop`].
+    ///
+    /// It runs on the worker, so it has to be quick.
+    #[must_use]
+    pub fn asking_first(
+        &self,
+        permit: impl Fn() -> Result<(), String> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            permit: Some(Arc::new(permit)),
             ..self.clone()
         }
     }
@@ -1556,6 +1580,7 @@ impl Control {
         let job = Job {
             ask: make(tx),
             keep_out: self.keep_out.clone(),
+            permit: self.permit.clone(),
             turn: turn.clone(),
         };
         self.jobs.try_send(job).map_err(|e| match e {

@@ -61,7 +61,7 @@ fn visible(text: &str) -> String {
 }
 
 /// A name like it is written there, without the quotes.
-fn written(name: &str) -> String {
+pub(crate) fn written(name: &str) -> String {
     let quoted = visible(&serde_json::Value::from(name).to_string());
     quoted[1..quoted.len() - 1].into()
 }

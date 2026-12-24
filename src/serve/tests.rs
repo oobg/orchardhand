@@ -589,6 +589,14 @@ impl Access for Switch {
     fn record(&self, _: &Caller, _: &str, _: &str) {}
 }
 
+/// The owner has control only for a moment, too short for anything to notice by itself.
+pub(super) fn take_and_give(store: &Store) -> impl FnOnce() + Send + 'static {
+    let store = store.clone();
+    move || {
+        store.update(|s| (s.take(), s.give())).unwrap();
+    }
+}
+
 /// Waits until the iPhone received something. With [`Trouble::Slow`] it is then
 /// busy for [`SLOW`].
 pub(super) async fn in_use(phone: &Fake) {
@@ -1811,6 +1819,26 @@ async fn read_now(server: &Server) -> String {
     screen.split(' ').next().unwrap().into()
 }
 
+#[tokio::test]
+async fn agents_that_were_disconnected_take_no_screens_from_others() {
+    let server = start(keypad()).await;
+    let mut others = Vec::new();
+    for _ in 0..63 {
+        let (id, other) = connect(&server.store, Rights::ALL, &server.site.resource());
+        let read = server.call_as(Some(&other.access), "iphone_read_screen", json!({}));
+        assert_ne!(result(read).await["isError"], true);
+        others.push(id);
+    }
+    let disconnect = |s: &mut state::State| s.connections.retain(|id, _| !others.contains(id));
+    server.store.update(disconnect).unwrap();
+    let screen = read_now(&server).await;
+    for _ in 0..7 {
+        read_now(&server).await;
+    }
+    let tap = json!({ "name": "Secret plan", "screen": screen, "show": false });
+    assert_eq!(server.outcome("iphone_tap", tap).await.0, "sent");
+}
+
 /// Two things are called "7", a button and a text below it.
 fn keypad() -> Fake {
     let phone = Fake::default();
@@ -2043,6 +2071,10 @@ async fn an_agent_gets_the_new_screen_when_it_changed_since_it_chose() {
     let detail = changed["structuredContent"]["detail"].as_str().unwrap();
     assert!(
         detail.contains("Delete everything?") && detail.contains(crate::elements::NOTE),
+        "{detail}"
+    );
+    assert!(
+        detail.contains("Choose again from the screen below, with its number"),
         "{detail}"
     );
     let old = result(server.call("iphone_tap", tap("1-1"))).await;

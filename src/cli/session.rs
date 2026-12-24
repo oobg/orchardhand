@@ -215,6 +215,13 @@ impl Session {
         }
     }
 
+    /// Asks for the owner's permission again right before every input.
+    fn asking(&self) -> Control {
+        let rules = self.rules.clone();
+        let may_begin = move || rules.permit().map(|_| ()).map_err(|why| why.message);
+        self.control.asking_first(may_begin)
+    }
+
     /// For what may happen while a request is running.
     pub(super) fn control(&self) -> Control {
         self.control.clone()
@@ -263,8 +270,9 @@ impl Session {
             Ok(answer) => answer,
             Err(why) => Answer::refused(request, why),
         };
-        // The control module only knows that something stopped it.
-        if answer.reason.as_ref().is_some_and(|r| r.code == "stopped")
+        // The control module only knows that something stopped or refused it.
+        let is_told = |r: &Why| r.code == "stopped" || r.code == "refused";
+        if answer.reason.as_ref().is_some_and(is_told)
             && let Err(why) = self.rules.permit()
         {
             answer.reason = Some(why);
@@ -549,7 +557,7 @@ impl Session {
         part: &Part,
         timer: &mut Timer,
     ) -> Result<Answer, Why> {
-        let (front, tree) = self.tree(ids, timer).await?;
+        let (front, tree) = self.tree(ids, !json && *part != Part::All, timer).await?;
         let mut answer = Answer::new(Ending::Ok, None);
         answer.app = name_of(&front);
         answer.text = Some(if json {
@@ -572,13 +580,20 @@ impl Session {
 
     /// What is on the screen, and the app that was in front all the time. The same
     /// rules as for a picture.
-    async fn tree(&mut self, ids: bool, timer: &mut Timer) -> Result<(Front, Tree), Why> {
+    async fn tree(
+        &mut self,
+        ids: bool,
+        is_part: bool,
+        timer: &mut Timer,
+    ) -> Result<(Front, Tree), Why> {
         self.recheck_switcher(timer).await;
         let before = timer.time("front", self.front()).await?;
         let how = Read {
             keep_out: self.still_permitted()?.protected(),
             quick: !ids,
             reader: READER.into(),
+            is_part,
+            ..Read::default()
         };
         let control = self.control.clone();
         let reading = self.watched(control.read_tree(how));
@@ -666,7 +681,7 @@ impl Session {
         };
         self.compare(&mut seen, points, timer).await?;
         let shot = Some(seen.shot);
-        let control = self.control.clone();
+        let control = self.asking();
         // Until it is clear how this ends, also when it is dropped halfway.
         self.seen = None;
         let wait = if show {
@@ -772,7 +787,8 @@ impl Session {
     }
 
     async fn choices(&mut self, goal: &str, timer: &mut Timer) -> Result<Answer, Why> {
-        let (front, tree) = self.tree(false, timer).await?;
+        // Most of the screen is left out.
+        let (front, tree) = self.tree(false, true, timer).await?;
         let mut answer = Answer::new(Ending::Ok, None);
         answer.app = name_of(&front);
         answer.list = Some(self.list(&tree, goal)?);
@@ -857,6 +873,7 @@ impl Session {
                 keep_out: self.still_permitted()?.protected(),
                 quick: true,
                 reader: READER.into(),
+                ..Read::default()
             },
             seen: named.screen.clone(),
             expect: Some(expect),
@@ -865,7 +882,7 @@ impl Session {
         };
         let (pick, unclear) = elements::picker(named.clone());
         let seen = self.seen.take();
-        let control = self.control.clone();
+        let control = self.asking();
         let mut done = timer
             .time("input", self.watched(control.tap_read(tap, pick)))
             .await;
@@ -913,7 +930,7 @@ impl Session {
             return self.batch(&[Move::Go { to }], None, show, timer).await;
         }
         self.switcher.watch.home_rested().await;
-        let control = self.control.clone();
+        let control = self.asking();
         let keep_out = self.still_permitted()?.protected();
         self.will_go(&[Move::Go { to }])?;
         self.seen = None;
@@ -957,7 +974,7 @@ impl Session {
             ),
             seen: None,
         };
-        let control = self.control.clone();
+        let control = self.asking();
         self.seen = None;
         let report = timer
             .time("input", self.watched(control.press_key(press)))
@@ -1106,7 +1123,7 @@ impl Session {
         };
         self.will_go(&moves)?;
         let before = self.under_switcher().await;
-        let control = self.control.clone();
+        let control = self.asking();
         self.seen = None;
         let (mut report, stopped) = timer
             .time("input", self.watched(control.batch(batch)))
@@ -1174,7 +1191,7 @@ impl Session {
             app: bundle_id,
             ..Launch::default()
         };
-        let control = self.control.clone();
+        let control = self.asking();
         self.seen = None;
         self.under_switcher().await;
         let mut report = timer
