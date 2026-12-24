@@ -23,7 +23,8 @@ const REPEATED: u64 = 10 * 60 * 1_000_000;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Kind {
-    /// A connection began, or was ended because of a stolen token.
+    /// A connection began or was ended by the server, or the owner changed a
+    /// setting.
     Login,
     /// The iPhone received something, or may have.
     Action,

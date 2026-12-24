@@ -1,10 +1,15 @@
 mod manage;
 
-use std::{net::IpAddr, path::PathBuf, process::ExitCode};
+use std::{
+    net::IpAddr,
+    path::{Path, PathBuf},
+    process::ExitCode,
+};
 
 use clap::{Args, Parser, Subcommand};
 use orchardhand::{
     STACK_SIZE,
+    control::iphone::Tailscale,
     fake::Fake,
     launch,
     native::{Native, NativeAt, REMOTE_PAIRING_PORT},
@@ -82,8 +87,14 @@ enum Command {
     /// Put text into the focused field. Without a runner this pastes, which
     /// replaces the iPhone's clipboard
     Type { text: String },
-    /// Pair over the cable so --host works later
-    Pair { file: PathBuf },
+    /// Pair a new iPhone over Wi-Fi so --host works later. No cable needed
+    Pair {
+        /// Where to save the pairing. The file must not exist yet
+        file: PathBuf,
+        /// Pair over the USB cable instead
+        #[arg(long)]
+        cable: bool,
+    },
     /// Start a runner that is already installed
     Start {
         bundle_id: String,
@@ -163,7 +174,7 @@ fn main() -> ExitCode {
 
 async fn run(Cli { target, command }: Cli) -> Result<()> {
     match command {
-        Command::Pair { file } => return pair(file).await,
+        Command::Pair { file, cable } => return pair(file, cable).await,
         Command::Start {
             bundle_id,
             bind,
@@ -184,32 +195,45 @@ async fn run(Cli { target, command }: Cli) -> Result<()> {
             tls_key,
             insecure_http,
         } => {
-            if !fake && tls_cert.is_none() {
+            let options = || {
+                Ok(serve::Options {
+                    port,
+                    address,
+                    names: allow_host,
+                    tls: tls_cert.clone().zip(tls_key),
+                    store: Store::open_default()?,
+                })
+            };
+            if fake {
+                return serve::run(options()?, Fake::default).await;
+            }
+            let (Some(host), Some(pairing_file), None) =
+                (target.host, target.pairing_file, target.runner)
+            else {
+                return Err(Error::Invalid(
+                    "ohand serve reaches the iPhone over Tailscale only. Give --host and \
+                     --pairing-file, or --fake to try it"
+                        .into(),
+                ));
+            };
+            if tls_cert.is_none() {
                 if !insecure_http {
                     return Err(Error::Invalid(NEEDS_HTTPS.into()));
                 }
                 eprintln!("{INSECURE}");
             }
-            let options = serve::Options {
-                port,
-                address,
-                names: allow_host,
-                tls: tls_cert.zip(tls_key),
-                store: Store::open_default()?,
-            };
-            return match (fake, target.runner) {
-                (true, _) => serve::run(options, Fake::default()).await,
-                (_, Some(url)) => serve::run(options, RunnerAt(url)).await,
-                _ => {
-                    let phone = native_at(
-                        target.host,
-                        target.host_port,
-                        target.pairing_file,
-                        target.proxy,
-                    );
-                    serve::run(options, phone).await
+            let (port, proxy) = (target.host_port, target.proxy);
+            let phone = move || {
+                println!(
+                    "Connecting to the iPhone now. If its developer image is missing, it is restored."
+                );
+                let phone = Tailscale::new(host, pairing_file).port(port);
+                match proxy {
+                    Some(proxy) => phone.proxy(proxy),
+                    None => phone,
                 }
             };
+            return serve::run(options()?, phone).await;
         }
         _ => {}
     }
@@ -268,25 +292,48 @@ async fn control(mut phone: impl Phone, command: Command) -> Result<()> {
     Ok(())
 }
 
-async fn pair(file: PathBuf) -> Result<()> {
+async fn pair(file: PathBuf, cable: bool) -> Result<()> {
     if file.exists() {
         return Err(Error::Invalid(format!("{} already exists", file.display())));
     }
-    println!("Unlock the iPhone and allow the request if it shows one.");
-    let pairing = Native::over_usb().await?.pair("orchardhand").await?;
-    write_private(&file, &pairing.to_bytes())?;
+    // Find out now, not after the iPhone has accepted the pairing.
+    let folder = file.parent().filter(|f| !f.as_os_str().is_empty());
+    if folder.is_some_and(|f| !f.is_dir()) || file.file_name().is_none() {
+        return Err(Error::Invalid(format!("cannot save {}", file.display())));
+    }
+    let pairing = if cable {
+        println!("Unlock the iPhone and allow the request if it shows one.");
+        Native::over_usb().await?.pair("orchardhand").await?
+    } else {
+        orchardhand::pair::over_wifi(&|line| println!("{line}"))
+            .await
+            .inspect_err(|_| eprintln!("To pair over the USB cable instead, add --cable."))?
+    };
+    // Waiting can take minutes. Do not write over a file that appeared since.
+    write(
+        std::fs::OpenOptions::new().create_new(true),
+        &file,
+        &pairing.to_bytes(),
+    )
+    .inspect_err(|_| {
+        eprintln!("The iPhone now lists a pairing that this computer lost. Remove it there.");
+    })?;
     println!("Saved. Anyone with this file can control the iPhone, so keep it private.");
     Ok(())
 }
 
-/// Screenshots and pairing files are only for the current user.
-fn write_private(file: &PathBuf, data: &[u8]) -> Result<()> {
-    use std::io::Write;
+fn write_private(file: &Path, data: &[u8]) -> Result<()> {
     let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
+    write(options.create(true).truncate(true), file, data)
+}
+
+/// Screenshots and pairing files are only for the current user.
+fn write(options: &mut std::fs::OpenOptions, file: &Path, data: &[u8]) -> Result<()> {
+    use std::io::Write;
     #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    std::os::unix::fs::OpenOptionsExt::mode(options, 0o600);
     options
+        .write(true)
         .open(file)
         .and_then(|mut f| f.write_all(data))
         .map_err(|e| Error::Invalid(format!("cannot write {}: {e}", file.display())))
