@@ -37,6 +37,9 @@ This builds `ohand` and puts it in `~/.local/bin`, or `%LOCALAPPDATA%\Programs\o
 administrator rights and does not change your `PATH`. Add that folder to your `PATH` to call it as `ohand`, as the other
 pages do.
 
+After the first installation in a terminal, [`ohand setup`](../reference/setup.md) begins by itself and connects your
+iPhone. Press Control-C to do that later. `--no-setup` (`-NoSetup`) leaves it out. An update never begins it.
+
 `--uninstall` (`-Uninstall`) removes it. Your pairing file stays. `--autostart` (`-Autostart`) also starts the MCP server
 when you log in. Read [Login and access control](../access.md) before you use that.
 

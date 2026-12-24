@@ -176,7 +176,8 @@ async fn with_bash(program: &Path, at_login: bool) -> io::Result<bool> {
 
 fn bash(program: &Path, at_login: bool) -> Command {
     let mut command = Command::new("bash");
-    command.args(["-s", "--", "--from"]).arg(program);
+    // Setup itself may be what runs this.
+    command.args(["-s", "--", "--no-setup", "--from"]).arg(program);
     command.args(at_login.then_some("--autostart"));
     command
 }
@@ -203,7 +204,7 @@ async fn with_powershell(program: &Path, at_login: bool) -> io::Result<bool> {
     let ended = Command::new("powershell.exe")
         .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
         .arg(&file)
-        .arg("-From")
+        .args(["-NoSetup", "-From"])
         .arg(program)
         .args(at_login.then_some("-Autostart"))
         .stdin(Stdio::null())

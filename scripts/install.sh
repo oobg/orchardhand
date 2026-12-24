@@ -8,7 +8,9 @@
 #                                             Without "--", earlier ARGS stay
 #   scripts/install.sh --no-autostart         install, and stop running it at login
 #   scripts/install.sh --uninstall            remove ohand and its autostart
+#   scripts/install.sh --no-setup             never begin "ohand setup" afterwards
 #
+# After the first installation in a terminal, "ohand setup" begins by itself.
 # Needs no administrator rights and does not change PATH. Running it again
 # updates ohand and keeps the autostart as it was. OHAND_INSTALL_DIR changes
 # where it goes (default: ~/.local/bin). A file in ~/.config/orchardhand records
@@ -36,9 +38,9 @@ UNIT_FILE="$CONFIG/systemd/user/$UNIT"
 die() { echo "error: $*" >&2; exit 1; }
 usage() {
   if [ -f "$SCRIPT" ]; then
-    sed -n '4,10p' "$SCRIPT" | cut -c3-
+    sed -n '4,11p' "$SCRIPT" | cut -c3-
   else
-    echo "options: --download, --from FILE, --autostart [-- ARGS], --no-autostart, --uninstall"
+    echo "options: --download, --from FILE, --autostart [-- ARGS], --no-autostart, --uninstall, --no-setup"
   fi
   exit 2
 }
@@ -221,7 +223,7 @@ case "$(uname -s)" in
 esac
 [ -z "${SUDO_USER:-}" ] || die "run this without sudo: it installs for the current user only"
 
-action=install from='' autostart=keep download=no given=no
+action=install from='' autostart=keep download=no given=no setup=yes
 serve_args=()
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -230,6 +232,7 @@ while [ $# -gt 0 ]; do
     --autostart) autostart=on ;;
     --no-autostart) autostart=off ;;
     --uninstall) action=uninstall ;;
+    --no-setup) setup=no ;;
     --) shift; given=yes serve_args=("$@"); break ;;
     *) usage ;;
   esac
@@ -342,5 +345,16 @@ case ":$PATH:" in
   *":$BIN_DIR:"*) ;;
   *) echo "To run it by name, add $BIN_DIR to your PATH." ;;
 esac
+
+# An update leaves everything as it is, and whoever wants the autostart has an iPhone.
+if [ "$setup" = no ] || [ -n "$installed" ] || is_ours autostart "$AUTOSTART"; then exit; fi
+# The input can be this script itself, so the keyboard is asked for by its own name.
+if [ -t 1 ] && { : < /dev/tty; } 2>/dev/null; then
+  rm -rf "$work"
+  # The installation is done, however this ends.
+  "$BIN" setup < /dev/tty || true
+else
+  echo "To connect your iPhone, run: $(printf %q "$BIN") setup"
+fi
 exit
 }

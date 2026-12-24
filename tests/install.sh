@@ -5,6 +5,8 @@
 #   tests/install.sh <ohand> --autostart  also registers a real autostart for the
 #                                         current user and removes it. For CI.
 set -euo pipefail
+# In a terminal, the script would begin the real setup.
+if [ -t 1 ]; then "$0" "$@" | cat; exit; fi
 ohand=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 install=$(cd "$(dirname "$0")/.." && pwd)/scripts/install.sh
 tmp=$(cd "$(mktemp -d)" && pwd -P)
@@ -113,6 +115,48 @@ done
 [ -z "$(ls -A "$TMPDIR")" ] || fail "left something in the temporary folder"
 unset OHAND_DOWNLOADS TMPDIR
 echo "ok: download"
+
+# A program that writes down what begins it and what it is told.
+# shellcheck disable=SC2016 # for the program, not for here
+printf '#!/bin/sh\n[ "$1" = --version ] && { echo "ohand 9"; exit; }\nread -r said\necho "$* $said" >> "%s/began"\nexit 1\n' \
+  "$tmp" > "$tmp/pretend"
+chmod +x "$tmp/pretend"
+began() { cat "$tmp/began" 2>/dev/null || true; }
+in_terminal() {
+  python3 - "$@" <<'PY'
+import os, pty, sys
+pid, terminal = pty.fork()
+if pid == 0:
+    os.execvp(sys.argv[1], sys.argv[1:])
+os.write(terminal, b"hello\n")
+while True:
+    try:
+        said = os.read(terminal, 4096)
+    except OSError:
+        break
+    if not said:
+        break
+    sys.stdout.write(said.decode())
+sys.exit(os.waitpid(pid, 0)[1] >> 8)
+PY
+}
+"$install" --from "$tmp/pretend" | grep -qF "To connect your iPhone, run: $(printf %q "$bin") setup" || fail "did not say what is next"
+"$install" --uninstall
+[ -z "$(began)" ] || fail "began setup without a terminal"
+in_terminal "$install" --from "$tmp/pretend"   # works although setup fails
+[ "$(began)" = 'setup hello' ] || fail "setup did not begin, or without the keyboard: $(began)"
+in_terminal "$install" --from "$tmp/pretend"   # an update
+"$install" --uninstall
+in_terminal "$install" --no-setup --from "$tmp/pretend"
+"$install" --uninstall
+[ "$(began)" = 'setup hello' ] || fail "began setup again: $(began)"
+# As from the web, where the script itself is the input.
+# shellcheck disable=SC2016 # for the other bash
+in_terminal bash -c 'cat "$1" | bash -s -- --from "$2"' - "$install" "$tmp/pretend"
+"$install" --uninstall
+[ "$(began)" = 'setup hello
+setup hello' ] || fail "setup did not begin from a pipe: $(began)"
+echo "ok: setup"
 
 [ "${2:-}" = --autostart ] || exit 0
 export HOME=$real_home
