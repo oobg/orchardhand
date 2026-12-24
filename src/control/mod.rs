@@ -1402,7 +1402,8 @@ impl Control {
     ///
     /// The screen may change until the tap. Unless it was watched and stayed the same,
     /// it is read again. Then `pick` has to choose the same element in the same place,
-    /// and nothing else on the screen may say something new, apart from numbers.
+    /// and nothing else on the screen may say something new, apart from a time or a
+    /// percentage.
     /// Otherwise it is [`Reason::Moved`], and [`Report::tree`] has the new screen.
     ///
     /// Nothing is sent when `pick` gives an error, which comes back as
