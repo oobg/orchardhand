@@ -1,0 +1,112 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ohand.tree version 1",
+  "oneOf": [{ "$ref": "#/$defs/tree" }, { "$ref": "#/$defs/failure" }],
+  "$defs": {
+    "text": { "type": ["string", "null"] },
+    "flag": { "type": ["boolean", "null"] },
+    "size": { "type": ["number", "null"], "exclusiveMinimum": 0 },
+    "ref": { "type": "string", "pattern": "^e[1-9][0-9]*$" },
+    "failure": {
+      "type": "object",
+      "required": ["format", "version", "error"],
+      "properties": {
+        "format": { "const": "ohand.tree" },
+        "version": { "const": 1 },
+        "error": {
+          "type": "object",
+          "required": ["code", "message"],
+          "properties": { "code": { "type": "string" }, "message": { "type": "string" } }
+        }
+      }
+    },
+    "tree": {
+      "type": "object",
+      "required": ["format", "version", "screen_id", "captured_at", "complete", "missing", "warnings", "app", "screen", "elements"],
+      "not": { "required": ["error"] },
+      "properties": {
+        "format": { "const": "ohand.tree" },
+        "version": { "const": 1 },
+        "screen_id": { "type": "string", "minLength": 1 },
+        "captured_at": { "type": "string", "format": "date-time" },
+        "complete": { "type": "boolean" },
+        "missing": { "type": "array", "items": { "type": "string" }, "uniqueItems": true },
+        "warnings": { "type": "array", "items": { "type": "string" }, "uniqueItems": true },
+        "app": {
+          "type": "object",
+          "required": ["name", "bundle_id"],
+          "properties": { "name": { "$ref": "#/$defs/text" }, "bundle_id": { "$ref": "#/$defs/text" } }
+        },
+        "screen": {
+          "type": "object",
+          "required": ["width", "height", "orientation"],
+          "properties": {
+            "width": { "$ref": "#/$defs/size" },
+            "height": { "$ref": "#/$defs/size" },
+            "orientation": { "enum": ["portrait", "landscape", null] }
+          }
+        },
+        "elements": { "type": "array", "items": { "$ref": "#/$defs/element" } }
+      },
+      "if": { "properties": { "complete": { "const": true } } },
+      "then": { "properties": { "missing": { "maxItems": 0 } } },
+      "else": { "properties": { "missing": { "minItems": 1 } } }
+    },
+    "element": {
+      "type": "object",
+      "required": ["ref", "type", "name", "value", "value_status", "on", "enabled", "frame", "tap", "parent", "identifier", "raw"],
+      "properties": {
+        "ref": { "$ref": "#/$defs/ref" },
+        "type": { "type": "string" },
+        "name": { "$ref": "#/$defs/text" },
+        "value": { "$ref": "#/$defs/text" },
+        "value_status": { "enum": ["read", "absent", "maybe_placeholder", "withheld"] },
+        "on": { "$ref": "#/$defs/flag" },
+        "enabled": { "$ref": "#/$defs/flag" },
+        "frame": {
+          "type": ["object", "null"],
+          "required": ["x", "y", "width", "height"],
+          "properties": {
+            "x": { "type": "number" },
+            "y": { "type": "number" },
+            "width": { "type": "number", "minimum": 0 },
+            "height": { "type": "number", "minimum": 0 }
+          }
+        },
+        "tap": {
+          "type": ["object", "null"],
+          "required": ["x", "y", "source"],
+          "properties": {
+            "x": { "type": "number", "minimum": 0 },
+            "y": { "type": "number", "minimum": 0 },
+            "source": { "enum": ["device", "center"] }
+          }
+        },
+        "parent": { "anyOf": [{ "$ref": "#/$defs/ref" }, { "type": "null" }] },
+        "identifier": { "$ref": "#/$defs/text" },
+        "raw": {
+          "type": "object",
+          "required": ["bits"],
+          "properties": {
+            "bits": { "type": "array", "items": { "type": "integer", "minimum": 0, "maximum": 63 }, "uniqueItems": true }
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "value_status": { "enum": ["absent", "withheld"] } } },
+          "then": { "properties": { "value": { "type": "null" } } },
+          "else": { "properties": { "value": { "type": "string" } } }
+        },
+        {
+          "if": { "properties": { "type": { "enum": ["unknown", "password_field"] } } },
+          "then": { "properties": { "value": { "type": "null" } } }
+        },
+        {
+          "if": { "properties": { "on": { "type": "boolean" } } },
+          "then": { "properties": { "type": { "const": "switch" } } }
+        }
+      ]
+    }
+  }
+}
