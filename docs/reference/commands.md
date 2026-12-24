@@ -33,6 +33,7 @@ They work before or after the command. Without any, `ohand` uses the iPhone save
 | `labs [on\|off <NAME>]` | Lists [features to try](../cli.md#labs) before they are finished. The list is empty for now | No iPhone needed | |
 | `lock` | Turns the screen off. Only you can unlock it | Real iPhone | Not supported |
 | `pair <FILE> [--cable]` | Makes a pairing file over Wi-Fi with a 6-digit code, or over the cable. Refuses an existing file | Real iPhone | |
+| `pair --show-developer-mode` | Asks the iPhone on the cable to [show Developer Mode](../start/connect.md#1-turn-on-developer-mode) in Settings. Does not turn it on | Pretend iPhone | Not needed |
 | `start <BUNDLE_ID>` | Starts an installed runner and stays connected until Ctrl-C | | Not tried |
 | `serve` | Runs the [MCP server](../access.md) for agents until Ctrl-C. It uses the iPhone from `ohand use`, or the one from `--host` and `--pairing-file` | Pretend iPhone, and a real one once | Not supported |
 | `invite`, `certificate`, `approve`, `connections`, `disconnect`, `take`, `give`, `shortcut`, `view`, `protected`, [`hook`](events.md#wait-and-hooks), `activity` | [Manage the agents](../access.md#commands) of the server on this computer | No iPhone needed | |
