@@ -18,9 +18,9 @@
 | `adb kill-server` | `ohand stop` |
 
 > **Tried on one real iPhone**, over Tailscale: `devices`, `apps`, `open`, `home`, `back`, `recents`, `screen`, `tap`,
-> `swipe up`, `type`, `run`, `events` and `stop`. `key` and swipes between two points were only tried with a pretend one.
-> **Safari does not work yet:** with it in front, the iPhone does not clearly say which app that is, so only `home`,
-> `back`, `recents` and `open` are possible.
+> `swipe`, `key return`, `type`, `run`, `events` and `stop`. The other keys were only tried with a pretend one.
+> **Safari and apps that show web pages do not work yet:** with one in front, the iPhone does not clearly say which app
+> that is, so only `home`, `back`, `recents` and `open` are possible. #54 fixes this.
 
 ## Set up
 
@@ -138,7 +138,7 @@ The commands follow the same file as `ohand serve`.
 - While a protected app is in front, there is no picture and no input. `home` and `open` still work, so that you can leave
   it. `open` refuses to open a protected app.
 - A locked iPhone gets no input.
-- If the iPhone does not say which app is in front, everything is refused, unless the owner allowed relying on pictures.
+- If the iPhone does not say which app is in front, there is no picture and no input. `open` and `home` still work.
 - If the file is damaged, everything is refused.
 
 **These rules do not stop a program that runs as your user.** An agent with a terminal can use every command without the
