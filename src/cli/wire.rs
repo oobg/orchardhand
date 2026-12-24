@@ -16,7 +16,7 @@ use super::{
 
 /// Changes with these messages, so that an updated `ohand` replaces an old
 /// process instead of misunderstanding it.
-pub const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "-4");
+pub const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "-5");
 
 const LONGEST_TEXT: usize = 4 * 1024 * 1024;
 const LONGEST_ATTACHMENT: usize = 64 * 1024 * 1024;
@@ -35,6 +35,11 @@ pub enum ToKeeper {
         address: Address,
     },
     Describe,
+    /// The same as `Describe`, but only for this iPhone.
+    Check {
+        version: String,
+        address: Address,
+    },
     /// Must stay the same in every version.
     Stop,
 }

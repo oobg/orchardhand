@@ -31,7 +31,7 @@ ohand devices
 
 `use` saves the address and where the pairing file is, not its contents. Only your user can read what it saves, and
 `ohand` refuses a pairing file that other users can open. `devices` changes nothing on the iPhone and never shows a
-whole identifier or an address.
+whole identifier or the iPhone's address.
 
 ## Look, then act
 
