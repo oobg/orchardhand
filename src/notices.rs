@@ -50,10 +50,27 @@ pub enum Kind {
     #[serde(rename = "control.lost")]
     #[value(name = "control.lost")]
     Lost,
+    /// An invitation was used. For hooks only
+    #[serde(rename = "invitation.used")]
+    #[value(name = "invitation.used")]
+    #[schemars(skip)]
+    Invited,
+    /// A used invitation came again, and its agent was disconnected. For hooks only
+    #[serde(rename = "invitation.reused")]
+    #[value(name = "invitation.reused")]
+    #[schemars(skip)]
+    Reused,
 }
 
 impl Kind {
-    pub const ALL: [Self; 4] = [Self::AppChanged, Self::Taken, Self::Returned, Self::Lost];
+    pub const ALL: [Self; 6] = [
+        Self::AppChanged,
+        Self::Taken,
+        Self::Returned,
+        Self::Lost,
+        Self::Invited,
+        Self::Reused,
+    ];
     /// What `ohand` finds out by itself.
     const KNOWN: &[Self] = &[Self::Taken, Self::Returned];
 
@@ -63,6 +80,8 @@ impl Kind {
             Self::Taken => "control.taken",
             Self::Returned => "control.returned",
             Self::Lost => "control.lost",
+            Self::Invited => "invitation.used",
+            Self::Reused => "invitation.reused",
         }
     }
 
@@ -70,12 +89,18 @@ impl Kind {
     pub fn is_about_the_screen(self) -> bool {
         match self {
             Self::AppChanged => true,
-            Self::Taken | Self::Returned | Self::Lost => false,
+            Self::Taken | Self::Returned | Self::Lost | Self::Invited | Self::Reused => false,
         }
     }
 
+    /// It is about other agents, so no agent is told.
+    pub fn is_for_hooks(self) -> bool {
+        matches!(self, Self::Invited | Self::Reused)
+    }
+
+    /// Whether a hook for it can run.
     pub fn is_known(self) -> bool {
-        Self::KNOWN.contains(&self)
+        Self::KNOWN.contains(&self) || self.is_for_hooks()
     }
 }
 
@@ -143,6 +168,7 @@ impl From<Waited> for Told {
 }
 
 const NOT_YET: &str = "ohand cannot notice this yet";
+const FOR_HOOKS: &str = "only hooks are told about this";
 const MISSED: &str = "some events were missed";
 /// The owner can also take control twice, without returning it in between.
 const TOO_QUICK: &str = "control may have changed hands for a moment";
@@ -230,7 +256,7 @@ impl Feed {
         let awaited = match kind {
             Kind::Taken => true,
             Kind::Returned => false,
-            Kind::AppChanged | Kind::Lost => return Ok(None),
+            Kind::AppChanged | Kind::Lost | Kind::Invited | Kind::Reused => return Ok(None),
         };
         match self.rules.takes() {
             Ok((takes, taken)) => Ok(Some((taken == awaited, takes))),
@@ -239,6 +265,9 @@ impl Feed {
     }
 
     pub async fn wait(&self, kind: Kind, at_most: Duration) -> Waited {
+        if kind.is_for_hooks() {
+            return Waited::Unknown(FOR_HOOKS);
+        }
         if !self.known.contains(&kind) {
             return Waited::Unknown(NOT_YET);
         }

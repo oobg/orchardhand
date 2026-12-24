@@ -34,7 +34,9 @@ use crate::{
 
 mod batch;
 mod commands;
+mod invite;
 mod speed;
+mod times;
 
 const NAME: &str = "orchard.example.ts.net";
 const APP: &str = "com.example.orchard";
@@ -83,13 +85,17 @@ async fn start_at(
 ) -> Server {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    let sites = sites(address, &[NAME.into()], false).unwrap();
+    let sites = sites(address, &[NAME.into()], Trust::Nothing).unwrap();
     let site = sites[0].clone();
     let (id, tokens) = connect(&store, Rights::ALL, &site.resource());
     let stop = CancellationToken::new();
     let feed = Feed::new(store.dir(), stop.clone()).that_knows_all();
     let app = app(sites, desk, store.clone(), feed.clone(), store.dir().into());
-    let listener = TailnetOnly { listener, allow };
+    let listener = TailnetOnly {
+        listener,
+        allow,
+        only: None,
+    };
     let done = tokio::spawn(connections::serve(listener, None, app, stop.clone()));
     Server {
         site,
@@ -384,16 +390,19 @@ async fn only_accepts_its_own_host_and_origin() {
 fn extra_names_cannot_widen_the_host_check() {
     let address = SocketAddr::from(([100, 64, 0, 1], 7717));
     for bad in ["", "*", "http://a", "a:80", "a/b", "a b", "user@a"] {
-        assert!(sites(address, &[bad.into()], false).is_err(), "{bad:?}");
+        assert!(
+            sites(address, &[bad.into()], Trust::Nothing).is_err(),
+            "{bad:?}"
+        );
     }
     let names = ["Orchard".to_owned()];
     let site = |s: &str| Site(s.into());
     assert_eq!(
-        sites(address, &names, false).unwrap(),
+        sites(address, &names, Trust::Nothing).unwrap(),
         [site("http://100.64.0.1:7717"), site("http://orchard:7717")]
     );
     assert_eq!(
-        sites(address, &names, true).unwrap(),
+        sites(address, &names, Trust::Public).unwrap(),
         [site("https://orchard:7717")]
     );
 }
@@ -2526,12 +2535,16 @@ async fn serves_https_with_a_certificate() {
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    let sites = sites(address, &[NAME.into()], true).unwrap();
+    let sites = sites(address, &[NAME.into()], Trust::Public).unwrap();
     let site = sites[0].clone();
     let desk = desk_for(&Fake::default(), store.clone());
     let allow = tailnet::allow;
     let stop = CancellationToken::new();
-    let listener = TailnetOnly { listener, allow };
+    let listener = TailnetOnly {
+        listener,
+        allow,
+        only: None,
+    };
     let feed = Feed::new(store.dir(), stop.clone());
     let app = app(sites, desk, store.clone(), feed, store.dir().into());
     let done = tokio::spawn(connections::serve(
@@ -2576,7 +2589,11 @@ async fn serves_https_with_a_certificate() {
         async {}
     });
     let listener = TcpListener::bind(address).await.unwrap();
-    let listener = TailnetOnly { listener, allow };
+    let listener = TailnetOnly {
+        listener,
+        allow,
+        only: None,
+    };
     let stop = CancellationToken::new();
     let _stop = stop.clone().drop_guard();
     tokio::spawn(connections::serve(listener, Some(config), app, stop));
@@ -3148,9 +3165,10 @@ async fn after_recents(phone: &Fake, store: &Store) -> Desk {
 }
 
 fn serve_from(phone: &Fake, store: &Store) -> Desk {
-    let (phone, folder) = (phone.clone(), Some(store.dir().to_owned()));
+    let home = (store.dir().to_owned(), commands::address(store.dir()));
+    let phone = phone.clone();
     let access = Arc::new(store.clone());
-    Desk::open(move || phone.clone(), access, quick(), folder).unwrap()
+    Desk::open(move || phone.clone(), access, quick(), Some(home)).unwrap()
 }
 
 /// Not shown, because the app switcher may be open.
@@ -3682,6 +3700,70 @@ async fn the_key_of_the_shortcut_only_takes_control() {
     assert!(!format!("{log:?}").contains(&key));
 }
 
+#[tokio::test]
+async fn says_why_a_shortcut_has_no_place() {
+    use crate::serve::invite::{Trust, note};
+    let server = start(Fake::default()).await;
+    let store = &server.store;
+    assert!(shortcut::Works::look(store).is_none(), "it is off");
+    server.shortcut();
+    let works = || shortcut::Works::look(store).unwrap();
+    assert!(works().why_not.unwrap().contains("not running"));
+
+    let me = server.address.ip();
+    let other = tokio::net::TcpListener::bind((me, 0)).await.unwrap();
+    let agents = other.local_addr().unwrap().port() - 1;
+    let _serving = handover::serve(store).unwrap();
+    for (agents, why) in [
+        (SocketAddr::new(me, agents), "another program"),
+        (SocketAddr::new(me, u16::MAX), "65535"),
+        ("[::1]:1".parse().unwrap(), "IPv4"),
+    ] {
+        let place = shortcut::Door::open(agents, me).await.map(|d| d.address());
+        assert!(place.as_ref().unwrap_err().contains(why), "{place:?}");
+        let sites = std::slice::from_ref(&server.site);
+        note(store, sites, Trust::Nothing, "one", place).unwrap();
+        let works = works();
+        assert!(!works.works && works.why_not.unwrap().contains(why));
+    }
+}
+
+/// The iPhone does not trust the certificate that ohand makes.
+#[tokio::test]
+async fn only_the_iphone_takes_control_without_https() {
+    let server = start(Fake::default()).await;
+    let _serving = handover::serve(&server.store).unwrap();
+    let key = server.shortcut();
+    let me = server.address.ip();
+    for (iphone, is_let_in) in [(me, true), ("100.64.0.9".parse().unwrap(), false)] {
+        let door = shortcut::Door::at(SocketAddr::new(me, 0), iphone);
+        let door = door.await.unwrap();
+        let address = door.address();
+        assert!(address.starts_with("http://") && address.ends_with("/take"));
+        let stop = CancellationToken::new();
+        let done = tokio::spawn(door.serve(server.store.clone(), stop.clone()));
+        let answer = http().post(&address).bearer_auth(&key).send().await;
+        assert_eq!(answer.is_ok(), is_let_in);
+        if let Ok(answer) = answer {
+            assert_eq!(answer.status(), 200);
+            assert!(answer.text().await.unwrap().starts_with("You have control"));
+            let wrong = http().post(&address).bearer_auth(&server.tokens.access);
+            assert_eq!(wrong.send().await.unwrap().status(), 401);
+            let elsewhere = http().post(&address).bearer_auth(&key);
+            let elsewhere = elsewhere.header("Origin", "http://evil.example");
+            assert_eq!(elsewhere.send().await.unwrap().status(), 403);
+            for path in ["/mcp", "/token", "/authorize", "/register"] {
+                let other = http().post(address.replace("/take", path));
+                assert_eq!(other.send().await.unwrap().status(), 404, "{path}");
+            }
+        }
+        assert_eq!(server.store.read().unwrap().is_taken(), is_let_in);
+        handover::give(&server.store).unwrap();
+        stop.cancel();
+        done.await.unwrap();
+    }
+}
+
 // --- What a server that is killed leaves behind ---
 
 /// What someone would find if the server was killed right now.
@@ -3904,6 +3986,8 @@ async fn an_agent_that_may_not_see_only_hears_who_has_control() {
         ("control.returned", "already"),
         ("control.taken", "timed_out"),
         ("control.lost", "timed_out"),
+        // Only hooks are told.
+        ("invitation.used", "unknown"),
     ] {
         let told = result(wait(event.into())).await;
         assert_eq!(told["structuredContent"]["outcome"], outcome, "{event}");

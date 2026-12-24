@@ -10,11 +10,14 @@
 //!    These are checked again while the request runs.
 
 pub mod access;
+pub mod begin;
+pub mod certificate;
 mod clients;
 mod commands;
 mod connections;
 pub mod desk;
 pub mod handover;
+pub mod invite;
 pub mod journal;
 pub mod live;
 mod login;
@@ -55,6 +58,7 @@ use self::{
     access::Caller,
     connections::{Claim, read_body},
     desk::Desk,
+    invite::Trust,
     journal::Kind,
     login::Site,
     state::{Rights, Store},
@@ -66,12 +70,15 @@ use crate::{
     control::{Connect, Limits},
     ending::asked_to_end,
     hooks,
+    identity::Pairing,
     notices::Feed,
     phone::{Error, Result},
 };
 
 pub const DEFAULT_PORT: u16 = 7717;
 const PATH: &str = "/mcp";
+/// Stands for the pretend iPhone where others have a key.
+const PRETEND: &str = "pretend";
 /// Many agents give up on an answer after a minute.
 const LONGEST_BATCH: Duration = Duration::from_secs(45);
 const MAX_BODY: usize = 256 * 1024;
@@ -86,14 +93,33 @@ pub struct Options {
     pub address: Option<IpAddr>,
     /// Names besides the address that agents use for this computer.
     pub names: Vec<String>,
-    /// A certificate and its key, for HTTPS.
-    pub tls: Option<(PathBuf, PathBuf)>,
+    pub security: Security,
     pub store: Store,
     /// Where the owner's page gets its picture from.
     pub screen: Option<Arc<dyn view::Screen>>,
     /// The iPhone, for commands that ask for the same one. `None` for a pretend one,
     /// which they do not use. Otherwise the caller holds the claim to the iPhone.
     pub commands: Option<Address>,
+}
+
+/// How agents reach the server.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Security {
+    /// HTTPS with the certificate that ohand makes.
+    Own,
+    /// HTTPS with a certificate and its key from the owner.
+    Files(PathBuf, PathBuf),
+    PlainHttp,
+}
+
+impl Security {
+    fn trust(&self) -> Trust {
+        match self {
+            Self::Own => Trust::Own,
+            Self::Files(..) => Trust::Public,
+            Self::PlainHttp => Trust::Nothing,
+        }
+    }
 }
 
 /// Serve until Ctrl-C or a stop signal. The connection that `phone` makes is
@@ -107,39 +133,76 @@ pub async fn run<C: Connect>(
     let look = || tailnet::local_addresses().map_err(|e| failed("cannot list networks", e));
     let ip = tailnet::choose(&look()?, options.address)?;
     let address = SocketAddr::new(ip, options.port);
-    let tls = match &options.tls {
-        Some((cert, key)) => Some(tls::load(cert, key)?),
-        None => None,
+    let trust = options.security.trust();
+    let iphone = match &options.commands {
+        Some(iphone) => Pairing::read(&iphone.pairing_file)?.iphone(),
+        None => PRETEND.to_owned(),
     };
-    let sites = sites(address, &options.names, tls.is_some())?;
+    let sites = sites(address, &options.names, trust)?;
+    let tls = match &options.security {
+        Security::Own => {
+            let names = options.names.iter().map(|name| name.to_ascii_lowercase());
+            Some(certificate::config(&options.store, ip, names.collect())?)
+        }
+        Security::Files(cert, key) => Some(tls::load(cert, key)?),
+        Security::PlainHttp => None,
+    };
     let listener = TcpListener::bind(address)
         .await
         .map_err(|e| failed(&format!("cannot listen on port {}", options.port), e))?;
     let listener = TailnetOnly {
         listener,
         allow: tailnet::allow,
+        only: None,
+    };
+    let door = match &options.commands {
+        Some(iphone) => shortcut::Door::open(address, iphone.host).await,
+        None => Err("a pretend iPhone has none".to_owned()),
     };
     let store = options.store;
     let _serving = handover::serve(&store)?;
+    // At once, so that nobody is invited to the address of the last server.
+    let left_out = store.update(|s| s.serves(&iphone))?;
+    if left_out > 0 {
+        println!(
+            "This is another iPhone than before. The {left_out} connected with the other one need \
+             a new invitation for this one."
+        );
+    }
+    let shortcut = door.as_ref().map(|d| d.address()).map_err(Clone::clone);
+    invite::note(&store, &sites, trust, &iphone, shortcut)?;
     let limits = Limits {
         batch: LONGEST_BATCH,
         ..Limits::default()
     };
-    let folder = options.commands.is_some().then(|| store.dir().to_owned());
+    let home = options
+        .commands
+        .clone()
+        .map(|address| (store.dir().to_owned(), address));
     // What a pretend iPhone did says nothing about the real one.
-    let runs = match &folder {
-        Some(folder) => folder.clone(),
+    let runs = match &home {
+        Some((folder, _)) => folder.clone(),
         None => store.dir().join("pretend"),
     };
-    let desk = Desk::open(phone, Arc::new(store.clone()), limits, folder)
+    let desk = Desk::open(phone, Arc::new(store.clone()), limits, home)
         .map_err(|e| failed("cannot start the iPhone thread", e))?;
 
     // Their pages ended with the last server.
     store.update(state::State::forget_asking)?;
     println!("Serving MCP on Tailscale only: {}", sites[0].resource());
+    if trust == Trust::Own {
+        let public = certificate::public(&store)?;
+        println!("Certificate (SHA-256): {}", public.fingerprint);
+    }
     println!(
-        "Add this address to an agent. Its page shows a number: run `ohand approve <number>`."
+        "To let an agent in, run `ohand invite` and give it the text. An agent that has the \
+         address and shows a number instead: run `ohand approve <number>`."
     );
+    match &door {
+        _ if !shortcut::is_on(&store) => {}
+        Ok(door) => println!("The shortcut on the iPhone uses {}", door.address()),
+        Err(why) => eprintln!("warning: {}", shortcut::closed(why)),
+    }
     // Agents do not need it, so they do not have to wait for it.
     let _view = match view::open(store.clone(), desk.clone(), options.screen).await {
         Ok(view) => {
@@ -179,10 +242,16 @@ pub async fn run<C: Connect>(
         }
     }
     let app = app(sites, desk.clone(), store.clone(), feed, runs);
-    let mut server = std::pin::pin!(connections::serve(listener, tls, app, stop.clone()));
+    let owner = async {
+        if let Ok(door) = door {
+            door.serve(store.clone(), stop.clone()).await;
+        }
+    };
+    let server = connections::serve(listener, tls, app, stop.clone());
+    let mut server = std::pin::pin!(async { tokio::join!(server, owner) });
     let mut has_ended = false;
     let result = tokio::select! {
-        () = &mut server => {
+        _ = &mut server => {
             has_ended = true;
             Ok(())
         }
@@ -229,10 +298,10 @@ pub fn approval_warnings(asking: &state::Asking) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Every address and name of this server. A certificate is for names only.
-fn sites(address: SocketAddr, names: &[String], tls: bool) -> Result<Vec<Site>> {
+/// Every address and name of this server. A public certificate is for names only.
+fn sites(address: SocketAddr, names: &[String], trust: Trust) -> Result<Vec<Site>> {
     let mut hosts = Vec::new();
-    if !tls {
+    if trust != Trust::Public {
         hosts.push(address.to_string());
     }
     for name in names {
@@ -246,9 +315,13 @@ fn sites(address: SocketAddr, names: &[String], tls: bool) -> Result<Vec<Site>> 
         hosts.push(format!("{name}:{}", address.port()));
     }
     if hosts.is_empty() {
-        return Err(Error::Invalid("HTTPS needs --allow-host".into()));
+        return Err(Error::Invalid("--tls-cert needs --allow-host".into()));
     }
-    let scheme = if tls { "https" } else { "http" };
+    let scheme = if trust == Trust::Nothing {
+        "http"
+    } else {
+        "https"
+    };
     Ok(hosts
         .into_iter()
         .map(|host| Site(format!("{scheme}://{host}")))
@@ -268,18 +341,23 @@ fn app(sites: Vec<Site>, desk: Desk, store: Store, feed: Feed, runs: PathBuf) ->
         .with_allowed_hosts(hosts)
         .with_allowed_origins(origins.clone())
         .enforce_origin_validation();
-    let tools = Tools::new(desk, store.clone(), feed, runs);
+    let tools = Tools::new(desk, store.clone(), feed.clone(), runs);
     let mcp = StreamableHttpService::new(
         move || Ok(tools.clone()),
         Arc::new(NeverSessionManager::default()),
         config,
     );
-    Router::new()
+    let app = Router::new()
         .route_service(PATH, mcp)
         .route_layer(from_fn_with_state(store.clone(), check_token))
-        .merge(login::routes(store.clone()))
-        .merge(shortcut::routes(store))
-        .layer(axum::extract::DefaultBodyLimit::max(MAX_LOGIN_BODY))
+        .merge(login::routes(store.clone(), feed))
+        .merge(shortcut::routes(store));
+    only_at(sites, app)
+}
+
+/// Answers only to these addresses.
+fn only_at(sites: Vec<Site>, app: Router) -> Router {
+    app.layer(axum::extract::DefaultBodyLimit::max(MAX_LOGIN_BODY))
         .layer(from_fn_with_state(Arc::<[Site]>::from(sites), check_site))
 }
 

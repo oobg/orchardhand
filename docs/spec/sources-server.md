@@ -43,6 +43,7 @@ Written without looking at similar tools or their documentation. Checked on 2026
 | OAuth 2.1 | [draft-ietf-oauth-v2-1](https://datatracker.ietf.org/doc/draft-ietf-oauth-v2-1/), [RFC 7636](https://www.rfc-editor.org/rfc/rfc7636) (PKCE), [RFC 8252](https://www.rfc-editor.org/rfc/rfc8252) (loopback) | codes, tokens, redirects |
 | Clients | [draft-ietf-oauth-client-id-metadata-document](https://datatracker.ietf.org/doc/draft-ietf-oauth-client-id-metadata-document/), [RFC 7591](https://www.rfc-editor.org/rfc/rfc7591) | both ways to register |
 | Discovery and audience | [RFC 8414](https://www.rfc-editor.org/rfc/rfc8414), [RFC 9728](https://www.rfc-editor.org/rfc/rfc9728), [RFC 8707](https://www.rfc-editor.org/rfc/rfc8707), [RFC 9207](https://www.rfc-editor.org/rfc/rfc9207) | metadata, `resource`, `iss` |
+| Invitations | [OpenID for Verifiable Credential Issuance 1.0](https://openid.net/specs/openid-4-verifiable-credential-issuance-1_0.html), sections 4.1.1 and 6.1 | only the name of the grant and its parameter |
 | Private addresses | IANA special-purpose registries for [IPv4](https://www.iana.org/assignments/iana-ipv4-special-registry) and [IPv6](https://www.iana.org/assignments/iana-ipv6-special-registry) | fetching metadata documents |
 | Windows permissions | [icacls](https://learn.microsoft.com/windows-server/administration/windows-commands/icacls) | `private.rs` |
 | A real client | [Claude Code's metadata document](https://claude.ai/oauth/claude-code-client-metadata) | `localhost` without a port |
@@ -53,7 +54,7 @@ Libraries:
 - [oxide-auth 0.6.1](https://github.com/HeroicKatora/oxide-auth) was reviewed and not used. It has no resource
   indicators, refresh token reuse detection or client registration, so most of the login would still be our own code.
 - rmcp's `auth` feature is for clients only.
-- sha2, subtle and getrandom do the hashing, constant-time comparison and randomness. rustls does HTTPS.
+- sha2, subtle and getrandom do the hashing, constant-time comparison and randomness. rustls does HTTPS, and rcgen makes the certificates.
 - The official [TypeScript SDK](https://github.com/modelcontextprotocol/typescript-sdk) 1.32.3 was used as a test client.
 
 ## Connection to the control module
