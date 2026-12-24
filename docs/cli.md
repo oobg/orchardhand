@@ -96,6 +96,7 @@ screen was moving anyway, nobody can tell, and it only says `sent`. None of this
 - `ohand events` in a second terminal shows every tap as it happens. With `--json` it prints one object per line. Skip
   objects whose `type` you do not know. For `run`, each tap ends at `sent`, and `input.batch` tells whether the screen
   changed.
+- `ohand wait control.returned` waits until the owner gives control back. See [Events](reference/events.md).
 - `--timing` also lists every call to the iPhone, such as `app in front`, `get ready` and `touch`, and when it began.
   With `--json` they are in `calls`. They hold no app names, no text and no positions.
 
@@ -122,6 +123,31 @@ swipe up
 - For now, `type` has to be the first step, because the screen cannot be read as text yet.
 - Put anything that is hard to undo, such as sending or paying, in a command of its own.
 
+### Routines that run by the clock
+
+A name keeps the same routine from running twice at a time:
+
+```sh
+ohand run steps.txt --name morning --once-per 12h
+```
+
+- It does not start while a run with this name waits or runs. The result is `not_sent` with `already_running`.
+- `--once-per 12h` also skips it when it was sent in the last 12 hours (`already_done`). The time can be in `s`, `m`, `h`
+  or `d`, and counts from the end of the last run.
+- A run that ended in `unknown` or `partial` counts too (`run_unclear`), because it may have done something. The same is
+  true for one whose process was killed. Look at the iPhone first.
+- `ohand runs` lists the runs that wait or run, the last 5 for each name, and who ran them.
+- An agent can also give a name to [`iphone_batch`](serve.md#several-steps-at-once). Its names are its own: the same name
+  of yours or of another agent is another routine.
+- You and each agent have up to 50 names. The oldest one makes room for a new one, but never while the time of its
+  `--once-per` has not passed. If all 50 are kept like this, a new name is refused with `too_many_names`. The runs of an
+  agent are forgotten after 30 days. An agent that is approved again starts with no names.
+- If the clock of the computer was set back, `--once-per` can refuse with `clock_changed`. Run it once without
+  `--once-per`, and the times fit again.
+
+Only the names, the times, the results and the name of the agent are saved, not the steps. The names count for this computer, whichever iPhone
+it uses. This was only tried with a pretend iPhone.
+
 ## Short names
 
 `ohand alias add notes com.apple.mobilenotes` gives an app a name for `open`, also in `run`. Apple's calculator, clock,
@@ -134,6 +160,8 @@ the file is.
 
 `ohand alias add down "swipe up" --command` makes `ohand down`. It can only stand for a command of `ohand`, never for a
 shell command or another alias. An alias stands for up to 200 characters.
+
+Agents see and use the names for apps too: [Short names and presets](serve.md#short-names-and-presets).
 
 ## Presets
 

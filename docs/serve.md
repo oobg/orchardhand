@@ -63,12 +63,14 @@ not supported.
 | Tool | What it does |
 | --- | --- |
 | `iphone_status` | says whether the iPhone can be controlled |
+| `iphone_names` | lists [short names](#short-names-and-presets) for apps, and presets |
 | `iphone_screenshot` | takes a picture and gives it a number, the capture |
 | `iphone_tap` | taps, double-taps or presses for one second |
 | `iphone_scroll` | scrolls up or down by about a third of the screen |
-| `iphone_open_app` | opens an app by its bundle ID or exact name |
+| `iphone_open_app` | opens an app by its bundle ID, exact name or short name |
 | `iphone_enter_text` | types Korean, English, digits and symbols with a keyboard |
 | `iphone_batch` | does [several steps](#several-steps-at-once) in one request |
+| `iphone_wait_event` | [waits until something happens](reference/events.md#wait-and-hooks), at most 45 seconds, also while you have control |
 
 Tap, scroll and text name the capture the agent decided on. It must be the agent's newest one, less than 60 seconds old,
 and the same app must still be in front. Each capture is good for one input. Any input, also from another agent, and
@@ -128,6 +130,20 @@ says what was tapped, typed or shown.
 A part that took no time is left out. When two things happen at once, only one of them counts. Most of the time usually
 goes into `front`: on a slow connection the iPhone needs a second for each answer.
 
+## Short names and presets
+
+The [short names](cli.md#short-names) from `ohand alias` also work for agents, wherever a tool asks for an app.
+`iphone_names` lists them, with the [presets](cli.md#presets). It does not ask the iPhone, and works from the next request
+on after you change a name.
+
+- Agents cannot run a preset yet. You run it with `ohand do` while the server is off.
+- It leaves out what you [protect](access.md#protected-apps), and names for commands, because those can hold text that
+  you type.
+- It also leaves out a name that stands for the name of an app instead of a bundle ID, because nobody can tell then
+  whether you protect that app. Such a name still works.
+
+This was only tried with a pretend iPhone.
+
 ## Several steps at once
 
 `iphone_batch` takes 1 to 20 steps and at most 45 seconds. Use it for keypads and other screens the agent knows.
@@ -150,6 +166,9 @@ goes into `front`: on a slow connection the iPhone needs a second for each answe
 | `wait_for_app` | goes on as soon as this app is in front, and stops if it is not in time |
 | `pause` | waits up to 10 seconds, for example until an app has drawn itself |
 | `picture` | takes a picture to look at afterwards, at most 3 |
+
+A batch can also have a `name`, such as `"morning"`. Then nothing is sent while another batch of this agent with the same
+name waits or runs. [`ohand runs`](cli.md#routines-that-run-by-the-clock) lists these runs.
 
 The answer has a picture of the end, unless `show` is false. Only that one counts as a look for the next input.
 
