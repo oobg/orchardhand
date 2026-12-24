@@ -2,15 +2,26 @@
 //! or run by the system from now on.
 
 use std::{
-    future::Future, io, path::Path, process::Stdio, sync::atomic::Ordering::Relaxed, time::Duration,
+    future::Future,
+    io,
+    path::{Path, PathBuf},
+    process::Stdio,
+    sync::atomic::Ordering::Relaxed,
+    time::Duration,
 };
 
 use tokio::{io::AsyncWriteExt, process::Command, time::sleep};
 
-use super::{DEFAULT_PORT, Options, Security, invite::serving, run_until, state::Store};
+pub use super::invite::another_iphone;
+use super::{
+    DEFAULT_PORT, Options, Security, handover,
+    invite::{look, serving},
+    run_until,
+    state::Store,
+};
 use crate::{
     cli::{keeper, saved::Address},
-    control::iphone::Tailscale,
+    control::{Connect, Fault, Say, Services, iphone::Tailscale},
     ending::asked_to_end,
     identity::Pairing,
     phone::{Error, Result},
@@ -82,24 +93,19 @@ pub async fn is_ready(store: &Store) -> Result<()> {
             sleep(POLL).await;
         }
     };
-    let late = |_| match running(store) {
-        Ok(Running::ForAnother) => Err(another_iphone()),
-        _ => Err(Error::Invalid(
-            "the server did not start. Run `ohand serve` to see why".into(),
-        )),
+    let late = |_| {
+        Err(match look(store) {
+            Ok(_) => another_iphone(),
+            // It is still starting, or another version.
+            Err(why) if handover::is_served(store) => Error::Invalid(why.into()),
+            Err(_) => {
+                Error::Invalid("the server did not start. Run `ohand serve` to see why".into())
+            }
+        })
     };
     tokio::time::timeout(STARTING, ready)
         .await
         .unwrap_or_else(late)
-}
-
-pub fn another_iphone() -> Error {
-    Error::Invalid(
-        "`ohand serve` runs for another iPhone than the saved one. Stop it and try again. If it \
-         starts at login with its own --host or --fake, those arguments were kept. Install the \
-         autostart again with the ones you want"
-            .into(),
-    )
 }
 
 /// The system runs the server from now on and after every login.
@@ -129,11 +135,51 @@ async fn with_iphone_until(
     };
     // The commands and the server would both send inputs to the iPhone.
     let _claim = keeper::take_over(options.store.dir()).await?;
-    let phone = move || {
+    let file = iphone.pairing_file.clone();
+    let phone = move |key| {
         say!("Connecting to the iPhone now. If its developer image is missing, it is restored.");
-        tailscale(iphone)
+        let phone = tailscale(iphone);
+        Same { phone, file, key }
     };
     run_until(options, phone, end).await
+}
+
+/// Never connects to another iPhone than the server started with, because the agents
+/// were let in for that one.
+struct Same<C> {
+    phone: C,
+    file: PathBuf,
+    key: String,
+}
+
+impl<C: Connect> Same<C> {
+    fn check(&self) -> std::result::Result<(), Fault> {
+        let now = Pairing::read(&self.file).map_err(|e| Fault::Failed(e.to_string()))?;
+        if now.iphone() == self.key {
+            return Ok(());
+        }
+        Err(Fault::Failed(
+            "the pairing file is for another iPhone than when `ohand serve` started. Stop it and \
+             start it again"
+                .into(),
+        ))
+    }
+}
+
+impl<C: Connect> Connect for Same<C> {
+    type Device = C::Device;
+
+    async fn connect(&mut self, say: Say<'_>) -> std::result::Result<C::Device, Fault> {
+        self.check()?;
+        let device = self.phone.connect(say).await?;
+        // The file may have changed meanwhile.
+        self.check()?;
+        Ok(device)
+    }
+
+    fn services(&self) -> Option<Services> {
+        self.phone.services()
+    }
 }
 
 pub(super) fn tailscale(iphone: Address) -> Tailscale {
@@ -252,6 +298,33 @@ mod tests {
 
     use super::*;
     use crate::serve::state::temporary;
+
+    #[tokio::test]
+    async fn another_pairing_needs_another_server() {
+        let store = temporary();
+        let file = store.dir().join("iphone.plist");
+        let save = |pairing: &Pairing| std::fs::write(&file, pairing.to_bytes()).unwrap();
+        let paired = crate::identity::tests::pairing();
+        save(&paired);
+        let phone = crate::fake::Fake::default();
+        let mut same = Same {
+            phone: phone.clone(),
+            file: file.clone(),
+            key: paired.iphone(),
+        };
+        assert!(same.connect(&|_| {}).await.is_ok());
+        assert_eq!(phone.connections(), 1);
+
+        save(&crate::identity::tests::another_pairing());
+        let Err(Fault::Failed(why)) = same.connect(&|_| {}).await else {
+            panic!("it connected");
+        };
+        assert!(why.contains("start it again"), "{why}");
+        assert_eq!(phone.connections(), 1);
+        // The same iPhone, paired again.
+        save(&crate::identity::tests::pairing());
+        assert!(same.connect(&|_| {}).await.is_ok());
+    }
 
     #[tokio::test]
     async fn a_script_that_ends_early_is_not_an_error_of_its_own() {

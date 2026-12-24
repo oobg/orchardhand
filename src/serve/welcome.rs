@@ -32,7 +32,7 @@ use tokio::time::{Instant, sleep};
 
 use super::{
     handover::{self, Inviting, LetGo, Take},
-    invite::{self, serving},
+    invite::{self, look},
     login::Site,
     only,
     state::{Keys, Rights, Step, Store, Welcome},
@@ -293,7 +293,8 @@ async fn make(State(store): State<Store>, Extension(_): Extension<Site>, code: S
 
 /// The text of the one invitation. `None` when there was one before, or it is over.
 fn write(store: &Store, rights: Rights) -> Result<Option<String>> {
-    let (message, code) = invite::write(store, rights)?;
+    let serving = look(store).map_err(|why| Error::Invalid(why.into()))?;
+    let (message, code) = invite::write(store, &serving, rights)?;
     if !store.update(|s| s.invite_welcomed(store.now(), code))? {
         return Ok(None);
     }
@@ -385,10 +386,15 @@ pub async fn let_in_until_stopped(store: &Store, invite: Invite) -> Result<bool>
 struct Going<'a> {
     store: &'a Store,
     inviting: Inviting,
+    /// The owner keeps control when this ends.
+    keeps: bool,
 }
 
 impl Drop for Going<'_> {
     fn drop(&mut self) {
+        if self.keeps {
+            return;
+        }
         let take = self.inviting.take.count;
         if self.store.update(|s| s.end_welcome_of(take)).is_err() {
             complain!("warning: agents may still be kept out. `ohand give` lets them in again");
@@ -401,23 +407,24 @@ pub(super) async fn let_in_with(
     invite: Invite,
     owner: &impl Owner,
 ) -> Result<Option<String>> {
-    let serving = serving(store).ok_or_else(|| {
-        Error::Invalid("`ohand serve` is not running. Start it first, then invite".into())
-    })?;
+    let serving = look(store).map_err(|why| Error::Invalid(why.into()))?;
     let has_others = !store.read()?.connections.is_empty();
-    let going = Going {
+    let (iphone, name) = (&serving.iphone, invite.name.clone());
+    let mut going = Going {
         store,
-        inviting: handover::take_to_invite(store, invite.name.clone(), invite.rights)?,
+        inviting: handover::take_to_invite(store, iphone, name, invite.rights)?,
+        keeps: false,
     };
-    let Inviting { take, keys, .. } = &going.inviting;
-    if !stopped(store, take).await {
-        store.update(|s| s.keep_from_welcome(take.count))?;
+    if !stopped(store, &going.inviting.take).await {
+        going.keeps = true;
+        handover::keep(store, &going.inviting)?;
         return Err(Error::Invalid(
             "nobody was invited, because the agent that used the iPhone did not surely stop. You \
              have control now. Look at the iPhone, then run `ohand give` and try again"
                 .into(),
         ));
     }
+    let Inviting { take, keys, .. } = &going.inviting;
     owner.say(&may(invite.rights).into());
     if has_others {
         owner.say(&Line::OthersWait.into());
@@ -687,7 +694,7 @@ impl Owner for Real<'_> {
 
     async fn open(&self, url: &str) -> Opened {
         let failed = |why: &str| NotOpen::Because(why.into());
-        let serving = serving(self.store).ok_or_else(|| failed("`ohand serve` ended"))?;
+        let serving = look(self.store).map_err(failed)?;
         if serving.iphone == super::PRETEND {
             return Err(failed(&format!(
                 "this is a pretend iPhone. Open {url} in a browser on this computer"

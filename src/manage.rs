@@ -242,16 +242,17 @@ pub async fn run(command: Manage) -> Result<()> {
                 let key = shortcut::turn_on(&store)?;
                 handover::owner_did(&store, "shortcut", "on");
                 println!("{key}");
-                let place = match invite::serving(&store).map(|serving| serving.shortcut) {
-                    Some(Ok(address)) => format!("The shortcut sends a POST to {address}"),
-                    Some(Err(why)) => format!(
+                let place = match invite::look(&store).map(|serving| serving.shortcut) {
+                    Ok(Ok(address)) => format!("The shortcut sends a POST to {address}"),
+                    Ok(Err(why)) => format!(
                         "But {}. Solve that and start `ohand serve` again, which then prints the \
                          address. The shortcut sends a POST to it",
                         shortcut::closed(&why)
                     ),
-                    None => "`ohand serve` is not running. It prints the address that ends in \
-                             /take when it starts. The shortcut sends a POST to it"
-                        .into(),
+                    Err(why) => format!(
+                        "{why}. It prints the address that ends in /take when it starts. The \
+                         shortcut sends a POST to it"
+                    ),
                 };
                 eprintln!(
                     "\nThis key can only take control. It is shown once, and any key from before \
@@ -436,8 +437,8 @@ fn certificate(store: &Store, command: Option<Certificate>) -> Result<()> {
         println!("Give it to the agent yourself. It must not fetch it from the server.");
         return Ok(());
     }
-    match invite::serving(store) {
-        Some(serving) => {
+    match invite::look(store) {
+        Ok(serving) => {
             for address in serving.addresses {
                 println!("Address:      {address}");
             }
@@ -447,7 +448,7 @@ fn certificate(store: &Store, command: Option<Certificate>) -> Result<()> {
                 Trust::Nothing => println!("The server uses plain HTTP and no certificate."),
             }
         }
-        None => println!("`ohand serve` is not running."),
+        Err(why) => println!("{why}."),
     }
     println!("SHA-256:      {}", public.fingerprint);
     println!("Valid until:  {}", date(public.until));

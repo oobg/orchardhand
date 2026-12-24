@@ -418,6 +418,14 @@ pub(crate) mod tests {
         }
     }
 
+    /// Of another iPhone.
+    pub(crate) fn another_pairing() -> Pairing {
+        Pairing {
+            iphone: key(2).verifying_key(),
+            ..pairing()
+        }
+    }
+
     /// What the other side does wrong.
     #[derive(Debug, Clone, Copy, PartialEq)]
     pub(crate) enum Trick {
