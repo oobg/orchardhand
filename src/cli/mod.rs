@@ -14,6 +14,7 @@ pub mod rules;
 pub mod saved;
 mod script;
 pub mod session;
+pub(crate) mod switcher;
 pub mod wire;
 
 use std::{

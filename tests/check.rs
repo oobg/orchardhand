@@ -267,7 +267,7 @@ fn never_shows_a_password_inside_another_name() {
     for kind in ["password_field", "text_field"] {
         let mut field = element("e1", kind, json!("hunt\u{2060}er2 "), 50.0, 50.0);
         field["value_status"] = json!("withheld");
-        let mut elements = vec![field, element("e2", "button", json!("hunt"), 20.0, 20.0)];
+        let mut elements = vec![field, element("e2", "button", json!("hun"), 20.0, 20.0)];
         elements.extend(
             (3..)
                 .zip(names)
@@ -280,8 +280,71 @@ fn never_shows_a_password_inside_another_name() {
             .flat_map(|f| &f.elements)
             .filter_map(|e| e.name.as_deref())
             .collect();
-        assert_eq!(shown, ["hunt"]);
+        assert_eq!(shown, ["hun"]);
     }
+}
+
+/// The names of the findings that are shown, with one field that may hold a
+/// password.
+fn shown(field: &str, names: &[&str]) -> Vec<String> {
+    let mut elements = vec![element("e1", "password_field", json!(field), 50.0, 50.0)];
+    elements.extend(
+        (2..)
+            .zip(names)
+            .map(|(i, name)| element(&format!("e{i}"), "button", json!(name), 20.0, 20.0)),
+    );
+    let report = run(&tree(elements));
+    let elements = report.findings.iter().flat_map(|f| &f.elements);
+    elements.filter_map(|e| e.name.clone()).collect()
+}
+
+#[test]
+fn never_shows_a_part_of_a_password_field() {
+    let names = ["hunter2", "Word, HUNT", "ter", "hunter3", "hunter2 again"];
+    assert_eq!(
+        shown("Password, hunter2", &names),
+        ["ter", "hunter3", "hunter2 again"]
+    );
+}
+
+#[test]
+fn finds_a_password_that_is_written_another_way() {
+    for (field, other) in [
+        // One character, or a letter and its accent.
+        ("caf\u{e9}s", "cafe\u{301}s"),
+        // Whole syllables, or their parts.
+        (
+            "비밀번호",
+            "\u{1107}\u{1175}\u{1106}\u{1175}\u{11af}\u{1107}\u{1165}\u{11ab}\u{1112}\u{1169}",
+        ),
+        ("hunter2", "ｈｕｎｔｅｒ２"),
+        ("my dog 7", "my\u{a0}\n  dog\u{3000}7"),
+        ("hunter2", "hun\u{2028}ter2"),
+        ("hunter2", "h u n\tt e r 2"),
+        ("caf\u{e9}s", "cafe \u{301}s"),
+        ("straße", "STRASSE"),
+        ("STRA\u{1e9e}E", "strasse"),
+    ] {
+        assert_eq!(shown(field, &[other]), [""; 0], "{field} {other}");
+        assert_eq!(shown(other, &[field]), [""; 0], "{other} {field}");
+    }
+}
+
+/// Used to take more than 7 minutes.
+#[test]
+fn a_huge_name_does_not_take_long() {
+    let huge = "hunter2 ".repeat(10 * 1024 * 1024 / 8);
+    let start = std::time::Instant::now();
+    assert_eq!(shown("hunter2", &[&huge, "Pay"]), ["Pay"]);
+    // It cannot be compared, so nothing is known to be safe.
+    assert_eq!(shown(&huge, &["Pay"]), [""; 0]);
+    // One of these turns into 18 characters.
+    let grows = "\u{fdfa}".repeat(1000);
+    assert_eq!(shown("hunter2", &[&grows, "Pay"]), ["Pay"]);
+    assert_eq!(shown(&grows, &["Pay"]), [""; 0]);
+    let took = start.elapsed();
+    println!("{took:?}");
+    assert!(took.as_secs() < 60, "{took:?}");
 }
 
 #[test]
