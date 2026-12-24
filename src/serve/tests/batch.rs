@@ -179,9 +179,10 @@ async fn does_not_go_back_to_a_protected_app() {
     assert_eq!(server.phone.actions(), before);
 }
 
-/// Sends slow steps and does something as soon as the first has begun.
+/// Does something while the second step runs. That one never ends by itself, so
+/// this does not depend on how fast the computer is.
 async fn while_running(change: impl FnOnce(&Store)) -> (Server, Value) {
-    let server = start(Fake::with(Trouble::Slow)).await;
+    let server = start(Fake::with(Trouble::LaterSilence)).await;
     let steps = json!([
         open_step(OTHER),
         open_step(APP),
@@ -189,12 +190,15 @@ async fn while_running(change: impl FnOnce(&Store)) -> (Server, Value) {
         act("home")
     ]);
     let batch = server.call("iphone_batch", json!({ "steps": steps }));
+    let began = std::time::Instant::now();
     let (answer, ()) = tokio::join!(result(batch), async {
         while server.phone.actions().len() < 2 {
             sleep(Duration::from_millis(5)).await;
         }
         change(&server.store);
     });
+    // Otherwise the step only ended because the iPhone did not answer.
+    assert!(began.elapsed() < quick().open);
     let before = server.phone.actions();
     sleep(2 * SLOW).await;
     assert_eq!(server.phone.actions(), before, "nothing comes later");

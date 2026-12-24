@@ -451,22 +451,28 @@ fn is_telling(name: &str) -> bool {
     name.chars().nth(FOUND_INSIDE - 1).is_some()
 }
 
-/// A name without what a reader would not notice: upper case, characters that
-/// cannot be seen, how many spaces there are, and different ways to write the
-/// same character. `None` if it is too long.
+/// A name without what a reader may not notice: upper case, spaces, characters
+/// that cannot be seen, and different ways to write the same character. `None` if
+/// it is too long, before or after.
 fn comparable(name: &str) -> Option<String> {
-    if name.chars().nth(LONGEST_COMPARED).is_some() {
+    let too_long = |text: &str| text.chars().nth(LONGEST_COMPARED).is_some();
+    if too_long(name) {
         return None;
     }
+    let is_seen = |c: &char| !c.is_whitespace() && !is_hidden(*c);
     let same: String = name
         .chars()
-        .filter(|c| c.is_whitespace() || !is_hidden(*c))
+        .filter(is_seen)
         .nfkc()
+        // Some characters turn into several with spaces between them.
+        .filter(is_seen)
         .flat_map(char::to_lowercase)
+        // One character can become 18.
+        .take(LONGEST_COMPARED + 1)
         .collect();
-    let words: Vec<_> = same.split_whitespace().collect();
     // The upper case of this letter is two letters.
-    Some(words.join(" ").replace('ß', "ss"))
+    let same = same.replace('ß', "ss");
+    (!too_long(&same)).then_some(same)
 }
 
 impl Finding {

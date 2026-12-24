@@ -2191,21 +2191,21 @@ async fn the_app_switcher_that_a_command_left_open_is_not_shown() {
         let desk = serve_from(&phone, &store);
         refused(&desk.submit(me(), Order::Screenshot).await);
 
-        let answer = desk
-            .submit(
-                me(),
-                batch(vec![
-                    leave,
-                    Move::Picture,
-                    Move::Pause(Duration::from_millis(1)),
-                ]),
-            )
-            .await;
+        // The app switcher could still show for a moment.
+        refused(
+            &desk
+                .submit(me(), batch(vec![leave.clone(), Move::Picture]))
+                .await,
+        );
+        let began = std::time::Instant::now();
+        let pause = Move::Pause(Duration::from_millis(1));
+        let answer = desk.submit(me(), batch(vec![leave, pause])).await;
         let Answer::Batch(done) = answer else {
             panic!("{answer:?}")
         };
-        assert_eq!((done.done, done.pictures.len()), (3, 1), "{done:?}");
-        assert!(done.view.is_some());
+        assert_eq!(done.done, 2, "{done:?}");
+        assert!(done.view.is_some(), "{done:?}");
+        assert!(began.elapsed() >= Duration::from_millis(1500));
         assert!(is_view(&desk.submit(me(), Order::Screenshot).await));
         desk.close().await;
         let desk = serve_from(&phone, &store);
@@ -2232,20 +2232,15 @@ async fn the_app_switcher_that_a_command_left_open_is_not_shown() {
     assert_eq!((home.outcome, home.done), (Outcome::Sent, 1), "{home:?}");
     assert!(home.view.is_none());
     refused(&desk.submit(me(), Order::Screenshot).await);
-    let open_first = vec![
-        Move::Home,
-        Move::Open("com.example.other".into()),
-        Move::Picture,
-    ];
+    let open_first = vec![Move::Home, Move::Open("com.example.other".into())];
     let Answer::Batch(opened) = desk.submit(me(), batch(open_first)).await else {
         panic!()
     };
-    // A picture at the end is the one of the whole batch.
-    assert_eq!((opened.done, opened.view.is_some()), (3, true));
+    assert_eq!((opened.done, opened.view.is_some()), (2, true));
     assert!(is_view(&desk.submit(me(), Order::Screenshot).await));
     desk.close().await;
 
-    // Opening one app brings a picture, and so does going home by hand.
+    // Opening the same app brings a picture, but only later.
     let (phone, store) = (Fake::default(), temporary());
     let (id, _) = connect(&store, Rights::ALL, "test");
     let me = || Caller {
@@ -2253,16 +2248,54 @@ async fn the_app_switcher_that_a_command_left_open_is_not_shown() {
         app: "Test".into(),
     };
     let desk = after_recents(&phone, &store).await;
-    match desk.submit(me(), open("com.example.other")).await {
+    let began = std::time::Instant::now();
+    match desk.submit(me(), open("com.example.before")).await {
         Answer::Acted(acted) => assert!(acted.view.is_some(), "{acted:?}"),
         other => panic!("{other:?}"),
     }
+    assert!(began.elapsed() >= Duration::from_millis(1500));
     desk.close().await;
+
+    // The owner had control in between, so an agent has to look first, but it cannot.
     let desk = after_recents(&phone, &store).await;
+    store.update(|s| s.take()).unwrap();
+    store.update(|s| s.give()).unwrap();
     refused(&desk.submit(me(), Order::Screenshot).await);
-    phone.show(Front::Home);
-    let home = desk.submit(me(), Order::Screenshot).await;
-    assert!(is_view(&home), "{home:?}");
+    // Nothing shows that the app switcher is gone.
+    phone.trouble(Trouble::Frozen);
+    match desk.submit(me(), open("com.example.before")).await {
+        Answer::Acted(acted) => {
+            assert_eq!(acted.outcome, Outcome::Sent, "{acted:?}");
+            assert!(acted.view.is_none());
+        }
+        other => panic!("{other:?}"),
+    }
+    refused(&desk.submit(me(), Order::Screenshot).await);
+    phone.trouble(Trouble::None);
+
+    // One agent that may not look opens an app, and another one looks at once.
+    let (blind, _) = connect(
+        &store,
+        Rights {
+            read: false,
+            ..Rights::ALL
+        },
+        "blind",
+    );
+    let blind = Caller {
+        connection: blind,
+        app: "Blind".into(),
+    };
+    let began = std::time::Instant::now();
+    let opening = desk.submit(blind, open("com.example.before"));
+    let looking = async {
+        sleep(Duration::from_millis(50)).await;
+        desk.submit(me(), Order::Screenshot).await
+    };
+    let (opened, seen) = tokio::join!(opening, looking);
+    assert!(matches!(opened, Answer::Acted(acted) if acted.view.is_none()));
+    assert!(is_view(&seen), "{seen:?}");
+    assert!(began.elapsed() >= Duration::from_millis(1500));
     desk.close().await;
 
     // Without protected apps there is nothing to hide.

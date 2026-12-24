@@ -319,6 +319,9 @@ fn finds_a_password_that_is_written_another_way() {
         ),
         ("hunter2", "ｈｕｎｔｅｒ２"),
         ("my dog 7", "my\u{a0}\n  dog\u{3000}7"),
+        ("hunter2", "hun\u{2028}ter2"),
+        ("hunter2", "h u n\tt e r 2"),
+        ("caf\u{e9}s", "cafe \u{301}s"),
         ("straße", "STRASSE"),
         ("STRA\u{1e9e}E", "strasse"),
     ] {
@@ -335,6 +338,10 @@ fn a_huge_name_does_not_take_long() {
     assert_eq!(shown("hunter2", &[&huge, "Pay"]), ["Pay"]);
     // It cannot be compared, so nothing is known to be safe.
     assert_eq!(shown(&huge, &["Pay"]), [""; 0]);
+    // One of these turns into 18 characters.
+    let grows = "\u{fdfa}".repeat(1000);
+    assert_eq!(shown("hunter2", &[&grows, "Pay"]), ["Pay"]);
+    assert_eq!(shown(&grows, &["Pay"]), [""; 0]);
     let took = start.elapsed();
     println!("{took:?}");
     assert!(took.as_secs() < 60, "{took:?}");
