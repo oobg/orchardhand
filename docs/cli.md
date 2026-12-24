@@ -286,7 +286,55 @@ Agents see and use the names for apps too: [Short names and presets](serve.md#sh
 
 ## Presets
 
-A preset is a few presses in one app under a name, with blanks to fill. There is one, `calc` for Apple's calculator:
+A preset is a few presses in one app under a name, with blanks to fill.
+
+### Your own presets
+
+Write one step per line into a file. A step names a button by its type and name from [`ohand screen`](#read-the-screen),
+never by a place:
+
+```text
+see --type heading --name Chats
+tap --type button --name "Family"
+tap --type text_field --name Message
+type {text} --name Message --keyboard english
+tap --type button --name Send
+```
+
+```sh
+ohand preset save family steps.txt --app com.example.chat   # shows the steps and asks you
+ohand do family "I am on my way"
+```
+
+- **Before each step, `ohand` reads the screen.** The app has to be in front, and exactly one thing may have the type and
+  the name. `see` adds what else has to be there, also at the end. `ohand` waits up to 8 seconds for it. If it does not
+  fit, nothing more is pressed. The reason is `screen_differs`, and the answer says at which step and what is there.
+- The tap then only goes to the screen that was read, like `ohand tap --name` with `--screen`. What that cannot notice, a
+  preset cannot notice either.
+- **Text is never saved.** A step has a blank like `{text}`, and `ohand do` gets the text. The field has to have the
+  keyboard, so tap it first. Names that sound like a password are refused. The result cannot say what the field holds.
+- **Buttons that send, pay, delete or log in ask you each time**, in the terminal, right before the tap. So do names like `OK`,
+  `Yes` and `Confirm`, and names in another script than English and Korean.
+- **Names like `Next`, `Done`, `Change` and `Follow` ask when the screen or a `see` right before them says something risky:**
+  a word about money, sending, deleting, or ending or changing an account, a price, or letters of another language. Words
+  that many apps always show, like `Comments`, only count there in a question. These words count in English and Korean.
+- **`ohand` does not know every such name**, and none in other languages: `Enviar` looks harmless to it. So saving lists
+  the buttons that are tapped without asking you. Give the numbers of those that should ask each time, or write `--ask`
+  after `tap` in the file.
+- A name like `OK` or `Next` needs a `see` before it, with the question that it answers.
+- Without a person at a terminal, a preset that has to ask does nothing and says `needs_person`. If only the screen shows
+  that it has to ask, it stops there, and the steps before are done.
+- Only you make, replace and remove presets, and an agent uses those that are there. **This is a rule and no lock:** a
+  program that runs as your user can change the files, or act as a terminal.
+- When some steps are done already, the result is `partial`, with their number in `done`.
+- The steps are in the folder `presets` in the folder of `ohand`. They work on every iPhone that shows the same names, so
+  not in another language. They do not run in `ohand shell`.
+
+**Only tried with a pretend iPhone.** Whether real apps name their buttons well enough is not known yet.
+
+### The calculator
+
+`calc` is built in and presses places instead:
 
 ```sh
 ohand preset measure calc --image marked.png   # once per iPhone: opens the app and presses nothing
@@ -300,9 +348,6 @@ ohand do calc "12+3" --image result.png
 - `--accept` takes the number that `measure` printed with the picture. If something measured again after you looked, the
   old number is refused.
 - **The text size, the iOS version and the app version cannot be read yet.** Every result says so.
-- **You cannot make your own presets yet.** The comparison tells the large digits of the calculator apart, but not small
-  words: it took "Save" and "Delete", or "Pay $10" and "Pay $90", for the same button. Presets of your own need the
-  names of the buttons, which `ohand` cannot read yet ([#104](https://github.com/oobg/orchardhand/issues/104)).
 - The owner's rules count as for any input. Values are not saved or logged, but your shell may keep them in its history.
 
 ## History
