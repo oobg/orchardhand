@@ -243,7 +243,7 @@ impl<C: Connect> Worker<C> {
             sent: 0,
             proven: 0,
             went: VecDeque::new(),
-            questions: Vec::new(),
+            question: None,
             next_question: known + self.limits.recheck,
             cleared: None,
         };
@@ -255,11 +255,11 @@ impl<C: Connect> Worker<C> {
             self.learn(&mut proof);
             let keeps_up =
                 self.is_guarded() && proof.sent <= proof.proven + self.limits.unproven_keys / 2;
-            if !keeps_up {
-                self.ask_in_turns(&mut proof)?;
+            if proof.question.is_none() && !keeps_up && Instant::now() >= proof.next_question {
+                self.ask_about(&mut proof)?;
             }
-            while let Some(asked) = proof.answered() {
-                self.take_answer(&mut proof, asked, expect).await?;
+            if proof.is_answered() {
+                self.take_answer(&mut proof, expect).await?;
             }
             if frame.starts > 0 && self.has_doubt(&proof, frame.starts) {
                 // A key that stays down would repeat.
@@ -305,27 +305,28 @@ impl<C: Connect> Worker<C> {
     ) -> Result<(), Reason> {
         // The first answer may be slow only because its service had to be opened.
         let mut tries = 0;
-        while self.has_doubt(proof, more) {
-            if tries >= 2 {
-                return Err(Reason::TooSlow);
-            }
-            if proof.questions.is_empty() {
+        while tries < 2 {
+            if proof.question.is_none() {
                 self.ask_about(proof)?;
-            } else {
-                self.ask_in_turns(proof)?;
             }
-            if let Some(asked) = proof.answered() {
-                // One from before the last key or the news does not say enough.
-                let is_late = asked.sent == proof.sent && self.unclear_since() <= Some(asked.at);
-                tries += usize::from(is_late);
-                self.take_answer(proof, asked, expect).await?;
-            } else {
+            while !proof.is_answered() && self.has_doubt(proof, more) {
                 self.hold(NOTICE).await?;
                 self.learn(proof);
             }
+            if proof.is_answered() {
+                // One from before the news says nothing about it.
+                let asked = proof.question.as_ref().map(|q| q.at);
+                if self.unclear_since() <= asked {
+                    tries += 1;
+                }
+                self.take_answer(proof, expect).await?;
+            }
+            if !self.has_doubt(proof, more) {
+                proof.next_question = Instant::now();
+                return Ok(());
+            }
         }
-        proof.next_question = Instant::now();
-        Ok(())
+        Err(Reason::TooSlow)
     }
 
     /// Takes in what the phone told by itself.
@@ -341,39 +342,22 @@ impl<C: Connect> Worker<C> {
         }
     }
 
-    /// Two questions can be on their way. The second goes out when about half of the
-    /// time for the first is over, so that the answers do not come together.
-    fn ask_in_turns(&mut self, proof: &mut Proof) -> Result<(), Reason> {
-        let half = Duration::from_millis(self.answer_ms.load(Ordering::Acquire) / 2);
-        let is_apart = proof
-            .questions
-            .last()
-            .is_none_or(|q| q.at.elapsed() >= half);
-        if proof.questions.len() < 2 && is_apart && Instant::now() >= proof.next_question {
-            self.ask_about(proof)?;
-        }
-        Ok(())
-    }
-
     fn ask_about(&mut self, proof: &mut Proof) -> Result<(), Reason> {
         let at = Instant::now();
         proof.next_question = at + self.limits.recheck;
-        let asked = Asked {
+        proof.question = Some(Asked {
             at,
             sent: proof.sent,
             answer: self.question()?,
-        };
-        proof.questions.push(asked);
+        });
         Ok(())
     }
 
     /// Takes in the answer. One that came too late proves nothing.
-    async fn take_answer(
-        &mut self,
-        proof: &mut Proof,
-        mut asked: Asked,
-        expect: &Expect,
-    ) -> Result<(), Reason> {
+    async fn take_answer(&mut self, proof: &mut Proof, expect: &Expect) -> Result<(), Reason> {
+        let Some(mut asked) = proof.question.take() else {
+            return Ok(());
+        };
         match self.answer(&mut asked.answer, self.limits.call).await? {
             Some(Ok(front)) => self.judge(front, expect)?,
             None | Some(Err(Fault::Slow)) => return Err(Reason::TooSlow),
@@ -404,17 +388,17 @@ struct Proof {
     proven: usize,
     /// When keys went out, and how many there were by then.
     went: VecDeque<(Instant, usize)>,
-    /// On their way, the oldest first.
-    questions: Vec<Asked>,
+    question: Option<Asked>,
     next_question: Instant,
     /// Something unclear came at this time, and the right app was still in front.
     cleared: Option<Instant>,
 }
 
 impl Proof {
-    fn answered(&mut self) -> Option<Asked> {
-        let first = self.questions.iter().position(|q| q.answer.is_finished())?;
-        Some(self.questions.remove(first))
+    fn is_answered(&self) -> bool {
+        self.question
+            .as_ref()
+            .is_some_and(|q| q.answer.is_finished())
     }
 }
 

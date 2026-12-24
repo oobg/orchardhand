@@ -217,8 +217,6 @@ pub struct IPhone {
     rsd: RsdHandshake,
     system_screens: Vec<String>,
     questions: Arc<Mutex<Questions>>,
-    /// Opened when both are needed at once, for typing.
-    spare_questions: Arc<Mutex<Questions>>,
     /// Asks for the battery, apart from what inputs depend on.
     power: Arc<Mutex<Option<LockdownClient>>>,
     turns: tree::Turns,
@@ -277,23 +275,20 @@ impl IPhone {
         system_screens: Vec<String>,
         turns: tree::Turns,
     ) -> Self {
-        let has_emoji_keyboard = Arc::<AtomicBool>::default();
-        let questions = || Questions {
+        let questions = Questions {
             adapter: adapter.clone(),
             rsd: rsd.clone(),
             system_screens: system_screens.clone(),
             processes: None,
             settings: None,
-            has_emoji_keyboard: has_emoji_keyboard.clone(),
+            has_emoji_keyboard: Arc::default(),
         };
-        let [questions, spare_questions] = [(); 2].map(|()| Arc::new(Mutex::new(questions())));
         Self {
-            has_emoji_keyboard,
+            has_emoji_keyboard: questions.has_emoji_keyboard.clone(),
             adapter,
             rsd,
             system_screens,
-            questions,
-            spare_questions,
+            questions: Arc::new(Mutex::new(questions)),
             power: Arc::default(),
             turns,
             apps: None,
@@ -754,14 +749,8 @@ async fn orientation(mut adapter: AdapterHandle, rsd: RsdHandshake) -> Option<Or
 
 impl Device for IPhone {
     fn ask_front(&mut self) -> Asking {
-        let (questions, spare) = (self.questions.clone(), self.spare_questions.clone());
-        Box::pin(async move {
-            // While one is on its way, the next goes over a connection of its own.
-            match questions.try_lock() {
-                Ok(mut free) => free.front().await,
-                Err(_) => spare.lock().await.front().await,
-            }
-        })
+        let questions = self.questions.clone();
+        Box::pin(async move { questions.lock().await.front().await })
     }
 
     /// Goes on when nobody waits any more, so that the service is open the next
