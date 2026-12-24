@@ -295,6 +295,7 @@ async fn what_a_killed_process_left_is_removed_with_the_next_change() {
     assert!(left.exists());
     let add = run(&folder, &["alias", "add", "b", BANK]).await;
     assert!(add.status.success(), "{}", text(&add.stderr));
+    assert!(text(&add.stdout).contains("Agents that may see the screen can see this name"));
     assert!(!left.exists());
     assert!(others.iter().all(|file| file.exists()));
 }

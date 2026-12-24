@@ -14,7 +14,7 @@ pub mod labs;
 mod names;
 pub mod net;
 pub(crate) mod picture;
-mod preset;
+pub(crate) mod preset;
 pub mod reason;
 pub mod rules;
 pub mod runs;
@@ -674,8 +674,12 @@ fn change_aliases(dir: &Path, action: AliasAction) -> Result<ExitCode> {
             } else {
                 Alias::App(target)
             };
+            let is_app = matches!(alias, Alias::App(_));
             Aliases::change(dir, |aliases| aliases.add(&name, alias))?;
             println!("Saved.");
+            if is_app {
+                println!("{}", alias::SEEN);
+            }
         }
         AliasAction::List => {
             for (name, alias, built_in) in Aliases::load(dir)?.list() {

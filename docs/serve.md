@@ -63,10 +63,11 @@ not supported.
 | Tool | What it does |
 | --- | --- |
 | `iphone_status` | says whether the iPhone can be controlled |
+| `iphone_names` | lists [short names](#short-names-and-presets) for apps, and presets |
 | `iphone_screenshot` | takes a picture and gives it a number, the capture |
 | `iphone_tap` | taps, double-taps or presses for one second |
 | `iphone_scroll` | scrolls up or down by about a third of the screen |
-| `iphone_open_app` | opens an app by its bundle ID or exact name |
+| `iphone_open_app` | opens an app by its bundle ID, exact name or short name |
 | `iphone_enter_text` | types Korean, English, digits and symbols with a keyboard |
 | `iphone_batch` | does [several steps](#several-steps-at-once) in one request |
 | `iphone_wait_event` | [waits until something happens](reference/events.md#wait-and-hooks), at most 45 seconds, also while you have control |
@@ -128,6 +129,20 @@ says what was tapped, typed or shown.
 
 A part that took no time is left out. When two things happen at once, only one of them counts. Most of the time usually
 goes into `front`: on a slow connection the iPhone needs a second for each answer.
+
+## Short names and presets
+
+The [short names](cli.md#short-names) from `ohand alias` also work for agents, wherever a tool asks for an app.
+`iphone_names` lists them, with the [presets](cli.md#presets). It does not ask the iPhone, and works from the next request
+on after you change a name.
+
+- Agents cannot run a preset yet. You run it with `ohand do` while the server is off.
+- It leaves out what you [protect](access.md#protected-apps), and names for commands, because those can hold text that
+  you type.
+- It also leaves out a name that stands for the name of an app instead of a bundle ID, because nobody can tell then
+  whether you protect that app. Such a name still works.
+
+This was only tried with a pretend iPhone.
 
 ## Several steps at once
 
