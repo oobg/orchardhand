@@ -52,8 +52,9 @@ struct Target {
     #[arg(long, env = "OHAND_PAIRING_FILE", global = true)]
     pairing_file: Option<PathBuf>,
     /// Reach the iPhone's Tailscale address through this proxy: 127.0.0.1:1055
-    /// for SOCKS5, http://127.0.0.1:1055 for HTTP. For Tailscale in userspace mode. It has to run on this
-    /// computer, and nothing connects without it when it fails
+    /// for SOCKS5, http://127.0.0.1:1055 for HTTP. For Tailscale in userspace
+    /// mode. It has to run on this computer, and nothing connects without it
+    /// when it fails
     #[arg(
         long,
         env = "OHAND_PROXY",
