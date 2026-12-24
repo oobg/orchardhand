@@ -7,9 +7,11 @@
 <p align="center">Give your AI agent a real iPhone. Let it see, tap, and type.</p>
 
 > **Status:** early experiment, tried on one iPhone (iOS 27.2.1) from a Mac. Without a cable, `ohand` can
-> take screenshots, tap and open apps over Tailscale, but **only while the iPhone is on Wi-Fi**. Typing needs
-> someone to allow each paste on the phone. The runner has not been tried on a real iPhone.
-> The MCP server, `ohand serve`, has only been tried with a pretend iPhone and has no login yet. See [what is and is not verified](docs/feasibility.md) (Korean).
+> take screenshots, tap and open apps over Tailscale. Known problems: some taps are lost, `type` needs someone
+> to allow each paste on the phone, and every command makes a new connection, which iOS **refuses on cellular**.
+> After the iPhone restarts, `ohand` **hangs** while restoring the developer image. The runner has not been tried
+> on a real iPhone.
+> `ohand serve`, the MCP server, has only been tried with a pretend iPhone and has no login. See [what is and is not verified](docs/feasibility.md) (Korean).
 
 ## Goals
 
@@ -72,6 +74,7 @@ These documents are in Korean.
 
 - [Feasibility](docs/feasibility.md): what was tested, what was only read about, and what is unknown
 - [MCP server and installation](docs/serve.md)
+- [Device observations](docs/observations.md) and [clean-room rules and sources](docs/clean-room.md)
 - [Access and authentication](docs/security.md)
 - [Developer disk image](docs/without-ddi.md): what works without it, and how it is restored
 - [DroidPod feature comparison](docs/droidpod-parity.md)
@@ -83,4 +86,5 @@ orchard + farmhand: a hand that works the orchard for you.
 ## License
 
 [MIT](LICENSE). It uses [idevice](https://github.com/jkcoxson/idevice) (MIT). The runner is built from
-WebDriverAgent (BSD 3-Clause), which is downloaded at build time. This repository contains only a small patch to it.
+WebDriverAgent (BSD 3-Clause), which is downloaded at build time. This repository contains only a small patch to it
+(see [LICENSES](LICENSES)).
