@@ -232,7 +232,6 @@ async fn taking_control_or_protecting_an_app_ends_a_batch() {
     }
 }
 
-/// Shorter than it takes the server to look again by itself.
 #[tokio::test]
 async fn taking_control_for_a_moment_between_two_steps_ends_a_batch() {
     let steps = json!([
@@ -240,20 +239,10 @@ async fn taking_control_for_a_moment_between_two_steps_ends_a_batch() {
         { "action": "pause", "seconds": 0.05 },
         open_step(APP)
     ]);
-    let (server, answer) = loop {
-        let server = start(Fake::default()).await;
-        let batch = server.call("iphone_batch", json!({ "steps": steps }));
-        let (answer, took) = tokio::join!(result(batch), async {
-            in_use(&server.phone).await;
-            let began = std::time::Instant::now();
-            server.store.update(|s| (s.take(), s.give())).unwrap();
-            began.elapsed()
-        });
-        // On a busy computer, writing the file can take longer than the pause.
-        if took < Duration::from_millis(30) {
-            break (server, answer);
-        }
-    };
+    let server = start(Fake::default()).await;
+    server.phone.during_input(take_and_give(&server.store));
+    let batch = server.call("iphone_batch", json!({ "steps": steps }));
+    let answer = result(batch).await;
     assert_eq!(server.phone.actions(), [format!("open {OTHER}")]);
     let report = &answer["structuredContent"];
     assert_eq!(report["reason"], "taken_over", "{answer}");
@@ -519,4 +508,50 @@ async fn the_list_of_runs_never_holds_up_the_iphone() {
     let (first, ()) = tokio::join!(result(server.call("iphone_batch", named)), other);
     assert_eq!(first["structuredContent"]["outcome"], "sent", "{first}");
     assert_eq!(runs::list(&folder).unwrap()[0].state, runs::State::Sent);
+}
+
+#[tokio::test]
+async fn an_input_does_not_begin_once_the_owner_took_control() {
+    for gives in [false, true] {
+        for is_batch in [false, true] {
+            let server = start(Fake::default()).await;
+            let capture = server.look().await;
+            if gives {
+                server.phone.before_input(take_and_give(&server.store));
+            } else {
+                let store = server.store.clone();
+                server.phone.before_input(move || {
+                    store.update(|s| s.take()).unwrap();
+                });
+            }
+            let answer = if is_batch {
+                let steps = json!([tap(0.1), tap(0.2)]);
+                let batch = json!({ "steps": steps, "capture": capture });
+                result(server.call("iphone_batch", batch)).await
+            } else {
+                let tap = json!({ "x": 0.1, "y": 0.5, "capture": capture });
+                result(server.call("iphone_tap", tap)).await
+            };
+            assert_eq!(server.phone.actions(), [""; 0], "{answer}");
+            let report = &answer["structuredContent"];
+            assert_eq!(report["outcome"], "not_sent", "{answer}");
+            assert!(answer.to_string().contains("took control"), "{answer}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_input_does_not_begin_when_nobody_can_tell_who_has_control() {
+    let server = start(Fake::default()).await;
+    let capture = server.look().await;
+    let file = server.store.dir().join("state.json");
+    let rules = std::fs::read(&file).unwrap();
+    let damaged = file.clone();
+    (server.phone).before_input(move || std::fs::write(damaged, b"{").unwrap());
+    let tap = json!({ "x": 0.1, "y": 0.5, "capture": capture });
+    let tap = server.call("iphone_tap", tap);
+    let answer = result(tap).await;
+    std::fs::write(&file, rules).unwrap();
+    assert_eq!(server.phone.actions(), [""; 0], "{answer}");
+    assert_eq!(answer["structuredContent"]["outcome"], "not_sent");
 }
