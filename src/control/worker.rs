@@ -12,9 +12,9 @@ use tokio::{
 };
 
 use super::{
-    Ask, Basis, Candidate, Change, Connect, Device, Direction, Expect, Fault, Field, Front, Input,
-    Job, Launch, Limits, Link, Look, Method, Outcome, Press, Reason, Report, Scroll, Scrolled,
-    Shot, ShotId, Tap, Target, Ticket, Touch, Turn, Type, Typed,
+    Ask, Basis, Candidate, Change, Connect, Device, Direction, Expect, Fault, Field, Front,
+    HiddenApp, Input, Job, Launch, Limits, Link, Look, Method, Outcome, Press, Reason, Report,
+    Scroll, Scrolled, Shot, ShotId, Tap, Target, Ticket, Touch, Turn, Type, Typed,
     keys::{self, Layout, Stroke, Verdict},
     screen::{Element, Mark, RawScreen, Screen, Selector},
 };
@@ -67,6 +67,7 @@ pub(super) struct Worker<C: Connect> {
     connect: C,
     device: Option<C::Device>,
     limits: Limits,
+    hidden: HiddenApp,
     link: watch::Sender<Link>,
     waiting: VecDeque<Job>,
 
@@ -99,15 +100,20 @@ pub(super) struct Worker<C: Connect> {
     touched: bool,
     /// How it was known that nothing covers the app.
     basis: Option<Basis>,
+    /// The capture the caller named, if it is the newest.
+    named: Option<(ShotId, Instant)>,
+    /// The input relied on that capture alone.
+    unchecked: bool,
 }
 
 impl<C: Connect> Worker<C> {
-    pub fn new(connect: C, limits: Limits, link: watch::Sender<Link>) -> Self {
+    pub fn new(connect: C, limits: Limits, hidden: HiddenApp, link: watch::Sender<Link>) -> Self {
         let now = Instant::now();
         Self {
             connect,
             device: None,
             limits,
+            hidden,
             link,
             waiting: VecDeque::new(),
             failures: 0,
@@ -127,6 +133,8 @@ impl<C: Connect> Worker<C> {
             deadline: now,
             touched: false,
             basis: None,
+            named: None,
+            unchecked: false,
         }
     }
 
@@ -292,6 +300,8 @@ impl<C: Connect> Worker<C> {
         self.deadline = Instant::now() + self.limits.action;
         self.touched = false;
         self.basis = None;
+        self.named = None;
+        self.unchecked = false;
         match job.ask {
             Ask::Front(tx) => {
                 let front = call!(self, self.limits.call, front()).map_err(Reason::Phone);
@@ -348,6 +358,11 @@ impl<C: Connect> Worker<C> {
         });
         if report.outcome != Outcome::NotSent {
             report.basis = self.basis;
+            if self.unchecked {
+                report.reason.get_or_insert(Reason::AppNotChecked);
+                // Good for one input. A newer one taken since then stays.
+                self.shot = self.shot.filter(|shot| Some(*shot) != self.named);
+            }
         }
         let unknown = report.outcome == Outcome::Unknown;
         let undelivered = tx.send(report).is_err();
@@ -546,9 +561,10 @@ impl<C: Connect> Worker<C> {
     /// The app in front does not change when Control Center opens over it, so
     /// something else has to show that nothing covers the app.
     fn uncovered(&mut self, screen: Option<&Screen>, seen: Option<ShotId>) -> Result<(), Reason> {
+        self.named = self.shot.filter(|(id, _)| Some(*id) == seen);
         let shown = self
-            .shot
-            .filter(|(id, asked)| Some(*id) == seen && asked.elapsed() <= self.limits.seen);
+            .named
+            .filter(|(_, asked)| asked.elapsed() <= self.limits.seen);
         self.basis = match screen.filter(|s| !s.is_empty()).and_then(|s| s.covered) {
             Some(true) => return Err(Reason::CoveredBySystem),
             Some(false) => Some(Basis::Tree),
@@ -569,6 +585,9 @@ impl<C: Connect> Worker<C> {
                 Err(Fault::Slow) => continue,
                 Err(fault) => return Err(Reason::Phone(fault)),
             };
+            if front == Front::Hidden {
+                return self.trust_capture();
+            }
             if !is_expected(&front, expect) {
                 return Err(Reason::WrongApp {
                     expected: expect.clone(),
@@ -580,6 +599,21 @@ impl<C: Connect> Worker<C> {
             }
         }
         Err(Reason::TooSlow)
+    }
+
+    /// Nothing but the caller's look at a capture says that the right app is in
+    /// front, so it has to be recent and is never used for a second input.
+    fn trust_capture(&mut self) -> Result<(), Reason> {
+        if self.hidden == HiddenApp::Refuse {
+            return Err(Reason::AppHidden);
+        }
+        // Between two keys of one text there is nothing new to look at.
+        let recent = |(_, asked): (ShotId, Instant)| asked.elapsed() <= self.limits.seen_hidden;
+        if !self.touched && !self.named.is_some_and(recent) {
+            return Err(Reason::NeedsNewCapture);
+        }
+        self.unchecked = true;
+        self.still_wanted()
     }
 
     /// Getting ready shows on the phone, so an input that is going to be refused
@@ -638,7 +672,7 @@ impl<C: Connect> Worker<C> {
             _ => front,
         };
         report.front_changed = match &front {
-            Front::Unclear(_) => None,
+            Front::Unclear(_) | Front::Hidden => None,
             front => Some(!is_expected(front, expect)),
         };
         if report.front_changed != Some(false) {
@@ -841,7 +875,8 @@ impl<C: Connect> Worker<C> {
             } else {
                 0
             };
-            let left = report.front_changed == Some(true);
+            // Without the app in front, every further swipe needs its own capture.
+            let left = report.front_changed == Some(true) || self.unchecked;
             if scrolled.found.is_some() || steps == max_steps || unmoved == 2 || left {
                 if scrolled.found.is_none() {
                     report.reason = Some(Reason::NotFound {
@@ -1102,6 +1137,16 @@ impl<C: Connect> Worker<C> {
         let expect = Expect::App(app.app.clone());
         loop {
             let front = self.confirm().await?;
+            if front == Front::Hidden {
+                // The phone did accept it, and only a capture can show the result.
+                sleep(BEFORE_CAPTURE).await;
+                let mut report = Report::new(Outcome::Sent, Some(Reason::AppNotChecked));
+                report.capture = self.capture(self.limits.read).await.ok();
+                report.checked = report.capture.as_ref().map(|_| Basis::Capture);
+                report.front = Some(front);
+                report.restarted = Some(app.restarts());
+                return Ok(report);
+            }
             let arrived = is_expected(&front, &expect);
             if arrived || Instant::now() >= until {
                 let mut report = if arrived {

@@ -42,6 +42,8 @@ pub enum Front {
     Home,
     /// Nothing is ever sent here.
     Locked,
+    /// This phone never says which app is in front. Seen with Developer Mode off.
+    Hidden,
     /// The phone answered, but the answer does not name one app.
     Unclear(String),
 }
@@ -52,9 +54,25 @@ impl fmt::Display for Front {
             Self::App(id) => write!(f, "{id}"),
             Self::Home => write!(f, "the Home Screen"),
             Self::Locked => write!(f, "the lock screen"),
+            Self::Hidden => write!(f, "unknown, because this iPhone does not say"),
             Self::Unclear(why) => write!(f, "something unclear ({why})"),
         }
     }
+}
+
+/// What to do on a phone that never says which app is in front.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum HiddenApp {
+    #[default]
+    Refuse,
+    /// Send an input when the caller names a capture it has just looked at. Each
+    /// capture is good for one input. Only the owner of the phone may choose this.
+    TrustCapture,
+}
+
+impl HiddenApp {
+    /// What the owner has to know before choosing [`HiddenApp::TrustCapture`].
+    pub const WARNING: &str = "On an iPhone that does not say which app is in front, inputs now rely only on captures. Apps cannot be blocked by name there, so a mistake can reach any app, including banking and payment apps.";
 }
 
 /// Where an input is meant to go.
@@ -173,6 +191,8 @@ pub struct Limits {
     /// How long a capture shows that nothing covers the app. The owner may open
     /// Control Center at any time.
     pub seen: Duration,
+    /// The same where the capture also has to show which app is in front.
+    pub seen_hidden: Duration,
     /// How long to wait for the screen to stop changing after an input.
     pub settle: Duration,
     /// Everything a single request does, except letting go and checking.
@@ -210,6 +230,7 @@ impl Default for Limits {
             event: s(3),
             fresh: s(3),
             seen: s(60),
+            seen_hidden: s(30),
             settle: s(5),
             action: s(120),
             tap_hold: ms(50),
@@ -278,6 +299,16 @@ pub enum Reason {
         "the screen does not say if Control Center covers the app; capture it, look, and name that capture in the request"
     )]
     MayBeCovered,
+    #[error(
+        "this iPhone does not say which app is in front, and its owner has not allowed inputs that rely on a capture alone"
+    )]
+    AppHidden,
+    #[error(
+        "this iPhone does not say which app is in front; name a new capture for every input, soon after taking it"
+    )]
+    NeedsNewCapture,
+    #[error("sent, but nobody could check which app was in front")]
+    AppNotChecked,
     #[error("the iPhone is answering too slowly to send an input safely")]
     TooSlow,
     #[error("landscape screens are not supported yet")]
@@ -642,10 +673,24 @@ pub struct Control {
 impl Control {
     /// Start connecting in the background. The worker ends when every handle is gone.
     pub fn start(connect: impl Connect, limits: Limits) -> Self {
+        Self::start_with(connect, limits, HiddenApp::Refuse, &|_| {})
+    }
+
+    /// Like [`Control::start`], with the owner's choice for phones that hide the
+    /// app in front. `say` passes on what that choice means.
+    pub fn start_with(
+        connect: impl Connect,
+        limits: Limits,
+        hidden: HiddenApp,
+        say: Say<'_>,
+    ) -> Self {
+        if hidden == HiddenApp::TrustCapture {
+            say(HiddenApp::WARNING);
+        }
         let (jobs, waiting) = mpsc::channel(limits.queue_length.max(1));
         let (link_tx, link) = watch::channel(Link::Connecting);
         let queue = limits.queue;
-        tokio::spawn(worker::Worker::new(connect, limits, link_tx).run(waiting));
+        tokio::spawn(worker::Worker::new(connect, limits, hidden, link_tx).run(waiting));
         Self { jobs, link, queue }
     }
 

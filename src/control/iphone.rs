@@ -455,8 +455,12 @@ impl IPhone {
 
 impl Device for IPhone {
     async fn front(&mut self) -> Result<Front, Fault> {
-        let list = self.process_list().await?;
         let locked = self.locked().await?;
+        let service = RemoteServerClient::<Socket>::rsd_service_name();
+        if !self.rsd.services.contains_key(&*service) {
+            return Ok(front_without_list(locked));
+        }
+        let list = self.process_list().await?;
         Ok(front_of(&list, locked, &self.system_screens))
     }
 
@@ -620,6 +624,15 @@ fn to_hid(at: Point) -> (u16, u16) {
     (scale(at.x()), scale(at.y()))
 }
 
+/// The lock state is known even where the list of processes is not offered.
+fn front_without_list(locked: Option<bool>) -> Front {
+    match locked {
+        Some(false) => Front::Hidden,
+        Some(true) => Front::Locked,
+        None => Front::Unclear("the iPhone did not say if it is locked".into()),
+    }
+}
+
 /// Anything that does not clearly name one app or the Home Screen is unclear.
 fn front_of(list: &[Dictionary], locked: Option<bool>, system_screens: &[String]) -> Front {
     // The process list calls the lock screen the Home Screen.
@@ -740,6 +753,10 @@ mod tests {
         // What a phone answered while locked.
         assert_eq!(front(&home(), Some(true)), Front::Locked);
         assert_eq!(front(&calculator, Some(true)), Front::Locked);
+
+        assert_eq!(front_without_list(Some(false)), Front::Hidden);
+        assert_eq!(front_without_list(Some(true)), Front::Locked);
+        assert!(matches!(front_without_list(None), Front::Unclear(_)));
 
         let two = [calculator.clone(), vec![process("Clock", "c", Some(true))]].concat();
         for (list, locked) in [
