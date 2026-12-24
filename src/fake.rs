@@ -8,19 +8,34 @@ use std::{
 };
 
 use base64::{Engine, prelude::BASE64_STANDARD};
-use tokio::sync::watch;
+use tokio::sync::{broadcast, watch};
 
 use crate::{
     control::{
         App, Asking, Button, Changes, Connect, Device, Fault, Front, Input, Launch, Reading, Say,
-        Scene, Touch, TreeReading, tree::Unread,
+        Scene, Touch, TreeReading,
+        tree::{RawElement, RawTree, Unread},
     },
     phone::Point,
+    serve::view::{Frame, Screen},
 };
 
 const ONE_PIXEL: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 /// Left Control. The keys from here on are Control, Shift and the like.
 const FIRST_MODIFIER: u8 = 0xE0;
+
+/// Between two frames.
+const FRAME: Duration = Duration::from_millis(100);
+
+/// Each is one HEVC key frame, and the same as a PNG.
+const LIGHT: (&[u8], &[u8]) = (
+    include_bytes!("serve/view/pretend-light.h265"),
+    include_bytes!("serve/view/pretend-light.png"),
+);
+const DARK: (&[u8], &[u8]) = (
+    include_bytes!("serve/view/pretend-dark.h265"),
+    include_bytes!("serve/view/pretend-dark.png"),
+);
 
 /// How long an action takes with [`Trouble::Slow`].
 pub const SLOW: Duration = Duration::from_millis(600);
@@ -50,25 +65,63 @@ pub enum Trouble {
     Look,
     /// Nothing on the screen ever changes.
     Frozen,
+    /// The screen can be seen, but not read as text.
+    NoText,
     /// What is opened keeps moving, like a film.
     Playing,
 }
 
+/// How long a real iPhone takes for each thing. Without it, everything is done at
+/// once and a picture has one pixel.
+#[derive(Debug, Clone, Copy)]
+pub struct Pace {
+    /// One question about the app in front. It gets one at a time.
+    pub front: Duration,
+    /// Starting to stream the screen. Once that runs, it takes no time.
+    pub ready: Duration,
+    /// Sending a touch, or a key.
+    pub touch: Duration,
+    pub launch: Duration,
+    pub picture: Duration,
+    /// From an input until the screen changes, and then until it is still.
+    pub change: Duration,
+    pub settle: Duration,
+}
+
 struct State {
+    pace: Option<Pace>,
+    /// Questions about the app in front.
+    questions: usize,
+    asking: Arc<tokio::sync::Mutex<()>>,
     trouble: Trouble,
     front: Front,
     next_front: Option<Front>,
+    /// What reading the screen gives, instead of [`elements`].
+    tree: Option<RawTree>,
     actions: Vec<String>,
     connections: usize,
     looks: usize,
     ready: bool,
     finger: bool,
     keys: BTreeSet<u8>,
+    /// Every tap changes between the light and the dark screen.
+    is_dark: bool,
     /// It only changes at once, when something is opened.
     screen: watch::Sender<Scene>,
 }
 
 impl State {
+    fn picture(&self) -> (&'static [u8], &'static [u8]) {
+        if self.is_dark { DARK } else { LIGHT }
+    }
+
+    fn frame(&self) -> Frame {
+        Frame {
+            is_key: true,
+            data: self.picture().0.into(),
+        }
+    }
+
     fn screen_changes(&self) {
         if self.trouble != Trouble::Frozen {
             self.screen.send_replace(Scene {
@@ -86,15 +139,20 @@ pub struct Fake(Arc<Mutex<State>>);
 impl Default for Fake {
     fn default() -> Self {
         Self(Arc::new(Mutex::new(State {
+            pace: None,
+            questions: 0,
+            asking: Arc::default(),
             trouble: Trouble::None,
             front: Front::App("com.example.orchard".into()),
             next_front: None,
+            tree: None,
             actions: Vec::new(),
             connections: 0,
             looks: 0,
             ready: false,
             finger: false,
             keys: BTreeSet::new(),
+            is_dark: false,
             screen: watch::Sender::new(Scene {
                 is_still: true,
                 changed: None,
@@ -113,6 +171,48 @@ impl Fake {
     /// From now on.
     pub fn trouble(&self, trouble: Trouble) {
         self.state().trouble = trouble;
+    }
+
+    /// As slow as a real one.
+    pub fn at_pace(pace: Pace) -> Self {
+        let fake = Self::default();
+        fake.state().pace = Some(pace);
+        fake
+    }
+
+    /// How often it was asked what is in front.
+    pub fn questions(&self) -> usize {
+        self.state().questions
+    }
+
+    async fn takes(&self, time: impl FnOnce(Pace) -> Duration) {
+        let pace = self.state().pace;
+        if let Some(pace) = pace {
+            tokio::time::sleep(time(pace)).await;
+        }
+    }
+
+    /// What an input does to the screen, a moment later.
+    fn moves(&self) {
+        let (pace, screen) = {
+            let state = self.state();
+            (state.pace, state.screen.clone())
+        };
+        let Some(pace) = pace else { return };
+        tokio::spawn(async move {
+            tokio::time::sleep(pace.change).await;
+            let at = tokio::time::Instant::now();
+            screen.send_replace(Scene {
+                is_still: false,
+                changed: Some(at),
+            });
+            tokio::time::sleep(pace.settle).await;
+            screen.send_if_modified(|scene| {
+                let is_last = scene.changed == Some(at);
+                scene.is_still |= is_last;
+                is_last
+            });
+        });
     }
 
     /// How many pictures it was asked for.
@@ -155,6 +255,11 @@ impl Fake {
         self.state().next_front = Some(front);
     }
 
+    /// What reading its screen gives from now on.
+    pub fn shows(&self, tree: RawTree) {
+        self.state().tree = Some(tree);
+    }
+
     fn state(&self) -> MutexGuard<'_, State> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -185,10 +290,97 @@ impl Fake {
     }
 }
 
+/// A picture as large as one from an iPhone, with an even background, a grid of
+/// round buttons, some fine detail and something like a photo.
+pub fn full_size() -> Vec<u8> {
+    static PICTURE: std::sync::LazyLock<Vec<u8>> = std::sync::LazyLock::new(|| {
+        const WIDTH: usize = 1206;
+        const HEIGHT: usize = 2622;
+        const BUTTON: usize = 300;
+        let mut data = Vec::with_capacity(WIDTH * HEIGHT * 4);
+        for y in 0..HEIGHT {
+            for x in 0..WIDTH {
+                let from_middle = |at: usize| (at % BUTTON).abs_diff(BUTTON / 2);
+                let (dx, dy) = (from_middle(x), from_middle(y));
+                let is_button = y > HEIGHT / 2 && dx * dx + dy * dy < 130 * 130;
+                let is_text = dx < 30 && dy < 40 && (x * x + y * 7) % 11 < 4;
+                let noise = ((x * 31) ^ (y * 17)).wrapping_mul(2_654_435_761) >> 13;
+                let shade = if (400..1000).contains(&y) {
+                    (x / 8 + y / 16 + noise % 12) as u8
+                } else if is_text {
+                    255
+                } else if is_button {
+                    60 + (y / 40) as u8
+                } else {
+                    (y / 90) as u8
+                };
+                data.extend([shade, shade, shade.saturating_add(8), 255]);
+            }
+        }
+        let mut png = Vec::new();
+        let mut encoder = png::Encoder::new(&mut png, WIDTH as u32, HEIGHT as u32);
+        encoder.set_color(png::ColorType::Rgba);
+        let mut writer = encoder.write_header().expect("a valid size");
+        writer.write_image_data(&data).expect("enough data");
+        drop(writer);
+        png
+    });
+    PICTURE.clone()
+}
+
 /// Rounded, so that a calculated position reads like the intended one.
 fn place(what: &str, at: Point) -> String {
     let short = |n: f64| (n * 1000.0).round() / 1000.0;
     format!("{what} {} {}", short(at.x()), short(at.y()))
+}
+
+/// A button, a password field with something in it, and a display like the one of
+/// Calculator, which has its number in the identifier.
+fn elements(quick: bool) -> RawTree {
+    let element = |name: &str, value: Option<&str>, y, traits| RawElement {
+        name: Some(name.into()),
+        value: value.map(Into::into),
+        frame: Some([20.0, y, 350.0, 40.0]),
+        traits: Some(traits),
+        ..RawElement::default()
+    };
+    RawTree {
+        size: Some((390.0, 844.0)),
+        app_name: Some("Orchard".into()),
+        elements: vec![
+            element("Pick", None, 100.0, 1),
+            element("Password", Some("hunter2"), 200.0, 1 << 24),
+            RawElement {
+                identifier: (!quick).then(|| "display;value:56".into()),
+                ..element("", None, 300.0, 1 << 33)
+            },
+        ],
+        has_ids: !quick,
+        has_ended: true,
+        ..RawTree::default()
+    }
+}
+
+impl Screen for Fake {
+    /// Like a real one, it sends frames even when nothing changes.
+    fn watch(&self) -> broadcast::Receiver<Frame> {
+        let (frames, watching) = broadcast::channel(4);
+        let fake = self.clone();
+        tokio::spawn(async move {
+            loop {
+                let frame = fake.state().frame();
+                if frames.send(frame).is_err() {
+                    break; // nobody watches any more
+                }
+                tokio::time::sleep(FRAME).await;
+            }
+        });
+        watching
+    }
+
+    fn still(&self) -> Option<Vec<u8>> {
+        Some(self.state().picture().1.into())
+    }
 }
 
 impl Connect for Fake {
@@ -206,21 +398,50 @@ impl Connect for Fake {
 
 impl Device for Fake {
     fn ask_front(&mut self) -> Asking {
-        let front = self.state().front.clone();
-        Box::pin(async { Ok(front) })
+        let (pace, asking) = {
+            let mut state = self.state();
+            state.questions += 1;
+            (state.pace, state.asking.clone())
+        };
+        let Some(pace) = pace else {
+            let front = self.state().front.clone();
+            return Box::pin(async { Ok(front) });
+        };
+        let phone = self.clone();
+        Box::pin(async move {
+            let _turn = asking.lock().await;
+            tokio::time::sleep(pace.front / 2).await;
+            let front = phone.state().front.clone();
+            tokio::time::sleep(pace.front / 2).await;
+            Ok(front)
+        })
     }
 
     fn read(&mut self) -> Reading {
         Box::pin(async { Err(Fault::Unsupported) })
     }
 
-    fn read_tree(&mut self, _: bool) -> TreeReading {
-        Box::pin(async { Err(Unread::ServiceMissing) })
+    fn read_tree(&mut self, quick: bool) -> TreeReading {
+        let mut state = self.state();
+        if let Some(next) = state.next_front.take() {
+            state.front = next;
+        }
+        let trouble = state.trouble;
+        let tree = state.tree.clone();
+        Box::pin(async move {
+            match trouble {
+                Trouble::NoText => return Err(Unread::ServiceMissing),
+                Trouble::Slow => tokio::time::sleep(SLOW).await,
+                _ => {}
+            }
+            Ok(tree.unwrap_or_else(|| elements(quick)))
+        })
     }
 
     async fn finish(&mut self) {}
 
     async fn capture(&mut self) -> Result<Vec<u8>, Fault> {
+        self.takes(|pace| pace.picture).await;
         let mut state = self.state();
         state.looks += 1;
         if let Some(next) = state.next_front.take() {
@@ -228,6 +449,9 @@ impl Device for Fake {
         }
         if state.trouble == Trouble::Look {
             return Err(Fault::Failed("no picture of \"Account 1234\"".into()));
+        }
+        if state.pace.is_some() {
+            return Ok(full_size());
         }
         BASE64_STANDARD
             .decode(ONE_PIXEL)
@@ -248,11 +472,16 @@ impl Device for Fake {
     async fn launch(&mut self, app: &Launch) -> Result<(), Fault> {
         self.before_action()?;
         self.act(format!("open {}", app.app)).await?;
+        self.takes(|pace| pace.launch).await;
         let mut state = self.state();
         if state.front != Front::Hidden {
             state.front = Front::App(app.app.clone());
         }
-        state.screen_changes();
+        if state.pace.is_none() {
+            state.screen_changes();
+        }
+        drop(state);
+        self.moves();
         Ok(())
     }
 
@@ -261,6 +490,9 @@ impl Device for Fake {
             tokio::time::sleep(SLOW).await;
         }
         self.before_action()?;
+        if !self.is_ready() {
+            self.takes(|pace| pace.ready).await;
+        }
         self.state().ready = true;
         Ok(())
     }
@@ -291,6 +523,7 @@ impl Device for Fake {
     }
 
     async fn touch(&mut self, touch: Touch) -> Result<(), Fault> {
+        self.takes(|pace| pace.touch).await;
         match touch {
             Touch::Down(at) => {
                 self.state().finger = true;
@@ -304,6 +537,9 @@ impl Device for Fake {
                 let mut state = self.state();
                 state.finger = false;
                 state.actions.push(place("up", at));
+                state.is_dark = !state.is_dark;
+                drop(state);
+                self.moves();
                 Ok(())
             }
         }

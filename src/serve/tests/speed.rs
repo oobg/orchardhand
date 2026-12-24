@@ -1,0 +1,227 @@
+//! How long requests take, and how often they ask what is in front.
+
+use base64::{Engine, prelude::BASE64_STANDARD};
+
+use super::*;
+use crate::fake::Pace;
+
+const fn ms(ms: u64) -> Duration {
+    Duration::from_millis(ms)
+}
+
+/// Close to what was measured on a real iPhone over a relayed connection.
+const SLOW_LINK: Pace = Pace {
+    front: ms(1000),
+    ready: ms(1200),
+    touch: ms(5),
+    launch: ms(400),
+    picture: ms(1600),
+    change: ms(170),
+    settle: ms(400),
+};
+/// The same iPhone when it answers quickly.
+const FAST_LINK: Pace = Pace {
+    front: ms(250),
+    ready: ms(700),
+    ..SLOW_LINK
+};
+
+fn seven_taps(capture: u64, show: bool) -> Value {
+    let steps: Vec<_> = (1..=7)
+        .map(|i| json!({ "action": "tap", "x": 0.1 * f64::from(i), "y": 0.8 }))
+        .collect();
+    json!({ "steps": steps, "capture": capture, "show": show })
+}
+
+/// Prints a table. For a person who compares two versions:
+/// `cargo test --release --lib how_long -- --ignored --nocapture`
+#[tokio::test]
+#[ignore = "takes a minute and checks nothing"]
+async fn how_long_requests_take() {
+    // Drawing the first picture takes seconds in a debug build.
+    crate::fake::full_size();
+    // Most of it is waiting, so they do not slow each other down.
+    let tables = tokio::join!(
+        table("slow link", SLOW_LINK, false),
+        table("slow link, protected apps", SLOW_LINK, true),
+        table("fast link", FAST_LINK, false),
+        table("fast link, protected apps", FAST_LINK, true),
+    );
+    println!("{}{}{}{}", tables.0, tables.1, tables.2, tables.3);
+}
+
+async fn table(title: &str, pace: Pace, protects: bool) -> String {
+    let server = start(Fake::at_pace(pace)).await;
+    if !protects {
+        server.store.update(|s| s.protected.clear()).unwrap();
+    }
+    let mut table = format!("\n{title}\n");
+    for name in [
+        "status",
+        "open",
+        "screenshot",
+        "batch",
+        "batch again",
+        "tap",
+    ] {
+        let (tool, arguments) = match name {
+            "status" => ("iphone_status", json!({})),
+            "open" => ("iphone_open_app", open_app()),
+            "screenshot" => ("iphone_screenshot", json!({})),
+            "tap" => {
+                let capture = server.look().await;
+                let tap = json!({ "x": 0.5, "y": 0.5, "capture": capture });
+                ("iphone_tap", tap)
+            }
+            _ => ("iphone_batch", seven_taps(server.look().await, true)),
+        };
+        let asked = server.phone.questions();
+        let began = std::time::Instant::now();
+        let answer = result(server.call(tool, arguments)).await;
+        let took = began.elapsed().as_millis();
+        let asked = server.phone.questions() - asked;
+        let size = answer.to_string().len() / 1024;
+        let time = match &answer["structuredContent"]["time"] {
+            Value::Null => {
+                answer["content"].as_array().unwrap().last().unwrap()["text"].to_string()
+            }
+            time => time.to_string(),
+        };
+        table += &format!("{name:12} {took:5} ms, {asked:2} questions, {size:5} KB: {time}\n");
+    }
+    table
+}
+
+/// As slow as nothing, but with pictures of a real size.
+const AT_ONCE: Pace = Pace {
+    front: ms(0),
+    ready: ms(0),
+    touch: ms(0),
+    launch: ms(0),
+    picture: ms(0),
+    change: ms(0),
+    settle: ms(0),
+};
+
+#[tokio::test]
+async fn an_answer_says_where_the_time_went_and_nothing_else() {
+    let pace = Pace {
+        front: ms(60),
+        picture: ms(120),
+        ..AT_ONCE
+    };
+    let server = start(Fake::at_pace(pace)).await;
+    let look = result(server.call("iphone_screenshot", json!({}))).await;
+    let line = look["content"][2]["text"].as_str().unwrap();
+    assert!(
+        line.starts_with("Time: ") && line.contains("picture "),
+        "{line}"
+    );
+    let status = result(server.call("iphone_status", json!({}))).await;
+    let line = status["content"][1]["text"].as_str().unwrap();
+    assert!(
+        line.starts_with("Time: ") && line.contains("front "),
+        "{line}"
+    );
+
+    let batch = result(server.call("iphone_batch", seven_taps(1, true))).await;
+    let times = batch["structuredContent"]["time"].as_object().unwrap();
+    let of = |name: &str| times.get(name).map_or(0, |ms| ms.as_u64().unwrap());
+    assert!(of("front") >= 60 && of("picture") >= 120, "{times:?}");
+    // A finger is down for 50 ms.
+    assert!(of("input") >= 7 * 50 && of("wait") > 0, "{times:?}");
+    let parts: u64 = times
+        .iter()
+        .filter(|(k, _)| *k != "total")
+        .map(|(_, ms)| ms.as_u64().unwrap())
+        .sum();
+    assert!(
+        parts <= of("total") && parts * 10 > of("total") * 8,
+        "{times:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_picture_is_small_enough_to_send_quickly() {
+    let server = start(Fake::at_pace(AT_ONCE)).await;
+    let look = result(server.call("iphone_screenshot", json!({}))).await;
+    let png = BASE64_STANDARD
+        .decode(look["content"][0]["data"].as_str().unwrap())
+        .unwrap();
+    // Width and height are at the start of every PNG.
+    let number = |at: usize| u32::from_be_bytes(png[at..at + 4].try_into().unwrap());
+    assert_eq!((number(16), number(20)), (603, 1311));
+    assert!(png.len() < crate::fake::full_size().len());
+}
+
+/// Each of these takes about a second on a real iPhone.
+#[tokio::test]
+async fn asks_what_is_in_front_only_as_often_as_needed() {
+    let server = start(Fake::default()).await;
+    let mut asked = 0;
+    let mut since = || {
+        let now = server.phone.questions();
+        now - std::mem::replace(&mut asked, now)
+    };
+    let capture = server.look().await;
+    assert_eq!(since(), 2, "before and after a picture");
+    // The first one also asks before it gets ready for touches.
+    let tap = json!({ "x": 0.5, "y": 0.5, "capture": capture });
+    assert_eq!(server.outcome("iphone_tap", tap).await.0, "sent");
+    assert_eq!(since(), 4);
+    let capture = capture + 1;
+    let tap = json!({ "x": 0.5, "y": 0.5, "capture": capture });
+    let done = result(server.call("iphone_tap", tap)).await;
+    assert_eq!(images(&done), 1, "{done}");
+    assert_eq!(
+        since(),
+        3,
+        "right before a tap, after it, and after the picture"
+    );
+    let open = json!({ "app": APP, "show": false });
+    let done = result(server.call("iphone_open_app", open)).await;
+    assert_eq!((images(&done), since()), (0, 2), "{done}");
+    // Nobody has seen the screen since.
+    let tap = json!({ "x": 0.5, "y": 0.5, "capture": capture + 1 });
+    assert_eq!(server.outcome("iphone_tap", tap).await.0, "not_sent");
+}
+
+#[tokio::test]
+async fn an_input_is_refused_when_something_else_came_to_the_front() {
+    let server = start(Fake::default()).await;
+    let capture = server.look().await;
+    for (front, why) in [
+        (app_in_front("com.example.other"), "no longer the one"),
+        (app_in_front(VAULT), "protects the app"),
+        (Front::Home, "no longer the one"),
+        (Front::Locked, "is locked"),
+    ] {
+        server.phone.show(front);
+        let tap = json!({ "x": 0.5, "y": 0.5, "capture": capture });
+        let tap = result(server.call("iphone_tap", tap)).await;
+        assert_eq!(tap["structuredContent"]["outcome"], "not_sent");
+        let detail = tap["structuredContent"]["detail"].as_str().unwrap();
+        assert!(detail.contains(why), "{detail}");
+        let batch = result(server.call("iphone_batch", seven_taps(capture, true))).await;
+        assert_eq!(batch["structuredContent"]["outcome"], "not_sent");
+        let reason = batch["structuredContent"]["stopped"]["reason"]
+            .as_str()
+            .unwrap();
+        assert!(reason.contains(why), "{reason}");
+        assert_eq!(images(&batch), 0);
+    }
+    server.assert_untouched();
+}
+
+/// Leaving a protected app is up to the user, so opening another one is refused too.
+#[tokio::test]
+async fn a_batch_that_opens_an_app_first_does_not_leave_a_protected_one() {
+    let server = start(Fake::default()).await;
+    let capture = server.look().await;
+    server.phone.show(app_in_front(VAULT));
+    let steps = json!([{ "action": "open_app", "app": APP }, { "action": "home" }]);
+    let batch = json!({ "steps": steps, "capture": capture });
+    let batch = result(server.call("iphone_batch", batch)).await;
+    assert_eq!(batch["structuredContent"]["outcome"], "not_sent", "{batch}");
+    server.assert_untouched();
+}

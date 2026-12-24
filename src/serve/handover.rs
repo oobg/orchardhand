@@ -19,7 +19,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::{private, state::Store};
+use super::{journal, private, state::Store};
 use crate::phone::{Error, Result};
 
 const FILE: &str = "handover.json";
@@ -27,6 +27,9 @@ const FILE: &str = "handover.json";
 const HELD: &str = "may-be-held";
 /// Held by the background process of the command line while it runs.
 const COMMANDS_LOCK: &str = "phone.lock";
+/// Held as well by a command that only looks, such as `ohand status`. It sends no
+/// input, so it has nothing to stop.
+pub(crate) const LOOKING_LOCK: &str = "looking.lock";
 const POLL: Duration = Duration::from_millis(50);
 
 #[derive(Serialize, Deserialize)]
@@ -43,8 +46,6 @@ struct Answer {
 pub struct Take {
     /// How often that has happened.
     pub count: u64,
-    /// Agents had control until now.
-    pub is_new: bool,
     /// The answer that was there before.
     earlier: Option<Uuid>,
 }
@@ -106,16 +107,32 @@ fn open(store: &Store) -> io::Result<fs::File> {
         .open(store.dir().join("serve.lock"))
 }
 
-fn is_served(store: &Store) -> bool {
+pub fn is_served(store: &Store) -> bool {
     // When in doubt, wait for an answer.
     !open(store).is_ok_and(|file| file.try_lock_shared().is_ok())
 }
 
 fn is_used_by_commands(store: &Store) -> bool {
-    match fs::File::open(store.dir().join(COMMANDS_LOCK)) {
-        Ok(file) => file.try_lock_shared().is_err(),
-        Err(e) => e.kind() != io::ErrorKind::NotFound,
-    }
+    let is_used = || {
+        let is_locked = match fs::File::open(store.dir().join(COMMANDS_LOCK)) {
+            Ok(file) => file.try_lock_shared().is_err(),
+            Err(e) => e.kind() != io::ErrorKind::NotFound,
+        };
+        is_locked && !is_only_looked(store)
+    };
+    // A command that only looks takes the second lock a moment after the first, so
+    // one look is not enough.
+    (0..5).all(|i| {
+        if i > 0 {
+            sleep(POLL / 2);
+        }
+        is_used()
+    })
+}
+
+fn is_only_looked(store: &Store) -> bool {
+    fs::File::open(store.dir().join(LOOKING_LOCK))
+        .is_ok_and(|file| matches!(file.try_lock_shared(), Err(fs::TryLockError::WouldBlock)))
 }
 
 /// Whether something may still be pressed, whoever left it. Also when nobody can
@@ -177,15 +194,7 @@ pub fn answer(store: &Store, take: u64, released: bool) {
     };
     let save = || {
         let _lock = store.lock(true).map_err(io::Error::other)?;
-        let new = store.dir().join("handover.new");
-        let mut file = private::options()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(&new)?;
-        file.write_all(&serde_json::to_vec(&answer)?)?;
-        drop(file);
-        fs::rename(new, store.dir().join(FILE))
+        store.replace(FILE, &serde_json::to_vec(&answer)?)
     };
     if let Err(e) = save() {
         eprintln!("warning: cannot tell `ohand take` that everything stopped: {e}");
@@ -198,14 +207,54 @@ fn read(store: &Store) -> Option<Answer> {
     serde_json::from_slice(&data).ok()
 }
 
+/// Whether the iPhone confirmed that nothing is held down after this take, which
+/// is the latest one. `None` until everything has stopped.
+pub fn released(store: &Store, take: u64) -> Option<bool> {
+    read(store)
+        .filter(|answer| answer.take == take)
+        .map(|answer| answer.released)
+}
+
+/// Whether something may still be held down since the latest take, also once the
+/// owner has returned control.
+pub fn is_in_doubt(store: &Store, take: u64) -> bool {
+    released(store, take) == Some(false) && may_be_held(store.dir())
+}
+
+/// Gives control to the owner, who asks for it on this computer.
 pub fn take(store: &Store) -> Result<Take> {
+    take_from(store, "owner")
+}
+
+/// The same. The activity log shows what it came `from`.
+pub fn take_from(store: &Store, from: &str) -> Result<Take> {
     let earlier = read(store).map(|answer| answer.id);
     let (count, is_new) = store.update(|s| s.take())?;
-    Ok(Take {
-        count,
-        is_new,
-        earlier,
-    })
+    if is_new {
+        journal::write(
+            store,
+            journal::Kind::Login,
+            "-",
+            from,
+            "control.taken",
+            "ok",
+        );
+    }
+    Ok(Take { count, earlier })
+}
+
+/// Returns control to the agents. `false` when they had it already.
+pub fn give(store: &Store) -> Result<bool> {
+    let given = store.update(|s| s.give())?;
+    if given {
+        owner_did(store, "control.returned", "ok");
+    }
+    Ok(given)
+}
+
+/// Notes in the activity log what the owner changed.
+pub fn owner_did(store: &Store, what: &str, result: &str) {
+    journal::write(store, journal::Kind::Login, "-", "owner", what, result);
 }
 
 /// Waits until everything from before this take has stopped.

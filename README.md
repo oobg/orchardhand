@@ -19,8 +19,8 @@ ohand tap 0.5 0.25               # fractions of the screen, from the top left
   agent](docs/guides/cloud-agent.md).
 - **You use VoiceOver?** Start with [Set up without looking at the screen](docs/start/without-looking.md).
 
-> **Early experiment.** It was tried on one iPhone (iOS 27.2.1) from a Mac. Windows and Linux builds pass their tests,
-> but no iPhone was connected to them.
+> **Early experiment.** It was tried on two iPhones (iOS 27.2.1) from a Mac. Windows and Linux builds pass their tests,
+> but no iPhone was controlled from them.
 
 ## What works today
 
@@ -30,8 +30,8 @@ ohand tap 0.5 0.25               # fractions of the screen, from the top left
 | Type Korean and English with keys, like a keyboard | a real iPhone |
 | Put Apple's developer image back after a restart | a real iPhone, once |
 | [Rust module](docs/guides/open-connection.md) that keeps one connection open, checks the app in front and types Korean and English with keys | a real iPhone, in part |
-| [MCP server](docs/access.md) for AI agents. You approve each agent and can pause them all | a pretend iPhone only. **It can control a real one, but nobody has tried that yet** |
-| Read the screen as text, through a [runner app](docs/guides/runner.md) that you sign | a pretend runner only |
+| [MCP server](docs/access.md) for AI agents. You approve each agent and can take control back at any time | a pretend iPhone. One agent used the Calculator of a real one, once and without HTTPS |
+| [Read the screen as text](docs/cli.md#read-the-screen), or through a [runner app](docs/guides/runner.md) that you sign | a pretend iPhone and runner only |
 
 Some taps are lost, so look at the screen after each one. The first `ohand` command opens a connection, which iOS
 refuses on cellular data, and the next ones use it again.
@@ -47,18 +47,19 @@ cargo build --release            # makes target/release/ohand
 ```
 
 `scripts/install.sh`, or `scripts\install.ps1` on Windows, [installs it for your user](docs/start/install.md#install).
-Windows also needs Apple's Apple Devices app, and Linux needs `usbmuxd`.
+For the cable, Windows also needs Apple's Apple Devices app, and Linux needs `usbmuxd`.
 
 ## First steps
 
 1. Turn on Developer Mode on the iPhone, in Settings > Privacy & Security.
-2. Connect the iPhone by cable, unlock it and run `ohand status`.
-3. To go without the cable, [pair once on the same Wi-Fi](docs/start/connect.md#3-pair-for-tailscale) and use the
-   iPhone's Tailscale address:
+2. Turn on [Tailscale](https://tailscale.com) on the computer and the iPhone.
+3. [Pair once on the same Wi-Fi](docs/start/connect.md#3-pair-for-tailscale), without a cable, and save the iPhone's
+   Tailscale address:
 
    ```sh
    ohand pair ~/iphone.plist
-   ohand --pairing-file ~/iphone.plist --host <iPhone Tailscale IP> status
+   ohand use <iPhone Tailscale IP> --pairing-file ~/iphone.plist
+   ohand status
    ```
 
 [Connect an iPhone](docs/start/connect.md) explains each step and what to do when one fails.

@@ -95,6 +95,7 @@ fn an_old_answer_says_nothing_about_a_new_take() {
     assert_eq!(take.count, 1);
     let wait = || handover::wait(&store, &take, longest);
     assert_eq!(wait(), handover::LetGo::NoAnswer, "from before");
+    assert_eq!(handover::released(&store, take.count), None);
     handover::answer(&store, 1, false);
     assert_eq!(wait(), handover::LetGo::NotConfirmed);
     // A new server does not keep the answers of the last one.
@@ -183,6 +184,32 @@ fn changes_the_protected_apps() {
     assert!(list.contains("com.example.bank") && !list.contains("com.apple.Passwords"));
     owner.refused("protected remove com.apple.Passwords");
     owner.refused("protected add bank");
+}
+
+#[test]
+fn a_shortcut_needs_the_shortcuts_app_to_be_protected() {
+    let owner = Owner::new();
+    let (ok, text) = owner.run("shortcut on");
+    assert!(
+        !ok && text.contains("protected add com.apple.shortcuts"),
+        "{text}"
+    );
+    assert!(owner.ok("shortcut off").contains("no key"));
+    owner.ok("protected add com.apple.shortcuts");
+    let text = owner.ok("shortcut on");
+    assert!(
+        text.contains("/take") && text.contains("Authorization"),
+        "{text}"
+    );
+    let (ok, text) = owner.run("protected remove com.apple.Shortcuts");
+    assert!(!ok && text.contains("shortcut off"), "{text}");
+    owner.ok("shortcut off");
+    owner.ok("protected remove com.apple.shortcuts");
+    let log = owner.ok("activity");
+    assert!(
+        log.contains("shortcut  on") && log.contains("shortcut  off"),
+        "{log}"
+    );
 }
 
 fn device() -> IpAddr {

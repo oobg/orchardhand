@@ -1,13 +1,20 @@
 mod manage;
 
-use std::{net::IpAddr, path::PathBuf, process::ExitCode};
+use std::{
+    net::IpAddr,
+    path::{Path, PathBuf},
+    process::ExitCode,
+    sync::Arc,
+};
 
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use orchardhand::{
     STACK_SIZE,
     cli::{
-        self, keeper,
+        self, help, keeper,
         saved::{self, Address, write_new},
+        status::{self, Status},
+        way::{self, Kind, Way},
     },
     control::iphone::Tailscale,
     fake::Fake,
@@ -22,12 +29,13 @@ use orchardhand::{
 
 /// Give your AI agent a real iPhone.
 #[derive(Parser)]
-#[command(name = "ohand", version)]
+#[command(name = "ohand", version, disable_help_subcommand = true)]
 struct Cli {
     #[command(flatten)]
     target: Target,
+    /// Without one, the help is shown.
     #[command(subcommand)]
-    command: Command,
+    command: Option<Command>,
 }
 
 /// Without any of these, the iPhone from `ohand use` is used, or else the one on
@@ -35,6 +43,7 @@ struct Cli {
 // clap does not read the environment, because a wrong value there would then stop
 // `ohand take` too.
 #[derive(Args)]
+#[command(next_help_heading = "Another iPhone than the saved one")]
 struct Target {
     /// Use a WebDriverAgent runner at this address, e.g. http://<iphone>:8100
     /// [env: OHAND_RUNNER]
@@ -86,12 +95,15 @@ impl Target {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Check that the iPhone can be controlled
+    /// Check that the iPhone can be controlled, or say why not
     Status {
         /// Show every step of connecting, with its port and time. Shows
         /// neither the iPhone's address nor keys
         #[arg(long, short)]
         verbose: bool,
+        /// Print JSON
+        #[arg(long)]
+        json: bool,
     },
     #[command(flatten)]
     Phone(cli::Command),
@@ -110,19 +122,30 @@ enum Command {
     },
     /// Start a runner that is already installed
     Start {
+        /// The bundle ID of the runner
         bundle_id: String,
         /// iPhone address the runner listens on. It has NO authentication:
         /// anyone who can reach this address can control the iPhone
         #[arg(long, default_value = "127.0.0.1")]
         bind: IpAddr,
+        /// Port the runner listens on
         #[arg(long, default_value_t = 8100)]
         port: u16,
+    },
+    /// Show how to use ohand
+    Help {
+        /// A command, or `agent` for everything on one page, or `results`
+        topic: Vec<String>,
+        /// Print the same content as JSON
+        #[arg(long)]
+        json: bool,
     },
     #[command(flatten)]
     Manage(manage::Manage),
     /// Let AI agents on your tailnet control the iPhone over MCP. Each agent
     /// needs your approval, see `ohand approve`
     Serve {
+        /// Port to listen on
         #[arg(long, default_value_t = serve::DEFAULT_PORT, value_parser = clap::value_parser!(u16).range(1024..))]
         port: u16,
         /// Which of this computer's Tailscale addresses to use, if not the first
@@ -165,11 +188,12 @@ const INSECURE: &str = "warning: this is plain HTTP. Another program that takes 
 get the agents' access to your iPhone.";
 
 fn main() -> ExitCode {
-    let cli = Cli::parse();
+    let root = help::dress(Cli::command());
+    let cli = Cli::from_arg_matches(&root.clone().get_matches()).unwrap_or_else(|e| e.exit());
     // Windows gives the main thread 1 MiB of stack, which is too little here.
     std::thread::Builder::new()
         .stack_size(STACK_SIZE)
-        .spawn(|| start(cli))
+        .spawn(move || start(cli, &root))
         .map(|thread| thread.join().unwrap_or(ExitCode::FAILURE))
         .unwrap_or_else(|e| fail(&Error::Invalid(format!("cannot start: {e}"))))
 }
@@ -179,9 +203,23 @@ fn start(
         mut target,
         command,
     }: Cli,
+    root: &clap::Command,
 ) -> ExitCode {
+    let command = command.unwrap_or(Command::Help {
+        topic: Vec::new(),
+        json: false,
+    });
     let command = match command {
-        Command::Other(words) => match cli::aliased(&words) {
+        Command::Help { topic, json } => {
+            return match show_help(root, &topic, json) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    ExitCode::from(2)
+                }
+            };
+        }
+        Command::Other(words) => match cli::aliased(&words, root) {
             Ok(command) => Command::Phone(command),
             Err(e) => {
                 eprintln!("error: {e}");
@@ -208,6 +246,7 @@ fn start(
             Ok(None) => finish(run(target, Command::Lock)),
             Err(e) => fail(&e),
         },
+        Command::Status { verbose, json } => status(&target, verbose, json),
         command => finish(run(target, command)),
     }
 }
@@ -217,6 +256,16 @@ fn finish(result: Result<()>) -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => fail(&e),
     }
+}
+
+fn show_help(root: &clap::Command, topic: &[String], json: bool) -> Result<()> {
+    let dir = saved::folder()?;
+    if json {
+        println!("{}", help::as_json(root, &dir));
+    } else {
+        println!("{}", help::text(root, &dir, topic)?.trim_end());
+    }
+    Ok(())
 }
 
 fn fail(e: &Error) -> ExitCode {
@@ -318,6 +367,12 @@ impl Target {
         }
     }
 
+    /// Whether it is the iPhone from `ohand use`, also when its address was given.
+    fn is_saved(&self, dir: &Path) -> bool {
+        let address = self.over_network().ok().flatten();
+        address.is_some_and(|address| address.is_saved_in(dir))
+    }
+
     /// The iPhone from `ohand use`. A proxy given now replaces the saved one.
     fn saved(&self) -> Result<Option<Address>> {
         let saved = Address::load(&saved::folder()?)?;
@@ -368,7 +423,7 @@ async fn run(target: Target, command: Command) -> Result<()> {
             tls_key,
             insecure_http,
         } => {
-            let options = || {
+            let options = |screen| {
                 let store = Store::open_default()?;
                 Ok(serve::Options {
                     port,
@@ -377,10 +432,12 @@ async fn run(target: Target, command: Command) -> Result<()> {
                     tls: tls_cert.clone().zip(tls_key),
                     switcher: (!fake).then(|| store.dir().to_owned()),
                     store,
+                    screen,
                 })
             };
             if fake {
-                return serve::run(options()?, Fake::default).await;
+                let fake = Fake::default();
+                return serve::run(options(Some(Arc::new(fake.clone())))?, || fake).await;
             }
             let proxy = target.host.map(|host| target.proxy_to(host)).transpose()?;
             let (Some(host), Some(pairing_file), None) =
@@ -409,7 +466,7 @@ async fn run(target: Target, command: Command) -> Result<()> {
                     None => phone,
                 }
             };
-            let options = options()?;
+            let options = options(None)?;
             // The commands and the server would both send inputs to the iPhone.
             let _claim = keeper::take_over(options.store.dir()).await?;
             return serve::run(options, phone).await;
@@ -419,69 +476,137 @@ async fn run(target: Target, command: Command) -> Result<()> {
     if let Some(url) = target.runner {
         return control(RunnerAt(url).reach().await?, command).await;
     }
-    let verbose = matches!(command, Command::Status { verbose: true });
-    if matches!(command, Command::Status { .. })
-        && let Some(address) = target.over_network()?
-    {
-        return status_of(address, verbose).await;
-    }
-    control(reach(&NativeAt::Cable, verbose).await?, command).await
+    control(NativeAt::Cable.reach().await?, command).await
 }
 
-async fn reach(phone: &NativeAt, verbose: bool) -> Result<Native> {
-    let say = |line: &str| {
-        if verbose {
-            println!("{line}");
-        }
+/// Steps and words around the answer. With --json, only that is on standard output.
+type Tell<'a> = &'a (dyn Fn(&str) + Sync);
+
+#[tokio::main]
+async fn status(target: &Target, verbose: bool, json: bool) -> ExitCode {
+    let tell = |line: &str| match (verbose, json) {
+        (false, _) => {}
+        (true, false) => println!("{line}"),
+        (true, true) => eprintln!("{line}"),
     };
-    phone.reach_in_steps(&Steps::new(&say)).await
+    let found = match (&target.runner, saved::folder()) {
+        (Some(url), _) => match runner_status(url).await {
+            Ok(said) if !json => {
+                println!("{said}");
+                return ExitCode::SUCCESS;
+            }
+            Ok(_) => Status {
+                connected: true,
+                way: Some(Kind::Runner),
+                ..Status::default()
+            },
+            Err(e) => Status::failed(&e.to_string(), Way::default()),
+        },
+        (None, Ok(dir)) => {
+            let found = Box::pin(find_status(target, &dir, &tell)).await;
+            found
+                .unwrap_or_else(|e| Status::failed(&e.to_string(), Way::default()))
+                .with_last(&dir, target.is_saved(&dir))
+        }
+        (None, Err(e)) => return fail(&e),
+    };
+    let headline = found.headline();
+    if json {
+        match cli::json(&found) {
+            Ok(text) => println!("{text}"),
+            Err(e) => return fail(&e),
+        }
+    } else {
+        let lines = found.lines();
+        match &headline {
+            Ok(first) => println!("{first}\n{}", lines.join("\n")),
+            Err(why) => eprintln!("error: {why}\n{}", lines.join("\n")),
+        }
+    }
+    if headline.is_ok() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+async fn runner_status(url: &str) -> Result<String> {
+    RunnerAt(url.to_owned()).reach().await?.status().await
+}
+
+async fn find_status(target: &Target, dir: &Path, tell: Tell<'_>) -> Result<Status> {
+    if let Some(address) = target.over_network()? {
+        return status_of(address, dir, tell).await;
+    }
+    let phone = NativeAt::Cable.reach_in_steps(&Steps::new(tell)).await?;
+    let way = Way {
+        kind: Some(Kind::Cable),
+        ..Way::default()
+    };
+    // Nobody asked over the cable whether the pairing for the network works.
+    Ok(Status::looked(status::look(phone).await, None, way))
 }
 
 /// Only one `ohand` may connect to the iPhone, so the background process answers
 /// if it runs.
-async fn status_of(address: Address, verbose: bool) -> Result<()> {
-    let dir = saved::folder()?;
-    if let Some(found) = keeper::check(&dir, &address).await? {
-        if verbose {
-            println!(
-                "The background process has a connection already. To see the steps of a new one, \
-                 run `ohand stop` first."
-            );
+async fn status_of(address: Address, dir: &Path, tell: Tell<'_>) -> Result<Status> {
+    let way = async {
+        match address.proxy {
+            // Tailscale here knows nothing of what is behind it.
+            Some(_) => Way {
+                kind: Some(Kind::Proxy),
+                ..Way::default()
+            },
+            None => way::find(address.host).await,
         }
-        match (found.connected, found.error) {
-            (true, None) => println!("ready (native)"),
-            (true, Some(what)) => println!("connected, {what}"),
-            (false, why) => {
-                return Err(Error::Connect(
-                    why.unwrap_or_else(|| "not connected".into()),
-                ));
-            }
-        }
-        return Ok(());
+    };
+    let (found, way) = status::with_side(keeper::check(dir, &address), way).await;
+    if let Some(found) = found? {
+        tell(
+            "The background process has a connection already. To see the steps of a new one, run \
+             `ohand stop` first.",
+        );
+        return Ok(Status::of(found, way.unwrap_or_default()));
     }
-    let _claim = keeper::claim(&dir)
+    let _claim = keeper::claim_to_look(dir)
         .map_err(|e| Error::Invalid(format!("cannot claim the iPhone: {e}")))?
         .ok_or_else(|| {
             Error::Invalid("another ohand uses the iPhone, for example `ohand serve`".into())
         })?;
+    let (host, is_direct) = (address.host, address.proxy.is_none());
     let phone = NativeAt::Network {
-        host: address.host,
+        host,
         port: address.port,
         pairing_file: address.pairing_file,
         proxy: address.proxy,
     };
-    control(reach(&phone, verbose).await?, Command::Status { verbose }).await
+    let reached = phone.reach_in_steps(&Steps::new(tell)).await;
+    // Asked again, because connecting can change the way.
+    let again = async {
+        match way {
+            Some(way) if !is_direct => way,
+            _ => way::find(host).await,
+        }
+    };
+    Ok(match reached {
+        Ok(phone) => {
+            let (health, way) = status::with_side(status::look(phone), again).await;
+            Status::looked(health, Some(true), way.unwrap_or_default())
+        }
+        Err(e) => Status::failed(&e.to_string(), again.await),
+    })
 }
 
 async fn control(mut phone: impl Phone, command: Command) -> Result<()> {
     match command {
-        Command::Status { .. } => println!("{}", phone.status().await?),
         Command::Phone(command) => cli::run_on(phone, command).await?,
         Command::Lock => phone.lock().await?,
         Command::Pair { .. }
         | Command::Start { .. }
         | Command::Serve { .. }
         | Command::Manage(_)
+        | Command::Status { .. }
+        | Command::Help { .. }
         | Command::Other(_) => unreachable!("handled in run"),
     }
     Ok(())
@@ -512,4 +637,103 @@ async fn pair(file: PathBuf, cable: bool) -> Result<()> {
         })?;
     println!("Saved. Anyone with this file can control the iPhone, so keep it private.");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn root() -> clap::Command {
+        help::dress(Cli::command())
+    }
+
+    /// The lines of a text that are examples of `ohand`.
+    fn examples(text: &str) -> Vec<String> {
+        let lines = text.lines().filter(|line| line.starts_with("  "));
+        let lines = lines
+            .map(str::trim)
+            .filter(|line| line.starts_with("ohand "));
+        lines.map(String::from).collect()
+    }
+
+    fn parse(root: &clap::Command, line: &str) -> std::result::Result<Cli, clap::Error> {
+        let matches = root
+            .clone()
+            .try_get_matches_from(help::words(line).unwrap())?;
+        Cli::from_arg_matches(&matches)
+    }
+
+    #[test]
+    fn every_command_and_argument_has_help() {
+        let root = root();
+        let commands = help::commands(&root);
+        for (name, command) in &commands {
+            assert!(
+                command.get_about().is_some(),
+                "{name} does not say what it does"
+            );
+            let more = help::more(name).unwrap_or_else(|| panic!("{name} is not in help.rs"));
+            assert!(!more.examples.is_empty(), "{name} has no example");
+            assert_eq!(
+                more.group.is_empty(),
+                name.contains(' '),
+                "{name} needs a group"
+            );
+            for arg in help::arguments(command) {
+                assert!(arg.get_help().is_some(), "{} of {name}", arg.get_id());
+            }
+        }
+        for more in help::MORE {
+            assert!(
+                commands.iter().any(|(name, _)| name == more.command),
+                "{} is gone",
+                more.command
+            );
+            for field in more.fields.iter().filter(|_| {
+                !["devices", "events", "runs", "status", "wait"].contains(&more.command)
+                    && !more.command.starts_with("net")
+            }) {
+                assert!(
+                    help::FIELDS.iter().any(|(name, ..)| name == field),
+                    "{field}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn every_example_is_a_command_that_exists() {
+        let dir = std::env::temp_dir().join("ohand-no-such-folder");
+        let (root, mut found) = (root(), 0);
+        for topic in ["", "agent", "results", "alias", "preset", "labs", "run"] {
+            let words: Vec<String> = topic.split_whitespace().map(String::from).collect();
+            for line in examples(&help::text(&root, &dir, &words).unwrap()) {
+                let parsed = parse(&root, &line).unwrap_or_else(|e| panic!("{line}: {e}"));
+                // Any unknown word could be an alias.
+                assert!(!matches!(parsed.command, Some(Command::Other(_))), "{line}");
+                found += 1;
+            }
+        }
+        assert!(found > 100, "{found}");
+        for more in help::MORE {
+            for line in more.examples {
+                let first = format!("ohand {}", more.command);
+                assert!(line.starts_with(&first), "{line} is below {}", more.command);
+            }
+        }
+    }
+
+    #[test]
+    fn a_mistyped_command_names_the_nearest_one() {
+        let near = |word| help::unknown(&root(), word).to_string();
+        for (word, wanted) in [
+            ("tpa", "tap"),
+            ("opne", "open"),
+            ("screens", "screen"),
+            ("alais", "alias"),
+        ] {
+            assert!(near(word).contains(&format!("`ohand {wanted}`?")), "{word}");
+        }
+        assert!(!near("photograph").contains("Did you mean"));
+    }
 }

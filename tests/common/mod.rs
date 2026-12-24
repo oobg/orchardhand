@@ -15,8 +15,9 @@ use orchardhand::{
         saved::{Address, write_private},
     },
     control::{
-        App, Asking, Button, Changes, Connect, Device, Fault, Front, Input, Launch, Reading, Say,
-        Scene, Touch, TreeReading, tree::Unread,
+        App, Asking, Button, Changes, Connect, Device, Fault, Front, Input, Launch, Power,
+        Powering, Reading, Say, Scene, Touch, TreeReading,
+        tree::{RawElement, RawTree, Unread},
     },
 };
 
@@ -37,6 +38,11 @@ pub struct Phone {
     /// What is in front once a picture was taken.
     pub front_after_capture: Option<Front>,
     pub reachable: bool,
+    pub power: Power,
+    /// How long it takes to say that.
+    pub power_time: Duration,
+    /// How long it takes to say what is in front.
+    pub front_time: Duration,
     /// How long each touch takes.
     pub touch_time: Duration,
     /// The connection breaks at the next touch.
@@ -45,6 +51,11 @@ pub struct Phone {
     pub keeps_finger: bool,
     pub connections: usize,
     pub captures: usize,
+    /// How often its screen was read as text.
+    pub trees: usize,
+    /// How long that takes.
+    pub tree_time: Duration,
+    pub no_tree: Option<Unread>,
     /// How long each picture takes.
     pub capture_time: Duration,
     pub captured: Option<Instant>,
@@ -54,6 +65,8 @@ pub struct Phone {
     /// Those that were pressed and those that were let go.
     pub buttons: Vec<(Button, bool)>,
     pub launched: Vec<String>,
+    /// Names of more apps that are installed.
+    pub others: Vec<String>,
     /// Opening an app does nothing until the Home button is pressed.
     pub stuck: bool,
     /// The Home button does nothing.
@@ -82,6 +95,14 @@ impl Phone {
         });
     }
 
+    /// Something new is on the screen, and it moves.
+    pub fn plays(&mut self) {
+        self.changes.send_replace(Scene {
+            is_still: false,
+            changed: Some(Instant::now()),
+        });
+    }
+
     pub fn stops_moving(&mut self) {
         self.changes.send_replace(Scene {
             is_still: true,
@@ -99,11 +120,17 @@ impl Fake {
             front: Front::App(APP.into()),
             front_after_capture: None,
             reachable: true,
+            power: Power::default(),
+            power_time: Duration::ZERO,
+            front_time: Duration::ZERO,
             touch_time: Duration::ZERO,
             breaks: false,
             keeps_finger: false,
             connections: 0,
             captures: 0,
+            trees: 0,
+            tree_time: Duration::ZERO,
+            no_tree: None,
             capture_time: Duration::ZERO,
             captured: None,
             picture: PNG.to_vec(),
@@ -111,6 +138,7 @@ impl Fake {
             keys: 0,
             buttons: Vec::new(),
             launched: Vec::new(),
+            others: Vec::new(),
             stuck: false,
             ignores_home: false,
             covers_after: Some(Duration::ZERO),
@@ -186,6 +214,33 @@ impl Fake {
     }
 }
 
+/// A button, a password field with something in it, and a display like the one of
+/// Calculator, which has its number in the identifier.
+fn elements(quick: bool) -> RawTree {
+    let element = |name: &str, value: Option<&str>, y, traits| RawElement {
+        name: Some(name.into()),
+        value: value.map(Into::into),
+        frame: Some([20.0, y, 350.0, 40.0]),
+        traits: Some(traits),
+        ..RawElement::default()
+    };
+    RawTree {
+        size: Some((390.0, 844.0)),
+        app_name: Some("Notes".into()),
+        elements: vec![
+            element("Save", None, 100.0, 1),
+            element("Password", Some("hunter2"), 200.0, 1 << 24),
+            RawElement {
+                identifier: (!quick).then(|| "display;value:56".into()),
+                ..element("", None, 300.0, 1 << 33)
+            },
+        ],
+        has_ids: !quick,
+        has_ended: true,
+        ..RawTree::default()
+    }
+}
+
 impl Connect for Fake {
     type Device = Self;
 
@@ -202,16 +257,45 @@ impl Connect for Fake {
 
 impl Device for Fake {
     fn ask_front(&mut self) -> Asking {
-        let front = self.at().front.clone();
-        Box::pin(async { Ok(front) })
+        let (front, time) = {
+            let phone = self.at();
+            (phone.front.clone(), phone.front_time)
+        };
+        Box::pin(async move {
+            sleep(time).await;
+            Ok(front)
+        })
+    }
+
+    fn ask_power(&mut self) -> Powering {
+        let (power, time) = {
+            let phone = self.at();
+            (phone.power, phone.power_time)
+        };
+        Box::pin(async move {
+            sleep(time).await;
+            power
+        })
     }
 
     fn read(&mut self) -> Reading {
         Box::pin(async { Err(Fault::Unsupported) })
     }
 
-    fn read_tree(&mut self, _: bool) -> TreeReading {
-        Box::pin(async { Err(Unread::ServiceMissing) })
+    fn read_tree(&mut self, quick: bool) -> TreeReading {
+        let phone = self.clone();
+        Box::pin(async move {
+            let time = {
+                let mut phone = phone.at();
+                phone.trees += 1;
+                phone.tree_time
+            };
+            sleep(time).await;
+            match phone.at().no_tree.clone() {
+                Some(unread) => Err(unread),
+                None => Ok(elements(quick)),
+            }
+        })
     }
 
     async fn finish(&mut self) {}
@@ -236,11 +320,16 @@ impl Device for Fake {
             name: name.into(),
             bundle_id: id.into(),
         };
-        Ok(vec![
+        let others = self.at().others.clone();
+        let mut apps: Vec<App> = (others.iter().zip(1..))
+            .map(|(name, n)| app(name, &format!("com.example.other{n}")))
+            .collect();
+        apps.extend([
             app("Notes", APP),
             app("Bank", BANK),
             app(ODD, "com.example.odd"),
-        ])
+        ]);
+        Ok(apps)
     }
 
     async fn launch(&mut self, app: &Launch) -> Result<(), Fault> {

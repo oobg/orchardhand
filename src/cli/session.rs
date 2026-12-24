@@ -15,23 +15,32 @@ use super::{
     },
     calls::{Calls, Measured},
     devices::Found,
-    picture,
+    names, picture,
+    reason::Code,
     rules::{Policy, Rules},
     saved,
+    status::{self, Health},
     switcher::{Watch, Watched},
 };
 use crate::{
     control::{
         self, Batch, BatchReport, Change, Connect, Control, Direction, Expect, Field, Front,
         KeyPress, Launch, Limits, Link, Method, Outcome, Reason, Report, Say, Scroll, Shot, ShotId,
-        Swipe, Tap, Target, keys::Layout,
+        Swipe, Tap, Target,
+        keys::Layout,
+        tree::{Read, Tree, Unread},
     },
+    elements,
     phone::Point,
+    serve::state::is_bundle_id,
 };
 
 /// How often a running input looks whether the owner took control.
 const WATCH: Duration = Duration::from_millis(100);
 const POLL: Duration = Duration::from_millis(20);
+/// How long `ohand status` waits for its turn, for example until a request that was
+/// given up has ended. After that the iPhone is in use, and not silent.
+const TURN: Duration = Duration::from_secs(10);
 const CONNECTING: Duration = Duration::from_secs(45);
 const SOON: Duration = Duration::from_secs(5);
 const SWITCHER: &str = "the app switcher may be open; open an app first, and another one if that is not enough. \
@@ -75,6 +84,22 @@ pub struct Session {
     policy: Option<Policy>,
 }
 
+/// An app that was looked up by name.
+struct Located {
+    bundle_id: String,
+    /// Its name, when only the sound fits.
+    by_sound: Option<String>,
+}
+
+impl Located {
+    fn sure(bundle_id: &str) -> Self {
+        Self {
+            bundle_id: bundle_id.into(),
+            by_sound: None,
+        }
+    }
+}
+
 /// Whether an input ended because of [`Control::stop`].
 trait Interrupted {
     fn was_interrupted(&self) -> bool;
@@ -83,6 +108,12 @@ trait Interrupted {
 impl Interrupted for Report {
     fn was_interrupted(&self) -> bool {
         self.reason == Some(Reason::Interrupted)
+    }
+}
+
+impl Interrupted for Result<Tree, Unread> {
+    fn was_interrupted(&self) -> bool {
+        matches!(self, Err(Unread::Refused(Reason::Interrupted)))
     }
 }
 
@@ -148,15 +179,23 @@ impl Session {
         let mut found = Found::new("saved", "tailscale");
         match self.control.link() {
             Link::Up | Link::Quiet => {
-                found.connected = true;
+                // From its turn on, the control module limits the answer.
+                let asked = self.control.front_and_power(TURN).await;
+                if matches!(asked, Err(Reason::Waited | Reason::Busy)) {
+                    return Found::busy();
+                }
+                let asked = status::answered(asked);
+                found.connected = asked.is_ok();
                 // There is no connection before the image is mounted.
                 found.developer_image = Some(true);
-                found.developer_mode = match self.control.front().await {
-                    // Only with Developer Mode does iOS list what is running.
-                    Ok(Front::App(_) | Front::Home) => Some(true),
-                    Ok(Front::Hidden) => Some(false),
-                    _ => None,
-                };
+                found.error = asked.as_ref().err().cloned();
+                if let Ok(Some((front, power))) = asked {
+                    let health = Health::from(Some(front), power).await;
+                    found.developer_mode = health.developer_mode;
+                    found.locked = health.locked;
+                    found.battery = health.power.percent;
+                    found.charging = health.power.charging;
+                }
             }
             Link::Connecting => found.error = Some("connecting".into()),
             Link::Preparing(what) => {
@@ -236,6 +275,7 @@ impl Session {
             } => self.lock(*show, timer).await,
             Request::Apps => self.apps(timer).await,
             Request::Screen => self.screen(timer).await,
+            Request::Read { json, ids } => self.read(*json, *ids, timer).await,
             Request::Open { app, show } => self.open(app, *show, timer).await,
             Request::Batch {
                 steps,
@@ -279,7 +319,7 @@ impl Session {
                     // wait for that one try.
                     let before = *failures_before.get_or_insert(failures);
                     if !self.was_up || failures > before || retry_in > SOON {
-                        return Err(Why::new("not_connected", error));
+                        return Err(Why::new(Code::NotConnected, error));
                     }
                     CONNECTING
                 }
@@ -294,7 +334,7 @@ impl Session {
             };
             if began.elapsed() > limit {
                 return Err(Why::new(
-                    "not_connected",
+                    Code::NotConnected,
                     "the iPhone did not answer in time",
                 ));
             }
@@ -312,26 +352,48 @@ impl Session {
         Ok(front)
     }
 
-    /// For a name that fits no app or several. Opening the nearest one could be
-    /// the wrong one, so this only names them.
-    async fn suggest(&self, wanted: &str) -> Why {
+    /// The bundle ID for each name. When it is not clear which app is meant, this
+    /// only names those that are near, because the nearest could be the wrong one.
+    /// `by_sound` also takes an app that only sounds like the name.
+    async fn locate(&self, wanted: &[&str], by_sound: bool) -> Result<Vec<Located>, Why> {
         const MOST: usize = 5;
-        let plain = |name: &str| -> String {
-            let letters = name.chars().filter(|c| !c.is_whitespace());
-            letters.flat_map(char::to_lowercase).collect()
-        };
-        let wanted = plain(wanted);
-        let apps = self.control.apps().await.unwrap_or_default();
-        let near = apps.iter().filter(|app| plain(&app.name).contains(&wanted));
-        let near: Vec<_> = near
-            .take(MOST)
-            .map(|app| format!("{} ({})", shown(&app.name), app.bundle_id))
-            .collect();
-        let mut why = Why::from(&Reason::AppChoice(Vec::new()));
-        if !near.is_empty() {
-            why.message += &format!(". Similar names: {}", near.join(", "));
+        if wanted.iter().all(|name| is_bundle_id(name)) {
+            return Ok(wanted.iter().map(|id| Located::sure(id)).collect());
         }
-        why
+        if wanted
+            .iter()
+            .any(|name| !is_bundle_id(name) && names::is_too_long(name))
+        {
+            return Err(Why::from(&Reason::AppChoice(Vec::new())));
+        }
+        let apps = self.control.apps().await.map_err(|r| Why::from(&r))?;
+        let find = |name: &&str| {
+            if is_bundle_id(name) {
+                return Ok(Located::sure(name));
+            }
+            let near = match names::find(&apps, name) {
+                names::Found::One(app) => return Ok(Located::sure(&app.bundle_id)),
+                names::Found::Heard(app) if by_sound => {
+                    return Ok(Located {
+                        bundle_id: app.bundle_id.clone(),
+                        by_sound: Some(shown(&app.name)),
+                    });
+                }
+                names::Found::Heard(app) => vec![app],
+                names::Found::Several(near) => near,
+            };
+            let near: Vec<_> = near
+                .iter()
+                .take(MOST)
+                .map(|app| format!("{} ({})", shown(&app.name), app.bundle_id))
+                .collect();
+            let mut why = Why::from(&Reason::AppChoice(Vec::new()));
+            if !near.is_empty() {
+                why.message += &format!(". Similar names: {}", near.join(", "));
+            }
+            Err(why)
+        };
+        wanted.iter().map(find).collect()
     }
 
     /// Right before steps that can open the app switcher.
@@ -342,7 +404,7 @@ impl Session {
             self.watch.opens();
             saved::opens_switcher(self.rules.folder()).map_err(|e| {
                 Why::new(
-                    "refused",
+                    Code::Refused,
                     format!("cannot remember that the app switcher is open: {e}"),
                 )
             })?;
@@ -419,7 +481,7 @@ impl Session {
         let now = self.rules.permit()?;
         match &self.policy {
             Some(before) if now.protects_more_than(before) => Err(Why::new(
-                "protected",
+                Code::Protected,
                 "the owner protected another app meanwhile. Look again before you go on",
             )),
             _ => Ok(now),
@@ -434,17 +496,18 @@ impl Session {
             return Err(why);
         }
         match front {
-            Front::App(id) if policy.protects(id) => {
-                Err(Why::new("protected", "the owner protects the app in front"))
-            }
+            Front::App(id) if policy.protects(id) => Err(Why::new(
+                Code::Protected,
+                "the owner protects the app in front",
+            )),
             Front::App(_) | Front::Home | Front::Locked => Ok(()),
             Front::Hidden => Err(Why::new(
-                "app_hidden",
+                Code::AppHidden,
                 "this iPhone does not say which app is in front, so it could be a protected one. \
                  This happens when Developer Mode is off",
             )),
             Front::Unclear(_) => Err(Why::new(
-                "app_unclear",
+                Code::AppUnclear,
                 "it is not clear which app is in front, so it could be a protected one",
             )),
         }
@@ -466,14 +529,18 @@ impl Session {
         Ok(answer)
     }
 
-    async fn screen(&mut self, timer: &mut Timer) -> Result<Answer, Why> {
-        // It may have kept moving when an app was opened.
+    /// It may have kept moving when an app was opened.
+    async fn recheck_switcher(&mut self, timer: &mut Timer) {
         if self.in_switcher
             && self.watch.is_leaving()
             && let Ok(front) = self.control.front().await
         {
             self.wait_for_switcher(&front, timer).await;
         }
+    }
+
+    async fn screen(&mut self, timer: &mut Timer) -> Result<Answer, Why> {
+        self.recheck_switcher(timer).await;
         let before = timer.time("front", self.front()).await?;
         self.seen = None;
         let shot = timer.time("capture", self.control.capture()).await;
@@ -482,6 +549,46 @@ impl Session {
         timer
             .time("check", self.hand_out(before, shot, &mut answer))
             .await?;
+        Ok(answer)
+    }
+
+    /// The same rules as for a picture. It does not count as one, so an input still
+    /// needs a picture.
+    async fn read(&mut self, json: bool, ids: bool, timer: &mut Timer) -> Result<Answer, Why> {
+        self.recheck_switcher(timer).await;
+        let before = timer.time("front", self.front()).await?;
+        let how = Read {
+            keep_out: self.still_permitted()?.protected(),
+            quick: !ids,
+        };
+        let control = self.control.clone();
+        let reading = self.watched(control.read_tree(how));
+        let (tree, stopped) = timer.time("read", reading).await;
+        if let Some(why) = stopped {
+            return Err(why);
+        }
+        // When it was refused, what is in front now says more.
+        if let Err(unread) = &tree
+            && !matches!(unread, Unread::Refused(_))
+        {
+            return Err(Why::from(unread));
+        }
+        self.still_permitted()?;
+        let after = timer.time("check", self.front()).await?;
+        if after != before {
+            return Err(Why::new(
+                Code::AppChanged,
+                "the app in front changed while the screen was read",
+            ));
+        }
+        let tree = tree.map_err(|unread| Why::from(&unread))?;
+        let mut answer = Answer::new(Ending::Ok, None);
+        answer.app = name_of(&after);
+        answer.text = Some(if json {
+            elements::json(&tree)
+        } else {
+            elements::text(&tree)
+        });
         Ok(answer)
     }
 
@@ -497,7 +604,7 @@ impl Session {
         let after = self.front().await?;
         if after != before {
             return Err(Why::new(
-                "app_changed",
+                Code::AppChanged,
                 "the app in front changed while the picture was taken",
             ));
         }
@@ -629,7 +736,7 @@ impl Session {
                     .time("input", self.watched(control.type_text_and(text, wait)))
                     .await
             }
-            _ => return Err(Why::new("invalid", "this is not an input")),
+            _ => return Err(Why::new(Code::Invalid, "this is not an input")),
         };
         let reusable = report.0.outcome == Outcome::NotSent
             || (matches!(request, Request::Tap { .. })
@@ -672,7 +779,7 @@ impl Session {
         let front = timer.time("front", self.control.front()).await;
         if front.map_err(|r| Why::from(&r))? == Front::Locked {
             // The button would turn the screen on.
-            return Err(Why::new("locked", "the iPhone is locked"));
+            return Err(Why::new(Code::Locked, "the iPhone is locked"));
         }
         let press = KeyPress {
             key: Key::Lock.into(),
@@ -690,7 +797,7 @@ impl Session {
         let press = KeyPress {
             key: key.into(),
             expect: Some(
-                expected(&front).ok_or_else(|| Why::new("locked", "the iPhone is locked"))?,
+                expected(&front).ok_or_else(|| Why::new(Code::Locked, "the iPhone is locked"))?,
             ),
             seen: None,
         };
@@ -703,18 +810,14 @@ impl Session {
     }
 
     fn last_picture(&self, named: Option<&str>) -> Result<Seen, Why> {
-        const LOOK: &str = "take one with `ohand screen --image`, look at it, and try again";
         let seen = self.seen.clone().ok_or_else(|| {
             Why::new(
-                "no_capture",
-                format!("an input needs a picture of the screen from just before it; {LOOK}"),
+                Code::NoCapture,
+                "an input needs a picture of the screen from just before it",
             )
         })?;
         if named.is_some_and(|name| name != seen.name) {
-            return Err(Why::new(
-                "old_capture",
-                format!("that is not the last picture; {LOOK}"),
-            ));
+            return Err(Why::new(Code::OldCapture, "that is not the last picture"));
         }
         Ok(seen)
     }
@@ -742,15 +845,19 @@ impl Session {
                 (alike, before, shot.id)
             })
             .await
-            .map_err(|e| Why::new("refused", format!("the pictures were not compared: {e}")))
+            .map_err(|e| {
+                Why::new(
+                    Code::Refused,
+                    format!("the pictures were not compared: {e}"),
+                )
+            })
         };
         let (alike, before, shot) = timer.time("compare screen", compared).await?;
         seen.png = before;
         if !alike {
             return Err(Why::new(
-                "screen_changed",
-                "the screen does not look like your last picture any more, so nothing was sent; \
-                 take a new one with `ohand screen --image`, look at it, and try again",
+                Code::ScreenChanged,
+                "the screen does not look like your last picture any more, so nothing was sent",
             ));
         }
         seen.shot = shot;
@@ -762,7 +869,7 @@ impl Session {
     fn app_in(&self, seen: &Seen) -> Result<Expect, Why> {
         self.allowed(&seen.front)?;
         expected(&seen.front)
-            .ok_or_else(|| Why::new("locked", "the iPhone was locked in that picture"))
+            .ok_or_else(|| Why::new(Code::Locked, "the iPhone was locked in that picture"))
     }
 
     /// Stops at the first step that fails or whose result is not certain.
@@ -773,6 +880,27 @@ impl Session {
         show: bool,
         timer: &mut Timer,
     ) -> Result<Answer, Why> {
+        // Before the first step goes out.
+        let named = moves.iter().filter_map(|step| match step {
+            Move::Open { app } => Some(app.as_str()),
+            _ => None,
+        });
+        let named: Vec<_> = named.collect();
+        let mut found = match named[..] {
+            [] => Vec::new(),
+            // The next step would already press something in the wrong app.
+            _ => timer.time("find app", self.locate(&named, false)).await?,
+        }
+        .into_iter();
+        let moves: Vec<Move> = moves
+            .iter()
+            .map(|step| match step {
+                Move::Open { .. } => Move::Open {
+                    app: found.next().map(|app| app.bundle_id).unwrap_or_default(),
+                },
+                step => step.clone(),
+            })
+            .collect();
         let steps = moves.iter().map(step_of).collect::<Result<Vec<_>, _>>()?;
         let recents = |step: &Move| matches!(step, Move::Go { to: Go::Recents });
         let touches = |step: &Move| {
@@ -818,14 +946,14 @@ impl Session {
             steps,
             ..Batch::default()
         };
-        self.will_go(moves)?;
+        self.will_go(&moves)?;
         let before = self.under_switcher().await;
         let control = self.control.clone();
         self.seen = None;
         let (mut report, stopped) = timer
             .time("input", self.watched(control.batch(batch)))
             .await;
-        if report.stopped.is_none() && self.has_left(moves, &report.done, before) {
+        if report.stopped.is_none() && self.has_left(&moves, &report.done, before) {
             // Without a picture of its own, a batch does not say what is in front.
             let named = report.done.iter().rev().find_map(|r| r.front.clone());
             report.front = report.front.or(named);
@@ -838,7 +966,7 @@ impl Session {
                     .done
                     .last()
                     .cloned()
-                    .ok_or_else(|| Why::new("refused", "there was nothing to do"))?;
+                    .ok_or_else(|| Why::new(Code::Refused, "there was nothing to do"))?;
                 // Waiting sends nothing, but the steps before it did.
                 last.outcome = Outcome::Sent;
                 last
@@ -870,14 +998,13 @@ impl Session {
     }
 
     async fn open(&mut self, app: &str, show: bool, timer: &mut Timer) -> Result<Answer, Why> {
-        let resolved = timer.time("find app", self.control.resolve(app)).await;
-        let bundle_id = match resolved {
-            Ok(id) => id,
-            Err(Reason::AppChoice(_)) => return Err(self.suggest(app).await),
-            Err(reason) => return Err(Why::from(&reason)),
-        };
+        let mut found = timer.time("find app", self.locate(&[app], true)).await?;
+        let Located {
+            bundle_id,
+            by_sound,
+        } = found.remove(0);
         if self.rules.permit()?.protects(&bundle_id) {
-            return Err(Why::new("protected", "the owner protects this app"));
+            return Err(Why::new(Code::Protected, "the owner protects this app"));
         }
         let launch = Launch {
             app: bundle_id,
@@ -913,13 +1040,14 @@ impl Session {
         let mut answer = self.conclude(report, show, timer).await;
         if is_behind {
             answer.reason = Some(Why::new(
-                "not_in_front",
+                Code::NotInFront,
                 format!(
                     "{tries} and is not in front. Something on the iPhone may be waiting for an \
                      answer; look at it with `ohand screen --image`"
                 ),
             ));
         }
+        answer.found_by_sound = by_sound;
         Ok(answer)
     }
 
@@ -950,15 +1078,11 @@ impl Session {
         timer: &mut Timer,
     ) -> Answer {
         let why = stopped.or_else(|| report.reason.as_ref().map(Why::from));
-        let why = why.map(|why| match report.letters_follow {
-            true => Why::new(
-                &why.code,
-                format!(
-                    "{}. Letters that were already sent may still appear for a moment",
-                    why.message
-                ),
-            ),
-            false => why,
+        let why = why.map(|mut why| {
+            if report.letters_follow {
+                why.message += ". Letters that were already sent may still appear for a moment";
+            }
+            why
         });
         let mut answer = Answer::new(report.outcome.into(), why);
         answer.input = report.input;
@@ -979,7 +1103,7 @@ impl Session {
                     true => "the owner protects the app in front, or it cannot be told",
                     false => "it is not known which app is in front now",
                 };
-                Why::new("no_picture", why)
+                Why::new(Code::NoPicture, why)
             })?;
             let shot = match report.capture {
                 Some(shot) => shot,
@@ -993,27 +1117,28 @@ impl Session {
         if let Err(why) = timer.time("picture", picture).await {
             // It only informs, so the outcome of the input stays the same.
             let first = answer.reason.take();
-            let code = first.as_ref().map_or("no_picture", |w| w.code.as_str());
             let before = first
                 .as_ref()
                 .map_or(String::new(), |w| format!("{}. ", w.message));
-            answer.reason = Some(Why::new(
-                code,
-                format!("{before}There is no picture: {}", why.message),
-            ));
+            let message = format!("{before}There is no picture: {}", why.message);
+            answer.reason = Some(match first {
+                Some(first) => Why { message, ..first },
+                None => Why::new(Code::NoPicture, message),
+            });
         }
         answer
     }
 }
 
-/// An app chooses its own name, so line breaks and characters that change how a
-/// terminal shows the rest are left out.
-fn shown(name: &str) -> String {
-    let harmful = |c: char| {
-        c.is_control()
-            || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')
-    };
-    name.replace(harmful, " ").trim().into()
+/// Line breaks and characters that change how a terminal shows the rest.
+pub(super) fn is_harmful(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')
+}
+
+/// Without these, because apps and other people choose such texts.
+pub(super) fn shown(name: &str) -> String {
+    name.replace(is_harmful, " ").trim().into()
 }
 
 /// Whether an app was opened and something else is in front.
@@ -1086,20 +1211,24 @@ fn direction(way: Way) -> Direction {
 
 fn seconds_of(seconds: f64) -> Result<Duration, Why> {
     Duration::try_from_secs_f64(seconds)
-        .map_err(|_| Why::new("invalid", "give the seconds as a number from 0"))
+        .map_err(|_| Why::new(Code::Invalid, "give the seconds as a number from 0"))
 }
 
 fn point(x: f64, y: f64) -> Result<Point, Why> {
-    Point::new(x, y).map_err(|e| Why::new("invalid", e.to_string()))
+    Point::new(x, y).map_err(|e| Why::new(Code::Invalid, e.to_string()))
 }
 
 fn press_of(press: Press) -> Result<control::Press, Why> {
     Ok(match press {
         Press::Once => control::Press::Once,
         Press::Twice => control::Press::Twice,
-        Press::Seconds(s) => control::Press::Long(
-            Duration::try_from_secs_f64(s)
-                .map_err(|_| Why::new("invalid", "give the seconds to hold as a number above 0"))?,
-        ),
+        Press::Seconds(s) => {
+            control::Press::Long(Duration::try_from_secs_f64(s).map_err(|_| {
+                Why::new(
+                    Code::Invalid,
+                    "give the seconds to hold as a number above 0",
+                )
+            })?)
+        }
     })
 }

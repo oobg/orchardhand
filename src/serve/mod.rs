@@ -15,14 +15,18 @@ mod connections;
 pub mod desk;
 pub mod handover;
 pub mod journal;
+pub mod live;
 mod login;
 pub(crate) mod private;
+pub mod shortcut;
 pub mod state;
 pub mod tailnet;
 #[cfg(test)]
 mod tests;
+mod timing;
 mod tls;
 mod tools;
+pub mod view;
 
 use std::{
     net::{IpAddr, SocketAddr},
@@ -42,7 +46,7 @@ use axum::{
 use rmcp::transport::streamable_http_server::{
     StreamableHttpServerConfig, StreamableHttpService, session::never::NeverSessionManager,
 };
-use tokio::{net::TcpListener, time::sleep};
+use tokio::{net::TcpListener, task::JoinSet, time::sleep};
 use tokio_util::sync::CancellationToken;
 
 use self::{
@@ -57,6 +61,9 @@ use self::{
 };
 use crate::{
     control::{Connect, Limits},
+    ending::asked_to_end,
+    hooks,
+    notices::Feed,
     phone::{Error, Result},
 };
 
@@ -77,6 +84,8 @@ pub struct Options {
     /// A certificate and its key, for HTTPS.
     pub tls: Option<(PathBuf, PathBuf)>,
     pub store: Store,
+    /// Where the owner's page gets its picture from.
+    pub screen: Option<Arc<dyn view::Screen>>,
     /// Where the commands note that they left the app switcher open. `None` for a
     /// pretend iPhone, which it is not about.
     pub switcher: Option<PathBuf>,
@@ -111,6 +120,11 @@ pub async fn run<C: Connect>(
         batch: LONGEST_BATCH,
         ..Limits::default()
     };
+    // What a pretend iPhone did says nothing about the real one.
+    let runs = match &options.switcher {
+        Some(folder) => folder.clone(),
+        None => store.dir().join("pretend"),
+    };
     let desk = Desk::open(phone, Arc::new(store.clone()), limits, options.switcher)
         .map_err(|e| failed("cannot start the iPhone thread", e))?;
 
@@ -120,6 +134,17 @@ pub async fn run<C: Connect>(
     println!(
         "Add this address to an agent. Its page shows a number: run `ohand approve <number>`."
     );
+    // Agents do not need it, so they do not have to wait for it.
+    let _view = match view::open(store.clone(), desk.clone(), options.screen).await {
+        Ok(view) => {
+            println!("To see the iPhone and take control in a browser, run `ohand view`.");
+            Some(view)
+        }
+        Err(e) => {
+            eprintln!("warning: `ohand view` does not work: {e}");
+            None
+        }
+    };
     let state = store.read()?;
     if state.is_taken() {
         println!(
@@ -130,11 +155,16 @@ pub async fn run<C: Connect>(
 
     let stop = CancellationToken::new();
     let _stop_on_return = stop.clone().drop_guard();
-    let app = app(sites, desk.clone(), store.clone());
+    // Apart from what stops an input. Ends when this returns.
+    let mut hooks = JoinSet::new();
+    let feed = Feed::new(store.dir(), stop.clone());
+    hooks.spawn(hooks::run(store.dir().to_owned(), feed.listen()));
+    hooks.spawn(feed.clone().follow());
+    let app = app(sites, desk.clone(), store.clone(), feed, runs);
     let mut server = std::pin::pin!(connections::serve(listener, tls, app, stop.clone()));
     let result = tokio::select! {
         () = &mut server => return close(&desk, &store, Ok(())).await,
-        () = stop_signal() => Ok(()),
+        () = asked_to_end() => Ok(()),
         () = desk.stopped() => Err(Error::Invalid("stopped: the iPhone thread failed".into())),
         () = address_lost(ip) => Err(Error::Invalid(
             "stopped: this computer lost its Tailscale address. Turn Tailscale on and start again"
@@ -198,7 +228,7 @@ fn sites(address: SocketAddr, names: &[String], tls: bool) -> Result<Vec<Site>> 
         .collect())
 }
 
-fn app(sites: Vec<Site>, desk: Desk, store: Store) -> Router {
+fn app(sites: Vec<Site>, desk: Desk, store: Store, feed: Feed, runs: PathBuf) -> Router {
     let origins: Vec<String> = sites.iter().map(|site| site.0.clone()).collect();
     let hosts = origins
         .iter()
@@ -211,15 +241,17 @@ fn app(sites: Vec<Site>, desk: Desk, store: Store) -> Router {
         .with_allowed_hosts(hosts)
         .with_allowed_origins(origins.clone())
         .enforce_origin_validation();
+    let tools = Tools::new(desk, store.clone(), feed, runs);
     let mcp = StreamableHttpService::new(
-        move || Ok(Tools { desk: desk.clone() }),
+        move || Ok(tools.clone()),
         Arc::new(NeverSessionManager::default()),
         config,
     );
     Router::new()
         .route_service(PATH, mcp)
         .route_layer(from_fn_with_state(store.clone(), check_token))
-        .merge(login::routes(store))
+        .merge(login::routes(store.clone()))
+        .merge(shortcut::routes(store))
         .layer(axum::extract::DefaultBodyLimit::max(MAX_LOGIN_BODY))
         .layer(from_fn_with_state(Arc::<[Site]>::from(sites), check_site))
 }
@@ -317,19 +349,4 @@ async fn address_lost(ip: IpAddr) {
             tailnet::local_addresses().is_ok_and(|all| tailnet::choose(&all, Some(ip)).is_ok());
         misses = if there { 0 } else { misses + 1 };
     }
-}
-
-async fn stop_signal() {
-    #[cfg(unix)]
-    {
-        use tokio::signal::unix::{SignalKind, signal};
-        if let Ok(mut terminate) = signal(SignalKind::terminate()) {
-            tokio::select! {
-                _ = terminate.recv() => {}
-                _ = tokio::signal::ctrl_c() => {}
-            }
-            return;
-        }
-    }
-    let _ = tokio::signal::ctrl_c().await;
 }

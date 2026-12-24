@@ -3,34 +3,52 @@
 //! Each command becomes a [`Request`] for a [`Session`], and its [`Answer`] is
 //! printed. Results go to standard output, everything else to standard error.
 
-mod alias;
+pub(crate) mod alias;
 pub mod answer;
 pub mod calls;
+pub mod cause;
 pub mod devices;
+pub mod help;
 pub mod keeper;
-mod picture;
+pub mod labs;
+mod names;
+pub mod net;
+pub(crate) mod picture;
 mod preset;
+pub mod reason;
 pub mod rules;
+pub mod runs;
 pub mod saved;
 mod script;
 pub mod session;
+pub mod status;
 pub(crate) mod switcher;
+pub mod way;
 pub mod wire;
 
 use std::{
     io::{IsTerminal, Read, Write},
     path::{Path, PathBuf},
     process::ExitCode,
-    time::Instant,
+    sync::{Mutex, PoisonError},
+    time::{Duration, Instant},
 };
 
 use clap::{Args, Subcommand};
+use tokio::sync::broadcast::error::RecvError;
+use tokio_util::{sync::CancellationToken, task::AbortOnDropHandle};
 
-use crate::phone::{Error, Phone, Point, Result};
+use crate::{
+    notices::{self, Feed, Kind, Told},
+    phone::{Error, Phone, Point, Result},
+    serve::{handover, state::Store},
+};
 use alias::{Alias, Aliases};
 use answer::{Answer, Ending, Go, Key, Keyboard, Noticed, Press, Request, Wait, Way, Why};
 use preset::{Measured, Preset};
+use reason::Code;
 use rules::Rules;
+use runs::Run;
 use saved::Address;
 
 /// Slow enough that a list does not glide far.
@@ -51,17 +69,24 @@ pub enum Command {
         #[arg(long)]
         direct: bool,
     },
-    /// Take a picture of the screen. Inputs rely on the last one you took
+    /// Read the texts and buttons on the screen, or take a picture of it with --image.
+    /// Inputs rely on the last picture you took
     Screen {
-        /// Save it as a PNG, or use - for standard output
+        /// Take a picture and save it as a PNG, or use - for standard output
         #[arg(long, value_name = "FILE")]
         image: Option<PathBuf>,
+        /// Also wait for the identifiers that an app gave its elements. This can take 3
+        /// seconds, and some apps send none
+        #[arg(long, conflicts_with = "image")]
+        ids: bool,
         #[command(flatten)]
         out: Out,
     },
     /// Tap a point, given as fractions of the screen (0.5 0.5 is the center)
     Tap {
+        /// How far from the left, from 0 to 1
         x: f64,
+        /// How far from the top, from 0 to 1
         y: f64,
         /// Tap twice
         #[arg(long, conflicts_with = "hold")]
@@ -84,6 +109,7 @@ pub enum Command {
     },
     /// Move a finger: up or down by about a third of the screen, or X1 Y1 X2 Y2
     Swipe {
+        /// A direction, or where it starts and ends
         #[arg(required = true, num_args = 1..=4, value_name = "up|down|X1 Y1 X2 Y2")]
         path: Vec<String>,
         /// Between two points: how long it takes, up to 10. A short one lets a list glide on
@@ -96,6 +122,7 @@ pub enum Command {
     },
     /// Press one key or button once
     Key {
+        /// Which one
         key: Key,
         #[command(flatten)]
         look: Look,
@@ -104,7 +131,7 @@ pub enum Command {
     },
     /// Type into the field that has the keyboard, key by key. Not for passwords
     Type {
-        /// Use - to read it from standard input
+        /// What to type. Use - to read it from standard input
         text: String,
         /// The keyboard that is on the screen now
         #[arg(long)]
@@ -116,7 +143,7 @@ pub enum Command {
     },
     /// Bring an app to the front
     Open {
-        /// A bundle ID like com.apple.calculator, or the app's exact name
+        /// A bundle ID like com.apple.calculator, or the app's name. It may be written as it sounds in Korean: 노션
         app: String,
         /// Save a picture of the result, or use - for standard output
         #[arg(long, value_name = "FILE")]
@@ -158,12 +185,26 @@ pub enum Command {
     /// Run steps from a file without a pause in between: tap, swipe, type, open,
     /// home, back, recents and wait SECONDS, one per line. Stops at the first surprise
     Run {
-        /// Use - to read the steps from standard input
+        /// The steps, one per line. Use - for standard input
         file: PathBuf,
+        /// A name for this routine. It does not start while a run with the same
+        /// name waits or runs
+        #[arg(long)]
+        name: Option<String>,
+        /// Also do not start when a run with this name may have done something in
+        /// this time, such as 30m, 12h or 1d
+        #[arg(long, value_name = "TIME", requires = "name", value_parser = runs::duration)]
+        once_per: Option<std::time::Duration>,
         #[command(flatten)]
         look: Look,
         #[command(flatten)]
         out: Out,
+    },
+    /// List the runs that have a name: waiting, running and recent ones
+    Runs {
+        /// Print JSON
+        #[arg(long)]
+        json: bool,
     },
     /// Short names for apps and commands
     Alias {
@@ -172,6 +213,7 @@ pub enum Command {
     },
     /// Run a preset, such as: do calc "12+3"
     Do {
+        /// From `ohand preset list`
         name: String,
         /// One for each blank of the preset
         values: Vec<String>,
@@ -186,11 +228,32 @@ pub enum Command {
         #[command(subcommand)]
         action: PresetAction,
     },
+    /// What a Safari tab sends and receives, for listening. Shows no values
+    Net {
+        #[command(subcommand)]
+        action: net::NetAction,
+    },
     /// Show what happens to every tap, as it happens. Ends with Ctrl-C
     Events {
         /// Print one JSON object per line
         #[arg(long)]
         json: bool,
+    },
+    /// Wait until something happens
+    Wait {
+        /// What to wait for
+        event: Kind,
+        /// Give up after this long
+        #[arg(long, value_name = "SECONDS", default_value_t = 60, value_parser = clap::value_parser!(u32).range(1..=86400))]
+        timeout: u32,
+        /// Print JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// List features to try before they are finished, or turn one on or off
+    Labs {
+        #[command(subcommand)]
+        action: Option<LabsAction>,
     },
     /// Close the connection that is kept open between commands
     Stop,
@@ -199,9 +262,24 @@ pub enum Command {
 }
 
 #[derive(Subcommand)]
+pub enum LabsAction {
+    /// Turn one on. Only the owner should do this
+    On {
+        /// From `ohand labs`
+        name: String,
+    },
+    /// Turn one off
+    Off {
+        /// From `ohand labs`
+        name: String,
+    },
+}
+
+#[derive(Subcommand)]
 pub enum AliasAction {
     /// Add or replace one, such as: add calc com.apple.calculator
     Add {
+        /// The new name
         name: String,
         /// A bundle ID, or with --command a line such as "swipe up"
         target: String,
@@ -209,21 +287,27 @@ pub enum AliasAction {
         #[arg(long)]
         command: bool,
     },
+    /// List your names and the built-in ones
     List,
+    /// Remove one of your names
     Remove {
+        /// The name to remove
         name: String,
     },
 }
 
 #[derive(Subcommand)]
 pub enum PresetAction {
+    /// List them
     List,
     /// Show what it does
     Show {
+        /// From `ohand preset list`
         name: String,
     },
     /// Find out where its places are on this iPhone. Opens the app, presses nothing
     Measure {
+        /// From `ohand preset list`
         name: String,
         /// Save a picture with a cross on every place that would be pressed
         #[arg(long, value_name = "FILE", required_unless_present = "accept")]
@@ -237,6 +321,7 @@ pub enum PresetAction {
     },
     /// Compare the screen that is in front now. Presses and opens nothing
     Check {
+        /// From `ohand preset list`
         name: String,
     },
 }
@@ -253,7 +338,10 @@ fn place(text: &str) -> std::result::Result<(String, (f64, f64)), String> {
 impl Command {
     /// Whether it uses the saved iPhone and not a runner.
     pub fn needs_no_runner(&self) -> bool {
-        matches!(self, Self::Shell | Self::Use { .. })
+        matches!(
+            self,
+            Self::Shell | Self::Use { .. } | Self::Net { .. } | Self::Screen { ids: true, .. }
+        )
     }
 
     /// Whether it is about this computer and not about a runner.
@@ -263,15 +351,26 @@ impl Command {
             Self::Devices { .. }
                 | Self::Use { .. }
                 | Self::Shell
+                | Self::Labs { .. }
                 | Self::Stop
                 | Self::Keep
+                | Self::Wait { .. }
                 | Self::Alias { .. }
+                | Self::Runs { .. }
         )
     }
 
     /// Whether options that name an iPhone mean nothing to it.
     pub fn needs_no_iphone(&self) -> bool {
-        matches!(self, Self::Stop | Self::Keep | Self::Alias { .. })
+        matches!(
+            self,
+            Self::Stop
+                | Self::Keep
+                | Self::Wait { .. }
+                | Self::Alias { .. }
+                | Self::Labs { .. }
+                | Self::Runs { .. }
+        )
     }
 
     /// `ohand key lock`.
@@ -341,11 +440,18 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
         Some(address) => Ok(Some(address)),
         None => Address::load(&dir),
     };
+    let named = match &command {
+        Command::Run { name, once_per, .. } => name.clone().map(|name| (name, *once_per)),
+        _ => None,
+    };
     let (request, image, out) = match command {
         Command::Use { .. } => {
             let address = given.ok_or_else(|| Error::Invalid("give --pairing-file".into()))?;
             // It may be connected to the iPhone that was saved before.
             keeper::stop(&dir).await?;
+            if !address.is_saved_in(&dir) {
+                cause::LastFailure::forget(&dir);
+            }
             address.save(&dir)?;
             println!("Saved. Commands without options now use this iPhone.");
             if let Some(proxy) = address.proxy {
@@ -381,12 +487,29 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
             println!("{text}");
             return Ok(ExitCode::SUCCESS);
         }
+        Command::Labs { action } => {
+            let (name, on) = match action {
+                Some(LabsAction::On { name }) => (name, true),
+                Some(LabsAction::Off { name }) => (name, false),
+                None => {
+                    println!("{}", labs::describe(&dir, labs::ALL)?);
+                    return Ok(ExitCode::SUCCESS);
+                }
+            };
+            labs::switch(&dir, labs::ALL, &name, on)?;
+            println!("{name} is {}.", if on { "on" } else { "off" });
+            return Ok(ExitCode::SUCCESS);
+        }
         Command::Keep => {
             keeper::run().await?;
             return Ok(ExitCode::SUCCESS);
         }
+        Command::Wait {
+            event,
+            timeout,
+            json,
+        } => return wait(&dir, event, timeout, json).await,
         Command::Events { json } => {
-            let address = saved_or(find(given)?)?;
             let each = |event: &serde_json::Value| {
                 let line = if json {
                     event.to_string()
@@ -396,6 +519,15 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
                 writeln!(std::io::stdout(), "{line}")
                     .map_err(|e| Error::Invalid(format!("cannot print: {e}")))
             };
+            if handover::is_served(&Store::open(&dir)?) {
+                eprintln!("`ohand serve` uses the iPhone, so this only shows who has control.");
+                tokio::select! {
+                    ended = follow(&dir, each) => ended?,
+                    _ = tokio::signal::ctrl_c() => {}
+                }
+                return Ok(ExitCode::SUCCESS);
+            }
+            let address = saved_or(find(given)?)?;
             tokio::select! {
                 ended = keeper::watch(&dir, &address, each) => {
                     ended?;
@@ -404,6 +536,21 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
                 _ = tokio::signal::ctrl_c() => {}
             }
             return Ok(ExitCode::SUCCESS);
+        }
+        Command::Runs { json: as_json } => {
+            let runs = runs::list(&dir)?;
+            if as_json {
+                println!("{}", json(&runs)?);
+            } else if runs.is_empty() {
+                println!("No runs yet. Give one a name with `ohand run steps.txt --name morning`.");
+            }
+            for run in runs.iter().filter(|_| !as_json) {
+                println!("{}", run.line());
+            }
+            return Ok(ExitCode::SUCCESS);
+        }
+        Command::Net { action } => {
+            return net::run(&dir, action, || saved_or(find(given)?)).await;
         }
         Command::Alias { action } => return change_aliases(&dir, action),
         Command::Preset { action } => return use_preset(&dir, action, || find(given)).await,
@@ -429,17 +576,51 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
     refuse_terminal(image.as_deref())?;
     let address = saved_or(find(given)?)?;
     let began = Instant::now();
-    let answer = ask(&dir, &address, &request).await?;
+    let answer = match named {
+        Some((name, once_per)) => run_named(&dir, &address, &request, &name, once_per).await?,
+        None => ask(&dir, &address, &request).await?,
+    };
     present(&answer, image.as_deref(), out, began)
 }
 
+/// Only when no run with this name stands in the way.
+async fn run_named(
+    dir: &Path,
+    address: &Address,
+    request: &Request,
+    name: &str,
+    once_per: Option<std::time::Duration>,
+) -> Result<Answer> {
+    let run = match Run::start(dir, None, name, once_per)? {
+        Ok(run) => Mutex::new(run),
+        Err(why) => return Ok(Answer::refused(request, why)),
+    };
+    let held = || run.lock().unwrap_or_else(PoisonError::into_inner);
+    let answer = ask_and(dir, address, request, &|| held().begins()).await;
+    // Without an answer, dropping it says how far it came.
+    if let Ok(answer) = &answer {
+        let run = run.into_inner().unwrap_or_else(PoisonError::into_inner);
+        run.finish(answer.outcome.into());
+    }
+    answer
+}
+
 async fn ask(dir: &Path, address: &Address, request: &Request) -> Result<Answer> {
+    ask_and(dir, address, request, &|| {}).await
+}
+
+async fn ask_and(
+    dir: &Path,
+    address: &Address,
+    request: &Request,
+    began: &(dyn Fn() + Sync),
+) -> Result<Answer> {
     let say = |message: &str| eprintln!("{message}");
     tokio::select! {
-        answer = keeper::ask(dir, address, request, &say) => answer,
+        answer = keeper::ask(dir, address, request, &say, began) => answer,
         // Leaving is enough to stop the request.
         _ = tokio::signal::ctrl_c() => {
-            Ok(keeper::interrupted(request, Why::new("stopped", "you stopped it")))
+            Ok(keeper::interrupted(request, Why::new(Code::Stopped, "you stopped it")))
         }
     }
 }
@@ -454,16 +635,14 @@ fn refuse_terminal(image: Option<&Path>) -> Result<()> {
 }
 
 /// The command that a name stands for, with what came after the name.
-pub fn aliased(words: &[String]) -> Result<Command> {
+pub fn aliased(words: &[String], root: &clap::Command) -> Result<Command> {
     let (name, rest) = words
         .split_first()
         .ok_or_else(|| Error::Invalid("give a command".into()))?;
     let aliases = Aliases::load(&saved::folder()?)?;
-    let line = aliases.command(name).ok_or_else(|| {
-        Error::Invalid(format!(
-            "there is no command or alias {name}; see `ohand help`"
-        ))
-    })?;
+    let line = aliases
+        .command(name)
+        .ok_or_else(|| help::unknown(root, name))?;
     script::command_with(line, rest)
 }
 
@@ -614,7 +793,7 @@ fn compare(preset: &Preset, measured: &Measured, screen: &mut Answer, refused: E
     if let Some(why) = why {
         screen.outcome = refused;
         screen.reason = Some(Why::new(
-            "screen_differs",
+            Code::ScreenDiffers,
             format!("nothing was pressed: {why}. If the app is right, measure the preset again"),
         ));
         return false;
@@ -691,6 +870,10 @@ async fn shell(given: Option<Address>) -> Result<ExitCode> {
         if matches!(line.trim(), "exit" | "quit") {
             break;
         }
+        if let Some(topic) = line.trim().strip_prefix("help") {
+            println!("{}", shell_help(topic)?);
+            continue;
+        }
         let done = match script::command(&line) {
             Ok(None) => continue,
             Ok(Some(command)) if command.reads_input() => Err(Error::Invalid(
@@ -707,12 +890,60 @@ async fn shell(given: Option<Address>) -> Result<ExitCode> {
     Ok(last)
 }
 
+/// The same pages as `ohand help`, for the commands that work in the shell.
+fn shell_help(topic: &str) -> Result<String> {
+    let root = help::dress(script::line_command());
+    let page = help::text(&root, &saved::folder()?, &script::words(topic)?);
+    Ok(page.unwrap_or_else(|e| e.to_string()))
+}
+
 fn saved_or(address: Option<Address>) -> Result<Address> {
     address.ok_or_else(|| {
         Error::Invalid(
             "no iPhone is saved. Run: ohand use <Tailscale IP> --pairing-file <FILE>".into(),
         )
     })
+}
+
+/// Hands every notice to `each`, also without a connection to the iPhone. Never ends
+/// by itself.
+async fn follow(dir: &Path, mut each: impl FnMut(&serde_json::Value) -> Result<()>) -> Result<()> {
+    let feed = Feed::new(dir, CancellationToken::new());
+    let mut notices = feed.listen();
+    let _following = AbortOnDropHandle::new(tokio::spawn(feed.follow()));
+    // A gap in `seq` shows that some were missed.
+    loop {
+        match notices.recv().await {
+            Ok(notice) => each(&serde_json::json!(notice))?,
+            Err(RecvError::Lagged(_)) => {}
+            Err(RecvError::Closed) => return Ok(()),
+        }
+    }
+}
+
+/// The exit code is 0 when it happened, 4 when nobody knows and 6 when the time ran
+/// out.
+async fn wait(dir: &Path, kind: Kind, seconds: u32, as_json: bool) -> Result<ExitCode> {
+    let feed = Feed::new(dir, CancellationToken::new());
+    let _following = AbortOnDropHandle::new(tokio::spawn(feed.clone().follow()));
+    let told = Told::from(feed.wait(kind, Duration::from_secs(seconds.into())).await);
+    if as_json {
+        println!("{}", json(&told)?);
+    }
+    let (name, why) = (kind.name(), told.reason.unwrap_or_default());
+    let (line, code) = match (told.outcome, &told.event) {
+        (notices::Outcome::Came, event) => (event_line(&serde_json::json!(event)), 0),
+        (notices::Outcome::Already, _) => (format!("{name}  (already)"), 0),
+        (notices::Outcome::TimedOut, _) => (
+            format!("timed_out: no {name} was noticed in {seconds} s"),
+            6,
+        ),
+        (notices::Outcome::Unknown, _) => (format!("unknown: {why}. It may have happened"), 4),
+    };
+    if !as_json {
+        println!("{line}");
+    }
+    Ok(ExitCode::from(code))
 }
 
 /// For people. A kind that this version does not know still gets a line.
@@ -790,12 +1021,19 @@ type Asked = (Request, Option<PathBuf>, Out);
 fn request(command: Command) -> Result<Asked> {
     Ok(match command {
         Command::Apps { out } => (Request::Apps, None, out),
-        Command::Screen { image: None, .. } => {
-            return Err(Error::Invalid(
-                "the screen cannot be read as text yet; use --image FILE".into(),
-            ));
-        }
-        Command::Screen { image, out } => (Request::Screen, image, out),
+        Command::Screen {
+            image: None,
+            ids,
+            out,
+        } => (
+            Request::Read {
+                json: out.json,
+                ids,
+            },
+            None,
+            out,
+        ),
+        Command::Screen { image, out, .. } => (Request::Screen, image, out),
         Command::Tap {
             x,
             y,
@@ -875,7 +1113,9 @@ fn request(command: Command) -> Result<Asked> {
             };
             (request, image, out)
         }
-        Command::Run { file, look, out } => {
+        Command::Run {
+            file, look, out, ..
+        } => {
             let text = read_file(&file)?;
             let steps = script::steps(&text)?.into_iter().map(|(_, step)| step);
             let request = Request::Batch {
@@ -889,8 +1129,12 @@ fn request(command: Command) -> Result<Asked> {
         | Command::Use { .. }
         | Command::Shell
         | Command::Events { .. }
+        | Command::Wait { .. }
+        | Command::Net { .. }
+        | Command::Labs { .. }
         | Command::Alias { .. }
         | Command::Do { .. }
+        | Command::Runs { .. }
         | Command::Preset { .. }
         | Command::Stop
         | Command::Keep => {
@@ -938,7 +1182,7 @@ fn read_text() -> Result<String> {
     Ok(end.strip_suffix('\r').unwrap_or(end).to_owned())
 }
 
-fn json(value: &impl serde::Serialize) -> Result<String> {
+pub fn json(value: &impl serde::Serialize) -> Result<String> {
     serde_json::to_string(value).map_err(|e| Error::Invalid(e.to_string()))
 }
 
@@ -961,8 +1205,15 @@ fn present(answer: &Answer, image: Option<&Path>, out: Out, began: Instant) -> R
     {
         eprintln!("The old picture was removed, because it does not show the screen any more.");
     }
-    let text = if out.json {
-        json(answer)?
+    let read = answer.text.as_ref().filter(|text| !text.is_empty());
+    let text = if let Some(text) = read {
+        text.trim_end().to_owned()
+    } else if out.json {
+        let mut value = serde_json::to_value(answer).map_err(|e| Error::Invalid(e.to_string()))?;
+        if let Some(next) = next_of(answer) {
+            value["next"] = next.into();
+        }
+        value.to_string()
     } else {
         describe(answer)
     };
@@ -983,6 +1234,11 @@ fn present(answer: &Answer, image: Option<&Path>, out: Out, began: Instant) -> R
         }
     }
     Ok(ExitCode::from(answer.outcome.exit_code()))
+}
+
+fn next_of(answer: &Answer) -> Option<&'static str> {
+    let code = answer.reason.as_ref().map_or("", |why| &why.code);
+    reason::next(answer.outcome, code)
 }
 
 /// Someone could take an old picture for the result, and repeat what they did.
@@ -1026,8 +1282,14 @@ fn describe(answer: &Answer) -> String {
     if let Some(why) = &answer.reason {
         text += &format!("  {}: {}", why.code, why.message);
     }
+    if let Some(name) = &answer.found_by_sound {
+        text += &format!("  found by sound: {name}");
+    }
     if !answer.unchecked.is_empty() {
         text += &format!("  not checked: {}", answer.unchecked.join(", "));
+    }
+    if let Some(next) = next_of(answer) {
+        text += &format!("\nNext: {next}");
     }
     text
 }

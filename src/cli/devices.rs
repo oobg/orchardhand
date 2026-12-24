@@ -30,6 +30,10 @@ pub struct Found {
     pub connected: bool,
     pub developer_mode: Option<bool>,
     pub developer_image: Option<bool>,
+    pub locked: Option<bool>,
+    /// In percent.
+    pub battery: Option<u8>,
+    pub charging: Option<bool>,
     pub error: Option<String>,
 }
 
@@ -43,6 +47,9 @@ impl Found {
             connected: false,
             developer_mode: None,
             developer_image: None,
+            locked: None,
+            battery: None,
+            charging: None,
             error: None,
         }
     }
@@ -118,7 +125,7 @@ pub async fn list(dir: &Path, saved: Option<&Address>) -> Vec<Found> {
     let mut found = Vec::new();
     match (keeper::describe(dir).await, saved) {
         (Some(kept), _) => found.push(kept),
-        (None, Some(address)) => found.push(match keeper::claim(dir) {
+        (None, Some(address)) => found.push(match keeper::claim_to_look(dir) {
             Ok(Some(_claim)) => over_tailscale(address).await,
             _ => Found {
                 error: Some("another ohand process uses it".into()),

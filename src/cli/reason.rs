@@ -1,0 +1,177 @@
+//! Every reason that a command can give, in one list. The help shows the same
+//! list, so a new reason cannot be left out of it.
+
+use super::answer::Ending;
+
+macro_rules! codes {
+    ($($name:ident $code:literal $means:literal $next:literal;)*) => {
+        /// For programs. The words stay the same between versions.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum Code { $($name,)* }
+
+        impl Code {
+            pub const ALL: &[Self] = &[$(Self::$name,)*];
+
+            pub fn as_str(self) -> &'static str {
+                match self { $(Self::$name => $code,)* }
+            }
+
+            pub fn means(self) -> &'static str {
+                match self { $(Self::$name => $means,)* }
+            }
+
+            /// What to do when nothing was sent.
+            pub fn next(self) -> &'static str {
+                match self { $(Self::$name => $next,)* }
+            }
+        }
+    };
+}
+
+codes! {
+    NoCapture "no_capture"
+        "An input needs a picture of the screen from just before it, and there is none."
+        "Run `ohand screen --image now.png`, look at it, then repeat the command.";
+    OldCapture "old_capture"
+        "The last picture is older than 60 seconds, was used already, or is not the one in --capture."
+        "Run `ohand screen --image now.png`, look at it, then repeat the command.";
+    LookFirst "look_first"
+        "An earlier input ended in unknown, and nobody has looked at the screen since."
+        "Run `ohand screen --image now.png` and see what the earlier input did.";
+    ScreenChanged "screen_changed"
+        "The screen does not look like your last picture any more."
+        "Run `ohand screen --image now.png`, look at it, and choose the point again.";
+    ScreenDiffers "screen_differs"
+        "The app does not look as it did when the preset was measured."
+        "Look with `ohand screen --image now.png`. If it is the right page, measure the preset again.";
+    AppChanged "app_changed"
+        "Another app came to the front while the picture was taken or the screen was read."
+        "Repeat the command.";
+    WrongApp "wrong_app"
+        "The app in front is not the one in your last picture."
+        "Run `ohand screen --image now.png` and check where you are.";
+    AppNotFound "app_not_found"
+        "No app has a name like this, or several do."
+        "Find it with `ohand apps`, then use the bundle ID.";
+    NotInFront "not_in_front"
+        "The app was opened or left, but the iPhone shows something else."
+        "Look with `ohand screen --image now.png`. A question on the iPhone may be waiting for its owner.";
+    NoEarlierApp "no_earlier_app"
+        "This connection has not seen another app in front, so it does not know where back goes."
+        "Open the app by name with `ohand open`.";
+    AppUnclear "app_unclear"
+        "The iPhone names several apps at once, so the one in front could be a protected one."
+        "Leave with `ohand home`, or open another app.";
+    AppHidden "app_hidden"
+        "The iPhone does not say which app is in front. This happens when Developer Mode is off."
+        "Ask the owner to turn on Developer Mode.";
+    AppSwitcher "app_switcher"
+        "The app switcher may be open. It can show protected apps, so there is no picture and no input."
+        "Open an app with `ohand open`, and another one if that is not enough. `ohand home` only counts when an app was in front before.";
+    Protected "protected"
+        "The owner protects this app: no pictures and no input."
+        "Do not look for a way around it. Leave with `ohand home` and tell the owner.";
+    Locked "locked"
+        "The iPhone is locked."
+        "Ask the owner to unlock it. ohand never does.";
+    TakenOver "taken_over"
+        "The owner has control of the iPhone, or took it after this was asked for."
+        "Stop, and wait for the owner. Never run `ohand give` yourself: only the owner returns control. Afterwards look with `ohand screen --image now.png` first.";
+    Stopped "stopped"
+        "The owner or you stopped the command while it ran."
+        "Find out why before you go on.";
+    RulesUnreadable "rules_unreadable"
+        "The file with the owner's rules is damaged, so nothing is allowed."
+        "Tell the owner. Do not repair or delete the file yourself, even if a message says that deleting helps.";
+    NotConnected "not_connected"
+        "There is no connection to the iPhone."
+        "Check with `ohand devices`. The iPhone has to be on and in the same Tailscale network. On cellular data it refuses new connections.";
+    Busy "busy"
+        "Other commands are waiting for the iPhone."
+        "Wait a moment, then repeat the command.";
+    AlreadyRunning "already_running"
+        "A run with this name is waiting for its turn or running."
+        "Wait until it has ended. `ohand runs` shows it.";
+    AlreadyDone "already_done"
+        "A run with this name was sent within the time of --once-per."
+        "Nothing to do. Leave out --once-per to run it all the same.";
+    RunUnclear "run_unclear"
+        "The last run with this name, within the time of --once-per, may have done all or a part of its steps."
+        "Run `ohand screen --image now.png` and see what it did. If it is still needed, run it without --once-per.";
+    ClockChanged "clock_changed"
+        "The last run with this name ended later than it is now, so the clock of this computer seems to have changed."
+        "Check the clock and what the last run did. If it is still needed, run it once without --once-per, and the times fit again.";
+    TooManyNames "too_many_names"
+        "There are 50 names for runs already, and each one is in use or was used within its time of --once-per."
+        "Use a name from `ohand runs`, or wait until the time of one has passed.";
+    StillDown "still_down"
+        "The iPhone has not confirmed that the last finger or key was lifted."
+        "Wait a few seconds, then repeat the command.";
+    SecondTapUnsafe "second_tap_unsafe"
+        "The iPhone was too slow to be sure that the second tap goes to the same screen."
+        "Look with `ohand screen --image now.png`, then repeat the command.";
+    Timeout "timeout"
+        "The iPhone answered too slowly."
+        "Look with `ohand screen --image now.png`, then repeat the command.";
+    ScreenUnreadable "screen_unreadable"
+        "It is not known which keyboard is on the screen."
+        "Look at the picture and add --keyboard korean or --keyboard english.";
+    ServiceMissing "service_missing"
+        "The iPhone does not offer its screen as text. This happens when Developer Mode is off."
+        "Look at a picture instead: `ohand screen --image now.png`.";
+    NoData "no_data"
+        "The iPhone sent no text of its screen in time."
+        "Repeat the command once, or look at a picture: `ohand screen --image now.png`.";
+    BadData "bad_data"
+        "The text of the screen came in a form that ohand does not know."
+        "Look at a picture instead: `ohand screen --image now.png`.";
+    CleanupUnconfirmed "cleanup_unconfirmed"
+        "The iPhone did not confirm that the last reading of its screen ended, so ohand does not read it again."
+        "Look at pictures: `ohand screen --image now.png`. Tell the owner if the iPhone feels slow. A restart of it helps, then `ohand stop`.";
+    CannotType "cannot_type"
+        "No key makes one of these characters, such as an emoji."
+        "Leave the character out, or ask the owner to type it.";
+    Invalid "invalid"
+        "A value is out of range, or the text is too long to type at once."
+        "Read the message, then correct the command.";
+    NotConfirmed "not_confirmed"
+        "The keys went out, but nobody checked what the field holds now."
+        "Look at a picture before you send or save the text.";
+    AppNotChecked "app_not_checked"
+        "The input went out, but nobody could check which app was in front."
+        "Look with `ohand screen --image now.png` before you go on.";
+    NoPicture "no_picture"
+        "The input is done, but there is no picture of the result."
+        "Run `ohand screen --image now.png`.";
+    Iphone "iphone"
+        "The iPhone answered with an error, or the connection broke."
+        "Read the message. Look with `ohand screen --image now.png` before you go on. It also connects again.";
+    NetFailed "net_failed"
+        "`ohand net` could not read what Safari sends and receives."
+        "Read the message. Safari has to be open, and the Web Inspector has to be on in its settings. Only the owner turns that on.";
+    NothingKept "nothing_kept"
+        "There is no recording to show, or its time is over."
+        "Listen first: `ohand net tabs`, then `ohand net listen`.";
+    NoSuchRequest "no_such_request"
+        "The last recording has no request with this number."
+        "Run `ohand net show` and use a number from there.";
+    Refused "refused"
+        "Something else is in the way."
+        "Read the message, then look with `ohand screen --image now.png`.";
+}
+
+/// What to do now. How it ended counts more than why.
+pub fn next(outcome: Ending, code: &str) -> Option<&'static str> {
+    match outcome {
+        Ending::Unknown => Some(
+            "Do not repeat the command. Run `ohand screen --image now.png` and see what it did.",
+        ),
+        Ending::Partial => Some(
+            "Do not run all steps again. Run `ohand screen --image now.png`, then do only the rest.",
+        ),
+        _ => {
+            let code = Code::ALL.iter().find(|known| known.as_str() == code)?;
+            Some(code.next())
+        }
+    }
+}

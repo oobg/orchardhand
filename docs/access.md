@@ -24,8 +24,10 @@ Over plain HTTP, `ohand` cannot tell whether a browser really shows a page, so h
 
 | Permission | Allows |
 | --- | --- |
-| See the screen (`iphone.read`) | status, screenshot |
+| See the screen (`iphone.read`) | status, screenshot, reading the screen as text, waiting for `app.changed` |
 | Control (`iphone.control`) | tap, scroll, type, open apps |
+
+Every connected agent may [wait](reference/events.md#wait-and-hooks) until control changes hands or the connection is lost.
 
 Tapping, scrolling and typing need a screenshot first, so an agent with only the control permission can only open apps.
 
@@ -43,9 +45,13 @@ ohand connections                    # list agents and their IDs
 ohand disconnect <ID>                # or --all, which also ends logins that are going on
 ohand take                           # take control, see below
 ohand give                           # return it to the agents
+ohand shortcut on                    # take control from the iPhone, see below; off by default
+ohand view                           # watch the iPhone in a browser, see below
+ohand view --close                   # close every open page
 ohand protected list
 ohand protected add com.example.bank
 ohand protected remove com.example.bank
+ohand hook add control.taken -- <program>  # run a program when it happens
 ohand activity                       # what agents did
 ```
 
@@ -62,7 +68,8 @@ reached the iPhone, and `unknown` if something may have.
 4. `ohand` closes its keyboard, because the iPhone may not show its own while that is connected.
 
 The command then says whether the iPhone confirmed the lift. If it did not, look at the screen: something may still be
-pressed. `ohand take` keeps failing like this, also after a restart, until one of these happens:
+pressed. The same goes when `ohand` was killed during an input. `ohand take` keeps failing like this, also after a
+restart, until one of these happens:
 
 - The same process reaches the iPhone again and lifts it. `ohand` tries that by itself.
 - You look at the iPhone itself and run `ohand take --checked`, which says that nothing is pressed. If it still fails, end
@@ -78,7 +85,61 @@ You keep control after a restart, until `ohand give`.
 
 `ohand give` sends nothing that was dropped. Pictures from before no longer count, so agents have to look at the screen
 again first. An agent that may not see the screen can open apps right away. Agents cannot return control themselves,
-there is no tool for it.
+there is no tool for it. They can wait for it with `iphone_wait_event`, also while you have control.
+
+### From the iPhone
+
+> **Not tried on a real iPhone yet.** Do not rely on it. `ohand take` works without it.
+
+A shortcut can take control. It cannot return it, and its key opens nothing else.
+
+1. On the computer, protect the Shortcuts app. Otherwise an agent could read or change the shortcut:
+   `ohand protected add com.apple.shortcuts`
+2. Run `ohand shortcut on`. It prints a key once. `ohand` stores only its hash.
+3. In the Shortcuts app, make a new shortcut with the action **Get Contents of URL**:
+   - URL: the address that `ohand serve` prints, with `/take` in place of `/mcp`
+   - Method: POST
+   - Header: `Authorization` with the value `Bearer <key>`
+4. Add the action **Show Notification** with the contents of the URL.
+5. Run it once and allow what it asks for, so that nothing asks when you are in a hurry. Then run `ohand give`.
+6. Put it on the Action button if your iPhone has one, in Settings > Action Button > Shortcut. In Control Center, an
+   input of the agent could press another control before you reach the shortcut.
+
+**You have control only if the message says so.** If there is no message, run it again or use `ohand take`. Tailscale
+has to be on, and `ohand serve` has to run.
+
+Do not share the shortcut, because the key is in it. If someone else got it, run `ohand shortcut on` again for a new
+key, or `ohand shortcut off`. With the key, someone in your tailnet can stop your agents, but nothing more.
+
+**If control is taken again right after you gave it back, and it was not you, someone else has the key.** Run
+`ohand shortcut off`. In `ohand activity`, `shortcut` stands where `owner` stands for this computer, and wrong keys are
+counted as `wrong_key`.
+
+While there is a key, the Shortcuts app stays protected.
+
+## Watch in a browser
+
+`ohand view` prints an address. Open it in a browser on the computer that runs `ohand serve`. The address works once and
+for 2 minutes.
+
+The page shows what agents do, what waits, and two buttons that take and return control. Requests of which nothing was
+sent have a list of their own and are counted there. The red line around the screen
+moves while an agent works. The page stores no pictures. The [activity log](#activity-log) works as before.
+
+Screen readers hear when control, the connection or the reason for a missing picture changes, but not every pause of an
+agent. If something may still be held down on the iPhone, the page says so and how to clear it, also after you gave
+control back. This was not tried with a real screen reader yet.
+
+> **Never let an agent use the browser that shows this page.** It could press **Give control back** itself.
+
+- **A real iPhone has no picture on the page yet.** The actions and the buttons work. `--fake` shows a pretend one.
+- A browser that cannot decode HEVC, such as Firefox, gets a new still picture every few seconds instead of video.
+- The page is only on `127.0.0.1`. Other devices, including those in your tailnet, cannot open it.
+- An open page works for 12 hours, or until you run `ohand view --close` or the server stops.
+- **Protected apps are not on the page either**, because an agent on the same computer could see it. The same goes when the
+  app in front is not clear, and after `ohand recents` until agents [get pictures again](serve.md). `ohand` looks at the
+  app in front before and after each picture, so the picture is a little late and waits while an input runs.
+- `ohand` cannot tell when you open the app switcher on the iPhone yourself. Then the page shows it.
 
 ## Protected apps
 

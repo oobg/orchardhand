@@ -2,12 +2,12 @@
 
 ## What you need
 
-- An iPhone with iOS 27 or later. We tried one iPhone Air with iOS 27.2.1.
+- An iPhone with iOS 27 or later. We tried an iPhone Air and an iPhone 13 Pro Max, both with iOS 27.2.1.
 - A computer with macOS, Windows or Linux. Only macOS was tried with an iPhone.
-- A cable for the first connection.
+- [Tailscale](https://tailscale.com) on both the computer and the iPhone.
+- The same Wi-Fi for both, once, to pair them. A cable works too.
 - [Rust](https://rustup.rs) 1.89 or later, because there are no downloads yet.
-- On Windows, Apple's Apple Devices app. On Linux, `usbmuxd`.
-- To work without the cable, [Tailscale](https://tailscale.com) on both the computer and the iPhone.
+- Only for the cable: Apple's Apple Devices app on Windows, or `usbmuxd` on Linux.
 
 You do not need Xcode, a paid Apple developer account or an app on the iPhone.
 [Using a runner](../guides/runner.md) is the exception.
@@ -36,5 +36,30 @@ pages do.
 
 `--uninstall` (`-Uninstall`) removes it. Your pairing file stays. `--autostart` (`-Autostart`) also starts the MCP server
 when you log in. Read [Login and access control](../access.md) before you use that.
+
+## Install without building
+
+**There is no release yet, so this does not work for now.** These commands get the newest release, compare its checksum
+and install it in the same place:
+
+```sh
+# macOS and Linux
+curl -fsSL https://raw.githubusercontent.com/oobg/orchardhand/main/scripts/install.sh | bash
+```
+
+```powershell
+# Windows
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/oobg/orchardhand/main/scripts/install.ps1)))
+```
+
+There are files for macOS and Linux on arm64 and x86_64, and for Windows on x86_64. Linux needs glibc 2.35 or later, as
+in Ubuntu 22.04 and Debian 12. On another system, build it.
+
+The files are not signed by Apple or Microsoft. The commands above are not affected by that, but a file from a browser is:
+
+- **macOS** says that it cannot check the program. Allow it in System Settings > Privacy & Security > Open Anyway.
+- **Windows** says that it protected your PC. Choose More info > Run anyway. Smart App Control can block it completely.
+
+To see that a file was built from this repository, use the GitHub CLI: `gh attestation verify FILE --repo oobg/orchardhand`.
 
 Next: [connect an iPhone](connect.md), or [set up without looking at the screen](without-looking.md) with VoiceOver.

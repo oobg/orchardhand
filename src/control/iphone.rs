@@ -13,7 +13,7 @@ use std::{
     net::{IpAddr, Ipv4Addr, UdpSocket},
     path::PathBuf,
     sync::{
-        Arc,
+        Arc, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -44,13 +44,13 @@ use tokio::{
 use motion::Motion;
 
 use super::{
-    App, Asking, Button, Changes, Connect, Device, Fault, Front, Input, Launch, Reading, Say,
-    Scene, Touch, TreeReading,
+    App, Asking, Button, Changes, Connect, Device, Fault, Front, Input, Launch, Power, Powering,
+    Reading, Say, Scene, Services, Touch, TreeReading,
     tree::{Orientation, RawTree, Unread},
 };
 use crate::{
     media,
-    native::{Native, REMOTE_PAIRING_PORT},
+    native::{self, Native, REMOTE_PAIRING_PORT},
     phone::Point,
     proxy::LocalProxy,
 };
@@ -89,8 +89,12 @@ pub struct Tailscale {
     pairing_file: PathBuf,
     proxy: Option<LocalProxy>,
     system_screens: Vec<String>,
+    latest: Latest,
     turns: tree::Turns,
 }
+
+/// The newest connection, for [`Connect::services`].
+type Latest = Arc<std::sync::Mutex<Option<(AdapterHandle, RsdHandshake)>>>;
 
 impl Tailscale {
     /// `pairing_file` is made once over the cable with `ohand pair`.
@@ -101,6 +105,7 @@ impl Tailscale {
             pairing_file,
             proxy: None,
             system_screens: SYSTEM_SCREENS.map(String::from).to_vec(),
+            latest: Latest::default(),
             turns: tree::Turns::default(),
         }
     }
@@ -146,6 +151,8 @@ impl Tailscale {
             .prepare_and_say(say)
             .await
             .map_err(|e| Fault::Failed(e.to_string()))?;
+        *self.latest.lock().unwrap_or_else(PoisonError::into_inner) =
+            Some((native.adapter.clone(), native.rsd.clone()));
         Ok(IPhone::new(
             native.adapter,
             native.rsd,
@@ -160,6 +167,19 @@ impl Connect for Tailscale {
 
     async fn connect(&mut self, say: Say<'_>) -> Result<IPhone, Fault> {
         self.open(say).await
+    }
+
+    fn services(&self) -> Option<Services> {
+        let latest = self.latest.clone();
+        Some(Arc::new(move |service| {
+            let latest = latest.lock().unwrap_or_else(PoisonError::into_inner);
+            let latest = latest.clone();
+            Box::pin(async move {
+                let (mut adapter, rsd) = latest
+                    .ok_or_else(|| crate::phone::Error::Connect("there is no connection".into()))?;
+                native::stream(&mut adapter, &rsd, service).await
+            })
+        }))
     }
 }
 
@@ -193,6 +213,8 @@ pub struct IPhone {
     adapter: AdapterHandle,
     rsd: RsdHandshake,
     questions: Arc<Mutex<Questions>>,
+    /// Asks for the battery, apart from what inputs depend on.
+    power: Arc<Mutex<Option<LockdownClient>>>,
     turns: tree::Turns,
     // Services stay open between calls. Each is taken out while in use, so one
     // that was interrupted halfway is never used again.
@@ -261,6 +283,7 @@ impl IPhone {
             adapter,
             rsd,
             questions: Arc::new(Mutex::new(questions)),
+            power: Arc::default(),
             turns,
             apps: None,
             images: None,
@@ -269,6 +292,17 @@ impl IPhone {
             keyboard: None,
             stream: None,
         }
+    }
+
+    /// For one look over a connection that the caller made.
+    pub(crate) fn over(native: Native) -> Self {
+        let system_screens = SYSTEM_SCREENS.map(String::from).to_vec();
+        Self::new(
+            native.adapter,
+            native.rsd,
+            system_screens,
+            tree::Turns::default(),
+        )
     }
 
     async fn connect<S: RsdService + Send + 'static>(&mut self) -> Result<S, IdeviceError> {
@@ -593,6 +627,36 @@ async fn try_locked(
     Ok(locked.as_boolean())
 }
 
+/// Nothing depends on the battery, so it gives up after this.
+const POWER: Duration = Duration::from_secs(5);
+const BATTERY: &str = "com.apple.mobile.battery";
+
+async fn try_power(
+    adapter: &mut AdapterHandle,
+    rsd: &RsdHandshake,
+    service: &mut Option<LockdownClient>,
+) -> Result<Power, IdeviceError> {
+    let mut client: LockdownClient = match service.take() {
+        Some(client) => client,
+        None => media::open_service(adapter, rsd).await?,
+    };
+    // Everything about the battery in one question.
+    let all = client.get_value(None, Some(BATTERY)).await?;
+    *service = Some(client);
+    Ok(power_of(&all))
+}
+
+fn power_of(all: &Value) -> Power {
+    let get = |key| all.as_dictionary().and_then(|all| all.get(key));
+    let percent = get("BatteryCurrentCapacity").and_then(Value::as_unsigned_integer);
+    Power {
+        percent: percent
+            .and_then(|percent| u8::try_from(percent).ok())
+            .filter(|percent| *percent <= 100),
+        charging: get("BatteryIsCharging").and_then(Value::as_boolean),
+    }
+}
+
 /// Asking for a local port does not involve the phone; it only fails when the
 /// tunnel's own task has ended.
 async fn fault(adapter: &AdapterHandle, error: IdeviceError) -> Fault {
@@ -621,6 +685,30 @@ impl Device for IPhone {
     fn ask_front(&mut self) -> Asking {
         let questions = self.questions.clone();
         Box::pin(async move { questions.lock().await.front().await })
+    }
+
+    /// Goes on when nobody waits any more, so that the service is open the next
+    /// time.
+    fn ask_power(&mut self) -> Powering {
+        let (power, mut adapter) = (self.power.clone(), self.adapter.clone());
+        let rsd = self.rsd.clone();
+        let asked = tokio::spawn(async move {
+            let asking = async {
+                let mut service = power.lock().await;
+                let is_reused = service.is_some();
+                match try_power(&mut adapter, &rsd, &mut service).await {
+                    Err(_) if is_reused => try_power(&mut adapter, &rsd, &mut service).await,
+                    answer => answer,
+                }
+            };
+            timeout(POWER, asking).await
+        });
+        Box::pin(async move {
+            match asked.await {
+                Ok(Ok(Ok(power))) => power,
+                _ => Power::default(),
+            }
+        })
     }
 
     fn has_emoji_keyboard(&self) -> bool {
@@ -1073,6 +1161,23 @@ mod tests {
             let front = front(&[page.clone(), other]);
             assert!(matches!(front, Front::Unclear(_)), "{front:?}");
         }
+    }
+
+    #[test]
+    fn the_battery_is_only_what_the_iphone_said() {
+        let said = |percent: i64| {
+            let mut all = Dictionary::new();
+            all.insert("BatteryCurrentCapacity".into(), percent.into());
+            all.insert("BatteryIsCharging".into(), true.into());
+            power_of(&all.into())
+        };
+        let charging = Some(true);
+        let percent = Some(83);
+        assert_eq!(said(83), Power { percent, charging });
+        for odd in [-1, 101, 300] {
+            assert_eq!(said(odd).percent, None);
+        }
+        assert_eq!(power_of(&Value::from("x")), Power::default());
     }
 
     #[test]

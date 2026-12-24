@@ -9,7 +9,7 @@
 
 ```sh
 ohand serve --fake                               # try it with a pretend iPhone
-ohand pair ~/iphone.plist                        # once, over the cable
+ohand pair ~/iphone.plist                        # once, on the same Wi-Fi
 ohand serve --host <iPhone Tailscale IP> --pairing-file ~/iphone.plist \
   --allow-host my-mac.example.ts.net --tls-cert my-mac.crt --tls-key my-mac.key
 ```
@@ -28,21 +28,26 @@ HTTP server. The agent opens a page with a number, and you run `ohand approve <n
 
 ## Who can connect
 
-A request is checked in this order.
+A request from an agent is checked in this order. The [owner's page](access.md#watch-in-a-browser) is separate: it
+listens on `127.0.0.1`, and has no tools for agents.
 
-1. **The address it arrives on.** The server listens on one Tailscale address of this computer. It refuses `0.0.0.0`,
+1. **The address it arrives on.** The MCP server listens on one Tailscale address of this computer. It refuses `0.0.0.0`,
    `::`, LAN addresses and `127.0.0.1`, does not start without Tailscale, and stops about 15 seconds after the address
    is gone.
 2. **The address it comes from.** Connections from outside the Tailscale ranges are closed before any HTTP is read. Only
    the range is checked, so another network that also uses 100.64.0.0/10 is not filtered here.
 3. **Host and Origin.** Only the listening address and the names from `--allow-host` are accepted, with the right port.
    This stops malicious web pages.
-4. **Login and permission.** See [Login and access control](access.md).
+4. **Login and permission.** See [Login and access control](access.md). `/take` accepts only the key of the shortcut, and
+   that key works nowhere else.
 
 The server keeps at most 48 connections from one device and 96 in total. At the limit, it closes the oldest connection
 that never had an accepted request, then the oldest idle one. Beyond these limits, up to 8 closing connections may take
 at most a second to finish sending an answer. A connection that sends no complete request header within 30 seconds, or
 no complete body within 15, is closed too.
+
+When all of these are busy, up to 8 more connections are let in, at most 2 from one device. They do not work for agents.
+So the [shortcut](access.md#from-the-iphone) can take control even then.
 
 One agent can use 8 connections at a time, so that others on the same device get through. Further requests get
 `503` until one is free. The answer says whether the agent has too many requests or its connection was closed to make
@@ -59,16 +64,22 @@ not supported.
 | --- | --- |
 | `iphone_status` | says whether the iPhone can be controlled |
 | `iphone_screenshot` | takes a picture and gives it a number, the capture |
+| `iphone_read_screen` | lists the [texts and buttons](cli.md#read-the-screen) on the screen. It is no capture. `"ids": true` works like `--ids` |
 | `iphone_tap` | taps, double-taps or presses for one second |
 | `iphone_scroll` | scrolls up or down by about a third of the screen |
 | `iphone_open_app` | opens an app by its bundle ID or exact name |
 | `iphone_enter_text` | types Korean, English, digits and symbols with a keyboard |
 | `iphone_batch` | does [several steps](#several-steps-at-once) in one request |
+| `iphone_wait_event` | [waits until something happens](reference/events.md#wait-and-hooks), at most 45 seconds, also while you have control |
 
 Tap, scroll and text name the capture the agent decided on. It must be the agent's newest one, less than 60 seconds old,
 and the same app must still be in front. Each capture is good for one input. Any input, also from another agent, and
 `ohand take` make earlier captures invalid. A screenshot by another agent does not. Most actions answer with a new
-capture. `iphone_tap` with `"show": false` skips it.
+capture. `iphone_tap`, `iphone_open_app` and `iphone_batch` with `"show": false` skip it, which is faster when the
+agent does not need to look.
+
+Pictures have half the width and height of the screen, so that they arrive sooner. Positions are parts of the screen and
+do not depend on that.
 
 If `ohand recents` left the [app switcher](cli.md) open before the server started, there is no picture and no input on
 one until an agent opens an app. The first picture then comes after 2 seconds or more, once the screen has changed and
@@ -98,7 +109,26 @@ say that it may still be pressed.
 
 Each agent can have 4 requests waiting or running, and all agents together 32.
 
-Reading the screen as text and turning the screen off are not available here yet.
+Turning the screen off is not available here yet.
+
+### Where the time goes
+
+Every answer says how long it took, in milliseconds. Actions have it in `time`, the others in a line of text. It never
+says what was tapped, typed or shown.
+
+| Part | What it is |
+| --- | --- |
+| `total` | from the arrival of the request until the answer was ready. What the agent measures beyond that is the network |
+| `queue` | waiting for other requests |
+| `front` | asking the iPhone which app is in front |
+| `ready` | getting the iPhone ready for touches or keys |
+| `input` | touches, keys and opening an app |
+| `wait` | pauses, for example between two taps |
+| `picture`, `shrink` | taking a picture, and making it smaller |
+| `other` | anything else, such as the list of apps |
+
+A part that took no time is left out. When two things happen at once, only one of them counts. Most of the time usually
+goes into `front`: on a slow connection the iPhone needs a second for each answer.
 
 ## Several steps at once
 
@@ -123,6 +153,9 @@ Reading the screen as text and turning the screen off are not available here yet
 | `pause` | waits up to 10 seconds, for example until an app has drawn itself |
 | `picture` | takes a picture to look at afterwards, at most 3 |
 
+A batch can also have a `name`, such as `"morning"`. Then nothing is sent while another batch of this agent with the same
+name waits or runs. [`ohand runs`](cli.md#routines-that-run-by-the-clock) lists these runs.
+
 The answer has a picture of the end, unless `show` is false. Only that one counts as a look for the next input.
 
 - **It ends at the first step that fails**, and also at the lock screen or an app that is not expected. `done` counts the
@@ -133,7 +166,7 @@ The answer has a picture of the end, unless `show` is false. Only that one count
 - Taps that follow each other go out before the iPhone confirms the app in front. **Up to 3 can still reach an app that
   suddenly comes to the front**, also a protected one.
 - If the agent leaves, no further step starts, and it has to take a new screenshot.
-- Typing and finding elements are not possible in a batch yet, because the server cannot read the screen as text.
+- Typing and finding elements are not possible in a batch yet.
 - The activity log has one entry for each batch, with the number of steps that were done.
 
 ## Install
