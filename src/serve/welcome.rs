@@ -422,21 +422,34 @@ pub async fn let_in(store: &Store, invite: Invite) -> Result<bool> {
 }
 
 /// Ends it and returns control to the agents, however this command ends.
-struct Going<'a> {
+struct Going<'a, O: Owner> {
     store: &'a Store,
+    owner: &'a O,
     inviting: Inviting,
+    /// Nothing from before is running or held down.
+    has_stopped: bool,
     /// The owner keeps control when this ends.
     keeps: bool,
 }
 
-impl Drop for Going<'_> {
+impl<O: Owner> Drop for Going<'_, O> {
     fn drop(&mut self) {
         if self.keeps {
             return;
         }
         let take = self.inviting.take.count;
-        if self.store.update(|s| s.end_welcome_of(take)).is_err() {
-            complain!("warning: agents may still be kept out. `ohand give` lets them in again");
+        let ended = self.store.update(|s| s.end_welcome_of(take));
+        // Read again, because a take may be in a mark.
+        match ended.and_then(|_| self.store.read()) {
+            Err(_) => {
+                complain!("warning: agents may still be kept out. `ohand give` lets them in again");
+            }
+            // As with Ctrl-C while this still waits for it.
+            Ok(state) if !self.has_stopped && !state.is_taken() => self.owner.say(
+                "\nAgents have control again, but it is not known whether the one that used the \
+                 iPhone stopped before.",
+            ),
+            Ok(_) => {}
         }
     }
 }
@@ -446,7 +459,9 @@ pub(super) async fn let_in_with(store: &Store, invite: Invite, owner: &impl Owne
     let (iphone, name) = (&serving.iphone, invite.name.clone());
     let mut going = Going {
         store,
+        owner,
         inviting: handover::take_to_invite(store, iphone, name, invite.rights)?,
+        has_stopped: false,
         keeps: false,
     };
     if !stopped(store, &going.inviting.take).await {
@@ -458,6 +473,7 @@ pub(super) async fn let_in_with(store: &Store, invite: Invite, owner: &impl Owne
                 .into(),
         ));
     }
+    going.has_stopped = true;
     let Inviting { take, keys, .. } = &going.inviting;
     introduce(owner, &invite, &serving, keys);
     let page = serving.page.as_ref().ok();

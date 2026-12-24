@@ -394,6 +394,12 @@ async fn the_owner_can_keep_control_after_an_invitation() {
         assert!(handover::give(store).unwrap());
         assert!(!home.is_taken());
     }
+    // It ended meanwhile, and the agents had control again.
+    home.begin();
+    handover::give(store).unwrap();
+    assert!(!home.is_taken());
+    handover::keep(store, home.command.lock().unwrap().as_ref().unwrap()).unwrap();
+    assert!(home.is_taken());
 }
 
 #[tokio::test]
@@ -834,6 +840,23 @@ async fn the_terminal_says_why_it_is_over() {
     assert_eq!(home.step(), Step::Over);
 }
 
+/// As with Ctrl-C, while the agent from before did not stop yet.
+#[tokio::test]
+async fn says_when_it_is_not_known_whether_the_agent_stopped() {
+    let home = home().await;
+    // Its lock stays, but it does not answer.
+    home.server.stop.cancel();
+    sleep(Duration::from_millis(300)).await;
+    let (someone, _types) = Someone::new(&home);
+    tokio::select! {
+        _ = someone.is_invited() => panic!("it goes on"),
+        () = sleep(Duration::from_millis(500)) => {}
+    }
+    assert!(!home.is_taken());
+    let said = someone.said();
+    assert!(said.contains("not known whether"), "{said}");
+}
+
 /// As with Ctrl-C.
 #[tokio::test]
 async fn stopping_the_command_ends_the_invitation() {
@@ -849,5 +872,6 @@ async fn stopping_the_command_ends_the_invitation() {
         } => text,
     };
     assert_eq!((home.step(), home.is_taken()), (Step::Over, false));
+    assert!(!someone.said().contains("not known"), "{}", someone.said());
     assert_eq!(home.log_in(&text).await.0, 400);
 }

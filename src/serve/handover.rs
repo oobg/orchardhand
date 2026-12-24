@@ -344,12 +344,15 @@ pub(super) fn take_to_invite(
     })
 }
 
-/// Ends the invitation, and the owner keeps control. While the settings cannot be changed,
-/// the server would return it once the command is gone. So this takes it again then,
-/// which does not need them.
+/// Ends the invitation, and the owner keeps control. If it had ended already, control may
+/// be with the agents. And while the settings cannot be changed, the server would return
+/// it once the command is gone. So this takes it again then, which does not need them.
 pub(super) fn keep(store: &Store, inviting: &Inviting) -> Result<()> {
     let count = inviting.take.count;
-    if store.update(|s| s.keep_from_welcome(count)).is_err() {
+    if !store
+        .update(|s| s.keep_from_welcome(count))
+        .unwrap_or(false)
+    {
         take(store)?;
     }
     Ok(())

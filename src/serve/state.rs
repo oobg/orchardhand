@@ -740,12 +740,14 @@ impl State {
         true
     }
 
-    /// Ends the one of this take, and the owner keeps control.
-    pub fn keep_from_welcome(&mut self, take: u64) {
-        if let Some(welcome) = self.welcome.as_mut().filter(|w| w.take == take) {
-            welcome.gives_back = false;
-            self.end_welcome(Step::Over);
-        }
+    /// Ends the one of this take, and the owner keeps control. `false` when it had ended,
+    /// which may have returned control.
+    pub fn keep_from_welcome(&mut self, take: u64) -> bool {
+        let Some(welcome) = self.welcome.as_mut().filter(|w| w.take == take) else {
+            return false;
+        };
+        welcome.gives_back = false;
+        self.end_welcome(Step::Over)
     }
 
     /// Ends the one of this take. `false` when it had ended.
