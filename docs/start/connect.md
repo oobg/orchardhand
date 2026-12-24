@@ -42,7 +42,8 @@ ohand pair ~/iphone.plist
 
 1. Connect the iPhone to the same Wi-Fi as the computer. Only this step needs it.
 2. Run the command. It waits for 5 minutes.
-3. On the iPhone, open Settings > Privacy & Security > Developer Mode > Remote Device Pairing and choose `orchardhand`.
+3. On the iPhone, open Settings > Privacy & Security > Developer Mode and choose `orchardhand` in the list of devices there.
+   The names were read on one iPhone in Korean. Where `orchardhand` appears in the list was not checked.
 4. Type the 6-digit code that the command prints. After a wrong code, choose `orchardhand` again to get a new one. Three
    wrong codes end it.
 

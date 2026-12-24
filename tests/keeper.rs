@@ -727,7 +727,7 @@ async fn a_check_shows_no_text_of_the_screen() {
     assert_eq!(
         lines.next(),
         Some(
-            "1. Recommendation. Button, e1 @195,120. Small, 350 by 40 points. Apple recommends 44 by 44."
+            "1. Recommendation. Button is small, 350 by 40 points. Apple recommends 44 by 44. Where: e1 at the top, 195 across and 120 down."
         )
     );
     assert!(said.contains("\nNot checked: contrast"), "{said}");
