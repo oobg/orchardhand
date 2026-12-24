@@ -208,8 +208,15 @@ impl Device for Fake {
         None
     }
 
-    async fn button(&mut self, _: Button, _: bool) -> Result<(), Fault> {
-        Err(Fault::Unsupported)
+    async fn button(&mut self, button: Button, down: bool) -> Result<(), Fault> {
+        if button != Button::Home {
+            return Err(Fault::Unsupported);
+        }
+        if down {
+            self.act("home".into()).await?;
+            self.state().front = Front::Home;
+        }
+        Ok(())
     }
 
     async fn touch(&mut self, touch: Touch) -> Result<(), Fault> {
