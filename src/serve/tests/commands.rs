@@ -6,8 +6,10 @@ use crate::{
         answer::{Answer as Told, Ending, Go, Key, Move as Step, Press, Request, Wait},
         keeper,
         saved::{self, Address},
+        session::Session,
         wire::{self, FromKeeper, Listener, ToKeeper},
     },
+    elements::Named,
     serve::commands,
 };
 
@@ -188,6 +190,176 @@ async fn an_input_of_one_makes_the_picture_of_the_other_old() {
         (Ending::NotSent, "no_capture")
     );
     assert_eq!(both.server.phone.actions().len(), actions + 1);
+}
+
+fn read(json: bool, ids: bool) -> Request {
+    Request::Read { json, ids }
+}
+
+fn named(name: &str, screen: Option<&str>) -> Request {
+    Request::TapNamed {
+        named: Named {
+            name: name.into(),
+            kind: None,
+            number: None,
+            screen: screen.map(Into::into),
+        },
+        press: Press::Once,
+        wait: Wait::Seen,
+        show: false,
+    }
+}
+
+/// The number in a text of a screen.
+fn number(text: &str) -> String {
+    let screen = text.split("screen ").nth(1).unwrap();
+    screen.split(' ').next().unwrap().into()
+}
+
+/// What a person or a program gets, without what is different each time.
+fn told(mut answer: Told) -> String {
+    let text = answer.text.take().unwrap_or_default();
+    answer.input = None;
+    answer.timing.clear();
+    answer.calls.clear();
+    let mut told = serde_json::to_string(&answer).unwrap();
+    if let Ok(mut tree) = serde_json::from_str::<Value>(&text) {
+        for changing in ["screen_id", "captured_at", "took_ms"] {
+            tree[changing].take();
+        }
+        told += &tree.to_string();
+    } else {
+        told += &text;
+    }
+    let numbers: Vec<_> = told
+        .contains("screen ")
+        .then(|| number(&told))
+        .into_iter()
+        .collect();
+    for number in numbers {
+        told = told.replace(&number, "NUMBER");
+    }
+    told
+}
+
+/// Reading and tapping by name, with and without the server.
+#[tokio::test]
+async fn a_command_gets_the_same_answer_through_the_server() {
+    let secret = || {
+        let mut tree = keypad_tree();
+        tree.elements.push(RawElement {
+            name: Some("Password".into()),
+            value: Some("hunter2".into()),
+            frame: Some([20.0, 700.0, 350.0, 40.0]),
+            traits: Some(1 << 24),
+            ..RawElement::default()
+        });
+        tree
+    };
+    let gap = || RawTree {
+        has_gaps: true,
+        ..secret()
+    };
+    let covered = || RawTree {
+        app_name: Some(" ".into()),
+        ..secret()
+    };
+    let app = || app_in_front(APP);
+    let states = [
+        (app(), secret(), true),
+        (app(), gap(), false),
+        (app(), covered(), false),
+        (app_in_front(VAULT), secret(), false),
+        (Front::Hidden, secret(), false),
+        (Front::Locked, secret(), false),
+    ];
+    for (front, tree, is_tapped) in states {
+        let phones = [Fake::default(), Fake::default()];
+        for phone in &phones {
+            phone.shows(tree.clone());
+            phone.show(front.clone());
+        }
+        let [through, alone] = phones;
+        let both = both(through).await;
+        let dir = folder();
+        let _store = Store::open(&dir).unwrap();
+        let rules = crate::cli::rules::Rules::in_folder(dir.clone());
+        let mut session = Session::start(alone.clone(), quick(), rules);
+        for request in [
+            read(false, false),
+            read(false, true),
+            read(true, false),
+            read(true, true),
+            named("Secret plan", None),
+            named("Secret plan", Some("1-1")),
+            named("7", None),
+            named("Nothing", None),
+        ] {
+            let with = told(both.ask(request.clone()).await);
+            let without = told(session.handle(&request, &|_| {}).await);
+            assert_eq!(with, without, "{front:?}");
+            assert!(!with.contains("hunter2"), "{with}");
+            if is_tapped && matches!(request, Request::Read { .. }) {
+                assert!(with.contains("Secret plan") && with.contains("withheld"));
+            }
+        }
+        // Another screen since then.
+        if is_tapped {
+            let from = [
+                both.ask(read(false, false)).await,
+                session.handle(&read(false, false), &|_| {}).await,
+            ];
+            let from = from.map(|answer| number(&answer.text.unwrap()));
+            for phone in [&both.server.phone, &alone] {
+                let mut other = tree.clone();
+                other.elements[0].name = Some("8".into());
+                phone.shows(other);
+            }
+            let with = both.ask(named("Secret plan", Some(&from[0]))).await;
+            let without = named("Secret plan", Some(&from[1]));
+            let without = session.handle(&without, &|_| {}).await;
+            assert_eq!(code(&with), "screen_changed");
+            assert_eq!(told(with), told(without));
+        }
+        for phone in [&both.server.phone, &alone] {
+            assert_eq!(phone.actions().is_empty(), !is_tapped, "{front:?}");
+        }
+        assert_eq!(both.server.phone.actions(), alone.actions());
+        session.close().await;
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn nobody_taps_on_a_screen_that_only_someone_else_was_shown() {
+    let both = both(keypad()).await;
+    let ours = number(&both.ask(read(false, false)).await.text.unwrap());
+    let theirs = read_now(&both.server).await;
+    let tap = |screen: &str| json!({ "name": "Secret plan", "screen": screen, "show": false });
+    let refused = result(both.server.call("iphone_tap", tap(&ours))).await;
+    assert_eq!(refused["structuredContent"]["outcome"], "not_sent");
+    assert!(refused.to_string().contains("last 8"), "{refused}");
+    let refused = both.ask(named("Secret plan", Some(&theirs))).await;
+    assert_eq!(code(&refused), "old_screen");
+    // Nor another agent.
+    let store = &both.server.store;
+    let (_, other) = connect(store, Rights::ALL, &both.server.site.resource());
+    let refused = both
+        .server
+        .call_as(Some(&other.access), "iphone_tap", tap(&theirs));
+    let refused = result(refused).await;
+    assert!(refused.to_string().contains("last 8"), "{refused}");
+    assert!(both.server.phone.actions().is_empty());
+
+    let sent = both.server.outcome("iphone_tap", tap(&theirs)).await;
+    assert_eq!(sent.0, "sent");
+    let sent = both.ask(named("Secret plan", Some(&ours))).await;
+    assert_eq!(sent.outcome, Ending::Sent, "{sent:?}");
+    // The name is only for whoever asked.
+    let events = serde_json::to_string(&both.desk.live().events()).unwrap();
+    let log = std::fs::read_to_string(store.dir().join("actions.jsonl")).unwrap();
+    assert!(events.contains("input.tap") && log.contains("tap_named"));
+    assert!(!format!("{events}{log}").contains("Secret plan"));
 }
 
 /// It can show protected apps, whoever opened it.
@@ -653,4 +825,55 @@ async fn an_agent_with_the_name_of_the_commands_is_told_apart() {
         .map(who)
         .collect();
     assert_eq!(who, [("commands".into(), true), ("commands".into(), false)]);
+}
+
+/// Through the server and through the background process.
+#[tokio::test]
+async fn a_command_does_not_begin_once_the_owner_took_control() {
+    let phone = Fake::default();
+    let both = both(phone.clone()).await;
+    phone.before_input(take_and_give(&both.server.store));
+    let told = both.ask(home()).await;
+    assert_eq!(phone.actions(), [""; 0]);
+    assert_eq!((told.outcome, code(&told)), (Ending::NotSent, "taken_over"));
+
+    let phone = Fake::default();
+    let dir = folder();
+    let address = address(&dir);
+    let keeping = {
+        let (dir, address, phone) = (dir.clone(), address.clone(), phone.clone());
+        let idle = Duration::from_secs(60);
+        tokio::spawn(async move { keeper::keep(&dir, address, phone, idle).await })
+    };
+    while keeper::describe(&dir).await.is_none() {
+        sleep(Duration::from_millis(5)).await;
+    }
+    let ask = async |request| {
+        let told = keeper::ask(&dir, &address, &request, &|_| {}, &|| {}).await;
+        told.unwrap()
+    };
+    let store = Store::open(&dir).unwrap();
+    let back = Request::Batch {
+        steps: vec![crate::cli::answer::Move::Go { to: Go::Home }],
+        capture: None,
+        show: false,
+    };
+    for request in [home(), back] {
+        phone.before_input(take_and_give(&store));
+        let told = ask(request).await;
+        assert_eq!(phone.actions(), [""; 0]);
+        assert_eq!((told.outcome, code(&told)), (Ending::NotSent, "taken_over"));
+        // It lets go of the iPhone, and gets ready again for the next one.
+        while phone.is_ready() {
+            sleep(Duration::from_millis(5)).await;
+        }
+    }
+    // The screen can be turned off all the same. The take may end the wait for the
+    // answer, so how it ended is not always known.
+    phone.before_input(take_and_give(&store));
+    let told = ask(lock()).await;
+    assert_eq!(phone.actions(), ["lock"], "{told:?}");
+    keeper::stop(&dir).await.unwrap();
+    keeping.await.unwrap().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
 }

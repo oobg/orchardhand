@@ -306,7 +306,8 @@ impl Hands<'_> {
             self.switcher.begins();
         }
         let mut report = {
-            let mut running = std::pin::pin!(self.phone.batch(batch));
+            let control = self.asking(run, self.phone);
+            let mut running = std::pin::pin!(control.batch(batch));
             let mut left = false;
             loop {
                 tokio::select! {
