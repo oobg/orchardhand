@@ -528,16 +528,17 @@ impl Page {
         let live = self.desk.live();
         live.want_names();
         let events = live.events();
+        // Read once, so that the two below never contradict each other.
+        let released = state
+            .as_ref()
+            .and_then(|s| handover::released(&self.store, s.takes()));
         Now {
             control: state
                 .as_ref()
                 .map(|s| if s.is_taken() { "owner" } else { "agent" }),
-            held: state
-                .as_ref()
-                .is_some_and(|s| handover::is_in_doubt(&self.store, s.takes())),
-            released: state
-                .filter(|s| s.is_taken())
-                .and_then(|s| handover::released(&self.store, s.takes())),
+            // Also once the owner has returned control.
+            held: released == Some(false) && handover::may_be_held(self.store.dir()),
+            released: released.filter(|_| state.is_some_and(|s| s.is_taken())),
             working: live.working(),
             waiting: self.desk.waiting(),
             connected: live.is_connected(),

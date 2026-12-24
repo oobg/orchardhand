@@ -1,0 +1,295 @@
+//! `ohand status` as a real program, with a pretend iPhone and a stand-in for the
+//! `tailscale` command.
+
+mod common;
+
+use std::time::{Duration, Instant};
+
+use common::{Fake, Folder, keep, ohand, text};
+use orchardhand::cli::cause::{Cause, LastFailure};
+#[cfg(unix)]
+use orchardhand::control::{Front, Power};
+use serde_json::Value;
+#[cfg(unix)]
+use serde_json::json;
+
+const LONG: Duration = Duration::from_secs(600);
+
+/// What `tailscale status --json` says about the iPhone, or a script in its place.
+#[cfg(unix)]
+fn tailscale(folder: &Folder, script: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let file = folder.0.join("bin").join("tailscale");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, format!("#!/bin/sh\n{script}\n")).unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+#[cfg(unix)]
+fn says(peer: Value) -> String {
+    let all = json!({"BackendState": "Running", "Peer": {"nodekey:SECRET": peer}});
+    format!("echo '{all}'")
+}
+
+#[cfg(unix)]
+fn iphone(online: bool, direct: &str) -> Value {
+    json!({"HostName": "SECRET", "TailscaleIPs": ["100.64.0.0"], "Online": online,
+        "Active": true, "CurAddr": direct, "Relay": "SECRET"})
+}
+
+async fn status(folder: &Folder, args: &[&str]) -> std::process::Output {
+    let mut command = ohand(folder);
+    let path = [folder.0.join("bin"), "/bin".into()];
+    command
+        .env("PATH", std::env::join_paths(path).unwrap())
+        .arg("status")
+        .args(args);
+    tokio::task::spawn_blocking(move || command.output().unwrap())
+        .await
+        .unwrap()
+}
+
+async fn as_json(folder: &Folder) -> Value {
+    let out = status(folder, &["--json"]).await;
+    let said = text(&out.stdout);
+    for secret in ["SECRET", "100.64", "192.0.2", "127.0.0.1"] {
+        assert!(!said.contains(secret), "{said}");
+    }
+    let value: Value = serde_json::from_str(&said).unwrap();
+    assert_eq!(value["connected"] == true, out.status.success(), "{said}");
+    value
+}
+
+/// On a busy computer `tailscale` can come too late, and the way stays unknown.
+#[cfg(unix)]
+async fn with_way(folder: &Folder) -> Value {
+    for _ in 0..20 {
+        let now = as_json(folder).await;
+        if !now["way"].is_null() {
+            return now;
+        }
+    }
+    panic!("the way stays unknown");
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn says_the_way_the_lock_and_the_battery() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    phone.at().power = Power {
+        percent: Some(83),
+        charging: Some(true),
+    };
+    let _keeping = keep(&folder, &phone, LONG).await;
+    tailscale(&folder, &says(iphone(true, "192.0.2.1:41641")));
+    let now = with_way(&folder).await;
+    let wanted = json!({"connected": true, "way": "direct", "online": true, "locked": false,
+        "battery": 83, "charging": true, "developer_mode": true, "developer_image": true,
+        "paired": true, "reason": null, "next": null, "last_failure": null});
+    assert_eq!(now, wanted);
+
+    tailscale(&folder, &says(iphone(true, "")));
+    phone.at().front = Front::Locked;
+    let now = with_way(&folder).await;
+    assert_eq!(
+        (&now["way"], &now["locked"]),
+        (&json!("relay"), &json!(true))
+    );
+    assert_eq!(now["reason"]["code"], "locked");
+    let out = text(&status(&folder, &[]).await.stdout);
+    assert!(out.starts_with("connected, The iPhone is locked."), "{out}");
+    assert!(out.contains("through a relay, so it can be slow"), "{out}");
+    assert!(out.contains("Battery: 83%, charging"), "{out}");
+    assert!(out.trim_end().ends_with(Cause::Locked.next()), "{out}");
+}
+
+/// Neither the battery nor Tailscale may hold up the answer.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn is_quick_when_the_rest_hangs() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let _keeping = keep(&folder, &phone, LONG).await;
+    tailscale(&folder, "exec sleep 20");
+    phone.at().power_time = LONG;
+    // macOS takes a second or more to start a program that was just built.
+    status(&folder, &["--help"]).await;
+    let began = Instant::now();
+    let now = as_json(&folder).await;
+    let took = began.elapsed();
+    assert!(took < Duration::from_secs(2), "{took:?}");
+    for unknown in ["way", "online", "battery", "charging"] {
+        assert_eq!(now[unknown], Value::Null, "{unknown}");
+    }
+    assert_eq!(now["locked"], false);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn says_why_and_remembers_it() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    common::save(&folder);
+    // The file that was saved is no pairing.
+    let out = status(&folder, &[]).await;
+    assert_eq!(out.status.code(), Some(1));
+    assert!(out.stdout.is_empty());
+    let said = text(&out.stderr);
+    assert!(said.starts_with("error: cannot read the pairing"), "{said}");
+    assert!(said.contains(Cause::PairingFile.means()), "{said}");
+    assert!(
+        said.trim_end().ends_with(Cause::PairingFile.next()),
+        "{said}"
+    );
+    let last = || LastFailure::load(&folder.0).unwrap().code;
+    assert_eq!(last(), Cause::PairingFile);
+
+    // The background process notices it without anyone asking.
+    phone.at().reachable = false;
+    let _ending = keep(&folder, &phone, LONG).await;
+    let until = Instant::now() + Duration::from_secs(5);
+    while last() != Cause::Unknown {
+        assert!(Instant::now() < until);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    orchardhand::cli::keeper::stop(&folder.0).await.unwrap();
+    phone.at().reachable = true;
+    let _keeping = keep(&folder, &phone, LONG).await;
+    let now = as_json(&folder).await;
+    assert_eq!(now["last_failure"]["code"], "unknown");
+}
+
+/// The wait for a request that runs is no silence of the iPhone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_long_batch_is_in_use_and_not_silent() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let _keeping = keep(&folder, &phone, LONG).await;
+    let steps = folder.0.join("steps.txt");
+    std::fs::write(&steps, "home\nwait 10\nwait 10\nwait 10\n").unwrap();
+    let mut batch = ohand(&folder)
+        .arg("run")
+        .arg(&steps)
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    while phone.at().buttons.is_empty() {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let began = Instant::now();
+    // Also later than an iPhone may take to answer.
+    for after in [0, 12] {
+        tokio::time::sleep(Duration::from_secs(after)).await;
+        let asked = Instant::now();
+        let now = as_json(&folder).await;
+        assert!(asked.elapsed() < Duration::from_secs(5));
+        assert_eq!(
+            (&now["connected"], &now["reason"]["code"]),
+            (&Value::Bool(true), &"in_use".into())
+        );
+    }
+    assert!(began.elapsed() < Duration::from_secs(28));
+    assert!(batch.try_wait().unwrap().is_none(), "it still runs");
+    assert_eq!(LastFailure::load(&folder.0), None);
+    batch.kill().unwrap();
+    batch.wait().unwrap();
+}
+
+/// As through a relay.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slow_answer_is_an_answer() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let _keeping = keep(&folder, &phone, LONG).await;
+    phone.at().front_time = Duration::from_secs(5);
+    let now = as_json(&folder).await;
+    assert_eq!(
+        (&now["connected"], &now["locked"]),
+        (&true.into(), &false.into())
+    );
+    assert_eq!(now["reason"], Value::Null);
+}
+
+/// A connection alone is not enough.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn an_iphone_that_stays_silent_is_a_failure() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let _keeping = keep(&folder, &phone, LONG).await;
+    tailscale(&folder, &says(iphone(true, "")));
+    phone.at().front_time = LONG;
+    let out = status(&folder, &["--json"]).await;
+    assert_eq!(out.status.code(), Some(1));
+    let now: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        (&now["connected"], &now["reason"]["code"]),
+        (&Value::Bool(false), &"no_answer".into())
+    );
+    assert_eq!(now["next"], Cause::NoAnswer.next());
+    assert_eq!(LastFailure::load(&folder.0).unwrap().code, Cause::NoAnswer);
+}
+
+/// The file does not say which iPhone it was.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failure_of_another_iphone_is_not_remembered() {
+    let folder = Folder::new();
+    common::save(&folder);
+    let file = folder.0.join("other.plist");
+    common::pair(&file);
+    let file = file.to_str().unwrap();
+    let ask = async |host: &str| {
+        let options = [
+            "--host",
+            host,
+            "--pairing-file",
+            file,
+            "--proxy",
+            "127.0.0.1:1",
+        ];
+        status(&folder, &options).await
+    };
+    assert_eq!(ask("100.64.0.9").await.status.code(), Some(1));
+    assert_eq!(LastFailure::load(&folder.0), None);
+    // The saved one counts however it was named.
+    assert_eq!(ask("100.64.0.0").await.status.code(), Some(1));
+    assert_eq!(LastFailure::load(&folder.0).unwrap().code, Cause::Proxy);
+
+    let save = async |host: &str| {
+        let args = ["use", host, "--pairing-file", file];
+        assert!(common::run(&folder, &args).await.status.success());
+        LastFailure::load(&folder.0).is_some()
+    };
+    assert!(save("100.64.0.0").await);
+    assert!(!save("100.64.0.9").await);
+}
+
+/// Without the background process, up to the proxy that is not there.
+#[tokio::test(flavor = "multi_thread")]
+async fn names_the_proxy_without_its_address() {
+    let folder = Folder::new();
+    let file = folder.0.join("pairing.plist");
+    common::pair(&file);
+    let file = file.to_str().unwrap();
+    let options = ["--host", "100.64.0.0", "--pairing-file", file];
+    let options = [&options[..], &["--proxy", "127.0.0.1:1", "--json"]].concat();
+    let out = status(&folder, &options).await;
+    assert_eq!(out.status.code(), Some(1));
+    let said = text(&out.stdout);
+    let now: Value = serde_json::from_str(&said).unwrap();
+    assert_eq!(now["way"], "proxy");
+    assert_eq!(now["reason"]["code"], "proxy_failed");
+    assert_eq!(now["next"], Cause::Proxy.next());
+    assert!(
+        !said.contains("127.0.0.1") && !said.contains("100.64"),
+        "{said}"
+    );
+}
+
+#[test]
+fn the_docs_list_every_cause() {
+    let page = include_str!("../docs/reference/status.md");
+    for cause in Cause::ALL {
+        let row = format!(
+            "| `{}` | {} | {} |",
+            cause.as_str(),
+            cause.means(),
+            cause.next()
+        );
+        assert!(page.contains(&row), "{row}");
+    }
+}

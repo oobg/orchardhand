@@ -74,7 +74,7 @@ pub const MORE: &[More] = &[
         ],
         notes: &[
             "Changes nothing on the iPhone. --json prints a list with one object per iPhone.",
-            "It does not say whether the iPhone is locked. `ohand screen` does.",
+            "`ohand status` says more about the saved iPhone, and why it cannot be reached.",
         ],
         examples: &["ohand devices", "ohand devices --json"],
         ..NONE
@@ -103,8 +103,24 @@ pub const MORE: &[More] = &[
         time: "a few seconds",
         notes: &[
             "Asks the connection that is open already, or else connects for a moment: to the saved iPhone, or over the cable when none is saved. --verbose shows where connecting stops.",
+            "Says how the iPhone is reached, whether it is locked, the battery, and why it cannot be reached with one next step. What nobody could tell is `unknown`, or null in JSON. It never shows an address.",
+            "`connected` in JSON says whether there is a connection. `reason` can still be there, for example when the iPhone is locked.",
         ],
-        examples: &["ohand status"],
+        fields: &[
+            "connected",
+            "way",
+            "online",
+            "locked",
+            "battery",
+            "charging",
+            "developer_mode",
+            "developer_image",
+            "paired",
+            "reason",
+            "next",
+            "last_failure",
+        ],
+        examples: &["ohand status", "ohand status --json"],
         ..NONE
     },
     More {
@@ -372,8 +388,26 @@ pub const MORE: &[More] = &[
             "It needs no picture when it begins with open, home, back or recents and has no tap or swipe.",
             "type has to be the first step in this version.",
             "Keep a step that sends, pays or deletes out of it.",
+            "For a routine that something starts by the clock, give it a --name, so that it never runs twice at a time. --once-per 12h also skips it when it was sent in the last 12 hours. A run that ended in unknown or partial is not repeated in that time either.",
         ],
-        examples: &["ohand run steps.txt --image now.png", "ohand run -"],
+        examples: &[
+            "ohand run steps.txt --image now.png",
+            "ohand run -",
+            "ohand run steps.txt --name morning --once-per 12h",
+        ],
+    },
+    More {
+        command: "runs",
+        group: "Several steps",
+        fields: &["name", "by", "state", "began", "ended", "once_per"],
+        notes: &[
+            "Only runs with a --name, and those of agents that gave a name to iphone_batch. The last 5 for each name.",
+            "by is the agent, and null for ohand run. An agent has names of its own, so its morning is not yours.",
+            "once_per is there when --once-per was given: for how many seconds after it ended the run is not forgotten.",
+            "--json prints a list. Times are in seconds since 1970. The state is queued, running, sent, not_sent, partial or unknown. A run whose process was killed is unknown.",
+        ],
+        examples: &["ohand runs", "ohand runs --json"],
+        ..NONE
     },
     More {
         command: "shell",

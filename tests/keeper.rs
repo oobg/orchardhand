@@ -155,7 +155,16 @@ async fn it_ends_when_nobody_uses_it_and_only_one_can_run() {
         .unwrap()
         .unwrap();
     assert_eq!(phone.at().connections, 1);
-    assert!(keeper::claim(&folder.0).unwrap().is_some());
+    // A program that another test starts has our open files for a moment, and with them
+    // the lock.
+    let free = async {
+        while keeper::claim(&folder.0).unwrap().is_none() {
+            sleep(Duration::from_millis(5)).await;
+        }
+    };
+    timeout(Duration::from_secs(5), free)
+        .await
+        .expect("it still has the lock");
 }
 
 #[tokio::test(flavor = "multi_thread")]
