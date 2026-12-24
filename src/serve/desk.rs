@@ -574,20 +574,25 @@ impl Hands<'_> {
     async fn screenshot(&mut self, run: &Run<'_>) -> Result<View, String> {
         let before = self.front(run).await?;
         let at = Instant::now();
-        match self.capture().await {
-            Ok(shot) => self.view(run, before, shot, at).await,
-            Err(reason) => {
-                // A protected app could have come to the front.
-                self.front(run).await?;
-                Err(match reason {
-                    // The iPhone's own words could quote the screen.
-                    Reason::Phone(Fault::Failed(_)) => {
-                        "the iPhone did not show its screen. Try again".into()
-                    }
-                    reason => explain(&reason),
-                })
+        let shot = self.picture(run).await?;
+        self.view(run, before, shot, at).await
+    }
+
+    /// A picture, or what the agent may know about why there is none.
+    async fn picture(&mut self, run: &Run<'_>) -> Result<Shot, String> {
+        let reason = match self.capture().await {
+            Ok(shot) => return Ok(shot),
+            Err(reason) => reason,
+        };
+        // A protected app could have come to the front.
+        self.front(run).await?;
+        Err(match reason {
+            // The iPhone's own words could quote the screen.
+            Reason::Phone(Fault::Failed(_)) => {
+                "the iPhone did not show its screen. Try again".into()
             }
-        }
+            reason => explain(&reason),
+        })
     }
 
     async fn capture(&mut self) -> Result<Shot, Reason> {
@@ -748,8 +753,7 @@ impl Hands<'_> {
         }
         // Another agent has looked since, but nobody sent an input. The control
         // module accepts only the newest picture of all, so it needs one.
-        let shot = self.capture().await.map_err(|reason| explain(&reason))?;
-        Ok(shot.id)
+        Ok(self.picture(run).await?.id)
     }
 
     /// The bundle ID, unless the owner protects that app.

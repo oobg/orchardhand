@@ -71,8 +71,13 @@ impl Default for Fake {
 impl Fake {
     pub fn with(trouble: Trouble) -> Self {
         let fake = Self::default();
-        fake.state().trouble = trouble;
+        fake.trouble(trouble);
         fake
+    }
+
+    /// From now on.
+    pub fn trouble(&self, trouble: Trouble) {
+        self.state().trouble = trouble;
     }
 
     /// Every action that arrived, in order. A key counts when it goes down.

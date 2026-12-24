@@ -765,6 +765,19 @@ async fn stopping_the_server_lets_go_of_what_is_held_down() {
 }
 
 #[tokio::test]
+async fn stopping_the_server_says_when_a_finger_may_still_be_down() {
+    let phone = Fake::with(Trouble::Lift);
+    let desk = desk_for(&phone, Switch::default());
+    let order = long_input(&desk, false).await;
+    let (running, released) = tokio::join!(desk.submit(caller(), order), async {
+        in_use(&phone).await;
+        desk.close().await
+    });
+    assert_eq!(outcome(&running), Outcome::Unknown);
+    assert!(!released);
+}
+
+#[tokio::test]
 async fn an_app_needs_its_id_or_the_exact_name_of_an_installed_one() {
     let phone = Fake::default();
     let desk = desk_for(&phone, Switch::default());
@@ -1601,11 +1614,20 @@ async fn others_may_look_but_not_act_between_a_capture_and_its_input() {
     other("iphone_screenshot", json!({})).await;
     assert_eq!(tap(capture, false).await, "sent");
 
+    // Neither an app they opened nor a tap without a picture goes unnoticed.
     let capture = server.look().await;
-    assert!(other("iphone_open_app", open_app()).await.is_some());
+    let theirs = other("iphone_open_app", open_app()).await.unwrap();
     let before = server.phone.actions();
     assert_eq!(tap(capture, true).await, "not_sent");
     assert_eq!(server.phone.actions(), before);
+
+    let capture = server.look().await;
+    let quiet = json!({ "x": 0.1, "y": 0.1, "capture": theirs, "show": false });
+    other("iphone_tap", quiet).await;
+    let after = server.phone.actions();
+    assert!(after.len() > before.len());
+    assert_eq!(tap(capture, true).await, "not_sent");
+    assert_eq!(server.phone.actions(), after);
 }
 
 #[tokio::test]
@@ -1705,6 +1727,24 @@ async fn a_failed_look_does_not_say_what_was_on_the_screen() {
     assert!(look().await.contains("did not show its screen"));
     server.phone.show_during_look(app_in_front(VAULT));
     assert!(look().await.contains("blocked"));
+
+    // The same for the picture that is taken when another agent looked since.
+    let (_, other) = connect(&server.store, Rights::ALL, &server.site.resource());
+    for (protected, expected) in [(false, "did not show its screen"), (true, "blocked")] {
+        server.phone.trouble(Trouble::None);
+        server.phone.show(app_in_front(APP));
+        let tap = json!({ "x": 0.5, "y": 0.5, "capture": server.look().await });
+        result(server.call_as(Some(&other.access), "iphone_screenshot", json!({}))).await;
+        server.phone.trouble(Trouble::Look);
+        if protected {
+            server.phone.show_during_look(app_in_front(VAULT));
+        }
+        let tap = result(server.call("iphone_tap", tap)).await;
+        assert_eq!(tap["structuredContent"]["outcome"], "not_sent");
+        let why = tap["structuredContent"]["detail"].as_str().unwrap();
+        assert!(why.contains(expected) && !why.contains("1234"), "{why}");
+    }
+    server.assert_untouched();
 }
 
 #[tokio::test]
