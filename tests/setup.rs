@@ -7,23 +7,39 @@ use std::{
     cell::{Cell, RefCell},
     collections::VecDeque,
     fs,
+    future::pending,
     net::IpAddr,
+    time::Duration,
 };
 
 use common::{Folder, pair};
 use orchardhand::{
     cli::{
         answer::{Answer, Ending, Why},
+        cause::Cause,
         saved::Address,
-        setup::{self, World},
+        setup::{
+            self, World,
+            words::{Language, Line, Words},
+        },
         way::{Iphone, Tailnet},
     },
+    pair::{Event, NOBODY},
     phone::{Error, Result},
 };
+use tokio::time::{Instant, sleep, timeout};
 
 const FIRST: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(100, 64, 0, 1));
 const SECOND: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(100, 64, 0, 2));
+const REFUSED: &str = "this pairing was refused";
 const OTHER: &str = "whatever answered is not the iPhone that was paired";
+
+fn offline(address: IpAddr) -> Iphone {
+    Iphone {
+        online: false,
+        ..iphone(address)
+    }
+}
 
 fn iphone(address: IpAddr) -> Iphone {
     Iphone {
@@ -33,22 +49,36 @@ fn iphone(address: IpAddr) -> Iphone {
     }
 }
 
+const fn seconds(count: u64) -> Duration {
+    Duration::from_secs(count)
+}
+
 struct Pretend {
-    /// The next one after each time that the owner did something.
+    /// The next one each time that setup asks, and the last one stays.
     tailnets: RefCell<VecDeque<Tailnet>>,
     /// Where the paired iPhone is.
     at: IpAddr,
     /// What the others say.
     others: &'static str,
+    /// What the paired iPhone says instead of proving itself.
+    unproven: RefCell<VecDeque<&'static str>>,
     /// Why there is no picture, one after the other.
     refuses: RefCell<VecDeque<(&'static str, &'static str)>>,
+    /// The open connection says so this often.
+    locked: Cell<usize>,
+    lock_checks: RefCell<Vec<Instant>>,
     pairs: Cell<usize>,
     pairing_fails: Cell<bool>,
+    /// What happens while it pairs, and how long after the event before.
+    events: RefCell<Vec<(Duration, Event)>>,
+    /// An iPhone is on the cable, and what it answers.
+    cable: RefCell<VecDeque<bool>>,
     proofs: RefCell<Vec<IpAddr>>,
     looks: Cell<usize>,
-    /// Somebody presses Return this often.
-    patience: Cell<usize>,
-    said: RefCell<Vec<String>>,
+    is_there: Cell<bool>,
+    /// When somebody presses Return.
+    presses: RefCell<VecDeque<Duration>>,
+    said: RefCell<Vec<Words>>,
 }
 
 impl Pretend {
@@ -57,12 +87,18 @@ impl Pretend {
             tailnets: RefCell::new([tailnet].into()),
             at: FIRST,
             others: OTHER,
+            unproven: RefCell::default(),
             refuses: RefCell::default(),
+            locked: Cell::new(0),
+            lock_checks: RefCell::default(),
             pairs: Cell::new(0),
             pairing_fails: Cell::new(false),
+            events: RefCell::default(),
+            cable: RefCell::default(),
             proofs: RefCell::default(),
             looks: Cell::new(0),
-            patience: Cell::new(0),
+            is_there: Cell::new(false),
+            presses: RefCell::default(),
             said: RefCell::default(),
         }
     }
@@ -71,21 +107,42 @@ impl Pretend {
         Self::new(Tailnet::On(vec![iphone(FIRST)]))
     }
 
+    /// Someone sits at the terminal.
+    fn there(self) -> Self {
+        self.is_there.set(true);
+        self
+    }
+
+    fn sees(self, tailnets: impl IntoIterator<Item = Tailnet>) -> Self {
+        self.tailnets.replace(tailnets.into_iter().collect());
+        self
+    }
+
+    fn during_the_pairing(self, events: impl IntoIterator<Item = (u64, Event)>) -> Self {
+        let events = events.into_iter().map(|(after, e)| (seconds(after), e));
+        self.events.replace(events.collect());
+        self
+    }
+
     async fn run(&self, folder: &Folder) -> bool {
         self.run_with(folder, false).await
     }
 
+    /// `false` also when it still waits after an hour.
     async fn run_with(&self, folder: &Folder, again: bool) -> bool {
         self.said.borrow_mut().clear();
-        let done = setup::run(&folder.0, again, self).await.unwrap();
-        // For the ear: no address, no table, no arrows, and only whole sentences.
-        for line in self.said.borrow().iter() {
-            for odd in ["100.", "|", ">", "->", "\u{1b}", "  "] {
-                assert!(!line.contains(odd), "{line}");
+        let done = timeout(seconds(3600), setup::run(&folder.0, again, self)).await;
+        let done = done.map_or(None, |done| done.unwrap());
+        for words in self.said.borrow().iter() {
+            for language in [Language::English, Language::Korean] {
+                let line = words.told_in(language);
+                assert!(
+                    !line.contains("100.") && line.ends_with(['.', '?']),
+                    "{line}"
+                );
+                assert_no_key(folder, &line);
             }
-            assert!(line.ends_with('.'), "{line}");
         }
-        assert_no_key(folder, &self.said.borrow().join("\n"));
         if let Some(address) = &done {
             assert!(address.is_saved_in(&folder.0));
         }
@@ -93,7 +150,21 @@ impl Pretend {
     }
 
     fn heard(&self, words: &str) -> bool {
-        self.said.borrow().iter().any(|line| line.contains(words))
+        self.said
+            .borrow()
+            .iter()
+            .any(|line| line.told_in(Language::English).contains(words))
+    }
+
+    fn lines(&self) -> Vec<Line> {
+        self.said.borrow().iter().map(|words| words.line).collect()
+    }
+
+    fn count(&self, line: Line) -> usize {
+        self.lines()
+            .into_iter()
+            .filter(|said| *said == line)
+            .count()
     }
 
     fn refuse(self, code: &'static str, message: &'static str) -> Self {
@@ -103,15 +174,24 @@ impl Pretend {
 }
 
 impl World for Pretend {
-    fn say(&self, line: &str) {
-        self.said.borrow_mut().push(line.into());
+    fn say(&self, words: &Words) {
+        self.said.borrow_mut().push(words.clone());
     }
 
-    async fn wait(&self) -> bool {
-        if self.patience.get() == 0 {
+    fn is_there(&self) -> bool {
+        self.is_there.get()
+    }
+
+    async fn returned(&self) -> bool {
+        if !self.is_there() {
             return false;
         }
-        self.patience.set(self.patience.get() - 1);
+        let next = self.presses.borrow().front().copied();
+        let Some(after) = next else {
+            return pending().await;
+        };
+        sleep(after).await;
+        self.presses.borrow_mut().pop_front();
         true
     }
 
@@ -123,12 +203,21 @@ impl World for Pretend {
         }
     }
 
-    async fn pair(&self, how: &[&str]) -> Result<Vec<u8>> {
-        how.iter().for_each(|line| self.say(line));
+    async fn pair(&self, total: Option<Duration>, tell: &dyn Fn(Event)) -> Result<Vec<u8>> {
         self.pairs.set(self.pairs.get() + 1);
+        tell(Event::Listening);
         if self.pairing_fails.get() {
-            return Err(Error::Connect("nobody typed the code in time".into()));
+            match total {
+                Some(total) => sleep(total).await,
+                None => pending().await,
+            }
+            return Err(Error::Connect(NOBODY.into()));
         }
+        for (after, event) in self.events.take() {
+            sleep(after).await;
+            tell(event);
+        }
+        sleep(seconds(1)).await;
         let file = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
         pair(&file);
         let bytes = fs::read(&file).unwrap();
@@ -136,15 +225,27 @@ impl World for Pretend {
         Ok(bytes)
     }
 
+    async fn show_developer_mode(&self, trust: &dyn Fn()) -> Option<Result<()>> {
+        let works = self.cable.borrow_mut().pop_front()?;
+        trust();
+        Some(match works {
+            true => Ok(()),
+            false => Err(Error::Invalid("not trusted".into())),
+        })
+    }
+
     async fn prove(&self, address: &Address) -> Result<()> {
         self.proofs.borrow_mut().push(address.host);
-        match address.host == self.at {
-            true => Ok(()),
-            false => Err(Error::Connect(self.others.into())),
+        if address.host != self.at {
+            return Err(Error::Connect(self.others.into()));
+        }
+        match self.unproven.borrow_mut().pop_front() {
+            Some(why) => Err(Error::Invalid(why.into())),
+            None => Ok(()),
         }
     }
 
-    async fn look(&self, _: &Address) -> Result<Answer> {
+    async fn look(&self, _: &Address, _: &dyn Fn(Cause)) -> Result<Answer> {
         self.looks.set(self.looks.get() + 1);
         Ok(match self.refuses.borrow_mut().pop_front() {
             Some((code, message)) => {
@@ -156,6 +257,13 @@ impl World for Pretend {
             }
             None => Answer::new(Ending::Ok, None),
         })
+    }
+
+    async fn is_locked(&self, _: &Address) -> bool {
+        self.lock_checks.borrow_mut().push(Instant::now());
+        let left = self.locked.get();
+        self.locked.set(left.saturating_sub(1));
+        left > 0
     }
 }
 
@@ -208,7 +316,7 @@ fn saved(folder: &Folder) -> Address {
     Address::load(&folder.0).unwrap().unwrap()
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn pairs_once_and_then_changes_nothing() {
     let (folder, world) = (Folder::new(), Pretend::ready());
     assert!(world.run(&folder).await);
@@ -230,7 +338,7 @@ async fn pairs_once_and_then_changes_nothing() {
 }
 
 /// Not even the rules of the owner are there yet.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn works_in_a_folder_that_does_not_exist_yet() {
     let folder = Folder::new();
     let inside = Folder(folder.0.join("new"));
@@ -239,7 +347,7 @@ async fn works_in_a_folder_that_does_not_exist_yet() {
     assert_eq!((world.pairs.get(), world.looks.get()), (1, 1));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_running_server_is_left_alone() {
     let folder = Folder::new();
     save(&folder, FIRST);
@@ -248,53 +356,339 @@ async fn a_running_server_is_left_alone() {
     let world = Pretend::ready();
     assert!(world.run(&folder).await);
     assert_eq!(world.looks.get(), 0);
-    assert!(world.heard("nothing was checked") && !world.heard("ready"));
+    assert!(world.heard("nothing was checked") && !world.heard("Connected"));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn says_one_thing_to_do_when_tailscale_is_not_ready() {
-    let offline = Iphone {
-        online: false,
-        ..iphone(FIRST)
-    };
     let of_others = Iphone {
         is_own: false,
         ..iphone(FIRST)
     };
     for (tailnet, words) in [
-        (Tailnet::Unknown, "Install it from tailscale.com"),
+        (Tailnet::Unknown, "Get it from tailscale.com"),
         (Tailnet::Off, "Tailscale is off on this computer"),
-        (Tailnet::On(vec![]), "install Tailscale from the App Store"),
+        (Tailnet::On(vec![]), "Get Tailscale from the App Store"),
         (Tailnet::On(vec![of_others]), "from the App Store"),
-        (Tailnet::On(vec![offline]), "open the Tailscale app"),
+        (Tailnet::On(vec![offline(FIRST)]), "open the Tailscale app"),
     ] {
         let (folder, world) = (Folder::new(), Pretend::new(tailnet.clone()));
         assert!(!world.run(&folder).await, "{tailnet:?}");
         assert!(world.heard(words), "{:?}", world.said);
         assert!(world.heard("Then run `ohand setup` again."));
+        assert!(!world.heard("notice"), "nobody looks anymore");
         assert_eq!((world.pairs.get(), world.looks.get()), (0, 0));
         assert_eq!(files(&folder), []);
     }
 }
 
-#[tokio::test]
-async fn goes_on_in_one_run_when_someone_is_there() {
+/// The way of a new owner. Nobody presses anything on the computer.
+#[tokio::test(start_paused = true)]
+async fn goes_on_by_itself_from_nothing_to_the_end() {
     let folder = Folder::new();
-    let world = Pretend::ready().refuse("locked", "the iPhone is locked");
-    *world.tailnets.borrow_mut() = [
-        Tailnet::Off,
-        Tailnet::On(vec![]),
-        Tailnet::On(vec![iphone(FIRST)]),
-    ]
-    .into();
-    // Tailscale here, Tailscale there, Developer Mode, and the lock.
-    world.patience.set(4);
+    let code = Event::Code("012345".into());
+    let world = Pretend::ready()
+        .there()
+        .refuse("locked", "the iPhone is locked")
+        .during_the_pairing([(20, code)])
+        .sees([
+            Tailnet::Unknown,
+            Tailnet::Off,
+            Tailnet::On(vec![]),
+            Tailnet::On(vec![offline(FIRST)]),
+            Tailnet::On(vec![iphone(FIRST)]),
+        ]);
     assert!(world.run(&folder).await);
     assert_eq!((world.pairs.get(), world.looks.get()), (1, 2));
-    assert!(world.heard("Unlock it"));
+    assert_eq!(
+        world.lines(),
+        [
+            Line::Hello,
+            Line::TailscaleMissing,
+            Line::Noticing,
+            Line::TailscaleOff,
+            Line::NoIphone,
+            Line::Offline,
+            Line::SameWifi,
+            Line::Choose,
+            Line::Digits,
+            Line::Paired,
+            Line::Connecting,
+            Line::Locked,
+            Line::Connected,
+        ]
+    );
+    assert!(world.heard("on the iPhone: 0, 1, 2, 3, 4, 5. To hear"));
+
+    assert!(world.run(&folder).await);
+    let lines = [Line::AlreadyPaired, Line::Connecting, Line::Connected];
+    assert_eq!(world.lines(), lines);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
+async fn return_says_the_present_thing_again() {
+    let folder = Folder::new();
+    let first = Event::Code("111111".into());
+    let second = Event::Code("222222".into());
+    let world = Pretend::ready().there().during_the_pairing([
+        (10, first),
+        (20, Event::WrongCode),
+        (10, second),
+        (20, Event::TooOld),
+    ]);
+    // In the menus, twice at the first digits, after the wrong ones, and at the new ones.
+    world
+        .presses
+        .replace([5, 10, 5, 15, 10].map(seconds).into());
+    assert!(world.run(&folder).await);
+    let said = world.said.borrow();
+    let said: Vec<_> = said[1..]
+        .iter()
+        .map(|w| w.told_in(Language::English))
+        .collect();
+    let begins = [
+        "Now pair",
+        "On the iPhone, open",
+        "Now pair",
+        "On the iPhone, open",
+        "Type these six digits on the iPhone: 1, 1, 1, 1, 1, 1.",
+        "The digits are 1, 1, 1, 1, 1, 1.",
+        "The digits are 1, 1, 1, 1, 1, 1.",
+        "Those digits did not match.",
+        "Those digits did not match.",
+        "The digits from before no longer work. The new ones are 2, 2, 2, 2, 2, 2.",
+        "The digits are 2, 2, 2, 2, 2, 2.",
+        "Those digits are too old now.",
+        "Paired.",
+    ];
+    for (line, begin) in said.iter().zip(begins) {
+        assert!(line.starts_with(begin), "{line} is not {begin}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn everything_that_goes_wrong_while_pairing_has_words() {
+    let (folder, code) = (Folder::new(), Event::Code("123456".into()));
+    let world = Pretend::ready().there().during_the_pairing([
+        (1, Event::NotStarted),
+        (1, Event::CannotStart("odd".into())),
+        (1, code.clone()),
+        (1, Event::Ended),
+        (1, code.clone()),
+        (1, Event::WrongCodes),
+        (31, code),
+    ]);
+    assert!(world.run(&folder).await);
+    assert_eq!(world.count(Line::NotStarted), 1, "not twice in a row");
+    for line in [Line::Cancelled, Line::ThreeWrong] {
+        assert_eq!(world.count(line), 1);
+    }
+    assert_eq!(world.count(Line::DigitsChanged), 2);
+}
+
+/// One at a time, each only once, and not to someone who found the way.
+#[tokio::test(start_paused = true)]
+async fn gives_hints_while_no_iphone_comes() {
+    let hints = [
+        Line::OtherWifi,
+        Line::DeveloperModeFirst,
+        Line::DeveloperModeMissing,
+    ];
+    let code = || Event::Code("123456".into());
+    for (after, expected) in [(50, 0), (70, 1), (100, 2), (1000, 3)] {
+        let folder = Folder::new();
+        let events = [(after, code()), (1000, Event::TooOld), (1, code())];
+        let world = Pretend::ready().there().during_the_pairing(events);
+        assert!(world.run(&folder).await);
+        let said = hints.map(|line| world.count(line));
+        assert_eq!(
+            said,
+            [0, 1, 2].map(|i| usize::from(i < expected)),
+            "{after}"
+        );
+        assert!(!world.heard("I asked the iPhone"));
+    }
+
+    // Then the cable, which only works the second time.
+    let folder = Folder::new();
+    let world = Pretend::ready().there().during_the_pairing([(600, code())]);
+    world.cable.replace([false, true, true].into());
+    assert!(world.run(&folder).await);
+    let after = [Line::Trust, Line::CableAgain, Line::Shown];
+    assert_eq!(world.lines()[6..9], after, "{:?}", world.lines());
+    assert_eq!(world.cable.borrow().len(), 1, "it is asked no more");
+}
+
+/// Someone may need longer than any limit.
+#[tokio::test(start_paused = true)]
+async fn waits_for_a_pairing_until_it_is_stopped() {
+    let (folder, world) = (Folder::new(), Pretend::ready().there());
+    world.pairing_fails.set(true);
+    assert!(!world.run(&folder).await);
+    assert_eq!(world.pairs.get(), 1);
+    assert_eq!(world.lines().len(), 6, "{:?}", world.lines());
+}
+
+/// A sleeping iPhone is asked less and less often, but never given up.
+#[tokio::test(start_paused = true)]
+async fn asks_a_locked_iphone_less_and_less_often() {
+    let folder = Folder::new();
+    save(&folder, FIRST);
+    let world = Pretend::ready().there().refuse("locked", "it is locked");
+    world.locked.set(8);
+    assert!(world.run(&folder).await);
+    assert_eq!(world.count(Line::Locked), 1);
+    assert_eq!(world.looks.get(), 2, "only once it is unlocked");
+    let checks = world.lock_checks.take();
+    let pauses: Vec<u64> = checks.windows(2).map(|w| (w[1] - w[0]).as_secs()).collect();
+    assert!(pauses.is_sorted(), "{pauses:?}");
+    assert!(pauses[0] >= 10 && pauses[7] <= 42, "{pauses:?}");
+
+    // Whoever says that it is done does not wait for that.
+    let world = Pretend::ready().there().refuse("locked", "it is locked");
+    world.presses.replace([seconds(1)].into());
+    let began = Instant::now();
+    assert!(world.run(&folder).await);
+    assert!(began.elapsed() < seconds(2));
+}
+
+#[tokio::test(start_paused = true)]
+async fn follows_the_restart_for_developer_mode() {
+    let folder = Folder::new();
+    save(&folder, FIRST);
+    let on = || Tailnet::On(vec![iphone(FIRST)]);
+    let off = || Tailnet::On(vec![offline(FIRST)]);
+    let world = Pretend::ready()
+        .there()
+        .refuse("not_connected", "Developer Mode is off")
+        .refuse("not_connected", "timed out")
+        .sees([on(), on(), off(), off(), on()]);
+    assert!(world.run(&folder).await);
+    assert_eq!(
+        world.lines()[2..],
+        [
+            Line::DeveloperModeOff,
+            Line::Noticing,
+            Line::Restarting,
+            Line::Back,
+            Line::NoAnswer,
+            Line::Connected,
+        ]
+    );
+
+    // It stays away.
+    let world = Pretend::ready()
+        .there()
+        .refuse("not_connected", "Developer Mode is off")
+        .sees([on(), off()]);
+    assert!(!world.run(&folder).await);
+    assert_eq!(world.lines()[4..], [Line::Restarting, Line::Offline]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn reminds_once_and_then_stays_quiet() {
+    let folder = Folder::new();
+    let world = Pretend::new(Tailnet::On(vec![offline(FIRST)])).there();
+    assert!(!world.run(&folder).await);
+    let lines = [
+        Line::Hello,
+        Line::Offline,
+        Line::Noticing,
+        Line::StillWaiting,
+    ];
+    assert_eq!(world.lines(), lines);
+}
+
+/// It is not in Tailscale yet, but another one of the owner's is.
+#[tokio::test(start_paused = true)]
+async fn waits_for_the_iphone_that_was_paired() {
+    let folder = Folder::new();
+    let one = || Tailnet::On(vec![iphone(FIRST), offline(SECOND)]);
+    let both = Tailnet::On(vec![iphone(FIRST), iphone(SECOND)]);
+    let world = Pretend {
+        at: SECOND,
+        ..Pretend::ready()
+    };
+    let world = world.there().sees([one(), one(), one(), both]);
+    assert!(world.run(&folder).await);
+    assert_eq!(saved(&folder).host, SECOND);
+    assert_eq!(world.pairs.get(), 1);
+    // The other one is not asked again and again.
+    assert_eq!(*world.proofs.borrow(), [FIRST, FIRST, SECOND]);
+    let lines = world.lines();
+    let first = lines.iter().position(|line| *line == Line::InTailscale);
+    let other = lines.iter().position(|line| *line == Line::OtherIphone);
+    assert!(other < first, "said only when it is sure: {lines:?}");
+    assert_eq!(world.count(Line::InTailscale), 1);
+}
+
+/// Another iPhone that is on says nothing about the owner's.
+#[tokio::test(start_paused = true)]
+async fn never_calls_an_iphone_the_owners_before_it_is_paired() {
+    let (folder, world) = (Folder::new(), Pretend::ready().there());
+    world.pairing_fails.set(true);
+    assert!(!world.run(&folder).await);
+    assert!(!world.heard("Your iPhone is"), "{:?}", world.lines());
+}
+
+/// The iPhone proved itself and does not know this computer anymore.
+#[tokio::test(start_paused = true)]
+async fn pairs_anew_by_itself_only_once_and_says_so_first() {
+    let folder = Folder::new();
+    save(&folder, FIRST);
+    let old = fs::read(folder.0.join("mine.plist")).unwrap();
+    let world = Pretend::ready().there().refuse("not_connected", REFUSED);
+    assert!(world.run(&folder).await);
+    assert_eq!(world.pairs.get(), 1);
+    let lines = world.lines();
+    assert_eq!(lines[2..4], [Line::PairNew, Line::SameWifi], "{lines:?}");
+    assert!(saved(&folder).pairing_file.ends_with("pairing-1.plist"));
+    assert_eq!(fs::read(folder.0.join("mine.plist")).unwrap(), old);
+
+    let refused = || Pretend::ready().there().refuse("not_connected", REFUSED);
+    let world = refused().refuse("not_connected", REFUSED);
+    assert!(!world.run(&folder).await);
+    assert_eq!((world.pairs.get(), world.looks.get()), (1, 2));
+    assert_eq!(world.lines().last(), Some(&Line::PairingRefused));
+
+    // Also a pairing that was not saved yet.
+    let folder = Folder::new();
+    let world = Pretend::ready().there();
+    world.unproven.replace([REFUSED].into());
+    assert!(world.run(&folder).await);
+    assert_eq!(world.pairs.get(), 2);
+
+    // A new one would lose the proxy that the owner chose.
+    let proxied = saved(&folder).through(Some("127.0.0.1:1055".parse().unwrap()));
+    proxied.save(&folder.0).unwrap();
+    let world = refused();
+    assert!(!world.run(&folder).await);
+    assert_eq!(world.pairs.get(), 0);
+    assert!(saved(&folder) == proxied);
+}
+
+#[tokio::test(start_paused = true)]
+async fn waits_for_control_and_does_not_look_before() {
+    let folder = Folder::new();
+    save(&folder, FIRST);
+    folder.rules(true);
+    let world = Pretend::ready().there();
+    let give = async {
+        sleep(seconds(60)).await;
+        assert_eq!(world.looks.get(), 0);
+        folder.rules(false);
+    };
+    let (done, ()) = tokio::join!(world.run(&folder), give);
+    assert!(done);
+    let lines = world.lines();
+    assert_eq!(
+        (world.looks.get(), world.count(Line::Taken)),
+        (1, 1),
+        "{lines:?}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_pairing_is_kept_when_it_ends_too_early() {
     let folder = Folder::new();
     let world = Pretend {
@@ -313,16 +707,16 @@ async fn a_pairing_is_kept_when_it_ends_too_early() {
     assert_eq!(files(&folder)[1..], before);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_failed_pairing_leaves_nothing() {
     let (folder, world) = (Folder::new(), Pretend::ready());
     world.pairing_fails.set(true);
     assert!(!world.run(&folder).await);
-    assert!(world.heard("nobody typed the code in time"));
+    assert!(world.heard("No iPhone was paired in five minutes"));
     assert_eq!(files(&folder), []);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn saves_only_the_iphone_that_proves_itself() {
     let both = || Tailnet::On(vec![iphone(FIRST), iphone(SECOND)]);
     let folder = Folder::new();
@@ -339,13 +733,12 @@ async fn saves_only_the_iphone_that_proves_itself() {
         ..Pretend::new(both())
     };
     assert!(!world.run(&folder).await);
-    assert!(world.heard("On the iPhone that you paired"));
-    assert!(world.heard("If you paired the wrong iPhone, run `ohand setup --pair-again`"));
+    assert!(world.heard("The iPhone that you paired is not in Tailscale yet"));
     assert_eq!(world.proofs.borrow().len(), 2);
     assert!(Address::load(&folder.0).unwrap().is_none());
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_new_address_needs_no_new_pairing() {
     let folder = Folder::new();
     save(&folder, SECOND);
@@ -356,14 +749,39 @@ async fn a_new_address_needs_no_new_pairing() {
     assert!(now.pairing_file.ends_with("mine.plist"));
 }
 
-/// The same iPhone can be in Tailscale twice, and the old one stays there as offline.
 #[tokio::test]
+async fn what_was_measured_goes_when_another_address_is_saved() {
+    let folder = Folder::new();
+    let times = folder.0.join("times.json");
+    save(&folder, FIRST);
+    fs::write(&times, "{}").unwrap();
+    assert!(Pretend::ready().run(&folder).await);
+    assert!(times.exists(), "it is the same iPhone");
+
+    // It cannot be deleted, so the iPhone from before stays.
+    save(&folder, SECOND);
+    fs::remove_file(&times).unwrap();
+    fs::create_dir(&times).unwrap();
+    let world = Pretend::ready();
+    assert!(!world.run(&folder).await);
+    assert!(
+        world.heard("times.json: it is a folder"),
+        "{:?}",
+        world.said
+    );
+    assert_eq!(saved(&folder).host, SECOND);
+
+    fs::remove_dir(&times).unwrap();
+    fs::write(&times, "{}").unwrap();
+    assert!(world.run(&folder).await);
+    assert_eq!(saved(&folder).host, FIRST);
+    assert!(!times.exists());
+}
+
+/// The same iPhone can be in Tailscale twice, and the old one stays there as offline.
+#[tokio::test(start_paused = true)]
 async fn finds_the_saved_iphone_behind_an_offline_address() {
-    let gone = Iphone {
-        online: false,
-        ..iphone(SECOND)
-    };
-    let both = || Tailnet::On(vec![gone, iphone(FIRST)]);
+    let both = || Tailnet::On(vec![offline(SECOND), iphone(FIRST)]);
     let folder = Folder::new();
     save(&folder, SECOND);
     let world = Pretend::new(both());
@@ -384,12 +802,12 @@ async fn finds_the_saved_iphone_behind_an_offline_address() {
             ..Pretend::new(both())
         };
         assert!(!world.run(&folder).await);
-        assert!(world.heard("Your iPhone is offline"), "{:?}", world.said);
+        assert_eq!(world.count(Line::Offline), 1, "{:?}", world.said);
         assert_eq!((world.pairs.get(), files(&folder)), (0, before));
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_damaged_file_does_not_keep_anyone_from_pairing_again() {
     let folder = Folder::new();
     save(&folder, FIRST);
@@ -406,14 +824,22 @@ async fn a_damaged_file_does_not_keep_anyone_from_pairing_again() {
         ..Pretend::ready()
     };
     assert!(!lost.run_with(&folder, true).await);
+    assert!(lost.heard("without a proxy"), "{:?}", lost.said);
+    // Only when somebody says that no proxy is needed.
+    let before = files(&folder);
+    assert!(!world.run(&folder).await);
+    assert!(world.heard("Nobody answered"), "{:?}", world.said);
+    assert!(world.proofs.borrow().is_empty() && world.looks.get() == 0);
+    assert_eq!(files(&folder), before);
+    let world = world.there();
+    world.presses.replace([seconds(1)].into());
     assert!(world.run(&folder).await);
+    assert!(world.heard("If you need one"), "{:?}", world.said);
     assert_eq!((lost.pairs.get(), world.pairs.get()), (1, 0));
-    for told in [&lost, &world] {
-        assert!(told.heard("without a proxy"), "{:?}", told.said);
-    }
     assert_eq!(saved(&folder).host, FIRST);
     assert!(world.run(&folder).await);
     assert!(!world.heard("proxy"));
+    assert_eq!(world.pairs.get(), 0);
 
     // Nobody can even read this one, so nothing is paired.
     let folder = Folder::new();
@@ -423,7 +849,7 @@ async fn a_damaged_file_does_not_keep_anyone_from_pairing_again() {
     assert_eq!(world.pairs.get(), 0);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn says_that_a_server_is_in_the_way_before_the_code() {
     let folder = Folder::new();
     save(&folder, FIRST);
@@ -434,13 +860,21 @@ async fn says_that_a_server_is_in_the_way_before_the_code() {
     assert!(!world.run_with(&folder, true).await);
     assert!(world.heard("Stop `ohand serve` first"), "{:?}", world.said);
     assert_eq!((world.pairs.get(), files(&folder)), (0, before));
-    drop(lock);
-    assert!(world.run_with(&folder, true).await);
-    assert_eq!(world.pairs.get(), 1);
+    // Someone stops it meanwhile.
+    let world = world.there();
+    let stop = async {
+        sleep(seconds(30)).await;
+        assert_eq!(world.pairs.get(), 0);
+        // Only closing it is not enough. A program that another test starts has our open
+        // files for a moment, and with them the lock.
+        lock.unlock().unwrap();
+    };
+    let (done, ()) = tokio::join!(world.run_with(&folder, true), stop);
+    assert!(done && world.pairs.get() == 1);
 }
 
 /// It was saved by hand, so it counts although it is someone else's.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_saved_iphone_stays_the_one() {
     let folder = Folder::new();
     save(&folder, SECOND);
@@ -463,7 +897,7 @@ async fn a_saved_iphone_stays_the_one() {
     assert!(saved(&folder) == proxied);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn nothing_that_goes_wrong_replaces_a_pairing() {
     for (code, message, words) in [
         ("locked", "the iPhone is locked", "Unlock it"),
@@ -473,11 +907,11 @@ async fn nothing_that_goes_wrong_replaces_a_pairing() {
             "Developer Mode is off",
             "then Developer Mode, and turn it on",
         ),
-        ("not_connected", "this pairing was refused", "--pair-again"),
+        ("not_connected", "it refused the pairing", "--pair-again"),
         ("not_connected", OTHER, "--pair-again"),
         ("not_connected", "this pairing file is old", "--pair-again"),
-        ("not_connected", "timed out", "Wake the iPhone"),
-        ("not_connected", "connection refused", "to Wi-Fi"),
+        ("not_connected", "timed out", "Wake it"),
+        ("not_connected", "connection refused", "Turn on Wi-Fi"),
         ("not_connected", "something new", "Something new."),
         ("taken_over", "the owner has control", "ohand give"),
     ] {
@@ -487,12 +921,13 @@ async fn nothing_that_goes_wrong_replaces_a_pairing() {
         let world = Pretend::ready().refuse(code, message);
         assert!(!world.run(&folder).await, "{message}");
         assert!(world.heard(words), "{message}: {:?}", world.said);
+        assert!(!world.heard("try again"), "{message}: {:?}", world.said);
         assert_eq!(world.pairs.get(), 0, "{message}");
         assert_eq!(files(&folder), before, "{message}");
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_protected_app_in_front_is_no_failure() {
     for code in ["protected", "app_unclear", "app_switcher"] {
         let folder = Folder::new();
@@ -503,7 +938,7 @@ async fn a_protected_app_in_front_is_no_failure() {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn pairs_again_only_when_asked_and_into_a_new_file() {
     let (folder, world) = (Folder::new(), Pretend::ready());
     assert!(world.run(&folder).await);
@@ -534,7 +969,7 @@ async fn pairs_again_only_when_asked_and_into_a_new_file() {
     assert_eq!(saved(&folder).pairing_file, first);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_lost_pairing_file_is_said_and_not_replaced_in_silence() {
     let folder = Folder::new();
     save(&folder, FIRST);
@@ -549,7 +984,7 @@ async fn a_lost_pairing_file_is_said_and_not_replaced_in_silence() {
 
 #[cfg(unix)]
 mod program {
-    use std::{os::unix::fs::PermissionsExt, process::Output, time::Duration};
+    use std::{os::unix::fs::PermissionsExt, process::Output};
 
     use super::*;
     use common::{Fake, keep, ohand, text};
@@ -570,6 +1005,8 @@ mod program {
         let path = [folder.0.join("bin"), "/bin".into()];
         command
             .env("PATH", std::env::join_paths(path).unwrap())
+            // Otherwise it speaks the language of this computer.
+            .env("LC_ALL", "en_US.UTF-8")
             .stdin(std::process::Stdio::null())
             .arg("setup")
             .args(args);
@@ -591,7 +1028,7 @@ mod program {
             let out = setup(&folder, &[]).await;
             let said = text(&out.stdout);
             assert!(out.status.success(), "{said}{}", text(&out.stderr));
-            assert!(said.contains("Your iPhone is ready."), "{said}");
+            assert!(said.contains("Connected to your iPhone."), "{said}");
             assert!(!said.contains("SECRET") && !said.contains("100."), "{said}");
             assert_eq!(phone.at().captures, looks);
         }
@@ -606,6 +1043,20 @@ mod program {
         let out = setup(&folder, &[]).await;
         assert_eq!(out.status.code(), Some(1));
         assert!(text(&out.stdout).contains("ohand give"));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn speaks_the_language_of_the_computer() {
+        let folder = Folder::new();
+        tailscale(&folder, r#"{"BackendState":"Stopped"}"#);
+        let path = std::env::join_paths([folder.0.join("bin"), "/bin".into()]).unwrap();
+        let mut command = ohand(&folder);
+        command.env("PATH", path).env("LC_ALL", "ko_KR.UTF-8");
+        let out = command.arg("setup").output().unwrap();
+        let said = text(&out.stdout);
+        assert_eq!(out.status.code(), Some(1));
+        assert!(said.contains("Tailscale이 꺼져 있습니다."), "{said}");
+        assert!(!said.contains("Then run"), "{said}");
     }
 
     #[tokio::test(flavor = "multi_thread")]

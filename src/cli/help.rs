@@ -66,7 +66,7 @@ pub const MORE: &[More] = &[
         time: "a few seconds when nothing is missing, or as long as the owner needs",
         notes: &[
             "For the owner. Looks for Tailscale, the iPhone, the pairing and Developer Mode, and looks at the screen once. It says one thing to do at a time.",
-            "In a terminal it waits for Return and goes on. Otherwise it ends with exit code 1 when the owner has to do something, and goes on when it is run again. Only for the code it waits up to 5 minutes in both cases.",
+            "In a terminal it notices what you did and goes on. Otherwise it ends with exit code 1 when the owner has to do something, and goes on when it is run again. Only for the pairing it waits up to 5 minutes then.",
             "Never writes over a pairing file. It changes no settings and starts nothing with the computer.",
         ],
         examples: &["ohand setup"],
@@ -98,8 +98,12 @@ pub const MORE: &[More] = &[
         notes: &[
             "The owner does this once: the iPhone and this computer are on the same Wi-Fi, and the owner types a code on the iPhone. --cable pairs over the cable instead.",
             "Whoever has the file can control the iPhone.",
+            "--show-developer-mode is for an iPhone without Developer Mode in its settings. It needs the cable and sends that one request. The owner turns Developer Mode on.",
         ],
-        examples: &["ohand pair ~/iphone.plist"],
+        examples: &[
+            "ohand pair ~/iphone.plist",
+            "ohand pair --show-developer-mode",
+        ],
         ..NONE
     },
     More {
@@ -171,6 +175,31 @@ pub const MORE: &[More] = &[
             "ohand screen --image now.png",
             "ohand screen --image now.png --json",
         ],
+        ..NONE
+    },
+    More {
+        command: "check",
+        group: "Look",
+        time: "2 to 4 s",
+        fields: &[
+            "format",
+            "version",
+            "app",
+            "complete",
+            "findings",
+            "not_judged",
+            "not_checked",
+            "reason",
+            "next",
+        ],
+        notes: &[
+            "Finds buttons without a name, small touch areas and names that are used twice, on this one screen. Open the screen first.",
+            "It shows no names, because they can be private. @195,120 is the same place as in `ohand screen`.",
+            "In JSON, each of the `findings` has a `level` (problem, confirm or advice), a `rule` and its `elements`. `reason` is only there when nothing could be checked.",
+            "Nothing found does not mean that the app is easy to use. The answer always lists what was not checked.",
+            "Tried with a pretend iPhone only.",
+        ],
+        examples: &["ohand check", "ohand check --json"],
         ..NONE
     },
     More {
@@ -520,6 +549,35 @@ pub const MORE: &[More] = &[
         ..NONE
     },
     More {
+        command: "stats",
+        group: "Your own names",
+        notes: &[
+            "Bundle IDs and times of the saved iPhone, only from what worked: until an app is in front, until the screen changes after a tap, and until it is still again.",
+            "No text, no names on the screen, no places, no pictures and no protected apps. The oldest of more than 100 apps goes.",
+            "Nothing waits shorter because of them yet. While `ohand serve` runs, it measures what agents do too.",
+            "--json prints a list with app, open, change and still. The last three are null, or have count, median_ms and slow_ms. The app that was used last comes last.",
+        ],
+        examples: &["ohand stats", "ohand stats --json"],
+        ..NONE
+    },
+    More {
+        command: "stats off",
+        examples: &["ohand stats off"],
+        ..NONE
+    },
+    More {
+        command: "stats on",
+        examples: &["ohand stats on"],
+        ..NONE
+    },
+    More {
+        command: "forget",
+        group: "Your own names",
+        notes: &["Saving another iPhone with `ohand use` or `ohand setup` deletes them too."],
+        examples: &["ohand forget"],
+        ..NONE
+    },
+    More {
         command: "alias",
         group: "Your own names",
         examples: &["ohand alias list"],
@@ -629,7 +687,7 @@ pub const MORE: &[More] = &[
         time: "until you stop it",
         notes: &[
             "It keeps the only connection to the iPhone. Your commands use it too, and wait in one queue with the agents.",
-            "A real iPhone needs --host and --pairing-file. --fake tries it with a pretend one.",
+            "It uses the iPhone from `ohand use`, or the one from --host and --pairing-file. --fake tries it with a pretend one.",
             "It makes its own certificate for HTTPS the first time. `ohand invite` gives that to an agent, together with the address and an invitation.",
         ],
         examples: &["ohand serve --fake"],

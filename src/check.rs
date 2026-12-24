@@ -139,11 +139,15 @@ pub struct Report {
     /// Whether the whole screen arrived. If not, nothing on it was judged.
     pub complete: bool,
     pub elements: usize,
+    /// How many of them can be tapped, such as buttons and fields. Only these are judged.
+    pub controls: usize,
     /// The most serious first, then in the order of the screen.
     pub findings: Vec<Finding>,
     pub not_judged: Vec<NotJudged>,
     /// What no tree can show.
-    pub not_checked: [Unchecked; 4],
+    pub not_checked: [Unchecked; 5],
+    /// Whether [`Report::without_names`] took the names out.
+    pub names_left_out: bool,
     /// Passed on from the tree.
     pub warnings: Vec<String>,
 }
@@ -193,6 +197,15 @@ pub struct Found {
     pub name: Option<String>,
     /// In points, to one decimal.
     pub size: Option<Size>,
+    /// Where to press, in whole points from the top left, like in `ohand screen`.
+    /// Without a name, it tells where the element is.
+    pub at: Option<Place>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct Place {
+    pub x: f64,
+    pub y: f64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
@@ -230,6 +243,8 @@ pub enum Unchecked {
     Contrast,
     CutOffText,
     PicturesWithoutDescription,
+    /// A button can be called "button" or like its file, such as "ic_close".
+    MeaningOfNames,
     ElementsMissingFromTree,
 }
 
@@ -291,16 +306,46 @@ impl Report {
             app: tree.app,
             complete,
             elements: tree.elements.len(),
+            controls: tree.elements.iter().filter(|e| e.kind.takes_taps()).count(),
             findings,
             not_judged,
             not_checked: [
                 Unchecked::Contrast,
                 Unchecked::CutOffText,
                 Unchecked::PicturesWithoutDescription,
+                Unchecked::MeaningOfNames,
                 Unchecked::ElementsMissingFromTree,
             ],
+            names_left_out: false,
             warnings: tree.warnings,
         }
+    }
+
+    /// Takes out every name from the screen, because a button can be called like a
+    /// message or a person. The name of the app stays.
+    pub fn without_names(mut self) -> Self {
+        for found in self.findings.iter_mut().flat_map(|f| &mut f.elements) {
+            found.name = None;
+        }
+        self.names_left_out = true;
+        self
+    }
+
+    /// How many elements at least one check could not judge.
+    pub fn not_fully_judged(&self) -> usize {
+        let open: HashSet<_> = self.not_judged.iter().flat_map(|n| &n.elements).collect();
+        open.len()
+    }
+
+    /// How many elements no check could judge.
+    pub fn not_judged_at_all(&self) -> usize {
+        let of = |why| {
+            let open = self.not_judged.iter().filter(move |n| n.why == why);
+            open.flat_map(|n| &n.elements).collect::<HashSet<_>>()
+        };
+        let mut size = of(Why::SizeUnknown);
+        size.extend(of(Why::KeySize));
+        of(Why::TypeUnknown).len() + of(Why::NameUnknown).intersection(&size).count()
     }
 
     pub fn count(&self, level: Level) -> usize {
@@ -359,7 +404,10 @@ fn judge(elements: &[Element]) -> (Vec<Finding>, Vec<NotJudged>) {
             None => skip(Why::SizeUnknown),
             Some(size) => {
                 let side = size.width.min(size.height);
-                let level = if side < MINIMUM {
+                let level = if side < MINIMUM && element.kind == Kind::Link {
+                    // One inside of a text is as high as its line, and that is fine.
+                    Some(Level::Confirm)
+                } else if side < MINIMUM {
                     Some(Level::Problem)
                 } else if side < RECOMMENDED {
                     Some(Level::Advice)
@@ -521,6 +569,13 @@ struct Element {
     name: Option<String>,
     value_status: Option<String>,
     frame: Option<Frame>,
+    tap: Option<Tap>,
+}
+
+#[derive(Deserialize)]
+struct Tap {
+    x: f64,
+    y: f64,
 }
 
 #[derive(Deserialize)]
@@ -542,7 +597,6 @@ impl Element {
     }
 
     fn size(&self) -> Option<Size> {
-        let tenths = |points: f64| (points * 10.0).round() / 10.0;
         let frame = self.frame.as_ref()?;
         let size = Size {
             width: tenths(frame.width),
@@ -557,8 +611,16 @@ impl Element {
             kind: self.kind,
             name: self.name.clone(),
             size: self.size(),
+            at: self.tap.as_ref().map(|tap| Place {
+                x: tap.x.round_ties_even(),
+                y: tap.y.round_ties_even(),
+            }),
         }
     }
+}
+
+fn tenths(points: f64) -> f64 {
+    (points * 10.0).round() / 10.0
 }
 
 fn is_ref(id: &str) -> bool {

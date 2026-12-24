@@ -15,7 +15,7 @@ use crate::{
 
 /// A server with the socket for commands.
 pub(super) struct Both {
-    server: Server,
+    pub(super) server: Server,
     desk: Desk,
     pub(super) address: Address,
     pub(super) dir: std::path::PathBuf,
@@ -57,9 +57,10 @@ async fn both_in(dir: std::path::PathBuf, phone: Fake, before: impl FnOnce(&Stor
     let store = Store::open(&dir).unwrap();
     before(&store);
     let (used, access) = (phone.clone(), Arc::new(store.clone()));
-    let desk = Desk::open(move || used, access, quick(), Some(dir.clone())).unwrap();
-    let server = start_at(phone, tailnet::allow, store, desk.clone()).await;
     let address = address(&dir);
+    let home = Some((dir.clone(), address.clone()));
+    let desk = Desk::open(move || used, access, quick(), home).unwrap();
+    let server = start_at(phone, tailnet::allow, store, desk.clone()).await;
     let listener = Listener::open(&dir).unwrap();
     let answering = {
         let (desk, dir, address) = (desk.clone(), dir.clone(), address.clone());
@@ -76,7 +77,7 @@ async fn both_in(dir: std::path::PathBuf, phone: Fake, before: impl FnOnce(&Stor
 }
 
 impl Both {
-    async fn ask(&self, request: Request) -> Told {
+    pub(super) async fn ask(&self, request: Request) -> Told {
         keeper::ask(&self.dir, &self.address, &request, &|_| {}, &|| {})
             .await
             .unwrap()
@@ -305,11 +306,17 @@ async fn a_command_gets_the_same_answer_through_the_server() {
             named("Secret plan", Some("1-1")),
             named("7", None),
             named("Nothing", None),
+            Request::Check { json: false },
+            Request::Check { json: true },
         ] {
             let with = told(both.ask(request.clone()).await);
             let without = told(session.handle(&request, &|_| {}).await);
             assert_eq!(with, without, "{front:?}");
             assert!(!with.contains("hunter2"), "{with}");
+            if matches!(request, Request::Check { .. }) {
+                // Never a name from the screen.
+                assert!(!with.contains("Secret plan"), "{with}");
+            }
             if is_tapped && matches!(request, Request::Read { .. }) {
                 assert!(with.contains("Secret plan") && with.contains("withheld"));
             }
@@ -330,6 +337,9 @@ async fn a_command_gets_the_same_answer_through_the_server() {
             let without = named("Secret plan", Some(&from[1]));
             let without = session.handle(&without, &|_| {}).await;
             assert_eq!(code(&with), "screen_changed");
+            let said = crate::cli::describe(&with);
+            let next = "from the screen below, with its number in --screen.\nThe screen now: ";
+            assert!(said.contains(next), "{said}");
             assert_eq!(told(with), told(without));
         }
         for phone in [&both.server.phone, &alone] {
@@ -902,6 +912,13 @@ async fn a_server_that_starts_lets_a_command_end_and_gets_those_that_wait() {
 /// that moved to the server meanwhile.
 #[tokio::test]
 async fn taking_control_works_while_the_server_takes_over() {
+    // Also while another process keeps the settings locked.
+    for is_locked in [false, true] {
+        taken_while_the_server_takes_over(is_locked).await;
+    }
+}
+
+async fn taken_while_the_server_takes_over(is_locked: bool) {
     let phone = Fake::default();
     let (dir, address, keeping) = background(&phone).await;
     let store = Store::open(&dir).unwrap();
@@ -919,12 +936,14 @@ async fn taking_control_works_while_the_server_takes_over() {
     sleep(Duration::from_millis(300)).await;
     assert!(!server.is_finished(), "a command still runs");
     let began = std::time::Instant::now();
+    let kept = is_locked.then(|| store.lock(true).unwrap());
     let take = handover::take(&store).unwrap();
+    assert_eq!(take.trouble.is_some(), is_locked);
     let asked = store.clone();
     let wait = move || handover::wait(&asked, &take, Duration::from_secs(20));
     let said = tokio::task::spawn_blocking(wait).await.unwrap();
     assert!(
-        began.elapsed() < Duration::from_secs(3),
+        began.elapsed() < Duration::from_secs(if is_locked { 5 } else { 3 }),
         "{:?}",
         began.elapsed()
     );
@@ -932,6 +951,7 @@ async fn taking_control_works_while_the_server_takes_over() {
     assert_eq!(code(&running.await.unwrap()), "taken_over");
     let _claim = server.await.unwrap().unwrap();
     keeping.await.unwrap().unwrap();
+    drop(kept);
     handover::give(&store).unwrap();
     let both = both_in(dir, phone, |_| {}).await;
     let waited = waiting.await.unwrap();

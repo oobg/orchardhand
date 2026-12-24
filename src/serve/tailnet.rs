@@ -95,6 +95,8 @@ pub fn choose(all: &[Local], wanted: Option<IpAddr>) -> Result<IpAddr> {
 pub struct TailnetOnly {
     pub listener: TcpListener,
     pub allow: fn(peer: IpAddr, ours: IpAddr) -> bool,
+    /// Only this device, if there is one.
+    pub only: Option<IpAddr>,
 }
 
 pub fn allow(peer: IpAddr, ours: IpAddr) -> bool {
@@ -109,12 +111,16 @@ impl axum::serve::Listener for TailnetOnly {
         loop {
             // axum's own implementation waits and retries when accepting fails.
             let (stream, peer) = axum::serve::Listener::accept(&mut self.listener).await;
-            if let Ok(ours) = stream.local_addr()
-                && (self.allow)(peer.ip(), ours.ip())
-            {
+            let is_near = stream
+                .local_addr()
+                .is_ok_and(|ours| (self.allow)(peer.ip(), ours.ip()));
+            if !is_near {
+                complain!("refused a connection from outside the tailnet");
+            } else if self.only.is_some_and(|device| device != peer.ip()) {
+                complain!("refused a connection that is not from the iPhone");
+            } else {
                 return (stream, peer);
             }
-            eprintln!("refused a connection from outside the tailnet");
         }
     }
 

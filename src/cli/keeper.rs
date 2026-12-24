@@ -36,6 +36,7 @@ use super::{
     rules::Rules,
     saved::{self, Address},
     session::Session,
+    times,
     wire::{self, Client, FromKeeper, Listener, Server, ToKeeper},
 };
 use crate::{
@@ -130,15 +131,32 @@ pub async fn keep<C: Connect>(
     connect: C,
     idle: Duration,
 ) -> io::Result<()> {
-    let Some(_claim) = claim(dir)? else {
+    let Some(claim) = claim(dir)? else {
         return Err(io::Error::other(
             "another ohand uses the iPhone, for example `ohand serve`; stop that one first",
         ));
     };
+    keep_claimed(claim, dir, address, connect, idle).await
+}
+
+/// The same for whoever has the right already.
+pub async fn keep_claimed<C: Connect>(
+    _claim: Claim,
+    dir: &Path,
+    address: Address,
+    connect: C,
+    idle: Duration,
+) -> io::Result<()> {
     let mut listener = Listener::open(dir)?;
     let rules = Rules::in_folder(dir.to_owned());
     let services = connect.services();
     let session = Session::start(connect, Limits::default(), rules.clone());
+    let learning = times::follow(
+        dir.to_owned(),
+        address.clone(),
+        session.observer(),
+        session.control().events(),
+    );
     let keeper = Arc::new(Keeper {
         address,
         control: session.control(),
@@ -163,6 +181,7 @@ pub async fn keep<C: Connect>(
     let feed = Feed::new(dir, CancellationToken::new());
     hooks.spawn(hooks::run(dir.to_owned(), feed.listen()));
     hooks.spawn(feed.follow());
+    hooks.spawn(learning);
     let mut follow_owner = std::pin::pin!(keeper.follow_owner());
     let mut follow_link = std::pin::pin!(keeper.follow_link());
     let mut clients = JoinSet::new();
@@ -827,7 +846,7 @@ async fn converse(
             }
             Ok((FromKeeper::Say(message), _)) => say(&message),
             Ok((FromKeeper::Done(mut answer), attachment)) => {
-                if matches!(request, Request::Read { .. }) {
+                if matches!(request, Request::Read { .. } | Request::Check { .. }) {
                     answer.text = String::from_utf8(attachment).ok();
                 } else if !attachment.is_empty() {
                     answer.png = Some(attachment);

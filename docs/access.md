@@ -15,6 +15,8 @@ The text has the address, the [certificate](#https) and an invitation, and tells
 approve anything. The invitation lets in **one agent, once, within 10 minutes**.
 
 - **Until then the text is a secret.** Whoever uses it first gets in.
+- **A login is good for one iPhone.** After `ohand use` saves another one and `ohand serve` starts again, every agent needs
+  a new invitation. The old logins count again when the server runs for the old iPhone.
 - **An invitation that comes back ends the login it gave**, because two parties had it. Make a new one then.
 - `ohand serve` says when an invitation is used or comes back. [Hooks](reference/events.md#wait-and-hooks) can tell you too.
 - `ohand connections` shows the name of the invitation and the address of the device that used it.
@@ -122,8 +124,8 @@ A shortcut can take control. It cannot return it, and its key opens nothing else
    `ohand protected add com.apple.shortcuts`
 2. Run `ohand shortcut on`. It prints a key once. `ohand` stores only its hash.
 3. In the Shortcuts app, make a new shortcut with the action **Get Contents of URL**:
-   - URL: the address that `ohand serve` prints, with `/take` in place of `/mcp`. The iPhone probably refuses the
-     certificate that `ohand` makes itself, so use a [public one](#use-a-public-certificate). Neither is tried yet
+   - URL: the one that `ohand shortcut on` names, such as `http://100.64.0.1:7718/take`. `ohand serve` has to run, and
+     prints it too. The port is the one after the port for agents
    - Method: POST
    - Header: `Authorization` with the value `Bearer <key>`
 4. Add the action **Show Notification** with the contents of the URL.
@@ -133,6 +135,17 @@ A shortcut can take control. It cannot return it, and its key opens nothing else
 
 **You have control only if the message says so.** If there is no message, run it again or use `ohand take`. Tailscale
 has to be on, and `ohand serve` has to run.
+
+This address has no HTTPS, because the iPhone does not trust the certificate that `ohand` makes. It answers only to the
+Tailscale address of your iPhone, and Tailscale encrypts the way there.
+
+**The message counts only while `ohand status` says `Shortcut on the iPhone: can take control`.** Otherwise another
+program on the computer may answer at this address. That is so when `ohand serve` does not run, when another program has
+the port, when `ohand serve` uses port 65535, and when it only has an IPv6 address. `ohand status` and
+`ohand shortcut on` say why, and `ohand shortcut on` names no address then.
+
+If Tailscale runs in userspace mode on the computer, or there is a proxy in front of it, the request may seem to come from
+another address and be refused. That follows from the code and was not tried.
 
 Do not share the shortcut, because the key is in it. If someone else got it, run `ohand shortcut on` again for a new
 key, or `ohand shortcut off`. With the key, someone in your tailnet can stop your agents, but nothing more.
@@ -219,7 +232,8 @@ look at the iPhone. Then repair the file, and run `ohand give`:
   can use the iPhone after that.**
 
 If another `ohand` keeps the files locked, for example because it was suspended with Ctrl-Z, `ohand take` works all the
-same. Other commands give up after 3 seconds, also `ohand give`. End that process first.
+same. Other commands give up after 3 seconds, also `ohand give`. End that process first. If you take control again while
+`ohand give` still waits or is suspended, you keep it, and `ohand give` says so.
 
 For this, `ohand take` makes a file in the folder `taken`. Only `ohand give` deletes it. A server from an older version does not
 know these files, so restart it after an update.
@@ -253,7 +267,8 @@ certificate, with all the names:
 ohand certificate replace --allow-host my-mac.example.com
 ```
 
-This disconnects every agent, as below. `--allow-host` replaces the earlier names, so repeat the ones you keep.
+This disconnects every agent, as below. `--allow-host` replaces the earlier names, so repeat the ones you keep. A name
+that a running server uses cannot be left out.
 
 ### If someone may have copied the key
 
@@ -287,8 +302,7 @@ Do not add it to the certificates that a whole computer trusts. Whoever has the 
 
 ### Use a public certificate
 
-Apps that cannot be given a certificate need one that everyone accepts. So does the
-[shortcut on the iPhone](#from-the-iphone), as far as we know. `tailscale cert` makes one. **It puts the
+Apps that cannot be given a certificate need one that everyone accepts. `tailscale cert` makes one. **It puts the
 name of this computer and of your tailnet in public logs, and they stay there.** If the name should not be public, rename
 the computer in Tailscale first. HTTPS has to be
 [turned on for the tailnet](https://tailscale.com/docs/how-to/set-up-https-certificates). Then run:

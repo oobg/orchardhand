@@ -1,16 +1,25 @@
 //! `ohand invite`, and HTTPS with the certificate that ohand makes.
 
 use super::*;
+use crate::cli::saved::Address;
 use crate::notices::Kind as Notable;
 use crate::serve::{
-    invite::{invite, note},
+    begin::{Start, begin},
+    invite::{Message, invite, note},
     login::{INVITATION, INVITED},
 };
 
 /// What `ohand serve` leaves for the commands.
 fn serving(server: &Server, trust: Trust) -> std::fs::File {
     let serving = handover::serve(&server.store).unwrap();
-    note(&server.store, std::slice::from_ref(&server.site), trust).unwrap();
+    note(
+        &server.store,
+        std::slice::from_ref(&server.site),
+        trust,
+        "one",
+        Err("none".into()),
+    )
+    .unwrap();
     serving
 }
 
@@ -28,6 +37,8 @@ async fn nobody_is_invited_to_the_address_of_an_earlier_server() {
         &server.store,
         std::slice::from_ref(&server.site),
         Trust::Nothing,
+        "one",
+        Err("none".into()),
     )
     .unwrap();
     assert!(is_invited());
@@ -225,6 +236,34 @@ async fn an_app_with_its_own_login_takes_an_invitation_on_its_page() {
     assert!(log.contains(&("Cloud".into(), "invitation".into(), "used".into())));
 }
 
+#[tokio::test]
+async fn the_setup_invites_to_a_server_that_runs_already() {
+    let server = start(Fake::default()).await;
+    let store = &server.store;
+    let pairing = crate::identity::tests::pairing();
+    let file = store.dir().join("iphone.plist");
+    crate::cli::saved::write_private(&file, &pairing.to_bytes()).unwrap();
+    let iphone = Address::new("100.64.0.1".parse().unwrap(), 1, &file).unwrap();
+    iphone.save(store.dir()).unwrap();
+
+    let _serving = serving(&server, Trust::Nothing);
+    let set_up = || async {
+        let (tell, told) = std::sync::mpsc::channel();
+        let tell = move |message: Message| tell.send(message.text).unwrap();
+        let done = begin(store.clone(), Start::Here, tell).await;
+        done.map(|()| told.iter().collect::<Vec<_>>())
+    };
+    let why = set_up().await.unwrap_err().to_string();
+    assert!(why.contains("another iPhone"), "{why}");
+
+    let sites = std::slice::from_ref(&server.site);
+    let place = Err("none".into());
+    note(store, sites, Trust::Nothing, &pairing.iphone(), place).unwrap();
+    let texts = set_up().await.unwrap();
+    assert_eq!(texts.len(), 1);
+    assert!(texts[0].contains(&server.url("/mcp")), "{}", texts[0]);
+}
+
 /// The app has not picked up its tokens yet.
 #[tokio::test]
 async fn an_invitation_that_comes_back_ends_a_login_that_is_going_on() {
@@ -241,6 +280,86 @@ async fn an_invitation_that_comes_back_ends_a_login_that_is_going_on() {
     assert_eq!(server.token_error(&with_code(&code)).await, "invalid_grant");
     let exchange = exchange(&client, &back["code"]);
     assert_eq!(server.token_error(&exchange).await, "invalid_grant");
+}
+
+#[tokio::test]
+async fn an_invitation_that_comes_back_many_times_is_told_once() {
+    let server = start(Fake::default()).await;
+    let _serving = serving(&server, Trust::Nothing);
+    let code = code(&server, Rights::ALL);
+    assert_eq!(server.token(&with_code(&code)).await.0, 200);
+    let mut told = server.feed.listen();
+    for _ in 0..4 {
+        assert_eq!(server.token(&with_code(&code)).await.0, 400);
+    }
+    assert_eq!(told.try_recv().unwrap().kind, Notable::Reused);
+    assert!(told.try_recv().is_err());
+    let log = logged(&server.store);
+    let times = |result: &str| log.iter().filter(|(_, _, r)| r == result).count();
+    assert_eq!((times("disconnected"), times("came_again")), (1, 1));
+}
+
+/// Its output goes to a pipe that nobody reads any more.
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "the next one runs it as a program"]
+async fn is_a_server_without_a_reader() {
+    use std::os::fd::AsRawFd;
+    let server = start(Fake::default()).await;
+    let _serving = serving(&server, Trust::Nothing);
+    let code = code(&server, Rights::ALL);
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    for output in [libc::STDOUT_FILENO, libc::STDERR_FILENO] {
+        // SAFETY: both are open, and nothing else owns the standard ones.
+        unsafe { libc::dup2(writer.as_raw_fd(), output) };
+    }
+    let first = server.token(&with_code(&code)).await;
+    let second = server.token(&with_code(&code)).await;
+    // The test itself could not say how it went.
+    std::process::exit(if (first.0, second.0) == (200, 400) {
+        42
+    } else {
+        1
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn agents_get_in_when_nobody_reads_what_the_server_says() {
+    let ended = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["serve::tests::invite::is_a_server_without_a_reader"])
+        .args(["--exact", "--ignored", "--nocapture"])
+        .output()
+        .unwrap();
+    assert_eq!(ended.status.code(), Some(42), "{ended:?}");
+}
+
+/// The names of the server that runs, whatever the owner says or the file still has.
+#[test]
+fn a_new_certificate_keeps_the_names_of_the_running_server() {
+    let own = "my-mac.example.com";
+    let store = temporary();
+    certificate::replace(&store, vec![own.into()]).unwrap();
+    let sites = sites(
+        "100.64.0.1:7717".parse().unwrap(),
+        &[own.into()],
+        Trust::Own,
+    )
+    .unwrap();
+    let running = handover::serve(&store).unwrap();
+    note(&store, &sites, Trust::Own, "one", Err("none".into())).unwrap();
+    let before = certificate::public(&store).unwrap().pem;
+    let refused = certificate::replace(&store, vec!["other.example.com".into()]).unwrap_err();
+    assert!(refused.to_string().contains(own), "{refused}");
+    assert_eq!(certificate::public(&store).unwrap().pem, before);
+
+    std::fs::write(store.dir().join("certificate.json"), "damaged").unwrap();
+    certificate::replace(&store, Vec::new()).unwrap();
+    let ip = "100.64.0.1".parse().unwrap();
+    certificate::config(&store, ip, vec![own.into()]).unwrap();
+    drop(running);
+    certificate::replace(&store, vec!["other.example.com".into()]).unwrap();
 }
 
 // --- HTTPS -------------------------------------------------------------------
@@ -261,7 +380,11 @@ async fn start_own() -> Server {
     let feed = Feed::new(store.dir(), stop.clone()).that_knows_all();
     let app = app(sites, desk, store.clone(), feed.clone(), store.dir().into());
     let allow = tailnet::allow;
-    let listener = TailnetOnly { listener, allow };
+    let listener = TailnetOnly {
+        listener,
+        allow,
+        only: None,
+    };
     let done = connections::serve(listener, Some(tls), app, stop.clone());
     Server {
         site,

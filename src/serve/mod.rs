@@ -10,6 +10,7 @@
 //!    These are checked again while the request runs.
 
 pub mod access;
+pub mod begin;
 pub mod certificate;
 mod clients;
 mod commands;
@@ -69,12 +70,15 @@ use crate::{
     control::{Connect, Limits},
     ending::asked_to_end,
     hooks,
+    identity::Pairing,
     notices::Feed,
     phone::{Error, Result},
 };
 
 pub const DEFAULT_PORT: u16 = 7717;
 const PATH: &str = "/mcp";
+/// Stands for the pretend iPhone where others have a key.
+const PRETEND: &str = "pretend";
 /// Many agents give up on an answer after a minute.
 const LONGEST_BATCH: Duration = Duration::from_secs(45);
 const MAX_BODY: usize = 256 * 1024;
@@ -130,6 +134,10 @@ pub async fn run<C: Connect>(
     let ip = tailnet::choose(&look()?, options.address)?;
     let address = SocketAddr::new(ip, options.port);
     let trust = options.security.trust();
+    let iphone = match &options.commands {
+        Some(iphone) => Pairing::read(&iphone.pairing_file)?.iphone(),
+        None => PRETEND.to_owned(),
+    };
     let sites = sites(address, &options.names, trust)?;
     let tls = match &options.security {
         Security::Own => {
@@ -145,49 +153,70 @@ pub async fn run<C: Connect>(
     let listener = TailnetOnly {
         listener,
         allow: tailnet::allow,
+        only: None,
+    };
+    let door = match &options.commands {
+        Some(iphone) => shortcut::Door::open(address, iphone.host).await,
+        None => Err("a pretend iPhone has none".to_owned()),
     };
     let store = options.store;
     let _serving = handover::serve(&store)?;
     // At once, so that nobody is invited to the address of the last server.
-    invite::note(&store, &sites, trust)?;
+    let left_out = store.update(|s| s.serves(&iphone))?;
+    if left_out > 0 {
+        say!(
+            "This is another iPhone than before. The {left_out} connected with the other one need \
+             a new invitation for this one."
+        );
+    }
+    let shortcut = door.as_ref().map(|d| d.address()).map_err(Clone::clone);
+    invite::note(&store, &sites, trust, &iphone, shortcut)?;
     let limits = Limits {
         batch: LONGEST_BATCH,
         ..Limits::default()
     };
-    let folder = options.commands.is_some().then(|| store.dir().to_owned());
+    let home = options
+        .commands
+        .clone()
+        .map(|address| (store.dir().to_owned(), address));
     // What a pretend iPhone did says nothing about the real one.
-    let runs = match &folder {
-        Some(folder) => folder.clone(),
+    let runs = match &home {
+        Some((folder, _)) => folder.clone(),
         None => store.dir().join("pretend"),
     };
-    let desk = Desk::open(phone, Arc::new(store.clone()), limits, folder)
+    let desk = Desk::open(phone, Arc::new(store.clone()), limits, home)
         .map_err(|e| failed("cannot start the iPhone thread", e))?;
 
     // Their pages ended with the last server.
     store.update(state::State::forget_asking)?;
-    println!("Serving MCP on Tailscale only: {}", sites[0].resource());
+    say!("Serving MCP on Tailscale only: {}", sites[0].resource());
     if trust == Trust::Own {
         let public = certificate::public(&store)?;
-        println!("Certificate (SHA-256): {}", public.fingerprint);
+        say!("Certificate (SHA-256): {}", public.fingerprint);
     }
-    println!(
+    say!(
         "To let an agent in, run `ohand invite` and give it the text. An agent that has the \
          address and shows a number instead: run `ohand approve <number>`."
     );
+    match &door {
+        _ if !shortcut::is_on(&store) => {}
+        Ok(door) => say!("The shortcut on the iPhone uses {}", door.address()),
+        Err(why) => complain!("warning: {}", shortcut::closed(why)),
+    }
     // Agents do not need it, so they do not have to wait for it.
     let _view = match view::open(store.clone(), desk.clone(), options.screen).await {
         Ok(view) => {
-            println!("To see the iPhone and take control in a browser, run `ohand view`.");
+            say!("To see the iPhone and take control in a browser, run `ohand view`.");
             Some(view)
         }
         Err(e) => {
-            eprintln!("warning: `ohand view` does not work: {e}");
+            complain!("warning: `ohand view` does not work: {e}");
             None
         }
     };
     let state = store.read()?;
     if state.is_taken() {
-        println!(
+        say!(
             "You have control, so ohand does not connect to the iPhone yet. `ohand give` returns \
              control to the agents."
         );
@@ -209,14 +238,20 @@ pub async fn run<C: Connect>(
                     commands::serve(listener, desk, &dir, address, stop).await;
                 });
             }
-            Err(e) => eprintln!("warning: commands do not work while the server runs: {e}"),
+            Err(e) => complain!("warning: commands do not work while the server runs: {e}"),
         }
     }
     let app = app(sites, desk.clone(), store.clone(), feed, runs);
-    let mut server = std::pin::pin!(connections::serve(listener, tls, app, stop.clone()));
+    let owner = async {
+        if let Ok(door) = door {
+            door.serve(store.clone(), stop.clone()).await;
+        }
+    };
+    let server = connections::serve(listener, tls, app, stop.clone());
+    let mut server = std::pin::pin!(async { tokio::join!(server, owner) });
     let mut has_ended = false;
     let result = tokio::select! {
-        () = &mut server => {
+        _ = &mut server => {
             has_ended = true;
             Ok(())
         }
@@ -313,12 +348,17 @@ fn app(sites: Vec<Site>, desk: Desk, store: Store, feed: Feed, runs: PathBuf) ->
         Arc::new(NeverSessionManager::default()),
         config,
     );
-    Router::new()
+    let app = Router::new()
         .route_service(PATH, mcp)
         .route_layer(from_fn_with_state(store.clone(), check_token))
         .merge(login::routes(store.clone(), feed))
-        .merge(shortcut::routes(store))
-        .layer(axum::extract::DefaultBodyLimit::max(MAX_LOGIN_BODY))
+        .merge(shortcut::routes(store));
+    only_at(sites, app)
+}
+
+/// Answers only to these addresses.
+fn only_at(sites: Vec<Site>, app: Router) -> Router {
+    app.layer(axum::extract::DefaultBodyLimit::max(MAX_LOGIN_BODY))
         .layer(from_fn_with_state(Arc::<[Site]>::from(sites), check_site))
 }
 

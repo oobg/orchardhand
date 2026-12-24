@@ -231,7 +231,11 @@ pub enum Uninvited {
     /// It never existed, or its time is over.
     Unknown,
     /// The one with this name was used before. Whoever used it is disconnected now.
-    Used(String),
+    Used {
+        name: String,
+        /// It had not come back before.
+        is_news: bool,
+    },
     /// It came from another device than the one that opened the page.
     Elsewhere,
     /// It gives nothing of what the app asks for, and is still good.
@@ -312,6 +316,13 @@ pub struct State {
     invitations: BTreeMap<String, Invitation>,
     pub clients: BTreeMap<String, Registered>,
     pub connections: BTreeMap<String, Connection>,
+    /// The iPhone that all of this is about. Older versions did not note it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    iphone: Option<String>,
+    /// Connections for other iPhones. They are good again when `ohand serve` runs
+    /// for that iPhone.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub elsewhere: BTreeMap<String, BTreeMap<String, Connection>>,
 }
 
 impl Default for State {
@@ -328,11 +339,47 @@ impl Default for State {
             invitations: BTreeMap::new(),
             clients: BTreeMap::new(),
             connections: BTreeMap::new(),
+            iphone: None,
+            elsewhere: BTreeMap::new(),
         }
     }
 }
 
 impl State {
+    /// The server runs for this iPhone now. What the owner allowed for another one
+    /// does not count here. Returns how many agents that leaves out.
+    pub fn serves(&mut self, iphone: &str) -> usize {
+        let last = self.iphone.replace(iphone.to_owned());
+        let Some(last) = last.filter(|last| last != iphone) else {
+            return 0;
+        };
+        self.generation += 1;
+        self.asking.clear();
+        self.invitations.clear();
+        let own = self.elsewhere.remove(iphone).unwrap_or_default();
+        let left = std::mem::replace(&mut self.connections, own);
+        let count = left.len();
+        if count > 0 {
+            self.elsewhere.insert(last, left);
+        }
+        count
+    }
+
+    /// Ends the login of one agent, for whichever iPhone.
+    pub fn disconnect(&mut self, id: &str) -> bool {
+        let mut all = std::iter::once(&mut self.connections).chain(self.elsewhere.values_mut());
+        let is_found = all.any(|connections| connections.remove(id).is_some());
+        self.elsewhere
+            .retain(|_, connections| !connections.is_empty());
+        is_found
+    }
+
+    fn all_connections(&self) -> impl Iterator<Item = (&String, &Connection)> {
+        self.connections
+            .iter()
+            .chain(self.elsewhere.values().flatten())
+    }
+
     pub fn is_protected(&self, bundle_id: &str) -> bool {
         self.protected
             .iter()
@@ -451,21 +498,26 @@ impl State {
         let key = hash(code);
         // Noticed for as long as the connection lasts.
         let came = |c: &Connection| c.invitation.as_ref() == Some(&key);
-        let first = self.connections.iter().find(|(_, c)| came(c));
+        let first = self.all_connections().find(|(_, c)| came(c));
         if let Some((id, name)) = first.map(|(id, c)| (id.clone(), c.name.clone())) {
-            self.connections.remove(&id);
+            self.disconnect(&id);
             if let Some(invitation) = self.invitations.get_mut(&key) {
                 invitation.ended = true;
             }
-            return Err(Uninvited::Used(name));
+            return Err(Uninvited::Used {
+                name,
+                is_news: true,
+            });
         }
         let invitation = self.invitations.get_mut(&key);
         let Some(invitation) = invitation.filter(|i| i.until > now) else {
             return Err(Uninvited::Unknown);
         };
         if invitation.used {
-            invitation.ended = true;
-            return Err(Uninvited::Used(invitation.name.clone()));
+            return Err(Uninvited::Used {
+                is_news: !std::mem::replace(&mut invitation.ended, true),
+                name: invitation.name.clone(),
+            });
         }
         let given = invitation.rights.and(wanted);
         if given == Rights::default() {
@@ -516,7 +568,10 @@ impl State {
         self.generation += 1;
         self.asking.clear();
         self.invitations.clear();
-        std::mem::take(&mut self.connections).len()
+        let count = self.all_connections().count();
+        self.connections.clear();
+        self.elsewhere.clear();
+        count
     }
 
     pub fn register(
@@ -525,9 +580,8 @@ impl State {
         client: Registered,
     ) -> std::result::Result<String, TooMany> {
         let used: BTreeSet<&str> = self
-            .connections
-            .values()
-            .map(|c| c.client_id.as_str())
+            .all_connections()
+            .map(|(_, c)| c.client_id.as_str())
             .chain(self.asking.values().map(|a| a.client_id.as_str()))
             .collect();
         let mut unused: Vec<(u64, IpAddr, String)> = self
@@ -581,7 +635,7 @@ impl State {
         self.forget_expired(now);
         let id = loop {
             let id = short_id(8);
-            if !self.connections.contains_key(&id) {
+            if self.all_connections().all(|(other, _)| *other != id) {
                 break id;
             }
         };
@@ -658,6 +712,11 @@ impl State {
     }
 
     pub fn forget_expired(&mut self, now: u64) {
+        for connections in self.elsewhere.values_mut() {
+            connections.retain(|_, c| c.refresh_until > now);
+        }
+        self.elsewhere
+            .retain(|_, connections| !connections.is_empty());
         self.connections.retain(|_, c| c.refresh_until > now);
     }
 }
@@ -753,10 +812,17 @@ impl Marks {
         Ok(())
     }
 
-    fn remove(&self, dir: &Path) -> io::Result<()> {
+    fn remove(&self, dir: &Path) -> Result<()> {
         for name in &self.0 {
-            match fs::remove_file(dir.join(Self::FOLDER).join(name)) {
-                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            let mark = dir.join(Self::FOLDER).join(name);
+            match fs::remove_file(&mark) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => {
+                    return Err(Error::Invalid(format!(
+                        "you still have control, because {} cannot be deleted: {e}. Delete it \
+                         yourself, and run `ohand give` again",
+                        mark.display()
+                    )));
+                }
                 _ => {}
             }
         }
@@ -770,6 +836,12 @@ impl Marks {
     pub fn uncounted(&self, counted: &BTreeSet<String>) -> u64 {
         self.0.difference(counted).count() as u64
     }
+}
+
+/// The takes that whoever returns control knows of. Later ones stay.
+pub(super) struct Known {
+    marks: Marks,
+    takes: u64,
 }
 
 /// The state on disk. Clones share the clock and what is held back.
@@ -859,7 +931,11 @@ impl Store {
     }
 
     fn marks(&self) -> Result<Marks> {
-        Marks::read(&self.dir).map_err(|e| broken("see whether you have control", &e))
+        Marks::read(&self.dir).map_err(|e| {
+            let folder = self.dir.join(Marks::FOLDER);
+            let what = format!("see in {} whether you have control", folder.display());
+            broken(&what, &e)
+        })
     }
 
     /// Reads a file that is only ever changed with [`Store::replace`]. That does not
@@ -920,23 +996,41 @@ impl Store {
         })
     }
 
-    /// Returns control to the agents. `false` when they had it already. A take that comes
-    /// meanwhile stays.
-    pub(super) fn give(&self) -> Result<bool> {
-        // Before the wait for the lock, during which the owner may take control again.
+    /// For [`Store::give`]. Whoever returns control calls this before anything that may
+    /// wait, because the owner can take it again meanwhile.
+    pub(super) fn known(&self) -> Result<Known> {
         let marks = self.marks()?;
-        self.give_up(&marks)
+        // Without a state there was no take.
+        let takes = match self.whole(STATE) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => 0,
+            data => self.parse(data)?.takes,
+        };
+        Ok(Known { marks, takes })
     }
 
-    fn give_up(&self, marks: &Marks) -> Result<bool> {
+    /// Returns control to the agents. `false` when they had it already. An error when the
+    /// owner took it again meanwhile.
+    pub(super) fn give(&self, known: &Known) -> Result<bool> {
         let given = self.update(|state| {
-            state.count(marks);
-            state.give()
+            if state.taken && state.takes != known.takes {
+                return None;
+            }
+            state.count(&known.marks);
+            Some(state.give())
         })?;
-        marks
-            .remove(&self.dir)
-            .map_err(|e| broken("return control", &e))?;
-        Ok(given || marks.are_there())
+        let again = || {
+            Error::Invalid(
+                "you took control again meanwhile, so you still have it. Run `ohand give` once \
+                 more to return it"
+                    .into(),
+            )
+        };
+        let given = given.ok_or_else(again)?;
+        known.marks.remove(&self.dir)?;
+        if self.marks()?.are_there() {
+            return Err(again());
+        }
+        Ok(given || known.marks.are_there())
     }
 
     fn update_within<T>(
@@ -1166,6 +1260,44 @@ mod tests {
     }
 
     #[test]
+    fn a_connection_is_good_for_one_iphone_only() {
+        let mut state = State::default();
+        let connect = |state: &mut State, name: &str| {
+            state.connect(0, name.into(), "app".into(), Rights::ALL, "here".into())
+        };
+        // From an older version, which did not note the iPhone.
+        let (first, mine) = connect(&mut state, "First");
+        assert_eq!(state.serves("one"), 0);
+        let is_in =
+            |state: &State, tokens: &Tokens| state.identify(0, &tokens.access, "here").is_some();
+        assert!(is_in(&state, &mine));
+        let number = state.ask(0, asking(1)).unwrap();
+        let generation = state.generation;
+
+        assert_eq!(state.serves("two"), 1);
+        assert!(!is_in(&state, &mine));
+        let refreshed = state.refresh(0, &mine.refresh, "app", "here");
+        assert!(matches!(refreshed, Err(RefreshError::Invalid)));
+        assert!(state.asking(0, &number).is_none());
+        let client = ("Late".into(), "app".into());
+        let late = state.connect_approved(generation, 0, client, Rights::ALL, "here".into());
+        assert!(late.is_none(), "approved for the other iPhone");
+        let (_, second) = connect(&mut state, "Second");
+
+        let kept = serde_json::to_vec(&state).unwrap();
+        let mut state: State = serde_json::from_slice(&kept).unwrap();
+        assert_eq!((state.serves("two"), state.serves("one")), (0, 1));
+        assert!(is_in(&state, &mine) && !is_in(&state, &second));
+        assert_eq!(state.serves("two"), 1);
+        assert!(state.disconnect(&first) && !state.disconnect(&first));
+        assert_eq!(state.serves("one"), 1);
+        assert!(!is_in(&state, &mine));
+        assert_eq!(state.disconnect_all(), 1);
+        assert_eq!(state.serves("two"), 0);
+        assert!(!is_in(&state, &second));
+    }
+
+    #[test]
     fn nobody_is_given_more_than_was_asked() {
         let mut state = State::default();
         let see = Rights::parse(Rights::READ).unwrap();
@@ -1326,14 +1458,15 @@ mod tests {
             assert_eq!(rules.takes().unwrap(), seen);
             seen
         };
+        let give = || store.give(&store.known()?);
         store.take().unwrap();
-        store.give().unwrap();
+        give().unwrap();
         let older = fs::read(store.file()).unwrap();
         let lock = store.lock(true).unwrap();
         let taken = store.take().unwrap();
         assert!(taken.is_new && taken.trouble.is_some());
         assert_eq!((taken.count, now()), (Some(2), (2, true)));
-        assert!(store.give().is_err());
+        assert!(give().is_err());
         // Whoever kept the lock saves what it had read before.
         store.replace(STATE, &older).unwrap();
         drop(lock);
@@ -1342,13 +1475,14 @@ mod tests {
         assert_eq!(now(), (2, true));
 
         // This one only knows of the first take.
-        let seen = store.marks().unwrap();
+        let known = store.known().unwrap();
         store.take_by_mark(Error::Invalid("again".into())).unwrap();
-        assert!(store.give_up(&seen).unwrap());
+        let why = store.give(&known).unwrap_err().to_string();
+        assert!(why.contains("again meanwhile"), "{why}");
         assert_eq!(now(), (3, true));
-        assert!(store.give().unwrap());
+        assert!(give().unwrap());
         assert_eq!(now(), (3, false));
-        assert!(!store.give().unwrap());
+        assert!(!give().unwrap());
         store.take().unwrap();
         assert_eq!(now(), (4, true));
         // Older versions can read it again.
@@ -1367,8 +1501,54 @@ mod tests {
         assert_eq!(rules.takes().unwrap(), (1, true));
         Store::open(store.dir()).unwrap();
         assert_eq!(now(), (1, true));
-        assert!(store.give().unwrap());
+        assert!(give().unwrap());
         assert_eq!(now(), (1, false));
+    }
+
+    /// While `ohand give` waits, or after it was suspended.
+    #[test]
+    fn returning_control_does_not_end_a_take_that_came_later() {
+        let store = temporary();
+        for has_control in [true, false] {
+            if has_control {
+                store.take().unwrap();
+            }
+            let known = store.known().unwrap();
+            assert!(store.take().unwrap().trouble.is_none());
+            assert!(store.give(&known).is_err());
+            assert!(store.read().unwrap().is_taken());
+            // The next one knows of it.
+            assert!(store.give(&store.known().unwrap()).unwrap());
+            assert!(!store.read().unwrap().is_taken());
+        }
+        // Somebody else returned it already.
+        store.take().unwrap();
+        let known = store.known().unwrap();
+        store.take_by_mark(Error::Invalid("x".into())).unwrap();
+        assert!(store.give(&store.known().unwrap()).unwrap());
+        assert!(!store.give(&known).unwrap());
+    }
+
+    #[test]
+    fn what_cannot_be_deleted_is_named() {
+        let store = temporary();
+        let folder = store.dir().join(Marks::FOLDER).join("folder");
+        fs::create_dir_all(&folder).unwrap();
+        assert!(store.read().unwrap().is_taken());
+        let why = store.give(&store.known().unwrap()).unwrap_err().to_string();
+        assert!(why.contains(&*folder.to_string_lossy()), "{why}");
+        fs::remove_dir(&folder).unwrap();
+        store.give(&store.known().unwrap()).unwrap();
+        assert!(!store.read().unwrap().is_taken());
+
+        // When nobody can tell, every input is refused.
+        let taken = store.dir().join(Marks::FOLDER);
+        fs::remove_dir(&taken).unwrap();
+        fs::write(&taken, "").unwrap();
+        assert!(store.read().is_err());
+        let why = Error::Invalid("why".into());
+        let why = super::super::handover::not_taken(store.dir(), &why).to_string();
+        assert!(why.contains("agents can send no input now"), "{why}");
     }
 
     /// For a person: `cargo test --release --lib how_long_a_look -- --ignored --nocapture`

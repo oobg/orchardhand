@@ -170,6 +170,9 @@ pub fn run(command: Manage) -> Result<()> {
     if let Manage::Take { checked } = command {
         return take(checked);
     }
+    if let Manage::Give = command {
+        return give();
+    }
     let store = Store::open_default()?;
     let now = store.now();
     match command {
@@ -182,24 +185,26 @@ pub fn run(command: Manage) -> Result<()> {
             if state.is_taken() {
                 println!("You have control. `ohand give` returns it to the agents.");
             }
-            for (id, connection) in &state.connections {
+            let elsewhere = state.elsewhere.values().flatten();
+            let all = state.connections.iter().map(|c| (c, ""));
+            for ((id, connection), of) in all.chain(elsewhere.map(|c| (c, "  other iPhone"))) {
                 let device = connection.device;
                 let from = device.map_or(String::new(), |ip| format!("  from {ip}"));
                 let invited = connection.invitation.as_ref().map_or("", |_| "  invited");
                 println!(
-                    "{id}  {}  {}  since {}{from}{invited}",
+                    "{id}  {}  {}  since {}{from}{invited}{of}",
                     rights(connection.rights),
                     connection.name,
                     date(connection.created)
                 );
             }
             if state.connections.is_empty() {
-                println!("No agent is connected.");
+                println!("No agent is connected to this iPhone.");
             }
         }
         Manage::Disconnect { id, .. } => {
             let gone = store.update(|s| match &id {
-                Some(id) => usize::from(s.connections.remove(id).is_some()),
+                Some(id) => usize::from(s.disconnect(id)),
                 None => s.disconnect_all(),
             })?;
             if gone == 0 && id.is_some() {
@@ -208,25 +213,28 @@ pub fn run(command: Manage) -> Result<()> {
             println!("Disconnected: {gone}");
         }
         Manage::Take { checked } => take(checked)?,
-        Manage::Give => {
-            if handover::give(&store)? {
-                println!("Agents have control. They have to look at the screen again first.");
-                println!("An agent that may not see the screen can open apps right away.");
-            } else {
-                println!("Agents already have control.");
-            }
-        }
+        Manage::Give => give()?,
         Manage::Shortcut { setting } => {
             if setting == Setting::On {
                 let key = shortcut::turn_on(&store)?;
                 handover::owner_did(&store, "shortcut", "on");
                 println!("{key}");
+                let place = match invite::serving(&store).map(|serving| serving.shortcut) {
+                    Some(Ok(address)) => format!("The shortcut sends a POST to {address}"),
+                    Some(Err(why)) => format!(
+                        "But {}. Solve that and start `ohand serve` again, which then prints the \
+                         address. The shortcut sends a POST to it",
+                        shortcut::closed(&why)
+                    ),
+                    None => "`ohand serve` is not running. It prints the address that ends in \
+                             /take when it starts. The shortcut sends a POST to it"
+                        .into(),
+                };
                 eprintln!(
                     "\nThis key can only take control. It is shown once, and any key from before \
-                     no longer works.\nThe shortcut sends a POST to the address of `ohand serve`, \
-                     with {} in place of /mcp, and the header\n  Authorization: Bearer <key>\n\
-                     Do not share the shortcut, because the key is in it.",
-                    shortcut::PATH
+                     no longer works.\n{place}, and the header\n  \
+                     Authorization: Bearer <key>\nDo not share the shortcut, because the key is in \
+                     it."
                 );
             } else if shortcut::turn_off(&store)? {
                 handover::owner_did(&store, "shortcut", "off");
@@ -269,6 +277,16 @@ pub fn run(command: Manage) -> Result<()> {
                 );
             }
         }
+    }
+    Ok(())
+}
+
+fn give() -> Result<()> {
+    if handover::give_in(&Store::default_dir()?)? {
+        println!("Agents have control. They have to look at the screen again first.");
+        println!("An agent that may not see the screen can open apps right away.");
+    } else {
+        println!("Agents already have control.");
     }
     Ok(())
 }

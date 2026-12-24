@@ -11,15 +11,29 @@ It goes through these steps:
 
 1. Tailscale is on, on this computer.
 2. Your iPhone is in Tailscale and online.
-3. The iPhone is paired. If not, you type a code of 6 digits on the iPhone. Both have to be on the same Wi-Fi for this.
+3. The iPhone is paired. If not, you type 6 digits on the iPhone. Both have to be on the same Wi-Fi for this.
 4. The iPhone that was paired is found in Tailscale and saved, as with `ohand use`. If you have several iPhones or iPads,
    it takes the one that proves to be the paired one. The same check finds a saved iPhone that came back with a new address.
 5. Developer Mode is on and Apple's developer image is there.
 6. It looks at the screen once. The picture is not kept.
 
-When you have to do something, it says one thing, and where it is on the iPhone. In a terminal it then waits until you
-press Return, and goes on. Without a terminal it ends with exit code 1. Run it again afterwards. Only for the code it waits
-up to 5 minutes in both cases.
+When you have to do something, it says one thing, and where it is on the iPhone. You do not have to come back to the
+computer: it notices when that is done, and goes on. Press Return to hear the present thing again, for example the digits.
+Press Control-C to stop.
+
+While it waits, it reads the state of Tailscale on this computer every 2 seconds. That sends nothing to the iPhone. It
+asks the iPhone itself, for example if it is still locked, after 5 seconds and then less and less often, up to every 40
+seconds.
+
+For the pairing it waits until you stop it. The digits work for up to 5 minutes. After wrong or old digits, choose
+`orchardhand` on the iPhone again and new ones appear. If no iPhone comes, it says what can be the reason. After 3 minutes
+it also looks for an iPhone on the cable and asks it to show Developer Mode, as `ohand pair --show-developer-mode` does.
+
+Without a terminal it does not wait. It ends with exit code 1, and you run it again afterwards. Only for the pairing it
+waits up to 5 minutes.
+
+It speaks English or Korean, like the computer. To choose, set `LC_ALL`, for example `LC_ALL=en_US.UTF-8 ohand setup`.
+Reasons that come from other parts of `ohand` are in English in both.
 
 It does not start a server or invite an agent yet ([#111](https://github.com/oobg/orchardhand/issues/111)).
 
@@ -29,20 +43,24 @@ The pairing is a file named `pairing-1.plist` in the folder of `ohand`, readable
 control the iPhone.** It is never shown and never written over. If setup ends after the pairing and before the
 iPhone was found, the next run uses that file, so you type the code only once.
 
+If the iPhone proves to be the paired one and then refuses the pairing, setup says so and makes a new one by itself, once.
+It never does that because another device answered, or for an iPhone that is saved with a proxy.
+
 `ohand setup --pair-again` makes a new pairing in a new file, for example after the iPhone was erased. The old file stays.
 If the file with the saved iPhone is damaged, this repairs it. `ohand` then cannot tell if you had set up a proxy, says so,
-and connects without one.
+and connects without one. If that ends before the iPhone was found, the next run asks first. Without a terminal it stops
+there.
 
 It needs no administrator rights, changes no settings, and starts nothing with the computer.
 
 ## What it cannot do
 
-- If Developer Mode is missing in Settings, `ohand` cannot show it yet
-  ([#66](https://github.com/oobg/orchardhand/issues/66)).
+- If Developer Mode is missing in Settings, the cable is needed once.
 - It does not take `--host`, `--pairing-file`, `--runner` or `--proxy`, or their environment variables. Use [`ohand pair` and `ohand
   use`](../start/connect.md) for those. An iPhone that is saved with a proxy is only checked.
-- While `ohand serve` runs, it checks nothing and pairs nothing.
+- While `ohand serve` runs, it checks nothing and pairs nothing. For a new pairing it waits until you stop the server.
 - It pairs over Wi-Fi only. For the cable, use `ohand pair --cable`.
 
 **How it was tested:** only with a pretend iPhone, a pretend pairing and a stand-in for the `tailscale` command. Not yet
-with a real iPhone or a screen reader.
+with a real iPhone or a screen reader. The menu names were read on one iPhone in Korean (iOS 27.2.1). Where `orchardhand`
+appears in its list was not checked.

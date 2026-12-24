@@ -21,7 +21,7 @@ use uuid::Uuid;
 
 use super::{
     invite, journal, private,
-    state::{STATE, State, Store, Taken},
+    state::{Known, Marks, STATE, State, Store, Taken},
 };
 use crate::phone::{Error, Result};
 
@@ -164,7 +164,7 @@ pub(crate) fn mark_held(dir: &Path, holder: Uuid) {
         .and_then(|mut file| file.write_all(holder.to_string().as_bytes()));
     match mark {
         Err(e) if e.kind() != io::ErrorKind::AlreadyExists => {
-            eprintln!("warning: cannot remember that a finger may be down: {e}");
+            complain!("warning: cannot remember that a finger may be down: {e}");
         }
         _ => {}
     }
@@ -217,7 +217,7 @@ pub fn answer(store: &Store, take: u64, released: bool) {
         })
     };
     if let Err(e) = save() {
-        eprintln!("warning: cannot tell `ohand take` that everything stopped: {e}");
+        complain!("warning: cannot tell `ohand take` that everything stopped: {e}");
     }
 }
 
@@ -283,36 +283,42 @@ fn note(store: &Store, from: &str, earlier: Option<Uuid>, taken: Taken) -> Take 
 const LOOKS: u32 = 10;
 const BETWEEN: Duration = Duration::from_millis(30);
 
-/// `None` when they cannot be read, and the defaults when there are none, because then
-/// commands go on with those.
-fn settings(dir: &Path) -> Option<State> {
-    let look = || match fs::read(dir.join(STATE)) {
-        Ok(data) => serde_json::from_slice(&data).ok(),
-        Err(e) => (e.kind() == io::ErrorKind::NotFound).then(State::default),
+/// Whether the owner has control. `None` when that cannot be read. When there is no
+/// state, commands go on with the defaults.
+fn has_control(dir: &Path) -> Option<bool> {
+    let look = || {
+        let is_marked = Marks::read(dir).ok()?.are_there();
+        let state = match fs::read(dir.join(STATE)) {
+            Ok(data) => serde_json::from_slice(&data).ok()?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => State::default(),
+            Err(_) => return None,
+        };
+        Some(is_marked || state.is_taken())
     };
     for _ in 1..LOOKS {
-        if let Some(state) = look() {
-            return Some(state);
+        let known = look();
+        if known.is_some() {
+            return known;
         }
-        std::thread::sleep(BETWEEN);
+        sleep(BETWEEN);
     }
     look()
 }
 
-/// Whether nobody can send an input because the settings cannot be read.
+/// Whether nobody can send an input because it cannot be read who has control.
 pub fn is_blocked(dir: &Path) -> bool {
-    settings(dir).is_none()
+    has_control(dir).is_none()
 }
 
 /// What the owner has to know when taking control failed because of `why`.
 pub fn not_taken(dir: &Path, why: &Error) -> Error {
-    let settings = settings(dir);
-    Error::Invalid(if settings.is_none() {
+    let had_control = has_control(dir);
+    Error::Invalid(if had_control.is_none() {
         format!(
             "agents can send no input now, but you do not have control yet. Look at the iPhone, \
              because this cannot tell whether something is still pressed. {why}"
         )
-    } else if settings.is_some_and(|state| state.is_taken()) {
+    } else if had_control == Some(true) {
         format!(
             "you had control already, and agents can do nothing until `ohand give`. But this \
              cannot tell whether everything stopped: {why}"
@@ -327,7 +333,18 @@ pub fn not_taken(dir: &Path, why: &Error) -> Error {
 
 /// Returns control to the agents. `false` when they had it already.
 pub fn give(store: &Store) -> Result<bool> {
-    let given = store.give()?;
+    given(store, &store.known()?)
+}
+
+/// The same for a folder. Opening it may wait, and the owner may take control meanwhile.
+pub fn give_in(dir: &Path) -> Result<bool> {
+    let known = Store::unchecked(dir).known();
+    let store = Store::open(dir)?;
+    given(&store, &known?)
+}
+
+fn given(store: &Store, known: &Known) -> Result<bool> {
+    let given = store.give(known)?;
     if given {
         owner_did(store, "control.returned", "ok");
     }
@@ -402,12 +419,17 @@ mod tests {
         assert!(is_blocked(store.dir()));
         std::thread::scope(|scope| {
             scope.spawn(|| {
-                std::thread::sleep(BETWEEN * 3);
+                sleep(BETWEEN * 3);
                 fs::write(&file, &state).unwrap();
             });
             assert!(!is_blocked(store.dir()));
         });
         fs::remove_file(&file).unwrap();
         assert!(!is_blocked(store.dir()));
+        assert_eq!(has_control(store.dir()), Some(false));
+        let marks = store.dir().join("taken");
+        fs::create_dir(&marks).unwrap();
+        fs::write(marks.join("one"), "").unwrap();
+        assert_eq!(has_control(store.dir()), Some(true));
     }
 }

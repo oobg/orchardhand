@@ -48,8 +48,10 @@ You can keep Screen Curtain on. Not checked.
    your passcode. Not checked.
 
 **If you do not hear "Developer Mode" in step 3:** Apple says that it can be missing until a computer has started to
-pair with the iPhone. How to bring it up without a Mac is not checked
-([#66](https://github.com/oobg/orchardhand/issues/66)).
+pair with the iPhone. Connect the iPhone by cable, unlock it, and run `ohand pair --show-developer-mode` on the computer.
+If the iPhone asks whether to trust this computer, choose "Trust". Then start again at step 1.
+If you chose not to trust it before and the question does not come back, unplug the cable and plug it in again.
+Not checked: if the entry then appears ([#66](https://github.com/oobg/orchardhand/issues/66)).
 
 ## 2. Connect the iPhone to Tailscale
 
@@ -79,8 +81,8 @@ You move between the computer and the iPhone here. Read this step to the end fir
 **After you choose `orchardhand` on the iPhone, you have 2 minutes to enter the code.** The whole step has to be done
 within 5 minutes. If the time runs out, nothing is saved, and you start again.
 
-1. On the iPhone, open Settings, "Privacy & Security", "Developer Mode", and then "Remote Device Pairing". Stay there.
-   Not checked.
+1. On the iPhone, open Settings, "Privacy & Security", and then "Developer Mode". Stay there. The list of devices should
+   be on that page. Not checked.
 2. On the computer, run:
 
    ```sh

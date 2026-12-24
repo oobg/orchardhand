@@ -144,7 +144,7 @@ pub fn write(store: &Store, kind: Kind, connection: &str, app: &str, action: &st
         times: 1,
     };
     if let Err(e) = add(store, kind, entry.clone(), MAX_SIZE) {
-        eprintln!("warning: cannot write the activity log: {e}");
+        complain!("warning: cannot write the activity log: {e}");
         if let Some(waiting) = held_back(store).of(kind) {
             waiting.add(entry);
         }
@@ -165,7 +165,7 @@ pub fn finish(store: &Store) {
         catch_up(store, &lock, MAX_SIZE);
     }
     if waits() {
-        eprintln!("warning: the last entries of the activity log could not be written");
+        complain!("warning: the last entries of the activity log could not be written");
     }
 }
 
