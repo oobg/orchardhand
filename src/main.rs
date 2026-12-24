@@ -306,7 +306,7 @@ impl Target {
                 false => Ok(()),
             };
         }
-        let given = |name| std::env::var_os(name).filter(|value| !value.is_empty());
+        let given = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
         if self.runner.is_none() {
             self.runner = given("OHAND_RUNNER").map(|url| url.to_string_lossy().into());
         }
@@ -626,7 +626,7 @@ async fn control(mut phone: impl Phone, command: Command) -> Result<()> {
 
 #[tokio::main]
 async fn set_up(target: &Target, pair_again: bool) -> Result<ExitCode> {
-    let given = |name| std::env::var_os(name).is_some_and(|value| !value.is_empty());
+    let given = |name: &str| std::env::var_os(name).is_some_and(|value| !value.is_empty());
     let elsewhere = [
         "OHAND_HOST",
         "OHAND_PAIRING_FILE",
