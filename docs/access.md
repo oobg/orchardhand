@@ -23,9 +23,10 @@ identified by an address on that website.
 
 | Permission | Allows |
 | --- | --- |
-| See the screen (`iphone.read`) | status, screenshot, screen text |
-| Control (`iphone.control`) | tap, type, open apps, lock |
+| See the screen (`iphone.read`) | status, screenshot |
+| Control (`iphone.control`) | tap, scroll, type, open apps |
 
+Tapping, scrolling and typing need a screenshot first, so an agent with only the control permission can only open apps.
 To change permissions, disconnect the agent and connect it again.
 
 ## Commands
@@ -41,6 +42,7 @@ ohand resume
 ohand protected list
 ohand protected add com.example.bank
 ohand protected remove com.example.bank
+ohand trust-captures on              # see "When the front app is unknown"; off by default
 ohand activity                       # what agents did
 ```
 
@@ -53,12 +55,25 @@ While a protected app is in front, agents cannot look, tap, type or open anythin
 one. The list starts with common password, sign-in, banking and payment apps, Apple Wallet and Settings. Check it
 and add your own.
 
-- **If `ohand` cannot tell which app is in front, it blocks.** Neither way to reach a real iPhone can tell yet, so for
-  now only `iphone_status` works on a real iPhone.
+- **If `ohand` cannot tell which app is in front, it blocks.** This happens when Developer Mode is off.
 - A tap on an icon or a link can still bring a protected app to the front. Agents are then blocked, and you have to
   leave the app yourself.
-- The front app is checked before an action starts, not while it runs.
+- The front app is checked right before an action. While typing it is checked again about every 2 seconds.
+- Control Center is not detected. An agent has to look for it in the screenshot.
 - A notification from a protected app is still visible while another app is in front.
+
+### When the front app is unknown
+
+`ohand trust-captures on` allows inputs anyway. **Protected apps are then not blocked, including banking and payment
+apps.** Only turn it on if you accept that.
+
+- Each input must name a screenshot less than 30 seconds old, and each screenshot works for one input.
+- The agent also needs the permission to see the screen.
+- A locked iPhone still gets no input.
+- `ohand connections`, `ohand activity`, `ohand status` and the agent's `iphone_status` show that it is on. Inputs sent
+  this way are marked `app not checked` in the activity log.
+
+Changing it opens a new connection to the iPhone, which iOS may refuse on cellular data.
 
 ## Activity log
 

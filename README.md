@@ -11,9 +11,8 @@
 > to allow each paste on the phone, and every command makes a new connection, which iOS **refuses on cellular**.
 > After the iPhone restarts, `ohand` **hangs** while restoring the developer image. The runner has not been tried
 > on a real iPhone.
-> `ohand serve`, the MCP server, has only been tried with a pretend iPhone. On a real one it blocks everything but
-> the status, because it cannot tell yet whether a [protected app](docs/access.md#protected-apps) is in front.
-> See [what is and is not verified](docs/feasibility.md) (Korean).
+> `ohand serve`, the MCP server, has only been tried with a pretend iPhone. It reaches a real one over Tailscale only,
+> not over the cable or through a runner. See [what is and is not verified](docs/feasibility.md) (Korean).
 
 ## Goals
 
@@ -47,6 +46,7 @@ ohand --runner http://<iphone>:8100 screen   # visible text, through a runner
 
 ```sh
 ohand serve --fake               # try it with a pretend iPhone
+ohand serve --host <iphone Tailscale IP> --pairing-file ~/iphone.plist
 ohand connect                    # in another terminal: the code that lets an agent in
 ```
 
@@ -54,7 +54,7 @@ Add the printed address to your agent as a Streamable HTTP MCP server. It opens 
 what it may do and enter the code. Agents cannot see or use protected apps, and `ohand pause` stops all of them. See
 [login and access control](docs/access.md).
 
-It listens on Tailscale only and does not start without it. See [the server guide](docs/serve.md) (Korean).
+It listens on Tailscale only and does not start without it. See [the server guide](docs/serve.md).
 
 The runner has no authentication. Read [access and authentication](docs/security.md) (Korean) before you expose it to a network.
 
@@ -75,12 +75,12 @@ Windows also needs Apple's Apple Devices app, and Linux needs `usbmuxd`.
 
 ## Documentation
 
+- [MCP server and installation](docs/serve.md)
 - [Login and access control](docs/access.md)
 
 These documents are in Korean.
 
 - [Feasibility](docs/feasibility.md): what was tested, what was only read about, and what is unknown
-- [MCP server and installation](docs/serve.md)
 - [Device observations](docs/observations.md) and [clean-room rules and sources](docs/clean-room.md)
 - [Access and authentication](docs/security.md)
 - [Developer disk image](docs/without-ddi.md): what works without it, and how it is restored
