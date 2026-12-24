@@ -105,14 +105,15 @@
 | P2 | DIYgod/pinky, Apache-2.0 | <https://github.com/DIYgod/pinky/issues/285>, <https://github.com/DIYgod/pinky/pull/286> |
 | R1 | Derrors/iphone-control, MIT | <https://github.com/Derrors/iphone-control/issues/416>, <https://github.com/Derrors/iphone-control/issues/152> |
 | S1 | mrgnhnt96/slate, MIT | <https://github.com/mrgnhnt96/slate/pull/72> |
-| H1 | HyunSeob/iphone-cli, MIT | README |
-| M1 | minpeter/agent-iphone, AGPL-3.0, 사실만 확인 | README, docs.rs의 `agent_iphone_protocol` 설명 글 |
+| H1 | HyunSeob/iphone-cli, MIT | <https://github.com/HyunSeob/iphone-cli> README |
+| M1 | minpeter/agent-iphone, AGPL-3.0, 사실만 확인 | <https://github.com/minpeter/agent-iphone> README, <https://docs.rs/agent_iphone_protocol> 설명 글 |
 | K1 | JosssphZhou/poki, AGPL-3.0, 사실만 확인 | <https://github.com/JosssphZhou/poki/pull/360> |
 | T1 | TurnOver-For-Mac/turnover, GPL-3.0, 사실만 확인 | <https://github.com/TurnOver-For-Mac/turnover/issues/191> |
 | A1 | Apple | <https://developer.apple.com/documentation/accessibility/performing-accessibility-audits-for-your-app> |
 | A2 | Apple | <https://developer.apple.com/documentation/accessibility/inspecting-the-accessibility-of-screens> |
 | A3 | Apple | <https://developer.apple.com/documentation/uikit/uiaccessibilitytraits> |
 | A4 | Apple | <https://developer.apple.com/documentation/uikit/uiaccessibilitytraits/togglebutton> |
+| A5 | Apple | <https://developer.apple.com/documentation/xcode/enabling-developer-mode-on-a-device> |
 
 확실한 정도는 이렇게 나눈다.
 
@@ -542,6 +543,7 @@ C1의 기능 목록에는 있지만 뜻과 인자를 모르는 메서드도 있�
 | agent-iphone [M1] | 지원 기능을 알리는 DTX 인사를 하면 멈추므로 건너뛴다. |
 | quern [Q1] | 인사를 하는 일반 DTX 라이브러리로 연결해 읽었다. |
 | iphone-control [R1] | 연결할 때 `deviceAPIVersion`을 묻는다. |
+| turnover [T1] | 연결할 때 API 버전을 주고받았고 26이었다. 두 접근성 서비스 중 어느 쪽인지는 적지 않았다. |
 
 먼저 인사 없이 4번을 보내고, 기기가 연결을 닫으면 인사를 하는 방식으로 바꿔 본다.
 
@@ -629,3 +631,4 @@ quern은 이름, 식별자, 위치, 값, 종류를 WebDriverAgent의 결과와 �
 | 이 서비스 | 개발자 모드를 끄면 목록에서 사라짐 | 관찰 [D2] |
 | 3절의 검사 서비스 | 목록에는 남지만 DTX 인사 중에 닫힘 | 관찰 [D2] |
 | 맥의 iPhone 미러링 창을 맥 접근성 기능으로 읽기 | macOS 27.2에서 아이폰 화면 자리가 비어 있었음 | 보고 [T1] |
+| Xcode의 UI 시험 기능으로 읽기 | Xcode에서 아이폰에 앱을 실행하려면 개발자 모드가 필요함. 시험용 앱도 같다고 봄 | 앞부분은 문서 [A5], 뒷부분은 추정 |
