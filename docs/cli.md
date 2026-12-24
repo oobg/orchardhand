@@ -103,6 +103,31 @@ screen was moving anyway, nobody can tell, and it only says `sent`. None of this
 - `--timing` also lists every call to the iPhone, such as `app in front`, `get ready` and `touch`, and when it began.
   With `--json` they are in `calls`. They hold no app names, no text and no positions.
 
+## A grid over the picture
+
+For screens that say nothing about their buttons in the accessibility tree, such as many games. It is a second choice:
+commands cannot tap a button by its name yet ([#15](https://github.com/oobg/orchardhand/issues/15)), but that will be
+the better way wherever it works. **Only tried with a pretend iPhone.** How often an agent picks the right cell in a real
+app was not measured.
+
+```sh
+ohand grid screen --image now.png            # a picture with 16 columns and a name in every cell
+ohand grid tap H12 --image now.png           # taps the middle of H12, and draws the same grid on the result
+ohand grid tap H12.3                         # one ninth of H12, for something small
+ohand grid swipe H28 H8 --time 1             # drags from one cell to the other
+```
+
+- Letters name the columns and numbers the rows. There are as many rows as keep the cells about square.
+- `--size` on `grid screen` takes 2 to 26 columns. Fewer make larger cells and names. In a ninth, 1 is at the top left, 3
+  at the top right and 9 at the bottom right.
+- A cell only becomes a point. Everything that refuses `ohand tap` refuses it too: an old picture, a changed screen, a
+  protected app, and the owner's control.
+- A cell counts only in the last picture, and only if that one has a grid. After a plain `ohand screen` it is refused with
+  `old_capture`. Without any grid, or when `--size` on the input differs from the last grid, the reason is `no_grid`.
+- Hold the iPhone upright. A picture that is wider than high gets no grid. A game that is turned sideways was not tried.
+- The lines are only in your file. `ohand screen` right before gives the same screen without them.
+- `ohand run` does not know cells yet, and agents of `ohand serve` have no tool for them.
+
 ## Several steps
 
 `ohand shell` reads one command per line, without the word `ohand`. It is not a shell on the iPhone, and it runs no
