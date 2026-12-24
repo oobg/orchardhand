@@ -135,6 +135,12 @@ pub fn put_on(dir: &Path, answer: &mut Answer, columns: u16) {
 fn draw(png: &[u8], columns: u16) -> Result<(Vec<u8>, Size), String> {
     let mut picture = picture::decode(png).ok_or("the picture cannot be read")?;
     let (width, height) = (picture.width, picture.height);
+    // Nobody knows yet where a point of such a picture is on the iPhone.
+    if width > height {
+        return Err(
+            "the picture is wider than high, and ohand works with the iPhone upright".into(),
+        );
+    }
     let side = width as f64 / f64::from(columns);
     let rows = (height as f64 / side).round() as u16;
     if side < SMALLEST as f64 || rows == 0 || height / usize::from(rows) < SMALLEST {
@@ -367,9 +373,10 @@ mod tests {
     }
 
     #[test]
-    fn a_picture_that_is_too_small_or_broken_gets_no_grid() {
+    fn a_picture_that_is_too_small_turned_or_broken_gets_no_grid() {
+        assert!(draw(&plain(1300, 600, 3, 0), 16).is_err());
         assert!(draw(b"x", 16).is_err());
         assert!(draw(&plain(300, 650, 3, 0), 16).is_err());
-        assert!(draw(&plain(600, 5, 3, 0), 16).is_err());
+        assert!(draw(&plain(300, 301, 3, 0), 26).is_err());
     }
 }
