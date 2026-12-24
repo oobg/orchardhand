@@ -13,6 +13,10 @@ Every agent needs your approval before it can use `ohand serve`. There is no opt
 
 The code has 6 digits, works once and lasts 5 minutes. After 3 wrong codes in a row, pairing is blocked for 1 minute,
 and the block doubles each time, up to 24 hours. Restarting does not reset it. A correct code does.
+While a code is valid, any device in your tailnet can cause this block by entering wrong ones.
+
+Open the approval page on a computer, not on the iPhone that agents control. An agent that sees its screen could read
+the code.
 
 An app that registers itself can choose any name, and the page says so. "Published by" appears only when the app is
 identified by an address on that website.
@@ -45,12 +49,15 @@ reached the iPhone, and `unknown` if something may have.
 
 ## Protected apps
 
-While a protected app is in front, agents cannot look, tap, type or open anything. They cannot open a protected app
-either. The list starts with common password, sign-in, banking and payment apps, Apple Wallet and Settings. Check it
+While a protected app is in front, agents cannot look, tap, type or open anything. `iphone_open_app` refuses to open
+one. The list starts with common password, sign-in, banking and payment apps, Apple Wallet and Settings. Check it
 and add your own.
 
 - **If `ohand` cannot tell which app is in front, it blocks.** Neither way to reach a real iPhone can tell yet, so for
   now only `iphone_status` works on a real iPhone.
+- A tap on an icon or a link can still bring a protected app to the front. Agents are then blocked, and you have to
+  leave the app yourself.
+- The front app is checked before an action starts, not while it runs.
 - A notification from a protected app is still visible while another app is in front.
 
 ## Activity log
