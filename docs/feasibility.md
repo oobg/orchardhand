@@ -133,7 +133,7 @@ What was confirmed and what was not done:
 | Automatic image restore after a restart | **Hangs.** Only the fixed test build worked on a real iPhone | Does not apply |
 | `start` | Does not apply | Only compiled |
 
-`ohand serve` has only been checked with a pretend iPhone, on this computer's real Tailscale address. A real iPhone, access from another device and a real Tailscale on Windows have not been checked.
+For this study, `ohand serve` was only checked with a pretend iPhone, on this computer's real Tailscale address. Later, an agent on another computer used the Calculator of a real iPhone through it once. A real Tailscale on Windows has not been checked.
 
 ## What the owner has to do
 

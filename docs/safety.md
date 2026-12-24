@@ -39,7 +39,7 @@ and no approval step. The MCP server has both.
 | Rust module, single inputs | None | None |
 | Rust module, [batches](guides/batches.md) | `keep_out` | A `Gate` is asked before every step |
 
-The commands were tried on a real iPhone, and the MCP server once, for a short test. The rest was only tried with a
+Most commands were tried on a real iPhone, and the MCP server once, for a short test. The rest was only tried with a
 pretend one. On a real iPhone, the MCP server can see and control every app that is not protected.
 
 ## What others can see
