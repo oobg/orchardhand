@@ -8,8 +8,18 @@ Every agent needs an invitation or your approval before it can use `ohand serve`
 
 ## Invite an agent
 
-1. On the computer that runs `ohand serve`, run `ohand invite`. It says what the agent may do, and prints one text.
-2. Give the whole text to the agent, for example by pasting it into the chat.
+1. On the computer that runs `ohand serve`, run `ohand invite`. It says what the agent may do.
+2. Unlock the iPhone and press Return on the computer. `ohand` opens a page in Safari on the iPhone.
+3. Press **Invite an agent** there, then **Copy**.
+4. Paste the text to your agent. The page and the terminal say when it is connected.
+
+These ways lead to the same invitation:
+
+- **Without the iPhone:** type `c` and press Return. `ohand` copies the text on the computer, or prints it if there is no
+  clipboard.
+- **By typing:** open the short address from the terminal in Safari, and enter the 6 digits.
+- **With the camera:** scan the QR code, which comes last. `--no-qr` leaves it out for a screen reader.
+- **In a script:** `ohand invite --text` only prints the text. That also happens without a terminal.
 
 The text has the address, the [certificate](#https) and an invitation, and tells the agent what to do. You do not have to
 approve anything. The invitation lets in **one agent, once, within 10 minutes**.
@@ -19,7 +29,8 @@ approve anything. The invitation lets in **one agent, once, within 10 minutes**.
   a new invitation. The old logins count again when the server runs for the old iPhone.
 - **An invitation that comes back ends the login it gave**, because two parties had it. Make a new one then.
 - `ohand serve` says when an invitation is used or comes back. [Hooks](reference/events.md#wait-and-hooks) can tell you too.
-- `ohand connections` shows the name of the invitation and the address of the device that used it.
+- `ohand connections` shows the name of the invitation and the device that used it. Tailscale gives its
+  name and owner. `ohand` shows the address when Tailscale does not know it.
 - `ohand invite --only see` or `--only control` gives only one of the [permissions](#connect-an-agent-without-an-invitation).
 - `ohand invite --name <name>` sets the name in `ohand connections` and the activity log.
 - `ohand disconnect --all` also ends invitations that nobody has used.
@@ -28,6 +39,18 @@ approve anything. The invitation lets in **one agent, once, within 10 minutes**.
   Only continue on a page that you opened yourself. It takes the invitation only from the device that opened it.
 
 The activity log says when an invitation was made and used, but never contains the invitation.
+
+### The page on the iPhone
+
+- **While `ohand invite` runs, you have [control](#take-control).** No agent can see or use the iPhone, so none can
+  invite another one. Agents stay connected. They can go on when the new one is connected or the command ends.
+- Only the iPhone that `ohand serve` uses gets an answer, over Tailscale, at the port after the one for agents.
+- Opening the page uses nothing up. The digits are good for 5 minutes and one invitation, and 5 wrong tries end them.
+- Safari says "Not Secure", because the page uses plain HTTP. Tailscale encrypts the way to the computer.
+- The page has no button for sharing, because Safari allows that only with HTTPS. If **Copy** does not work, touch and
+  hold the text.
+- The text stays on the iPhone's clipboard until you copy something else. It is worth nothing once it was used.
+- `ohand` opens the page only when no protected app is open. If the iPhone does not load it, the terminal says so.
 
 ## Connect an agent without an invitation
 
@@ -65,7 +88,7 @@ fewer.
 They work on local files, so nothing on the network, including MCP, can use them. They take effect without a restart.
 
 ```sh
-ohand invite                         # print a text that lets one agent in
+ohand invite                         # let one agent in; --text only prints the text for it
 ohand certificate                    # show the address and the certificate's fingerprint
 ohand approve 123456                 # allow or refuse the agent whose page shows this number
 ohand connections                    # list agents and their IDs
@@ -195,7 +218,8 @@ apps. Protect it if agents do not need it: `ohand protected add com.apple.shortc
   leave the app yourself.
 - The front app is checked right before an action, and about every 0.5 seconds while typing. Adding an app to the list
   also stops an action that is running in it.
-- Control Center is not detected. An agent has to look for it in the screenshot.
+- A tap at a point does not notice Control Center, so an agent has to look for it in the screenshot. A tap by name is
+  refused when it covers the app.
 - A WebDriverAgent runner has no login and ignores this list. Do not leave one reachable while you use `ohand serve`.
 - A notification from a protected app is still visible while another app is in front.
 
@@ -221,14 +245,19 @@ Only your user can open the folder, and tokens are stored as hashes. `ohand` sto
 the folder on macOS or Windows.
 
 **If `state.json` cannot be read or is damaged, agents and commands can send no input.** Only `ohand key lock` still works.
-`ohand take` fails then, and says what to do:
+Run `ohand take` first, because it works then too and you keep control. It cannot tell whether everything has stopped, so
+look at the iPhone. Then repair the file, and run `ohand give`:
 
 - After a run with `sudo`, the file may belong to root. Give it back with `sudo chown "$(id -un)" <file>`.
-- Or delete it. That disconnects every agent and protects only the recommended apps. **Agents can use the iPhone again
-  then,** so run `ohand take` first thing.
+- Or delete it. That disconnects every agent and protects only the recommended apps. **Without `ohand take` before, agents
+  can use the iPhone after that.**
 
-If another `ohand` keeps the files locked, for example because it was suspended with Ctrl-Z, commands give up after 3
-seconds. When `ohand take` gives up like this, **you may not have control**. The message says so, and how to stop the agents.
+If another `ohand` keeps the files locked, for example because it was suspended with Ctrl-Z, `ohand take` works all the
+same. Other commands give up after 3 seconds, also `ohand give`. End that process first. If you take control again while
+`ohand give` still waits or is suspended, you keep it, and `ohand give` says so.
+
+For this, `ohand take` makes a file in the folder `taken`. Only `ohand give` deletes it. A server from an older version does not
+know these files, so restart it after an update.
 
 ## HTTPS
 
@@ -259,7 +288,8 @@ certificate, with all the names:
 ohand certificate replace --allow-host my-mac.example.com
 ```
 
-This disconnects every agent, as below. `--allow-host` replaces the earlier names, so repeat the ones you keep.
+This disconnects every agent, as below. `--allow-host` replaces the earlier names, so repeat the ones you keep. A name
+that a running server uses cannot be left out.
 
 ### If someone may have copied the key
 

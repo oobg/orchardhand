@@ -32,6 +32,7 @@ mod timing;
 mod tls;
 mod tools;
 pub mod view;
+pub mod welcome;
 
 use std::{
     net::{IpAddr, SocketAddr},
@@ -66,7 +67,7 @@ use self::{
     tools::Tools,
 };
 use crate::{
-    cli::{saved::Address, wire::Listener},
+    cli::{saved::Address, way, wire::Listener},
     control::{Connect, Limits},
     ending::asked_to_end,
     hooks,
@@ -79,7 +80,7 @@ pub const DEFAULT_PORT: u16 = 7717;
 const PATH: &str = "/mcp";
 /// Stands for the pretend iPhone where others have a key.
 const PRETEND: &str = "pretend";
-/// Many agents give up on an answer after a minute.
+/// For agents. Many give up on an answer after a minute.
 const LONGEST_BATCH: Duration = Duration::from_secs(45);
 const MAX_BODY: usize = 256 * 1024;
 const MAX_LOGIN_BODY: usize = 16 * 1024;
@@ -155,22 +156,26 @@ pub async fn run<C: Connect>(
         allow: tailnet::allow,
         only: None,
     };
-    let door = match &options.commands {
-        Some(iphone) => shortcut::Door::open(address, iphone.host).await,
-        None => Err("a pretend iPhone has none".to_owned()),
-    };
+    // This computer stands for a pretend iPhone.
+    let device = options.commands.as_ref().map_or(ip, |iphone| iphone.host);
+    let names = way::own_names().await;
+    let door = shortcut::Door::open(address, device, &names).await;
     let store = options.store;
     let _serving = handover::serve(&store)?;
     // At once, so that nobody is invited to the address of the last server.
     let left_out = store.update(|s| s.serves(&iphone))?;
     if left_out > 0 {
-        println!(
+        say!(
             "This is another iPhone than before. The {left_out} connected with the other one need \
              a new invitation for this one."
         );
     }
-    let shortcut = door.as_ref().map(|d| d.address()).map_err(Clone::clone);
-    invite::note(&store, &sites, trust, &iphone, shortcut)?;
+    let page = door.as_ref().map(|d| d.pages()).map_err(Clone::clone);
+    let shortcut = match &options.commands {
+        Some(_) => door.as_ref().map(|d| d.address()).map_err(Clone::clone),
+        None => Err("a pretend iPhone has none".to_owned()),
+    };
+    invite::note(&store, &sites, trust, &iphone, shortcut.clone(), page)?;
     let limits = Limits {
         batch: LONGEST_BATCH,
         ..Limits::default()
@@ -189,34 +194,34 @@ pub async fn run<C: Connect>(
 
     // Their pages ended with the last server.
     store.update(state::State::forget_asking)?;
-    println!("Serving MCP on Tailscale only: {}", sites[0].resource());
+    say!("Serving MCP on Tailscale only: {}", sites[0].resource());
     if trust == Trust::Own {
         let public = certificate::public(&store)?;
-        println!("Certificate (SHA-256): {}", public.fingerprint);
+        say!("Certificate (SHA-256): {}", public.fingerprint);
     }
-    println!(
-        "To let an agent in, run `ohand invite` and give it the text. An agent that has the \
+    say!(
+        "To let an agent in, run `ohand invite` in another terminal. An agent that has the \
          address and shows a number instead: run `ohand approve <number>`."
     );
-    match &door {
+    match &shortcut {
         _ if !shortcut::is_on(&store) => {}
-        Ok(door) => println!("The shortcut on the iPhone uses {}", door.address()),
-        Err(why) => eprintln!("warning: {}", shortcut::closed(why)),
+        Ok(address) => say!("The shortcut on the iPhone uses {address}"),
+        Err(why) => complain!("warning: {}", shortcut::closed(why)),
     }
     // Agents do not need it, so they do not have to wait for it.
     let _view = match view::open(store.clone(), desk.clone(), options.screen).await {
         Ok(view) => {
-            println!("To see the iPhone and take control in a browser, run `ohand view`.");
+            say!("To see the iPhone and take control in a browser, run `ohand view`.");
             Some(view)
         }
         Err(e) => {
-            eprintln!("warning: `ohand view` does not work: {e}");
+            complain!("warning: `ohand view` does not work: {e}");
             None
         }
     };
     let state = store.read()?;
     if state.is_taken() {
-        println!(
+        say!(
             "You have control, so ohand does not connect to the iPhone yet. `ohand give` returns \
              control to the agents."
         );
@@ -238,14 +243,18 @@ pub async fn run<C: Connect>(
                     commands::serve(listener, desk, &dir, address, stop).await;
                 });
             }
-            Err(e) => eprintln!("warning: commands do not work while the server runs: {e}"),
+            Err(e) => complain!("warning: commands do not work while the server runs: {e}"),
         }
     }
     let app = app(sites, desk.clone(), store.clone(), feed, runs);
     let owner = async {
-        if let Ok(door) = door {
-            door.serve(store.clone(), stop.clone()).await;
-        }
+        let door = async {
+            if let Ok(door) = door {
+                door.serve(store.clone(), stop.clone()).await;
+            }
+        };
+        let ending = stop.run_until_cancelled(welcome::end_in_time(&store));
+        tokio::join!(door, ending)
     };
     let server = connections::serve(listener, tls, app, stop.clone());
     let mut server = std::pin::pin!(async { tokio::join!(server, owner) });

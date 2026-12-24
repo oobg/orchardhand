@@ -10,7 +10,7 @@ use crate::cli::{
     keeper::interrupted,
     reason::Code,
     rules::Rules,
-    session::until_connected,
+    session::{batch_time, until_connected},
 };
 
 /// No connection of an agent has this ID.
@@ -171,13 +171,13 @@ impl Desk {
             answer
         };
         if let Request::Batch { steps, .. } = request {
-            let (least, most) = (at_least(steps, &self.limits), self.limits.batch);
+            let (least, most) = (at_least(steps, &self.limits), batch_time());
             if least > most {
                 return refused(Why::new(
                     Code::Invalid,
                     format!(
-                        "these steps take at least {} seconds, and while `ohand serve` runs, at \
-                         most {} are allowed. Split them, or stop the server first",
+                        "these steps take at least {} seconds, and at most {} are allowed. Split \
+                         them",
                         least.as_secs_f64().ceil(),
                         most.as_secs()
                     ),
@@ -358,7 +358,7 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
             access.input_ended();
         }
         if held {
-            eprintln!("warning: {HELD}. Check its screen");
+            complain!("warning: {HELD}. Check its screen");
             let why = answer.reason.get_or_insert_with(stopping);
             why.message = format!("{}. {HELD}", why.message);
         }

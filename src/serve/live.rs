@@ -306,7 +306,11 @@ impl Live {
             Answer::Failed(why) => (Outcome::NotSent, Some(why), false),
             Answer::Status(_) | Answer::View(_) | Answer::Text { .. } => return,
         };
-        let is_cut = matches!(answer, Answer::Batch(batch) if batch.stopped.is_some());
+        let is_cut = match answer {
+            Answer::Batch(batch) => batch.stopped.is_some(),
+            Answer::Acted(acted) => acted.is_partial,
+            _ => false,
+        };
         event.state = Some(match outcome {
             Outcome::Sent if is_cut => "partly_sent",
             Outcome::Sent => "sent",

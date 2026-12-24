@@ -13,7 +13,7 @@
 | [idevice](https://github.com/jkcoxson/idevice) 49e95846 | Touch reports, making and removing a virtual keyboard, listing and opening apps, captures, asking for the running processes, reading lockdown values, checking and mounting the image, how errors of the image service are converted (`lib.rs`), showing the Developer Mode menu (`amfi.rs`), the note that input only works with a screen stream, the English key codes and the drag interval in `tools/src/hid.rs` |
 | jktcp 0.1.8 | A service connection breaks after 5 retransmissions, and the tunnel stays |
 
-The layout of the 2-set Korean keyboard and the arithmetic of Unicode Hangul syllables come from general knowledge of public standards (KS X 5002, Unicode section 3.12). Tests check them against `dkssud` → `안녕` and `wifi` → `쟈랴` from the observations.
+The layout of the 2-set Korean keyboard and the arithmetic of Unicode Hangul syllables come from general knowledge of public standards (KS X 5002, Unicode section 3.12). Tests check them against `dkssud` → `안녕` ("hello") and `wifi` → `쟈랴` (no word) from the observations.
 
 Some comments in idevice mention the names and behavior of other tools. Those tools were not opened.
 
@@ -27,7 +27,7 @@ Tested on 2026-12-24 with one iPhone, a Korean and an English keyboard, over Tai
 | `IndigoHidClient`로 보낸 키 | 화면이 한글 자판이어도 영문이 들어감. 키 간격을 늘리거나 지구본 키로 자판을 바꿔도 같음 |
 | A virtual keyboard made with `create_main_keyboard` | Types with the chosen keyboard. While it is attached, the keyboard on the screen is gone, so the text field moves |
 | A space pressed within about 1 second after Control-space | Lost several times. Letters are not lost. A space pressed 2.5 seconds later is not lost |
-| `까닭 앉아 ㅋㅋ Wi-Fi 1+2=3! 값`, `1 더하기 2는? ab 한글` | Entered once each, and exact |
+| `까닭 앉아 ㅋㅋ Wi-Fi 1+2=3! 값` ("reason, sit, haha, Wi-Fi 1+2=3! price"), `1 더하기 2는? ab 한글` ("what is 1 plus 2? ab Hangul") | Entered once each, and exact |
 | Killing the program while it types | No key stays pressed, and the keyboard on the screen comes back by itself later (once within 20 seconds) |
 | Taps, Wi-Fi | All 4 in Calculator and all 19 in Settings arrived |
 | Scrolling the list in Settings | Moved once each way, and no item was pressed |
@@ -46,13 +46,36 @@ On the same day, the typing speed was measured in Notes on an iPhone 13 Pro Max 
 | Test | Result |
 |---|---|
 | 8 ms per key, keyboard removed 5 seconds after the last key | No wrong letter in four Korean lines with 371 characters |
-| Keyboard removed within 1.5 seconds after the last key | Almost every time, letters came apart in one or two places ("니다" became "닏ㅏ"). Longer presses and pauses did not help |
+| Keyboard removed within 1.5 seconds after the last key | Almost every time, letters came apart in one or two places ("니다", an ending of many sentences, became "닏ㅏ"). Longer presses and pauses did not help |
 | How fast the iPhone writes letters | An estimated 18 to 36 ms per press. That is slower than they are sent, so they pile up |
 | Waiting 35 ms per press plus 0.5 seconds before removing the keyboard | No letter came apart in 12 mixed lines |
 | The first letter 50 ms after attaching the keyboard | Not lost in 20 or more inputs |
 | Lowercase English letters at the start of a sentence | Become "Https" or "HTTPS". Pressing the left Shift once first keeps them lowercase. After `. ` or `! ` within a text this is not corrected |
 | While the emoji keyboard is open | `StickerPickerService` is added to what is in front, and English goes in instead of Korean |
 | Switching the keyboard with Caps Lock while letters are still piled up | The letters after it go in with the other keyboard. Control-space is assumed to do the same, so the keyboard is switched only after those letters are done |
+
+On 2026-12-25, the same iPhone was used to find a faster change of keyboard. Notes changes `#1024-7`, `...` and straight quotes by itself, which is not counted.
+
+| Test | Result |
+|---|---|
+| A letter 0 to 1.2 seconds after Control-Space | Always went in with the new keyboard (16 of 16) |
+| The first space 0 to 1.2 seconds after Control-Space | Always lost (16 of 16). It was not lost after 2 seconds (once) |
+| One or two extra spaces right after Control-Space, to be lost instead of the real one | Did not help. The extra ones never appeared, and real spaces were still lost in each of 24 texts with six changes |
+| Letting go of Control or Space first, 30 to 50 ms apart | The same spaces were lost (12 texts) |
+| Letters and spaces 0 to 0.8 seconds after Caps Lock | None lost (31 of 31) |
+| Caps Lock for 5 ms, 0 to 150 ms after a letter | Changed the keyboard 2 of 40 times |
+| Caps Lock for 5 ms, 200 to 300 ms after a letter | Changed the keyboard 30 of 30 times |
+| Caps Lock for 60 ms | Sometimes locked the capitals instead |
+| 221 mixed characters with 8 changes in Notes, Caps Lock 0.3 seconds after the last letter was due | 18 of 20 without a mistake |
+| The same, 0.4 seconds | 20 of 20 without a mistake. Used since then |
+| Pressing Caps Lock once and reading the letters on the screen's keyboard, before the first text | Worked on 3 of 3 connections, and took about 7 seconds more |
+| Instead of that, typing up to the first letters after the first Caps Lock and reading the field | The right answer on 7 of 7 connections. The first mixed text of 37 characters took 15.1 to 20.9 seconds in place of 20.4 to 23.0, with the check at the end (3 each) |
+| Leaving out one Caps Lock on purpose, the first or the second | Every later change went the wrong way too. iOS made English words of some Korean letters. So `type` says that the field holds something else, and deletes nothing |
+| Backspace after Korean letters | The syllable that is still being put together loses one letter at a time. The ones before it go as a whole. So the field is read again after each round |
+| Words, quotes and dots that iOS or Notes changed | `wifi` became `WiFi`, `...` became `…`, straight quotes became curly ones, and `#1024-7` became a tag, which has no text |
+| An iPhone where Caps Lock does not change the keyboard | Only tested with a pretend iPhone, because no setting was changed |
+| Whether the iPhone tells if Caps Lock is on | The keyboard that `idevice` describes to it has no lights, so there is no way to hear it. Not tried |
+| After the keyboard is removed | The keyboard on the screen is the one that Caps Lock changed to |
 
 **No value was found that tells about Control Center.** So input is only sent when the reading of the screen says that nothing covers it, or when the caller names the newest capture, taken within 60 seconds, after looking at it.
 
@@ -85,7 +108,7 @@ The values below are our own choice and were not measured on a real iPhone.
 
 | Value | Why |
 |---|---|
-| 20 steps and 120 seconds per batch | So that waiting requests are not held up too long |
+| 20 steps per batch, and 120 seconds unless the batch says another time | So that waiting requests are not held up too long |
 | 8 short taps per capture on an iPhone that does not tell the app in front | Just enough to press a number pad on the same screen. The limit of 30 seconds stays |
 
 ### Quick taps in a row
@@ -252,12 +275,12 @@ It listens and announces over IPv4 only. The Tailscale address is not announced.
 - Whether iOS accepts a lift sent on a new connection, and whether it lifts the finger by itself when the connection breaks.
 - Whether the iPhone's screen stream ends after `Control::close`.
 
-- 화면 방향은 idevice의 `SpringBoardServicesClient::get_interface_orientation`으로 읽을 때마다 묻습니다. 세로에서 `1`이 오는 것만 확인했고 가로는 아직 확인하지 않았습니다.
-- 읽은 화면이 앱의 것인지는 첫 요소의 이름으로 가립니다. 실기기에서 홈, 제어 센터, 알림 센터, 앱 전환 화면은 이름이 빈칸 하나였습니다.
+- Every reading asks for the orientation of the screen, with `SpringBoardServicesClient::get_interface_orientation` of idevice. Only `1` for upright was seen. Sideways was not checked yet.
+- The name of the first element tells whether the screen belongs to an app. On a real iPhone, that name was a single space for the Home Screen, Control Center, Notification Center and the app switcher.
 
-## 자료가 없어 만들지 않은 것
+## Not made, because there was no source
 
-- 요소 선택이 있는 묶음과 밀어서 찾기: 아직 가짜 기기로만 시험했습니다. 읽은 화면으로 한 번 누르기는 `Control::tap_read`가 합니다.
+- Batches that choose elements, and scrolling until an element is found: only tested with a pretend iPhone so far. A single tap from a screen that was read is done by `Control::tap_read`.
 
 ## Later
 

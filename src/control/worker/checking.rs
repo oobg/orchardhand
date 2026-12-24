@@ -1,0 +1,282 @@
+//! Typing that is checked: the field is read before the first key and after the last
+//! one. What it holds is only compared here and never leaves the control module.
+
+use super::{typing::check_length, *};
+use crate::control::tree::{Focus, FocusedField};
+
+/// The most to wait until the field shows the text.
+const APPEARS: Duration = Duration::from_secs(3);
+/// Once it stays the same for this long, nothing more comes.
+const SETTLES: Duration = Duration::from_millis(400);
+/// The most readings in a row that may fail.
+const FAILURES: usize = 2;
+/// The most keys after the first change of the keyboard, before a look whether it
+/// did change.
+const FIRST_LETTERS: usize = 6;
+
+/// The keys for a text and the keyboard they start on.
+#[derive(Clone)]
+pub(super) struct Planned {
+    pub(super) strokes: Vec<Stroke>,
+    pub(super) start: Option<Layout>,
+    pub(super) end: Option<Layout>,
+}
+
+impl Planned {
+    pub(super) fn new(text: &str, start: Option<Layout>) -> Result<Self, Reason> {
+        let plan = keys::plan(text, start).map_err(|e| match e {
+            keys::Refused::LayoutUnknown => Reason::KeyboardUnknown,
+            e => Reason::CannotType(e),
+        })?;
+        Ok(Self {
+            strokes: plan.strokes,
+            start,
+            end: plan.layout,
+        })
+    }
+
+    pub(super) fn has_switch(&self) -> bool {
+        self.strokes.contains(&Stroke::SWITCH)
+    }
+
+    /// Without letters both keyboards give the same text, so either will do.
+    fn starts_on(&self) -> Layout {
+        self.start.unwrap_or(Layout::English)
+    }
+
+    /// The first change of the keyboard, and the end of the letters that show it.
+    fn first_letters(&self) -> Option<(usize, usize)> {
+        let is_switch = |s: &Stroke| *s == Stroke::SWITCH;
+        let first = self.strokes.iter().position(is_switch)?;
+        let after = &self.strokes[first + 1..];
+        // iOS may correct a word once a space follows it.
+        let is_end = |s: &Stroke| is_switch(s) || *s == Stroke::SPACE;
+        let next = after.iter().position(is_end).unwrap_or(after.len());
+        Some((first, first + 1 + next.min(FIRST_LETTERS)))
+    }
+}
+
+impl<C: Connect> Worker<C> {
+    /// Connect the keyboard and see where its letters will go, both at once. Gives a
+    /// time at which the right app was in front, and the field if it can be read.
+    pub(super) async fn arm_and_look(
+        &mut self,
+        expect: &Expect,
+    ) -> Result<(Instant, Option<FocusedField>), Reason> {
+        self.still_wanted()?;
+        self.may_show()?;
+        let reading = self.start_reading()?;
+        let known = self.arm_keys(expect).await?;
+        match self.wait_for_tree(reading).await?.map(RawTree::focus) {
+            Some(Focus::Field(field)) => Ok((known, Some(field.before_typing()))),
+            Some(Focus::Password) => {
+                self.release().await;
+                Err(Reason::SecureField)
+            }
+            Some(Focus::Unclear) | None => Ok((known, None)),
+        }
+    }
+
+    /// Type and see that the field shows it. Gives how the field compares and the
+    /// keyboard that is up at the end. A field that holds something else stays as it is.
+    pub(super) async fn type_checked(
+        &mut self,
+        expect: &Expect,
+        text: &str,
+        planned: Planned,
+        field: &FocusedField,
+        known: Instant,
+    ) -> Result<(Verdict, Option<Layout>), Reason> {
+        let text = keys::compose(text);
+        let mut rest = planned.strokes.clone();
+        let mut end = planned.end;
+        let mut known = Some(known);
+        if self.caps_switches.is_none()
+            && let Some((first, until)) = planned.first_letters()
+        {
+            let start = planned.starts_on();
+            let begun = &planned.strokes[..until];
+            self.press_all(expect, begun, known.take()).await?;
+            let so_far = keys::play(begun, start);
+            let Some(value) = self.wait_for_text(field, &so_far).await? else {
+                return Err(Reason::NotConfirmed);
+            };
+            match keys::did_switch(&field.value, &value, begun, first, start) {
+                Some(keys::Switched::Yes) => {
+                    self.caps_switches = Some(true);
+                    rest.drain(..until);
+                }
+                Some(keys::Switched::No(steps)) => {
+                    let is_letter = |s: &&Stroke| **s != Stroke::SHIFT;
+                    let sent = begun[first + 1..].iter().filter(is_letter).count();
+                    if !self.take_back(expect, field, &steps, sent).await? {
+                        return Ok((Verdict::Different, None));
+                    }
+                    // If that press locked the capitals, this one unlocks them. If it
+                    // got lost, this one changes the keyboard.
+                    self.press_all(expect, &[Stroke::SWITCH], None).await?;
+                    let up = self.see_keyboard(expect, field).await?;
+                    self.caps_switches = Some(up != start);
+                    let right = keys::play(&begun[..first], start);
+                    let missing = text.strip_prefix(&*right).ok_or(Reason::NotConfirmed)?;
+                    let again = Planned::new(missing, Some(up))?;
+                    (rest, end) = (again.strokes, again.end);
+                }
+                None => return Ok((Verdict::Different, None)),
+            }
+        }
+        if !rest.is_empty() {
+            self.press_text(expect, &rest, known.take()).await?;
+        }
+        let seen = self.wait_for_text(field, &text).await?;
+        let seen = seen.as_deref();
+        let Some(value) = seen.and_then(|value| field.compared(value, &text)) else {
+            return Ok((Verdict::NotCompared, end));
+        };
+        let verdict = keys::judge(Some(&field.value), Some(value), &text);
+        let end = end.filter(|_| !verdict.is_other());
+        Ok((verdict, end))
+    }
+
+    /// Changes the keyboard in the way that works on this iPhone.
+    pub(super) async fn press_text(
+        &mut self,
+        expect: &Expect,
+        strokes: &[Stroke],
+        known: Option<Instant>,
+    ) -> Result<(), Reason> {
+        let is_slow = self.caps_switches != Some(true);
+        let keys = strokes.iter().map(|s| match *s {
+            Stroke::SWITCH if is_slow => Stroke::SLOW_SWITCH,
+            s => s,
+        });
+        let keys: Vec<_> = keys.collect();
+        check_length(&keys, &self.limits, self.deadline)?;
+        self.press_all(expect, &keys, known).await
+    }
+
+    /// Which keyboard is up. The one on the screen hides while ours is connected, so
+    /// ours goes away for that and comes back.
+    async fn see_keyboard(
+        &mut self,
+        expect: &Expect,
+        field: &FocusedField,
+    ) -> Result<Layout, Reason> {
+        let up = self.keyboard_on_screen().await?;
+        let up = up.ok_or(Reason::KeyboardUnknown)?;
+        self.arm_keys(expect).await?;
+        match self.wait_until(field, |_| true).await? {
+            Some(_) => Ok(up),
+            None => Err(Reason::NotConfirmed),
+        }
+    }
+
+    /// Delete the letters after the first change of the keyboard, at most as many as
+    /// were sent. `steps` are the texts from what is there now to what is right. Stops
+    /// and gives `false` when the field holds anything else.
+    async fn take_back(
+        &mut self,
+        expect: &Expect,
+        field: &FocusedField,
+        steps: &[String],
+        sent: usize,
+    ) -> Result<bool, Reason> {
+        let [wrong, .., right] = steps else {
+            return Ok(true);
+        };
+        let find = |value: &str| {
+            let holds = |step: &&String| keys::holds(&field.value, value, step);
+            steps.iter().rfind(holds)
+        };
+        let mut now = wrong;
+        for _ in 0..sent {
+            if now == right {
+                break;
+            }
+            self.text_deleted = true;
+            self.press_all(expect, &[Stroke::BACKSPACE], None).await?;
+            // Every time, because somebody may write or go to another field meanwhile.
+            let is_done = |value: &str| find(value).is_some_and(|step| step != now);
+            let Some(value) = self.wait_until(field, is_done).await? else {
+                return Err(Reason::NotConfirmed);
+            };
+            match find(&value) {
+                Some(step) if step != now => now = step,
+                _ => return Ok(false),
+            }
+        }
+        if now != right {
+            return Ok(false);
+        }
+        self.text_deleted = false;
+        Ok(true)
+    }
+
+    async fn wait_for_text(
+        &mut self,
+        field: &FocusedField,
+        text: &str,
+    ) -> Result<Option<String>, Reason> {
+        let is_done = |value: &str| keys::holds(&field.value, value, text);
+        self.wait_until(field, is_done).await
+    }
+
+    /// Read the field until it is as wanted or stays the same. Gives what it holds,
+    /// or `None` when it cannot be read.
+    async fn wait_until(
+        &mut self,
+        field: &FocusedField,
+        is_done: impl Fn(&str) -> bool,
+    ) -> Result<Option<String>, Reason> {
+        let until = Instant::now() + APPEARS;
+        let mut same: Option<(String, Instant)> = None;
+        let mut failures = 0;
+        loop {
+            let started = Instant::now();
+            let reading = self.start_reading()?;
+            match self.wait_for_tree(reading).await?.map(RawTree::focus) {
+                Some(Focus::Password) => return Err(Reason::SecureField),
+                Some(Focus::Field(now)) if !now.is_same_field(field) => {
+                    return Err(Reason::FieldChanged);
+                }
+                Some(Focus::Field(now)) => {
+                    failures = 0;
+                    if is_done(&now.value) {
+                        return Ok(Some(now.value));
+                    }
+                    let is_still = same.as_ref().is_some_and(|(value, _)| *value == now.value);
+                    if !is_still {
+                        same = Some((now.value, started));
+                    } else if let Some((value, _)) =
+                        same.take_if(|(_, since)| started >= *since + SETTLES)
+                    {
+                        return Ok(Some(value));
+                    }
+                }
+                Some(Focus::Unclear) | None => failures += 1,
+            }
+            if failures >= FAILURES || Instant::now() >= until {
+                return Ok(None);
+            }
+            self.hold(NOTICE).await?;
+        }
+    }
+
+    fn start_reading(&mut self) -> Result<TreeReading, Reason> {
+        let lost = || Reason::Phone(Fault::Lost("not connected".into()));
+        // The kind and the value come early, the identifiers later.
+        Ok(self.device.as_mut().ok_or_else(lost)?.read_tree(true))
+    }
+
+    /// `None` when the phone does not show it.
+    async fn wait_for_tree(&mut self, reading: TreeReading) -> Result<Option<RawTree>, Reason> {
+        let over = over(self.turn.clone(), self.closing.clone());
+        let result = tokio::select! {
+            biased;
+            () = over => return Err(self.why(Reason::Interrupted)),
+            result = timeout(self.limits.call, reading) => result,
+        };
+        self.last_call = Instant::now();
+        Ok(result.ok().and_then(Result::ok))
+    }
+}

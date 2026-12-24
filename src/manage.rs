@@ -10,6 +10,7 @@ use std::{
 
 use clap::{Subcommand, ValueEnum};
 use orchardhand::{
+    cli::way,
     hooks,
     notices::Kind,
     phone::{Error, Result},
@@ -19,7 +20,7 @@ use orchardhand::{
         invite::{self, Trust},
         journal, shortcut,
         state::{Rights, Store, is_bundle_id},
-        view,
+        view, welcome,
     },
 };
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
@@ -34,8 +35,8 @@ pub enum Manage {
         #[arg(long, value_name = "PERMISSION")]
         only: Option<Only>,
     },
-    /// Print one text that lets one agent in: the address, the certificate and an
-    /// invitation that works once, within 10 minutes. Nothing has to be approved
+    /// Let one agent in. Opens a page on the iPhone that makes the text to give to it,
+    /// or copies that text here. Without a terminal, it prints the text
     Invite {
         /// What to call the agent in `ohand connections` and the activity log
         #[arg(long, default_value = "Invited agent")]
@@ -43,6 +44,13 @@ pub enum Manage {
         /// Give only one of the permissions
         #[arg(long, value_name = "PERMISSION")]
         only: Option<Only>,
+        /// Only print the text: the address, the certificate and an invitation that
+        /// works once, within 10 minutes. Agents go on meanwhile
+        #[arg(long)]
+        text: bool,
+        /// Leave out the QR code, which a screen reader would read block by block
+        #[arg(long)]
+        no_qr: bool,
     },
     /// Show the address and the certificate that `ohand serve` made
     Certificate {
@@ -166,16 +174,36 @@ pub enum Hook {
     },
 }
 
-pub fn run(command: Manage) -> Result<()> {
-    let is_take = matches!(command, Manage::Take { .. });
-    let store = match Store::open_default() {
-        Err(why) if is_take => return Err(handover::not_taken(&Store::default_dir()?, &why)),
-        store => store?,
-    };
+pub async fn run(command: Manage) -> Result<()> {
+    if let Manage::Take { checked } = command {
+        return take(checked);
+    }
+    if let Manage::Give = command {
+        return give();
+    }
+    let store = Store::open_default()?;
     let now = store.now();
     match command {
-        Manage::Approve { number, only } => approve(&store, &number, only)?,
-        Manage::Invite { name, only } => invite(&store, &name, only)?,
+        Manage::Approve { number, only } => approve(&store, &number, only).await?,
+        Manage::Invite {
+            name,
+            only,
+            text,
+            no_qr,
+        } => {
+            let name = plain(&name)?;
+            if text || !welcome::is_at_terminal() {
+                return invite(&store, name, only);
+            }
+            let invite = welcome::Invite {
+                name: name.into(),
+                rights: chosen(only),
+                qr: !no_qr && welcome::shows_pictures(),
+            };
+            if !welcome::let_in(&store, invite).await? {
+                return Err(Error::Invalid("no agent was let in".into()));
+            }
+        }
         Manage::Certificate { command } => certificate(&store, command)?,
         Manage::Connections => {
             let mut state = store.read()?;
@@ -185,9 +213,15 @@ pub fn run(command: Manage) -> Result<()> {
             }
             let elsewhere = state.elsewhere.values().flatten();
             let all = state.connections.iter().map(|c| (c, ""));
+            let known = state
+                .connections
+                .values()
+                .chain(elsewhere.clone().map(|c| c.1));
+            let from: Vec<_> = known.filter_map(|c| c.device).collect();
+            let mut from = way::devices(&from).await.into_iter();
             for ((id, connection), of) in all.chain(elsewhere.map(|c| (c, "  other iPhone"))) {
-                let device = connection.device;
-                let from = device.map_or(String::new(), |ip| format!("  from {ip}"));
+                let device = connection.device.and_then(|_| from.next());
+                let from = device.map_or(String::new(), |device| format!("  from {device}"));
                 let invited = connection.invitation.as_ref().map_or("", |_| "  invited");
                 println!(
                     "{id}  {}  {}  since {}{from}{invited}{of}",
@@ -210,21 +244,8 @@ pub fn run(command: Manage) -> Result<()> {
             }
             println!("Disconnected: {gone}");
         }
-        Manage::Take { checked } => {
-            if checked {
-                handover::checked(&store)?;
-                handover::owner_did(&store, "control.checked", "ok");
-            }
-            take(&store)?;
-        }
-        Manage::Give => {
-            if handover::give(&store)? {
-                println!("Agents have control. They have to look at the screen again first.");
-                println!("An agent that may not see the screen can open apps right away.");
-            } else {
-                println!("Agents already have control.");
-            }
-        }
+        Manage::Take { checked } => take(checked)?,
+        Manage::Give => give()?,
         Manage::Shortcut { setting } => {
             if setting == Setting::On {
                 let key = shortcut::turn_on(&store)?;
@@ -292,12 +313,33 @@ pub fn run(command: Manage) -> Result<()> {
     Ok(())
 }
 
+fn give() -> Result<()> {
+    if handover::give_in(&Store::default_dir()?)? {
+        println!("Agents have control. They have to look at the screen again first.");
+        println!("An agent that may not see the screen can open apps right away.");
+    } else {
+        println!("Agents already have control.");
+    }
+    Ok(())
+}
+
 /// Stopping can take up to 35 seconds when the iPhone does not answer.
 const STOPPING: Duration = Duration::from_secs(40);
 
-fn take(store: &Store) -> Result<()> {
-    let take = handover::take(store).map_err(|why| handover::not_taken(store.dir(), &why))?;
+fn take(checked: bool) -> Result<()> {
+    let dir = Store::default_dir()?;
+    if checked {
+        handover::checked(&dir)?;
+    }
+    let (store, take) = handover::take_in(&dir)?;
+    let store = &store;
     println!("You have control. Agents can do nothing until `ohand give`.");
+    if let Some(why) = &take.trouble {
+        eprintln!("warning: before `ohand give` works again, solve this: {why}");
+    }
+    if checked {
+        handover::owner_did(store, "control.checked", "ok");
+    }
     let waits = || println!("Waiting until everything has stopped.");
     match handover::wait_and_tell(store, &take, STOPPING, waits) {
         LetGo::NoServer => println!(
@@ -327,6 +369,13 @@ fn take(store: &Store) -> Result<()> {
                     .into(),
             ));
         }
+        LetGo::Unknown => {
+            return Err(Error::Invalid(
+                "you have control, but the settings cannot be read, so this cannot tell whether \
+                 everything has stopped. Look at the iPhone itself"
+                    .into(),
+            ));
+        }
         LetGo::NoAnswer => {
             return Err(Error::Invalid(
                 "the server did not say that everything stopped. Check the iPhone's screen, and \
@@ -345,8 +394,7 @@ fn chosen(only: Option<Only>) -> Rights {
     }
 }
 
-/// The text goes to standard output, and what the owner should know next to it.
-fn invite(store: &Store, name: &str, only: Option<Only>) -> Result<()> {
+fn plain(name: &str) -> Result<&str> {
     let is_plain = !name.trim().is_empty()
         && name.chars().count() <= 60
         && !name.chars().any(|c| c.is_control());
@@ -355,14 +403,19 @@ fn invite(store: &Store, name: &str, only: Option<Only>) -> Result<()> {
             "a name has 1 to 60 letters and is on one line".into(),
         ));
     }
+    Ok(name.trim())
+}
+
+/// The text goes to standard output, and what the owner should know next to it.
+fn invite(store: &Store, name: &str, only: Option<Only>) -> Result<()> {
     let rights = chosen(only);
-    let message = invite::invite(store, name.trim(), rights)?;
+    let message = invite::invite(store, name, rights)?;
     print!("{}", message.text);
     eprintln!(
         "\nGive this text to one agent. Whoever has it can do this with your iPhone: {rights}. It \
          works once and for 10 minutes. After that, `ohand connections` shows the agent as \
          \"{}\". To end the invitation earlier, run `ohand disconnect --all`.",
-        name.trim()
+        name
     );
     if message.trust == Trust::Nothing {
         eprintln!(
@@ -410,7 +463,7 @@ fn certificate(store: &Store, command: Option<Certificate>) -> Result<()> {
     Ok(())
 }
 
-fn approve(store: &Store, number: &str, only: Option<Only>) -> Result<()> {
+async fn approve(store: &Store, number: &str, only: Option<Only>) -> Result<()> {
     let gone = || {
         Error::Invalid("no page waits with this number. It may have expired. Connect again".into())
     };
@@ -426,7 +479,7 @@ fn approve(store: &Store, number: &str, only: Option<Only>) -> Result<()> {
     println!("App:         {}", asking.name);
     println!("App ID:      {}", asking.client_id);
     println!("Returns to:  {}", asking.returns_to);
-    println!("Opened on:   {}", asking.device);
+    println!("Opened on:   {}", way::devices(&[asking.device]).await[0]);
     println!("It may:      {rights}");
     println!();
     for warning in approval_warnings(asking) {

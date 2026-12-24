@@ -727,7 +727,7 @@ async fn a_check_shows_no_text_of_the_screen() {
     assert_eq!(
         lines.next(),
         Some(
-            "1. Recommendation. Button, e1 @195,120. Small, 350 by 40 points. Apple recommends 44 by 44."
+            "1. Recommendation. Button is small, 350 by 40 points. Apple recommends 44 by 44. Where: e1 at the top, 195 across and 120 down."
         )
     );
     assert!(said.contains("\nNot checked: contrast"), "{said}");
@@ -1043,8 +1043,16 @@ async fn a_command_that_only_looks_has_nothing_to_stop() {
     }
     looking.await.unwrap();
 
-    // Another command that holds the iPhone may send something.
-    let _claim = keeper::claim(&folder.0).unwrap().unwrap();
+    // Another command that holds the iPhone may send something. A program that another
+    // test starts can have a file open for a moment longer.
+    let until = Instant::now() + Duration::from_secs(1);
+    let _claim = loop {
+        match keeper::claim(&folder.0).unwrap() {
+            Some(claim) => break claim,
+            None => assert!(Instant::now() < until, "nobody else has it"),
+        }
+        sleep(Duration::from_millis(5)).await;
+    };
     let take = handover::take(&store).unwrap();
     let let_go = handover::wait(&store, &take, Duration::from_millis(200));
     assert_eq!(let_go, LetGo::NoAnswerFromCommands);

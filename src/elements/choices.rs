@@ -31,9 +31,16 @@ pub struct List {
     /// Texts of the screen that ask something, or that make a button a risk.
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub questions: Vec<String>,
+    /// How many more there are.
+    #[serde(skip_serializing_if = "is_zero", default)]
+    pub more_questions: usize,
     pub items: Vec<Item>,
     /// How many elements of the screen are not in `items`.
     pub more: usize,
+}
+
+fn is_zero(count: &usize) -> bool {
+    *count == 0
 }
 
 /// One that can be tapped. The name comes from the app.
@@ -57,11 +64,14 @@ pub fn choices(tree: &Tree, goal: &str) -> Result<(List, Vec<Named>), Unclear> {
     find::check(tree)?;
     let app = tree.app.bundle_id.as_deref();
     let has_risk = has_risk(tree);
+    let dangerous = risk::dangerous_questions(&texts(tree).collect::<Vec<_>>());
     let is_risky = |e: &Element| {
         app == Some(SETTINGS)
             || e.kind == tree::Kind::Switch
             // It may be a key for a code.
             || app != Some(CALCULATOR) && is_digit(name_of(e))
+            // It may be the answer.
+            || !dangerous.is_empty() && !risk::only_leaves(name_of(e), &dangerous)
             // Nothing to judge by.
             || !name_of(e).contains(char::is_alphanumeric)
             || match risk::asks(name_of(e)) {
@@ -94,9 +104,11 @@ pub fn choices(tree: &Tree, goal: &str) -> Result<(List, Vec<Named>), Unclear> {
             needs_name: is_risky(e),
         }
     });
+    let (questions, more_questions) = questions(tree, &dangerous);
     let list = List {
         screen: tree.screen_id.clone(),
-        questions: questions(tree),
+        questions,
+        more_questions,
         items: items.collect(),
         more: tree.elements.len() - found.len(),
     };
@@ -109,6 +121,12 @@ impl List {
         let mut out = format!("{}\nscreen {}\n", super::NOTE, self.screen);
         for question in &self.questions {
             out += &format!("text \"{question}\"\n");
+        }
+        if self.more_questions > 0 {
+            out += &format!(
+                "({} more texts like these: read them with `ohand screen`)\n",
+                self.more_questions
+            );
         }
         for item in &self.items {
             out += &format!("{}", item.number);
@@ -158,24 +176,36 @@ fn is_digit(name: &str) -> bool {
 }
 
 /// Texts that ask something, or speak of something that is hard to undo. A dialog cannot
-/// be told from the rest of a screen, but this is what matters in one.
-fn questions(tree: &Tree) -> Vec<String> {
+/// be told from the rest of a screen, but this is what matters in one. The most dangerous
+/// come first, and the second part is how many are left out.
+fn questions(tree: &Tree, dangerous: &[&str]) -> (Vec<String>, usize) {
     use tree::Kind::{Heading, Text, Unknown};
-    let asks = |name: &&str| name.trim_end().ends_with(['?', '？']) || risk::is_risky(name);
-    let texts = tree
-        .elements
-        .iter()
-        .filter(|e| matches!(e.kind, Heading | Text | Unknown));
-    let texts = texts.map(name_of).filter(asks).take(QUESTIONS);
-    texts.map(|name| cut(name, ASKED)).collect()
+    let elements = tree.elements.iter();
+    let elements = elements.filter(|e| matches!(e.kind, Heading | Text | Unknown));
+    let texts = elements.map(name_of);
+    let mut texts: Vec<_> = texts
+        .filter(|text| risk::is_question(text) || risk::is_risky(text))
+        .collect();
+    texts.sort_by_key(|text| (!dangerous.contains(text), !risk::is_risky(text)));
+    let shown = texts.iter().take(QUESTIONS);
+    let shown: Vec<_> = shown.map(|text| cut(text, ASKED)).collect();
+    let more = texts.len() - shown.len();
+    (shown, more)
+}
+
+/// Every name and value.
+fn texts(tree: &Tree) -> impl Iterator<Item = &str> {
+    let elements = tree.elements.iter();
+    elements.flat_map(|e| {
+        [e.name.as_deref(), e.value.as_deref()]
+            .into_iter()
+            .flatten()
+    })
 }
 
 /// Whether a text on this screen may be about something that is hard to undo.
 fn has_risk(tree: &Tree) -> bool {
-    tree.elements.iter().any(|e| {
-        let mut texts = [&e.name, &e.value].into_iter().flatten();
-        !e.withheld.is_empty() || texts.any(|text| risk::is_risky(text))
-    })
+    tree.elements.iter().any(|e| !e.withheld.is_empty()) || texts(tree).any(risk::is_risky)
 }
 
 /// How many words of the name and the goal are the same. Korean adds endings to words,

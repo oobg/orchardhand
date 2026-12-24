@@ -1208,7 +1208,8 @@ async fn a_list_says_what_a_button_answers() {
                 .needs_name
         };
         assert_eq!([needs("Next"), needs("다음")], [needs_name; 2], "{text}");
-        assert!(!needs("Photos"));
+        // Any button may be the answer to a question.
+        assert_eq!(needs("Photos"), text.starts_with("Delete all"), "{text}");
         assert_eq!(list.questions, if is_shown { vec![text] } else { vec![] });
         let line = format!("\ntext \"{text}\"\n1");
         assert_eq!(list.text().contains(&line), is_shown, "{}", list.text());
@@ -1223,6 +1224,69 @@ async fn a_list_says_what_a_button_answers() {
     let list = list(&mut session, "").await;
     let marked = |name| list.items.iter().any(|i| i.name == name && i.needs_name);
     assert!(marked("Next") && marked("+"), "{}", list.text());
+}
+
+#[tokio::test(start_paused = true)]
+async fn next_to_a_dangerous_question_only_leaving_needs_no_name() {
+    let (phone, folder) = with_keypad();
+    let mut session = start(&phone, &folder);
+    let answers = [
+        "Sure",
+        "Got it",
+        "All",
+        "Everyone",
+        "모두",
+        "모든 사진",
+        "알겠습니다",
+        "Cancel",
+        "닫기",
+    ];
+    for (texts, free) in [
+        (&["Delete all photos?"][..], &["Cancel", "닫기"][..]),
+        (&["사진을 모두 삭제할까요"], &["Cancel", "닫기"]),
+        (
+            &["Are you sure?", "This cannot be undone."],
+            &["Cancel", "닫기"],
+        ),
+        // Here it is the answer.
+        (&["Cancel your subscription?"], &["닫기"]),
+        (&["Where to?", "Are you sure?"], &answers),
+    ] {
+        let mut tree = menu(&[&answers[..], texts].concat());
+        for element in &mut tree.elements[answers.len()..] {
+            element.traits = Some(1 << 6);
+        }
+        phone.at().tree = Some(tree);
+        let list = list(&mut session, "").await;
+        let open = list.items.iter().filter(|item| !item.needs_name);
+        let open: Vec<_> = open.map(|item| &*item.name).collect();
+        assert_eq!(open, free, "{texts:?}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_most_dangerous_texts_stand_first_and_the_others_are_counted() {
+    let (phone, folder) = with_keypad();
+    let mut session = start(&phone, &folder);
+    let texts = [
+        "Where to?",
+        "What now?",
+        "Who is it?",
+        "Your payment is ready",
+        "Delete all photos?",
+    ];
+    let mut tree = menu(&texts);
+    for element in &mut tree.elements {
+        element.traits = Some(1 << 6);
+    }
+    phone.at().tree = Some(tree);
+    let list = list(&mut session, "").await;
+    assert_eq!(
+        list.questions,
+        ["Delete all photos?", "Your payment is ready", "Where to?"]
+    );
+    assert_eq!(list.more_questions, 2);
+    assert!(list.text().contains("(2 more texts like these"));
 }
 
 #[tokio::test(start_paused = true)]

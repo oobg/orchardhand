@@ -37,6 +37,7 @@ mod commands;
 mod invite;
 mod speed;
 mod times;
+mod welcome;
 
 const NAME: &str = "orchard.example.ts.net";
 const APP: &str = "com.example.orchard";
@@ -1920,9 +1921,19 @@ async fn an_agent_taps_something_by_its_name_without_a_picture() {
         result(server.call("iphone_tap", json!({ "name": "Nowhere", "screen": screen }))).await;
     assert!(none.to_string().contains("nothing on the screen"), "{none}");
     assert_eq!(server.phone.actions(), actions);
-    let mut told = std::fs::read_to_string(server.store.dir().join("actions.jsonl")).unwrap();
+    // Times and random numbers can have any digits in them.
+    let without_numbers = |mut entry: Value| {
+        let fields = entry.as_object_mut().unwrap();
+        fields.retain(|name, _| !["time", "at", "connection"].contains(&name.as_str()));
+        entry.to_string()
+    };
+    let log = std::fs::read_to_string(server.store.dir().join("actions.jsonl")).unwrap();
+    let log = log.lines().map(|line| serde_json::from_str(line).unwrap());
+    let mut told: String = log.map(without_numbers).collect();
+
     let status = server.call_as(Some(&other.access), "iphone_status", json!({}));
-    told.push_str(&result(status).await.to_string());
+    // After it comes only how long that took.
+    told.push_str(&result(status).await["content"][0].to_string());
     // The owner's page neither.
     let desk = desk_for(&keypad(), Switch::default());
     for name in ["7", "Nowhere"] {
@@ -1939,7 +1950,7 @@ async fn an_agent_taps_something_by_its_name_without_a_picture() {
         desk.submit(caller(), named).await;
     }
     for event in desk.live().events() {
-        told.push_str(&serde_json::to_string(&event).unwrap());
+        told.push_str(&without_numbers(json!(event)));
     }
     assert!(
         told.contains("iphone_tap") && told.contains("input.tap"),
@@ -2219,6 +2230,30 @@ async fn typing_stops_when_the_app_in_front_becomes_hidden() {
     assert_eq!(typed["structuredContent"]["outcome"], "unknown", "{typed}");
     assert!(server.phone.actions().len() < 60);
     assert!(!server.phone.is_held());
+}
+
+#[tokio::test]
+async fn an_agent_hears_when_the_field_does_not_hold_what_it_typed() {
+    let server = start(Fake::default()).await;
+    let mut tree = RawTree::default();
+    tree.elements.push(RawElement {
+        value: Some("before".into()),
+        frame: Some([20.0, 100.0, 300.0, 40.0]),
+        traits: Some(1 << 18 | 1 << 21),
+        ..RawElement::default()
+    });
+    server.phone.shows(tree);
+    let text = json!({
+        "text": "hello",
+        "keyboard": "english",
+        "capture": server.look().await,
+    });
+    let typed = result(server.call("iphone_enter_text", text)).await;
+    let report = &typed["structuredContent"];
+    assert_eq!(typed["isError"], true, "{typed}");
+    assert_eq!(report["outcome"], "partly_sent", "{typed}");
+    let detail = report["detail"].as_str().unwrap();
+    assert!(detail.contains("something else than the text"), "{typed}");
 }
 
 /// Its agent hangs up while it runs.
@@ -3088,7 +3123,7 @@ async fn the_page_says_when_something_may_still_be_held_down() {
         (&now["held"], &now["released"]),
         (&json!(true), &Value::Null)
     );
-    handover::checked(&window.store).unwrap();
+    handover::checked(window.store.dir()).unwrap();
     window.until(|now| now["held"] == false).await;
 }
 
@@ -3722,10 +3757,20 @@ async fn says_why_a_shortcut_has_no_place() {
         (SocketAddr::new(me, u16::MAX), "65535"),
         ("[::1]:1".parse().unwrap(), "IPv4"),
     ] {
-        let place = shortcut::Door::open(agents, me).await.map(|d| d.address());
+        let place = shortcut::Door::open(agents, me, &[])
+            .await
+            .map(|d| d.address());
         assert!(place.as_ref().unwrap_err().contains(why), "{place:?}");
         let sites = std::slice::from_ref(&server.site);
-        note(store, sites, Trust::Nothing, "one", place).unwrap();
+        note(
+            store,
+            sites,
+            Trust::Nothing,
+            "one",
+            place,
+            Err("none".into()),
+        )
+        .unwrap();
         let works = works();
         assert!(!works.works && works.why_not.unwrap().contains(why));
     }
@@ -3739,7 +3784,7 @@ async fn only_the_iphone_takes_control_without_https() {
     let key = server.shortcut();
     let me = server.address.ip();
     for (iphone, is_let_in) in [(me, true), ("100.64.0.9".parse().unwrap(), false)] {
-        let door = shortcut::Door::at(SocketAddr::new(me, 0), iphone);
+        let door = shortcut::Door::at(SocketAddr::new(me, 0), iphone, &[]);
         let door = door.await.unwrap();
         let address = door.address();
         assert!(address.starts_with("http://") && address.ends_with("/take"));

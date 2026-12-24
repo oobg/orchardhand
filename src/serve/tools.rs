@@ -59,6 +59,9 @@ the user before sending messages, paying, deleting or changing accounts.";
 #[serde(rename_all = "snake_case")]
 enum Outcome {
     Sent,
+    /// Something was sent, but not all of it is there. Look before you go on, and do not
+    /// send all of it again.
+    PartlySent,
     NotSent,
     Unknown,
 }
@@ -783,7 +786,7 @@ impl Tools {
             Ok(Ok(Err(why))) => Err(why.message),
             // It can name files of this computer, which is nothing for an agent.
             Ok(Err(e)) => {
-                eprintln!("warning: a batch with a name was refused: {e}");
+                complain!("warning: a batch with a name was refused: {e}");
                 Err(NO_LIST.into())
             }
             Err(_) => Err(NO_LIST.into()),
@@ -857,6 +860,7 @@ fn image(png: &[u8]) -> ContentBlock {
 fn refused(why: String) -> CallToolResult {
     let acted = Acted {
         outcome: control::Outcome::NotSent,
+        is_partial: false,
         detail: Some(why),
         found: None,
         view: None,
@@ -871,7 +875,10 @@ fn report(acted: Acted, time: Times) -> CallToolResult {
         (detail, found) => detail.or(found),
     };
     let report = serde_json::json!(Report {
-        outcome: acted.outcome.into(),
+        outcome: match acted.is_partial {
+            true => Outcome::PartlySent,
+            false => acted.outcome.into(),
+        },
         reason: acted.taken_over.then_some(Reason::TakenOver),
         detail,
         capture: acted.view.as_ref().map(|v| v.capture),
@@ -879,7 +886,7 @@ fn report(acted: Acted, time: Times) -> CallToolResult {
         time,
     });
     let mut result = match acted.outcome {
-        control::Outcome::Sent => CallToolResult::structured(report),
+        control::Outcome::Sent if !acted.is_partial => CallToolResult::structured(report),
         _ => CallToolResult::structured_error(report),
     };
     result.content.extend(acted.view.as_ref().map(picture));
