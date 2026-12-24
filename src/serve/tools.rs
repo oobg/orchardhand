@@ -39,6 +39,8 @@ use crate::{
 /// The longest side of a picture for an agent, in pixels. Half of an iPhone's screen
 /// is enough to read text and to choose where to tap, and is sent much faster.
 const LONGEST_SIDE: usize = 1600;
+/// About one pixel for each point of an iPhone.
+const SMALL_SIDE: usize = 960;
 
 const INSTRUCTIONS: &str = "Controls one real iPhone that belongs to the user. Every screenshot has a \
 number, its capture. Every tap, scroll and text names the capture you decided on, which must be \
@@ -98,6 +100,14 @@ enum Press {
 }
 
 #[derive(Deserialize, JsonSchema)]
+struct Screenshot {
+    /// Get a smaller picture, which arrives faster. Enough for a screen you know, but
+    /// small text may be hard to read.
+    #[serde(default)]
+    small: bool,
+}
+
+#[derive(Deserialize, JsonSchema)]
 struct Tap {
     /// 0 is the left edge of the screen, 1 the right edge.
     x: f64,
@@ -111,6 +121,10 @@ struct Tap {
     /// it, take a new screenshot before the next input.
     #[serde(default = "yes")]
     show: bool,
+    /// Get a smaller picture, which arrives faster. Enough for a screen you know, but
+    /// small text may be hard to read.
+    #[serde(default)]
+    small: bool,
 }
 
 fn yes() -> bool {
@@ -131,6 +145,10 @@ struct Scroll {
     direction: Direction,
     /// The number of your newest screenshot.
     capture: u64,
+    /// Get a smaller picture, which arrives faster. Enough for a screen you know, but
+    /// small text may be hard to read.
+    #[serde(default)]
+    small: bool,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -142,6 +160,10 @@ struct Open {
     /// long, but take a new screenshot before the next input.
     #[serde(default = "yes")]
     show: bool,
+    /// Get a smaller picture, which arrives faster. Enough for a screen you know, but
+    /// small text may be hard to read.
+    #[serde(default)]
+    small: bool,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -159,6 +181,10 @@ struct Type {
     /// The number of your newest screenshot. It must show the keyboard and the
     /// cursor in an ordinary text field, not one for a password.
     capture: u64,
+    /// Get a smaller picture, which arrives faster. Enough for a screen you know, but
+    /// small text may be hard to read.
+    #[serde(default)]
+    small: bool,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -247,6 +273,10 @@ struct Batch {
     /// Answer with a picture of the screen at the end.
     #[serde(default = "yes")]
     show: bool,
+    /// Get a smaller picture, which arrives faster. Enough for a screen you know, but
+    /// small text may be hard to read.
+    #[serde(default)]
+    small: bool,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -382,7 +412,7 @@ impl Tools {
         Extension(parts): Extension<Parts>,
         left: CancellationToken,
     ) -> CallToolResult {
-        self.submit(&parts, left, Order::Status).await
+        self.submit(&parts, left, Order::Status, false).await
     }
 
     #[tool(
@@ -411,8 +441,9 @@ impl Tools {
         &self,
         Extension(parts): Extension<Parts>,
         left: CancellationToken,
+        Parameters(Screenshot { small }): Parameters<Screenshot>,
     ) -> CallToolResult {
-        self.submit(&parts, left, Order::Screenshot).await
+        self.submit(&parts, left, Order::Screenshot, small).await
     }
 
     #[tool(
@@ -436,7 +467,7 @@ impl Tools {
             capture: tap.capture,
             show: tap.show,
         };
-        self.submit(&parts, left, order).await
+        self.submit(&parts, left, order, tap.small).await
     }
 
     #[tool(
@@ -448,11 +479,15 @@ impl Tools {
         &self,
         Extension(parts): Extension<Parts>,
         left: CancellationToken,
-        Parameters(Scroll { direction, capture }): Parameters<Scroll>,
+        Parameters(Scroll {
+            direction,
+            capture,
+            small,
+        }): Parameters<Scroll>,
     ) -> CallToolResult {
         let direction = direction.into();
-        self.submit(&parts, left, Order::Scroll { direction, capture })
-            .await
+        let order = Order::Scroll { direction, capture };
+        self.submit(&parts, left, order, small).await
     }
 
     #[tool(
@@ -464,10 +499,11 @@ impl Tools {
         &self,
         Extension(parts): Extension<Parts>,
         left: CancellationToken,
-        Parameters(Open { app, show }): Parameters<Open>,
+        Parameters(Open { app, show, small }): Parameters<Open>,
     ) -> CallToolResult {
         let app = names::app(&self.store, app);
-        self.submit(&parts, left, Order::Open { app, show }).await
+        let order = Order::Open { app, show };
+        self.submit(&parts, left, order, small).await
     }
 
     #[tool(
@@ -485,6 +521,7 @@ impl Tools {
             text,
             keyboard,
             capture,
+            small,
         }): Parameters<Type>,
     ) -> CallToolResult {
         let keyboard = match keyboard {
@@ -496,7 +533,7 @@ impl Tools {
             keyboard,
             capture,
         };
-        self.submit(&parts, left, order).await
+        self.submit(&parts, left, order, small).await
     }
 
     #[tool(
@@ -541,7 +578,7 @@ impl Tools {
             capture: batch.capture,
             show: batch.show,
         };
-        self.submit_run(&parts, left, order, run).await
+        self.submit_run(&parts, left, order, batch.small, run).await
     }
 
     #[tool(
@@ -661,8 +698,14 @@ impl Tools {
     }
 
     /// `left` is how rmcp says that the agent hung up.
-    async fn submit(&self, parts: &Parts, left: CancellationToken, order: Order) -> CallToolResult {
-        self.submit_run(parts, left, order, None).await
+    async fn submit(
+        &self,
+        parts: &Parts,
+        left: CancellationToken,
+        order: Order,
+        small: bool,
+    ) -> CallToolResult {
+        self.submit_run(parts, left, order, small, None).await
     }
 
     /// The same rule as for `ohand run --name`.
@@ -696,6 +739,7 @@ impl Tools {
         parts: &Parts,
         left: CancellationToken,
         order: Order,
+        small: bool,
         run: Option<Kept>,
     ) -> CallToolResult {
         let Some(caller) = parts.extensions.get::<Caller>() else {
@@ -708,7 +752,8 @@ impl Tools {
             answer = self.desk.submit_timed(caller.clone(), order, run) => answer,
         };
         let began = Instant::now();
-        shrink(answer.pictures()).await;
+        let longest = if small { SMALL_SIDE } else { LONGEST_SIDE };
+        shrink(answer.pictures(), longest).await;
         times.finish(began.elapsed(), came.elapsed());
         let time = ContentBlock::text(times.line());
         match answer {
@@ -731,12 +776,12 @@ impl Tools {
 
 /// All at once, on threads that may be busy for a while. One that cannot be read
 /// stays as it is.
-async fn shrink(pictures: Vec<&mut Vec<u8>>) {
+async fn shrink(pictures: Vec<&mut Vec<u8>>, longest: usize) {
     let running: Vec<_> = pictures
         .into_iter()
         .map(|png| {
             let from = std::mem::take(png);
-            let work = move || picture::shrink(&from, LONGEST_SIDE).unwrap_or(from);
+            let work = move || picture::shrink(&from, longest).unwrap_or(from);
             (png, tokio::task::spawn_blocking(work))
         })
         .collect();

@@ -1400,9 +1400,10 @@ impl Hands<'_> {
                 };
                 control.type_text(text).await
             }
-            Order::Open { app, .. } => {
+            Order::Open { app, show } => {
                 let app = Launch {
                     app: opened.unwrap_or(app),
+                    ready: show,
                     ..Launch::default()
                 };
                 if self.switcher.is_open() {

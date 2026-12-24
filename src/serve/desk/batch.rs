@@ -415,6 +415,7 @@ impl Hands<'_> {
             },
             Move::Open(app) => Step::Open(Launch {
                 app: self.app_to_open(run, app).await?,
+                ready: true,
                 ..Launch::default()
             }),
             Move::Home => Step::Go(Go::Home),

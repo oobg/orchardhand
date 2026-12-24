@@ -776,6 +776,9 @@ pub struct Launch {
     pub fresh: bool,
     pub arguments: Vec<String>,
     pub environment: BTreeMap<String, String>,
+    /// A look or an input comes next. Gets ready for it while the app opens, which
+    /// shows on the phone like an input does.
+    pub ready: bool,
 }
 
 impl Launch {
