@@ -59,6 +59,8 @@ struct Phone {
 
     front: Front,
     front_delay: Duration,
+    /// How often it was asked what is in front.
+    questions: usize,
     /// Front becomes this once a finger lifts.
     front_after_touch: Option<Front>,
     /// What happens once this many fingers have lifted.
@@ -228,6 +230,7 @@ impl Device for Line {
     fn ask_front(&mut self) -> Asking {
         let (front, delay) = {
             let mut p = self.0.lock().unwrap();
+            p.questions += 1;
             if std::mem::take(&mut p.front_lost) {
                 return Box::pin(async { Err(Fault::Lost("cut".into())) });
             }
@@ -387,6 +390,7 @@ fn phone() -> Shared {
         unlock_wait: None,
         front: Front::App(APP.into()),
         front_delay: Duration::from_millis(50),
+        questions: 0,
         front_after_touch: None,
         after_touches: None,
         elements: vec![
@@ -4289,4 +4293,132 @@ async fn letters_do_not_go_to_the_emoji_keyboard() {
     assert_eq!(report.reason, Some(Reason::KeyboardUnknown));
     assert!(key_downs(&phone).is_empty());
     assert!(!at(&phone).armed);
+}
+
+// --- Fewer questions and shorter waits --------------------------------------
+
+/// A phone that does not let anyone read its screen, like a real one.
+fn unreadable() -> Shared {
+    let phone = phone();
+    at(&phone).readable = false;
+    phone
+}
+
+async fn two_taps(control: &Control) -> BatchReport {
+    let batch = Batch {
+        seen: Some(control.capture().await.unwrap().id),
+        keep_out: vec!["com.example.bank".into()],
+        ..steps([point(), point()])
+    };
+    control.batch(batch).await
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_end_of_a_batch_is_checked_once_before_its_picture_and_once_after() {
+    let phone = unreadable();
+    at(&phone).change_delay = Some(Duration::from_millis(150));
+    // Too slow to ask between the taps.
+    at(&phone).front_delay = Duration::from_millis(900);
+    let control = start(&phone);
+    // Now the app was in front a moment ago.
+    two_taps(&control).await;
+    let questions = at(&phone).questions;
+    let captures = at(&phone).captures;
+    let report = two_taps(&control).await;
+    assert!(
+        report.stopped.is_none() && report.capture.is_some(),
+        "{report:?}"
+    );
+    assert_eq!(
+        at(&phone).captures - captures,
+        2,
+        "one of them to look at first"
+    );
+    // Before the taps, after them, and after the picture.
+    assert_eq!(at(&phone).questions - questions, 3);
+}
+
+#[tokio::test(start_paused = true)]
+async fn what_was_in_front_before_a_picture_does_not_allow_it() {
+    let bank = || Front::App("com.example.bank".into());
+    let phone = unreadable();
+    let control = start(&phone);
+    let batch = Batch {
+        seen: Some(control.capture().await.unwrap().id),
+        keep_out: vec!["com.example.bank".into()],
+        ..steps([point(), point()])
+    };
+    // It comes while the picture is taken, and the stream misses that.
+    at(&phone).before_picture = Some(|p| p.front = Front::App("com.example.bank".into()));
+    let report = control.batch(batch).await;
+    assert!(report.capture.is_none() && report.done.iter().all(|r| r.capture.is_none()));
+    assert_eq!(at(&phone).captures, 2, "it was taken, but not given out");
+    assert_eq!(at(&phone).front, bank());
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_picture_comes_as_soon_as_the_screen_changed_and_is_still() {
+    // Until the change, and the longest time for the whole tap.
+    for (change, fastest, slowest) in [
+        (Some(150), 700, 950),
+        // A button that changes nothing.
+        (None, 1050, 1300),
+    ] {
+        let phone = unreadable();
+        at(&phone).front_delay = Duration::from_millis(5);
+        at(&phone).change_delay = change.map(Duration::from_millis);
+        let control = start(&phone);
+        let seen = Some(control.capture().await.unwrap().id);
+        let began = Instant::now();
+        let report = control.tap(Tap { seen, ..middle() }).await;
+        let took = began.elapsed().as_millis();
+        assert!(report.capture.is_some());
+        assert!((fastest..slowest).contains(&took), "{change:?}: {took} ms");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn opening_an_app_uses_an_answer_from_right_before() {
+    let ask = async |control: &Control| control.front().await.unwrap();
+    // What happens between the question and the request, and how often opening asks.
+    let count = async |between: &str| {
+        let phone = unreadable();
+        let control = start(&phone);
+        let seen = Some(control.capture().await.unwrap().id);
+        ask(&control).await;
+        match between {
+            "nothing" => {}
+            "a while" => sleep(Duration::from_millis(1600)).await,
+            "an input" => {
+                control.tap(Tap { seen, ..middle() }).await;
+            }
+            "home" => {
+                control.go(Go::Home, Vec::new()).await;
+            }
+            "another app" => {
+                control.open(launch("com.example.other")).await;
+            }
+            "the owner" => {
+                control.hand_over("test").await;
+                control.hand_back();
+            }
+            other => panic!("{other}"),
+        }
+        let before = at(&phone).questions;
+        let report = control.open(launch(APP)).await;
+        assert_eq!(report.outcome, Outcome::Sent);
+        at(&phone).questions - before
+    };
+    assert_eq!(count("nothing").await, 1, "only whether it opened");
+    for between in ["a while", "an input", "home", "another app", "the owner"] {
+        assert_eq!(count(between).await, 2, "{between}");
+    }
+    // It only counts once, and the lock screen never does.
+    let phone = unreadable();
+    let control = start(&phone);
+    at(&phone).front = Front::Locked;
+    ask(&control).await;
+    let report = control.open(launch(APP)).await;
+    assert_eq!(report.outcome, Outcome::NotSent);
+    assert!(at(&phone).launched.is_empty());
 }
