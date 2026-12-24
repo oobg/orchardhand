@@ -749,6 +749,35 @@ async fn a_new_address_needs_no_new_pairing() {
     assert!(now.pairing_file.ends_with("mine.plist"));
 }
 
+#[tokio::test]
+async fn what_was_measured_goes_when_another_address_is_saved() {
+    let folder = Folder::new();
+    let times = folder.0.join("times.json");
+    save(&folder, FIRST);
+    fs::write(&times, "{}").unwrap();
+    assert!(Pretend::ready().run(&folder).await);
+    assert!(times.exists(), "it is the same iPhone");
+
+    // It cannot be deleted, so the iPhone from before stays.
+    save(&folder, SECOND);
+    fs::remove_file(&times).unwrap();
+    fs::create_dir(&times).unwrap();
+    let world = Pretend::ready();
+    assert!(!world.run(&folder).await);
+    assert!(
+        world.heard("times.json: it is a folder"),
+        "{:?}",
+        world.said
+    );
+    assert_eq!(saved(&folder).host, SECOND);
+
+    fs::remove_dir(&times).unwrap();
+    fs::write(&times, "{}").unwrap();
+    assert!(world.run(&folder).await);
+    assert_eq!(saved(&folder).host, FIRST);
+    assert!(!times.exists());
+}
+
 /// The same iPhone can be in Tailscale twice, and the old one stays there as offline.
 #[tokio::test(start_paused = true)]
 async fn finds_the_saved_iphone_behind_an_offline_address() {

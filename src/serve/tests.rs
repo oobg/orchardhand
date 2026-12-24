@@ -36,6 +36,7 @@ mod batch;
 mod commands;
 mod invite;
 mod speed;
+mod times;
 
 const NAME: &str = "orchard.example.ts.net";
 const APP: &str = "com.example.orchard";
@@ -2040,6 +2041,10 @@ async fn an_agent_gets_the_new_screen_when_it_changed_since_it_chose() {
         detail.contains("Delete everything?") && detail.contains(crate::elements::NOTE),
         "{detail}"
     );
+    assert!(
+        detail.contains("Choose again from the screen below, with its number"),
+        "{detail}"
+    );
     let old = result(server.call("iphone_tap", tap("1-1"))).await;
     assert!(old.to_string().contains("last 8"), "{old}");
     assert_eq!(server.phone.actions(), actions);
@@ -3104,9 +3109,10 @@ async fn after_recents(phone: &Fake, store: &Store) -> Desk {
 }
 
 fn serve_from(phone: &Fake, store: &Store) -> Desk {
-    let (phone, folder) = (phone.clone(), Some(store.dir().to_owned()));
+    let home = (store.dir().to_owned(), commands::address(store.dir()));
+    let phone = phone.clone();
     let access = Arc::new(store.clone());
-    Desk::open(move || phone.clone(), access, quick(), folder).unwrap()
+    Desk::open(move || phone.clone(), access, quick(), Some(home)).unwrap()
 }
 
 /// Not shown, because the app switcher may be open.

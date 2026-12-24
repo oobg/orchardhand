@@ -10,7 +10,8 @@
 ```sh
 ohand serve --fake                               # try it with a pretend iPhone
 ohand pair ~/iphone.plist                        # once, on the same Wi-Fi
-ohand serve --host <iPhone Tailscale IP> --pairing-file ~/iphone.plist
+ohand use <iPhone Tailscale IP> --pairing-file ~/iphone.plist   # once
+ohand serve
 ohand invite                                     # in another terminal: a text for your agent
 ```
 
@@ -19,6 +20,7 @@ It has the address, the certificate and an [invitation](access.md#invite-an-agen
 
 - The server makes its own [certificate](access.md#https) and renews it by itself. Apps that cannot be given one need
   `--tls-cert`.
+- `--host` and `--pairing-file` use another iPhone than the saved one.
 - `--allow-host my-mac.example.ts.net` also accepts this computer's MagicDNS name.
 - The server reaches the iPhone over Tailscale only. The cable and the runner work with the other commands, not here.
 - Your own commands go on working. They use the [connection of the server](cli.md#while-ohand-serve-runs) and wait in the
@@ -92,7 +94,7 @@ do not depend on that.
 `{ "name": "7", "type": "key", "screen": "7f3a9c21-12" }` instead of a point and a capture taps the one thing with
 exactly this name, by the [rules of `ohand tap --name`](cli.md#tap-by-name). `type` is optional. `screen` is not: it is
 the number of the screen that `iphone_read_screen` gave to this agent. Numbers from other agents or from your commands
-do not count. If the screen says something else by the time of the tap,
+do not count. After typing, choose from a new reading. If the screen says something else by the time of the tap,
 nothing is tapped, and the answer has the new screen with its number. If several have the name, nothing is tapped, the
 answer lists them, and `number` chooses one. A change that the screen stream missed, and a change after the last reading, are not noticed.
 
@@ -210,15 +212,14 @@ files for the three systems as `ohand-*`.
 ```sh
 scripts/install.sh                          # build and install, or update
 scripts/install.sh --from ./ohand
-scripts/install.sh --autostart -- --host <iPhone Tailscale IP> --pairing-file ~/iphone.plist
+scripts/install.sh --autostart               # needs an iPhone saved with ohand use
 scripts/install.sh --no-autostart
 scripts/install.sh --uninstall
 ```
 
 ```powershell
 scripts\install.ps1
-scripts\install.ps1 -From .\ohand.exe -Autostart -ServeArgs '--host','<iPhone Tailscale IP>',
-  '--pairing-file','C:\Users\me\iphone.plist'
+scripts\install.ps1 -From .\ohand.exe -Autostart
 scripts\install.ps1 -NoAutostart
 scripts\install.ps1 -Uninstall
 ```
@@ -235,6 +236,7 @@ scripts\install.ps1 -Uninstall
 - Autostart runs `ohand serve` with the given arguments when you log in. It does not see environment variables such as
   `OHAND_HOST`, so give every value as an argument.
 - Running it again updates `ohand` and keeps the autostart. If that fails, the old version stays.
+- `--autostart` keeps the arguments of an autostart that is there. `--autostart -- ARGS` replaces them.
 - Without Tailscale, macOS and Linux try again every 30 seconds, Windows every 5 minutes.
 - On a Linux server, `loginctl enable-linger` keeps it running after you log out. The script does not do this for you.
 - On Windows the `ohand serve` window stays visible. If you close it, the server starts again within 5 minutes. Use

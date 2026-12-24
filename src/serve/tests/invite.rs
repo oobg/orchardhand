@@ -1,16 +1,24 @@
 //! `ohand invite`, and HTTPS with the certificate that ohand makes.
 
 use super::*;
+use crate::cli::saved::Address;
 use crate::notices::Kind as Notable;
 use crate::serve::{
-    invite::{invite, note},
+    begin::{Start, begin},
+    invite::{Message, invite, note},
     login::{INVITATION, INVITED},
 };
 
 /// What `ohand serve` leaves for the commands.
 fn serving(server: &Server, trust: Trust) -> std::fs::File {
     let serving = handover::serve(&server.store).unwrap();
-    note(&server.store, std::slice::from_ref(&server.site), trust).unwrap();
+    note(
+        &server.store,
+        std::slice::from_ref(&server.site),
+        trust,
+        "one",
+    )
+    .unwrap();
     serving
 }
 
@@ -28,6 +36,7 @@ async fn nobody_is_invited_to_the_address_of_an_earlier_server() {
         &server.store,
         std::slice::from_ref(&server.site),
         Trust::Nothing,
+        "one",
     )
     .unwrap();
     assert!(is_invited());
@@ -223,6 +232,33 @@ async fn an_app_with_its_own_login_takes_an_invitation_on_its_page() {
     assert_eq!(server.wait(&page).await.status(), 200, "still asks");
     let log = logged(&server.store);
     assert!(log.contains(&("Cloud".into(), "invitation".into(), "used".into())));
+}
+
+#[tokio::test]
+async fn the_setup_invites_to_a_server_that_runs_already() {
+    let server = start(Fake::default()).await;
+    let store = &server.store;
+    let pairing = crate::identity::tests::pairing();
+    let file = store.dir().join("iphone.plist");
+    crate::cli::saved::write_private(&file, &pairing.to_bytes()).unwrap();
+    let iphone = Address::new("100.64.0.1".parse().unwrap(), 1, &file).unwrap();
+    iphone.save(store.dir()).unwrap();
+
+    let _serving = serving(&server, Trust::Nothing);
+    let set_up = || async {
+        let (tell, told) = std::sync::mpsc::channel();
+        let tell = move |message: Message| tell.send(message.text).unwrap();
+        let done = begin(store.clone(), Start::Here, tell).await;
+        done.map(|()| told.iter().collect::<Vec<_>>())
+    };
+    let why = set_up().await.unwrap_err().to_string();
+    assert!(why.contains("another iPhone"), "{why}");
+
+    let sites = std::slice::from_ref(&server.site);
+    note(store, sites, Trust::Nothing, &pairing.iphone()).unwrap();
+    let texts = set_up().await.unwrap();
+    assert_eq!(texts.len(), 1);
+    assert!(texts[0].contains(&server.url("/mcp")), "{}", texts[0]);
 }
 
 /// The app has not picked up its tokens yet.

@@ -179,24 +179,26 @@ pub fn run(command: Manage) -> Result<()> {
             if state.is_taken() {
                 println!("You have control. `ohand give` returns it to the agents.");
             }
-            for (id, connection) in &state.connections {
+            let elsewhere = state.elsewhere.values().flatten();
+            let all = state.connections.iter().map(|c| (c, ""));
+            for ((id, connection), of) in all.chain(elsewhere.map(|c| (c, "  other iPhone"))) {
                 let device = connection.device;
                 let from = device.map_or(String::new(), |ip| format!("  from {ip}"));
                 let invited = connection.invitation.as_ref().map_or("", |_| "  invited");
                 println!(
-                    "{id}  {}  {}  since {}{from}{invited}",
+                    "{id}  {}  {}  since {}{from}{invited}{of}",
                     rights(connection.rights),
                     connection.name,
                     date(connection.created)
                 );
             }
             if state.connections.is_empty() {
-                println!("No agent is connected.");
+                println!("No agent is connected to this iPhone.");
             }
         }
         Manage::Disconnect { id, .. } => {
             let gone = store.update(|s| match &id {
-                Some(id) => usize::from(s.connections.remove(id).is_some()),
+                Some(id) => usize::from(s.disconnect(id)),
                 None => s.disconnect_all(),
             })?;
             if gone == 0 && id.is_some() {

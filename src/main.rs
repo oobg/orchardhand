@@ -17,7 +17,6 @@ use orchardhand::{
         status::{self, Status},
         way::{self, Kind, Way},
     },
-    control::iphone::Tailscale,
     developer_mode,
     fake::Fake,
     launch,
@@ -378,6 +377,27 @@ impl Target {
         address.is_some_and(|address| address.is_saved_in(dir))
     }
 
+    /// The iPhone for `ohand serve`.
+    fn to_serve(&self) -> Result<Address> {
+        let iphone = match (self.host, &self.pairing_file, &self.runner) {
+            (Some(host), Some(file), None) => Some(Address {
+                host,
+                port: self.host_port,
+                pairing_file: file.clone(),
+                proxy: self.proxy_to(host)?,
+            }),
+            (None, None, None) => self.saved()?,
+            _ => None,
+        };
+        iphone.ok_or_else(|| {
+            Error::Invalid(
+                "ohand serve reaches the iPhone over Tailscale only. Save one with `ohand use`, \
+                 give --host and --pairing-file, or try it with --fake"
+                    .into(),
+            )
+        })
+    }
+
     /// The iPhone from `ohand use`. A proxy given now replaces the saved one.
     fn saved(&self) -> Result<Option<Address>> {
         let saved = Address::load(&saved::folder()?)?;
@@ -441,53 +461,24 @@ async fn run(target: Target, command: Command) -> Result<()> {
                 }
                 None => serve::Security::Own,
             };
-            let options = |screen, commands| {
+            let options = |screen| {
                 let store = Store::open_default()?;
                 Ok(serve::Options {
                     port,
                     address,
                     names: allow_host,
                     security,
-                    commands,
+                    commands: None,
                     store,
                     screen,
                 })
             };
             if fake {
                 let fake = Fake::default();
-                return serve::run(options(Some(Arc::new(fake.clone())), None)?, || fake).await;
+                return serve::run(options(Some(Arc::new(fake.clone())))?, || fake).await;
             }
-            let proxy = target.host.map(|host| target.proxy_to(host)).transpose()?;
-            let (Some(host), Some(pairing_file), None) =
-                (target.host, target.pairing_file, target.runner)
-            else {
-                return Err(Error::Invalid(
-                    "ohand serve reaches the iPhone over Tailscale only. Give --host and \
-                     --pairing-file, or --fake to try it"
-                        .into(),
-                ));
-            };
-            let (port, proxy) = (target.host_port, proxy.flatten());
-            let address = Address {
-                host,
-                port,
-                pairing_file: pairing_file.clone(),
-                proxy,
-            };
-            let phone = move || {
-                println!(
-                    "Connecting to the iPhone now. If its developer image is missing, it is restored."
-                );
-                let phone = Tailscale::new(host, pairing_file).port(port);
-                match proxy {
-                    Some(proxy) => phone.proxy(proxy),
-                    None => phone,
-                }
-            };
-            let options = options(None, Some(address))?;
-            // The commands and the server would both send inputs to the iPhone.
-            let _claim = keeper::take_over(options.store.dir()).await?;
-            return serve::run(options, phone).await;
+            let iphone = target.to_serve()?;
+            return serve::begin::with_iphone(options(None)?, iphone).await;
         }
         _ => {}
     }

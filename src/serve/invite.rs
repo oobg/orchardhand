@@ -32,11 +32,17 @@ pub struct Serving {
     /// The addresses for agents, the best one first.
     pub addresses: Vec<String>,
     pub trust: Trust,
+    /// Which one it controls, see [`crate::identity::Pairing::iphone`].
+    pub iphone: String,
 }
 
-pub fn note(store: &Store, sites: &[Site], trust: Trust) -> Result<()> {
+pub fn note(store: &Store, sites: &[Site], trust: Trust, iphone: &str) -> Result<()> {
     let addresses = sites.iter().map(Site::resource).collect();
-    let serving = Serving { addresses, trust };
+    let serving = Serving {
+        addresses,
+        trust,
+        iphone: iphone.to_owned(),
+    };
     let _lock = store.lock(true)?;
     serde_json::to_vec(&serving)
         .map_err(io::Error::from)

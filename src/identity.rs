@@ -77,6 +77,12 @@ impl Pairing {
         Ok(Self { ours, iphone })
     }
 
+    /// Tells iPhones apart, and is no secret. The iPhone proves this key at every
+    /// connection.
+    pub fn iphone(&self) -> String {
+        crate::serve::state::hash(&format!("{:?}", self.iphone.to_bytes()))
+    }
+
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut all: plist::Dictionary =
             plist::from_bytes(&self.ours.to_bytes()).expect("idevice writes a dictionary");

@@ -15,6 +15,8 @@ The text has the address, the [certificate](#https) and an invitation, and tells
 approve anything. The invitation lets in **one agent, once, within 10 minutes**.
 
 - **Until then the text is a secret.** Whoever uses it first gets in.
+- **A login is good for one iPhone.** After `ohand use` saves another one and `ohand serve` starts again, every agent needs
+  a new invitation. The old logins count again when the server runs for the old iPhone.
 - **An invitation that comes back ends the login it gave**, because two parties had it. Make a new one then.
 - `ohand serve` says when an invitation is used or comes back. [Hooks](reference/events.md#wait-and-hooks) can tell you too.
 - `ohand connections` shows the name of the invitation and the address of the device that used it.
