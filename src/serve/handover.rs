@@ -202,9 +202,7 @@ pub fn answer(store: &Store, take: u64, released: bool) {
 }
 
 fn read(store: &Store) -> Option<Answer> {
-    let _lock = store.lock(false).ok()?;
-    let data = fs::read(store.dir().join(FILE)).ok()?;
-    serde_json::from_slice(&data).ok()
+    serde_json::from_slice(&store.whole(FILE).ok()?).ok()
 }
 
 /// Whether the iPhone confirmed that nothing is held down after this take, which

@@ -2473,7 +2473,7 @@ async fn an_open_page_ends_after_twelve_hours() {
     assert_eq!(window.get("/still").send().await.unwrap().status(), 401);
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn a_wrong_code_writes_nothing() {
     let window = window().await;
     let file = window.store.dir().join("view.json");
