@@ -161,13 +161,12 @@ pub const MORE: &[More] = &[
             "ohand tap 0.5 0.25 --hold 1",
             "ohand tap 0.5 0.25 --double",
         ],
-        ..NONE
     },
     More {
         command: "swipe",
         group: "Touch and type",
         picture: true,
-        time: "3 to 8 s, up to 17 s on a page that keeps moving",
+        time: "3 to 8 s, up to 17 s with a picture of a page full of photos",
         fields: INPUT,
         notes: &[
             "`up` moves the finger up, so it shows what is further down.",
@@ -178,7 +177,6 @@ pub const MORE: &[More] = &[
             "ohand swipe 0.9 0.5 0.1 0.5 --image now.png",
             "ohand swipe 0.5 0.7 0.5 0.4 --time 1",
         ],
-        ..NONE
     },
     More {
         command: "type",
@@ -198,7 +196,6 @@ pub const MORE: &[More] = &[
             "ohand type \"hello\" --keyboard english --image now.png",
             "ohand type \"안녕하세요\" --keyboard korean --image now.png",
         ],
-        ..NONE
     },
     More {
         command: "key",
@@ -216,7 +213,6 @@ pub const MORE: &[More] = &[
             "ohand key backspace",
             "ohand key volume-down",
         ],
-        ..NONE
     },
     More {
         command: "lock",
@@ -297,7 +293,6 @@ pub const MORE: &[More] = &[
             "Keep a step that sends, pays or deletes out of it.",
         ],
         examples: &["ohand run steps.txt --image now.png", "ohand run -"],
-        ..NONE
     },
     More {
         command: "shell",
@@ -714,8 +709,8 @@ const PROBLEMS: &str = "\
   one press per command, and look at the keyboard again.
 - A banner, an advertisement or a question covers the screen: close it with its own button, unless it asks for a login, a
   permission or a payment.
-- It is slow: every command asks the iPhone which app is in front, which takes about a second. A page with moving
-  pictures takes up to 20 seconds with --image. Add --timing to see where the time goes.
+- It is slow: every command asks the iPhone which app is in front, which takes about a second. A picture of a page full
+  of photos is large and can take 7 seconds, or 20 for the whole command. Add --timing to see where the time goes.
 - `not_connected`: the iPhone may be asleep, off, or outside of the Tailscale network. `ohand stop` and a new try helps
   when only the connection is stuck.
 ";
