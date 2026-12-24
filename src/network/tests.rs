@@ -1,12 +1,16 @@
 //! A pretend iPhone that speaks as the specification says. It shows that this
 //! module follows the specification, not that the specification is right.
 
-use std::sync::{Arc, Mutex};
+use std::{
+    future::pending,
+    sync::{Arc, Mutex},
+};
 
 use serde_json::Value as Json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 
 use super::{wire::dictionary, *};
+use crate::control::Services;
 
 const APP: &str = "PID:100";
 const TARGET: &str = "page-7";
@@ -60,7 +64,7 @@ impl Default for Pretend {
 }
 
 /// The selectors that arrived, and the commands to the page.
-type Heard = Arc<Mutex<Vec<String>>>;
+pub(crate) type Heard = Arc<Mutex<Vec<String>>>;
 
 fn binary(value: Dictionary) -> Vec<u8> {
     let mut bytes = Vec::new();
@@ -281,9 +285,8 @@ fn created(target: &str) -> Json {
     json!({"method": "Target.targetCreated", "params": {"targetInfo": info}})
 }
 
-async fn open(pretend: Pretend) -> (Result<Inspector>, Heard) {
-    let heard = Heard::default();
-    let connect = async || {
+fn answering(pretend: Pretend, heard: Heard) -> impl Fn() -> Opening + Send + Sync {
+    move || {
         let (ours, theirs) = tokio::io::duplex(1 << 20);
         let phone = Phone {
             socket: theirs,
@@ -291,9 +294,29 @@ async fn open(pretend: Pretend) -> (Result<Inspector>, Heard) {
             heard: heard.clone(),
         };
         tokio::spawn(phone.run());
-        Ok(Box::new(ours) as Socket)
+        Box::pin(async { Ok(Box::new(ours) as Socket) })
+    }
+}
+
+/// For the command: tab 3 with four requests.
+pub(crate) fn services() -> (Services, Heard) {
+    let heard = Heard::default();
+    let pretend = Pretend {
+        events: traffic(),
+        ..Pretend::default()
     };
-    let inspector = Inspector::over(connect, ["com.apple.Passbook"]).await;
+    let answering = answering(pretend, heard.clone());
+    let services = Arc::new(move |service: &str| {
+        assert_eq!(service, SERVICE);
+        answering()
+    });
+    (services, heard)
+}
+
+async fn open(pretend: Pretend) -> (Result<Inspector>, Heard) {
+    let heard = Heard::default();
+    let connect = answering(pretend, heard.clone());
+    let inspector = Inspector::over(connect, vec!["com.apple.Passbook".into()]).await;
     (inspector, heard)
 }
 
@@ -307,7 +330,9 @@ fn seconds(n: u64) -> Asked {
 async fn watch(pretend: Pretend, asked: Asked) -> (Result<Report>, Vec<String>) {
     let (inspector, heard) = open(pretend).await;
     let mut inspector = inspector.unwrap();
-    let report = inspector.watch(3, &asked, std::future::pending()).await;
+    let report = inspector
+        .watch(3, &asked, || {}, pending(), pending())
+        .await;
     let heard = heard.lock().unwrap().clone();
     (report, heard)
 }
@@ -322,7 +347,7 @@ fn event(name: &str, params: Json) -> Say {
 fn sent(id: &str, at: f64, method: &str, url: &str) -> Json {
     json!({
         "requestId": id, "timestamp": at, "type": "XHR",
-        "documentURL": "https://shop.example/",
+        "documentURL": "https://shop.example/", "loaderId": "load-1",
         "request": {
             "url": url, "method": method, "postData": "{\"pin\":\"SECRET\"}",
             "headers": {"Authorization": "Bearer SECRET", "Content-Type": "application/json"},
@@ -398,7 +423,7 @@ async fn lists_tabs_without_opening_any() {
             assert_eq!(shown, [(3, "Shop [2J"), (12, "Second")]);
             assert_eq!(
                 tabs[0].address,
-                "https://shop.example/[hidden 1, 1 to 15 characters]?t=[hidden 2, 1 to 15 characters]"
+                "https://shop.example/[hidden 3, 1 to 15 characters]?t=[hidden 4, 1 to 15 characters]"
             );
             assert!(!tabs[0].taken);
             let heard = heard.lock().unwrap();
@@ -478,31 +503,39 @@ async fn puts_events_together_and_hides_values() {
         );
         let plain = report.plain();
         let expected = "\
-Tab \"Shop [2J\", 20 seconds. 4 requests: 2 failed, 2 slow, 1 not finished.
+Tab \"Shop [2J\", 20 seconds. 4 requests: 2 failed, 0 more slow, 1 not finished. The slowest took 2.2 seconds.
 Failed:
-2. GET https://shop.example/home?s=[hidden 2, 1 to 15 characters]: 500 server error, 2.2 seconds, 1.5 KB.
-3. POST https://shop.example/cart?id=[hidden 2, 1 to 15 characters]: failed, Could not connect to https://shop.example/cart?id=[hidden 2, 1 to 15 characters], 1.0 seconds.
-Slow, 1 second or more:
-2. GET https://shop.example/home?s=[hidden 2, 1 to 15 characters]: 500 server error, 2.2 seconds, 1.5 KB.
-3. POST https://shop.example/cart?id=[hidden 2, 1 to 15 characters]: failed, Could not connect to https://shop.example/cart?id=[hidden 2, 1 to 15 characters], 1.0 seconds.
-All, in order:
-1. GET https://shop.example/?s=[hidden 2, 1 to 15 characters]: 302 moved for now, sent on to another address, 500 milliseconds.
-2. GET https://shop.example/home?s=[hidden 2, 1 to 15 characters]: 500 server error, 2.2 seconds, 1.5 KB.
-3. POST https://shop.example/cart?id=[hidden 2, 1 to 15 characters]: failed, Could not connect to https://shop.example/cart?id=[hidden 2, 1 to 15 characters], 1.0 seconds.
-4. PUT https://shop.example/slow: not finished yet.
-Sent with request 2:
-pin: text [hidden 2, 1 to 15 characters]
-Answer to request 2:
-name: text [hidden 2, 1 to 15 characters]
-Sent with request 3:
-pin: text [hidden 2, 1 to 15 characters]
+2. GET shop.example/home: 500 server error, 2.2 seconds, 1.5 KB.
+3. POST shop.example/cart: failed, Could not connect to https://shop.example/cart?id=[hidden], 1.0 seconds.
+The others, in order:
+1. GET shop.example/: 302 moved for now, sent on to another address, 500 milliseconds.
+4. PUT shop.example/slow: not finished yet.
+With a body in the details: 2, 3.
 Cookies: 2.
-session: [hidden 2, 1 to 15 characters], for shop.example/, not Secure, HttpOnly, SameSite Lax, expires 2026-12-24T09:00:00Z.
-[hidden 5, 16 to 31 characters]: [empty], Secure not known, HttpOnly not known, SameSite not known, expiry not known.
+session: [hidden 8, 1 to 15 characters], for shop.example/, not Secure, HttpOnly, SameSite Lax, expires 2026-12-24T09:00:00Z.
+[hidden 9, 16 to 31 characters]: [empty], Secure not known, HttpOnly not known, SameSite not known, expiry not known.
 Note: 1 answers belong to requests that are not in this list.
 Note: 1 WebSocket messages were not read.
 ";
         assert_eq!(plain, expected);
+        // The same value has the same number in all requests of a page.
+        let expected = "\
+Request 3 of 4.
+Method: POST
+Address: https://shop.example/cart?id=[hidden 5, 1 to 15 characters]
+Result: failed
+Reason: Could not connect to https://shop.example/cart?id=[hidden 5, 1 to 15 characters]
+Time: 1.0 seconds, slow
+Kind: XHR
+Sent headers: 2.
+Authorization: [hidden 6, 1 to 15 characters]
+Content-Type: application/json
+Received headers: 0.
+Sent body:
+pin: text [hidden 5, 1 to 15 characters]
+Received body: not read. Listen again with --body.
+";
+        assert_eq!(report.requests[2].details(4), expected);
         let json = report.json();
         let parsed: Json = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed["format"], "ohand.net");
@@ -601,7 +634,10 @@ async fn lets_go_on_every_way_out() {
     let (inspector, heard) = open(pretend.clone()).await;
     let mut inspector = inspector.unwrap();
     let stop = sleep(Duration::from_secs(2));
-    let report = inspector.watch(3, &seconds(60), stop).await.unwrap();
+    let report = inspector
+        .watch(3, &seconds(60), || {}, stop, pending())
+        .await
+        .unwrap();
     assert_eq!((report.ended, report.seconds), (Ended::Stopped, 2.0));
     assert_eq!(report.requests.len(), 4);
     assert_eq!(heard.lock().unwrap().last().map(String::as_str), goodbye);
@@ -654,10 +690,9 @@ async fn says_what_to_do_when_it_cannot_begin() {
     let mut inspector = inspector.unwrap();
     // A service worker is not a tab.
     for (number, time) in [(4, 5), (99, 5), (3, 601)] {
-        let never = std::future::pending();
         assert!(
             inspector
-                .watch(number, &seconds(time), never)
+                .watch(number, &seconds(time), || {}, pending(), pending())
                 .await
                 .is_err()
         );
@@ -667,8 +702,12 @@ async fn says_what_to_do_when_it_cannot_begin() {
 #[tokio::test]
 async fn a_protected_safari_is_never_contacted() {
     for list in [["com.Apple.mobileSafari "], ["not an ID"]] {
-        let connect = async || -> Result<Socket> { panic!("connected") };
-        assert!(Inspector::over(connect, list).await.is_err());
+        let connect = || -> Opening { panic!("connected") };
+        assert!(
+            Inspector::over(connect, list.map(String::from).to_vec())
+                .await
+                .is_err()
+        );
     }
 }
 

@@ -254,6 +254,7 @@ impl<C: Connect> Worker<C> {
             *behind = frame.behind;
             last = Instant::now();
             self.begin_input();
+            self.input_at = None;
             self.set_keys(&frame.down, down).await?;
         }
         Ok(())
