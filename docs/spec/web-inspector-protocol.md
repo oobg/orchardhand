@@ -12,6 +12,7 @@ How a computer finds a Safari page on an iPhone, attaches to it, reads its netwo
 | [webkit] | In WebKit's public source or protocol files |
 | [apple] | In Apple's or WebKit's documentation |
 | [reported] | Described in a public article, issue, pull request or log by someone else |
+| [library] | In the source of `idevice`, the library we use |
 | [inferred] | Our conclusion. Not confirmed |
 | [proposed] | A choice made here. May be changed |
 | [unknown] | No usable source. The phone has to answer |
@@ -41,22 +42,33 @@ There are three layers. Each one is carried inside the one above.
 
 - **Length:** 4 bytes, unsigned, big-endian. It counts the property list only, not itself. [reported R1, R2]
 - **Body:** one binary property list (`bplist00`). [reported R1, R2]
-- The check-in uses the same length but an XML property list. Our check-in through `idevice` worked this way. [observed]
+- The check-in uses the same length but an XML property list, as `idevice` sends it [library]. That check-in succeeded on our service. [observed]
 - That the frames after the check-in keep this form on our service: [inferred].
 
-**Plain or wrapped.** Two body forms have been described.
+**Plain or wrapped.** There are two possible body forms. **Which one our service wants is not settled.**
 
 | Form | Body | Evidence |
 | --- | --- | --- |
-| Plain | the relay message itself | A 2024 byte dump of received data shows `__argument` and `__selector` at the top level [reported R3]. iOS 27.0.1 accepted a binary property list with a 4-byte length [reported R2] |
-| Wrapped | a dictionary with one key, `WIRFinalMessageKey`, whose data value is the relay message as another binary property list | A byte example from the iOS 7 to 9 years [reported R1]. During the iOS 11 beta a device closed the connection after a wrapped message, and a maintainer wrote that iOS 11 does not accept split property lists [reported R4] |
+| Plain | the relay message itself | [inferred] from two reports that do not mention a wrapper: iOS 27.0.1 answered a binary property list with a 4-byte length [reported R2], and a 2024 byte dump of a received message shows `__argument` and `__selector` at the top level [reported R3]. The dump has no length field, so the tool may have unwrapped it first |
+| Wrapped | a dictionary with one key, `WIRFinalMessageKey`, whose data value is the relay message as another binary property list | A byte example from the iOS 7 to 9 years [reported R1]. During the iOS 11 beta a device closed the connection after a wrapped message, and a maintainer suspected that iOS 11 does not support "partial" property lists [reported R4]. That may mean splitting only, not the wrapper |
 
-Send the plain form. [proposed] When reading, accept both. A top-level dictionary with neither `__selector` nor `WIRFinalMessageKey` is an error to report by its key names, without its values. Older phones are out of scope, so splitting outgoing messages is not specified here.
+**Sending:** use the plain form first. If the phone does not answer, close, and try the wrapped form on a new connection. [proposed] Our own messages are short, so splitting them is not specified here.
+
+**Reading:** accept these three forms. [proposed]
+
+| Top-level key | Do |
+| --- | --- |
+| `__selector` | it is a relay message |
+| `WIRPartialMessageKey` | keep the data value and wait for the next frame |
+| `WIRFinalMessageKey` | add the data value to what was kept, then read the result as a relay message |
+
+That split messages use these two keys and have to be joined is [reported R9], by a client tested on iOS 27.2. Joining the bytes in order of arrival is [inferred]. Whether iOS 27 really splits: [unknown]. Any other top-level dictionary is an error. Report its key names, not its values.
 
 **Reading rules** [proposed]
 
 - A frame may arrive in several reads, and one read may hold several frames.
-- Refuse a length of 0 or above 64 MiB and close. WebKit can send a page message of any size in one piece unless splitting was agreed (section 4.2), so the limit must be generous.
+- A length of 0 or above 128 MiB means that the stream is out of step: close. A 50 MB body in base64 is about 67 MB (section 5.3), and WebKit sends it in one piece unless splitting was agreed (section 4.2).
+- Apply the same limit to a joined message.
 - Ignore selectors and keys that are not listed here. Count them for the log, by name only.
 
 ## 3. Finding the page
@@ -149,7 +161,7 @@ __argument:
 ```
 
 - These four keys are the ones in public examples. [reported R1, R5]
-- The page number must be an integer. WebKit drops the message without a word if it is not a number. [webkit W1] On iOS 26 a client that did not send an integer hung forever. [reported R7]
+- The page number must be an integer. WebKit drops the message without a word if it is not a number. [webkit W1] A client that hung on iOS 26.4.2 was repaired by two changes made together: converting this number to an integer, and sending `Target.setPauseOnStart` with false. [reported R7] Which one mattered is not said.
 - WebKit also reads two optional keys. [webkit W1] That the service passes them on: [inferred].
 
 | Optional key | Effect | Use |
@@ -159,7 +171,7 @@ __argument:
 
 **There is no error reply.** WebKit ignores the setup if the page number is unknown or if the page already has a remote connection. [webkit W1] Success shows as `Target.targetCreated`. On iOS 27.0.1 it came within about 0.2 seconds, and never while Safari's own inspector on a Mac held the page. [reported R2]
 
-If nothing arrives in 10 seconds, detach and tell the owner the possible causes: another inspector holds the page, the page is not loaded, or the page is gone. [proposed] Before attaching, a foreign `WIRConnectionIdentifierKey` in the listing already shows that the page is taken.
+If nothing arrives in 10 seconds, detach and tell the owner the possible causes: another inspector holds the page, the page is not loaded, or the page is gone. [proposed] Whether iOS 26 and later need `Target.setPauseOnStart` with `pauseOnStart: false` before they continue: [unknown]. It asks for no pause, so it is safe to try, but only after an attach without it has failed. Before attaching, a foreign `WIRConnectionIdentifierKey` in the listing already shows that the page is taken.
 
 ### 4.2 Data envelope
 
@@ -292,7 +304,7 @@ What issue #59 asks for, and where it comes from:
 ### 5.3 Response bodies
 
 - Ask after `loadingFinished`, with the target that reported the request. If `base64Encoded` is true, decode the body.
-- WebKit forgets stored bodies when the main page navigates, so ask soon. `Network.setClearResourceDataOnNavigate` with `clearResourceDataOnNavigate: false` keeps them, and exists only since iOS 27.0. [webkit W3, W5] Leave it out at first. [proposed]
+- By default WebKit forgets stored bodies when the main page navigates, so ask soon. `Network.setClearResourceDataOnNavigate` with `clearResourceDataOnNavigate: false` keeps them, and exists only since iOS 27.0. [webkit W3, W5] Leave it out at first. [proposed]
 - WebKit's main branch keeps up to 50 MB for one body and 200 MB in total, and drops the oldest first. [webkit W5] The values on a phone: [unknown].
 - Failures come as error text: no such request, body dropped, or body missing. Say "body not available" and go on. [proposed]
 - **The sources disagree.** The command is in every protocol file we compared, from iOS 13.0 to 27.3. The README of another tool says that Safari does not hand out bodies. [reported R12] **Whether it works on iOS 27: [unknown].**
@@ -331,7 +343,7 @@ If no event arrives although the owner loaded a page, say "no network events rec
 | Does attaching reload the page? | WebKit's attach code has no reload. [webkit W4] |
 | Does attaching pause the page? | Not unless a pause is asked for. [webkit W1, W4] |
 | Does attaching change WebKit's state? | Developer features are switched on for that page and stay on. Extra network measurements run while attached. [webkit W4] |
-| Is there a sign on the screen? | WebKit does not tell the app that it is being inspected. A source comment names this as missing. [webkit W1] Whether Safari shows something on its own: [unknown] |
+| Is there a sign on the screen? | The code of the remote connection draws nothing, and a comment there says that apps have no way to read this state yet. [webkit W1] The page object keeps a count of attached inspectors. [webkit W4] Whether Safari uses it or shows a sign: [unknown] |
 | Does recording slow the page? | Bodies are kept in memory and every event is sent out, so some cost is expected. How much: [unknown] |
 | What does detaching do? | Turns network recording off, clears its data, lets held requests go and restores the cache setting. No reload. [webkit W5] |
 | Closing the tab while attached | The session ends. [apple A1] |
@@ -358,13 +370,13 @@ Keep a fixed list of allowed commands in the code, so that nothing else can be s
 
 ## 7. Check on a real iPhone: example.com, 5 minutes
 
-**The owner is present, has agreed to it, and does everything on the phone.** Preparation, not part of the 5 minutes: Web Inspector on, Safari with one normal tab on `https://example.com`, no private tabs, no inspector open on a Mac. Other tabs closed, because the page list shows their titles and addresses. The computer sends only what is listed. Save selectors, key names, value types, sizes and times. **Do not save values,** apart from those of example.com.
+**The owner is present, has agreed to it, and does everything on the phone.** Preparation, not part of the 5 minutes: Web Inspector on, Safari with one normal tab on `https://example.com`, no private tabs, no inspector open on a Mac. Other tabs closed, because the page list shows their titles and addresses. The computer sends only what is listed. **Results from another iPhone do not count:** first see on this one that the service is offered and that the check-in works. Save selectors, key names, value types, sizes and times. **Do not save values,** apart from those of example.com.
 
 | Step | Do | Learn | Stop if |
 | --- | --- | --- | --- |
-| 1 (30 s) | Check in, send `_rpc_reportIdentifier:` in the plain form | whether frames and the plain form are right on this service; order of the answers | no answer in 5 s, or the connection closes. Close, and do not try other forms in the same run |
+| 1 (30 s) | Check in, send `_rpc_reportIdentifier:` in the plain form | whether frames and the plain form are right on this service; order of the answers | no answer in 5 s, or the connection closes. Close. The wrapped form is the first thing to try in the next run |
 | 2 (30 s) | Ask Safari for its listing | keys and types of a page; is a connection identifier present | example.com is not there |
-| 3 (30 s) | Attach. **The owner watches the screen** | time to `Target.targetCreated`; sign, reload or pause on the screen | no target in 10 s. Detach |
+| 3 (30 s) | Attach. **The owner watches the screen** | time to `Target.targetCreated`; sign, reload or pause on the screen | no target in 10 s. Detach. `Target.setPauseOnStart` with false is for the next run |
 | 4 (30 s) | `Console.enable`, `Network.enable`. Wait 10 s | inner replies; that an idle page stays quiet | an error reply |
 | 5 (60 s) | **The owner reloads the page by hand** | request, response, finish; `metrics`; which headers are there, by name; does the target change | no events: note it as section 5.6 and go to step 7 |
 | 6 (30 s) | `Network.getResponseBody` for the page itself, `Page.getCookies` | whether bodies work; form of the cookie answer (example.com should have none) | |
@@ -383,13 +395,15 @@ Write the iOS version down with the results. Later, with separate consent: a req
 
 **Likely**
 
-- Frames, selectors and the order in sections 2 to 4. Several people report them for iOS 26 and 27, but mostly over the cable service. One report about our service, on iOS 26.4.2, got the application and page lists there and stopped at the attach because of the page number. [reported R7]
+- Frames, selectors and the order in sections 2 to 4. Several people report them for iOS 26 and 27, but mostly over the cable service. One report about our service, on iOS 26.4.2, got the application and page lists there and got no target after the attach, until the client was changed in two ways (section 4.1). [reported R7]
 - The keys of the detach message.
 - A dropped connection frees the page.
 
 **Unknown**
 
 - A sign in Safari while attached
+- Plain or wrapped frames on our service, and whether iOS 27 splits long messages
+- Whether the attach needs `Target.setPauseOnStart` with false
 - Response bodies, `Set-Cookie` and request bodies on iOS 27
 - Site isolation on iOS 27
 - Behavior with a locked screen, private tabs, a suspended Safari and a connection that moves between networks
@@ -399,13 +413,13 @@ Write the iOS version down with the results. Later, with separate consent: a req
 
 | Version | Change |
 | --- | --- |
-| 11 | the wrapped form stopped working [reported R4] |
+| 11 | wrapped messages, or only split ones, may have stopped working [inferred from R4] |
 | 13 | commands go through `Target` [reported R12]. Type `WIRTypeWeb` became `WIRTypeWebPage` [webkit W2] |
 | 13.4 | provisional targets and `didCommitProvisionalTarget` [webkit W3] |
 | 16.4 | app web views must allow inspection themselves [apple A2, A3]. Console stack traces became an object [webkit W3] |
 | 17 | `messagesCleared` got `reason` [webkit W3] |
 | 18.4 | cookies got `partitionKey` [webkit W3] |
-| 26 | a page number that is not an integer is no longer accepted [reported R7] |
+| 26 | attaching changed in some way: see the two repairs in section 4.1 [reported R7] |
 | 27.0 | `web-page` became a target type of `Network` and `Page`; `setClearResourceDataOnNavigate` was added [webkit W3] |
 | 27.3 | nothing in section 5 changed [webkit W3] |
 
@@ -422,8 +436,8 @@ WebKit source, main branch at `d0e8a3a41a4b`. The phone's version can differ:
 - W1: `Source/JavaScriptCore/inspector/remote/`: `RemoteInspector.cpp`, `cocoa/RemoteInspectorCocoa.mm`, `cocoa/RemoteConnectionToTargetCocoa.mm`, `cocoa/RemoteInspectorXPCConnection.mm`. This is WebKit's side of the service on the phone. The service itself is not public
 - W2: `RemoteInspectorConstants.h` in the same place
 - W3: `Source/WebInspectorUI/Versions/Inspector-iOS-*.json`, 13.0 to 27.3, and `Source/JavaScriptCore/inspector/protocol/*.json`
-- W4: `Source/WebKit/UIProcess/Inspector/`: `WebPageInspectorController.cpp`, `WebPageDebuggable.cpp`, `PageInspectorTargetProxy.cpp`; `Source/JavaScriptCore/inspector/agents/InspectorTargetAgent.cpp`; `Source/WebCore/inspector/`: `PageInspectorController.cpp`, `InspectorInstrumentation.cpp`
-- W5: `Source/WebCore/inspector/agents/`: `InspectorNetworkAgent.cpp`, `page/PageNetworkAgent.cpp`, `InspectorPageAgent.cpp`; `Source/WebCore/inspector/`: `NetworkResourcesData.cpp`, `NetworkResourcesData.h`, `InspectorResourceUtilities.cpp`; `Source/JavaScriptCore/inspector/agents/InspectorConsoleAgent.cpp`; `UnifiedWebPreferences.yaml`
+- W4: `Source/WebKit/UIProcess/Inspector/`: `WebPageInspectorController.cpp`, `WebPageDebuggable.cpp`, `PageInspectorTargetProxy.cpp`; `Source/WebKit/UIProcess/WebPageProxy.h`; `Source/JavaScriptCore/inspector/agents/InspectorTargetAgent.cpp`; `Source/WebCore/inspector/`: `PageInspectorController.cpp`, `InspectorInstrumentation.cpp`
+- W5: `Source/WebCore/inspector/agents/`: `InspectorNetworkAgent.cpp`, `InspectorNetworkAgent.h`, `page/PageNetworkAgent.cpp`, `InspectorPageAgent.cpp`; `Source/WebCore/inspector/`: `NetworkResourcesData.cpp`, `NetworkResourcesData.h`, `InspectorResourceUtilities.cpp`; `Source/JavaScriptCore/inspector/agents/InspectorConsoleAgent.cpp`; `UnifiedWebPreferences.yaml`
 
 Public descriptions and logs by others. Only text and recorded messages were used:
 
@@ -446,7 +460,7 @@ Library: `idevice` (MIT) at the commit pinned in `Cargo.toml`, `idevice/src/lib.
 
 No source file, test, commit or diff of a similar tool was opened. Some of their content still came into view:
 
-- **Search summaries** described parts of `webinspector.c` from libimobiledevice and from ios-webkit-debug-proxy: the wrapped form, a second key for split messages, and a workaround for large messages. The wrapped form is described above from R1 and R4 alone. The other two are left out.
+- **Search summaries** described parts of `webinspector.c` from libimobiledevice and from ios-webkit-debug-proxy: the wrapped form, a second key for split messages, and a workaround for large messages. The wrapped form is described above from R1 and R4, and the key for split messages from R9. The workaround is left out.
 - **[A design document](https://github.com/shyden-labs/shyden.co.uk/blob/develop/docs/superpowers/specs/2026-10-16-ios-web-inspector-design.md)** from the project in R2 has a line marked as read from the source of two Appium packages. It covers the route, the frames, the wrapped form and an extra message after each one. That line is not used as a source. The extra message is left out.
 - **The R2 measurements** were planned from that document. What the phone answered is their own observation.
 - **`design.md` of ios-webkit-debug-proxy** shows short C examples about listening for devices. Nothing from it is used.
