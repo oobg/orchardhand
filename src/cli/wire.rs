@@ -18,7 +18,7 @@ use super::{
 /// Changes with these messages, so that an updated `ohand` replaces an old
 /// process instead of misunderstanding it. Also when that process learns to do more
 /// by itself.
-pub const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "-9");
+pub const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "-10");
 
 const LONGEST_TEXT: usize = 4 * 1024 * 1024;
 const LONGEST_ATTACHMENT: usize = 64 * 1024 * 1024;
@@ -69,6 +69,8 @@ pub enum FromKeeper {
     Net(Option<Why>),
     OtherVersion,
     OtherIphone,
+    /// Trying again does not help. Says what the person can do.
+    Refused(String),
     Described(Found),
     Stopping,
 }

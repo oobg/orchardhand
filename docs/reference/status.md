@@ -63,6 +63,6 @@ its battery this way is not checked yet.
 | `developer_image` | The developer services of the iPhone did not start. | Keep the iPhone unlocked and try again, and restart it if that does not help. |
 | `preparing` | The developer services are being started, as after every restart. | Keep the iPhone unlocked and ask again in a minute. |
 | `connecting` | The connection is being made. | Ask again in a few seconds. |
-| `in_use` | Another ohand has the iPhone, for example `ohand serve`. | Wait until it is done, or stop it. |
+| `in_use` | Another request is running, or another ohand has the iPhone. | Wait until it is done, or stop it. |
 | `no_cable` | No iPhone was saved, and there is not exactly one on the cable. | Connect one iPhone by cable, or save one with `ohand use`. |
 | `unknown` | Nobody can tell why. The message says which step failed. | Do what the message says, or run `ohand stop` and then `ohand status --verbose` to see the last step. |

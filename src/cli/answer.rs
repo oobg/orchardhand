@@ -477,6 +477,12 @@ pub struct Answer {
 }
 
 impl Answer {
+    /// Takes out what travels beside the rest: the picture or the text.
+    pub(crate) fn attachment(&mut self) -> Vec<u8> {
+        let text = self.text.take().map(String::into_bytes);
+        self.png.take().or(text).unwrap_or_default()
+    }
+
     pub fn new(outcome: Ending, reason: Option<Why>) -> Self {
         Self {
             outcome,

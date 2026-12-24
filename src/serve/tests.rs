@@ -33,6 +33,7 @@ use crate::{
 };
 
 mod batch;
+mod commands;
 mod speed;
 
 const NAME: &str = "orchard.example.ts.net";
@@ -69,13 +70,22 @@ async fn start(phone: Fake) -> Server {
 }
 
 async fn start_with(phone: Fake, allow: fn(IpAddr, IpAddr) -> bool) -> Server {
+    let store = temporary();
+    let desk = desk_for(&phone, store.clone());
+    start_at(phone, allow, store, desk).await
+}
+
+async fn start_at(
+    phone: Fake,
+    allow: fn(IpAddr, IpAddr) -> bool,
+    store: Store,
+    desk: Desk,
+) -> Server {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let sites = sites(address, &[NAME.into()], false).unwrap();
     let site = sites[0].clone();
-    let store = temporary();
     let (id, tokens) = connect(&store, Rights::ALL, &site.resource());
-    let desk = desk_for(&phone, store.clone());
     let stop = CancellationToken::new();
     let feed = Feed::new(store.dir(), stop.clone()).that_knows_all();
     let app = app(sites, desk, store.clone(), feed.clone(), store.dir().into());
@@ -1822,7 +1832,10 @@ async fn an_agent_taps_something_by_its_name_without_a_picture() {
         json!({ "name": "7", "type": "button", "screen": screen, "show": false }),
         json!({ "name": "7", "number": 2, "screen": screen, "show": false }),
     ] {
-        assert_eq!(server.outcome("iphone_tap", tap).await.0, "sent");
+        let tapped = result(server.call("iphone_tap", tap)).await;
+        assert_eq!(tapped["structuredContent"]["outcome"], "sent");
+        // Nobody asked for a picture.
+        assert!(!tapped.to_string().contains("picture"), "{tapped}");
     }
     let actions = server.phone.actions();
     let downs: Vec<_> = actions.iter().filter(|a| a.starts_with("down")).collect();

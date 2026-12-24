@@ -1,0 +1,380 @@
+//! The commands of the person at this computer, in the same queue as the agents.
+//!
+//! They keep the rules and the answers that they have without the server, so a
+//! [`Session`](crate::cli::session::Session) carries them out. Unlike an agent, a
+//! command that leaves stops its input.
+
+use super::*;
+use crate::cli::{
+    answer::{Answer as Told, Ending, Move as Step, Request, Why},
+    keeper::interrupted,
+    reason::Code,
+    rules::Rules,
+    session::until_connected,
+};
+
+/// No connection of an agent has this ID.
+const ID: &str = "-";
+const NAME: &str = "commands";
+/// Turning the screen off has places of its own.
+const LOCKING: &str = "-lock";
+/// Telling a command that it has its turn takes no time, unless it is suspended.
+const HEARING: Duration = Duration::from_secs(1);
+
+pub(in crate::serve) fn caller() -> Caller {
+    Caller {
+        connection: ID.into(),
+        app: NAME.into(),
+    }
+}
+
+/// What a command hears before its answer.
+pub(in crate::serve) enum News {
+    /// For the person at the terminal.
+    Say(String),
+    /// From here on it may have an effect. Nothing begins before this is confirmed,
+    /// because a command that has not heard it asks again when the server is killed.
+    Starts(oneshot::Sender<()>),
+}
+
+/// A command as it comes in.
+pub(in crate::serve) struct Coming {
+    pub request: Request,
+    /// They know how often the owner had taken control when it came.
+    pub rules: Rules,
+    pub asked: u64,
+    pub news: mpsc::UnboundedSender<News>,
+    /// Cancelled when the command has ended.
+    pub left: CancellationToken,
+}
+
+pub(super) enum Reply {
+    Done(Box<Told>),
+    /// Waiting for the iPhone must not hold up anyone else, so that happens outside
+    /// the queue.
+    NotConnected(Control),
+}
+
+pub(super) struct Ask {
+    coming: Arc<Coming>,
+    input: Option<u64>,
+    reply: oneshot::Sender<Reply>,
+}
+
+/// The kind of a request, as it is sent to another process.
+fn name(request: &Request) -> String {
+    let kind = match request {
+        // Not the text only to learn that it is one.
+        Request::Type { .. } => return "type".into(),
+        Request::Batch { .. } => return "batch".into(),
+        request => serde_json::to_value(request),
+    };
+    let kind = kind.ok().and_then(|r| Some(r["do"].as_str()?.to_owned()));
+    kind.unwrap_or_else(|| "command".into())
+}
+
+fn result_of(answer: &Told) -> String {
+    let word = match answer.outcome {
+        Ending::Ok => "ok",
+        Ending::Failed => "failed",
+        Ending::Sent => "sent",
+        Ending::NotSent => "not sent",
+        Ending::Unknown => "unknown",
+        Ending::Partial => "sent in part",
+    };
+    match &answer.reason {
+        Some(why) if why.code == Code::TakenOver.as_str() => format!("{word} (taken over)"),
+        _ => word.into(),
+    }
+}
+
+/// How long these steps take at least: the waits and the keys.
+fn at_least(steps: &[Step], limits: &Limits) -> Duration {
+    // A syllable in Korean is two keys or more.
+    let keys = |c: char| 1 + u32::from(('가'..='힣').contains(&c));
+    let each = steps.iter().map(|step| match step {
+        Step::Wait { seconds } => Duration::try_from_secs_f64(*seconds).unwrap_or_default(),
+        Step::Type { text, .. } => {
+            // The keys never go out faster than the iPhone writes them.
+            limits.key_lag * text.chars().map(keys).sum::<u32>()
+        }
+        _ => Duration::ZERO,
+    });
+    each.sum()
+}
+
+const YOUR_LOCK: &str = "another command turned the screen off";
+
+fn stopping() -> Why {
+    Why::new(Code::Stopped, "the server is stopping")
+}
+
+fn left() -> Why {
+    Why::new(Code::Stopped, "you stopped it")
+}
+
+impl Ask {
+    fn only_locks(&self) -> bool {
+        self.coming.request.only_locks()
+    }
+
+    /// Turning the screen off is always allowed.
+    fn permit(&self) -> Result<(), Why> {
+        if self.only_locks() {
+            return Ok(());
+        }
+        self.coming.rules.permit().map(|_| ())
+    }
+
+    pub(super) fn is_taken_over(&self, access: &dyn Access) -> bool {
+        !self.only_locks() && is_taken_over(access, self.coming.asked)
+    }
+
+    pub(super) fn finish(self, live: &Live, access: &dyn Access, answer: Told, held: bool) {
+        let mut result = result_of(&answer);
+        if held {
+            result.push_str(" (may still be pressed)");
+        }
+        access.record(&caller(), &name(&self.coming.request), &result);
+        live.command_ended(self.input, &answer);
+        let _ = self.reply.send(Reply::Done(Box::new(answer)));
+    }
+
+    pub(super) fn refuse(self, live: &Live, access: &dyn Access, why: Why) {
+        let answer = Told::refused(&self.coming.request, why);
+        self.finish(live, access, answer, false);
+    }
+
+    pub(super) fn refuse_taken(self, live: &Live, access: &dyn Access) {
+        let why = self.permit().err();
+        let why = why.unwrap_or_else(|| Why::new(Code::TakenOver, TAKEN));
+        self.refuse(live, access, why);
+    }
+
+    pub(super) fn refuse_stopping(self, live: &Live, access: &dyn Access) {
+        self.refuse(live, access, stopping());
+    }
+}
+
+impl Desk {
+    /// Carries out a command. This has to run to its end: `left` is how it is
+    /// stopped. `was_up`: a command has reached the iPhone before.
+    pub(in crate::serve) async fn command(&self, coming: Coming, was_up: &AtomicBool) -> Told {
+        let coming = Arc::new(coming);
+        let request = &coming.request;
+        let input = self.live.command_queued(request, NAME);
+        let refused = |why: Why| {
+            let answer = Told::refused(request, why);
+            self.access
+                .record(&caller(), &name(request), &result_of(&answer));
+            self.live.command_ended(input, &answer);
+            answer
+        };
+        if let Request::Batch { steps, .. } = request {
+            let (least, most) = (at_least(steps, &self.limits), self.limits.batch);
+            if least > most {
+                return refused(Why::new(
+                    Code::Invalid,
+                    format!(
+                        "these steps take at least {} seconds, and while `ohand serve` runs, at \
+                         most {} are allowed. Split them, or stop the server first",
+                        least.as_secs_f64().ceil(),
+                        most.as_secs()
+                    ),
+                ));
+            }
+        }
+        let only_locks = request.only_locks();
+        let Some(_place) = self.places.take(if only_locks { LOCKING } else { ID }) else {
+            let why = format!("{QUEUE_OF_ONE} commands wait or run already");
+            return refused(Why::new(Code::Busy, why));
+        };
+        loop {
+            let (reply, answer) = oneshot::channel();
+            let ask = Ask {
+                coming: coming.clone(),
+                input,
+                reply,
+            };
+            let sent = match only_locks {
+                true => self.halting.send(&self.locks, Turn::Command(ask)),
+                false => self.jobs.try_send(Turn::Command(ask)).map_err(without_turn),
+            };
+            match sent {
+                Ok(()) => {}
+                Err(mpsc::error::TrySendError::Full(())) => {
+                    let why = "too many requests are waiting for the iPhone";
+                    return refused(Why::new(Code::Busy, why));
+                }
+                Err(mpsc::error::TrySendError::Closed(())) => return refused(stopping()),
+            }
+            let control = match answer.await {
+                Ok(Reply::Done(answer)) => return *answer,
+                Ok(Reply::NotConnected(control)) => control,
+                Err(_) => {
+                    let why = "the server stopped while working on this";
+                    let answer = interrupted(request, Why::new(Code::Stopped, why));
+                    self.live.command_ended(input, &answer);
+                    return answer;
+                }
+            };
+            let say = |message: &str| {
+                let _ = coming.news.send(News::Say(message.to_owned()));
+            };
+            let rules = (!only_locks).then_some(&coming.rules);
+            let connected = until_connected(&control, was_up.load(Ordering::Relaxed), rules, &say);
+            let connected = tokio::select! {
+                connected = connected => connected,
+                () = coming.left.cancelled() => Err(left()),
+                () = self.closing.cancelled() => Err(stopping()),
+            };
+            if let Err(why) = connected {
+                return refused(why);
+            }
+            was_up.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+/// Why a command did not run to its end by itself.
+enum Cut {
+    /// Or the owner's rules cannot be read.
+    NotAllowed(Why),
+    Closing,
+    Left,
+    TooLong,
+}
+
+impl<C: Connect, F: FnOnce() -> C> Worker<F> {
+    pub(super) async fn command(&mut self, ask: Ask, close: &CancellationToken) {
+        let access = self.access.clone();
+        let coming = ask.coming.clone();
+        let request = &coming.request;
+        let early = if coming.left.is_cancelled() {
+            Err(left())
+        } else {
+            ask.permit()
+        };
+        if let Err(why) = early {
+            return ask.refuse(&self.live, &*access, why);
+        }
+        let control = self.control();
+        if !is_connected(&control) {
+            let _ = ask.reply.send(Reply::NotConnected(control));
+            return;
+        }
+        let Some(session) = self.session.as_mut() else {
+            let why = Why::new(Code::Refused, "this server takes no commands");
+            return ask.refuse(&self.live, &*access, why);
+        };
+        let (sure, heard) = oneshot::channel();
+        let _ = coming.news.send(News::Starts(sure));
+        if !matches!(timeout(HEARING, heard).await, Ok(Ok(()))) {
+            return ask.refuse(&self.live, &*access, left());
+        }
+        session.stop_with(self.halting.begin(&self.locks));
+        self.live.work(Some(Working {
+            agent: NAME.into(),
+            is_command: true,
+            input: ask.input,
+        }));
+        let is_marked = request.is_input() && access.input_begins();
+        let not_allowed = async {
+            loop {
+                self.live.connected(Some(is_connected(&control)));
+                if let Err(why) = ask.permit() {
+                    break why;
+                }
+                sleep(WATCH).await;
+            }
+        };
+        let say = |message: &str| {
+            let _ = coming.news.send(News::Say(message.to_owned()));
+        };
+        let mut work = Box::pin(session.handle_asked(request, coming.asked, &say));
+        let ended = tokio::select! {
+            biased;
+            why = not_allowed => Err(Cut::NotAllowed(why)),
+            () = close.cancelled() => Err(Cut::Closing),
+            () = coming.left.cancelled() => Err(Cut::Left),
+            () = sleep(LONGEST) => Err(Cut::TooLong),
+            answer = &mut work => Ok(answer),
+        };
+        let mut released = None;
+        let mut answer = match ended {
+            Ok(mut answer) => {
+                let halted = |why: &Why| why.code == Code::Stopped.as_str();
+                if self.halting.is_for_lock() && answer.reason.as_ref().is_some_and(halted) {
+                    answer.reason = Some(Why::new(Code::Stopped, YOUR_LOCK));
+                }
+                if is_marked && !matches!(answer.outcome, Ending::Sent | Ending::NotSent) {
+                    released = Some(stop(&control).await);
+                }
+                answer
+            }
+            Err(cut) => {
+                // Before letting go, which can take a while.
+                let taken = access.takes().is_ok_and(|(_, taken)| taken);
+                self.live.control(taken);
+                drop_waiting(&*access, &self.live, &mut self.queue, &mut self.waiting);
+                // A read that is under way ends sooner than the connection could.
+                let is_read = matches!(cut, Cut::Closing) && !request.is_input();
+                let let_go = async {
+                    if is_read {
+                        true
+                    } else if is_taken_over(&*access, coming.asked) && !request.only_locks() {
+                        self.handed_over = true;
+                        hand_over(&control).await
+                    } else {
+                        stop(&control).await
+                    }
+                };
+                // Its own report says best whether anything went out.
+                let (let_go, answer) = tokio::join!(let_go, timeout(LET_GO, &mut work));
+                released = Some(let_go);
+                let why = match cut {
+                    Cut::NotAllowed(why) => why,
+                    Cut::Closing => stopping(),
+                    Cut::Left => left(),
+                    Cut::TooLong => Why::new(Code::Timeout, "the iPhone did not answer in time"),
+                };
+                match answer {
+                    Ok(mut answer) => {
+                        let stopped = |r: &Why| r.code == Code::Stopped.as_str();
+                        if answer.reason.as_ref().is_some_and(stopped) {
+                            answer.reason = Some(why);
+                        }
+                        answer
+                    }
+                    Err(_) => interrupted(request, why),
+                }
+            }
+        };
+        drop(work);
+        let held = released == Some(false);
+        // Otherwise the next take or the end of the server tells.
+        let is_known = matches!(answer.outcome, Ending::Sent | Ending::NotSent);
+        if is_marked && released.unwrap_or(is_known) {
+            access.input_ended();
+        }
+        if held {
+            eprintln!("warning: {HELD}. Check its screen");
+            let why = answer.reason.get_or_insert_with(stopping);
+            why.message = format!("{}. {HELD}", why.message);
+        }
+        // The control module broke down.
+        self.dead = answer.reason == Some(Why::from(&Reason::Stopped));
+        // The agents have not seen the picture that is the newest one now.
+        self.latest = None;
+        if request.is_input() && answer.outcome != Ending::NotSent {
+            self.captures.clear();
+            self.switcher.under = None;
+        }
+        if !self.handed_over && access.takes().is_ok_and(|(_, taken)| taken) {
+            // The connection began after the take, so it was not handed over yet.
+            self.stopped_for = None;
+        }
+        self.live.work(None);
+        ask.finish(&self.live, &*access, answer, held);
+    }
+}
