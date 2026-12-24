@@ -4086,7 +4086,8 @@ async fn the_screen_is_read_as_text_without_any_input() {
         ..Read::default()
     };
     let quick = control.read_tree(quick).await.unwrap();
-    assert_eq!(quick.missing, ["identifier"]);
+    assert!(quick.complete);
+    assert_eq!(quick.not_requested, ["identifier"]);
     assert_ne!(quick.screen_id, tree.screen_id);
     assert_eq!(at(&phone).events, []);
     assert_eq!(at(&phone).times_armed, 0);

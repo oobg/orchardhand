@@ -97,7 +97,7 @@ pub struct RawTree {
     pub elements: Vec<RawElement>,
     /// Something in the list could not be decoded.
     pub has_gaps: bool,
-    /// The identifiers came too. An element may still have none.
+    /// The later data, which has the identifiers, came too. An app may set none.
     pub has_ids: bool,
     /// The phone confirmed that it stopped reading its screen.
     pub has_ended: bool,
@@ -128,6 +128,8 @@ pub struct Tree {
     pub took_ms: u64,
     pub complete: bool,
     pub missing: Vec<&'static str>,
+    /// What [`Read::quick`] leaves out. It does not make the tree incomplete.
+    pub not_requested: Vec<&'static str>,
     pub warnings: Vec<&'static str>,
     pub app: App,
     pub screen: Size,
@@ -259,9 +261,12 @@ fn next_screen() -> String {
 
 impl Tree {
     /// `front` is what was in front both before and after the reading.
-    pub(super) fn new(raw: RawTree, front: Option<&Front>) -> Self {
+    pub(super) fn new(raw: RawTree, quick: bool, front: Option<&Front>) -> Self {
         let mut missing = Vec::new();
-        if !raw.has_ids {
+        let mut not_requested = Vec::new();
+        if quick {
+            not_requested.push("identifier");
+        } else if !raw.has_ids {
             missing.push("identifier");
         }
         if raw.has_gaps || raw.elements.is_empty() || raw.elements.len() > MOST_ELEMENTS {
@@ -277,6 +282,7 @@ impl Tree {
             took_ms: raw.took.as_millis().try_into().unwrap_or(u64::MAX),
             complete: missing.is_empty(),
             missing,
+            not_requested,
             warnings: if raw.has_ended {
                 Vec::new()
             } else {
@@ -327,10 +333,11 @@ impl Tree {
             Some(Orientation::Landscape) => "landscape",
             None => "orientation=?",
         };
-        let state = if self.complete {
-            "complete".into()
+        // Many apps set no identifiers, and that is nothing to act on.
+        let state = if self.missing.contains(&"elements") {
+            "INCOMPLETE missing=elements"
         } else {
-            format!("INCOMPLETE missing={}", self.missing.join(","))
+            "complete"
         };
         let count = self.elements.len();
         let id = &self.screen_id;
@@ -342,7 +349,18 @@ impl Element {
     fn new(number: usize, raw: RawElement, size: Option<(f64, f64)>) -> Self {
         let traits = raw.traits.unwrap_or_default();
         let kind = Kind::of(traits);
-        let (value, value_status) = shown(kind, raw.value);
+        let is_named_secret = [&raw.name, &raw.identifier]
+            .into_iter()
+            .flatten()
+            .any(|text| names_a_secret(text));
+        let is_private = match kind {
+            Kind::Unknown | Kind::PasswordField => true,
+            // In an app, no password field was seen yet that says it is one.
+            Kind::TextField => traits & WEB == 0 || is_named_secret,
+            Kind::SearchField => is_named_secret,
+            _ => false,
+        };
+        let (value, value_status) = shown(kind, is_private, raw.value);
         Self {
             id: format!("e{number}"),
             kind,
@@ -432,6 +450,7 @@ fn quoted(text: &str) -> String {
 
 const DISABLED: u64 = 1 << 8;
 const FOCUSED: u64 = 1 << 21;
+const WEB: u64 = 1 << 17;
 
 impl Kind {
     fn is_field(self) -> bool {
@@ -461,13 +480,41 @@ impl Kind {
     }
 }
 
+/// Whether a field with this name or identifier takes a password or a code.
+fn names_a_secret(text: &str) -> bool {
+    let text = text.to_lowercase();
+    let is_word = |word: &str| {
+        text.split(|c: char| !c.is_alphanumeric())
+            .any(|w| w == word)
+    };
+    [
+        "암호",
+        "비밀번호",
+        "비번",
+        "인증번호",
+        "인증 번호",
+        "보안 코드",
+        "password",
+        "passcode",
+        "passphrase",
+        "passwd",
+        "secure",
+        "secret",
+        "security code",
+        "verification code",
+    ]
+    .iter()
+    .any(|part| text.contains(part))
+        || ["pin", "cvc", "cvv", "otp"].into_iter().any(is_word)
+}
+
 /// The only place that decides whether a value may be passed on.
-fn shown(kind: Kind, value: Option<String>) -> (Option<String>, ValueStatus) {
+fn shown(kind: Kind, is_private: bool, value: Option<String>) -> (Option<String>, ValueStatus) {
     let Some(value) = value else {
         return (None, ValueStatus::Absent);
     };
     let is_dots = |text: &str| !text.is_empty() && text.chars().all(|c| "•●*".contains(c));
-    if matches!(kind, Kind::Unknown | Kind::PasswordField) || is_dots(value.trim()) {
+    if is_private || is_dots(value.trim()) {
         return (None, ValueStatus::Withheld);
     }
     let status = if kind == Kind::SearchField {
@@ -534,13 +581,14 @@ mod tests {
     }
 
     fn tree(elements: Vec<RawElement>) -> Tree {
-        Tree::new(raw(elements), None)
+        Tree::new(raw(elements), false, None)
     }
 
     /// The part of the document's first example that has to come out the same.
     #[test]
     fn the_settings_example_of_the_format_comes_out_as_written() {
-        let document = include_str!("../../docs/spec/screen-tree-format.md");
+        // Git may have written the file with the line ends of Windows.
+        let document = include_str!("../../docs/spec/screen-tree-format.md").replace('\r', "");
         let settings = document.split("### Settings").nth(1).unwrap();
         let example = settings.split("```json").nth(1).unwrap();
         let example = example.split("```").next().unwrap();
@@ -584,7 +632,13 @@ mod tests {
         assert_eq!(floats(&ours["elements"]), floats(&example["elements"]));
         assert_eq!(floats(&ours["screen"]), floats(&example["screen"]));
         for key in [
-            "format", "version", "complete", "missing", "warnings", "app",
+            "format",
+            "version",
+            "complete",
+            "missing",
+            "not_requested",
+            "warnings",
+            "app",
         ] {
             assert_eq!(ours[key], example[key], "{key}");
         }
@@ -619,7 +673,7 @@ mod tests {
             let mut raw = raw(vec![element(bits, Some("a"), Some(value))]);
             assert!(!format!("{raw:?}").contains(value));
             raw.has_ended = false;
-            let tree = Tree::new(raw, None);
+            let tree = Tree::new(raw, false, None);
             let e = &tree.elements[0];
             assert_eq!((&e.value, e.value_status), (&None, ValueStatus::Withheld));
             for text in [tree.json(), tree.short(), format!("{tree:?}")] {
@@ -639,7 +693,7 @@ mod tests {
         raw.app_name = None;
         raw.has_ids = false;
         raw.has_ended = false;
-        let tree = Tree::new(raw, Some(&Front::Home));
+        let tree = Tree::new(raw, false, Some(&Front::Home));
         assert_eq!(tree.missing, ["identifier"]);
         assert!(!tree.complete);
         let [switch, button, nothing] = &tree.elements[..] else {
@@ -659,7 +713,7 @@ mod tests {
         assert!(screen.starts_with("screen "));
         assert_eq!(
             rest,
-            "app=? | size=? | orientation=? | INCOMPLETE missing=identifier | 3 elements\n\
+            "app=? | size=? | orientation=? | complete | 3 elements\n\
              warning: cleanup_unconfirmed\n\
              [e1] switch \"\" on @none\n\
              [e2] button \"\" disabled @none\n\
@@ -697,6 +751,36 @@ mod tests {
     }
 
     #[test]
+    fn the_value_of_a_field_is_only_shown_when_it_is_no_password() {
+        let field = |bits: &[u32], name, id: Option<&str>| {
+            let mut e = element(bits, Some(name), Some("typed"));
+            e.identifier = id.map(Into::into);
+            tree(vec![e]).elements[0].value_status
+        };
+        let web = [17, 18, 33];
+        assert_eq!(field(&web, "메모", None), ValueStatus::Read);
+        assert_eq!(field(&web, "Shipping address", None), ValueStatus::Read);
+        for name in ["암호", "새 비밀번호", "Current Password", "PIN", "CVC 번호"] {
+            assert_eq!(field(&web, name, None), ValueStatus::Withheld, "{name}");
+            assert_eq!(field(&[10], name, None), ValueStatus::Withheld, "{name}");
+        }
+        assert_eq!(field(&web, "", Some("login-pin")), ValueStatus::Withheld);
+        assert_eq!(field(&web, "", Some("userPassword")), ValueStatus::Withheld);
+        // Not on a web page.
+        assert_eq!(field(&[18, 33], "메모", None), ValueStatus::Withheld);
+        assert_eq!(field(&[10, 33], "", None), ValueStatus::MaybePlaceholder);
+    }
+
+    #[test]
+    fn what_was_not_asked_for_is_not_missing() {
+        let mut raw = raw(vec![element(&[0], Some("a"), None)]);
+        raw.has_ids = false;
+        let tree = Tree::new(raw, true, None);
+        assert!(tree.complete && tree.missing.is_empty());
+        assert_eq!(tree.not_requested, ["identifier"]);
+    }
+
+    #[test]
     fn an_empty_or_too_long_list_is_not_complete() {
         assert_eq!(tree(vec![]).missing, ["elements"]);
         let many = tree(vec![element(&[0], None, None); MOST_ELEMENTS + 1]);
@@ -704,7 +788,10 @@ mod tests {
         assert_eq!(many.elements.len(), MOST_ELEMENTS);
         let mut raw = raw(vec![element(&[0], None, None)]);
         raw.has_gaps = true;
-        assert_eq!(Tree::new(raw, None).missing, ["elements"]);
+        raw.has_ids = false;
+        let gaps = Tree::new(raw, false, None);
+        assert_eq!(gaps.missing, ["identifier", "elements"]);
+        assert!(gaps.short().contains("| INCOMPLETE missing=elements |"));
     }
 
     #[test]

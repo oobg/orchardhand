@@ -371,6 +371,122 @@ async fn a_process_that_ends_too_early_leaves_the_app_switcher_open() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_screen_that_kept_moving_after_the_app_switcher_is_shown_once_it_is_still() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let mut session = start(&phone, &folder);
+    let recents = Request::Go {
+        to: Go::Recents,
+        show: false,
+    };
+    ask(&mut session, recents).await;
+    phone.at().front = Front::App(APP.into());
+    phone.at().plays = true;
+    let answer = ask(&mut session, open(APP)).await;
+    assert_eq!((answer.outcome, answer.png), (Ending::Sent, None));
+    for _ in 0..2 {
+        let screen = ask(&mut session, Request::Screen).await;
+        assert_eq!(screen.reason.unwrap().code, "app_switcher");
+    }
+    assert_eq!(phone.at().captures, 0);
+    phone.at().stops_moving();
+    let screen = ask(&mut session, Request::Screen).await;
+    assert!(screen.png.is_some(), "{:?}", screen.reason);
+    assert_eq!(ask(&mut session, tap()).await.outcome, Ending::Sent);
+}
+
+/// The owner can protect an app right after someone left the app switcher.
+#[tokio::test(start_paused = true)]
+async fn the_app_switcher_is_not_forgotten_while_no_app_is_protected() {
+    let recents = || Request::Go {
+        to: Go::Recents,
+        show: false,
+    };
+    for covers in [Some(1500), None] {
+        let (phone, folder) = (Fake::new(), Folder::new());
+        folder.protect(false, &[]);
+        let mut session = start(&phone, &folder);
+        ask(&mut session, recents()).await;
+        phone.at().front = Front::App(APP.into());
+        phone.at().covers_after = covers.map(Duration::from_millis);
+        phone.at().covered = None;
+        let began = tokio::time::Instant::now();
+        let request = Request::Open {
+            app: APP.into(),
+            show: false,
+        };
+        assert_eq!(ask(&mut session, request).await.outcome, Ending::Sent);
+        assert!(began.elapsed() < Duration::from_secs(1), "nobody waits");
+        folder.rules(false);
+        // Another process only knows that it was open.
+        let screen = ask(&mut start(&phone, &folder), Request::Screen).await;
+        assert_eq!(screen.reason.unwrap().code, "app_switcher");
+        let screen = ask(&mut session, Request::Screen).await;
+        assert_eq!(screen.png.is_some(), covers.is_some());
+        let covered = phone.at().covered;
+        let captured = phone.at().captured;
+        if covers.is_some() {
+            assert!(captured > covered && covered.is_some());
+            assert!(captured.unwrap() - began >= Duration::from_secs(2));
+            let screen = ask(&mut start(&phone, &folder), Request::Screen).await;
+            assert!(screen.png.is_some());
+        } else {
+            assert_eq!(captured, None);
+        }
+        // Opening the app switcher again starts over.
+        ask(&mut session, recents()).await;
+        phone.at().front = Front::App(APP.into());
+        let screen = ask(&mut session, Request::Screen).await;
+        assert_eq!(screen.reason.unwrap().code, "app_switcher");
+    }
+}
+
+/// A clock that moves much later is no sign.
+#[tokio::test(start_paused = true)]
+async fn only_a_change_soon_after_leaving_the_app_switcher_counts() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    folder.protect(false, &[]);
+    let mut session = start(&phone, &folder);
+    let recents = Request::Go {
+        to: Go::Recents,
+        show: false,
+    };
+    ask(&mut session, recents).await;
+    phone.at().front = Front::App(APP.into());
+    phone.at().covers_after = None;
+    ask(&mut session, open(APP)).await;
+    sleep(Duration::from_secs(40)).await;
+    phone.at().stops_moving();
+    folder.rules(false);
+    let screen = ask(&mut session, Request::Screen).await;
+    assert_eq!(screen.reason.unwrap().code, "app_switcher");
+    assert_eq!(phone.at().captures, 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_banner_does_not_show_that_the_app_switcher_is_gone() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let mut session = start(&phone, &folder);
+    let recents = Request::Go {
+        to: Go::Recents,
+        show: false,
+    };
+    ask(&mut session, recents).await;
+    {
+        let mut phone = phone.at();
+        phone.front = Front::App(APP.into());
+        phone.banner_after = Some(Duration::from_millis(500));
+        phone.covers_after = Some(Duration::from_millis(2450));
+        phone.covered = None;
+    }
+    ask(&mut session, open(APP)).await;
+    let screen = ask(&mut session, Request::Screen).await;
+    assert!(screen.png.is_some(), "{:?}", screen.reason);
+    let covered = phone.at().covered;
+    let captured = phone.at().captured;
+    assert!(captured > covered && covered.is_some());
+}
+
+#[tokio::test(start_paused = true)]
 async fn without_a_sign_that_the_app_switcher_is_gone_it_counts_as_open() {
     let open = |app: &str| Request::Open {
         app: app.into(),
@@ -1055,5 +1171,23 @@ fn status_and_lock_do_not_connect_beside_another_ohand() {
         );
         let error = String::from_utf8(out.stderr).unwrap();
         assert!(error.contains("another ohand"), "{error}");
+    }
+}
+
+#[test]
+fn no_alias_hides_a_command() {
+    let folder = Folder::new();
+    let help = String::from_utf8(run(&folder, &["--help"]).stdout).unwrap();
+    let commands = help.split_once("Commands:").unwrap().1;
+    let names = commands
+        .lines()
+        .take_while(|line| !line.starts_with("Options:"))
+        .filter(|line| line.starts_with("  ") && !line.starts_with("   "))
+        .filter_map(|line| line.split_whitespace().next());
+    let names: Vec<_> = names.chain(["pause", "resume"]).collect();
+    assert!(names.contains(&"take") && names.contains(&"lock"), "{help}");
+    for name in names {
+        let out = run(&folder, &["alias", "add", name, "--command", "home"]);
+        assert!(!out.status.success(), "{name}");
     }
 }

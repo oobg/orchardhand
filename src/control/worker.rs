@@ -820,7 +820,11 @@ impl<C: Connect> Worker<C> {
         if !is_open && after != before {
             return Err(Unread::Refused(Reason::ScreenMoved));
         }
-        Ok(Tree::new(raw, (after == before).then_some(&after)))
+        Ok(Tree::new(
+            raw,
+            how.quick,
+            (after == before).then_some(&after),
+        ))
     }
 
     /// With apps to keep out of, only what is certainly none of them is read.

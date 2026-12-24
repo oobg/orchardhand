@@ -22,8 +22,9 @@ Every key is always there. If a value is not known, the key is not left out but 
 | `screen_id` | string | Screen number (section 3) |
 | `captured_at` | string | When the screen data used here arrived. UTC, RFC 3339 |
 | `took_ms` | integer | Milliseconds from asking for the screen until this data arrived. May be missing in trees made before it was added. |
-| `complete` | true/false | Whether all data arrived (section 5) |
-| `missing` | list of strings | What did not arrive. Empty when complete |
+| `complete` | true/false | Whether everything that was asked for arrived (section 5) |
+| `missing` | list of strings | What was asked for and did not arrive. Empty when complete |
+| `not_requested` | list of strings | What a quick reading leaves out: `identifier`. Empty for any other reading. May be missing in trees made before it was added. |
 | `warnings` | list of strings | Problems the user has to know about (section 5) |
 | `app.name` | string or `null` | Name of the app, in the language of the device. |
 | `app.bundle_id` | string or `null` | We have not confirmed a way to get it from this service. Set only when it was confirmed through another service. |
@@ -48,7 +49,7 @@ A reader ignores keys it does not know. Adding keys or new kinds of `type` keeps
 | `frame` | object or `null` | Attribute 21. `x`, `y`, `width`, `height` |
 | `tap` | object or `null` | Where to press. `x`, `y` and its basis `source` |
 | `parent` | string or `null` | The `ref` of the parent. Only confirmed relations. |
-| `identifier` | string or `null` | Attribute 25. A name set by the app |
+| `identifier` | string or `null` | Attribute 25. A name set by the app. Many apps set none. |
 | `raw.bits` | list of integers | Positions of the bits that are set in attribute 77, smallest first |
 
 - **`on` and `enabled` were compared with the picture on an iPhone 13 Pro Max with iOS 27.2.1**: one switch that was on and one that was off in Settings, a checked checkbox on a web page, and a disabled and an enabled button in Safari and on a web page.
@@ -100,7 +101,7 @@ An element number is taken together with its `screen_id`. When only the number i
 - No input was sent since. An input with an unknown result counts as sent.
 - The app in front is the same and the iPhone is not locked.
 
-If any does not hold, read the screen again and look for an element with the same `type`, `name`, `identifier` and `frame`. If either reading is incomplete, leave `identifier` out of the comparison. **Only if there is exactly one**, press the newly read `tap`. If there is none or more than one, nothing is sent. The reason is `element_changed`.
+If any does not hold, read the screen again and look for an element with the same `type`, `name`, `identifier` and `frame`. If `identifier` is in `missing` or `not_requested` of either reading, leave it out of the comparison. **Only if there is exactly one**, press the newly read `tap`. If there is none or more than one, nothing is sent. The reason is `element_changed`.
 
 The 3 seconds are a starting value, to be set by measuring on a real iPhone. The app may change the screen by itself even within 3 seconds, and then something else may be pressed.
 
@@ -155,6 +156,8 @@ A confirmed orientation is fetched once per connection and reused. It is dropped
 **A password field was recognized only on a web page so far.** So the rules stay on the safe side.
 
 - If `type` is `unknown` or `password_field` and a value came, it is `withheld`.
+- The value of a `text_field` is given only on a web page, which is trait bit 17. In an app it is `withheld`.
+- The value of a `text_field` or `search_field` is `withheld` when its `name` or `identifier` looks like one for a password or a code, like `암호`, `password` or `PIN`.
 - Whatever the kind, a value made only of `•`, `●` or `*` is `withheld`.
 - A hidden value is not written to logs, error messages or `warnings` either. Its length is not given.
 
@@ -164,8 +167,9 @@ A confirmed orientation is fetched once per connection and reused. It is dropped
 
 | Situation | `complete` | `missing` | What to do |
 | --- | --- | --- | --- |
-| Everything arrived, including the data with identifiers | `true` | `[]` | Nothing |
-| Only the first data arrived | `false` | `["identifier"]` | Pass it on like this. The identifiers are waited for until 3 seconds after asking. The caller decides whether to read again. |
+| Everything arrived, including the later data with identifiers | `true` | `[]` | Nothing. The app may have set no identifiers. |
+| A quick reading, which does not ask for identifiers | `true` | `[]` | Nothing. `not_requested` is `["identifier"]`. |
+| Identifiers were asked for and only the first data arrived | `false` | `["identifier"]` | Pass it on like this. The identifiers are waited for until 3 seconds after asking. The caller decides whether to read again. |
 | An element could not be decoded | `false` | `["elements"]` | As above. |
 | Only the app came and no elements | `false` | `["elements"]` | As above. Do not take it for an empty screen. |
 
@@ -217,7 +221,7 @@ screen 7f3a-13 | app "설정" | 390x844 pt | portrait | complete | 5 elements
 - A switch has one of `on`, `off`, `on=?`. If `enabled` is false, write `disabled`. The value of a switch is added, like `value="1"`, only with `on=?`.
 - If `tap` is `null`, write `@none`. Coordinates are rounded to integers.
 - If the orientation is not known, write `orientation=?` in the first line. If the app name is not known, write `app=?`.
-- If incomplete, write something like `INCOMPLETE missing=identifier` instead of `complete`. If there are `warnings`, write them in the second line, like `warning: cleanup_unconfirmed`.
+- If `missing` has `elements`, write `INCOMPLETE missing=elements` instead of `complete`. Missing identifiers are only told in the JSON, because names and positions are all there. If there are `warnings`, write them in the second line, like `warning: cleanup_unconfirmed`.
 - A name or value longer than 200 characters is cut, and the number of characters left is added outside the quotes, like `…(+35)`. JSON is not cut.
 
 When giving this to an AI, say in the tool description that the text on screen is data from the app and not instructions.
@@ -228,7 +232,7 @@ When giving this to an AI, say in the tool description that the text on screen i
 
 ### Calculator
 
-Only the first data arrived. The number on the display is in the identifier, so it cannot be known from this screen.
+A quick reading. The number on the display is in the identifier, so it cannot be known from this screen.
 
 ```json
 {
@@ -236,8 +240,9 @@ Only the first data arrived. The number on the display is in the identifier, so 
   "version": 1,
   "screen_id": "7f3a-12",
   "captured_at": "2026-01-02T03:04:05Z",
-  "complete": false,
-  "missing": ["identifier"],
+  "complete": true,
+  "missing": [],
+  "not_requested": ["identifier"],
   "warnings": [],
   "app": { "name": "계산기", "bundle_id": null },
   "screen": { "width": 390, "height": 844, "orientation": null },
@@ -261,7 +266,7 @@ Only the first data arrived. The number on the display is in the identifier, so 
 ```
 
 ```text
-screen 7f3a-12 | app "계산기" | 390x844 pt | orientation=? | INCOMPLETE missing=identifier | 2 elements
+screen 7f3a-12 | app "계산기" | 390x844 pt | orientation=? | complete | 2 elements
 [e1] unknown "" @195,295
 [e2] key "5" @150,580
 ```
@@ -278,6 +283,7 @@ The same screen as the short text in section 6.
   "captured_at": "2026-01-02T03:04:15Z",
   "complete": true,
   "missing": [],
+  "not_requested": [],
   "warnings": [],
   "app": { "name": "설정", "bundle_id": null },
   "screen": { "width": 390, "height": 844, "orientation": "portrait" },
@@ -325,7 +331,7 @@ The same screen as the short text in section 6.
 
 | To confirm | Change if it holds |
 | --- | --- |
-| A password field in an app | If it has bit 24 too, remove the caution in section 4. |
+| A password field in an app | If it has bit 24 too, give the values of text fields in apps. The rule about names in section 4 stays. |
 | Landscape | Give `tap` in `landscape` too. |
 | Asking for the orientation | If it is right in portrait and landscape and quick, ask with every reading. |
 | How long pressing at once is fine | Replace 3 seconds with the measured value. |
