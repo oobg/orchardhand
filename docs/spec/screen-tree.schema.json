@@ -29,6 +29,7 @@
         "version": { "const": 1 },
         "screen_id": { "type": "string", "minLength": 1 },
         "captured_at": { "type": "string", "format": "date-time" },
+        "took_ms": { "type": "integer", "minimum": 0 },
         "complete": { "type": "boolean" },
         "missing": { "type": "array", "items": { "type": "string" }, "uniqueItems": true },
         "warnings": { "type": "array", "items": { "type": "string" }, "uniqueItems": true },

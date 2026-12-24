@@ -11,10 +11,12 @@ use orchardhand::{
         App, Asking, Basis, Batch, BatchReport, Button, Change, Changes, Condition, Connect,
         Control, Device, Direction, Expect, Fault, Field, Front, Gate, Go, Halt, HandOver, Input,
         Key, KeyPress, Launch, Limits, Link, Look, Method, Next, Outcome, Press, Reading, Reason,
-        Report, Say, Scene, Scroll, ShotId, Step, Swipe, Tap, Target, Touch, Type, Wait,
+        Report, Say, Scene, Scroll, ShotId, Step, Swipe, Tap, Target, Touch, TreeReading, Type,
+        Wait,
         event::{Event as Told, Events, Evidence, Kind as EventKind, State},
         keys::{Layout, Verdict},
         screen::{Element, Frame, Kind, RawScreen, Selector},
+        tree::{RawElement, RawTree, Read, Unread},
     },
     phone::Point,
 };
@@ -71,6 +73,11 @@ struct Phone {
     reads: usize,
     /// Rows move up by this much with each swipe.
     swipe_moves: f64,
+    /// What reading the screen as text gives, and what happens meanwhile.
+    tree: Result<RawTree, Unread>,
+    trees_read: usize,
+    during_tree: Option<Then>,
+    finished: bool,
     restless: bool,
     /// The focused field holds this once a key other than a modifier is let go.
     field_after_keys: Option<String>,
@@ -259,6 +266,28 @@ impl Device for Line {
         })
     }
 
+    fn read_tree(&mut self, quick: bool) -> TreeReading {
+        let phone = self.0.clone();
+        Box::pin(async move {
+            let delay = phone.lock().unwrap().read_delay;
+            sleep(delay).await;
+            let mut p = phone.lock().unwrap();
+            p.trees_read += 1;
+            if let Some(change) = p.during_tree.take() {
+                change(&mut p);
+            }
+            let mut tree = p.tree.clone();
+            if let Ok(tree) = &mut tree {
+                tree.has_ids &= !quick;
+            }
+            tree
+        })
+    }
+
+    async fn finish(&mut self) {
+        self.0.lock().unwrap().finished = true;
+    }
+
     async fn capture(&mut self) -> Result<Vec<u8>, Fault> {
         let mut p = self.0.lock().unwrap();
         p.captures += 1;
@@ -378,6 +407,23 @@ fn phone() -> Shared {
         read_delay: Duration::from_millis(100),
         reads: 0,
         swipe_moves: 0.0,
+        tree: Ok(RawTree {
+            size: Some((400.0, 800.0)),
+            app_name: Some("메모".into()),
+            elements: vec![RawElement {
+                name: Some("확인".into()),
+                identifier: Some("ok".into()),
+                frame: Some([40.0, 160.0, 320.0, 44.0]),
+                traits: Some(1),
+                ..RawElement::default()
+            }],
+            has_ids: true,
+            has_ended: true,
+            ..RawTree::default()
+        }),
+        trees_read: 0,
+        during_tree: None,
+        finished: false,
         restless: false,
         field_after_keys: None,
         events: Vec::new(),
@@ -4018,4 +4064,98 @@ async fn an_app_to_keep_out_of_can_be_left_but_not_entered() {
         (Outcome::NotSent, Some(kept_out))
     );
     assert!(at(&phone).launched.is_empty());
+}
+
+fn keep_out(app: &str) -> Read {
+    Read {
+        keep_out: vec![app.into()],
+        ..Read::default()
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_screen_is_read_as_text_without_any_input() {
+    let phone = phone();
+    let control = start(&phone);
+    let tree = control.read_tree(Read::default()).await.unwrap();
+    assert!(tree.complete);
+    assert_eq!(tree.app.bundle_id.as_deref(), Some(APP));
+    assert_eq!(tree.elements[0].name.as_deref(), Some("확인"));
+    let quick = Read {
+        quick: true,
+        ..Read::default()
+    };
+    let quick = control.read_tree(quick).await.unwrap();
+    assert_eq!(quick.missing, ["identifier"]);
+    assert_ne!(quick.screen_id, tree.screen_id);
+    assert_eq!(at(&phone).events, []);
+    assert_eq!(at(&phone).times_armed, 0);
+    // What it gives is what the accessibility check takes.
+    let report = orchardhand::check::check(&tree.json(), [WEB]).unwrap();
+    assert!(
+        !report
+            .plain(orchardhand::check::Language::English)
+            .is_empty()
+    );
+    control.close().await;
+    assert!(at(&phone).finished);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_locked_phone_is_not_read() {
+    let phone = phone();
+    at(&phone).front = Front::Locked;
+    let control = start(&phone);
+    let locked = control.read_tree(Read::default()).await;
+    assert_eq!(locked.unwrap_err(), Unread::Locked);
+    assert_eq!(at(&phone).trees_read, 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_app_to_keep_out_of_is_not_read() {
+    // It is in front already, or nobody can say.
+    for front in [Front::App(APP.into()), Front::Hidden] {
+        let phone = phone();
+        at(&phone).front = front;
+        let control = start(&phone);
+        let refused = control.read_tree(keep_out(&APP.to_uppercase())).await;
+        assert!(matches!(refused.unwrap_err(), Unread::Refused(_)));
+        assert_eq!(at(&phone).trees_read, 0);
+    }
+    // Any change of app during the reading, because either may have been read.
+    let enters: Then = |p| p.front = Front::App(WEB.into());
+    let leaves: Then = |p| p.front = Front::Home;
+    for (change, app) in [(enters, WEB), (leaves, WEB)] {
+        let phone = phone();
+        at(&phone).during_tree = Some(change);
+        let control = start(&phone);
+        let refused = control.read_tree(keep_out(app)).await;
+        assert!(matches!(refused.unwrap_err(), Unread::Refused(_)));
+        assert_eq!(at(&phone).trees_read, 1);
+        // Nobody to keep out of: the screen comes, but not the name of its app.
+        at(&phone).during_tree = Some(|p| p.front = Front::App(APP.into()));
+        let tree = control.read_tree(Read::default()).await.unwrap();
+        assert_eq!(tree.app.bundle_id, None);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_app_switcher_is_not_read_when_there_are_apps_to_keep_out_of() {
+    let phone = phone();
+    let control = start(&phone);
+    control.go(Go::Recents, vec![]).await;
+    let refused = control.read_tree(keep_out(WEB)).await;
+    assert!(matches!(refused.unwrap_err(), Unread::Refused(_)));
+    assert_eq!(at(&phone).trees_read, 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn why_there_is_no_screen_is_passed_on() {
+    let phone = phone();
+    at(&phone).tree = Err(Unread::CleanupUnconfirmed);
+    let control = start(&phone);
+    let unread = control.read_tree(Read::default()).await.unwrap_err();
+    assert_eq!(unread, Unread::CleanupUnconfirmed);
+    // The rest goes on.
+    assert_eq!(control.tap(middle()).await.outcome, Outcome::Sent);
 }

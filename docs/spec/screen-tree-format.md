@@ -21,6 +21,7 @@ Every key is always there. If a value is not known, the key is not left out but 
 | `version` | integer | Version of the format. Now `1` |
 | `screen_id` | string | Screen number (section 3) |
 | `captured_at` | string | When the screen data used here arrived. UTC, RFC 3339 |
+| `took_ms` | integer | Milliseconds from asking for the screen until this data arrived. May be missing in trees made before it was added. |
 | `complete` | true/false | Whether all data arrived (section 5) |
 | `missing` | list of strings | What did not arrive. Empty when complete |
 | `warnings` | list of strings | Problems the user has to know about (section 5) |
@@ -28,7 +29,7 @@ Every key is always there. If a value is not known, the key is not left out but 
 | `app.bundle_id` | string or `null` | We have not confirmed a way to get it from this service. Set only when it was confirmed through another service. |
 | `screen.width`, `screen.height` | number or `null` | Screen size in points |
 | `screen.orientation` | `"portrait"`, `"landscape"`, `null` | Orientation. Never guessed from the size. Set only when confirmed as described in section 3. |
-| `elements` | list | The elements, in the order the device sent them. The app itself is left out. |
+| `elements` | list | The elements, in the order the device sent them. The app itself is left out. At most 3000. If there were more, `elements` is in `missing`. |
 
 A reader ignores keys it does not know. Adding keys or new kinds of `type` keeps the version. Removing a key or changing its meaning raises it. An unknown version is not read but treated as an error.
 
@@ -164,11 +165,11 @@ Because of this rule, text in ordinary input fields is not visible for now eithe
 | Situation | `complete` | `missing` | What to do |
 | --- | --- | --- | --- |
 | Everything arrived, including the data with identifiers | `true` | `[]` | Nothing |
-| Only the first data arrived | `false` | `["identifier"]` | Clean up and only read once more. If it is still incomplete, pass it on like this. |
+| Only the first data arrived | `false` | `["identifier"]` | Pass it on like this. The identifiers are waited for until 3 seconds after asking. The caller decides whether to read again. |
 | An element could not be decoded | `false` | `["elements"]` | As above. |
 | Only the app came and no elements | `false` | `["elements"]` | As above. Do not take it for an empty screen. |
 
-The first data also has names and positions, so elements of an incomplete screen can be pressed if they meet the conditions in section 3. Only the reading is repeated. A press is never repeated.
+The first data also has names and positions, so elements of an incomplete screen can be pressed if they meet the conditions in section 3. Only a reading may be repeated. A press is never repeated.
 
 `warnings` uses this value.
 
@@ -195,6 +196,7 @@ If the screen cannot be read at all, this is returned instead of a tree. The com
 | `bad_data` | Data arrived but could not be decoded |
 | `disconnected` | The connection dropped while reading |
 | `cleanup_unconfirmed` | Not read again, because the cleanup of the previous reading could not be confirmed |
+| `refused` | Not read, or not passed on, for a reason of the control module, like an app to keep out of. `message` says which. |
 
 ## 6. Short text for an AI
 

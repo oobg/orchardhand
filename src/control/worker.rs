@@ -23,6 +23,7 @@ use super::{
     event::{Evidence, State, Track},
     keys::{self, Layout, Stroke, Verdict},
     screen::{Element, Mark, RawScreen, Screen, Selector},
+    tree::{Read, Tree, Unread},
 };
 use crate::phone::Point;
 
@@ -337,7 +338,9 @@ impl<C: Connect> Worker<C> {
         self.serve(&mut jobs, &mut rests).await;
         // Callers are only told that this has ended once the stream is closed.
         self.release().await;
-        self.device = None;
+        if let Some(mut device) = self.device.take() {
+            let _ = timeout(self.limits.call, device.finish()).await;
+        }
         self.link.send_replace(Link::Down {
             error: "control was closed".into(),
             failures: 0,
@@ -622,6 +625,13 @@ impl<C: Connect> Worker<C> {
                 let look = self.look(ticket, wait).await.map_err(|e| self.why(e));
                 let _ = tx.send(look);
             }
+            Ask::Tree(how, tx) => {
+                let tree = self.read_tree(how).await.map_err(|unread| match unread {
+                    Unread::Refused(reason) => Unread::Refused(self.why(reason)),
+                    unread => unread,
+                });
+                let _ = tx.send(tree);
+            }
             Ask::Capture(tx) => {
                 let image = self.capture(self.limits.capture).await;
                 let image = image.map_err(|e| self.why(e));
@@ -782,6 +792,47 @@ impl<C: Connect> Worker<C> {
     }
 
     // --- Reading ---
+
+    async fn read_tree(&mut self, how: Read) -> Result<Tree, Unread> {
+        let is_open = how.keep_out.is_empty();
+        self.keep_out = how.keep_out;
+        self.may_show().map_err(Unread::Refused)?;
+        let before = match self.front_or_unclear().await.map_err(Unread::Refused)? {
+            Front::Locked => return Err(Unread::Locked),
+            front => front,
+        };
+        self.may_read(&before, is_open).map_err(Unread::Refused)?;
+        let lost = || Unread::Disconnected("not connected".into());
+        let reading = self.device.as_mut().ok_or_else(lost)?.read_tree(how.quick);
+        let result = tokio::select! {
+            biased;
+            () = over(self.turn.clone(), self.closing.clone()) => {
+                return Err(Unread::Refused(Reason::Interrupted));
+            }
+            result = timeout(self.limits.read, reading) => result,
+        };
+        let result = result.unwrap_or(Err(Unread::NoData(self.limits.read)));
+        self.last_call = Instant::now();
+        let raw = result?;
+        // Another app may have come to the front meanwhile, and be what was read.
+        let after = self.front_or_unclear().await.map_err(Unread::Refused)?;
+        self.may_read(&after, is_open).map_err(Unread::Refused)?;
+        if !is_open && after != before {
+            return Err(Unread::Refused(Reason::ScreenMoved));
+        }
+        Ok(Tree::new(raw, (after == before).then_some(&after)))
+    }
+
+    /// With apps to keep out of, only what is certainly none of them is read.
+    fn may_read(&self, front: &Front, is_open: bool) -> Result<(), Reason> {
+        self.allowed(front)?;
+        match front {
+            Front::App(_) | Front::Home => Ok(()),
+            _ if is_open => Ok(()),
+            Front::Hidden => Err(Reason::AppHidden),
+            _ => Err(Reason::NotInFront(front.clone())),
+        }
+    }
 
     async fn capture(&mut self, wait: Duration) -> Result<Shot, Reason> {
         self.may_show()?;

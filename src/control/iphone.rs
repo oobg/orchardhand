@@ -41,7 +41,7 @@ use motion::Motion;
 
 use super::{
     App, Asking, Button, Changes, Connect, Device, Fault, Front, Input, Launch, Reading, Say,
-    Scene, Touch,
+    Scene, Touch, TreeReading, tree::Unread,
 };
 use crate::{
     media,
@@ -49,6 +49,10 @@ use crate::{
     phone::Point,
     proxy::LocalProxy,
 };
+
+mod archive;
+mod dtx;
+mod tree;
 
 type Socket = Box<dyn ReadWrite>;
 
@@ -75,6 +79,7 @@ pub struct Tailscale {
     pairing_file: PathBuf,
     proxy: Option<LocalProxy>,
     system_screens: Vec<String>,
+    turns: tree::Turns,
 }
 
 impl Tailscale {
@@ -86,6 +91,7 @@ impl Tailscale {
             pairing_file,
             proxy: None,
             system_screens: SYSTEM_SCREENS.map(String::from).to_vec(),
+            turns: tree::Turns::default(),
         }
     }
 
@@ -134,6 +140,7 @@ impl Tailscale {
             native.adapter,
             native.rsd,
             self.system_screens.clone(),
+            self.turns.clone(),
         ))
     }
 }
@@ -176,6 +183,7 @@ pub struct IPhone {
     adapter: AdapterHandle,
     rsd: RsdHandshake,
     questions: Arc<Mutex<Questions>>,
+    turns: tree::Turns,
     // Services stay open between calls. Each is taken out while in use, so one
     // that was interrupted halfway is never used again.
     apps: Option<AppServiceClient<Socket>>,
@@ -220,7 +228,12 @@ pub struct ProcessReport {
 }
 
 impl IPhone {
-    fn new(adapter: AdapterHandle, rsd: RsdHandshake, system_screens: Vec<String>) -> Self {
+    fn new(
+        adapter: AdapterHandle,
+        rsd: RsdHandshake,
+        system_screens: Vec<String>,
+        turns: tree::Turns,
+    ) -> Self {
         let questions = Questions {
             adapter: adapter.clone(),
             rsd: rsd.clone(),
@@ -232,6 +245,7 @@ impl IPhone {
             adapter,
             rsd,
             questions: Arc::new(Mutex::new(questions)),
+            turns,
             apps: None,
             images: None,
             touches: None,
@@ -553,7 +567,20 @@ impl Device for IPhone {
         Box::pin(async move { questions.lock().await.front().await })
     }
 
-    /// Not possible yet: no service we may build on returns the screen as text.
+    fn read_tree(&mut self, quick: bool) -> TreeReading {
+        match self.rsd.services.get(tree::SERVICE) {
+            Some(service) => tree::read(&self.adapter, service.port, &self.turns, quick),
+            // Seen with Developer Mode off.
+            None => Box::pin(async { Err(Unread::ServiceMissing) }),
+        }
+    }
+
+    async fn finish(&mut self) {
+        self.turns.close().await;
+    }
+
+    /// Inputs do not use the elements of a real screen yet. [`Device::read_tree`]
+    /// gives them to a caller.
     fn read(&mut self) -> Reading {
         Box::pin(async { Err(Fault::Unsupported) })
     }
