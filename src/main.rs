@@ -13,6 +13,7 @@ use orchardhand::{
     cli::{
         self, help, keeper,
         saved::{self, Address, write_new},
+        setup,
         status::{self, Status},
         way::{self, Kind, Way},
     },
@@ -95,6 +96,14 @@ impl Target {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Connect your iPhone, one step at a time. Run it again at any time: it only
+    /// does what is missing
+    Setup {
+        /// Pair again, for example after the iPhone was erased. Keeps the old
+        /// pairing file
+        #[arg(long)]
+        pair_again: bool,
+    },
     /// Check that the iPhone can be controlled, or say why not
     Status {
         /// Show every step of connecting, with its port and time. Shows
@@ -246,6 +255,7 @@ fn start(
             Ok(None) => finish(run(target, Command::Lock)),
             Err(e) => fail(&e),
         },
+        Command::Setup { pair_again } => set_up(&target, pair_again).unwrap_or_else(|e| fail(&e)),
         Command::Status { verbose, json } => status(&target, verbose, json),
         command => finish(run(target, command)),
     }
@@ -279,7 +289,8 @@ impl Target {
     /// after it.
     fn complete(&mut self, command: &Command) -> Result<()> {
         let needs_no_iphone = match command {
-            Command::Pair { .. }
+            Command::Setup { .. }
+            | Command::Pair { .. }
             | Command::Start { .. }
             | Command::Manage(_)
             | Command::Serve { fake: true, .. } => true,
@@ -601,7 +612,8 @@ async fn control(mut phone: impl Phone, command: Command) -> Result<()> {
     match command {
         Command::Phone(command) => cli::run_on(phone, command).await?,
         Command::Lock => phone.lock().await?,
-        Command::Pair { .. }
+        Command::Setup { .. }
+        | Command::Pair { .. }
         | Command::Start { .. }
         | Command::Serve { .. }
         | Command::Manage(_)
@@ -610,6 +622,46 @@ async fn control(mut phone: impl Phone, command: Command) -> Result<()> {
         | Command::Other(_) => unreachable!("handled in run"),
     }
     Ok(())
+}
+
+#[tokio::main]
+async fn set_up(target: &Target, pair_again: bool) -> Result<ExitCode> {
+    if target.host.is_some() || target.runner.is_some() || target.pairing_file.is_some() {
+        return Err(Error::Invalid(
+            "`ohand setup` finds the iPhone itself. Leave out --host, --runner and --pairing-file, \
+             or save the iPhone with `ohand use`"
+                .into(),
+        ));
+    }
+    if target.proxy()?.is_some() {
+        return Err(Error::Invalid(
+            "`ohand setup` does not use the proxy in OHAND_PROXY. Unset it, or save the iPhone with \
+             `ohand use`"
+                .into(),
+        ));
+    }
+    let dir = saved::folder()?;
+    let world = setup::Real(&dir);
+    let done = tokio::select! {
+        biased;
+        _ = tokio::signal::ctrl_c() => {
+            println!("Stopped. Run `ohand setup` again to go on.");
+            None
+        }
+        done = Box::pin(setup::run(&dir, pair_again, &world)) => done?,
+    };
+    let Some(iphone) = done else {
+        return Ok(ExitCode::FAILURE);
+    };
+    let_agents_in(&iphone);
+    Ok(ExitCode::SUCCESS)
+}
+
+/// The place for the last step of #111: start the server for this iPhone and make
+/// one message for the agent. Until then it only says where to read on.
+fn let_agents_in(_iphone: &Address) {
+    println!("Your iPhone is ready. To try it, run `ohand open com.apple.calculator`.");
+    println!("To let an agent on another computer use it, read `ohand help serve`.");
 }
 
 async fn pair(file: PathBuf, cable: bool) -> Result<()> {
@@ -625,7 +677,7 @@ async fn pair(file: PathBuf, cable: bool) -> Result<()> {
         println!("Unlock the iPhone and allow the request if it shows one.");
         Native::over_usb().await?.pair("orchardhand").await?
     } else {
-        orchardhand::pair::over_wifi(&|line| println!("{line}"))
+        orchardhand::pair::over_wifi(orchardhand::pair::HOW, &|line| println!("{line}"))
             .await
             .inspect_err(|_| eprintln!("To pair over the USB cable instead, add --cable."))?
     };

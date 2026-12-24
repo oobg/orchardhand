@@ -216,6 +216,11 @@ fn check_private(file: &Path) -> Result<()> {
 }
 
 impl Address {
+    /// Where [`Address::save`] writes.
+    pub(super) fn file(dir: &Path) -> PathBuf {
+        dir.join(FILE)
+    }
+
     /// Whether this is the iPhone from `ohand use`, through whatever proxy.
     pub fn is_saved_in(&self, dir: &Path) -> bool {
         let saved = Self::load(dir).ok().flatten();

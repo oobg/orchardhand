@@ -30,6 +30,7 @@ With VoiceOver: [Set up without looking at the screen](start/without-looking.md)
 3. [Screen elements](reference/screen-elements.md)
 4. [Events](reference/events.md)
 5. [`ohand status`](reference/status.md)
+6. [`ohand setup`](reference/setup.md)
 
 ## Safety
 

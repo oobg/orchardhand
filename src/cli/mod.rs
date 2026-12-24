@@ -22,6 +22,7 @@ pub mod runs;
 pub mod saved;
 mod script;
 pub mod session;
+pub mod setup;
 pub mod status;
 pub(crate) mod switcher;
 pub mod way;
@@ -463,12 +464,7 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
     let (request, image, out) = match command {
         Command::Use { .. } => {
             let address = given.ok_or_else(|| Error::Invalid("give --pairing-file".into()))?;
-            // It may be connected to the iPhone that was saved before.
-            keeper::stop(&dir).await?;
-            if !address.is_saved_in(&dir) {
-                cause::LastFailure::forget(&dir);
-            }
-            address.save(&dir)?;
+            choose(&dir, &address).await?;
             println!("Saved. Commands without options now use this iPhone.");
             if let Some(proxy) = address.proxy {
                 let word = if proxy.is_trusted() { " (trusted)" } else { "" };
@@ -603,6 +599,16 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
     };
     let kind = history::kind(&request);
     finish(&dir, kind, answer, image.as_deref(), out, began)
+}
+
+/// From now on, commands without options use this iPhone.
+async fn choose(dir: &Path, address: &Address) -> Result<()> {
+    // It may be connected to the iPhone that was saved before.
+    keeper::stop(dir).await?;
+    if !address.is_saved_in(dir) {
+        cause::LastFailure::forget(dir);
+    }
+    address.save(dir)
 }
 
 /// Notes the command in the history while its answer is printed.
