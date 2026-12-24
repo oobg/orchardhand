@@ -102,6 +102,22 @@ macro_rules! ask {
     }};
 }
 
+/// Whoever hands the phone over to its owner hears when it is at rest.
+pub(super) type Rests = mpsc::UnboundedReceiver<oneshot::Sender<bool>>;
+
+/// Stop being ready for input. False when that took too long. Whatever is still
+/// open then is closed before the next input.
+async fn rest<D: Device>(
+    armed_at: &mut Option<Instant>,
+    device: &mut Option<D>,
+    limit: Duration,
+) -> bool {
+    match device {
+        Some(device) if armed_at.take().is_some() => timeout(limit, device.release()).await.is_ok(),
+        _ => true,
+    }
+}
+
 /// Ends when control is closed or every handle is gone.
 async fn closed(mut closing: watch::Receiver<bool>) {
     let _ = closing.wait_for(|closing| *closing).await;
@@ -184,6 +200,8 @@ pub(super) struct Worker<C: Connect> {
     last_call: Instant,
     /// The device is ready for input, since this last request that needed it.
     armed_at: Option<Instant>,
+    /// The owner had the iPhone since the last request.
+    handed_over: bool,
     /// When the connection stopped answering.
     quiet_since: Option<Instant>,
 
@@ -264,6 +282,7 @@ impl<C: Connect> Worker<C> {
             retry_at: now,
             last_call: now,
             armed_at: None,
+            handed_over: false,
             quiet_since: None,
             readings: 0,
             captures: 0,
@@ -296,8 +315,8 @@ impl<C: Connect> Worker<C> {
         }
     }
 
-    pub async fn run(mut self, mut jobs: mpsc::Receiver<Job>) {
-        self.serve(&mut jobs).await;
+    pub async fn run(mut self, mut jobs: mpsc::Receiver<Job>, mut rests: Rests) {
+        self.serve(&mut jobs, &mut rests).await;
         // Callers are only told that this has ended once the stream is closed.
         self.release().await;
         self.device = None;
@@ -308,10 +327,15 @@ impl<C: Connect> Worker<C> {
         });
     }
 
-    async fn serve(&mut self, jobs: &mut mpsc::Receiver<Job>) {
+    async fn serve(&mut self, jobs: &mut mpsc::Receiver<Job>, rests: &mut Rests) {
         loop {
             if *self.closing.borrow() {
                 return;
+            }
+            // Before anything that waits, which may have been asked for later.
+            while let Ok(tx) = rests.try_recv() {
+                self.handed_over = true;
+                let _ = tx.send(self.release().await);
             }
             if self.device.is_some()
                 && let Some(job) = self.waiting.pop_front()
@@ -325,12 +349,16 @@ impl<C: Connect> Worker<C> {
             tokio::select! {
                 biased;
                 () = closed(self.closing.clone()) => return,
+                Some(tx) = rests.recv() => {
+                    self.handed_over = true;
+                    let _ = tx.send(self.release().await);
+                }
                 job = jobs.recv() => {
                     let Some(job) = job else { return };
                     admit(&mut self.waiting, self.limits.queue_length, job);
                 }
                 () = sleep_until(wake) => {
-                    if !self.maintain(jobs).await {
+                    if !self.maintain(jobs, rests).await {
                         return;
                     }
                 }
@@ -399,12 +427,14 @@ impl<C: Connect> Worker<C> {
     }
 
     /// False when every handle is gone or control is closing.
-    async fn maintain(&mut self, jobs: &mut mpsc::Receiver<Job>) -> bool {
+    async fn maintain(&mut self, jobs: &mut mpsc::Receiver<Job>, rests: &mut Rests) -> bool {
         let now = Instant::now();
         if self.device.is_some() && !self.held.is_empty() && now >= self.lift_at {
             let released = self.released.clone();
             let mut released = released.lock().await;
             *released = self.lift_held().await;
+            // Nobody asked for an input, and the owner may be using the phone.
+            self.release().await;
             return true;
         }
         if self
@@ -438,6 +468,11 @@ impl<C: Connect> Worker<C> {
                 tokio::select! {
                     result = &mut connecting => break result,
                     () = closed(self.closing.clone()) => return false,
+                    Some(tx) = rests.recv() => {
+                        self.handed_over = true;
+                        let limit = self.limits.call;
+                        let _ = tx.send(rest(&mut self.armed_at, &mut self.device, limit).await);
+                    }
                     // This can take minutes, so keep the queue moving.
                     job = jobs.recv() => {
                         let Some(job) = job else { return false };
@@ -458,12 +493,7 @@ impl<C: Connect> Worker<C> {
                 self.lift_failures = 0;
                 self.lift_at = self.last_call;
                 // What was on screen before may be long gone.
-                self.latest = None;
-                self.shot = None;
-                self.pending = None;
-                self.last_app = None;
-                self.front = None;
-                self.checking = None;
+                self.forget_screen();
                 self.trip = None;
                 self.link.send_replace(Link::Up);
             }
@@ -472,13 +502,18 @@ impl<C: Connect> Worker<C> {
         true
     }
 
-    async fn release(&mut self) {
-        if self.armed_at.take().is_some()
-            && let Some(device) = self.device.as_mut()
-        {
-            // Whatever is still open is closed again before the next input.
-            let _ = timeout(self.limits.call, device.release()).await;
-        }
+    fn forget_screen(&mut self) {
+        self.latest = None;
+        self.shot = None;
+        self.pending = None;
+        self.last_app = None;
+        self.front = None;
+        self.checking = None;
+    }
+
+    /// False when it took too long, so that something may still be open.
+    async fn release(&mut self) -> bool {
+        rest(&mut self.armed_at, &mut self.device, self.limits.call).await
     }
 
     fn back_off(&mut self, fault: &Fault) {
@@ -535,6 +570,9 @@ impl<C: Connect> Worker<C> {
         self.tracks = Tracks::default();
         self.batch_watch = None;
         self.start_input();
+        if std::mem::take(&mut self.handed_over) {
+            self.forget_screen();
+        }
         // A caller who never got the answer does not know what happened.
         let nobody_knows = self.unread.iter().any(|turn| turn.has_left());
         self.unread.retain(|t| !t.is_read() && !t.has_left());
@@ -542,7 +580,7 @@ impl<C: Connect> Worker<C> {
             self.distrust();
         }
         let was_unsure = self.look_after.is_some();
-        if job.ask.is_input() && !self.held.is_empty() {
+        if job.ask.is_input() && !self.held.is_empty() && self.unwanted().is_none() {
             // Refused later if this does not work.
             self.lift_held().await;
         }
