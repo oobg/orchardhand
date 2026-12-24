@@ -1581,8 +1581,8 @@ impl<C: Connect> Worker<C> {
     }
 
     /// A picture of what the last input did. It is taken early, but the screen is
-    /// watched until `latest`. When it changes again by then, another picture is
-    /// taken, once.
+    /// watched until `latest`, or until the picture is there. When it changes again
+    /// by then, another picture is taken, once.
     async fn picture_of_result(
         &mut self,
         latest: Instant,
@@ -1596,7 +1596,9 @@ impl<C: Connect> Worker<C> {
             .await;
         let taken = self.shot.map(|(_, asked)| asked);
         let changed = self.scene().and_then(|scene| scene.changed);
-        if changed < taken || changed.is_none_or(|at| at > latest) {
+        // However late: an earlier change may have come in time, and only the last
+        // one is known.
+        if changed < taken {
             return Ok(first);
         }
         // The first one shows an old screen, so it is not given out either way.

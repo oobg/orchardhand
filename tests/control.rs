@@ -4492,6 +4492,22 @@ async fn a_result_that_comes_after_another_change_is_in_the_picture() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_late_change_does_not_hide_that_the_result_came_before_it() {
+    for late in [1100, 1300, 1500, 1900] {
+        let moves = [
+            (Event::Up, 120, 220),
+            (Event::Up, 700, 800),
+            (Event::Up, late, late + 100),
+        ];
+        let [pictures, asked, _] = result_of(Press::Once, &moves, 1600).await;
+        assert!(
+            pictures == 2 && asked > 800,
+            "{late}: {pictures} at {asked}"
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn an_old_picture_is_not_given_out_when_the_new_one_fails() {
     let phone = unreadable();
     at(&phone).front_delay = Duration::from_millis(5);
