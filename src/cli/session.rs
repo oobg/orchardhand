@@ -21,6 +21,7 @@ use super::{
     saved,
     status::{self, Health},
     switcher::{Watch, Watched},
+    times::Observer,
 };
 use crate::{
     control::{
@@ -158,6 +159,11 @@ impl Session {
             pauses: None,
             policy: None,
         }
+    }
+
+    /// Learns from what passes by how long an app takes.
+    pub(super) fn observer(&self) -> Observer {
+        self.calls.observer().clone()
     }
 
     /// For what may happen while a request is running.

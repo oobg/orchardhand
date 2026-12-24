@@ -23,6 +23,7 @@ mod script;
 pub mod session;
 pub mod status;
 pub(crate) mod switcher;
+mod times;
 pub mod way;
 pub mod wire;
 
@@ -195,6 +196,16 @@ pub enum Command {
         #[command(flatten)]
         out: Out,
     },
+    /// Show how long the apps of the saved iPhone usually take
+    Stats {
+        #[command(subcommand)]
+        action: Option<StatsAction>,
+        /// Print JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Delete the times that `ohand stats` shows
+    Forget,
     /// List the runs that have a name: waiting, running and recent ones
     Runs {
         /// Print JSON
@@ -268,6 +279,14 @@ pub enum LabsAction {
         /// From `ohand labs`
         name: String,
     },
+}
+
+#[derive(Subcommand)]
+pub enum StatsAction {
+    /// Delete the times and measure nothing any more
+    Off,
+    /// Measure again
+    On,
 }
 
 #[derive(Subcommand)]
@@ -348,6 +367,8 @@ impl Command {
                 | Self::Keep
                 | Self::Wait { .. }
                 | Self::Alias { .. }
+                | Self::Stats { .. }
+                | Self::Forget
                 | Self::Runs { .. }
         )
     }
@@ -360,6 +381,8 @@ impl Command {
                 | Self::Keep
                 | Self::Wait { .. }
                 | Self::Alias { .. }
+                | Self::Stats { .. }
+                | Self::Forget
                 | Self::Labs { .. }
                 | Self::Runs { .. }
         )
@@ -443,6 +466,7 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
             keeper::stop(&dir).await?;
             if !address.is_saved_in(&dir) {
                 cause::LastFailure::forget(&dir);
+                times::forget(&dir)?;
             }
             address.save(&dir)?;
             println!("Saved. Commands without options now use this iPhone.");
@@ -541,6 +565,12 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
             }
             return Ok(ExitCode::SUCCESS);
         }
+        Command::Stats { action, json } => return show_times(&dir, action, json),
+        Command::Forget => {
+            times::forget(&dir)?;
+            println!("The times were deleted.");
+            return Ok(ExitCode::SUCCESS);
+        }
         Command::Net { action } => {
             return net::run(&dir, action, || saved_or(find(given)?)).await;
         }
@@ -573,6 +603,34 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
         None => ask(&dir, &address, &request).await?,
     };
     present(&answer, image.as_deref(), out, began)
+}
+
+fn show_times(dir: &Path, action: Option<StatsAction>, as_json: bool) -> Result<ExitCode> {
+    match action {
+        Some(StatsAction::Off) => {
+            times::switch(dir, false)?;
+            println!("The times were deleted, and nothing is measured any more.");
+        }
+        Some(StatsAction::On) => {
+            times::switch(dir, true)?;
+            println!("Times are measured from now on.");
+        }
+        None => {
+            let apps = times::list(dir)?;
+            if as_json {
+                println!("{}", json(&apps)?);
+            }
+            for app in apps.iter().filter(|_| !as_json) {
+                app.lines().for_each(|line| println!("{line}"));
+            }
+            if !times::is_on(dir) {
+                eprintln!("Measuring is off. `ohand stats on` turns it on.");
+            } else if apps.is_empty() {
+                eprintln!("Nothing was measured yet.");
+            }
+        }
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 /// Only when no run with this name stands in the way.
@@ -1122,6 +1180,8 @@ fn request(command: Command) -> Result<Asked> {
         | Command::Net { .. }
         | Command::Labs { .. }
         | Command::Alias { .. }
+        | Command::Stats { .. }
+        | Command::Forget
         | Command::Do { .. }
         | Command::Runs { .. }
         | Command::Preset { .. }
