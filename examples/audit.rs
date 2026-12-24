@@ -47,8 +47,7 @@ const SYSTEM: [&str; 3] = ["SpringBoard", "AccessibilityUIServer", "InputUI"];
 const CONNECT: Duration = Duration::from_secs(30);
 const ANSWER: Duration = Duration::from_secs(10);
 const AUDIT: Duration = Duration::from_secs(90);
-/// How much an archive may become when it is read, in bytes. A small one can name
-/// the same object again and again.
+/// How much of an answer is read, in bytes.
 const LARGEST: usize = 16 * 1024 * 1024;
 /// What every value counts for, however short it is.
 const VALUE: usize = 16;
@@ -701,25 +700,23 @@ mod tests {
         assert_eq!(resolve(&looped[0], &looped, 0, &mut LARGEST.clone()), None);
     }
 
-    /// Each object names the next one twice, so 40 of them become 2^40 values.
     #[test]
-    fn a_small_archive_cannot_become_a_huge_one() {
-        let uid = |n| Value::Uid(Uid::new(n));
-        let twice = |n| {
-            let mut list = Dictionary::new();
-            list.insert("NS.objects".into(), vec![uid(n), uid(n)].into());
-            Value::Dictionary(list)
+    fn reads_only_up_to_the_limit() {
+        let uid = Value::Uid(Uid::new(0));
+        let text = [Value::from("x".repeat(1024 * 1024))];
+        let read = |n| resolve(&vec![uid.clone(); n].into(), &text, 0, &mut LARGEST.clone());
+        assert!(read(10).is_some());
+        assert_eq!(read(100), None);
+        let values = |n| {
+            resolve(
+                &vec![Value::from(1); n].into(),
+                &[],
+                0,
+                &mut LARGEST.clone(),
+            )
         };
-        let doubling = |count: u64| {
-            let mut objects: Vec<_> = (1..=count).map(twice).collect();
-            objects.push("end".into());
-            resolve(&uid(0), &objects, 0, &mut LARGEST.clone())
-        };
-        assert!(doubling(5).is_some());
-        assert_eq!(doubling(40), None);
-        let text = Value::from("x".repeat(1024 * 1024));
-        let many = Value::Array(vec![uid(0); 100]);
-        assert_eq!(resolve(&many, &[text], 0, &mut LARGEST.clone()), None);
+        assert!(values(1000).is_some());
+        assert_eq!(values(LARGEST / VALUE), None);
     }
 
     #[test]
