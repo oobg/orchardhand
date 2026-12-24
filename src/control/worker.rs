@@ -18,9 +18,10 @@ use tokio::{
 
 use super::{
     Ask, Basis, Button, Candidate, Change, Changes, Connect, Device, Direction, Expect, Fault,
-    Field, Front, Go, Halt, Input, Job, Key, KeyPress, Launch, Limits, Link, Look, Method, Outcome,
-    Pick, Power, Powering, Press, Reason, Report, SCREENS_KEPT, Scene, Scroll, Scrolled, Shot,
-    ShotId, Swipe, Tap, TapRead, Target, Ticket, Touch, Tracks, Turn, Type, Typed, Wait,
+    Field, Front, Go, Halt, Input, Job, Key, KeyPress, Launch, Limits, Link, Look, MOST_SCREENS,
+    Method, Outcome, Pick, Power, Powering, Press, Reason, Report, SCREENS_KEPT, Scene, Scroll,
+    Scrolled, Shot, ShotId, Swipe, Tap, TapRead, Target, Ticket, Touch, Tracks, Turn, Type, Typed,
+    Wait,
     event::{Evidence, State, Track},
     keys::{self, Layout, Stroke, Verdict},
     screen::{Element, Mark, RawScreen, Screen, Selector},
@@ -200,6 +201,7 @@ impl Watched {
 /// A screen that a caller got.
 struct Known {
     id: String,
+    reader: String,
     front: Option<Front>,
     /// `None` once it has to be read again before anything is chosen from it: after an
     /// input, unless the caller saw all of it, and after one that may have arrived.
@@ -718,6 +720,7 @@ impl<C: Connect> Worker<C> {
                 let _ = tx.send(look);
             }
             Ask::Tree(how, tx) => {
+                let reader = how.reader.clone();
                 let tree = self.read_tree(how).await.map_err(|unread| match unread {
                     Unread::Refused(reason) => Unread::Refused(self.why(reason)),
                     unread => unread,
@@ -726,7 +729,7 @@ impl<C: Connect> Worker<C> {
                     if tree.has_all_elements() && front.is_some() {
                         self.look_after = None;
                     }
-                    self.keep(&tree, front);
+                    self.keep(&tree, front, reader);
                     tree
                 });
                 let _ = tx.send(tree);
@@ -1847,7 +1850,10 @@ impl<C: Connect> Worker<C> {
         let seen = match &tap.seen {
             None => None,
             Some(id) => {
-                let kept = self.screens.iter().find(|kept| kept.id == *id);
+                let kept = self
+                    .screens
+                    .iter()
+                    .find(|kept| kept.id == *id && kept.reader == tap.how.reader);
                 let kept = kept.ok_or(Reason::OldMark)?;
                 let of = match &kept.front {
                     Some(Front::App(app)) => Expect::App(app.clone()),
@@ -1869,7 +1875,7 @@ impl<C: Connect> Worker<C> {
             }
         };
         let Some(says) = says.filter(|says| *says == shown.tree.says()) else {
-            return Ok(self.moved(shown));
+            return Ok(self.moved(shown, tap.how.reader));
         };
         let picked = choose(&mut pick, &shown.tree)?;
         let mut readings = 1;
@@ -1890,7 +1896,7 @@ impl<C: Connect> Worker<C> {
                 return self.press_at(&expect, point, tap.press, None, after).await;
             }
             if is_last {
-                return Ok(self.moved(shown));
+                return Ok(self.moved(shown, tap.how.reader));
             }
             shown = self
                 .read_to_tap(&tap.how, &mut Some(expect.clone()))
@@ -1899,25 +1905,45 @@ impl<C: Connect> Worker<C> {
             let is_same = shown.tree.says() == says
                 && choose(&mut pick, &shown.tree).is_ok_and(|now| now.is_still(&picked));
             if !is_same {
-                return Ok(self.moved(shown));
+                return Ok(self.moved(shown, tap.how.reader));
             }
             readings += 1;
         }
     }
 
     /// The caller can choose again from what is there now.
-    fn moved(&mut self, shown: Shown) -> Report {
-        self.keep(&shown.tree, Some(shown.front));
+    fn moved(&mut self, shown: Shown, reader: String) -> Report {
+        self.keep(&shown.tree, Some(shown.front), reader);
         Report {
             tree: Some(shown.tree),
             ..Report::new(Outcome::NotSent, Some(Reason::Moved))
         }
     }
 
-    fn keep(&mut self, tree: &Tree, front: Option<Front>) {
-        self.screens.truncate(SCREENS_KEPT - 1);
+    fn keep(&mut self, tree: &Tree, front: Option<Front>, reader: String) {
+        let count = |screens: &VecDeque<Known>, reader: &str| {
+            screens
+                .iter()
+                .filter(|known| known.reader == reader)
+                .count()
+        };
+        // The oldest of this reader, or of the one who has the most.
+        let from = if count(&self.screens, &reader) >= SCREENS_KEPT {
+            Some(reader.clone())
+        } else if self.screens.len() >= MOST_SCREENS {
+            let readers = self.screens.iter().map(|known| &known.reader);
+            readers.max_by_key(|r| count(&self.screens, r)).cloned()
+        } else {
+            None
+        };
+        if let Some(from) = from
+            && let Some(oldest) = self.screens.iter().rposition(|known| known.reader == from)
+        {
+            self.screens.remove(oldest);
+        }
         self.screens.push_front(Known {
             id: tree.screen_id.clone(),
+            reader,
             front,
             says: Some(tree.says()),
             is_whole: !tree.withholds(),

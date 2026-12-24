@@ -33,7 +33,7 @@ use crate::{
         keys::Layout,
         tree::{Read, Tree, Unread},
     },
-    elements::{self, Given, List, Named, NoSection, Part, Unclear},
+    elements::{self, List, Named, NoSection, Part, Unclear},
     phone::Point,
     serve::state::is_bundle_id,
 };
@@ -55,6 +55,9 @@ const CHANGED_WHILE_READING: &str = "the app in front changed while the screen w
 const PREPARING: Duration = Duration::from_secs(20 * 60);
 /// An app needs a moment to draw itself.
 const OPENING: Duration = Duration::from_secs(1);
+
+/// All commands together. No connection of an agent has this ID.
+const READER: &str = "-";
 
 /// The last picture that was handed out.
 #[derive(Clone)]
@@ -88,8 +91,6 @@ pub struct Session {
     policy: Option<Policy>,
     /// Ends a batch before its next step.
     halt: Halt,
-    /// The screens that were read out here.
-    given: Given,
     /// The last lists of what can be tapped.
     lists: VecDeque<Listed>,
 }
@@ -196,7 +197,6 @@ impl Session {
             policy: None,
             lists: VecDeque::new(),
             halt: Halt::default(),
-            given: Given::default(),
         }
     }
 
@@ -578,6 +578,7 @@ impl Session {
         let how = Read {
             keep_out: self.still_permitted()?.protected(),
             quick: !ids,
+            reader: READER.into(),
         };
         let control = self.control.clone();
         let reading = self.watched(control.read_tree(how));
@@ -597,7 +598,6 @@ impl Session {
             return Err(Why::new(Code::AppChanged, CHANGED_WHILE_READING));
         }
         let tree = tree.map_err(|unread| Why::from(&unread))?;
-        self.given.add(&tree);
         Ok((after, tree))
     }
 
@@ -852,13 +852,11 @@ impl Session {
         self.recheck_switcher(timer).await;
         let front = timer.time("front", self.front()).await?;
         let expect = expected(&front).ok_or_else(|| Why::from(&Unread::Locked))?;
-        if !self.given.has(named.screen.as_deref()) {
-            return Err(Why::from(&Reason::OldMark));
-        }
         let tap = TapRead {
             how: Read {
                 keep_out: self.still_permitted()?.protected(),
                 quick: true,
+                reader: READER.into(),
             },
             seen: named.screen.clone(),
             expect: Some(expect),
@@ -878,9 +876,6 @@ impl Session {
         if changed.is_some() {
             self.still_permitted()?;
             self.front().await?;
-        }
-        if let Some(tree) = &changed {
-            self.given.add(tree);
         }
         if let Some(why) = &why {
             self.still_permitted()?;
