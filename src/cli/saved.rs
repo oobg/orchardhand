@@ -79,31 +79,39 @@ pub fn secure(dir: &Path) -> io::Result<()> {
 
 /// Writes a file that only the current user can read.
 pub fn write_private(file: &Path, data: &[u8]) -> io::Result<()> {
-    write(
-        fs::OpenOptions::new().create(true).truncate(true),
-        file,
-        data,
-    )
-}
-
-/// The same, but never writes over a file.
-pub fn write_new(file: &Path, data: &[u8]) -> io::Result<()> {
-    write(fs::OpenOptions::new().create_new(true), file, data)
-}
-
-fn write(options: &mut fs::OpenOptions, file: &Path, data: &[u8]) -> io::Result<()> {
     use io::Write;
+    open_private(fs::OpenOptions::new().create(true).truncate(true), file)?.write_all(data)
+}
+
+/// The same, but never writes over a file, and leaves none that is only half there.
+pub fn write_new(file: &Path, data: &[u8]) -> io::Result<()> {
+    use io::Write;
+    fill_new(file, |file| file.write_all(data))
+}
+
+fn fill_new(file: &Path, fill: impl FnOnce(&mut fs::File) -> io::Result<()>) -> io::Result<()> {
+    let mut new = open_private(fs::OpenOptions::new().create_new(true), file)?;
+    let done = fill(&mut new);
+    // Windows removes no open file.
+    drop(new);
+    if done.is_err() {
+        let _ = fs::remove_file(file);
+    }
+    done
+}
+
+fn open_private(options: &mut fs::OpenOptions, file: &Path) -> io::Result<fs::File> {
     options.write(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(options, 0o600);
-    let mut file = options.open(file)?;
+    let file = options.open(file)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         // The mode above does not count for a file that was there already.
         file.set_permissions(fs::Permissions::from_mode(0o600))?;
     }
-    file.write_all(data)
+    Ok(file)
 }
 
 /// Like [`write_private`], but a reader sees either the old file or the new one.
@@ -255,11 +263,7 @@ impl Address {
     }
 
     pub fn save(&self, dir: &Path) -> Result<()> {
-        let save = || {
-            secure(dir)?;
-            write_private(&dir.join(FILE), &serde_json::to_vec_pretty(self)?)
-        };
-        save().map_err(|e: io::Error| Error::Invalid(format!("cannot save the iPhone: {e}")))
+        replace(&dir.join(FILE), self)
     }
 
     /// `None` when no iPhone was saved.
@@ -292,6 +296,15 @@ pub fn proxy_for(dir: &Path, host: IpAddr) -> Result<Option<LocalProxy>> {
     }
 }
 
+/// Whether nobody can tell what was saved, not even if there was a proxy.
+pub fn is_damaged(dir: &Path) -> Result<bool> {
+    match fs::read(dir.join(FILE)) {
+        Ok(data) => Ok(serde_json::from_slice::<Address>(&data).is_err()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(Error::Invalid(format!("cannot read the saved iPhone: {e}"))),
+    }
+}
+
 fn damaged() -> Error {
     Error::Invalid("the saved iPhone is damaged; run `ohand use` with --direct or --proxy".into())
 }
@@ -313,6 +326,23 @@ mod tests {
         left_switcher(&dir);
         assert!(!in_switcher(&dir));
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn nothing_half_written_stays() {
+        use io::Write;
+        let file = std::env::temp_dir().join(format!("ohand-half-{}", uuid::Uuid::new_v4()));
+        let full = |file: &mut fs::File| {
+            file.write_all(b"half")?;
+            Err(io::ErrorKind::StorageFull.into())
+        };
+        assert!(fill_new(&file, full).is_err());
+        assert!(!file.exists());
+        // A file from before is not touched.
+        write_new(&file, b"whole").unwrap();
+        assert!(fill_new(&file, full).is_err());
+        assert_eq!(fs::read(&file).unwrap(), b"whole");
+        fs::remove_file(file).unwrap();
     }
 
     #[test]
