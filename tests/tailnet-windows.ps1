@@ -25,7 +25,7 @@ try {
     $token = & 'C:\Program Files\Git\bin\bash.exe' tests/connect.sh ($Ohand -replace '\\', '/') $url
     if ($LASTEXITCODE -ne 0 -or -not $token) { throw 'could not connect' }
     function Call([hashtable] $Extra = @{}) {
-        $body = '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"iphone_lock","arguments":{}}}'
+        $body = '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"iphone_open_app","arguments":{"bundle_id":"com.example.app"}}}'
         $headers = @{ Authorization = "Bearer $token"; Accept = 'application/json, text/event-stream' } + $Extra
         Invoke-WebRequest $url -Method Post -Body $body -ContentType application/json -Headers $headers `
             -SkipHttpErrorCheck -NoProxy -TimeoutSec 10

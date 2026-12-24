@@ -5,6 +5,7 @@ use std::{net::IpAddr, path::PathBuf, process::ExitCode};
 use clap::{Args, Parser, Subcommand};
 use orchardhand::{
     STACK_SIZE,
+    control::iphone::Tailscale,
     fake::Fake,
     launch,
     native::{Native, NativeAt, REMOTE_PAIRING_PORT},
@@ -157,15 +158,24 @@ async fn run(Cli { target, command }: Cli) -> Result<()> {
                 tls: tls_cert.zip(tls_key),
                 store: Store::open_default()?,
             };
-            return match (fake, target.runner) {
-                (true, _) => serve::run(options, Fake::default()).await,
-                (_, Some(url)) => serve::run(options, RunnerAt(url)).await,
-                _ => {
-                    let phone = native_at(target.host, target.host_port, target.pairing_file);
-                    serve::run(options, phone).await
-                }
+            if fake {
+                let phone = Fake::default();
+                return serve::run(options, move || phone.clone()).await;
+            }
+            let (Some(host), Some(pairing_file), None) =
+                (target.host, target.pairing_file, target.runner)
+            else {
+                return Err(Error::Invalid(
+                    "ohand serve reaches the iPhone over Tailscale only. Give --host and \
+                     --pairing-file, or --fake to try it"
+                        .into(),
+                ));
             };
+            let port = target.host_port;
+            let phone = move || Tailscale::new(host, pairing_file.clone()).port(port);
+            return serve::run(options, phone).await;
         }
+        Command::Status => manage::notice(),
         _ => {}
     }
     if let Some(url) = target.runner {

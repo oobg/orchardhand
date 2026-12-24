@@ -25,6 +25,10 @@ pub trait Access: Send + Sync + 'static {
 
     fn is_protected(&self, bundle_id: &str) -> Result<bool, String>;
 
+    /// Whether the owner accepts inputs that rely on a capture alone, while the
+    /// iPhone does not say which app is in front.
+    fn trusts_captures(&self) -> Result<bool, String>;
+
     fn record(&self, caller: &Caller, action: &str, result: &str);
 }
 
@@ -61,6 +65,10 @@ impl Access for Store {
             .protected
             .iter()
             .any(|id| id.eq_ignore_ascii_case(bundle_id)))
+    }
+
+    fn trusts_captures(&self) -> Result<bool, String> {
+        Ok(self.read().map_err(|_| REFUSED)?.trust_captures)
     }
 
     fn record(&self, caller: &Caller, action: &str, result: &str) {

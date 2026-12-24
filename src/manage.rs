@@ -3,6 +3,7 @@
 
 use clap::Subcommand;
 use orchardhand::{
+    control::HiddenApp,
     phone::{Error, Result},
     serve::{
         journal,
@@ -33,12 +34,21 @@ pub enum Manage {
     /// Apps that agents can neither see nor use
     #[command(subcommand)]
     Protected(Protected),
+    /// Allow inputs that rely on a screenshot alone, on an iPhone that does not
+    /// say which app is in front. Protected apps cannot be blocked there
+    TrustCaptures { setting: Setting },
     /// Show what agents did
     Activity {
         /// How many entries, the latest last
         #[arg(long, default_value_t = 50)]
         limit: usize,
     },
+}
+
+#[derive(Clone, Copy, PartialEq, clap::ValueEnum)]
+pub enum Setting {
+    On,
+    Off,
 }
 
 #[derive(Subcommand)]
@@ -76,6 +86,9 @@ pub fn run(command: Manage) -> Result<()> {
             if state.paused {
                 println!("Paused. `ohand resume` lets agents continue.");
             }
+            if state.trust_captures {
+                println!("{TRUSTING}");
+            }
             for (id, connection) in &state.connections {
                 println!(
                     "{id}  {}  {}  since {}",
@@ -107,7 +120,33 @@ pub fn run(command: Manage) -> Result<()> {
             println!("Agents can continue.");
         }
         Manage::Protected(command) => protected(&store, command)?,
+        Manage::TrustCaptures { setting } => {
+            let on = setting == Setting::On;
+            store.update(|s| s.trust_captures = on)?;
+            journal::write(
+                &store,
+                "-",
+                "owner",
+                "trust_captures",
+                if on { "on" } else { "off" },
+            );
+            if on {
+                println!("{}", HiddenApp::WARNING);
+                println!(
+                    "Protected apps are not blocked there. Each input needs a new screenshot, so \
+                     only agents that may see the screen can use this."
+                );
+                println!("`ohand trust-captures off` ends it.");
+            } else {
+                println!(
+                    "While the iPhone does not say which app is in front, agents are blocked."
+                );
+            }
+        }
         Manage::Activity { limit } => {
+            if store.read()?.trust_captures {
+                println!("{TRUSTING}");
+            }
             let entries = journal::read(&store, limit)
                 .map_err(|e| Error::Invalid(format!("cannot read the activity log: {e}")))?;
             for e in entries {
@@ -123,6 +162,20 @@ pub fn run(command: Manage) -> Result<()> {
         }
     }
     Ok(())
+}
+
+const TRUSTING: &str = "Inputs may rely on a screenshot alone while the iPhone does not say which app \
+is in front. Protected apps are not blocked then. `ohand trust-captures off` ends it.";
+
+/// For `ohand status`, which otherwise has nothing to do with the server.
+pub fn notice() {
+    let state = Store::default_dir()
+        .ok()
+        .filter(|dir| dir.join("state.json").exists())
+        .and_then(|dir| Store::open(&dir).ok()?.read().ok());
+    if state.is_some_and(|s| s.trust_captures) {
+        println!("Agents: {TRUSTING}");
+    }
 }
 
 fn protected(store: &Store, command: Protected) -> Result<()> {

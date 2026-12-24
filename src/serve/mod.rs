@@ -44,13 +44,16 @@ use tokio_util::sync::CancellationToken;
 
 use self::{
     access::Caller,
-    desk::{Desk, Patience},
+    desk::Desk,
     login::Site,
     state::{Rights, Store},
     tailnet::TailnetOnly,
     tools::Tools,
 };
-use crate::phone::{Error, Reach, Result};
+use crate::{
+    control::{Connect, Limits},
+    phone::{Error, Result},
+};
 
 pub const DEFAULT_PORT: u16 = 7717;
 const PATH: &str = "/mcp";
@@ -69,9 +72,12 @@ pub struct Options {
     pub store: Store,
 }
 
-/// Serve until Ctrl-C or a stop signal. The iPhone is first contacted when an
-/// agent asks for something.
-pub async fn run<R: Reach + Send + 'static>(options: Options, phone: R) -> Result<()> {
+/// Serve until Ctrl-C or a stop signal. `phone` makes a new way to connect to
+/// the iPhone, whose connection is opened at once and stays open.
+pub async fn run<C: Connect>(
+    options: Options,
+    phone: impl Fn() -> C + Send + 'static,
+) -> Result<()> {
     let failed =
         |what: &str, e: std::io::Error| Error::Invalid(format!("not started: {what}: {e}"));
     let look = || tailnet::local_addresses().map_err(|e| failed("cannot list networks", e));
@@ -90,12 +96,13 @@ pub async fn run<R: Reach + Send + 'static>(options: Options, phone: R) -> Resul
         allow: tailnet::allow,
     };
     let store = options.store;
-    let desk = Desk::open(phone, Arc::new(store.clone()), Patience::default())
+    let desk = Desk::open(phone, Arc::new(store.clone()), Limits::default())
         .map_err(|e| failed("cannot start the iPhone thread", e))?;
 
     println!("Serving MCP on Tailscale only: {}", sites[0].resource());
     println!("To let an agent in, add this address to it and run `ohand connect` here.");
-    if store.read()?.paused {
+    let state = store.read()?;
+    if state.paused {
         println!("Agents are paused. `ohand resume` lets them continue.");
     }
 
@@ -119,6 +126,7 @@ pub async fn run<R: Reach + Send + 'static>(options: Options, phone: R) -> Resul
     };
     stop.cancel();
     let _ = tokio::time::timeout(GOODBYE, server).await;
+    desk.close().await;
     result
 }
 

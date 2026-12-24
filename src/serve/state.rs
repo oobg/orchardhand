@@ -209,6 +209,9 @@ pub struct Tokens {
 pub struct State {
     version: u32,
     pub paused: bool,
+    /// See [`crate::control::HiddenApp::TrustCapture`].
+    #[serde(default)]
+    pub trust_captures: bool,
     pub protected: BTreeSet<String>,
     pairing: Pairing,
     pub clients: BTreeMap<String, Registered>,
@@ -220,6 +223,7 @@ impl Default for State {
         Self {
             version: 1,
             paused: false,
+            trust_captures: false,
             protected: RECOMMENDED.iter().map(|id| (*id).to_owned()).collect(),
             pairing: Pairing::default(),
             clients: BTreeMap::new(),
@@ -441,13 +445,16 @@ pub struct Store {
 impl Store {
     /// The current user's own folder, or `OHAND_STATE_DIR`.
     pub fn open_default() -> Result<Self> {
-        let dir = match std::env::var_os("OHAND_STATE_DIR") {
+        Self::open(&Self::default_dir()?)
+    }
+
+    pub fn default_dir() -> Result<PathBuf> {
+        Ok(match std::env::var_os("OHAND_STATE_DIR") {
             Some(dir) => PathBuf::from(dir),
             None => dirs::data_local_dir()
                 .ok_or_else(|| Error::Invalid("this computer has no user data folder".into()))?
                 .join("orchardhand"),
-        };
-        Self::open(&dir)
+        })
     }
 
     pub fn open(dir: &Path) -> Result<Self> {
