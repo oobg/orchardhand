@@ -153,8 +153,8 @@ fn draw(png: &[u8], columns: u16) -> Result<(Vec<u8>, Size), String> {
         fill(&mut picture, (0, y - 1), (width, 1), 0, 50);
         fill(&mut picture, (0, y), (width, 1), 255, 50);
     }
-    // At most three letters, in three quarters of the cell. The middle stays free.
-    let scale = (side as usize / 24).clamp(1, 5);
+    // As large as three letters fit. The middle of the cell stays free.
+    let scale = (side as usize / 21).clamp(1, 5);
     for row in 0..rows {
         for column in 0..columns {
             let at = (
@@ -342,6 +342,14 @@ mod tests {
 
     #[test]
     fn names_show_on_bright_and_dark_screens_and_leave_the_middle_free() {
+        for columns in 2..=MOST {
+            let (png, size) = draw(&plain(1179, 2556, 1, 128), columns).unwrap();
+            let drawn = picture::decode(&png).unwrap();
+            let grid = grid(columns, size.rows);
+            let (x, y) = grid.point("A1").unwrap();
+            let at = (y * 2556.0) as usize * drawn.line + (x * 1179.0) as usize;
+            assert_eq!(drawn.data[at], 128, "{columns}");
+        }
         for (pixel, value) in [(1, 0), (2, 255), (3, 0), (3, 255), (4, 128)] {
             let (png, size) = draw(&plain(1179, 2556, pixel, value), 16).unwrap();
             assert_eq!((size.columns, size.rows), (16, 35));
