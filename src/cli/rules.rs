@@ -9,55 +9,9 @@ use std::{collections::BTreeSet, io::ErrorKind, path::PathBuf};
 use serde::Deserialize;
 
 use super::answer::Why;
+use crate::serve::state::State;
 
 const VERSION: u32 = 1;
-
-/// Protected while there is no file. The server branch has the same list in
-/// `serve::state`, which replaces this one when both are merged.
-const RECOMMENDED: &[&str] = &[
-    // Passwords and settings
-    "com.apple.Passwords",
-    "com.apple.Preferences",
-    "com.1password.1password",
-    "com.8bit.bitwarden",
-    "com.dashlane.dashlanephonefinal",
-    "com.keepassium.ios",
-    "com.keepassium.ios.pro",
-    "com.lastpass.ilastpass",
-    "me.proton.pass.ios",
-    // Sign-in codes and identity
-    "com.authy",
-    "com.bitwarden.authenticator",
-    "com.duosecurity.DuoMobile",
-    "com.google.Authenticator",
-    "com.kt.ktauth",
-    "com.lastpass.authenticator",
-    "com.microsoft.azureauthenticator",
-    "com.sktelecom.tauth",
-    "kr.go.mobileid",
-    "me.proton.authenticator",
-    // Money
-    "com.apple.Passbook",
-    "com.bankofamerica.BofA",
-    "com.chase",
-    "com.hanabank.oqf",
-    "com.ibk.ios.ionebank",
-    "com.kakaobank.channel",
-    "com.kakaopay.payapp.store",
-    "com.kbankwith.smartbank",
-    "com.kbstar.kbbank",
-    "com.naverfin.payapp",
-    "com.nonghyup.newsmartbanking",
-    "com.revolut.revolut",
-    "com.shinhan.sbank",
-    "com.squareup.cash",
-    "com.vilcsak.bitcoin2",
-    "com.vivarepublica.cash",
-    "com.wf.mobilebanking",
-    "com.wooribank.smart.npib",
-    "com.yourcompany.PPClient",
-    "net.kortina.labs.Venmo",
-];
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Policy {
@@ -71,7 +25,7 @@ impl Default for Policy {
         Self {
             version: VERSION,
             paused: false,
-            protected: RECOMMENDED.iter().map(|id| (*id).to_owned()).collect(),
+            protected: State::default().protected,
         }
     }
 }

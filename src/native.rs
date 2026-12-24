@@ -1,7 +1,11 @@
 //! Control through the developer services built into iOS 27. Nothing is
 //! installed on the iPhone and nothing needs signing.
 
-use std::{net::IpAddr, path::Path, time::Duration};
+use std::{
+    net::IpAddr,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use idevice::{
     IdeviceError, IdeviceService, ReadWrite, RemoteXpcClient, RsdService,
@@ -23,7 +27,7 @@ use tokio::{net::TcpStream, time::timeout};
 use crate::{
     image_restore::{self, Say},
     media,
-    phone::{Error, Node, Phone, Point, Result},
+    phone::{Error, Node, Phone, Point, Reach, Result},
 };
 
 const LABEL: &str = "orchardhand";
@@ -37,6 +41,33 @@ const V: u64 = 0x19;
 const POWER: (u64, u64) = (0x0C, 0x30);
 const CLIPBOARD: &str = "general";
 
+/// Where the iPhone is.
+pub enum NativeAt {
+    Cable,
+    Network {
+        host: IpAddr,
+        port: u16,
+        pairing_file: PathBuf,
+    },
+}
+
+impl Reach for NativeAt {
+    type Phone = Native;
+
+    async fn reach(&self) -> Result<Native> {
+        let mut phone = match self {
+            Self::Cable => Native::over_usb().await?,
+            Self::Network {
+                host,
+                port,
+                pairing_file,
+            } => Native::over_network(*host, *port, pairing_file).await?,
+        };
+        phone.prepare().await?;
+        Ok(phone)
+    }
+}
+
 pub struct Native {
     pub(crate) adapter: AdapterHandle,
     pub(crate) rsd: RsdHandshake,
@@ -49,6 +80,11 @@ fn connect_error(e: IdeviceError) -> Error {
 
 fn device_error(e: IdeviceError) -> Error {
     Error::Device(e.to_string())
+}
+
+/// For failures after an action started. The iPhone does not acknowledge input.
+fn uncertain(e: IdeviceError) -> Error {
+    Error::Uncertain(e.to_string())
 }
 
 /// The only iPhone connected by cable.
@@ -239,13 +275,15 @@ impl Phone for Native {
         stream.wait_until_live().await;
         let sent = async {
             UniversalHidServiceClient::connect_rsd(&mut self.adapter, &mut self.rsd)
-                .await?
+                .await
+                .map_err(device_error)?
                 .tap(to_hid(at.x()), to_hid(at.y()))
                 .await
+                .map_err(uncertain)
         }
         .await;
         stream.stop().await;
-        sent.map_err(device_error)
+        sent
     }
 
     async fn open(&mut self, bundle_id: &str) -> Result<()> {
@@ -254,7 +292,7 @@ impl Phone for Native {
             .map_err(device_error)?
             .launch_application(bundle_id, &[], false, false, None, None, None)
             .await
-            .map_err(device_error)?;
+            .map_err(uncertain)?;
         Ok(())
     }
 
@@ -271,12 +309,17 @@ impl Phone for Native {
             .map_err(device_error)?
             .set_text(text, CLIPBOARD)
             .await
-            .map_err(device_error)?;
+            .map_err(uncertain)?;
         self.press(
             &[Press::Key(LEFT_COMMAND), Press::Key(V)],
             Duration::from_millis(50),
         )
         .await
+        // The clipboard already changed, so this is no longer "nothing happened".
+        .map_err(|e| match e {
+            Error::Uncertain(_) => e,
+            e => Error::Uncertain(format!("only the clipboard changed: {e}")),
+        })
     }
 }
 
@@ -291,21 +334,24 @@ impl Native {
         let mut stream = media::start(&mut self.adapter, &self.rsd).await?;
         stream.wait_until_live().await;
         let sent = async {
-            let mut hid = IndigoHidClient::connect_rsd(&mut self.adapter, &mut self.rsd).await?;
+            let mut hid = IndigoHidClient::connect_rsd(&mut self.adapter, &mut self.rsd)
+                .await
+                .map_err(device_error)?;
             let down = presses.iter().map(|p| (p, ButtonState::Down));
             let up = presses.iter().rev().map(|p| (p, ButtonState::Up));
             for (press, state) in down.chain(up) {
                 match press {
-                    Press::Key(usage) => hid.send_keyboard(*usage, state).await?,
-                    Press::Button((page, usage)) => hid.send_button(*page, *usage, state).await?,
+                    Press::Key(usage) => hid.send_keyboard(*usage, state).await,
+                    Press::Button((page, usage)) => hid.send_button(*page, *usage, state).await,
                 }
+                .map_err(uncertain)?;
                 tokio::time::sleep(hold).await;
             }
             Ok(())
         }
         .await;
         stream.stop().await;
-        sent.map_err(device_error)
+        sent
     }
 }
 

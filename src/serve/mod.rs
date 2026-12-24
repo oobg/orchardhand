@@ -1,0 +1,296 @@
+//! `ohand serve`: a long-running MCP server (Streamable HTTP) for one iPhone.
+//!
+//! A request passes these checks, in this order:
+//! 1. [`tailnet`]: it arrived on a Tailscale address, from a Tailscale address,
+//!    and [`connections`] has room for it.
+//! 2. [`check_site`]: the `Host` and `Origin` headers, against DNS rebinding.
+//! 3. [`check_token`]: which connection sent it, and whether the user gave that
+//!    connection the permission the tool needs.
+//! 4. [`desk`]: not paused, still connected, and no protected app in front.
+//!    These are checked again while the request runs.
+
+pub mod access;
+mod clients;
+mod connections;
+pub mod desk;
+pub mod journal;
+mod login;
+mod private;
+pub mod state;
+pub mod tailnet;
+#[cfg(test)]
+mod tests;
+mod tls;
+mod tools;
+
+use std::{
+    net::{IpAddr, SocketAddr},
+    path::PathBuf,
+    sync::Arc,
+    time::Duration,
+};
+
+use axum::{
+    Router,
+    body::Body,
+    extract::{Request, State},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
+    middleware::{Next, from_fn_with_state},
+    response::{IntoResponse, Response},
+};
+use rmcp::transport::streamable_http_server::{
+    StreamableHttpServerConfig, StreamableHttpService, session::never::NeverSessionManager,
+};
+use tokio::{net::TcpListener, time::sleep};
+use tokio_util::sync::CancellationToken;
+
+use self::{
+    access::Caller,
+    connections::{Claim, read_body},
+    desk::{Desk, Patience},
+    journal::Kind,
+    login::Site,
+    state::{Rights, Store},
+    tailnet::TailnetOnly,
+    tools::Tools,
+};
+use crate::phone::{Error, Reach, Result};
+
+pub const DEFAULT_PORT: u16 = 7717;
+const PATH: &str = "/mcp";
+const MAX_BODY: usize = 256 * 1024;
+const MAX_LOGIN_BODY: usize = 16 * 1024;
+/// How long running requests get to finish when the server stops.
+const GOODBYE: Duration = Duration::from_secs(10);
+
+pub struct Options {
+    pub port: u16,
+    pub address: Option<IpAddr>,
+    /// Names besides the address that agents use for this computer.
+    pub names: Vec<String>,
+    /// A certificate and its key, for HTTPS.
+    pub tls: Option<(PathBuf, PathBuf)>,
+    pub store: Store,
+}
+
+/// Serve until Ctrl-C or a stop signal. The iPhone is first contacted when an
+/// agent asks for something.
+pub async fn run<R: Reach + Send + 'static>(options: Options, phone: R) -> Result<()> {
+    let failed =
+        |what: &str, e: std::io::Error| Error::Invalid(format!("not started: {what}: {e}"));
+    let look = || tailnet::local_addresses().map_err(|e| failed("cannot list networks", e));
+    let ip = tailnet::choose(&look()?, options.address)?;
+    let address = SocketAddr::new(ip, options.port);
+    let tls = match &options.tls {
+        Some((cert, key)) => Some(tls::load(cert, key)?),
+        None => None,
+    };
+    let sites = sites(address, &options.names, tls.is_some())?;
+    let listener = TcpListener::bind(address)
+        .await
+        .map_err(|e| failed(&format!("cannot listen on port {}", options.port), e))?;
+    let listener = TailnetOnly {
+        listener,
+        allow: tailnet::allow,
+    };
+    let store = options.store;
+    let desk = Desk::open(phone, Arc::new(store.clone()), Patience::default())
+        .map_err(|e| failed("cannot start the iPhone thread", e))?;
+
+    // Their pages ended with the last server.
+    store.update(state::State::forget_asking)?;
+    println!("Serving MCP on Tailscale only: {}", sites[0].resource());
+    println!(
+        "Add this address to an agent. Its page shows a number: run `ohand approve <number>`."
+    );
+    if store.read()?.paused {
+        println!("Agents are paused. `ohand resume` lets them continue.");
+    }
+
+    let stop = CancellationToken::new();
+    let _stop_on_return = stop.clone().drop_guard();
+    let app = app(sites, desk.clone(), store);
+    let mut server = std::pin::pin!(connections::serve(listener, tls, app, stop.clone()));
+    let result = tokio::select! {
+        () = &mut server => return Ok(()),
+        () = stop_signal() => Ok(()),
+        () = desk.stopped() => Err(Error::Invalid("stopped: the iPhone thread failed".into())),
+        () = address_lost(ip) => Err(Error::Invalid(
+            "stopped: this computer lost its Tailscale address. Turn Tailscale on and start again"
+                .into(),
+        )),
+    };
+    stop.cancel();
+    let _ = tokio::time::timeout(GOODBYE, server).await;
+    result
+}
+
+/// What the owner should know before approving this app.
+pub fn approval_warnings(asking: &state::Asking) -> Vec<String> {
+    url::Url::parse(&asking.returns_to)
+        .map(|redirect| clients::warnings(&asking.client_id, &redirect))
+        .unwrap_or_default()
+}
+
+/// Every address and name of this server. A certificate is for names only.
+fn sites(address: SocketAddr, names: &[String], tls: bool) -> Result<Vec<Site>> {
+    let mut hosts = Vec::new();
+    if !tls {
+        hosts.push(address.to_string());
+    }
+    for name in names {
+        let valid = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '.';
+        if name.is_empty() || !name.chars().all(valid) {
+            return Err(Error::Invalid(format!(
+                "--allow-host takes a name only, without http:// or a port: {name:?}"
+            )));
+        }
+        let name = name.to_ascii_lowercase();
+        hosts.push(format!("{name}:{}", address.port()));
+    }
+    if hosts.is_empty() {
+        return Err(Error::Invalid("HTTPS needs --allow-host".into()));
+    }
+    let scheme = if tls { "https" } else { "http" };
+    Ok(hosts
+        .into_iter()
+        .map(|host| Site(format!("{scheme}://{host}")))
+        .collect())
+}
+
+fn app(sites: Vec<Site>, desk: Desk, store: Store) -> Router {
+    let origins: Vec<String> = sites.iter().map(|site| site.0.clone()).collect();
+    let hosts = origins
+        .iter()
+        .map(|o| o.split_once("://").map_or("", |o| o.1));
+    let config = StreamableHttpServerConfig::default()
+        // Sessions are gone from MCP 2026-07-28, and older clients work without
+        // them. Without sessions there is also nothing to steal or to revoke.
+        .with_legacy_session_mode(false)
+        .with_max_request_body_bytes(MAX_BODY)
+        .with_allowed_hosts(hosts)
+        .with_allowed_origins(origins.clone())
+        .enforce_origin_validation();
+    let mcp = StreamableHttpService::new(
+        move || Ok(Tools { desk: desk.clone() }),
+        Arc::new(NeverSessionManager::default()),
+        config,
+    );
+    Router::new()
+        .route_service(PATH, mcp)
+        .route_layer(from_fn_with_state(store.clone(), check_token))
+        .merge(login::routes(store))
+        .layer(axum::extract::DefaultBodyLimit::max(MAX_LOGIN_BODY))
+        .layer(from_fn_with_state(Arc::<[Site]>::from(sites), check_site))
+}
+
+/// Only one header of this name, and only text.
+fn only(headers: &HeaderMap, name: header::HeaderName) -> Option<&str> {
+    let mut values = headers.get_all(name).iter();
+    let value = values.next()?.to_str().ok()?;
+    values.next().is_none().then_some(value)
+}
+
+/// Every page and endpoint, not only MCP, answers to its own names only. A web
+/// page elsewhere can neither read nor send anything.
+async fn check_site(
+    State(sites): State<Arc<[Site]>>,
+    mut request: Request,
+    next: Next,
+) -> Response {
+    let headers = request.headers();
+    let host = only(headers, header::HOST).unwrap_or_default();
+    let site = sites.iter().find(|site| {
+        let name = site.0.split_once("://").map_or("", |s| s.1);
+        name.eq_ignore_ascii_case(host)
+    });
+    let Some(site) = site else {
+        return (StatusCode::FORBIDDEN, "wrong Host").into_response();
+    };
+    if headers.contains_key(header::ORIGIN)
+        && !only(headers, header::ORIGIN).is_some_and(|o| o.eq_ignore_ascii_case(&site.0))
+    {
+        return (StatusCode::FORBIDDEN, "wrong Origin").into_response();
+    }
+    let site = site.clone();
+    request.extensions_mut().insert(site);
+    next.run(request).await
+}
+
+/// The MCP endpoint needs an access token for this very address.
+async fn check_token(State(store): State<Store>, request: Request, next: Next) -> Response {
+    let (mut parts, body) = request.into_parts();
+    let Some(site) = parts.extensions.get::<Site>().cloned() else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let refuse = |status, error, rights| {
+        let challenge: HeaderValue = site.challenge(error, rights);
+        (status, [(header::WWW_AUTHENTICATE, challenge)]).into_response()
+    };
+    if !parts.headers.contains_key(header::AUTHORIZATION) {
+        return refuse(StatusCode::UNAUTHORIZED, None, Rights::ALL);
+    }
+    let token = only(&parts.headers, header::AUTHORIZATION)
+        .and_then(|value| value.split_once(' '))
+        .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("Bearer"))
+        .map(|(_, token)| token.trim())
+        .unwrap_or_default();
+    let Ok(state) = store.read() else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    let Some((id, connection)) = state.identify(store.now(), token, &site.resource()) else {
+        return refuse(StatusCode::UNAUTHORIZED, Some("invalid_token"), Rights::ALL);
+    };
+    let caller = Caller {
+        connection: id.to_owned(),
+        app: connection.name.clone(),
+    };
+    let body = match read_body(body, MAX_BODY).await {
+        Ok(body) => body,
+        Err(status) => return status.into_response(),
+    };
+    let claim = parts.extensions.get::<Claim>();
+    if claim.is_some_and(|claim| !claim.accept(id)) {
+        let why = "too many requests of this agent at once";
+        return (StatusCode::SERVICE_UNAVAILABLE, why).into_response();
+    }
+    // Tells the agent how to ask for more. The desk decides again on its own.
+    if let Some((action, needed)) = tools::called(&body)
+        && !needed.within(connection.rights)
+    {
+        let (kind, app) = (Kind::Other, &connection.name);
+        journal::write(&store, kind, id, app, &action, "no_permission");
+        return refuse(StatusCode::FORBIDDEN, Some("insufficient_scope"), needed);
+    }
+    // Nothing behind this needs the token.
+    parts.headers.remove(header::AUTHORIZATION);
+    parts.extensions.insert(caller);
+    next.run(Request::from_parts(parts, Body::from(body))).await
+}
+
+/// Ends when the address is gone for a while, not for a moment. Someone else
+/// could be given it later.
+async fn address_lost(ip: IpAddr) {
+    let mut misses = 0;
+    while misses < 3 {
+        sleep(Duration::from_secs(5)).await;
+        let there =
+            tailnet::local_addresses().is_ok_and(|all| tailnet::choose(&all, Some(ip)).is_ok());
+        misses = if there { 0 } else { misses + 1 };
+    }
+}
+
+async fn stop_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        if let Ok(mut terminate) = signal(SignalKind::terminate()) {
+            tokio::select! {
+                _ = terminate.recv() => {}
+                _ = tokio::signal::ctrl_c() => {}
+            }
+            return;
+        }
+    }
+    let _ = tokio::signal::ctrl_c().await;
+}

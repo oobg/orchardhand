@@ -1,0 +1,27 @@
+#!/bin/bash
+# Connects to a running `ohand serve` the way an agent and its owner do, and
+# prints the access token.
+#
+#   tests/connect.sh <ohand> <http://.../mcp>
+set -euo pipefail
+ohand=$1 site=${2%/mcp}
+back=http://127.0.0.1:50123/back
+verifier=dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk # RFC 7636, appendix B
+challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM
+http() { curl -sS -m 10 --noproxy '*' "$@"; }
+field() { sed -n "s/.*\"$1\":\"\([^\"]*\)\".*/\1/p"; }
+
+client=$(http "$site/register" -H 'Content-Type: application/json' \
+  -d "{\"client_name\":\"Test\",\"redirect_uris\":[\"$back\"]}" | field client_id)
+page=$(http -G "$site/authorize" -d response_type=code -d "client_id=$client" \
+  -d "redirect_uri=$back" -d "code_challenge=$challenge" -d code_challenge_method=S256 \
+  --data-urlencode "resource=$2")
+number=$(sed -n 's/.*ohand approve \([0-9]*\).*/\1/p' <<< "$page")
+page=$(sed -n 's/.*name="page" value="\([^"]*\)".*/\1/p' <<< "$page")
+"$ohand" approve "$number" <<< y >&2
+code=$(http -o /dev/null -w '%{redirect_url}' "$site/authorize/wait?page=$page" |
+  sed -n 's/.*[?&]code=\([^&]*\).*/\1/p')
+token=$(http "$site/token" -d grant_type=authorization_code -d "client_id=$client" \
+  -d "code=$code" -d "code_verifier=$verifier" -d "redirect_uri=$back" | field access_token)
+[ -n "$token" ] || { echo "could not connect" >&2; exit 1; }
+echo "$token"

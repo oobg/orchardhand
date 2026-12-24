@@ -9,7 +9,21 @@ use crate::phone::{Error, Result};
 
 const FILE: &str = "aliases.json";
 /// Commands of the program that are not in this module.
-const OTHER_COMMANDS: [&str; 5] = ["help", "lock", "pair", "start", "status"];
+const OTHER_COMMANDS: [&str; 13] = [
+    "help",
+    "lock",
+    "pair",
+    "start",
+    "status",
+    "serve",
+    "approve",
+    "connections",
+    "disconnect",
+    "pause",
+    "resume",
+    "protected",
+    "activity",
+];
 
 /// For Apple's own apps, whose IDs are the same everywhere.
 const BUILT_IN: [(&str, &str); 12] = [
@@ -138,7 +152,7 @@ mod tests {
         for line in ["down", "rm -r x", ""] {
             assert!(aliases.add("x", Alias::Command(line.into())).is_err());
         }
-        for name in ["tap", "start"] {
+        for name in ["tap", "start", "serve", "resume"] {
             let line = Alias::Command("swipe up".into());
             assert!(aliases.add(name, line).is_err(), "{name}");
         }
