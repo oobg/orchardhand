@@ -7,6 +7,7 @@ pub mod answer;
 pub mod calls;
 pub mod devices;
 pub mod keeper;
+pub mod labs;
 mod picture;
 pub mod rules;
 pub mod saved;
@@ -165,10 +166,21 @@ pub enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// List features to try before they are finished, or turn one on or off
+    Labs {
+        #[command(subcommand)]
+        action: Option<LabsAction>,
+    },
     /// Close the connection that is kept open between commands
     Stop,
     #[command(name = keeper::COMMAND, hide = true)]
     Keep,
+}
+
+#[derive(Subcommand)]
+pub enum LabsAction {
+    On { name: String },
+    Off { name: String },
 }
 
 impl Command {
@@ -176,7 +188,12 @@ impl Command {
     pub fn is_local(&self) -> bool {
         matches!(
             self,
-            Self::Devices { .. } | Self::Use { .. } | Self::Shell | Self::Stop | Self::Keep
+            Self::Devices { .. }
+                | Self::Use { .. }
+                | Self::Shell
+                | Self::Labs { .. }
+                | Self::Stop
+                | Self::Keep
         )
     }
 }
@@ -272,6 +289,19 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
                 "No connection was open."
             };
             println!("{text}");
+            return Ok(ExitCode::SUCCESS);
+        }
+        Command::Labs { action } => {
+            let (name, on) = match action {
+                Some(LabsAction::On { name }) => (name, true),
+                Some(LabsAction::Off { name }) => (name, false),
+                None => {
+                    println!("{}", labs::describe(&dir, labs::ALL)?);
+                    return Ok(ExitCode::SUCCESS);
+                }
+            };
+            labs::switch(&dir, labs::ALL, &name, on)?;
+            println!("{name} is {}.", if on { "on" } else { "off" });
             return Ok(ExitCode::SUCCESS);
         }
         Command::Keep => {
@@ -552,6 +582,7 @@ fn request(command: Command) -> Result<Asked> {
         | Command::Use { .. }
         | Command::Shell
         | Command::Events { .. }
+        | Command::Labs { .. }
         | Command::Stop
         | Command::Keep => {
             return Err(Error::Invalid("this command does not work here".into()));

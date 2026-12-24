@@ -147,6 +147,14 @@ user or on another computer.
 
 With `--runner`, only pausing is respected, because a runner does not say which app is in front.
 
+## Labs
+
+`ohand labs` lists features that can be tried before they are finished, with what is known not to work. All are off until
+you run `ohand labs on <NAME>`. The list is empty for now.
+
+A lab never loosens the owner's rules. It may change or go away in any release. Agents get no tool to turn one on, but
+one that can use your terminal could run this command, as said above.
+
 ## What cannot work
 
 - A real shell inside iOS
