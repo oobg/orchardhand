@@ -402,6 +402,9 @@ pub enum Reason {
     /// The text leaves out what is in front now. [`Reason::front`] has it.
     #[error("something else came to the front while the picture was taken")]
     OutdatedPicture(Front),
+    /// The app from before still counts as in front then.
+    #[error("the app switcher may be open; open an app or go home first")]
+    AppSwitcher,
     /// A [`Gate`] refused the step, for this reason.
     #[error("{0}")]
     Refused(String),
@@ -786,7 +789,11 @@ pub enum Step {
     Open(Launch),
     /// Works like [`Step::Open`]. From then on the batch expects the Home Screen,
     /// or the app it went back to. It never goes back to one to keep out of.
-    /// After the app switcher, name an app or go somewhere before the next input.
+    ///
+    /// The app switcher uses up [`Batch::seen`], and only another `Go` or an
+    /// [`Step::Open`] can follow it, because the app from before still counts as in
+    /// front. With apps to keep out of, there is no picture of it either, because it
+    /// may show them.
     Go(Go),
     /// Go on as soon as this holds, and stop if it does not in time.
     Wait(Condition, Duration),
@@ -839,6 +846,9 @@ pub struct Next<'a> {
     /// The app it is for. For opening an app, this is its bundle ID even when the
     /// step gave a name. `None` when nobody said yet.
     pub app: Option<&'a Expect>,
+    /// What the step itself brings to the front: by [`Step::Open`], or by going home
+    /// or back. `None` for other steps, and when there is nothing to go back to.
+    pub opens: Option<&'a Expect>,
 }
 
 /// Lets whoever offers batches apply their own rules to every step and keep a
@@ -972,7 +982,7 @@ enum Ask {
     Tap(Tap, Arc<Track>, oneshot::Sender<Report>),
     Scroll(Scroll, oneshot::Sender<Report>),
     Swipe(Swipe, oneshot::Sender<Report>),
-    Go(Go, oneshot::Sender<Report>),
+    Go(Go, Vec<String>, oneshot::Sender<Report>),
     Key(KeyPress, oneshot::Sender<Report>),
     Type(Type, oneshot::Sender<Report>),
     Batch(Batch, Tracks, oneshot::Sender<BatchReport>),
@@ -1281,9 +1291,10 @@ impl Control {
     /// at the screen, also after an unknown input, because it does the same
     /// whatever is in front. It never goes to a locked iPhone.
     ///
-    /// For [`Go::Back`], [`Report::front`] is the app it went back to.
-    pub async fn go(&self, go: Go) -> Report {
-        self.input(|tx| Ask::Go(go, tx)).await
+    /// For [`Go::Back`], [`Report::front`] is the app it went back to. It never is
+    /// one of `keep_out`, which are bundle IDs as in [`Batch::keep_out`].
+    pub async fn go(&self, go: Go, keep_out: Vec<String>) -> Report {
+        self.input(|tx| Ask::Go(go, keep_out, tx)).await
     }
 
     /// Press one key or button. A key takes some seconds, because the iPhone has

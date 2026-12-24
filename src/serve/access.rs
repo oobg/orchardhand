@@ -28,6 +28,12 @@ pub trait Access: Send + Sync + 'static {
 
     fn is_protected(&self, bundle_id: &str) -> Result<bool, String>;
 
+    /// The bundle IDs of all protected apps.
+    fn protected(&self) -> Result<Vec<String>, String>;
+
+    /// How often the owner paused all agents, and whether they are paused now.
+    fn pauses(&self) -> Result<(u64, bool), String>;
+
     fn record(&self, caller: &Caller, action: &str, result: &str);
 }
 
@@ -40,7 +46,7 @@ impl Access for Store {
             .get(&caller.connection)
             .filter(|c| c.is_live(now))
             .ok_or("the user disconnected this agent")?;
-        if state.paused {
+        if state.is_paused() {
             return Err(
                 "the user paused all agents. Only the user can resume, on the \
                         computer that runs ohand"
@@ -66,10 +72,21 @@ impl Access for Store {
             .any(|id| id.eq_ignore_ascii_case(bundle_id)))
     }
 
+    fn protected(&self) -> Result<Vec<String>, String> {
+        let state = self.read().map_err(|_| REFUSED)?;
+        Ok(state.protected.into_iter().collect())
+    }
+
+    fn pauses(&self) -> Result<(u64, bool), String> {
+        let state = self.read().map_err(|_| REFUSED)?;
+        Ok((state.pauses, state.is_paused()))
+    }
+
     fn record(&self, caller: &Caller, action: &str, result: &str) {
-        let kind = match result {
-            "sent" | "unknown" => Kind::Action,
-            _ => Kind::Other,
+        let kind = if result.starts_with("sent") || result.starts_with("unknown") {
+            Kind::Action
+        } else {
+            Kind::Other
         };
         journal::write(self, kind, &caller.connection, &caller.app, action, result);
     }

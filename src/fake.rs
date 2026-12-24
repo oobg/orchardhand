@@ -2,13 +2,20 @@
 //! it was asked to do.
 
 use std::{
+    collections::BTreeSet,
     sync::{Arc, Mutex, MutexGuard},
     time::Duration,
 };
 
 use base64::{Engine, prelude::BASE64_STANDARD};
 
-use crate::phone::{Error, Node, Phone, Point, Reach, Result};
+use crate::{
+    control::{
+        App, Asking, Button, Changes, Connect, Device, Fault, Front, Input, Launch, Reading, Say,
+        Touch,
+    },
+    phone::Point,
+};
 
 const ONE_PIXEL: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 
@@ -30,17 +37,20 @@ pub enum Trouble {
     Silence,
     /// An action takes a while before it is done.
     Slow,
-    /// A look fails with an error that quotes the screen.
+    /// Lifting a finger is never confirmed.
+    Lift,
+    /// A picture fails, with an error that quotes the screen.
     Look,
 }
 
-#[derive(Default)]
 struct State {
     trouble: Trouble,
-    front: Option<String>,
-    next_front: Option<String>,
+    front: Front,
+    next_front: Option<Front>,
     actions: Vec<String>,
     connections: usize,
+    finger: bool,
+    keys: BTreeSet<u8>,
 }
 
 /// Clones are the same iPhone.
@@ -49,130 +59,196 @@ pub struct Fake(Arc<Mutex<State>>);
 
 impl Default for Fake {
     fn default() -> Self {
-        let state = State {
-            front: Some("com.example.orchard".into()),
-            ..State::default()
-        };
-        Self(Arc::new(Mutex::new(state)))
+        Self(Arc::new(Mutex::new(State {
+            trouble: Trouble::None,
+            front: Front::App("com.example.orchard".into()),
+            next_front: None,
+            actions: Vec::new(),
+            connections: 0,
+            finger: false,
+            keys: BTreeSet::new(),
+        })))
     }
 }
 
 impl Fake {
     pub fn with(trouble: Trouble) -> Self {
         let fake = Self::default();
-        fake.state().trouble = trouble;
+        fake.trouble(trouble);
         fake
     }
 
-    /// Every action that arrived, in order.
+    /// From now on.
+    pub fn trouble(&self, trouble: Trouble) {
+        self.state().trouble = trouble;
+    }
+
+    /// Every action that arrived, in order. A key counts when it goes down.
     pub fn actions(&self) -> Vec<String> {
         self.state().actions.clone()
     }
 
-    /// How often something connected, even without doing anything.
+    /// How often something tried to connect.
     pub fn connections(&self) -> usize {
         self.state().connections
     }
 
-    /// Put an app in front. `None`: nobody can tell which.
-    pub fn show(&self, bundle_id: Option<&str>) {
-        self.state().front = bundle_id.map(Into::into);
+    /// Whether a finger or a key is still down.
+    pub fn is_held(&self) -> bool {
+        let state = self.state();
+        state.finger || !state.keys.is_empty()
     }
 
-    /// Put an app in front as soon as the next picture is taken.
-    pub fn show_during_look(&self, bundle_id: &str) {
-        self.state().next_front = Some(bundle_id.into());
+    pub fn show(&self, front: Front) {
+        self.state().front = front;
     }
 
-    fn look(&self) -> Result<()> {
-        let mut state = self.state();
-        if let Some(next) = state.next_front.take() {
-            state.front = Some(next);
-        }
-        if state.trouble == Trouble::Look {
-            return Err(Error::Device("cannot read \"Pick an apple\"".into()));
-        }
-        Ok(())
+    /// Changes what is in front as soon as the next picture is taken.
+    pub fn show_during_look(&self, front: Front) {
+        self.state().next_front = Some(front);
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    async fn act(&self, action: String) -> Result<()> {
-        if self.state().trouble == Trouble::Slow {
-            tokio::time::sleep(SLOW).await;
-        }
+    async fn act(&self, action: String) -> Result<(), Fault> {
         let trouble = {
             let mut state = self.state();
-            if state.trouble == Trouble::BeforeAction {
-                return Err(Error::Connect("the connection was lost".into()));
-            }
             state.actions.push(action);
             state.trouble
         };
         match trouble {
-            Trouble::AfterAction => Err(Error::Uncertain("the connection was lost".into())),
+            Trouble::Slow => tokio::time::sleep(SLOW).await,
+            Trouble::AfterAction => return Err(Fault::Lost("the connection was lost".into())),
             Trouble::Silence => std::future::pending().await,
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn before_action(&self) -> Result<(), Fault> {
+        match self.state().trouble {
+            Trouble::BeforeAction => Err(Fault::Failed("the connection was lost".into())),
             _ => Ok(()),
         }
     }
 }
 
-impl Reach for Fake {
-    type Phone = Self;
+/// Rounded, so that a calculated position reads like the intended one.
+fn place(what: &str, at: Point) -> String {
+    let short = |n: f64| (n * 1000.0).round() / 1000.0;
+    format!("{what} {} {}", short(at.x()), short(at.y()))
+}
 
-    async fn reach(&self) -> Result<Self> {
+impl Connect for Fake {
+    type Device = Self;
+
+    async fn connect(&mut self, _: Say<'_>) -> Result<Self, Fault> {
         let mut state = self.state();
         state.connections += 1;
         if state.trouble == Trouble::Unreachable {
-            return Err(Error::Connect("there is no iPhone".into()));
+            return Err(Fault::Failed("there is no iPhone".into()));
         }
         Ok(self.clone())
     }
 }
 
-impl Phone for Fake {
-    async fn status(&mut self) -> Result<String> {
-        Ok("ready (fake, no real iPhone)".into())
-    }
-
-    async fn front_app(&mut self) -> Result<String> {
+impl Device for Fake {
+    fn ask_front(&mut self) -> Asking {
         let front = self.state().front.clone();
-        front.ok_or_else(|| Error::Device("nobody can tell".into()))
+        Box::pin(async { Ok(front) })
     }
 
-    async fn read(&mut self) -> Result<Vec<Node>> {
-        self.look()?;
-        Ok(vec![Node {
-            kind: "Button".into(),
-            label: "Pick an apple".into(),
-            center: Point::new(0.5, 0.25)?,
-        }])
+    fn read(&mut self) -> Reading {
+        Box::pin(async { Err(Fault::Unsupported) })
     }
 
-    async fn screenshot(&mut self) -> Result<Vec<u8>> {
-        self.look()?;
+    async fn capture(&mut self) -> Result<Vec<u8>, Fault> {
+        let mut state = self.state();
+        if let Some(next) = state.next_front.take() {
+            state.front = next;
+        }
+        if state.trouble == Trouble::Look {
+            return Err(Fault::Failed("no picture of \"Account 1234\"".into()));
+        }
         BASE64_STANDARD
             .decode(ONE_PIXEL)
-            .map_err(|e| Error::Device(e.to_string()))
+            .map_err(|e| Fault::Failed(e.to_string()))
     }
 
-    async fn tap(&mut self, at: Point) -> Result<()> {
-        self.act(format!("tap {} {}", at.x(), at.y())).await
+    async fn apps(&mut self) -> Result<Vec<App>, Fault> {
+        let app = |name: &str, bundle_id: &str| App {
+            name: name.into(),
+            bundle_id: bundle_id.into(),
+        };
+        Ok(vec![
+            app("Orchard", "com.example.orchard"),
+            app("Passwords", "com.apple.Passwords"),
+        ])
     }
 
-    async fn open(&mut self, bundle_id: &str) -> Result<()> {
-        self.act(format!("open {bundle_id}")).await?;
-        self.show(Some(bundle_id));
+    async fn launch(&mut self, app: &Launch) -> Result<(), Fault> {
+        self.before_action()?;
+        self.act(format!("open {}", app.app)).await?;
+        let mut state = self.state();
+        if state.front != Front::Hidden {
+            state.front = Front::App(app.app.clone());
+        }
         Ok(())
     }
 
-    async fn lock(&mut self) -> Result<()> {
-        self.act("lock".into()).await
+    async fn arm(&mut self, _: Input) -> Result<(), Fault> {
+        self.before_action()
     }
 
-    async fn type_text(&mut self, text: &str) -> Result<()> {
-        self.act(format!("type {text}")).await
+    async fn release(&mut self) {}
+
+    fn changes(&mut self) -> Option<Changes> {
+        None
+    }
+
+    async fn button(&mut self, button: Button, down: bool) -> Result<(), Fault> {
+        if button != Button::Home {
+            return Err(Fault::Unsupported);
+        }
+        if down {
+            self.act("home".into()).await?;
+            self.state().front = Front::Home;
+        }
+        Ok(())
+    }
+
+    async fn touch(&mut self, touch: Touch) -> Result<(), Fault> {
+        match touch {
+            Touch::Down(at) => {
+                self.state().finger = true;
+                self.act(place("down", at)).await
+            }
+            Touch::Move(_) => Ok(()),
+            Touch::Up(at) => {
+                if self.state().trouble == Trouble::Lift {
+                    std::future::pending::<()>().await;
+                }
+                let mut state = self.state();
+                state.finger = false;
+                state.actions.push(place("up", at));
+                Ok(())
+            }
+        }
+    }
+
+    async fn key(&mut self, usage: u8, down: bool) -> Result<(), Fault> {
+        if down {
+            self.state().keys.insert(usage);
+            self.act(format!("key {usage}")).await
+        } else {
+            self.state().keys.remove(&usage);
+            Ok(())
+        }
+    }
+
+    async fn set_clipboard(&mut self, _: &str) -> Result<(), Fault> {
+        Err(Fault::Unsupported)
     }
 }
