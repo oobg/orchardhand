@@ -120,7 +120,7 @@ If rule 2 or 3 fails, the reason is `Moved`, and the new screen comes with the a
 
 What this does not notice:
 
-- **A change between the last reading and the press**, when the screen keeps moving or there is no stream. That was up to about 1.2 seconds in a test with a pretend iPhone.
+- **A change between the last reading and the press**, when the screen keeps moving or there is no stream. That can be about 1.2 seconds.
 - Another number in the same text, such as an amount to pay.
 - A change that the stream missed. It says that something changed, not what.
 
