@@ -42,7 +42,13 @@ pub enum Manage {
     /// Take control: stop the running input, drop everything that waits, and
     /// keep agents out until `ohand give`
     #[command(alias = "pause")]
-    Take,
+    Take {
+        /// Only for the person who has the iPhone: you looked at it, and nothing is
+        /// pressed. If you cannot see the screen, restart the iPhone first. Agents:
+        /// do not use this, ask the owner
+        #[arg(long)]
+        checked: bool,
+    },
     /// Return control to the agents. Nothing that was dropped is sent
     #[command(alias = "resume")]
     Give,
@@ -108,7 +114,13 @@ pub fn run(command: Manage) -> Result<()> {
             }
             println!("Disconnected: {gone}");
         }
-        Manage::Take => take(&store)?,
+        Manage::Take { checked } => {
+            if checked {
+                handover::checked(&store)?;
+                owner_did(&store, "control.checked", "ok");
+            }
+            take(&store)?;
+        }
         Manage::Give => {
             if store.update(|s| s.give())? {
                 owner_did(&store, "control.returned", "ok");
@@ -141,7 +153,7 @@ pub fn run(command: Manage) -> Result<()> {
     Ok(())
 }
 
-/// Stopping can take the server up to 35 seconds when the iPhone does not answer.
+/// Stopping can take up to 35 seconds when the iPhone does not answer.
 const STOPPING: Duration = Duration::from_secs(40);
 
 fn take(store: &Store) -> Result<()> {
@@ -151,25 +163,30 @@ fn take(store: &Store) -> Result<()> {
     }
     println!("You have control. Agents can do nothing until `ohand give`.");
     match handover::wait(store, &take, STOPPING) {
-        LetGo::NoServer => println!("`ohand serve` is not running, so nothing had to stop."),
+        LetGo::NoServer => println!(
+            "No server and no background process was running, so nothing had to stop. A command \
+             with `--runner` that is running goes on until it ends."
+        ),
         LetGo::Released => {
             println!(
                 "Everything that waited is cancelled, and nothing is held down. An input that was \
                  running may have arrived."
             );
         }
-        LetGo::OnlyCommands => {
+        LetGo::NoAnswerFromCommands => {
             return Err(Error::Invalid(
-                "`ohand serve` is not running, but the background process of the command line is. \
-                 It is not known whether something still runs or is held down. Run `ohand stop` \
-                 and check the iPhone's screen"
+                "the background process of the commands did not say that everything stopped. \
+                 Check the iPhone's screen, and run `ohand stop` if needed"
                     .into(),
             ));
         }
         LetGo::NotConfirmed => {
             return Err(Error::Invalid(
                 "agents are stopped, but the iPhone did not confirm that the last finger or \
-                 key was lifted. Check its screen"
+                 key was lifted. Only the person who has the iPhone can clear this. Agents: do \
+                 not clear it, ask the owner. Owner: look at the iPhone itself, and once nothing \
+                 is pressed, run `ohand take --checked`. If you cannot see the screen, restart \
+                 the iPhone first"
                     .into(),
             ));
         }

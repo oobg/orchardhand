@@ -213,6 +213,7 @@ ohand type "hello" --keyboard english
 **Take turns with the owner.** Say when you start and when you are done.
 
 - After `ohand take` in your VM, every command is refused until `ohand give`. Do not run `give` unless the owner asks.
+- Never run `ohand take --checked`. Only the person who has the iPhone can know that nothing is pressed.
 - When you are done, run `ohand stop`. It closes the connection.
 - If the owner uses VoiceOver, ask before you tap. What a tap does then is not checked
   ([#55](https://github.com/oobg/orchardhand/issues/55)).
