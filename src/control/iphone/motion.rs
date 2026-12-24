@@ -4,13 +4,6 @@
 //! even when nothing moves. On a phone, frames of a still screen were within a few
 //! bytes of each other, and the first ones after a tap were several times larger.
 //! So nothing has to be decoded. This says that something changed, never what.
-//!
-//! While the screen is shared, an iPhone with a notch shows a pill in its status
-//! bar that pulses all the time. Its frames were between 950 and 1750 bytes, and the
-//! first ones after a tap at least 3600. So small frames count as still too, and a
-//! change has to stand out from the largest of them.
-
-use std::collections::VecDeque;
 
 use idevice::core_device::{RtpPacket, is_rtcp};
 use tokio::time::Instant;
@@ -23,14 +16,6 @@ const VIDEO: u8 = 100;
 const STILL_FRAMES: u32 = 5;
 /// Sizes this close are the same. Seen on a still screen: 646 to 657 bytes.
 const SAME: usize = 16;
-/// A frame up to this size shows no more than the pulsing pill.
-const SMALL: usize = 2000;
-/// This many small frames in a row are a still screen too. The first time it takes
-/// longer, because the frames are also small while the pill fades in.
-const SMALL_FRAMES: u32 = 8;
-const SMALL_FRAMES_FIRST: u32 = 30;
-/// One pulse took about 41 frames.
-const PULSE: usize = 45;
 
 #[derive(Default)]
 pub struct Motion {
@@ -38,9 +23,6 @@ pub struct Motion {
     /// The size of the last frame, and how many before it had the same.
     size: usize,
     same: u32,
-    /// The last small frames, and how many of them came in a row.
-    small: VecDeque<usize>,
-    small_in_a_row: u32,
     scene: Scene,
 }
 
@@ -80,14 +62,12 @@ impl Motion {
         frame.bytes += packet.payload.len();
         frame.is_key |= matches!(kind, 16..=23 | 32..=34);
         // It counts as soon as enough of it is there.
-        let usual = self.small.iter().copied().fold(self.size, usize::max);
-        if self.scene.is_still && !frame.is_key && frame.bytes > usual + usual / 2 + SAME {
+        if self.scene.is_still && !frame.is_key && frame.bytes > self.size + self.size / 2 + SAME {
             self.scene = Scene {
                 is_still: false,
                 changed: Some(now),
             };
             self.same = 0;
-            self.small_in_a_row = 0;
         }
         (self.scene != before).then_some(self.scene)
     }
@@ -98,23 +78,9 @@ impl Motion {
         } else {
             self.same = 0;
         }
-        if bytes <= SMALL {
-            self.small_in_a_row += 1;
-            self.small.push_back(bytes);
-            if self.small.len() > PULSE {
-                self.small.pop_front();
-            }
-        } else {
-            self.small_in_a_row = 0;
-        }
-        let enough = if self.scene.changed.is_none() {
-            SMALL_FRAMES_FIRST
-        } else {
-            SMALL_FRAMES
-        };
         // A frame that is a little larger now and then changes nothing. What is
         // normal stays as it was until there is something new to compare with.
-        if self.same >= STILL_FRAMES || self.small_in_a_row >= enough {
+        if self.same >= STILL_FRAMES {
             self.scene.is_still = true;
         }
         if !self.scene.is_still || self.same > 0 {
@@ -191,37 +157,6 @@ mod tests {
         assert_eq!(count(&mut motion, &start), (0, false));
         for _ in 0..5 {
             assert_eq!(count(&mut motion, &TAP), (0, false));
-        }
-    }
-
-    /// Sizes from a phone with the pill: the start of the stream, a still calculator,
-    /// and a tap on it.
-    const PILL_START: [usize; 45] = [
-        435, 422, 567, 705, 982, 1174, 1438, 2071, 2604, 2832, 3461, 4524, 4612, 5501, 5965, 5861,
-        7772, 7433, 7363, 8634, 8601, 11660, 25570, 6530, 3346, 2476, 2138, 1574, 1399, 1220, 1170,
-        1048, 1015, 1059, 1107, 1132, 1250, 1250, 1290, 1327, 1325, 1338, 1422, 1397, 1386,
-    ];
-    const PILL: [usize; 48] = [
-        1160, 1115, 1207, 1094, 1272, 1326, 1392, 1365, 1437, 1438, 1460, 1671, 1492, 1494, 1455,
-        1257, 1298, 1371, 1301, 1282, 1147, 1099, 1237, 1250, 1275, 1306, 1275, 1378, 1477, 1450,
-        1467, 1206, 1472, 1215, 1443, 1727, 1540, 1572, 1498, 1332, 1396, 1455, 1371, 1329, 1205,
-        1178, 1126, 1020,
-    ];
-    const PILL_TAP: [usize; 40] = [
-        3649, 5945, 5198, 4022, 3628, 2310, 1962, 2631, 2986, 3207, 3428, 3117, 3089, 3272, 3133,
-        3156, 3177, 3021, 2876, 2604, 2461, 2495, 2546, 2054, 2039, 2014, 1934, 1908, 2011, 1946,
-        1570, 1986, 1385, 1810, 1333, 1365, 1179, 1679, 1201, 1547,
-    ];
-
-    #[test]
-    fn a_pulsing_pill_is_a_still_screen_and_a_tap_stands_out() {
-        let mut motion = Motion::default();
-        assert_eq!(count(&mut motion, &PILL_START), (0, false));
-        for _ in 0..3 {
-            for _ in 0..5 {
-                assert_eq!(count(&mut motion, &PILL), (0, true));
-            }
-            assert_eq!(count(&mut motion, &PILL_TAP), (1, true));
         }
     }
 

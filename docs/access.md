@@ -52,7 +52,7 @@ ohand protected list
 ohand protected add com.example.bank
 ohand protected remove com.example.bank
 ohand hook add control.taken -- <program>  # run a program when it happens
-ohand activity                       # what agents did
+ohand activity                       # what agents did, and commands while the server runs
 ```
 
 `take` and `disconnect` also stop a running action within about 0.1 seconds. The agent gets `not_sent` if nothing had
