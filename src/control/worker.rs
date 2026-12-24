@@ -17,9 +17,9 @@ use tokio::{
 
 use super::{
     Ask, Basis, Button, Candidate, Change, Changes, Connect, Device, Direction, Expect, Fault,
-    Field, Front, Halt, HiddenApp, Input, Job, Key, KeyPress, Launch, Limits, Link, Look, Method,
-    Outcome, Press, Reason, Report, Scene, Scroll, Scrolled, Shot, ShotId, Swipe, Tap, Target,
-    Ticket, Touch, Tracks, Turn, Type, Typed, Wait,
+    Field, Front, Halt, Input, Job, Key, KeyPress, Launch, Limits, Link, Look, Method, Outcome,
+    Press, Reason, Report, Scene, Scroll, Scrolled, Shot, ShotId, Swipe, Tap, Target, Ticket,
+    Touch, Tracks, Turn, Type, Typed, Wait,
     event::{Evidence, State, Track},
     keys::{self, Layout, Stroke, Verdict},
     screen::{Element, Mark, RawScreen, Screen, Selector},
@@ -160,7 +160,6 @@ pub(super) struct Worker<C: Connect> {
     connect: C,
     device: Option<C::Device>,
     limits: Limits,
-    hidden: watch::Receiver<HiddenApp>,
     link: watch::Sender<Link>,
     closing: watch::Receiver<bool>,
     /// Held while a request runs. Says whether the last finger and key that went
@@ -208,10 +207,6 @@ pub(super) struct Worker<C: Connect> {
     basis: Option<Basis>,
     /// The capture the caller named, if it is the newest.
     named: Option<(ShotId, Instant)>,
-    /// The input relied on that capture alone.
-    unchecked: bool,
-    /// Earlier steps of a batch used up the named capture for a hidden app.
-    spent: bool,
     /// Apps that are left alone whatever a batch expects.
     keep_out: Vec<String>,
     halt: Halt,
@@ -240,7 +235,6 @@ impl<C: Connect> Worker<C> {
     pub fn new(
         connect: C,
         limits: Limits,
-        hidden: watch::Receiver<HiddenApp>,
         link: watch::Sender<Link>,
         closing: watch::Receiver<bool>,
         released: Arc<Mutex<bool>>,
@@ -250,7 +244,6 @@ impl<C: Connect> Worker<C> {
             connect,
             device: None,
             limits,
-            hidden,
             link,
             closing,
             released,
@@ -278,8 +271,6 @@ impl<C: Connect> Worker<C> {
             touched: false,
             basis: None,
             named: None,
-            unchecked: false,
-            spent: false,
             keep_out: Vec::new(),
             halt: Halt::default(),
             track: None,
@@ -528,7 +519,6 @@ impl<C: Connect> Worker<C> {
         self.turn = Some(job.turn);
         self.deadline = Instant::now() + self.limits.action;
         self.named = None;
-        self.spent = false;
         self.keep_out.clear();
         self.halt = Halt::default();
         self.track = None;
@@ -630,7 +620,6 @@ impl<C: Connect> Worker<C> {
     fn start_input(&mut self) {
         self.touched = false;
         self.basis = None;
-        self.unchecked = false;
     }
 
     /// From here on, nobody can say that nothing went out, and a capture from
@@ -664,9 +653,6 @@ impl<C: Connect> Worker<C> {
         });
         if report.outcome != Outcome::NotSent {
             report.basis = self.basis;
-            if self.unchecked {
-                report.reason.get_or_insert(Reason::AppNotChecked);
-            }
         }
         if report.outcome == Outcome::Unknown {
             self.distrust();
@@ -986,9 +972,6 @@ impl<C: Connect> Worker<C> {
                 Err(Fault::Slow) => continue,
                 Err(fault) => return Err(Reason::Phone(fault)),
             };
-            if front == Front::Hidden {
-                return self.trust_capture();
-            }
             self.judge(front, expect)?;
             self.front = Some((expected_front(expect), asked));
             if asked.elapsed() <= self.limits.fresh {
@@ -1007,25 +990,10 @@ impl<C: Connect> Worker<C> {
         }
     }
 
-    /// Nothing but the caller's look at a capture says that the right app is in
-    /// front, so it has to be recent and is never used for a second request.
-    fn trust_capture(&mut self) -> Result<(), Reason> {
-        if *self.hidden.borrow() == HiddenApp::Refuse {
-            return Err(Reason::AppHidden);
-        }
-        // Between two keys of one text there is nothing new to look at.
-        let recent = |(_, asked): (ShotId, Instant)| asked.elapsed() <= self.limits.seen_hidden;
-        if !self.touched && (self.spent || !self.named.is_some_and(recent)) {
-            return Err(Reason::NeedsNewCapture);
-        }
-        self.unchecked = true;
-        self.still_wanted()
-    }
-
     fn judge(&mut self, front: Front, expect: &Expect) -> Result<(), Reason> {
         self.allowed(&front)?;
         if front == Front::Hidden {
-            return self.trust_capture();
+            return Err(Reason::AppHidden);
         }
         if is_expected(&front, expect) {
             return Ok(());
@@ -1535,8 +1503,7 @@ impl<C: Connect> Worker<C> {
             } else {
                 0
             };
-            // Without the app in front, every further swipe needs its own capture.
-            let left = report.front_changed == Some(true) || self.unchecked || self.halt.is_set();
+            let left = report.front_changed == Some(true) || self.halt.is_set();
             if scrolled.found.is_some() || steps == max_steps || unmoved == 2 || left {
                 if scrolled.found.is_none() {
                     report.reason = Some(if self.halt.is_set() {
