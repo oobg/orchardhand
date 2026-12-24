@@ -1,149 +1,149 @@
-# 가능성 검증
+# Feasibility
 
-2026-12-24 기준. 시험할 기기는 iPhone Air, iOS 27.2.1이다.
+As of 2026-12-24. The iPhone for the tests was an iPhone Air with iOS 27.2.1. **This is a record of that day.** The [command line](cli.md) and the [control module record](spec/sources-control.md) say what changed since.
 
-"직접 확인"은 이 저장소의 코드로 실기기나 시뮬레이터에서 실행해 본 것, "문서로 확인"은 다른 프로젝트의 문서, 이슈, 소스를 읽은 것이다.
+"Confirmed" means that we ran the code of this repository on a real iPhone or a simulator. "From documents" means that we read the documentation, issues or source of other projects.
 
-## 요약
+## Summary
 
-| 질문 | 답 | 근거 수준 |
+| Question | Answer | Evidence |
 | --- | --- | --- |
-| 1. idevice로 iOS 27에서 러너를 켤 수 있나 | 될 가능성이 높다 | 문서로만 |
-| 2. 케이블을 뽑고 터널을 닫아도 러너가 살아 있나 | **모른다** | 근거가 엇갈림 |
-| 3. Tailscale 주소로 접속되나, 잠금과 앱 전환 뒤에도 되나 | 러너는 아직 모른다. **설치 없는 방식은 된다. 셀룰러에서는 Wi-Fi일 때 미리 연 연결만 이어진다** | 직접 확인 |
-| 4. 무료 Apple ID로 세 OS에서 서명, 설치, 갱신하는 방법 | Mac은 Xcode, Windows와 Linux는 iloader와 SideStore | 문서로만 |
+| 1. Can idevice start the runner on iOS 27? | Probably | Only from documents |
+| 2. Does the runner stay alive without the cable and the tunnel? | **Unknown** | The evidence disagrees |
+| 3. Can it be reached at the Tailscale address, also after locking and changing apps? | Unknown for the runner. **The way without an installation works. On cellular, only a connection that was opened on Wi-Fi goes on** | Confirmed |
+| 4. How to sign, install and renew with a free Apple ID on the three systems | Xcode on a Mac, iloader and SideStore on Windows and Linux | Only from documents |
 
-**구조에 영향을 주는 발견은 두 가지다.**
+**Two findings affect the design.**
 
-- iOS 27에는 앱을 설치하지 않고 화면을 찍고 누르는 내장 개발자 서비스가 있고, 케이블 없이 Tailscale로도 된다. 이 방식이면 질문 4가 필요 없다.
-- **셀룰러에서는 새로 접속할 수 없지만, Wi-Fi에서 연 연결은 5G로 바뀐 뒤에도 이어진다.** 그래서 PC에 연결을 계속 유지하는 프로그램이 필요하다. 밖에서 연결이 끊기면 Wi-Fi로 돌아올 때까지 다시 열 수 없다. 이 틈이 문제가 되면 러너가 필요하다.
+- iOS 27 has built-in developer services that capture the screen and tap without an app on the iPhone, and they work over Tailscale without a cable. This way does not need question 4.
+- **On cellular no new connection can be made, but one opened on Wi-Fi goes on after a change to 5G.** So a program on the computer has to keep the connection open. When it breaks away from home, it cannot be opened again until the iPhone is back on Wi-Fi. If this gap becomes a problem, a runner is needed.
 
-## 설치 없는 방식(A) 실기기 결과
+## Results of the way without an installation (A) on a real iPhone
 
-전체 기록은 [observations.md](observations.md)에 있다. Mac에서 시험했다. Windows와 Linux에서는 빌드와 테스트만 확인했고 아이폰은 연결해 보지 않았다.
+The full record is in [observations.md](observations.md). We tested from a Mac. On Windows and Linux only the build and the tests were checked, and no iPhone was connected.
 
-| 상황 | 결과 |
+| Situation | Result |
 | --- | --- |
-| 케이블 | 상태, 캡처, 누르기, 앱 열기가 된다 |
-| 케이블을 뽑고 같은 Wi-Fi, Tailscale 주소 | 위의 모두 된다. Tailscale 중계 서버를 거친 상태에서 캡처에 약 4~9초, 누르기에 약 3~4초 걸렸다 |
-| 화면 잠금 | 약 1분 반 동안 접속과 캡처가 계속 됐다. 캡처는 19~25초로 느려졌다. 잠금을 푼 뒤에도 끊기지 않았다. 잠긴 채 누르기는 시험하지 않았다 |
-| Wi-Fi를 끄고 셀룰러, 새 연결 | **2분 동안 29번 모두 거부됐다.** 같은 때 Tailscale ping은 됐다 |
-| Wi-Fi를 끄고 셀룰러, 미리 연 연결 | **약 3분 동안 캡처와 누르기가 됐다.** 바뀌는 순간 약 1분 멈춘 적이 있다 |
-| Wi-Fi를 다시 켬 | 조작 없이 저절로 돌아왔다 |
+| Cable | Status, capture, tapping and opening apps work |
+| No cable, same Wi-Fi, Tailscale address | All of the above work. Through a Tailscale relay, a capture took about 4 to 9 seconds and a tap about 3 to 4 |
+| Screen locked | Connecting and capturing went on for about a minute and a half. Captures slowed down to 19 to 25 seconds. The connection did not break after unlocking. Tapping while locked was not tested |
+| Wi-Fi off, on cellular, new connection | **All 29 tries in 2 minutes were refused.** Tailscale ping worked at the same time |
+| Wi-Fi off, on cellular, connection opened before | **Capturing and tapping worked for about 3 minutes.** Once it stalled for about a minute at the change |
+| Wi-Fi on again | It came back by itself |
 
-셀룰러에서 망은 살아 있는데 제어 포트(49152)만 거부한 것으로 보아, iOS가 Wi-Fi가 없을 때 이 포트를 닫는다고 추정한다. 지금 커밋된 `ohand`는 명령마다 새로 접속하므로 셀룰러에서 쓸 수 없다. 연결을 유지하는 기능은 시험용으로만 만들었다.
+On cellular the network was alive and only the control port (49152) refused. So we assume that iOS closes this port without Wi-Fi. The `ohand` committed now connects again for each command, so it cannot be used on cellular. Keeping the connection was only built as a test.
 
-### 글자 입력
+### Text input
 
-- 키보드 입력은 아이폰에서 고른 자판을 따른다. 한국어 자판에서 `wifi`를 보내면 `쟈랴`가 됐다.
-- 붙여 넣기는 한글과 영문이 정확히 들어간다. 하지만 **붙여 넣을 때마다 iOS가 "붙여넣기 허용"을 묻는다.** 네 번 모두 떴고, 사람이 눌러야 들어갔다. `ohand type`은 이 창이 떠도 성공으로 끝난다.
-- `ohand`는 이 허용 창을 대신 누르지 않는다. 사람의 확인을 받으려고 iOS가 띄우는 창이기 때문이다.
+- Keyboard input follows the keyboard chosen on the iPhone. Sending `wifi` to the Korean keyboard gave `쟈랴`.
+- Pasting puts in Korean and English exactly. But **iOS asks to allow the paste every time.** The question came all four times, and the text went in only after a person allowed it. `ohand type` ends as a success even while the question is there.
+- `ohand` does not press this button for the user, because iOS shows the question to get a person's consent.
 
-**무인으로 되는 방법도 찾았다.** 한국어 자판의 키 순서대로 누르고 Control-공백으로 한글과 영문을 바꾸면 "안녕 wifi"가 창 없이 정확히 들어갔다. 다른 문장에서는 공백 하나가 빠졌다. 두 번 시험했다. 이 기능은 [다시 구현할 예정](clean-room.md)이라 커밋된 `ohand`에는 없다.
+**We also found a way that works alone.** Pressing the keys in the order of the Korean keyboard and changing between Korean and English with Control-space put in "안녕 wifi" exactly, without a question. In another sentence one space was lost. We tried it twice. This is [to be implemented again](clean-room.md), so the committed `ohand` does not have it.
 
-### 누르기가 빠지는 문제
+### Lost taps
 
-성공으로 끝났는데 화면에는 반영되지 않는 누르기가 있다. 화면 스트림을 기다리게 고친 뒤에도 셀룰러에서 한 번 빠졌다. **커밋된 코드에 아직 남아 있는 문제다.** 입력에는 응답이 없으므로 에이전트는 누른 뒤 화면을 다시 확인해야 한다.
+Some taps end as a success but do not show on the screen. After the fix that waits for the screen stream, one was still lost on cellular. **The committed code still has this problem.** Input gets no answer, so an agent has to check the screen after a tap.
 
-### 재시동 뒤 자동 복구
+### Automatic restore after a restart
 
-**케이블 없이 복구할 수 있지만 커밋된 `ohand`로는 안 된다.** 재시동한 아이폰에서 커밋된 것과 같은 복구 코드가 오류 없이 멈췄다. 고친 시험용 빌드는 71초 만에 개발자 디스크 이미지(DDI)를 올렸다. 올리는 동안 아이폰 잠금이 풀려 있어야 한다. 자세한 것은 [관찰 기록](observations.md#restart)과 [without-ddi.md](without-ddi.md)에 있다.
+**It can be restored without a cable, but not with the committed `ohand`.** On a restarted iPhone, restore code identical to the committed code stopped without an error. A fixed test build mounted the developer disk image (DDI) in 71 seconds. The iPhone has to be unlocked meanwhile. Details are in the [observations](observations.md#restart) and in [without-ddi.md](without-ddi.md).
 
-- 직접 확인: Xcode 없이 idevice로 케이블을 통해 이미지를 올리기, 이미지를 내려받아 PC에 보관하기.
-- 못 함: Apple 서버에서 서명을 새로 받아 케이블 없이 올리기.
+- Confirmed: mounting the image over the cable with idevice and without Xcode, and downloading the image and keeping it on the computer.
+- Not done: getting a new signature from Apple's server and mounting the image without a cable.
 
-## 1. 러너 켜기
+## 1. Starting the runner
 
-### 확인한 전제가 하나 다르다
+### One of our assumptions was wrong
 
-[appium#22636](https://github.com/appium/appium/issues/22636)을 근거로 "RemoteXPC 터널로 켜면 된다"고 생각했지만, 같은 이슈에 **RemoteXPC로 켜도 같은 오류(Code 10300)로 실패했다**는 보고가 있다. 같은 기기에서 `xcodebuild`로는 켜졌다. iOS 27이 아닌 iPadOS 26.6에서 실패한 보고도 있다.
+From [appium#22636](https://github.com/appium/appium/issues/22636) we thought that starting it through a RemoteXPC tunnel would work. But the same issue has a report that **starting it with RemoteXPC failed with the same error (Code 10300)**. On the same device, `xcodebuild` started it. There is also a report of a failure on iPadOS 26.6, which is not iOS 27.
 
-차이는 터널이 아니라 테스트 세션일 수 있다. `xcodebuild`는 프로세스를 띄우고 `testmanagerd`에 세션을 열어 허가까지 받는다. 이것은 추정이며 실기기로 확인해야 한다.
+The difference may be the test session and not the tunnel. `xcodebuild` starts the process, opens a session with `testmanagerd` and gets the authorization too. This is an assumption and needs a check on a real iPhone.
 
 ### idevice
 
-- 문서로 확인: `XCUITestService::run`은 `testmanagerd` 연결 두 개를 열고, 러너를 띄우고, 허가한 뒤 테스트를 시작한다. 프로세스만 띄우는 방식이 아니다.
-- 문서로 확인, 약한 근거: [idevice#125](https://github.com/jkcoxson/idevice/pull/125) 작성자가 iOS 27 기기에서 러너가 켜진다고 적었다. 병합되지 않은 PR의 댓글이고, 관리자가 검토를 보류했다.
-- 못 함: 실기기에서 켜기.
+- From documents: `XCUITestService::run` opens two connections to `testmanagerd`, starts the runner, authorizes it and then begins the test. It does more than start a process.
+- From documents, weak evidence: the author of [idevice#125](https://github.com/jkcoxson/idevice/pull/125) wrote that the runner starts on an iOS 27 device. It is a comment on a pull request that is not merged, and the maintainer postponed the review.
+- Not done: starting it on a real iPhone.
 
-### 세 OS
+### The three systems
 
-- 문서로 확인: 터널과 TCP 처리가 모두 프로그램 안에 있어(`create_software_tunnel`) 관리자 권한과 OS별 드라이버가 필요 없다. 기기 연결에는 usbmuxd가 필요하다. macOS에는 들어 있고, Windows는 Apple Devices 앱, Linux는 `usbmuxd` 패키지로 설치한다.
-- 직접 확인: macOS에서 빌드와 테스트가 통과했다. Windows와 Linux 빌드는 이 저장소의 CI에서 확인한다. 빌드가 된다는 뜻이지 그 OS에서 아이폰 연결까지 확인했다는 뜻은 아니다.
+- From documents: the tunnel and TCP are handled inside the program (`create_software_tunnel`), so neither administrator rights nor a driver for each system is needed. Connecting to the device needs usbmuxd. macOS includes it, Windows gets it with the Apple Devices app and Linux with the `usbmuxd` package.
+- Confirmed: the build and the tests pass on macOS. The CI of this repository checks the builds for Windows and Linux. That means that it builds, not that an iPhone was connected on those systems.
 
 ### go-ios
 
-- 문서로 확인: 같은 `testmanagerd` 순서를 쓴다. [SideTap](https://github.com/ucsandman/SideTap)이 Windows에서 무료 Apple ID와 go-ios로 러너를 쓴다고 적었다.
-- 못 함: 실기기 실행. idevice가 실패할 때 시험한다.
+- From documents: it uses the same order with `testmanagerd`. [SideTap](https://github.com/ucsandman/SideTap) wrote that it uses a runner on Windows with a free Apple ID and go-ios.
+- Not done: running it with a real iPhone. We will try it if idevice fails.
 
-## 2. 케이블과 터널을 끊은 뒤
+## 2. After the cable and the tunnel are gone
 
-근거가 서로 반대라 실기기 없이는 답할 수 없다.
+The evidence points both ways, so this cannot be answered without a real iPhone.
 
-- 죽을 수 있다는 근거: go-ios는 연결이 끊기면 러너를 명시적으로 종료한다. 러너는 `testmanagerd` 세션에 묶여 있고, 세션은 터널 위에 있다.
-- 살 수 있다는 근거: [iCTRL](https://github.com/OpenMinis/iCTRL)은 XCUITest 러너를 **홈 화면에서 직접 눌러** 켜고 PC 없이 계속 돌린다고 적었다. 이때도 DDI는 마운트돼 있어야 한다.
+- It may die: go-ios ends the runner explicitly when the connection breaks. The runner is bound to its `testmanagerd` session, and the session runs over the tunnel.
+- It may live: [iCTRL](https://github.com/OpenMinis/iCTRL) wrote that it starts the XCUITest runner by **tapping it on the Home Screen** and keeps it running without a computer. The DDI has to be mounted then too.
 
-시험할 순서는 다음과 같다. 원인을 구분하려고 나눠서 한다.
+The order of the tests is as follows. They are split to tell the causes apart.
 
-1. 케이블을 꽂은 채 `ohand start`만 끝낸다. 러너가 답하면 세션이 끊겨도 산다.
-2. 케이블을 뽑는다.
-3. 1에서 죽으면 홈 화면에서 러너를 눌러 켜고 다시 본다.
+1. Leave the cable in and only end `ohand start`. If the runner answers, it survives the end of the session.
+2. Unplug the cable.
+3. If it dies in 1, start the runner from the Home Screen and look again.
 
-모두 실패하면 러너 방식은 PC와 아이폰의 연결을 계속 유지해야 한다.
+If all of this fails, the way with a runner has to keep the computer and the iPhone connected all the time.
 
-## 3. 러너에 Tailscale로 접속
+## 3. Reaching the runner over Tailscale
 
-- 문서로 확인: WebDriverAgent는 기본으로 모든 네트워크에서 듣는다. 그래서 `runner/tailscale-only.patch`로 고쳐 빌드한다.
-- 직접 확인(iOS 26.5 시뮬레이터): 고친 러너는 Tailscale 주소에서만 답하고 LAN 주소는 거부한다. [자세한 결과](security.md#러너b의-위험)
-- 문서로 확인: 러너는 자체 HTTP 서버라 A의 제어 포트와 무관하다. 그래서 셀룰러에서도 될 수 있다. 추정이며, iOS가 셀룰러로 바뀔 때 러너를 끄는지 확인해야 한다.
-- 문서로 확인: iCTRL은 화면이 꺼져도 러너가 멈추지 않고 읽기는 된다고 적었다. 잠긴 화면의 암호는 입력하지 못하므로, 잠긴 뒤 앱을 조작하려면 사람이 풀어야 한다.
-- 못 함: 실기기에서 Tailscale 주소로 접속하기, 화면 잠금, 앱 전환, 셀룰러로 바뀐 뒤 접속하기.
+- From documents: WebDriverAgent listens on every network by default. So we build it with `runner/tailscale-only.patch`.
+- Confirmed (iOS 26.5 simulator): the changed runner only answers at the Tailscale address and refuses the LAN address. [Detailed results](security.md#risks-of-a-runner-b)
+- From documents: the runner is an HTTP server of its own and has nothing to do with the control port of A. So it may work on cellular. This is an assumption, and it has to be checked whether iOS ends the runner when it changes to cellular.
+- From documents: iCTRL wrote that the runner does not stop when the screen is off, and that reading works. It cannot enter the passcode of a locked screen, so a person has to unlock it before an app can be controlled.
+- Not done: reaching it at the Tailscale address on a real iPhone, with a locked screen, after changing apps and after a change to cellular.
 
-아이폰의 Tailscale은 VPN이다. iOS는 VPN을 한 번에 하나만 켤 수 있어, 아래의 LocalDevVPN과 동시에 쓸 수 없다.
+Tailscale on the iPhone is a VPN. iOS can only turn on one VPN at a time, so it cannot be used together with LocalDevVPN below.
 
-## 4. 무료 Apple ID
+## 4. Free Apple ID
 
-무료 계정에는 정해진 한도가 있다. [Apple 문서](https://developer.apple.com/support/compare-memberships/)에 따르면 앱 ID는 10개, 기기는 3대까지이고 7일 뒤 만료된다. [SideStore 문서](https://docs.sidestore.io/docs/faq)에 따르면 한 기기에 앱을 3개까지 설치할 수 있고 SideStore도 한 개로 센다.
+A free account has fixed limits. According to [Apple](https://developer.apple.com/support/compare-memberships/), it allows 10 app IDs and 3 devices, and they expire after 7 days. According to the [SideStore documentation](https://docs.sidestore.io/docs/faq), one device can have 3 such apps, and SideStore counts as one.
 
-| 어디서 | 처음 설치 | 7일 갱신 |
+| Where | First installation | Renewal after 7 days |
 | --- | --- | --- |
-| Mac + Xcode | `scripts/install-runner-macos.sh` | 같은 명령을 다시 실행 |
-| Windows, Linux, Mac | [iloader](https://github.com/nab138/iloader)로 SideStore를 설치하고, SideStore로 러너 IPA를 설치 | SideStore가 아이폰에서 갱신 |
+| Mac with Xcode | `scripts/install-runner-macos.sh` | Run the same command again |
+| Windows, Linux, Mac | Install SideStore with [iloader](https://github.com/nab138/iloader), then the runner's IPA with SideStore | SideStore renews it on the iPhone |
 
-알아 둘 점이 세 가지 있다.
+Three things to know:
 
-- **안쪽 테스트 번들도 서명해야 한다.** 러너 안의 `PlugIns/*.xctest`를 서명하지 않으면 설치는 되지만 켜자마자 꺼진다. SideTap은 Sideloadly가 이것을 빠뜨린다고 적었고, iCTRL은 최신 SideStore는 된다고 적었다. 우리 러너로는 확인하지 못했다.
-- **SideStore 갱신에는 LocalDevVPN이 필요하다.** 갱신하는 동안 Tailscale이 끊긴다. 완전 자동 갱신은 기대하기 어렵다.
-- **갱신은 사람이 해야 한다.** `ohand`는 Apple ID, 비밀번호, 인증 코드를 받지 않는다. [isideload](https://github.com/nab138/isideload)(MIT)를 넣으면 세 OS에서 직접 서명할 수 있지만 계정 정보를 다뤄야 해서 넣지 않았다.
+- **The test bundle inside has to be signed too.** If `PlugIns/*.xctest` in the runner is not signed, it installs but closes right after it starts. SideTap wrote that Sideloadly leaves this out, and iCTRL that the latest SideStore does it. We could not check it with our runner.
+- **Renewing with SideStore needs LocalDevVPN.** Tailscale is disconnected during the renewal. Do not expect a fully automatic renewal.
+- **A person has to do the renewal.** `ohand` does not take an Apple ID, a password or a verification code. With [isideload](https://github.com/nab138/isideload) (MIT), it could sign on all three systems by itself, but it would have to handle account data, so we left it out.
 
-직접 확인한 것과 못 한 것은 다음과 같다.
+What was confirmed and what was not done:
 
-- 직접 확인: WebDriverAgent v16.15.3이 Xcode 26.6에서 서명 없이 빌드된다. 앱 바깥쪽 `Frameworks`는 지운다. iOS 17부터는 기기의 XCTest를 써야 하기 때문이다.
-- 못 함: 실제 계정으로 서명, 설치, 신뢰, 7일 뒤 갱신. `install-runner-macos.sh install`도 끝까지 실행해 보지 못했다.
+- Confirmed: WebDriverAgent v16.15.3 builds without a signature in Xcode 26.6. The `Frameworks` outside in the app are removed, because from iOS 17 on the XCTest of the device has to be used.
+- Not done: signing, installing, trusting and renewing after 7 days with a real account. `install-runner-macos.sh install` was not run to the end either.
 
-## 지금 `ohand`로 확인된 것
+## What was confirmed with `ohand` that day
 
-| 명령 | A 네이티브 | B 러너 |
+| Command | A native | B runner |
 | --- | --- | --- |
-| `status`, `screen --image`, `tap` | 실기기 | 가짜 서버로 테스트 |
-| `open`, `lock` | 실기기 | `open`은 컴파일만, `lock`은 지원 안 함 |
-| `type` | 실기기. 붙여넣기 허용을 사람이 눌러야 한다 | 가짜 서버로 테스트 |
-| `screen`(글자로 읽기) | 지원 안 함 | 가짜 서버로 테스트 |
-| `pair` | 실기기 | 해당 없음 |
-| 재시동 뒤 이미지 자동 복구 | **멈춘다.** 고친 시험용 빌드만 실기기에서 됐다 | 해당 없음 |
-| `start` | 해당 없음 | 컴파일만 확인 |
+| `status`, `screen --image`, `tap` | Real iPhone | Tested with a pretend server |
+| `open`, `lock` | Real iPhone | `open` only compiled, `lock` not supported |
+| `type` | Real iPhone. A person has to allow the paste | Tested with a pretend server |
+| `screen` (read as text) | Not supported | Tested with a pretend server |
+| `pair` | Real iPhone | Does not apply |
+| Automatic image restore after a restart | **Hangs.** Only the fixed test build worked on a real iPhone | Does not apply |
+| `start` | Does not apply | Only compiled |
 
 `ohand serve` has only been checked with a pretend iPhone, on this computer's real Tailscale address. A real iPhone, access from another device and a real Tailscale on Windows have not been checked.
 
-## 오너가 할 일
+## What the owner has to do
 
-1. 러너를 시험하려면 Mac에서 아래를 실행하고 직접 서명한다.
+1. To test the runner, run this on a Mac and sign it yourself.
 
    ```sh
-   scripts/install-runner-macos.sh prepare com.example.ohand   # 자기만의 ID로 바꾼다
-   # 열린 Xcode에서 WebDriverAgentRunner의 Team을 고른다
+   scripts/install-runner-macos.sh prepare com.example.ohand   # change it to an ID of your own
+   # choose the Team of WebDriverAgentRunner in the Xcode that opens
    scripts/install-runner-macos.sh install
    ```
 
-2. 설정 > 일반 > VPN 및 기기 관리에서 개발자를 신뢰한다.
-3. 개발자 이미지를 공개 미러에서 받는 방식을 [그대로 쓸지 정한다](without-ddi.md#where-the-image-comes-from).
+2. Trust the developer in Settings > General > VPN & Device Management.
+3. Decide whether to [keep downloading the developer image from a public mirror](without-ddi.md#where-the-image-comes-from).

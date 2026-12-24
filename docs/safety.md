@@ -39,8 +39,8 @@ and no approval step. The MCP server has both.
 | Rust module, single inputs | None | None |
 | Rust module, [batches](guides/batches.md) | `keep_out` | A `Gate` is asked before every step |
 
-Apart from the commands, all of this was only tried with a pretend iPhone. On a real one, the MCP server can see and
-control every app that is not protected.
+The commands were tried on a real iPhone, and the MCP server once, for a short test. The rest was only tried with a
+pretend one. On a real iPhone, the MCP server can see and control every app that is not protected.
 
 ## What others can see
 
@@ -55,4 +55,4 @@ control every app that is not protected.
 `ohand` does not ask before it downloads the image or requests a signature. It never asks for an Apple account, a
 password or a passcode.
 
-The details and test results behind this page are in [Access and authentication](security.md) (Korean).
+The details and test results behind this page are in [Access and authentication](security.md).

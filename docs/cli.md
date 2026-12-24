@@ -159,7 +159,9 @@ refuses it on cellular data.
 - It remembers the last picture. A new process starts without one.
 - Ctrl-C on a command stops its input and lifts the finger. The result is `unknown` then.
 
-Only one `ohand` uses the iPhone at a time. When `ohand serve` starts, it ends this process, and the commands that need
+**Two computers that use the same iPhone do not know about each other.** Their inputs can mix, so use one at a time.
+
+On one computer, only one `ohand` uses the iPhone at a time. When `ohand serve` starts, it ends this process, and the commands that need
 the iPhone fail until the server ends. `ohand serve --fake` uses no iPhone and changes nothing here.
 
 ## Results
