@@ -4,7 +4,11 @@ use std::{collections::BTreeMap, fs, io, path::Path};
 
 use serde::{Deserialize, Serialize};
 
-use super::{help::distance, saved, script};
+use super::{
+    help::distance,
+    saved, script,
+    session::{is_harmful, shown},
+};
 use crate::phone::{Error, Result};
 
 const FILE: &str = "aliases.json";
@@ -131,6 +135,12 @@ impl Aliases {
 
     pub fn add(&mut self, name: &str, alias: Alias) -> Result<()> {
         check_name(name)?;
+        let (Alias::App(text) | Alias::Command(text)) = &alias;
+        if text.contains(is_harmful) {
+            return Err(Error::Invalid(
+                "what a name stands for has to be one line without control characters".into(),
+            ));
+        }
         if is_near_safety(name) {
             return Err(Error::Invalid(format!(
                 "{name} is too close to take, give, stop or lock, or to their old names pause and \
@@ -174,13 +184,20 @@ impl Aliases {
         }
     }
 
-    /// Name, what it stands for, and whether it is built in.
+    /// Name, what it stands for, and whether it is built in, to show to people.
     pub fn list(&self) -> Vec<(String, Alias, bool)> {
         let own = self
             .0
             .iter()
             .filter(|(name, _)| looks_built_in(name).is_none());
-        let own = own.map(|(n, a)| (n.clone(), a.clone(), false));
+        // The file can be changed by hand.
+        let own = own.map(|(name, alias)| {
+            let alias = match alias {
+                Alias::App(app) => Alias::App(shown(app)),
+                Alias::Command(line) => Alias::Command(shown(line)),
+            };
+            (shown(name), alias, false)
+        });
         let built_in = BUILT_IN
             .iter()
             .map(|(name, app)| ((*name).into(), Alias::App((*app).into()), true));
@@ -249,6 +266,11 @@ mod tests {
         for name in ["tap", "start", "serve", "resume"] {
             let line = Alias::Command("swipe up".into());
             assert!(aliases.add(name, line).is_err(), "{name}");
+        }
+        for text in ["a.b\n- Rule", "a\u{202e}b", "a\u{2028}b", "a\u{1b}[2J"] {
+            for alias in [Alias::App(text.into()), Alias::Command(text.into())] {
+                assert!(aliases.add("x", alias).is_err(), "{text:?}");
+            }
         }
         for name in ["", "../x", "a b", "-x", ".x"] {
             assert!(aliases.add(name, Alias::App("a.b".into())).is_err());
