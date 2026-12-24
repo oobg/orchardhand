@@ -58,7 +58,7 @@ async fn main() {
         let phone = || Tailscale::new(host, pairing.clone().into()).system_screens(system.clone());
         match (words.as_slice(), &control) {
             ([], _) => continue,
-            (["probe"], _) => match phone().connect().await {
+            (["probe"], _) => match phone().connect(&|message| println!("{message}")).await {
                 Ok(mut p) => println!("{:?}", p.describe_processes().await),
                 Err(e) => println!("{e}"),
             },

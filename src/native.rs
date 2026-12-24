@@ -10,7 +10,6 @@ use idevice::{
         hid::{ButtonState, IndigoHidClient, UniversalHidServiceClient},
     },
     core_device_proxy::CoreDeviceProxy,
-    mobile_image_mounter::ImageMounter,
     provider::IdeviceProvider,
     remote_pairing::{
         RemotePairingClient, RpPairingFile, RpPairingSocket, connect_tls_psk_tunnel_native,
@@ -19,11 +18,10 @@ use idevice::{
     tcp::{adapter::Adapter, handle::AdapterHandle},
     usbmuxd::{Connection, UsbmuxdAddr, UsbmuxdConnection},
 };
-use sha2::{Digest, Sha384};
 use tokio::{net::TcpStream, time::timeout};
 
 use crate::{
-    developer_image::DeveloperImage,
+    image_restore::{self, Say},
     media,
     phone::{Error, Node, Phone, Point, Result},
 };
@@ -157,22 +155,24 @@ impl Native {
     /// a disk image that is gone after every restart, so mount it again when
     /// they are missing.
     pub async fn prepare(&mut self) -> Result<()> {
+        self.prepare_and_say(&|message| eprintln!("{message}"))
+            .await
+    }
+
+    pub(crate) async fn prepare_and_say(&mut self, say: Say<'_>) -> Result<()> {
         if self.is_ready() {
             return Ok(());
         }
-        let mut mounter = self.mounter().await?;
-        if !mounter
-            .query_developer_mode_status()
-            .await
-            .map_err(mount_error)?
-        {
-            return Err(mount_error(IdeviceError::DeveloperModeNotEnabled));
-        }
-        eprintln!("Mounting Apple's developer disk image, needed after every restart...");
-        self.mount(&DeveloperImage::load().await?).await?;
+        image_restore::restore(&mut self.adapter, &self.rsd, say).await?;
         for _ in 0..20 {
             tokio::time::sleep(Duration::from_millis(500)).await;
-            self.rsd = discover(&mut self.adapter, self.rsd_port).await?;
+            let found = timeout(
+                Duration::from_secs(10),
+                discover(&mut self.adapter, self.rsd_port),
+            );
+            self.rsd = found
+                .await
+                .map_err(|_| Error::Connect("the iPhone stopped answering".into()))??;
             if self.is_ready() {
                 return Ok(());
             }
@@ -190,56 +190,6 @@ impl Native {
         .iter()
         .all(|service| self.rsd.services.contains_key(&**service))
     }
-
-    async fn mounter(&mut self) -> Result<ImageMounter> {
-        ImageMounter::connect_rsd(&mut self.adapter, &mut self.rsd)
-            .await
-            .map_err(mount_error)
-    }
-
-    /// Apple signs the image for one iPhone. The iPhone may still have that
-    /// signature; otherwise its chip ID is sent to Apple to get a new one.
-    async fn mount(&mut self, files: &DeveloperImage) -> Result<()> {
-        let digest = Sha384::digest(&files.image).to_vec();
-        let known = self
-            .mounter()
-            .await?
-            .query_personalization_manifest("DeveloperDiskImage", digest)
-            .await;
-        // The iPhone closes the connection when it has no signature.
-        let mut mounter = self.mounter().await?;
-        let signature = match known {
-            Ok(signature) => signature,
-            Err(_) => {
-                let chip = self
-                    .rsd
-                    .properties
-                    .get("UniqueChipID")
-                    .and_then(plist::Value::as_unsigned_integer)
-                    .ok_or_else(|| Error::Device("the iPhone did not report its chip ID".into()))?;
-                let manifest: plist::Dictionary = plist::from_bytes(&files.manifest)
-                    .map_err(|e| Error::Invalid(format!("bad build manifest: {e}")))?;
-                eprintln!("Asking Apple to sign it for this iPhone...");
-                mounter
-                    .get_manifest_from_tss(&manifest, chip)
-                    .await
-                    .map_err(mount_error)?
-            }
-        };
-        mounter
-            .upload_image("Personalized", &files.image, signature.clone())
-            .await
-            .map_err(mount_error)?;
-        mounter
-            .mount_image(
-                "Personalized",
-                signature,
-                Some(files.trust_cache.clone()),
-                None,
-            )
-            .await
-            .map_err(mount_error)
-    }
 }
 
 async fn discover(adapter: &mut AdapterHandle, port: u16) -> Result<RsdHandshake> {
@@ -248,16 +198,6 @@ async fn discover(adapter: &mut AdapterHandle, port: u16) -> Result<RsdHandshake
         .await
         .map_err(|e| Error::Connect(e.to_string()))?;
     RsdHandshake::new(stream).await.map_err(connect_error)
-}
-
-fn mount_error(e: IdeviceError) -> Error {
-    Error::Device(match e {
-        IdeviceError::DeveloperModeNotEnabled => {
-            "turn on Developer Mode in Settings > Privacy & Security".into()
-        }
-        IdeviceError::DeviceLocked => "unlock the iPhone once, then try again".into(),
-        e => format!("cannot mount the developer disk image: {e}"),
-    })
 }
 
 async fn dial(host: IpAddr, port: u16) -> Result<TcpStream> {

@@ -9,8 +9,8 @@ use std::{
 use orchardhand::{
     control::{
         App, Change, Connect, Control, Device, Direction, Expect, Fault, Field, Front, Input,
-        Launch, Limits, Link, Look, Method, Outcome, Press, Reading, Reason, Report, Scroll, Tap,
-        Target, Touch, Type,
+        Launch, Limits, Link, Look, Method, Outcome, Press, Reading, Reason, Report, Say, Scroll,
+        Tap, Target, Touch, Type,
         keys::{Layout, Verdict},
         screen::{Element, Frame, Kind, RawScreen, Selector},
     },
@@ -42,6 +42,8 @@ struct Phone {
     /// Answers to the next connections. When empty, connecting works.
     refusals: VecDeque<bool>,
     refuse_all: bool,
+    /// Connecting waits this long for the owner.
+    unlock_wait: Option<Duration>,
 
     front: Front,
     front_delay: Duration,
@@ -75,7 +77,12 @@ struct Line(Shared);
 impl Connect for Fake {
     type Device = Line;
 
-    async fn connect(&mut self) -> Result<Line, Fault> {
+    async fn connect(&mut self, say: Say<'_>) -> Result<Line, Fault> {
+        let wait = self.0.lock().unwrap().unlock_wait.take();
+        if let Some(wait) = wait {
+            say("unlock it");
+            sleep(wait).await;
+        }
         let mut p = self.0.lock().unwrap();
         p.connected_at.push(Instant::now());
         if p.refuse_all || p.refusals.pop_front().unwrap_or(false) {
@@ -250,6 +257,7 @@ fn phone() -> Shared {
         connected_at: Vec::new(),
         refusals: VecDeque::new(),
         refuse_all: false,
+        unlock_wait: None,
         front: Front::App(APP.into()),
         front_delay: Duration::from_millis(50),
         front_after_touch: None,
@@ -590,6 +598,28 @@ async fn retries_wait_longer_each_time_up_to_a_limit() {
     let gaps: Vec<u64> = times.windows(2).map(|w| (w[1] - w[0]).as_secs()).collect();
     assert_eq!(gaps[..8], [1, 2, 4, 8, 16, 32, 60, 60]);
     assert!(matches!(control.link(), Link::Down { .. }));
+}
+
+#[tokio::test(start_paused = true)]
+async fn callers_learn_that_the_owner_has_to_act_and_the_queue_keeps_moving() {
+    let phone = phone();
+    at(&phone).unlock_wait = Some(Duration::from_secs(300));
+    let limits = Limits {
+        queue_length: 2,
+        ..Limits::default()
+    };
+    let control = Control::start(Fake(phone.clone()), limits);
+    for _ in 0..5 {
+        let reason = control.tap(middle()).await.reason;
+        assert_eq!(reason, Some(Reason::NotConnected("unlock it".into())));
+    }
+    sleep(Duration::from_secs(200)).await;
+    assert_eq!(control.link(), Link::Up);
+    assert_eq!(
+        at(&phone).events,
+        [],
+        "an abandoned tap ran after unlocking"
+    );
 }
 
 #[tokio::test(start_paused = true)]

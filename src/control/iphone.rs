@@ -35,7 +35,7 @@ use tokio::{
     time::{Instant, timeout},
 };
 
-use super::{App, Connect, Device, Fault, Front, Input, Launch, Reading, Touch};
+use super::{App, Connect, Device, Fault, Front, Input, Launch, Reading, Say, Touch};
 use crate::{
     media,
     native::{Native, REMOTE_PAIRING_PORT},
@@ -44,6 +44,7 @@ use crate::{
 
 type Socket = Box<dyn ReadWrite>;
 
+const CONNECT: Duration = Duration::from_secs(30);
 const CLIPBOARD: &str = "general";
 const DEVICE_INFO: &str = "com.apple.instruments.server.services.deviceinfo";
 /// The library numbers channels from 1, and this connection only opens one.
@@ -83,31 +84,36 @@ impl Tailscale {
         self
     }
 
-    async fn open(&self) -> Result<IPhone, Fault> {
+    async fn open(&self, say: Say<'_>) -> Result<IPhone, Fault> {
         only_tailscale(self.host, route_to(self.host, self.port))?;
-        let native = Native::over_network(self.host, self.port, &self.pairing_file)
+        let connecting = Native::over_network(self.host, self.port, &self.pairing_file);
+        let failed = |why: String| {
+            Fault::Failed(format!(
+                "{why}. After a restart, unlock the iPhone once. On cellular data iOS refuses new connections, so it may need Wi-Fi"
+            ))
+        };
+        let mut native = match timeout(CONNECT, connecting).await {
+            Ok(Ok(native)) => native,
+            Ok(Err(e)) => return Err(failed(e.to_string())),
+            Err(_) => return Err(failed("the iPhone did not answer".into())),
+        };
+        native
+            .prepare_and_say(say)
             .await
-            .map_err(|e| {
-                Fault::Failed(format!(
-                    "{e}. iOS refuses new connections on cellular data, so the iPhone may need Wi-Fi"
-                ))
-            })?;
-        let phone = IPhone::new(native.adapter, native.rsd, self.system_screens.clone());
-        if !phone.is_ready() {
-            return Err(Fault::Failed(
-                "Apple's developer services are not running; run `ohand status` to start them"
-                    .into(),
-            ));
-        }
-        Ok(phone)
+            .map_err(|e| Fault::Failed(e.to_string()))?;
+        Ok(IPhone::new(
+            native.adapter,
+            native.rsd,
+            self.system_screens.clone(),
+        ))
     }
 }
 
 impl Connect for Tailscale {
     type Device = IPhone;
 
-    async fn connect(&mut self) -> Result<IPhone, Fault> {
-        self.open().await
+    async fn connect(&mut self, say: Say<'_>) -> Result<IPhone, Fault> {
+        self.open(say).await
     }
 }
 
@@ -192,17 +198,6 @@ impl IPhone {
             stream: None,
             known: HashMap::new(),
         }
-    }
-
-    fn is_ready(&self) -> bool {
-        [
-            ScreenCaptureServiceClient::<Socket>::rsd_service_name(),
-            UniversalHidServiceClient::<Socket>::rsd_service_name(),
-            IndigoHidClient::<Socket>::rsd_service_name(),
-            RemoteServerClient::<Socket>::rsd_service_name(),
-        ]
-        .iter()
-        .all(|name| self.rsd.services.contains_key(&**name))
     }
 
     async fn connect<S: RsdService + Send + 'static>(&mut self) -> Result<S, IdeviceError> {

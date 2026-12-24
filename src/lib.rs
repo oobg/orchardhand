@@ -6,6 +6,7 @@
 
 pub mod control;
 pub mod developer_image;
+mod image_restore;
 pub mod launch;
 mod media;
 pub mod native;

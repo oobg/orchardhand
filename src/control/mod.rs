@@ -27,6 +27,9 @@ use std::{
 
 use tokio::sync::{mpsc, oneshot, watch};
 
+/// Tells callers why connecting takes long, for example that the owner has to
+/// unlock the phone.
+pub use crate::image_restore::Say;
 use crate::phone::Point;
 use keys::{Layout, Verdict};
 use screen::{Element, Frame, Kind, RawScreen, Screen, Selector};
@@ -128,7 +131,9 @@ pub type Reading = Pin<Box<dyn Future<Output = Result<RawScreen, Fault>> + Send>
 /// Opens connections. Called again whenever the last one is gone.
 pub trait Connect: Send + 'static {
     type Device: Device;
-    fn connect(&mut self) -> impl Future<Output = Result<Self::Device, Fault>> + Send;
+    /// Sets its own time limits, because waiting for the owner may take minutes.
+    fn connect(&mut self, say: Say<'_>)
+    -> impl Future<Output = Result<Self::Device, Fault>> + Send;
 }
 
 /// Waiting times and sizes. The defaults are first guesses to be tuned on a phone.
@@ -138,7 +143,6 @@ pub struct Limits {
     pub queue: Duration,
     /// How many requests may wait at once.
     pub queue_length: usize,
-    pub connect: Duration,
     /// The first pause after a failed connection. It doubles up to `retry_max`.
     pub retry_first: Duration,
     pub retry_max: Duration,
@@ -148,6 +152,8 @@ pub struct Limits {
     /// one is refused. So only look for a new one after this long, and keep the
     /// old one until the new one works.
     pub quiet: Duration,
+    /// Opening an app, listing apps, or getting ready for input.
+    pub open: Duration,
     /// One question to the phone.
     pub call: Duration,
     pub capture: Duration,
@@ -183,7 +189,7 @@ impl Default for Limits {
         Self {
             queue: s(30),
             queue_length: 16,
-            connect: s(30),
+            open: s(30),
             retry_first: s(1),
             retry_max: s(60),
             ping: s(60),
@@ -501,6 +507,8 @@ pub enum Look {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Link {
     Connecting,
+    /// Connected, but this has to happen first.
+    Preparing(String),
     Up,
     /// The connection has stopped answering but may recover.
     Quiet,
@@ -656,7 +664,7 @@ impl Control {
                     return Err((false, match self.link() {
                         Link::Up | Link::Quiet => Reason::Waited,
                         Link::Connecting => Reason::NotConnected("still connecting".into()),
-                        Link::Down { error, .. } => Reason::NotConnected(error),
+                        Link::Preparing(error) | Link::Down { error, .. } => Reason::NotConnected(error),
                     }));
                 }
                 // Already started, and the worker limits every step it takes.

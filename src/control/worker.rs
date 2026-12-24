@@ -132,13 +132,13 @@ impl<C: Connect> Worker<C> {
                 biased;
                 job = jobs.recv() => {
                     let Some(job) = job else { return };
-                    self.waiting.retain(|job| !job.turn.has_left());
-                    // Dropping a job tells its caller that nothing was sent.
-                    if self.waiting.len() < self.limits.queue_length {
-                        self.waiting.push_back(job);
+                    admit(&mut self.waiting, self.limits.queue_length, job);
+                }
+                () = sleep_until(wake) => {
+                    if !self.maintain(&mut jobs).await {
+                        return;
                     }
                 }
-                () = sleep_until(wake) => self.maintain().await,
             }
         }
     }
@@ -159,14 +159,15 @@ impl<C: Connect> Worker<C> {
         }
     }
 
-    async fn maintain(&mut self) {
+    /// False when every handle is gone.
+    async fn maintain(&mut self, jobs: &mut mpsc::Receiver<Job>) -> bool {
         let now = Instant::now();
         if self
             .armed_at
             .is_some_and(|armed| now >= armed + self.limits.idle)
         {
             self.release().await;
-            return;
+            return true;
         }
         let given_up = self
             .quiet_since
@@ -174,14 +175,31 @@ impl<C: Connect> Worker<C> {
         if self.device.is_some() && !(given_up && now >= self.retry_at) {
             // Any answer will do; a failure is noted by the call itself.
             let _ = call!(self, self.limits.call, front());
-            return;
+            return true;
         }
         if self.device.is_none() && self.failures == 0 {
             self.link.send_replace(Link::Connecting);
         }
-        let result = timeout(self.limits.connect, self.connect.connect())
-            .await
-            .unwrap_or(Err(Fault::Slow));
+        let link = self.link.clone();
+        let replacing = self.device.is_some();
+        let say = move |message: &str| {
+            if !replacing {
+                link.send_replace(Link::Preparing(message.into()));
+            }
+        };
+        let result = {
+            let mut connecting = std::pin::pin!(self.connect.connect(&say));
+            loop {
+                tokio::select! {
+                    result = &mut connecting => break result,
+                    // This can take minutes, so keep the queue moving.
+                    job = jobs.recv() => {
+                        let Some(job) = job else { return false };
+                        admit(&mut self.waiting, self.limits.queue_length, job);
+                    }
+                }
+            }
+        };
         match result {
             Ok(device) => {
                 self.device = Some(device);
@@ -197,6 +215,7 @@ impl<C: Connect> Worker<C> {
             }
             Err(fault) => self.back_off(&fault),
         }
+        true
     }
 
     async fn release(&mut self) {
@@ -264,7 +283,7 @@ impl<C: Connect> Worker<C> {
                 let _ = tx.send(front);
             }
             Ask::Apps(tx) => {
-                let apps = call!(self, self.limits.connect, apps()).map_err(Reason::Phone);
+                let apps = call!(self, self.limits.open, apps()).map_err(Reason::Phone);
                 let _ = tx.send(apps);
             }
             Ask::Look(ticket, wait, tx) => {
@@ -520,7 +539,7 @@ impl<C: Connect> Worker<C> {
     async fn arm(&mut self, input: Input) -> Result<(), Reason> {
         self.still_wanted()?;
         self.armed_at = Some(Instant::now());
-        call!(self, self.limits.connect, arm(input)).map_err(Reason::Phone)
+        call!(self, self.limits.open, arm(input)).map_err(Reason::Phone)
     }
 
     /// Inputs are never acknowledged. An answer to a later question at least
@@ -975,7 +994,7 @@ impl<C: Connect> Worker<C> {
         }
         // iOS leaves some of its own apps out of the list, so an ID is used as it is.
         if !is_bundle_id(&app.app) {
-            let mut apps = call!(self, self.limits.connect, apps()).map_err(Reason::Phone)?;
+            let mut apps = call!(self, self.limits.open, apps()).map_err(Reason::Phone)?;
             apps.retain(|a| a.name == app.app);
             match apps.as_slice() {
                 [one] => app.app = one.bundle_id.clone(),
@@ -983,7 +1002,7 @@ impl<C: Connect> Worker<C> {
             }
         }
         self.still_wanted()?;
-        let launched = call!(self, self.limits.connect, launch(&app));
+        let launched = call!(self, self.limits.open, launch(&app));
         // A refusal means that nothing happened. Without an answer, it may have.
         self.touched = !matches!(launched, Err(Fault::Failed(_) | Fault::Unsupported));
         launched.map_err(Reason::Phone)?;
@@ -1005,6 +1024,15 @@ impl<C: Connect> Worker<C> {
             }
             self.hold(POLL).await?;
         }
+    }
+}
+
+/// Take a request into the queue. Dropping it instead tells its caller that
+/// nothing was sent.
+fn admit(waiting: &mut VecDeque<Job>, length: usize, job: Job) {
+    waiting.retain(|job| !job.turn.has_left());
+    if waiting.len() < length {
+        waiting.push_back(job);
     }
 }
 
