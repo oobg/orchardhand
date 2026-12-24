@@ -37,6 +37,7 @@ pub enum Manage {
         /// From `ohand connections`
         #[arg(group = "which")]
         id: Option<String>,
+        /// All agents
         #[arg(long, group = "which")]
         all: bool,
     },
@@ -55,7 +56,10 @@ pub enum Manage {
     Give,
     /// Let a shortcut on the iPhone take control. `on` prints a new key for it,
     /// and `off` removes the key
-    Shortcut { setting: Setting },
+    Shortcut {
+        /// Whether it may
+        setting: Setting,
+    },
     /// Show the iPhone in a browser on this computer, with a button to take
     /// control. Prints an address that works once
     View {
@@ -88,12 +92,16 @@ pub enum Setting {
 
 #[derive(Subcommand)]
 pub enum Protected {
+    /// List the protected apps
     List,
     /// Protect an app, e.g. com.example.bank
     Add {
+        /// From `ohand apps`
         bundle_id: String,
     },
+    /// Let agents use an app again
     Remove {
+        /// From `ohand protected list`
         bundle_id: String,
     },
 }

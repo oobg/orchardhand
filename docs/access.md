@@ -65,7 +65,8 @@ reached the iPhone, and `unknown` if something may have.
 4. `ohand` closes its keyboard, because the iPhone may not show its own while that is connected.
 
 The command then says whether the iPhone confirmed the lift. If it did not, look at the screen: something may still be
-pressed. `ohand take` keeps failing like this, also after a restart, until one of these happens:
+pressed. The same goes when `ohand` was killed during an input. `ohand take` keeps failing like this, also after a
+restart, until one of these happens:
 
 - The same process reaches the iPhone again and lifts it. `ohand` tries that by itself.
 - You look at the iPhone itself and run `ohand take --checked`, which says that nothing is pressed. If it still fails, end
@@ -117,6 +118,10 @@ for 2 minutes.
 The page shows what agents do, what waits, and two buttons that take and return control. Requests of which nothing was
 sent have a list of their own and are counted there. The red line around the screen
 moves while an agent works. The page stores no pictures. The [activity log](#activity-log) works as before.
+
+Screen readers hear when control, the connection or the reason for a missing picture changes, but not every pause of an
+agent. If something may still be held down on the iPhone, the page says so and how to clear it, also after you gave
+control back. This was not tried with a real screen reader yet.
 
 > **Never let an agent use the browser that shows this page.** It could press **Give control back** itself.
 

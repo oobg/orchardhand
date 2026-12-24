@@ -12,7 +12,7 @@ use crate::phone::{Error, Result};
 
 /// Splits a line like a shell does, with quotes and backslashes, and nothing
 /// else: no variables, no patterns and no programs.
-fn words(line: &str) -> Result<Vec<String>> {
+pub fn words(line: &str) -> Result<Vec<String>> {
     let mut words = Vec::new();
     let mut word: Option<String> = None;
     let mut quote = None;
@@ -68,10 +68,12 @@ pub fn command(line: &str) -> Result<Option<Command>> {
 }
 
 /// Whether a word is a command, so that an alias would never be asked.
+pub fn line_command() -> clap::Command {
+    <Line as clap::CommandFactory>::command().name("ohand")
+}
+
 pub fn is_command(word: &str) -> bool {
-    <Line as clap::CommandFactory>::command()
-        .find_subcommand(word)
-        .is_some()
+    line_command().find_subcommand(word).is_some()
 }
 
 /// A line with more words after it, which are taken as they are.
@@ -94,8 +96,14 @@ struct StepLine {
     step: StepCommand,
 }
 
+/// The steps, for the help.
+pub fn step_command() -> clap::Command {
+    <StepLine as clap::CommandFactory>::command()
+}
+
 #[derive(Subcommand)]
 enum StepCommand {
+    /// Tap a point
     Tap {
         x: f64,
         y: f64,
@@ -104,24 +112,24 @@ enum StepCommand {
         #[arg(long, value_name = "SECONDS")]
         hold: Option<f64>,
     },
-    Swipe {
-        way: Way,
-    },
+    /// Move a finger by about a third of the screen
+    Swipe { way: Way },
+    /// Type into the field that has the keyboard. Only as the first step
     Type {
         text: String,
         #[arg(long)]
         keyboard: Option<Keyboard>,
     },
-    Open {
-        app: String,
-    },
+    /// Bring an app to the front
+    Open { app: String },
+    /// Go to the Home Screen
     Home,
+    /// Go back to the app that was in front before
     Back,
+    /// Open the app switcher
     Recents,
     /// Wait for this many seconds
-    Wait {
-        seconds: f64,
-    },
+    Wait { seconds: f64 },
 }
 
 /// Reads all lines before anything is done, so that a mistake in the last one
