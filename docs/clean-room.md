@@ -18,7 +18,7 @@
 | cameroncooke/AXe `DeviceServiceDirectory.swift`, sfumato-ai/agent-phone `src/ios-hid.ts` | 캡처 형식 값만 봤다. 바뀐 코드는 없다 |
 | danielpaulus/go-ios, nab138/isideload 일부 | 문서의 근거로만 썼다 |
 
-영향을 받은 누르기, 잠금, 글자 입력, 한글 변환, 연결 유지 명령은 **저장소에 넣지 않았다.** 이 소스를 보지 않은 작업자가 관찰 기록만 받아 다시 만든다. `e55de77`까지의 코드는 RoamRun, quern, AXe, agent-phone의 소스를 열기 전에 작성했다.
+영향을 받은 누르기, 잠금, 글자 입력, 한글 변환, 연결 유지 명령은 **저장소에 넣지 않았다.** 이 소스를 보지 않은 작업자가 관찰 기록만 받아 다시 만든다. `84289b0`까지의 코드는 RoamRun, quern, AXe, agent-phone의 소스를 열기 전에 작성했다.
 
 DroidPod는 README와 `docs/tools.md`, `docs/security.md`만 읽었다.
 

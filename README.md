@@ -9,7 +9,8 @@
 > **Status:** early experiment, tried on one iPhone (iOS 27.2.1) from a Mac. Without a cable, `ohand` can
 > take screenshots, tap and open apps over Tailscale. Known problems: some taps are lost, `type` needs someone
 > to allow each paste on the phone, and every command makes a new connection, which iOS **refuses on cellular**.
-> Restoring the developer image after a restart, and the runner, have not been tried on a real iPhone.
+> After the iPhone restarts, `ohand` **hangs** while restoring the developer image. The runner has not been tried
+> on a real iPhone.
 > There is no MCP server and no authentication. See [what is and is not verified](docs/feasibility.md) (Korean).
 
 ## Goals
