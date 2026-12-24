@@ -13,7 +13,7 @@ use idevice::{
 use plist::Dictionary;
 
 use crate::{
-    native::usb_provider,
+    native::{Native, usb_provider},
     phone::{Error, Result},
 };
 
@@ -51,6 +51,7 @@ pub async fn run(bundle_id: &str, bind: IpAddr, port: u16) -> Result<()> {
             "the runner has no authentication, so it must listen on one address only".into(),
         ));
     }
+    Native::over_usb().await?.prepare().await?;
     let provider: Arc<dyn IdeviceProvider> = Arc::from(usb_provider().await?);
     let failed = |e: IdeviceError| Error::Device(e.to_string());
     let mut apps = InstallationProxyClient::connect(&*provider)

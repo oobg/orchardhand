@@ -39,13 +39,14 @@ async fn fake(
             let mut body = vec![0; length];
             stream.read_exact(&mut body).await.unwrap();
             let (status, answer) = reply(&path);
+            // Recorded before answering, so a finished call is always visible.
+            let _ = seen.send((path, serde_json::from_slice(&body).unwrap_or(Value::Null)));
             let answer = answer.to_string();
             let response = format!(
                 "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
                 answer.len()
             );
             stream.write_all(response.as_bytes()).await.unwrap();
-            let _ = seen.send((path, serde_json::from_slice(&body).unwrap_or(Value::Null)));
         }
     });
     (Runner::new(&url).unwrap(), requests)

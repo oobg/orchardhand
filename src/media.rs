@@ -4,6 +4,8 @@
 //! Adapted from `tools/src/coredevice_stream.rs` in jkcoxson/idevice.
 //! MIT License, see LICENSES/idevice.txt.
 
+use std::time::Duration;
+
 use idevice::{
     ReadWrite, RsdService,
     core_device::{
@@ -13,6 +15,7 @@ use idevice::{
     rsd::RsdHandshake,
     tcp::handle::{AdapterHandle, UdpSocketHandle},
 };
+use tokio::time::{sleep, timeout};
 use uuid::Uuid;
 
 use crate::phone::{Error, Result};
@@ -24,11 +27,22 @@ const MAIN_DISPLAY: i64 = 1;
 pub struct Stream {
     client: DisplayServiceClient<Box<dyn ReadWrite>>,
     /// Closing these ports ends the stream.
-    _sockets: [UdpSocketHandle; 2],
+    _audio: UdpSocketHandle,
+    video: UdpSocketHandle,
 }
 
 impl Stream {
+    /// iOS accepts input only once the stream runs, which video data proves.
+    pub async fn wait_until_live(&mut self) {
+        // Without any video in time, still try: the input may work.
+        let _ = timeout(Duration::from_secs(3), self.video.recv()).await;
+        sleep(Duration::from_millis(300)).await;
+    }
+
     pub async fn stop(mut self) {
+        // Input is not acknowledged. Closing at once can overtake it on a slow
+        // connection, and iOS then drops it.
+        sleep(Duration::from_millis(700)).await;
         // The input was already delivered, so a failed stop is not a failed input.
         let _ = self.client.stop_media_stream().await;
     }
@@ -95,6 +109,7 @@ pub async fn start(adapter: &mut AdapterHandle, rsd: &mut RsdHandshake) -> Resul
         .map_err(|e| refused("video", &e))?;
     Ok(Stream {
         client,
-        _sockets: [audio, video],
+        _audio: audio,
+        video,
     })
 }

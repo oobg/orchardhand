@@ -6,7 +6,9 @@
 
 <p align="center">Give your AI agent a real iPhone. Let it see, tap, and type.</p>
 
-> **Status:** early experiment. The `ohand` command builds, but it has **not controlled a real iPhone yet**.
+> **Status:** early experiment, tried on one iPhone (iOS 27.2.1) from a Mac. Without a cable, `ohand` can
+> take screenshots, tap and open apps over Tailscale, but **only while the iPhone is on Wi-Fi**. Typing needs
+> someone to allow each paste on the phone. The runner has not been tried on a real iPhone.
 > There is no MCP server and no authentication. See [what is and is not verified](docs/feasibility.md) (Korean).
 
 ## Goals
@@ -22,13 +24,17 @@
 - **Native** uses the developer services built into iOS 27. Nothing is installed on the phone.
 - **Runner** talks to a [WebDriverAgent](https://github.com/appium/WebDriverAgent) app that you sign and install.
 
-Both need Developer Mode and a mounted developer disk image.
+Both need Developer Mode. They also need Apple's developer disk image, which is gone after every restart, so
+`ohand` [downloads and mounts it](docs/without-ddi.md) when it is missing.
 
 ```sh
 ohand status                     # iPhone on the USB cable, native
 ohand screen --image screen.png
 ohand tap 0.5 0.25               # fractions of the screen, from the top left
 ohand type "hello"
+
+ohand pair ~/iphone.plist        # once, over the cable
+ohand --pairing-file ~/iphone.plist --host <iphone Tailscale IP> tap 0.5 0.25
 
 ohand --runner http://<iphone>:8100 screen   # visible text, through a runner
 ```
@@ -49,6 +55,7 @@ These documents are in Korean.
 
 - [Feasibility](docs/feasibility.md): what was tested, what was only read about, and what is unknown
 - [Access and authentication](docs/security.md)
+- [Developer disk image](docs/without-ddi.md): what works without it, and how it is restored
 - [DroidPod feature comparison](docs/droidpod-parity.md)
 
 ## Name
@@ -58,4 +65,4 @@ orchard + farmhand: a hand that works the orchard for you.
 ## License
 
 [MIT](LICENSE). It uses [idevice](https://github.com/jkcoxson/idevice) (MIT). The runner is built from
-WebDriverAgent (BSD 3-Clause), which is downloaded at build time and is not part of this repository.
+WebDriverAgent (BSD 3-Clause), which is downloaded at build time. This repository contains only a small patch to it.

@@ -11,6 +11,9 @@ set -euo pipefail
 
 WDA_TAG=v16.15.3
 WDA_TAG_FILE=.orchardhand-wda-tag
+# WebDriverAgent has no authentication and listens on every network by default.
+PATCH=$(cd "$(dirname "$0")/.." && pwd)/runner/tailscale-only.patch
+VERSION="$WDA_TAG $(shasum -a 256 < "$PATCH" | cut -c1-12)"
 WORK=${OHAND_WORK_DIR:-"$HOME/.orchardhand/build"}
 SRC="$WORK/WebDriverAgent"
 PROJECT="$SRC/WebDriverAgent.xcodeproj"
@@ -23,13 +26,14 @@ die() { echo "error: $*" >&2; exit 1; }
 fetch() {
   mkdir -p "$WORK"
   if [ -e "$SRC" ]; then
-    [ "$(cat "$SRC/$WDA_TAG_FILE" 2>/dev/null)" = "$WDA_TAG" ] ||
-      die "$SRC exists but is not WebDriverAgent $WDA_TAG. Move it away and retry."
+    [ "$(cat "$SRC/$WDA_TAG_FILE" 2>/dev/null)" = "$VERSION" ] ||
+      die "$SRC exists but is not the expected version. Move it away and retry."
     return
   fi
   git -c advice.detachedHead=false clone -q --depth 1 --branch "$WDA_TAG" \
     https://github.com/appium/WebDriverAgent "$SRC"
-  echo "$WDA_TAG" > "$SRC/$WDA_TAG_FILE"
+  git -C "$SRC" apply "$PATCH"
+  echo "$VERSION" > "$SRC/$WDA_TAG_FILE"
 }
 
 build() {

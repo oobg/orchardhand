@@ -119,6 +119,19 @@ impl Phone for Runner {
         Ok(())
     }
 
+    async fn open(&mut self, bundle_id: &str) -> Result<()> {
+        let session = self.session().await?;
+        let path = format!("/session/{session}/wda/apps/launch");
+        let body = json!({ "bundleId": bundle_id });
+        self.call(Method::POST, &path, Some(body)).await?;
+        Ok(())
+    }
+
+    /// WebDriverAgent opens Siri instead of locking on iOS 27 (WDA issue 1301).
+    async fn lock(&mut self) -> Result<()> {
+        Err(Error::Unsupported("locking the screen", "runner"))
+    }
+
     async fn type_text(&mut self, text: &str) -> Result<()> {
         let session = self.session().await?;
         let body = json!({ "value": [text] });

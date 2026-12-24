@@ -3,7 +3,7 @@ use std::{net::IpAddr, path::PathBuf, process::ExitCode};
 use clap::{Args, Parser, Subcommand};
 use orchardhand::{
     launch,
-    native::Native,
+    native::{Native, REMOTE_PAIRING_PORT},
     phone::{Error, Phone, Point, Result},
     runner::Runner,
 };
@@ -39,6 +39,9 @@ struct Target {
         requires = "pairing_file"
     )]
     host: Option<IpAddr>,
+    /// Port the iPhone accepts paired computers on
+    #[arg(long, global = true, default_value_t = REMOTE_PAIRING_PORT)]
+    host_port: u16,
     /// Pairing file made by `ohand pair`
     #[arg(long, env = "OHAND_PAIRING_FILE", global = true)]
     pairing_file: Option<PathBuf>,
@@ -55,7 +58,12 @@ enum Command {
     },
     /// Tap a point, given as fractions of the screen (0.5 0.5 is the center)
     Tap { x: f64, y: f64 },
-    /// Type into the focused field
+    /// Bring an app to the front, e.g. com.apple.calculator
+    Open { bundle_id: String },
+    /// Turn the screen off. Only you can unlock it again
+    Lock,
+    /// Put text into the focused field. Without a runner this pastes, which
+    /// replaces the iPhone's clipboard
     Type { text: String },
     /// Pair over the cable so --host works later
     Pair { file: PathBuf },
@@ -97,17 +105,15 @@ async fn run(Cli { target, command }: Cli) -> Result<()> {
         }
         _ => {}
     }
-    match target {
-        Target {
-            runner: Some(url), ..
-        } => control(Runner::new(&url)?, command).await,
-        Target {
-            host: Some(host),
-            pairing_file: Some(file),
-            ..
-        } => control(Native::over_network(host, &file).await?, command).await,
-        _ => control(Native::over_usb().await?, command).await,
+    if let Some(url) = &target.runner {
+        return control(Runner::new(url)?, command).await;
     }
+    let mut phone = match (target.host, &target.pairing_file) {
+        (Some(host), Some(file)) => Native::over_network(host, target.host_port, file).await?,
+        _ => Native::over_usb().await?,
+    };
+    phone.prepare().await?;
+    control(phone, command).await
 }
 
 async fn control(mut phone: impl Phone, command: Command) -> Result<()> {
@@ -123,6 +129,8 @@ async fn control(mut phone: impl Phone, command: Command) -> Result<()> {
             write_private(&file, &png)?;
         }
         Command::Tap { x, y } => phone.tap(Point::new(x, y)?).await?,
+        Command::Open { bundle_id } => phone.open(&bundle_id).await?,
+        Command::Lock => phone.lock().await?,
         Command::Type { text } => phone.type_text(&text).await?,
         Command::Pair { .. } | Command::Start { .. } => unreachable!("handled in run"),
     }

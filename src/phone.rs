@@ -71,7 +71,12 @@ pub trait Phone {
     /// The screen as a PNG.
     async fn screenshot(&mut self) -> Result<Vec<u8>>;
     async fn tap(&mut self, at: Point) -> Result<()>;
-    /// Type into whichever field has the keyboard.
+    /// Bring an app to the front by its bundle ID.
+    async fn open(&mut self, bundle_id: &str) -> Result<()>;
+    /// Turn the screen off. Only the owner can unlock it again.
+    async fn lock(&mut self) -> Result<()>;
+    /// Put text into whichever field has the keyboard. The native backend
+    /// pastes, which replaces the clipboard.
     async fn type_text(&mut self, text: &str) -> Result<()>;
 }
 
