@@ -11,7 +11,7 @@
 > to allow each paste on the phone, and every command makes a new connection, which iOS **refuses on cellular**.
 > After the iPhone restarts, `ohand` restores the developer image, which has worked once. The runner has not been tried
 > on a real iPhone.
-> There is no MCP server and no authentication. See [what is and is not verified](docs/feasibility.md) (Korean).
+> `ohand serve`, the MCP server, has only been tried with a pretend iPhone and has no login. See [what is and is not verified](docs/feasibility.md) (Korean).
 
 ## Goals
 
@@ -42,12 +42,29 @@ ohand --pairing-file ~/iphone.plist --host <iphone Tailscale IP> tap 0.5 0.25
 ohand --runner http://<iphone>:8100 screen   # visible text, through a runner
 ```
 
+### For AI agents
+
+```sh
+ohand serve --fake               # try it with a pretend iPhone
+ohand serve --insecure-http      # MCP (Streamable HTTP) on this computer's Tailscale address
+```
+
+It listens on Tailscale only and does not start without it. **There is no login yet**: anything your tailnet lets
+reach the port can control the iPhone. Read [the server guide](docs/serve.md) (Korean) first.
+
 The runner has no authentication. Read [access and authentication](docs/security.md) (Korean) before you expose it to a network.
 
 ## Build
 
 ```sh
 cargo build --release
+```
+
+To install for your user only, without administrator rights, and optionally start `ohand serve` at login:
+
+```sh
+scripts/install.sh               # macOS and Linux; --autostart, --uninstall
+scripts\install.ps1              # Windows; -Autostart, -Uninstall
 ```
 
 Windows also needs Apple's Apple Devices app, and Linux needs `usbmuxd`.
@@ -57,6 +74,7 @@ Windows also needs Apple's Apple Devices app, and Linux needs `usbmuxd`.
 These documents are in Korean.
 
 - [Feasibility](docs/feasibility.md): what was tested, what was only read about, and what is unknown
+- [MCP server and installation](docs/serve.md)
 - [Device observations](docs/observations.md) and [clean-room rules and sources](docs/clean-room.md)
 - [Access and authentication](docs/security.md)
 - [Developer disk image](docs/without-ddi.md): what works without it, and how it is restored

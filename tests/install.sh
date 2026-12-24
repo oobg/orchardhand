@@ -1,0 +1,130 @@
+#!/bin/bash
+# Tests scripts/install.sh with a built ohand, in a temporary folder.
+#
+#   tests/install.sh <ohand>              does not touch the real home folder
+#   tests/install.sh <ohand> --autostart  also registers a real autostart for the
+#                                         current user and removes it. For CI.
+set -euo pipefail
+ohand=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
+install=$(cd "$(dirname "$0")/.." && pwd)/scripts/install.sh
+tmp=$(cd "$(mktemp -d)" && pwd -P)
+trap 'rm -rf "$tmp"' EXIT
+fail() { echo "FAILED: $*" >&2; exit 1; }
+refused() { if "$@" > "$tmp/out" 2>&1; then fail "accepted: $*"; fi; }
+
+real_home=$HOME
+export HOME="$tmp/home dir" OHAND_INSTALL_DIR="$tmp/home dir/bin"
+unset XDG_CONFIG_HOME
+mkdir "$HOME"
+bin="$OHAND_INSTALL_DIR/ohand"
+
+"$install" --uninstall                      # nothing to remove yet
+"$install" --from "$ohand"
+"$install" --from "$ohand"                  # again
+cmp "$ohand" "$bin"
+[ "$(ls -A "$OHAND_INSTALL_DIR")" = ohand ] || fail "left something behind"
+[ "$(cd "$HOME" && echo .[!.]* *)" = '.config bin' ] || fail "changed the home folder"
+
+echo 'not a program' > "$tmp/bad"
+refused "$install" --from "$tmp/bad"
+refused "$install" --from "$tmp/missing"
+refused "$install" --autostart --from "$ohand" -- --no-such-option
+refused "$install" --from "$ohand" -- --fake # arguments without --autostart
+refused env SUDO_USER=someone "$install" --from "$ohand"
+for action in --uninstall "--from $ohand"; do
+  # shellcheck disable=SC2086 # two words
+  refused env OHAND_INSTALL_DIR="$tmp/other" "$install" $action
+done
+cmp "$ohand" "$bin"                         # the old version survived
+[ "$(ls -A "$OHAND_INSTALL_DIR")" = ohand ] || fail "left something behind"
+
+(unset OHAND_INSTALL_DIR && "$install" --uninstall) # it knows where
+"$install" --uninstall                      # again
+[ ! -e "$bin" ] || fail "did not remove $bin"
+[ -z "$(find "$HOME" -type f)" ] || fail "left something behind"
+for dir in bin ./bin ''; do
+  (cd "$tmp" && refused env OHAND_INSTALL_DIR="${dir:-..}" "$install" --from "$ohand")
+done
+
+# Another program and another autostart with the same names.
+printf '#!/bin/sh\ntouch "%s/ran"\necho "ohand 9"\n' "$tmp" > "$bin"
+chmod +x "$bin"
+cp "$bin" "$tmp/theirs"
+refused "$install" --from "$ohand"
+refused "$install" --uninstall
+cmp "$bin" "$tmp/theirs"
+[ ! -e "$tmp/ran" ] || fail "ran a program it does not own"
+rm "$bin"
+for file in "$HOME/Library/LaunchAgents/io.github.oobg.orchardhand.plist" \
+  "$HOME/.config/systemd/user/orchardhand.service"; do
+  mkdir -p "$(dirname "$file")"
+  echo 'someone else' > "$file"
+done
+refused "$install" --from "$ohand" --autostart -- --fake
+[ ! -e "$bin" ] || fail "installed only a part"
+"$install" --from "$ohand"
+"$install" --from "$ohand" --no-autostart
+"$install" --uninstall
+for file in "$HOME/Library/LaunchAgents/io.github.oobg.orchardhand.plist" \
+  "$HOME/.config/systemd/user/orchardhand.service"; do
+  [ "$(cat "$file")" = 'someone else' ] || fail "touched $file"
+done
+unset OHAND_INSTALL_DIR
+"$install" --from "$ohand"
+[ -e "$HOME/.local/bin/ohand" ] || fail "did not use the default folder"
+"$install" --uninstall
+export OHAND_INSTALL_DIR="$tmp/home dir/bin"
+echo "ok: install, update, refuse, remove"
+
+[ "${2:-}" = --autostart ] || exit 0
+export HOME=$real_home
+# Characters that launchd or systemd could misread.
+odd="$tmp/a \"b\" %h \$HOME & <c>"
+args=(--fake --port 17718 --pairing-file "$odd")
+case "$(uname -s)" in
+  Darwin)
+    file="$HOME/Library/LaunchAgents/io.github.oobg.orchardhand.plist"
+    registered() { launchctl print "gui/$(id -u)/io.github.oobg.orchardhand" > "$tmp/service" 2>&1; }
+    ;;
+  *)
+    file="$HOME/.config/systemd/user/orchardhand.service"
+    # The arguments of the running program: "systemctl show" prints them escaped.
+    registered() {
+      systemctl --user is-enabled --quiet orchardhand 2>/dev/null || return 1
+      sleep 1
+      tr '\0' '\n' < "/proc/$(systemctl --user show orchardhand -p MainPID --value)/cmdline" > "$tmp/service"
+    }
+    ;;
+esac
+[ ! -e "$file" ] || fail "an autostart is already installed for this user"
+trap '"$install" --uninstall; rm -rf "$tmp"' EXIT
+"$install" --from "$ohand" --autostart -- "${args[@]}"
+registered || fail "autostart is not registered"
+grep -qF "$odd" "$tmp/service" || { cat "$tmp/service"; fail "arguments were changed"; }
+cp "$file" "$tmp/before"
+"$install" --from "$ohand"                  # keeps the autostart
+registered || fail "an update lost the autostart"
+cmp "$file" "$tmp/before"
+if [ -n "${OHAND_EXPECT_URL:-}" ]; then
+  for _ in $(seq 20); do
+    code=$(curl -s -o /dev/null -w '%{http_code}' "$OHAND_EXPECT_URL" || true)
+    [ "$code" = 000 ] || break
+    sleep 0.5
+  done
+  [ "$code" = 405 ] || fail "the autostarted server answered $code"
+  echo "ok: the autostarted server answers"
+fi
+gone() {
+  # launchd can take a moment to forget an agent.
+  for _ in $(seq 20); do registered || return 0; sleep 0.5; done
+  fail "still registered"
+}
+"$install" --from "$ohand" --no-autostart
+[ ! -e "$file" ] || fail "left $file"
+gone
+"$install" --from "$ohand" --autostart -- "${args[@]}"
+"$install" --uninstall
+[ ! -e "$file" ] && [ ! -e "$bin" ] || fail "uninstall left files"
+gone
+trap 'rm -rf "$tmp"' EXIT
+echo "ok: autostart"

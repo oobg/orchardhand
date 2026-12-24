@@ -6,9 +6,14 @@
 
 pub mod control;
 pub mod developer_image;
+pub mod fake;
 mod image_restore;
 pub mod launch;
 mod media;
 pub mod native;
 pub mod phone;
 pub mod runner;
+pub mod serve;
+
+/// For threads that talk to the iPhone, whose futures are large.
+pub const STACK_SIZE: usize = 8 * 1024 * 1024;

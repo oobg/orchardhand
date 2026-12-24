@@ -2,10 +2,13 @@ use std::{net::IpAddr, path::PathBuf, process::ExitCode};
 
 use clap::{Args, Parser, Subcommand};
 use orchardhand::{
+    STACK_SIZE,
+    fake::Fake,
     launch,
-    native::{Native, REMOTE_PAIRING_PORT},
-    phone::{Error, Phone, Point, Result},
-    runner::Runner,
+    native::{Native, NativeAt, REMOTE_PAIRING_PORT},
+    phone::{Error, Phone, Point, Reach, Result},
+    runner::RunnerAt,
+    serve,
 };
 
 /// Give your AI agent a real iPhone.
@@ -77,11 +80,44 @@ enum Command {
         #[arg(long, default_value_t = 8100)]
         port: u16,
     },
+    /// Let AI agents on your tailnet control the iPhone over MCP. There is NO
+    /// login yet: anything your tailnet lets reach this computer can use it
+    Serve {
+        #[arg(long, default_value_t = serve::DEFAULT_PORT, value_parser = clap::value_parser!(u16).range(1024..))]
+        port: u16,
+        /// Which of this computer's Tailscale addresses to use, if not the first
+        #[arg(long, value_name = "IP")]
+        address: Option<IpAddr>,
+        /// Another name agents use for this computer, e.g. its MagicDNS name
+        #[arg(long, value_name = "NAME")]
+        allow_host: Vec<String>,
+        /// Use a pretend iPhone, to try the server without touching a real one
+        #[arg(long, conflicts_with_all = ["runner", "host"])]
+        fake: bool,
+        /// Serve a real iPhone over plain HTTP. Agents cannot tell then whether
+        /// they talk to this server or to another program on its address
+        #[arg(long)]
+        insecure_http: bool,
+    },
 }
 
-#[tokio::main]
-async fn main() -> ExitCode {
-    match run(Cli::parse()).await {
+const NEEDS_HTTPS: &str = "not started: over plain HTTP, agents cannot tell whether they talk to \
+this server or to another program on its address, and this version has no HTTPS. Try it with \
+--fake, or accept this risk for a real iPhone with --insecure-http";
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    // Windows gives the main thread 1 MiB of stack, which is too little here.
+    let result = std::thread::Builder::new()
+        .stack_size(STACK_SIZE)
+        .spawn(|| tokio::runtime::Runtime::new()?.block_on(async { Ok(run(cli).await) }))
+        .and_then(|thread| {
+            thread
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+        })
+        .unwrap_or_else(|e: std::io::Error| Err(Error::Invalid(format!("cannot start: {e}"))));
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("error: {e}");
@@ -103,17 +139,48 @@ async fn run(Cli { target, command }: Cli) -> Result<()> {
                 _ = tokio::signal::ctrl_c() => Ok(()),
             };
         }
+        Command::Serve {
+            port,
+            address,
+            allow_host,
+            fake,
+            insecure_http,
+        } => {
+            if !fake && !insecure_http {
+                return Err(Error::Invalid(NEEDS_HTTPS.into()));
+            }
+            let options = serve::Options {
+                port,
+                address,
+                names: allow_host,
+            };
+            return match (fake, target.runner) {
+                (true, _) => serve::run(options, Fake::default()).await,
+                (_, Some(url)) => serve::run(options, RunnerAt(url)).await,
+                _ => {
+                    let phone = native_at(target.host, target.host_port, target.pairing_file);
+                    serve::run(options, phone).await
+                }
+            };
+        }
         _ => {}
     }
-    if let Some(url) = &target.runner {
-        return control(Runner::new(url)?, command).await;
+    if let Some(url) = target.runner {
+        return control(RunnerAt(url).reach().await?, command).await;
     }
-    let mut phone = match (target.host, &target.pairing_file) {
-        (Some(host), Some(file)) => Native::over_network(host, target.host_port, file).await?,
-        _ => Native::over_usb().await?,
-    };
-    phone.prepare().await?;
-    control(phone, command).await
+    let phone = native_at(target.host, target.host_port, target.pairing_file);
+    control(phone.reach().await?, command).await
+}
+
+fn native_at(host: Option<IpAddr>, port: u16, pairing_file: Option<PathBuf>) -> NativeAt {
+    match (host, pairing_file) {
+        (Some(host), Some(pairing_file)) => NativeAt::Network {
+            host,
+            port,
+            pairing_file,
+        },
+        _ => NativeAt::Cable,
+    }
 }
 
 async fn control(mut phone: impl Phone, command: Command) -> Result<()> {
@@ -132,7 +199,9 @@ async fn control(mut phone: impl Phone, command: Command) -> Result<()> {
         Command::Open { bundle_id } => phone.open(&bundle_id).await?,
         Command::Lock => phone.lock().await?,
         Command::Type { text } => phone.type_text(&text).await?,
-        Command::Pair { .. } | Command::Start { .. } => unreachable!("handled in run"),
+        Command::Pair { .. } | Command::Start { .. } | Command::Serve { .. } => {
+            unreachable!("handled in run")
+        }
     }
     Ok(())
 }
