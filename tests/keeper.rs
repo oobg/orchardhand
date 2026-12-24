@@ -1079,3 +1079,33 @@ async fn steps_that_end_in_the_middle_leave_no_doubt() {
     assert_eq!(answer["outcome"], "partial", "{answer}");
     assert!(!handover::may_be_held(&folder.0));
 }
+
+/// Such a process has the iPhone and answers nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn taking_control_does_not_wait_for_a_process_that_is_suspended() {
+    let folder = Folder::new();
+    let lock = std::fs::File::create(folder.0.join("phone.lock")).unwrap();
+    lock.lock().unwrap();
+    // A program that was just built starts slowly the first time.
+    run(&folder, &["--version"]).await;
+    let began = std::time::Instant::now();
+    let mut take = ohand(&folder)
+        .arg("take")
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut said = std::io::BufReader::new(take.stdout.take().unwrap());
+    let mut line = String::new();
+    std::io::BufRead::read_line(&mut said, &mut line).unwrap();
+    let took = began.elapsed();
+    assert!(line.starts_with("You have control."), "{line}");
+    let rules = orchardhand::cli::rules::Rules::in_folder(folder.0.clone());
+    assert_eq!(rules.permit().unwrap_err().code, "taken_over");
+    assert!(took < Duration::from_secs(1), "{took:?}");
+    assert!(
+        take.try_wait().unwrap().is_none(),
+        "it still asks the process"
+    );
+    take.kill().unwrap();
+    take.wait().unwrap();
+}
