@@ -960,7 +960,7 @@ pub(crate) async fn hand_over(control: &Control) -> bool {
     match timeout(LET_GO + REST, control.hand_over("taken_over")).await {
         Ok(handed) => {
             if !handed.at_rest {
-                eprintln!("warning: the iPhone may not show its own keyboard for a moment");
+                complain!("warning: the iPhone may not show its own keyboard for a moment");
             }
             handed.lifted
         }
@@ -1196,7 +1196,7 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
         }
         if held.get() {
             result.push_str(" (may still be pressed)");
-            eprintln!("warning: {HELD}. Check its screen");
+            complain!("warning: {HELD}. Check its screen");
         }
         access.record(caller, order.name(), &result);
         self.live.work(None);

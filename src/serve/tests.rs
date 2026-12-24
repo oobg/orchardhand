@@ -3068,7 +3068,7 @@ async fn the_page_says_when_something_may_still_be_held_down() {
         (&now["held"], &now["released"]),
         (&json!(true), &Value::Null)
     );
-    handover::checked(&window.store).unwrap();
+    handover::checked(window.store.dir()).unwrap();
     window.until(|now| now["held"] == false).await;
 }
 

@@ -934,6 +934,13 @@ async fn a_server_that_starts_lets_a_command_end_and_gets_those_that_wait() {
 /// that moved to the server meanwhile.
 #[tokio::test]
 async fn taking_control_works_while_the_server_takes_over() {
+    // Also while another process keeps the settings locked.
+    for is_locked in [false, true] {
+        taken_while_the_server_takes_over(is_locked).await;
+    }
+}
+
+async fn taken_while_the_server_takes_over(is_locked: bool) {
     let phone = Fake::default();
     let (dir, address, keeping) = background(&phone).await;
     let store = Store::open(&dir).unwrap();
@@ -948,12 +955,14 @@ async fn taking_control_works_while_the_server_takes_over() {
     sleep(Duration::from_millis(300)).await;
     assert!(!server.is_finished(), "a command still runs");
     let began = std::time::Instant::now();
+    let kept = is_locked.then(|| store.lock(true).unwrap());
     let take = handover::take(&store).unwrap();
+    assert_eq!(take.trouble.is_some(), is_locked);
     let asked = store.clone();
     let wait = move || handover::wait(&asked, &take, Duration::from_secs(20));
     let said = tokio::task::spawn_blocking(wait).await.unwrap();
     assert!(
-        began.elapsed() < Duration::from_secs(3),
+        began.elapsed() < Duration::from_secs(if is_locked { 5 } else { 3 }),
         "{:?}",
         began.elapsed()
     );
@@ -961,6 +970,7 @@ async fn taking_control_works_while_the_server_takes_over() {
     assert_eq!(code(&running.await.unwrap()), "taken_over");
     let _claim = server.await.unwrap().unwrap();
     keeping.await.unwrap().unwrap();
+    drop(kept);
     handover::give(&store).unwrap();
     let both = both_in(dir, phone, |_| {}).await;
     let waited = waiting.await.unwrap();
@@ -1055,5 +1065,87 @@ async fn an_unreadable_state_stops_agents_and_not_the_owner() {
         }
         assert!(begin.elapsed() < Duration::from_secs(9));
         assert_eq!(both.server.phone.actions(), ["lock"]);
+    }
+}
+
+/// Through the server and through the background process.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_owner_stops_everything_while_another_process_keeps_the_lock() {
+    for is_served in [true, false] {
+        let phone = Fake::default();
+        let (dir, address) = {
+            let dir = folder();
+            (dir.clone(), address(&dir))
+        };
+        let store = Store::open(&dir).unwrap();
+        let (mut server, mut keeping) = (None, None);
+        if is_served {
+            server = Some(both(phone.clone()).await);
+        } else {
+            let (dir, address, phone) = (dir.clone(), address.clone(), phone.clone());
+            let idle = Duration::from_secs(60);
+            keeping = Some(tokio::spawn(async move {
+                keeper::keep(&dir, address, phone, idle).await
+            }));
+        }
+        let (dir, address, store) = match &server {
+            Some(both) => (
+                both.dir.clone(),
+                both.address.clone(),
+                both.server.store.clone(),
+            ),
+            None => (dir, address, store),
+        };
+        while keeper::describe(&dir).await.is_none() {
+            sleep(Duration::from_millis(5)).await;
+        }
+        let ask = |request| {
+            let (dir, address) = (dir.clone(), address.clone());
+            tokio::spawn(async move {
+                let told = keeper::ask(&dir, &address, &request, &|_| {}, &|| {}).await;
+                told.unwrap()
+            })
+        };
+        let _serving = is_served.then(|| handover::serve(&store).unwrap());
+        let held = store.lock(true).unwrap();
+        let running = ask(Request::Batch {
+            steps: vec![Step::Go { to: Go::Home }, Step::Wait { seconds: 30.0 }],
+            capture: None,
+            show: false,
+        });
+        while phone.actions().is_empty() {
+            sleep(Duration::from_millis(5)).await;
+        }
+        let (owner, begin) = (store.clone(), std::time::Instant::now());
+        let said = tokio::task::spawn_blocking(move || {
+            let take = handover::take(&owner).unwrap();
+            assert!(take.trouble.is_some());
+            handover::wait(&owner, &take, Duration::from_secs(20))
+        });
+        assert_eq!(said.await.unwrap(), handover::LetGo::Released);
+        assert!(begin.elapsed() < Duration::from_secs(10));
+        assert_eq!(code(&running.await.unwrap()), "taken_over");
+        assert_eq!(code(&ask(home()).await.unwrap()), "taken_over");
+        assert_eq!(phone.actions(), ["home"]);
+        drop(held);
+        assert!(handover::give(&store).unwrap());
+
+        // Right before an input.
+        let owner = store.clone();
+        phone.before_input(move || {
+            let _held = owner.lock(true).unwrap();
+            assert!(handover::take(&owner).unwrap().trouble.is_some());
+        });
+        let told = ask(home()).await.unwrap();
+        assert_eq!((told.outcome, code(&told)), (Ending::NotSent, "taken_over"));
+        assert_eq!(phone.actions(), ["home"]);
+        assert!(handover::give(&store).unwrap());
+        let told = ask(home()).await.unwrap();
+        assert_eq!(told.outcome, Ending::Sent, "{told:?}");
+        if let Some(keeping) = keeping {
+            keeper::stop(&dir).await.unwrap();
+            keeping.await.unwrap().unwrap();
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 }
