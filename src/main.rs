@@ -17,6 +17,7 @@ use orchardhand::{
     proxy::LocalProxy,
     runner::RunnerAt,
     serve::{self, state::Store},
+    steps::Steps,
 };
 
 /// Give your AI agent a real iPhone.
@@ -93,7 +94,12 @@ impl Target {
 #[derive(Subcommand)]
 enum Command {
     /// Check that the iPhone can be controlled
-    Status,
+    Status {
+        /// Show every step of connecting, with its port and time. Shows
+        /// neither the iPhone's address nor keys
+        #[arg(long, short)]
+        verbose: bool,
+    },
     /// Print what is on screen, or save it as a PNG
     Screen {
         #[arg(long, value_name = "FILE")]
@@ -278,7 +284,14 @@ async fn run(Cli { target, command }: Cli) -> Result<()> {
         return control(RunnerAt(url.clone()).reach().await?, command).await;
     }
     let phone = native_at(target)?;
-    control(phone.reach().await?, command).await
+    let phone = if matches!(command, Command::Status { verbose: true }) {
+        phone
+            .reach_in_steps(&Steps::new(&|line| println!("{line}")))
+            .await?
+    } else {
+        phone.reach().await?
+    };
+    control(phone, command).await
 }
 
 fn native_at(target: Target) -> Result<NativeAt> {
@@ -302,7 +315,7 @@ fn no_host() -> Error {
 
 async fn control(mut phone: impl Phone, command: Command) -> Result<()> {
     match command {
-        Command::Status => println!("{}", phone.status().await?),
+        Command::Status { .. } => println!("{}", phone.status().await?),
         Command::Screen { image: None } => {
             for node in phone.read().await? {
                 println!("{node}");

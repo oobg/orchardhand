@@ -25,6 +25,8 @@ For an HTTP proxy (`--outbound-http-proxy-listen`), put `http://` before the add
 
 `ohand serve` does not start in userspace mode, because it only listens on a Tailscale interface.
 
+If it fails, `ohand status --verbose` shows how far it got. A failure after `connecting to port ... for the tunnel` often means that the proxy allows port 49152 but not the second port.
+
 ## A proxy on another computer
 
 Some cloud computers reach Tailscale only through a proxy next to them. If you trust whoever runs it, say so:

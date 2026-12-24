@@ -1671,6 +1671,7 @@ dependencies = [
  "tower-service",
  "url",
  "uuid",
+ "x25519-dalek",
 ]
 
 [[package]]

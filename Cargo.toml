@@ -41,12 +41,13 @@ url = "2"
 uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]
-# The fake iPhone in src/pair.rs speaks the iPhone's side with these.
+# The fake iPhones in the tests speak the iPhone's side with these.
 chacha20poly1305 = "0.10"
 hkdf = "0.12"
 idevice-srp = "0.6"
 rcgen = { version = "0.14", default-features = false, features = ["pem", "ring"] }
 tokio = { version = "1", features = ["test-util"] }
+x25519-dalek = { version = "3", features = ["static_secrets"] }
 
 # Pinned past v0.1.68 for tunnel fixes that are not in a release yet.
 [dependencies.idevice]

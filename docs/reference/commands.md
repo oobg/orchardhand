@@ -23,7 +23,7 @@ They work before or after the command. Without any, `ohand` uses the iPhone on t
 
 | Command | What it does | Tried without a runner | Tried with a runner |
 | --- | --- | --- | --- |
-| `status` | Checks that the iPhone can be controlled | Real iPhone | Pretend |
+| `status [--verbose]` | Checks that the iPhone can be controlled. `--verbose` shows every step of connecting, with its port and time | Real iPhone | Pretend |
 | `screen --image <FILE>` | Saves the screen as a PNG. Replaces the file | Real iPhone | Pretend |
 | `screen` | Prints the visible text and where it is | Not supported | Pretend |
 | `tap <X> <Y>` | Taps a point, in fractions of the screen from 0 to 1 | Real iPhone | Pretend |
