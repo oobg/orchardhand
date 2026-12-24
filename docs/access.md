@@ -65,8 +65,14 @@ The command then says whether the iPhone confirmed the lift. If it did not, look
 pressed. `ohand take` keeps failing like this, also after a restart, until one of these happens:
 
 - The same process reaches the iPhone again and lifts it. `ohand` tries that by itself.
-- You run `ohand take --checked`, which says that you looked and nothing is pressed. If it still fails, end the process
-  with `ohand stop` or by stopping the server, and run it again.
+- You look at the iPhone itself and run `ohand take --checked`, which says that nothing is pressed. If it still fails, end
+  the process with `ohand stop` or by stopping the server, and run it again.
+
+**Only the person who has the iPhone can clear this.** Agents: do not run `ohand take --checked`, ask the owner. The
+[activity log](#activity-log) records it as `control.checked`.
+
+If you cannot see the screen, restart the iPhone before you run it. That a restart lets go of everything is not tested on
+a real iPhone.
 
 You keep control after a restart, until `ohand give`.
 

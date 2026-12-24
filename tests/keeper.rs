@@ -660,7 +660,10 @@ async fn stays_unconfirmed(folder: &Folder) {
     let fails = async || {
         let taken = run(folder, &["take"]).await;
         assert!(!taken.status.success(), "{}", text(&taken.stdout));
-        assert!(text(&taken.stderr).contains("`ohand take --checked`"));
+        let why = text(&taken.stderr);
+        assert!(why.contains("`ohand take --checked`") && why.contains("ask the owner"));
+        let log = text(&run(folder, &["activity"]).await.stdout);
+        assert!(!log.contains("control.checked"), "{log}");
     };
     fails().await;
     let new = Fake::new();
@@ -675,6 +678,8 @@ async fn stays_unconfirmed(folder: &Folder) {
     fails().await;
     let checked = run(folder, &["take", "--checked"]).await;
     assert!(checked.status.success(), "{}", text(&checked.stderr));
+    let log = text(&run(folder, &["activity"]).await.stdout);
+    assert!(log.contains("control.checked"), "{log}");
     assert!(run(folder, &["take"]).await.status.success());
     run(folder, &["stop"]).await;
     keeping.await.unwrap().unwrap();

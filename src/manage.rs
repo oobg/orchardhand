@@ -43,8 +43,9 @@ pub enum Manage {
     /// keep agents out until `ohand give`
     #[command(alias = "pause")]
     Take {
-        /// You looked at the iPhone, and nothing on it is pressed. For when it did
-        /// not confirm that itself
+        /// Only for the person who has the iPhone: you looked at it, and nothing is
+        /// pressed. If you cannot see the screen, restart the iPhone first. Agents:
+        /// do not use this, ask the owner
         #[arg(long)]
         checked: bool,
     },
@@ -116,6 +117,7 @@ pub fn run(command: Manage) -> Result<()> {
         Manage::Take { checked } => {
             if checked {
                 handover::checked(&store)?;
+                owner_did(&store, "control.checked", "ok");
             }
             take(&store)?;
         }
@@ -181,8 +183,10 @@ fn take(store: &Store) -> Result<()> {
         LetGo::NotConfirmed => {
             return Err(Error::Invalid(
                 "agents are stopped, but the iPhone did not confirm that the last finger or \
-                 key was lifted. Check its screen. Once nothing is pressed, run \
-                 `ohand take --checked`"
+                 key was lifted. Only the person who has the iPhone can clear this. Agents: do \
+                 not clear it, ask the owner. Owner: look at the iPhone itself, and once nothing \
+                 is pressed, run `ohand take --checked`. If you cannot see the screen, restart \
+                 the iPhone first"
                     .into(),
             ));
         }
