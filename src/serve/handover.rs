@@ -104,7 +104,7 @@ fn open(store: &Store) -> io::Result<fs::File> {
         .open(store.dir().join("serve.lock"))
 }
 
-fn is_served(store: &Store) -> bool {
+pub fn is_served(store: &Store) -> bool {
     // When in doubt, wait for an answer.
     !open(store).is_ok_and(|file| file.try_lock_shared().is_ok())
 }
@@ -186,6 +186,14 @@ fn read(store: &Store) -> Option<Answer> {
     let _lock = store.lock(false).ok()?;
     let data = fs::read(store.dir().join(FILE)).ok()?;
     serde_json::from_slice(&data).ok()
+}
+
+/// Whether the iPhone confirmed that nothing is held down after this take, which
+/// is the latest one. `None` until everything has stopped.
+pub fn released(store: &Store, take: u64) -> Option<bool> {
+    read(store)
+        .filter(|answer| answer.take == take)
+        .map(|answer| answer.released)
 }
 
 /// Gives control to the owner.

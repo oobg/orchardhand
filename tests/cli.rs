@@ -937,6 +937,15 @@ fn an_address_from_the_environment_works_with_a_pairing_file_after_the_command()
 }
 
 #[test]
+fn labs_are_empty_for_now() {
+    let folder = Folder::new();
+    let out = run(&folder, &["labs"]);
+    assert!(out.status.success());
+    assert!(String::from_utf8(out.stdout).unwrap().contains("nothing"));
+    assert_eq!(run(&folder, &["labs", "on", "x"]).status.code(), Some(1));
+}
+
+#[test]
 fn a_runner_gets_nothing_while_the_owner_has_control() {
     let folder = Folder::new();
     folder.rules(true);

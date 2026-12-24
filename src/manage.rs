@@ -14,6 +14,7 @@ use orchardhand::{
         handover::{self, LetGo},
         journal, shortcut,
         state::{Rights, Store, is_bundle_id},
+        view,
     },
 };
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
@@ -55,6 +56,13 @@ pub enum Manage {
     /// Let a shortcut on the iPhone take control. `on` prints a new key for it,
     /// and `off` removes the key
     Shortcut { setting: Setting },
+    /// Show the iPhone in a browser on this computer, with a button to take
+    /// control. Prints an address that works once
+    View {
+        /// Close every page that is open, and forget the addresses
+        #[arg(long)]
+        close: bool,
+    },
     /// Apps that agents can neither see nor use
     #[command(subcommand)]
     Protected(Protected),
@@ -156,6 +164,20 @@ pub fn run(command: Manage) -> Result<()> {
             } else {
                 println!("There was no key.");
             }
+        }
+        Manage::View { close: true } => {
+            if view::close(&store)? {
+                println!("Every page closes now. `ohand view` prints a new address.");
+            } else {
+                println!("`ohand serve` is not running, so no page is open.");
+            }
+        }
+        Manage::View { close: false } => {
+            println!("{}", view::address(&store)?);
+            eprintln!(
+                "Open it in a browser on this computer within 2 minutes. It works once. Whoever \
+                 has that page can see the iPhone and return control to the agents."
+            );
         }
         Manage::Protected(command) => protected(&store, command)?,
         Manage::Activity { limit } => {

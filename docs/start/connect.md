@@ -72,7 +72,7 @@ ohand status
 | `whatever answered is not the iPhone that was paired ...` | Check the address. Only if you erased the iPhone yourself, pair again. Otherwise something else answers in its place |
 | `... before it proved that it is your iPhone` | Check the address and what is on the way to the iPhone. Do not pair again because of this |
 | The **first** connection over Tailscale is refused | Put the iPhone on Wi-Fi. iOS refuses new connections on cellular data, even when Tailscale works |
-| `the first connection worked, but ...` or `the proxy closed the tunnel connection ...` | Not the iPhone's Wi-Fi. A proxy or a firewall on the way stops the **second** connection, which goes to another port and is encrypted. See [proxies](../guides/proxy.md) |
+| `the first connection worked, but ...` | Not the iPhone's Wi-Fi. The **second** connection, which goes to another port and is encrypted, did not work. Often a firewall or a proxy is on the way. See [proxies](../guides/proxy.md) |
 | No connection after a restart | Unlock the iPhone once. Tailscale seems to come back only after that |
 
 To tell these two apart, run `ohand status --verbose`. It fails at `connecting to port 49152` in the first case, and at a

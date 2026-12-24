@@ -44,6 +44,8 @@ ohand disconnect <ID>                # or --all, which also ends logins that are
 ohand take                           # take control, see below
 ohand give                           # return it to the agents
 ohand shortcut on                    # take control from the iPhone, see below; off by default
+ohand view                           # watch the iPhone in a browser, see below
+ohand view --close                   # close every open page
 ohand protected list
 ohand protected add com.example.bank
 ohand protected remove com.example.bank
@@ -106,6 +108,26 @@ Do not share the shortcut, because the key is in it. If someone else got it, run
 key, or `ohand shortcut off`. With the key, someone in your tailnet can stop your agents, but nothing more.
 
 While there is a key, the Shortcuts app stays protected.
+
+## Watch in a browser
+
+`ohand view` prints an address. Open it in a browser on the computer that runs `ohand serve`. The address works once and
+for 2 minutes.
+
+The page shows what agents do, what waits, and two buttons that take and return control. Requests of which nothing was
+sent have a list of their own and are counted there. The red line around the screen
+moves while an agent works. The page stores no pictures. The [activity log](#activity-log) works as before.
+
+> **Never let an agent use the browser that shows this page.** It could press **Give control back** itself.
+
+- **A real iPhone has no picture on the page yet.** The actions and the buttons work. `--fake` shows a pretend one.
+- A browser that cannot decode HEVC, such as Firefox, gets a new still picture every few seconds instead of video.
+- The page is only on `127.0.0.1`. Other devices, including those in your tailnet, cannot open it.
+- An open page works for 12 hours, or until you run `ohand view --close` or the server stops.
+- **Protected apps are not on the page either**, because an agent on the same computer could see it. The same goes when the
+  app in front is not clear, and after `ohand recents` until agents [get pictures again](serve.md). `ohand` looks at the
+  app in front before and after each picture, so the picture is a little late and waits while an input runs.
+- `ohand` cannot tell when you open the app switcher on the iPhone yourself. Then the page shows it.
 
 ## Protected apps
 

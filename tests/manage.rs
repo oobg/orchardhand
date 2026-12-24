@@ -95,6 +95,7 @@ fn an_old_answer_says_nothing_about_a_new_take() {
     assert_eq!(take.count, 1);
     let wait = || handover::wait(&store, &take, longest);
     assert_eq!(wait(), handover::LetGo::NoAnswer, "from before");
+    assert_eq!(handover::released(&store, take.count), None);
     handover::answer(&store, 1, false);
     assert_eq!(wait(), handover::LetGo::NotConfirmed);
     // A new server does not keep the answers of the last one.
