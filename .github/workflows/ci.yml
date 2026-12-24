@@ -57,6 +57,10 @@ jobs:
           sudo ip addr add 100.101.102.103/32 dev tailscale0
           sudo ip link set tailscale0 up
           OHAND_EXPECT_URL=http://100.101.102.103:17718/mcp tests/install.sh target/release/ohand --autostart
+      - name: Serve on a stand-in tailnet (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: tests/tailnet-windows.ps1 target/release/ohand.exe
       - name: Install, update and remove (Windows PowerShell)
         if: runner.os == 'Windows'
         shell: powershell
