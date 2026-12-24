@@ -2,6 +2,8 @@ name: CI
 
 on:
   pull_request:
+    # Also when a draft becomes ready, because a draft gets fewer checks.
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
 
@@ -9,7 +11,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # Only the last commit of a pull request counts. On main, every one does.
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
 jobs:
@@ -17,7 +20,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # The others are missing on a draft, not skipped, so nobody takes them for passed.
+        os: ${{ fromJSON(github.event.pull_request.draft && '["ubuntu-latest"]' || '["ubuntu-latest", "windows-latest", "macos-latest"]') }}
     runs-on: ${{ matrix.os }}
     # Without a cache, Windows builds OpenSSL for about 10 minutes, and that twice.
     timeout-minutes: 60
@@ -105,6 +109,7 @@ jobs:
   # Shows that users do not need a Mac to build the runner. The result is
   # unsigned and does not install until its owner signs it.
   runner:
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: macos-latest
     timeout-minutes: 30
     steps:
