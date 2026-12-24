@@ -42,6 +42,8 @@ pub struct Phone {
     pub touch_time: Duration,
     /// The connection breaks at the next touch.
     pub breaks: bool,
+    /// The iPhone never says that a finger was lifted.
+    pub keeps_finger: bool,
     pub connections: usize,
     pub captures: usize,
     /// How often its screen was read as text.
@@ -49,6 +51,8 @@ pub struct Phone {
     /// How long that takes.
     pub tree_time: Duration,
     pub no_tree: Option<Unread>,
+    /// How long each picture takes.
+    pub capture_time: Duration,
     pub captured: Option<Instant>,
     pub picture: Vec<u8>,
     pub touches: Vec<Touch>,
@@ -111,11 +115,13 @@ impl Fake {
             reachable: true,
             touch_time: Duration::ZERO,
             breaks: false,
+            keeps_finger: false,
             connections: 0,
             captures: 0,
             trees: 0,
             tree_time: Duration::ZERO,
             no_tree: None,
+            capture_time: Duration::ZERO,
             captured: None,
             picture: PNG.to_vec(),
             touches: Vec::new(),
@@ -267,8 +273,13 @@ impl Device for Fake {
     async fn finish(&mut self) {}
 
     async fn capture(&mut self) -> Result<Vec<u8>, Fault> {
+        let time = {
+            let mut phone = self.at();
+            phone.captures += 1;
+            phone.capture_time
+        };
+        tokio::time::sleep(time).await;
         let mut phone = self.at();
-        phone.captures += 1;
         phone.captured = Some(Instant::now());
         if let Some(front) = phone.front_after_capture.take() {
             phone.front = front;
@@ -315,6 +326,9 @@ impl Device for Fake {
             if std::mem::take(&mut phone.breaks) {
                 return Err(Fault::Lost("cut".into()));
             }
+            if phone.keeps_finger && matches!(touch, Touch::Up(_)) {
+                return Err(Fault::Failed("no answer".into()));
+            }
             phone.touches.push(touch);
             if phone.reacts && matches!(touch, Touch::Up(_)) {
                 let changes = phone.changes.clone();
@@ -336,6 +350,16 @@ impl Device for Fake {
     async fn key(&mut self, _: u8, down: bool) -> Result<(), Fault> {
         self.at().keys += usize::from(down);
         Ok(())
+    }
+
+    async fn keys(&mut self, down: &[u8]) -> Result<(), Fault> {
+        // Shift and the like write nothing on their own.
+        self.at().keys += down.iter().filter(|key| **key < 0xE0).count();
+        Ok(())
+    }
+
+    fn has_emoji_keyboard(&self) -> bool {
+        false
     }
 
     async fn button(&mut self, button: Button, down: bool) -> Result<(), Fault> {

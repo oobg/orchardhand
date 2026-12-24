@@ -18,9 +18,10 @@ With VoiceOver: [Set up without looking at the screen](start/without-looking.md)
 4. [Use a runner](guides/runner.md) to read the screen as text
 5. [Connect through a local proxy](guides/proxy.md), when Tailscale runs without root
 6. [Accessibility check](check.md) of one screen, not a command yet
-7. [Login and access control](access.md): connect an AI agent to the MCP server, take control back and protect apps
-8. [MCP server and install scripts](serve.md)
-9. [Use a cloud agent](guides/cloud-agent.md) with its own Linux computer, and how it works fast
+7. [Network activity](network.md) of a Safari tab, not a command yet
+8. [Login and access control](access.md): connect an AI agent to the MCP server, take control back and protect apps
+9. [MCP server and install scripts](serve.md)
+10. [Use a cloud agent](guides/cloud-agent.md) with its own Linux computer, and how it works fast
 
 ## Reference
 
@@ -65,5 +66,5 @@ Research and rules:
 | Planned | Issue |
 | --- | --- |
 | Code mode in the MCP server | [#19](https://github.com/oobg/orchardhand/issues/19) |
-| Watch the iPhone in a browser | [#27](https://github.com/oobg/orchardhand/issues/27) |
+| Watch a real iPhone in a browser. The page shows only a pretend one so far | [#27](https://github.com/oobg/orchardhand/issues/27) |
 | Guided first setup | [#16](https://github.com/oobg/orchardhand/issues/16) |

@@ -4,6 +4,7 @@
 //! [`control`], which keeps one connection open. Policy that must hold for every
 //! agent (login, protected apps, who has control) belongs in [`serve`].
 
+pub mod bounded;
 pub mod check;
 pub mod cli;
 pub mod control;
@@ -15,6 +16,7 @@ mod image_restore;
 pub mod launch;
 mod media;
 pub mod native;
+pub mod network;
 pub mod pair;
 pub mod phone;
 pub mod proxy;

@@ -268,9 +268,17 @@ fn tree_from(bytes: &[u8]) -> Result<Option<RawTree>, String> {
     };
     let mut found = Vec::new();
     let mut has_gaps = false;
+    let mut has_ids = false;
     for item in list.members().ok_or_else(|| list.shape())? {
         // The list has other things too, but an element is a list of numbers.
-        if let Some(element) = item.field("resultData").and_then(Found::from) {
+        let Some(element) = item.field("resultData").and_then(Found::from) else {
+            continue;
+        };
+        // Next to every element, the later data has a list that only says yes or no to
+        // such numbers. The first data never had one.
+        if element.is_only_flags() {
+            has_ids = true;
+        } else {
             found.push(element);
         }
     }
@@ -294,8 +302,7 @@ fn tree_from(bytes: &[u8]) -> Result<Option<RawTree>, String> {
     Ok(Some(RawTree {
         size,
         app_name: app.text(&NAME),
-        // They come only with a second, later answer.
-        has_ids: elements.iter().any(|e| e.identifier.is_some()),
+        has_ids: has_ids || elements.iter().any(|e| e.identifier.is_some()),
         elements,
         has_gaps,
         ..RawTree::default()
@@ -317,10 +324,11 @@ impl<'a> Found<'a> {
             .into_iter()
             .filter_map(|(key, value)| Some((key, value?)))
             .collect();
-        // Next to every element, a phone sent a list that only says yes or no to such
-        // numbers.
-        let is_element = !values.iter().all(|(_, value)| value.is_flag());
-        is_element.then_some(Self(values))
+        (!values.is_empty()).then_some(Self(values))
+    }
+
+    fn is_only_flags(&self) -> bool {
+        self.0.iter().all(|(_, value)| value.is_flag())
     }
 
     fn find<T>(&self, keys: &[i64], read: impl Fn(Item<'a>) -> Option<T>) -> Option<T> {
@@ -444,15 +452,16 @@ mod tests {
         }
     }
 
-    fn screen_of(with_ids: bool) -> Vec<u8> {
+    /// The later data has the identifiers, if the app sets any.
+    fn screen_of(is_later: bool, id: Option<&str>) -> Vec<u8> {
         let mut m = Maker(vec!["$null".into()]);
         let app = m.element("계산기", "{{0, 0}, {420, 912}}", vec![]);
         // The highest bit makes the number negative.
         let traits = m.add(i64::MIN + 33);
         let point = m.point_or_rect("NS.pointval", "{70.5, 720}");
         let mut more = vec![(77, traits), (1, point), (99, Value::Boolean(true))];
-        if with_ids {
-            more.push((25, m.add("five")));
+        if let Some(id) = id {
+            more.push((25, m.add(id)));
         }
         let five = m.element("5", "{{20, 680}, {100, 80}}", more);
         // Not an element, because it only says yes or no.
@@ -463,13 +472,19 @@ mod tests {
         let (key, value) = (m.add("a"), m.add("b"));
         let table = m.table(vec![(key, value)]);
         let other = m.object(vec![("resultData", table)]);
-        m.dump(vec![app, flags, five, other])
+        let mut all = vec![app, five, other];
+        if is_later {
+            all.insert(1, flags);
+        }
+        m.dump(all)
     }
 
     /// What the phone does once it is asked for its screen.
     #[derive(Clone, Copy, PartialEq)]
     enum Phone {
         Whole,
+        /// The app sets no identifiers.
+        NoneSet,
         NoIds,
         Silent,
         HangsUp,
@@ -503,13 +518,14 @@ mod tests {
                     theirs.write_all(&done).await.unwrap();
                     return;
                 }
-                let first = dtx::call(2, SCREEN, Value::Data(screen_of(false)), true);
-                let second = dtx::call(3, SCREEN, Value::Data(screen_of(true)), false);
+                let id = (how != Phone::NoneSet).then_some("five");
+                let first = dtx::call(2, SCREEN, Value::Data(screen_of(false, None)), true);
+                let second = dtx::call(3, SCREEN, Value::Data(screen_of(true, id)), false);
                 let answer = match how {
                     Phone::Silent => vec![],
                     Phone::HangsUp => return,
                     Phone::NoIds => first,
-                    Phone::Whole | Phone::KeepsReading => [first, second].concat(),
+                    Phone::Whole | Phone::NoneSet | Phone::KeepsReading => [first, second].concat(),
                 };
                 theirs.write_all(&answer).await.unwrap();
             }
@@ -548,6 +564,17 @@ mod tests {
         let quick = read_from(Phone::Whole, &log, &turns, true).await.unwrap();
         assert!(!quick.has_ids);
         assert_eq!(quick.elements.len(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_app_without_ids_is_not_waited_for() {
+        let (log, turns) = (Log::default(), Turns::default());
+        let began = Instant::now();
+        let tree = read_from(Phone::NoneSet, &log, &turns, false)
+            .await
+            .unwrap();
+        assert!(tree.has_ids && tree.elements[0].identifier.is_none());
+        assert!(began.elapsed() < Duration::from_millis(100));
     }
 
     #[tokio::test(start_paused = true)]

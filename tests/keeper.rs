@@ -10,7 +10,13 @@ use orchardhand::cli::{
     keeper,
     saved::{Address, write_private},
 };
-use orchardhand::control::{Front, tree::Unread};
+use orchardhand::{
+    control::{Front, tree::Unread},
+    serve::{
+        handover::{self, LetGo},
+        state::Store,
+    },
+};
 use tokio::{
     task::{JoinHandle, spawn_blocking},
     time::{sleep, timeout},
@@ -50,6 +56,12 @@ async fn run(folder: &Folder, args: &[&str]) -> Output {
 
 fn text(output: &[u8]) -> String {
     String::from_utf8_lossy(output).into_owned()
+}
+
+/// The reason in what `--json` prints.
+fn code(output: &Output) -> String {
+    let answer: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    answer["reason"]["code"].as_str().unwrap().into()
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -458,8 +470,9 @@ async fn what_waited_while_the_owner_took_control_is_dropped() {
     let picture = folder.0.join("now.png");
     let screen = ["screen", "--image", picture.to_str().unwrap()];
     run(&folder, &screen).await;
-    let mut held = ohand(&folder)
-        .args(["tap", "0.5", "0.5", "--hold", "8"])
+    let held = ohand(&folder)
+        .args(["tap", "0.5", "0.5", "--hold", "8", "--json"])
+        .stdout(std::process::Stdio::piped())
         .spawn()
         .unwrap();
     while !phone.is_held() {
@@ -472,16 +485,19 @@ async fn what_waited_while_the_owner_took_control_is_dropped() {
         .spawn()
         .unwrap();
     sleep(Duration::from_millis(700)).await;
-    // The background process does not say whether everything stopped.
     let taken = run(&folder, &["take"]).await;
-    assert!(text(&taken.stderr).contains("ohand stop"));
+    assert!(!phone.is_held());
+    assert!(taken.status.success(), "{}", text(&taken.stderr));
+    assert!(text(&taken.stdout).contains("nothing is held down"));
     let refused = run(&folder, &["home"]).await;
     assert!(
-        text(&refused.stdout).contains("Run `ohand give` to hand it back"),
+        text(&refused.stdout).contains("Only the owner returns it"),
         "{refused:?}"
     );
     assert!(run(&folder, &["give"]).await.status.success());
-    assert!(!held.wait().unwrap().success(), "the tap went on");
+    let held = held.wait_with_output().unwrap();
+    assert_eq!(held.status.code(), Some(4), "the tap went on");
+    assert_eq!(code(&held), "taken_over");
     let waited = spawn_blocking(|| waiting.wait_with_output().unwrap()).await;
     let waited = waited.unwrap();
     assert_eq!(waited.status.code(), Some(3), "{}", text(&waited.stdout));
@@ -588,7 +604,8 @@ async fn the_screen_is_read_as_text() {
     let mut lines = said.lines();
     let first = lines.next().unwrap();
     assert!(first.contains("app \"Notes\" | 390x844 pt"), "{first}");
-    assert!(first.contains("missing=identifier"), "{first}");
+    // Nobody asked for the identifiers, so nothing is missing.
+    assert!(first.contains("| complete |"), "{first}");
     assert_eq!(
         lines.collect::<Vec<_>>(),
         [
@@ -608,6 +625,7 @@ async fn the_screen_is_read_as_text() {
     assert_eq!(tree["format"], "ohand.tree");
     assert_eq!(tree["app"]["bundle_id"], "com.example.notes");
     assert_eq!(tree["elements"][1]["value_status"], "withheld");
+    assert_eq!(tree["not_requested"][0], "identifier");
     assert_eq!(phone.at().captures, 0);
 
     // It is no picture, and a tap needs one.
@@ -691,4 +709,209 @@ async fn text_that_was_read_while_something_changed_is_not_shown() {
         let answer: serde_json::Value = serde_json::from_str(&said).unwrap();
         assert_eq!(answer["reason"]["code"], code, "{said}");
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn taking_control_is_confirmed_without_a_server() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let taken = run(&folder, &["take"]).await;
+    assert!(text(&taken.stdout).contains("nothing had to stop"));
+    run(&folder, &["give"]).await;
+
+    let keeping = keep(&folder, &phone, LONG).await;
+    // While nothing runs, twice in a row, and after control was returned.
+    for command in ["take", "take", "give", "take", "give"] {
+        let out = run(&folder, &[command]).await;
+        assert!(out.status.success(), "{}", text(&out.stderr));
+        let confirmed = text(&out.stdout).contains("nothing is held down");
+        assert_eq!(confirmed, command == "take");
+    }
+
+    // The iPhone does not confirm that the finger was lifted.
+    let picture = folder.0.join("now.png");
+    run(&folder, &["screen", "--image", picture.to_str().unwrap()]).await;
+    let held = ohand(&folder)
+        .args(["tap", "0.5", "0.5", "--hold", "8", "--json"])
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    while !phone.is_held() {
+        sleep(Duration::from_millis(10)).await;
+    }
+    phone.at().keeps_finger = true;
+    let taken = run(&folder, &["take"]).await;
+    assert!(!taken.status.success(), "{}", text(&taken.stdout));
+    assert!(text(&taken.stderr).contains("did not confirm"));
+    let held = held.wait_with_output().unwrap();
+    assert_eq!(code(&held), "taken_over");
+    // It goes on trying, and then it knows.
+    phone.at().keeps_finger = false;
+    while phone.is_held() {
+        sleep(Duration::from_millis(10)).await;
+    }
+    let taken = run(&folder, &["take"]).await;
+    assert!(taken.status.success(), "{}", text(&taken.stderr));
+    run(&folder, &["stop"]).await;
+    keeping.await.unwrap().unwrap();
+    let taken = run(&folder, &["take"]).await;
+    assert!(text(&taken.stdout).contains("nothing had to stop"));
+}
+
+/// Begins a long press, and returns once the finger is down.
+async fn hold(folder: &Folder, phone: &Fake, seconds: &str) -> std::process::Child {
+    let picture = folder.0.join("now.png");
+    let screen = ["screen", "--image", picture.to_str().unwrap()];
+    assert!(run(folder, &screen).await.status.success());
+    let held = ohand(folder)
+        .args(["tap", "0.5", "0.5", "--hold", seconds])
+        .spawn()
+        .unwrap();
+    while !phone.is_held() {
+        sleep(Duration::from_millis(10)).await;
+    }
+    held
+}
+
+/// Without and with a new background process, until the owner has looked.
+async fn stays_unconfirmed(folder: &Folder) {
+    let fails = async || {
+        let taken = run(folder, &["take"]).await;
+        assert!(!taken.status.success(), "{}", text(&taken.stdout));
+        let why = text(&taken.stderr);
+        assert!(why.contains("`ohand take --checked`") && why.contains("ask the owner"));
+        let log = text(&run(folder, &["activity"]).await.stdout);
+        assert!(!log.contains("control.checked"), "{log}");
+    };
+    fails().await;
+    let new = Fake::new();
+    let keeping = keep(folder, &new, LONG).await;
+    fails().await;
+    // Its own inputs say nothing about the finger from before.
+    run(folder, &["give"]).await;
+    hold(folder, &new, "8").await.kill().unwrap();
+    while new.is_held() {
+        sleep(Duration::from_millis(10)).await;
+    }
+    fails().await;
+    let checked = run(folder, &["take", "--checked"]).await;
+    assert!(checked.status.success(), "{}", text(&checked.stderr));
+    let log = text(&run(folder, &["activity"]).await.stdout);
+    assert!(log.contains("control.checked"), "{log}");
+    assert!(run(folder, &["take"]).await.status.success());
+    run(folder, &["stop"]).await;
+    keeping.await.unwrap().unwrap();
+    let taken = run(folder, &["take"]).await;
+    assert!(text(&taken.stdout).contains("nothing had to stop"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_process_does_not_know_that_the_finger_was_lifted() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let keeping = keep(&folder, &phone, LONG).await;
+    let mut held = hold(&folder, &phone, "8").await;
+    phone.at().keeps_finger = true;
+    assert!(!run(&folder, &["take"]).await.status.success());
+    held.wait().unwrap();
+    run(&folder, &["stop"]).await;
+    keeping.await.unwrap().unwrap();
+    assert!(phone.is_held());
+    stays_unconfirmed(&folder).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_connection_that_is_lost_during_a_press_leaves_a_doubt() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let keeping = keep(&folder, &phone, LONG).await;
+    let mut held = hold(&folder, &phone, "1").await;
+    phone.at().reachable = false;
+    phone.at().breaks = true;
+    assert_eq!(held.wait().unwrap().code(), Some(4));
+    // Without a connection it ends by itself.
+    timeout(Duration::from_secs(20), keeping)
+        .await
+        .expect("it goes on")
+        .unwrap()
+        .unwrap();
+    assert!(phone.is_held());
+    stays_unconfirmed(&folder).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_process_that_is_killed_during_a_press_leaves_a_doubt() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let keeping = keep(&folder, &phone, LONG).await;
+    let mut held = hold(&folder, &phone, "8").await;
+    keeping.abort();
+    assert!(keeping.await.unwrap_err().is_cancelled());
+    held.wait().unwrap();
+    stays_unconfirmed(&folder).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn inputs_that_ended_leave_no_doubt() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let keeping = keep(&folder, &phone, LONG).await;
+    let picture = folder.0.join("now.png");
+    run(&folder, &["screen", "--image", picture.to_str().unwrap()]).await;
+    for (command, code) in [
+        (&["tap", "0.5", "0.5"][..], 0),
+        (&["home"], 0),
+        (&["tap", "0.5", "0.5"], 3),
+    ] {
+        let out = run(&folder, command).await;
+        assert_eq!(out.status.code(), Some(code), "{}", text(&out.stdout));
+        assert!(!handover::may_be_held(&folder.0));
+    }
+    keeping.abort();
+    let _ = keeping.await;
+    let taken = run(&folder, &["take"]).await;
+    assert!(text(&taken.stdout).contains("nothing had to stop"));
+}
+
+/// The owner takes control right before it ends, which it cannot have noticed yet.
+#[tokio::test(flavor = "multi_thread")]
+async fn taking_control_is_answered_by_a_process_that_ends() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let store = Store::open(&folder.0).unwrap();
+    for _ in 0..5 {
+        let keeping = keep(&folder, &phone, LONG).await;
+        let take = handover::take(&store).unwrap();
+        assert!(keeper::stop(&folder.0).await.unwrap());
+        keeping.await.unwrap().unwrap();
+        let let_go = handover::wait(&store, &take, Duration::ZERO);
+        assert_eq!(let_go, LetGo::Released);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_screen_can_be_turned_off_right_after_a_take() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let _keeping = keep(&folder, &phone, LONG).await;
+    let store = Store::open(&folder.0).unwrap();
+    for _ in 0..5 {
+        phone.at().front = Front::Home;
+        handover::take(&store).unwrap();
+        let lock = run(&folder, &["lock"]).await;
+        assert!(lock.status.success(), "{}", text(&lock.stdout));
+        assert_eq!(phone.at().front, Front::Locked);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_picture_ends_when_the_owner_takes_control() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let _keeping = keep(&folder, &phone, LONG).await;
+    phone.at().capture_time = Duration::from_secs(3);
+    let picture = folder.0.join("now.png");
+    let screen = ["screen", "--json", "--image", picture.to_str().unwrap()];
+    let taking = async {
+        while phone.at().captures == 0 {
+            sleep(Duration::from_millis(10)).await;
+        }
+        run(&folder, &["take"]).await
+    };
+    let (screen, taken) = tokio::join!(run(&folder, &screen), taking);
+    assert!(taken.status.success(), "{}", text(&taken.stderr));
+    assert_eq!(code(&screen), "taken_over");
+    assert!(!picture.exists());
 }

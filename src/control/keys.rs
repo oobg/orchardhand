@@ -35,8 +35,19 @@ impl Stroke {
     pub const UP: Self = Self::plain(0x52);
     /// Control-Space moves to the other keyboard.
     pub const SWITCH: Self = Self::with(LEFT_CONTROL, KEY_SPACE);
+    /// Alone it writes nothing, but it cancels the capital that iOS puts at the
+    /// start of a sentence.
+    pub const SHIFT: Self = Self::plain(LEFT_SHIFT);
     pub const SELECT_ALL: Self = Self::with(LEFT_COMMAND, KEY_A);
     pub const PASTE: Self = Self::with(LEFT_COMMAND, KEY_V);
+
+    /// Writes a character or changes the keyboard, and nothing else.
+    pub fn is_text(self) -> bool {
+        let is_key = self.key == KEY_SPACE || english_char(self.key, false).is_some();
+        is_key && self.modifier.is_none_or(|m| m == LEFT_SHIFT)
+            || self == Self::SWITCH
+            || self == Self::SHIFT
+    }
 
     const fn plain(key: u8) -> Self {
         Self {
@@ -130,6 +141,9 @@ pub fn plan(text: &str, start: Option<Layout>) -> Result<Plan, Refused> {
     }
     if unknown {
         return Err(Refused::LayoutUnknown);
+    }
+    if start == Some(Layout::English) && text.starts_with(|c: char| c.is_ascii_lowercase()) {
+        strokes.insert(0, Stroke::SHIFT);
     }
     // Without letters both keyboards give the same text, so either will do.
     let result = play(&strokes, start.unwrap_or(Layout::English));
@@ -510,6 +524,7 @@ mod tests {
             .unwrap()
             .strokes
             .iter()
+            .filter(|s| **s != Stroke::SHIFT)
             .map(|s| match *s {
                 Stroke::SWITCH => '^',
                 s => english_char(s.key, s.modifier == Some(LEFT_SHIFT)).unwrap(),
@@ -557,6 +572,21 @@ mod tests {
             for text in [format!("{c}아"), format!("{c}가"), format!("{c} {c}")] {
                 assert!(plan(&text, Some(Layout::Korean)).is_ok(), "{text}");
             }
+        }
+    }
+
+    /// iOS wrote "Https" for "https" at the start of a note. After a change of
+    /// keyboard it did not.
+    #[test]
+    fn a_small_letter_at_the_start_stays_small() {
+        let first = |text, start| plan(text, Some(start)).unwrap().strokes[0];
+        assert_eq!(first("https", Layout::English), Stroke::SHIFT);
+        for (text, start) in [
+            ("Https", Layout::English),
+            ("1a", Layout::English),
+            ("https", Layout::Korean),
+        ] {
+            assert_ne!(first(text, start), Stroke::SHIFT, "{text}");
         }
     }
 
