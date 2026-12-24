@@ -213,10 +213,12 @@ $ ohand pick 1f0c22ab-1:1 --look
 - `--look` comes back with the next list, for the same goal or a new `--goal`. That list may show the screen while it still
   moves. Then the next pick is refused and gives a new one.
 - **`!` means that a number is not enough** (`needs_name`): sending, paying, deleting, agreeing, switches,
-  everything in Settings, and single digits outside of Calculator, which may be keys for a code. Ask the owner first. A button like "Next" has it when a text on the screen speaks of such a thing. **When a question does, such as
-  "Delete all photos?", every button has it** except those that only leave, such as "Cancel" and "Close". This goes
-  by words in Korean and English, and everything in other scripts is marked. **It can miss one**, for example a button with a
-  harmless name, so it does not replace the owner's decision.
+  everything in Settings, and single digits outside of Calculator, which may be keys for a code. Ask the owner first.
+  - A button like "Next" has it when a text on the screen speaks of such a thing.
+  - **When a question does, such as "Delete all photos?", every button has it** except those that only leave, such as
+    "Cancel" and "Close".
+  - This goes by words in Korean and English, and everything in other scripts is marked. **It can miss one**, for example a
+    button with a harmless name, so it does not replace the owner's decision.
 - Things without a name, or with something else in the same place, are not in the list.
 - Otherwise the rules of [tapping by name](#tap-by-name) apply. The server for agents does not have this yet.
 
