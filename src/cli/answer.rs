@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use super::{calls::Call, reason::Code};
 use crate::{
     control::{self, Front, Outcome, Reason, tree::Unread},
-    elements::{Choice, Named, Unclear},
+    elements::{Choice, List, Named, Unclear},
 };
 
 /// `capture` names the picture the caller has just looked at. Without it, the
@@ -113,7 +113,10 @@ pub enum Move {
 
 impl Request {
     pub fn is_input(&self) -> bool {
-        !matches!(self, Self::Apps | Self::Screen | Self::Read { .. })
+        !matches!(
+            self,
+            Self::Apps | Self::Screen | Self::Read { .. } | Self::Choices { .. }
+        )
     }
 
     /// Turning the screen off shows and sends nothing, so the owner can always do

@@ -377,8 +377,8 @@ fn place(text: &str) -> std::result::Result<(String, (f64, f64)), String> {
 
 fn choice(text: &str) -> std::result::Result<(String, usize), String> {
     let parsed = text.rsplit_once(':').and_then(|(screen, number)| {
-        let is_screen = !screen.trim().is_empty();
-        Some((screen.to_owned(), number.parse().ok()?)).filter(|_| is_screen)
+        let number = number.parse().ok()?;
+        (!screen.trim().is_empty()).then(|| (screen.to_owned(), number))
     });
     parsed.ok_or_else(|| "write it like 7f3a9c21-12:1".into())
 }

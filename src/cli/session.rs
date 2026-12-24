@@ -4,7 +4,10 @@
 //! lock right before each input. A session adds what the control module does not
 //! know: pausing, protected apps, and which picture the caller has seen.
 
-use std::time::{Duration, Instant};
+use std::{
+    collections::VecDeque,
+    time::{Duration, Instant},
+};
 
 use tokio::time::sleep;
 
@@ -30,13 +33,15 @@ use crate::{
         keys::Layout,
         tree::{Read, Tree, Unread},
     },
-    elements::{self, Named, Unclear},
+    elements::{self, List, Named, Unclear},
     phone::Point,
     serve::state::is_bundle_id,
 };
 
 /// How often a running input looks whether the owner took control.
 const WATCH: Duration = Duration::from_millis(100);
+/// As many as the screens that the control module knows.
+const LISTS_KEPT: usize = 8;
 const POLL: Duration = Duration::from_millis(20);
 /// How long `ohand status` waits for its turn, for example until a request that was
 /// given up has ended. After that the iPhone is in use, and not silent.
@@ -83,6 +88,15 @@ pub struct Session {
     pauses: Option<u64>,
     /// The rules when the current request began.
     policy: Option<Policy>,
+    /// The last lists of what can be tapped.
+    lists: VecDeque<Listed>,
+}
+
+/// What the numbers of a list mean.
+struct Listed {
+    list: List,
+    named: Vec<Named>,
+    goal: String,
 }
 
 /// An app that was looked up by name.
@@ -167,6 +181,7 @@ impl Session {
             watch,
             pauses: None,
             policy: None,
+            lists: VecDeque::new(),
         }
     }
 

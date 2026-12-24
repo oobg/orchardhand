@@ -17,7 +17,7 @@ use orchardhand::{
         Button, Front, Limits, Touch,
         tree::{Orientation, RawElement, RawTree, Unread},
     },
-    elements::{Kind, Named},
+    elements::{Kind, List, NOTE, Named},
 };
 use tokio::time::sleep;
 
@@ -1052,6 +1052,162 @@ async fn a_name_is_tapped_on_the_screen_that_it_was_chosen_from() {
     let other = ask(&mut session, from(&now)).await;
     assert_refused(&other, "wrong_app");
     assert_eq!(phone.taps(), 2);
+}
+
+/// Buttons below each other, in an app.
+fn menu(names: &[&str]) -> RawTree {
+    let elements = names.iter().zip(1..).map(|(name, line)| RawElement {
+        name: Some((*name).into()),
+        frame: Some([175.0, 40.0 * f64::from(line), 40.0, 30.0]),
+        traits: Some(1),
+        ..RawElement::default()
+    });
+    RawTree {
+        elements: elements.collect(),
+        ..keypad()
+    }
+}
+
+fn pick(screen: &str, number: usize, look: bool) -> Request {
+    Request::Pick {
+        screen: screen.into(),
+        number,
+        press: Press::Once,
+        look,
+        goal: None,
+    }
+}
+
+async fn list(session: &mut Session, goal: &str) -> List {
+    let choices = Request::Choices { goal: goal.into() };
+    let answer = ask(session, choices).await;
+    assert_eq!(answer.outcome, Ending::Ok, "{:?}", answer.reason);
+    answer.list.unwrap()
+}
+
+fn names(list: &List) -> Vec<&str> {
+    list.items.iter().map(|item| &*item.name).collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_number_from_a_short_list_is_tapped() {
+    let (phone, folder) = with_keypad();
+    phone.at().tree = Some(menu(&["Weather", "Search", "Recipes", "Search"]));
+    let mut session = start(&phone, &folder);
+    let first = list(&mut session, "find recipes").await;
+    assert_eq!(names(&first), ["Recipes", "Weather", "Search", "Search"]);
+    assert_eq!(first.items[0].at, None);
+    assert_eq!(first.items[3].at, Some((195.0, 175.0)));
+    let text = first.text();
+    assert!(text.starts_with(NOTE), "{text}");
+    assert!(
+        text.contains("\n1 \"Recipes\"\n") && text.contains("\n0 none"),
+        "{text}"
+    );
+    // The second of two with one name.
+    let answer = ask(&mut session, pick(&first.screen, 4, false)).await;
+    assert_eq!(answer.outcome, Ending::Sent, "{:?}", answer.reason);
+    assert_eq!(answer.list, None);
+    let last = phone.at().touches.last().copied();
+    let Some(Touch::Up(at)) = last else {
+        panic!("{last:?}")
+    };
+    assert!((at.y() - 175.0 / 800.0).abs() < 0.001, "{}", at.y());
+    // The next list comes along, for the same goal.
+    let answer = ask(&mut session, pick(&first.screen, 1, true)).await;
+    assert_eq!(answer.outcome, Ending::Sent, "{:?}", answer.reason);
+    let next = answer.list.unwrap();
+    assert_ne!(next.screen, first.screen);
+    assert_eq!(names(&next), names(&first));
+    assert_eq!(phone.taps(), 2);
+    assert_eq!(phone.at().captures, 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_number_does_not_count_on_another_screen() {
+    let (phone, folder) = with_keypad();
+    phone.at().tree = Some(menu(&["Weather", "Recipes"]));
+    let mut session = start(&phone, &folder);
+    let old = list(&mut session, "recipes").await;
+    phone.at().tree = Some(menu(&["News", "Weather", "Recipes"]));
+    let answer = ask(&mut session, pick(&old.screen, 1, false)).await;
+    assert_refused(&answer, "screen_changed");
+    let now = answer.list.unwrap();
+    assert_eq!(names(&now), ["Recipes", "News", "Weather"]);
+    // Another app says the same.
+    phone.at().front = Front::App("com.example.other".into());
+    let answer = ask(&mut session, pick(&now.screen, 1, false)).await;
+    assert_refused(&answer, "wrong_app");
+    phone.at().front = Front::App(APP.into());
+    for (screen, number, code) in [
+        ("1-1", 1, "old_screen"),
+        (&*now.screen, 4, "not_found"),
+        (&now.screen, 0, "invalid"),
+    ] {
+        let answer = ask(&mut session, pick(screen, number, true)).await;
+        assert_refused(&answer, code);
+    }
+    assert_eq!(phone.taps(), 0);
+    let answer = ask(&mut session, pick(&now.screen, 1, false)).await;
+    assert_eq!(answer.outcome, Ending::Sent, "{:?}", answer.reason);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_number_alone_never_sends_pays_or_changes_a_setting() {
+    let (phone, folder) = with_keypad();
+    let mut session = start(&phone, &folder);
+    for (app, names, needs_name) in [
+        (APP, ["Send", "보내기", "7"], true),
+        (APP, ["Photos", "검색", "12"], false),
+        ("com.apple.calculator", ["7", "8", "9"], false),
+        ("com.apple.Preferences", ["Photos", "검색", "12"], true),
+    ] {
+        phone.at().front = Front::App(app.into());
+        phone.at().tree = Some(menu(&names));
+        let list = list(&mut session, "").await;
+        for item in &list.items {
+            assert_eq!(item.needs_name, needs_name, "{app}: {}", item.name);
+            let before = phone.taps();
+            let answer = ask(&mut session, pick(&list.screen, item.number, false)).await;
+            if needs_name {
+                assert_refused(&answer, "needs_name");
+            } else {
+                assert_eq!(answer.outcome, Ending::Sent, "{:?}", answer.reason);
+            }
+            assert_eq!(phone.taps() - before, usize::from(!needs_name));
+        }
+    }
+    // A switch, whatever it is called.
+    phone.at().front = Front::App(APP.into());
+    let mut tree = menu(&["Photos"]);
+    tree.elements[0].traits = Some(1 | 1 << 53);
+    phone.at().tree = Some(tree);
+    assert!(list(&mut session, "").await.items[0].needs_name);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_list_is_short_and_has_only_what_can_be_tapped() {
+    let (phone, folder) = with_keypad();
+    let mut session = start(&phone, &folder);
+    // One is a text and one is turned off.
+    assert_eq!(names(&list(&mut session, "").await), ["7", "Save"]);
+    let many: Vec<String> = (0..15).map(|i| format!("Page {i}")).collect();
+    let many: Vec<&str> = many.iter().map(|name| &**name).collect();
+    phone.at().tree = Some(menu(&many));
+    let short = list(&mut session, "").await;
+    assert_eq!((short.items.len(), short.more), (12, 3));
+    assert!(short.text().contains("3 more"));
+    phone.at().front = Front::App(BANK.into());
+    let choices = || Request::Choices {
+        goal: String::new(),
+    };
+    let answer = ask(&mut session, choices()).await;
+    assert_eq!(answer.reason.unwrap().code.as_str(), "protected");
+    assert_eq!(answer.list, None);
+    phone.at().front = Front::Home;
+    let answer = ask(&mut session, choices()).await;
+    assert_eq!(answer.list, None);
+    assert!(answer.reason.is_some());
 }
 
 #[tokio::test(start_paused = true)]
