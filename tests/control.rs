@@ -4903,6 +4903,14 @@ async fn after_an_unknown_input_somebody_has_to_read_the_screen_first() {
     let next = control.tap_read(reading(), |_| panic!()).await;
     assert_eq!(next.reason, Some(Reason::LookFirst));
     at(&phone).tree = whole;
+    // Nobody was shown the rest.
+    let part = Read {
+        is_part: true,
+        ..Read::default()
+    };
+    control.read_tree(part).await.unwrap();
+    let next = control.tap_read(reading(), |_| panic!()).await;
+    assert_eq!(next.reason, Some(Reason::LookFirst));
     control.read_tree(Read::default()).await.unwrap();
     let next = control.tap_read(reading(), first).await;
     assert_eq!(next.outcome, Outcome::Sent, "{:?}", next.reason);
