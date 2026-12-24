@@ -1629,6 +1629,9 @@ fn next_of(answer: &Answer) -> Option<String> {
     if answer.screen.is_some() {
         return Some(reason::CHOOSE_AGAIN.into());
     }
+    if answer.list.is_some() && answer.outcome == Ending::NotSent {
+        return Some(reason::PICK_AGAIN.into());
+    }
     let code = answer.reason.as_ref().map_or("", |why| &why.code);
     let next = reason::next(answer.outcome, code)?;
     // Cells only count in a picture with a grid.

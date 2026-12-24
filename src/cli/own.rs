@@ -635,6 +635,7 @@ impl Running<'_> {
             let read = Request::Read {
                 json: true,
                 ids: false,
+                part: crate::elements::Part::All,
             };
             let answer = self.ask(&read).await?;
             let code = answer.reason.as_ref().map(|why| why.code.clone());

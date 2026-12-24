@@ -193,6 +193,9 @@ codes! {
         "Read the message, then look with `ohand screen --image now.png`.";
 }
 
+/// When the answer already has the new list.
+pub const PICK_AGAIN: &str = "Choose again from the list below, with its screen and number.";
+
 /// When the answer already has the new screen.
 pub const CHOOSE_AGAIN: &str = "Choose again from the screen below, with its number in --screen.";
 

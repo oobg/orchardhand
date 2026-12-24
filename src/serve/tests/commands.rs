@@ -367,6 +367,18 @@ async fn a_command_gets_the_same_answer_through_the_server() {
             let next = "from the screen below, with its number in --screen.\nThe screen now: ";
             assert!(said.contains(next), "{said}");
             assert_eq!(told(with), told(without));
+            let with = pick(both.ask(choices.clone()).await);
+            let without = pick(session.handle(&choices, &|_| {}).await);
+            for phone in [&both.server.phone, &alone] {
+                phone.shows(tree.clone());
+            }
+            let with = both.ask(with).await;
+            let without = session.handle(&without, &|_| {}).await;
+            assert_eq!(code(&with), "screen_changed");
+            let said = crate::cli::describe(&with);
+            let next = "Next: Choose again from the list below, with its screen and number.\n(text";
+            assert!(said.contains(next), "{said}");
+            assert_eq!(told(with), told(without));
         }
         for phone in [&both.server.phone, &alone] {
             assert_eq!(phone.actions().is_empty(), !is_tapped, "{front:?}");

@@ -778,7 +778,8 @@ impl Session {
     }
 
     async fn choices(&mut self, goal: &str, timer: &mut Timer) -> Result<Answer, Why> {
-        let (front, tree) = self.tree(false, timer).await?;
+        // Most of the screen is left out.
+        let (front, tree) = self.tree(false, true, timer).await?;
         let mut answer = Answer::new(Ending::Ok, None);
         answer.app = name_of(&front);
         answer.list = Some(self.list(&tree, goal)?);
