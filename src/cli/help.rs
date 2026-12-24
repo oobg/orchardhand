@@ -519,7 +519,7 @@ pub const MORE: &[More] = &[
         group: "For the owner: agents that use the MCP server",
         time: "until you stop it",
         notes: &[
-            "It takes the iPhone for itself: the commands that need the iPhone fail until it ends.",
+            "It keeps the only connection to the iPhone. Your commands use it too, and wait in one queue with the agents.",
             "A real iPhone needs --host, --pairing-file and a certificate for HTTPS. --fake tries it with a pretend one.",
         ],
         examples: &["ohand serve --fake"],
