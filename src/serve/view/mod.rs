@@ -12,7 +12,7 @@
 
 use std::{
     collections::{BTreeMap, HashMap, VecDeque},
-    io,
+    fs, io,
     net::Ipv4Addr,
     sync::{
         Arc, Mutex, PoisonError,
@@ -113,9 +113,13 @@ fn read_door(store: &Store) -> io::Result<Door> {
     Ok(serde_json::from_slice(&store.whole(FILE)?)?)
 }
 
+fn read_door_locked(store: &Store, lock: &fs::File) -> io::Result<Door> {
+    Ok(serde_json::from_slice(&store.whole_locked(lock, FILE)?)?)
+}
+
 fn change_door<T>(store: &Store, change: impl FnOnce(&mut Door) -> T) -> io::Result<T> {
-    let _lock = store.lock(true).map_err(io::Error::other)?;
-    let mut door = read_door(store).unwrap_or_default();
+    let lock = store.lock(true).map_err(io::Error::other)?;
+    let mut door = read_door_locked(store, &lock).unwrap_or_default();
     door.codes.retain(|(_, until)| *until > store.now());
     let result = change(&mut door);
     store.replace(FILE, &serde_json::to_vec(&door)?)?;
@@ -321,7 +325,7 @@ pub async fn open(store: Store, desk: Desk, screen: Option<Arc<dyn Screen>>) -> 
             () = curtain.follow(&desk) => {}
             result = axum::serve(listener, router(page)) => {
                 if let Err(e) = result {
-                    eprintln!("warning: `ohand view` stopped working: {e}");
+                    complain!("warning: `ohand view` stopped working: {e}");
                 }
             }
         }
@@ -450,7 +454,7 @@ fn done<T>(result: Result<T>) -> Response {
     match result {
         Ok(_) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => {
-            eprintln!("warning: the page could not change who has control: {e}");
+            complain!("warning: the page could not change who has control: {e}");
             StatusCode::INTERNAL_SERVER_ERROR.into_response()
         }
     }

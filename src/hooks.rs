@@ -119,7 +119,7 @@ pub fn remove(dir: &Path, id: u64) -> Result<bool> {
     })
 }
 
-fn find(program: &str) -> Option<PathBuf> {
+pub(crate) fn find(program: &str) -> Option<PathBuf> {
     const ENDINGS: &[&str] = if cfg!(windows) {
         &["", ".exe", ".cmd", ".bat"]
     } else {
@@ -166,7 +166,7 @@ async fn run_for(dir: PathBuf, mut notices: Receiver<Notice>, longest: Duration)
         let notice = match notices.recv().await {
             Ok(notice) => notice,
             Err(RecvError::Lagged(missed)) => {
-                eprintln!("warning: no hook ran for {missed} events, because too many came");
+                complain!("warning: no hook ran for {missed} events, because too many came");
                 continue;
             }
             Err(RecvError::Closed) => return,
@@ -174,7 +174,7 @@ async fn run_for(dir: PathBuf, mut notices: Receiver<Notice>, longest: Duration)
         while running.try_join_next().is_some() {}
         // Read each time, so that a change counts at once.
         let hooks = list(&dir).unwrap_or_else(|e| {
-            eprintln!("warning: {e}");
+            complain!("warning: {e}");
             Vec::new()
         });
         let Ok(line) = serde_json::to_string(&notice) else {
@@ -188,7 +188,7 @@ async fn run_for(dir: PathBuf, mut notices: Receiver<Notice>, longest: Duration)
             running.spawn(async move {
                 let _place = place;
                 if let Err(e) = carry_out(&hook, &line, longest).await {
-                    eprintln!("warning: hook {} for {}: {e}", hook.id, hook.on.name());
+                    complain!("warning: hook {} for {}: {e}", hook.id, hook.on.name());
                 }
             });
         }

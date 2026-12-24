@@ -17,6 +17,7 @@ use crate::{
     control::{Device, Fault, Front, Power, Powering, Reason, iphone::IPhone},
     native::Native,
     phone::Error,
+    serve::shortcut::{self, Works},
 };
 
 /// How much longer the rest may take once the main answer is there. What comes
@@ -46,6 +47,8 @@ pub struct Status {
     pub reason: Option<Why>,
     pub next: Option<&'static str>,
     pub last_failure: Option<LastFailure>,
+    /// `None` when the owner did not turn the shortcut on.
+    pub shortcut: Option<Works>,
 }
 
 /// Waits for `main`, and only a moment longer for `side`.
@@ -277,6 +280,12 @@ impl Status {
             lines.push(format!("Last failure: {when}. {means}"));
         }
         lines.extend(self.next.map(|next| format!("Next: {next}")));
+        if let Some(shortcut) = &self.shortcut {
+            lines.push(match &shortcut.why_not {
+                None => "Shortcut on the iPhone: can take control".into(),
+                Some(why) => format!("Warning: {}", shortcut::closed(why)),
+            });
+        }
         lines
     }
 }

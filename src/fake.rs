@@ -13,7 +13,8 @@ use tokio::sync::{broadcast, watch};
 use crate::{
     control::{
         App, Asking, Button, Changes, Connect, Device, Fault, Front, Input, Launch, Reading, Say,
-        Scene, Touch, TreeReading, tree::Unread,
+        Scene, Touch, TreeReading,
+        tree::{RawElement, RawTree, Unread},
     },
     phone::Point,
     serve::view::{Frame, Screen},
@@ -64,6 +65,8 @@ pub enum Trouble {
     Look,
     /// Nothing on the screen ever changes.
     Frozen,
+    /// The screen can be seen, but not read as text.
+    NoText,
     /// What is opened keeps moving, like a film.
     Playing,
 }
@@ -85,6 +88,8 @@ pub struct Pace {
     pub settle: Duration,
 }
 
+type Then = Box<dyn FnOnce() + Send>;
+
 struct State {
     pace: Option<Pace>,
     /// Questions about the app in front.
@@ -93,6 +98,8 @@ struct State {
     trouble: Trouble,
     front: Front,
     next_front: Option<Front>,
+    /// What reading the screen gives, instead of [`elements`].
+    tree: Option<RawTree>,
     /// Something shows for a moment during the next picture.
     flashes: bool,
     actions: Vec<String>,
@@ -105,6 +112,9 @@ struct State {
     is_dark: bool,
     /// It only changes at once, when something is opened.
     screen: watch::Sender<Scene>,
+    /// Happen once.
+    before_input: Option<Then>,
+    during_input: Option<Then>,
 }
 
 impl State {
@@ -142,6 +152,7 @@ impl Default for Fake {
             trouble: Trouble::None,
             front: Front::App("com.example.orchard".into()),
             next_front: None,
+            tree: None,
             flashes: false,
             actions: Vec::new(),
             connections: 0,
@@ -154,6 +165,8 @@ impl Default for Fake {
                 is_still: true,
                 changed: None,
             }),
+            before_input: None,
+            during_input: None,
         })))
     }
 }
@@ -175,6 +188,11 @@ impl Fake {
         let fake = Self::default();
         fake.state().pace = Some(pace);
         fake
+    }
+
+    #[cfg(test)]
+    pub fn set_pace(&self, pace: Pace) {
+        self.state().pace = Some(pace);
     }
 
     /// How often it was asked what is in front.
@@ -242,6 +260,19 @@ impl Fake {
         self.state().front = front;
     }
 
+    /// Does this once while the iPhone gets ready for the next touch or key. By then
+    /// everything was checked, and nothing was sent yet.
+    #[cfg(test)]
+    pub fn before_input(&self, act: impl FnOnce() + Send + 'static) {
+        self.state().before_input = Some(Box::new(act));
+    }
+
+    /// Does this once, when the next action has arrived and is not answered yet.
+    #[cfg(test)]
+    pub fn during_input(&self, act: impl FnOnce() + Send + 'static) {
+        self.state().during_input = Some(Box::new(act));
+    }
+
     #[cfg(test)]
     pub fn stops_moving(&self) {
         self.state().screen_changes();
@@ -250,6 +281,11 @@ impl Fake {
     /// Changes what is in front as soon as the next picture is taken.
     pub fn show_during_look(&self, front: Front) {
         self.state().next_front = Some(front);
+    }
+
+    /// What reading its screen gives from now on.
+    pub fn shows(&self, tree: RawTree) {
+        self.state().tree = Some(tree);
     }
 
     /// Another app shows for a moment while the next picture is taken. By the next
@@ -271,6 +307,10 @@ impl Fake {
                 trouble => trouble,
             }
         };
+        let then = self.state().during_input.take();
+        if let Some(then) = then {
+            then();
+        }
         match trouble {
             Trouble::Slow => tokio::time::sleep(SLOW).await,
             Trouble::AfterAction => return Err(Fault::Lost("the connection was lost".into())),
@@ -330,6 +370,33 @@ pub fn full_size() -> Vec<u8> {
 fn place(what: &str, at: Point) -> String {
     let short = |n: f64| (n * 1000.0).round() / 1000.0;
     format!("{what} {} {}", short(at.x()), short(at.y()))
+}
+
+/// A button, a password field with something in it, and a display like the one of
+/// Calculator, which has its number in the identifier.
+fn elements(quick: bool) -> RawTree {
+    let element = |name: &str, value: Option<&str>, y, traits| RawElement {
+        name: Some(name.into()),
+        value: value.map(Into::into),
+        frame: Some([20.0, y, 350.0, 40.0]),
+        traits: Some(traits),
+        ..RawElement::default()
+    };
+    RawTree {
+        size: Some((390.0, 844.0)),
+        app_name: Some("Orchard".into()),
+        elements: vec![
+            element("Pick", None, 100.0, 1),
+            element("Password", Some("hunter2"), 200.0, 1 << 24),
+            RawElement {
+                identifier: (!quick).then(|| "display;value:56".into()),
+                ..element("", None, 300.0, 1 << 33)
+            },
+        ],
+        has_ids: !quick,
+        has_ended: true,
+        ..RawTree::default()
+    }
 }
 
 impl Screen for Fake {
@@ -392,8 +459,21 @@ impl Device for Fake {
         Box::pin(async { Err(Fault::Unsupported) })
     }
 
-    fn read_tree(&mut self, _: bool) -> TreeReading {
-        Box::pin(async { Err(Unread::ServiceMissing) })
+    fn read_tree(&mut self, quick: bool) -> TreeReading {
+        let mut state = self.state();
+        if let Some(next) = state.next_front.take() {
+            state.front = next;
+        }
+        let trouble = state.trouble;
+        let tree = state.tree.clone();
+        Box::pin(async move {
+            match trouble {
+                Trouble::NoText => return Err(Unread::ServiceMissing),
+                Trouble::Slow => tokio::time::sleep(SLOW).await,
+                _ => {}
+            }
+            Ok(tree.unwrap_or_else(|| elements(quick)))
+        })
     }
 
     async fn finish(&mut self) {}
@@ -451,6 +531,10 @@ impl Device for Fake {
             tokio::time::sleep(SLOW).await;
         }
         self.before_action()?;
+        let then = self.state().before_input.take();
+        if let Some(then) = then {
+            then();
+        }
         if !self.is_ready() {
             self.takes(|pace| pace.ready).await;
         }

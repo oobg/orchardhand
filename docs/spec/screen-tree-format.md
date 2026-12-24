@@ -108,6 +108,24 @@ The 3 seconds are a starting value, to be set by measuring on a real iPhone. The
 
 Pressing by name uses a screen read under the same conditions. It presses only if exactly one element has the identical `name`. If there is none, the reason is `not_found`. If there are two or more, the reason is `ambiguous` and the `ref` of the candidates is returned.
 
+### When the screen changes before the press
+
+Getting ready takes about a second, and a dialog may open meanwhile. `Control::tap_read` reads the screen and presses in one turn, and keeps to these rules instead of the 3 seconds.
+
+1. If the screen stream was already open and the screen stayed still from the start of the reading until the press, press.
+2. If not, read again. Everything about the screen is checked again, and the caller chooses again. It has to be the same element: the same `type`, `name`, `identifier`, `frame`, `tap`, `on` and `enabled`.
+3. **Everything else has to say the same too**, because an `OK` may belong to another dialog by then: the same elements in the same order, with the same `type`, `name` and `value`. Only a time or a percentage may differ, when it is the whole text, like `9:59`, `오후 3:05` or `87%`. Any other number may be an amount to pay. What is in a field always counts, also a time or a percentage. A value that is `withheld` is compared too, but stays hidden: only a hash is kept, with a key that is new each time the program starts.
+4. If the screen changed since the start of that reading too, read once more, three times in all. A change after the last reading means that nothing is sent. One during it is taken for something that keeps moving, like a cursor that blinks.
+
+If rule 2 or 3 fails, the reason is `Moved`, and the new screen comes with the answer. A caller who chose from an earlier reading can give its `screen_id`. Then what callers get of both is compared, also whether something is `withheld`, but not a value that is. The same app has to be in front too, or the reason is `WrongApp`. The last 8 are kept. After an input with an unknown result, or when a finger that stayed down is lifted late, all of them count as changed.
+
+What this does not notice:
+
+- **A change between the last reading and the press**, when the screen keeps moving or there is no stream. That can be about 1.2 seconds.
+- A change that the stream missed. It says that something changed, not what.
+
+How often an iPhone needs the second or third reading was not measured.
+
 ### Pressing in a batch
 
 **A batch reads the screen once and presses several times.** For example: check, three taps, check.
@@ -126,14 +144,23 @@ This applies to pressing one at a time and to batches.
 
 - `tap` is `null` or `enabled` is false. The reason is `not_tappable`.
 - Portrait was not confirmed. The reason is `orientation_unknown`.
+- `complete` is false. The reason is `incomplete`.
+- `warnings` has `cleanup_unconfirmed`, or it is not known which app was read.
+- The place to press lies in the `frame` of another element. The list does not say which of them is on top. The reason is `covered`.
 
-All the reasons above are `not_sent`. If the result after pressing is not known, it is `unknown`, and it is not pressed again. The tree does not prove that nothing covers the app, so the app in front and the lock are checked separately.
+All the reasons above are `not_sent`. If the result after pressing is not known, it is `unknown`, and it is not pressed again. The app in front and the lock are checked separately, right before the press.
+
+### Whether something covers the app
+
+On an iPhone 13 Pro Max with iOS 27.2.1, `app.name` was the name of the app whenever the elements were those of an app. It was a single space for the Home Screen, Control Center, Notification Center and the app switcher. The elements were then those of the covering screen, while the question about the app in front could still name the app below.
+
+So a reading whose `app.name` is empty or has nothing to see in it, like a space, is not used for a press in an app. The reason is `covered_by_system`. On the Home Screen this cannot tell whether Control Center is open, but only what is on top is in the list.
 
 ### How to confirm the orientation
 
 | Method | Image | Verdict |
 | --- | --- | --- |
-| Asking `springboardservices` for the orientation | Assumed not needed | **Try this first.** idevice (MIT) has the command `getInterfaceOrientation`. `1` is portrait, `2` upside down, `3` and `4` landscape, `0` unknown. We have not tested it. We also have to check that it gives the orientation of the app in front, not of the Home Screen. |
+| Asking `springboardservices` for the orientation | Assumed not needed | **Try this first.** idevice (MIT) has the command `getInterfaceOrientation`. `1` is portrait, `2` upside down, `3` and `4` landscape, `0` unknown. On a real iPhone it answered `1` in portrait, for the Home Screen and an app, without making a reading longer. Landscape is not tested yet. The control module asks with every reading. |
 | Screen capture | As for the capture path in use | Use it after confirming that a capture turns with the screen. Do not decide from the width and height of the picture alone. |
 | Screen size in the tree | Not needed | **Do not use it as evidence for portrait.** We do not know how the size arrives in landscape. Only watch whether it changes. |
 
@@ -159,11 +186,11 @@ A confirmed orientation is fetched once per connection and reused. It is dropped
 - If `type` is `unknown` or `password_field` and a value came, it is `withheld`.
 - The value of a `text_field` is given only on a web page, which is trait bit 17. In an app it is `withheld`.
 - On a web page, the value of a `text_field` is given only when the identifiers arrived, and it has a `name` or an `identifier` that says what it is. A `search_field` on a web page needs only the identifiers. A quick reading has none, so it gives neither.
-- The value of a `text_field` or `search_field` is `withheld` when its `name` or `identifier` looks like one for a password, a code, a key, or the number of a card, an account or a person, like `암호`, `카드번호`, `api_key` or `PIN`. Spaces, signs, upper case and different ways to write a character make no difference. It is also `withheld` when one of the two came in an unknown form or has more than 1000 characters.
+- The value of a `text_field` or `search_field` is `withheld` when its `name` or `identifier` looks like one for a password, a code, a key, or the number of a card, an account or a person, like `암호`, `카드번호`, `api_key`, `userpwd` or `PIN`. `Code` counts only when the text says nothing else, so `Postal code` does not. A field for one digit of a code counts too, like `Digit 1` or `첫 번째 숫자`. **Only names in English and Korean are known.** Spaces, signs, upper case and different ways to write a character make no difference. It is also `withheld` when one of the two came in an unknown form or has more than 1000 characters.
 - The value of a `text_field` or `search_field` is `withheld` when it is only 4 to 8 digits, or has a character that stands for a hidden one, like `•`, `●` or `*`.
 - Whatever the kind, a value made only of such characters, or with two of them in a row, is `withheld`.
 - **A hidden value is also left out of the `name` and `identifier` of its own element** where they contain it. They become `null` and are listed in `withheld`. If the value is not a password, as in the next point, the `name` stays when the value has fewer than 4 characters, or when both are the same and have no digit. An empty field may give its name as the value.
-- **A password is also left out of every other element.** This is the value of a `password_field`, or a hidden value whose `name` or `identifier` looks like one for a secret, as above. A `name` or `identifier` that contains it becomes `null` and is listed in `withheld`, and a `value` that contains it becomes `withheld`. If it has fewer than 4 characters, only a text that is the same as a whole is left out, so other names stay. On a screen with such a value, a text of more than 1000 characters is left out without a look inside.
+- **A password is also left out of every other element.** This is the value of a `password_field`, or a hidden value whose `name` or `identifier` looks like one for a secret, as above. A `name` or `identifier` that contains it becomes `null` and is listed in `withheld`, and a `value` that contains it becomes `withheld`. In a number of 6 or more digits, signs and spaces make no difference, so `4242-4242-4242-4242` is also found as `4242 4242 4242 4242`. One of 4 or 5 digits is found when nothing or the same sign is between each two digits: `1234` is in `1-2-3-4`, but not in `12:34` or `₩1,234`. With 3 characters, only a text that has it as a whole word is left out, like `CVC 737` but not `1737`. With 2, only a text that is the same as a whole is. **One character is not looked for at all**, also not in the element itself. A key, a switch or a badge that lost it would tell what was typed. For the same reason, a `key` keeps a `name` or `identifier` that is `123`, `ABC`, `space`, `shift`, `return` or `delete`. On a screen with such a value, a text of more than 1000 characters is left out without a look inside.
 - A password field may show a hint while it is empty. Its value is hidden, but changes no `name`, `identifier` or other element if it is only a common word like `Password`, `암호` or `Required`, or only characters like `•`. The same holds if it is equal to the `name`, speaks of a secret and has no digit, like `Enter your password`.
 - Any other hidden value, like one of unknown kind, changes nothing in other elements. So the app may still show it there.
 - A hidden value is not written to logs, error messages or `warnings` either. Its length is not given.

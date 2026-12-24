@@ -19,7 +19,10 @@ use std::{
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::{journal, private, state::Store};
+use super::{
+    invite, journal, private,
+    state::{STATE, State, Store},
+};
 use crate::phone::{Error, Result};
 
 const FILE: &str = "handover.json";
@@ -73,26 +76,32 @@ pub fn serve(store: &Store) -> Result<fs::File> {
     let file = open(store).map_err(failed)?;
     // `ohand take` holds the lock for a moment when it looks.
     for _ in 0..20 {
+        // Both locks at once, so that nobody takes the files of an earlier server
+        // for those of this one.
+        let state = store.lock(true)?;
         match file.try_lock() {
             Ok(()) => {
-                forget(store)?;
+                for old in [FILE, invite::FILE] {
+                    forget(store, old)?;
+                }
                 return Ok(file);
             }
-            Err(fs::TryLockError::WouldBlock) => sleep(POLL),
+            Err(fs::TryLockError::WouldBlock) => {}
             Err(fs::TryLockError::Error(e)) => return Err(failed(e)),
         }
+        drop(state);
+        sleep(POLL);
     }
     Err(Error::Invalid(
         "not started: another `ohand serve` runs with the same settings folder".into(),
     ))
 }
 
-/// The answers of an earlier server are worth nothing.
-fn forget(store: &Store) -> Result<()> {
-    let _lock = store.lock(true)?;
-    match fs::remove_file(store.dir().join(FILE)) {
+/// What an earlier server wrote is worth nothing.
+fn forget(store: &Store, file: &str) -> Result<()> {
+    match fs::remove_file(store.dir().join(file)) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => Err(Error::Invalid(format!(
-            "not started: cannot delete {FILE}: {e}"
+            "not started: cannot delete {file}: {e}"
         ))),
         _ => Ok(()),
     }
@@ -150,7 +159,7 @@ pub(crate) fn mark_held(dir: &Path, holder: Uuid) {
         .and_then(|mut file| file.write_all(holder.to_string().as_bytes()));
     match mark {
         Err(e) if e.kind() != io::ErrorKind::AlreadyExists => {
-            eprintln!("warning: cannot remember that a finger may be down: {e}");
+            complain!("warning: cannot remember that a finger may be down: {e}");
         }
         _ => {}
     }
@@ -197,7 +206,7 @@ pub fn answer(store: &Store, take: u64, released: bool) {
         store.replace(FILE, &serde_json::to_vec(&answer)?)
     };
     if let Err(e) = save() {
-        eprintln!("warning: cannot tell `ohand take` that everything stopped: {e}");
+        complain!("warning: cannot tell `ohand take` that everything stopped: {e}");
     }
 }
 
@@ -233,6 +242,39 @@ pub fn take_from(store: &Store, from: &str) -> Result<Take> {
         );
     }
     Ok(Take { count, earlier })
+}
+
+/// Whether nobody can send an input because the state cannot be read. When there is no
+/// state, commands go on with the defaults.
+pub fn is_blocked(dir: &Path) -> bool {
+    match fs::read(dir.join(STATE)) {
+        Ok(data) => serde_json::from_slice::<State>(&data).is_err(),
+        Err(e) => e.kind() != io::ErrorKind::NotFound,
+    }
+}
+
+/// What the owner has to know when taking control failed because of `why`.
+pub fn not_taken(dir: &Path, why: &Error) -> Error {
+    let had_control = || {
+        let data = fs::read(dir.join(STATE)).ok()?;
+        Some(serde_json::from_slice::<State>(&data).ok()?.is_taken())
+    };
+    Error::Invalid(if is_blocked(dir) {
+        format!(
+            "agents can send no input now, but you do not have control yet. Look at the iPhone, \
+             because this cannot tell whether something is still pressed. {why}"
+        )
+    } else if had_control() == Some(true) {
+        format!(
+            "you had control already, and agents can do nothing until `ohand give`. But this \
+             cannot tell whether everything stopped: {why}"
+        )
+    } else {
+        format!(
+            "you do NOT have control, and agents may go on. To stop them now, end `ohand serve` \
+             and run `ohand stop`. {why}"
+        )
+    })
 }
 
 /// Returns control to the agents. `false` when they had it already.

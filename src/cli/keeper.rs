@@ -36,10 +36,11 @@ use super::{
     rules::Rules,
     saved::{self, Address},
     session::Session,
+    times,
     wire::{self, Client, FromKeeper, Listener, Server, ToKeeper},
 };
 use crate::{
-    control::{Connect, Control, Limits, Link, Services, iphone::Tailscale},
+    control::{Connect, Control, Limits, Link, Services, event::Kind as Told, iphone::Tailscale},
     ending::asked_to_end,
     hooks,
     notices::Feed,
@@ -135,6 +136,12 @@ pub async fn keep<C: Connect>(
     let rules = Rules::in_folder(dir.to_owned());
     let services = connect.services();
     let session = Session::start(connect, Limits::default(), rules.clone());
+    let learning = times::follow(
+        dir.to_owned(),
+        address.clone(),
+        session.observer(),
+        session.control().events(),
+    );
     let keeper = Arc::new(Keeper {
         address,
         control: session.control(),
@@ -157,6 +164,7 @@ pub async fn keep<C: Connect>(
     let feed = Feed::new(dir, CancellationToken::new());
     hooks.spawn(hooks::run(dir.to_owned(), feed.listen()));
     hooks.spawn(feed.follow());
+    hooks.spawn(learning);
     let mut follow_owner = std::pin::pin!(keeper.follow_owner());
     let mut follow_link = std::pin::pin!(keeper.follow_link());
     let mut clients = JoinSet::new();
@@ -265,7 +273,7 @@ impl Keeper {
                 store.holder = self.holder;
                 handover::answer(&store, takes, released);
             }
-            Err(e) => eprintln!("warning: cannot tell `ohand take` that everything stopped: {e}"),
+            Err(e) => complain!("warning: cannot tell `ohand take` that everything stopped: {e}"),
         }
     }
 
@@ -441,7 +449,9 @@ impl Keeper {
                 0
             }
             Err(why) => {
-                let answer = FromKeeper::Done(Answer::refused(request, why));
+                self.control
+                    .tell(Told::CommandRefused, Some(why.code.clone()));
+                let answer = FromKeeper::Done(Box::new(Answer::refused(request, why)));
                 let _ = wire::send(&mut to, &answer, &[]).await;
                 return;
             }
@@ -462,6 +472,7 @@ impl Keeper {
             let tell = |message: &str| {
                 let _ = say.send(message.to_owned());
             };
+            let telling = Telling::begin(&self.control, request);
             let mut working = std::pin::pin!(session.handle_asked(request, asked, &tell));
             loop {
                 tokio::select! {
@@ -470,6 +481,7 @@ impl Keeper {
                         wire::send(&mut to, &FromKeeper::Say(message), &[]).await.ok()?;
                     }
                     answer = &mut working => {
+                        telling.end(&answer);
                         // Otherwise the next take or the end of this process tells.
                         let is_known = matches!(answer.outcome, Ending::Sent | Ending::NotSent);
                         if is_marked && (is_known || desk::stop(&self.control).await) {
@@ -486,8 +498,63 @@ impl Keeper {
             _ = wire::receive::<ToKeeper>(&mut from) => None,
         };
         if let Some((mut answer, mut to)) = finished {
-            let png = answer.png.take().unwrap_or_default();
-            let _ = wire::send(&mut to, &FromKeeper::Done(answer), &png).await;
+            let attachment = answer.attachment();
+            let _ = wire::send(&mut to, &FromKeeper::Done(Box::new(answer)), &attachment).await;
+        }
+    }
+}
+
+/// Tells when a command begins and how it ends.
+struct Telling<'a> {
+    control: &'a Control,
+    is_input: bool,
+    has_ended: bool,
+}
+
+impl<'a> Telling<'a> {
+    fn begin(control: &'a Control, request: &Request) -> Self {
+        let is_input = request.is_input();
+        if is_input {
+            control.tell(Told::CommandStarted, None);
+        }
+        Self {
+            control,
+            is_input,
+            has_ended: false,
+        }
+    }
+
+    fn end(mut self, answer: &Answer) {
+        const REFUSED: &[Code] = &[
+            Code::Protected,
+            Code::TakenOver,
+            Code::RulesUnreadable,
+            Code::Locked,
+            Code::AppHidden,
+            Code::AppUnclear,
+            Code::AppSwitcher,
+        ];
+        self.has_ended = true;
+        let code = answer.reason.as_ref().map(|why| why.code.clone());
+        let is_refused = REFUSED.iter().any(|c| Some(c.as_str()) == code.as_deref());
+        let kind = match answer.outcome {
+            Ending::Failed | Ending::NotSent if is_refused => Told::CommandRefused,
+            _ if !self.is_input => return,
+            Ending::Ok | Ending::Sent => Told::CommandDone,
+            Ending::Failed | Ending::NotSent => Told::CommandFailed,
+            Ending::Partial => Told::CommandPartial,
+            Ending::Unknown => Told::CommandUnclear,
+        };
+        self.control.tell(kind, code);
+    }
+}
+
+/// Whoever asked has left, which stops the command somewhere.
+impl Drop for Telling<'_> {
+    fn drop(&mut self) {
+        if self.is_input && !self.has_ended {
+            let code = Code::Stopped.as_str().to_owned();
+            self.control.tell(Told::CommandUnclear, Some(code));
         }
     }
 }
@@ -671,9 +738,13 @@ async fn converse(
                 began();
             }
             Ok((FromKeeper::Say(message), _)) => say(&message),
-            Ok((FromKeeper::Done(mut answer), png)) => {
-                answer.png = (!png.is_empty()).then_some(png);
-                return Ok(Some(answer));
+            Ok((FromKeeper::Done(mut answer), attachment)) => {
+                if matches!(request, Request::Read { .. }) {
+                    answer.text = String::from_utf8(attachment).ok();
+                } else if !attachment.is_empty() {
+                    answer.png = Some(attachment);
+                }
+                return Ok(Some(*answer));
             }
             Ok((FromKeeper::OtherIphone, _)) => return Err(other_iphone()),
             Ok((FromKeeper::Refused(why), _)) => return Err(Error::Invalid(why)),

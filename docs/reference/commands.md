@@ -24,23 +24,25 @@ They work before or after the command. Without any, `ohand` uses the iPhone save
 | Command | What it does | Tried without a runner | Tried with a runner |
 | --- | --- | --- | --- |
 | `status [--verbose] [--json]` | Checks that the iPhone can be controlled, or says [why not and what to do](status.md). `--verbose` shows every step of connecting, with its port and time | Real iPhone | Pretend |
+| `setup [--pair-again]` | [Connects your iPhone](setup.md), one step at a time, and does only what is missing | Pretend iPhone | Not supported |
 | `devices`, `use`, `screen`, `tap`, `swipe`, `key`, `type`, `home`, `back`, `recents`, `open`, `apps`, `events`, [`wait`](events.md#wait-and-hooks), `shell`, `run`, `runs`, `alias`, `preset`, `do`, `stop` | [Control the iPhone from a terminal](../cli.md). Over Tailscale only, not over the cable | Real iPhone, [in part](../cli.md) | `screen`, `tap` and `type` with a pretend one |
 | [`grid screen`, `grid tap <CELL>`, `grid swipe <FROM> <TO>`](../cli.md#a-grid-over-the-picture) | Tap and swipe by the cells of a grid, on screens that only a picture shows | Pretend iPhone | Not supported |
 | [`history [clear\|off\|on]`](../cli.md#history) | Shows how the last commands ended and how long they took. `--limit` and `--json` change what it prints | No iPhone needed | Not noted |
+| [`stats [off\|on]`, `forget`](learned-times.md) | Shows how long each app usually takes on the saved iPhone, or deletes that | No iPhone needed | Not measured |
 | `net tabs`, `net listen <TAB>`, `net show [REQUEST]` | [What a Safari tab sends and receives](../network.md), without values. Over Tailscale only | Pretend iPhone | Not supported |
 | `labs [on\|off <NAME>]` | Lists [features to try](../cli.md#labs) before they are finished. The list is empty for now | No iPhone needed | |
 | `lock` | Turns the screen off. Only you can unlock it | Real iPhone | Not supported |
 | `pair <FILE> [--cable]` | Makes a pairing file over Wi-Fi with a 6-digit code, or over the cable. Refuses an existing file | Real iPhone | |
 | `start <BUNDLE_ID>` | Starts an installed runner and stays connected until Ctrl-C | | Not tried |
-| `serve` | Runs the [MCP server](../access.md) for agents until Ctrl-C. A real iPhone needs `--host` and `--pairing-file` | Pretend iPhone, and a real one once | Not supported |
-| `approve`, `connections`, `disconnect`, `take`, `give`, `shortcut`, `view`, `protected`, [`hook`](events.md#wait-and-hooks), `activity` | [Manage the agents](../access.md#commands) of the server on this computer | No iPhone needed | |
+| `serve` | Runs the [MCP server](../access.md) for agents until Ctrl-C. It uses the iPhone from `ohand use`, or the one from `--host` and `--pairing-file` | Pretend iPhone, and a real one once | Not supported |
+| `invite`, `certificate`, `approve`, `connections`, `disconnect`, `take`, `give`, `shortcut`, `view`, `protected`, [`hook`](events.md#wait-and-hooks), `activity` | [Manage the agents](../access.md#commands) of the server on this computer | No iPhone needed | |
 | `help [COMMAND]`, `help agent`, `help results` | Shows examples, everything on one page, or all results and reasons. `--json` for programs | No iPhone needed | |
 
 `start` has two more options: `--bind <IP>`, the iPhone address on which the runner listens (default `127.0.0.1`), and
 `--port <PORT>` (default `8100`).
 
-`serve` listens only on this computer's Tailscale address. A real iPhone needs [HTTPS](../access.md#https) or
-`--insecure-http`. The options:
+`serve` listens only on this computer's Tailscale address, and makes its own certificate for
+[HTTPS](../access.md#https). The options:
 
 | Option | Meaning |
 | --- | --- |
@@ -48,8 +50,8 @@ They work before or after the command. Without any, `ohand` uses the iPhone save
 | `--address <IP>` | Which of this computer's Tailscale addresses to use, if not the first |
 | `--allow-host <NAME>` | Another name that agents use for this computer, like its MagicDNS name. Can be repeated |
 | `--fake` | Uses a pretend iPhone. Not together with `--runner` or `--host` |
-| `--tls-cert <FILE>`, `--tls-key <FILE>` | Certificate and key for HTTPS. Both need `--allow-host` with the name in the certificate |
-| `--insecure-http` | Serves a real iPhone without a certificate. An agent cannot tell then whether it talks to `ohand` or to another program on that address |
+| `--tls-cert <FILE>`, `--tls-key <FILE>` | Another certificate and its key, for apps that cannot be given one. Both need `--allow-host` with the name in the certificate |
+| `--insecure-http` | Serves without a certificate. An agent cannot tell then whether it talks to `ohand` or to another program on that address |
 
 Without a runner, every command that connects to the iPhone, even `status`, mounts the developer disk image when it is missing.
 `pair` does not.
