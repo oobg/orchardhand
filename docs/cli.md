@@ -142,6 +142,7 @@ The commands follow the same file as `ohand serve`.
 - While a protected app is in front, there is no picture and no input. `home` and `open` still work, so that you can leave
   it. `open` refuses to open a protected app.
 - A locked iPhone gets no input.
+- `key lock` turns the screen off whatever is in front, also while control is paused or the rules cannot be read.
 - If the iPhone does not say which app is in front, there is no picture and no input. `open` and `home` still work.
 - If the file is damaged, everything is refused.
 

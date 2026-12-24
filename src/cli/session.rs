@@ -165,6 +165,7 @@ impl Session {
     pub async fn handle(&mut self, request: &Request, say: Say<'_>) -> Answer {
         match self.rules.arrive() {
             Ok(asked) => self.handle_asked(request, asked, say).await,
+            Err(_) if request.only_locks() => self.handle_asked(request, 0, say).await,
             Err(why) => Answer::refused(request, why),
         }
     }
@@ -202,9 +203,17 @@ impl Session {
         say: Say<'_>,
         timer: &mut Timer,
     ) -> Result<Answer, Why> {
-        self.policy = Some(self.rules.permit()?);
-        timer.time("connect", self.connected(say)).await?;
+        let always = request.only_locks();
+        if !always {
+            self.policy = Some(self.rules.permit()?);
+        }
+        timer.time("connect", self.connected(always, say)).await?;
         match request {
+            Request::Key {
+                key: Key::Lock,
+                show,
+                ..
+            } => self.lock(*show, timer).await,
             Request::Apps => self.apps(timer).await,
             Request::Screen => self.screen(timer).await,
             Request::Open { app, show } => self.open(app, *show, timer).await,
@@ -231,7 +240,7 @@ impl Session {
         }
     }
 
-    async fn connected(&mut self, say: Say<'_>) -> Result<(), Why> {
+    async fn connected(&mut self, always: bool, say: Say<'_>) -> Result<(), Why> {
         let began = tokio::time::Instant::now();
         let mut said = String::new();
         let mut failures_before = None;
@@ -269,7 +278,9 @@ impl Session {
                     "the iPhone did not answer in time",
                 ));
             }
-            self.rules.permit()?;
+            if !always {
+                self.rules.permit()?;
+            }
             sleep(POLL).await;
         }
     }
@@ -564,6 +575,24 @@ impl Session {
             .await;
         self.went(&[Move::Go { to }], report.0.outcome == Outcome::Sent);
         Ok(self.conclude(report, show, timer).await)
+    }
+
+    /// Works whatever the rules say and whatever is in front. A picture of the lock
+    /// screen still needs the rules.
+    async fn lock(&mut self, show: bool, timer: &mut Timer) -> Result<Answer, Why> {
+        let front = timer.time("front", self.control.front()).await;
+        if front.map_err(|r| Why::from(&r))? == Front::Locked {
+            // The button would turn the screen on.
+            return Err(Why::new("locked", "the iPhone is locked"));
+        }
+        let press = KeyPress {
+            key: Key::Lock.into(),
+            expect: None,
+            seen: None,
+        };
+        self.seen = None;
+        let report = timer.time("input", self.control.press_key(press)).await;
+        Ok(self.conclude((report, None), show, timer).await)
     }
 
     /// Works without a picture, but like everything else not in a protected app.

@@ -85,6 +85,12 @@ impl Request {
     pub fn is_input(&self) -> bool {
         !matches!(self, Self::Apps | Self::Screen)
     }
+
+    /// Turning the screen off shows and sends nothing, so the owner can always do
+    /// it, also while control is paused.
+    pub fn only_locks(&self) -> bool {
+        matches!(self, Self::Key { key: Key::Lock, .. })
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]

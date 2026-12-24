@@ -10,6 +10,7 @@ use orchardhand::cli::{
     keeper,
     saved::{Address, write_private},
 };
+use orchardhand::control::Front;
 use tokio::{
     task::{JoinHandle, spawn_blocking},
     time::{sleep, timeout},
@@ -432,9 +433,24 @@ async fn what_comes_during_a_pause_is_refused_at_once() {
             "it did not have to wait"
         );
     }
-    folder.rules(false);
     busy.wait().unwrap();
     assert!(phone.at().buttons.is_empty(), "it went home");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_screen_can_be_turned_off_during_a_pause() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let _keeping = keep(&folder, &phone, LONG).await;
+    for damaged in [false, true] {
+        folder.rules(true);
+        if damaged {
+            std::fs::write(folder.0.join("state.json"), "{").unwrap();
+        }
+        phone.at().front = Front::Home;
+        let lock = run(&folder, &["key", "lock"]).await;
+        assert!(lock.status.success(), "{}", text(&lock.stdout));
+        assert_eq!(phone.at().front, Front::Locked);
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

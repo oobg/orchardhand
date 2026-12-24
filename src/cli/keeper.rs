@@ -241,6 +241,7 @@ impl Keeper {
         // came while control was paused.
         let asked = match self.rules.arrive() {
             Ok(asked) => asked,
+            Err(_) if request.only_locks() => 0,
             Err(why) => {
                 let answer = FromKeeper::Done(Answer::refused(request, why));
                 let _ = wire::send(&mut to, &answer, &[]).await;

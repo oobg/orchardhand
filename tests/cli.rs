@@ -427,6 +427,50 @@ async fn home_works_from_a_protected_app_and_without_a_picture() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn the_screen_can_be_turned_off_whatever_the_rules_say() {
+    let lock = || Request::Key {
+        key: Key::Lock,
+        capture: None,
+        show: true,
+    };
+    for case in ["paused", "damaged", "protected", "app switcher", "hidden"] {
+        let (phone, folder) = (Fake::new(), Folder::new());
+        let mut session = start(&phone, &folder);
+        ask(&mut session, Request::Screen).await;
+        match case {
+            "paused" => folder.rules(true),
+            "damaged" => std::fs::write(folder.0.join("state.json"), "{").unwrap(),
+            "protected" => phone.at().front = Front::App(BANK.into()),
+            "hidden" => phone.at().front = Front::Hidden,
+            _ => {
+                let recents = Request::Go {
+                    to: Go::Recents,
+                    show: false,
+                };
+                assert_eq!(ask(&mut session, recents).await.outcome, Ending::Sent);
+            }
+        }
+        phone.at().buttons.clear();
+        let answer = ask(&mut session, lock()).await;
+        assert_eq!(answer.outcome, Ending::Sent, "{case}: {:?}", answer.reason);
+        let pressed = [(Button::Lock, true), (Button::Lock, false)];
+        assert_eq!(phone.at().buttons, pressed, "{case}");
+        if matches!(case, "paused" | "damaged" | "app switcher") {
+            assert_eq!((answer.png, answer.app), (None, None), "{case}");
+        }
+        // Another press would turn it on.
+        assert_refused(&ask(&mut session, lock()).await, "locked");
+        assert_eq!(phone.at().buttons.len(), 2, "{case}");
+    }
+
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let mut session = start(&phone, &folder);
+    folder.rules(true);
+    assert_refused(&ask(&mut session, key(Key::VolumeUp)).await, "paused");
+    assert!(phone.at().buttons.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
 async fn an_app_that_stays_behind_is_opened_once_more_from_the_home_screen() {
     let (phone, folder) = (Fake::new(), Folder::new());
     let mut session = start(&phone, &folder);
