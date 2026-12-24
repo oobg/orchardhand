@@ -42,8 +42,11 @@ codes! {
         "The screen does not look like your last picture any more, or it changed before a tap by name."
         "Look again: `ohand screen --image now.png` for a point, or `ohand screen` for a name. Then choose again.";
     ScreenDiffers "screen_differs"
-        "The app does not look as it did when the preset was measured."
-        "Look with `ohand screen --image now.png`. If it is the right page, measure the preset again.";
+        "The screen is not the one that the preset needs."
+        "Look with `ohand screen --image now.png`. The message says what is different.";
+    NeedsPerson "needs_person"
+        "A step of this preset may not be undone, and nobody is at a terminal to agree."
+        "Ask the owner to run it in a terminal. Do not press the button in another way.";
     AppChanged "app_changed"
         "Another app came to the front while the picture was taken or the screen was read."
         "Repeat the command.";

@@ -593,7 +593,7 @@ impl Kind {
 }
 
 /// Whether a field with this name or identifier takes a password or a code.
-fn names_a_secret(text: &str) -> bool {
+pub(crate) fn names_a_secret(text: &str) -> bool {
     let text = text.to_lowercase();
     let is_word = |word: &str| {
         text.split(|c: char| !c.is_alphanumeric())
