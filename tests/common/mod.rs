@@ -38,6 +38,8 @@ pub struct Phone {
     pub launched: Vec<String>,
     /// Opening an app does nothing until the Home button is pressed.
     pub stuck: bool,
+    /// The Home button does nothing.
+    pub ignores_home: bool,
     /// Whether the screen changes when a finger lifts.
     pub reacts: bool,
     changes: watch::Sender<Scene>,
@@ -73,6 +75,7 @@ impl Fake {
             buttons: Vec::new(),
             launched: Vec::new(),
             stuck: false,
+            ignores_home: false,
             reacts: true,
             changes: watch::Sender::new(Scene {
                 is_still: true,
@@ -192,7 +195,7 @@ impl Device for Fake {
         let mut phone = self.at();
         phone.buttons.push((button, down));
         match button {
-            Button::Home if down => {
+            Button::Home if down && !phone.ignores_home => {
                 phone.front = Front::Home;
                 phone.stuck = false;
             }
