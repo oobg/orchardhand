@@ -10,6 +10,7 @@ use rmcp::{
     tool, tool_handler, tool_router,
 };
 use serde::{Deserialize, Serialize};
+use tokio_util::sync::CancellationToken;
 
 use super::{
     access::Caller,
@@ -102,16 +103,24 @@ impl Tools {
             open_world_hint = false
         )
     )]
-    async fn iphone_status(&self, Extension(parts): Extension<Parts>) -> CallToolResult {
-        self.look(&parts, Order::Status).await
+    async fn iphone_status(
+        &self,
+        Extension(parts): Extension<Parts>,
+        left: CancellationToken,
+    ) -> CallToolResult {
+        self.look(&parts, left, Order::Status).await
     }
 
     #[tool(
         description = "Take a picture of the iPhone's screen (PNG).",
         annotations(title = "Screenshot", read_only_hint = true, open_world_hint = false)
     )]
-    async fn iphone_screenshot(&self, Extension(parts): Extension<Parts>) -> CallToolResult {
-        self.look(&parts, Order::Screenshot).await
+    async fn iphone_screenshot(
+        &self,
+        Extension(parts): Extension<Parts>,
+        left: CancellationToken,
+    ) -> CallToolResult {
+        self.look(&parts, left, Order::Screenshot).await
     }
 
     #[tool(
@@ -124,8 +133,12 @@ impl Tools {
             open_world_hint = false
         )
     )]
-    async fn iphone_screen_text(&self, Extension(parts): Extension<Parts>) -> CallToolResult {
-        self.look(&parts, Order::Read).await
+    async fn iphone_screen_text(
+        &self,
+        Extension(parts): Extension<Parts>,
+        left: CancellationToken,
+    ) -> CallToolResult {
+        self.look(&parts, left, Order::Read).await
     }
 
     #[tool(
@@ -136,10 +149,11 @@ impl Tools {
     async fn iphone_tap(
         &self,
         Extension(parts): Extension<Parts>,
+        left: CancellationToken,
         Parameters(Tap { x, y }): Parameters<Tap>,
     ) -> CallToolResult {
         match Point::new(x, y) {
-            Ok(at) => self.act(&parts, Order::Tap(at)).await,
+            Ok(at) => self.act(&parts, left, Order::Tap(at)).await,
             Err(e) => report(Err(e)),
         }
     }
@@ -152,9 +166,10 @@ impl Tools {
     async fn iphone_open_app(
         &self,
         Extension(parts): Extension<Parts>,
+        left: CancellationToken,
         Parameters(Open { bundle_id }): Parameters<Open>,
     ) -> CallToolResult {
-        self.act(&parts, Order::Open(bundle_id)).await
+        self.act(&parts, left, Order::Open(bundle_id)).await
     }
 
     #[tool(
@@ -163,8 +178,12 @@ impl Tools {
         annotations(title = "Lock", read_only_hint = false, idempotent_hint = false),
         output_schema = rmcp::handler::server::tool::schema_for_type::<Report>()
     )]
-    async fn iphone_lock(&self, Extension(parts): Extension<Parts>) -> CallToolResult {
-        self.act(&parts, Order::Lock).await
+    async fn iphone_lock(
+        &self,
+        Extension(parts): Extension<Parts>,
+        left: CancellationToken,
+    ) -> CallToolResult {
+        self.act(&parts, left, Order::Lock).await
     }
 
     #[tool(
@@ -177,23 +196,34 @@ impl Tools {
     async fn iphone_enter_text(
         &self,
         Extension(parts): Extension<Parts>,
+        left: CancellationToken,
         Parameters(Type { text }): Parameters<Type>,
     ) -> CallToolResult {
-        self.act(&parts, Order::Type(text)).await
+        self.act(&parts, left, Order::Type(text)).await
     }
 }
 
 impl Tools {
-    async fn submit(&self, parts: &Parts, order: Order) -> phone::Result<Answer> {
+    /// `left` is how rmcp says that the agent hung up.
+    async fn submit(
+        &self,
+        parts: &Parts,
+        left: CancellationToken,
+        order: Order,
+    ) -> phone::Result<Answer> {
         let caller = parts
             .extensions
             .get::<Caller>()
             .ok_or_else(|| Error::Invalid("nobody checked who sent this".into()))?;
-        self.desk.submit(caller.clone(), order).await
+        tokio::select! {
+            biased;
+            () = left.cancelled() => Err(Error::Invalid("the agent left".into())),
+            answer = self.desk.submit(caller.clone(), order) => answer,
+        }
     }
 
-    async fn look(&self, parts: &Parts, order: Order) -> CallToolResult {
-        match self.submit(parts, order).await {
+    async fn look(&self, parts: &Parts, left: CancellationToken, order: Order) -> CallToolResult {
+        match self.submit(parts, left, order).await {
             Ok(answer) => CallToolResult::success(vec![match answer {
                 Answer::Png(png) => ContentBlock::image(BASE64_STANDARD.encode(png), "image/png"),
                 Answer::Status(line) => ContentBlock::text(line),
@@ -207,8 +237,8 @@ impl Tools {
         }
     }
 
-    async fn act(&self, parts: &Parts, order: Order) -> CallToolResult {
-        report(self.submit(parts, order).await.map(|_| ()))
+    async fn act(&self, parts: &Parts, left: CancellationToken, order: Order) -> CallToolResult {
+        report(self.submit(parts, left, order).await.map(|_| ()))
     }
 }
 

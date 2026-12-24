@@ -9,26 +9,53 @@
 #
 # Needs no administrator rights and does not change PATH. Running it again
 # updates ohand and keeps the autostart as it was. OHAND_INSTALL_DIR changes
-# where it goes (default: ~/.local/bin).
+# where it goes (default: ~/.local/bin). A file in ~/.config/orchardhand records
+# what was installed, and nothing else is replaced or removed.
 set -euo pipefail
 
-BIN_DIR=${OHAND_INSTALL_DIR:-"$HOME/.local/bin"}
-BIN="$BIN_DIR/ohand"
+CONFIG=${XDG_CONFIG_HOME:-}
+[[ "$CONFIG" == /* ]] || CONFIG="$HOME/.config"
+RECORD="$CONFIG/orchardhand/installed"
 LABEL=io.github.oobg.orchardhand
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 LOG="$HOME/Library/Logs/orchardhand.log"
 UNIT=orchardhand.service
-UNIT_FILE="${XDG_CONFIG_HOME:-"$HOME/.config"}/systemd/user/$UNIT"
+UNIT_FILE="$CONFIG/systemd/user/$UNIT"
 
 die() { echo "error: $*" >&2; exit 1; }
 usage() { sed -n '4,8p' "$0" | cut -c3-; exit 2; }
 
 is_ohand() { [[ "$("$1" --version 2>/dev/null)" == "ohand "* ]]; }
 
+# --- What this script installed: one line "KIND CHECKSUM PATH" for each ------
+
+checksum() { cksum < "$1" | tr ' ' -; }
+recorded() { if [ -f "$RECORD" ]; then sed -n "s/^$1 [^ ]* //p" "$RECORD"; fi; }
+
+# Whether FILE is there exactly as this script left it.
+is_ours() {
+  [ -f "$2" ] && [ ! -L "$2" ] && [ -f "$RECORD" ] &&
+    grep -qxF "$1 $(checksum "$2") $2" "$RECORD"
+}
+
+# record KIND [FILE]: remember FILE, or forget what was remembered.
+record() {
+  local new
+  mkdir -p "$(dirname "$RECORD")"
+  new=$(mktemp "$RECORD.XXXXXX")
+  if [ -f "$RECORD" ]; then sed "/^$1 /d" "$RECORD" > "$new"; fi
+  if [ $# -gt 1 ]; then echo "$1 $(checksum "$2") $2" >> "$new"; fi
+  if [ -s "$new" ]; then
+    mv -f "$new" "$RECORD"
+  else
+    rm -f "$new" "$RECORD"
+    rmdir "$(dirname "$RECORD")" 2>/dev/null || true
+  fi
+}
+
 # --- Autostart on macOS: a launchd agent ------------------------------------
 
 macos_check() { :; }
-macos_configured() { [ -e "$PLIST" ]; }
 
 macos_write() {
   local new arg
@@ -73,7 +100,6 @@ linux_check() {
   systemctl --user show-environment >/dev/null 2>&1 ||
     die "autostart needs a systemd user session, which is not running here"
 }
-linux_configured() { [ -e "$UNIT_FILE" ]; }
 
 systemd_quote() {
   local s=$1
@@ -128,8 +154,8 @@ linux_hint() {
 # -----------------------------------------------------------------------------
 
 case "$(uname -s)" in
-  Darwin) OS=macos ;;
-  Linux) OS=linux ;;
+  Darwin) OS=macos AUTOSTART=$PLIST ;;
+  Linux) OS=linux AUTOSTART=$UNIT_FILE ;;
   *) die "this script is for macOS and Linux. On Windows use scripts/install.ps1" ;;
 esac
 [ -z "${SUDO_USER:-}" ] || die "run this without sudo: it installs for the current user only"
@@ -152,23 +178,51 @@ for arg in ${serve_args[@]+"${serve_args[@]}"}; do
   [[ "$arg" != *$'\n'* ]] || die "an argument contains a line break"
 done
 
-# Never touch something else that happens to have this name.
-if [ -e "$BIN" ] || [ -L "$BIN" ]; then
-  { [ -f "$BIN" ] && [ ! -L "$BIN" ] && is_ohand "$BIN"; } ||
-    die "$BIN exists but is not an ohand that this script installed"
+installed=$(recorded program)
+BIN_DIR=${OHAND_INSTALL_DIR:-}
+if [ -z "$BIN_DIR" ]; then
+  if [ -n "$installed" ]; then BIN_DIR=$(dirname "$installed"); else BIN_DIR="$HOME/.local/bin"; fi
+fi
+[[ "$BIN_DIR" == /* && "$BIN_DIR" != *$'\n'* ]] ||
+  die "OHAND_INSTALL_DIR must be a full path that starts with /"
+BIN="${BIN_DIR%/}/ohand"
+if [ -n "$installed" ] && [ "$installed" != "$BIN" ] && [ -e "$installed" ]; then
+  die "ohand is installed as $installed. Leave OHAND_INSTALL_DIR out to use that one"
 fi
 
-if [ "$action" = uninstall ]; then
-  if "${OS}_configured"; then
+# Never run, replace or remove something else that happens to have this name.
+if [ -e "$BIN" ] || [ -L "$BIN" ]; then
+  is_ours program "$BIN" ||
+    die "$BIN was not installed by this script, or was changed since. Move it away first"
+fi
+foreign_autostart() { { [ -e "$AUTOSTART" ] || [ -L "$AUTOSTART" ]; } && ! is_ours autostart "$AUTOSTART"; }
+remove_autostart() {
+  if is_ours autostart "$AUTOSTART"; then
     "${OS}_stop"
     "${OS}_remove"
+  elif foreign_autostart; then
+    echo "Left $AUTOSTART alone: this script did not make it, or it was changed since."
   fi
-  rm -f "$BIN"
-  echo "Removed ohand. Pairing files and downloads were not touched."
+  record autostart
+}
+
+if [ "$action" = uninstall ]; then
+  remove_autostart
+  if [ -e "$BIN" ]; then
+    rm -f "$BIN"
+    echo "Removed ohand. Pairing files and downloads were not touched."
+  else
+    echo "There is no ohand in $BIN_DIR."
+  fi
+  record program
   exit
 fi
 
-[ "$autostart" != on ] || "${OS}_check"
+if [ "$autostart" = on ]; then
+  ! foreign_autostart ||
+    die "$AUTOSTART was not made by this script, or was changed since. Move it away first"
+  "${OS}_check"
+fi
 if [ -z "$from" ]; then
   repo=$(cd "$(dirname "$0")/.." && pwd)
   command -v cargo >/dev/null ||
@@ -192,13 +246,17 @@ if [ "$autostart" = on ]; then
     die "ohand serve does not accept these arguments"
 fi
 mv -f "$new" "$BIN"
+record program "$BIN"
 echo "Installed $("$BIN" --version) as $BIN"
 
 case "$autostart" in
-  on) "${OS}_write" ${serve_args[@]+"${serve_args[@]}"} ;;
-  off) if "${OS}_configured"; then "${OS}_stop"; "${OS}_remove"; fi ;;
+  on)
+    "${OS}_write" ${serve_args[@]+"${serve_args[@]}"}
+    record autostart "$AUTOSTART"
+    ;;
+  off) remove_autostart ;;
 esac
-if "${OS}_configured"; then
+if is_ours autostart "$AUTOSTART"; then
   "${OS}_stop"
   "${OS}_start"
   echo "ohand serve starts at login and is starting now."

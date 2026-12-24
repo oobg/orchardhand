@@ -1,7 +1,8 @@
 //! `ohand serve`: a long-running MCP server (Streamable HTTP) for one iPhone.
 //!
 //! A request passes these checks, in this order:
-//! 1. [`tailnet`]: it arrived on a Tailscale address, from a Tailscale address.
+//! 1. [`tailnet`]: it arrived on a Tailscale address, from a Tailscale address,
+//!    and [`connections`] has room for it.
 //! 2. [`check_site`]: the `Host` and `Origin` headers, against DNS rebinding.
 //! 3. [`check_token`]: which connection sent it, and whether the user gave that
 //!    connection the permission the tool needs.
@@ -10,6 +11,7 @@
 
 pub mod access;
 mod clients;
+mod connections;
 pub mod desk;
 pub mod journal;
 mod login;
@@ -44,6 +46,7 @@ use tokio_util::sync::CancellationToken;
 
 use self::{
     access::Caller,
+    connections::{Standing, read_body},
     desk::{Desk, Patience},
     login::Site,
     state::{Rights, Store},
@@ -102,14 +105,9 @@ pub async fn run<R: Reach + Send + 'static>(options: Options, phone: R) -> Resul
     let stop = CancellationToken::new();
     let _stop_on_return = stop.clone().drop_guard();
     let app = app(sites, desk.clone(), store);
-    let mut server = std::pin::pin!(async {
-        match tls {
-            Some(tls) => serve(tls::Https::new(listener, tls), app, stop.clone()).await,
-            None => serve(listener, app, stop.clone()).await,
-        }
-    });
+    let mut server = std::pin::pin!(connections::serve(listener, tls, app, stop.clone()));
     let result = tokio::select! {
-        result = &mut server => return result,
+        () = &mut server => return Ok(()),
         () = stop_signal() => Ok(()),
         () = desk.stopped() => Err(Error::Invalid("stopped: the iPhone thread failed".into())),
         () = address_lost(ip) => Err(Error::Invalid(
@@ -174,17 +172,6 @@ fn app(sites: Vec<Site>, desk: Desk, store: Store) -> Router {
         .layer(from_fn_with_state(Arc::<[Site]>::from(sites), check_site))
 }
 
-/// Runs until `stop` is cancelled and the open requests are finished.
-async fn serve<L>(listener: L, app: Router, stop: CancellationToken) -> Result<()>
-where
-    L: axum::serve::Listener<Addr = SocketAddr>,
-{
-    axum::serve(listener, app)
-        .with_graceful_shutdown(stop.cancelled_owned())
-        .await
-        .map_err(|e| Error::Invalid(format!("stopped: {e}")))
-}
-
 /// Only one header of this name, and only text.
 fn only(headers: &HeaderMap, name: header::HeaderName) -> Option<&str> {
     let mut values = headers.get_all(name).iter();
@@ -246,9 +233,14 @@ async fn check_token(State(store): State<Store>, request: Request, next: Next) -
         connection: id.to_owned(),
         app: connection.name.clone(),
     };
-    let Ok(body) = axum::body::to_bytes(body, MAX_BODY).await else {
-        return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+    let body = match read_body(body, MAX_BODY).await {
+        Ok(body) => body,
+        Err(status) => return status.into_response(),
     };
+    let standing = parts.extensions.get::<Standing>();
+    if standing.is_some_and(|standing| !standing.accept()) {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
     // Tells the agent how to ask for more. The desk decides again on its own.
     if let Some((action, needed)) = tools::called(&body)
         && !needed.within(connection.rights)

@@ -4,6 +4,11 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde_json::{Value, json};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpStream,
+    time::timeout,
+};
 use url::Url;
 
 use super::{
@@ -32,7 +37,7 @@ struct Server {
     id: String,
     tokens: Tokens,
     stop: CancellationToken,
-    done: tokio::task::JoinHandle<Result<()>>,
+    done: tokio::task::JoinHandle<()>,
 }
 
 async fn start(phone: Fake) -> Server {
@@ -49,7 +54,8 @@ async fn start_with(phone: Fake, allow: fn(IpAddr, IpAddr) -> bool) -> Server {
     let desk = Desk::open(phone.clone(), Arc::new(store.clone()), QUICK).unwrap();
     let app = app(sites, desk, store.clone());
     let stop = CancellationToken::new();
-    let done = tokio::spawn(serve(TailnetOnly { listener, allow }, app, stop.clone()));
+    let listener = TailnetOnly { listener, allow };
+    let done = tokio::spawn(connections::serve(listener, None, app, stop.clone()));
     Server {
         site,
         address,
@@ -328,8 +334,8 @@ async fn does_not_answer_on_other_addresses_of_this_computer() {
     // A laptop can be offline. The CI machines never are.
     assert!(!others.is_empty() || std::env::var_os("CI").is_none());
     for ip in others {
-        let connection = tokio::net::TcpStream::connect((ip, server.address.port()));
-        let connection = tokio::time::timeout(Duration::from_secs(3), connection).await;
+        let connection = TcpStream::connect((ip, server.address.port()));
+        let connection = timeout(Duration::from_secs(3), connection).await;
         assert!(!matches!(connection, Ok(Ok(_))), "a LAN address answered");
     }
 }
@@ -439,6 +445,87 @@ async fn an_agent_that_leaves_stops_waiting_work_but_not_started_work() {
     assert_eq!(phone.actions(), ["tap 0 0", "lock"]);
 }
 
+impl Server {
+    /// A tool call as it goes over the wire.
+    fn raw(&self, tool: &str, arguments: Value) -> Vec<u8> {
+        let request = self.call(tool, arguments).build().unwrap();
+        let mut raw = format!("POST {PATH} HTTP/1.1\r\nHost: {}\r\n", self.address).into_bytes();
+        for (name, value) in request.headers() {
+            raw.extend([name.as_str().as_bytes(), b": ", value.as_bytes(), b"\r\n"].concat());
+        }
+        let body = request.body().unwrap().as_bytes().unwrap();
+        raw.extend(format!("Content-Length: {}\r\n\r\n", body.len()).bytes());
+        raw.extend(body);
+        raw
+    }
+
+    /// Dropping the connection hangs up.
+    async fn send(&self, raw: &[u8]) -> TcpStream {
+        let mut stream = TcpStream::connect(self.address).await.unwrap();
+        stream.write_all(raw).await.unwrap();
+        stream
+    }
+}
+
+#[tokio::test]
+async fn a_waiting_request_ends_with_its_http_connection() {
+    let server = start(Fake::with(Trouble::Slow)).await;
+    // Making them is slow, compared to the pretend iPhone.
+    let tap = server.raw("iphone_tap", json!({ "x": 0, "y": 0 }));
+    let open = server.raw("iphone_open_app", json!({ "bundle_id": "com.example.app" }));
+    let started = server.send(&tap).await;
+    in_use(&server.phone).await;
+    let waiting = server.send(&open).await;
+    sleep(SLOW / 3).await;
+    drop((started, waiting));
+    sleep(SLOW).await;
+    // Handled after both, so nothing is still on its way.
+    server.outcome("iphone_lock", json!({})).await;
+    assert_eq!(server.phone.actions(), ["tap 0 0", "lock"]);
+}
+
+#[tokio::test]
+async fn silent_connections_do_not_keep_others_out() {
+    let server = start(Fake::default()).await;
+    let mut silent = Vec::new();
+    for n in 0..100 {
+        let mut stream = TcpStream::connect(server.address).await.unwrap();
+        if n % 2 == 0 {
+            // It may have been closed to make room.
+            let _ = stream.write_all(b"POST /mcp HTTP/1.1\r\nHost: x").await;
+        }
+        silent.push(stream);
+    }
+    let begin = std::time::Instant::now();
+    assert_eq!(server.outcome("iphone_lock", json!({})).await.0, "sent");
+    assert!(begin.elapsed() < Duration::from_secs(3));
+    server.stop.cancel();
+    drop(silent);
+    server.done.await.unwrap();
+}
+
+#[tokio::test]
+async fn an_unfinished_request_times_out() {
+    let server = start(Fake::default()).await;
+    let tap = server.raw("iphone_tap", json!({ "x": 0, "y": 0 }));
+    let ends = async |part: &[u8]| {
+        let mut answer = String::new();
+        let mut stream = server.send(part).await;
+        let read = stream.read_to_string(&mut answer);
+        let _ = timeout(Duration::from_secs(10), read).await.unwrap();
+        answer
+    };
+    let (silent, headers, body) = tokio::join!(
+        ends(b""),
+        ends(&tap[..30]),
+        ends(&tap[..tap.len() - 1]) // all but the end of the body
+    );
+    assert!(silent.is_empty(), "{silent}");
+    assert!(headers.is_empty(), "{headers}");
+    assert!(body.starts_with("HTTP/1.1 408"), "{body}");
+    assert_eq!(server.phone.connections(), 0);
+}
+
 #[tokio::test]
 async fn refuses_more_work_than_it_can_queue() {
     let phone = Fake::with(Trouble::Silence);
@@ -464,12 +551,8 @@ async fn finishes_open_requests_before_it_stops() {
     server.stop.cancel();
     let body = lock.await.unwrap().unwrap().text().await.unwrap();
     assert!(body.contains(r#""outcome":"sent""#), "{body}");
-    server.done.await.unwrap().unwrap();
-    assert!(
-        tokio::net::TcpStream::connect(server.address)
-            .await
-            .is_err()
-    );
+    server.done.await.unwrap();
+    assert!(TcpStream::connect(server.address).await.is_err());
 }
 
 #[tokio::test]
@@ -1192,11 +1275,20 @@ async fn serves_https_with_a_certificate() {
     let desk = Desk::open(Fake::default(), Arc::new(store.clone()), QUICK).unwrap();
     let allow = tailnet::allow;
     let stop = CancellationToken::new();
-    let https = tls::Https::new(TailnetOnly { listener, allow }, config);
-    let done = tokio::spawn(serve(https, app(sites, desk, store), stop.clone()));
+    let listener = TailnetOnly { listener, allow };
+    let app = app(sites, desk, store);
+    let done = tokio::spawn(connections::serve(
+        listener,
+        Some(config),
+        app,
+        stop.clone(),
+    ));
 
-    // Someone who never finishes the handshake holds up nobody.
-    let _silent = tokio::net::TcpStream::connect(address).await.unwrap();
+    // Those who never finish the handshake hold up nobody.
+    let mut silent = Vec::new();
+    for _ in 0..100 {
+        silent.push(TcpStream::connect(address).await.unwrap());
+    }
     let client = reqwest::Client::builder()
         .no_proxy()
         .resolve(NAME, address)
@@ -1212,5 +1304,5 @@ async fn serves_https_with_a_certificate() {
     let plain = http().get(format!("http://{address}/")).send().await;
     assert!(plain.is_err());
     stop.cancel();
-    done.await.unwrap().unwrap();
+    done.await.unwrap();
 }

@@ -4,10 +4,14 @@
 use std::process::Command;
 
 fn refuses(args: &[&str]) -> String {
+    refuses_exactly(&[&["--fake"], args].concat())
+}
+
+fn refuses_exactly(args: &[&str]) -> String {
     let state = std::env::temp_dir().join(format!("ohand-serve-{}", uuid::Uuid::new_v4()));
     let output = Command::new(env!("CARGO_BIN_EXE_ohand"))
         .env("OHAND_STATE_DIR", state)
-        .args(["serve", "--fake"])
+        .arg("serve")
         .args(args)
         .output()
         .unwrap();
@@ -35,4 +39,14 @@ fn says_why_it_does_not_start_without_tailscale() {
     }
     let reason = refuses(&[]);
     assert!(reason.contains("Tailscale is not connected"), "{reason}");
+}
+
+#[test]
+fn a_real_iphone_is_not_served_over_http_without_asking() {
+    let cable: &[&str] = &[];
+    let network = &["--host", "127.0.0.1", "--pairing-file", "missing.plist"];
+    for args in [cable, network] {
+        let reason = refuses_exactly(args);
+        assert!(reason.contains("--insecure-http"), "{reason}");
+    }
 }

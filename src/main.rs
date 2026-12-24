@@ -104,8 +104,16 @@ enum Command {
         tls_cert: Option<PathBuf>,
         #[arg(long, value_name = "FILE", requires = "tls_cert")]
         tls_key: Option<PathBuf>,
+        /// Serve a real iPhone over plain HTTP. Agents cannot tell then whether
+        /// they talk to this server or to another program on its address
+        #[arg(long)]
+        insecure_http: bool,
     },
 }
+
+const NEEDS_HTTPS: &str = "not started: over plain HTTP, agents cannot tell whether they talk to \
+this server or to another program on its address, and this version has no HTTPS. Try it with \
+--fake, or accept this risk for a real iPhone with --insecure-http";
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
@@ -149,7 +157,11 @@ async fn run(Cli { target, command }: Cli) -> Result<()> {
             fake,
             tls_cert,
             tls_key,
+            insecure_http,
         } => {
+            if !fake && !insecure_http {
+                return Err(Error::Invalid(NEEDS_HTTPS.into()));
+            }
             let options = serve::Options {
                 port,
                 address,

@@ -17,6 +17,8 @@ function Assert-Refused([scriptblock] $Block, [string] $What) {
 function Get-Task { Get-ScheduledTask -TaskName orchardhand -ErrorAction SilentlyContinue }
 
 Assert (-not (Get-Task)) 'an autostart is already installed for this user'
+$record = Join-Path $env:LOCALAPPDATA 'Programs\orchardhand.install.json'
+Assert (-not (Test-Path $record)) 'ohand is already installed for this user'
 New-Item -ItemType Directory $tmp | Out-Null
 try {
     & $install -Uninstall -InstallDir $dir      # nothing to remove yet
@@ -32,6 +34,13 @@ try {
     Assert (-not (Get-Task)) 'registered an autostart that cannot work'
     Assert ((Get-FileHash $Ohand).Hash -eq (Get-FileHash $bin).Hash) 'lost the old version'
     Assert (@(Get-ChildItem -Force $dir).Count -eq 1) 'left something behind'
+
+    $other = Join-Path $tmp 'other'
+    Assert-Refused { & $install -Uninstall -InstallDir $other } 'removing it from another folder'
+    Assert-Refused { & $install -From $Ohand -InstallDir $other } 'a second copy'
+    foreach ($relative in 'bin', '.\bin', '\bin', 'C:bin') {
+        Assert-Refused { & $install -From $Ohand -InstallDir $relative } "the folder $relative"
+    }
 
     # Replacing a program while it runs. Without Tailscale "serve" ends at once,
     # so hold the file open the way a running program does.
@@ -55,13 +64,28 @@ try {
     & $install -Uninstall -InstallDir $dir      # again
     Assert (-not (Get-Task)) 'still registered after uninstall'
     Assert (-not (Test-Path $dir)) 'uninstall left files'
+    Assert (-not (Test-Path $record)) 'uninstall left its record'
+
+    # Another task with the same name.
+    $action = New-ScheduledTaskAction -Execute 'notepad.exe'
+    Register-ScheduledTask -TaskName orchardhand -Action $action | Out-Null
+    Assert-Refused { & $install -From $Ohand -InstallDir $dir -Autostart -ServeArgs '--fake' } 'a task it does not own'
+    Assert (-not (Test-Path $dir)) 'installed only a part'
+    & $install -From $Ohand -InstallDir $dir
+    & $install -From $Ohand -NoAutostart        # it knows where
+    & $install -Uninstall
+    Assert (-not (Test-Path $dir)) 'did not find what it installed'
+    Assert ((Get-Task).Actions[0].Execute -eq 'notepad.exe') 'touched a task it does not own'
+    Unregister-ScheduledTask -TaskName orchardhand -Confirm:$false
 
     New-Item -ItemType Directory $dir | Out-Null
     Set-Content $bin 'someone else'
-    Assert-Refused { & $install -Uninstall -InstallDir $dir } 'a file it does not own'
+    Assert-Refused { & $install -Uninstall -InstallDir $dir } 'removing a file it does not own'
+    Assert-Refused { & $install -From $Ohand -InstallDir $dir } 'replacing a file it does not own'
     Assert (Test-Path $bin) 'removed a file it does not own'
     Write-Output "ok: PowerShell $($PSVersionTable.PSVersion)"
 } finally {
+    if (Test-Path $record) { Remove-Item $record }
     if (Get-Task) { Unregister-ScheduledTask -TaskName orchardhand -Confirm:$false }
     Remove-Item -Recurse -Force $tmp
 }
