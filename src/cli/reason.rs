@@ -67,7 +67,7 @@ codes! {
         "Ask the owner to turn on Developer Mode.";
     AppSwitcher "app_switcher"
         "The app switcher may be open. It can show protected apps, so there is no picture and no input."
-        "Open an app with `ohand open`. `ohand home` is only enough when an app was in front before.";
+        "Open an app with `ohand open`, and another one if that is not enough. `ohand home` only counts when an app was in front before.";
     Protected "protected"
         "The owner protects this app: no pictures and no input."
         "Do not look for a way around it. Leave with `ohand home` and tell the owner.";

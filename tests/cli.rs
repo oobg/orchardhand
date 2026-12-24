@@ -317,6 +317,122 @@ async fn a_home_button_that_may_not_have_worked_leaves_the_app_switcher_open() {
     }
 }
 
+/// Seen on an iPhone: the app from before was opened again and at once counted as in
+/// front, but a picture still showed the app switcher.
+#[tokio::test(start_paused = true)]
+async fn the_app_switcher_needs_time_to_go_away() {
+    let recents = || Request::Go {
+        to: Go::Recents,
+        show: false,
+    };
+    let open = |show| Request::Open {
+        app: APP.into(),
+        show,
+    };
+    let opens = || Move::Open { app: APP.into() };
+    let steps = |steps, show| Request::Batch {
+        steps,
+        capture: None,
+        show,
+    };
+    let home = |show| Request::Go { to: Go::Home, show };
+    let at_once = |show| steps(vec![Move::Go { to: Go::Recents }, opens()], show);
+    for late in [0, 300, 1500, 2500].map(Duration::from_millis) {
+        for show in [true, false] {
+            for request in [
+                open(show),
+                steps(vec![opens()], show),
+                steps(vec![opens(), Move::Wait { seconds: 0.1 }], show),
+                home(show),
+                at_once(show),
+            ] {
+                let (phone, folder) = (Fake::new(), Folder::new());
+                let mut session = start(&phone, &folder);
+                ask(&mut session, recents()).await;
+                {
+                    let mut phone = phone.at();
+                    phone.front = Front::App(APP.into());
+                    (phone.covers_after, phone.covered) = (Some(late), None);
+                }
+                let asked = tokio::time::Instant::now();
+                let mut answer = ask(&mut session, request).await;
+                assert_eq!(answer.outcome, Ending::Sent, "{:?}", answer.reason);
+                if !show {
+                    answer = ask(&mut session, Request::Screen).await;
+                }
+                assert!(answer.png.is_some(), "{late:?} {:?}", answer.reason);
+                let covered = phone.at().covered;
+                let captured = phone.at().captured;
+                assert!(captured > covered && covered.is_some(), "{late:?}");
+                assert!(captured.unwrap() - asked >= Duration::from_secs(2));
+            }
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_process_that_ends_too_early_leaves_the_app_switcher_open() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let recents = Request::Go {
+        to: Go::Recents,
+        show: false,
+    };
+    ask(&mut start(&phone, &folder), recents).await;
+    phone.at().front = Front::App(APP.into());
+    phone.at().covers_after = Some(Duration::from_millis(300));
+    let mut first = start(&phone, &folder);
+    let opening = tokio::time::timeout(Duration::from_millis(1500), ask(&mut first, open(APP)));
+    assert!(opening.await.is_err());
+    drop(first);
+    assert_eq!(phone.at().launched.len(), 1);
+    let screen = ask(&mut start(&phone, &folder), Request::Screen).await;
+    assert_eq!(screen.reason.unwrap().code, "app_switcher");
+    assert_eq!(phone.at().captures, 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn without_a_sign_that_the_app_switcher_is_gone_it_counts_as_open() {
+    let open = |app: &str| Request::Open {
+        app: app.into(),
+        show: true,
+    };
+    for moves in [false, true] {
+        let (phone, folder) = (Fake::new(), Folder::new());
+        let mut session = start(&phone, &folder);
+        ask(&mut session, Request::Screen).await;
+        let recents = Request::Go {
+            to: Go::Recents,
+            show: false,
+        };
+        ask(&mut session, recents).await;
+        phone.at().front = Front::App(APP.into());
+        let captures = phone.at().captures;
+        // A touch could still hit a card.
+        let steps = vec![Move::Open { app: APP.into() }, tap_step()];
+        assert_refused(&ask(&mut session, batch(steps)).await, "app_switcher");
+        assert!(phone.at().launched.is_empty());
+        match moves {
+            true => phone.at().moves(),
+            false => phone.at().covers_after = None,
+        }
+        let answer = ask(&mut session, open(APP)).await;
+        assert_eq!((answer.outcome, answer.png), (Ending::Sent, None));
+        for session in [&mut session, &mut start(&phone, &folder)] {
+            let screen = ask(session, Request::Screen).await;
+            assert_eq!(screen.reason.unwrap().code, "app_switcher");
+            assert_refused(&ask(session, tap()).await, "no_capture");
+        }
+        assert_eq!(phone.at().captures, captures);
+        let lock = ask(&mut session, key(Key::Lock)).await;
+        assert_eq!(lock.outcome, Ending::Sent);
+        phone.at().front = Front::App(APP.into());
+        phone.at().stops_moving();
+        phone.at().covers_after = Some(Duration::ZERO);
+        let other = ask(&mut session, open("com.example.other")).await;
+        assert!(other.png.is_some(), "{:?}", other.reason);
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn the_name_of_an_app_cannot_write_lines_of_its_own() {
     let (phone, folder) = (Fake::new(), Folder::new());

@@ -18,6 +18,7 @@ pub mod rules;
 pub mod saved;
 mod script;
 pub mod session;
+pub(crate) mod switcher;
 pub mod wire;
 
 use std::{
@@ -190,7 +191,7 @@ pub enum Command {
         #[command(flatten)]
         out: Out,
     },
-    /// Saved presses in one app, for `ohand do`
+    /// Presses in one app, for `ohand do`
     Preset {
         #[command(subcommand)]
         action: PresetAction,
@@ -249,26 +250,10 @@ pub enum AliasAction {
 
 #[derive(Subcommand)]
 pub enum PresetAction {
-    /// Save a preset file, or steps for `ohand run` that begin with `open` and
-    /// then only have single taps and waits. Prints what it will do
-    Save {
-        /// The new name
-        name: String,
-        /// The preset or the steps. Use - for standard input
-        file: PathBuf,
-    },
-    /// List your presets and the built-in ones
+    /// List them
     List,
     /// Show what it does
     Show {
-        /// From `ohand preset list`
-        name: String,
-        /// The whole preset, to change and save under a name of your own
-        #[arg(long)]
-        json: bool,
-    },
-    /// Remove one of your presets
-    Remove {
         /// From `ohand preset list`
         name: String,
     },
@@ -282,9 +267,9 @@ pub enum PresetAction {
         /// Move a cross, such as 7=0.15,0.56
         #[arg(long = "at", value_name = "PLACE=X,Y", value_parser = place, allow_hyphen_values = true)]
         moved: Vec<(String, (f64, f64))>,
-        /// You have looked at the picture, and every cross is where it should be
-        #[arg(long, conflicts_with_all = ["image", "moved"])]
-        accept: bool,
+        /// You have looked at the picture with this number, and every cross is where it should be
+        #[arg(long, value_name = "NUMBER", conflicts_with_all = ["image", "moved"])]
+        accept: Option<String>,
     },
     /// Compare the screen that is in front now. Presses and opens nothing
     Check {
@@ -347,9 +332,6 @@ impl Command {
             Self::Shell | Self::Keep => true,
             Self::Type { text, .. } => text == "-",
             Self::Run { file, .. } => file == Path::new("-"),
-            Self::Preset {
-                action: PresetAction::Save { file, .. },
-            } => file == Path::new("-"),
             _ => false,
         }
     }
@@ -493,7 +475,7 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
         }
         command => {
             let mut asked = request(command)?;
-            use_aliases(&Aliases::load(&dir)?, &mut asked.0);
+            use_aliases(&dir, &mut asked.0)?;
             asked
         }
     };
@@ -537,22 +519,31 @@ pub fn aliased(words: &[String], root: &clap::Command) -> Result<Command> {
     script::command_with(line, rest)
 }
 
-fn use_aliases(aliases: &Aliases, request: &mut Request) {
-    match request {
-        Request::Open { app, .. } => *app = aliases.app(app),
+/// Nothing else reads the file, so a damaged one stops no other command. Bundle
+/// IDs have a dot, and names never do.
+fn use_aliases(dir: &Path, request: &mut Request) -> Result<()> {
+    let mut apps: Vec<&mut String> = match request {
+        Request::Open { app, .. } => vec![app],
         Request::Batch { steps, .. } => {
-            for step in steps {
-                if let answer::Move::Open { app } = step {
-                    *app = aliases.app(app);
-                }
-            }
+            let each = steps.iter_mut().filter_map(|step| match step {
+                answer::Move::Open { app } => Some(app),
+                _ => None,
+            });
+            each.collect()
         }
-        _ => {}
+        _ => return Ok(()),
+    };
+    apps.retain(|app| !app.contains('.'));
+    if !apps.is_empty() {
+        let aliases = Aliases::load(dir)?;
+        for app in apps {
+            *app = aliases.app(app);
+        }
     }
+    Ok(())
 }
 
 fn change_aliases(dir: &Path, action: AliasAction) -> Result<ExitCode> {
-    let mut aliases = Aliases::load(dir)?;
     match action {
         AliasAction::Add {
             name,
@@ -564,12 +555,11 @@ fn change_aliases(dir: &Path, action: AliasAction) -> Result<ExitCode> {
             } else {
                 Alias::App(target)
             };
-            aliases.add(&name, alias)?;
-            aliases.save(dir)?;
+            Aliases::change(dir, |aliases| aliases.add(&name, alias))?;
             println!("Saved.");
         }
         AliasAction::List => {
-            for (name, alias, built_in) in aliases.list() {
+            for (name, alias, built_in) in Aliases::load(dir)?.list() {
                 let what = match alias {
                     Alias::App(app) => format!("app  {app}"),
                     Alias::Command(line) => format!("command  {line}"),
@@ -579,10 +569,10 @@ fn change_aliases(dir: &Path, action: AliasAction) -> Result<ExitCode> {
             }
         }
         AliasAction::Remove { name } => {
-            if !aliases.remove(&name) {
-                return Err(Error::Invalid("you have no alias with that name".into()));
-            }
-            aliases.save(dir)?;
+            Aliases::change(dir, |aliases| match aliases.remove(&name) {
+                true => Ok(()),
+                false => Err(Error::Invalid("you have no alias with that name".into())),
+            })?;
             println!("Removed.");
         }
     }
@@ -595,40 +585,19 @@ async fn use_preset(
     find: impl FnOnce() -> Result<Option<Address>>,
 ) -> Result<ExitCode> {
     match action {
-        PresetAction::Save { name, file } => {
-            let mut preset = Preset::read(&read_file(&file)?)?;
-            preset.app = Aliases::load(dir)?.app(&preset.app);
-            preset::save(dir, &name, &preset)?;
-            println!("{}", preset.describe());
-            println!("Saved. Next: ohand preset measure {name} --image marked.png");
-        }
         PresetAction::List => {
-            for (name, about, built_in) in preset::list(dir)? {
-                let note = if built_in { "  (built in)" } else { "" };
-                println!("{name}  {about}{note}");
+            for (name, about) in preset::list()? {
+                println!("{name}  {about}");
             }
         }
-        PresetAction::Show { name, json } => {
-            let preset = preset::load(dir, &name)?;
-            if json {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&preset)
-                        .map_err(|e| Error::Invalid(e.to_string()))?
-                );
-            } else {
-                println!("{}", preset.describe());
-            }
-        }
-        PresetAction::Remove { name } => {
-            preset::remove(dir, &name)?;
-            println!("Removed.");
-        }
+        PresetAction::Show { name } => println!("{}", preset::load(&name)?.describe()),
         PresetAction::Measure {
-            name, accept: true, ..
+            name,
+            accept: Some(number),
+            ..
         } => {
-            let preset = preset::load(dir, &name)?;
-            Measured::accept(dir, &name, &preset, &saved_or(find()?)?)?;
+            let preset = preset::load(&name)?;
+            Measured::accept(dir, &name, &preset, &saved_or(find()?)?, &number)?;
             println!("`ohand do {name}` can be used now.");
         }
         PresetAction::Measure {
@@ -636,7 +605,7 @@ async fn use_preset(
         } => {
             let began = Instant::now();
             refuse_terminal(image.as_deref())?;
-            let preset = preset::load(dir, &name)?;
+            let preset = preset::load(&name)?;
             let address = saved_or(find()?)?;
             let screen = opened(dir, &address, &preset).await?;
             let Some(png) = &screen.png else {
@@ -649,13 +618,14 @@ async fn use_preset(
             }
             measured.save(dir, &name)?;
             println!(
-                "Look at the picture. If every cross is on its button, run: ohand preset measure \
-                 {name} --accept"
+                "Look at the picture. Its number is {number}. If every cross is on its button, run: \
+                 ohand preset measure {name} --accept {number}",
+                number = measured.number()
             );
         }
         PresetAction::Check { name } => {
             let began = Instant::now();
-            let preset = preset::load(dir, &name)?;
+            let preset = preset::load(&name)?;
             let address = saved_or(find()?)?;
             let measured = Measured::load(dir, &name, &preset, &address)?;
             let mut screen = ask(dir, &address, &Request::Screen).await?;
@@ -713,7 +683,7 @@ async fn run_preset(
     values: &[String],
     show: bool,
 ) -> Result<Answer> {
-    let preset = preset::load(dir, name)?;
+    let preset = preset::load(name)?;
     let measured = Measured::load(dir, name, &preset, address)?;
     // Before anything is sent.
     let steps = preset.moves(values, &measured)?;

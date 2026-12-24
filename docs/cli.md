@@ -57,6 +57,9 @@ half a second, or in `--time SECONDS`.
 `home` goes to the Home Screen, `back` to the app that was in front before, and `recents` to the app switcher. The
 switcher can show protected apps, so there is no picture of it and no input until you `open` an app, also after
 `ohand stop`. `home` is enough only if an app was in front before, because nothing else shows that the button worked.
+The first picture then comes after 2 seconds or more, once the screen has changed and is still. If it never changes,
+open another app.
+
 `back` only knows apps that this connection has seen in front. `open` works from any app and reports success only once
 the new app is in front. If another app stays in front, `ohand` goes home and opens it once more. None of these needs a
 picture, and none unlocks the iPhone.
@@ -115,30 +118,33 @@ swipe up
 ## Short names
 
 `ohand alias add notes com.apple.mobilenotes` gives an app a name for `open`, also in `run`. Apple's calculator, clock,
-maps, Safari, settings and weather have one already, in English and Korean. Your own names come first.
+maps, Safari, settings and weather have one already, in English and Korean. Those names always stand for the same app.
+
+A name close to `take`, `give`, `stop` or `lock`, such as `Take` or `tkae`, is refused, so that a slip never runs
+something else. If `aliases.json` is damaged, only commands that need a name stop. The message says where the file is.
 
 `ohand alias add down "swipe up" --command` makes `ohand down`. It can only stand for a command of `ohand`, never for a
 shell command or another alias.
 
 ## Presets
 
-A preset is a few presses in one app, saved under a name, with blanks to fill. `calc` is built in:
+A preset is a few presses in one app under a name, with blanks to fill. There is one, `calc` for Apple's calculator:
 
 ```sh
 ohand preset measure calc --image marked.png   # once per iPhone: opens the app and presses nothing
-ohand preset measure calc --accept             # after you saw every cross on its button
+ohand preset measure calc --accept 4821        # after you saw every cross on its button; it prints the number
 ohand do calc "12+3" --image result.png
 ```
 
-- `do` opens the app, takes a picture and compares every place with how it looked when it was measured. If one differs,
+- `do` opens the app, takes a picture and compares every key with how it looked when it was measured. If one differs,
   nothing is pressed and the reason is `screen_differs`. `check` does the same for the app in front, and never presses.
-- Another iPhone or a changed preset has to be measured again. When a cross is off, move it with `--at 7=0.15,0.56`.
-- **The text size, the iOS version and the app version cannot be read yet.** Every result says so. The comparison usually
-  notices when they move or change a button, but not when a button looks the same and does something else.
-- `preset save <NAME> <FILE>` takes a preset file, or steps for `run` that begin with `open` and then only have single
-  taps and waits. All taps have to be on the first screen of the app. It prints what the preset will do.
-- `preset show <NAME> --json` prints a whole preset, to change and save under your own name.
-- Do not put a step that sends, pays, posts or deletes into a preset. It does not stop to ask yet.
+- Another iPhone has to be measured again. When a cross is off, move it with `--at 7=0.15,0.56`.
+- `--accept` takes the number that `measure` printed with the picture. If something measured again after you looked, the
+  old number is refused.
+- **The text size, the iOS version and the app version cannot be read yet.** Every result says so.
+- **You cannot make your own presets yet.** The comparison tells the large digits of the calculator apart, but not small
+  words: it took "Save" and "Delete", or "Pay $10" and "Pay $90", for the same button. Presets of your own need the
+  names of the buttons, which `ohand` cannot read yet ([#104](https://github.com/oobg/orchardhand/issues/104)).
 - The owner's rules count as for any input. Values are not saved or logged, but your shell may keep them in its history.
 
 ## The connection

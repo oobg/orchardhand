@@ -44,6 +44,8 @@ pub enum Trouble {
     Lift,
     /// A picture fails, with an error that quotes the screen.
     Look,
+    /// Nothing on the screen ever changes.
+    Frozen,
 }
 
 struct State {
@@ -56,8 +58,19 @@ struct State {
     ready: bool,
     finger: bool,
     keys: BTreeSet<u8>,
-    /// A screen on which nothing ever moves.
+    /// It only changes at once, when something is opened.
     screen: watch::Sender<Scene>,
+}
+
+impl State {
+    fn screen_changes(&self) {
+        if self.trouble != Trouble::Frozen {
+            self.screen.send_replace(Scene {
+                is_still: true,
+                changed: Some(tokio::time::Instant::now()),
+            });
+        }
+    }
 }
 
 /// Clones are the same iPhone.
@@ -219,6 +232,7 @@ impl Device for Fake {
         if state.front != Front::Hidden {
             state.front = Front::App(app.app.clone());
         }
+        state.screen_changes();
         Ok(())
     }
 
@@ -245,7 +259,9 @@ impl Device for Fake {
         }
         if down {
             self.act("home".into()).await?;
-            self.state().front = Front::Home;
+            let mut state = self.state();
+            state.front = Front::Home;
+            state.screen_changes();
         }
         Ok(())
     }
