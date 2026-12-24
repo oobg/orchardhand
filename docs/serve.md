@@ -63,11 +63,12 @@ not supported.
 | Tool | What it does |
 | --- | --- |
 | `iphone_status` | says whether the iPhone can be controlled |
+| `iphone_names` | lists [short names](#short-names-and-presets) for apps, and presets |
 | `iphone_screenshot` | takes a picture and gives it a number, the capture |
 | `iphone_read_screen` | lists the [texts and buttons](cli.md#read-the-screen) on the screen. It is no capture. `"ids": true` works like `--ids` |
 | `iphone_tap` | taps, double-taps or presses for one second, at a point or [by name](#tap-by-name) |
 | `iphone_scroll` | scrolls up or down by about a third of the screen |
-| `iphone_open_app` | opens an app by its bundle ID or exact name |
+| `iphone_open_app` | opens an app by its bundle ID, exact name or short name |
 | `iphone_enter_text` | types Korean, English, digits and symbols with a keyboard |
 | `iphone_batch` | does [several steps](#several-steps-at-once) in one request |
 | `iphone_wait_event` | [waits until something happens](reference/events.md#wait-and-hooks), at most 45 seconds, also while you have control |
@@ -78,6 +79,9 @@ and the same app must still be in front. Each capture is good for one input. Any
 capture. `iphone_tap`, `iphone_open_app` and `iphone_batch` with `"show": false` skip it, which is faster when the
 agent does not need to look.
 
+With protected apps, a picture only counts if nothing moved while it was taken, and is tried up to 3 times. So there is
+none of a screen that keeps moving, such as a film. The answer then says why.
+
 Pictures have half the width and height of the screen, so that they arrive sooner. Positions are parts of the screen and
 do not depend on that.
 
@@ -87,7 +91,7 @@ do not depend on that.
 exactly this name, by the [rules of `ohand tap --name`](cli.md#tap-by-name). `type` is optional. `screen` is not: it is
 the number of the screen that `iphone_read_screen` gave. If the screen says something else by the time of the tap,
 nothing is tapped, and the answer has the new screen with its number. If several have the name, nothing is tapped, the
-answer lists them, and `number` chooses one.
+answer lists them, and `number` chooses one. A change that the screen stream missed, and a change after the last reading, are not noticed.
 
 The agent needs both permissions, because the answer says what is on the screen. The activity log and the owner's page
 do not show the name. After an action that may have arrived, or after the owner had control, reading the whole screen
@@ -141,6 +145,20 @@ says what was tapped, typed or shown.
 
 A part that took no time is left out. When two things happen at once, only one of them counts. Most of the time usually
 goes into `front`: on a slow connection the iPhone needs a second for each answer.
+
+## Short names and presets
+
+The [short names](cli.md#short-names) from `ohand alias` also work for agents, wherever a tool asks for an app.
+`iphone_names` lists them, with the [presets](cli.md#presets). It does not ask the iPhone, and works from the next request
+on after you change a name.
+
+- Agents cannot run a preset yet. You run it with `ohand do` while the server is off.
+- It leaves out what you [protect](access.md#protected-apps), and names for commands, because those can hold text that
+  you type.
+- It also leaves out a name that stands for the name of an app instead of a bundle ID, because nobody can tell then
+  whether you protect that app. Such a name still works.
+
+This was only tried with a pretend iPhone.
 
 ## Several steps at once
 

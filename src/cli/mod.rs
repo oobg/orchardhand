@@ -9,13 +9,14 @@ pub mod calls;
 pub mod cause;
 pub mod devices;
 pub mod help;
+mod history;
 pub mod keeper;
 pub mod labs;
 mod names;
 pub mod net;
 pub mod own;
 pub(crate) mod picture;
-mod preset;
+pub(crate) mod preset;
 pub mod reason;
 pub mod rules;
 pub mod runs;
@@ -274,6 +275,17 @@ pub enum Command {
         #[command(subcommand)]
         action: Option<LabsAction>,
     },
+    /// Show which commands ran, how they ended and how long they took
+    History {
+        #[command(subcommand)]
+        action: Option<HistoryAction>,
+        /// How many, the latest last
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+        /// Print one JSON object per line
+        #[arg(long)]
+        json: bool,
+    },
     /// Close the connection that is kept open between commands
     Stop,
     #[command(name = keeper::COMMAND, hide = true)]
@@ -292,6 +304,16 @@ pub enum LabsAction {
         /// From `ohand labs`
         name: String,
     },
+}
+
+#[derive(Subcommand)]
+pub enum HistoryAction {
+    /// Delete it
+    Clear,
+    /// Delete it and note nothing any more
+    Off,
+    /// Note commands again
+    On,
 }
 
 #[derive(Subcommand)]
@@ -390,6 +412,7 @@ impl Command {
                 | Self::Use { .. }
                 | Self::Shell
                 | Self::Labs { .. }
+                | Self::History { .. }
                 | Self::Stop
                 | Self::Keep
                 | Self::Wait { .. }
@@ -408,6 +431,7 @@ impl Command {
                 | Self::Alias { .. }
                 | Self::Labs { .. }
                 | Self::Runs { .. }
+                | Self::History { .. }
         )
     }
 
@@ -546,6 +570,11 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
             println!("{name} is {}.", if on { "on" } else { "off" });
             return Ok(ExitCode::SUCCESS);
         }
+        Command::History {
+            action,
+            limit,
+            json,
+        } => return show_history(&dir, action, limit, json),
         Command::Keep => {
             keeper::run().await?;
             return Ok(ExitCode::SUCCESS);
@@ -609,8 +638,8 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
             refuse_terminal(image.as_deref())?;
             let address = saved_or(find(given)?)?;
             let began = Instant::now();
-            let answer = run_preset(&dir, &address, &name, &values, image.is_some()).await?;
-            return present(&answer, image.as_deref(), out, began);
+            let answer = run_preset(&dir, &address, &name, &values, image.is_some()).await;
+            return finish(&dir, "do", answer, image.as_deref(), out, began);
         }
         command => {
             let mut asked = request(command)?;
@@ -623,10 +652,60 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
     let address = saved_or(find(given)?)?;
     let began = Instant::now();
     let answer = match named {
-        Some((name, once_per)) => run_named(&dir, &address, &request, &name, once_per).await?,
-        None => ask(&dir, &address, &request).await?,
+        Some((name, once_per)) => run_named(&dir, &address, &request, &name, once_per).await,
+        None => ask(&dir, &address, &request).await,
     };
-    present(&answer, image.as_deref(), out, began)
+    let kind = history::kind(&request);
+    finish(&dir, kind, answer, image.as_deref(), out, began)
+}
+
+/// Notes the command in the history while its answer is printed.
+fn finish(
+    dir: &Path,
+    kind: &str,
+    answer: Result<Answer>,
+    image: Option<&Path>,
+    out: Out,
+    began: Instant,
+) -> Result<ExitCode> {
+    let noting = history::note(dir, kind, answer.as_ref().ok(), began.elapsed());
+    let ended = answer.and_then(|answer| present(&answer, image, out, began));
+    noting.finish();
+    ended
+}
+
+fn show_history(
+    dir: &Path,
+    action: Option<HistoryAction>,
+    limit: usize,
+    as_json: bool,
+) -> Result<ExitCode> {
+    match action {
+        Some(HistoryAction::Clear) => {
+            history::clear(dir)?;
+            println!("The history was deleted.");
+        }
+        Some(HistoryAction::Off) => {
+            history::switch(dir, false)?;
+            println!("The history was deleted, and nothing is noted any more.");
+        }
+        Some(HistoryAction::On) => {
+            history::switch(dir, true)?;
+            println!("Commands are noted from now on.");
+        }
+        None => {
+            let entries = history::list(dir, limit)?;
+            for entry in &entries {
+                println!("{}", if as_json { json(entry)? } else { entry.line() });
+            }
+            if !history::is_on(dir) {
+                eprintln!("The history is off. `ohand history on` turns it on.");
+            } else if entries.is_empty() {
+                eprintln!("Nothing is noted yet.");
+            }
+        }
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 /// Only when no run with this name stands in the way.
@@ -728,8 +807,12 @@ fn change_aliases(dir: &Path, action: AliasAction) -> Result<ExitCode> {
             } else {
                 Alias::App(target)
             };
+            let is_app = matches!(alias, Alias::App(_));
             Aliases::change(dir, |aliases| aliases.add(&name, alias))?;
             println!("Saved.");
+            if is_app {
+                println!("{}", alias::SEEN);
+            }
         }
         AliasAction::List => {
             for (name, alias, built_in) in Aliases::load(dir)?.list() {
@@ -801,7 +884,9 @@ async fn use_preset(
             refuse_terminal(image.as_deref())?;
             let preset = preset::load(&name)?;
             let address = saved_or(find()?)?;
-            let screen = opened(dir, &address, &preset).await?;
+            let screen = opened(dir, &address, &preset).await;
+            history::note(dir, "preset", screen.as_ref().ok(), began.elapsed()).finish();
+            let screen = screen?;
             let Some(png) = &screen.png else {
                 return present(&screen, None, Out::default(), began);
             };
@@ -822,9 +907,11 @@ async fn use_preset(
             let preset = preset::load(&name)?;
             let address = saved_or(find()?)?;
             let measured = Measured::load(dir, &name, &preset, &address)?;
-            let mut screen = ask(dir, &address, &Request::Screen).await?;
-            compare(&preset, &measured, &mut screen, Ending::Failed);
-            return present(&screen, None, Out::default(), began);
+            let mut screen = ask(dir, &address, &Request::Screen).await;
+            if let Ok(screen) = &mut screen {
+                compare(&preset, &measured, screen, Ending::Failed);
+            }
+            return finish(dir, "preset", screen, None, Out::default(), began);
         }
     }
     Ok(ExitCode::SUCCESS)
@@ -1223,6 +1310,7 @@ fn request(command: Command) -> Result<Asked> {
         | Command::Wait { .. }
         | Command::Net { .. }
         | Command::Labs { .. }
+        | Command::History { .. }
         | Command::Alias { .. }
         | Command::Do { .. }
         | Command::Runs { .. }

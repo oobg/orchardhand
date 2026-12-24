@@ -1,8 +1,9 @@
 //! Features to try before they are finished. All are off until the owner turns
 //! one on with `ohand labs on`, and no tool for agents may offer that.
 //!
-//! **A lab never loosens a rule.** Protected apps, approvals, taking control and
-//! `unknown` do not ask here, and must not start to.
+//! **Nothing that skips a check can be a lab**: not the one for protected apps, for
+//! `ohand take`, for the app switcher, for approvals or for `unknown`. They do not ask
+//! here, and must not start to.
 
 use std::{collections::BTreeSet, fs, io, path::Path};
 
@@ -45,6 +46,9 @@ fn load(dir: &Path) -> Result<BTreeSet<String>> {
 
 /// Turning the last one off also removes the file.
 pub fn switch(dir: &Path, all: &[Lab], name: &str, on: bool) -> Result<()> {
+    let file = dir.join(FILE);
+    let _lock = saved::lock(dir, FILE)?;
+    saved::sweep(&file);
     let mut chosen = load(dir)?;
     let is_known = all.iter().any(|lab| lab.name == name);
     // One that is gone can still be turned off.
@@ -58,21 +62,15 @@ pub fn switch(dir: &Path, all: &[Lab], name: &str, on: bool) -> Result<()> {
     } else {
         chosen.remove(name);
     }
-    let file = dir.join(FILE);
-    let failed = |e: io::Error| Error::Invalid(format!("cannot save {FILE}: {e}"));
     if chosen.is_empty() {
         return match fs::remove_file(file) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(failed(e)),
+            Err(e) if e.kind() != io::ErrorKind::NotFound => {
+                Err(Error::Invalid(format!("cannot save {FILE}: {e}")))
+            }
             _ => Ok(()),
         };
     }
-    let save = || {
-        saved::secure(dir)?;
-        let new = dir.join("labs.new");
-        saved::write_private(&new, &serde_json::to_vec(&chosen)?)?;
-        fs::rename(new, file)
-    };
-    save().map_err(failed)
+    saved::replace(&file, &chosen)
 }
 
 /// For people.
@@ -126,6 +124,16 @@ mod tests {
         switch(&dir, &[], "one", false).unwrap();
         assert!(!dir.join(FILE).exists());
         assert!(switch(&dir, &[], "one", true).is_err());
+
+        // Two at once do not lose each other's choice.
+        let names = ["a", "b", "c", "d", "e", "f", "g", "h"];
+        let labs: Vec<Lab> = names.iter().map(|name| Lab { name, ..TWO[0] }).collect();
+        std::thread::scope(|scope| {
+            for name in names {
+                scope.spawn(|| switch(&dir, &labs, name, true).unwrap());
+            }
+        });
+        assert!(labs.iter().all(|lab| is_on(&dir, lab)));
 
         fs::write(dir.join(FILE), "damaged").unwrap();
         assert_eq!(is(), [false, false]);

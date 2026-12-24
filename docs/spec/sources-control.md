@@ -1,256 +1,256 @@
-# 조작 모듈의 출처
+# Control module: sources
 
-`src/control/`과 `src/image_restore.rs`는 아래 자료만 보고 썼습니다. 비슷한 도구의 소스, 문서, 이슈, PR은 열지 않았습니다.
+`src/control/` and `src/image_restore.rs` were written from the sources below only. The source, documentation, issues and pull requests of similar tools were not opened.
 
-## 본 자료
+## Sources read
 
-| 자료 | 가져온 것 |
+| Source | What was taken from it |
 |---|---|
-| `oobg/cleanroom-spec` 브랜치의 `docs/spec/device-control.md` | 기능과 받아들이는 기준 |
-| [실기기 관찰 기록](../observations.md) | 앞에 있는 앱 표시, 두벌식 키 순서, Control-공백, 빠진 공백, 연결이 멈췄다 이어지는 시간 |
-| 관찰 기록의 [재시동](../observations.md#restart) 절 | 이미지 서비스 연결은 한 번에 하나, 남은 서명, 잠금 거절, 71초 |
-| 커밋 84289b0의 `src/`, `tests/`, `runner/` | Tailscale 접속, 화면 스트림, 클립보드, `100.64.0.0/10`을 통신사도 쓴다는 점 |
-| [idevice](https://github.com/jkcoxson/idevice) 49e95846 | 터치 보고서, 가상 키보드 만들기와 떼기, 앱 목록과 열기, 캡처, 실행 중인 프로세스 요청, lockdown 값 읽기, 이미지 확인과 올리기, 이미지 서비스의 오류를 바꾸는 방법(`lib.rs`), 개발자 모드 메뉴 보이기(`amfi.rs`), 화면 스트림이 있어야 입력이 들어간다는 설명, `tools/src/hid.rs`의 영문 키 코드와 끌기 간격 |
-| jktcp 0.1.8 | 서비스 연결은 재전송 5번 뒤 끊기고 터널은 남는다는 점 |
+| `docs/spec/device-control.md` on the branch `oobg/cleanroom-spec` | Features and acceptance criteria |
+| [Observations on a real iPhone](../observations.md) | How the app in front is reported, the key order of the 2-set Korean keyboard, Control-space, the lost space, how long a connection stalls before it goes on |
+| The section on [restarts](../observations.md#restart) in the observations | Only one connection to the image service at a time, the signature that stays, the refusal while locked, 71 seconds |
+| `src/`, `tests/` and `runner/` of commit 84289b0 | Connecting over Tailscale, the screen stream, the clipboard, and that carriers use `100.64.0.0/10` too |
+| [idevice](https://github.com/jkcoxson/idevice) 49e95846 | Touch reports, making and removing a virtual keyboard, listing and opening apps, captures, asking for the running processes, reading lockdown values, checking and mounting the image, how errors of the image service are converted (`lib.rs`), showing the Developer Mode menu (`amfi.rs`), the note that input only works with a screen stream, the English key codes and the drag interval in `tools/src/hid.rs` |
+| jktcp 0.1.8 | A service connection breaks after 5 retransmissions, and the tunnel stays |
 
-두벌식 자판 배열과 유니코드 한글 음절 계산은 공개 표준(KS X 5002, Unicode 3.12절)의 일반 지식으로 썼습니다. 관찰 기록의 `dkssud` → `안녕`, `wifi` → `쟈랴`와 맞는지 시험으로 확인합니다.
+The layout of the 2-set Korean keyboard and the arithmetic of Unicode Hangul syllables come from general knowledge of public standards (KS X 5002, Unicode section 3.12). Tests check them against `dkssud` → `안녕` and `wifi` → `쟈랴` from the observations.
 
-idevice의 주석에는 다른 도구의 이름과 동작을 언급한 곳이 있습니다. 그 도구는 열지 않았습니다.
+Some comments in idevice mention the names and behavior of other tools. Those tools were not opened.
 
-## 실기기에서 확인한 것
+## Confirmed on a real iPhone
 
-2026-12-24, iPhone 한 대, 한국어와 영문 자판 두 개, Tailscale로 시험했습니다. 설정 검색창에 입력하고 캡처로 확인했습니다.
+Tested on 2026-12-24 with one iPhone, a Korean and an English keyboard, over Tailscale. Text went into the search field of Settings and was checked with captures.
 
-| 시험 | 결과 |
+| Test | Result |
 |---|---|
 | `runningProcesses` 응답 | `foregroundRunning`과 `bundleIdentifier`가 있음. 홈 화면에서도 `SpringBoard`, `AccessibilityUIServer`, `InputUI`가 앞에 있다고 나옴 |
 | `IndigoHidClient`로 보낸 키 | 화면이 한글 자판이어도 영문이 들어감. 키 간격을 늘리거나 지구본 키로 자판을 바꿔도 같음 |
-| `create_main_keyboard`로 만든 가상 키보드 | 고른 자판대로 들어감. 붙어 있는 동안 화면 자판이 사라져 입력칸 위치가 바뀜 |
-| Control-공백 뒤 약 1초 안에 누른 공백 | 여러 번 빠짐. 글자는 빠지지 않음. 2.5초 뒤에 누른 공백은 빠지지 않음 |
-| `까닭 앉아 ㅋㅋ Wi-Fi 1+2=3! 값`, `1 더하기 2는? ab 한글` | 한 번씩 넣었고 정확함 |
-| 입력 도중 프로그램 강제 종료 | 눌린 채 남은 키가 없고, 화면 자판은 나중에 저절로 돌아옴(한 번은 20초 안) |
-| 누르기, Wi-Fi | 계산기 4번과 설정 19번이 모두 들어감 |
-| 설정 목록 스크롤 | 위아래로 한 번씩 움직이고 항목이 눌리지 않음 |
-| 잠긴 폰 | 프로세스 목록으로는 홈 화면과 같음. lockdown의 `PasswordProtected`는 잠기면 `true`, 풀리면 `false`로 바뀜 |
-| 설정과 홈 화면 위에서 제어 센터를 한 번씩 열고 닫음 | 앞에 있는 앱, 실행 중인 프로세스의 이름과 개수, lockdown 값 가운데 따라 바뀐 것이 없음 |
-| `com.apple.coredevice.feature.getlockstate` | 폰이 기능 목록에는 올리지만 부르면 구현되지 않았다고 답함 |
-| 개발자 모드를 끄고 이미지는 올라와 있음 | 캡처, 앱 열기 요청, 누르기 한 번은 됨. 앞에 있는 앱은 서비스가 없어(`ServiceNotFound`) 읽지 못함. 누르기는 앞 앱 점검을 캡처 확인으로 바꾼 시험용 빌드로 함 |
-| 재시동 뒤 이미지 자동 복구, 잠금은 풀린 상태 | 한 번 해서 성공함. 이미지 찾기부터 올리기까지 23초(서명 받기 2.3초, 올리기 17.6초). 서비스가 뜬 것을 확인하기까지 전체 27.6초 |
-| 계산기에서 65ms씩 누르기 16번 | 모두 한 번씩 들어감 |
-| 저장된 서명이 없는 폰에 서명을 요청 | `NotFound`가 아니라 `InternalError`와 `Failed to find a cached manifest`로 답함 |
-| 개발자 모드를 끈 채 재시동한 뒤 이미지 올리기 | iOS가 `Developer mode is not enabled.`로 거절함. [관찰 기록](../observations.md#restart-with-developer-mode-off)에 순서가 있음 |
-| `com.apple.amfi.lockdown`에 개발자 모드 메뉴를 보이게 요청 | Tailscale로 한 번 보냈고 성공으로 답함. 개발자 모드는 꺼진 그대로였음. 메뉴가 나타났는지는 아직 확인하지 못함 |
+| A virtual keyboard made with `create_main_keyboard` | Types with the chosen keyboard. While it is attached, the keyboard on the screen is gone, so the text field moves |
+| A space pressed within about 1 second after Control-space | Lost several times. Letters are not lost. A space pressed 2.5 seconds later is not lost |
+| `까닭 앉아 ㅋㅋ Wi-Fi 1+2=3! 값`, `1 더하기 2는? ab 한글` | Entered once each, and exact |
+| Killing the program while it types | No key stays pressed, and the keyboard on the screen comes back by itself later (once within 20 seconds) |
+| Taps, Wi-Fi | All 4 in Calculator and all 19 in Settings arrived |
+| Scrolling the list in Settings | Moved once each way, and no item was pressed |
+| A locked iPhone | The process list looks the same as on the Home Screen. `PasswordProtected` in lockdown is `true` when locked and `false` when unlocked |
+| Opening and closing Control Center once over Settings and once over the Home Screen | Neither the app in front, nor the names and number of the running processes, nor any lockdown value changed with it |
+| `com.apple.coredevice.feature.getlockstate` | The iPhone lists this feature, but answers that it is not implemented |
+| Developer Mode off, with the image mounted | Captures, a request to open an app and one tap work. The app in front cannot be read, because the service is missing (`ServiceNotFound`). The tap used a test build that checks a capture instead of the app in front |
+| Restoring the image automatically after a restart, unlocked | Tried once, and it worked. 23 seconds from finding the image to mounting it (2.3 for the signature, 17.6 for the upload). 27.6 seconds in all until the services were seen running |
+| 16 taps of 65 ms each in Calculator | Each arrived exactly once |
+| Asking an iPhone without a saved signature for its signature | It answers `InternalError` with `Failed to find a cached manifest`, not `NotFound` |
+| Mounting the image after a restart with Developer Mode off | iOS refuses with `Developer mode is not enabled.` The [observations](../observations.md#restart-with-developer-mode-off) have the steps |
+| Asking `com.apple.amfi.lockdown` to show the Developer Mode menu | Sent once over Tailscale, and it answered with success. Developer Mode stayed off. Whether the menu appeared is not confirmed yet |
 
-같은 날 iPhone 13 Pro Max(iOS 27.2.1, 자판은 영문, 한국어, 이모지)의 메모 앱에서 글자 입력 속도를 쟀습니다. 측정용으로 고친 빌드를 썼습니다.
+On the same day, the typing speed was measured in Notes on an iPhone 13 Pro Max (iOS 27.2.1, with English, Korean and emoji keyboards). The build was changed for measuring.
 
-| 시험 | 결과 |
+| Test | Result |
 |---|---|
-| 키 하나에 8ms, 마지막 키 뒤 5초에 자판을 뗌 | 한글 네 줄 371자에서 틀린 글자 없음 |
-| 마지막 키 뒤 1.5초 안에 자판을 뗌 | 거의 매번 한두 곳에서 글자가 갈라짐("니다"가 "닏ㅏ"로). 누르는 시간과 쉬는 시간을 늘려도 같음 |
-| 폰이 글자를 쓰는 속도 | 누름 하나에 18~36ms로 추정. 보내는 것보다 느려서 밀린다 |
-| 누름마다 35ms에 0.5초를 더한 만큼 기다린 뒤 자판을 뗌 | 섞인 줄 12개에서 갈라진 글자 없음 |
-| 자판을 연결하고 50ms 뒤 첫 글자 | 입력 20번 이상에서 첫 글자가 빠지지 않음 |
-| 문장 첫머리에 친 영어 소문자 | "Https"나 "HTTPS"가 됨. 왼쪽 Shift를 먼저 한 번 누르면 소문자로 들어감. 문장 중간의 `. `이나 `! ` 뒤는 고치지 않음 |
-| 이모지 자판이 떠 있을 때 | 앞에 있는 것에 `StickerPickerService`가 더해지고, 한글 대신 영문이 들어감 |
-| 글자가 밀린 채 Caps Lock으로 자판을 바꿈 | 뒤의 글자가 다른 자판으로 들어감. Control-공백도 같을 수 있다고 보고, 밀린 글자가 끝난 뒤에 바꿈 |
+| 8 ms per key, keyboard removed 5 seconds after the last key | No wrong letter in four Korean lines with 371 characters |
+| Keyboard removed within 1.5 seconds after the last key | Almost every time, letters came apart in one or two places ("니다" became "닏ㅏ"). Longer presses and pauses did not help |
+| How fast the iPhone writes letters | An estimated 18 to 36 ms per press. That is slower than they are sent, so they pile up |
+| Waiting 35 ms per press plus 0.5 seconds before removing the keyboard | No letter came apart in 12 mixed lines |
+| The first letter 50 ms after attaching the keyboard | Not lost in 20 or more inputs |
+| Lowercase English letters at the start of a sentence | Become "Https" or "HTTPS". Pressing the left Shift once first keeps them lowercase. After `. ` or `! ` within a text this is not corrected |
+| While the emoji keyboard is open | `StickerPickerService` is added to what is in front, and English goes in instead of Korean |
+| Switching the keyboard with Caps Lock while letters are still piled up | The letters after it go in with the other keyboard. Control-space is assumed to do the same, so the keyboard is switched only after those letters are done |
 
-**제어 센터를 알려 주는 값은 찾지 못했습니다.** 그래서 화면 읽기가 덮은 화면이 없다고 말하거나, 부르는 쪽이 60초 안에 찍은 가장 새 캡처를 보고 밝힐 때만 입력을 보냅니다.
+**No value was found that tells about Control Center.** So input is only sent when the reading of the screen says that nothing covers it, or when the caller names the newest capture, taken within 60 seconds, after looking at it.
 
-공백이 빠지는 까닭은 모릅니다. 자판 전환 안내창이 떠 있는 동안 공백을 먹는 것으로 추정합니다.
+Why spaces get lost is not known. We assume that the notice about the changed keyboard swallows them while it is shown.
 
-## 아직 추정인 것
+## Still assumed
 
-실기기에서 확인하기 전에는 사실로 쓰지 않습니다.
+These are not stated as facts until they are confirmed on a real iPhone.
 
-| 추정 | 틀리면 생기는 일 |
+| Assumption | What happens if it is wrong |
 |---|---|
-| 확인한 문장에 없는 두벌식 조합도 `keys.rs`의 모형과 같다 | 다른 글자가 들어갈 수 있음 |
-| 늘 앞에 있다고 나오는 시스템 화면은 다른 아이폰에서도 위의 셋뿐이다 | 앞에 있는 앱을 모르므로 입력을 보내지 않음 |
-| 캡처를 찍고 60초 안에는 제어 센터가 열리지 않는다 | 열려 있으면 스위치가 눌릴 수 있음 |
-| 알림 센터, 풀렸지만 아직 떠 있는 잠금 화면, 암호가 없는 폰의 잠금 화면도 캡처로 가려낼 수 있다. 셋 다 시험하지 않음 | 뒤의 앱이나 홈 화면으로 보고 입력을 보낼 수 있음 |
-| 올린 이미지가 있으면 `LookupImage`가 서명을 돌려준다 | 이미 있는 이미지를 다시 올리려다 실패함 |
-| `Limits`의 나머지 시간과 스크롤 거리 | 느리거나 덜 움직일 수 있음 |
+| Korean key combinations that are not in the checked sentences also behave like the model in `keys.rs` | Other letters can go in |
+| On other iPhones too, only the three system screens above are always reported as in front | The app in front is not known, so no input is sent |
+| Control Center does not open within 60 seconds after a capture | If it is open, a switch can be pressed |
+| A capture also shows Notification Center, a lock screen that is unlocked but still shown, and the lock screen of an iPhone without a passcode. None of the three was tested | Input can be sent because it looks like the app behind it or the Home Screen |
+| `LookupImage` returns the signature when an image is mounted | It tries to mount an image that is already there, and fails |
+| The other times in `Limits`, and the scroll distance | It can be slow or move too little |
 
-## 개발자 모드 없이 앞에 있는 앱 알기
+## The app in front without Developer Mode
 
-쓸 만한 서비스를 찾지 못했습니다. idevice가 지원하는 서비스 가운데 앞에 있는 앱을 알려 주는 것은 `com.apple.instruments.dtservicehub`뿐이고, 개발자 모드가 꺼진 폰은 이것을 제공하지 않았습니다. `com.apple.coredevice.appservice`의 프로세스 목록에는 앞 표시가 없습니다. 로그 서비스(`os_trace_relay`, `syslog_relay`)는 로그 문장을 추측해 읽어야 하고 다른 앱의 개인 정보가 섞이므로 쓰지 않습니다. 개발자 모드를 끄고 재시동해 이미지가 없는 폰은 서비스 62개를 제공했고, 그 가운데 idevice가 아는 것에는 앞에 있는 앱을 알려 주는 기능이 없습니다. 이미지가 올라온 상태의 목록은 보지 못했습니다.
+No usable service was found. Of the services that idevice supports, only `com.apple.instruments.dtservicehub` tells the app in front, and an iPhone with Developer Mode off did not offer it. The process list of `com.apple.coredevice.appservice` does not mark what is in front. The log services (`os_trace_relay`, `syslog_relay`) are not used, because one would have to guess the meaning of log lines, and private data of other apps is mixed in. An iPhone that was restarted with Developer Mode off, and so has no image, offered 62 services. None of those that idevice knows tells the app in front. The list with a mounted image was not seen.
 
-**이 방식은 재시동 전까지만 쓸 수 있습니다.** 재시동하면 이미지가 사라지고, 개발자 모드가 꺼져 있으면 iOS가 다시 올리기를 거절합니다.
+**This way only works until the next restart.** A restart removes the image, and with Developer Mode off iOS refuses to mount it again.
 
-## 묶음 실행
+## Batches
 
-다른 도구의 묶음이나 스크립트 기능은 보지 않았습니다. 요구 사항과 이 모듈의 기존 규칙만으로 만들었습니다.
+The batch or script features of other tools were not looked at. This was made from the requirements and the rules this module already had.
 
-아래 값은 스스로 정한 것이며 실기기에서 재지 않았습니다.
+The values below are our own choice and were not measured on a real iPhone.
 
-| 값 | 까닭 |
+| Value | Why |
 |---|---|
-| 한 묶음에 20단계, 120초 | 뒤에 기다리는 요청이 너무 오래 밀리지 않게 함 |
-| 앞에 있는 앱을 모르는 폰에서 캡처 하나에 짧은 누르기 8번 | 같은 화면의 숫자판을 누를 만큼만 허용함. 30초 만료는 그대로임 |
+| 20 steps and 120 seconds per batch | So that waiting requests are not held up too long |
+| 8 short taps per capture on an iPhone that does not tell the app in front | Just enough to press a number pad on the same screen. The limit of 30 seconds stays |
 
-### 이어진 빠른 누르기
+### Quick taps in a row
 
-실기기에서 앞에 있는 앱을 한 번 확인하는 데 1.5~2.0초가 걸려, 누를 때마다 기다리면 6번에 14초가 걸렸습니다. 그래서 좌표를 한 번씩 누르는 단계가 이어지면 첫 누르기 앞과 마지막 누르기 뒤에만 답을 기다리고, 그 사이에는 확인을 누르기와 동시에 돌립니다.
+On a real iPhone, one check of the app in front took 1.5 to 2.0 seconds, so waiting at every tap made 6 taps take 14 seconds. So when steps that each tap a point once follow each other, only the first tap waits for the answer before it and the last one for the answer after it. In between, the checks run at the same time as the taps.
 
-| 규칙 | 값 |
+| Rule | Value |
 |---|---|
-| 앱이 바뀐 뒤에도 더 나갈 수 있는 누르기 | 많아야 3번(`Limits::quick_taps`). 전에는 확인과 누르기 사이에 바뀐 때의 1번 |
-| 마지막으로 맞다고 답한 확인이 이보다 오래되면 답을 기다림 | 3초(`Limits::fresh`) |
-| 누르기 사이 간격 | 150ms(`Limits::tap_gap`), 추정 |
+| Taps that can still go out after the app changed | At most 3 (`Limits::quick_taps`). Before, it was 1, when the change came between the check and the tap |
+| Waits for the answer when the last check that said the app is right is older than this | 3 seconds (`Limits::fresh`) |
+| Time between taps | 150 ms (`Limits::tap_gap`), assumed |
 
-맞는 앱이라는 답을 그 뒤에 받은 누르기만 보냄으로 적습니다. 그렇지 못한 누르기는 모름이고, 첫 번째 것에서 묶음이 멈춘 것으로 알리며 나머지 수를 `Stopped::more_sent`에 적습니다. 화면이 제어 센터를 알려 주는 기기와 앞에 있는 앱을 숨기는 기기에서는 전처럼 하나씩 확인합니다.
+Only taps that were followed by an answer that the app is right are noted as sent. The others are unknown. The batch is reported as stopped at the first of them, and `Stopped::more_sent` has the number of the rest. On devices where the screen tells about Control Center, and on those that hide the app in front, every tap is checked as before.
 
-실기기에서 6번 묶음을 두 번 쟀습니다(2026-12-24, 중계 연결, 그때는 많아야 6번이었음).
+A batch of 6 taps was measured twice on a real iPhone (2026-12-24, relayed connection, when the limit was still 6).
 
-| 잰 것 | 화면 스트림 열림 | 닫힘 |
+| Measured | Screen stream open | Closed |
 |---|---|---|
-| 첫 손가락이 닿은 때부터 마지막을 뗀 때까지 | 1.16초 | 1.16초 |
-| 요청부터 끝의 캡처까지 | 4.6초 | 7.7초 |
-| 묶지 않고 하나씩 6번, 캡처 없이 | 9.0초 | 11.5초 |
+| From the first touch to the last lift | 1.16 s | 1.16 s |
+| From the request to the capture at the end | 4.6 s | 7.7 s |
+| 6 single taps without a batch and without captures | 9.0 s | 11.5 s |
 
-그 뒤 한도를 3번으로 줄이고 스트림을 여는 동안 앱을 함께 확인하게 한 다음, 같은 연결 방식으로 다시 쟀습니다(2026-12-24).
+Then the limit was lowered to 3, and the app was checked while the stream opens. Measured again over the same kind of connection (2026-12-24):
 
-| 잰 것 | 화면 스트림 열림 | 닫힘 |
+| Measured | Screen stream open | Closed |
 |---|---|---|
-| 첫 손가락이 닿은 때부터 마지막을 뗀 때까지 | 1.86초 | 1.90초 |
-| 요청부터 끝의 캡처까지 | 5.5초 | 6.7초 |
-| 묶지 않고 하나씩 6번, 바뀜을 볼 때까지 | 10.9초 | 재지 않음 |
+| From the first touch to the last lift | 1.86 s | 1.90 s |
+| From the request to the capture at the end | 5.5 s | 6.7 s |
+| 6 single taps without a batch, each until the change was seen | 10.9 s | Not measured |
 
-하나씩 누르기가 9.0초에서 10.9초로 느려진 것은 누른 뒤의 확인과 다음 누르기 앞의 확인이 줄을 섰기 때문입니다. 지금은 앞 누르기 뒤에 보낸 질문이 500ms 안의 것이면 다음 누르기가 그 답을 씁니다. 끝의 캡처는 `Batch::show`를 켤 때만 합니다. 500ms는 추정입니다. 바꾼 뒤 같은 연결 방식으로 6번 묶음을 다시 쟀습니다(2026-12-24, 각 한 번).
+Single taps went from 9.0 to 10.9 seconds because the check after a tap and the check before the next one waited in line. Now the next tap uses the answer to a question sent after the previous tap, if it is not older than 500 ms. The capture at the end is only taken when `Batch::show` is on. The 500 ms are assumed. After this change, a batch of 6 was measured again over the same kind of connection (2026-12-24, once each).
 
-| 요청부터 끝까지 | 화면 스트림 열림 | 닫힘 |
+| From the request to the end | Screen stream open | Closed |
 |---|---|---|
-| 캡처 없이 | 3.8초 | 4.6초 |
-| 캡처까지 | 6.3초 | 재지 않음 |
+| Without a capture | 3.8 s | 4.6 s |
+| With the capture | 6.3 s | Not measured |
 
-스트림이 닫혀 있던 묶음은 바뀜을 판단하지 못했습니다. 막 연 스트림에서는 화면이 멈춰 있는지 아직 모르기 때문입니다.
+The batch with the closed stream could not judge whether the screen changed, because a stream that was just opened does not know yet whether the screen is still.
 
-### 스트림을 여는 동안 함께 확인
+### Checking while the stream opens
 
-60초 안에 기대한 앱이 앞에 있던 것을 봤으면, 누를 준비를 하는 동안 앞에 있는 앱을 함께 묻습니다. 준비가 끝났을 때 물은 지 1.5초가 넘었으면 다시 묻습니다. 앱이 틀리면 누르지 않고 스트림을 닫습니다. 스트림은 마지막 요청 뒤 30초 동안 열어 둡니다(전에는 5초). 줄어든 시간은 실기기에서 재지 않았습니다.
+If the expected app was seen in front within the last 60 seconds, the app in front is asked for while the tap is being prepared. If more than 1.5 seconds have passed since the question when everything is ready, it is asked again. If the app is wrong, nothing is tapped and the stream is closed. The stream stays open for 30 seconds after the last request (5 before). How much time this saves was not measured on a real iPhone.
 
-## 입력 이벤트
+## Input events
 
-누르기마다 상태가 바뀔 때 객체 하나를 냅니다(`Control::events`). `sent`는 닿기와 떼기를 보냈다는 뜻이고 앱이 받았다는 뜻이 아닙니다.
+Each tap gives one object whenever its state changes (`Control::events`). `sent` means that touch and lift were sent, not that the app received them.
 
-`seen`의 근거는 누르려고 이미 열어 둔 화면 스트림입니다. idevice의 `display_stream/rtp.rs`와 `hevc.rs`에 따르면 아이폰은 암호화하지 않은 RTP로 HEVC를 보냅니다. 영상을 풀지 않고 장면마다 바이트 수만 셉니다.
+`seen` rests on the screen stream that is already open for the tap. According to `display_stream/rtp.rs` and `hevc.rs` in idevice, the iPhone sends HEVC over unencrypted RTP. The video is not decoded. Only the bytes of each frame are counted.
 
-실기기 한 대에서 본 것(2026-12-24, 계산기 앱): 멈춘 화면도 초당 약 60장을 보내고 한 장은 646~657바이트였습니다. 누른 뒤에는 1000바이트가 넘는 장면이 왔습니다.
+Seen on one real iPhone (2026-12-24, Calculator): a still screen also sends about 60 frames per second, of 646 to 657 bytes each. After a tap, frames of more than 1000 bytes came.
 
-| 규칙 | 값 |
+| Rule | Value |
 |---|---|
-| 멈춘 화면 | 크기 차이가 16바이트 이내인 장면이 5번 이어짐 |
-| 바뀜 | 멈춘 화면에서 키 프레임이 아닌 장면이 앞 크기의 1.5배에 16바이트를 더한 것보다 큼 |
-| 기다리는 시간 | 1초(`Limits::change`) |
+| Still screen | 5 frames in a row whose sizes differ by at most 16 bytes |
+| Change | On a still screen, a frame that is not a key frame and is larger than 1.5 times the size before plus 16 bytes |
+| Waiting time | 1 second (`Limits::change`) |
 
-이 규칙은 그때 기록한 장면 크기를 보고 정했고, 같은 기록에 다시 돌려 봤습니다. 멈춘 화면에서 하나씩 누른 것은 모두 132~212ms 뒤에 바뀜으로 잡혔고, 빈 곳을 누른 것은 잡히지 않았습니다. 누르기와 상관없는 바뀜도 한 번 잡혔고 까닭은 모릅니다. 그 뒤 실기기에서 돌려 보니, 계산기와 설정에서 하나씩 누른 것은 뗀 뒤 86~231ms에 `seen`이 됐고 0ms에 가까운 잘못된 `seen`은 없었습니다. 목록이 있는 다른 앱에서는 한 번은 `sent`로 끝났고 한 번은 308ms에 `seen`이 됐습니다. 다른 기기에서 맞는지는 모릅니다.
+This rule was chosen from the frame sizes recorded then, and run again on the same recording. All single taps on a still screen were seen as a change after 132 to 212 ms, and taps on an empty place were not. One change that had nothing to do with a tap was seen too, and we do not know why. Later, on the real iPhone, single taps in Calculator and Settings became `seen` 86 to 231 ms after the lift, and there was no wrong `seen` close to 0 ms. In another app with a list, one ended at `sent` and one became `seen` after 308 ms. Whether this fits other devices is not known.
 
-| 경우 | 알리는 것 |
+| Case | What is reported |
 |---|---|
-| 멈춰 있던 화면이 누른 뒤 바뀜 | `seen` |
-| 멈춰 있던 화면을 끝까지 지켜봤는데 그대로임 | `no_change` |
-| 화면이 움직이던 중이거나, 앞 누르기의 바뀜을 기다리던 중이거나, 스트림이 없음 | `sent`에 머묾 |
-| 잰 왕복 시간보다(아직 못 쟀으면 닿은 뒤 100ms보다) 빨리 온 바뀜 | 그 누르기의 근거로 쓰지 않음 |
+| A still screen changed after the tap | `seen` |
+| A still screen was watched to the end and stayed the same | `no_change` |
+| The screen was moving, the change of an earlier tap was still awaited, or there is no stream | Stays at `sent` |
+| A change that came sooner than the measured round trip (or 100 ms after the touch, if not measured yet) | Not used as evidence for that tap |
 
-묶음 안의 누르기는 `sent`까지만 알립니다. 빠르게 이어지면 어느 누르기가 화면을 바꿨는지 알 수 없어서입니다. 묶음 전체는 `input.batch` 하나로 알립니다. 시계나 움직이는 그림도 바뀜으로 보일 수 있어서, `seen`은 그 누르기 때문에 바뀌었다는 증거가 아닙니다.
+Taps in a batch are only reported up to `sent`, because in a quick row nobody can tell which tap changed the screen. The whole batch is reported with one `input.batch`. A clock or a moving picture can look like a change too, so `seen` does not prove that the tap caused it.
 
-## 밀기와 키 하나
+## Swipes and single keys
 
-**실기기에서는 아무것도 확인하지 않았습니다.**
+**None of this was confirmed on a real iPhone.**
 
-- 밀기는 두 점 사이를 16ms마다 나눠 보냅니다.
-- 엔터, 지우기, 탭, 방향키는 글자 입력과 같은 가상 키보드로 보냅니다. 키보드를 붙이고 떼느라 한 번에 몇 초가 걸립니다.
-- 홈, 잠금, 볼륨은 idevice의 `IndigoHidClient::send_button`으로 보냅니다. USB HID의 소비자 기기 페이지 번호(잠금 0x30, 홈 0x40, 볼륨 0xE9와 0xEA)를 씁니다. 잠금은 이 레포의 `native.rs`가 이미 쓰던 값이고, 나머지는 표준 번호로 알고 있는 값이라 실기기에서 확인해야 합니다.
-- 홈과 잠금은 어느 앱에서나 보내지만, 잠긴 폰을 깨우지 않도록 잠겨 있으면 보내지 않습니다. 결과가 모름인 입력 뒤에는 다른 입력과 똑같이 화면을 먼저 봐야 합니다.
+- A swipe is sent in parts between two points, one every 16 ms.
+- Return, delete, tab and the arrow keys are sent with the same virtual keyboard as text. Attaching and removing it takes a few seconds each time.
+- Home, lock and volume are sent with `IndigoHidClient::send_button` of idevice. They use the usage numbers of the USB HID consumer page (lock 0x30, home 0x40, volume 0xE9 and 0xEA). `native.rs` in this repository already used the one for lock. The others are known to us as standard numbers and have to be checked on a real iPhone.
+- Home and lock are sent from any app, but not while the iPhone is locked, so that they do not wake it. After an input that ended as unknown, one has to look at the screen first, as with any other input.
 
-## 앞에 있는 앱을 확인하는 간격
+## How often the app in front is checked
 
 글자를 넣는 동안 앞에 있는 앱을 0.1초마다 물으면서 계속 칩니다. 맞는 앱이라는 답을 받은 마지막 질문 뒤로는 키를 30개까지만 보내고, 넘으면 누른 키 없이 답을 기다립니다. 3초 넘게 걸린 답은 치지 않으며, 두 번 이어지면 멈춥니다.
 
-폰이 아직 쓰지 않은 키는 8개를 넘지 않게 보냅니다. 폰이 키 하나에 18~36ms를 쓰므로 멈춘 뒤에 더 나타나는 글자는 0.3초 안에 끝날 것으로 계산했습니다. 실기기에서는 재지 않았습니다.
+No more than 8 keys that the iPhone has not written yet are sent ahead. The iPhone takes 18 to 36 ms per key, so by calculation the letters that still appear after a stop are done within 0.3 seconds. This was not measured on a real iPhone.
 
-**실기기에서는 확인 한 번에 1.5~2.0초가 걸렸습니다**(3번 잼, 2026-12-24, Wi-Fi). 두 질문을 차례로 보내던 것을 함께 보내고, 작은 조각이 앞 조각의 도착을 기다리지 않게(`TCP_NODELAY`) 바꿨습니다. 바꾼 뒤의 시간은 재지 않았습니다.
+**On a real iPhone, one check took 1.5 to 2.0 seconds** (measured 3 times, 2026-12-24, Wi-Fi). Two questions that were sent one after the other are now sent together, and small packets no longer wait until the one before has arrived (`TCP_NODELAY`). The time after this change was not measured.
 
-### 두 번 누르기
+### Double taps
 
-두 번째는 첫 번째 뒤 250ms 안에 나가야 하는데, 중계 연결에서는 앞에 있는 앱의 답이 0.6~0.8초 걸립니다. 그래서 답이 늦으면 화면 스트림을 봅니다. 추가로 기다리는 시간은 화면이 멈춰 있으면 없습니다.
+The second tap has to go out within 250 ms after the first, but over a relayed connection the answer about the app in front takes 0.6 to 0.8 seconds. So when the answer is late, the screen stream is used. On a still screen this adds no waiting time.
 
-| 경우 | 하는 일 |
+| Case | What it does |
 |---|---|
-| 250ms 안에 맞는 앱이라는 답이 옴 | 두 번째를 보냄 |
-| 답은 없지만, 멈춰 있던 화면이 첫 번째 뒤 250ms 동안 그대로임 | 두 번째를 보냄 |
-| 답이 없는데 화면이 바뀌었거나 스트림이 끊김 | 두 번째를 보내지 않고 모름으로 끝냄 |
-| 지난 답이 250ms보다 느렸고 화면이 움직임 | 멈출 때까지 2초 기다리고, 안 멈추면 첫 번째도 보내지 않음 |
+| The answer that the app is right comes within 250 ms | Sends the second tap |
+| No answer, but a still screen stayed the same for 250 ms after the first tap | Sends the second tap |
+| No answer, and the screen changed or the stream broke | Does not send the second tap and ends as unknown |
+| The last answer took longer than 250 ms and the screen is moving | Waits 2 seconds for it to stop, and if it does not, sends not even the first tap |
 
-250ms를 고른 까닭은 실기기에서 바뀜이 늦어도 닿은 뒤 212ms에 보였기 때문입니다. iOS가 이 간격을 두 번 누르기로 받는지는 실기기에서 확인하지 않았습니다. 중계 연결의 계산기에서는 첫 번째에 화면이 바뀌어 두 번째를 보내지 않았습니다. 누르면 바로 반응하는 곳은 이 연결에서 두 번 누를 수 없습니다. 앱이 250ms보다 늦게 바뀌기 시작하거나, 폰이 잠기면서 장면이 바뀌지 않고 그냥 끊기면 두 번째가 나갈 수 있습니다.
+250 ms was chosen because on a real iPhone a change was visible at the latest 212 ms after the touch. Whether iOS takes this interval as a double tap was not confirmed on a real iPhone. In Calculator over a relayed connection, the first tap changed the screen, so the second was not sent. Things that react at once to a tap cannot be double-tapped over such a connection. The second tap can still go out when an app starts to change later than 250 ms, or when the iPhone locks and the frames just end without a change.
 
-## 앞 입력이 남긴 것
+## What an earlier input leaves behind
 
-- 캡처 하나는 입력 요청 하나에만 씁니다. 무엇이든 나가면 그 전에 찍은 캡처는 끝납니다. 묶음은 요청 하나로 셉니다. 전에는 60초 동안 여러 번 쓸 수 있었습니다.
-- 떼기가 확인되지 않으면 새 연결에서, 또는 폰이 다시 답할 때 화면 스트림을 열고 떼기부터 보냅니다. 그 전에는 다른 입력을 보내지 않습니다.
-- 부른 쪽이 답을 읽기 전에 사라지면 그 입력은 모름으로 보고, 화면을 다시 본 뒤에만 다음 입력을 보냅니다.
-- 화면 요소의 `parent`가 자기보다 앞에 있지 않으면 그 읽기 전체를 버립니다.
+- One capture is good for one input request only. Once anything goes out, captures from before are over. A batch counts as one request. Before, a capture could be used several times within 60 seconds.
+- If a lift is not confirmed, the lift is sent first on a new connection, or when the iPhone answers again, after opening the screen stream. No other input is sent before that.
+- If the caller is gone before it reads the answer, that input counts as unknown, and the next input is only sent after the screen was looked at again.
+- If the `parent` of a screen element does not come before it, the whole reading is thrown away.
 
-## 앱 사이를 옮겨 다니기
+## Moving between apps
 
-실기기 한 대에서 봤습니다(2026-12-24).
+Seen on one real iPhone (2026-12-24).
 
-| 한 일 | 결과 |
+| What was done | Result |
 |---|---|
-| 홈 버튼(소비자 페이지 0x40)을 200ms 누름 | 홈 화면으로 감 |
-| 80ms씩 120ms 사이를 두고 두 번 누름 | 앱 전환 화면이 열림. 앞에 있는 앱의 값은 그대로임 |
-| 앱 전환 화면에서 홈 버튼을 한 번 누름 | 원래 앱으로 돌아감. 그래서 1.2초 안에 홈이 안 되면 한 번 더 누름 |
-| 홈 버튼을 1.5초 누름 | 홈 화면으로 감. Siri는 켜지지 않음 |
-| 아래 끝을 따라 옆으로 밂(두 번, 위치와 속도를 달리함) | 앱이 바뀌지 않음 |
+| Pressed the Home button (consumer page 0x40) for 200 ms | Goes to the Home Screen |
+| Pressed it twice for 80 ms, 120 ms apart | The app switcher opens. The value for the app in front stays the same |
+| Pressed the Home button once in the app switcher | Goes back to the app from before. So it is pressed once more if the Home Screen is not there within 1.2 seconds |
+| Pressed the Home button for 1.5 seconds | Goes to the Home Screen. Siri does not start |
+| Swiped sideways along the bottom edge (twice, at different places and speeds) | The app does not change |
 
-끝을 미는 방법이 안 돼서, 뒤로는 이 연결이 앞에서 본 직전 앱을 엽니다. 화면을 누르지 않으므로 무엇이 덮여 있어도 잘못 누르지 않습니다. 사람이 직접 연 앱은 그동안 물어본 적이 없으면 모릅니다. 두 번째 홈 누르기와 이 뒤로는 실기기에서 돌려 보지 않았습니다.
+Because swiping along the edge does not work, going back opens the last app that this connection saw in front before. It does not tap the screen, so it cannot press the wrong thing whatever covers it. An app that a person opened is not known if nobody asked in the meantime. The second press of Home and this way back were not run on a real iPhone.
 
-홈, 뒤로, 앱 전환, 앱 열기는 앞 입력이 모름으로 끝난 뒤에도 됩니다. 무엇이 앞에 있어도 같은 일을 하기 때문입니다. 앱을 껐다 여는 것은 앱의 내용을 잃을 수 있어 뺐습니다. 홈 화면에 간 것만으로는 제어 센터가 닫혔다고 보지 않습니다.
+Home, back, the app switcher and opening an app also work after an earlier input ended as unknown, because they do the same whatever is in front. Quitting and reopening an app is left out, because the app can lose its contents. Reaching the Home Screen alone does not count as proof that Control Center is closed.
 
 앱 전환 화면이 떠 있어도 앞에 있는 앱의 값이 그대로라서, 묶음에서 앱 전환 다음에는 앱 열기나 홈, 뒤로만 받습니다. 그 전에 본 캡처는 쓰지 못합니다. 막아 둔 앱이 있으면 앱 전환 화면의 그림을 주지 않습니다. 막은 앱의 카드가 보일 수 있기 때문입니다. 앱을 열거나 홈으로 가거나 다른 앱이 앞에 올 때까지 앱 전환 화면이 떠 있다고 봅니다.
 
-터치를 준비한 상태에서 화면 키보드는 그대로 보였습니다.
+With touches prepared, the keyboard on the screen stayed visible.
 
-## 막을 앱이 있을 때의 사진
+## Pictures while some apps are kept out
 
 앞에 있는 앱의 답은 사진 앞뒤의 순간만 알려 줍니다. 그래서 막을 앱(`keep_out`)이 있으면, 처음 물은 때부터 사진 뒤 답까지(적어도 사진 뒤 300ms) 화면 스트림이 한 번도 움직이지 않았을 때만 사진을 내줍니다. 움직이는 화면은 1초까지 멈추기를 기다리고, 세 번까지 해 본 뒤 거절합니다. 스트림이 없거나 도중에 끊겨도 거절합니다. 그래서 영상이나 게임처럼 늘 움직이는 화면은 이때 사진으로 볼 수 없습니다.
 
-남은 한계:
+Limits that remain:
 
-- 스트림은 프레임의 크기만 봅니다. 작은 변화나 키프레임과 겹친 변화는 놓칠 수 있습니다.
-- `Control::capture`에는 막을 앱을 줄 수 없습니다. 입력 앞에 따로 찍은 사진에는 이 확인이 없으므로, 부르는 쪽이 앞에 있는 앱을 확인해야 합니다.
+- The stream only shows the size of the frames. A small change, or one that falls together with a key frame, can be missed.
+- `Control::capture` takes no apps to keep out. A picture taken separately before an input does not have this check, so the caller has to check the app in front.
 - 300ms와 1초는 실기기에서 정한 값이 아닙니다.
 
-웹 화면을 그리는 프로세스만 앞에 있고 앱이 없으면, 홈 화면이 아니라 모름으로 답합니다.
+If only the process that draws web pages is in front and no app, the answer is unknown and not the Home Screen.
 
-## 화면을 글자로 읽기
+## Reading the screen as text
 
-[읽기 규격](screen-reading-protocol.md)과 [형식 문서](screen-tree-format.md)만 보고 만들었습니다. 연결은 idevice의 공개 API로 열고, DTX 메시지와 보관 형식(NSKeyedArchiver)은 규격대로 직접 읽습니다.
+Made from the [reading protocol](screen-reading-protocol.md) and the [format](screen-tree-format.md) only. The connection is opened with the public API of idevice. DTX messages and the archive format (NSKeyedArchiver) are read by our own code, following the protocol.
 
-- 읽기는 아이폰 하나에 한 번에 하나만 합니다. 부르는 쪽이 기다리기를 그만둬도 읽기를 끝내라는 말을 보냅니다. 끝났다는 확인을 못 받으면 경고를 남기고 더 읽지 않습니다.
-- 첫 데이터는 8초, 식별자는 요청부터 3초까지만 기다립니다.
-- 막을 앱(`keep_out`)이 있으면 읽기 앞뒤로 앞에 있는 앱을 물어서, 달라졌거나 확실하지 않으면 내주지 않습니다. 앱이 읽는 도중에 바뀌었다가 돌아온 것은 알 수 없습니다.
-- 암호 칸(특성 비트 24)의 값과 종류를 모르는 요소의 값은 감춥니다. 비트 24는 웹 화면에서만 확인했습니다.
-- 누르기와 묶음은 아직 이 결과를 쓰지 않습니다.
-- iPhone 13 Pro Max(iOS 27.2.1)에서 계산기, 설정, 사파리를 읽었습니다. 식별자까지 오는 데 1.0~1.5초 걸렸고 매번 끝났다는 확인을 받았습니다.
+- Only one reading runs at a time on one iPhone. If the caller stops waiting, the message to end the reading is still sent. If the end is not confirmed, a warning is left and nothing more is read.
+- It waits at most 8 seconds for the first data, and for identifiers at most 3 seconds from the request.
+- If there are apps to keep out (`keep_out`), it asks for the app in front before and after the reading, and gives nothing out when that changed or is not certain. An app that changed and came back during the reading cannot be noticed.
+- The value of a password field (trait bit 24) and of elements of an unknown type is hidden. Bit 24 was only confirmed on web pages.
+- Taps and batches do not use this result yet.
+- Calculator, Settings and Safari were read on an iPhone 13 Pro Max (iOS 27.2.1). It took 1.0 to 1.5 seconds until the identifiers were there, and the end was confirmed every time.
 
-## 케이블 없이 짝짓기
+## Pairing without a cable
 
-idevice의 `remote_pairing`에 있는 공개 API(`PairableHost`, `PairableHostInfo`, `PAIRABLE_HOST_SERVICE_TYPE`)와 그 소스의 설명을 보고 만들었습니다. 알림은 `mdns-sd` 크레이트와 그 문서를 썼습니다. 시험의 가짜 아이폰은 idevice의 컴퓨터 쪽 코드를 거꾸로 따라 만들었습니다. 진짜 아이폰(iPhone 13 Pro Max, iOS 27.2.1)과 Mac에서도 첫 숫자로 짝지어졌고, 그 파일로 Tailscale을 거쳐 접속했습니다.
+Made from the public API in `remote_pairing` of idevice (`PairableHost`, `PairableHostInfo`, `PAIRABLE_HOST_SERVICE_TYPE`) and the comments in its source. The announcement uses the `mdns-sd` crate and its documentation. The pretend iPhone in the tests was made by following the computer's side of the code in idevice in reverse. A real iPhone (iPhone 13 Pro Max, iOS 27.2.1) and a Mac also paired with the first code, and that file connected over Tailscale.
 
-짝짓기마다 이름(식별자)을 새로 만듭니다. idevice의 `RpPairingFile::generate`는 같은 글을 넣으면 같은 식별자를 만들어서, 모든 컴퓨터가 같은 이름을 쓰게 됩니다. iOS가 이름이 같은 앞의 짝짓기를 지우는지는 확인하지 않았습니다.
+Each pairing makes a new name (identifier). `RpPairingFile::generate` in idevice makes the same identifier from the same text, so every computer would have the same name. Whether iOS removes an earlier pairing with the same name was not checked.
 
-IPv4로만 듣고 알립니다. Tailscale 주소는 알리지 않습니다.
+It listens and announces over IPv4 only. The Tailscale address is not announced.
 
-## 실기기에서 확인할 것
+## To check on a real iPhone
 
-- 컴퓨터에 한 번도 연결하지 않은 아이폰에서 개발자 모드 메뉴가 보이는지, 짝지은 뒤 Wi-Fi를 벗어나도 접속되는지 확인합니다.
+- Whether the Developer Mode menu shows on an iPhone that was never connected to a computer, and whether it can be reached away from the Wi-Fi after pairing.
 - 누름이나 떼기 신호가 시간 안에 끝나지 않으면 그 서비스 연결을 버리고 새 연결로 떼기를 보냅니다. iOS가 이 떼기를 받아 손가락을 떼는지 확인합니다. 취소를 바로 듣게 되어 이 경우가 더 자주 생길 수 있습니다.
 - 앞에 있는 앱을 확인하는 시간이 줄었는지와, 두 번 누르기가 되는지 확인합니다.
-- 잠긴 폰에서 이미지 올리기가 잠금 해제를 기다리는지 확인합니다.
-- 홈을 두 번째 누르기와 새 뒤로가 되는지, 제어 센터가 열린 채 홈을 누르면 닫히는지 확인합니다.
-- 새 연결에서 보낸 떼기를 iOS가 받는지, 연결이 끊길 때 iOS가 스스로 손가락을 떼는지 확인합니다.
-- `Control::close` 뒤에 아이폰의 화면 스트림이 끝나는지 확인합니다.
+- Whether mounting the image waits for the unlock on a locked iPhone.
+- Whether the second press of Home and the new way back work, and whether pressing Home closes an open Control Center.
+- Whether iOS accepts a lift sent on a new connection, and whether it lifts the finger by itself when the connection breaks.
+- Whether the iPhone's screen stream ends after `Control::close`.
 
 - 화면 방향은 idevice의 `SpringBoardServicesClient::get_interface_orientation`으로 읽을 때마다 묻습니다. 세로에서 `1`이 오는 것만 확인했고 가로는 아직 확인하지 않았습니다.
 - 읽은 화면이 앱의 것인지는 첫 요소의 이름으로 가립니다. 실기기에서 홈, 제어 센터, 알림 센터, 앱 전환 화면은 이름이 빈칸 하나였습니다.
@@ -259,6 +259,6 @@ IPv4로만 듣고 알립니다. Tailscale 주소는 알리지 않습니다.
 
 - 요소 선택이 있는 묶음과 밀어서 찾기: 아직 가짜 기기로만 시험했습니다. 읽은 화면으로 한 번 누르기는 `Control::tap_read`가 합니다.
 
-## 나중에 할 일
+## Later
 
-- 첫 설정 안내(`ohand doctor` 같은 명령)에 개발자 모드 메뉴 보이기를 넣습니다. 설정에 메뉴가 없으면 사용자가 개발자 모드를 켤 수 없습니다. 메뉴만 보이게 하고, 켜기와 재시동은 사용자가 직접 합니다.
+- The guide for the first setup (a command like `ohand doctor`) should show the Developer Mode menu. Without the menu in Settings, the user cannot turn on Developer Mode. It only shows the menu, and the user turns it on and restarts.

@@ -235,7 +235,7 @@ impl Step {
         if name.trim().is_empty() {
             return invalid("give the name that is on the screen");
         }
-        if matches!(kind, Kind::PasswordField | Kind::Unknown) || names_a_secret(name) {
+        if matches!(kind, Kind::PasswordField | Kind::Unknown) || names_a_secret(name) != Some(false) {
             return invalid("things that may be secret cannot be part of a preset");
         }
         match self {
