@@ -1000,6 +1000,24 @@ async fn waiting_has_a_limit_and_says_why() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_look_can_wait_shorter_for_its_turn() {
+    let phone = phone();
+    let control = start(&phone);
+    let busy = {
+        let control = control.clone();
+        let pause = steps([Step::Pause(Duration::from_secs(5))]);
+        tokio::spawn(async move { control.batch(pause).await })
+    };
+    sleep(Duration::from_secs(1)).await;
+    let asked = Instant::now();
+    let turn = Duration::from_secs(2);
+    let reason = control.front_and_power(turn).await.err();
+    assert_eq!((reason, asked.elapsed()), (Some(Reason::Waited), turn));
+    busy.await.unwrap();
+    assert!(control.front_and_power(turn).await.is_ok());
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_full_queue_refuses_at_once() {
     let phone = phone();
     at(&phone).refuse_all = true;

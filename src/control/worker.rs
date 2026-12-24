@@ -18,8 +18,8 @@ use tokio::{
 use super::{
     Ask, Basis, Button, Candidate, Change, Changes, Connect, Device, Direction, Expect, Fault,
     Field, Front, Fronts, Go, Halt, Input, Job, Key, KeyPress, Launch, Limits, Link, Look, Method,
-    Outcome, Press, Reason, Report, Scene, Scroll, Scrolled, Shot, ShotId, Swipe, Tap, Target,
-    Ticket, Touch, Tracks, Turn, Type, Typed, Wait,
+    Outcome, Power, Powering, Press, Reason, Report, Scene, Scroll, Scrolled, Shot, ShotId, Swipe,
+    Tap, Target, Ticket, Touch, Tracks, Turn, Type, Typed, Wait,
     event::{Evidence, Hub, Kind as EventKind, State, Track},
     keys::{self, Layout, Stroke, Verdict},
     screen::{Element, Mark, RawScreen, Screen, Selector},
@@ -697,6 +697,13 @@ impl<C: Connect> Worker<C> {
                 };
                 let front = front.map(|(front, _)| front);
                 let _ = tx.send(front.map_err(|e| self.why(Reason::Phone(e))));
+            }
+            Ask::FrontAndPower(tx) => {
+                let power = self.device.as_mut().map(Device::ask_power);
+                let front = ask!(self, self.limits.call, ask_front())
+                    .map_err(|e| self.why(Reason::Phone(e)));
+                let nothing = || -> Powering { Box::pin(async { Power::default() }) };
+                let _ = tx.send(front.map(|front| (front, power.unwrap_or_else(nothing))));
             }
             Ask::Apps(tx) => {
                 let apps =
