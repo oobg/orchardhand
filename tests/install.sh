@@ -182,6 +182,31 @@ in_terminal bash -c 'cat "$1" | bash -s -- --from "$2"' - "$install" "$tmp/prete
 "$install" --uninstall
 [ "$(began)" = 'setup hello
 setup hello' ] || fail "setup did not begin from a pipe: $(began)"
+# Control-C ends only setup. This one dies of it, unlike the real one.
+# shellcheck disable=SC2016 # for the program, not for here
+printf '#!/bin/sh\n[ "$1" = --version ] && { echo "ohand 9"; exit; }\necho stop me\nexec sleep 20\n' > "$tmp/stopped"
+chmod +x "$tmp/stopped"
+python3 - "$install" "$tmp/stopped" <<'PY' || fail "Control-C in setup made the installation fail"
+import os, pty, signal, sys
+pid, terminal = pty.fork()
+if pid == 0:
+    # It is ignored in what a shell runs in the background.
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
+    os.execvp(sys.argv[1], [sys.argv[1], "--from", sys.argv[2]])
+said = b""
+while True:
+    try:
+        new = os.read(terminal, 4096)
+    except OSError:
+        break
+    if not new:
+        break
+    said += new
+    if b"stop me" in new:
+        os.write(terminal, b"\x03")
+sys.exit(b"stop me" not in said or os.waitpid(pid, 0)[1])
+PY
+"$install" --uninstall
 echo "ok: setup"
 
 [ "${2:-}" = --autostart ] || exit 0

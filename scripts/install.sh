@@ -394,7 +394,9 @@ if [ "$setup" = no ] || [ -n "$installed" ] || is_ours autostart "$AUTOSTART"; t
 # The input can be this script itself, so the keyboard is asked for by its own name.
 elif [ -t 1 ] && { : < /dev/tty; } 2>/dev/null; then
   rm -rf "$work"
-  # The installation is done, however this ends.
+  # The installation is done, however this ends, also with Control-C. A program that
+  # this starts does not get the trap.
+  trap : INT
   "$BIN" setup < /dev/tty || true
 else
   echo "To connect your iPhone, run: $(printf %q "$BIN") setup"

@@ -41,6 +41,9 @@ end it shows one line to copy that adds the folder.
 After the first installation in a terminal, [`ohand setup`](../reference/setup.md) begins by itself and connects your
 iPhone. Press Control-C to do that later. `--no-setup` (`-NoSetup`) leaves it out. An update never begins it.
 
+An agent that installs `ohand` always needs `--no-setup` (`-NoSetup`). Setup waits for a person at the iPhone, so the
+command of the agent might never end.
+
 `--uninstall` (`-Uninstall`) removes it. Your pairing file stays. `--autostart` (`-Autostart`) also starts the MCP server
 when you log in. Read [Login and access control](../access.md) before you use that.
 
