@@ -1,5 +1,7 @@
 //! The page on the iPhone that lets an agent in, and the terminal next to it.
 
+use std::collections::VecDeque;
+
 use tokio::sync::{Mutex, mpsc};
 
 use super::*;

@@ -133,7 +133,7 @@ async fn with_iphone_until(
         say!("Connecting to the iPhone now. If its developer image is missing, it is restored.");
         tailscale(iphone)
     };
-    run(options, phone).await
+    run_until(options, phone, end).await
 }
 
 pub(super) fn tailscale(iphone: Address) -> Tailscale {

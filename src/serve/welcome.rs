@@ -32,7 +32,7 @@ use tokio::time::{Instant, sleep};
 
 use super::{
     handover::{self, LetGo, Take},
-    invite::{self, Serving, serving},
+    invite::{self, serving},
     login::Site,
     only,
     state::{Rights, Step, Store, Welcome},

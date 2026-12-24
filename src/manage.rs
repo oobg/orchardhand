@@ -3,7 +3,7 @@
 
 use std::{
     fs,
-    io::{BufRead, Write},
+    io::{BufRead, IsTerminal, Write},
     path::PathBuf,
     time::Duration,
 };
