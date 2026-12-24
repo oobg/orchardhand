@@ -1,431 +1,431 @@
-# 기기 제어 기능 명세
+# Device control specification
 
-`ohand`가 아이폰을 다루는 기능을 사용자 눈높이에서 정한 문서입니다. 무엇이 되어야 하는지만 적고, 어떻게 만들지는 적지 않습니다. 구현 작업자는 이 문서만 보고 일하며, 참고한 원본 레포는 열지 않습니다.
+This document sets out, from the user's point of view, how `ohand` handles an iPhone. It says only what has to work, not how to build it. Whoever implements it works from this document alone and does not open the original repository.
 
-## 읽는 법
+## How to read this
 
-각 문장의 출처를 다음 표시로 구분합니다.
+These marks show where each statement comes from.
 
-| 표시 | 뜻 |
+| Mark | Meaning |
 |---|---|
-| [문서] | 참고한 도구의 공개 문서에 있는 동작을 우리 말로 다시 쓴 것 |
-| [이슈] | 공개 이슈에서 사용자가 겪었다고 적은 증상에서 끌어낸 것 |
-| [결정] | orchardhand에서 이미 정한 것. 다른 표시와 부딪히면 이것을 따릅니다 |
-| [제안] | 이 명세를 쓰면서 더한 것. 구현 전에 바꿀 수 있습니다 |
-| [미정] | 문서만으로 정할 수 없는 것. [정하지 못한 점](#정하지-못한-점)에 모았습니다 |
+| [doc] | Behavior from the public documentation of the reference tool, in our own words |
+| [issue] | Drawn from symptoms that users described in public issues |
+| [decided] | Already decided for orchardhand. It wins over the other marks |
+| [proposed] | Added while writing this specification. It can change before implementation |
+| [open] | Cannot be settled from the documentation alone. Collected under [Open questions](#open-questions) |
 
-명령 이름, 옵션 이름, 결과 필드 이름은 여기서 정하지 않습니다. 구현 작업자가 `ohand`에 맞게 새로 짓습니다.
+The names of commands, options and result fields are not set here. Whoever implements this chooses new ones that fit `ohand`.
 
-## 범위
+## Scope
 
-- 기기: iOS 27 이상이 깔린 실제 아이폰. [결정]
-- 제어하는 쪽: macOS, Linux, Windows. [결정]
-- 연결: Tailscale로만 접속합니다. USB나 같은 공유기 연결은 평소 쓰는 길로 제공하지 않습니다. [결정]
-- 폰에 앱을 따로 설치하지 않습니다. [문서]
-- 시뮬레이터와 안드로이드는 다루지 않습니다. [문서]
-- 아이패드는 [미정]입니다. 문서의 대상은 아이폰이고, 아이패드에서 일부 동작했다는 이슈가 하나 있습니다.
+- Device: a real iPhone with iOS 27 or later. [decided]
+- Controlling side: macOS, Linux, Windows. [decided]
+- Connection: over Tailscale only. USB or the same router is not offered as an everyday path. [decided]
+- No extra app is installed on the phone. [doc]
+- Simulators and Android are not covered. [doc]
+- iPad is [open]. The documentation is about iPhone, and one issue says that some of it worked on an iPad.
 
-## 모든 기능에 적용하는 규칙
+## Rules for every feature
 
-### 결과는 셋으로 나눕니다 [결정]
+### A result is one of three [decided]
 
-| 결과 | 뜻 | 다음에 할 일 |
+| Result | Meaning | What to do next |
 |---|---|---|
-| 보냄 | 입력을 끝까지 내보냄 | 화면을 확인하고 다음 동작을 정함 |
-| 안 보냄 | 입력이 하나도 나가지 않음 | 원인을 고친 뒤 다시 시도해도 됨 |
-| 모름 | 일부라도 폰에 갔을 수 있음 | **다시 누르지 않음.** 화면부터 읽음 |
+| Sent | The whole input went out | Check the screen and decide the next action |
+| Not sent | No input went out at all | Fix the cause, then it is fine to try again |
+| Unknown | At least part of it may have reached the phone | **Do not press again.** Read the screen first |
 
-- 화면 읽기, 앱 목록처럼 입력이 없는 기능은 이 셋을 쓰지 않고 성공, 실패, 대기 중으로 답합니다. [제안]
-- **"보냄"은 "앱이 반응함"이 아닙니다.** 폰은 터치를 받았다고 알려 주지 않습니다. [문서] 그래서 결과에는 다음을 따로 담습니다.
-  - 입력 뒤에 화면을 다시 읽었는지
-  - 화면이 달라졌는지: 달라짐, 그대로임, 비교 못 함
-  - 앞에 있는 앱이 바뀌었는지
-- `ohand`는 모름인 동작을 스스로 다시 보내지 않습니다. 묶음 실행도 그 자리에서 끝냅니다. [결정]
-- 부르는 쪽이 시간 초과로 `ohand`를 끊어 결과를 못 받았다면 모름으로 봅니다. [문서]
+- Features without input, such as reading the screen or listing apps, do not use these three and answer success, failure or pending. [proposed]
+- **"Sent" does not mean "the app reacted".** The phone does not say that it received a touch. [doc] So the result carries these separately:
+  - whether the screen was read again after the input
+  - whether the screen changed: changed, same, could not compare
+  - whether the app in front changed
+- `ohand` never sends an unknown action again by itself. A batch also ends right there. [decided]
+- If the caller cut `ohand` off by a timeout and got no result, treat it as unknown. [doc]
 
-### 누르기 전에 앞에 있는 앱을 확인합니다 [결정]
+### Check the app in front before pressing [decided]
 
-- 탭, 스크롤, 핀치, 글자 입력처럼 앱에 닿는 모든 입력은 보내기 직전에 앞에 있는 앱을 확인합니다.
-- 기대한 앱과 다르면 보내지 않고, 결과는 안 보냄입니다. 기대한 앱과 실제로 앞에 있는 앱을 함께 알려 줍니다.
-- 앞에 있는 앱을 알아낼 수 없을 때도 보내지 않습니다. [제안]
-- 기대한 앱을 무엇으로 정할지는 [미정]입니다.
+- Every input that reaches an app, such as a tap, scroll, pinch or typing, checks the app in front right before it is sent.
+- If it is not the expected app, nothing is sent and the result is not sent. The answer names both the expected app and the app actually in front.
+- Nothing is sent either when the app in front cannot be determined. [proposed]
+- What sets the expected app is [open].
 
-### 끊긴 요청은 나중에 실행하지 않습니다
+### Requests that were cut off do not run later
 
-- 부른 쪽이 사라졌으면 차례를 기다리던 입력은 버리고, 진행 중이던 동작은 손가락을 떼는 데까지만 마친 뒤 멈춥니다. [문서]
-- 이미 끊긴 요청이 몇 분 뒤에 실행되어 화면을 움직이면 안 됩니다. [이슈 27]
+- If the caller is gone, input waiting for its turn is dropped, and an action in progress finishes only up to lifting the finger and then stops. [doc]
+- A request that was cut off must not run minutes later and move the screen. [issue 27]
 
-### 돈, 메시지, 주문
+### Money, messages, orders
 
-- `ohand`는 위험한 버튼을 걸러 주지 않습니다. 결제나 전송도 시키면 실행하므로, 시키기 전에 부르는 쪽이 판단해야 합니다. [문서]
-- 본인 확인(Face ID, 암호)이 나오면 사용자가 직접 마칠 때까지 기다립니다. [문서]
+- `ohand` does not filter dangerous buttons. It carries out a payment or a transfer when told to, so the caller has to judge before asking. [doc]
+- When identity has to be confirmed (Face ID, passcode), it waits until the user has done it. [doc]
 
-### 출력
+### Output
 
-- 기본 출력은 프로그램이 읽는 구조화된 형식이고, 사람이 읽는 형식을 고를 수 있습니다. [문서]
-- 종료 코드만으로 성공, 안 보냄이나 실패, 모름, 대기 중을 구분할 수 있습니다. [문서]
-- 실패에는 원인 구분값, 쉬운 설명, 다음에 할 일이 들어갑니다. [문서]
-- 폰이 여러 대이고 고르지 않았다면 아무거나 고르지 않고 목록과 함께 실패합니다. [문서]
+- The default output is a structured format for programs, and a format for people can be chosen. [doc]
+- The exit code alone tells apart success, not sent or failed, unknown, and pending. [doc]
+- A failure contains a code for the cause, a plain explanation and what to do next. [doc]
+- With several phones and none chosen, it does not pick one but fails with a list. [doc]
 
-### 공통으로 받아들이는 기준
+### Common acceptance criteria
 
-- [ ] 모름이 나온 뒤 폰에 새 입력이 하나도 가지 않습니다.
-- [ ] 다른 앱이 앞에 있을 때 입력을 시키면 화면이 그대로이고 결과는 안 보냄입니다.
-- [ ] 입력을 보내는 도중 연결을 끊으면 결과는 보냄이 아니라 모름입니다.
-- [ ] 대기 중인 입력의 요청자를 끊으면, 연결이 살아 있어도 그 입력은 실행되지 않습니다.
-- [ ] 잠긴 폰에는 입력이 나가지 않고, 잠겼다는 것을 확인한 경우에만 잠겼다고 말합니다.
+- [ ] After an unknown, no new input goes to the phone.
+- [ ] Asking for input while another app is in front leaves the screen as it is, and the result is not sent.
+- [ ] Cutting the connection while input is being sent gives unknown, not sent.
+- [ ] When the requester of a waiting input is cut off, that input does not run even if the connection is alive.
+- [ ] No input goes to a locked phone, and it says "locked" only when it has confirmed the lock.
 
-## 1. 화면을 글자로 읽기
+## 1. Reading the screen as text
 
-**하려는 일.** 그림을 보지 않고도 지금 화면에 무엇이 있는지 알고, 다음에 누를 것을 고릅니다.
+**Purpose.** Know what is on screen without looking at a picture, and choose what to press next.
 
-**입력.** 없음. 선택으로 화면 밖 요소 포함, 앞에 있는 앱만 보기, 식별자까지 자세히 보기를 고를 수 있습니다. [문서]
+**Input.** None. Options: include elements off screen, only the app in front, details including identifiers. [doc]
 
-**기대 결과**
-- 앞에 있는 앱, 화면 크기, 요소 목록을 돌려줍니다. [문서]
-- 요소마다 이름, 값, 종류, 위치와 크기, 누를 수 있는 상태인지, 이번 화면에서 그 요소를 다시 가리킬 표식을 줍니다. [문서]
-- 기본은 화면에 보이는 요소만입니다. 앱 안의 웹 화면 내용도 포함합니다. [문서]
-- 앱을 다시 열 때 쓸 수 있는 앱 고유 이름을 함께 줍니다. 알아내지 못하면 빈 값을 채우지 않고 없다고 표시합니다. [문서] [이슈 17]
-- 화면을 언제 읽었는지 알 수 있습니다. [문서]
+**Expected result**
+- Returns the app in front, the screen size and a list of elements. [doc]
+- For each element: name, value, kind, position and size, whether it can be pressed, and a mark to refer to it again on this screen. [doc]
+- By default only elements visible on screen. Web content inside apps is included. [doc]
+- Also gives the app's unique name, which can be used to open it again. If it cannot be found out, it says so and does not fill in an empty value. [doc] [issue 17]
+- It is clear when the screen was read. [doc]
 
-**실패할 때**
-- 폰의 답이 늦으면 빈 화면으로 꾸미지 않고 대기 중이라고 답합니다. 부르는 쪽은 같은 요청을 이어서 기다릴 수 있습니다. [문서]
-- 기다린 화면보다 새 화면이 이미 있으면 낡은 결과라고 표시합니다. [문서]
-- 답이 없다는 이유만으로 폰이 잠겼거나 멈췄다고 단정하지 않습니다. [문서]
-- 앱 자체 말고는 아무 요소도 없으면 잠시 더 읽어 보고, 그래도 없으면 경고를 붙입니다. [문서]
+**On failure**
+- If the phone answers late, it says pending and does not make up an empty screen. The caller can go on waiting for the same request. [doc]
+- If there is already a newer screen than the one waited for, the result is marked as outdated. [doc]
+- It does not conclude that the phone is locked or stuck only because there is no answer. [doc]
+- If there is nothing but the app itself, it reads a little longer, and if there is still nothing it adds a warning. [doc]
 
-**받아들이는 기준**
-- [ ] 설정 앱 첫 화면에서 눈에 보이는 항목의 이름이 목록에 있고, 스위치에는 켜짐이나 꺼짐 값이 있습니다.
-- [ ] 화면 밖 항목은 기본 결과에 없고, 포함하도록 고르면 나옵니다.
-- [ ] 답이 늦는 상황에서 대기 중으로 끝나고, 이어서 기다리면 같은 요청의 화면을 받습니다.
-- [ ] 대기 중인 결과를 화면이 있는 것처럼 써서 입력이 나가는 일이 없습니다.
+**Acceptance criteria**
+- [ ] The names of the visible items on the first screen of Settings are in the list, and switches have an on or off value.
+- [ ] Items off screen are not in the default result and appear when asked for.
+- [ ] When the answer is late it ends as pending, and waiting on gives the screen of the same request.
+- [ ] A pending result is never used as if there were a screen, so that input goes out.
 
-**한계.** 알림 배너와 시스템 팝업은 목록에 나오지 않을 수 있습니다. [문서] 웹으로 만든 화면에서는 목록과 실제 화면이 어긋난 사례가 있습니다. [이슈 31]
+**Limits.** Notification banners and system popups may not be in the list. [doc] There was a case where the list and the real screen did not match on a screen built with web content. [issue 31]
 
-## 2. 요소 선택
+## 2. Choosing an element
 
-**하려는 일.** 좌표 대신 화면에 적힌 말로 대상을 가리킵니다.
+**Purpose.** Point at a target by the words on screen instead of coordinates.
 
-**입력.** 다음 조건을 하나 이상 줍니다. [문서]
-- 이름: 똑같음, 일부 포함, 정규식
-- 값: 똑같음, 일부 포함, 정규식
-- 종류: 버튼, 스위치, 입력창, 글자, 그림, 링크 등
-- 식별자, 또는 방금 읽은 화면의 요소 표식
-- 다른 요소의 안쪽으로 범위 좁히기
-- 여러 개일 때 몇 번째인지
+**Input.** One or more of these conditions. [doc]
+- Name: exactly, contains, regular expression
+- Value: exactly, contains, regular expression
+- Kind: button, switch, input field, text, image, link and so on
+- Identifier, or the mark of an element on the screen just read
+- Narrowing down to the inside of another element
+- Which one, when there are several
 
-**기대 결과**
-- 조건에 맞는 요소와 개수를 돌려줍니다. [문서]
-- 이름만 주면 똑같은 이름으로 찾습니다. 이름과 값이 한 줄로 합쳐진 항목은 이름만으로도 찾습니다. [문서]
-- 누를 대상을 고를 때는 같은 자리에 겹친 버튼과 그 글자를 하나로 셉니다. [문서]
+**Expected result**
+- Returns the matching elements and their number. [doc]
+- With only a name, it looks for exactly that name. Items whose name and value are joined on one line are also found by the name alone. [doc]
+- When choosing something to press, a button and its text in the same place count as one. [doc]
 
-**실패할 때**
-- 없으면 안 보냄입니다. 지금 화면에 무엇이 있는지 짧게 함께 알려 줍니다. [문서]
-- 둘 이상이면 고르지 않고 안 보냄으로 답하며, 후보를 순서대로 보여 줍니다. [문서]
+**On failure**
+- If there is none, the result is not sent, together with a short list of what is on screen now. [doc]
+- If there are two or more, it does not choose but answers not sent and shows the candidates in order. [doc]
 
-**받아들이는 기준**
-- [ ] 이름이 같은 버튼이 두 개면 아무것도 누르지 않고 후보 두 개를 보여 줍니다.
-- [ ] 후보 목록의 N번째를 고르면 반드시 그 요소가 선택됩니다. 겹친 글자와 버튼이 섞여 있어도 같습니다. [이슈 27]
-- [ ] 이전 화면의 표식을 새 화면에 쓰면 다른 요소를 누르지 않고 안 보냄으로 끝납니다. [제안]
+**Acceptance criteria**
+- [ ] With two buttons of the same name, nothing is pressed and two candidates are shown.
+- [ ] Choosing the Nth of the candidates always selects that element, also when overlapping texts and buttons are mixed. [issue 27]
+- [ ] Using a mark of an earlier screen on a new screen presses no other element and ends as not sent. [proposed]
 
-## 3. 탭
+## 3. Tap
 
-**하려는 일.** 버튼이나 항목을 손가락으로 누르듯 누릅니다.
+**Purpose.** Press a button or item as with a finger.
 
-**입력.** 요소 선택 조건 또는 화면 좌표. 선택으로 길게 누르기(시간 지정), 두 번 누르기, 화면이 멈추기를 기다리지 않기를 고릅니다. [문서]
+**Input.** Conditions for an element, or a point on screen. Options: long press (with a duration), double tap, not waiting for the screen to settle. [doc]
 
-**기대 결과**
-- 요소의 가운데를 한 번 누릅니다. [문서]
-- 누른 뒤에는 정한 시간 안에서 새 화면이 자리 잡기를 기다리고, 새 화면의 요소를 함께 돌려줍니다. 그래서 바로 다시 읽을 필요가 없습니다. [문서]
-- 화면이 끝까지 멈추지 않았다면 그 사실을 알려 줍니다. [이슈 27]
-- 기다리지 않기를 고르면 짧게 한 번만 확인합니다. 키패드처럼 화면이 거의 안 바뀌는 곳에 씁니다. [문서]
+**Expected result**
+- Presses the middle of the element once. [doc]
+- After pressing, it waits within a set time for the new screen to settle and returns the elements of the new screen too. So there is no need to read again right away. [doc]
+- If the screen never settled, it says so. [issue 27]
+- If asked not to wait, it checks only once and briefly. This is for places where the screen hardly changes, such as a keypad. [doc]
 
-**실패할 때**
-- 대상이 다른 것에 가려져 있으면 누르지 않습니다. 결과는 안 보냄입니다. [문서]
-- 화면이 그대로면 그대로라고 알립니다. 다시 누르지 않습니다. [문서]
-- 누른 뒤 다른 앱이 나오면 알려 줍니다. [문서]
+**On failure**
+- If something else covers the target, it does not press. The result is not sent. [doc]
+- If the screen is the same, it says so. It does not press again. [doc]
+- If another app appears after pressing, it says so. [doc]
 
-**받아들이는 기준**
-- [ ] 설정 앱에서 항목을 이름으로 누르면 다음 화면의 요소가 결과에 들어 있습니다.
-- [ ] 아무 반응이 없는 곳을 누르면 보냄이면서 화면은 그대로라고 나옵니다.
-- [ ] 눌러도 앱이 반응하지 않는 화면에서, 눈에 보이는 변화 없이 화면이 달라졌다고 답하지 않습니다. 확신할 수 없으면 비교 못 함으로 답합니다. [이슈 31]
-- [ ] 한 번 시킨 탭은 어떤 실패에서도 두 번 나가지 않습니다.
+**Acceptance criteria**
+- [ ] Pressing an item in Settings by name gives a result with the elements of the next screen.
+- [ ] Pressing where nothing reacts gives sent, with the screen unchanged.
+- [ ] On a screen where the app does not react to presses, it does not say that the screen changed without a visible change. If it cannot be sure, it answers that it could not compare. [issue 31]
+- [ ] A tap asked for once never goes out twice, whatever fails.
 
-## 4. 스크롤
+## 4. Scroll
 
-**하려는 일.** 목록을 넘기거나, 원하는 항목이 보일 때까지 내립니다.
+**Purpose.** Move through a list, or scroll down until the wanted item is visible.
 
-**입력.** 방향(위, 아래). 선택으로 찾을 요소와 최대 횟수. [문서]
+**Input.** Direction (up, down). Options: an element to look for and the maximum number of times. [doc]
 
-**기대 결과**
-- 찾을 요소가 없으면 한 단계만 움직입니다. [문서]
-- 찾을 요소가 있으면 보일 때까지 움직이고, 찾은 요소와 움직인 횟수를 알려 줍니다. [문서]
-- 처음부터 보이면 움직이지 않습니다. [제안]
+**Expected result**
+- Without an element to look for, it moves one step. [doc]
+- With one, it moves until the element is visible and returns the element and the number of moves. [doc]
+- If it is visible from the start, it does not move. [proposed]
 
-**실패할 때**
-- 최대 횟수나 목록 끝까지 가도 없으면 "보냈지만 못 찾음"으로 답합니다. 안 보냄이 아닙니다. 화면은 이미 움직였습니다. [문서]
-- 도중에 결과를 확신할 수 없으면 모름으로 멈춥니다. [결정]
+**On failure**
+- If it is not found after the maximum number or at the end of the list, it answers "sent but not found". This is not "not sent", because the screen has already moved. [doc]
+- If a result is uncertain on the way, it stops as unknown. [decided]
 
-**받아들이는 기준**
-- [ ] 긴 목록 아래쪽 항목을 이름으로 찾아 화면에 나오게 합니다.
-- [ ] 없는 항목을 찾으면 정한 횟수 안에서 끝나고 못 찾았다고 답합니다.
-- [ ] 화면이 계속 바뀌는 앱에서도 정한 시간 상한 안에 끝납니다. [이슈 27]
-- [ ] 두 열로 나뉜 화면에서 짧은 쪽이 튕겨 돌아온 것을 입력 고장으로 판단하지 않습니다. [이슈 17]
+**Acceptance criteria**
+- [ ] Finds an item far down a long list by name and brings it on screen.
+- [ ] Looking for an item that does not exist ends within the set number and says that it was not found.
+- [ ] Ends within the set time limit even in an app whose screen keeps changing. [issue 27]
+- [ ] On a screen with two columns, the shorter side bouncing back is not taken for broken input. [issue 17]
 
-**문서에 없는 것.** 가로 스크롤을 원하는 요소까지 반복하는 기능은 설명이 없습니다. 방향과 좌표를 주어 화면을 한 번 미는 동작은 문서에 따로 있습니다. 이번 범위에서 스크롤의 일부로 넣을지는 [미정]입니다.
+**Not in the documentation.** Nothing describes repeating a horizontal scroll until a wanted element appears. The documentation has a separate action that swipes the screen once with a direction and coordinates. Whether to include it as part of scrolling in this scope is [open].
 
-## 5. 핀치
+## 5. Pinch
 
-**하려는 일.** 지도나 사진을 두 손가락으로 키우고 줄이고 돌립니다.
+**Purpose.** Enlarge, shrink and rotate a map or photo with two fingers.
 
-**입력.** 벌리기나 오므리기, 배율, 돌리는 각도와 방향, 중심이 될 요소나 좌표, 걸리는 시간. 배율과 각도는 함께 줄 수 있습니다. [문서]
+**Input.** Spread or pinch, scale, angle and direction of rotation, an element or point as the center, duration. Scale and angle can be given together. [doc]
 
-**기대 결과**
-- 중심을 주지 않으면 화면 한가운데에서 합니다. [문서]
-- 보냄과 화면이 달라졌는지를 따로 알려 줍니다. 확대 기능이 없는 화면에서는 변화가 없어도 오류가 아닙니다. [문서]
+**Expected result**
+- Without a center, it uses the middle of the screen. [doc]
+- Reports "sent" and "the screen changed" separately. On a screen that cannot zoom, no change is not an error. [doc]
 
-**실패할 때**
-- 중심이 가장자리에 너무 가까워 두 손가락이 들어가지 않으면 안 보냄입니다. [문서]
-- 허용 범위를 벗어난 배율은 안 보냄입니다. 범위는 [미정]입니다.
+**On failure**
+- If the center is too close to the edge for two fingers, the result is not sent. [doc]
+- A scale outside the allowed range is not sent. The range is [open].
 
-**받아들이는 기준**
-- [ ] 지도에서 벌리면 확대되고 오므리면 축소됩니다.
-- [ ] 각도를 주면 지도가 같은 방향으로 돕니다.
-- [ ] 화면 모서리를 중심으로 주면 아무 입력도 나가지 않습니다.
+**Acceptance criteria**
+- [ ] On a map, spreading zooms in and pinching zooms out.
+- [ ] With an angle, the map turns in the same direction.
+- [ ] With a corner of the screen as the center, no input goes out.
 
-**한계.** 손가락이 누를 수 있는 항목 위에 닿으면 그 항목이 열릴 수 있습니다. [문서]
+**Limits.** If a finger lands on an item that can be pressed, that item may open. [doc]
 
-## 6. 글자 입력
+## 6. Text input
 
-**하려는 일.** 입력창에 글을 넣습니다. 필요하면 비우고 넣거나, 넣은 뒤 줄바꿈 키를 누릅니다.
+**Purpose.** Put text into an input field. If needed, clear it first or press Return afterwards.
 
-**입력.** 넣을 글. 선택으로 먼저 비우기, 끝나고 줄바꿈 키 누르기. [문서]
+**Input.** The text. Options: clear first, press Return at the end. [doc]
 
-**기대 결과**
-- 한글은 두벌식 키를 하나씩 눌러 넣습니다. 붙여넣기는 허용을 묻는 창이 뜨므로 한글 입력의 기본 방법으로 쓰지 않습니다. [결정]
-- 키 입력으로 글을 넣는 동안 사용자의 클립보드를 읽거나 바꾸지 않습니다. [제안]
-- 입력 전 값과 줄바꿈 전 값을 함께 돌려줍니다. 빈 값과 읽지 못한 값을 구분합니다. [문서]
-- 앱이 글을 꾸미거나 가리거나 고칠 수 있으므로, 시킨 글과 다르다는 사실만으로 실패로 판단하지 않고 실제 값을 보여 줍니다. [문서]
+**Expected result**
+- Korean is entered by pressing 2-set keys one at a time. Pasting shows a prompt asking for permission, so it is not the default way to enter Korean. [decided]
+- While entering text with keys, the user's clipboard is neither read nor changed. [proposed]
+- Returns both the value before the input and the value before Return. An empty value and a value that could not be read are told apart. [doc]
+- Apps may format, hide or correct text, so a difference from the requested text alone is not judged a failure. The actual value is shown. [doc]
 
-**실패할 때**
-- 글자를 받을 입력창이 없으면 안 보냄입니다. [문서]
-- 몇 글자 넣다가 끊기면 모름입니다. 처음부터 다시 넣지 않습니다. [결정]
-- 값이 그대로이거나, 비어 있거나, 읽지 못했으면 경고를 붙입니다. 이때 줄바꿈 키는 누르지 않습니다. 글자 키는 이미 나갔으므로 줄바꿈까지 시킨 요청의 결과는 모름입니다. [문서]
-- 비우기만 시켰다면 빈 값이 정상입니다. 비어 있는 것을 확인했을 때만 줄바꿈 키를 누릅니다. [문서]
-- 넣을 수 없는 글자가 섞여 있으면 일부만 넣지 않고 처음부터 안 보냄으로 답합니다. [제안]
+**On failure**
+- If there is no input field to take the text, the result is not sent. [doc]
+- If it is cut off after a few characters, the result is unknown. It does not start again from the beginning. [decided]
+- If the value is unchanged, empty or could not be read, a warning is added. In that case Return is not pressed. The letter keys have already gone out, so a request that included Return ends as unknown. [doc]
+- If only clearing was asked for, an empty value is normal. Return is pressed only when the field was confirmed to be empty. [doc]
+- If the text contains characters that cannot be entered, it does not enter a part but answers not sent from the start. [proposed]
 
-**받아들이는 기준**
-- [ ] 메모 앱에 받침, 겹받침, 쌍자음, 겹모음이 든 한글 문장을 넣으면 그대로 보입니다.
-- [ ] 한글, 영문, 숫자, 문장 부호를 섞은 글이 순서대로 들어갑니다.
-- [ ] 한글을 넣는 동안 붙여넣기 허용 창이 뜨지 않습니다.
-- [ ] 앱이 글을 받지 않아 입력창이 비어 있으면 경고 없는 성공으로 답하지 않습니다. [이슈 5]
-- [ ] 글이 들어갔는지 확인하지 못하면 줄바꿈 키가 나가지 않습니다.
+**Acceptance criteria**
+- [ ] A Korean sentence with finals, double finals, double consonants and compound vowels put into Notes appears exactly as given.
+- [ ] Text mixing Korean, English, digits and punctuation goes in in order.
+- [ ] No paste permission prompt appears while entering Korean.
+- [ ] If the app does not take the text and the field is empty, it does not answer success without a warning. [issue 5]
+- [ ] If it cannot confirm that the text went in, Return does not go out.
 
-**정할 것.** 폰의 키보드 언어 상태, 이모지와 한자 입력은 [미정]입니다. 문서의 도구는 붙여넣기로 글을 넣기 때문에 키 입력에 관한 근거가 없습니다.
+**To be settled.** The state of the phone's keyboard language and the input of emoji and Chinese characters are [open]. The documented tool enters text by pasting, so there is no evidence about key input.
 
-## 7. 캡처와 녹화
+## 7. Capture and recording
 
-### 캡처
+### Capture
 
-**하려는 일.** 글자로 알 수 없는 것(사진, 색, 배치)을 그림으로 봅니다.
+**Purpose.** See as a picture what text cannot tell (photos, colors, layout).
 
-**입력.** 저장할 파일. [문서]
+**Input.** The file to save to. [doc]
 
-**기대 결과.** 지금 쓰는 화면을 PNG로 저장하고 파일 위치를 돌려줍니다. 가로로 보이는 화면은 가로 그림이 됩니다. [문서]
+**Expected result.** Saves the screen in use as a PNG and returns where the file is. A screen shown in landscape gives a landscape picture. [doc]
 
-**실패할 때.** 그림을 받지 못하면 실패로 답하고 빈 파일이나 깨진 파일을 남기지 않습니다. [제안] 문서에는 캡처 실패 설명이 없습니다.
+**On failure.** If no picture is received, it answers failure and leaves no empty or broken file. [proposed] The documentation does not describe capture failures.
 
-**받아들이는 기준**
-- [ ] 저장한 PNG가 폰 화면과 같고 정상으로 열립니다.
-- [ ] 화면 읽기가 대기 중이어도 캡처할 수 있습니다. [문서]
+**Acceptance criteria**
+- [ ] The saved PNG matches the phone's screen and opens normally.
+- [ ] Capturing works even while reading the screen is pending. [doc]
 
-### 녹화
+### Recording
 
-**하려는 일.** 여러 동작을 하는 동안 증거 영상을 남깁니다.
+**Purpose.** Keep a video as evidence while doing several actions.
 
-**입력.** 시작, 끝, 상태 보기. 시작할 때 저장할 파일을 정합니다. [문서]
+**Input.** Start, stop, show the state. The file to save to is set at the start. [doc]
 
-**기대 결과**
-- 녹화하는 동안에도 읽기, 탭, 스크롤이 됩니다. [문서]
-- 끝내면 MP4 파일의 위치, 길이, 화면 크기, 손상 여부를 돌려줍니다. [문서]
-- 화면이 멈춰 있어도 영상 길이는 실제 녹화 시간과 같습니다. [문서]
-- 최대 길이가 있고, 넘으면 스스로 끝내며 그때까지의 파일을 완성합니다. [문서] 값은 [미정]입니다.
+**Expected result**
+- Reading, tapping and scrolling work during the recording. [doc]
+- Stopping returns the location, length, screen size and any damage of the MP4 file. [doc]
+- Even if the screen stands still, the length of the video equals the real recording time. [doc]
+- There is a maximum length. Beyond it, the recording ends by itself and completes the file up to then. [doc] The value is [open].
 
-**실패할 때**
-- 이미 녹화 중이면 새로 시작하지 않고, 녹화가 없는데 끝내라고 하면 없다고 답합니다. 어느 쪽도 기존 상태를 바꾸지 않습니다. [문서]
-- 전송 중에 영상 일부가 빠졌으면 경고와 함께 언제부터 손상됐는지 알려 줍니다. [문서]
-- 연결이 끊기면 그때까지의 파일을 완성하고, 다음에 물을 때 끝난 이유를 알려 줍니다. [문서]
+**On failure**
+- If a recording is already running, it does not start a new one, and if there is none to stop, it says so. Neither changes the existing state. [doc]
+- If part of the video was lost in transfer, it says with a warning from when it is damaged. [doc]
+- If the connection drops, it completes the file up to then and gives the reason it ended the next time it is asked. [doc]
 
-**받아들이는 기준**
-- [ ] 녹화 중에 탭과 스크롤을 한 뒤 끝낸 파일이 흔한 플레이어에서 열리고 그 동작이 보입니다.
-- [ ] 두 번째 시작이 첫 번째 녹화를 망치지 않습니다.
-- [ ] 손상된 영상이 경고 없이 정상으로 보고되지 않습니다.
+**Acceptance criteria**
+- [ ] A file finished after tapping and scrolling during the recording opens in common players and shows those actions.
+- [ ] A second start does not ruin the first recording.
+- [ ] A damaged video is not reported as normal without a warning.
 
-**한계.** 소리 녹음은 문서에 없습니다. 녹화하는 동안 폰 사용자는 화면이 공유 중이라는 표시를 봅니다. [문서] 이때 내용을 숨기거나 경고하는 앱이 있습니다. [문서]
+**Limits.** The documentation has no sound recording. During a recording, the phone's user sees a sign that the screen is being shared. [doc] Some apps hide content or warn at that time. [doc]
 
-## 8. 앱 열기
+## 8. Opening apps
 
-**하려는 일.** 필요한 앱을 앞으로 가져옵니다. 처음 화면부터 시작하고 싶으면 껐다가 엽니다.
+**Purpose.** Bring the needed app to the front. To begin at its first screen, quit it and open it again.
 
-**입력.** 앱 고유 이름이나 보이는 이름. 선택으로 새로 시작하기, 앱에 넘길 실행 인자와 환경 변수. [문서]
+**Input.** The app's unique name or visible name. Options: start fresh, launch arguments and environment variables to pass to the app. [doc]
 
-**기대 결과**
-- 그 앱이 앞에 있는지 확인한 뒤 답합니다. [문서]
-- 실행 인자나 환경 변수를 주면 앱을 새로 시작하고, 새로 시작했다는 사실을 알려 줍니다. 환경 변수의 값은 결과에 다시 적지 않습니다. [문서]
-- 설치된 앱의 이름과 고유 이름을 목록으로 볼 수 있습니다. [문서]
+**Expected result**
+- Answers after checking that the app is in front. [doc]
+- With launch arguments or environment variables, it starts the app fresh and says so. Values of environment variables are not repeated in the result. [doc]
+- The names and unique names of installed apps can be listed. [doc]
 
-**실패할 때**
-- 설치된 앱 가운데 정확히 하나로 정해지지 않으면 열지 않습니다. [제안]
-- 열라고 했지만 앞에 나오지 않으면 성공이라고 답하지 않고, 지금 앞에 있는 앱을 알려 줍니다. [제안]
-- 폰이 잠겨 있으면 사용자에게 잠금을 풀어 달라고 안내합니다. [문서]
+**On failure**
+- If it does not come down to exactly one installed app, nothing is opened. [proposed]
+- If the app was asked to open but does not come to the front, it does not answer success but names the app in front now. [proposed]
+- If the phone is locked, it asks the user to unlock it. [doc]
 
-**받아들이는 기준**
-- [ ] 고유 이름으로 설정 앱을 열면 설정 앱이 앞에 나옵니다.
-- [ ] 새로 시작하기를 고르면 깊은 화면에 있던 앱이 새로 열립니다.
-- [ ] 비밀 값을 환경 변수로 넘겨도 결과와 기록에 그 값이 남지 않습니다.
+**Acceptance criteria**
+- [ ] Opening Settings by its unique name brings Settings to the front.
+- [ ] Choosing to start fresh reopens an app that was on a deep screen.
+- [ ] A secret passed as an environment variable stays out of the result and the log.
 
-**한계.** 앱 목록의 이름은 폰에 보이는 언어와 다를 수 있어 고유 이름이 확실합니다. [문서] 앱 설치와 삭제, 앱을 끄기만 하는 기능은 문서에 없습니다.
+**Limits.** Names in the app list may be in another language than on the phone, so the unique name is certain. [doc] Installing and deleting apps, and only quitting an app, are not in the documentation.
 
-## 9. 스크립트와 여러 동작 묶기
+## 9. Scripts and batches
 
-**하려는 일.** 여러 동작을 한 번의 요청으로 실행하고, 자주 쓰는 흐름은 이름을 붙여 다시 씁니다.
+**Purpose.** Run several actions in one request, and give frequent flows a name to use them again.
 
-### 동작 묶음
+### Batch
 
-**입력.** 순서대로 할 동작의 목록. 앱 열기, 기다리기, 탭, 입력, 스크롤, 핀치, 값 읽기, 목록 읽기, 있는지 확인하기를 담습니다. 동작마다 실행 조건과 멈췄을 때의 안내말을 붙일 수 있습니다. [문서]
+**Input.** A list of actions in order. It can hold opening an app, waiting, tapping, typing, scrolling, pinching, reading a value, reading a list and checking that something is there. Each action can have a condition and a message for when it stops. [doc]
 
-### 스크립트
+### Script
 
-**입력.** 파일이나 표준 입력으로 받은 JavaScript, 또는 저장한 스크립트 이름. 이름과 값으로 된 인자를 넘길 수 있습니다. [문서] 반복, 조건, 변수를 쓸 수 있습니다.
+**Input.** JavaScript from a file or standard input, or the name of a saved script. Named arguments can be passed. [doc] Loops, conditions and variables can be used.
 
-**기대 결과**
-- 이 문서의 기능을 스크립트 안에서 부를 수 있고, 따로 불렀을 때와 같은 결과를 줍니다. [문서]
-- 요소가 나타날 때까지 상한을 두고 기다릴 수 있습니다. [문서]
-- 목록을 스크롤하며 행을 모을 수 있습니다. 같은 행은 한 번만 나오고, 날짜 같은 구분 제목을 그 아래 행에 붙일 수 있습니다. [문서]
-- 돌려준 값, 남긴 기록, 보낸 입력 수를 알려 줍니다. [문서]
-- 저장한 스크립트의 목록과 설명을 볼 수 있습니다. [문서]
+**Expected result**
+- The features in this document can be called inside a script and give the same results as when called separately. [doc]
+- It can wait, with a limit, until an element appears. [doc]
+- It can collect rows while scrolling a list. The same row appears only once, and section titles such as dates can be attached to the rows below them. [doc]
+- Returns the returned value, the log and the number of inputs sent. [doc]
+- The list and descriptions of saved scripts can be viewed. [doc]
 
-**실패할 때** (두 방식 모두)
-- 첫 실패에서 멈추고, 어느 동작에서 왜 멈췄는지, 그때 화면, 그때까지 보낸 입력 수를 알려 줍니다. [문서]
-- 입력이 하나라도 나간 뒤 멈췄으면 전체 결과는 모름이고, 하나도 안 나갔으면 안 보냄입니다. [문서]
-- 스크립트는 예상한 실패를 잡아 계속할 수 있습니다. 다만 모름은 잡아도 더 이어 갈 수 없습니다. [문서]
-- 연 앱이 아닌 다른 앱이 앞에 나오면 입력을 보내지 않고 멈춥니다. [문서] [결정]
-- 실행 시간과 메모리에 상한이 있고, 넘으면 멈춥니다. [문서]
-- 스크립트가 시작한 녹화는 스크립트가 끝나면 함께 끝납니다. [문서]
+**On failure** (both)
+- It stops at the first failure and says at which action and why it stopped, the screen at that time and the number of inputs sent until then. [doc]
+- If it stopped after at least one input went out, the whole result is unknown. If none went out, it is not sent. [doc]
+- A script can catch an expected failure and go on. An unknown can be caught, but nothing more can follow. [doc]
+- If an app other than the opened one comes to the front, no input is sent and it stops. [doc] [decided]
+- Running time and memory are limited, and it stops beyond the limit. [doc]
+- A recording started by a script ends with the script. [doc]
 
-**안전.** 스크립트가 할 수 있는 일은 폰 조작과 계산뿐입니다. 컴퓨터의 파일을 열거나 인터넷에 접속하거나 프로그램을 실행할 수 없습니다. [문서] 화면에서 읽은 개인정보를 스크립트 파일에 저장하지 않습니다. [문서]
+**Safety.** A script can only control the phone and calculate. It cannot open files on the computer, access the internet or run programs. [doc] Personal information read from the screen is not saved in script files. [doc]
 
-**받아들이는 기준**
-- [ ] 메모 앱을 열어 새 메모에 글을 쓰고 그 글을 다시 읽어 돌려주는 흐름이 한 번의 요청으로 끝납니다.
-- [ ] 세 번째 동작에서 없는 요소를 누르게 하면 네 번째 동작은 실행되지 않습니다.
-- [ ] 모름을 잡아서 계속하려는 스크립트도 더는 입력을 보내지 못합니다.
-- [ ] 여러 화면에 걸친 목록을 빠짐과 겹침 없이 모읍니다.
-- [ ] 끝나지 않는 스크립트가 시간 상한에서 멈춥니다.
+**Acceptance criteria**
+- [ ] Opening Notes, writing in a new note, reading that text back and returning it finishes in one request.
+- [ ] If the third action presses an element that is not there, the fourth action does not run.
+- [ ] A script that catches an unknown to go on cannot send any more input either.
+- [ ] Collects a list over several screens without gaps or duplicates.
+- [ ] A script that never ends stops at the time limit.
 
-## 10. 진단과 첫 설정
+## 10. Diagnosis and first setup
 
-**하려는 일.** 무엇이 준비되지 않았는지 알고, 폰에서 할 일을 하나씩 따라 합니다.
+**Purpose.** Know what is not ready, and follow what to do on the phone one step at a time.
 
-**입력.** 점검만 하기, 안내받으며 설정하기, 문제 신고용 파일 만들기. 터치 시험은 건너뛸 수 있습니다. [문서]
+**Input.** Only check, set up with guidance, make a file for reporting a problem. The touch test can be skipped. [doc]
 
-**기대 결과.** 항목마다 통과, 실패, 판단 못 함, 건너뜀을 구분하고, 실패한 항목마다 해결 방법을 짧게 안내합니다. [문서]
+**Expected result.** Each item is one of pass, fail, cannot tell or skipped, and each failed item comes with a short way to fix it. [doc]
 
-| 점검 항목 | 확인할 것 | 근거 |
+| Item | What to check | Source |
 |---|---|---|
-| iOS 버전 | 27 이상인지 | [결정] |
-| Tailscale | 폰에 Tailscale로 닿는지 | [결정] |
-| 짝짓기 | 이 컴퓨터를 폰이 신뢰하는지 | [문서] |
-| 개발자 모드 | 켜져 있는지. 켜기와 재시동은 사용자가 함 | [문서] |
-| 개발자 디스크 이미지 | 화면 읽기와 입력에 필요한 구성 요소가 폰에 있는지. 없으면 설치를 시도 | [문서] |
-| 잠금 | 풀려 있는지 | [문서] |
-| 화면 읽기 | 설정 앱을 앞으로 가져와 실제 요소를 읽는지 | [문서] |
-| 터치 | 설정 목록을 움직였다가 되돌려 실제로 닿는지 | [문서] |
-| 자동 잠금 | 오래 쓸 때 끄도록 권함. 필수는 아님 | [문서] |
+| iOS version | Whether it is 27 or later | [decided] |
+| Tailscale | Whether the phone can be reached over Tailscale | [decided] |
+| Pairing | Whether the phone trusts this computer | [doc] |
+| Developer Mode | Whether it is on. The user turns it on and restarts | [doc] |
+| Developer disk image | Whether the components needed for reading the screen and input are on the phone. If not, try to install them | [doc] |
+| Lock | Whether it is unlocked | [doc] |
+| Reading the screen | Whether it brings Settings to the front and reads real elements | [doc] |
+| Touch | Whether it really reaches the phone, by moving the Settings list and moving it back | [doc] |
+| Auto-Lock | Recommend turning it off for long use. Not required | [doc] |
 
-**실패할 때**
-- 점검을 끝낸 것과 준비가 된 것을 구분합니다. 필수 항목을 건너뛰었다면 준비됨이라고 하지 않습니다. [문서]
-- 현재 연결로 확인할 수 없는 항목은 실패가 아니라 확인 못 함으로 표시하고 이유를 적습니다. [문서]
-- 앞 항목이 실패해 할 수 없는 점검은 원인을 새로 지어내지 않고 건너뜀으로 둡니다. [제안]
-- 폰의 설정은 사용자가 분명히 시켰을 때만 바꿉니다. [문서]
+**On failure**
+- "The check has finished" and "ready" are told apart. If a required item was skipped, it does not say ready. [doc]
+- An item that cannot be checked over the current connection is shown as could not check, with the reason, not as a failure. [doc]
+- A check that is impossible because an earlier item failed is left as skipped, without making up a new cause. [proposed]
+- The phone's settings are changed only when the user clearly asked for it. [doc]
 
-**신고용 파일**
-- 폰을 찾지 못해도 만들 수 있습니다. [문서]
-- 기기 식별자와 네트워크 주소는 기본으로 가리고, 같은 값은 같은 가명으로 바꿉니다. Tailscale 주소와 기기 이름도 가립니다. [문서] [제안]
-- 짝짓기 비밀 정보는 넣지 않습니다. [문서]
-- 화면 내용이나 이름이 남을 수 있으니 공유 전에 직접 확인하라고 안내합니다. [문서]
-- 함께 실행할 명령을 주면 한 번만 실행합니다. [문서]
+**File for reports**
+- It can be made even if no phone is found. [doc]
+- Device identifiers and network addresses are hidden by default, and the same value is replaced by the same alias. Tailscale addresses and device names are hidden too. [doc] [proposed]
+- Pairing secrets are not included. [doc]
+- It tells the user to check it before sharing, because screen contents or names may remain. [doc]
+- If given a command to run with it, it runs the command only once. [doc]
 
-**받아들이는 기준**
-- [ ] 개발자 모드를 끈 폰에서 준비되지 않음으로 나오고 켜는 방법을 안내합니다. 연결 때문에 확인할 수 없으면 확인 못 함으로 나옵니다.
-- [ ] 터치 시험이 끝나면 설정 목록이 원래 자리로 돌아옵니다.
-- [ ] 터치 시험을 건너뛰면 준비됨이라고 답하지 않습니다.
-- [ ] 신고용 파일에서 실제 기기 식별자와 Tailscale 주소를 검색하면 나오지 않습니다.
+**Acceptance criteria**
+- [ ] A phone with Developer Mode off shows as not ready, with how to turn it on. If the connection does not allow checking, it shows as could not check.
+- [ ] After the touch test, the Settings list is back where it was.
+- [ ] If the touch test is skipped, it does not answer ready.
+- [ ] Searching the report file for the real device identifier and Tailscale address finds nothing.
 
-## 11. 무선 연결
+## 11. Wireless connection
 
-**하려는 일.** 선 없이, 다른 장소에서도 내 폰을 다룹니다.
+**Purpose.** Control my phone without a cable and from another place.
 
-**입력.** 다룰 폰의 Tailscale 주소나 이름. 한 번 등록하면 다음부터는 다시 묻지 않습니다. 주소 등록은 [문서], Tailscale로 한정하는 것은 [결정]입니다.
+**Input.** The Tailscale address or name of the phone. Once registered, it is not asked again. Registering the address is [doc], limiting it to Tailscale is [decided].
 
-**기대 결과**
-- Tailscale로만 접속합니다. 다른 길이 있어도 몰래 바꿔 타지 않습니다. [결정]
-- 등록할 때 그 주소의 폰이 고른 폰과 같은지 확인한 뒤에만 저장합니다. [문서]
-- 폰이 Wi-Fi에서 셀룰러로 바뀌어도 미리 연 연결은 유지되고, 다음 동작을 이어서 할 수 있습니다. [결정]
-- 등록이 끝난 것과 화면 읽기, 입력까지 준비된 것을 구분해 알려 줍니다. [문서]
+**Expected result**
+- Connects over Tailscale only. It does not quietly switch to another path even if there is one. [decided]
+- When registering, it saves the address only after checking that the phone there is the chosen phone. [doc]
+- When the phone changes from Wi-Fi to cellular, a connection opened earlier stays and the next action can go on. [decided]
+- "Registered" and "ready for reading and input" are reported separately. [doc]
 
-**실패할 때**
-- 폰이 다르거나 답이 없으면 새 주소를 저장하지 않고 이전 등록을 그대로 둡니다. [문서]
-- 입력 중에 끊기면 모름입니다. 다시 연결돼도 그 입력을 다시 보내지 않습니다. [결정]
-- 셀룰러에서 새 연결을 열 수 없으면 원인과 할 일(예: 폰을 Wi-Fi나 핫스팟에 연결)을 안내합니다. [제안]
+**On failure**
+- If it is a different phone or there is no answer, the new address is not saved and the earlier registration stays as it is. [doc]
+- If it drops during input, the result is unknown. After reconnecting, that input is not sent again. [decided]
+- If a new connection cannot be opened on cellular, it explains the cause and what to do, such as connecting the phone to Wi-Fi or a hotspot. [proposed]
 
-**받아들이는 기준**
-- [ ] 컴퓨터와 폰이 서로 다른 네트워크에 있어도 Tailscale로 읽기와 탭이 됩니다.
-- [ ] Tailscale을 끄면 같은 공유기에 있어도 접속하지 않습니다.
-- [ ] Wi-Fi에서 연결을 연 뒤 Wi-Fi를 꺼 셀룰러로 바꿔도, 다시 연결하지 않고 읽기와 탭이 됩니다.
-- [ ] 다른 폰의 주소를 등록하려 하면 거절하고 이전 등록이 남습니다.
-- [ ] 같은 시험을 macOS, Linux, Windows에서 통과합니다.
+**Acceptance criteria**
+- [ ] Reading and tapping work over Tailscale even when the computer and the phone are on different networks.
+- [ ] With Tailscale off, it does not connect even on the same router.
+- [ ] After opening a connection on Wi-Fi and turning Wi-Fi off to change to cellular, reading and tapping work without reconnecting.
+- [ ] Registering the address of another phone is refused and the earlier registration remains.
+- [ ] The same tests pass on macOS, Linux and Windows.
 
-셀룰러만 켜진 상태에서 **새로** 연결하는 것은 위 기준에 넣지 않았습니다. 문서에는 그 상태에서 폰이 거절했다고 적혀 있습니다.
+Opening a **new** connection with only cellular on is not in these criteria. The documentation says that the phone refused in that state.
 
-## 해결할 과제
+## Problems to solve
 
-공개 문서와 이슈에 적힌 한계 가운데 우리가 풀거나 피해야 할 것입니다.
+Limits written in the public documentation and issues that we have to solve or avoid.
 
-| 과제 | 알려진 상황 | 우리 목표 |
+| Problem | What is known | Our goal |
 |---|---|---|
-| Linux | 문서는 범위 밖. 이슈 17에 일부 동작했다는 보고 | macOS, Windows와 같은 기준 통과 |
-| Tailscale 첫 등록 | 문서대로라면 첫 등록 때는 Tailscale 말고 다른 길(USB 또는 집 안 Wi-Fi)도 열려 있어야 함. 이슈 17은 그 상태에서도 막힘 | 첫 짝짓기 절차를 확정하고 새 기기에서 검증 |
-| 셀룰러 | 셀룰러만으로 여는 새 연결은 거절됨 | 미리 연 연결의 유지부터 보장 |
-| 탭의 거짓 성공 | 특정 앱에서 화면이 그대로인데 바뀌었다고 보고(이슈 31) | 확신이 없으면 비교 못 함으로 보고 |
-| 붙여넣기 막힘 | 글이 안 들어갔는데 성공으로 보임(이슈 5) | 한글은 키 입력, 값 확인 |
-| 클립보드 손실 | 앱에서 복사한 서식 있는 내용은 되돌리지 못함 | 키 입력에서는 클립보드를 건드리지 않음 |
-| 알림 배너와 팝업 | 목록에 안 나오고 위쪽 탭을 가로챔 | 앞 앱 변화를 알림. 배너를 미리 아는 방법은 미정 |
-| 계속 움직이는 화면 | 읽기와 스크롤이 오래 걸림(이슈 27) | 시간 상한을 지키고, 멈추지 않았다고 알림 |
-| 읽기 속도 | 문서의 측정값은 한 번에 1초를 넘고, 탭은 확인까지 몇 초 | Tailscale에서 직접 재고 목표를 정함 |
-| 화면 읽기가 멈춤 | 가끔 답이 없어 복구가 필요. 녹화 중에는 제어 센터를 읽지 못함 | 입력을 다시 보내지 않고 읽기만 복구 |
-| 무선 녹화 손상 | 무선에서 일부가 빠지면 뒤쪽 영상까지 깨질 수 있어 문서는 USB를 권함 | USB 없이 쓰므로 손상 알림이 필수. 품질 목표는 미정 |
-| 구성 요소 자동 설치 | 새 폰에 실제로 설치되는지 검증되지 않음 | 설치되지 않은 폰으로 검증 |
-| 원격 점검의 빈틈 | 원격 연결에서는 개발자 모드를 직접 확인하지 못함 | 확인 못 함으로 표시하고 다른 점검으로 보완 |
-| 터치 점검 오판 | 두 열 화면에서 정상 입력을 실패로 판단(이슈 17) | 실제로 움직이는 목록에서 판단 |
-| 가로 화면 | 접지 않는 일반 아이폰에서는 가로 화면이 지원 범위 밖 | 지원 여부 결정 |
-| 접는 폰 | 접거나 돌리는 중에는 어느 화면인지 모를 수 있음. 거꾸로 돌린 상태는 미검증 | 화면이 확실하지 않으면 안 보냄 |
-| iOS 버전 차이 | 27.0.1~27.2.1 밖에서는 읽은 항목의 뜻이 다를 수 있음 | 새 버전마다 읽기 시험 |
-| Windows 10 | 지원한다고 적혔지만 실기기 확인은 Windows 11만 | 지원할 Windows 버전 결정 |
+| Linux | Out of scope in the documentation. Issue 17 reports that some of it worked | Pass the same criteria as macOS and Windows |
+| First registration over Tailscale | According to the documentation, another path (USB or home Wi-Fi) also has to be open for the first registration. In issue 17 it was blocked even then | Settle the first pairing procedure and verify it on a new device |
+| Cellular | New connections over cellular alone are refused | First guarantee that a connection opened earlier stays |
+| False success of taps | In a certain app, it reported a change although the screen was the same (issue 31) | Report could not compare when not sure |
+| Blocked pasting | Looks like success although no text went in (issue 5) | Korean through keys, check the value |
+| Loss of the clipboard | Formatted content copied in an app cannot be restored | Key input does not touch the clipboard |
+| Notification banners and popups | Not in the list, and they catch taps near the top | Report changes of the app in front. How to know about banners in advance is open |
+| Screens that keep moving | Reading and scrolling take long (issue 27) | Keep the time limit and say that it did not settle |
+| Speed of reading | Measurements in the documentation are over 1 second each, and a tap takes a few seconds including the check | Measure over Tailscale ourselves and set a goal |
+| Reading the screen stalls | Sometimes there is no answer and it needs recovery. Control Center cannot be read during a recording | Recover only the reading, without sending input again |
+| Damage in wireless recordings | A loss over wireless can break the rest of the video, so the documentation recommends USB | We do without USB, so reporting damage is a must. The quality goal is open |
+| Automatic installation of components | Not verified whether it really installs on a new phone | Verify with a phone that does not have them |
+| Gaps in remote checks | Developer Mode cannot be checked directly over a remote connection | Show could not check and make up for it with other checks |
+| Wrong verdict of the touch check | Judged normal input as a failure on a two-column screen (issue 17) | Judge on a list that really moves |
+| Landscape | On ordinary iPhones that do not fold, landscape is out of scope | Decide whether to support it |
+| Folding phones | While folding or turning, it may be unclear which screen it is. Upside down is not verified | Not sent if the screen is not certain |
+| Differences between iOS versions | Outside 27.0.1 to 27.2.1, the items read may mean something else | A reading test for every new version |
+| Windows 10 | Listed as supported, but only Windows 11 was checked with a real device | Decide which Windows versions to support |
 
-## 정하지 못한 점
+## Open questions
 
-1. **첫 짝짓기.** Tailscale로만 접속한다는 결정과, 처음 한 번은 USB나 같은 Wi-Fi가 필요하다는 문서가 부딪힙니다. 첫 설정만 예외로 할지 정해야 합니다.
-2. **셀룰러 유지 시간.** 얼마나 오래, 어떤 경우까지 유지할지 근거가 없습니다. 폰 잠금, 비행기 모드, 컴퓨터 절전, Tailscale 재연결을 포함합니다.
-3. **키보드 상태.** 폰이 한글 두벌식인지 확인하고 바꾸는 방법, 자동 수정과 자동 대문자의 영향을 실기기에서 확인해야 합니다.
-4. **키로 못 넣는 글자.** 이모지, 한자, 다른 언어를 거절할지, 사용자가 고를 때만 붙여넣을지 정해야 합니다.
-5. **기대한 앱의 기준.** 매번 앱을 지정하게 할지, 마지막으로 연 앱이나 마지막으로 읽은 화면의 앱으로 볼지 정해야 합니다. 홈 화면과 시스템 창도 포함합니다.
-6. **입력에 반응하지 않는 앱.** 이슈 31의 원인은 밝혀지지 않았습니다. 앱이 막는 것인지, 읽은 화면이 틀린 것인지 모릅니다.
-7. **숫자.** 기다리는 시간, 스크롤 횟수, 배율 범위, 녹화 길이, 스크립트 상한은 우리 환경에서 재고 정합니다.
-8. **여러 요청이 겹칠 때.** 줄을 세울지 거절할지, 진행 중인 동작을 물어볼 수 있게 할지 정해야 합니다.
-9. **캡처와 앱 열기의 실패.** 문서에 거의 설명이 없습니다. 이 문서의 해당 내용은 대부분 제안입니다.
-10. **아이패드, 가로 화면, 접는 폰.** 첫 버전에 넣을지 정해야 합니다.
-11. **폰의 준비물.** 10절의 점검 목록은 참고한 도구 기준입니다. 우리가 고르는 방식에 따라 필요한 항목이 달라질 수 있습니다.
+1. **First pairing.** The decision to connect over Tailscale only conflicts with the documentation, which says that USB or the same Wi-Fi is needed the first time. We have to decide whether the first setup is an exception.
+2. **How long cellular lasts.** There is no evidence for how long and in which cases it stays. This includes locking the phone, airplane mode, the computer sleeping and Tailscale reconnecting.
+3. **State of the keyboard.** How to check and change whether the phone is on 2-set Korean, and the effect of auto-correction and auto-capitalization, have to be checked on a real iPhone.
+4. **Characters without keys.** We have to decide whether to refuse emoji, Chinese characters and other languages, or to paste them only when the user chooses to.
+5. **What the expected app is.** We have to decide whether the app has to be named every time, or whether the last opened app or the app of the last screen read counts. This includes the Home Screen and system windows.
+6. **Apps that do not react to input.** The cause of issue 31 was not found. We do not know whether the app blocks it or the screen that was read is wrong.
+7. **Numbers.** Waiting times, number of scrolls, range of scale, recording length and script limits are measured in our environment and then set.
+8. **Overlapping requests.** We have to decide whether to queue or refuse them, and whether one can ask about an action in progress.
+9. **Failures of capture and opening apps.** The documentation hardly describes them. Most of what this document says about them is proposed.
+10. **iPad, landscape, folding phones.** We have to decide whether the first version includes them.
+11. **What the phone needs.** The checklist in section 10 follows the reference tool. The items needed may differ depending on the method we choose.
 
-## 이번 명세에 넣지 않은 기능
+## Features left out of this specification
 
-공개 문서에는 있지만 요청한 범위에 없어 자세히 쓰지 않았습니다: 한 번 밀기, 단독 키 입력, 홈·잠금·음량 버튼, 방해금지 켜고 끄기, 폰 로그 모으기, 에이전트용 MCP 서버.
+These are in the public documentation but were not in the requested scope, so they are not described in detail: a single swipe, single key input, the home, lock and volume buttons, turning Do Not Disturb on and off, collecting the phone's logs, and an MCP server for agents.

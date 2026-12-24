@@ -1,130 +1,132 @@
-# 실기기 관찰 기록
+# Observations on a real iPhone
 
-2026-12-24, iPhone Air, iOS 27.2.1, 한국어 자판, Mac에서 시험했다. 케이블은 뽑았고 Tailscale 중계 서버를 거쳤다.
+Tested on 2026-12-24 with an iPhone Air, iOS 27.2.1, a Korean keyboard and a Mac. The cable was unplugged, and the connection went through a Tailscale relay server.
 
-이 문서는 다시 구현할 사람에게 주는 명세의 근거다. **직접 본 것만** 적고, 어떻게 구현했는지는 적지 않는다. 다른 도구에서 본 내용은 [clean-room.md](clean-room.md)에 따로 둔다.
+This document is the evidence behind the specification for whoever implements this again. It holds **only what we saw directly**, not how it was implemented. What we saw in other tools is kept apart in [clean-room.md](clean-room.md).
 
-## 글자 입력
+> "Committed code" here means the code at the time of the test. The image restore was fixed later. See [the control module record](spec/sources-control.md).
 
-설정 앱의 검색창에 "안녕 wifi"를 넣었다.
+## Text input
 
-| 보낸 입력 | 아이폰의 반응 |
+We put "안녕 wifi" into the search field of the Settings app.
+
+| Input sent | What the iPhone did |
 | --- | --- |
-| 한국어 자판에서 영문 키 `wifi` | `쟈랴`가 들어갔다. 명령은 성공으로 끝났다 |
-| 클립보드에 넣고 Command-V, 네 번 | 네 번 모두 "붙여넣기 허용" 창이 떴다. 키를 보내는 방식을 세 가지로 바꿔도 같았다. 허용을 누른 두 번은 글자가 정확했다 |
-| 두벌식 순서로 `d k s s u d`, 공백, Control-공백, `w i f i`, 한 번 | `안녕 wifi`가 정확히 들어갔다. 창이 뜨지 않았고 클립보드를 쓰지 않았다 |
+| The English keys `wifi` on the Korean keyboard | `쟈랴` was entered. The command ended as a success |
+| Set the clipboard, then Command-V, four times | The "붙여넣기 허용" (Allow Paste) prompt appeared all four times. Three different ways of sending the keys made no difference. The two times it was allowed, the text was exact |
+| `d k s s u d` in 2-set Korean order, space, Control-space, `w i f i`, once | `안녕 wifi` was entered exactly. No prompt appeared and the clipboard was not used |
 
-- 다른 시험에서 `1 더하기 2는?`을 같은 방법으로 넣자 두 번째 공백이 빠졌다([Siri](#siri)). 넣은 뒤 화면을 확인해야 한다.
-- Control-공백을 누르면 화면 자판이 한국어에서 영문으로, 다시 누르면 한국어로 바뀌었다. 자판은 두 개만 켜져 있었다.
-- 외장 키보드가 연결된 것으로 처리되는 동안 화면 자판이 사라졌고, 끝나면 돌아왔다.
-- 화면 자판의 글자와 스페이스 바 표시로 지금 자판을 알 수 있다.
-- 쌍자음, 겹받침, `ㅋㅋ` 같은 낱자, 이모지, 다른 앱의 입력칸은 시험하지 않았다.
+- In another test, `1 더하기 2는?` entered the same way lost its second space ([Siri](#siri)). Check the screen after entering text.
+- Control-space changed the on-screen keyboard from Korean to English, and pressing it again changed it back to Korean. Only two keyboards were enabled.
+- The on-screen keyboard disappeared while the iPhone treated an external keyboard as connected, and came back afterwards.
+- The letters on the on-screen keyboard and the label on the space bar show which keyboard is active.
+- Double consonants, double finals, single letters such as `ㅋㅋ`, emoji and input fields of other apps were not tested.
 
-## 누르기
+## Taps
 
-- 성공으로 끝났는데 화면이 바뀌지 않은 누르기가 여러 번 있었다. 커밋된 코드에서도 셀룰러에서 네 번 중 마지막 한 번이 빠졌다.
-- 계산기에서 1, +, 2, =을 네 번 누르는 시험을 다른 시험용 빌드로 Wi-Fi와 5G에서 한 번씩 했다. 여덟 번 모두 들어갔고 하나에 1.2~1.7초 걸렸다. 이 빌드는 다른 도구에서 본 값을 썼으므로 저장소에 넣지 않았다.
-- 화면 영상을 받지 않아도 누르기와 키 입력이 들어갔다.
+- Several taps ended as a success without a change on screen. With the committed code, too, the last of four taps was lost on cellular.
+- We pressed 1, +, 2, = in Calculator, four taps, once on Wi-Fi and once on 5G with a different test build. All eight arrived, and each took 1.2 to 1.7 seconds. This build used values seen in another tool, so it was not put in the repository.
+- Taps and key input arrived even without receiving the screen video.
 
-## 연결
+## Connection
 
-| 상황 | 이미 열어 둔 연결 | 새 연결 |
+| Situation | Connection that was already open | New connection |
 | --- | --- | --- |
-| Wi-Fi | 됨 | 됨 |
-| 제어 센터에서 Wi-Fi 끊기(5G) | 약 1분 멈춘 뒤 이어졌다. 캡처와 누르기가 됐다 | 계속 거부 |
-| 다시 Wi-Fi | 약 55초 멈춘 뒤 이어졌다 | 됨 |
-| 설정에서 Wi-Fi 스위치 끄기(5G), 약 3분 | 끊기지 않았고 오류가 없었다. 가장 느린 캡처가 12초였다. 계산기에서 1+2=3이 됐다 | 계속 거부 |
-| 다시 Wi-Fi | 이어졌다 | 됨 |
+| Wi-Fi | Works | Works |
+| Wi-Fi disconnected in Control Center (5G) | Continued after stalling for about 1 minute. Capture and taps worked | Always refused |
+| Wi-Fi again | Continued after stalling for about 55 seconds | Works |
+| Wi-Fi switched off in Settings (5G), about 3 minutes | Did not drop and gave no errors. The slowest capture took 12 seconds. 1+2=3 worked in Calculator | Always refused |
+| Wi-Fi again | Continued | Works |
 
-- 새 연결이 거부될 때도 Tailscale ping은 됐다.
-- 스위치 끄기를 처음 시험했을 때는 캡처가 60초 제한을 여러 번 넘겼다. 화면에 제어 센터가 열려 있었고 중간에 프로그램을 멈추기도 했다. 원인을 가를 수 없어 결론으로 쓰지 않는다.
-- 셀룰러에서 오래 두거나, 이동하면서 기지국이 바뀌거나, PC가 잠자기에 들어가는 경우는 시험하지 않았다.
+- Tailscale ping worked even while new connections were refused.
+- When we first tested the switch, captures went over the 60-second limit several times. Control Center was open on screen, and we also stopped the program in between. The cause cannot be told apart, so we draw no conclusion from it.
+- Staying on cellular for long, changing base stations while moving, and the computer going to sleep were not tested.
 
-## 화면 캡처
+## Screen capture
 
-- PNG만 받을 수 있었다. `jpeg`를 요청하면 형식 이름이 잘못됐다는 오류가 왔다.
-- 크기는 화면에 따라 다르다. 계산기는 0.2~0.8MB, 잠금 화면은 6.5MB, 제어 센터는 7MB였다. 잠금 화면을 받는 데 19~25초 걸렸다.
-- 알림 배너가 그대로 찍힌다.
+- Only PNG was available. Asking for `jpeg` returned an error that the format name was wrong.
+- The size depends on the screen. Calculator was 0.2 to 0.8MB, the lock screen 6.5MB and Control Center 7MB. Receiving the lock screen took 19 to 25 seconds.
+- Notification banners are captured as they are.
 
-## 잠금
+## Lock
 
-- 잠긴 약 1분 반 동안 접속과 캡처가 됐다. 오너가 잠금을 푼 뒤에도 끊기지 않았다.
-- 잠긴 채 누르기는 시험하지 않았다.
+- Connecting and capturing worked for the roughly 1.5 minutes the iPhone was locked. The connection did not drop when the owner unlocked it.
+- Tapping while locked was not tested.
 
-## 앞에 있는 앱
+## App in front
 
-- 실행 중인 앱 목록에 앞에 있는지가 표시된다. 계산기와 Siri 앱이 앞에 있을 때 각각 맞게 나왔고, 홈 화면으로 나가면 앱 표시가 사라졌다. 홈 화면 관리자(SpringBoard)와 시스템 화면 두 개도 항상 함께 표시됐다.
-- 제어 센터처럼 앱 위를 덮는 화면까지 구분되는지는 시험하지 않았다. 제어 센터가 열린 줄 모르고 누르면 다른 스위치가 바뀔 수 있다.
+- The list of running apps says which one is in front. It was right with Calculator and with the Siri app in front, and the mark on the app went away on the Home Screen. The Home Screen manager (SpringBoard) and two system screens were always marked too.
+- We did not test whether it can tell screens that cover the app, such as Control Center. Tapping without knowing that Control Center is open may flip another switch.
 
 ## Siri
 
-| 연 것 | 결과 |
+| Opened | Result |
 | --- | --- |
-| `com.apple.campo`(이름 "Siri AI"), 이미 떠 있을 때 | 대화 목록이 바로 나왔다 |
-| `com.apple.campo`, 프로세스를 끝낸 뒤 | 여는 명령이 끝나고 약 1초 뒤에 찍은 첫 캡처에 대화 목록이 나왔다. 끝낸 지 3초 안에 iOS가 스스로 뒤에서 다시 띄워 놓았으므로, 프로세스가 전혀 없는 상태에서 연 것은 아니다 |
-| `com.apple.siri` | 상태 막대만 있는 검은 화면. 열기 명령은 성공으로 끝나고 앞에 있는 앱으로도 표시된다 |
+| `com.apple.campo` (named "Siri AI"), already running | The list of conversations appeared at once |
+| `com.apple.campo`, after ending its process | The first capture, about 1 second after the open command ended, showed the list of conversations. iOS had started it again in the background by itself within 3 seconds of ending it, so this was not an open without any process |
+| `com.apple.siri` | A black screen with only the status bar. The open command ends as a success, and it is also marked as the app in front |
 
-- 오너가 홈 화면에서 직접 연 Siri 앱은 `com.apple.campo`였다. 검은 화면은 **다른 앱을 열어서 생긴 것**이고 캡처 문제가 아니다. `com.apple.siri`가 왜 비어 있는지는 모른다.
-- `com.apple.campo`에서 새 대화 버튼을 누르자 입력칸에 커서가 놓이고 영문 자판이 나왔다. 키로 "1 더하기 2는?"을 넣고 보내기 버튼을 누르자 "그 결과는 3입니다."라는 답이 왔다. 보낸 뒤 약 4초에 찍은 첫 캡처에 이미 답이 있었다. 한 번 시험했다.
-- 이때 `1 더하기2는?`으로 **두 번째 공백이 빠져** 들어갔다. 명령은 성공으로 끝났다. 원인은 모른다.
-- Siri 버튼 신호를 보내면 음성 Siri가 열렸다. 이 상태에서는 키로 넣은 글자를 받지 않았다. 화면 아래를 두 번 누르거나 열린 Siri를 눌러도 글자 입력창은 나오지 않았다. "글로 Siri에 요청" 설정이 켜져 있는지는 확인하지 않았다.
-- 설치된 앱 목록에는 두 앱이 모두 나오지 않았다.
-- 홈 버튼 신호를 보내면 홈 화면으로 나갔다.
+- The Siri app that the owner opened from the Home Screen was `com.apple.campo`. The black screen came from **opening a different app** and is not a capture problem. We do not know why `com.apple.siri` is empty.
+- In `com.apple.campo`, pressing the new conversation button put the cursor in the input field and showed the English keyboard. We entered "1 더하기 2는?" with keys and pressed the send button, and the answer was "그 결과는 3입니다." ("The result is 3."). The first capture, about 4 seconds after sending, already showed the answer. Tested once.
+- The text went in as `1 더하기2는?`, **without the second space.** The command ended as a success. We do not know the cause.
+- Sending the Siri button signal opened voice Siri. In that state it did not take text entered with keys. Double-tapping the bottom of the screen or tapping the open Siri did not bring up a text field. We did not check whether the "Type to Siri" setting was on.
+- Neither app was in the list of installed apps.
+- Sending the home button signal went to the Home Screen.
 
-## 재시동
+## Restart
 
-Wi-Fi를 켜고 케이블 없이 오너가 재시동했다. 잠금 화면에서 약 3분 기다린 뒤 잠금을 풀었다. 접속 상태는 2~10초마다 기록했다.
+The owner restarted the iPhone with Wi-Fi on and no cable. It waited on the lock screen for about 3 minutes before being unlocked. The connection state was recorded every 2 to 10 seconds.
 
-| 시각 | 상태 |
+| Time | State |
 | --- | --- |
-| 11:51:34 | Tailscale이 끊겼다 |
-| 11:54:33 | Tailscale과 접속 포트가 함께 돌아왔다. 그 사이 약 3분은 계속 끊겨 있었다 |
-| 11:54:41 | 개발자 이미지가 없었다. 저절로 돌아오지 않았다 |
+| 11:51:34 | Tailscale dropped |
+| 11:54:33 | Tailscale and the connection port came back together. They had been gone for the roughly 3 minutes in between |
+| 11:54:41 | The developer image was missing. It did not come back by itself |
 
-- 잠금을 푼 정확한 시각은 기록하지 못했다. 기다린 시간과 맞춰 보면 **첫 잠금 해제 뒤에 돌아온 것으로 추정한다.** 재시동하면 사람이 잠금을 풀 때까지 원격으로 쓸 수 없다고 보고 설계해야 한다.
-- 전에 만든 페어링은 그대로 쓸 수 있었다.
+- We did not record exactly when it was unlocked. Going by how long we waited, **we assume that they came back after the first unlock.** Design for the case that a restarted iPhone cannot be used remotely until a person unlocks it.
+- The pairing made earlier still worked.
 
-### 개발자 이미지 다시 올리기
+### Mounting the developer image again
 
-| 조건 | 아이폰의 반응 |
+| Condition | What the iPhone did |
 | --- | --- |
-| 이미지 서비스에 연결 하나를 열어 둔 채 새 연결로 요청 | 답도 오류도 없었다. 커밋된 것과 같은 복구 코드가 3분 넘게 멈췄고, 멈춘 동안 Apple 서버로 가는 연결은 없었다 |
-| 앞 연결을 닫고 새 연결로 같은 요청 | 0.2초 만에 답했다 |
-| 전에 이 아이폰용으로 받은 서명을 요청 | 재시동 뒤에도 남아 있었다. Apple 서버에 요청할 필요가 없었다 |
-| 화면이 잠긴 상태에서 이미지 올리기 | `DeviceLocked`로 거절했다. 재시동 뒤 이미 한 번 풀었던 상태였다 |
-| 잠금을 푼 상태에서 이미지 올리기 | 케이블 없이 Wi-Fi와 Tailscale로 **71초 만에 올라갔다.** 바로 이어서 찍은 캡처도 정상이었다. 한 번 시험했다 |
+| A request on a new connection while one connection to the image service was left open | Neither an answer nor an error. Restore code identical to the committed code hung for more than 3 minutes, with no connection to Apple's server during that time |
+| The same request on a new connection after closing the earlier one | Answered in 0.2 seconds |
+| Asking for the signature fetched for this iPhone earlier | It was still there after the restart. No request to Apple's server was needed |
+| Mounting the image while the screen was locked | Refused with `DeviceLocked`. The iPhone had already been unlocked once since the restart |
+| Mounting the image while unlocked | **Mounted in 71 seconds** over Wi-Fi and Tailscale, without a cable. The capture right after it was normal too. Tested once |
 
-성공한 것은 앞 연결을 닫도록 고친 시험용 빌드다. 커밋된 `ohand`에는 멈추는 문제가 남아 있다.
+The build that succeeded was a test build changed to close the earlier connection. The committed `ohand` still has the hang.
 
-### 개발자 모드를 끄고 재시동
+### Restart with Developer Mode off
 
-같은 날 같은 아이폰에서 개발자 모드를 끈 채 케이블 없이 재시동했다. 오너가 말한 재시동 시각은 13:29 무렵이다. 끊기고 돌아온 순간은 기록하지 못했다.
+The same day, the same iPhone was restarted without a cable and with Developer Mode off. The owner put the restart at around 13:29. The moments it dropped and came back were not recorded.
 
-**확인한 것**
+**Confirmed**
 
-| 시각 | 상태 |
+| Time | State |
 | --- | --- |
-| 13:11 무렵, 재시동 전 | 개발자 모드 꺼짐, 이미지 있음 |
-| 13:39~13:44 | 개발자 모드 꺼짐, 잠금 풀림, 이미지 없음. 저절로 돌아오지 않았다 |
-| 13:44 | 아이폰에 남은 서명으로 올렸다. 전송은 끝났고 올리는 단계에서 `ImageMountFailed`로 거절했다 |
-| 13:49 | 남은 서명을 요청하자 `InternalError`와 `Failed to find a cached manifest`로 답했다. 이미지는 보내지 않았다 |
-| 13:50 | Apple에서 새 서명을 받아 올렸다. 같은 단계에서 `ImageMountFailed`로 거절했고, 자세한 설명은 `Developer mode is not enabled.`였다 |
+| Around 13:11, before the restart | Developer Mode off, image present |
+| 13:39 to 13:44 | Developer Mode off, unlocked, no image. It did not come back by itself |
+| 13:44 | Tried to mount it with the signature left on the iPhone. The transfer finished, and the mount step refused it with `ImageMountFailed` |
+| 13:49 | Asking for the saved signature returned `InternalError` and `Failed to find a cached manifest`. No image was sent |
+| 13:50 | Tried to mount it with a new signature from Apple. The same step refused it with `ImageMountFailed`, and the detailed message was `Developer mode is not enabled.` |
 
-- 재시동 뒤에 개발자 모드가 꺼져 있으면 이미지를 올릴 수 없다. 캡처와 입력은 이미지가 있어야 하므로 쓸 수 없다.
-- Mac 로그에는 10:38 뒤로 Apple 도구가 이미지를 다룬 줄이 없었다.
-- 13:44의 자세한 설명은 읽지 않았다.
+- If Developer Mode is off after a restart, the image cannot be mounted. Capture and input need the image, so they cannot be used.
+- The Mac's log had no line of an Apple tool handling the image after 10:38.
+- We did not read the detailed message at 13:44.
 
-**추정**
+**Assumed**
 
-- 남은 서명은 13:44에 거절될 때 iOS가 지웠다. 그 사이 이 아이폰에서 다른 작업은 하지 않았다.
-- iOS는 이미지를 올릴 때만 개발자 모드를 확인하고, 이미 올라온 이미지는 모드를 꺼도 그대로 둔다. 그러면 13:11과 13:50의 결과가 함께 설명된다.
+- iOS deleted the saved signature when it refused at 13:44. Nothing else was done on this iPhone in between.
+- iOS checks Developer Mode only when mounting an image, and leaves an image that is already mounted when the mode is turned off. That would explain the results at both 13:11 and 13:50.
 
-**모르는 것**
+**Not known**
 
-- 이미지를 올린 뒤 13:11까지 재시동이 있었는지 모른다. 오너는 있었다고 했지만 기록이 없다. 있었다면 위의 설명은 맞지 않는다.
+- Whether there was a restart between mounting the image and 13:11. The owner said there was, but there is no record. If there was, the explanation above does not hold.
 
-## 시험하지 못한 것
+## Not tested
 
-- 첫 잠금 해제 전후에 접속이 돌아온 정확한 시점
-- 개발자 모드가 켜진 채 남은 서명이 없을 때 Apple 서버에서 새로 받아 케이블 없이 올리기. 서명은 케이블 없이 받아졌다
-- 셀룰러만 있는 곳에서 재시동
+- The exact moment the connection comes back around the first unlock
+- Fetching a new signature from Apple's server and mounting without a cable, with Developer Mode on and no saved signature. The signature itself was fetched without a cable
+- A restart where there is only cellular
