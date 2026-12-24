@@ -85,7 +85,7 @@ The values below are our own choice and were not measured on a real iPhone.
 
 | Value | Why |
 |---|---|
-| 20 steps and 120 seconds per batch | So that waiting requests are not held up too long |
+| 20 steps per batch, and 120 seconds unless the batch says another time | So that waiting requests are not held up too long |
 | 8 short taps per capture on an iPhone that does not tell the app in front | Just enough to press a number pad on the same screen. The limit of 30 seconds stays |
 
 ### Quick taps in a row

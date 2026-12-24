@@ -1,7 +1,8 @@
 # Send several steps at once
 
-A batch sends up to 20 steps in one request, in up to 120 seconds. Use it for keypads and other screens you know, where
-looking after every tap takes too long. It is part of the [Rust module](open-connection.md), not of the commands.
+A batch sends up to 20 steps in one request, in up to 120 seconds unless you set another `time`. Use it for keypads and
+other screens you know, where looking after every tap takes too long. It is part of the [Rust module](open-connection.md),
+not of the commands.
 
 On a real iPhone, six taps with a capture at the end took 5.5 seconds, against 10.9 seconds one by one. In a later
 version, the same batch took 3.8 seconds without the capture and 6.3 seconds with it. Each was measured once.
