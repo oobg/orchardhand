@@ -9,10 +9,9 @@ use std::{
 use orchardhand::{
     control::{
         App, Asking, Basis, Batch, BatchReport, Button, Change, Changes, Condition, Connect,
-        Control, Device, Direction, Expect, Fault, Field, Front, Gate, Go, Halt, HandOver,
-        HiddenApp, Input, Key, KeyPress, Launch, Limits, Link, Look, Method, Next, Outcome, Press,
-        Reading, Reason, Report, Say, Scene, Scroll, ShotId, Step, Swipe, Tap, Target, Touch, Type,
-        Wait,
+        Control, Device, Direction, Expect, Fault, Field, Front, Gate, Go, Halt, HandOver, Input,
+        Key, KeyPress, Launch, Limits, Link, Look, Method, Next, Outcome, Press, Reading, Reason,
+        Report, Say, Scene, Scroll, ShotId, Step, Swipe, Tap, Target, Touch, Type, Wait,
         event::{Event as Told, Events, Evidence, Kind as EventKind, State},
         keys::{Layout, Verdict},
         screen::{Element, Frame, Kind, RawScreen, Selector},
@@ -727,16 +726,15 @@ async fn without_a_readable_screen_the_result_is_a_capture_for_the_next_input() 
     assert_eq!((report.outcome, report.checked), (Outcome::Sent, None));
 }
 
-/// A phone that never says which app is in front, for an owner who allows that.
+/// A phone that never says which app is in front.
 fn hidden(phone: &Shared) -> Control {
     at(phone).front = Front::Hidden;
     at(phone).readable = false;
-    let trust = HiddenApp::TrustCapture;
-    Control::start_with(Fake(phone.clone()), Limits::default(), trust, &|_| {})
+    start(phone)
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_hidden_app_gets_no_input_unless_the_owner_allowed_it() {
+async fn a_hidden_app_gets_no_input() {
     let phone = phone();
     at(&phone).front = Front::Hidden;
     let control = start(&phone);
@@ -749,119 +747,6 @@ async fn a_hidden_app_gets_no_input_unless_the_owner_allowed_it() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn allowing_hidden_apps_says_what_that_means() {
-    let said = Mutex::new(Vec::new());
-    let say = |m: &str| said.lock().unwrap().push(m.to_owned());
-    for choice in [HiddenApp::Refuse, HiddenApp::TrustCapture] {
-        Control::start_with(Fake(phone()), Limits::default(), choice, &say);
-    }
-    assert_eq!(*said.lock().unwrap(), [HiddenApp::WARNING]);
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_hidden_app_needs_a_new_capture_for_every_input() {
-    for input in 0..3 {
-        let phone = phone();
-        let control = hidden(&phone);
-        let seen = Some(control.capture().await.unwrap().id);
-        let send = async |seen| {
-            let text = Type {
-                seen,
-                field: Field::Vouched(Layout::Korean),
-                ..typing("가")
-            };
-            match input {
-                0 => control.tap(Tap { seen, ..middle() }).await,
-                1 => {
-                    control
-                        .scroll(Scroll {
-                            seen,
-                            ..scroll_to(None)
-                        })
-                        .await
-                }
-                _ => control.type_text(text).await,
-            }
-        };
-        let report = send(seen).await;
-        assert_eq!(report.outcome, Outcome::Sent, "{:?}", report.reason);
-        assert_eq!(report.front, Some(Front::Hidden));
-        assert_eq!(report.front_changed, None);
-        assert_eq!(report.basis, Some(Basis::Capture));
-        if input < 2 {
-            assert_eq!(report.reason, Some(Reason::AppNotChecked));
-        }
-        let sent = at(&phone).events.len();
-        assert_eq!(send(seen).await.outcome, Outcome::NotSent);
-        assert_eq!(at(&phone).events.len(), sent);
-        // The capture that came with the result is a new one.
-        let next = report.capture.map(|shot| shot.id);
-        assert_eq!(send(next).await.outcome, Outcome::Sent);
-    }
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_capture_of_a_hidden_app_is_used_up_without_a_newer_one() {
-    let phone = phone();
-    let control = hidden(&phone);
-    let seen = Some(control.capture().await.unwrap().id);
-    let quick = Tap {
-        seen,
-        wait: Wait::Checked,
-        ..middle()
-    };
-    assert_eq!(control.tap(quick.clone()).await.outcome, Outcome::Sent);
-    let again = control.tap(quick).await;
-    assert_eq!(again.outcome, Outcome::NotSent);
-    assert_eq!(at(&phone).events, [Event::Down, Event::Up]);
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_capture_of_a_hidden_app_expires_soon() {
-    let phone = phone();
-    let control = hidden(&phone);
-    let seen = Some(control.capture().await.unwrap().id);
-    sleep(Duration::from_secs(31)).await;
-    let report = control.tap(Tap { seen, ..middle() }).await;
-    assert_not_sent(&report, &phone);
-    assert_eq!(report.reason, Some(Reason::NeedsNewCapture));
-}
-
-#[tokio::test(start_paused = true)]
-async fn readable_elements_do_not_replace_the_capture_of_a_hidden_app() {
-    let phone = phone();
-    let control = hidden(&phone);
-    at(&phone).readable = true;
-    let report = control.tap(middle()).await;
-    assert_not_sent(&report, &phone);
-    assert_eq!(report.reason, Some(Reason::NeedsNewCapture));
-
-    // Looking for something far away takes one swipe per capture.
-    let seen = Some(control.capture().await.unwrap().id);
-    let far = Scroll {
-        seen,
-        ..scroll_to(Some("없음"))
-    };
-    let report = control.scroll(far).await;
-    assert_eq!(report.outcome, Outcome::Sent, "{:?}", report.reason);
-    assert_eq!(swipes(&phone), 1);
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_long_text_for_a_hidden_app_needs_one_capture() {
-    let phone = phone();
-    let control = hidden(&phone);
-    let seen = Some(control.capture().await.unwrap().id);
-    let text = Type {
-        seen,
-        field: Field::Vouched(Layout::Korean),
-        ..typing(&"가 a ".repeat(8))
-    };
-    let report = control.type_text(text).await;
-    assert_eq!(report.outcome, Outcome::Sent, "{:?}", report.reason);
-}
-
-#[tokio::test(start_paused = true)]
 async fn opening_a_hidden_app_is_shown_by_a_capture() {
     let phone = phone();
     let control = hidden(&phone);
@@ -871,9 +756,23 @@ async fn opening_a_hidden_app_is_shown_by_a_capture() {
     assert_eq!(report.outcome, Outcome::Sent);
     assert_eq!(report.reason, Some(Reason::AppNotChecked));
     assert_eq!(report.checked, Some(Basis::Capture));
-    at(&phone).front = Front::Locked;
     let seen = report.capture.map(|shot| shot.id);
-    assert_not_sent(&control.tap(Tap { seen, ..middle() }).await, &phone);
+    let report = control.tap(Tap { seen, ..middle() }).await;
+    assert_not_sent(&report, &phone);
+    assert_eq!(report.reason, Some(Reason::AppHidden));
+
+    // The same in a batch, also with a condition.
+    let front = Step::Check(Condition::Front(here().unwrap()));
+    for next in [point(), front] {
+        let seen = Some(control.capture().await.unwrap().id);
+        let batch = Batch {
+            seen,
+            ..steps([Step::Open(launch(APP)), next])
+        };
+        let report = control.batch(batch).await;
+        assert_eq!(stop(&report), (1, Outcome::NotSent, Reason::AppHidden));
+    }
+    assert!(at(&phone).events.is_empty());
 }
 
 #[tokio::test(start_paused = true)]
@@ -2097,71 +1996,6 @@ async fn only_a_capture_the_caller_saw_counts_for_a_batch() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn one_capture_of_a_hidden_app_is_good_for_a_few_taps_on_that_screen() {
-    let phone = phone();
-    let control = hidden(&phone);
-    let seen = Some(control.capture().await.unwrap().id);
-    let report = control
-        .batch(Batch {
-            seen,
-            ..steps(vec![point(); 9])
-        })
-        .await;
-    assert_eq!(
-        stop(&report),
-        (8, Outcome::NotSent, Reason::NeedsNewCapture)
-    );
-    assert_eq!(taps(&phone), 8);
-    let unchecked = |r: &Report| r.reason == Some(Reason::AppNotChecked);
-    assert!(report.done.iter().all(unchecked));
-
-    // It is used up with the batch, however few taps there were.
-    let seen = report.capture.map(|shot| shot.id);
-    let one = Batch {
-        seen,
-        ..steps([point()])
-    };
-    let next = control.batch(one.clone()).await;
-    assert_eq!(next.stopped, None);
-    assert_eq!(stop(&control.batch(one).await).2, Reason::MayBeCovered);
-    assert_eq!(taps(&phone), 9);
-}
-
-#[tokio::test(start_paused = true)]
-async fn anything_but_a_tap_ends_what_a_capture_of_a_hidden_app_allows() {
-    let long = Step::Tap {
-        target: Target::Point(Point::new(0.5, 0.5).unwrap()),
-        press: Press::Long(Duration::from_secs(1)),
-    };
-    let (open, late) = (
-        Step::Open(launch(APP)),
-        Step::Pause(Duration::from_secs(31)),
-    );
-    for (batch, stops_at) in [
-        (vec![long.clone(), point()], 1),
-        (vec![point(), long], 1),
-        (vec![one_swipe(), point()], 1),
-        (vec![point(), one_swipe()], 1),
-        (vec![open.clone(), point()], 1),
-        (vec![point(), open, point()], 2),
-        (vec![point(), late, point()], 2),
-    ] {
-        let phone = phone();
-        let control = hidden(&phone);
-        at(&phone).launch_works = false;
-        let seen = Some(control.capture().await.unwrap().id);
-        let report = control
-            .batch(Batch {
-                seen,
-                ..steps(batch.clone())
-            })
-            .await;
-        let expected = (stops_at, Outcome::NotSent, Reason::NeedsNewCapture);
-        assert_eq!(stop(&report), expected, "{batch:?}");
-    }
-}
-
-#[tokio::test(start_paused = true)]
 async fn a_batch_taps_a_field_and_types_once_its_keyboard_is_up() {
     let phone = phone();
     at(&phone).elements = vec![element(Kind::Field, "메모", 0.1)];
@@ -2430,25 +2264,12 @@ async fn the_second_tap_of_two_comes_in_time_and_stops_when_the_app_is_known_to_
 }
 
 #[tokio::test(start_paused = true)]
-async fn the_choice_for_hidden_apps_changes_without_a_new_connection() {
+async fn typing_stops_once_the_phone_no_longer_says_which_app_is_in_front() {
     let phone = phone();
-    at(&phone).front = Front::Hidden;
     at(&phone).readable = false;
     let control = start(&phone);
-    let said = Mutex::new(Vec::new());
-    let say = |m: &str| said.lock().unwrap().push(m.to_owned());
-    let tap = async || {
-        let seen = Some(control.capture().await.unwrap().id);
-        control.tap(Tap { seen, ..middle() }).await
-    };
-    assert_eq!(tap().await.reason, Some(Reason::AppHidden));
-    control.set_hidden(HiddenApp::TrustCapture, &say);
-    assert_eq!(tap().await.outcome, Outcome::Sent);
-
-    // Taking it back also ends a text that is being typed.
-    let seen = Some(control.capture().await.unwrap().id);
     let text = Type {
-        seen,
+        seen: Some(control.capture().await.unwrap().id),
         field: Field::Vouched(Layout::Korean),
         ..typing(&"가나다".repeat(20))
     };
@@ -2457,15 +2278,10 @@ async fn the_choice_for_hidden_apps_changes_without_a_new_connection() {
         async move { control.type_text(text).await }
     });
     sleep(Duration::from_secs(2)).await;
-    control.set_hidden(HiddenApp::Refuse, &say);
+    at(&phone).front = Front::Hidden;
     let report = typing.await.unwrap();
-    assert_eq!(
-        (report.outcome, report.reason),
-        (Outcome::Unknown, Some(Reason::AppHidden))
-    );
-    assert_eq!(tap().await.reason, Some(Reason::AppHidden));
-    assert_eq!(*said.lock().unwrap(), [HiddenApp::WARNING]);
-    assert_eq!(at(&phone).connected_at.len(), 1);
+    let expected = (Outcome::Unknown, Some(Reason::AppHidden));
+    assert_eq!((report.outcome, report.reason), expected);
 }
 
 /// Writes down everything, and refuses or holds up one step.

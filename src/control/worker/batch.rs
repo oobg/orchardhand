@@ -13,7 +13,6 @@ pub(super) struct Run {
     pub show: bool,
     /// Something was sent, so the screen may still be changing.
     pub sent: bool,
-    pub inputs: usize,
 }
 
 impl Run {
@@ -44,7 +43,6 @@ impl<C: Connect> Worker<C> {
             last: false,
             show: batch.show,
             sent: false,
-            inputs: 0,
         };
         let mut report = BatchReport {
             input: self.tracks.batch.as_ref().map(|track| track.input),
@@ -79,16 +77,6 @@ impl<C: Connect> Worker<C> {
             let mut step = batch.steps[i].clone();
             self.start_input();
             self.track = self.tracks.steps.get(i).cloned().flatten();
-            let short_tap = matches!(
-                step,
-                Step::Tap {
-                    press: Press::Once | Press::Twice,
-                    ..
-                }
-            );
-            // On a phone that hides the app in front, the named capture is only
-            // good for a few taps on the screen it shows.
-            self.spent |= run.inputs >= self.limits.hidden_taps || (run.sent && !short_tap);
             let result = Box::pin(async {
                 if let Some(gate) = &batch.gate {
                     self.pass(gate.as_ref(), i, &mut step, &run).await?;
@@ -101,8 +89,6 @@ impl<C: Connect> Worker<C> {
                 gate.after(i, &step);
             }
             run.sent |= self.touched;
-            run.inputs += usize::from(self.touched);
-            self.spent |= self.touched && !short_tap;
             if goes_on(&step) {
                 report.done.push(step);
             } else {
@@ -529,7 +515,7 @@ impl<C: Connect> Worker<C> {
                     let front = ask!(self, self.limits.call, ask_front()).map_err(Reason::Phone)?;
                     self.allowed(&front)?;
                     if front == Front::Hidden {
-                        return Err(Reason::NeedsNewCapture);
+                        return Err(Reason::AppHidden);
                     }
                     if is_expected(&front, wanted) {
                         run.expect = Some(wanted.clone());
