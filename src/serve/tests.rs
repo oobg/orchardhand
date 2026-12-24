@@ -631,6 +631,43 @@ async fn silent_connections_do_not_keep_others_out() {
 }
 
 #[tokio::test]
+async fn a_busy_agent_leaves_room_for_others_on_its_device() {
+    let server = start(Fake::default()).await;
+    let (_, busy) = connect(&server.store, Rights::ALL, &server.site.resource());
+    let stop = CancellationToken::new();
+    let mut calls = tokio::task::JoinSet::new();
+    for _ in 0..40 {
+        let call = server.call_as(Some(&busy.access), "iphone_screenshot", json!({}));
+        let (call, stop) = (call.build().unwrap(), stop.clone());
+        // Each keeps its connection, unlike `http()`.
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .tls_built_in_root_certs(false)
+            .build()
+            .unwrap();
+        calls.spawn(async move {
+            let mut worked = 0;
+            while !stop.is_cancelled() {
+                if let Ok(answer) = client.execute(call.try_clone().unwrap()).await {
+                    worked += usize::from(answer.status().is_success());
+                    let _ = answer.bytes().await;
+                }
+                sleep(Duration::from_millis(20)).await;
+            }
+            worked
+        });
+    }
+    sleep(Duration::from_millis(300)).await;
+    for n in 0..40 {
+        let status = server.call("iphone_status", json!({})).send().await;
+        assert_eq!(status.unwrap().status(), 200, "call {n}");
+        sleep(Duration::from_millis(10)).await;
+    }
+    stop.cancel();
+    assert!(calls.join_all().await.iter().sum::<usize>() > 0);
+}
+
+#[tokio::test]
 async fn an_unfinished_request_times_out() {
     let server = start(Fake::default()).await;
     let open = server.raw("iphone_open_app", open_app());

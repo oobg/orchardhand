@@ -20,6 +20,7 @@ are easy to mistake for Latin ones are shown as `�`.
 
 One device can have 10 pages and 10 new registrations open within 10 minutes. After that it has to wait.
 `ohand disconnect --all` closes all open pages at once.
+Over plain HTTP, `ohand` cannot tell whether a browser really shows a page, so hidden ones count too.
 
 | Permission | Allows |
 | --- | --- |
