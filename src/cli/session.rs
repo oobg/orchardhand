@@ -680,7 +680,7 @@ impl Session {
         let (report, stopped) = timer
             .time("input", self.watched(control.batch(batch)))
             .await;
-        self.went(moves, report.stopped.is_none());
+        self.went(&moves, report.stopped.is_none());
         let done = report.done.len();
         let mut last = match report.stopped {
             None => {
