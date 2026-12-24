@@ -1,0 +1,44 @@
+# How to contribute
+
+## Build and test
+
+```sh
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
+python3 scripts/check-docs.py
+```
+
+No test needs an iPhone. They use a pretend one. CI runs the same commands on Linux, Windows and macOS.
+
+To try the control module on your own iPhone, use the [example](../guides/open-connection.md#try-it). Read
+[Safety](../safety.md) first.
+
+## Clean-room rules
+
+Do not read the source, tests, commits or diffs of similar tools. If you already have, say which files. The
+[clean-room rules](../clean-room.md) list what you may use instead.
+
+## Change the documentation
+
+- Write in English, in plain Markdown, with relative links.
+- Describe only what is in `main`. Link planned work to its issue.
+- Say what was tried on a real iPhone and what only on a pretend one.
+- A pull request that adds a feature changes the page for it. Change the main README only when the first steps change.
+- Add each new page to the [index](../README.md), in reading order.
+- Leave out addresses, device identifiers and personal information.
+
+`scripts/check-docs.py` finds broken relative links and headings, and pages that the index does not lead to. It does not
+open other websites.
+
+## Where to write what
+
+| Folder | For |
+| --- | --- |
+| `docs/start` | The first hour with `ohand`, in order |
+| `docs/guides` | One task per page |
+| `docs/reference` | Complete lists: commands, results, fields |
+| `docs/spec` | Goals and protocols for whoever implements a feature |
+| `docs/contributors` | How we work |
+
+Records of tests and measurements keep their wording and numbers. Add later results as a note with a link.

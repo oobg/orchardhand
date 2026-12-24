@@ -1705,6 +1705,16 @@ async fn a_tap_that_leads_to_a_protected_app_shows_no_picture() {
 }
 
 #[tokio::test]
+async fn a_protected_app_that_appears_after_opening_another_shows_no_picture() {
+    let server = start(Fake::default()).await;
+    server.phone.show_during_look(app_in_front(VAULT));
+    let opened = result(server.call("iphone_open_app", json!({ "app": APP }))).await;
+    assert_eq!(opened["structuredContent"]["outcome"], "sent");
+    assert_eq!(opened["content"].as_array().unwrap().len(), 1, "{opened}");
+    assert!(!opened.to_string().contains(VAULT));
+}
+
+#[tokio::test]
 async fn typing_stops_when_the_app_in_front_becomes_hidden() {
     let server = start(Fake::default()).await;
     let text = json!({
