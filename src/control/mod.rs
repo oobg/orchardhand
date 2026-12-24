@@ -412,6 +412,9 @@ pub enum Reason {
     Landscape,
     #[error("the iPhone did not say which way its screen is turned")]
     OrientationUnknown,
+    /// For [`Control::tap_read`], which then cannot tell what else is there.
+    #[error("the iPhone did not send everything that is on its screen")]
+    Incomplete,
     /// What the caller of [`Control::tap_read`] said.
     #[error("{0}")]
     NotPicked(String),
@@ -1097,6 +1100,8 @@ struct Job {
 /// Settles who acts first: the worker starting a request, or its caller leaving.
 struct Turn {
     state: AtomicU8,
+    /// Something may have reached the phone.
+    begun: AtomicBool,
     stops: Arc<Stops>,
     stopped: u64,
 }
@@ -1128,6 +1133,7 @@ impl Turn {
     fn new(stops: Arc<Stops>) -> Self {
         Self {
             state: AtomicU8::new(Self::WAITING),
+            begun: AtomicBool::new(false),
             stopped: stops.count.load(Ordering::Acquire),
             stops,
         }
@@ -1388,9 +1394,13 @@ impl Control {
     /// and tap that, all in one turn. No capture is needed: the reading shows whether
     /// something of the system covers the app.
     ///
+    /// The screen may change until the tap. Unless it was watched and stayed the same,
+    /// it is read again, and the element has to be there still, in the same place.
+    ///
     /// Nothing is sent when `pick` gives an error, which comes back as
-    /// [`Reason::NotPicked`], when the element cannot be tapped, or when nobody knows
-    /// that the screen is upright. `pick` runs on the worker, so it has to be quick.
+    /// [`Reason::NotPicked`], when the reading is not complete, when the element cannot
+    /// be tapped or another one is in the same place, or when nobody knows that the
+    /// screen is upright. `pick` runs on the worker, so it has to be quick.
     /// After an unknown input, this is refused too until someone has looked, with
     /// [`Control::read_tree`] or [`Control::capture`].
     pub async fn tap_read(
@@ -1482,10 +1492,10 @@ impl Control {
     async fn input(&self, make: impl FnOnce(oneshot::Sender<Report>) -> Ask) -> Report {
         self.ask(make)
             .await
-            .unwrap_or_else(|(started, reason)| failed(started, reason))
+            .unwrap_or_else(|(begun, reason)| failed(begun, reason))
     }
 
-    /// Queue a request. An error says whether the worker had started on it.
+    /// Queue a request. An error says whether something may have reached the phone.
     async fn ask<T>(
         &self,
         make: impl FnOnce(oneshot::Sender<T>) -> Ask,
@@ -1532,7 +1542,7 @@ impl Control {
             Turn::WAITING if *self.closing.borrow() => (false, Reason::Stopped),
             Turn::WAITING if turn.is_over() => (false, turn.why_stopped()),
             Turn::WAITING => (false, Reason::Busy),
-            _ => (true, Reason::Stopped),
+            _ => (turn.begun.load(Ordering::Acquire), Reason::Stopped),
         })
     }
 }
@@ -1553,8 +1563,8 @@ fn batch_failed(input: Option<u64>, report: Report) -> BatchReport {
     }
 }
 
-fn failed(started: bool, reason: Reason) -> Report {
-    let outcome = if started {
+fn failed(begun: bool, reason: Reason) -> Report {
+    let outcome = if begun {
         Outcome::Unknown
     } else {
         Outcome::NotSent
