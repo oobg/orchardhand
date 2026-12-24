@@ -25,7 +25,12 @@ For an HTTP proxy (`--outbound-http-proxy-listen`), put `http://` before the add
 
 `ohand serve` does not start in userspace mode, because it only listens on a Tailscale interface.
 
-If it fails, `ohand status --verbose` shows how far it got. A failure after `connecting to port ... for the tunnel` often means that the proxy allows port 49152 but not the second port.
+If it fails, `ohand status --verbose` shows how far it got.
+
+**Some proxies allow the first port and then close the tunnel.** One cloud agent's proxy accepted the second connection and closed it as soon as encrypted data came. `ohand` then says that the proxy closed the tunnel connection. It does not try to get around that, because it is up to whoever runs the proxy. You can:
+
+- ask them to allow it, or
+- run [`ohand serve`](../access.md) on another computer in your tailnet and connect the agent to that.
 
 ## A proxy on another computer
 

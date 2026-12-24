@@ -40,6 +40,10 @@ const TUNNEL_SERVICE: &str = "com.apple.internal.dt.coredevice.untrusted.tunnels
 /// For the whole way to the iPhone. A proxy can accept a connection and then
 /// stay silent.
 const CONNECT: Duration = Duration::from_secs(30);
+/// What to do when a proxy does not carry the tunnel. That is up to whoever runs
+/// the proxy, so there is nothing here to get around it.
+const ASK_PROXY: &str = "Ask whoever runs the proxy to allow it, or run `ohand serve` on another \
+    computer in your tailnet and connect to that";
 /// USB keyboard usages.
 const LEFT_COMMAND: u64 = 0xE3;
 const V: u64 = 0x19;
@@ -96,6 +100,16 @@ pub struct Native {
     pub(crate) adapter: AdapterHandle,
     pub(crate) rsd: RsdHandshake,
     rsd_port: u16,
+}
+
+fn is_closed(e: &std::io::Error) -> bool {
+    matches!(
+        e.kind(),
+        ErrorKind::UnexpectedEof
+            | ErrorKind::ConnectionReset
+            | ErrorKind::ConnectionAborted
+            | ErrorKind::BrokenPipe
+    )
 }
 
 fn connect_error(e: IdeviceError) -> Error {
@@ -208,17 +222,33 @@ impl Native {
                 client.create_tcp_listener().await.map_err(connect_error)
             })
             .await?;
-        // A proxy may allow the first port and not this one.
+        // A proxy may allow the first port and not this one, or look at the
+        // first bytes and close the connection when they are encrypted.
         let name = format!("connecting to port {port} for the tunnel{through}");
-        let stream = steps.take(name, dial(host, port, proxy)).await?;
-        let name = format!("encrypting the tunnel on port {port}");
-        let tunnel = steps
-            .take(name, async {
-                connect_tls_psk_tunnel_native(stream, client.encryption_key())
-                    .await
-                    .map_err(connect_error)
+        let connecting = async {
+            dial(host, port, proxy).await.map_err(|e| match e {
+                Error::Connect(why) if proxy.is_some() => Error::Invalid(format!(
+                    "the proxy did not open the tunnel connection: {why}. {ASK_PROXY}"
+                )),
+                e => e,
             })
-            .await?;
+        };
+        let stream = steps.take(name, connecting).await?;
+        let name = format!("encrypting the tunnel on port {port}");
+        let encrypting = async {
+            connect_tls_psk_tunnel_native(stream, client.encryption_key())
+                .await
+                .map_err(|e| match e {
+                    IdeviceError::Socket(e) if proxy.is_some() && is_closed(&e) => {
+                        Error::Invalid(format!(
+                            "the proxy closed the tunnel connection to port {port} when the \
+                             encryption started. {ASK_PROXY}"
+                        ))
+                    }
+                    e => connect_error(e),
+                })
+        };
+        let tunnel = steps.take(name, encrypting).await?;
         let bad = |_| Error::Connect("the iPhone sent a bad tunnel address".into());
         let ours: IpAddr = tunnel.info.client_address.parse().map_err(bad)?;
         let theirs: IpAddr = tunnel.info.server_address.parse().map_err(bad)?;
@@ -460,7 +490,8 @@ mod tests {
     #[derive(Clone, Copy)]
     enum Second {
         Refuse,
-        AcceptAndClose,
+        /// Closes it when the first byte is the start of TLS.
+        CloseOnTls,
         AcceptAndStaySilent,
     }
 
@@ -519,9 +550,10 @@ mod tests {
             }
             if matches!(second, Second::AcceptAndStaySilent) {
                 let _ = stream.read_to_end(&mut Vec::new()).await;
-            } else {
-                // Not a reset: take what comes first.
-                let _ = stream.read(&mut [0; 1024]).await;
+            } else if matches!(second, Second::CloseOnTls) {
+                let mut first = [0; 1024];
+                assert!(stream.read(&mut first).await.unwrap() > 0);
+                assert_eq!(first[0], 0x16);
             }
         };
         tokio::join!(iphone, carry, next);
@@ -599,11 +631,15 @@ mod tests {
     #[tokio::test]
     async fn says_how_far_it_got_when_the_proxy_stops_the_tunnel() {
         for (second, step, why) in [
-            (Second::Refuse, "connecting to port 50123", "HTTP 403"),
             (
-                Second::AcceptAndClose,
+                Second::Refuse,
+                "connecting to port 50123",
+                "the proxy did not open the tunnel connection",
+            ),
+            (
+                Second::CloseOnTls,
                 "encrypting the tunnel on port 50123",
-                "",
+                "the proxy closed the tunnel connection to port 50123",
             ),
             (
                 Second::AcceptAndStaySilent,
@@ -613,7 +649,11 @@ mod tests {
         ] {
             let (listener, address) = listen().await;
             let (error, steps) = fail(proxy_with_iphone(listener, second), address).await;
-            assert!(error.contains(step) && error.contains(why), "{error}");
+            assert!(error.contains(why), "{error}");
+            let stopped = !matches!(second, Second::AcceptAndStaySilent);
+            // It is not the iPhone's fault, and there is something to do.
+            assert_eq!(error.contains("cannot reach the iPhone"), !stopped);
+            assert_eq!(error.contains("`ohand serve` on another"), stopped);
             let last = steps.last().unwrap();
             assert!(
                 last.starts_with("Failed: ") && last.contains(step),

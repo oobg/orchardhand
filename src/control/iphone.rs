@@ -121,6 +121,8 @@ impl Tailscale {
         };
         let mut native = match timeout(CONNECT, connecting).await {
             Ok(Ok(native)) => native,
+            // Neither a restart nor Wi-Fi explains these.
+            Ok(Err(crate::phone::Error::Invalid(why))) => return Err(Fault::Failed(why)),
             Ok(Err(e)) => return Err(failed(e.to_string())),
             Err(_) => return Err(failed("the iPhone did not answer".into())),
         };
