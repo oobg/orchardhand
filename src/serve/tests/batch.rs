@@ -348,3 +348,83 @@ async fn a_batch_says_when_a_finger_may_still_be_down() {
     assert!(log.contains("may still be pressed"), "{log}");
     assert!(!server.phone.actions().contains(&"home".to_owned()));
 }
+
+/// Whichever way the owner ends it, only the agent that it is about stops.
+#[tokio::test]
+async fn a_batch_and_what_waits_stop_when_the_agent_may_no_longer_act() {
+    type Change = fn(&mut state::State, &str);
+    let changes: [(&str, Change); 3] = [
+        ("disconnect", |s, id| {
+            s.connections.remove(id);
+        }),
+        ("disconnect --all", |s, _| {
+            s.disconnect_all();
+        }),
+        ("no control", |s, id| {
+            s.connections.get_mut(id).unwrap().rights.control = false;
+        }),
+    ];
+    let paused = json!([
+        tap(0.1),
+        { "action": "pause", "seconds": 1 },
+        tap(0.2),
+        tap(0.3),
+        tap(0.4)
+    ]);
+    let quick: Vec<_> = (0..20).map(|_| tap(0.1)).collect();
+    for (name, change) in changes {
+        for steps in [paused.clone(), json!(quick)] {
+            let server = start(Fake::default()).await;
+            let (_, other) = connect(&server.store, Rights::ALL, &server.site.resource());
+            let batch = json!({ "steps": steps, "capture": server.look().await });
+            let running = result(server.call("iphone_batch", batch));
+            let waiting = async {
+                in_use(&server.phone).await;
+                result(server.call("iphone_open_app", open_app())).await
+            };
+            let of_other = async {
+                in_use(&server.phone).await;
+                sleep(Duration::from_millis(20)).await;
+                let open = json!({ "app": OTHER });
+                let call = server.call_as(Some(&other.access), "iphone_open_app", open);
+                result(call).await
+            };
+            let end = async {
+                in_use(&server.phone).await;
+                sleep(Duration::from_millis(150)).await;
+                server.store.update(|s| change(s, &server.id)).unwrap();
+                let at = std::time::Instant::now();
+                let taps = server.phone.actions().len();
+                (at, taps)
+            };
+            let ended = async {
+                let answer = running.await;
+                (answer, std::time::Instant::now())
+            };
+            let all = async { tokio::join!(ended, waiting, of_other, end) };
+            let all = timeout(Duration::from_secs(20), all).await;
+            let ((batch, stopped), waiting, of_other, (at, taps)) = all.expect(name);
+            let case = format!("{name}: {batch}");
+            assert!(stopped - at < Duration::from_secs(1), "{case}");
+            assert_eq!(
+                batch["structuredContent"]["outcome"], "partly_sent",
+                "{case}"
+            );
+            assert_eq!(images(&batch), 0, "{case}");
+            assert_eq!(
+                waiting["structuredContent"]["outcome"], "not_sent",
+                "{name}"
+            );
+            let actions = server.phone.actions();
+            assert!(!actions.contains(&format!("open {APP}")), "{name}");
+            // One more may have been on its way.
+            let later = actions.iter().skip(taps).filter(|a| a.starts_with("down"));
+            assert!(later.count() <= 1, "{name}: {actions:?}");
+            let lifted = |what: &str| actions.iter().filter(|a| a.starts_with(what)).count();
+            assert_eq!(lifted("down"), lifted("up"), "{name}");
+            let goes_on = name != "disconnect --all";
+            let outcome = &of_other["structuredContent"]["outcome"];
+            assert_eq!(outcome == "sent", goes_on, "{name}: {of_other}");
+        }
+    }
+}
