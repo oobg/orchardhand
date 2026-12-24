@@ -35,6 +35,9 @@ codes! {
     OldCapture "old_capture"
         "The last picture is older than 60 seconds, was used already, or is not the one in --capture."
         "Run `ohand screen --image now.png`, look at it, then repeat the command.";
+    NoGrid "no_grid"
+        "A cell needs the picture with the last grid. There is none, or --size or --capture means another one."
+        "Run `ohand grid screen --image now.png`, look at it, then name a cell in it.";
     LookFirst "look_first"
         "An earlier input ended in unknown, and nobody has looked at the screen since."
         "Run `ohand screen --image now.png`, or `ohand screen`, and see what the earlier input did.";

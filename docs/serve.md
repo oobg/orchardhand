@@ -21,6 +21,8 @@ HTTP server. The agent opens a page with a number, and you run `ohand approve <n
 
 - `--allow-host my-mac.example.ts.net` also accepts this computer's MagicDNS name.
 - The server reaches the iPhone over Tailscale only. The cable and the runner work with the other commands, not here.
+- Your own commands go on working. They use the [connection of the server](cli.md#while-ohand-serve-runs) and wait in the
+  same queue as the agents.
 - **Starting the server connects to the iPhone at once and restores its developer image if it is missing.** While you
   have [control](access.md#take-control), it waits until you return it and an agent asks for something.
 - It keeps the connection open and reconnects by itself. After the iPhone restarts, unlock it once.
@@ -89,7 +91,8 @@ do not depend on that.
 
 `{ "name": "7", "type": "key", "screen": "7f3a9c21-12" }` instead of a point and a capture taps the one thing with
 exactly this name, by the [rules of `ohand tap --name`](cli.md#tap-by-name). `type` is optional. `screen` is not: it is
-the number of the screen that `iphone_read_screen` gave. If the screen says something else by the time of the tap,
+the number of the screen that `iphone_read_screen` gave to this agent. Numbers from other agents or from your commands
+do not count. If the screen says something else by the time of the tap,
 nothing is tapped, and the answer has the new screen with its number. If several have the name, nothing is tapped, the
 answer lists them, and `number` chooses one. A change that the screen stream missed, and a change after the last reading, are not noticed.
 
@@ -152,7 +155,7 @@ The [short names](cli.md#short-names) from `ohand alias` also work for agents, w
 `iphone_names` lists them, with the [presets](cli.md#presets). It does not ask the iPhone, and works from the next request
 on after you change a name.
 
-- Agents cannot run a preset yet. You run it with `ohand do` while the server is off.
+- Agents cannot run a preset yet. You run it with `ohand do`.
 - It leaves out what you [protect](access.md#protected-apps), and names for commands, because those can hold text that
   you type.
 - It also leaves out a name that stands for the name of an app instead of a bundle ID, because nobody can tell then

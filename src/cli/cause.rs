@@ -93,7 +93,7 @@ causes! {
         "The connection is being made."
         "Ask again in a few seconds.";
     InUse "in_use"
-        "Another ohand has the iPhone, for example `ohand serve`."
+        "Another request is running, or another ohand has the iPhone."
         "Wait until it is done, or stop it.";
     NoCable "no_cable"
         "No iPhone was saved, and there is not exactly one on the cable."

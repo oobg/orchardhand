@@ -425,6 +425,13 @@ pub struct Installed {
     pub bundle_id: String,
 }
 
+/// How many cells a grid has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Size {
+    pub columns: u16,
+    pub rows: u16,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Step {
     pub step: String,
@@ -449,6 +456,9 @@ pub struct Answer {
     pub found_by_sound: Option<String>,
     /// Names the picture in `png` for the next input.
     pub capture: Option<String>,
+    /// The grid that names the cells, for `ohand grid`.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub grid: Option<Size>,
     /// For several steps: how many were done.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub done: Option<usize>,
@@ -477,6 +487,12 @@ pub struct Answer {
 }
 
 impl Answer {
+    /// Takes out what travels beside the rest: the picture or the text.
+    pub(crate) fn attachment(&mut self) -> Vec<u8> {
+        let text = self.text.take().map(String::into_bytes);
+        self.png.take().or(text).unwrap_or_default()
+    }
+
     pub fn new(outcome: Ending, reason: Option<Why>) -> Self {
         Self {
             outcome,
@@ -485,6 +501,7 @@ impl Answer {
             state: None,
             app: None,
             capture: None,
+            grid: None,
             done: None,
             apps: None,
             choices: Vec::new(),

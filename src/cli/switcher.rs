@@ -5,18 +5,26 @@
 //! at once could show the cards of protected apps, and a touch could hit one.
 
 use std::{
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    fmt, io,
+    path::PathBuf,
+    pin::Pin,
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
 use tokio::{
     sync::watch,
-    time::{Instant, sleep, timeout_at},
+    time::{Instant, sleep, sleep_until, timeout_at},
 };
 
+use super::saved;
 use crate::control::{
-    App, Asking, Batch, Button, Changes, Connect, Control, Device, Expect, Fault, Front, Input,
-    Launch, Powering, Reading, Reason, Say, Scene, Shot, Step, Touch, TreeReading,
+    App, Asking, Batch, Button, Changes, Connect, Control, Device, Expect, Fault, Front, Gate, Go,
+    Input, Launch, Next, Powering, Reading, Reason, Report, Say, Scene, Shot, Step, Touch,
+    TreeReading,
 };
 
 /// How long the app switcher may stay on the screen after something else counts as
@@ -33,9 +41,58 @@ const NOTICE: Duration = Duration::from_millis(100);
 /// changes.
 const OPENS: Duration = Duration::from_secs(1);
 
+/// How long after a press of the Home button the next one waits. Two presses that
+/// follow each other soon open the app switcher. How soon is not measured yet.
+const HOME_APART: Duration = Duration::from_secs(1);
+
+/// Whether the app switcher may be open. No service of the iPhone says so. Whoever
+/// uses the same iPhone has to have the same one, and the next process finds it in
+/// the folder.
+#[derive(Clone)]
+pub struct Memory {
+    folder: Option<PathBuf>,
+    is_open: Arc<AtomicBool>,
+    pub watch: Watch,
+}
+
+impl Memory {
+    pub fn new(folder: Option<PathBuf>) -> Self {
+        let is_open = folder.as_deref().is_some_and(saved::in_switcher);
+        Self {
+            folder,
+            is_open: Arc::new(AtomicBool::new(is_open)),
+            watch: Watch::default(),
+        }
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.is_open.load(Ordering::SeqCst)
+    }
+
+    /// Before an input that can open it. After an error nothing may be sent.
+    pub fn opens(&self) -> io::Result<()> {
+        self.is_open.store(true, Ordering::SeqCst);
+        self.watch.opens();
+        self.folder.as_deref().map_or(Ok(()), saved::opens_switcher)
+    }
+
+    /// Once it is surely gone from the screen.
+    pub fn is_gone(&self) {
+        self.is_open.store(false, Ordering::SeqCst);
+        self.watch.end();
+        if let Some(folder) = &self.folder {
+            saved::left_switcher(folder);
+        }
+    }
+}
+
 /// Notices when the app switcher is left and what the screen does after that.
 #[derive(Clone, Default)]
-pub struct Watch(Arc<Mutex<Seen>>);
+pub struct Watch {
+    seen: Arc<Mutex<Seen>>,
+    /// When the Home button last went down or up.
+    home: Arc<Mutex<Option<Instant>>>,
+}
 
 #[derive(Default)]
 struct Seen {
@@ -93,9 +150,28 @@ impl Left {
     }
 }
 
+impl fmt::Debug for Watch {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Watch")
+    }
+}
+
 impl Watch {
     fn seen(&self) -> MutexGuard<'_, Seen> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.seen.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn home(&self) -> MutexGuard<'_, Option<Instant>> {
+        self.home.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Before anything that presses the Home button, whoever pressed it last. Opening
+    /// the app switcher on purpose is one such thing.
+    pub async fn home_rested(&self) {
+        let last = *self.home();
+        if let Some(last) = last {
+            sleep_until(last + HOME_APART).await;
+        }
     }
 
     /// Before an input that opens the app switcher.
@@ -219,6 +295,32 @@ async fn picture(control: &Control, batch: Batch) -> Result<Option<Shot>, Reason
     }
 }
 
+/// Keeps the steps of a batch that press the Home button apart.
+#[derive(Debug)]
+pub struct Apart(pub Watch);
+
+impl Apart {
+    pub async fn before(watch: &Watch, step: &Step) {
+        if matches!(step, Step::Go(Go::Home | Go::Recents)) {
+            watch.home_rested().await;
+        }
+    }
+}
+
+impl Gate for Apart {
+    fn before<'a>(
+        &'a self,
+        next: Next<'a>,
+    ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'a>> {
+        Box::pin(async move {
+            Self::before(&self.0, next.action).await;
+            Ok(())
+        })
+    }
+
+    fn after(&self, _step: usize, _report: &Report) {}
+}
+
 /// A connection, or what opens one, that tells a [`Watch`] what it needs.
 pub struct Watched<T> {
     inner: T,
@@ -262,7 +364,12 @@ impl<D: Device> Device for Watched<D> {
             let changes = self.inner.changes();
             self.watch.leaves(changes);
         }
-        self.inner.button(button, down).await
+        let result = self.inner.button(button, down).await;
+        if button == Button::Home {
+            // Also after an error, because it may have arrived.
+            *self.watch.home() = Some(Instant::now());
+        }
+        result
     }
 
     fn ask_front(&mut self) -> Asking {

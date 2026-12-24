@@ -1148,3 +1148,17 @@ async fn events_show_who_has_control_while_the_server_has_the_iphone() {
     let event: serde_json::Value = serde_json::from_str(&line).unwrap();
     assert!(event["type"].as_str().unwrap().starts_with("control."));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn steps_that_end_in_the_middle_leave_no_doubt() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let _keeping = keep(&folder, &phone, LONG).await;
+    phone.at().front = Front::Home;
+    // There is no app to go back to.
+    let steps = folder.0.join("steps");
+    std::fs::write(&steps, "home\nback\n").unwrap();
+    let out = run(&folder, &["run", steps.to_str().unwrap(), "--json"]).await;
+    let answer: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(answer["outcome"], "partial", "{answer}");
+    assert!(!handover::may_be_held(&folder.0));
+}
