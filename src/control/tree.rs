@@ -275,22 +275,24 @@ struct Said {
     on: Option<bool>,
 }
 
-/// With 0 for every number, like 9:59 or 1,000.5.
-fn without_numbers(text: &str) -> String {
-    let mut out = String::new();
-    for c in text.chars() {
-        if !c.is_numeric() {
-            out.push(c);
-            continue;
-        }
-        if out.ends_with(['.', ',', ':']) && out[..out.len() - 1].ends_with('0') {
-            out.pop();
-        }
-        if !out.ends_with('0') {
-            out.push('0');
-        }
+/// The same for every time and every percentage that stands alone, such as 9:59, 오후
+/// 3:05 or 87%. Any other number may be an amount to pay.
+fn without_time(text: &str) -> &str {
+    let mut rest = text.to_owned();
+    for half in ["오전", "오후", "AM", "PM"] {
+        rest = rest.replacen(half, "", 1);
     }
-    out
+    let is_time = rest.contains(':') || rest != text;
+    let is_plain =
+        |c: char| c.is_ascii_digit() || c.is_whitespace() || matches!(c, ':' | '.' | '%');
+    if !rest.chars().all(is_plain) || !rest.contains(|c: char| c.is_ascii_digit()) {
+        return text;
+    }
+    match (is_time, rest.contains('%')) {
+        (true, false) => "0:00",
+        (false, true) => "0%",
+        _ => text,
+    }
 }
 
 /// Never the same for two readings, also when this program starts again.
@@ -365,14 +367,17 @@ impl Tree {
         !name.chars().all(|c| c.is_whitespace() || is_hidden(c))
     }
 
-    /// What the screen says. Two readings that say the same are equal, also when only
-    /// numbers changed, as in a clock or a timer.
+    /// What the screen says. Two readings that say the same are equal, also when a clock,
+    /// a timer or a percentage went on.
     pub(super) fn says(&self) -> Says {
-        let without_numbers = |text: &Option<String>| text.as_deref().map(without_numbers);
+        let without_time = |text: &Option<String>| {
+            let text = text.as_deref().map(without_time);
+            text.map(ToOwned::to_owned)
+        };
         let elements = self.elements.iter().map(|e| Said {
             kind: e.kind,
-            name: without_numbers(&e.name),
-            value: without_numbers(&e.value),
+            name: without_time(&e.name),
+            value: without_time(&e.value),
             status: e.value_status,
             on: e.on,
         });
@@ -942,5 +947,32 @@ mod tests {
         let message = json["error"]["message"].as_str().unwrap();
         assert_eq!(message, "the iPhone sent no screen data in 8 seconds");
         assert_eq!(json["version"], 1);
+    }
+
+    #[test]
+    fn only_a_time_or_a_percentage_alone_may_change() {
+        for (a, b) in [
+            ("9:59", "10:00"),
+            ("오전 11:59", "오후 12:00"),
+            ("11:59 AM", "1:00 PM"),
+            ("59:59", "1:00:00"),
+            ("0:03.2", "0:04.1"),
+            ("99%", "100 %"),
+        ] {
+            assert_eq!(without_time(a), without_time(b), "{a} {b}");
+        }
+        for (a, b) in [
+            ("$1", "$900"),
+            ("1,000원", "900,000원"),
+            ("1,000", "900,000"),
+            ("5000", "9000"),
+            ("1.50", "9.50"),
+            ("Pay at 9:59", "Pay at 10:00"),
+            ("5%", "9:59"),
+            ("50% off", "10% off"),
+            ("AM", "PM"),
+        ] {
+            assert_ne!(without_time(a), without_time(b), "{a} {b}");
+        }
     }
 }
