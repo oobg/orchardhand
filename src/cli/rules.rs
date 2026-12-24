@@ -1,10 +1,14 @@
-//! The owner's rules: pausing, protected apps, and what to do when the iPhone
+//! The owner's rules: who has control, protected apps, and what to do when the iPhone
 //! does not say which app is in front.
 //!
-//! They are in the file that `ohand serve` and its commands use, so one `pause`
+//! They are in the file that `ohand serve` and its commands use, so one `ohand take`
 //! stops both. This only reads it. When it cannot be read, nothing is allowed.
 
-use std::{collections::BTreeSet, io::ErrorKind, path::PathBuf};
+use std::{
+    collections::BTreeSet,
+    io::ErrorKind,
+    path::{Path, PathBuf},
+};
 
 use serde::Deserialize;
 
@@ -17,7 +21,7 @@ const VERSION: u32 = 1;
 pub struct Policy {
     version: u32,
     pub paused: bool,
-    /// How often the owner paused.
+    /// How often the owner took control.
     #[serde(default)]
     pauses: u64,
     protected: BTreeSet<String>,
@@ -39,6 +43,11 @@ impl Policy {
         self.protected.iter().cloned().collect()
     }
 
+    /// Whether apps are protected that were not `before`.
+    pub fn protects_more_than(&self, before: &Self) -> bool {
+        !self.protected.is_subset(&before.protected)
+    }
+
     pub fn protects(&self, bundle_id: &str) -> bool {
         self.protected
             .iter()
@@ -50,7 +59,7 @@ impl Policy {
 #[derive(Debug, Clone)]
 pub struct Rules {
     file: PathBuf,
-    /// What [`Rules::pauses`] said when the current request came.
+    /// What [`Rules::arrive`] said when the current request came.
     asked: Option<u64>,
 }
 
@@ -62,15 +71,25 @@ impl Rules {
         }
     }
 
-    /// `None` when the rules cannot be read, and then nothing is allowed anyway.
-    pub fn pauses(&self) -> Option<u64> {
-        self.read().ok().map(|policy| policy.pauses)
+    /// Whether a request may come in now, and how often the owner took control before
+    /// it did.
+    pub fn arrive(&self) -> Result<u64, Why> {
+        let policy = Self {
+            asked: None,
+            ..self.clone()
+        };
+        policy.permit().map(|policy| policy.pauses)
     }
 
-    /// From now on, refuses when the owner paused after that, even if control goes
+    /// From now on, refuses when the owner took control after that, even if control goes
     /// on again.
-    pub fn asked_at(&mut self, pauses: Option<u64>) {
-        self.asked = pauses;
+    pub fn asked_at(&mut self, pauses: u64) {
+        self.asked = Some(pauses);
+    }
+
+    /// The folder that the rules are in.
+    pub fn folder(&self) -> &Path {
+        self.file.parent().unwrap_or(Path::new(""))
     }
 
     pub fn read(&self) -> Result<Policy, Why> {
@@ -89,16 +108,19 @@ impl Rules {
         Ok(policy)
     }
 
-    /// The rules, unless the owner paused control.
+    /// The rules, unless the owner has control.
     pub fn permit(&self) -> Result<Policy, Why> {
         let policy = self.read()?;
         if policy.paused {
-            return Err(Why::new("paused", "the owner paused control"));
+            return Err(Why::new(
+                "taken_over",
+                "the owner has control. Run `ohand give` to hand it back",
+            ));
         }
         if self.asked.is_some_and(|asked| asked != policy.pauses) {
             return Err(Why::new(
-                "paused",
-                "the owner paused control after this was asked for. Look again before you go on",
+                "taken_over",
+                "the owner took control after this was asked for. Look again before you go on",
             ));
         }
         Ok(policy)
@@ -134,9 +156,9 @@ mod tests {
         write(&good);
         let policy = rules.permit().unwrap();
         assert!(policy.protects("com.example.bank") && !policy.protects("com.apple.Passbook"));
-        state.pause();
+        state.take();
         write(&serde_json::to_string(&state).unwrap());
-        assert_eq!(rules.permit().unwrap_err().code, "paused");
+        assert_eq!(rules.permit().unwrap_err().code, "taken_over");
         for bad in [
             "",
             "{}",

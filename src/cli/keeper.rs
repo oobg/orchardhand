@@ -188,16 +188,21 @@ impl Keeper {
                 let link = self.describe().await;
                 FromKeeper::Described(link)
             }
-            ToKeeper::Work { version, .. } | ToKeeper::Watch { version, .. }
+            ToKeeper::Work { version, .. }
+            | ToKeeper::Watch { version, .. }
+            | ToKeeper::Check { version, .. }
                 if version != wire::VERSION =>
             {
                 FromKeeper::OtherVersion
             }
-            ToKeeper::Work { address, .. } | ToKeeper::Watch { address, .. }
+            ToKeeper::Work { address, .. }
+            | ToKeeper::Watch { address, .. }
+            | ToKeeper::Check { address, .. }
                 if address != self.address =>
             {
                 FromKeeper::OtherIphone
             }
+            ToKeeper::Check { .. } => FromKeeper::Described(self.describe().await),
             ToKeeper::Work { request, .. } => return self.work(client, &request).await,
             ToKeeper::Watch { .. } => {
                 self.watching.fetch_add(1, Ordering::SeqCst);
@@ -211,10 +216,11 @@ impl Keeper {
 
     async fn describe(&self) -> Found {
         // An input that is running would answer late, and only the link counts.
-        match self.session.try_lock() {
+        let found = match self.session.try_lock() {
             Ok(session) => session.describe().await,
             Err(_) => Found::busy(),
-        }
+        };
+        found.through(self.address.proxy)
     }
 
     async fn watch(&self, client: Server) {
@@ -237,8 +243,17 @@ impl Keeper {
     async fn work(&self, client: Server, request: &Request) {
         let (mut from, mut to) = tokio::io::split(client);
         let (say, mut said) = tokio::sync::mpsc::unbounded_channel();
-        // Before waiting for the turn.
-        let asked = self.rules.pauses();
+        // Before waiting for the turn, so that going on again allows nothing that
+        // came while the owner had control.
+        let asked = match self.rules.arrive() {
+            Ok(asked) => asked,
+            Err(_) if request.only_locks() => 0,
+            Err(why) => {
+                let answer = FromKeeper::Done(Answer::refused(request, why));
+                let _ = wire::send(&mut to, &answer, &[]).await;
+                return;
+            }
+        };
         let work = async {
             let mut session = self.session.lock().await;
             wire::send(&mut to, &FromKeeper::Started, &[]).await.ok()?;
@@ -276,7 +291,7 @@ pub async fn run() -> Result<()> {
     let address: Address = serde_json::from_str(&text)
         .map_err(|_| Error::Invalid("this command is only for ohand itself".into()))?;
     let mut phone = Tailscale::new(address.host, address.pairing_file.clone()).port(address.port);
-    if let Some(proxy) = address.proxy()? {
+    if let Some(proxy) = address.proxy {
         phone = phone.proxy(proxy);
     }
     keep(&saved::folder()?, address, phone, IDLE)
@@ -341,7 +356,11 @@ pub async fn watch(
 }
 
 fn other_iphone() -> Error {
-    Error::Invalid("ohand keeps a connection to another iPhone. Run `ohand stop` first".into())
+    Error::Invalid(
+        "ohand keeps a connection to another iPhone, or through another proxy. Run `ohand stop` \
+         first"
+            .into(),
+    )
 }
 
 fn keeps_ending() -> Error {
@@ -401,6 +420,31 @@ pub async fn describe(dir: &Path) -> Option<Found> {
     match timeout(STARTING, asked).await {
         Ok(Ok((FromKeeper::Described(found), _))) => Some(found),
         _ => Some(Found::busy()),
+    }
+}
+
+/// The same, but only for this iPhone through this proxy. `None` also after a
+/// process of another version, which this ends.
+pub async fn check(dir: &Path, address: &Address) -> Result<Option<Found>> {
+    let Ok(mut keeper) = wire::connect(dir).await else {
+        return Ok(None);
+    };
+    let message = ToKeeper::Check {
+        version: wire::VERSION.into(),
+        address: address.clone(),
+    };
+    let asked = async {
+        wire::send(&mut keeper, &message, &[]).await?;
+        wire::receive(&mut keeper).await
+    };
+    match timeout(STARTING, asked).await {
+        Ok(Ok((FromKeeper::Described(found), _))) => Ok(Some(found)),
+        Ok(Ok((FromKeeper::OtherIphone, _))) => Err(other_iphone()),
+        Err(_) => Ok(Some(Found::busy())),
+        _ => {
+            stop(dir).await?;
+            Ok(None)
+        }
     }
 }
 
@@ -473,6 +517,11 @@ fn spawn(dir: &Path, address: &Address) -> io::Result<Child> {
     command
         .arg(COMMAND)
         .env("OHAND_STATE_DIR", std::path::absolute(dir)?)
+        // It gets the iPhone below, and half of these would stop it.
+        .env_remove("OHAND_HOST")
+        .env_remove("OHAND_PAIRING_FILE")
+        .env_remove("OHAND_PROXY")
+        .env_remove("OHAND_RUNNER")
         // Otherwise the folder of the first command could not be removed.
         .current_dir(dir)
         .stdin(Stdio::piped())

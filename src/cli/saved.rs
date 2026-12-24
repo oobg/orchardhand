@@ -2,7 +2,7 @@
 
 use std::{
     fs, io,
-    net::{IpAddr, SocketAddr},
+    net::IpAddr,
     path::{Path, PathBuf},
 };
 
@@ -20,7 +20,7 @@ pub struct Address {
     pub port: u16,
     pub pairing_file: PathBuf,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    proxy: Option<SocketAddr>,
+    pub proxy: Option<LocalProxy>,
 }
 
 /// The same folder as `ohand serve` uses, so that both follow the same rules.
@@ -33,9 +33,22 @@ pub fn folder() -> Result<PathBuf> {
     }
 }
 
-/// Create `dir`, or take away everyone else's access to it. On Windows, the
-/// default folder is inside the user's own profile, which others cannot open.
+/// Create `dir`, or take away everyone else's access to it. On Windows this is
+/// slow, so each process does it once, and leaves out the default folder, which is
+/// inside the user's own profile.
 pub fn secure(dir: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        use std::{collections::BTreeSet, sync::Mutex};
+        static DONE: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+        let is_default = std::env::var_os("OHAND_STATE_DIR").is_none()
+            && folder().is_ok_and(|default| default == dir);
+        let mut done = DONE.lock().unwrap_or_else(|e| e.into_inner());
+        if !(is_default && dir.is_dir()) && !done.contains(dir) {
+            crate::serve::private::secure_dir(dir)?;
+            done.insert(dir.to_owned());
+        }
+    }
     fs::create_dir_all(dir)?;
     #[cfg(unix)]
     {
@@ -86,6 +99,25 @@ pub fn replace(file: &Path, value: &impl Serialize) -> Result<()> {
     save().map_err(|e: io::Error| Error::Invalid(format!("cannot save: {e}")))
 }
 
+/// Is there while the app switcher may be open, because no service says so and the
+/// next process cannot find out.
+const SWITCHER: &str = "app-switcher";
+
+/// Whether an earlier process may have left the app switcher open. When nobody can
+/// tell, it may.
+pub fn in_switcher(dir: &Path) -> bool {
+    !matches!(fs::symlink_metadata(dir.join(SWITCHER)), Err(e) if e.kind() == io::ErrorKind::NotFound)
+}
+
+pub fn opens_switcher(dir: &Path) -> io::Result<()> {
+    write_private(&dir.join(SWITCHER), b"")
+}
+
+pub fn left_switcher(dir: &Path) {
+    // If it stays, the next process only refuses until something is opened.
+    let _ = fs::remove_file(dir.join(SWITCHER));
+}
+
 /// The pairing file is like a password.
 fn check_private(file: &Path) -> Result<()> {
     let about = fs::metadata(file)
@@ -130,12 +162,8 @@ impl Address {
 
     /// Reaches the iPhone only through this proxy, if there is one.
     pub fn through(mut self, proxy: Option<LocalProxy>) -> Self {
-        self.proxy = proxy.map(LocalProxy::address);
+        self.proxy = proxy;
         self
-    }
-
-    pub fn proxy(&self) -> Result<Option<LocalProxy>> {
-        self.proxy.map(LocalProxy::new).transpose()
     }
 
     pub fn save(&self, dir: &Path) -> Result<()> {
@@ -153,20 +181,51 @@ impl Address {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(Error::Invalid(format!("cannot read the saved iPhone: {e}"))),
         };
-        let saved: Self = serde_json::from_slice(&data).map_err(|_| {
-            Error::Invalid("the saved iPhone is damaged; run `ohand use` again".into())
-        })?;
-        let proxy = saved.proxy()?;
+        let saved: Self = serde_json::from_slice(&data).map_err(|_| damaged())?;
         let address = Self::new(saved.host, saved.port, &saved.pairing_file)?;
-        Ok(Some(address.through(proxy)))
+        Ok(Some(address.through(saved.proxy)))
     }
 }
 
 const FILE: &str = "iphone.json";
 
+/// The proxy that was saved for this iPhone. Without it, the iPhone would be
+/// reached directly although the owner set up a proxy.
+pub fn proxy_for(dir: &Path, host: IpAddr) -> Result<Option<LocalProxy>> {
+    let data = match fs::read(dir.join(FILE)) {
+        Ok(data) => data,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(Error::Invalid(format!("cannot read the saved iPhone: {e}"))),
+    };
+    let saved: Address = serde_json::from_slice(&data).map_err(|_| damaged())?;
+    match saved.host == host {
+        true => Ok(saved.proxy),
+        false => Ok(None),
+    }
+}
+
+fn damaged() -> Error {
+    Error::Invalid("the saved iPhone is damaged; run `ohand use` with --direct or --proxy".into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_app_switcher_counts_as_open_when_nobody_can_tell() {
+        let dir = std::env::temp_dir().join(format!("ohand-saved-{}", uuid::Uuid::new_v4()));
+        secure(&dir).unwrap();
+        assert!(!in_switcher(&dir));
+        opens_switcher(&dir).unwrap();
+        assert!(in_switcher(&dir));
+        // A file in place of the folder, so asking fails.
+        #[cfg(unix)]
+        assert!(in_switcher(&dir.join(SWITCHER)));
+        left_switcher(&dir);
+        assert!(!in_switcher(&dir));
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn what_was_saved_comes_back_and_stays_private() {
@@ -182,12 +241,39 @@ mod tests {
         let address = Address::new(host, 1, &pairing).unwrap();
         address.save(&dir).unwrap();
         assert!(Address::load(&dir).unwrap() == Some(address.clone()));
-        let proxied = address.through(Some("127.0.0.1:1055".parse().unwrap()));
-        proxied.save(&dir).unwrap();
-        assert!(Address::load(&dir).unwrap() == Some(proxied));
-        let saved = fs::read_to_string(dir.join(FILE)).unwrap();
-        fs::write(dir.join(FILE), saved.replace("127.0.0.1", "192.0.2.1")).unwrap();
-        assert!(Address::load(&dir).is_err(), "not on this computer");
+        let file = dir.join(FILE);
+        for form in ["http://127.0.0.1:1055", "127.0.0.1:1055"] {
+            let proxied = address.clone().through(Some(form.parse().unwrap()));
+            proxied.save(&dir).unwrap();
+            let saved: serde_json::Value =
+                serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+            assert_eq!(saved["proxy"], form);
+            assert!(Address::load(&dir).unwrap() == Some(proxied));
+        }
+        let proxy = Some("127.0.0.1:1055".parse().unwrap());
+        assert_eq!(proxy_for(&dir, host).unwrap(), proxy);
+        let other = "100.64.0.1".parse().unwrap();
+        assert_eq!(proxy_for(&dir, other).unwrap(), None);
+        let near = "http://198.18.0.1:3130";
+        let trusted = LocalProxy::trusted(near).unwrap();
+        let trusted = address.clone().through(Some(trusted));
+        trusted.save(&dir).unwrap();
+        assert!(Address::load(&dir).unwrap() == Some(trusted));
+        let kept = proxy_for(&dir, host).unwrap().unwrap();
+        assert_eq!((kept.to_string().as_str(), kept.is_trusted()), (near, true));
+        let text = fs::read_to_string(&file).unwrap();
+        fs::write(&file, text.replace("198.18.0.1", "192.0.2.1")).unwrap();
+        assert!(Address::load(&dir).is_err(), "a proxy on the internet");
+
+        let plain = address.through(Some("127.0.0.1:1055".parse().unwrap()));
+        plain.save(&dir).unwrap();
+        let elsewhere = fs::read_to_string(&file).unwrap();
+        fs::write(&file, elsewhere.replace("127.0.0.1", "198.18.0.1")).unwrap();
+        assert!(Address::load(&dir).is_err(), "nobody said to trust it");
+        fs::write(&file, elsewhere.replace("127.0.0.1", "192.0.2.1")).unwrap();
+        assert!(Address::load(&dir).is_err(), "a proxy on another computer");
+        fs::remove_file(&file).unwrap();
+        Address::new(host, 1, &pairing).unwrap().save(&dir).unwrap();
 
         #[cfg(unix)]
         {
