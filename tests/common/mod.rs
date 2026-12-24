@@ -217,14 +217,12 @@ impl Folder {
         let dir = std::env::temp_dir().join(format!("oh-{}", &id[..8]));
         std::fs::create_dir(&dir).unwrap();
         let folder = Self(dir);
-        folder.rules(false, false);
+        folder.rules(false);
         folder
     }
 
-    pub fn rules(&self, paused: bool, trust: bool) {
-        let text = format!(
-            r#"{{"version":1,"paused":{paused},"trust_captures":{trust},"protected":["{BANK}"]}}"#
-        );
+    pub fn rules(&self, paused: bool) {
+        let text = format!(r#"{{"version":1,"paused":{paused},"protected":["{BANK}"]}}"#);
         // Renamed into place, as `ohand` does it.
         let new = self.0.join("state.new");
         std::fs::write(&new, text).unwrap();

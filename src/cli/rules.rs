@@ -63,8 +63,6 @@ const RECOMMENDED: &[&str] = &[
 pub struct Policy {
     version: u32,
     pub paused: bool,
-    #[serde(default)]
-    pub trust_captures: bool,
     protected: BTreeSet<String>,
 }
 
@@ -73,7 +71,6 @@ impl Default for Policy {
         Self {
             version: VERSION,
             paused: false,
-            trust_captures: false,
             protected: RECOMMENDED.iter().map(|id| (*id).to_owned()).collect(),
         }
     }
