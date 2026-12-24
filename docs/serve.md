@@ -74,6 +74,10 @@ If `ohand recents` left the [app switcher](cli.md) open before the server starte
 one until an agent opens an app. The first picture then comes after 2 seconds or more, once the screen has changed and
 is still. If it never changes, open another app.
 
+If you leave the app switcher on the iPhone yourself, the next request for a picture notices that another app is in front,
+and gives one after 2 seconds or more. **If you go back to the same app,** the server cannot tell, and an agent has to
+open another app first.
+
 An agent whose connection ends before it gets the answer to an action has to take a new screenshot before the next one.
 If it may not see the screen, disconnect it and connect it again.
 

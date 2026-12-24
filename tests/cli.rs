@@ -440,6 +440,29 @@ async fn the_app_switcher_is_not_forgotten_while_no_app_is_protected() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_banner_does_not_show_that_the_app_switcher_is_gone() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let mut session = start(&phone, &folder);
+    let recents = Request::Go {
+        to: Go::Recents,
+        show: false,
+    };
+    ask(&mut session, recents).await;
+    {
+        let mut phone = phone.at();
+        phone.front = Front::App(APP.into());
+        phone.banner_after = Some(Duration::from_millis(500));
+        phone.covers_after = Some(Duration::from_millis(2300));
+    }
+    ask(&mut session, open(APP)).await;
+    let screen = ask(&mut session, Request::Screen).await;
+    assert!(screen.png.is_some(), "{:?}", screen.reason);
+    let covered = phone.at().covered;
+    let captured = phone.at().captured;
+    assert!(captured > covered && covered.is_some());
+}
+
+#[tokio::test(start_paused = true)]
 async fn without_a_sign_that_the_app_switcher_is_gone_it_counts_as_open() {
     let open = |app: &str| Request::Open {
         app: app.into(),

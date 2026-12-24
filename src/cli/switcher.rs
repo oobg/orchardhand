@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 
-use tokio::time::{Instant, timeout_at};
+use tokio::time::{Instant, sleep_until, timeout_at};
 
 use crate::control::{
     App, Asking, Batch, Button, Changes, Connect, Control, Device, Expect, Fault, Front, Input,
@@ -21,6 +21,9 @@ use crate::control::{
 const LEAVING: Duration = Duration::from_millis(if cfg!(test) { 1500 } else { 2000 });
 /// How long to wait for the screen to change after that.
 const CHANGE: Duration = Duration::from_millis(if cfg!(test) { 1500 } else { 5000 });
+/// Something small can move before the app covers the screen, such as a banner. So
+/// the time begins again with every change, but not longer than this.
+const LONGEST: Duration = Duration::from_millis(if cfg!(test) { 3000 } else { 5000 });
 /// How long the app switcher may take to open. Only a still screen shows when it
 /// changes.
 const OPENS: Duration = Duration::from_secs(1);
@@ -79,6 +82,28 @@ impl Watch {
         }
     }
 
+    /// The iPhone names another app than while it was open, so its owner opened
+    /// that one by hand. When it did is not known, only that it is so now.
+    pub fn was_left_by_hand(&self) {
+        let mut seen = self.seen();
+        if seen.left.is_none() {
+            seen.left = Some(Left {
+                at: Instant::now(),
+                changes: None,
+                changed: true,
+            });
+        }
+    }
+
+    /// The screen can be watched from now on.
+    fn hears(&self, changes: impl FnOnce() -> Option<Changes>) {
+        if let Some(left) = &mut self.seen().left
+            && left.changes.is_none()
+        {
+            left.changes = changes();
+        }
+    }
+
     /// Whether it is worth asking again if it is gone.
     pub fn is_leaving(&self) -> bool {
         self.seen().left.is_some()
@@ -114,9 +139,27 @@ impl Watch {
     ) -> Result<Option<Shot>, Reason> {
         let left = self.seen().left.clone().ok_or(Reason::AppSwitcher)?;
         let since = left.at;
+        let expect = match front {
+            Front::App(id) => Expect::App(id.clone()),
+            _ => Expect::Home,
+        };
+        // With apps to keep out of, the control module only takes a picture of a
+        // screen that stays still.
+        let batch = Batch {
+            expect: Some(expect),
+            keep_out,
+            steps: vec![Step::Capture],
+            ..Batch::default()
+        };
+        let mut changes = left.changes;
+        if left.changed && changes.is_none() {
+            // Taking one is also what starts to watch the screen.
+            picture(control, batch.clone()).await?;
+            changes = self.seen().left.as_ref().and_then(|l| l.changes.clone());
+        }
         if !left.changed {
-            let has_changed = match left.changes {
-                Some(mut changes) => {
+            let has_changed = match &mut changes {
+                Some(changes) => {
                     let new = |scene: &Scene| scene.changed.is_some_and(|at| at >= since);
                     let changed = timeout_at(since + CHANGE, changes.wait_for(new)).await;
                     changed.is_ok_and(|scene| scene.is_ok())
@@ -129,26 +172,24 @@ impl Watch {
             let left = seen.left.as_mut().ok_or(Reason::AppSwitcher)?;
             left.changed = true;
         }
-        let expect = match front {
-            Front::App(id) => Expect::App(id.clone()),
-            _ => Expect::Home,
-        };
-        // With apps to keep out of, the control module only takes a picture of a
-        // screen that stays still.
-        let batch = Batch {
-            expect: Some(expect),
-            keep_out,
-            steps: vec![
-                Step::Pause(LEAVING.saturating_sub(since.elapsed())),
-                Step::Capture,
-            ],
-            ..Batch::default()
-        };
-        let mut report = control.batch(batch).await;
-        match report.stopped {
-            None => Ok(report.done.pop().and_then(|step| step.capture)),
-            Some(stopped) => Err(stopped.report.reason.unwrap_or(Reason::ScreenMoved)),
+        loop {
+            let last = changes.as_ref().and_then(|c| c.borrow().changed);
+            let last = last.map_or(since, |at| at.max(since));
+            let until = (last + LEAVING).min(since + LONGEST);
+            if until <= Instant::now() {
+                break;
+            }
+            sleep_until(until).await;
         }
+        picture(control, batch).await
+    }
+}
+
+async fn picture(control: &Control, batch: Batch) -> Result<Option<Shot>, Reason> {
+    let mut report = control.batch(batch).await;
+    match report.stopped {
+        None => Ok(report.done.pop().and_then(|step| step.capture)),
+        Some(stopped) => Err(stopped.report.reason.unwrap_or(Reason::ScreenMoved)),
     }
 }
 
@@ -215,7 +256,9 @@ impl<D: Device> Device for Watched<D> {
     }
 
     async fn arm(&mut self, input: Input) -> Result<(), Fault> {
-        self.inner.arm(input).await
+        self.inner.arm(input).await?;
+        self.watch.hears(|| self.inner.changes());
+        Ok(())
     }
 
     async fn release(&mut self) {

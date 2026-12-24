@@ -463,6 +463,8 @@ struct Switcher {
     folder: Option<PathBuf>,
     is_open: bool,
     watch: Watch,
+    /// What counted as in front at first, or after the last input.
+    under: Option<Front>,
 }
 
 impl Switcher {
@@ -471,6 +473,23 @@ impl Switcher {
             is_open: folder.as_deref().is_some_and(saved::in_switcher),
             folder,
             watch: Watch::default(),
+            under: None,
+        }
+    }
+
+    /// Before an input.
+    fn begins(&mut self) {
+        self.under = None;
+        self.watch.begin();
+    }
+
+    /// Something else in front means that the owner left it.
+    fn saw(&mut self, front: &Front) {
+        if self.is_open
+            && matches!(front, Front::App(_) | Front::Home)
+            && self.under.get_or_insert_with(|| front.clone()) != front
+        {
+            self.watch.was_left_by_hand();
         }
     }
 
@@ -867,6 +886,7 @@ impl Hands<'_> {
             *self.dead = reason == Reason::Stopped;
             explain(&reason)
         })?;
+        self.switcher.saw(&front);
         run.apps.borrow_mut().clear();
         match &front {
             Front::App(id) => {
@@ -919,6 +939,8 @@ impl Hands<'_> {
     /// Forgets it once it is surely gone from the screen.
     async fn leave_switcher(&mut self, front: Option<&Front>) {
         self.switcher.watch.has_left();
+        // Not by hand.
+        self.switcher.under = front.cloned();
         if let Some(front) = front {
             self.wait_for_switcher(front).await;
         }
@@ -1068,7 +1090,7 @@ impl Hands<'_> {
                     ..Launch::default()
                 };
                 if self.switcher.is_open {
-                    self.switcher.watch.begin();
+                    self.switcher.begins();
                 }
                 control.open(app).await
             }

@@ -46,6 +46,8 @@ pub struct Phone {
     /// How long after it was asked for another app covers the screen. `None` when
     /// the screen never changes.
     pub covers_after: Option<Duration>,
+    /// Something small moves first, this long after it was asked for.
+    pub banner_after: Option<Duration>,
     /// It goes on moving, like a film.
     pub plays: bool,
     /// When the last one did.
@@ -95,6 +97,7 @@ impl Fake {
             stuck: false,
             ignores_home: false,
             covers_after: Some(Duration::ZERO),
+            banner_after: None,
             plays: false,
             covered: None,
             reacts: true,
@@ -120,6 +123,13 @@ impl Fake {
 
     /// Something else covers the screen soon.
     fn cover(&self) {
+        if let Some(after) = self.at().banner_after {
+            let phone = self.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(after).await;
+                phone.at().stops_moving();
+            });
+        }
         let Some(after) = self.at().covers_after else {
             return;
         };
