@@ -33,6 +33,7 @@ use crate::{
 };
 
 mod batch;
+mod speed;
 
 const NAME: &str = "orchard.example.ts.net";
 const APP: &str = "com.example.orchard";
@@ -224,6 +225,11 @@ const TOOLS: [&str; 8] = [
     "iphone_status",
     "iphone_tap",
 ];
+
+fn images(answer: &Value) -> usize {
+    let content = answer["content"].as_array().unwrap();
+    content.iter().filter(|c| c["type"] == "image").count()
+}
 
 /// Arguments for opening an app, which needs no screenshot.
 fn open_app() -> Value {
@@ -573,7 +579,10 @@ pub(super) async fn in_use(phone: &Fake) {
 }
 
 pub(super) fn open(app: &str) -> Order {
-    Order::Open { app: app.into() }
+    Order::Open {
+        app: app.into(),
+        show: true,
+    }
 }
 
 pub(super) fn caller() -> Caller {
@@ -1658,7 +1667,7 @@ async fn assert_blocked(server: &Server, capture: u64) {
     for tool in ["iphone_screenshot", "iphone_read_screen"] {
         let look = result(server.call(tool, json!({}))).await;
         assert_eq!(look["isError"], true);
-        assert_eq!(look["content"].as_array().unwrap().len(), 1);
+        assert_eq!(images(&look), 0);
         let text = look["content"][0]["text"].as_str().unwrap();
         assert!(text.contains("blocked"), "{tool}: {text}");
     }
@@ -1725,6 +1734,7 @@ async fn the_screen_is_read_as_text_and_that_is_no_look() {
     let read = result(server.call("iphone_read_screen", json!({}))).await;
     assert_ne!(read["isError"], true, "{read}");
     let text = read["content"][0]["text"].as_str().unwrap();
+    assert!(text.starts_with(crate::elements::NOTE), "{text}");
     assert!(text.contains("[e1] button \"Pick\" @195,120"), "{text}");
     assert!(text.contains("\"Password\" value=withheld"), "{text}");
     assert!(!read.to_string().contains("hunter2"));
@@ -2011,7 +2021,7 @@ async fn a_tap_that_leads_to_a_protected_app_shows_no_picture() {
     let tap = json!({ "x": 0.5, "y": 0.5, "capture": capture });
     let tap = result(server.call("iphone_tap", tap)).await;
     assert_eq!(tap["structuredContent"]["outcome"], "sent");
-    assert_eq!(tap["content"].as_array().unwrap().len(), 1, "{tap}");
+    assert_eq!(images(&tap), 0, "{tap}");
     assert!(!tap.to_string().contains(VAULT));
     assert_blocked(&server, capture + 1).await;
 }
@@ -2022,7 +2032,7 @@ async fn a_protected_app_that_appears_after_opening_another_shows_no_picture() {
     server.phone.show_during_look(app_in_front(VAULT));
     let opened = result(server.call("iphone_open_app", json!({ "app": APP }))).await;
     assert_eq!(opened["structuredContent"]["outcome"], "sent");
-    assert_eq!(opened["content"].as_array().unwrap().len(), 1, "{opened}");
+    assert_eq!(images(&opened), 0, "{opened}");
     assert!(!opened.to_string().contains(VAULT));
 }
 
@@ -2555,7 +2565,9 @@ async fn agents_cannot_reach_the_page_or_return_control() {
     for path in ["/give", "/take", "/open", "/live", "/video", "/still"] {
         let address = format!("http://{}{path}", server.address);
         let request = http().post(address).bearer_auth(&server.tokens.access);
-        assert_eq!(request.send().await.unwrap().status(), 404, "{path}");
+        // Only the shortcut of the owner may use this one, with its own key.
+        let expected = if path == shortcut::PATH { 401 } else { 404 };
+        assert_eq!(request.send().await.unwrap().status(), expected, "{path}");
     }
     assert!(server.store.read().unwrap().is_taken());
 }
@@ -3268,6 +3280,113 @@ async fn the_app_switcher_can_be_left_by_hand_or_without_protected_apps() {
     assert!(matches!(text, Answer::Text { .. }), "{text:?}");
     let last = desk.submit(me(), Order::Screenshot).await;
     assert!(is_view(&last), "{last:?}");
+}
+
+// --- The shortcut that takes control ---
+
+impl Server {
+    async fn take(&self, key: &str) -> (u16, String) {
+        let address = format!("http://{}{}", self.address, shortcut::PATH);
+        let answer = http().post(address).bearer_auth(key).send().await.unwrap();
+        (answer.status().as_u16(), answer.text().await.unwrap())
+    }
+
+    fn shortcut(&self) -> String {
+        self.store
+            .update(|s| s.protected.insert(shortcut::APP.into()))
+            .unwrap();
+        shortcut::turn_on(&self.store).unwrap()
+    }
+}
+
+#[tokio::test]
+async fn a_shortcut_stops_an_agent_and_says_what_came_of_it() {
+    let tap = json!({ "x": 0.5, "y": 0.5 });
+    let text = json!({ "text": "a".repeat(300), "keyboard": "english" });
+    for (phone, tool, mut input, words) in [
+        (
+            Fake::default(),
+            "iphone_enter_text",
+            text,
+            "Nothing is held",
+        ),
+        (
+            Fake::with(Trouble::Lift),
+            "iphone_tap",
+            tap,
+            "may still be held",
+        ),
+    ] {
+        let server = start(phone.clone()).await;
+        let _serving = handover::serve(&server.store).unwrap();
+        let key = server.shortcut();
+        input["capture"] = server.look().await.into();
+        let running = server.call(tool, input);
+        let running = tokio::spawn(async move { result(running).await });
+        in_use(&phone).await;
+        let (status, said) = server.take(&key).await;
+        assert_eq!(status, 200);
+        assert!(
+            said.starts_with("You have control") && said.contains(words),
+            "{said}"
+        );
+        let ended = running.await.unwrap();
+        assert_eq!(ended["structuredContent"]["reason"], "taken_over");
+        assert!(server.store.read().unwrap().is_taken());
+        // Pressing it again is fine.
+        assert_eq!(server.take(&key).await.0, 200);
+        // It can be told apart from the owner at the computer.
+        handover::give(&server.store).unwrap();
+        handover::take(&server.store).unwrap();
+        let log = journal::read(&server.store, 100).unwrap();
+        let taken = log.iter().filter(|e| e.action == "control.taken");
+        let from: Vec<_> = taken.map(|e| e.app.as_str()).collect();
+        assert_eq!(from, ["shortcut", "owner"]);
+    }
+}
+
+#[tokio::test]
+async fn the_key_of_the_shortcut_only_takes_control() {
+    let server = start(Fake::default()).await;
+    let _serving = handover::serve(&server.store).unwrap();
+    let refused = async |key: &str| {
+        let (status, said) = server.take(key).await;
+        assert_eq!(status, 401);
+        assert!(said.contains("NOT have control"), "{said}");
+        assert!(!server.store.read().unwrap().is_taken());
+    };
+    refused("").await;
+    let old = server.shortcut();
+    let key = shortcut::turn_on(&server.store).unwrap();
+    for wrong in ["", "x", &old, &server.tokens.access, &state::hash(&key)] {
+        refused(wrong).await;
+    }
+    let stored = std::fs::read_to_string(server.store.dir().join("shortcut.key"));
+    assert!(!stored.unwrap().contains(&key));
+
+    let address = format!("http://{}{}", server.address, shortcut::PATH);
+    let looked = http().get(&address).bearer_auth(&key).send().await.unwrap();
+    assert_eq!(looked.status(), 405);
+    let elsewhere = http().post(&address).bearer_auth(&key);
+    for (name, value) in [("Host", "evil.example"), ("Origin", "http://evil.example")] {
+        let request = elsewhere.try_clone().unwrap().header(name, value);
+        assert_eq!(request.send().await.unwrap().status(), 403, "{name}");
+    }
+    assert_eq!(server.refusal(Some(&key), "iphone_tap").await.0, 401);
+    assert!(!server.store.read().unwrap().is_taken());
+
+    // Starting over does not open the shortcut to agents.
+    std::fs::remove_file(server.store.dir().join("state.json")).unwrap();
+    let store = Store::open(server.store.dir()).unwrap();
+    assert!(store.read().unwrap().is_protected(shortcut::APP));
+
+    assert!(shortcut::turn_off(&server.store).unwrap());
+    refused(&key).await;
+    let log = journal::read(&server.store, 100).unwrap();
+    let wrong: Vec<_> = log.iter().filter(|e| e.app == "shortcut").collect();
+    assert_eq!(wrong.len(), 1, "{wrong:?}");
+    assert_eq!((wrong[0].result.as_str(), wrong[0].times), ("wrong_key", 7));
+    assert!(!format!("{log:?}").contains(&key));
 }
 
 // --- What a server that is killed leaves behind ---

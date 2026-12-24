@@ -1,0 +1,333 @@
+//! Finds the one element that a caller means on a screen that was just read.
+//!
+//! Only looks at the reading. Whether the app may be used and is still in front is
+//! up to whoever presses.
+
+use std::{
+    fmt,
+    sync::{Arc, Mutex, PoisonError},
+};
+
+use rmcp::schemars::{self, JsonSchema};
+use serde::{Deserialize, Serialize};
+
+use super::written;
+use crate::control::tree::{self, Element, Tree};
+
+/// More would only fill the answer.
+const MOST_CHOICES: usize = 20;
+
+/// The same kinds as in a reading.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+#[value(rename_all = "snake_case")]
+pub enum Kind {
+    Switch,
+    PasswordField,
+    SearchField,
+    TextField,
+    Link,
+    Key,
+    Button,
+    Heading,
+    Text,
+    Unknown,
+}
+
+impl From<tree::Kind> for Kind {
+    fn from(kind: tree::Kind) -> Self {
+        match kind {
+            tree::Kind::Switch => Self::Switch,
+            tree::Kind::PasswordField => Self::PasswordField,
+            tree::Kind::SearchField => Self::SearchField,
+            tree::Kind::TextField => Self::TextField,
+            tree::Kind::Link => Self::Link,
+            tree::Kind::Key => Self::Key,
+            tree::Kind::Button => Self::Button,
+            tree::Kind::Heading => Self::Heading,
+            tree::Kind::Text => Self::Text,
+            tree::Kind::Unknown => Self::Unknown,
+        }
+    }
+}
+
+/// Which element is meant.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Named {
+    /// Exactly like on the screen.
+    pub name: String,
+    pub kind: Option<Kind>,
+    /// Which one of several, from the top of the list, beginning with 1.
+    pub number: Option<usize>,
+}
+
+/// One of several that fit. The name is the one that was asked for.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Choice {
+    pub number: usize,
+    #[serde(rename = "type")]
+    pub kind: Kind,
+    /// The middle in points.
+    pub at: Option<(f64, f64)>,
+}
+
+/// Why nothing is pressed. These can say what is on the screen, so they are only for
+/// those who may see it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Unclear {
+    NoName,
+    /// The Home Screen, or something of the system such as Control Center. The iPhone
+    /// does not say which, also when it says that the Home Screen is in front.
+    NoApp,
+    /// Something on the screen did not arrive, so nobody knows if there is another.
+    Incomplete,
+    NotFound,
+    Ambiguous(Vec<Choice>),
+    /// There are not that many.
+    NoSuchNumber(usize),
+    /// It is disabled, or nowhere on the screen.
+    NotTappable,
+}
+
+impl fmt::Display for Unclear {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NoName => write!(f, "give the name of something on the screen"),
+            Self::NoApp => write!(
+                f,
+                "this may be the Home Screen or something like Control Center, where nothing is tapped by its name"
+            ),
+            Self::Incomplete => write!(
+                f,
+                "a part of the screen did not arrive, so there may be another one with this name"
+            ),
+            Self::NotFound => write!(f, "nothing on the screen has exactly this name"),
+            Self::NoSuchNumber(count) => write!(f, "only {count} on the screen have this name"),
+            Self::NotTappable => write!(f, "it is turned off or not on the screen"),
+            Self::Ambiguous(choices) => {
+                write!(f, "several have this name, so choose one by its number:")?;
+                for choice in choices.iter().take(MOST_CHOICES) {
+                    let kind = serde_json::to_value(choice.kind).unwrap_or_default();
+                    let kind = kind.as_str().unwrap_or("unknown");
+                    write!(f, " {}: {kind}", choice.number)?;
+                    match choice.at {
+                        Some((x, y)) => write!(f, " at {x:.0},{y:.0};")?,
+                        None => write!(f, " not on the screen;")?,
+                    }
+                }
+                match choices.len().checked_sub(MOST_CHOICES) {
+                    Some(more @ 1..) => write!(f, " and {more} more"),
+                    _ => Ok(()),
+                }
+            }
+        }
+    }
+}
+
+/// For [`Control::tap_read`], which only passes on a text. The second part says why
+/// nothing was chosen.
+///
+/// [`Control::tap_read`]: crate::control::Control::tap_read
+pub fn picker(
+    wanted: Named,
+) -> (
+    impl FnOnce(&Tree) -> Result<String, String> + Send + 'static,
+    impl FnOnce() -> Option<Unclear>,
+) {
+    let unclear = Arc::new(Mutex::new(None));
+    let kept = unclear.clone();
+    let pick = move |tree: &Tree| {
+        find(tree, &wanted).map(|e| e.id.clone()).map_err(|why| {
+            *kept.lock().unwrap_or_else(PoisonError::into_inner) = Some(why);
+            "it is not clear what to tap".into()
+        })
+    };
+    let why = move || {
+        let mut why = unclear.lock().unwrap_or_else(PoisonError::into_inner);
+        why.take()
+    };
+    (pick, why)
+}
+
+/// The element, only when there is no doubt which one it is.
+pub fn find<'a>(tree: &'a Tree, wanted: &Named) -> Result<&'a Element, Unclear> {
+    if wanted.name.trim().is_empty() {
+        return Err(Unclear::NoName);
+    }
+    let app = tree.app.name.as_deref().unwrap_or_default();
+    if app.trim().is_empty() {
+        return Err(Unclear::NoApp);
+    }
+    // Identifiers that were not asked for do not matter here.
+    if !tree.has_all_elements() {
+        return Err(Unclear::Incomplete);
+    }
+    let fits = |e: &&Element| {
+        // Someone could copy it from the text of the screen.
+        let is_called = |name: &str| name == wanted.name || written(name) == wanted.name;
+        e.name.as_deref().is_some_and(is_called)
+            && wanted.kind.is_none_or(|kind| kind == e.kind.into())
+    };
+    let found: Vec<&Element> = tree.elements.iter().filter(fits).collect();
+    let element = match (found.as_slice(), wanted.number) {
+        ([], _) => return Err(Unclear::NotFound),
+        ([one], None) => *one,
+        (several, None) => {
+            let choices = several.iter().zip(1..).map(|(e, number)| Choice {
+                number,
+                kind: e.kind.into(),
+                at: e.tap.map(|p| (p.x, p.y)),
+            });
+            return Err(Unclear::Ambiguous(choices.collect()));
+        }
+        (several, Some(number)) => {
+            let chosen = number.checked_sub(1).and_then(|i| several.get(i));
+            chosen.ok_or(Unclear::NoSuchNumber(several.len()))?
+        }
+    };
+    if element.tap.is_none() || element.enabled == Some(false) {
+        return Err(Unclear::NotTappable);
+    }
+    Ok(element)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::control::{
+        Control, Limits,
+        tree::{RawElement, RawTree, Read},
+    };
+
+    fn element(name: &str, traits: u64, y: f64) -> RawElement {
+        RawElement {
+            name: Some(name.into()),
+            frame: Some([20.0, y, 350.0, 40.0]),
+            traits: Some(traits),
+            ..RawElement::default()
+        }
+    }
+
+    /// Read like from an iPhone.
+    async fn tree(elements: Vec<RawElement>, has_gaps: bool) -> Tree {
+        let phone = crate::fake::Fake::default();
+        phone.shows(RawTree {
+            size: Some((390.0, 844.0)),
+            app_name: Some("Notes".into()),
+            elements,
+            has_gaps,
+            has_ended: true,
+            ..RawTree::default()
+        });
+        let control = Control::start(phone, Limits::default());
+        control.read_tree(Read::default()).await.unwrap()
+    }
+
+    fn named(name: &str) -> Named {
+        Named {
+            name: name.into(),
+            kind: None,
+            number: None,
+        }
+    }
+
+    const BUTTON: u64 = 1;
+    const TEXT: u64 = 1 << 6;
+    const DISABLED: u64 = 1 << 8;
+
+    #[tokio::test]
+    async fn a_name_can_be_copied_from_the_text_of_the_screen() {
+        let names = ["Pay\u{200b}", "Say \"hi\"", "Pay"];
+        let elements = names.iter().zip([100.0, 200.0, 300.0]);
+        let elements = elements.map(|(name, y)| element(name, BUTTON, y)).collect();
+        let screen = tree(elements, false).await;
+        for (name, id) in [
+            (names[0], "e1"),
+            (r"Pay\u200b", "e1"),
+            (names[1], "e2"),
+            (r#"Say \"hi\""#, "e2"),
+            // It looks the same, but is another one.
+            ("Pay", "e3"),
+        ] {
+            assert_eq!(find(&screen, &named(name)).unwrap().id, id, "{name}");
+        }
+    }
+
+    #[tokio::test]
+    async fn only_the_one_that_is_certainly_meant_is_found() {
+        let screen = tree(
+            vec![
+                element("7", BUTTON, 100.0),
+                element("17", BUTTON, 200.0),
+                element("Save", TEXT, 300.0),
+                element("Save", BUTTON, 400.0),
+                element("Save", BUTTON, 500.0),
+                element("Send", BUTTON | DISABLED, 600.0),
+                element("Below", BUTTON, 2000.0),
+            ],
+            false,
+        )
+        .await;
+        let id = |wanted: &Named| find(&screen, wanted).map(|e| e.id.clone());
+        assert_eq!(id(&named("7")).unwrap(), "e1");
+        for name in ["save", "Sav", "Save ", "8"] {
+            assert_eq!(id(&named(name)), Err(Unclear::NotFound), "{name}");
+        }
+        for name in ["Send", "Below"] {
+            assert_eq!(id(&named(name)), Err(Unclear::NotTappable), "{name}");
+        }
+        assert_eq!(id(&named(" ")), Err(Unclear::NoName));
+
+        let several = id(&named("Save")).unwrap_err();
+        assert!(
+            several
+                .to_string()
+                .contains("1: text at 195,320; 2: button at 195,420;")
+        );
+        let second = Named {
+            number: Some(2),
+            ..named("Save")
+        };
+        assert_eq!(id(&second).unwrap(), "e4");
+        let text = Named {
+            kind: Some(Kind::Text),
+            ..named("Save")
+        };
+        assert_eq!(id(&text).unwrap(), "e3");
+        // The numbers count only what fits.
+        let button = Named {
+            kind: Some(Kind::Button),
+            number: Some(2),
+            ..named("Save")
+        };
+        assert_eq!(id(&button).unwrap(), "e5");
+        for number in [0, 4] {
+            let none = Named {
+                number: Some(number),
+                ..named("Save")
+            };
+            assert_eq!(id(&none), Err(Unclear::NoSuchNumber(3)));
+        }
+    }
+
+    #[tokio::test]
+    async fn nothing_is_certain_when_a_part_did_not_arrive() {
+        let screen = tree(vec![element("7", BUTTON, 100.0)], true).await;
+        assert_eq!(find(&screen, &named("7")).err(), Some(Unclear::Incomplete));
+    }
+
+    #[test]
+    fn the_kinds_have_the_names_of_the_format() {
+        for (ours, theirs) in [
+            (Kind::PasswordField, tree::Kind::PasswordField),
+            (Kind::Key, tree::Kind::Key),
+        ] {
+            assert_eq!(json!(ours), json!(theirs));
+            assert_eq!(ours, theirs.into());
+        }
+    }
+}

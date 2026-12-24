@@ -1,6 +1,6 @@
 //! What an agent sees: the tools, their descriptions and their results.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::http::request::Parts;
 use base64::{Engine, prelude::BASE64_STANDARD};
@@ -18,12 +18,18 @@ use super::{
     access::Caller,
     desk::{Acted, Answer, Batched, Desk, Move, Order, View},
     state::Rights,
+    timing::Times,
 };
 use crate::{
+    cli::picture,
     control::{self, keys::Layout},
     elements::{Kind, Named},
     phone::Point,
 };
+
+/// The longest side of a picture for an agent, in pixels. Half of an iPhone's screen
+/// is enough to read text and to choose where to tap, and is sent much faster.
+const LONGEST_SIDE: usize = 1600;
 
 const INSTRUCTIONS: &str = "Controls one real iPhone that belongs to the user. Every screenshot has a \
 number, its capture. Every scroll, text and tap at a point names the capture you decided on, which must be \
@@ -68,6 +74,8 @@ struct Report {
     /// The app in front in that picture, if the iPhone says it.
     #[serde(skip_serializing_if = "Option::is_none")]
     app: Option<String>,
+    /// Where the time went.
+    time: Times,
 }
 
 #[derive(Default, Deserialize, JsonSchema)]
@@ -171,6 +179,10 @@ struct ReadScreen {
 struct Open {
     /// The app's bundle ID, such as com.apple.calculator, or its exact name.
     app: String,
+    /// Answer with a picture of the result. Without it, opening takes about half as
+    /// long, but take a new screenshot before the next input.
+    #[serde(default = "yes")]
+    show: bool,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -310,6 +322,8 @@ struct BatchReport {
     /// The app in front in that picture.
     #[serde(skip_serializing_if = "Option::is_none")]
     app: Option<String>,
+    /// Where the time went.
+    time: Times,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -450,9 +464,9 @@ impl Tools {
         &self,
         Extension(parts): Extension<Parts>,
         left: CancellationToken,
-        Parameters(Open { app }): Parameters<Open>,
+        Parameters(Open { app, show }): Parameters<Open>,
     ) -> CallToolResult {
-        self.submit(&parts, left, Order::Open { app }).await
+        self.submit(&parts, left, Order::Open { app, show }).await
     }
 
     #[tool(
@@ -506,7 +520,9 @@ impl Tools {
         for (i, step) in batch.steps.into_iter().enumerate() {
             match step.plan() {
                 Ok(step) => steps.push(step),
-                Err(why) => return batch_report(Batched::failed(0, false, why), i),
+                Err(why) => {
+                    return batch_report(Batched::failed(0, false, why), i, Times::default());
+                }
             }
         }
         let order = Order::Batch {
@@ -553,28 +569,49 @@ impl Tools {
         let Some(caller) = parts.extensions.get::<Caller>() else {
             return refused("nobody checked who sent this".into());
         };
-        let answer = tokio::select! {
+        let came = Instant::now();
+        let (mut answer, mut times) = tokio::select! {
             biased;
             () = left.cancelled() => return refused("the agent left".into()),
-            answer = self.desk.submit(caller.clone(), order) => answer,
+            answer = self.desk.submit_timed(caller.clone(), order) => answer,
         };
+        let began = Instant::now();
+        shrink(answer.pictures()).await;
+        times.finish(began.elapsed(), came.elapsed());
+        let time = ContentBlock::text(times.line());
         match answer {
             Answer::Status(text) | Answer::Text { text, .. } => {
-                CallToolResult::success(vec![ContentBlock::text(text)])
+                CallToolResult::success(vec![ContentBlock::text(text), time])
             }
-            Answer::Failed(why) => CallToolResult::error(vec![ContentBlock::text(why)]),
+            Answer::Failed(why) => CallToolResult::error(vec![ContentBlock::text(why), time]),
             Answer::View(view) => {
                 let front = view.app.as_deref();
                 let front = front.unwrap_or("unknown, the iPhone does not say");
                 let about = format!("Capture {}. App in front: {front}", view.capture);
-                CallToolResult::success(vec![picture(&view), ContentBlock::text(about)])
+                CallToolResult::success(vec![picture(&view), ContentBlock::text(about), time])
             }
-            Answer::Acted(acted) => report(acted),
+            Answer::Acted(acted) => report(acted, times),
             Answer::Batch(batch) => {
                 let at = batch.done;
-                batch_report(*batch, at)
+                batch_report(*batch, at, times)
             }
         }
+    }
+}
+
+/// All at once, on threads that may be busy for a while. One that cannot be read
+/// stays as it is.
+async fn shrink(pictures: Vec<&mut Vec<u8>>) {
+    let running: Vec<_> = pictures
+        .into_iter()
+        .map(|png| {
+            let from = std::mem::take(png);
+            let work = move || picture::shrink(&from, LONGEST_SIDE).unwrap_or(from);
+            (png, tokio::task::spawn_blocking(work))
+        })
+        .collect();
+    for (png, small) in running {
+        *png = small.await.unwrap_or_default();
     }
 }
 
@@ -587,16 +624,17 @@ fn image(png: &[u8]) -> ContentBlock {
 }
 
 fn refused(why: String) -> CallToolResult {
-    report(Acted {
+    let acted = Acted {
         outcome: control::Outcome::NotSent,
         detail: Some(why),
         found: None,
         view: None,
         taken_over: false,
-    })
+    };
+    report(acted, Times::default())
 }
 
-fn report(acted: Acted) -> CallToolResult {
+fn report(acted: Acted, time: Times) -> CallToolResult {
     let detail = match (acted.detail, acted.found) {
         (Some(detail), Some(found)) => Some(format!("{detail}: {found}")),
         (detail, found) => detail.or(found),
@@ -607,6 +645,7 @@ fn report(acted: Acted) -> CallToolResult {
         detail,
         capture: acted.view.as_ref().map(|v| v.capture),
         app: acted.view.as_ref().and_then(|v| v.app.clone()),
+        time,
     });
     let mut result = match acted.outcome {
         control::Outcome::Sent => CallToolResult::structured(report),
@@ -617,7 +656,7 @@ fn report(acted: Acted) -> CallToolResult {
 }
 
 /// `at` is the step that stopped, counted from 0.
-fn batch_report(batch: Batched, at: usize) -> CallToolResult {
+fn batch_report(batch: Batched, at: usize, time: Times) -> CallToolResult {
     let is_whole = batch.stopped.is_none();
     let report = serde_json::json!(BatchReport {
         outcome: match batch.outcome {
@@ -638,6 +677,7 @@ fn batch_report(batch: Batched, at: usize) -> CallToolResult {
         pictures: batch.pictures.iter().map(|(step, _)| step + 1).collect(),
         capture: batch.view.as_ref().map(|v| v.capture),
         app: batch.view.as_ref().and_then(|v| v.app.clone()),
+        time,
     });
     let mut result = if is_whole {
         CallToolResult::structured(report)

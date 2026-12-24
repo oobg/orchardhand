@@ -11,7 +11,7 @@ pub mod help;
 pub mod keeper;
 pub mod labs;
 mod names;
-mod picture;
+pub(crate) mod picture;
 mod preset;
 pub mod reason;
 pub mod rules;

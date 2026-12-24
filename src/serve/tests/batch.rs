@@ -25,11 +25,6 @@ impl Server {
     }
 }
 
-fn images(answer: &Value) -> usize {
-    let content = answer["content"].as_array().unwrap();
-    content.iter().filter(|c| c["type"] == "image").count()
-}
-
 #[tokio::test]
 async fn does_the_steps_in_order_and_shows_the_end() {
     let server = start(Fake::default()).await;

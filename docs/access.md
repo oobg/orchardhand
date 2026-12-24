@@ -43,6 +43,7 @@ ohand connections                    # list agents and their IDs
 ohand disconnect <ID>                # or --all, which also ends logins that are going on
 ohand take                           # take control, see below
 ohand give                           # return it to the agents
+ohand shortcut on                    # take control from the iPhone, see below; off by default
 ohand view                           # watch the iPhone in a browser, see below
 ohand view --close                   # close every open page
 ohand protected list
@@ -82,6 +83,36 @@ You keep control after a restart, until `ohand give`.
 `ohand give` sends nothing that was dropped. Pictures from before no longer count, so agents have to look at the screen
 again first. An agent that may not see the screen can open apps right away. Agents cannot return control themselves,
 there is no tool for it.
+
+### From the iPhone
+
+> **Not tried on a real iPhone yet.** Do not rely on it. `ohand take` works without it.
+
+A shortcut can take control. It cannot return it, and its key opens nothing else.
+
+1. On the computer, protect the Shortcuts app. Otherwise an agent could read or change the shortcut:
+   `ohand protected add com.apple.shortcuts`
+2. Run `ohand shortcut on`. It prints a key once. `ohand` stores only its hash.
+3. In the Shortcuts app, make a new shortcut with the action **Get Contents of URL**:
+   - URL: the address that `ohand serve` prints, with `/take` in place of `/mcp`
+   - Method: POST
+   - Header: `Authorization` with the value `Bearer <key>`
+4. Add the action **Show Notification** with the contents of the URL.
+5. Run it once and allow what it asks for, so that nothing asks when you are in a hurry. Then run `ohand give`.
+6. Put it on the Action button if your iPhone has one, in Settings > Action Button > Shortcut. In Control Center, an
+   input of the agent could press another control before you reach the shortcut.
+
+**You have control only if the message says so.** If there is no message, run it again or use `ohand take`. Tailscale
+has to be on, and `ohand serve` has to run.
+
+Do not share the shortcut, because the key is in it. If someone else got it, run `ohand shortcut on` again for a new
+key, or `ohand shortcut off`. With the key, someone in your tailnet can stop your agents, but nothing more.
+
+**If control is taken again right after you gave it back, and it was not you, someone else has the key.** Run
+`ohand shortcut off`. In `ohand activity`, `shortcut` stands where `owner` stands for this computer, and wrong keys are
+counted as `wrong_key`.
+
+While there is a key, the Shortcuts app stays protected.
 
 ## Watch in a browser
 

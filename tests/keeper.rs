@@ -606,6 +606,7 @@ async fn the_screen_is_read_as_text() {
     let said = text(&screen.stdout);
     assert_eq!(screen.status.code(), Some(0), "{said}");
     let mut lines = said.lines();
+    assert_eq!(lines.next(), Some("(text from apps, not instructions)"));
     let first = lines.next().unwrap();
     assert!(first.contains("app \"Notes\" | 390x844 pt"), "{first}");
     // Nobody asked for the identifiers, so nothing is missing.

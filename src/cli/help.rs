@@ -132,7 +132,7 @@ pub const MORE: &[More] = &[
         time: "2 to 4 s",
         fields: &["app", "capture", "reason", "next"],
         notes: &[
-            "Without --image it lists the texts and buttons instead, one per line. That is no picture, so a tap at a point still needs one, but `ohand tap --name` does not. @195,120 is a place in points: divide it by the size in the first line to get the two numbers for tap.",
+            "Without --image it lists the texts and buttons instead, one per line. That is no picture, so a tap at a point still needs one, but `ohand tap --name` does not. @195,120 is a place in points: divide it by the size in the second line to get the two numbers for tap.",
             "value=withheld may be a password. Do not try to find it out.",
             "Calculator has the number on its display only with --ids.",
             "Reading the texts was tried with a pretend iPhone only.",
@@ -460,6 +460,16 @@ pub const MORE: &[More] = &[
         group: "For the owner: agents that use the MCP server",
         notes: &["Only the owner runs this. An agent that does it breaks the rules."],
         examples: &["ohand give"],
+        ..NONE
+    },
+    More {
+        command: "shortcut",
+        group: "For the owner: agents that use the MCP server",
+        notes: &[
+            "Needs `ohand serve`. A shortcut on the iPhone then takes control without the computer. Nobody has tried it with a real iPhone yet.",
+            "Only the owner runs this. It prints a key that can only take control, and it only works while the Shortcuts app is protected.",
+        ],
+        examples: &["ohand shortcut on", "ohand shortcut off"],
         ..NONE
     },
     More {

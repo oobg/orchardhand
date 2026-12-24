@@ -552,7 +552,11 @@ impl Session {
         let (front, tree) = self.tree(ids, timer).await?;
         let mut answer = Answer::new(Ending::Ok, None);
         answer.app = name_of(&front);
-        answer.text = Some(if json { tree.json() } else { tree.short() });
+        answer.text = Some(if json {
+            elements::json(&tree)
+        } else {
+            elements::text(&tree)
+        });
         Ok(answer)
     }
 
