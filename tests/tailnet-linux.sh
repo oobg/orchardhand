@@ -7,6 +7,8 @@ ohand=$1
 ip=100.101.102.103 port=17717
 url="http://$ip:$port/mcp"
 log=$(mktemp)
+OHAND_STATE_DIR=$(mktemp -d)
+export OHAND_STATE_DIR
 fail() { echo "FAILED: $*" >&2; cat "$log" >&2; exit 1; }
 [ ! -e /sys/class/net/tailscale0 ] || fail "this computer has a real Tailscale"
 
@@ -14,7 +16,7 @@ cleanup() {
   [ -z "${server:-}" ] || kill "$server" 2>/dev/null || true
   sudo ip netns del lan 2>/dev/null || true
   sudo ip link del tailscale0 2>/dev/null || true
-  rm -f "$log"
+  rm -rf "$log" "$OHAND_STATE_DIR"
 }
 trap cleanup EXIT
 sudo ip link add tailscale0 type dummy
@@ -33,19 +35,29 @@ sudo ip netns exec lan ip route add "$ip/32" via 10.77.0.1
 server=$!
 for _ in $(seq 50); do grep -q Serving "$log" && break; sleep 0.1; done
 
+token=$("$(dirname "$0")/connect.sh" "$ohand" "$url")
 call() {
-  curl -s -m 5 "$url" -H 'Accept: application/json, text/event-stream' \
+  curl -s -m 5 "$url" -H "Authorization: Bearer $token" -H 'Accept: application/json, text/event-stream' \
     -H 'Content-Type: application/json' \
     -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"iphone_tap","arguments":{"x":0.5,"y":0.5}}}' "$@"
 }
 code() { call -o /dev/null -w '%{http_code}' "$@" || true; }
 
 call | grep -q '"outcome":"sent"' || fail "a tailnet request did not work"
+[ "$(curl -s -m 5 -o /dev/null -w '%{http_code}' "$url")" = 401 ] || fail "let someone in without a login"
 [ "$(code -H 'Host: evil.example')" = 403 ] || fail "accepted a wrong Host"
 [ "$(code -H 'Origin: http://evil.example')" = 403 ] || fail "accepted a wrong Origin"
 for other in 127.0.0.1 10.77.0.1; do
   if curl -s -m 5 -o /dev/null "http://$other:$port/mcp"; then fail "answers on $other"; fi
 done
+
+"$ohand" pause
+call | grep -q '"outcome":"not_sent"' || fail "worked while paused"
+"$ohand" resume
+"$ohand" disconnect --all
+[ "$(code)" = 401 ] || fail "worked after disconnecting"
+"$ohand" activity | grep -q 'iphone_tap  sent' || fail "the activity log is wrong"
+if grep -qF "$token" "$log" "$OHAND_STATE_DIR"/*; then fail "a token was written down"; fi
 
 # 52: connected, but the server hung up without an answer. Any other error could
 # mean that this test never reached the server.

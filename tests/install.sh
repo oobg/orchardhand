@@ -13,6 +13,7 @@ fail() { echo "FAILED: $*" >&2; exit 1; }
 refused() { if "$@" > "$tmp/out" 2>&1; then fail "accepted: $*"; fi; }
 
 real_home=$HOME
+export OHAND_STATE_DIR="$tmp/state"
 export HOME="$tmp/home dir" OHAND_INSTALL_DIR="$tmp/home dir/bin"
 unset XDG_CONFIG_HOME
 mkdir "$HOME"
@@ -79,7 +80,7 @@ if [ -n "${OHAND_EXPECT_URL:-}" ]; then
     [ "$code" = 000 ] || break
     sleep 0.5
   done
-  [ "$code" = 405 ] || fail "the autostarted server answered $code"
+  [ "$code" = 401 ] || fail "the autostarted server answered $code"
   echo "ok: the autostarted server answers"
 fi
 gone() {

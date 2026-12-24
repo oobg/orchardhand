@@ -1,13 +1,14 @@
 //! Hands requests to the iPhone one at a time, on a thread of its own.
 //!
 //! An agent that disconnects drops its HTTP request at any moment. Work that
-//! already started must not be dropped with it, or a key could stay pressed.
+//! already started must not be dropped with it, or a key could stay pressed. Only
+//! the owner, by pausing or disconnecting, stops started work.
 
-use std::{sync::Arc, time::Duration};
+use std::{cell::Cell, sync::Arc, time::Duration};
 
 use tokio::{
     sync::{mpsc, oneshot},
-    time::timeout,
+    time::{sleep, timeout},
 };
 use tokio_util::sync::CancellationToken;
 
@@ -28,6 +29,19 @@ pub enum Order {
 }
 
 impl Order {
+    /// Its name in the activity log.
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Status => "iphone_status",
+            Self::Screenshot => "iphone_screenshot",
+            Self::Read => "iphone_screen_text",
+            Self::Tap(_) => "iphone_tap",
+            Self::Open(_) => "iphone_open_app",
+            Self::Lock => "iphone_lock",
+            Self::Type(_) => "iphone_enter_text",
+        }
+    }
+
     fn need(&self) -> Need {
         match self {
             Self::Status | Self::Screenshot | Self::Read => Need::Look,
@@ -99,7 +113,9 @@ impl Desk {
                 let _guard = guard; // also reports a panic
                 runtime.block_on(async {
                     while let Some(job) = queue.recv().await {
-                        if let Some(result) = carry_out(&phone, &*access, patience, &job).await {
+                        let result = carry_out(&phone, &*access, patience, &job).await;
+                        access.record(&job.caller, job.order.name(), result_name(&job, &result));
+                        if let Some(result) = result {
                             let _ = job.reply.send(result);
                         }
                     }
@@ -131,6 +147,19 @@ impl Desk {
     }
 }
 
+fn result_name(job: &Job, result: &Option<Result<Answer>>) -> &'static str {
+    match (result, job.order.need()) {
+        (Some(Ok(_)), Need::Look) => "ok",
+        (Some(Ok(_)), Need::Act) => "sent",
+        (Some(Err(Error::Uncertain(_))), _) => "unknown",
+        (_, Need::Look) => "failed",
+        (_, Need::Act) => "not_sent",
+    }
+}
+
+/// How often a running request looks whether it may still run.
+const WATCH: Duration = Duration::from_millis(100);
+
 /// `None` when the agent left before the iPhone was used.
 async fn carry_out<R: Reach>(
     phone: &R,
@@ -143,29 +172,83 @@ async fn carry_out<R: Reach>(
     }: &Job,
 ) -> Option<Result<Answer>> {
     let permitted = || access.permit(caller, order.need()).map_err(Error::Invalid);
-    if reply.is_closed() {
-        return None;
-    }
-    if let Err(e) = permitted() {
-        return Some(Err(e));
-    }
-    let mut phone = match timeout(patience.connect, phone.reach()).await {
-        Ok(Ok(phone)) => phone,
-        Ok(Err(e)) => return Some(Err(e)),
-        Err(_) => return Some(Err(Error::Connect("timed out".into()))),
+    // Whether the iPhone may have received something.
+    let given = Cell::new(false);
+    let interrupted = |why: &str| {
+        if given.get() {
+            order.lost(why)
+        } else {
+            Error::Invalid(why.into())
+        }
     };
-    // Connecting can take a while.
-    if reply.is_closed() {
-        return None;
-    }
-    if let Err(e) = permitted() {
-        return Some(Err(e));
-    }
-    Some(
-        timeout(patience.order, give(&mut phone, order))
+    let work = async {
+        if reply.is_closed() {
+            return None;
+        }
+        let mut phone = match timeout(patience.connect, phone.reach()).await {
+            Ok(Ok(phone)) => phone,
+            Ok(Err(e)) => return Some(Err(e)),
+            Err(_) => return Some(Err(Error::Connect("timed out".into()))),
+        };
+        let work = async {
+            check_apps(&mut phone, access, order).await?;
+            // Connecting can take a while.
+            if reply.is_closed() {
+                return Ok(None);
+            }
+            permitted()?;
+            given.set(true);
+            let answer = give(&mut phone, order).await?;
+            if order.need() == Need::Look {
+                // Another app could have come to the front before the picture.
+                check_apps(&mut phone, access, order).await?;
+            }
+            Ok(Some(answer))
+        };
+        timeout(patience.order, work)
             .await
-            .unwrap_or_else(|_| Err(order.lost("the iPhone did not answer in time"))),
-    )
+            .unwrap_or_else(|_| Err(interrupted("the iPhone did not answer in time")))
+            .transpose()
+    };
+    let refused = async {
+        loop {
+            if let Err(e) = permitted() {
+                break e;
+            }
+            sleep(WATCH).await;
+        }
+    };
+    tokio::select! {
+        biased;
+        e = refused => Some(Err(interrupted(&e.to_string()))),
+        result = work => result,
+    }
+}
+
+/// Refuses while a protected app is, or could be, on the screen.
+async fn check_apps(phone: &mut impl Phone, access: &dyn Access, order: &Order) -> Result<()> {
+    if *order == Order::Status {
+        return Ok(()); // says nothing about the screen
+    }
+    let front = phone.front_app().await.map_err(|_| {
+        Error::Invalid(
+            "blocked: ohand cannot tell which app is in front, and it could be one that the user \
+             protects"
+                .into(),
+        )
+    })?;
+    let opened = match order {
+        Order::Open(bundle_id) => Some(bundle_id.as_str()),
+        _ => None,
+    };
+    for app in [Some(front.as_str()), opened].into_iter().flatten() {
+        if access.is_protected(app).map_err(Error::Invalid)? {
+            return Err(Error::Invalid(
+                "blocked: the user protects this app. Ask the user to do this step".into(),
+            ));
+        }
+    }
+    Ok(())
 }
 
 async fn give(phone: &mut impl Phone, order: &Order) -> Result<Answer> {

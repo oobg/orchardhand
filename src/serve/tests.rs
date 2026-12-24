@@ -3,12 +3,13 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use axum::http::HeaderMap;
 use serde_json::{Value, json};
+use url::Url;
 
 use super::{
-    access::{Caller, Need},
+    access::{Access, Caller, Need},
     desk::Order,
+    state::{ACCESS_TOKEN_LIFE, PAIRING_CODE_LIFE, Tokens, temporary},
     *,
 };
 use crate::{
@@ -23,64 +24,100 @@ const QUICK: Patience = Patience {
 };
 
 struct Server {
+    site: Site,
     address: SocketAddr,
     phone: Fake,
+    store: Store,
+    /// A connection with all permissions.
+    id: String,
+    tokens: Tokens,
     stop: CancellationToken,
     done: tokio::task::JoinHandle<Result<()>>,
 }
 
 async fn start(phone: Fake) -> Server {
-    start_with(phone, EveryoneOnTheTailnet, tailnet::allow).await
+    start_with(phone, tailnet::allow).await
 }
 
-async fn start_with(phone: Fake, access: impl Access, allow: fn(IpAddr, IpAddr) -> bool) -> Server {
+async fn start_with(phone: Fake, allow: fn(IpAddr, IpAddr) -> bool) -> Server {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    let hosts = hosts(address, &[NAME.into()]).unwrap();
-    let access: Arc<dyn Access> = Arc::new(access);
-    let desk = Desk::open(phone.clone(), access.clone(), QUICK).unwrap();
+    let sites = sites(address, &[NAME.into()], false).unwrap();
+    let site = sites[0].clone();
+    let store = temporary();
+    let (id, tokens) = connect(&store, Rights::ALL, &site.resource());
+    let desk = Desk::open(phone.clone(), Arc::new(store.clone()), QUICK).unwrap();
+    let app = app(sites, desk, store.clone());
     let stop = CancellationToken::new();
-    let token = stop.clone();
-    let done = tokio::spawn(async move {
-        let listener = TailnetOnly { listener, allow };
-        serve(listener, &hosts, desk, access, token).await
-    });
+    let done = tokio::spawn(serve(TailnetOnly { listener, allow }, app, stop.clone()));
     Server {
+        site,
         address,
         phone,
+        store,
+        id,
+        tokens,
         stop,
         done,
     }
 }
 
+fn connect(store: &Store, rights: Rights, resource: &str) -> (String, Tokens) {
+    let (now, resource) = (store.now(), resource.to_owned());
+    store
+        .update(|s| s.connect(now, "Test".into(), "test".into(), rights, resource))
+        .unwrap()
+}
+
 fn http() -> reqwest::Client {
-    reqwest::Client::builder().no_proxy().build().unwrap()
+    reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap()
 }
 
 impl Server {
     /// A tool call the way MCP 2026-07-28 sends it.
     fn call(&self, tool: &str, arguments: Value) -> reqwest::RequestBuilder {
-        self.modern(
-            "tools/call",
-            json!({ "name": tool, "arguments": arguments }),
-        )
-        .header("Mcp-Name", tool)
+        self.call_as(Some(&self.tokens.access), tool, arguments)
     }
 
-    fn modern(&self, method: &str, mut params: Value) -> reqwest::RequestBuilder {
+    fn call_as(
+        &self,
+        token: Option<&str>,
+        tool: &str,
+        arguments: Value,
+    ) -> reqwest::RequestBuilder {
+        let params = json!({ "name": tool, "arguments": arguments });
+        self.modern(token, "tools/call", params)
+            .header("Mcp-Name", tool)
+    }
+
+    fn modern(
+        &self,
+        token: Option<&str>,
+        method: &str,
+        mut params: Value,
+    ) -> reqwest::RequestBuilder {
         params["_meta"] = json!({
             "io.modelcontextprotocol/protocolVersion": "2026-07-28",
             "io.modelcontextprotocol/clientInfo": { "name": "test", "version": "1" },
             "io.modelcontextprotocol/clientCapabilities": {},
         });
-        self.post(method, params)
+        let request = self
+            .post(method, params)
             .header("MCP-Protocol-Version", "2026-07-28")
-            .header("Mcp-Method", method)
+            .header("Mcp-Method", method);
+        match token {
+            Some(token) => request.bearer_auth(token),
+            None => request,
+        }
     }
 
     fn post(&self, method: &str, params: Value) -> reqwest::RequestBuilder {
         http()
-            .post(format!("http://{}{PATH}", self.address))
+            .post(self.site.resource())
             .header("Accept", "application/json, text/event-stream")
             .json(&json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params }))
     }
@@ -90,6 +127,20 @@ impl Server {
         let outcome = result["structuredContent"]["outcome"].as_str();
         let outcome = outcome.unwrap_or_else(|| panic!("{result}")).to_owned();
         (outcome, result["isError"] == true)
+    }
+
+    /// The HTTP status and login challenge of a tool call.
+    async fn refusal(&self, token: Option<&str>, tool: &str) -> (u16, String) {
+        let arguments = json!({ "x": 0.5, "y": 0.5 });
+        let response = self.call_as(token, tool, arguments).send().await.unwrap();
+        let challenge = response.headers().get("WWW-Authenticate");
+        let challenge = challenge.map_or("", |c| c.to_str().unwrap()).to_owned();
+        (response.status().as_u16(), challenge)
+    }
+
+    fn assert_untouched(&self) {
+        assert_eq!(self.phone.connections(), 0);
+        assert!(self.phone.actions().is_empty());
     }
 }
 
@@ -129,10 +180,11 @@ fn names(list: &Value) -> Vec<&str> {
 #[tokio::test]
 async fn works_with_the_current_protocol() {
     let server = start(Fake::default()).await;
-    let found = result(server.modern("server/discover", json!({}))).await;
+    let found =
+        result(server.modern(Some(&server.tokens.access), "server/discover", json!({}))).await;
     assert!(found["instructions"].as_str().unwrap().contains("unknown"));
     assert_eq!(
-        names(&result(server.modern("tools/list", json!({}))).await),
+        names(&result(server.modern(Some(&server.tokens.access), "tools/list", json!({}))).await),
         TOOLS
     );
 
@@ -170,6 +222,7 @@ async fn works_with_the_current_protocol() {
 #[tokio::test]
 async fn works_with_older_clients_without_a_session() {
     let server = start(Fake::default()).await;
+    let token = &server.tokens.access;
     let hello = json!({
         "protocolVersion": "2025-06-18",
         "capabilities": {},
@@ -181,11 +234,12 @@ async fn works_with_older_clients_without_a_session() {
         .await
         .unwrap();
     assert!(response.headers().get("mcp-session-id").is_none());
-    let hello = result(server.post("initialize", hello)).await;
+    let hello = result(server.post("initialize", hello).bearer_auth(token)).await;
     assert_eq!(hello["protocolVersion"], "2025-06-18");
     let old = |method, params| {
         server
             .post(method, params)
+            .bearer_auth(token)
             .header("MCP-Protocol-Version", "2025-06-18")
     };
     assert_eq!(names(&result(old("tools/list", json!({}))).await), TOOLS);
@@ -228,32 +282,35 @@ async fn only_accepts_its_own_host_and_origin() {
     ] {
         assert_eq!(status("Origin", origin.clone()).await, 403, "{origin}");
     }
-    assert_eq!(server.phone.connections(), 0);
-    assert!(server.phone.actions().is_empty());
+    server.assert_untouched();
 
-    assert_eq!(status("Host", format!("{NAME}:{port}")).await, 200);
-    assert_eq!(status("Origin", format!("http://{NAME}:{port}")).await, 200);
+    assert_eq!(status("Origin", server.site.0.clone()).await, 200);
+    // Its other name is fine too, but this token is not for it.
+    assert_eq!(status("Host", format!("{NAME}:{port}")).await, 401);
 }
 
 #[test]
 fn extra_names_cannot_widen_the_host_check() {
     let address = SocketAddr::from(([100, 64, 0, 1], 7717));
     for bad in ["", "*", "http://a", "a:80", "a/b", "a b", "user@a"] {
-        assert!(hosts(address, &[bad.into()]).is_err(), "{bad:?}");
+        assert!(sites(address, &[bad.into()], false).is_err(), "{bad:?}");
     }
+    let names = ["Orchard".to_owned()];
+    let site = |s: &str| Site(s.into());
     assert_eq!(
-        hosts(address, &["orchard".into()]).unwrap(),
-        ["100.64.0.1:7717", "orchard:7717"]
+        sites(address, &names, false).unwrap(),
+        [site("http://100.64.0.1:7717"), site("http://orchard:7717")]
+    );
+    assert_eq!(
+        sites(address, &names, true).unwrap(),
+        [site("https://orchard:7717")]
     );
 }
 
 #[tokio::test]
 async fn hangs_up_on_anyone_outside_the_tailnet() {
     // Loopback stands in for a LAN computer that reached the Tailscale address.
-    let server = start_with(Fake::default(), EveryoneOnTheTailnet, |peer, _| {
-        tailnet::in_range(peer)
-    })
-    .await;
+    let server = start_with(Fake::default(), |peer, _| tailnet::in_range(peer)).await;
     let tap = server.call("iphone_tap", json!({ "x": 0.5, "y": 0.5 }));
     assert!(tap.send().await.is_err());
     assert_eq!(server.phone.connections(), 0);
@@ -319,6 +376,27 @@ async fn rejects_huge_requests() {
     assert_eq!(server.phone.connections(), 0);
 }
 
+/// No accounts, only a switch.
+#[derive(Clone, Default)]
+struct Switch {
+    paused: Arc<AtomicBool>,
+}
+
+impl Access for Switch {
+    fn permit(&self, _: &Caller, _: Need) -> std::result::Result<(), String> {
+        if self.paused.load(Ordering::SeqCst) {
+            return Err("paused".into());
+        }
+        Ok(())
+    }
+
+    fn is_protected(&self, _: &str) -> std::result::Result<bool, String> {
+        Ok(false)
+    }
+
+    fn record(&self, _: &Caller, _: &str, _: &str) {}
+}
+
 fn open_desk(phone: &Fake, access: impl Access) -> Desk {
     Desk::open(phone.clone(), Arc::new(access), Patience::default()).unwrap()
 }
@@ -336,13 +414,16 @@ fn tap(x: f64) -> Order {
 }
 
 fn caller() -> Caller {
-    Caller("test".into())
+    Caller {
+        connection: "test".into(),
+        app: "Test".into(),
+    }
 }
 
 #[tokio::test]
 async fn an_agent_that_leaves_stops_waiting_work_but_not_started_work() {
     let phone = Fake::with(Trouble::Slow);
-    let desk = open_desk(&phone, EveryoneOnTheTailnet);
+    let desk = open_desk(&phone, Switch::default());
     let submit = |x| {
         let desk = desk.clone();
         tokio::spawn(async move { desk.submit(caller(), tap(x)).await })
@@ -361,7 +442,7 @@ async fn an_agent_that_leaves_stops_waiting_work_but_not_started_work() {
 #[tokio::test]
 async fn refuses_more_work_than_it_can_queue() {
     let phone = Fake::with(Trouble::Silence);
-    let desk = open_desk(&phone, EveryoneOnTheTailnet);
+    let desk = open_desk(&phone, Switch::default());
     let mut waiting = Vec::new();
     for _ in 0..20 {
         let desk = desk.clone();
@@ -373,65 +454,6 @@ async fn refuses_more_work_than_it_can_queue() {
     let refused = waiting.iter().filter(|w| w.is_finished()).count();
     assert!((11..=12).contains(&refused), "{refused}");
     assert_eq!(phone.actions().len(), 1);
-}
-
-/// Stands in for the login and the pause that come later.
-#[derive(Clone, Default)]
-struct Strict {
-    paused: Arc<AtomicBool>,
-}
-
-impl Access for Strict {
-    fn identify(&self, headers: &HeaderMap) -> std::result::Result<Caller, StatusCode> {
-        match headers.get("Authorization") {
-            Some(token) if token == "Bearer good" => Ok(Caller("friend".into())),
-            _ => Err(StatusCode::UNAUTHORIZED),
-        }
-    }
-
-    fn permit(&self, caller: &Caller, need: Need) -> std::result::Result<(), String> {
-        if need == Need::Act && self.paused.load(Ordering::SeqCst) {
-            return Err(format!("paused for {}", caller.0));
-        }
-        Ok(())
-    }
-}
-
-#[tokio::test]
-async fn login_and_pause_have_a_place() {
-    let access = Strict::default();
-    let server = start_with(Fake::default(), access.clone(), tailnet::allow).await;
-    let request = || server.call("iphone_lock", json!({}));
-    let stranger = request().send().await.unwrap();
-    assert_eq!(stranger.status(), 401);
-    assert_eq!(server.phone.connections(), 0);
-
-    access.paused.store(true, Ordering::SeqCst);
-    let paused = result(request().header("Authorization", "Bearer good")).await;
-    assert_eq!(paused["structuredContent"]["outcome"], "not_sent");
-    assert_eq!(paused["structuredContent"]["detail"], "paused for friend");
-    let status = server.call("iphone_status", json!({}));
-    let status = result(status.header("Authorization", "Bearer good")).await;
-    assert_ne!(status["isError"], true, "looking is a separate permission");
-    assert!(server.phone.actions().is_empty());
-}
-
-#[tokio::test]
-async fn pausing_also_stops_requests_that_already_wait() {
-    let phone = Fake::with(Trouble::Slow);
-    let access = Strict::default();
-    let desk = open_desk(&phone, access.clone());
-    let (started, waiting, ()) = tokio::join!(
-        desk.submit(caller(), tap(0.0)),
-        desk.submit(caller(), tap(1.0)),
-        async {
-            in_use(&phone).await;
-            access.paused.store(true, Ordering::SeqCst);
-        }
-    );
-    assert!(started.is_ok());
-    assert!(matches!(waiting, Err(Error::Invalid(_))));
-    assert_eq!(phone.actions(), ["tap 0 0"]);
 }
 
 #[tokio::test]
@@ -448,4 +470,747 @@ async fn finishes_open_requests_before_it_stops() {
             .await
             .is_err()
     );
+}
+
+#[tokio::test]
+async fn pausing_stops_waiting_and_running_requests() {
+    let phone = Fake::with(Trouble::Silence);
+    let access = Switch::default();
+    let desk = open_desk(&phone, access.clone());
+    let begin = std::time::Instant::now();
+    let (running, waiting, ()) = tokio::join!(
+        desk.submit(caller(), tap(0.0)),
+        desk.submit(caller(), tap(1.0)),
+        async {
+            while phone.actions().is_empty() {
+                sleep(Duration::from_millis(5)).await;
+            }
+            access.paused.store(true, Ordering::SeqCst);
+        }
+    );
+    assert!(
+        begin.elapsed() < Duration::from_secs(5),
+        "waited for the iPhone"
+    );
+    assert!(matches!(running, Err(Error::Uncertain(_))), "{running:?}");
+    assert!(matches!(waiting, Err(Error::Invalid(_))), "{waiting:?}");
+    assert_eq!(phone.actions(), ["tap 0 0"]);
+}
+
+// --- Login -------------------------------------------------------------------
+
+const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+const CHALLENGE: &str = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
+const BACK: &str = "http://127.0.0.1:50123/back";
+
+impl Server {
+    fn url(&self, path: &str) -> String {
+        format!("{}{path}", self.site.0)
+    }
+
+    async fn register(&self, name: &str) -> String {
+        let body = json!({ "client_name": name, "redirect_uris": ["http://127.0.0.1/back"] });
+        let response = http().post(self.url("/register")).json(&body).send();
+        let response = response.await.unwrap();
+        assert_eq!(response.status(), 201);
+        let body: Value = response.json().await.unwrap();
+        assert_eq!(body["token_endpoint_auth_method"], "none");
+        body["client_id"].as_str().unwrap().to_owned()
+    }
+
+    fn authorize(&self, client: &str, changes: &[(&str, Option<&str>)]) -> reqwest::RequestBuilder {
+        let resource = self.site.resource();
+        let mut query = vec![
+            ("response_type", "code"),
+            ("client_id", client),
+            ("redirect_uri", BACK),
+            ("state", "st&te"),
+            ("code_challenge", CHALLENGE),
+            ("code_challenge_method", "S256"),
+            ("resource", &resource),
+        ];
+        for (name, value) in changes {
+            query.retain(|(n, _)| n != name);
+            query.extend(value.map(|v| (*name, v)));
+        }
+        http().get(self.url("/authorize")).query(&query)
+    }
+
+    /// Opens the approval page and returns its secret name.
+    async fn page(&self, client: &str, changes: &[(&str, Option<&str>)]) -> String {
+        let response = self.authorize(client, changes).send().await.unwrap();
+        assert_eq!(response.status(), 200);
+        let page = response.text().await.unwrap();
+        let id = page.split("name=\"page\" value=\"").nth(1).unwrap();
+        id.split('"').next().unwrap().to_owned()
+    }
+
+    async fn decide(&self, fields: &[(&str, &str)]) -> reqwest::Response {
+        let request = http().post(self.url("/authorize")).form(fields);
+        request.header("Origin", &self.site.0).send().await.unwrap()
+    }
+
+    fn code(&self) -> String {
+        let now = self.store.now();
+        self.store.update(|s| s.new_code(now)).unwrap().unwrap()
+    }
+
+    /// The whole approval: returns the authorization code.
+    async fn approve(&self, client: &str) -> String {
+        let page = self.page(client, &[]).await;
+        let fields = [
+            ("page", page.as_str()),
+            ("code", &self.code()),
+            ("read", "on"),
+            ("control", "on"),
+            ("action", "allow"),
+        ];
+        let back = returned(&self.decide(&fields).await);
+        assert_eq!(back["state"], "st&te");
+        assert_eq!(back["iss"], self.site.0);
+        back["code"].clone()
+    }
+
+    async fn token(&self, fields: &[(&str, &str)]) -> (u16, Value) {
+        let response = http().post(self.url("/token")).form(fields).send();
+        let response = response.await.unwrap();
+        assert_eq!(response.headers()["Cache-Control"], "no-store");
+        (response.status().as_u16(), response.json().await.unwrap())
+    }
+
+    async fn token_error(&self, fields: &[(&str, &str)]) -> String {
+        let (status, body) = self.token(fields).await;
+        assert!(body["access_token"].is_null());
+        assert!(matches!(status, 400 | 401), "{status}");
+        body["error"].as_str().unwrap().to_owned()
+    }
+}
+
+/// What the app gets back in its address.
+fn returned(response: &reqwest::Response) -> std::collections::HashMap<String, String> {
+    assert_eq!(response.status(), 303);
+    let to = response.headers()["Location"].to_str().unwrap();
+    assert!(to.starts_with(BACK), "{to}");
+    Url::parse(to).unwrap().query_pairs().into_owned().collect()
+}
+
+fn exchange<'a>(client: &'a str, code: &'a str) -> Vec<(&'static str, &'a str)> {
+    vec![
+        ("grant_type", "authorization_code"),
+        ("client_id", client),
+        ("code", code),
+        ("code_verifier", VERIFIER),
+        ("redirect_uri", BACK),
+    ]
+}
+
+fn with<'a>(
+    fields: &[(&'static str, &'a str)],
+    name: &'static str,
+    value: Option<&'a str>,
+) -> Vec<(&'static str, &'a str)> {
+    let mut fields = fields.to_vec();
+    fields.retain(|(n, _)| *n != name);
+    fields.extend(value.map(|v| (name, v)));
+    fields
+}
+
+#[tokio::test]
+async fn an_agent_finds_the_login_gets_approved_and_refreshes() {
+    let server = start(Fake::default()).await;
+    let (status, challenge) = server.refusal(None, "iphone_tap").await;
+    assert_eq!(status, 401);
+    let metadata = challenge.split("resource_metadata=\"").nth(1).unwrap();
+    let metadata = metadata.split('"').next().unwrap();
+    let get =
+        async |url: &str| -> Value { http().get(url).send().await.unwrap().json().await.unwrap() };
+    let resource = get(metadata).await;
+    assert_eq!(resource["resource"], server.site.resource());
+    let issuer = resource["authorization_servers"][0].as_str().unwrap();
+    let found = get(&format!("{issuer}/.well-known/oauth-authorization-server")).await;
+    assert_eq!(found["issuer"], issuer);
+    assert_eq!(found["code_challenge_methods_supported"], json!(["S256"]));
+
+    let client = server.register("Agent").await;
+    let code = server.approve(&client).await;
+    let (status, tokens) = server.token(&exchange(&client, &code)).await;
+    assert_eq!(status, 200, "{tokens}");
+    assert_eq!(tokens["scope"], "iphone.read iphone.control");
+    let access = tokens["access_token"].as_str().unwrap();
+    result(server.call_as(Some(access), "iphone_lock", json!({}))).await;
+
+    let refresh = [
+        ("grant_type", "refresh_token"),
+        ("client_id", client.as_str()),
+        ("refresh_token", tokens["refresh_token"].as_str().unwrap()),
+    ];
+    let (status, next) = server.token(&refresh).await;
+    assert_eq!(status, 200, "{next}");
+    assert_eq!(server.refusal(Some(access), "iphone_tap").await.0, 401);
+    let access = next["access_token"].as_str().unwrap();
+    result(server.call_as(Some(access), "iphone_lock", json!({}))).await;
+    assert_eq!(server.phone.actions(), ["lock", "lock"]);
+
+    // Someone uses the old refresh token again: the connection ends.
+    assert_eq!(server.token_error(&refresh).await, "invalid_grant");
+    assert_eq!(server.refusal(Some(access), "iphone_tap").await.0, 401);
+    let next = next["refresh_token"].as_str().unwrap();
+    let refresh = with(&refresh, "refresh_token", Some(next));
+    assert_eq!(server.token_error(&refresh).await, "invalid_grant");
+    assert_eq!(server.phone.actions().len(), 2);
+}
+
+#[tokio::test]
+async fn refuses_wrong_login_requests() {
+    let server = start(Fake::default()).await;
+    let client = server.register("Agent").await;
+    // The app is told, on this device.
+    for (name, value, error) in [
+        ("code_challenge", None, "invalid_request"),
+        ("code_challenge", Some("short"), "invalid_request"),
+        ("code_challenge_method", None, "invalid_request"),
+        ("code_challenge_method", Some("plain"), "invalid_request"),
+        ("response_type", Some("token"), "unsupported_response_type"),
+        ("scope", Some("iphone.admin"), "invalid_scope"),
+        (
+            "resource",
+            Some("http://other.example/mcp"),
+            "invalid_target",
+        ),
+    ] {
+        let response = server.authorize(&client, &[(name, value)]).send().await;
+        let back = returned(&response.unwrap());
+        assert_eq!(back["error"], error, "{name} {value:?}");
+        assert!(!back.contains_key("code"));
+    }
+    // Nobody is sent anywhere.
+    for (name, value) in [
+        ("redirect_uri", None),
+        ("redirect_uri", Some("http://127.0.0.1:50123/other")),
+        ("redirect_uri", Some("https://evil.example/back")),
+        ("client_id", None),
+        ("client_id", Some("unknown")),
+        ("client_id", Some("https://localhost/client.json")),
+    ] {
+        let response = server.authorize(&client, &[(name, value)]).send().await;
+        let response = response.unwrap();
+        assert_eq!(response.status(), 400, "{name} {value:?}");
+        assert!(!response.headers().contains_key("Location"));
+    }
+    let twice = server.authorize(&client, &[]).query(&[("state", "x")]);
+    assert_eq!(twice.send().await.unwrap().status(), 400);
+}
+
+#[tokio::test]
+async fn refuses_wrong_code_exchanges() {
+    let server = start(Fake::default()).await;
+    let client = server.register("Agent").await;
+    let other = server.register("Other").await;
+    let code = server.approve(&client).await;
+    let good = exchange(&client, &code);
+    let long = "x".repeat(43);
+    for (name, value, error) in [
+        ("code_verifier", None, "invalid_grant"),
+        ("code_verifier", Some(CHALLENGE), "invalid_grant"),
+        ("code_verifier", Some(&*long), "invalid_grant"),
+        ("client_id", Some(&*other), "invalid_grant"),
+        ("client_id", None, "invalid_request"),
+        (
+            "redirect_uri",
+            Some("http://127.0.0.1:1/back"),
+            "invalid_grant",
+        ),
+        ("code", Some("guess"), "invalid_grant"),
+        (
+            "resource",
+            Some("http://other.example/mcp"),
+            "invalid_target",
+        ),
+        ("grant_type", Some("password"), "unsupported_grant_type"),
+        ("client_secret", Some("x"), "invalid_client"),
+    ] {
+        let got = server.token_error(&with(&good, name, value)).await;
+        assert_eq!(got, error, "{name} {value:?}");
+    }
+    let (status, tokens) = server.token(&good).await;
+    assert_eq!(status, 200);
+    let access = tokens["access_token"].as_str().unwrap();
+    // A wrong replay changes nothing. A right one means the code was stolen.
+    let wrong = with(&good, "code_verifier", Some(&long));
+    assert_eq!(server.token_error(&wrong).await, "invalid_grant");
+    let status = server.call_as(Some(access), "iphone_status", json!({}));
+    assert_eq!(status.send().await.unwrap().status(), 200);
+    assert_eq!(server.token_error(&good).await, "invalid_grant");
+    assert_eq!(server.refusal(Some(access), "iphone_tap").await.0, 401);
+
+    let code = server.approve(&client).await;
+    server.store.wait(61);
+    let late = server.token_error(&exchange(&client, &code)).await;
+    assert_eq!(late, "invalid_grant");
+    assert!(server.phone.actions().is_empty());
+}
+
+#[tokio::test]
+async fn approval_needs_the_code_from_this_computer() {
+    let server = start(Fake::default()).await;
+    let client = server.register("Agent").await;
+    let page = server.page(&client, &[]).await;
+    let try_code = async |code: &str| {
+        let fields = [
+            ("page", page.as_str()),
+            ("code", code),
+            ("read", "on"),
+            ("action", "allow"),
+        ];
+        let response = server.decide(&fields).await;
+        assert_eq!(response.status(), 200, "let in with {code:?}");
+        response.text().await.unwrap()
+    };
+    assert!(try_code("123456").await.contains("no valid code"));
+    let old = server.code();
+    server.store.wait(PAIRING_CODE_LIFE);
+    assert!(try_code(&old).await.contains("no valid code"));
+    let code = server.code();
+    for _ in 0..3 {
+        let page = try_code("wrong").await;
+        assert!(page.contains("is wrong"));
+        // What the owner chose stays chosen.
+        assert!(page.contains("name=\"read\" checked") && page.contains("name=\"control\">"));
+    }
+    assert!(try_code(&code).await.contains("Too many wrong codes"));
+    // Registering again does not help.
+    let page = server.page(&server.register("Again").await, &[]).await;
+    let fields = [
+        ("page", &*page),
+        ("code", &code),
+        ("read", "on"),
+        ("action", "allow"),
+    ];
+    let text = server.decide(&fields).await.text().await.unwrap();
+    assert!(text.contains("Too many wrong codes"));
+
+    let gone = server
+        .decide(&[("page", "guess"), ("action", "allow")])
+        .await;
+    assert_eq!(gone.status(), 400);
+    assert_eq!(server.store.read().unwrap().connections.len(), 1);
+}
+
+#[tokio::test]
+async fn the_owner_can_deny_and_a_page_works_once() {
+    let server = start(Fake::default()).await;
+    let client = server.register("Agent").await;
+    let page = server.page(&client, &[]).await;
+    let deny = [("page", page.as_str()), ("action", "deny")];
+    let back = returned(&server.decide(&deny).await);
+    assert_eq!(back["error"], "access_denied");
+    assert_eq!(server.decide(&deny).await.status(), 400);
+    let page = server.page(&client, &[]).await;
+    server.store.wait(601);
+    let late = server.decide(&[("page", &page), ("action", "deny")]).await;
+    assert_eq!(late.status(), 400);
+}
+
+#[tokio::test]
+async fn the_approval_page_shows_who_asks_and_is_safe() {
+    let server = start(Fake::default()).await;
+    let client = server.register("<script>alert(1)</script>").await;
+    let response = server.authorize(&client, &[]).send().await.unwrap();
+    let headers = response.headers().clone();
+    assert_eq!(headers["X-Frame-Options"], "DENY");
+    assert_eq!(headers["Cache-Control"], "no-store");
+    let policy = headers["Content-Security-Policy"].to_str().unwrap();
+    assert!(policy.contains("default-src 'none'") && policy.contains("frame-ancestors 'none'"));
+    assert!(policy.contains("form-action 'self' http://127.0.0.1:50123;"));
+    let page = response.text().await.unwrap();
+    assert!(!page.contains("<script"));
+    for shown in [
+        "&lt;script&gt;",
+        BACK,
+        "Nobody has checked",
+        "See the screen",
+        "Control it",
+    ] {
+        assert!(page.contains(shown), "{shown}");
+    }
+    let read_only = [("scope", Some("iphone.read"))];
+    let page = server.authorize(&client, &read_only).send().await.unwrap();
+    assert!(!page.text().await.unwrap().contains("Control it"));
+}
+
+#[tokio::test]
+async fn an_agent_gets_only_what_was_asked_and_chosen() {
+    let server = start(Fake::default()).await;
+    let client = server.register("Agent").await;
+    let page = server
+        .page(&client, &[("scope", Some("iphone.read"))])
+        .await;
+    let fields = [
+        ("page", page.as_str()),
+        ("code", &server.code()),
+        ("read", "on"),
+        ("control", "on"), // was not on the page
+        ("action", "allow"),
+    ];
+    let code = returned(&server.decide(&fields).await)["code"].clone();
+    let (_, tokens) = server.token(&exchange(&client, &code)).await;
+    assert_eq!(tokens["scope"], "iphone.read");
+    let refresh = [
+        ("grant_type", "refresh_token"),
+        ("client_id", &*client),
+        ("refresh_token", tokens["refresh_token"].as_str().unwrap()),
+        ("scope", "iphone.read iphone.control"),
+    ];
+    assert_eq!(server.token_error(&refresh).await, "invalid_scope");
+}
+
+#[tokio::test]
+async fn refuses_registrations_it_cannot_trust() {
+    let server = start(Fake::default()).await;
+    for (body, error) in [
+        (json!({}), "invalid_redirect_uri"),
+        (
+            json!({ "redirect_uris": ["http://app.example/"] }),
+            "invalid_redirect_uri",
+        ),
+        (
+            json!({ "redirect_uris": ["myapp://back"] }),
+            "invalid_redirect_uri",
+        ),
+        (
+            json!({ "redirect_uris": ["https://a.example/"], "grant_types": ["implicit"] }),
+            "invalid_client_metadata",
+        ),
+        (
+            json!({ "client_name": "x".repeat(MAX_LOGIN_BODY) }),
+            "invalid_client_metadata",
+        ),
+    ] {
+        let response = http().post(server.url("/register")).json(&body).send();
+        let response = response.await.unwrap();
+        assert_eq!(response.status(), 400);
+        let body: Value = response.json().await.unwrap();
+        assert_eq!(body["error"], error);
+    }
+    assert!(server.store.read().unwrap().clients.is_empty());
+}
+
+#[tokio::test]
+async fn every_address_checks_host_and_origin() {
+    let server = start(Fake::default()).await;
+    for path in [
+        "/authorize",
+        "/token",
+        "/register",
+        "/.well-known/oauth-authorization-server",
+        "/.well-known/oauth-protected-resource/mcp",
+        "/anything",
+        PATH,
+    ] {
+        for (name, value) in [
+            ("Host", "evil.example"),
+            ("Origin", "http://evil.example"),
+            ("Origin", "null"),
+        ] {
+            for request in [http().get(server.url(path)), http().post(server.url(path))] {
+                let response = request.header(name, value).send().await.unwrap();
+                assert_eq!(response.status(), 403, "{path} {name}");
+            }
+        }
+    }
+}
+
+// --- Tokens, permissions, pausing, protected apps ----------------------------
+
+#[tokio::test]
+async fn refuses_missing_wrong_expired_and_foreign_tokens() {
+    let server = start(Fake::default()).await;
+    let port = server.address.port();
+    // The same server under its other name counts as another server.
+    let named = format!("http://{NAME}:{port}/mcp");
+    let (_, foreign) = connect(&server.store, Rights::ALL, &named);
+    let (_, elsewhere) = connect(&temporary(), Rights::ALL, &server.site.resource());
+    assert_eq!(server.refusal(None, "iphone_tap").await.0, 401);
+    for wrong in [
+        "",
+        "guess",
+        &format!("{}.guess", server.id),
+        &server.tokens.refresh,
+        &foreign.access,
+        &elsewhere.access,
+    ] {
+        let (status, challenge) = server.refusal(Some(wrong), "iphone_tap").await;
+        assert_eq!(status, 401);
+        assert!(challenge.contains("error=\"invalid_token\""), "{challenge}");
+        assert!(challenge.contains("resource_metadata="), "{challenge}");
+    }
+    let twice = server.call("iphone_lock", json!({}));
+    let twice = twice.header("Authorization", "Bearer x").send().await;
+    assert_eq!(twice.unwrap().status(), 401);
+    let query = format!(
+        "{}?access_token={}",
+        server.site.resource(),
+        server.tokens.access
+    );
+    assert_eq!(http().post(query).send().await.unwrap().status(), 401);
+    // Under its own name it works.
+    let request = server.call_as(Some(&foreign.access), "iphone_status", json!({}));
+    let request = request.header("Host", format!("{NAME}:{port}"));
+    assert_eq!(request.send().await.unwrap().status(), 200);
+
+    let before = server.phone.connections();
+    server.store.wait(ACCESS_TOKEN_LIFE);
+    let access = Some(&*server.tokens.access);
+    assert_eq!(server.refusal(access, "iphone_tap").await.0, 401);
+    assert_eq!(server.phone.connections(), before);
+    assert!(server.phone.actions().is_empty());
+}
+
+#[tokio::test]
+async fn seeing_and_controlling_are_separate_permissions() {
+    let server = start(Fake::default()).await;
+    let looks = ["iphone_status", "iphone_screenshot", "iphone_screen_text"];
+    let acts = [
+        "iphone_tap",
+        "iphone_open_app",
+        "iphone_lock",
+        "iphone_enter_text",
+    ];
+    let see = Rights {
+        read: true,
+        control: false,
+    };
+    let control = Rights {
+        read: false,
+        control: true,
+    };
+    for (rights, refused, needed) in [(see, &acts[..], control), (control, &looks[..], see)] {
+        let (_, tokens) = connect(&server.store, rights, &server.site.resource());
+        for tool in refused {
+            let (status, challenge) = server.refusal(Some(&tokens.access), tool).await;
+            assert_eq!(status, 403, "{tool}");
+            assert!(challenge.contains("error=\"insufficient_scope\""));
+            assert!(challenge.contains(&format!("scope=\"{}\"", needed.scope())));
+        }
+        // The desk decides too, without the HTTP layer.
+        let caller = Caller {
+            connection: tokens.access.split('.').next().unwrap().into(),
+            app: "Test".into(),
+        };
+        for need in [Need::Look, Need::Act] {
+            let allowed = server.store.permit(&caller, need).is_ok();
+            assert_eq!(allowed, (need == Need::Look) == rights.read);
+        }
+    }
+    server.assert_untouched();
+}
+
+#[tokio::test]
+async fn pausing_refuses_everything_even_after_a_restart() {
+    let server = start(Fake::default()).await;
+    server.store.update(|s| s.paused = true).unwrap();
+    let tap = json!({ "x": 0.5, "y": 0.5 });
+    let paused = ("not_sent".to_owned(), true);
+    assert_eq!(server.outcome("iphone_tap", tap).await, paused);
+    let look = result(server.call("iphone_screenshot", json!({}))).await;
+    assert_eq!(look["isError"], true);
+    assert!(
+        Store::open(server.store.dir())
+            .unwrap()
+            .read()
+            .unwrap()
+            .paused
+    );
+    server.assert_untouched();
+    server.store.update(|s| s.paused = false).unwrap();
+    assert_eq!(server.outcome("iphone_lock", json!({})).await.0, "sent");
+}
+
+#[tokio::test]
+async fn pausing_or_disconnecting_stops_a_running_action() {
+    for disconnect in [false, true] {
+        let server = start(Fake::with(Trouble::Silence)).await;
+        let stop = async {
+            while server.phone.actions().is_empty() {
+                sleep(Duration::from_millis(5)).await;
+            }
+            let change = |s: &mut state::State| {
+                if disconnect {
+                    s.connections.clear();
+                } else {
+                    s.paused = true;
+                }
+            };
+            server.store.update(change).unwrap();
+        };
+        let call = result(server.call("iphone_lock", json!({})));
+        let (result, ()) = tokio::join!(call, stop);
+        assert_eq!(result["structuredContent"]["outcome"], "unknown");
+        let detail = result["structuredContent"]["detail"].as_str().unwrap();
+        let why = if disconnect { "disconnected" } else { "paused" };
+        assert!(detail.contains(why), "{detail}");
+        assert_eq!(server.phone.actions(), ["lock"]);
+    }
+}
+
+#[tokio::test]
+async fn a_disconnected_agent_is_refused_at_once() {
+    let server = start(Fake::default()).await;
+    let (_, other) = connect(&server.store, Rights::ALL, &server.site.resource());
+    server
+        .store
+        .update(|s| s.connections.remove(&server.id))
+        .unwrap();
+    let access = Some(&*server.tokens.access);
+    assert_eq!(server.refusal(access, "iphone_tap").await.0, 401);
+    server.assert_untouched();
+    let refresh = [
+        ("grant_type", "refresh_token"),
+        ("client_id", "test"),
+        ("refresh_token", &*server.tokens.refresh),
+    ];
+    assert_eq!(server.token_error(&refresh).await, "invalid_grant");
+    // Others stay.
+    let status = server.call_as(Some(&other.access), "iphone_status", json!({}));
+    assert_eq!(status.send().await.unwrap().status(), 200);
+    server.store.update(|s| s.connections.clear()).unwrap();
+    assert_eq!(
+        server.refusal(Some(&other.access), "iphone_tap").await.0,
+        401
+    );
+}
+
+#[tokio::test]
+async fn protected_apps_can_be_neither_seen_nor_used() {
+    let server = start(Fake::default()).await;
+    let blocked = async || {
+        for tool in ["iphone_screenshot", "iphone_screen_text"] {
+            let look = result(server.call(tool, json!({}))).await;
+            assert_eq!(look["isError"], true, "{tool}");
+            assert_eq!(look["content"].as_array().unwrap().len(), 1);
+            let text = look["content"][0]["text"].as_str().unwrap();
+            assert!(text.contains("blocked"), "{text}");
+        }
+        for (tool, arguments) in [
+            ("iphone_tap", json!({ "x": 0.5, "y": 0.5 })),
+            (
+                "iphone_open_app",
+                json!({ "bundle_id": "com.example.other" }),
+            ),
+            ("iphone_enter_text", json!({ "text": "x" })),
+            ("iphone_lock", json!({})),
+        ] {
+            let got = server.outcome(tool, arguments).await;
+            assert_eq!(got, ("not_sent".to_owned(), true), "{tool}");
+        }
+        assert!(server.phone.actions().is_empty());
+    };
+    server.phone.show(Some("COM.apple.passwords"));
+    blocked().await;
+    // Nobody can tell which app is in front.
+    server.phone.show(None);
+    blocked().await;
+
+    server.phone.show(Some("com.example.orchard"));
+    let open = json!({ "bundle_id": "com.apple.Passwords" });
+    assert_eq!(server.outcome("iphone_open_app", open).await.0, "not_sent");
+    assert!(server.phone.actions().is_empty());
+    // It came to the front while the picture was taken.
+    server.phone.show_during_look("com.apple.Passwords");
+    let look = result(server.call("iphone_screenshot", json!({}))).await;
+    assert_eq!(look["isError"], true);
+    assert_eq!(look["content"][0]["type"], "text");
+}
+
+#[tokio::test]
+async fn a_damaged_state_file_refuses_everything() {
+    let server = start(Fake::default()).await;
+    std::fs::write(server.store.dir().join("state.json"), "{}").unwrap();
+    let access = Some(&*server.tokens.access);
+    assert_eq!(server.refusal(access, "iphone_tap").await.0, 503);
+    server.assert_untouched();
+}
+
+#[tokio::test]
+async fn the_activity_log_has_no_secrets() {
+    let server = start(Fake::default()).await;
+    let client = server.register("Agent").await;
+    let code = server.approve(&client).await;
+    let (_, tokens) = server.token(&exchange(&client, &code)).await;
+    let access = tokens["access_token"].as_str().unwrap();
+    for (tool, arguments) in [
+        ("iphone_enter_text", json!({ "text": "hunter2" })),
+        ("iphone_tap", json!({ "x": 0.123, "y": 0.456 })),
+        ("iphone_screen_text", json!({})),
+    ] {
+        result(server.call_as(Some(access), tool, arguments)).await;
+    }
+    let (_, see) = connect(
+        &server.store,
+        Rights {
+            read: true,
+            control: false,
+        },
+        &server.site.resource(),
+    );
+    server.refusal(Some(&see.access), "iphone_tap").await;
+
+    let entries = journal::read(&server.store, 100).unwrap();
+    let got: Vec<_> = entries.iter().map(|e| (&*e.action, &*e.result)).collect();
+    assert_eq!(
+        got,
+        [
+            ("connect", "connected"),
+            ("iphone_enter_text", "sent"),
+            ("iphone_tap", "sent"),
+            ("iphone_screen_text", "ok"),
+            ("iphone_tap", "no_permission"),
+        ]
+    );
+    assert!(entries[..4].iter().all(|e| e.app == "Agent" && e.time > 0));
+    let log = std::fs::read_to_string(server.store.dir().join("activity.jsonl")).unwrap();
+    let secret = access.split('.').nth(1).unwrap();
+    for hidden in ["hunter2", "0.123", "0.456", "apple", secret, &code] {
+        assert!(!log.contains(hidden), "{hidden}");
+    }
+}
+
+#[tokio::test]
+async fn serves_https_with_a_certificate() {
+    let certified = rcgen::generate_simple_self_signed([NAME.to_owned()]).unwrap();
+    let store = temporary();
+    let (cert, key) = (store.dir().join("cert.pem"), store.dir().join("key.pem"));
+    std::fs::write(&cert, certified.cert.pem()).unwrap();
+    std::fs::write(&key, certified.signing_key.serialize_pem()).unwrap();
+    let config = tls::load(&cert, &key).unwrap();
+    assert!(tls::load(&key, &cert).is_err());
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let sites = sites(address, &[NAME.into()], true).unwrap();
+    let site = sites[0].clone();
+    let desk = Desk::open(Fake::default(), Arc::new(store.clone()), QUICK).unwrap();
+    let allow = tailnet::allow;
+    let stop = CancellationToken::new();
+    let https = tls::Https::new(TailnetOnly { listener, allow }, config);
+    let done = tokio::spawn(serve(https, app(sites, desk, store), stop.clone()));
+
+    // Someone who never finishes the handshake holds up nobody.
+    let _silent = tokio::net::TcpStream::connect(address).await.unwrap();
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .resolve(NAME, address)
+        .add_root_certificate(
+            reqwest::Certificate::from_pem(certified.cert.pem().as_bytes()).unwrap(),
+        )
+        .build()
+        .unwrap();
+    let url = format!("{}/.well-known/oauth-authorization-server", site.0);
+    let found: Value = client.get(url).send().await.unwrap().json().await.unwrap();
+    assert_eq!(found["issuer"], site.0);
+    assert!(site.0.starts_with("https://"));
+    let plain = http().get(format!("http://{address}/")).send().await;
+    assert!(plain.is_err());
+    stop.cancel();
+    done.await.unwrap().unwrap();
 }

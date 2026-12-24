@@ -4,7 +4,9 @@
 use std::process::Command;
 
 fn refuses(args: &[&str]) -> String {
+    let state = std::env::temp_dir().join(format!("ohand-serve-{}", uuid::Uuid::new_v4()));
     let output = Command::new(env!("CARGO_BIN_EXE_ohand"))
+        .env("OHAND_STATE_DIR", state)
         .args(["serve", "--fake"])
         .args(args)
         .output()
