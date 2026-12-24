@@ -202,6 +202,7 @@ impl Watched {
 /// A reading to tap on.
 struct Shown {
     tree: Tree,
+    front: Front,
     began: Instant,
     arrived: Instant,
     /// Only of a screen that was still when it began.
@@ -255,8 +256,9 @@ pub(super) struct Worker<C: Connect> {
     readings: u64,
     latest: Option<Screen>,
     pending: Option<Pending>,
-    /// What the last screens said that callers got, with their names.
-    screens: VecDeque<(String, Says)>,
+    /// The names of the last screens that callers got, what was in front and what they
+    /// said.
+    screens: VecDeque<(String, Option<Front>, Says)>,
     /// The app on the screen the caller read last.
     last_app: Option<String>,
     captures: u64,
@@ -715,7 +717,7 @@ impl<C: Connect> Worker<C> {
                     if tree.has_all_elements() && front.is_some() {
                         self.look_after = None;
                     }
-                    self.keep(&tree);
+                    self.keep(&tree, front);
                     tree
                 });
                 let _ = tx.send(tree);
@@ -1810,16 +1812,29 @@ impl<C: Connect> Worker<C> {
         let seen = match &tap.seen {
             None => None,
             Some(id) => {
-                let kept = self.screens.iter().find(|(kept, _)| kept == id);
-                Some(kept.ok_or(Reason::OldMark)?.1.clone())
+                let kept = self.screens.iter().find(|(kept, ..)| kept == id);
+                let (_, front, says) = kept.ok_or(Reason::OldMark)?;
+                let of = match front {
+                    Some(Front::App(app)) => Expect::App(app.clone()),
+                    Some(Front::Home) => Expect::Home,
+                    _ => return Err(Reason::NoExpectedApp),
+                };
+                Some((of, says.clone()))
             }
         };
         let mut expect = tap.expect;
         let mut shown = self.read_to_tap(&tap.how, &mut expect).await?;
         let expect = expect.ok_or(Reason::NoExpectedApp)?;
-        let says = seen.unwrap_or_else(|| shown.tree.says());
+        let says = match seen {
+            None => shown.tree.says(),
+            Some((of, says)) => {
+                // Another app may say the same.
+                self.judge(shown.front.clone(), &of)?;
+                says
+            }
+        };
         if shown.tree.says() != says {
-            return Ok(self.moved(shown.tree));
+            return Ok(self.moved(shown));
         }
         let picked = choose(&mut pick, &shown.tree)?;
         let mut readings = 1;
@@ -1840,7 +1855,7 @@ impl<C: Connect> Worker<C> {
                 return self.press_at(&expect, point, tap.press, None, after).await;
             }
             if is_last {
-                return Ok(self.moved(shown.tree));
+                return Ok(self.moved(shown));
             }
             shown = self
                 .read_to_tap(&tap.how, &mut Some(expect.clone()))
@@ -1849,25 +1864,25 @@ impl<C: Connect> Worker<C> {
             let is_same = shown.tree.says() == says
                 && choose(&mut pick, &shown.tree).is_ok_and(|now| now.is_still(&picked));
             if !is_same {
-                return Ok(self.moved(shown.tree));
+                return Ok(self.moved(shown));
             }
             readings += 1;
         }
     }
 
     /// The caller can choose again from what is there now.
-    fn moved(&mut self, tree: Tree) -> Report {
-        self.keep(&tree);
+    fn moved(&mut self, shown: Shown) -> Report {
+        self.keep(&shown.tree, Some(shown.front));
         Report {
-            tree: Some(tree),
+            tree: Some(shown.tree),
             ..Report::new(Outcome::NotSent, Some(Reason::Moved))
         }
     }
 
-    fn keep(&mut self, tree: &Tree) {
+    fn keep(&mut self, tree: &Tree, front: Option<Front>) {
         self.screens.truncate(SCREENS_KEPT - 1);
         self.screens
-            .push_front((tree.screen_id.clone(), tree.says()));
+            .push_front((tree.screen_id.clone(), front, tree.says()));
     }
 
     /// Read a screen that is good enough to tap on. Without `expect`, the app that is
@@ -1895,7 +1910,7 @@ impl<C: Connect> Worker<C> {
             *expect = Some(Expect::App(app.clone()));
         }
         let expect = expect.as_ref().ok_or(Reason::NoExpectedApp)?;
-        self.judge(front, expect)?;
+        self.judge(front.clone(), expect)?;
         if matches!(expect, Expect::App(_)) && !tree.is_of_an_app() {
             return Err(Reason::CoveredBySystem);
         }
@@ -1908,6 +1923,7 @@ impl<C: Connect> Worker<C> {
         }
         Ok(Shown {
             tree,
+            front,
             began,
             arrived,
             changes,
