@@ -1,5 +1,6 @@
 //! A pretend iPhone for the commands. Like the real one today, it cannot read
 //! its screen as text, so every input has to rely on a picture.
+#![allow(dead_code)] // each test program uses another part
 
 use std::{
     path::PathBuf,
@@ -168,6 +169,19 @@ impl Folder {
         std::fs::write(&new, text).unwrap();
         std::fs::rename(new, self.0.join("state.json")).unwrap();
     }
+}
+
+/// Runs the program with this folder and without any iPhone of this computer.
+pub fn ohand(folder: &Folder) -> std::process::Command {
+    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_ohand"));
+    for name in ["OHAND_HOST", "OHAND_PAIRING_FILE", "OHAND_RUNNER"] {
+        command.env_remove(name);
+    }
+    command
+        .env("OHAND_STATE_DIR", &folder.0)
+        // Nothing listens there, so no iPhone on a cable is found.
+        .env("USBMUXD_SOCKET_ADDRESS", "127.0.0.1:1");
+    command
 }
 
 impl Drop for Folder {

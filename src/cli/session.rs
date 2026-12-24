@@ -10,6 +10,7 @@ use tokio::time::sleep;
 
 use super::{
     answer::{Answer, Ending, Installed, Keyboard, Press, Request, Step, Way, Why},
+    devices::Found,
     rules::{Policy, Rules},
 };
 use crate::{
@@ -24,6 +25,7 @@ use crate::{
 const WATCH: Duration = Duration::from_millis(100);
 const POLL: Duration = Duration::from_millis(20);
 const CONNECTING: Duration = Duration::from_secs(45);
+const SOON: Duration = Duration::from_secs(5);
 /// Restoring the developer image can wait for the owner to unlock the iPhone.
 const PREPARING: Duration = Duration::from_secs(20 * 60);
 /// An app needs a moment to draw itself.
@@ -44,6 +46,8 @@ pub struct Session {
     id: String,
     seen: Option<Seen>,
     trusting: bool,
+    /// Whether there has been a connection.
+    was_up: bool,
 }
 
 #[derive(Default)]
@@ -71,11 +75,37 @@ impl Session {
             id: id[..8].to_owned(),
             seen: None,
             trusting: false,
+            was_up: false,
         }
     }
 
     pub fn link(&self) -> Link {
         self.control.link()
+    }
+
+    /// For `ohand devices`. It never says which app is in front.
+    pub async fn describe(&self) -> Found {
+        let mut found = Found::new("saved", "tailscale");
+        match self.link() {
+            Link::Up | Link::Quiet => {
+                found.connected = true;
+                // There is no connection before the image is mounted.
+                found.developer_image = Some(true);
+                found.developer_mode = match self.control.front().await {
+                    // Only with Developer Mode does iOS list what is running.
+                    Ok(Front::App(_) | Front::Home) => Some(true),
+                    Ok(Front::Hidden) => Some(false),
+                    _ => None,
+                };
+            }
+            Link::Connecting => found.error = Some("connecting".into()),
+            Link::Preparing(what) => {
+                found.connected = true;
+                found.error = Some(what);
+            }
+            Link::Down { error, .. } => found.error = Some(error),
+        }
+        found
     }
 
     /// Lets go of the iPhone and closes the connection.
@@ -130,13 +160,29 @@ impl Session {
         Ok(policy)
     }
 
-    async fn connected(&self, say: Say<'_>) -> Result<(), Why> {
+    async fn connected(&mut self, say: Say<'_>) -> Result<(), Why> {
         let began = tokio::time::Instant::now();
         let mut said = String::new();
+        let mut failures_before = None;
         loop {
             let limit = match self.control.link() {
-                Link::Up | Link::Quiet => return Ok(()),
-                Link::Down { error, .. } => return Err(Why::new("not_connected", error)),
+                Link::Up | Link::Quiet => {
+                    self.was_up = true;
+                    return Ok(());
+                }
+                Link::Down {
+                    error,
+                    failures,
+                    retry_in,
+                } => {
+                    // A connection that worked is tried again in a moment, so
+                    // wait for that one try.
+                    let before = *failures_before.get_or_insert(failures);
+                    if !self.was_up || failures > before || retry_in > SOON {
+                        return Err(Why::new("not_connected", error));
+                    }
+                    CONNECTING
+                }
                 Link::Connecting => CONNECTING,
                 Link::Preparing(what) => {
                     if what != said {

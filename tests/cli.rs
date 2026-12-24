@@ -2,7 +2,7 @@
 
 mod common;
 
-use std::{process::Command, time::Duration};
+use std::time::Duration;
 
 use common::{APP, BANK, Fake, Folder, PNG};
 use orchardhand::{
@@ -226,32 +226,40 @@ async fn a_failed_connection_is_reported_at_once() {
     assert_eq!(answer.timing[0].step, "connect");
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_lost_connection_is_opened_again_for_the_next_request() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let mut session = start(&phone, &folder);
+    ask(&mut session, Request::Screen).await;
+    phone.at().breaks = true;
+    ask(&mut session, tap()).await;
+    let screen = ask(&mut session, Request::Screen).await;
+    assert_eq!(screen.outcome, Ending::Ok);
+    assert_eq!(phone.at().connections, 2);
+
+    phone.at().breaks = true;
+    phone.at().reachable = false;
+    ask(&mut session, tap()).await;
+    let screen = ask(&mut session, Request::Screen).await;
+    assert_eq!(screen.reason.unwrap().code, "not_connected");
+}
+
 // --- The program itself ---
 
-fn ohand(folder: &Folder, args: &[&str]) -> std::process::Output {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_ohand"));
-    for name in ["OHAND_HOST", "OHAND_PAIRING_FILE", "OHAND_RUNNER"] {
-        command.env_remove(name);
-    }
-    command
-        .env("OHAND_STATE_DIR", &folder.0)
-        // Nothing listens there, so no iPhone on a cable is found.
-        .env("USBMUXD_SOCKET_ADDRESS", "127.0.0.1:1")
-        .args(args)
-        .output()
-        .unwrap()
+fn run(folder: &Folder, args: &[&str]) -> std::process::Output {
+    common::ohand(folder).args(args).output().unwrap()
 }
 
 #[test]
 fn without_an_iphone_the_commands_say_what_to_do() {
     let folder = Folder::new();
-    let out = ohand(&folder, &["tap", "0.5", "0.5"]);
+    let out = run(&folder, &["tap", "0.5", "0.5"]);
     assert_eq!(out.status.code(), Some(1));
     let error = String::from_utf8(out.stderr).unwrap();
     assert!(error.contains("ohand use"), "{error}");
-    let out = ohand(&folder, &["devices", "--json"]);
+    let out = run(&folder, &["devices", "--json"]);
     assert_eq!(String::from_utf8(out.stdout).unwrap().trim(), "[]");
-    let out = ohand(&folder, &["use", "100.64.0.0"]);
+    let out = run(&folder, &["use", "100.64.0.0"]);
     assert_eq!(out.status.code(), Some(1));
 }
 
@@ -261,7 +269,7 @@ fn a_paused_runner_gets_nothing() {
     folder.rules(true, false);
     // Nothing listens on that port either, so another error would show up.
     let url = "http://127.0.0.1:1";
-    let out = ohand(&folder, &["--runner", url, "tap", "0.5", "0.5"]);
+    let out = run(&folder, &["--runner", url, "tap", "0.5", "0.5"]);
     let error = String::from_utf8(out.stderr).unwrap();
     assert!(error.contains("paused"), "{error}");
 }

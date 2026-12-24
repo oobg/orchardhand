@@ -2,7 +2,7 @@
 name = "orchardhand"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.89"
 description = "Give your AI agent a real iPhone. Let it see, tap, and type."
 license = "MIT"
 repository = "https://github.com/oobg/orchardhand"
@@ -24,6 +24,10 @@ sha2 = "0.10"
 thiserror = "2"
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 uuid = { version = "1", features = ["v4"] }
+
+# To keep the background process from holding on to a caller's pipes.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }

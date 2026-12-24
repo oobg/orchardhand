@@ -74,7 +74,16 @@ enum Command {
 }
 
 fn main() -> ExitCode {
-    let Cli { target, command } = Cli::parse();
+    let cli = Cli::parse();
+    // Windows gives the main thread 1 MiB of stack, which is too little here.
+    std::thread::Builder::new()
+        .stack_size(cli::STACK_SIZE)
+        .spawn(|| start(cli))
+        .map(|thread| thread.join().unwrap_or(ExitCode::FAILURE))
+        .unwrap_or_else(|e| fail(&Error::Invalid(format!("cannot start: {e}"))))
+}
+
+fn start(Cli { target, command }: Cli) -> ExitCode {
     match command {
         Command::Phone(command) if target.runner.is_none() || command.is_local() => {
             match target.address(&command) {

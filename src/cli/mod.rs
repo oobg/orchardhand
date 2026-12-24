@@ -5,9 +5,11 @@
 
 pub mod answer;
 pub mod devices;
+pub mod keeper;
 pub mod rules;
 pub mod saved;
 pub mod session;
+pub mod wire;
 
 use std::{
     io::{IsTerminal, Read, Write},
@@ -18,17 +20,13 @@ use std::{
 
 use clap::{Args, Subcommand};
 
-use crate::{
-    control::{Limits, iphone::Tailscale},
-    phone::{Error, Phone, Point, Result},
-};
-use answer::{Answer, Ending, Keyboard, Press, Request, Step, Way};
+use crate::phone::{Error, Phone, Point, Result};
+use answer::{Answer, Ending, Keyboard, Press, Request, Step, Way, Why};
 use rules::Rules;
 use saved::Address;
-use session::Session;
 
 /// Windows gives threads less than the control module needs.
-const STACK_SIZE: usize = 8 * 1024 * 1024;
+pub const STACK_SIZE: usize = 8 * 1024 * 1024;
 
 #[derive(Subcommand)]
 pub enum Command {
@@ -100,12 +98,19 @@ pub enum Command {
         #[command(flatten)]
         out: Out,
     },
+    /// Close the connection that is kept open between commands
+    Stop,
+    #[command(name = keeper::COMMAND, hide = true)]
+    Keep,
 }
 
 impl Command {
-    /// Whether it is about this computer's list of iPhones.
+    /// Whether it is about this computer and not about a runner.
     pub fn is_local(&self) -> bool {
-        matches!(self, Self::Devices { .. } | Self::Use { .. })
+        matches!(
+            self,
+            Self::Devices { .. } | Self::Use { .. } | Self::Stop | Self::Keep
+        )
     }
 }
 
@@ -131,8 +136,6 @@ pub struct Out {
 
 /// `given` is the iPhone from the command line. It wins over the saved one.
 pub fn run(command: Command, given: Option<Address>) -> ExitCode {
-    // The work runs on threads of this runtime, because the main thread of
-    // Windows has a small stack.
     let done = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .thread_stack_size(STACK_SIZE)
@@ -159,13 +162,15 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
     let (request, image, out) = match command {
         Command::Use { .. } => {
             let address = given.ok_or_else(|| Error::Invalid("give --pairing-file".into()))?;
+            // It may be connected to the iPhone that was saved before.
+            keeper::stop(&dir).await?;
             address.save(&dir)?;
             println!("Saved. Commands without options now use this iPhone.");
             return Ok(ExitCode::SUCCESS);
         }
         Command::Devices { out } => {
             let began = Instant::now();
-            let found = devices::list(find(given)?.as_ref()).await;
+            let found = devices::list(&dir, find(given)?.as_ref()).await;
             if out.json {
                 println!("{}", json(&found)?);
             } else if found.is_empty() {
@@ -178,6 +183,19 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
             if out.timing {
                 show_timing(&[], began);
             }
+            return Ok(ExitCode::SUCCESS);
+        }
+        Command::Stop => {
+            let text = if keeper::stop(&dir).await? {
+                "Closed the connection."
+            } else {
+                "No connection was open."
+            };
+            println!("{text}");
+            return Ok(ExitCode::SUCCESS);
+        }
+        Command::Keep => {
+            keeper::run().await?;
             return Ok(ExitCode::SUCCESS);
         }
         command => request(command)?,
@@ -194,14 +212,14 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
         )
     })?;
     let began = Instant::now();
-    let phone = Tailscale::new(address.host, address.pairing_file).port(address.port);
-    let mut session = Session::start(phone, Limits::default(), Rules::in_folder(dir));
+    let say = |message: &str| eprintln!("{message}");
     let answer = tokio::select! {
-        answer = session.handle(&request, &|message| eprintln!("{message}")) => Some(answer),
-        _ = tokio::signal::ctrl_c() => None,
+        answer = keeper::ask(&dir, &address, &request, &say) => answer?,
+        // Leaving is enough to stop the request.
+        _ = tokio::signal::ctrl_c() => {
+            keeper::interrupted(&request, Why::new("stopped", "you stopped it"))
+        }
     };
-    session.close().await;
-    let answer = answer.ok_or_else(|| Error::Invalid("stopped".into()))?;
     present(&answer, image.as_deref(), out, began)
 }
 
@@ -315,7 +333,7 @@ fn request(command: Command) -> Result<Asked> {
             let show = image.is_some();
             (Request::Open { app, show }, image, out)
         }
-        Command::Devices { .. } | Command::Use { .. } => {
+        Command::Devices { .. } | Command::Use { .. } | Command::Stop | Command::Keep => {
             return Err(Error::Invalid("this command needs no iPhone".into()));
         }
     })

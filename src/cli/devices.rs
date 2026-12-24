@@ -1,27 +1,27 @@
 //! `ohand devices`: which iPhones can be used. It only asks and changes nothing,
 //! so a missing developer image stays missing.
 
-use std::time::Duration;
+use std::{path::Path, time::Duration};
 
 use idevice::{
     mobile_image_mounter::ImageMounter,
     usbmuxd::{Connection, UsbmuxdConnection},
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tokio::time::timeout;
 
-use super::saved::Address;
+use super::{keeper, saved::Address};
 use crate::{media, native::Native, phone::Phone};
 
 const CONNECT: Duration = Duration::from_secs(30);
 const ASK: Duration = Duration::from_secs(10);
 
 /// `None` means that nobody could tell.
-#[derive(Debug, PartialEq, Serialize)]
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
 pub struct Found {
     /// `saved` for the one from `ohand use`, or the end of the identifier.
     pub iphone: String,
-    pub over: &'static str,
+    pub over: String,
     pub connected: bool,
     pub developer_mode: Option<bool>,
     pub developer_image: Option<bool>,
@@ -29,14 +29,23 @@ pub struct Found {
 }
 
 impl Found {
-    fn new(iphone: String, over: &'static str) -> Self {
+    pub fn new(iphone: &str, over: &str) -> Self {
         Self {
-            iphone,
-            over,
+            iphone: iphone.into(),
+            over: over.into(),
             connected: false,
             developer_mode: None,
             developer_image: None,
             error: None,
+        }
+    }
+
+    /// The background process has it and is in the middle of something.
+    pub fn busy() -> Self {
+        Self {
+            connected: true,
+            error: Some("in use right now".into()),
+            ..Self::new("saved", "tailscale")
         }
     }
 
@@ -51,7 +60,7 @@ impl Found {
         };
         let mut parts = vec![
             self.iphone.clone(),
-            self.over.into(),
+            self.over.clone(),
             if self.connected {
                 "connected"
             } else {
@@ -84,10 +93,20 @@ fn masked(identifier: &str) -> String {
     format!("****{end}")
 }
 
-pub async fn list(saved: Option<&Address>) -> Vec<Found> {
+/// The background process answers for the saved iPhone if it runs, because a
+/// second connection could disturb the first.
+pub async fn list(dir: &Path, saved: Option<&Address>) -> Vec<Found> {
     let mut found = Vec::new();
-    if let Some(address) = saved {
-        found.push(over_tailscale(address).await);
+    match (keeper::describe(dir).await, saved) {
+        (Some(kept), _) => found.push(kept),
+        (None, Some(address)) => found.push(match keeper::claim(dir) {
+            Ok(Some(_claim)) => over_tailscale(address).await,
+            _ => Found {
+                error: Some("another ohand process uses it".into()),
+                ..Found::new("saved", "tailscale")
+            },
+        }),
+        (None, None) => {}
     }
     found.extend(over_cable().await);
     found
@@ -107,13 +126,13 @@ async fn over_cable() -> Vec<Found> {
         .filter(|d| d.connection_type == Connection::Usb)
         .map(|d| Found {
             connected: true,
-            ..Found::new(masked(&d.udid), "cable")
+            ..Found::new(&masked(&d.udid), "cable")
         })
         .collect()
 }
 
 async fn over_tailscale(address: &Address) -> Found {
-    let mut found = Found::new("saved".into(), "tailscale");
+    let mut found = Found::new("saved", "tailscale");
     let connecting = Native::over_network(address.host, address.port, &address.pairing_file);
     let mut phone = match timeout(CONNECT, connecting).await {
         Ok(Ok(phone)) => phone,
@@ -151,7 +170,7 @@ mod tests {
 
     #[test]
     fn what_nobody_could_tell_is_unknown() {
-        let mut found = Found::new("saved".into(), "tailscale");
+        let mut found = Found::new("saved", "tailscale");
         assert_eq!(found.line(), "saved  tailscale  not connected");
         found.connected = true;
         found.developer_image = Some(false);
