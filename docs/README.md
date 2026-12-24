@@ -60,7 +60,7 @@ Research and rules:
 
 | Planned | Issue |
 | --- | --- |
-| Batches and code mode in the MCP server | [#19](https://github.com/oobg/orchardhand/issues/19) |
+| Code mode in the MCP server | [#19](https://github.com/oobg/orchardhand/issues/19) |
 | Take control back from an agent | [#26](https://github.com/oobg/orchardhand/issues/26) |
 | Watch the iPhone in a browser | [#27](https://github.com/oobg/orchardhand/issues/27) |
 | Read the screen as text without a runner | [#15](https://github.com/oobg/orchardhand/issues/15) |
