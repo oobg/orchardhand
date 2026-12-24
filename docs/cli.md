@@ -138,7 +138,8 @@ $ ohand screen --section Anna
 - `keyboard` is the keyboard on the screen, while a field has the cursor.
 - **Lists, tabs and dialogs are not marked**, because the iPhone does not tell them apart. Nothing is left out without
   its number.
-- One section alone may miss a dialog that opened in another. List the sections again when something is odd.
+- One section alone may miss a dialog that opened in another. List the sections again when something is odd. After an
+  `unknown` result, only the whole screen is enough: `ohand screen`.
 - When only a part of the screen arrived and the section is not in it, the answer says so. Repeat the command then.
 - If several sections have the name, all of them are shown. `e14` is the same element as in the whole list.
 - It does not save time on the iPhone, which reads the whole screen each time. It is only less to read.
