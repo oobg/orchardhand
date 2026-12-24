@@ -1356,10 +1356,13 @@ impl<C: Connect> Worker<C> {
     async fn check_front(&mut self, expect: &Expect) -> Result<(), Reason> {
         self.still_wanted()?;
         if self.news().is_some() {
+            let asked = Instant::now();
             let (front, is_told) = self.front_now().await.map_err(Reason::Phone)?;
             self.judge(front, expect)?;
             if is_told {
                 self.prove(expect).await?;
+            } else if asked.elapsed() > self.limits.fresh {
+                return Err(Reason::TooSlow);
             }
             self.saw(expected_front(expect), Instant::now());
             return self.still_wanted();
@@ -1442,8 +1445,8 @@ impl<C: Connect> Worker<C> {
         let was_there = self.front.as_ref().is_some_and(|(front, asked)| {
             is_expected(front, expect) && asked.elapsed() <= self.limits.seen
         });
-        // Where the phone tells by itself, there is hardly anything to ask.
-        if was_there && self.news().is_none() {
+        // Where the phone has told enough by itself, there is nothing to ask.
+        if was_there && !self.is_proven() {
             self.still_wanted()?;
             // The question from after the last tap is as good as a new one.
             let last = self.checking.take();
@@ -1467,7 +1470,10 @@ impl<C: Connect> Worker<C> {
                         self.release().await;
                         return Err(reason);
                     }
-                    if asked.elapsed() <= WHILE_OPENING {
+                    // The phone may have told of another app since the question.
+                    let news = self.news().map(|heard| heard.front);
+                    let is_agreed = news.is_none_or(|front| is_expected(&front, expect));
+                    if asked.elapsed() <= WHILE_OPENING && is_agreed {
                         self.still_wanted()?;
                         return Ok(asked);
                     }

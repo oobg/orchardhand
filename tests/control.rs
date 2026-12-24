@@ -4683,7 +4683,7 @@ async fn a_long_press_ends_when_another_app_comes() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn quick_taps_ask_nothing_and_stop_at_once_when_another_app_comes() {
+async fn quick_taps_stop_at_once_when_another_app_comes() {
     let web = Front::App("com.example.web".into());
     for keep_out in [vec![], vec!["com.example.web".to_owned()]] {
         let phone = phone();
@@ -4699,14 +4699,9 @@ async fn quick_taps_ask_nothing_and_stop_at_once_when_another_app_comes() {
             let control = control.clone();
             async move { control.batch(batch).await }
         });
-        while lifts(&phone) < 1 {
-            sleep(Duration::from_millis(5)).await;
-        }
-        let asked = at(&phone).asked_front;
         while lifts(&phone) < 7 {
             sleep(Duration::from_millis(5)).await;
         }
-        assert_eq!(at(&phone).asked_front, asked);
         switch_to(&phone, web.clone());
         let report = run.await.unwrap();
         assert_eq!(taps(&phone), 7);
@@ -4872,6 +4867,36 @@ async fn the_batch_says_why_nothing_is_shown() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn an_answer_that_comes_before_the_news_is_enough() {
+    let run = async |tells: bool| {
+        let phone = phone();
+        at(&phone).front_delay = Duration::from_millis(500);
+        if tells {
+            telling(&phone);
+        }
+        let control = start(&phone);
+        look(&control).await;
+        let batch = many_points(&phone, &control, 9).await;
+        let started = Instant::now();
+        assert_eq!(control.batch(batch).await.stopped, None);
+        let batch = started.elapsed();
+        let mut single = Duration::ZERO;
+        for _ in 0..4 {
+            let seen = Some(control.capture().await.unwrap().id);
+            let started = Instant::now();
+            let report = control.tap(Tap { seen, ..middle() }).await;
+            assert_eq!((report.outcome, report.reason), (Outcome::Sent, None));
+            single += started.elapsed();
+        }
+        (batch, single)
+    };
+    let (asked, told) = (run(false).await, run(true).await);
+    let more = Duration::from_millis(50);
+    assert!(told.0 <= asked.0 + more, "{told:?} {asked:?}");
+    assert!(told.1 <= asked.1 + more, "{told:?} {asked:?}");
+}
+
+#[tokio::test(start_paused = true)]
 async fn late_news_never_makes_an_input_into_another_app_look_right() {
     for late in [0, 300, 500, 900] {
         let phone = phone();
@@ -4898,7 +4923,15 @@ async fn late_news_never_makes_an_input_into_another_app_look_right() {
         let stopped = report.stopped.unwrap();
         // The third one opened it. None of those after it counts as sent.
         assert!(report.done.len() <= 3, "{late}: {}", report.done.len());
-        assert_eq!(stopped.report.outcome, Outcome::Unknown);
+        match stopped.report.outcome {
+            Outcome::Unknown => {}
+            // An answer came before the fourth.
+            Outcome::NotSent => {
+                assert_eq!((taps(&phone), report.done.len()), (3, 3), "{late}");
+                assert_eq!(report.done[2].front_changed, Some(true), "{late}");
+            }
+            Outcome::Sent => panic!("{late}"),
+        }
     }
 }
 

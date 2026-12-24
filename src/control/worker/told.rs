@@ -117,7 +117,8 @@ impl<C: Connect> Worker<C> {
     }
 
     /// What is in front after the last input, and whether the phone told it by itself.
-    /// Right after an input, this waits for as long as news about it may take.
+    /// Right after an input, news about it may still be on its way. Then the phone is
+    /// asked, unless waiting for the news takes no longer than its answer.
     pub(super) async fn front_now(&mut self) -> Result<(Front, bool), Fault> {
         while let Some(heard) = self.news() {
             let is_after = self
@@ -132,6 +133,11 @@ impl<C: Connect> Worker<C> {
             }
             if self.unwanted().is_some() {
                 return Err(Fault::Slow);
+            }
+            let answer = Duration::from_millis(self.answer_ms.load(Ordering::Acquire));
+            let told_at = self.last_input.map(|at| at + self.limits.news);
+            if told_at.is_some_and(|at| at > Instant::now() + answer) {
+                break;
             }
             sleep(NOTICE).await;
         }

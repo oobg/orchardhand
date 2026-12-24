@@ -228,7 +228,7 @@ impl<C: Connect> Worker<C> {
         if left == 0 {
             return Ok(());
         }
-        if !self.is_guarded() && watch.question.is_none() && self.is_worth_asking(watch, left) {
+        if watch.question.is_none() && self.is_worth_asking(watch, left) {
             // On a fast connection the answer is there before the next tap.
             watch.question = Some((Instant::now(), self.question()?));
         }
@@ -256,22 +256,10 @@ impl<C: Connect> Worker<C> {
         let give_up = Instant::now() + self.limits.call;
         loop {
             self.go_on()?;
-            if self.is_guarded() {
-                // The phone tells every change, so no question is needed. It may
-                // take a while, so taps only count as certain after that.
-                watch.question = None;
-                if let Some(sure) = self.sure_until().filter(|sure| *sure > watch.known) {
-                    watch.known = sure;
-                    self.settle_open(batch, watch, report);
-                }
-                if watch.open.len() < self.limits.quick_taps {
-                    return Ok(());
-                }
-                if Instant::now() >= give_up {
-                    return Err(Reason::TooSlow);
-                }
-                self.nap(NOTICE).await;
-                continue;
+            // Whatever comes first counts: an answer, or news that is old enough.
+            if let Some(sure) = self.sure_until().filter(|sure| *sure > watch.known) {
+                watch.known = sure;
+                self.settle_open(batch, watch, report);
             }
             let must_wait = watch.open.len() >= self.limits.quick_taps
                 || watch.known.elapsed() > self.limits.fresh;
