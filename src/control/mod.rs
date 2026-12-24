@@ -334,6 +334,11 @@ pub struct Limits {
     /// no news does not mean that the app is the same. Too short a time lets input
     /// and pictures reach another app unnoticed.
     pub news: Duration,
+    /// The same for letters while a text is typed. Right after connecting, news is later,
+    /// so until [`Limits::news_warm`] has passed, [`Limits::news`] counts for them too.
+    pub news_for_letters: Duration,
+    /// From the first news of a connection.
+    pub news_warm: Duration,
 }
 
 impl Default for Limits {
@@ -377,6 +382,8 @@ impl Default for Limits {
             recheck: ms(100),
             unseen: s(1),
             news: s(2),
+            news_for_letters: s(1),
+            news_warm: s(5),
         }
     }
 }

@@ -37,6 +37,14 @@ impl<C: Connect> Worker<C> {
     /// right one was in front.
     pub(super) fn stay_in(&mut self, expect: &Expect) {
         let fronts = self.device.as_mut().and_then(Device::fronts);
+        let is_known = |now: &Fronts| {
+            let known = self.told_from.as_ref();
+            known.is_some_and(|(known, _)| known.same_channel(now))
+        };
+        if let Some(now) = fronts.as_ref().filter(|now| !is_known(now)) {
+            let has_told = now.borrow().is_some();
+            self.told_from = has_told.then(|| (now.clone(), Instant::now()));
+        }
         // Right after getting ready, the phone may not have told anything yet.
         self.guard = fronts.map(|fronts| Guard {
             fronts,
@@ -54,14 +62,25 @@ impl<C: Connect> Worker<C> {
         })
     }
 
-    /// Everything until then went to the right app, as far as the phone told.
-    pub(super) fn sure_until(&self) -> Option<Instant> {
+    /// How late news may be while letters go out.
+    pub(super) fn news_for_letters(&self) -> Duration {
+        let from = self.told_from.as_ref().map(|(_, from)| *from);
+        let is_warm = from.is_some_and(|from| from.elapsed() >= self.limits.news_warm);
+        match is_warm {
+            true => self.limits.news_for_letters.min(self.limits.news),
+            false => self.limits.news,
+        }
+    }
+
+    /// Everything until then went to the right app, as far as the phone told. News may
+    /// be `late` by this much.
+    pub(super) fn sure_until(&self, late: Duration) -> Option<Instant> {
         let heard = self.guard.as_ref()?.heard()?;
         let calm = heard
             .moving_since
             .map_or(heard.asked, |at| at.min(heard.asked));
         // Nothing is known about the time before this app came, or before the first news.
-        let until = calm.checked_sub(self.limits.news);
+        let until = calm.checked_sub(late);
         until.filter(|until| *until >= heard.since)
     }
 

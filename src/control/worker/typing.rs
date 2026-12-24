@@ -205,7 +205,7 @@ impl<C: Connect> Worker<C> {
         let mut down = Vec::new();
         let mut behind = Duration::ZERO;
         let mut result = self
-            .send_keys(expect, &plan.frames, known, &mut down, &mut behind)
+            .send_keys(expect, &plan.frames, is_text, known, &mut down, &mut behind)
             .await;
         let written = Instant::now() + behind;
         self.keys_until = Some(written + self.limits.key_rest);
@@ -229,12 +229,14 @@ impl<C: Connect> Worker<C> {
     /// Stops at the first news about another app, and at the first wrong answer. Only
     /// [`Limits::unproven_keys`] go out after the last moment at which the right app was
     /// certainly in front. News may be late, so it is only certain some time later, and
-    /// where that does not keep up, the phone is asked too. `down` holds every key that may be down, and `behind` how long the phone
-    /// may still be writing, also when this fails.
+    /// where that does not keep up, the phone is asked too. `down` holds every key that
+    /// may be down, and `behind` how long the phone may still be writing, also when this
+    /// fails.
     async fn send_keys(
         &mut self,
         expect: &Expect,
         frames: &[Frame],
+        is_text: bool,
         known: Instant,
         down: &mut Vec<u8>,
         behind: &mut Duration,
@@ -246,6 +248,7 @@ impl<C: Connect> Worker<C> {
             question: None,
             next_question: known + self.limits.recheck,
             cleared: None,
+            is_text,
         };
         let mut last = Instant::now();
         for frame in frames {
@@ -253,9 +256,10 @@ impl<C: Connect> Worker<C> {
             self.hold((last + frame.wait).saturating_duration_since(Instant::now()))
                 .await?;
             self.learn(&mut proof);
-            let keeps_up =
-                self.is_guarded() && proof.sent <= proof.proven + self.limits.unproven_keys / 2;
-            if proof.question.is_none() && !keeps_up && Instant::now() >= proof.next_question {
+            if proof.question.is_none()
+                && !self.keeps_up(&proof)
+                && Instant::now() >= proof.next_question
+            {
                 self.ask_about(&mut proof)?;
             }
             if proof.is_answered() {
@@ -287,6 +291,13 @@ impl<C: Connect> Worker<C> {
         Ok(())
     }
 
+    /// Whether news alone is enough. An answer takes longer than news that comes soon.
+    fn keeps_up(&self, proof: &Proof) -> bool {
+        let few = proof.sent <= proof.proven + self.limits.unproven_keys / 2;
+        let is_soon = proof.is_text && self.news_for_letters() < self.limits.news;
+        self.is_guarded() && (few || is_soon)
+    }
+
     /// Whether more keys have to wait until it is known what is in front.
     fn has_doubt(&self, proof: &Proof, more: usize) -> bool {
         // Something came to the front or is on its way, and nobody knows yet what.
@@ -306,10 +317,10 @@ impl<C: Connect> Worker<C> {
         // The first answer may be slow only because its service had to be opened.
         let mut tries = 0;
         while tries < 2 {
-            if proof.question.is_none() {
-                self.ask_about(proof)?;
-            }
             while !proof.is_answered() && self.has_doubt(proof, more) {
+                if proof.question.is_none() && !self.keeps_up(proof) {
+                    self.ask_about(proof)?;
+                }
                 self.hold(NOTICE).await?;
                 self.learn(proof);
             }
@@ -331,7 +342,11 @@ impl<C: Connect> Worker<C> {
 
     /// Takes in what the phone told by itself.
     fn learn(&self, proof: &mut Proof) {
-        let Some(until) = self.sure_until() else {
+        let late = match proof.is_text {
+            true => self.news_for_letters(),
+            false => self.limits.news,
+        };
+        let Some(until) = self.sure_until(late) else {
             return;
         };
         while let Some(&(at, sent)) = proof.went.front()
@@ -390,6 +405,8 @@ struct Proof {
     went: VecDeque<(Instant, usize)>,
     question: Option<Asked>,
     next_question: Instant,
+    /// Only letters, and no Return or shortcut.
+    is_text: bool,
     /// Something unclear came at this time, and the right app was still in front.
     cleared: Option<Instant>,
 }

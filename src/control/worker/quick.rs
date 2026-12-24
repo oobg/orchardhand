@@ -258,7 +258,10 @@ impl<C: Connect> Worker<C> {
         loop {
             self.go_on()?;
             // Whatever comes first counts: an answer, or news that is old enough.
-            if let Some(sure) = self.sure_until().filter(|sure| *sure > watch.known) {
+            if let Some(sure) = self
+                .sure_until(self.limits.news)
+                .filter(|sure| *sure > watch.known)
+            {
                 watch.known = sure;
                 self.settle_open(batch, watch, report);
             }

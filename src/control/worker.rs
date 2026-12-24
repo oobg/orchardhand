@@ -347,6 +347,8 @@ pub(super) struct Worker<C: Connect> {
     last_input: Option<Instant>,
     /// The screen stream, and since when somebody has looked at it.
     seen_from: Option<(Changes, Instant)>,
+    /// When the news about the app in front was first used.
+    told_from: Option<(Fronts, Instant)>,
     /// The shortest time that the phone took for an answer.
     trip: Option<Duration>,
     /// Milliseconds that the last answer about the app in front took.
@@ -426,6 +428,7 @@ impl<C: Connect> Worker<C> {
             last_up: None,
             last_input: None,
             seen_from: None,
+            told_from: None,
             trip: None,
             answer_ms: Arc::default(),
             batch_watch: None,

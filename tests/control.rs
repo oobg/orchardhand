@@ -5875,6 +5875,34 @@ async fn late_news_never_makes_an_input_into_another_app_look_right() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn after_a_while_letters_need_only_the_news() {
+    // With a sign of life every 20 ms.
+    for late in [0, 300, 700, 900] {
+        let phone = phone();
+        telling_late(&phone, Duration::from_millis(late));
+        at(&phone).front_delay = Duration::from_millis(1500);
+        let control = start(&phone);
+        at(&phone).elements = field();
+        let first = control.type_text(typing("a")).await;
+        assert_eq!(first.outcome, Outcome::Sent);
+        sleep(Limits::default().news_warm).await;
+        at(&phone).events.clear();
+        let (typing, _) = typing_on(&phone, control).await;
+        sleep(Duration::from_secs(2)).await;
+        let asked = at(&phone).questions;
+        sleep(Duration::from_secs(2)).await;
+        assert_eq!(at(&phone).questions, asked, "{late}");
+        let before = key_downs(&phone).len();
+        at(&phone).front = Front::Home;
+        let report = typing.await.unwrap();
+        assert_eq!(report.outcome, Outcome::Unknown, "{late}");
+        let more = key_downs(&phone).len() - before;
+        assert!(more <= Limits::default().unproven_keys, "{late}: {more}");
+        assert!(held_keys(&phone).is_empty());
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_tap_into_another_app_is_never_reported_as_the_app_from_before() {
     for late in [0, 900, 1100, 1400, 1700] {
         for delay in [50, 500, 1500] {
