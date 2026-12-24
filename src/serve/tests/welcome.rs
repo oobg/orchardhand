@@ -647,6 +647,7 @@ async fn the_terminal_says_why_it_is_over() {
     assert!(!tokio::join!(someone.is_invited(), ends).0.unwrap());
     let said = someone.said();
     assert!(said.contains("`ohand serve` ended"), "{said}");
+    assert!(!said.contains("You still have control"), "{said}");
     assert_eq!(home.step(), Step::Over);
 }
 

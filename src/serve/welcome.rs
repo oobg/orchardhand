@@ -386,6 +386,8 @@ pub(super) async fn let_in_with(store: &Store, invite: Invite, owner: &impl Owne
     let page = serving.page.as_ref().ok();
     let url = page.map(|page| format!("{}/#{}", page[0], keys.link));
     let connected = follow(store, owner, take.count, url.as_deref()).await?;
+    // This returns control, unless it was the owner's before or is by now.
+    drop(going);
     if store.read()?.is_taken() {
         owner.say("You still have control. `ohand give` returns it to the agents.");
     }
