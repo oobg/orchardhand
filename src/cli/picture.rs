@@ -178,6 +178,52 @@ pub fn mark(png: &[u8], points: &[Point]) -> Option<Vec<u8>> {
             }
         }
     }
+    // Only looked at once, so time matters more than size.
+    encode(&picture, png::Compression::Fastest)
+}
+
+/// The same picture with half the width and height, or a third and so on, so that
+/// neither is longer than `longest`. `None` when it is small enough already or cannot
+/// be read.
+pub fn shrink(png: &[u8], longest: usize) -> Option<Vec<u8>> {
+    let from = decode(png)?;
+    let by = from.width.max(from.height).div_ceil(longest);
+    if by < 2 {
+        return None;
+    }
+    let (width, height) = (from.width / by, from.height / by);
+    // A screen has nothing behind it, so without the alpha channel.
+    let pixel = if from.pixel < 3 { 1 } else { 3 };
+    let mut data = Vec::with_capacity(width * height * pixel);
+    let mut sums = vec![0_u32; width * pixel];
+    let count = u32::try_from(by * by).ok()?;
+    for row in 0..height {
+        sums.fill(0);
+        for y in row * by..(row + 1) * by {
+            let line = &from.data[y * from.line..][..width * by * from.pixel];
+            let blocks = line.chunks_exact(by * from.pixel);
+            for (sums, block) in sums.chunks_exact_mut(pixel).zip(blocks) {
+                for from in block.chunks_exact(from.pixel) {
+                    for (sum, value) in sums.iter_mut().zip(from) {
+                        *sum += u32::from(*value);
+                    }
+                }
+            }
+        }
+        data.extend(sums.iter().map(|sum| (sum / count) as u8));
+    }
+    let small = Picture {
+        width,
+        height,
+        pixel,
+        line: width * pixel,
+        data,
+    };
+    // It is sent far, so size matters more than a few milliseconds.
+    encode(&small, png::Compression::Balanced)
+}
+
+fn encode(picture: &Picture, compression: png::Compression) -> Option<Vec<u8>> {
     let color = match picture.pixel {
         1 => png::ColorType::Grayscale,
         2 => png::ColorType::GrayscaleAlpha,
@@ -188,8 +234,7 @@ pub fn mark(png: &[u8], points: &[Point]) -> Option<Vec<u8>> {
     let (width, height) = (picture.width as u32, picture.height as u32);
     let mut encoder = png::Encoder::new(&mut out, width, height);
     encoder.set_color(color);
-    // Only looked at once, so time matters more than size.
-    encoder.set_compression(png::Compression::Fastest);
+    encoder.set_compression(compression);
     let mut writer = encoder.write_header().ok()?;
     writer.write_image_data(&picture.data).ok()?;
     writer.finish().ok()?;
@@ -222,6 +267,31 @@ mod tests {
             .write_image_data(&data)
             .unwrap();
         png
+    }
+
+    #[test]
+    fn a_smaller_picture_shows_the_same() {
+        let png = screen(&[(0.5, 0.0, 1.0, 0.5)]);
+        assert_eq!(shrink(&png, SIZE.1), None, "it fits");
+        assert_eq!(shrink(b"x", 1), None, "not a picture");
+        for (longest, size) in [(1299, (300, 650)), (650, (300, 650)), (500, (200, 433))] {
+            let small = shrink(&png, longest).unwrap();
+            let small = decode(&small).unwrap();
+            assert_eq!((small.width, small.height), size);
+            let at = |x: f64, y: f64| {
+                let (x, y) = (x * size.0 as f64, y * size.1 as f64);
+                small.data[y as usize * small.line + x as usize * small.pixel]
+            };
+            assert_eq!(
+                [
+                    at(0.25, 0.25),
+                    at(0.75, 0.25),
+                    at(0.25, 0.75),
+                    at(0.75, 0.75)
+                ],
+                [20, 230, 20, 20]
+            );
+        }
     }
 
     #[test]

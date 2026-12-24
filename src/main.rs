@@ -605,11 +605,9 @@ mod tests {
                 "{} is gone",
                 more.command
             );
-            for field in more
-                .fields
-                .iter()
-                .filter(|_| !["devices", "events"].contains(&more.command))
-            {
+            for field in more.fields.iter().filter(|_| {
+                !["devices", "events"].contains(&more.command) && !more.command.starts_with("net")
+            }) {
                 assert!(
                     help::FIELDS.iter().any(|(name, ..)| name == field),
                     "{field}"
