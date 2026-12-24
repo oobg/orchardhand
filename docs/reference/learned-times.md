@@ -20,7 +20,8 @@ The numbers above are made up. **Nothing uses these times yet**, and this was on
 
 - `ohand` only listens to answers that come anyway. It asks the iPhone nothing for this.
 - **Failures teach nothing.** A tap that changed nothing, an app that did not open and a result of `unknown` leave no
-  time. Neither does anything that took 5 seconds or more, or a screen that another input disturbed.
+  time. Neither does anything that took 5 seconds or more, a screen that another input disturbed, or a
+  change that began before the finger was lifted, as in a long press.
 - So a change that comes later than the second that `ohand` watches is missing. The slow value can be too low for a slow app.
 - Taps in a `run` have no `change` and no `still`, because nobody can tell which tap changed the screen.
 - Only commands over Tailscale to the iPhone from `ohand use` count. `--runner` and `ohand serve` are not measured yet.
@@ -32,6 +33,7 @@ kind of time, three numbers: how many were measured, the middle one and a slow o
 
 - **Never** typed text, names on the screen, messages, places, pictures, addresses or anything that identifies the iPhone.
 - **No protected app.** One that you protect later is removed at the next look or the next measurement.
+- **The list shows which apps you used through `ohand`.**
 - At most 100 apps. The one that was not used for the longest time goes first.
 - The numbers are estimates that move with each new time, so no single time is kept. The slow one rises at once and falls slowly.
 - The file is for one iPhone. Saving another one with `ohand use` deletes it.
@@ -50,12 +52,14 @@ work is going on.
 2. **It never touches a safety check.** The app in front, protected apps, the lock, a still screen before a picture or a
    second tap, and how long a picture counts stay as they are.
 3. **A shorter wait never claims more.** If no change was seen by then, the tap ends as `sent` and not as `no_change`.
-4. **It gets careful again by itself.** After a tap without a change, an app that is not in front or an `unknown`, that
-   time of that app is deleted. The fixed wait is back until there are 10 new measurements.
+4. **It gets careful again by itself.** After a tap without a change, a change that comes too late, an app that is not in
+   front or an `unknown`, that time of that app is deleted. The fixed wait is back until there are 10 new measurements.
+   To notice a late change, the screen stream is still watched until the fixed limit of today.
 
 | Wait today | With a learned time |
 | --- | --- |
 | Up to 1 second for a change after a tap | `change` |
 | 1 second after opening an app, before the picture | `still`, once it is measured after opening too. The screen still has to be still |
 | Up to 1 second for the screen to be drawn, before the picture after a tap | `still`, in the same way |
-| 0.3 seconds between two looks if an app is in front | The first look after the middle value of `open` |
+
+There is no wait to shorten for `open` yet, because an app counts as open as soon as the iPhone says so.

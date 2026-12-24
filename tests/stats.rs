@@ -47,7 +47,11 @@ async fn learns_from_what_worked_and_stores_nothing_private() {
     assert!(run(&folder, &["open", "diary"]).await.status.success());
     run(&folder, &LOOK).await;
     assert!(run(&folder, &TAP).await.status.success());
-    let known = until(&folder, |all| !all[0]["still"].is_null()).await;
+    let known = until(&folder, |all| {
+        let kinds = ["open", "change", "still"];
+        kinds.iter().all(|kind| !all[0][kind].is_null())
+    })
+    .await;
     let app = &known[0];
     assert_eq!(
         (&app["app"], &app["open"]["count"]),
@@ -88,6 +92,35 @@ async fn learns_from_what_worked_and_stores_nothing_private() {
         "{shown}"
     );
     assert_eq!(shown.lines().count(), 3);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_before_the_lift_and_a_failed_open_teach_nothing() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let _keeping = keep(&folder, &phone, LONG).await;
+    run(&folder, &LOOK).await;
+    phone.at().reacts = false;
+    let hold = ["tap", "0.5", "0.5", "--hold", "1", "--json"];
+    let pressed = async {
+        while !phone.is_held() {
+            sleep(Duration::from_millis(5)).await;
+        }
+        sleep(Duration::from_millis(300)).await;
+        phone.at().stops_moving();
+    };
+    let (held, ()) = tokio::join!(run(&folder, &hold), pressed);
+    let held: Value = serde_json::from_slice(&held.stdout).unwrap();
+    assert_eq!(held["state"], "seen", "{held}");
+
+    // The owner opens it by hand, right after the iPhone did not do it.
+    phone.at().front = Front::Home;
+    run(&folder, &LOOK).await;
+    phone.at().refuses = true;
+    assert!(!run(&folder, &["open", APP]).await.status.success());
+    phone.at().front = Front::App(APP.into());
+    run(&folder, &LOOK).await;
+    sleep(Duration::from_millis(300)).await;
+    assert_eq!(stats(&folder).await, serde_json::json!([]));
 }
 
 #[tokio::test(flavor = "multi_thread")]

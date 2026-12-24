@@ -176,7 +176,11 @@ impl<D: Device> Device for Measured<D> {
     async fn launch(&mut self, app: &Launch) -> Result<(), Fault> {
         let _running = self.calls.begin("launch");
         self.calls.observer().opens(&app.app);
-        self.inner.launch(app).await
+        let launched = self.inner.launch(app).await;
+        if launched.is_err() {
+            self.calls.observer().input();
+        }
+        launched
     }
 
     async fn arm(&mut self, input: Input) -> Result<(), Fault> {

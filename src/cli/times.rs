@@ -303,7 +303,7 @@ impl Observer {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Before anything that can change the screen.
+    /// At anything that can change the screen, and when an app was not opened.
     pub fn input(&self) {
         let mut passed = self.passed();
         passed.inputs += 1;
@@ -355,6 +355,13 @@ impl Observer {
         heard
     }
 
+    /// Whether the last change began before the finger was lifted, as it does when a
+    /// long press opens a menu. Then the lift says nothing about how long it took.
+    fn was_early(&self, lifted: Instant) -> bool {
+        let changes = self.passed().changes.clone();
+        changes.is_some_and(|scene| scene.borrow().changed.is_some_and(|at| at <= lifted))
+    }
+
     /// Waits until the screen is still, unless another input comes in between.
     async fn still(self, app: String, lifted: Instant) -> Option<Sample> {
         let (mut changes, inputs) = {
@@ -404,9 +411,13 @@ pub async fn follow(dir: PathBuf, address: Address, observer: Observer, mut even
                     continue;
                 };
                 let took = Duration::from_millis(ms);
-                if let Some(lifted) = Instant::now().checked_sub(took) {
-                    waiting.spawn(observer.clone().still(app.clone(), lifted));
+                let Some(lifted) = Instant::now().checked_sub(took) else {
+                    continue;
+                };
+                if observer.was_early(lifted) {
+                    continue;
                 }
+                waiting.spawn(observer.clone().still(app.clone(), lifted));
                 keep(Sample { app, what: What::Change, took });
             }
         }
