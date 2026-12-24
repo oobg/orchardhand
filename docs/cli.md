@@ -358,10 +358,10 @@ ohand do family "I am on my way"
 - **Text is never saved.** A step has a blank like `{text}`, and `ohand do` gets the text. The field has to have the
   keyboard, so tap it first. Names that sound like a password are refused. The result cannot say what the field holds.
 - **Buttons that send, pay or delete ask you each time**, in the terminal, right before the tap. So do names like `OK`,
-  `Yes` and `Confirm`, and names in another script than English and Korean. Names like `Next`, `Done`, `Change` and
-  `Follow` ask when a `see` right before them or the screen has a word or a price that is about money, sending, deleting,
-  or ending or changing an account. Words that many apps always show, like `Comments`, do not count there. All of these
-  words count in English and Korean.
+  `Yes` and `Confirm`, and names in another script than English and Korean.
+- **Names like `Next`, `Done`, `Change` and `Follow` ask when the screen or a `see` right before them says something risky:**
+  a word about money, sending, deleting, or ending or changing an account, a price, or letters of another language. Words
+  that many apps always show, like `Comments`, only count there in a question. These words count in English and Korean.
 - **`ohand` does not know every such name**, and none in other languages: `Enviar` looks harmless to it. So saving lists
   the buttons that are tapped without asking you. Give the numbers of those that should ask each time, or write `--ask`
   after `tap` in the file.
@@ -430,7 +430,8 @@ refuses it on cellular data.
 ### While `ohand serve` runs
 
 The server has the only connection to the iPhone, so your commands use it too. When it starts, it ends the background
-process. `ohand serve --fake` uses no iPhone and changes nothing here.
+process. A command that runs then has up to 15 seconds to end, and those that wait move to the server.
+`ohand serve --fake` uses no iPhone and changes nothing here.
 
 - **Commands and agents wait for each other in one queue.** At most 4 commands wait or run at once. The next one is
   refused with `busy`.
@@ -477,7 +478,7 @@ The commands follow the same file as `ohand serve`.
 - A locked iPhone gets no input.
 - `key lock` turns the screen off whatever is in front, also after `ohand take` or when the rules cannot be read.
 - If the iPhone does not say which app is in front, there is no picture and no input. `open` and `home` still work.
-- If the file is damaged, everything is refused.
+- If the file cannot be read or is damaged, everything else is refused. See [where it is stored](access.md#where-it-is-stored).
 
 **These rules do not stop a program that runs as your user.** An agent with a terminal can use every command without the
 login of `ohand serve`, change the rules file, or read the pairing file. Run agents that you do not trust as another

@@ -42,9 +42,15 @@ const SERVED: &str = "A running `ohand serve` uses the iPhone, so setup cannot c
 const PROXY_UNKNOWN: &str = "The file with the saved iPhone is damaged, so ohand cannot tell if you \
     had set up a proxy. Setup now connects without a proxy. If you need one, press Control-C, and \
     use `ohand use` with --proxy instead.";
+const NEED_A_PROXY: &str = "The file with the saved iPhone is damaged, so ohand cannot tell if you \
+    had set up a proxy. Check if you need one. If you do, stop here, and use `ohand use` with \
+    --proxy instead. If you do not, setup can go on without one.";
+const NOT_ANSWERED: &str = "Nobody answered, so ohand did not connect. Run `ohand setup` again in \
+    a terminal to go on.";
 const DEVELOPER_MODE_FIRST: &str = "This iPhone was not paired yet. First, on the iPhone, open \
     Settings, then Privacy & Security, then Developer Mode. Turn it on if it is off. The iPhone \
-    then restarts, asks once more, and needs to be unlocked.";
+    then restarts, asks once more, and needs to be unlocked. If Developer Mode is not there, \
+    connect the iPhone by cable and run `ohand pair --show-developer-mode` in another window.";
 const DEVELOPER_MODE: &str = "Developer Mode is off. On the iPhone, open Settings, then Privacy & \
     Security, then Developer Mode, and turn it on. The iPhone then restarts, asks once more, and \
     needs to be unlocked.";
@@ -97,8 +103,15 @@ fn todo<T>(what: &str) -> std::result::Result<T, Stop> {
 pub async fn run(dir: &Path, mut again: bool, world: &impl World) -> Result<Option<Address>> {
     let _only_one = saved::lock(dir, "setup")?;
     let is_damaged = saved::is_damaged(dir)?;
-    if is_damaged && (again || unsaved_pairing(dir).is_some()) {
+    if is_damaged && again {
         world.say(PROXY_UNKNOWN);
+    } else if is_damaged && unsaved_pairing(dir).is_some() {
+        // Nobody asked for a new start this time, so they may still count on the proxy.
+        world.say(NEED_A_PROXY);
+        if !world.wait().await {
+            world.say(NOT_ANSWERED);
+            return Ok(None);
+        }
     }
     loop {
         match go_on(dir, &mut again, is_damaged, world).await {
