@@ -247,6 +247,11 @@ pub(super) struct Worker<C: Connect> {
     /// The app last seen in front, and another one before it.
     last_seen: Option<String>,
     earlier: Option<String>,
+    /// Where a [`Gate`] agreed to go back to.
+    agreed: Option<String>,
+    /// What counted as in front when the app switcher was opened. No service says
+    /// when it closes, so this stays until something else is in front.
+    switcher: Option<Front>,
     /// Set in the background when nobody knows if a tap arrived.
     doubt: Arc<AtomicBool>,
     /// The question from right after the last tap, and when it was asked.
@@ -310,6 +315,8 @@ impl<C: Connect> Worker<C> {
             front: None,
             last_seen: None,
             earlier: None,
+            agreed: None,
+            switcher: None,
             doubt: Arc::default(),
             checking: None,
             last_down: watch::Sender::new(None),
@@ -570,6 +577,7 @@ impl<C: Connect> Worker<C> {
         self.deadline = Instant::now() + self.limits.action;
         self.named = None;
         self.keep_out.clear();
+        self.agreed = None;
         self.halt = Halt::default();
         self.track = None;
         self.tracks = Tracks::default();
@@ -639,7 +647,8 @@ impl<C: Connect> Worker<C> {
                 let result = self.drag(swipe).await;
                 self.finish(result, tx);
             }
-            Ask::Go(go, tx) => {
+            Ask::Go(go, keep_out, tx) => {
+                self.keep_out = keep_out;
                 let result = self.go(go).await;
                 self.finish(result, tx);
             }
@@ -769,6 +778,7 @@ impl<C: Connect> Worker<C> {
     // --- Reading ---
 
     async fn capture(&mut self, wait: Duration) -> Result<Shot, Reason> {
+        self.may_show()?;
         let asked = Instant::now();
         let image = ask!(self, wait, capture()).map_err(Reason::Phone)?;
         if !is_whole_png(&image) {
@@ -809,6 +819,7 @@ impl<C: Connect> Worker<C> {
     }
 
     async fn begin_reading(&mut self) -> Result<Pending, Reason> {
+        self.may_show()?;
         let front = self.front_or_unclear().await?;
         let device = self
             .device
@@ -1687,10 +1698,26 @@ impl<C: Connect> Worker<C> {
     }
 
     /// Opening the app needs no touch, so it cannot hit anything that covers it.
-    async fn back(&mut self) -> Result<Report, Reason> {
-        let app = match self.confirm().await? {
+    /// The app switcher shows other apps, also those to keep out of.
+    fn may_show(&self) -> Result<(), Reason> {
+        if self.switcher.is_some() && !self.keep_out.is_empty() {
+            Err(Reason::AppSwitcher)
+        } else {
+            Ok(())
+        }
+    }
+
+    async fn before_this(&mut self) -> Result<Option<String>, Reason> {
+        Ok(match self.confirm().await? {
             Front::App(_) => self.earlier.clone(),
             _ => self.last_seen.clone(),
+        })
+    }
+
+    async fn back(&mut self) -> Result<Report, Reason> {
+        let app = match self.agreed.take() {
+            Some(app) => Some(app),
+            None => self.before_this().await?,
         };
         let app = app.ok_or(Reason::NoEarlierApp)?;
         let app = Launch {
@@ -1759,6 +1786,9 @@ impl<C: Connect> Worker<C> {
             }
         };
         self.last_app = None;
+        if matches!(front, Front::Home | Front::Locked) {
+            self.switcher = None;
+        }
         let mut report = Report::new(Outcome::Sent, None);
         if matches!(front, Front::Hidden | Front::Unclear(_)) {
             report.reason = Some(Reason::AppNotChecked);
@@ -1777,6 +1807,7 @@ impl<C: Connect> Worker<C> {
 
     async fn recents(&mut self) -> Result<Report, Reason> {
         let watched = self.watch();
+        self.switcher = self.front.as_ref().map(|(front, _)| front.clone());
         self.push(Button::Home, DOUBLE_PRESS_HOLD).await?;
         self.hold(DOUBLE_PRESS_GAP).await?;
         self.push(Button::Home, DOUBLE_PRESS_HOLD).await?;
@@ -1820,6 +1851,10 @@ impl<C: Connect> Worker<C> {
             && self.last_seen.as_ref() != Some(app)
         {
             self.earlier = self.last_seen.replace(app.clone());
+        }
+        let is_known = !matches!(front, Front::Unclear(_) | Front::Hidden);
+        if is_known && self.switcher.as_ref().is_some_and(|under| *under != front) {
+            self.switcher = None;
         }
         self.front = Some((front, asked));
     }
@@ -2074,6 +2109,7 @@ impl<C: Connect> Worker<C> {
             let arrived = is_expected(&front, &expect);
             if arrived || Instant::now() >= until {
                 let mut report = if arrived {
+                    self.switcher = None;
                     Report::new(Outcome::Sent, None)
                 } else {
                     Report::new(Outcome::Unknown, Some(Reason::NotInFront(front.clone())))
