@@ -47,6 +47,7 @@ use crate::{
     media,
     native::{Native, REMOTE_PAIRING_PORT},
     phone::Point,
+    proxy::LocalProxy,
 };
 
 type Socket = Box<dyn ReadWrite>;
@@ -72,6 +73,7 @@ pub struct Tailscale {
     host: IpAddr,
     port: u16,
     pairing_file: PathBuf,
+    proxy: Option<LocalProxy>,
     system_screens: Vec<String>,
 }
 
@@ -82,12 +84,20 @@ impl Tailscale {
             host,
             port: REMOTE_PAIRING_PORT,
             pairing_file,
+            proxy: None,
             system_screens: SYSTEM_SCREENS.map(String::from).to_vec(),
         }
     }
 
     pub fn port(mut self, port: u16) -> Self {
         self.port = port;
+        self
+    }
+
+    /// For Tailscale in userspace mode, which adds no network interface and only
+    /// offers this proxy. Whether the proxy is Tailscale's cannot be checked.
+    pub fn proxy(mut self, proxy: LocalProxy) -> Self {
+        self.proxy = Some(proxy);
         self
     }
 
@@ -99,8 +109,11 @@ impl Tailscale {
     }
 
     async fn open(&self, say: Say<'_>) -> Result<IPhone, Fault> {
-        only_tailscale(self.host, route_to(self.host, self.port))?;
-        let connecting = Native::over_network(self.host, self.port, &self.pairing_file);
+        // The proxy itself refuses every address that is not Tailscale's.
+        if self.proxy.is_none() {
+            only_tailscale(self.host, route_to(self.host, self.port))?;
+        }
+        let connecting = Native::over_network(self.host, self.port, &self.pairing_file, self.proxy);
         let failed = |why: String| {
             Fault::Failed(format!(
                 "{why}. After a restart, unlock the iPhone once. On cellular data iOS refuses new connections, so it may need Wi-Fi"
