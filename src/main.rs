@@ -7,12 +7,14 @@ use orchardhand::{
     STACK_SIZE,
     cli::{
         self, keeper,
-        saved::{Address, write_private},
+        saved::{self, Address, write_private},
     },
+    control::iphone::Tailscale,
     fake::Fake,
     launch,
     native::{Native, NativeAt, REMOTE_PAIRING_PORT},
     phone::{Error, Phone, Reach, Result},
+    proxy::LocalProxy,
     runner::RunnerAt,
     serve::{self, state::Store},
 };
@@ -53,6 +55,17 @@ struct Target {
         global = true
     )]
     pairing_file: Option<PathBuf>,
+    /// Reach the iPhone's Tailscale address through this SOCKS5 proxy, e.g.
+    /// 127.0.0.1:1055. For Tailscale in userspace mode. It has to run on this
+    /// computer, and nothing connects without it when it fails
+    #[arg(
+        long,
+        env = "OHAND_PROXY",
+        value_name = "IP:PORT",
+        global = true,
+        conflicts_with = "runner"
+    )]
+    proxy: Option<LocalProxy>,
 }
 
 #[derive(Subcommand)]
@@ -172,8 +185,16 @@ impl Target {
             _ => self.host,
         };
         match (host, &self.pairing_file) {
-            (Some(host), Some(file)) => Address::new(host, self.host_port, file).map(Some),
+            (Some(host), Some(file)) => {
+                let address = Address::new(host, self.host_port, file)?;
+                Ok(Some(address.through(self.proxy)))
+            }
             (Some(_), None) => Err(no_pairing_file()),
+            // Without the proxy the iPhone would be reached directly.
+            (None, _) if self.proxy.is_some() => {
+                let saved = Address::load(&saved::folder()?)?;
+                Ok(saved.map(|address| address.through(self.proxy)))
+            }
             (None, _) => Ok(None),
         }
     }
@@ -209,30 +230,47 @@ async fn run(target: Target, command: Command) -> Result<()> {
             tls_key,
             insecure_http,
         } => {
-            if !fake && tls_cert.is_none() {
+            let options = || {
+                Ok(serve::Options {
+                    port,
+                    address,
+                    names: allow_host,
+                    tls: tls_cert.clone().zip(tls_key),
+                    store: Store::open_default()?,
+                })
+            };
+            if fake {
+                return serve::run(options()?, Fake::default).await;
+            }
+            let (Some(host), Some(pairing_file), None) =
+                (target.host, target.pairing_file, target.runner)
+            else {
+                return Err(Error::Invalid(
+                    "ohand serve reaches the iPhone over Tailscale only. Give --host and \
+                     --pairing-file, or --fake to try it"
+                        .into(),
+                ));
+            };
+            if tls_cert.is_none() {
                 if !insecure_http {
                     return Err(Error::Invalid(NEEDS_HTTPS.into()));
                 }
                 eprintln!("{INSECURE}");
             }
-            let options = serve::Options {
-                port,
-                address,
-                names: allow_host,
-                tls: tls_cert.zip(tls_key),
-                store: Store::open_default()?,
+            let (port, proxy) = (target.host_port, target.proxy);
+            let phone = move || {
+                println!(
+                    "Connecting to the iPhone now. If its developer image is missing, it is restored."
+                );
+                let phone = Tailscale::new(host, pairing_file).port(port);
+                match proxy {
+                    Some(proxy) => phone.proxy(proxy),
+                    None => phone,
+                }
             };
-            if fake {
-                return serve::run(options, Fake::default()).await;
-            }
+            let options = options()?;
             // The commands and the server would both send inputs to the iPhone.
-            let dir = options.store.dir().to_owned();
-            if let Some(url) = target.runner {
-                let _claim = keeper::take_over(&dir).await?;
-                return serve::run(options, RunnerAt(url)).await;
-            }
-            let phone = native_at(target)?;
-            let _claim = keeper::take_over(&dir).await?;
+            let _claim = keeper::take_over(options.store.dir()).await?;
             return serve::run(options, phone).await;
         }
         _ => {}
@@ -250,8 +288,12 @@ fn native_at(target: Target) -> Result<NativeAt> {
             host,
             port: target.host_port,
             pairing_file,
+            proxy: target.proxy,
         }),
         (Some(_), None) => Err(no_pairing_file()),
+        (None, _) if target.proxy.is_some() => {
+            Err(Error::Invalid("--proxy also needs --host".into()))
+        }
         (None, _) => Ok(NativeAt::Cable),
     }
 }
