@@ -1900,9 +1900,19 @@ async fn an_agent_taps_something_by_its_name_without_a_picture() {
         result(server.call("iphone_tap", json!({ "name": "Nowhere", "screen": screen }))).await;
     assert!(none.to_string().contains("nothing on the screen"), "{none}");
     assert_eq!(server.phone.actions(), actions);
-    let mut told = std::fs::read_to_string(server.store.dir().join("actions.jsonl")).unwrap();
+    // Times and random numbers can have any digits in them.
+    let without_numbers = |mut entry: Value| {
+        let fields = entry.as_object_mut().unwrap();
+        fields.retain(|name, _| !["time", "at", "connection"].contains(&name.as_str()));
+        entry.to_string()
+    };
+    let log = std::fs::read_to_string(server.store.dir().join("actions.jsonl")).unwrap();
+    let log = log.lines().map(|line| serde_json::from_str(line).unwrap());
+    let mut told: String = log.map(without_numbers).collect();
+
     let status = server.call_as(Some(&other.access), "iphone_status", json!({}));
-    told.push_str(&result(status).await.to_string());
+    // After it comes only how long that took.
+    told.push_str(&result(status).await["content"][0].to_string());
     // The owner's page neither.
     let desk = desk_for(&keypad(), Switch::default());
     for name in ["7", "Nowhere"] {
@@ -1919,7 +1929,7 @@ async fn an_agent_taps_something_by_its_name_without_a_picture() {
         desk.submit(caller(), named).await;
     }
     for event in desk.live().events() {
-        told.push_str(&serde_json::to_string(&event).unwrap());
+        told.push_str(&without_numbers(json!(event)));
     }
     assert!(
         told.contains("iphone_tap") && told.contains("input.tap"),
@@ -3068,7 +3078,7 @@ async fn the_page_says_when_something_may_still_be_held_down() {
         (&now["held"], &now["released"]),
         (&json!(true), &Value::Null)
     );
-    handover::checked(&window.store).unwrap();
+    handover::checked(window.store.dir()).unwrap();
     window.until(|now| now["held"] == false).await;
 }
 

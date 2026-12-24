@@ -66,7 +66,7 @@ pub const MORE: &[More] = &[
         time: "a few seconds when nothing is missing, or as long as the owner needs",
         notes: &[
             "For the owner. Looks for Tailscale, the iPhone, the pairing and Developer Mode, and looks at the screen once. It says one thing to do at a time.",
-            "In a terminal it waits for Return and goes on. Otherwise it ends with exit code 1 when the owner has to do something, and goes on when it is run again. Only for the code it waits up to 5 minutes in both cases.",
+            "In a terminal it notices what you did and goes on. Otherwise it ends with exit code 1 when the owner has to do something, and goes on when it is run again. Only for the pairing it waits up to 5 minutes then.",
             "Never writes over a pairing file. It changes no settings and starts nothing with the computer.",
         ],
         examples: &["ohand setup"],
@@ -196,8 +196,8 @@ pub const MORE: &[More] = &[
             "next",
         ],
         notes: &[
-            "Finds buttons without a name, small touch areas and names that are used twice, on this one screen. Open the screen first.",
-            "It shows no names, because they can be private. @195,120 is the same place as in `ohand screen`.",
+            "Finds buttons without a name, small touch areas, names that are used twice and jumps in the reading order, on this one screen. Open the screen first.",
+            "It shows no names, because they can be private. To see one, look in `ohand screen` for the same place: 195 across and 120 down is @195,120 there.",
             "In JSON, each of the `findings` has a `level` (problem, confirm or advice), a `rule` and its `elements`. `reason` is only there when nothing could be checked.",
             "Nothing found does not mean that the app is easy to use. The answer always lists what was not checked.",
             "Tried with a pretend iPhone only.",

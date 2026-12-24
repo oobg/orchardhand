@@ -176,6 +176,27 @@ async fn a_button_with_another_name_is_never_pressed() {
     tokio::join!(a, b, c, d);
 }
 
+/// A reading of one section would miss these.
+#[tokio::test(flavor = "multi_thread")]
+async fn it_looks_at_the_whole_screen_and_not_at_one_section() {
+    const HEADING: u64 = 1 << 16;
+    let near = [("Chats", HEADING), ("Next", BUTTON), ("More", HEADING)];
+    let steps = "see --type heading --name Chats\ntap --type button --name Next";
+    let with = async |other: (&str, u64)| {
+        let on = Setup::new(&[page(&[&near[..], &[other]].concat())]).await;
+        let answer = on.run(steps, &[], None).await;
+        (answer.outcome, code(&answer).to_owned(), on.phone.taps())
+    };
+    let (fine, twice, risky) = tokio::join!(
+        with(("Three new ones", TEXT)),
+        with(("Next", BUTTON)),
+        with(("All messages will be deleted", TEXT))
+    );
+    assert_eq!(fine, (Ending::Sent, String::new(), 1));
+    assert_eq!(twice, (Ending::NotSent, "screen_differs".into(), 0));
+    assert_eq!(risky, (Ending::NotSent, "needs_person".into(), 0));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn it_stops_at_the_step_where_the_screen_is_another_one() {
     let first = || page(&[("New", BUTTON)]);

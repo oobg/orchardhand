@@ -6,7 +6,8 @@ Install or remove ohand on Windows, for the current user only.
 Needs no administrator rights and does not change PATH. Running it again
 updates ohand and keeps the autostart as it was. orchardhand.install.json, in
 %LOCALAPPDATA%\Programs, records what was installed, and nothing else is replaced
-or removed.
+or removed. After the first installation in a terminal, "ohand setup" begins by
+itself.
 
 .EXAMPLE
 scripts\install.ps1
@@ -37,6 +38,8 @@ param(
     [Parameter(ParameterSetName = 'Install')] [string[]] $ServeArgs = @(),
     # Stop running it at sign-in.
     [Parameter(ParameterSetName = 'Install')] [switch] $NoAutostart,
+    # Never begin "ohand setup" afterwards.
+    [Parameter(ParameterSetName = 'Install')] [switch] $NoSetup,
     [Parameter(ParameterSetName = 'Uninstall', Mandatory)] [switch] $Uninstall,
     # Default: where it is installed, or %LOCALAPPDATA%\Programs\orchardhand.
     [string] $InstallDir
@@ -65,6 +68,8 @@ $Old = "$Bin.old"
 if ($Installed -and $Installed.Program -ne $Bin -and (Test-Path -LiteralPath $Installed.Program)) {
     throw "ohand is installed as $($Installed.Program). Leave -InstallDir out to use that one."
 }
+
+$isFirst = -not $Installed
 
 function Test-Ohand([string] $File) {
     try { return "$(& $File --version)" -like 'ohand *' } catch { return $false }
@@ -259,4 +264,14 @@ if (Get-Autostart) {
 }
 if (($env:Path -split ';') -notcontains $InstallDir) {
     Write-Output "To run it by name, add $InstallDir to your PATH."
+}
+
+# An update leaves everything as it is, and whoever wants the autostart has an iPhone.
+if ($NoSetup -or -not $isFirst -or (Get-Autostart)) { return }
+if ([Environment]::UserInteractive -and -not [Console]::IsInputRedirected -and -not [Console]::IsOutputRedirected) {
+    & $Bin setup
+    # The installation is done, however this ended.
+    $global:LASTEXITCODE = 0
+} else {
+    Write-Output "To connect your iPhone, run: & '$Bin' setup"
 }

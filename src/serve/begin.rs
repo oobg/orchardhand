@@ -105,7 +105,7 @@ async fn here(
         match invite(&store, NAME, Rights::ALL) {
             // Not a task of tokio, which would wait for its end after Ctrl-C.
             Ok(message) => drop(std::thread::spawn(|| tell(message))),
-            Err(e) => eprintln!("warning: {e}. The server runs. Try `ohand invite`"),
+            Err(e) => complain!("warning: {e}. The server runs. Try `ohand invite`"),
         }
         std::future::pending::<()>().await;
     };
@@ -124,9 +124,7 @@ pub async fn with_iphone(options: Options, iphone: Address) -> Result<()> {
     // The commands and the server would both send inputs to the iPhone.
     let _claim = keeper::take_over(options.store.dir()).await?;
     let phone = move || {
-        println!(
-            "Connecting to the iPhone now. If its developer image is missing, it is restored."
-        );
+        say!("Connecting to the iPhone now. If its developer image is missing, it is restored.");
         let phone = Tailscale::new(iphone.host, iphone.pairing_file).port(iphone.port);
         match iphone.proxy {
             Some(proxy) => phone.proxy(proxy),
@@ -176,7 +174,10 @@ async fn with_bash(program: &Path, at_login: bool) -> io::Result<bool> {
 
 fn bash(program: &Path, at_login: bool) -> Command {
     let mut command = Command::new("bash");
-    command.args(["-s", "--", "--from"]).arg(program);
+    // Setup itself may be what runs this.
+    command
+        .args(["-s", "--", "--no-setup", "--from"])
+        .arg(program);
     command.args(at_login.then_some("--autostart"));
     command
 }
@@ -203,7 +204,7 @@ async fn with_powershell(program: &Path, at_login: bool) -> io::Result<bool> {
     let ended = Command::new("powershell.exe")
         .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
         .arg(&file)
-        .arg("-From")
+        .args(["-NoSetup", "-From"])
         .arg(program)
         .args(at_login.then_some("-Autostart"))
         .stdin(Stdio::null())
