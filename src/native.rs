@@ -35,6 +35,9 @@ const LABEL: &str = "orchardhand";
 /// Where iOS usually listens for computers that are already paired.
 pub const REMOTE_PAIRING_PORT: u16 = 49152;
 const TUNNEL_SERVICE: &str = "com.apple.internal.dt.coredevice.untrusted.tunnelservice";
+/// For the whole way to the iPhone. A proxy can accept a connection and then
+/// stay silent.
+const CONNECT: Duration = Duration::from_secs(30);
 /// USB keyboard usages.
 const LEFT_COMMAND: u64 = 0xE3;
 const V: u64 = 0x19;
@@ -125,6 +128,27 @@ impl Native {
     /// Connect without a cable, using a pairing file made by [`Native::pair`].
     /// With a proxy, every connection goes through it.
     pub async fn over_network(
+        host: IpAddr,
+        port: u16,
+        pairing_file: &Path,
+        proxy: Option<LocalProxy>,
+    ) -> Result<Self> {
+        Self::over_network_within(CONNECT, host, port, pairing_file, proxy).await
+    }
+
+    async fn over_network_within(
+        limit: Duration,
+        host: IpAddr,
+        port: u16,
+        pairing_file: &Path,
+        proxy: Option<LocalProxy>,
+    ) -> Result<Self> {
+        timeout(limit, Self::open(host, port, pairing_file, proxy))
+            .await
+            .map_err(|_| Error::Connect("it did not answer in time".into()))?
+    }
+
+    async fn open(
         host: IpAddr,
         port: u16,
         pairing_file: &Path,
@@ -376,6 +400,30 @@ fn to_hid(fraction: f64) -> u16 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn gives_up_on_a_proxy_that_accepts_and_stays_silent() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let name = format!("ohand-native-{}.plist", uuid::Uuid::new_v4());
+        let file = std::env::temp_dir().join(name);
+        std::fs::write(&file, RpPairingFile::generate("test").to_bytes()).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy = LocalProxy::http(listener.local_addr().unwrap()).unwrap();
+        let silent = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            stream.write_all(b"HTTP/1.1 200 OK\r\n\r\n").await.unwrap();
+            // Until the other side gives up.
+            let _ = stream.read_to_end(&mut Vec::new()).await;
+        });
+        let host = "100.64.0.1".parse().unwrap();
+        let limit = Duration::from_secs(1);
+        let result = Native::over_network_within(limit, host, 49152, &file, Some(proxy)).await;
+        std::fs::remove_file(&file).unwrap();
+        let error = result.err().unwrap().to_string();
+        assert!(error.contains("did not answer in time"), "{error}");
+        silent.await.unwrap();
+    }
 
     #[test]
     fn corners_map_to_the_full_range() {

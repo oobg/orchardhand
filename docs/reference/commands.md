@@ -11,7 +11,7 @@ They work before or after the command. Without any, `ohand` uses the iPhone on t
 | `--host <IP>` | `OHAND_HOST` | Reach the iPhone at this address instead of over the cable. Needs `--pairing-file` |
 | `--pairing-file <FILE>` | `OHAND_PAIRING_FILE` | File made by `ohand pair` |
 | `--host-port <PORT>` | | Port on which the iPhone accepts paired computers. Default `49152` |
-| `--proxy <IP:PORT>` | `OHAND_PROXY` | Reach the iPhone through this [SOCKS5 proxy](../guides/proxy.md) on this computer. Needs `--host` |
+| `--proxy <[http://]IP:PORT>` | `OHAND_PROXY` | Reach the iPhone through this [SOCKS5 or HTTP proxy](../guides/proxy.md) on this computer. Needs `--host` |
 | `--runner <URL>` | `OHAND_RUNNER` | Use a [runner](../guides/runner.md), like `http://<iPhone>:8100`. Not together with `--host` |
 
 `pair` and `start` always use the cable.

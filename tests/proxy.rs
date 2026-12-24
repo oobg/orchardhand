@@ -3,7 +3,7 @@
 
 use std::{
     io::{Read, Write},
-    net::{SocketAddr, TcpListener},
+    net::TcpListener,
     path::PathBuf,
     process::Command,
     thread,
@@ -29,10 +29,10 @@ impl Drop for PairingFile {
 }
 
 /// Returns what `ohand status` says when it fails.
-fn status(host: &str, proxy: SocketAddr) -> String {
+fn status(host: &str, proxy: &str) -> String {
     let pairing = PairingFile::new();
     let output = Command::new(env!("CARGO_BIN_EXE_ohand"))
-        .args(["--host", host, "--proxy", &proxy.to_string()])
+        .args(["--host", host, "--proxy", proxy])
         .arg("--pairing-file")
         .arg(&pairing.0)
         .arg("status")
@@ -59,7 +59,7 @@ fn reaches_the_iphone_through_the_proxy() {
         stream.read_exact(&mut hello).unwrap();
         (request, hello)
     });
-    let error = status("100.64.0.1", address);
+    let error = status("100.64.0.1", &address.to_string());
     assert!(error.contains("cannot reach the iPhone"), "{error}");
     assert!(!error.contains("usbmuxd"), "{error}");
     let (request, hello) = proxy.join().unwrap();
@@ -68,18 +68,42 @@ fn reaches_the_iphone_through_the_proxy() {
 }
 
 #[test]
+fn reaches_the_iphone_through_an_http_proxy() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let proxy = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut request = Vec::new();
+        while !request.ends_with(b"\r\n\r\n") {
+            let mut byte = [0];
+            stream.read_exact(&mut byte).unwrap();
+            request.extend(byte);
+        }
+        stream.write_all(b"HTTP/1.1 200 OK\r\n\r\n").unwrap();
+        let mut hello = [0; 9];
+        stream.read_exact(&mut hello).unwrap();
+        (String::from_utf8(request).unwrap(), hello)
+    });
+    let error = status("100.64.0.1", &format!("http://{address}"));
+    assert!(error.contains("cannot reach the iPhone"), "{error}");
+    let (request, hello) = proxy.join().unwrap();
+    assert!(request.starts_with("CONNECT 100.64.0.1:49152 HTTP/1.1\r\n"));
+    assert_eq!(&hello, b"RPPairing");
+}
+
+#[test]
 fn says_that_the_proxy_failed() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     drop(listener);
-    let error = status("100.64.0.1", address);
+    let error = status("100.64.0.1", &address.to_string());
     assert!(error.contains("the proxy at 127.0.0.1"), "{error}");
 }
 
 #[test]
 fn refuses_other_networks() {
-    let error = status("192.0.2.1", "127.0.0.1:1".parse().unwrap());
+    let error = status("192.0.2.1", "127.0.0.1:1");
     assert!(error.contains("Tailscale IPv4 address"), "{error}");
-    let error = status("100.64.0.1", "192.0.2.1:1055".parse().unwrap());
+    let error = status("100.64.0.1", "192.0.2.1:1055");
     assert!(error.contains("on this computer"), "{error}");
 }
