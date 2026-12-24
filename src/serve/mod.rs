@@ -180,13 +180,16 @@ pub async fn run<C: Connect>(
         batch: LONGEST_BATCH,
         ..Limits::default()
     };
-    let folder = options.commands.is_some().then(|| store.dir().to_owned());
+    let home = options
+        .commands
+        .clone()
+        .map(|address| (store.dir().to_owned(), address));
     // What a pretend iPhone did says nothing about the real one.
-    let runs = match &folder {
-        Some(folder) => folder.clone(),
+    let runs = match &home {
+        Some((folder, _)) => folder.clone(),
         None => store.dir().join("pretend"),
     };
-    let desk = Desk::open(phone, Arc::new(store.clone()), limits, folder)
+    let desk = Desk::open(phone, Arc::new(store.clone()), limits, home)
         .map_err(|e| failed("cannot start the iPhone thread", e))?;
 
     // Their pages ended with the last server.
@@ -197,7 +200,7 @@ pub async fn run<C: Connect>(
         say!("Certificate (SHA-256): {}", public.fingerprint);
     }
     say!(
-        "To let an agent in, run `ohand invite` and give it the text. An agent that has the \
+        "To let an agent in, run `ohand invite` in another terminal. An agent that has the \
          address and shows a number instead: run `ohand approve <number>`."
     );
     match &shortcut {

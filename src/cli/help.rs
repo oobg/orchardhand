@@ -181,8 +181,13 @@ pub const MORE: &[More] = &[
         notes: &[
             "For a second terminal. Skip objects whose type you do not know.",
             "While `ohand serve` runs, it only shows who has control.",
+            "--speak uses the voice of this computer: say on macOS, spd-say or espeak on Linux, and the one of Windows. Commands do not wait for it.",
         ],
-        examples: &["ohand events", "ohand events --json"],
+        examples: &[
+            "ohand events",
+            "ohand events --json",
+            "ohand events --speak",
+        ],
         ..NONE
     },
     More {
@@ -512,6 +517,35 @@ pub const MORE: &[More] = &[
         ],
         notes: &["The preset has to be measured on this iPhone first. See `ohand help preset`."],
         examples: &["ohand do calc \"12+3\" --image now.png"],
+        ..NONE
+    },
+    More {
+        command: "stats",
+        group: "Your own names",
+        notes: &[
+            "Bundle IDs and times of the saved iPhone, only from what worked: until an app is in front, until the screen changes after a tap, and until it is still again.",
+            "No text, no names on the screen, no places, no pictures and no protected apps. The oldest of more than 100 apps goes.",
+            "Nothing waits shorter because of them yet. While `ohand serve` runs, it measures what agents do too.",
+            "--json prints a list with app, open, change and still. The last three are null, or have count, median_ms and slow_ms. The app that was used last comes last.",
+        ],
+        examples: &["ohand stats", "ohand stats --json"],
+        ..NONE
+    },
+    More {
+        command: "stats off",
+        examples: &["ohand stats off"],
+        ..NONE
+    },
+    More {
+        command: "stats on",
+        examples: &["ohand stats on"],
+        ..NONE
+    },
+    More {
+        command: "forget",
+        group: "Your own names",
+        notes: &["Saving another iPhone with `ohand use` or `ohand setup` deletes them too."],
+        examples: &["ohand forget"],
         ..NONE
     },
     More {
