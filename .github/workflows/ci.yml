@@ -30,6 +30,66 @@ jobs:
       - run: cargo build --locked --release
       - run: ./target/release/ohand --help
         shell: bash
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ohand-${{ runner.os }}-${{ runner.arch }}
+          path: |
+            target/release/ohand
+            target/release/ohand.exe
+
+      # These machines are thrown away, so real autostarts are fine here.
+      - name: Install, update and remove (macOS)
+        if: runner.os == 'macOS'
+        run: tests/install.sh target/release/ohand --autostart
+      - name: Serve on a stand-in tailnet (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          shellcheck scripts/install.sh tests/*.sh
+          tests/tailnet-linux.sh target/release/ohand
+      - name: Install, autostart, update and remove (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo loginctl enable-linger "$USER"
+          XDG_RUNTIME_DIR=/run/user/$(id -u)
+          export XDG_RUNTIME_DIR
+          for _ in $(seq 20); do [ -S "$XDG_RUNTIME_DIR/bus" ] && break; sleep 0.5; done
+          sudo ip link add tailscale0 type dummy
+          sudo ip addr add 100.101.102.103/32 dev tailscale0
+          sudo ip link set tailscale0 up
+          OHAND_EXPECT_URL=http://100.101.102.103:17718/mcp tests/install.sh target/release/ohand --autostart
+      - name: Serve on a stand-in tailnet (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: tests/tailnet-windows.ps1 target/release/ohand.exe
+      - name: Install, update and remove (Windows PowerShell)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: tests/install.ps1 target/release/ohand.exe
+      - name: Install, update and remove (PowerShell)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: tests/install.ps1 target/release/ohand.exe
+      - name: Install, update and remove without administrator rights (Windows)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $shared = 'C:\ohand-test'
+          New-Item -ItemType Directory $shared, $shared\scripts, $shared\tests | Out-Null
+          Copy-Item target\release\ohand.exe $shared
+          Copy-Item scripts\install.ps1 $shared\scripts
+          Copy-Item tests\install.ps1 $shared\tests
+          $password = ConvertTo-SecureString "Aa1!$([Guid]::NewGuid())" -AsPlainText -Force
+          New-LocalUser visitor -Password $password | Out-Null
+          Add-LocalGroupMember -SID S-1-5-32-545 -Member visitor
+          icacls $shared /grant 'visitor:(OI)(CI)M' /T | Out-Null
+          $me = New-Object Management.Automation.PSCredential "$env:COMPUTERNAME\visitor", $password
+          $command = "whoami /groups | findstr S-1-5-32-544; if (`$LASTEXITCODE -eq 0) { exit 9 }; & $shared\tests\install.ps1 $shared\ohand.exe; & $shared\ohand.exe connections; if (`$LASTEXITCODE -ne 0) { exit 8 }; exit 0"
+          $run = Start-Process powershell -Credential $me -LoadUserProfile -WorkingDirectory $shared -PassThru -Wait `
+            -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', "`"$command`"" `
+            -RedirectStandardOutput out.txt -RedirectStandardError err.txt
+          Get-Content out.txt, err.txt
+          if ($run.ExitCode -ne 0 -or -not (Select-String -Quiet '^ok:' out.txt)) { throw "failed: $($run.ExitCode)" }
 
   # Shows that users do not need a Mac to build the runner. The result is
   # unsigned and does not install until its owner signs it.
