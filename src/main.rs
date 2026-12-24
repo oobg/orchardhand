@@ -419,21 +419,21 @@ async fn run(target: Target, command: Command) -> Result<()> {
                 }
                 None => serve::Security::Own,
             };
-            let options = |screen| {
+            let options = |screen, commands| {
                 let store = Store::open_default()?;
                 Ok(serve::Options {
                     port,
                     address,
                     names: allow_host,
                     security,
-                    switcher: (!fake).then(|| store.dir().to_owned()),
+                    commands,
                     store,
                     screen,
                 })
             };
             if fake {
                 let fake = Fake::default();
-                return serve::run(options(Some(Arc::new(fake.clone())))?, || fake).await;
+                return serve::run(options(Some(Arc::new(fake.clone())), None)?, || fake).await;
             }
             let proxy = target.host.map(|host| target.proxy_to(host)).transpose()?;
             let (Some(host), Some(pairing_file), None) =
@@ -446,6 +446,12 @@ async fn run(target: Target, command: Command) -> Result<()> {
                 ));
             };
             let (port, proxy) = (target.host_port, proxy.flatten());
+            let address = Address {
+                host,
+                port,
+                pairing_file: pairing_file.clone(),
+                proxy,
+            };
             let phone = move || {
                 println!(
                     "Connecting to the iPhone now. If its developer image is missing, it is restored."
@@ -456,7 +462,7 @@ async fn run(target: Target, command: Command) -> Result<()> {
                     None => phone,
                 }
             };
-            let options = options(None)?;
+            let options = options(None, Some(address))?;
             // The commands and the server would both send inputs to the iPhone.
             let _claim = keeper::take_over(options.store.dir()).await?;
             return serve::run(options, phone).await;
@@ -553,8 +559,8 @@ async fn status_of(address: Address, dir: &Path, tell: Tell<'_>) -> Result<Statu
     let (found, way) = status::with_side(keeper::check(dir, &address), way).await;
     if let Some(found) = found? {
         tell(
-            "The background process has a connection already. To see the steps of a new one, run \
-             `ohand stop` first.",
+            "ohand has a connection already. To see the steps of a new one, run `ohand stop` \
+             first, or stop `ohand serve`.",
         );
         return Ok(Status::of(found, way.unwrap_or_default()));
     }
