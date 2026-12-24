@@ -4,17 +4,18 @@
 //! OHAND_HOST=<Tailscale address> OHAND_PAIRING_FILE=<file> cargo run --example control
 //! ```
 //!
-//! `probe`, `tree` and `capture` only read. Everything else touches the iPhone.
+//! `probe`, `tree`, `tappable` and `capture` only read. Everything else touches the iPhone.
 
 use std::{io::BufRead, net::IpAddr, time::Duration};
 
 use orchardhand::{
     control::{
         Batch, Button, Connect, Control, Direction, Expect, Field, Go, Key, KeyPress, Launch,
-        Limits, Method, Press, Scroll, Shot, ShotId, Step, Swipe, Tap, TapRead, Target, Type, Wait,
+        Limits, Method, Press, Reason, Scroll, Shot, ShotId, Step, Swipe, Tap, TapRead, Target,
+        Type, Wait,
         iphone::Tailscale,
         keys::Layout,
-        tree::{Read, Tree},
+        tree::{Element, Kind, Read, Tree},
     },
     phone::Point,
 };
@@ -29,6 +30,8 @@ connect                      open the connection that the rest uses
 link | front | apps          show the connection, the app in front, the apps
 tree [quick|json]            print the elements on screen; `quick` does not wait for
                              identifiers
+tappable                     read the screen twice and count what `pick` would refuse,
+                             without tapping and without printing any text of it
 pick APP|home NAME           read the screen and tap the one element with this name
 capture FILE                 save the screen as a PNG; look at it before the next input,
                              which counts as saying that nothing covers the app
@@ -174,6 +177,18 @@ async fn run(control: &Control, words: &[&str], line: &str, last: &mut Seen) {
                 Ok(tree) if how == ["json"] => println!("{}", tree.json()),
                 Ok(tree) => println!("{}read in {} ms", tree.short(), tree.took_ms),
                 Err(why) => println!("{why}"),
+            };
+        }
+        ["tappable"] => {
+            let read = Read {
+                quick: true,
+                ..Read::default()
+            };
+            let first = control.read_tree(read.clone()).await;
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            return match (first, control.read_tree(read).await) {
+                (Ok(first), Ok(second)) => print!("{}", tappable(&first, &second)),
+                (first, second) => println!("{:?} {:?}", first.err(), second.err()),
             };
         }
         ["pick", app, name] => {
@@ -383,4 +398,45 @@ async fn run(control: &Control, words: &[&str], line: &str, last: &mut Seen) {
     if let Some(reason) = report.reason {
         println!("{reason}");
     }
+}
+
+/// Only kinds, places and counts, because the screen may show what others wrote.
+fn tappable(first: &Tree, second: &Tree) -> String {
+    let is_control = |e: &&Element| !matches!(e.kind, Kind::Text | Kind::Heading | Kind::Unknown);
+    let controls: Vec<_> = first.elements.iter().filter(is_control).collect();
+    let mut refused = String::new();
+    let mut count = 0;
+    for element in &controls {
+        let Err(reason) = first.point_of(element) else {
+            continue;
+        };
+        count += 1;
+        refused += &format!("{} {}: {reason}\n", element.id, place(element));
+        let Some(tap) = element.tap.filter(|_| reason == Reason::Covered) else {
+            continue;
+        };
+        for other in first.elements.iter().filter(|e| e.id != element.id) {
+            let is_there = other.frame.is_some_and(|f| {
+                (f.x..=f.x + f.width).contains(&tap.x) && (f.y..=f.y + f.height).contains(&tap.y)
+            });
+            if is_there {
+                refused += &format!("    {} {}\n", other.id, place(other));
+            }
+        }
+    }
+    format!(
+        "{} elements, complete: {}\n{} buttons and the like, {count} refused\n{refused}\
+         read again after a second, it says the same: {}\n",
+        first.elements.len(),
+        first.complete,
+        controls.len(),
+        first.says_the_same(second),
+    )
+}
+
+fn place(element: &Element) -> String {
+    let frame = element.frame.map_or("nowhere".into(), |f| {
+        format!("{:.0},{:.0} {:.0}x{:.0}", f.x, f.y, f.width, f.height)
+    });
+    format!("{:?} at {frame}", element.kind)
 }

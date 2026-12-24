@@ -367,6 +367,12 @@ impl Tree {
         !name.chars().all(|c| c.is_whitespace() || is_hidden(c))
     }
 
+    /// Whether [`Control::tap_read`](super::Control::tap_read) takes this for the same
+    /// screen, wherever its elements are.
+    pub fn says_the_same(&self, other: &Self) -> bool {
+        self.says() == other.says()
+    }
+
     /// What the screen says. Two readings that say the same are equal, also when a clock,
     /// a timer or a percentage went on.
     pub(super) fn says(&self) -> Says {
@@ -386,7 +392,7 @@ impl Tree {
 
     /// Where to tap this element. The list does not say what is on top, so nothing
     /// else may be there, not even something that may be under it.
-    pub(super) fn point_of(&self, element: &Element) -> Result<Point, Reason> {
+    pub fn point_of(&self, element: &Element) -> Result<Point, Reason> {
         if element.enabled == Some(false) {
             return Err(Reason::Disabled);
         }
