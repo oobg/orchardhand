@@ -4,7 +4,7 @@ mod common;
 
 use std::time::Duration;
 
-use common::{APP, BANK, Fake, Folder, PNG};
+use common::{APP, BANK, Fake, Folder, PNG, ohand, text};
 use orchardhand::{
     cli::{
         answer::{
@@ -588,4 +588,41 @@ fn a_paused_runner_gets_nothing() {
     let out = run(&folder, &["--runner", url, "tap", "0.5", "0.5"]);
     let error = String::from_utf8(out.stderr).unwrap();
     assert!(error.contains("paused"), "{error}");
+}
+
+#[test]
+fn the_help_is_the_same_everywhere_and_needs_no_iphone() {
+    let folder = Folder::new();
+    let run = |args: &[&str]| ohand(&folder).args(args).output().unwrap();
+    let page = run(&[]);
+    assert!(page.status.success());
+    for same in [&["help"][..], &["--help"]] {
+        assert_eq!(text(&run(same).stdout).trim(), text(&page.stdout).trim());
+    }
+    assert_eq!(
+        text(&run(&["help", "alias", "add"]).stdout).trim(),
+        text(&run(&["alias", "add", "--help"]).stdout).trim()
+    );
+    let guide = run(&["help", "agent"]);
+    assert!(guide.status.success());
+    // Whatever a command can answer is in the guide.
+    for code in orchardhand::cli::reason::Code::ALL {
+        assert!(
+            text(&guide.stdout).contains(&format!("\n{}\n", code.as_str())),
+            "{code:?}"
+        );
+    }
+    let all: serde_json::Value = serde_json::from_slice(&run(&["help", "--json"]).stdout).unwrap();
+    let tap = all["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "tap")
+        .unwrap();
+    assert_eq!(tap["arguments"][0]["type"], "number");
+    assert_eq!(all["this_computer"]["iphone_saved"], false);
+
+    let wrong = run(&["tpa", "0.5", "0.5"]);
+    assert_eq!(wrong.status.code(), Some(2));
+    assert!(text(&wrong.stderr).contains("Did you mean `ohand tap`?"));
 }

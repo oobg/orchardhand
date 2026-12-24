@@ -3,7 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::calls::Call;
+use super::{calls::Call, reason::Code};
 use crate::control::{self, Front, Outcome, Reason};
 
 /// `capture` names the picture the caller has just looked at. Without it, the
@@ -254,9 +254,9 @@ pub struct Why {
 }
 
 impl Why {
-    pub fn new(code: &str, message: impl Into<String>) -> Self {
+    pub fn new(code: Code, message: impl Into<String>) -> Self {
         Self {
-            code: code.into(),
+            code: code.as_str().into(),
             message: message.into(),
         }
     }
@@ -266,61 +266,59 @@ impl Why {
 /// that the owner protects.
 impl From<&Reason> for Why {
     fn from(reason: &Reason) -> Self {
-        const LOOK: &str =
-            "take a new picture with `ohand screen --image`, look at it, and try again";
         let code = match reason {
-            Reason::NotConnected(_) => "not_connected",
-            Reason::Busy | Reason::Waited => "busy",
+            Reason::NotConnected(_) => Code::NotConnected,
+            Reason::Busy | Reason::Waited => Code::Busy,
             Reason::LookFirst => {
                 return Self::new(
-                    "look_first",
-                    format!("an earlier input may or may not have arrived; {LOOK}"),
+                    Code::LookFirst,
+                    "an earlier input may or may not have arrived",
                 );
             }
             Reason::MayBeCovered => {
                 return Self::new(
-                    "old_capture",
-                    format!("the last picture is too old or was already used; {LOOK}"),
+                    Code::OldCapture,
+                    "the last picture is too old or was already used",
                 );
             }
             Reason::WrongApp {
                 actual: Front::Locked,
                 ..
-            } => "locked",
+            } => Code::Locked,
             Reason::WrongApp { .. } => {
                 return Self::new(
-                    "wrong_app",
-                    format!("the app in front is not the one in that picture; {LOOK}"),
+                    Code::WrongApp,
+                    "the app in front is not the one in that picture",
                 );
             }
-            Reason::AppHidden => "app_hidden",
-            Reason::AppNotChecked => "app_not_checked",
-            Reason::KeyboardUnknown | Reason::NoScreen(_) => "screen_unreadable",
-            Reason::CannotType(_) => "cannot_type",
-            Reason::Invalid(_) => "invalid",
+            Reason::AppHidden => Code::AppHidden,
+            Reason::AppNotChecked => Code::AppNotChecked,
+            Reason::KeyboardUnknown | Reason::NoScreen(_) => Code::ScreenUnreadable,
+            Reason::CannotType(_) => Code::CannotType,
+            Reason::Invalid(_) => Code::Invalid,
             Reason::AppChoice(_) => {
                 return Self::new(
-                    "app_not_found",
+                    Code::AppNotFound,
                     "not exactly one app has that name; use a bundle ID from `ohand apps`",
                 );
             }
             Reason::NotInFront(Front::Unclear(_)) => {
                 return Self::new(
-                    "app_unclear",
+                    Code::AppUnclear,
                     "the app was opened, but the iPhone does not clearly say which app is in \
                      front now, so nothing can be shown or pressed. `ohand home` still works",
                 );
             }
-            Reason::NotInFront(_) => "not_in_front",
-            Reason::NotConfirmed => "not_confirmed",
-            Reason::NotMoved => "not_in_front",
-            Reason::NoEarlierApp => "no_earlier_app",
+            Reason::NotInFront(_) => Code::NotInFront,
+            Reason::NotConfirmed => Code::NotConfirmed,
+            Reason::NotMoved => Code::NotInFront,
+            Reason::NoEarlierApp => Code::NoEarlierApp,
             Reason::KeptOut(_) => {
-                return Self::new("protected", "the owner protects that app");
+                return Self::new(Code::Protected, "the owner protects that app");
             }
             Reason::SecondTapUnsafe => {
                 return Self::new(
-                    "second_tap_unsafe",
+                    Code::SecondTapUnsafe,
                     "the iPhone did not answer in time to be sure that the second tap goes to the \
                      same screen, so it was held back. With not_sent, nothing went out. With \
                      unknown, only the first tap did, so look before you try again",
@@ -328,15 +326,15 @@ impl From<&Reason> for Why {
             }
             Reason::StillDown => {
                 return Self::new(
-                    "still_down",
+                    Code::StillDown,
                     "the iPhone has not confirmed that the last finger or key was lifted, so \
                      nothing new is sent. `ohand` keeps trying to lift it; try again in a moment",
                 );
             }
-            Reason::OutOfTime | Reason::TooSlow => "timeout",
-            Reason::Interrupted | Reason::Halted => "stopped",
-            Reason::Phone(_) => "iphone",
-            _ => "refused",
+            Reason::OutOfTime | Reason::TooSlow => Code::Timeout,
+            Reason::Interrupted | Reason::Halted => Code::Stopped,
+            Reason::Phone(_) => Code::Iphone,
+            _ => Code::Refused,
         };
         Self::new(code, reason.to_string())
     }

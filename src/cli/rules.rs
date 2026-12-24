@@ -8,7 +8,7 @@ use std::{collections::BTreeSet, io::ErrorKind, path::PathBuf};
 
 use serde::Deserialize;
 
-use super::answer::Why;
+use super::{answer::Why, reason::Code};
 
 const VERSION: u32 = 1;
 
@@ -118,7 +118,7 @@ impl Rules {
     pub fn permit(&self) -> Result<Policy, Why> {
         let policy = self.read()?;
         if policy.paused {
-            return Err(Why::new("paused", "the owner paused control"));
+            return Err(Why::new(Code::Paused, "the owner paused control"));
         }
         Ok(policy)
     }
@@ -126,7 +126,7 @@ impl Rules {
 
 fn broken(why: &str) -> Why {
     Why::new(
-        "rules_unreadable",
+        Code::RulesUnreadable,
         format!(
             "nothing is allowed, because the file with the owner's rules cannot be read: {why}"
         ),
