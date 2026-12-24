@@ -5,8 +5,10 @@ use std::fmt::Write as _;
 
 use crate::{check::is_hidden, control::tree::Tree};
 
+mod choices;
 mod find;
 
+pub use choices::{Item, List, choices};
 pub use find::{Choice, Kind, Named, Unclear, find, picker};
 
 /// Above the text of a screen, which anybody can have written.

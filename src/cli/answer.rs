@@ -22,6 +22,20 @@ pub enum Request {
         /// Wait for the identifiers, which some apps never send.
         ids: bool,
     },
+    /// A short list of what can be tapped.
+    Choices {
+        goal: String,
+    },
+    /// Taps what has this number in such a list.
+    Pick {
+        screen: String,
+        number: usize,
+        press: Press,
+        /// Come back with the next list.
+        look: bool,
+        /// For the next list. Without it, the goal of this one.
+        goal: Option<String>,
+    },
     /// Reads the screen right before it, so it needs no picture.
     TapNamed {
         named: Named,
@@ -460,6 +474,9 @@ pub struct Answer {
     /// What the screen says now, when it changed before a tap by name.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub screen: Option<String>,
+    /// What can be tapped now.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub list: Option<List>,
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub timing: Vec<Step>,
     /// What a preset relied on without being able to check it.
@@ -489,6 +506,7 @@ impl Answer {
             apps: None,
             choices: Vec::new(),
             screen: None,
+            list: None,
             timing: Vec::new(),
             calls: Vec::new(),
             unchecked: Vec::new(),

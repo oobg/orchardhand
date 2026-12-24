@@ -131,6 +131,9 @@ codes! {
     OldScreen "old_screen"
         "The screen that --screen names is not one of the last 8 that were read."
         "Read it again with `ohand screen`, and choose from that.";
+    NeedsName "needs_name"
+        "This may send, pay, delete, sign in or change a setting, or its name does not say. A number is not enough for that."
+        "Ask the owner. If they agree, use `ohand tap --name` with --screen.";
     Overlapped "overlapped"
         "Something else on the screen is in the same place, and the iPhone does not say which is on top."
         "Look at a picture and tap a point: `ohand screen --image now.png`.";

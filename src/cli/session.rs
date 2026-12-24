@@ -292,6 +292,17 @@ impl Session {
             Request::Key { key, show, .. } if key.is_button() => {
                 self.button(*key, *show, timer).await
             }
+            Request::Choices { goal } => self.choices(goal, timer).await,
+            Request::Pick {
+                screen,
+                number,
+                press,
+                look,
+                goal,
+            } => {
+                let next = look.then_some(goal.as_deref());
+                self.pick((screen, *number), *press, next, timer).await
+            }
             Request::TapNamed {
                 named,
                 press,
@@ -766,6 +777,88 @@ impl Session {
         show: bool,
         timer: &mut Timer,
     ) -> Result<Answer, Why> {
+        let (mut answer, changed) = self.tap_chosen(named, press, wait, show, timer).await?;
+        answer.screen = changed.map(|tree| elements::text(&tree));
+        Ok(answer)
+    }
+
+    async fn choices(&mut self, goal: &str, timer: &mut Timer) -> Result<Answer, Why> {
+        let (front, tree) = self.tree(false, timer).await?;
+        let mut answer = Answer::new(Ending::Ok, None);
+        answer.app = name_of(&front);
+        answer.list = Some(self.list(&tree, goal)?);
+        Ok(answer)
+    }
+
+    /// Makes a list and remembers what its numbers mean.
+    fn list(&mut self, tree: &Tree, goal: &str) -> Result<List, Why> {
+        let (list, named) = elements::choices(tree, goal).map_err(|why| Why::from(&why))?;
+        self.lists.truncate(LISTS_KEPT - 1);
+        self.lists.push_front(Listed {
+            list: list.clone(),
+            named,
+            goal: goal.into(),
+        });
+        Ok(list)
+    }
+
+    async fn pick(
+        &mut self,
+        (screen, number): (&str, usize),
+        press: Press,
+        next: Option<Option<&str>>,
+        timer: &mut Timer,
+    ) -> Result<Answer, Why> {
+        if number == 0 {
+            return Err(Why::new(
+                Code::Invalid,
+                "0 is none of these, so nothing was tapped; see the whole screen with `ohand screen`",
+            ));
+        }
+        let listed = self.lists.iter().find(|l| l.list.screen == screen);
+        let listed = listed.ok_or_else(|| {
+            let why =
+                "no list of this screen is known any more; ask for a new one with `ohand choices`";
+            Why::new(Code::OldScreen, why)
+        })?;
+        let found = listed.list.items.get(number - 1);
+        let (Some(item), Some(named)) = (found, listed.named.get(number - 1)) else {
+            return Err(Why::new(
+                Code::NotFound,
+                "that list does not have this number",
+            ));
+        };
+        if item.needs_name {
+            return Err(Why::new(
+                Code::NeedsName,
+                "this may do something that is hard to undo, so a number is not enough",
+            ));
+        }
+        let (named, goal) = (named.clone(), listed.goal.clone());
+        let goal = next.flatten().unwrap_or(&goal);
+        let tapped = self.tap_chosen(&named, press, Wait::Seen, false, timer);
+        let (mut answer, changed) = tapped.await?;
+        if let Some(tree) = changed {
+            answer.list = self.list(&tree, goal).ok();
+        } else if next.is_some() && answer.outcome == Ending::Sent {
+            // The tap stays sent whatever becomes of this.
+            match self.choices(goal, timer).await {
+                Ok(now) => (answer.app, answer.list) = (now.app, now.list),
+                Err(why) => answer.reason = answer.reason.or(Some(why)),
+            }
+        }
+        Ok(answer)
+    }
+
+    /// Also the new screen, if it changed before the tap.
+    async fn tap_chosen(
+        &mut self,
+        named: &Named,
+        press: Press,
+        wait: Wait,
+        show: bool,
+        timer: &mut Timer,
+    ) -> Result<(Answer, Option<Tree>), Why> {
         let press = press_of(press)?;
         self.recheck_switcher(timer).await;
         let front = timer.time("front", self.front()).await?;
@@ -817,11 +910,10 @@ impl Session {
         if let Some(Unclear::Ambiguous(choices)) = why {
             answer.choices = choices;
         }
-        answer.screen = changed.map(|tree| elements::text(&tree));
         if !was_sent {
             self.seen = seen;
         }
-        Ok(answer)
+        Ok((answer, changed))
     }
 
     /// Works from any app and without a picture, but not on a locked iPhone.
