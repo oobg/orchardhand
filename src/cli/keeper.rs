@@ -384,7 +384,7 @@ impl Keeper {
                 0
             }
             Err(why) => {
-                let answer = FromKeeper::Done(Answer::refused(request, why));
+                let answer = FromKeeper::Done(Box::new(Answer::refused(request, why)));
                 let _ = wire::send(&mut to, &answer, &[]).await;
                 return;
             }
@@ -430,7 +430,7 @@ impl Keeper {
         if let Some((mut answer, mut to)) = finished {
             let text = answer.text.take().map(String::into_bytes);
             let attachment = answer.png.take().or(text).unwrap_or_default();
-            let _ = wire::send(&mut to, &FromKeeper::Done(answer), &attachment).await;
+            let _ = wire::send(&mut to, &FromKeeper::Done(Box::new(answer)), &attachment).await;
         }
     }
 }
@@ -540,7 +540,7 @@ async fn converse(
                 } else if !attachment.is_empty() {
                     answer.png = Some(attachment);
                 }
-                return Ok(Some(answer));
+                return Ok(Some(*answer));
             }
             Ok((FromKeeper::OtherIphone, _)) => {
                 return Err(other_iphone());

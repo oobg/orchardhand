@@ -52,7 +52,7 @@ pub enum FromKeeper {
     /// For the person at the terminal.
     Say(String),
     /// The attachment is the picture, or the text that was read.
-    Done(Answer),
+    Done(Box<Answer>),
     /// As the control module made it, so that new kinds pass through.
     Event(serde_json::Value),
     OtherVersion,
