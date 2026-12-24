@@ -491,9 +491,18 @@ impl Session {
         Ok(answer)
     }
 
-    /// The same rules as for a picture. It does not count as one, so an input still
-    /// needs a picture.
+    /// It does not count as a picture, so an input at a point still needs one.
     async fn read(&mut self, json: bool, ids: bool, timer: &mut Timer) -> Result<Answer, Why> {
+        let (front, tree) = self.tree(ids, timer).await?;
+        let mut answer = Answer::new(Ending::Ok, None);
+        answer.app = name_of(&front);
+        answer.text = Some(if json { tree.json() } else { tree.short() });
+        Ok(answer)
+    }
+
+    /// What is on the screen, and the app that was in front all the time. The same
+    /// rules as for a picture.
+    async fn tree(&mut self, ids: bool, timer: &mut Timer) -> Result<(Front, Tree), Why> {
         self.recheck_switcher(timer).await;
         let before = timer.time("front", self.front()).await?;
         let how = Read {
@@ -520,11 +529,7 @@ impl Session {
                 "the app in front changed while the screen was read",
             ));
         }
-        let tree = tree.map_err(|unread| Why::from(&unread))?;
-        let mut answer = Answer::new(Ending::Ok, None);
-        answer.app = name_of(&after);
-        answer.text = Some(if json { tree.json() } else { tree.short() });
-        Ok(answer)
+        Ok((after, tree.map_err(|unread| Why::from(&unread))?))
     }
 
     /// Puts a picture into the answer, if the same allowed app was in front

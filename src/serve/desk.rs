@@ -40,7 +40,7 @@ use crate::{
         Connect, Control, Direction, Expect, Fault, Field, Front, Launch, Limits, Link, Method,
         Outcome, Press, Reason, Report, Scroll, Shot, ShotId, Tap, Target, Type, Wait,
         keys::Layout,
-        tree::{Read, Unread},
+        tree::{Read, Tree, Unread},
     },
     phone::Point,
 };
@@ -869,7 +869,10 @@ impl Hands<'_> {
         let result = match run.order {
             Order::Status => Ok(Answer::Status(self.status(run).await)),
             Order::Screenshot => self.screenshot(run).await.map(Answer::View),
-            Order::Read { ids } => self.read(run, *ids).await.map(Answer::Text),
+            Order::Read { ids } => self
+                .tree(run, *ids)
+                .await
+                .map(|(_, tree)| Answer::Text(tree.short())),
             Order::Batch {
                 steps,
                 capture,
@@ -922,8 +925,9 @@ impl Hands<'_> {
         }
     }
 
-    /// The same rules as for a picture.
-    async fn read(&mut self, run: &Run<'_>, ids: bool) -> Result<String, String> {
+    /// What is on the screen, and the app that was in front all the time. The same
+    /// rules as for a picture.
+    async fn tree(&mut self, run: &Run<'_>, ids: bool) -> Result<(Front, Tree), String> {
         let before = self.front(run).await?;
         if self.switcher.watch.is_leaving() {
             self.wait_for_switcher(&before).await;
@@ -948,7 +952,7 @@ impl Hands<'_> {
         if after != before {
             return Err("the app in front changed while the screen was read. Try again".into());
         }
-        Ok(tree.short())
+        Ok((after, tree))
     }
 
     async fn screenshot(&mut self, run: &Run<'_>) -> Result<View, String> {
