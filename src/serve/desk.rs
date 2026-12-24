@@ -43,8 +43,8 @@ use crate::{
         switcher::{Memory, Watched},
     },
     control::{
-        Connect, Control, Direction, Expect, Fault, Field, Front, Launch, Limits, Link, Method,
-        Outcome, Press, Reason, Report, Scroll, Shot, ShotId, Tap, Target, Type, Wait,
+        Connect, Control, Direction, Expect, Fault, Field, Front, Halt, Launch, Limits, Link,
+        Method, Outcome, Press, Reason, Report, Scroll, Shot, ShotId, Tap, Target, Type, Wait,
         keys::Layout,
     },
     phone::Point,
@@ -316,6 +316,65 @@ impl Turn {
     }
 }
 
+const SCREEN_OFF: &str = "the owner turned the screen off with a command";
+
+/// Ends the batch that is running, between two of its steps.
+#[derive(Clone, Default)]
+struct Halting(Arc<Mutex<Halted>>);
+
+#[derive(Default)]
+struct Halted {
+    halt: Halt,
+    /// Because the screen is to be turned off.
+    for_lock: bool,
+}
+
+impl Halted {
+    fn stop(&mut self) {
+        self.for_lock = true;
+        self.halt.stop();
+    }
+}
+
+fn without_turn(e: mpsc::error::TrySendError<Turn>) -> mpsc::error::TrySendError<()> {
+    match e {
+        mpsc::error::TrySendError::Full(_) => mpsc::error::TrySendError::Full(()),
+        mpsc::error::TrySendError::Closed(_) => mpsc::error::TrySendError::Closed(()),
+    }
+}
+
+impl Halting {
+    fn now(&self) -> MutexGuard<'_, Halted> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// For the next batch. `locks` could have come just now.
+    fn begin(&self, locks: &mpsc::Receiver<Turn>) -> Halt {
+        let mut now = self.now();
+        *now = Halted::default();
+        if !locks.is_empty() {
+            now.stop();
+        }
+        now.halt.clone()
+    }
+
+    fn is_for_lock(&self) -> bool {
+        self.now().for_lock
+    }
+
+    /// In one go, so that this can only end a batch that began before.
+    fn send(
+        &self,
+        locks: &mpsc::Sender<Turn>,
+        turn: Turn,
+    ) -> Result<(), mpsc::error::TrySendError<()>> {
+        let mut now = self.now();
+        locks.try_send(turn).map_err(without_turn)?;
+        now.stop();
+        Ok(())
+    }
+}
+
 /// How many requests each connection has here.
 #[derive(Clone, Default)]
 pub(super) struct Places(Arc<Mutex<HashMap<String, usize>>>);
@@ -364,6 +423,9 @@ impl Drop for Place {
 #[derive(Clone)]
 pub struct Desk {
     jobs: mpsc::Sender<Turn>,
+    /// Commands that turn the screen off. They come before everything else.
+    locks: mpsc::Sender<Turn>,
+    halting: Halting,
     access: Arc<dyn Access>,
     limits: Limits,
     live: Live,
@@ -390,6 +452,9 @@ impl Desk {
         folder: Option<PathBuf>,
     ) -> std::io::Result<Self> {
         let (jobs, queue) = mpsc::channel(QUEUE);
+        let (lock, locks) = mpsc::channel(QUEUE_OF_ONE);
+        let halting = Halting::default();
+        let halts = halting.clone();
         // Asking for permission reads a file. The control module times presses,
         // so it runs on other threads than that.
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -421,6 +486,8 @@ impl Desk {
                     let mut worker = Worker {
                         phone: Some(phone),
                         queue,
+                        locks,
+                        halting: halts,
                         waiting: VecDeque::new(),
                         access,
                         live,
@@ -460,6 +527,10 @@ impl Desk {
                         }
                     }
                     worker.queue.close();
+                    worker.locks.close();
+                    while let Ok(turn) = worker.locks.try_recv() {
+                        worker.waiting.push_back(turn);
+                    }
                     while let Ok(turn) = worker.queue.try_recv() {
                         worker.waiting.push_back(turn);
                     }
@@ -471,6 +542,8 @@ impl Desk {
             })?;
         Ok(Self {
             jobs,
+            locks: lock,
+            halting,
             access: asked,
             limits: known,
             live: shown,
@@ -618,6 +691,9 @@ struct Worker<F> {
     /// Until it is used.
     phone: Option<F>,
     queue: mpsc::Receiver<Turn>,
+    /// These come before everything else.
+    locks: mpsc::Receiver<Turn>,
+    halting: Halting,
     /// Taken out of the queue already. They come first.
     waiting: VecDeque<Turn>,
     access: Arc<dyn Access>,
@@ -838,9 +914,16 @@ pub(crate) async fn hand_over(control: &Control) -> bool {
 
 impl<C: Connect, F: FnOnce() -> C> Worker<F> {
     async fn next(&mut self) -> Option<Turn> {
-        match self.waiting.pop_front() {
-            Some(turn) => Some(turn),
-            None => self.queue.recv().await,
+        if let Ok(turn) = self.locks.try_recv() {
+            return Some(turn);
+        }
+        if let Some(turn) = self.waiting.pop_front() {
+            return Some(turn);
+        }
+        tokio::select! {
+            biased;
+            Some(turn) = self.locks.recv() => Some(turn),
+            turn = self.queue.recv() => turn,
         }
     }
 
@@ -925,6 +1008,7 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
         let began = Instant::now();
         self.live.work(Some(Working {
             agent: caller.app.clone(),
+            is_command: false,
             input: *input,
         }));
         let (given, held) = (Cell::new(false), Cell::new(false));
@@ -977,6 +1061,8 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
             dead: &mut self.dead,
             switcher: &mut self.switcher,
             clock: &self.clock,
+            locks: &self.locks,
+            halting: &self.halting,
         };
         let mut work = Box::pin(hands.work(&run, reply));
         let answer = tokio::select! {
@@ -1148,6 +1234,8 @@ struct Hands<'a> {
     dead: &'a mut bool,
     switcher: &'a mut Switcher,
     clock: &'a Clock,
+    locks: &'a mpsc::Receiver<Turn>,
+    halting: &'a Halting,
 }
 
 impl Hands<'_> {
@@ -1690,6 +1778,8 @@ mod tests {
         let worker = Worker {
             phone: Some(|| phone),
             queue,
+            locks: mpsc::channel(1).1,
+            halting: Halting::default(),
             waiting: VecDeque::new(),
             access: Arc::new(access.clone()),
             live: Live::default(),

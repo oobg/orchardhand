@@ -476,3 +476,181 @@ async fn the_page_does_not_quote_what_a_command_was_given() {
     assert_eq!(code(&far.ask(home()).await), "not_connected");
     assert!(!shown(&far).contains("there is no iPhone"));
 }
+
+fn has_locked(both: &Both) -> bool {
+    both.server.phone.actions().iter().any(|a| a == "lock")
+}
+
+/// A batch of an agent that waits for longer than the test.
+fn agent_waits() -> Value {
+    json!({ "steps": [{ "action": "home" }, { "action": "pause", "seconds": 10 }, { "action": "home" }] })
+}
+
+#[tokio::test]
+async fn turning_the_screen_off_ends_a_batch_between_two_steps() {
+    let both = both(Fake::default()).await;
+    assert_eq!(both.ask(Request::Screen).await.outcome, Ending::Ok);
+    let lock_soon = async {
+        while both.server.phone.actions().is_empty() {
+            sleep(Duration::from_millis(5)).await;
+        }
+        sleep(Duration::from_millis(300)).await;
+        let began = std::time::Instant::now();
+        let locked = both.ask(lock()).await;
+        assert_eq!(locked.outcome, Ending::Sent, "{locked:?}");
+        assert!(
+            began.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            began.elapsed()
+        );
+    };
+    let steps = vec![
+        Step::Go { to: Go::Home },
+        Step::Wait { seconds: 30.0 },
+        Step::Go { to: Go::Home },
+    ];
+    let mine = both.ask(Request::Batch {
+        steps,
+        capture: None,
+        show: true,
+    });
+    let (answer, ()) = tokio::join!(mine, lock_soon);
+    assert_eq!((answer.outcome, answer.done), (Ending::Partial, Some(1)));
+    let why = answer.reason.unwrap().message;
+    assert!(why.contains("turned the screen off"), "{why}");
+    assert_eq!(both.server.phone.actions(), ["home", "lock"]);
+    assert!(!handover::may_be_held(&both.dir));
+}
+
+#[tokio::test]
+async fn turning_the_screen_off_ends_the_batch_of_an_agent_too() {
+    let both = both(Fake::default()).await;
+    both.server.look().await;
+    let lock_soon = async {
+        while both.server.phone.actions().is_empty() {
+            sleep(Duration::from_millis(5)).await;
+        }
+        let began = std::time::Instant::now();
+        assert_eq!(both.ask(lock()).await.outcome, Ending::Sent);
+        assert!(
+            began.elapsed() < Duration::from_secs(4),
+            "{:?}",
+            began.elapsed()
+        );
+    };
+    let batch = result(both.server.call("iphone_batch", agent_waits()));
+    let (answer, ()) = tokio::join!(batch, lock_soon);
+    let answer = answer.to_string();
+    assert!(answer.contains("turned the screen off"), "{answer}");
+    assert_eq!(both.server.phone.actions(), ["home", "lock"]);
+}
+
+#[tokio::test]
+async fn turning_the_screen_off_has_a_place_of_its_own_before_the_others() {
+    let both = both(Fake::default()).await;
+    assert_eq!(both.ask(Request::Screen).await.outcome, Ending::Ok);
+    let text = Request::Type {
+        text: "a".repeat(100),
+        keyboard: Some(crate::cli::answer::Keyboard::English),
+        capture: None,
+        show: false,
+    };
+    let more = async {
+        in_use(&both.server.phone).await;
+        let ask = || both.ask(home());
+        let locks = async {
+            while both.desk.waiting() < 3 {
+                sleep(Duration::from_millis(2)).await;
+            }
+            both.ask(lock()).await
+        };
+        tokio::join!(ask(), ask(), ask(), locks)
+    };
+    let (typed, (first, second, third, locked)) = tokio::join!(both.ask(text), more);
+    assert_eq!(typed.outcome, Ending::Sent, "{typed:?}");
+    assert_eq!(locked.outcome, Ending::Sent, "{locked:?}");
+    for later in [first, second, third] {
+        assert_eq!((later.outcome, code(&later)), (Ending::NotSent, "locked"));
+    }
+    assert!(has_locked(&both));
+
+    // Nothing of it is left for the next batch.
+    both.server.phone.show(app_in_front(APP));
+    let next = Request::Batch {
+        steps: vec![Step::Go { to: Go::Home }, Step::Wait { seconds: 0.1 }],
+        capture: None,
+        show: false,
+    };
+    let next = both.ask(next).await;
+    assert_eq!(
+        (next.outcome, next.done),
+        (Ending::Sent, Some(2)),
+        "{next:?}"
+    );
+}
+
+#[tokio::test]
+async fn an_input_that_was_let_go_leaves_no_mark_when_its_end_is_unknown() {
+    let both = both(Fake::default()).await;
+    assert_eq!(both.ask(Request::Screen).await.outcome, Ending::Ok);
+    both.server.phone.trouble(Trouble::Silence);
+    let steps = vec![Step::Go { to: Go::Home }, Step::Wait { seconds: 0.1 }];
+    let answer = both.ask(Request::Batch {
+        steps,
+        capture: None,
+        show: false,
+    });
+    let answer = answer.await;
+    assert_eq!(answer.outcome, Ending::Unknown, "{answer:?}");
+    assert!(!both.server.phone.is_held());
+    assert!(!handover::may_be_held(&both.dir), "{answer:?}");
+}
+
+/// Two short presses of the Home button open the app switcher.
+#[tokio::test]
+async fn presses_of_the_home_button_are_never_close_together() {
+    let both = both(Fake::default()).await;
+    let apart = Duration::from_millis(900);
+    assert_eq!(both.ask(home()).await.outcome, Ending::Sent);
+    let began = std::time::Instant::now();
+    assert_eq!(both.ask(home()).await.outcome, Ending::Sent);
+    assert!(began.elapsed() > apart, "{:?}", began.elapsed());
+
+    // Also of an agent after a command, and between two steps.
+    let began = std::time::Instant::now();
+    both.server.look().await;
+    let homes = json!({ "steps": [{ "action": "home" }, { "action": "home" }] });
+    assert_eq!(both.server.outcome("iphone_batch", homes).await.0, "sent");
+    assert!(began.elapsed() > 2 * apart, "{:?}", began.elapsed());
+    let homes = Request::Batch {
+        steps: vec![Step::Go { to: Go::Home }; 2],
+        capture: None,
+        show: false,
+    };
+    let began = std::time::Instant::now();
+    assert_eq!(both.ask(homes).await.outcome, Ending::Sent);
+    assert!(began.elapsed() > apart, "{:?}", began.elapsed());
+}
+
+#[tokio::test]
+async fn an_agent_with_the_name_of_the_commands_is_told_apart() {
+    let both = both(Fake::default()).await;
+    assert_eq!(both.ask(home()).await.outcome, Ending::Sent);
+    let caller = access::Caller {
+        connection: both.server.id.clone(),
+        app: "commands".into(),
+    };
+    let order = crate::serve::desk::Order::Open {
+        app: APP.into(),
+        show: false,
+    };
+    both.desk.submit(caller, order).await;
+    let events = both.desk.live().events();
+    let who = |e: &crate::serve::live::Event| (e.agent.clone().unwrap(), e.is_command);
+    let who: Vec<_> = events
+        .iter()
+        .filter(|e| e.input.is_some())
+        .map(who)
+        .collect();
+    assert_eq!(who, [("commands".into(), true), ("commands".into(), false)]);
+}

@@ -471,7 +471,8 @@ impl Keeper {
                     }
                     answer = &mut working => {
                         // Otherwise the next take or the end of this process tells.
-                        if is_marked && matches!(answer.outcome, Ending::Sent | Ending::NotSent) {
+                        let is_known = matches!(answer.outcome, Ending::Sent | Ending::NotSent);
+                        if is_marked && (is_known || desk::stop(&self.control).await) {
                             handover::unmark_held(dir, self.holder);
                         }
                         return Some((answer, to));

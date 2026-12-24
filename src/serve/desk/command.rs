@@ -16,6 +16,8 @@ use crate::cli::{
 /// No connection of an agent has this ID.
 const ID: &str = "-";
 const NAME: &str = "commands";
+/// Turning the screen off has places of its own.
+const LOCKING: &str = "-lock";
 /// Telling a command that it has its turn takes no time, unless it is suspended.
 const HEARING: Duration = Duration::from_secs(1);
 
@@ -101,6 +103,8 @@ fn at_least(steps: &[Step], limits: &Limits) -> Duration {
     each.sum()
 }
 
+const YOUR_LOCK: &str = "another command turned the screen off";
+
 fn stopping() -> Why {
     Why::new(Code::Stopped, "the server is stopping")
 }
@@ -180,7 +184,8 @@ impl Desk {
                 ));
             }
         }
-        let Some(_place) = self.places.take(ID) else {
+        let only_locks = request.only_locks();
+        let Some(_place) = self.places.take(if only_locks { LOCKING } else { ID }) else {
             let why = format!("{QUEUE_OF_ONE} commands wait or run already");
             return refused(Why::new(Code::Busy, why));
         };
@@ -191,13 +196,17 @@ impl Desk {
                 input,
                 reply,
             };
-            match self.jobs.try_send(Turn::Command(ask)) {
+            let sent = match only_locks {
+                true => self.halting.send(&self.locks, Turn::Command(ask)),
+                false => self.jobs.try_send(Turn::Command(ask)).map_err(without_turn),
+            };
+            match sent {
                 Ok(()) => {}
-                Err(mpsc::error::TrySendError::Full(_)) => {
+                Err(mpsc::error::TrySendError::Full(())) => {
                     let why = "too many requests are waiting for the iPhone";
                     return refused(Why::new(Code::Busy, why));
                 }
-                Err(mpsc::error::TrySendError::Closed(_)) => return refused(stopping()),
+                Err(mpsc::error::TrySendError::Closed(())) => return refused(stopping()),
             }
             let control = match answer.await {
                 Ok(Reply::Done(answer)) => return answer,
@@ -212,7 +221,7 @@ impl Desk {
             let say = |message: &str| {
                 let _ = coming.news.send(News::Say(message.to_owned()));
             };
-            let rules = (!request.only_locks()).then_some(&coming.rules);
+            let rules = (!only_locks).then_some(&coming.rules);
             let connected = until_connected(&control, was_up.load(Ordering::Relaxed), rules, &say);
             let connected = tokio::select! {
                 connected = connected => connected,
@@ -263,8 +272,10 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
         if !matches!(timeout(HEARING, heard).await, Ok(Ok(()))) {
             return ask.refuse(&self.live, &*access, left());
         }
+        session.stop_with(self.halting.begin(&self.locks));
         self.live.work(Some(Working {
             agent: NAME.into(),
+            is_command: true,
             input: ask.input,
         }));
         let is_marked = request.is_input() && access.input_begins();
@@ -291,7 +302,16 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
         };
         let mut released = None;
         let mut answer = match ended {
-            Ok(answer) => answer,
+            Ok(mut answer) => {
+                let halted = |why: &Why| why.code == Code::Stopped.as_str();
+                if self.halting.is_for_lock() && answer.reason.as_ref().is_some_and(halted) {
+                    answer.reason = Some(Why::new(Code::Stopped, YOUR_LOCK));
+                }
+                if is_marked && !matches!(answer.outcome, Ending::Sent | Ending::NotSent) {
+                    released = Some(stop(&control).await);
+                }
+                answer
+            }
             Err(cut) => {
                 // Before letting go, which can take a while.
                 let taken = access.takes().is_ok_and(|(_, taken)| taken);

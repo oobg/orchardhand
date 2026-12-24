@@ -60,6 +60,9 @@ switcher can show protected apps, so there is no picture of it and no input unti
 The first picture then comes after 2 seconds or more, once the screen has changed and is still. If it never changes,
 open another app.
 
+Two presses of the Home button that follow each other soon open the app switcher. So `ohand` leaves at least one second
+between them, also between commands and agents. Whether one second is enough was not checked on an iPhone.
+
 `back` only knows apps that this connection has seen in front. `open` works from any app and reports success only once
 the new app is in front. If another app stays in front, `ohand` goes home and opens it once more. None of these needs a
 picture, and none unlocks the iPhone.
@@ -225,11 +228,14 @@ process. `ohand serve --fake` uses no iPhone and changes nothing here.
 
 - **Commands and agents wait for each other in one queue.** At most 4 commands wait or run at once. The next one is
   refused with `busy`.
+- `ohand key lock` goes first and has places of its own. A running batch, also one of an agent, ends before its next step
+  and says that the screen was turned off. A single input that is running, like a long text, ends first.
 - An input of an agent makes your last picture old, and the other way around. Only looking does not. Neither gets the
   other's pictures.
 - `ohand run` has 45 seconds instead of 2 minutes. If the waits and the text alone take longer, nothing is sent. Split the
   steps, or stop the server.
-- `ohand view` and `ohand activity` show your commands as `commands`.
+- `ohand view` shows your commands as `Your command` and writes `Agent` before the name of every agent. In
+  `ohand activity` they are called `commands`, and no agent gets that name.
 - `ohand stop` does not end the server, and `ohand net` does not work. A command for another iPhone, or from another version
   of `ohand`, is refused and says what to do.
 - When the server ends, a running command is stopped, and one that only looks gets its answer first.

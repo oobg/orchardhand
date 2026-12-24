@@ -3,7 +3,8 @@
 Every agent needs your approval before it can use `ohand serve`. There is no option to turn this off.
 
 > **Do not run an agent as the same user on the computer that runs `ohand serve`.** It could run the commands below
-> and approve itself. Use another computer or another user account.
+> and approve itself. While the server runs, any program of the same user can also use the iPhone without approval,
+> because its commands look like yours. Use another computer or another user account.
 
 ## Connect an agent
 

@@ -51,8 +51,10 @@ pub struct Event {
     pub app: Option<String>,
     pub point: Option<Place>,
     pub reason: Option<String>,
-    /// Who asked for it.
+    /// Who asked for it. Any app can choose any name.
     pub agent: Option<String>,
+    /// It was a command on this computer, and no agent.
+    pub is_command: bool,
     /// How many characters were typed.
     pub length: Option<usize>,
     /// How many steps a batch has.
@@ -71,6 +73,8 @@ pub struct Place {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Working {
     pub agent: String,
+    /// As in [`Event::is_command`].
+    pub is_command: bool,
     /// `None` while it only looks.
     pub input: Option<u64>,
 }
@@ -154,6 +158,7 @@ fn event(kind: &'static str) -> Event {
         point: None,
         reason: None,
         agent: None,
+        is_command: false,
         length: None,
         steps: None,
     }
@@ -194,7 +199,14 @@ impl Live {
             },
             Request::Apps | Request::Screen => event("input.other"),
         };
-        Some(self.queue(event, name))
+        let is_command = true;
+        Some(self.queue(
+            Event {
+                is_command,
+                ..event
+            },
+            name,
+        ))
     }
 
     /// A new input. `None` for a request that only looks.
