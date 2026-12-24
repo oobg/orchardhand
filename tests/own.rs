@@ -384,7 +384,15 @@ async fn the_text_of_a_preset_is_stored_nowhere() {
             if kind.is_dir() {
                 folders.push(entry.path());
             } else if kind.is_file() {
-                let data = std::fs::read(entry.path()).unwrap();
+                let data = match std::fs::read(entry.path()) {
+                    // Windows lets nobody read a file that is locked.
+                    Err(_)
+                        if cfg!(windows) && entry.path().extension() == Some("lock".as_ref()) =>
+                    {
+                        continue;
+                    }
+                    data => data.unwrap(),
+                };
                 let data = String::from_utf8_lossy(&data);
                 assert!(!data.contains("hunter2"), "{:?}", entry.path());
                 files += 1;

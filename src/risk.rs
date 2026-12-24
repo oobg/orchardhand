@@ -7,12 +7,13 @@ use crate::check::is_hidden;
 
 /// Beginnings of words, because of forms such as "Deleting". One too many only costs a
 /// question.
-const RISKY: [&str; 65] = [
+const RISKY: [&str; 73] = [
     "accept",
     "agree",
     "allow",
     "approv",
     "archiv",
+    "authori",
     "bid",
     "block",
     "booking",
@@ -20,7 +21,9 @@ const RISKY: [&str; 65] = [
     "call",
     "checkout",
     "clear",
+    "deactivat",
     "delet",
+    "deposit",
     "destroy",
     "dial",
     "discard",
@@ -31,6 +34,8 @@ const RISKY: [&str; 65] = [
     "forward",
     "gift",
     "install",
+    "invit",
+    "join",
     "leave",
     "logout",
     "order",
@@ -44,6 +49,7 @@ const RISKY: [&str; 65] = [
     "record",
     "redeem",
     "refund",
+    "regist",
     "remov",
     "renew",
     "replac",
@@ -53,6 +59,7 @@ const RISKY: [&str; 65] = [
     "resend",
     "reserv",
     "reset",
+    "restor",
     "retweet",
     "sell",
     "send",
@@ -69,13 +76,14 @@ const RISKY: [&str; 65] = [
     "unlock",
     "unsubscrib",
     "upgrad",
+    "upload",
     "vote",
     "voting",
     "wipe",
     "withdraw",
 ];
 /// Whole words, because other words begin like them, such as "Bookmark".
-const RISKY_WORDS: [&str; 3] = ["book", "end", "get"];
+const RISKY_WORDS: [&str; 4] = ["book", "end", "get", "tip"];
 /// Also with one word between them, such as "Try it free".
 const RISKY_PAIRS: [[&str; 2]; 5] = [
     ["check", "out"],
@@ -85,7 +93,7 @@ const RISKY_PAIRS: [[&str; 2]; 5] = [
     ["try", "free"],
 ];
 /// Anywhere in the name, without spaces.
-const RISKY_KOREAN: [&str; 56] = [
+const RISKY_KOREAN: [&str; 65] = [
     "보내",
     "전송",
     "발송",
@@ -142,6 +150,15 @@ const RISKY_KOREAN: [&str; 56] = [
     "끊기",
     "종료",
     "녹음",
+    "구독",
+    "가입",
+    "초대",
+    "수락",
+    "답글",
+    "댓글",
+    "재설정",
+    "설치",
+    "언팔로우",
 ];
 
 /// The answer to a question that the name does not say. Beginnings of words.
@@ -151,6 +168,13 @@ const AGREES_KOREAN: [&str; 3] = ["확인", "진행", "좋아요"];
 /// Mostly only the next page, but sometimes also the answer to a question.
 const GOES_ON: [&str; 3] = ["continu", "next", "done"];
 const GOES_ON_KOREAN: [&str; 3] = ["계속", "다음", "완료"];
+/// What it changes can mostly be changed back, but not always.
+const CHANGES: [&str; 8] = [
+    "apply", "applie", "chang", "complet", "disabl", "enabl", "finish", "follow",
+];
+/// Whole words, because of "Movies" and "Turnover".
+const CHANGES_WORDS: [&str; 2] = ["move", "turn"];
+const CHANGES_KOREAN: [&str; 6] = ["켜기", "끄기", "변경", "적용", "이동", "팔로우"];
 
 struct Words {
     /// Also those inside of one like `btnSend`.
@@ -221,6 +245,14 @@ impl Words {
             || self.contain(&RISKY_KOREAN)
     }
 
+    fn depend(&self) -> bool {
+        self.begin(&GOES_ON)
+            || self.contain(&GOES_ON_KOREAN)
+            || self.begin(&CHANGES)
+            || self.have(&CHANGES_WORDS)
+            || self.contain(&CHANGES_KOREAN)
+    }
+
     fn agree(&self) -> bool {
         self.begin(&AGREES)
             || self.have(&AGREES_WORDS)
@@ -243,8 +275,8 @@ fn begins(word: &str, with: &[&str]) -> bool {
 pub enum Asks {
     /// It may do something that nobody can take back, or nobody here can read it.
     Always,
-    /// Its name says only that it goes on, so it depends on the texts around it: ask
-    /// when one of them [`is_risky`].
+    /// Its name says only that it goes on or changes something, so it depends on the
+    /// texts around it: ask when one of them [`is_risky`].
     NearRisk,
     Never,
 }
@@ -253,7 +285,7 @@ pub fn asks(name: &str) -> Asks {
     let words = Words::of(name);
     if is_foreign(name) || is_risky(name) || words.agree() {
         Asks::Always
-    } else if words.begin(&GOES_ON) || words.contain(&GOES_ON_KOREAN) {
+    } else if words.depend() {
         Asks::NearRisk
     } else {
         Asks::Never
@@ -360,6 +392,24 @@ mod tests {
             "4,900 원",
             "quickPay",
             "btnend",
+            "구독하기",
+            "가입",
+            "초대",
+            "수락",
+            "답글 달기",
+            "댓글",
+            "비밀번호 재설정",
+            "설치",
+            "언팔로우",
+            "Upload",
+            "Deposit",
+            "Tip",
+            "Restore Purchases",
+            "Deactivate account",
+            "Join",
+            "Register",
+            "Authorize",
+            "Invite friends",
             "환불 요청",
             "후원하기",
             "기부",
@@ -423,6 +473,11 @@ mod tests {
             "Free",
             "Try again",
             "Traditional",
+            "Tips",
+            "Movies",
+            "Turnover",
+            "Apple",
+            "Return",
         ] {
             assert_eq!(asks(name), Asks::Never, "{name}");
         }
@@ -456,13 +511,37 @@ mod tests {
             "계속하기",
             "다음",
             "완료",
+            "켜기",
+            "끄기",
+            "이름 변경",
+            "적용",
+            "폴더로 이동",
+            "팔로우",
+            "Follow",
+            "Change",
+            "Apply",
+            "Turn on",
+            "Enable",
+            "Disable",
+            "Move",
+            "Finish",
+            "Complete",
         ] {
             assert_eq!(asks(name), Asks::NearRisk, "{name}");
         }
         for name in ["OK", "Yes, continue", "다음", "확인", "계속하기", "O.K."] {
             assert!(is_vague(name), "{name}");
         }
-        for name in ["Next page", "Yesterday", "네트워크", "Save", "+"] {
+        for name in [
+            "Turn on",
+            "Follow",
+            "변경",
+            "Next page",
+            "Yesterday",
+            "네트워크",
+            "Save",
+            "+",
+        ] {
             assert!(!is_vague(name), "{name}");
         }
         for name in ["Yesterday", "네트워크"] {
