@@ -48,6 +48,8 @@ fn only_me(dir: &Path) -> io::Result<()> {
     let done = Command::new(system.join("icacls.exe"))
         .arg(dir)
         .args(["/inheritance:r", "/grant:r", &format!("*{sid}:(OI)(CI)F")])
+        // SYSTEM and Administrators, which some folders name themselves.
+        .args(["/remove:g", "*S-1-5-18", "*S-1-5-32-544"])
         .output()?;
     if !done.status.success() {
         return Err(io::Error::other("cannot restrict access to the folder"));
