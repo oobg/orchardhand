@@ -410,9 +410,16 @@ struct Questions {
 
 impl Questions {
     async fn front(&mut self) -> Result<Front, Fault> {
+        let service = RemoteServerClient::<Socket>::rsd_service_name();
+        let has_list = self.rsd.services.contains_key(&*service);
         // Both at once, because each takes a trip to the iPhone and back.
         let (list, locked) = tokio::join!(
-            async { retried!(try_processes, &self.adapter, &self.rsd, &mut self.processes) },
+            async {
+                if !has_list {
+                    return Ok(None);
+                }
+                retried!(try_processes, &self.adapter, &self.rsd, &mut self.processes).map(Some)
+            },
             async { retried!(try_locked, &self.adapter, &self.rsd, &mut self.settings) },
         );
         let (list, locked) = (list?, locked?);
@@ -422,6 +429,9 @@ impl Questions {
                 "the iPhone did not say if it is locked".into(),
             ));
         }
+        let Some(list) = list else {
+            return Ok(front_without_list(locked));
+        };
         Ok(front_of(&list, locked, &self.system_screens))
     }
 
@@ -653,6 +663,15 @@ fn to_hid(at: Point) -> (u16, u16) {
     (scale(at.x()), scale(at.y()))
 }
 
+/// The lock state is known even where the list of processes is not offered.
+fn front_without_list(locked: Option<bool>) -> Front {
+    match locked {
+        Some(false) => Front::Hidden,
+        Some(true) => Front::Locked,
+        None => Front::Unclear("the iPhone did not say if it is locked".into()),
+    }
+}
+
 /// Anything that does not clearly name one app or the Home Screen is unclear.
 fn front_of(list: &[Dictionary], locked: Option<bool>, system_screens: &[String]) -> Front {
     // The process list calls the lock screen the Home Screen.
@@ -773,6 +792,10 @@ mod tests {
         // What a phone answered while locked.
         assert_eq!(front(&home(), Some(true)), Front::Locked);
         assert_eq!(front(&calculator, Some(true)), Front::Locked);
+
+        assert_eq!(front_without_list(Some(false)), Front::Hidden);
+        assert_eq!(front_without_list(Some(true)), Front::Locked);
+        assert!(matches!(front_without_list(None), Front::Unclear(_)));
 
         let two = [calculator.clone(), vec![process("Clock", "c", Some(true))]].concat();
         for (list, locked) in [

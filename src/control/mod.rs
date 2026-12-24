@@ -42,6 +42,8 @@ pub enum Front {
     Home,
     /// Nothing is ever sent here.
     Locked,
+    /// This phone never says which app is in front. Seen with Developer Mode off.
+    Hidden,
     /// The phone answered, but the answer does not name one app.
     Unclear(String),
 }
@@ -52,7 +54,29 @@ impl fmt::Display for Front {
             Self::App(id) => write!(f, "{id}"),
             Self::Home => write!(f, "the Home Screen"),
             Self::Locked => write!(f, "the lock screen"),
+            Self::Hidden => write!(f, "unknown, because this iPhone does not say"),
             Self::Unclear(why) => write!(f, "something unclear ({why})"),
+        }
+    }
+}
+
+/// What to do on a phone that never says which app is in front.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum HiddenApp {
+    #[default]
+    Refuse,
+    /// Send an input when the caller names a capture it has just looked at. Each
+    /// capture is good for one input. Only the owner of the phone may choose this.
+    TrustCapture,
+}
+
+impl HiddenApp {
+    /// What the owner has to know before choosing [`HiddenApp::TrustCapture`].
+    pub const WARNING: &str = "On an iPhone that does not say which app is in front, inputs now rely only on captures. Apps cannot be blocked by name there, so a mistake can reach any app, including banking and payment apps.";
+
+    fn explain(self, say: Say<'_>) {
+        if self == Self::TrustCapture {
+            say(Self::WARNING);
         }
     }
 }
@@ -176,6 +200,8 @@ pub struct Limits {
     /// How long a capture shows that nothing covers the app. The owner may open
     /// Control Center at any time.
     pub seen: Duration,
+    /// The same where the capture also has to show which app is in front.
+    pub seen_hidden: Duration,
     /// How long to wait for the screen to stop changing after an input.
     pub settle: Duration,
     /// Everything a single request does, except letting go and checking.
@@ -213,6 +239,7 @@ impl Default for Limits {
             event: s(3),
             fresh: s(3),
             seen: s(60),
+            seen_hidden: s(30),
             settle: s(5),
             action: s(120),
             tap_hold: ms(50),
@@ -284,6 +311,16 @@ pub enum Reason {
         "the screen does not say if Control Center covers the app; capture it, look, and name that capture in the request"
     )]
     MayBeCovered,
+    #[error(
+        "this iPhone does not say which app is in front, and its owner has not allowed inputs that rely on a capture alone"
+    )]
+    AppHidden,
+    #[error(
+        "this iPhone does not say which app is in front; name a new capture for every input, soon after taking it"
+    )]
+    NeedsNewCapture,
+    #[error("sent, but nobody could check which app was in front")]
+    AppNotChecked,
     #[error("the iPhone is answering too slowly to send an input safely")]
     TooSlow,
     #[error("landscape screens are not supported yet")]
@@ -678,6 +715,7 @@ pub struct Control {
     jobs: mpsc::Sender<Job>,
     link: watch::Receiver<Link>,
     queue: Duration,
+    hidden: Arc<watch::Sender<HiddenApp>>,
     stops: Arc<AtomicU64>,
     closing: Arc<watch::Sender<bool>>,
     released: Arc<Mutex<bool>>,
@@ -686,17 +724,32 @@ pub struct Control {
 impl Control {
     /// Start connecting in the background. The worker ends when every handle is gone.
     pub fn start(connect: impl Connect, limits: Limits) -> Self {
+        Self::start_with(connect, limits, HiddenApp::Refuse, &|_| {})
+    }
+
+    /// Like [`Control::start`], with the owner's choice for phones that hide the
+    /// app in front. `say` passes on what that choice means.
+    pub fn start_with(
+        connect: impl Connect,
+        limits: Limits,
+        hidden: HiddenApp,
+        say: Say<'_>,
+    ) -> Self {
+        hidden.explain(say);
+        let (hidden_tx, hidden) = watch::channel(hidden);
         let (jobs, waiting) = mpsc::channel(limits.queue_length.max(1));
         let (link_tx, link) = watch::channel(Link::Connecting);
         let queue = limits.queue;
         let (closing_tx, closing) = watch::channel(false);
         let released = Arc::new(Mutex::new(true));
-        let worker = worker::Worker::new(connect, limits, link_tx, closing, released.clone());
+        let worker =
+            worker::Worker::new(connect, limits, hidden, link_tx, closing, released.clone());
         tokio::spawn(worker.run(waiting));
         Self {
             jobs,
             link,
             queue,
+            hidden: Arc::new(hidden_tx),
             stops: Arc::default(),
             closing: Arc::new(closing_tx),
             released,
@@ -705,6 +758,14 @@ impl Control {
 
     pub fn link(&self) -> Link {
         self.link.borrow().clone()
+    }
+
+    /// Change the owner's choice without a new connection. It counts from the next
+    /// check of the app in front, so a text that is being typed stops when this
+    /// refuses it. `say` passes on what the choice means.
+    pub fn set_hidden(&self, hidden: HiddenApp, say: Say<'_>) {
+        hidden.explain(say);
+        self.hidden.send_replace(hidden);
     }
 
     /// Stop every request made so far, running or waiting, and come back once no

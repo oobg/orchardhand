@@ -10,8 +10,8 @@ use std::{io::BufRead, net::IpAddr, time::Duration};
 
 use orchardhand::{
     control::{
-        Connect, Control, Direction, Expect, Field, Launch, Limits, Method, Press, Scroll, Shot,
-        ShotId, Tap, Target, Type, iphone::Tailscale, keys::Layout,
+        Connect, Control, Direction, Expect, Field, HiddenApp, Launch, Limits, Method, Press,
+        Scroll, Shot, ShotId, Tap, Target, Type, iphone::Tailscale, keys::Layout,
     },
     phone::Point,
 };
@@ -20,7 +20,7 @@ use tokio::{sync::mpsc, time::Instant};
 const HELP: &str = "\
 probe                        list process fields and what is in front
 system NAME...               name the screens iOS always reports as in front
-connect                      open the connection that the rest uses
+connect [trust-captures]     open the connection that the rest uses
 link | front | apps          show the connection, the app in front, the apps
 capture FILE                 save the screen as a PNG; look at it before the next input,
                              which counts as saying that nothing covers the app
@@ -67,7 +67,20 @@ async fn main() {
             (["system", names @ ..], _) => {
                 system = names.iter().map(ToString::to_string).collect();
             }
-            (["connect"], _) => control = Some(Control::start(phone(), Limits::default())),
+            (["connect", how @ ..], _) => {
+                let hidden = if how == ["trust-captures"] {
+                    HiddenApp::TrustCapture
+                } else {
+                    HiddenApp::Refuse
+                };
+                let say = |message: &str| println!("{message}");
+                control = Some(Control::start_with(
+                    phone(),
+                    Limits::default(),
+                    hidden,
+                    &say,
+                ));
+            }
             (["wait", seconds], _) => {
                 let seconds = seconds.parse().unwrap_or(1);
                 tokio::time::sleep(Duration::from_secs(seconds)).await;
