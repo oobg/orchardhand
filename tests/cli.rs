@@ -1264,6 +1264,72 @@ async fn next_to_a_dangerous_question_only_leaving_needs_no_name() {
     }
 }
 
+/// "Cancel" does it here, and does not leave.
+#[tokio::test(start_paused = true)]
+async fn next_to_a_question_about_ending_something_cancel_needs_its_name() {
+    let (phone, folder) = with_keypad();
+    let mut session = start(&phone, &folder);
+    let cancel = &[
+        "취소",
+        "취소하기",
+        "예매 취소",
+        "호출 취소",
+        "Cancel",
+        "Cancel ride",
+    ];
+    let close = &["닫기", "Close"];
+    let undone = "This can't be undone.";
+    for (texts, buttons, is_free) in [
+        (&["정말 취소하시겠습니까?"][..], &cancel[..], false),
+        (&["예매를 취소하시겠습니까?"], cancel, false),
+        (&["호출을 취소할까요?"], cancel, false),
+        (&["Are you sure you want to cancel?"], cancel, false),
+        (&["Cancel your ride?"], cancel, false),
+        (&["Cancel this appointment?"], cancel, false),
+        (&["Cancel Subscription", "Are you sure?"], cancel, false),
+        (&["구독 취소", "정말 진행할까요?"], cancel, false),
+        (&["구독 취소", "5월 1일부터 쓸 수 없습니다."], cancel, false),
+        (&["계좌를 닫을까요?"], close, false),
+        (&["계정을 닫으시겠습니까?"], close, false),
+        (&["Do you want to stop your membership?"], &["Stop"], false),
+        // Such a window is not about cancelling.
+        (
+            &["사진을 삭제할까요?", "취소할 수 없습니다."],
+            &["취소"],
+            true,
+        ),
+        (
+            &["사진을 삭제할까요?", "이 작업은 취소가 불가합니다"],
+            &["취소"],
+            true,
+        ),
+        (
+            &["Delete it?", "This cannot be cancelled."],
+            &["Cancel"],
+            true,
+        ),
+        (
+            &["Delete it?", "You won't be able to cancel."],
+            &["Cancel"],
+            true,
+        ),
+        (&["Delete it?", undone], &["Cancel", "취소", "Close"], true),
+        // What is on the screen all the time.
+        (&["example.com/cancel?page=2"], &["Photos", "Cancel"], true),
+    ] {
+        let mut tree = menu(&[buttons, texts].concat());
+        for element in &mut tree.elements[buttons.len()..] {
+            element.traits = Some(1 << 6);
+        }
+        phone.at().tree = Some(tree);
+        let list = list(&mut session, "").await;
+        assert_eq!(list.items.len(), buttons.len());
+        for item in &list.items {
+            assert_eq!(item.needs_name, !is_free, "{texts:?} {}", item.name);
+        }
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn the_most_dangerous_texts_stand_first_and_the_others_are_counted() {
     let (phone, folder) = with_keypad();
