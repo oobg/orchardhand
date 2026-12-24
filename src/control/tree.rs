@@ -421,8 +421,19 @@ impl Element {
                 bits: (0..u64::BITS).filter(|b| traits >> b & 1 != 0).collect(),
             },
         };
+        let secret = secret.filter(|secret| {
+            !is_only_dots(secret) && !(is_password && is_hint(secret, element.name.as_deref()))
+        });
         if let Some(secret) = &secret {
+            // One letter in the name would leave a person without the name.
+            let is_short =
+                comparable(secret).is_some_and(|secret| secret.chars().count() < FOUND_INSIDE);
+            let keeps_name = !is_password && is_short;
+            let name = element
+                .name
+                .take_if(|name| keeps_name && !is_same(name, secret));
             element.leave_out(|text| repeats(text, secret));
+            element.name = name.or(element.name);
         }
         (element, secret.filter(|_| is_password))
     }
@@ -534,9 +545,6 @@ impl Kind {
 
 /// Whether a text of an element contains the value that is withheld there.
 fn repeats(text: &str, secret: &str) -> bool {
-    if is_only_dots(secret) {
-        return false;
-    }
     let (in_text, secret) = match (comparable(text), comparable(secret)) {
         (Some(text), Some(secret)) => (text.contains(&secret), secret),
         // Too long to look closer.
@@ -544,6 +552,33 @@ fn repeats(text: &str, secret: &str) -> bool {
     };
     in_text && !secret.is_empty()
 }
+
+fn is_same(text: &str, secret: &str) -> bool {
+    match (comparable(text), comparable(secret)) {
+        (Some(text), Some(secret)) => text == secret,
+        _ => text == secret,
+    }
+}
+
+/// Whether the value of a password field only says what to type there, as an empty
+/// one may do. Then the same words elsewhere are no secret.
+fn is_hint(value: &str, name: Option<&str>) -> bool {
+    let Some(same) = comparable(value) else {
+        return false;
+    };
+    let word = same.trim_end_matches([':', '…']);
+    if PARTS.contains(&word) || WORDS.contains(&word) || HINTS.contains(&word) {
+        return true;
+    }
+    // An app can also put a typed password into the name. So the name has to speak
+    // of one, and a digit is more likely typed.
+    name.is_some_and(|name| is_same(name, value))
+        && names_a_secret(value) == Some(true)
+        && !value.contains(char::is_numeric)
+}
+
+/// Other whole texts that an empty field for a secret may show.
+const HINTS: [&str; 6] = ["required", "optional", "code", "필수", "선택", "코드"];
 
 /// A shorter password is only looked for as a whole text. That one letter of it is
 /// inside of a name tells nobody anything, and would take most names away.
@@ -561,7 +596,6 @@ impl Secrets {
     fn of(passwords: &[String]) -> Option<Self> {
         let same: Vec<_> = passwords
             .iter()
-            .filter(|password| !is_only_dots(password))
             .map(|password| comparable(password))
             .filter(|password| password.as_deref() != Some(""))
             .collect();
@@ -1147,7 +1181,7 @@ mod tests {
     fn a_value_that_is_withheld_to_be_careful_only_takes_texts_of_its_own_element() {
         let mut display = element(&[33], Some("Total"), Some("56"));
         display.identifier = Some("StandardInputView;value:56".into());
-        let mut elements = vec![display, element(&[33], Some("Row 7"), Some("7"))];
+        let mut elements = vec![display, element(&[33], Some("Row 7007"), Some("7007"))];
         let others: Vec<_> = (0..10)
             .map(|n| element(&[5], Some(&format!("{n}56")), None))
             .collect();
@@ -1157,6 +1191,60 @@ mod tests {
         assert_eq!(tree.elements[0].withheld, ["identifier"]);
         assert_eq!(texts(&tree)[1], [None, None, None]);
         assert!(tree.elements[2..].iter().all(|e| e.name.is_some()));
+    }
+
+    #[test]
+    fn a_few_typed_letters_do_not_take_the_name_of_their_own_field() {
+        let of = |bits: &[u32], name, value| {
+            let mut field = element(bits, Some(name), Some(value));
+            field.identifier = Some(format!("field-{value}"));
+            let tree = tree(vec![field]);
+            let e = &tree.elements[0];
+            assert_eq!(
+                (&e.identifier, e.value_status),
+                (&None, ValueStatus::Withheld)
+            );
+            e.name.is_some()
+        };
+        assert!(of(&[18], "Name", "a") && of(&[18], "이름", "이") && of(&[33], "Name", "nam"));
+        assert!(!of(&[18], "A", "a") && !of(&[18], "Names", "Name"));
+        assert!(!of(&[24], "Name", "a") && !of(&[18], "PIN 12", "1"));
+    }
+
+    #[test]
+    fn the_hint_of_a_password_field_takes_no_other_text() {
+        let left = |name, value| {
+            let password = element(&[17, 18, 24], Some(name), Some(value));
+            let text = format!("Forgot? {value}");
+            let tree = tree(vec![password, element(&[0], Some(&text), None)]);
+            let [field, button] = &tree.elements[..] else {
+                unreachable!()
+            };
+            assert_eq!(
+                (&field.value, field.value_status),
+                (&None, ValueStatus::Withheld)
+            );
+            assert!(!tree.short().contains("value=\""));
+            (field.name.is_some(), button.name.is_some())
+        };
+        for (name, value) in [
+            ("Password", "Password"),
+            ("Sign in", "passcode"),
+            ("암호", "암호"),
+            ("비밀번호", "비밀 번호"),
+            ("", "인증번호"),
+            ("Password", "Required"),
+            ("Enter your password", "Enter your password"),
+            ("비밀번호를 입력하세요", "비밀번호를 입력하세요"),
+            ("Password", "••••••••"),
+        ] {
+            assert_eq!(left(name, value), (true, true), "{value}");
+        }
+        // These may have been typed, also where the app repeats them as the name.
+        for value in ["hunter22", "Password123", "mypassword!7"] {
+            assert_eq!(left(value, value), (false, false), "{value}");
+            assert_eq!(left("Password", value), (true, false), "{value}");
+        }
     }
 
     #[test]
