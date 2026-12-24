@@ -4,6 +4,7 @@
 //! Policy that must hold for every agent (authentication, protected apps,
 //! pause) belongs above that trait, so it applies to both backends.
 
+pub mod check;
 pub mod control;
 pub mod developer_image;
 pub mod fake;
