@@ -9,7 +9,7 @@ use crate::phone::{Error, Result};
 
 const FILE: &str = "aliases.json";
 /// Commands of the program that are not in this module.
-const OTHER_COMMANDS: [&str; 13] = [
+const OTHER_COMMANDS: [&str; 15] = [
     "help",
     "lock",
     "pair",
@@ -19,6 +19,8 @@ const OTHER_COMMANDS: [&str; 13] = [
     "approve",
     "connections",
     "disconnect",
+    "take",
+    "give",
     "pause",
     "resume",
     "protected",

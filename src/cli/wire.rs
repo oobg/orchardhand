@@ -35,6 +35,11 @@ pub enum ToKeeper {
         address: Address,
     },
     Describe,
+    /// The same as `Describe`, but only for this iPhone.
+    Check {
+        version: String,
+        address: Address,
+    },
     /// Must stay the same in every version.
     Stop,
 }

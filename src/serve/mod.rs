@@ -6,16 +6,17 @@
 //! 2. [`check_site`]: the `Host` and `Origin` headers, against DNS rebinding.
 //! 3. [`check_token`]: which connection sent it, and whether the user gave that
 //!    connection the permission the tool needs.
-//! 4. [`desk`]: not paused, still connected, and no protected app in front.
+//! 4. [`desk`]: the owner has not taken control, still connected, and no protected app in front.
 //!    These are checked again while the request runs.
 
 pub mod access;
 mod clients;
 mod connections;
 pub mod desk;
+pub mod handover;
 pub mod journal;
 mod login;
-mod private;
+pub(crate) mod private;
 pub mod state;
 pub mod tailnet;
 #[cfg(test)]
@@ -76,10 +77,13 @@ pub struct Options {
     /// A certificate and its key, for HTTPS.
     pub tls: Option<(PathBuf, PathBuf)>,
     pub store: Store,
+    /// Where the commands note that they left the app switcher open. `None` for a
+    /// pretend iPhone, which it is not about.
+    pub switcher: Option<PathBuf>,
 }
 
 /// Serve until Ctrl-C or a stop signal. The connection that `phone` makes is
-/// opened at once, unless agents are paused, and stays open.
+/// opened at once, unless the owner has control, and stays open.
 pub async fn run<C: Connect>(
     options: Options,
     phone: impl FnOnce() -> C + Send + 'static,
@@ -102,11 +106,12 @@ pub async fn run<C: Connect>(
         allow: tailnet::allow,
     };
     let store = options.store;
+    let _serving = handover::serve(&store)?;
     let limits = Limits {
         batch: LONGEST_BATCH,
         ..Limits::default()
     };
-    let desk = Desk::open(phone, Arc::new(store.clone()), limits)
+    let desk = Desk::open(phone, Arc::new(store.clone()), limits, options.switcher)
         .map_err(|e| failed("cannot start the iPhone thread", e))?;
 
     // Their pages ended with the last server.
@@ -116,10 +121,10 @@ pub async fn run<C: Connect>(
         "Add this address to an agent. Its page shows a number: run `ohand approve <number>`."
     );
     let state = store.read()?;
-    if state.is_paused() {
+    if state.is_taken() {
         println!(
-            "Agents are paused, so ohand does not connect to the iPhone yet. `ohand resume` lets \
-             them continue."
+            "You have control, so ohand does not connect to the iPhone yet. `ohand give` returns \
+             control to the agents."
         );
     }
 

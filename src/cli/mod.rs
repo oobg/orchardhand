@@ -50,6 +50,9 @@ pub enum Command {
     Use {
         /// The iPhone's Tailscale IP address
         address: std::net::IpAddr,
+        /// Forget the proxy that was saved for this iPhone
+        #[arg(long)]
+        direct: bool,
     },
     /// Take a picture of the screen. Inputs rely on the last one you took
     Screen {
@@ -299,6 +302,11 @@ fn place(text: &str) -> std::result::Result<(String, (f64, f64)), String> {
 }
 
 impl Command {
+    /// Whether it uses the saved iPhone and not a runner.
+    pub fn needs_no_runner(&self) -> bool {
+        matches!(self, Self::Shell | Self::Use { .. })
+    }
+
     /// Whether it is about this computer and not about a runner.
     pub fn is_local(&self) -> bool {
         matches!(
@@ -311,6 +319,23 @@ impl Command {
                 | Self::Keep
                 | Self::Alias { .. }
         )
+    }
+
+    /// Whether options that name an iPhone mean nothing to it.
+    pub fn needs_no_iphone(&self) -> bool {
+        matches!(
+            self,
+            Self::Stop | Self::Keep | Self::Alias { .. } | Self::Labs { .. }
+        )
+    }
+
+    /// `ohand key lock`.
+    pub fn lock() -> Self {
+        Self::Key {
+            key: Key::Lock,
+            look: Look::default(),
+            out: Out::default(),
+        }
     }
 }
 
@@ -329,7 +354,7 @@ impl Command {
     }
 }
 
-#[derive(Args)]
+#[derive(Args, Default)]
 pub struct Look {
     /// The picture this input is based on, if it must not be a newer one
     #[arg(long, value_name = "NAME")]
@@ -381,6 +406,10 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
             keeper::stop(&dir).await?;
             address.save(&dir)?;
             println!("Saved. Commands without options now use this iPhone.");
+            if let Some(proxy) = address.proxy {
+                let word = if proxy.is_trusted() { " (trusted)" } else { "" };
+                println!("They reach it through the proxy at {proxy}{word}.");
+            }
             return Ok(ExitCode::SUCCESS);
         }
         Command::Devices { out } => {
