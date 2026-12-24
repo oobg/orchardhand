@@ -100,6 +100,11 @@ struct Phone {
     /// Tells when the screen changes, this long after a finger lifts.
     stream: Option<Arc<watch::Sender<Scene>>>,
     change_delay: Option<Duration>,
+    /// More changes of the screen: from when to when, in milliseconds after an event.
+    moves: Vec<(Event, u64, u64)>,
+    /// Taking a picture takes this long. It shows the screen as it was at the end.
+    picture_delay: Duration,
+    pictured: Vec<Instant>,
     /// What to do instead of taking the event with this number.
     broken: Option<(usize, Break)>,
     /// Touches and keys get no answer at all.
@@ -168,6 +173,18 @@ impl Phone {
     fn apply(&mut self, event: Event) {
         self.events.push(event);
         self.times.push(Instant::now());
+        for &(_, from, to) in self.moves.iter().filter(|(on, ..)| *on == event) {
+            let stream = self.stream.clone().unwrap();
+            tokio::spawn(async move {
+                sleep(Duration::from_millis(from)).await;
+                stream.send_replace(Scene {
+                    is_still: false,
+                    changed: Some(Instant::now()),
+                });
+                sleep(Duration::from_millis(to - from)).await;
+                stream.send_modify(|scene| scene.is_still = true);
+            });
+        }
         match event {
             Event::Up => {
                 if let (Some(stream), Some(delay)) = (self.stream.clone(), self.change_delay) {
@@ -302,8 +319,11 @@ impl Device for Line {
     }
 
     async fn capture(&mut self) -> Result<Vec<u8>, Fault> {
+        let delay = self.0.lock().unwrap().picture_delay;
+        sleep(delay).await;
         let mut p = self.0.lock().unwrap();
         p.captures += 1;
+        p.pictured.push(Instant::now());
         if let Some(change) = p.before_picture.take() {
             change(&mut p);
         }
@@ -462,6 +482,9 @@ fn phone() -> Shared {
         emoji_keyboard: false,
         stream: Some(Arc::new(watch::Sender::new(STILL))),
         change_delay: None,
+        moves: Vec::new(),
+        picture_delay: Duration::ZERO,
+        pictured: Vec::new(),
         broken: None,
         deaf: false,
         front_lost: false,
@@ -4402,25 +4425,103 @@ async fn what_was_in_front_before_a_picture_does_not_allow_it() {
     assert_eq!(at(&phone).front, bank());
 }
 
+/// Taps or holds, and gives how many pictures that took, when the last one was
+/// asked for and when the answer came, in milliseconds after the finger lifted.
+async fn result_of(press: Press, moves: &[(Event, u64, u64)], picture: u64) -> [u64; 3] {
+    let phone = unreadable();
+    at(&phone).front_delay = Duration::from_millis(5);
+    at(&phone).picture_delay = Duration::from_millis(picture);
+    at(&phone).moves = moves.to_vec();
+    let control = start(&phone);
+    let seen = Some(control.capture().await.unwrap().id);
+    let tap = Tap {
+        seen,
+        press,
+        ..middle()
+    };
+    let report = control.tap(tap).await;
+    assert!(report.capture.is_some(), "{report:?}");
+    let answered = Instant::now();
+    let p = at(&phone);
+    let lifted = p.events.iter().rposition(|e| *e == Event::Up).unwrap();
+    let after = |at: Instant| (at - p.times[lifted]).as_millis() as u64;
+    let last = after(*p.pictured.last().unwrap()) - picture;
+    [p.captures as u64 - 1, last, after(answered)]
+}
+
 #[tokio::test(start_paused = true)]
-async fn the_picture_comes_as_soon_as_the_screen_changed_and_is_still() {
-    // Until the change, and the longest time for the whole tap.
-    for (change, fastest, slowest) in [
-        (Some(150), 700, 950),
-        // A button that changes nothing.
-        (None, 1050, 1300),
-    ] {
-        let phone = unreadable();
-        at(&phone).front_delay = Duration::from_millis(5);
-        at(&phone).change_delay = change.map(Duration::from_millis);
-        let control = start(&phone);
-        let seen = Some(control.capture().await.unwrap().id);
-        let began = Instant::now();
-        let report = control.tap(Tap { seen, ..middle() }).await;
-        let took = began.elapsed().as_millis();
-        assert!(report.capture.is_some());
-        assert!((fastest..slowest).contains(&took), "{change:?}: {took} ms");
+async fn the_picture_is_asked_for_once_the_screen_changed_and_stays_still() {
+    let [pictures, asked, answered] = result_of(Press::Once, &[(Event::Up, 150, 300)], 1600).await;
+    assert!(
+        pictures == 1 && (600..700).contains(&asked) && answered < 2400,
+        "{asked} {answered}"
+    );
+    // A button that changes nothing.
+    let [pictures, asked, _] = result_of(Press::Once, &[], 1600).await;
+    assert!(pictures == 1 && (1000..1100).contains(&asked), "{asked}");
+    // What lit up under the finger is not the result.
+    let hold = Press::Long(Duration::from_secs(1));
+    let [pictures, asked, _] = result_of(hold, &[(Event::Down, 120, 220)], 1600).await;
+    assert!(pictures == 1 && (1000..1100).contains(&asked), "{asked}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_result_that_comes_after_another_change_is_in_the_picture() {
+    let hold = Press::Long(Duration::from_secs(1));
+    let mut again = 0;
+    for picture in [0, 50, 400, 1600] {
+        for from in (300..=950).step_by(50) {
+            for (press, on, first) in [
+                // The button lights up, or something else moves, before the result.
+                (Press::Once, Event::Up, 120),
+                // It lights up while the finger is on it.
+                (hold, Event::Down, 120),
+                (hold, Event::Down, 900),
+            ] {
+                let moves = [(on, first, first + 100), (Event::Up, from, from + 200)];
+                let [pictures, asked, _] = result_of(press, &moves, picture).await;
+                let case = format!("{press:?} {first} {from} {picture}: {pictures} at {asked}");
+                assert!(pictures <= 2, "{case}");
+                // At the longest wait, it is asked for whatever the screen does.
+                assert!(asked >= from + 200 || asked >= 1000, "{case}");
+                again += usize::from(pictures == 2);
+            }
+        }
     }
+    assert!(again > 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_late_change_does_not_hide_that_the_result_came_before_it() {
+    for late in [1100, 1300, 1500, 1900] {
+        let moves = [
+            (Event::Up, 120, 220),
+            (Event::Up, 700, 800),
+            (Event::Up, late, late + 100),
+        ];
+        let [pictures, asked, _] = result_of(Press::Once, &moves, 1600).await;
+        assert!(
+            pictures == 2 && asked > 800,
+            "{late}: {pictures} at {asked}"
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_old_picture_is_not_given_out_when_the_new_one_fails() {
+    let phone = unreadable();
+    at(&phone).front_delay = Duration::from_millis(5);
+    at(&phone).moves = vec![(Event::Up, 120, 220), (Event::Up, 700, 900)];
+    let control = start(&phone);
+    let seen = Some(control.capture().await.unwrap().id);
+    let later = phone.clone();
+    tokio::spawn(async move {
+        sleep(Duration::from_millis(750)).await;
+        at(&later).image = b"broken".to_vec();
+    });
+    let report = control.tap(Tap { seen, ..middle() }).await;
+    assert_eq!(report.outcome, Outcome::Sent);
+    assert_eq!((at(&phone).captures, report.capture.is_none()), (3, true));
 }
 
 #[tokio::test(start_paused = true)]
@@ -4459,7 +4560,20 @@ async fn opening_an_app_uses_an_answer_from_right_before() {
     for between in ["a while", "an input", "home", "another app", "the owner"] {
         assert_eq!(count(between).await, 2, "{between}");
     }
-    // It only counts once, and the lock screen never does.
+    // A phone that locks changes its screen.
+    let phone = unreadable();
+    let control = start(&phone);
+    control.capture().await.unwrap();
+    ask(&control).await;
+    at(&phone).front = Front::Locked;
+    at(&phone).stream.as_ref().unwrap().send_replace(Scene {
+        is_still: true,
+        changed: Some(Instant::now()),
+    });
+    let report = control.open(launch(APP)).await;
+    assert_eq!(report.outcome, Outcome::NotSent);
+    assert!(at(&phone).launched.is_empty());
+    // The lock screen is no answer to use again.
     let phone = unreadable();
     let control = start(&phone);
     at(&phone).front = Front::Locked;

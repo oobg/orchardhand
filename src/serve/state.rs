@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize, de::IgnoredAny};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
-use super::private;
+use super::{private, shortcut};
 use crate::phone::{Error, Result};
 
 const MINUTE: u64 = 60;
@@ -270,6 +270,12 @@ impl Default for State {
 }
 
 impl State {
+    pub fn is_protected(&self, bundle_id: &str) -> bool {
+        self.protected
+            .iter()
+            .any(|id| id.eq_ignore_ascii_case(bundle_id))
+    }
+
     /// Whether the owner has control.
     pub fn is_taken(&self) -> bool {
         self.taken
@@ -575,7 +581,12 @@ impl Store {
         };
         let _lock = store.lock(true)?;
         if !store.file().exists() {
-            store.write(&State::default())?;
+            let mut state = State::default();
+            // The owner deleted the state, but the shortcut still works.
+            if store.dir.join(shortcut::FILE).exists() {
+                state.protected.insert(shortcut::APP.into());
+            }
+            store.write(&state)?;
         }
         store.load()?;
         Ok(store)
