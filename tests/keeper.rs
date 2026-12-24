@@ -3,7 +3,11 @@
 
 mod common;
 
-use std::{path::PathBuf, process::Output, time::Duration};
+use std::{
+    path::PathBuf,
+    process::Output,
+    time::{Duration, Instant},
+};
 
 use common::{Fake, Folder, PNG, ohand};
 use orchardhand::cli::{
@@ -749,6 +753,43 @@ async fn inputs_that_ended_leave_no_doubt() {
     let _ = keeping.await;
     let taken = run(&folder, &["take"]).await;
     assert!(text(&taken.stdout).contains("nothing had to stop"));
+}
+
+/// `ohand status` and `ohand devices` connect too, but they send no input.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_command_that_only_looks_has_nothing_to_stop() {
+    let folder = Folder::new();
+    let store = Store::open(&folder.0).unwrap();
+    let begin = Instant::now();
+    let looking = keeper::claim_to_look(&folder.0).unwrap().unwrap();
+    assert!(keeper::claim(&folder.0).unwrap().is_none());
+    let taken = run(&folder, &["take"]).await;
+    assert!(taken.status.success(), "{}", text(&taken.stderr));
+    assert!(text(&taken.stdout).contains("nothing had to stop"));
+    assert!(begin.elapsed() < Duration::from_secs(20));
+    drop(looking);
+
+    // Neither do several in a row.
+    let dir = folder.0.clone();
+    let until = Instant::now() + Duration::from_secs(3);
+    let looking = spawn_blocking(move || {
+        while Instant::now() < until {
+            let _looking = keeper::claim_to_look(&dir).unwrap();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    });
+    while !looking.is_finished() {
+        let take = handover::take(&store).unwrap();
+        let let_go = handover::wait(&store, &take, Duration::from_secs(20));
+        assert_eq!(let_go, LetGo::NoServer);
+    }
+    looking.await.unwrap();
+
+    // Another command that holds the iPhone may send something.
+    let _claim = keeper::claim(&folder.0).unwrap().unwrap();
+    let take = handover::take(&store).unwrap();
+    let let_go = handover::wait(&store, &take, Duration::from_millis(200));
+    assert_eq!(let_go, LetGo::NoAnswerFromCommands);
 }
 
 /// The owner takes control right before it ends, which it cannot have noticed yet.

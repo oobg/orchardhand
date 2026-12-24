@@ -9,7 +9,7 @@ use tokio::time::Instant;
 
 use crate::control::{
     App, Asking, Button, Changes, Connect, Device, Fault, Input, Launch, Powering, Reading, Say,
-    Touch,
+    Touch, TreeReading,
 };
 
 /// More than this in one request would only fill the screen.
@@ -139,6 +139,19 @@ impl<D: Device> Device for Measured<D> {
             let _running = running;
             reading.await
         })
+    }
+
+    fn read_tree(&mut self, quick: bool) -> TreeReading {
+        let running = self.calls.begin("read elements");
+        let reading = self.inner.read_tree(quick);
+        Box::pin(async move {
+            let _running = running;
+            reading.await
+        })
+    }
+
+    async fn finish(&mut self) {
+        self.inner.finish().await;
     }
 
     async fn capture(&mut self) -> Result<Vec<u8>, Fault> {
