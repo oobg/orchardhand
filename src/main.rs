@@ -24,7 +24,7 @@ use orchardhand::{
     phone::{Error, Phone, Reach, Result},
     proxy::LocalProxy,
     runner::RunnerAt,
-    serve::{self, state::Store},
+    serve::{self, shortcut::Works, state::Store},
     steps::Steps,
 };
 
@@ -518,6 +518,11 @@ async fn status(target: &Target, verbose: bool, json: bool) -> ExitCode {
                 .with_last(&dir, target.is_saved(&dir))
         }
         (None, Err(e)) => return fail(&e),
+    };
+    let store = saved::folder().and_then(|dir| Store::open(&dir));
+    let found = Status {
+        shortcut: store.ok().and_then(|store| Works::look(&store)),
+        ..found
     };
     let headline = found.headline();
     if json {
