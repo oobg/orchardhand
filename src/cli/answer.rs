@@ -7,7 +7,7 @@ use super::{calls::Call, reason::Code};
 use crate::{
     check::{Language, Refusal},
     control::{self, Front, Outcome, Reason, tree::Unread},
-    elements::{Choice, Named, Unclear},
+    elements::{Choice, Named, Part, Unclear},
 };
 
 /// `capture` names the picture the caller has just looked at. Without it, the
@@ -22,6 +22,8 @@ pub enum Request {
         json: bool,
         /// Wait for the identifiers, which some apps never send.
         ids: bool,
+        /// Only as text.
+        part: Part,
     },
     /// Accessibility problems on the screen, without the names on it.
     Check {
@@ -382,6 +384,11 @@ impl From<&Reason> for Why {
             }
             Reason::NotInFront(_) => Code::NotInFront,
             Reason::NotConfirmed => Code::NotConfirmed,
+            Reason::OtherText => Code::OtherText,
+            Reason::SpacesMissing => Code::SpacesMissing,
+            Reason::Restyled => Code::Restyled,
+            Reason::FieldChanged => Code::FieldChanged,
+            Reason::CapsHeld => Code::CapsHeld,
             Reason::NotMoved => Code::NotInFront,
             Reason::NoEarlierApp => Code::NoEarlierApp,
             Reason::OutdatedPicture(_) => {

@@ -36,6 +36,9 @@ pub struct Serving {
     pub iphone: String,
     /// Where the shortcut on the iPhone takes control, or why it cannot.
     pub shortcut: std::result::Result<String, String>,
+    /// Where the iPhone finds the page that makes an invitation, or why there is
+    /// none. The address first, then the names, the shortest one last.
+    pub page: std::result::Result<Vec<String>, String>,
 }
 
 pub fn note(
@@ -44,6 +47,7 @@ pub fn note(
     trust: Trust,
     iphone: &str,
     shortcut: std::result::Result<String, String>,
+    page: std::result::Result<Vec<String>, String>,
 ) -> Result<()> {
     let addresses = sites.iter().map(Site::resource).collect();
     let serving = Serving {
@@ -51,6 +55,7 @@ pub fn note(
         trust,
         iphone: iphone.to_owned(),
         shortcut,
+        page,
     };
     let _lock = store.lock(true)?;
     serde_json::to_vec(&serving)
@@ -76,6 +81,22 @@ pub struct Message {
 
 /// Makes an invitation for an agent that will be called `name`.
 pub fn invite(store: &Store, name: &str, rights: Rights) -> Result<Message> {
+    let now = store.now();
+    let (message, code) = write(store, rights)?;
+    let invitation = Invitation {
+        name: name.to_owned(),
+        rights,
+        until: now + INVITATION_LIFE,
+        used: false,
+        ended: false,
+    };
+    store.update(|s| s.invite(now, code, invitation))?;
+    handover::owner_did(store, "invitation", "made");
+    Ok(message)
+}
+
+/// The text, and the hash of its invitation, which is worth nothing yet.
+pub(super) fn write(store: &Store, rights: Rights) -> Result<(Message, String)> {
     let serving = serving(store).ok_or_else(|| {
         Error::Invalid("`ohand serve` is not running. Start it first, then invite".into())
     })?;
@@ -84,18 +105,8 @@ pub fn invite(store: &Store, name: &str, rights: Rights) -> Result<Message> {
         Trust::Public | Trust::Nothing => None,
     };
     let code = secret();
-    let now = store.now();
-    let invitation = Invitation {
-        name: name.to_owned(),
-        rights,
-        until: now + INVITATION_LIFE,
-        used: false,
-        ended: false,
-    };
-    let until = clock(invitation.until);
-    store.update(|s| s.invite(now, hash(&code), invitation))?;
-    handover::owner_did(store, "invitation", "made");
-    Ok(Message {
+    let until = clock(store.now() + INVITATION_LIFE);
+    let message = Message {
         text: text(
             &serving.addresses,
             certificate.as_deref(),
@@ -104,7 +115,8 @@ pub fn invite(store: &Store, name: &str, rights: Rights) -> Result<Message> {
             &until,
         ),
         trust: serving.trust,
-    })
+    };
+    Ok((message, hash(&code)))
 }
 
 /// UTC, because the agent may be anywhere.
