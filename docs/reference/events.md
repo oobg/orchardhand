@@ -1,7 +1,62 @@
 # Events
 
+There are three ways to hear what happens, besides the Rust module:
+
+| Way | For |
+| --- | --- |
+| `ohand events` | Watching everything in a terminal |
+| `ohand wait <event>`, or `iphone_wait_event` over MCP | Waiting for one thing instead of asking again and again |
+| `ohand hook add <event> -- <program>` | Running a program every time |
+
+## Wait and hooks
+
+| Event | Meaning | Noticed today |
+| --- | --- | --- |
+| `control.taken` | The owner took control | Yes |
+| `control.returned` | The owner gave control back | Yes |
+| `app.changed` | Another app came to the front | [Not yet](https://github.com/oobg/orchardhand/issues/75) |
+| `control.lost` | The connection to the iPhone was lost | [Not yet](https://github.com/oobg/orchardhand/issues/75) |
+
+```sh
+ohand wait control.returned --timeout 300
+ohand hook add control.taken -- say "You have the iPhone"
+ohand hook list
+ohand hook remove 1
+```
+
+**Silence does not mean that nothing changed.** `wait` says which it was:
+
+| Outcome | Meaning | Exit code |
+| --- | --- | --- |
+| `came` | It happened while you waited | 0 |
+| `already` | It was so before you asked. Only for the first two events | 0 |
+| `timed_out` | Nothing was noticed in this time | 6 |
+| `unknown` | Nobody can tell, for example because `ohand` does not notice this event yet. It comes at once | 4 |
+
+What happens between two calls can be missed. Look at the screen before you rely on it.
+
+A hook gets the event as one line of JSON on its standard input:
+
+```json
+{"v":1,"seq":1,"at":"2026-01-02T03:04:05.678Z","type":"control.taken"}
+```
+
+- It never holds typed text or the name of an app.
+- Only the owner adds hooks, on this computer. MCP has no tool for it. A program that runs as your user can add one too.
+- No shell reads the command. The program starts in your home folder, and what it prints is thrown away.
+- At most 4 hooks run at the same time, and each is ended after 10 seconds. There can be 20.
+- Hooks run apart from everything that stops an input, so a slow one does not delay `ohand take`. When too many events
+  come at once, some are left out with a warning.
+- **Hooks only run while `ohand serve` or the connection of the commands is open.** With neither, `ohand take` runs no hook.
+  `ohand wait` for the first two events needs neither.
+
+While `ohand serve` runs, `ohand events` only shows who has control, with the same four fields that a hook gets.
+
+## Taps and batches
+
 `Control::events` in the [Rust module](../guides/open-connection.md) reports taps and batches as they happen. Subscribe
-before you send an input, because earlier events are not repeated. The commands of `ohand` do not print events yet.
+before you send an input, because earlier events are not repeated.
+`ohand events --json` prints the same objects.
 
 As JSON, one event looks like this. The values are made up.
 
@@ -26,7 +81,7 @@ As JSON, one event looks like this. The values are made up.
 | `v` | Version. It changes when a field changes its meaning |
 | `seq` | Grows by one. A gap means that you missed events, because only 256 wait for a slow reader |
 | `at` | Time in UTC |
-| `type` | `input.tap` or `input.batch`. Skip types you do not know, because more will follow |
+| `type` | `input.tap`, `input.batch`, `control.taken` or `control.returned`. Skip types you do not know, because more will follow |
 | `input` | The same number for all events of one input. `Report::input` names it too |
 | `state` | See below |
 | `app` | Bundle ID of the app the input is for, or `home` |

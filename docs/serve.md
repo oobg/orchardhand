@@ -65,6 +65,7 @@ not supported.
 | `iphone_open_app` | opens an app by its bundle ID or exact name |
 | `iphone_enter_text` | types Korean, English, digits and symbols with a keyboard |
 | `iphone_batch` | does [several steps](#several-steps-at-once) in one request |
+| `iphone_wait_event` | [waits until something happens](reference/events.md#wait-and-hooks), at most 45 seconds, also while you have control |
 
 Tap, scroll and text name the capture the agent decided on. It must be the agent's newest one, less than 60 seconds old,
 and the same app must still be in front. Each capture is good for one input. Any input, also from another agent, and

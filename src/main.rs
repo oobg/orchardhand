@@ -608,7 +608,7 @@ mod tests {
             for field in more
                 .fields
                 .iter()
-                .filter(|_| !["devices", "events"].contains(&more.command))
+                .filter(|_| !["devices", "events", "wait"].contains(&more.command))
             {
                 assert!(
                     help::FIELDS.iter().any(|(name, ..)| name == field),

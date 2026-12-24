@@ -145,8 +145,28 @@ pub const MORE: &[More] = &[
         group: "Look",
         time: "until you stop it",
         fields: &["type", "at", "input", "state", "since_ms", "app", "reason"],
-        notes: &["For a second terminal. Skip objects whose type you do not know."],
+        notes: &[
+            "For a second terminal. Skip objects whose type you do not know.",
+            "While `ohand serve` runs, it only shows who has control.",
+        ],
         examples: &["ohand events", "ohand events --json"],
+        ..NONE
+    },
+    More {
+        command: "wait",
+        group: "Look",
+        time: "until it happens, at most --timeout",
+        fields: &["outcome", "event", "reason"],
+        notes: &[
+            "The outcome is `came`, `already` when it was so before, `timed_out` or `unknown`. The exit code is 0, 0, 6 and 4.",
+            "`timed_out` and `unknown` do not mean that nothing changed. Look at the screen before you rely on it.",
+            "Use `ohand wait control.returned` after a command said that the owner has control, instead of trying again.",
+            "So far ohand only notices `control.taken` and `control.returned`. The others end with `unknown` at once.",
+        ],
+        examples: &[
+            "ohand wait control.returned",
+            "ohand wait control.taken --timeout 30 --json",
+        ],
         ..NONE
     },
     More {
@@ -481,6 +501,35 @@ pub const MORE: &[More] = &[
         command: "protected remove",
         notes: &["Only the owner runs this."],
         examples: &["ohand protected remove com.example.bank"],
+        ..NONE
+    },
+    More {
+        command: "hook",
+        group: "For the owner: agents that use the MCP server",
+        notes: &["Only the owner adds hooks. They run as your user, with everything it may do."],
+        examples: &["ohand hook list"],
+        ..NONE
+    },
+    More {
+        command: "hook list",
+        examples: &["ohand hook list"],
+        ..NONE
+    },
+    More {
+        command: "hook add",
+        notes: &[
+            "Only the owner runs this.",
+            "The program gets one line of JSON with `type`, `at` and `seq`. It never holds typed text or the name of an app.",
+            "At most 4 run at the same time, and each is ended after 10 seconds. What they print is thrown away.",
+            "Hooks only run while `ohand serve` or the connection of the commands is open. So far they run for `control.taken` and `control.returned`.",
+        ],
+        examples: &["ohand hook add control.taken -- say \"You have the iPhone\""],
+        ..NONE
+    },
+    More {
+        command: "hook remove",
+        notes: &["Only the owner runs this."],
+        examples: &["ohand hook remove 1"],
         ..NONE
     },
     More {

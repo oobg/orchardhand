@@ -44,7 +44,7 @@ use axum::{
 use rmcp::transport::streamable_http_server::{
     StreamableHttpServerConfig, StreamableHttpService, session::never::NeverSessionManager,
 };
-use tokio::{net::TcpListener, time::sleep};
+use tokio::{net::TcpListener, task::JoinSet, time::sleep};
 use tokio_util::sync::CancellationToken;
 
 use self::{
@@ -59,6 +59,8 @@ use self::{
 };
 use crate::{
     control::{Connect, Limits},
+    hooks,
+    notices::Feed,
     phone::{Error, Result},
 };
 
@@ -145,7 +147,12 @@ pub async fn run<C: Connect>(
 
     let stop = CancellationToken::new();
     let _stop_on_return = stop.clone().drop_guard();
-    let app = app(sites, desk.clone(), store.clone());
+    // Apart from what stops an input. Ends when this returns.
+    let mut hooks = JoinSet::new();
+    let feed = Feed::new(store.dir(), stop.clone());
+    hooks.spawn(hooks::run(store.dir().to_owned(), feed.listen()));
+    hooks.spawn(feed.clone().follow());
+    let app = app(sites, desk.clone(), store.clone(), feed);
     let mut server = std::pin::pin!(connections::serve(listener, tls, app, stop.clone()));
     let result = tokio::select! {
         () = &mut server => return close(&desk, &store, Ok(())).await,
@@ -213,7 +220,7 @@ fn sites(address: SocketAddr, names: &[String], tls: bool) -> Result<Vec<Site>> 
         .collect())
 }
 
-fn app(sites: Vec<Site>, desk: Desk, store: Store) -> Router {
+fn app(sites: Vec<Site>, desk: Desk, store: Store, feed: Feed) -> Router {
     let origins: Vec<String> = sites.iter().map(|site| site.0.clone()).collect();
     let hosts = origins
         .iter()
@@ -226,8 +233,9 @@ fn app(sites: Vec<Site>, desk: Desk, store: Store) -> Router {
         .with_allowed_hosts(hosts)
         .with_allowed_origins(origins.clone())
         .enforce_origin_validation();
+    let tools = Tools::new(desk, store.clone(), feed);
     let mcp = StreamableHttpService::new(
-        move || Ok(Tools { desk: desk.clone() }),
+        move || Ok(tools.clone()),
         Arc::new(NeverSessionManager::default()),
         config,
     );

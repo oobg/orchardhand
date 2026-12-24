@@ -24,6 +24,7 @@ use tokio::{
     task::JoinSet,
     time::{Instant, sleep, sleep_until, timeout},
 };
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::{
@@ -37,6 +38,8 @@ use super::{
 };
 use crate::{
     control::{Connect, Control, Limits, Link, iphone::Tailscale},
+    hooks,
+    notices::Feed,
     phone::{Error, Result},
     serve::{desk, handover, state::Store},
 };
@@ -115,6 +118,11 @@ pub async fn keep<C: Connect>(
     if let Ok((takes, _)) = keeper.rules.takes() {
         keeper.has_stopped(takes, true);
     }
+    // Apart from what stops an input. Ends when this returns.
+    let mut hooks = JoinSet::new();
+    let feed = Feed::new(dir, CancellationToken::new());
+    hooks.spawn(hooks::run(dir.to_owned(), feed.listen()));
+    hooks.spawn(feed.follow());
     let mut follow_owner = std::pin::pin!(keeper.follow_owner());
     let mut clients = JoinSet::new();
     let mut last_used = Instant::now();

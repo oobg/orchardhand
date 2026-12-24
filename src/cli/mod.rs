@@ -24,12 +24,18 @@ use std::{
     io::{IsTerminal, Read, Write},
     path::{Path, PathBuf},
     process::ExitCode,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use clap::{Args, Subcommand};
+use tokio::sync::broadcast::error::RecvError;
+use tokio_util::{sync::CancellationToken, task::AbortOnDropHandle};
 
-use crate::phone::{Error, Phone, Point, Result};
+use crate::{
+    notices::{self, Feed, Kind, Told},
+    phone::{Error, Phone, Point, Result},
+    serve::{handover, state::Store},
+};
 use alias::{Alias, Aliases};
 use answer::{Answer, Ending, Go, Key, Keyboard, Noticed, Press, Request, Wait, Way, Why};
 use preset::{Measured, Preset};
@@ -201,6 +207,17 @@ pub enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Wait until something happens
+    Wait {
+        /// What to wait for
+        event: Kind,
+        /// Give up after this long
+        #[arg(long, value_name = "SECONDS", default_value_t = 60, value_parser = clap::value_parser!(u32).range(1..=86400))]
+        timeout: u32,
+        /// Print JSON
+        #[arg(long)]
+        json: bool,
+    },
     /// List features to try before they are finished, or turn one on or off
     Labs {
         #[command(subcommand)]
@@ -302,6 +319,7 @@ impl Command {
                 | Self::Labs { .. }
                 | Self::Stop
                 | Self::Keep
+                | Self::Wait { .. }
                 | Self::Alias { .. }
         )
     }
@@ -310,7 +328,7 @@ impl Command {
     pub fn needs_no_iphone(&self) -> bool {
         matches!(
             self,
-            Self::Stop | Self::Keep | Self::Alias { .. } | Self::Labs { .. }
+            Self::Stop | Self::Keep | Self::Wait { .. } | Self::Alias { .. } | Self::Labs { .. }
         )
     }
 
@@ -438,8 +456,12 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
             keeper::run().await?;
             return Ok(ExitCode::SUCCESS);
         }
+        Command::Wait {
+            event,
+            timeout,
+            json,
+        } => return wait(&dir, event, timeout, json).await,
         Command::Events { json } => {
-            let address = saved_or(find(given)?)?;
             let each = |event: &serde_json::Value| {
                 let line = if json {
                     event.to_string()
@@ -449,6 +471,15 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
                 writeln!(std::io::stdout(), "{line}")
                     .map_err(|e| Error::Invalid(format!("cannot print: {e}")))
             };
+            if handover::is_served(&Store::open(&dir)?) {
+                eprintln!("`ohand serve` uses the iPhone, so this only shows who has control.");
+                tokio::select! {
+                    ended = follow(&dir, each) => ended?,
+                    _ = tokio::signal::ctrl_c() => {}
+                }
+                return Ok(ExitCode::SUCCESS);
+            }
+            let address = saved_or(find(given)?)?;
             tokio::select! {
                 ended = keeper::watch(&dir, &address, each) => {
                     ended?;
@@ -778,6 +809,47 @@ fn saved_or(address: Option<Address>) -> Result<Address> {
 }
 
 /// For people. A kind that this version does not know still gets a line.
+/// Hands every notice to `each`, also without a connection to the iPhone. Never ends
+/// by itself.
+async fn follow(dir: &Path, mut each: impl FnMut(&serde_json::Value) -> Result<()>) -> Result<()> {
+    let feed = Feed::new(dir, CancellationToken::new());
+    let mut notices = feed.listen();
+    let _following = AbortOnDropHandle::new(tokio::spawn(feed.follow()));
+    // A gap in `seq` shows that some were missed.
+    loop {
+        match notices.recv().await {
+            Ok(notice) => each(&serde_json::json!(notice))?,
+            Err(RecvError::Lagged(_)) => {}
+            Err(RecvError::Closed) => return Ok(()),
+        }
+    }
+}
+
+/// The exit code is 0 when it happened, 4 when nobody knows and 6 when the time ran
+/// out.
+async fn wait(dir: &Path, kind: Kind, seconds: u32, as_json: bool) -> Result<ExitCode> {
+    let feed = Feed::new(dir, CancellationToken::new());
+    let _following = AbortOnDropHandle::new(tokio::spawn(feed.clone().follow()));
+    let told = Told::from(feed.wait(kind, Duration::from_secs(seconds.into())).await);
+    if as_json {
+        println!("{}", json(&told)?);
+    }
+    let (name, why) = (kind.name(), told.reason.unwrap_or_default());
+    let (line, code) = match (told.outcome, &told.event) {
+        (notices::Outcome::Came, event) => (event_line(&serde_json::json!(event)), 0),
+        (notices::Outcome::Already, _) => (format!("{name}  (already)"), 0),
+        (notices::Outcome::TimedOut, _) => (
+            format!("timed_out: no {name} was noticed in {seconds} s"),
+            6,
+        ),
+        (notices::Outcome::Unknown, _) => (format!("unknown: {why}. It may have happened"), 4),
+    };
+    if !as_json {
+        println!("{line}");
+    }
+    Ok(ExitCode::from(code))
+}
+
 fn event_line(event: &serde_json::Value) -> String {
     let text = |key: &str| match &event[key] {
         serde_json::Value::String(text) => Some(text.clone()),
@@ -951,6 +1023,7 @@ fn request(command: Command) -> Result<Asked> {
         | Command::Use { .. }
         | Command::Shell
         | Command::Events { .. }
+        | Command::Wait { .. }
         | Command::Labs { .. }
         | Command::Alias { .. }
         | Command::Do { .. }

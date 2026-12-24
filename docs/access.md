@@ -24,7 +24,7 @@ Over plain HTTP, `ohand` cannot tell whether a browser really shows a page, so h
 
 | Permission | Allows |
 | --- | --- |
-| See the screen (`iphone.read`) | status, screenshot |
+| See the screen (`iphone.read`) | status, screenshot, [wait for an event](reference/events.md#wait-and-hooks) |
 | Control (`iphone.control`) | tap, scroll, type, open apps |
 
 Tapping, scrolling and typing need a screenshot first, so an agent with only the control permission can only open apps.
@@ -48,6 +48,7 @@ ohand view --close                   # close every open page
 ohand protected list
 ohand protected add com.example.bank
 ohand protected remove com.example.bank
+ohand hook add control.taken -- <program>  # run a program when it happens
 ohand activity                       # what agents did
 ```
 
@@ -80,7 +81,7 @@ You keep control after a restart, until `ohand give`.
 
 `ohand give` sends nothing that was dropped. Pictures from before no longer count, so agents have to look at the screen
 again first. An agent that may not see the screen can open apps right away. Agents cannot return control themselves,
-there is no tool for it.
+there is no tool for it. They can wait for it with `iphone_wait_event`, also while you have control.
 
 ## Watch in a browser
 

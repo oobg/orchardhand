@@ -1,0 +1,372 @@
+//! What the owner's hooks, `ohand wait` and waiting agents are told about.
+//!
+//! A notice holds no typed text and names no app, because it leaves the control of
+//! whoever makes it. That is why these are not the events of the control module.
+//! The control module does not tell about other apps and lost connections at any
+//! time yet. Once it does, it is passed on with [`Feed::tell`].
+
+use std::{
+    path::Path,
+    sync::{Arc, Mutex, PoisonError},
+    time::Duration,
+};
+
+use clap::ValueEnum;
+use rmcp::schemars::{self, JsonSchema};
+use serde::{Deserialize, Serialize};
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+use tokio::{
+    sync::broadcast::{self, error::RecvError},
+    time::{sleep, timeout},
+};
+use tokio_util::sync::CancellationToken;
+
+use crate::cli::rules::Rules;
+
+/// How often to look who has control. Apart from the look that stops an input, so
+/// that nothing here can delay that.
+const LOOK: Duration = Duration::from_millis(200);
+/// How often whoever waits looks for itself. A change just before the first look of
+/// [`Feed::follow`] would never be told.
+const LOOK_AGAIN: Duration = Duration::from_secs(1);
+/// How many notices wait for a slow listener.
+const KEPT: usize = 64;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ValueEnum, JsonSchema)]
+pub enum Kind {
+    /// Another app came to the front
+    #[serde(rename = "app.changed")]
+    #[value(name = "app.changed")]
+    AppChanged,
+    /// The owner took control
+    #[serde(rename = "control.taken")]
+    #[value(name = "control.taken")]
+    Taken,
+    /// The owner returned control
+    #[serde(rename = "control.returned")]
+    #[value(name = "control.returned")]
+    Returned,
+    /// The connection to the iPhone was lost
+    #[serde(rename = "control.lost")]
+    #[value(name = "control.lost")]
+    Lost,
+}
+
+impl Kind {
+    pub const ALL: [Self; 4] = [Self::AppChanged, Self::Taken, Self::Returned, Self::Lost];
+    /// What `ohand` finds out by itself.
+    const KNOWN: &[Self] = &[Self::Taken, Self::Returned];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::AppChanged => "app.changed",
+            Self::Taken => "control.taken",
+            Self::Returned => "control.returned",
+            Self::Lost => "control.lost",
+        }
+    }
+
+    pub fn is_known(self) -> bool {
+        Self::KNOWN.contains(&self)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub struct Notice {
+    /// Changes when a field changes its meaning.
+    pub v: u32,
+    /// Grows by one, so a gap shows that some were missed.
+    pub seq: u64,
+    pub at: String,
+    #[serde(rename = "type")]
+    pub kind: Kind,
+}
+
+/// How waiting ended.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Waited {
+    Came(Notice),
+    /// It was so before anyone waited.
+    Already,
+    /// It did not come while this could tell.
+    TimedOut,
+    /// It may have happened. The reason is for whoever waits.
+    Unknown(&'static str),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Outcome {
+    /// It happened while you waited.
+    Came,
+    /// It was so already when you asked.
+    Already,
+    /// Nothing was noticed in this time.
+    TimedOut,
+    /// Nobody can tell. It may have happened.
+    Unknown,
+}
+
+/// The same for programs and agents.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct Told {
+    pub outcome: Outcome,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub event: Option<Notice>,
+    /// Why nobody can tell.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<&'static str>,
+}
+
+impl From<Waited> for Told {
+    fn from(waited: Waited) -> Self {
+        let (outcome, event, reason) = match waited {
+            Waited::Came(notice) => (Outcome::Came, Some(notice), None),
+            Waited::Already => (Outcome::Already, None, None),
+            Waited::TimedOut => (Outcome::TimedOut, None, None),
+            Waited::Unknown(why) => (Outcome::Unknown, None, Some(why)),
+        };
+        Self {
+            outcome,
+            event,
+            reason,
+        }
+    }
+}
+
+const NOT_YET: &str = "ohand cannot notice this yet";
+const MISSED: &str = "some events were missed";
+const UNREADABLE: &str = "ohand cannot read who has control";
+const STOPPING: &str = "ohand is stopping";
+
+/// Passes notices on. Whoever listens too slowly loses some, and never holds up
+/// anyone else.
+#[derive(Clone)]
+pub struct Feed {
+    rules: Rules,
+    known: &'static [Kind],
+    last: Arc<Mutex<u64>>,
+    out: broadcast::Sender<Notice>,
+    stop: CancellationToken,
+}
+
+impl Feed {
+    /// `stop` ends all waiting. Nothing comes by itself without [`Feed::follow`].
+    pub fn new(dir: &Path, stop: CancellationToken) -> Self {
+        Self {
+            rules: Rules::in_folder(dir.to_owned()),
+            known: Kind::KNOWN,
+            last: Arc::default(),
+            out: broadcast::Sender::new(KEPT),
+            stop,
+        }
+    }
+
+    /// As if the control module told about everything.
+    #[cfg(test)]
+    pub fn that_knows_all(self) -> Self {
+        Self {
+            known: &Kind::ALL,
+            ..self
+        }
+    }
+
+    pub fn listen(&self) -> broadcast::Receiver<Notice> {
+        self.out.subscribe()
+    }
+
+    #[cfg(test)]
+    pub fn listeners(&self) -> usize {
+        self.out.receiver_count()
+    }
+
+    /// Never waits for a listener.
+    pub fn tell(&self, kind: Kind) {
+        // Held while sending, so that they come out in the order of their numbers.
+        let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
+        *last += 1;
+        // Without listeners nobody needs it.
+        let _ = self.out.send(Notice {
+            v: 1,
+            seq: *last,
+            at: OffsetDateTime::now_utc()
+                .format(&Rfc3339)
+                .unwrap_or_default(),
+            kind,
+        });
+    }
+
+    /// Tells when control changes hands. Never ends.
+    pub async fn follow(self) {
+        let mut before = self.rules.takes().ok();
+        loop {
+            sleep(LOOK).await;
+            // While nobody can read it, the last thing known still counts.
+            let Ok(now) = self.rules.takes() else {
+                continue;
+            };
+            if let Some(before) = before {
+                changes(before, now)
+                    .iter()
+                    .for_each(|kind| self.tell(*kind));
+            }
+            before = Some(now);
+        }
+    }
+
+    /// `None` for what is no lasting state.
+    fn is_so(&self, kind: Kind) -> Result<Option<bool>, Waited> {
+        let taken = || match self.rules.takes() {
+            Ok((_, taken)) => Ok(taken),
+            Err(_) => Err(Waited::Unknown(UNREADABLE)),
+        };
+        Ok(match kind {
+            Kind::Taken => Some(taken()?),
+            Kind::Returned => Some(!taken()?),
+            Kind::AppChanged | Kind::Lost => None,
+        })
+    }
+
+    pub async fn wait(&self, kind: Kind, at_most: Duration) -> Waited {
+        if !self.known.contains(&kind) {
+            return Waited::Unknown(NOT_YET);
+        }
+        // Before looking, so that nothing gets lost in between.
+        let mut notices = self.listen();
+        match self.is_so(kind) {
+            Ok(Some(true)) => return Waited::Already,
+            Err(unknown) => return unknown,
+            _ => {}
+        }
+        let come = async {
+            loop {
+                match notices.recv().await {
+                    Ok(notice) if notice.kind == kind => return Waited::Came(notice),
+                    Ok(_) => {}
+                    Err(RecvError::Lagged(_)) => return Waited::Unknown(MISSED),
+                    Err(RecvError::Closed) => return Waited::Unknown(STOPPING),
+                }
+            }
+        };
+        let is_so = async {
+            loop {
+                sleep(LOOK_AGAIN).await;
+                if let Ok(Some(true)) = self.is_so(kind) {
+                    return Waited::Already;
+                }
+            }
+        };
+        tokio::select! {
+            () = self.stop.cancelled() => Waited::Unknown(STOPPING),
+            already = is_so => already,
+            come = timeout(at_most, come) => come.unwrap_or_else(|_| match self.is_so(kind) {
+                // It came at the last moment.
+                Ok(Some(true)) => Waited::Already,
+                Err(unknown) => unknown,
+                _ => Waited::TimedOut,
+            }),
+        }
+    }
+}
+
+/// What happened between two looks. Each has how often the owner took control, and
+/// whether the owner had it.
+fn changes((takes, was): (u64, bool), (now, is): (u64, bool)) -> &'static [Kind] {
+    match (was, is) {
+        (false, true) => &[Kind::Taken],
+        (true, false) => &[Kind::Returned],
+        (false, false) if now > takes => &[Kind::Taken, Kind::Returned],
+        _ => &[],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::serve::state::{Store, temporary};
+
+    fn feed(store: &Store) -> Feed {
+        Feed::new(store.dir(), CancellationToken::new())
+    }
+
+    const LONG: Duration = Duration::from_secs(20);
+    const SHORT: Duration = Duration::from_millis(50);
+
+    #[test]
+    fn every_kind_has_one_name_everywhere() {
+        for kind in Kind::ALL {
+            assert_eq!(serde_json::to_value(kind).unwrap(), kind.name());
+            assert_eq!(kind.to_possible_value().unwrap().get_name(), kind.name());
+        }
+    }
+
+    #[test]
+    fn a_short_take_is_told_too() {
+        use Kind::{Returned, Taken};
+        for (before, now, told) in [
+            ((1, false), (1, false), &[][..]),
+            ((1, false), (2, true), &[Taken]),
+            ((2, true), (3, true), &[]),
+            ((2, true), (2, false), &[Returned]),
+            ((2, false), (3, false), &[Taken, Returned]),
+            // The owner deleted a damaged state.
+            ((9, true), (0, false), &[Returned]),
+            ((9, false), (0, false), &[]),
+        ] {
+            assert_eq!(changes(before, now), told, "{before:?} {now:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn waits_until_control_changes_hands() {
+        let store = temporary();
+        let feed = feed(&store);
+        let _following =
+            tokio_util::task::AbortOnDropHandle::new(tokio::spawn(feed.clone().follow()));
+        assert_eq!(feed.wait(Kind::Returned, LONG).await, Waited::Already);
+        let (taken, ()) = tokio::join!(feed.wait(Kind::Taken, LONG), async {
+            sleep(SHORT).await;
+            store.update(|s| s.take()).unwrap();
+        });
+        let Waited::Came(notice) = taken else {
+            panic!("{taken:?}")
+        };
+        assert_eq!((notice.kind, notice.seq), (Kind::Taken, 1));
+        assert_eq!(feed.wait(Kind::Taken, LONG).await, Waited::Already);
+        assert_eq!(feed.wait(Kind::Returned, SHORT).await, Waited::TimedOut);
+    }
+
+    #[tokio::test]
+    async fn notices_a_change_that_nobody_told() {
+        let store = temporary();
+        let feed = feed(&store);
+        let (taken, ()) = tokio::join!(feed.wait(Kind::Taken, LONG), async {
+            sleep(SHORT).await;
+            store.update(|s| s.take()).unwrap();
+        });
+        assert_eq!(taken, Waited::Already);
+    }
+
+    #[tokio::test]
+    async fn never_takes_silence_for_an_answer_when_it_cannot_tell() {
+        let store = temporary();
+        let feed = feed(&store);
+        for kind in [Kind::AppChanged, Kind::Lost] {
+            assert_eq!(feed.wait(kind, LONG).await, Waited::Unknown(NOT_YET));
+        }
+        let all = feed.clone().that_knows_all();
+        assert_eq!(all.wait(Kind::Lost, SHORT).await, Waited::TimedOut);
+        // Too many at once for whoever waits.
+        let (lost, ()) = tokio::join!(all.wait(Kind::Lost, LONG), async {
+            (0..=KEPT).for_each(|_| all.tell(Kind::AppChanged));
+        });
+        assert_eq!(lost, Waited::Unknown(MISSED));
+
+        std::fs::write(store.dir().join("state.json"), "{").unwrap();
+        let taken = feed.wait(Kind::Taken, LONG).await;
+        assert_eq!(taken, Waited::Unknown(UNREADABLE));
+        feed.stop.cancel();
+        let lost = all.wait(Kind::Lost, LONG).await;
+        assert_eq!(lost, Waited::Unknown(STOPPING));
+    }
+}
