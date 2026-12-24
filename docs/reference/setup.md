@@ -31,14 +31,15 @@ iPhone was found, the next run uses that file, so you type the code only once.
 
 `ohand setup --pair-again` makes a new pairing in a new file, for example after the iPhone was erased. The old file stays.
 If the file with the saved iPhone is damaged, this repairs it. `ohand` then cannot tell if you had set up a proxy, says so,
-and connects without one.
+and connects without one. If that ends before the iPhone was found, the next run asks first. Without a terminal it stops
+there.
 
 It needs no administrator rights, changes no settings, and starts nothing with the computer.
 
 ## What it cannot do
 
-- If Developer Mode is missing in Settings, `ohand` cannot show it yet
-  ([#66](https://github.com/oobg/orchardhand/issues/66)).
+- If Developer Mode is missing in Settings, the cable is needed once:
+  [`ohand pair --show-developer-mode`](../start/connect.md#1-turn-on-developer-mode).
 - It does not take `--host`, `--pairing-file`, `--runner` or `--proxy`, or their environment variables. Use [`ohand pair` and `ohand
   use`](../start/connect.md) for those. An iPhone that is saved with a proxy is only checked.
 - While `ohand serve` runs, it checks nothing and pairs nothing.

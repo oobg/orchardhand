@@ -81,4 +81,4 @@ x25519-dalek = { version = "3", features = ["static_secrets"] }
 git = "https://github.com/jkcoxson/idevice"
 rev = "49e95846aede47a819177fcd51fcfbf92f1087a1"
 default-features = false
-features = ["ring", "usbmuxd", "tcp", "rsd", "core_device", "core_device_proxy", "display_stream", "mobile_image_mounter", "tss", "remote_pairing", "tunnel_tcp_stack", "xctest", "springboardservices"]
+features = ["ring", "amfi", "usbmuxd", "tcp", "rsd", "core_device", "core_device_proxy", "display_stream", "mobile_image_mounter", "tss", "remote_pairing", "tunnel_tcp_stack", "xctest", "springboardservices"]

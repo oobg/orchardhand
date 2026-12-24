@@ -435,11 +435,17 @@ async fn a_damaged_file_does_not_keep_anyone_from_pairing_again() {
         ..Pretend::ready()
     };
     assert!(!lost.run_with(&folder, true).await);
+    assert!(lost.heard("without a proxy"), "{:?}", lost.said);
+    // Only when somebody says that no proxy is needed.
+    let before = files(&folder);
+    assert!(!world.run(&folder).await);
+    assert!(world.heard("Nobody answered"), "{:?}", world.said);
+    assert!(world.proofs.borrow().is_empty() && world.looks.get() == 0);
+    assert_eq!(files(&folder), before);
+    world.patience.set(1);
     assert!(world.run(&folder).await);
+    assert!(world.heard("Check if you need one."), "{:?}", world.said);
     assert_eq!((lost.pairs.get(), world.pairs.get()), (1, 0));
-    for told in [&lost, &world] {
-        assert!(told.heard("without a proxy"), "{:?}", told.said);
-    }
     assert_eq!(saved(&folder).host, FIRST);
     assert!(world.run(&folder).await);
     assert!(!world.heard("proxy"));
