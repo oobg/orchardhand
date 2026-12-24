@@ -55,6 +55,12 @@ const PREPARING: Duration = Duration::from_secs(20 * 60);
 /// An app needs a moment to draw itself.
 const OPENING: Duration = Duration::from_secs(1);
 
+/// How long the steps of a command may take, also while `ohand serve` runs. Its own
+/// limit is for agents, which give up sooner.
+pub fn batch_time() -> Duration {
+    Limits::default().batch
+}
+
 /// The last picture that was handed out.
 #[derive(Clone)]
 struct Seen {
@@ -1048,6 +1054,7 @@ impl Session {
             seen: seen.map(|seen| seen.shot),
             keep_out: self.still_permitted()?.protected(),
             show: show && switcher_from.is_none(),
+            time: Some(batch_time()),
             steps,
             halt: self.halt.clone(),
             gate: Some(Arc::new(Apart(self.switcher.watch.clone()))),
@@ -1192,12 +1199,17 @@ impl Session {
     ) -> Answer {
         let why = stopped.or_else(|| report.reason.as_ref().map(Why::from));
         let why = why.map(|mut why| {
-            if report.letters_follow {
-                why.message += ". Letters that were already sent may still appear for a moment";
+            for left in report.left_behind() {
+                why.message += ". ";
+                why.message += left;
             }
             why
         });
-        let mut answer = Answer::new(report.outcome.into(), why);
+        let ending = match report.is_partial() {
+            true => Ending::Partial,
+            false => report.outcome.into(),
+        };
+        let mut answer = Answer::new(ending, why);
         answer.input = report.input;
         answer.state = match (report.outcome, report.change) {
             (Outcome::Sent, Change::Changed) => Some(Noticed::Seen),

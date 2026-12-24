@@ -2212,6 +2212,30 @@ async fn typing_stops_when_the_app_in_front_becomes_hidden() {
     assert!(!server.phone.is_held());
 }
 
+#[tokio::test]
+async fn an_agent_hears_when_the_field_does_not_hold_what_it_typed() {
+    let server = start(Fake::default()).await;
+    let mut tree = RawTree::default();
+    tree.elements.push(RawElement {
+        value: Some("before".into()),
+        frame: Some([20.0, 100.0, 300.0, 40.0]),
+        traits: Some(1 << 18 | 1 << 21),
+        ..RawElement::default()
+    });
+    server.phone.shows(tree);
+    let text = json!({
+        "text": "hello",
+        "keyboard": "english",
+        "capture": server.look().await,
+    });
+    let typed = result(server.call("iphone_enter_text", text)).await;
+    let report = &typed["structuredContent"];
+    assert_eq!(typed["isError"], true, "{typed}");
+    assert_eq!(report["outcome"], "partly_sent", "{typed}");
+    let detail = report["detail"].as_str().unwrap();
+    assert!(detail.contains("something else than the text"), "{typed}");
+}
+
 /// Its agent hangs up while it runs.
 async fn abandon(server: &Server, tool: &str, arguments: Value) {
     let before = server.phone.actions().len();

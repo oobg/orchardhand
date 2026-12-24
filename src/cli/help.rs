@@ -402,7 +402,7 @@ pub const MORE: &[More] = &[
             "Emoji and other characters without a key are refused with cannot_type.",
             "While the emoji keyboard is open, nothing is typed and it ends with screen_unreadable. Close that keyboard first.",
             "After a stop, letters that were already sent may still appear for a moment.",
-            "The result says not_confirmed, because ohand cannot read the field. Look at the picture.",
+            "Afterwards ohand compares the field with the text, and never shows what the field holds. Without a reason in the result, the text is there. For not_confirmed, other_text or spaces_missing look at the picture.",
         ],
         examples: &[
             "ohand type \"hello\" --keyboard english --image now.png",
@@ -500,7 +500,7 @@ pub const MORE: &[More] = &[
         notes: &[
             "Use it when you know every step and need not look in between.",
             "All lines are read before the first step goes out.",
-            "It has 2 minutes, or 45 seconds while `ohand serve` runs. Waits and text that alone take longer are refused then before the first step.",
+            "It has 2 minutes. While `ohand serve` runs, waits and text that alone take longer are refused before the first step.",
             "It needs no picture when it begins with open, home, back or recents and has no tap or swipe.",
             "type has to be the first step in this version.",
             "Keep a step that sends, pays or deletes out of it.",
@@ -1177,7 +1177,7 @@ Type Korean
      ohand tap 0.1 0.955 --image now.png
      # now.png shows ㅂㅈㄷㄱ
      ohand type \"안녕하세요\" --keyboard korean --image now.png
-     # not_confirmed is normal here. Read the text in now.png. The cursor can look like part of a letter
+     # ohand has compared the field with the text. For not_confirmed, read the text in now.png yourself
      # save it with the button of the app, here at the top right
      ohand tap 0.87 0.075 --image now.png
 
