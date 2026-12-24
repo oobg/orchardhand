@@ -10,7 +10,8 @@
 ```sh
 ohand serve --fake                               # try it with a pretend iPhone
 ohand pair ~/iphone.plist                        # once, on the same Wi-Fi
-ohand serve --host <iPhone Tailscale IP> --pairing-file ~/iphone.plist
+ohand use <iPhone Tailscale IP> --pairing-file ~/iphone.plist   # once
+ohand serve
 ohand invite                                     # in another terminal: a text for your agent
 ```
 
@@ -19,6 +20,7 @@ It has the address, the certificate and an [invitation](access.md#invite-an-agen
 
 - The server makes its own [certificate](access.md#https) and renews it by itself. Apps that cannot be given one need
   `--tls-cert`.
+- `--host` and `--pairing-file` use another iPhone than the saved one.
 - `--allow-host my-mac.example.ts.net` also accepts this computer's MagicDNS name.
 - The server reaches the iPhone over Tailscale only. The cable and the runner work with the other commands, not here.
 - **Starting the server connects to the iPhone at once and restores its developer image if it is missing.** While you
@@ -191,15 +193,14 @@ files for the three systems as `ohand-*`.
 ```sh
 scripts/install.sh                          # build and install, or update
 scripts/install.sh --from ./ohand
-scripts/install.sh --autostart -- --host <iPhone Tailscale IP> --pairing-file ~/iphone.plist
+scripts/install.sh --autostart               # needs an iPhone saved with ohand use
 scripts/install.sh --no-autostart
 scripts/install.sh --uninstall
 ```
 
 ```powershell
 scripts\install.ps1
-scripts\install.ps1 -From .\ohand.exe -Autostart -ServeArgs '--host','<iPhone Tailscale IP>',
-  '--pairing-file','C:\Users\me\iphone.plist'
+scripts\install.ps1 -From .\ohand.exe -Autostart
 scripts\install.ps1 -NoAutostart
 scripts\install.ps1 -Uninstall
 ```

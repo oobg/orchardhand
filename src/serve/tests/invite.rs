@@ -2,7 +2,8 @@
 
 use super::*;
 use crate::serve::{
-    invite::{invite, note},
+    begin::{Start, begin},
+    invite::{Message, invite, note},
     login::{INVITATION, INVITED},
 };
 
@@ -172,6 +173,20 @@ async fn an_app_with_its_own_login_takes_an_invitation_on_its_page() {
     assert_eq!(server.wait(&page).await.status(), 200, "still asks");
     let log = logged(&server.store);
     assert!(log.contains(&("Cloud".into(), "invitation".into(), "used".into())));
+}
+
+#[tokio::test]
+async fn the_setup_invites_to_a_server_that_runs_already() {
+    let server = start(Fake::default()).await;
+    let _serving = serving(&server, Trust::Nothing);
+    let (tell, told) = std::sync::mpsc::channel();
+    let tell = move |message: Message| tell.send(message.text).unwrap();
+    begin(server.store.clone(), Start::Here, tell)
+        .await
+        .unwrap();
+    let texts: Vec<_> = told.iter().collect();
+    assert_eq!(texts.len(), 1);
+    assert!(texts[0].contains(&server.url("/mcp")), "{}", texts[0]);
 }
 
 // --- HTTPS -------------------------------------------------------------------
