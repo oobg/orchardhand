@@ -26,11 +26,11 @@ ohand tap 0.5 0.25               # fractions of the screen, from the top left
 | Type by pasting. Someone has to allow each paste on the iPhone | a real iPhone |
 | Put Apple's developer image back after a restart | a real iPhone, once |
 | [Rust module](docs/guides/open-connection.md) that keeps one connection open, checks the app in front and types Korean and English with keys | a real iPhone, in part |
-| [MCP server](docs/access.md) for AI agents. You approve each agent and can pause them all | a pretend iPhone only. **On a real one it blocks everything but the status for now** |
+| [MCP server](docs/access.md) for AI agents. You approve each agent and can pause them all | a pretend iPhone only. **It can control a real one, but nobody has tried that yet** |
 | Read the screen as text, through a [runner app](docs/guides/runner.md) that you sign | a pretend runner only |
 
-Some taps are lost, so look at the screen after each one. Every `ohand` command and every request to the server makes
-a new connection, which iOS refuses on cellular data.
+Some taps are lost, so look at the screen after each one. Every `ohand` command makes a new connection, which iOS
+refuses on cellular data. The MCP server keeps one open.
 
 ## Install
 

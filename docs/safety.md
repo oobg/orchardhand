@@ -37,8 +37,8 @@ no approval step and no list of blocked apps. The MCP server has all three.
 | Rust module, single inputs | None | None |
 | Rust module, [batches](guides/batches.md) | `keep_out` | A `Gate` is asked before every step |
 
-All of this was only tried with a pretend iPhone. **On a real iPhone the MCP server blocks everything but the status**,
-because it cannot tell yet which app is in front.
+All of this was only tried with a pretend iPhone. On a real one, the MCP server can see and control every app that is not
+protected.
 
 ## What others can see
 

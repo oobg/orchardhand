@@ -9,10 +9,12 @@ use std::{
 use clap::{Args, Parser, Subcommand};
 use orchardhand::{
     STACK_SIZE,
+    control::iphone::Tailscale,
     fake::Fake,
     launch,
     native::{Native, NativeAt, REMOTE_PAIRING_PORT},
     phone::{Error, Phone, Point, Reach, Result},
+    proxy::LocalProxy,
     runner::RunnerAt,
     serve::{self, state::Store},
 };
@@ -54,6 +56,17 @@ struct Target {
     /// Pairing file made by `ohand pair`
     #[arg(long, env = "OHAND_PAIRING_FILE", global = true)]
     pairing_file: Option<PathBuf>,
+    /// Reach the iPhone's Tailscale address through this SOCKS5 proxy, e.g.
+    /// 127.0.0.1:1055. For Tailscale in userspace mode. It has to run on this
+    /// computer, and nothing connects without it when it fails
+    #[arg(
+        long,
+        env = "OHAND_PROXY",
+        value_name = "IP:PORT",
+        global = true,
+        requires = "host"
+    )]
+    proxy: Option<LocalProxy>,
 }
 
 #[derive(Subcommand)]
@@ -182,43 +195,72 @@ async fn run(Cli { target, command }: Cli) -> Result<()> {
             tls_key,
             insecure_http,
         } => {
-            if !fake && tls_cert.is_none() {
+            let options = || {
+                Ok(serve::Options {
+                    port,
+                    address,
+                    names: allow_host,
+                    tls: tls_cert.clone().zip(tls_key),
+                    store: Store::open_default()?,
+                })
+            };
+            if fake {
+                return serve::run(options()?, Fake::default).await;
+            }
+            let (Some(host), Some(pairing_file), None) =
+                (target.host, target.pairing_file, target.runner)
+            else {
+                return Err(Error::Invalid(
+                    "ohand serve reaches the iPhone over Tailscale only. Give --host and \
+                     --pairing-file, or --fake to try it"
+                        .into(),
+                ));
+            };
+            if tls_cert.is_none() {
                 if !insecure_http {
                     return Err(Error::Invalid(NEEDS_HTTPS.into()));
                 }
                 eprintln!("{INSECURE}");
             }
-            let options = serve::Options {
-                port,
-                address,
-                names: allow_host,
-                tls: tls_cert.zip(tls_key),
-                store: Store::open_default()?,
-            };
-            return match (fake, target.runner) {
-                (true, _) => serve::run(options, Fake::default()).await,
-                (_, Some(url)) => serve::run(options, RunnerAt(url)).await,
-                _ => {
-                    let phone = native_at(target.host, target.host_port, target.pairing_file);
-                    serve::run(options, phone).await
+            let (port, proxy) = (target.host_port, target.proxy);
+            let phone = move || {
+                println!(
+                    "Connecting to the iPhone now. If its developer image is missing, it is restored."
+                );
+                let phone = Tailscale::new(host, pairing_file).port(port);
+                match proxy {
+                    Some(proxy) => phone.proxy(proxy),
+                    None => phone,
                 }
             };
+            return serve::run(options()?, phone).await;
         }
         _ => {}
     }
     if let Some(url) = target.runner {
         return control(RunnerAt(url).reach().await?, command).await;
     }
-    let phone = native_at(target.host, target.host_port, target.pairing_file);
+    let phone = native_at(
+        target.host,
+        target.host_port,
+        target.pairing_file,
+        target.proxy,
+    );
     control(phone.reach().await?, command).await
 }
 
-fn native_at(host: Option<IpAddr>, port: u16, pairing_file: Option<PathBuf>) -> NativeAt {
+fn native_at(
+    host: Option<IpAddr>,
+    port: u16,
+    pairing_file: Option<PathBuf>,
+    proxy: Option<LocalProxy>,
+) -> NativeAt {
     match (host, pairing_file) {
         (Some(host), Some(pairing_file)) => NativeAt::Network {
             host,
             port,
             pairing_file,
+            proxy,
         },
         _ => NativeAt::Cable,
     }

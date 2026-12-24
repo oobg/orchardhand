@@ -1,0 +1,85 @@
+//! `ohand` with a pretend SOCKS5 proxy, as on a computer where Tailscale runs
+//! without root. CI also runs this where there is no `usbmuxd`.
+
+use std::{
+    io::{Read, Write},
+    net::{SocketAddr, TcpListener},
+    path::PathBuf,
+    process::Command,
+    thread,
+};
+
+use idevice::remote_pairing::RpPairingFile;
+
+struct PairingFile(PathBuf);
+
+impl PairingFile {
+    fn new() -> Self {
+        let name = format!("ohand-proxy-{}.plist", uuid::Uuid::new_v4());
+        let file = std::env::temp_dir().join(name);
+        std::fs::write(&file, RpPairingFile::generate("test").to_bytes()).unwrap();
+        Self(file)
+    }
+}
+
+impl Drop for PairingFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// Returns what `ohand status` says when it fails.
+fn status(host: &str, proxy: SocketAddr) -> String {
+    let pairing = PairingFile::new();
+    let output = Command::new(env!("CARGO_BIN_EXE_ohand"))
+        .args(["--host", host, "--proxy", &proxy.to_string()])
+        .arg("--pairing-file")
+        .arg(&pairing.0)
+        .arg("status")
+        .env_remove("OHAND_RUNNER")
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    String::from_utf8(output.stderr).unwrap()
+}
+
+#[test]
+fn reaches_the_iphone_through_the_proxy() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let proxy = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream.read_exact(&mut [0; 3]).unwrap();
+        stream.write_all(&[5, 0]).unwrap();
+        let mut request = [0; 10];
+        stream.read_exact(&mut request).unwrap();
+        stream.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]).unwrap();
+        // The first thing that a computer says to an iPhone.
+        let mut hello = [0; 9];
+        stream.read_exact(&mut hello).unwrap();
+        (request, hello)
+    });
+    let error = status("100.64.0.1", address);
+    assert!(error.contains("cannot reach the iPhone"), "{error}");
+    assert!(!error.contains("usbmuxd"), "{error}");
+    let (request, hello) = proxy.join().unwrap();
+    assert_eq!(request, [5, 1, 0, 1, 100, 64, 0, 1, 0xC0, 0x00]);
+    assert_eq!(&hello, b"RPPairing");
+}
+
+#[test]
+fn says_that_the_proxy_failed() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    drop(listener);
+    let error = status("100.64.0.1", address);
+    assert!(error.contains("the proxy at 127.0.0.1"), "{error}");
+}
+
+#[test]
+fn refuses_other_networks() {
+    let error = status("192.0.2.1", "127.0.0.1:1".parse().unwrap());
+    assert!(error.contains("Tailscale IPv4 address"), "{error}");
+    let error = status("100.64.0.1", "192.0.2.1:1055".parse().unwrap());
+    assert!(error.contains("on this computer"), "{error}");
+}
