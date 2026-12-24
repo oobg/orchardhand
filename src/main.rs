@@ -32,30 +32,23 @@ struct Cli {
 
 /// Without any of these, the iPhone from `ohand use` is used, or else the one on
 /// the USB cable.
+// clap does not read the environment, because a wrong value there would then stop
+// `ohand take` too.
 #[derive(Args)]
 struct Target {
     /// Use a WebDriverAgent runner at this address, e.g. http://<iphone>:8100
-    #[arg(
-        long,
-        env = "OHAND_RUNNER",
-        hide_env_values = true,
-        global = true,
-        conflicts_with = "host"
-    )]
+    /// [env: OHAND_RUNNER]
+    #[arg(long, global = true, conflicts_with = "host")]
     runner: Option<String>,
     /// Reach the iPhone at this IP address instead of over the cable
-    #[arg(long, env = "OHAND_HOST", hide_env_values = true, global = true)]
+    /// [env: OHAND_HOST]
+    #[arg(long, global = true)]
     host: Option<IpAddr>,
     /// Port the iPhone accepts paired computers on
     #[arg(long, global = true, default_value_t = REMOTE_PAIRING_PORT)]
     host_port: u16,
-    /// Pairing file made by `ohand pair`
-    #[arg(
-        long,
-        env = "OHAND_PAIRING_FILE",
-        hide_env_values = true,
-        global = true
-    )]
+    /// Pairing file made by `ohand pair` [env: OHAND_PAIRING_FILE]
+    #[arg(long, global = true)]
     pairing_file: Option<PathBuf>,
     /// Reach the iPhone's Tailscale address through this proxy: 127.0.0.1:1055
     /// for SOCKS5, http://127.0.0.1:1055 for HTTP. For Tailscale in userspace
@@ -178,19 +171,14 @@ fn main() -> ExitCode {
         .unwrap_or_else(|e| fail(&Error::Invalid(format!("cannot start: {e}"))))
 }
 
-fn start(Cli { target, command }: Cli) -> ExitCode {
-    let uses_no_proxy = match &command {
-        Command::Pair { .. }
-        | Command::Start { .. }
-        | Command::Manage(_)
-        | Command::Serve { fake: true, .. } => true,
-        Command::Phone(command) => command.needs_no_iphone(),
-        _ => false,
-    };
-    if uses_no_proxy && (target.proxy.is_some() || target.proxy_trusted) {
-        return fail(&Error::Invalid(
-            "this command does not use a proxy. Leave out --proxy and --proxy-trusted".into(),
-        ));
+fn start(
+    Cli {
+        mut target,
+        command,
+    }: Cli,
+) -> ExitCode {
+    if let Err(e) = target.complete(&command) {
+        return fail(&e);
     }
     match command {
         // The background process is one of these. It gets its iPhone from the
@@ -202,7 +190,7 @@ fn start(Cli { target, command }: Cli) -> ExitCode {
                 Err(e) => fail(&e),
             }
         }
-        Command::Lock if target.names_none() => match target.saved() {
+        Command::Lock if target.runner.is_none() => match target.over_network() {
             Ok(Some(address)) => cli::run(cli::Command::lock(), Some(address)),
             Ok(None) => finish(run(target, Command::Lock)),
             Err(e) => fail(&e),
@@ -224,16 +212,83 @@ fn fail(e: &Error) -> ExitCode {
 }
 
 impl Target {
+    /// Adds what the environment says, unless the command needs no iPhone. clap does
+    /// not see a conflict when one option comes before the command and the other
+    /// after it.
+    fn complete(&mut self, command: &Command) -> Result<()> {
+        let needs_no_iphone = match command {
+            Command::Pair { .. }
+            | Command::Start { .. }
+            | Command::Manage(_)
+            | Command::Serve { fake: true, .. } => true,
+            Command::Phone(command) => command.needs_no_iphone(),
+            _ => false,
+        };
+        if needs_no_iphone {
+            return match self.proxy.is_some() || self.proxy_trusted {
+                true => Err(Error::Invalid(
+                    "this command does not use a proxy. Leave out --proxy and --proxy-trusted"
+                        .into(),
+                )),
+                false => Ok(()),
+            };
+        }
+        let given = |name| std::env::var_os(name).filter(|value| !value.is_empty());
+        if self.runner.is_none() {
+            self.runner = given("OHAND_RUNNER").map(|url| url.to_string_lossy().into());
+        }
+        if self.pairing_file.is_none() {
+            self.pairing_file = given("OHAND_PAIRING_FILE").map(PathBuf::from);
+        }
+        if self.host.is_none()
+            && let Some(host) = given("OHAND_HOST")
+        {
+            let host = host.to_string_lossy().parse();
+            self.host = Some(
+                host.map_err(|_| Error::Invalid("OHAND_HOST has to be an IP address".into()))?,
+            );
+        }
+        match command {
+            _ if self.runner.is_none() => Ok(()),
+            _ if self.host.is_some() => Err(Error::Invalid(
+                "a runner and --host cannot be used together; leave out one of them, also in the \
+                 environment"
+                    .into(),
+            )),
+            _ if self.proxy()?.is_some() => Err(no_host()),
+            Command::Phone(command) if command.needs_no_runner() => Err(Error::Invalid(
+                "this command does not work with a runner; leave out --runner or OHAND_RUNNER"
+                    .into(),
+            )),
+            _ => Ok(()),
+        }
+    }
+
+    /// The proxy for this iPhone, also when only `ohand use` was told about it.
+    fn proxy_to(&self, host: IpAddr) -> Result<Option<LocalProxy>> {
+        match self.proxy()? {
+            Some(proxy) => Ok(Some(proxy)),
+            None => saved::proxy_for(&saved::folder()?, host),
+        }
+    }
+
     /// The iPhone that the command line names.
     fn address(&self, command: &cli::Command) -> Result<Option<Address>> {
         let host = match command {
-            cli::Command::Use { address } => Some(*address),
+            cli::Command::Use { address, .. } => Some(*address),
             _ => self.host,
         };
         match (host, &self.pairing_file) {
             (Some(host), Some(file)) => {
                 let address = Address::new(host, self.host_port, file)?;
-                Ok(Some(address.through(self.proxy()?)))
+                let proxy = match command {
+                    cli::Command::Use { direct: true, .. } if self.proxy()?.is_none() => None,
+                    cli::Command::Use { direct: true, .. } => {
+                        return Err(Error::Invalid("use either --direct or --proxy".into()));
+                    }
+                    _ => self.proxy_to(host)?,
+                };
+                Ok(Some(address.through(proxy)))
             }
             (Some(_), None) => Err(no_pairing_file()),
             // Without the proxy the iPhone would be reached directly.
@@ -242,8 +297,12 @@ impl Target {
         }
     }
 
-    fn names_none(&self) -> bool {
-        self.host.is_none() && self.runner.is_none()
+    /// The iPhone that `status` and `lock` use, if it is not on the cable.
+    fn over_network(&self) -> Result<Option<Address>> {
+        match self.host {
+            Some(_) => self.address(&cli::Command::lock()),
+            None => self.saved(),
+        }
     }
 
     /// The iPhone from `ohand use`. A proxy given now replaces the saved one.
@@ -297,18 +356,20 @@ async fn run(target: Target, command: Command) -> Result<()> {
             insecure_http,
         } => {
             let options = || {
+                let store = Store::open_default()?;
                 Ok(serve::Options {
                     port,
                     address,
                     names: allow_host,
                     tls: tls_cert.clone().zip(tls_key),
-                    store: Store::open_default()?,
+                    switcher: (!fake).then(|| store.dir().to_owned()),
+                    store,
                 })
             };
             if fake {
                 return serve::run(options()?, Fake::default).await;
             }
-            let proxy = target.proxy()?;
+            let proxy = target.host.map(|host| target.proxy_to(host)).transpose()?;
             let (Some(host), Some(pairing_file), None) =
                 (target.host, target.pairing_file, target.runner)
             else {
@@ -324,7 +385,7 @@ async fn run(target: Target, command: Command) -> Result<()> {
                 }
                 eprintln!("{INSECURE}");
             }
-            let port = target.host_port;
+            let (port, proxy) = (target.host_port, proxy.flatten());
             let phone = move || {
                 println!(
                     "Connecting to the iPhone now. If its developer image is missing, it is restored."
@@ -342,21 +403,16 @@ async fn run(target: Target, command: Command) -> Result<()> {
         }
         _ => {}
     }
-    if let Some(url) = &target.runner {
-        if target.proxy()?.is_some() {
-            return Err(no_host());
-        }
-        return control(RunnerAt(url.clone()).reach().await?, command).await;
+    if let Some(url) = target.runner {
+        return control(RunnerAt(url).reach().await?, command).await;
     }
-    if target.names_none()
-        && let Command::Status { verbose } = command
-        && let Some(address) = target.saved()?
-    {
-        return status_of_saved(address, verbose).await;
-    }
-    let phone = native_at(target)?;
     let verbose = matches!(command, Command::Status { verbose: true });
-    control(reach(&phone, verbose).await?, command).await
+    if matches!(command, Command::Status { .. })
+        && let Some(address) = target.over_network()?
+    {
+        return status_of(address, verbose).await;
+    }
+    control(reach(&NativeAt::Cable, verbose).await?, command).await
 }
 
 async fn reach(phone: &NativeAt, verbose: bool) -> Result<Native> {
@@ -370,7 +426,7 @@ async fn reach(phone: &NativeAt, verbose: bool) -> Result<Native> {
 
 /// Only one `ohand` may connect to the iPhone, so the background process answers
 /// if it runs.
-async fn status_of_saved(address: Address, verbose: bool) -> Result<()> {
+async fn status_of(address: Address, verbose: bool) -> Result<()> {
     let dir = saved::folder()?;
     if let Some(found) = keeper::check(&dir, &address).await? {
         if verbose {
@@ -402,21 +458,6 @@ async fn status_of_saved(address: Address, verbose: bool) -> Result<()> {
         proxy: address.proxy,
     };
     control(reach(&phone, verbose).await?, Command::Status { verbose }).await
-}
-
-fn native_at(target: Target) -> Result<NativeAt> {
-    let proxy = target.proxy()?;
-    match (target.host, target.pairing_file) {
-        (Some(host), Some(pairing_file)) => Ok(NativeAt::Network {
-            host,
-            port: target.host_port,
-            pairing_file,
-            proxy,
-        }),
-        (Some(_), None) => Err(no_pairing_file()),
-        (None, _) if proxy.is_some() => Err(no_host()),
-        (None, _) => Ok(NativeAt::Cable),
-    }
 }
 
 async fn control(mut phone: impl Phone, command: Command) -> Result<()> {
