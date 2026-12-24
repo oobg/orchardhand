@@ -22,7 +22,7 @@ use std::{
 use tokio::{
     sync::{Mutex, MutexGuard, Notify},
     task::JoinSet,
-    time::{Instant, sleep, sleep_until, timeout},
+    time::{Instant, sleep, sleep_until, timeout, timeout_at},
 };
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -64,6 +64,8 @@ const DESCRIBING: Duration = Duration::from_secs(25);
 /// From taking the lock to listening. The server does more in between.
 const ANSWERING: Duration = Duration::from_secs(5);
 const STOPPING: Duration = Duration::from_secs(15);
+/// The same for whoever only looks. After it, the iPhone counts as in use.
+const ENDING: Duration = Duration::from_secs(5);
 /// How long the server lets a request of the background process run on.
 const HANDING_OVER: Duration = Duration::from_secs(15);
 /// From the end of the background process until the server listens.
@@ -79,7 +81,18 @@ const LETTING_GO: Duration = Duration::from_secs(35);
 const BEFORE_LOCK: Duration = Duration::from_secs(5);
 
 /// The right to connect to the iPhone, until this is dropped.
-pub struct Claim(#[allow(dead_code)] File);
+pub struct Claim(#[allow(dead_code)] Locked);
+
+/// A file with a lock, until this is dropped.
+struct Locked(File);
+
+impl Drop for Locked {
+    fn drop(&mut self) {
+        // Closing the file is not enough: a program that this process starts at the same
+        // moment has it open as well, until it runs.
+        let _ = self.0.unlock();
+    }
+}
 
 /// `None` while another process has it.
 pub fn claim(dir: &Path) -> io::Result<Option<Claim>> {
@@ -91,7 +104,7 @@ pub fn claim(dir: &Path) -> io::Result<Option<Claim>> {
         .truncate(false)
         .open(dir.join(LOCK))?;
     match file.try_lock() {
-        Ok(()) => Ok(Some(Claim(file))),
+        Ok(()) => Ok(Some(Claim(Locked(file)))),
         Err(TryLockError::WouldBlock) => Ok(None),
         Err(TryLockError::Error(e)) => Err(e),
     }
@@ -100,7 +113,7 @@ pub fn claim(dir: &Path) -> io::Result<Option<Claim>> {
 /// The same for a command that sends no input. `ohand take` does not wait for it.
 pub struct Look {
     // Given back first, so that nobody else has the iPhone while this is locked.
-    _looking: File,
+    _looking: Locked,
     _claim: Claim,
 }
 
@@ -117,7 +130,7 @@ pub fn claim_to_look(dir: &Path) -> io::Result<Option<Look>> {
     // `ohand take` holds it for a moment when it looks.
     looking.lock()?;
     Ok(Some(Look {
-        _looking: looking,
+        _looking: Locked(looking),
         _claim: claim,
     }))
 }
@@ -315,13 +328,9 @@ impl Keeper {
         if takes == 0 {
             return;
         }
-        match Store::open(self.rules.folder()) {
-            Ok(mut store) => {
-                store.holder = self.holder;
-                handover::answer(&store, takes, released);
-            }
-            Err(e) => complain!("warning: cannot tell `ohand take` that everything stopped: {e}"),
-        }
+        let mut store = Store::unchecked(self.rules.folder());
+        store.holder = self.holder;
+        handover::answer(&store, takes, released);
     }
 
     /// Stops everything when the owner takes control, and says so. Requests see the
@@ -883,15 +892,30 @@ pub fn interrupted(request: &Request, why: Why) -> Answer {
 /// What the background process says about its iPhone. `None` when there is no
 /// such process.
 pub async fn describe(dir: &Path) -> Option<Found> {
-    let mut keeper = wire::connect(dir).await.ok()?;
-    let asked = async {
-        wire::send(&mut keeper, &ToKeeper::Describe, &[]).await?;
-        wire::receive(&mut keeper).await
-    };
-    match timeout(DESCRIBING, asked).await {
-        Ok(Ok((FromKeeper::Described(found), _))) => Some(found),
-        _ => Some(Found::busy()),
+    let mut until = Instant::now() + DESCRIBING;
+    let mut is_ending = false;
+    while Instant::now() < until {
+        if let Ok(mut keeper) = wire::connect(dir).await {
+            let asked = async {
+                wire::send(&mut keeper, &ToKeeper::Describe, &[]).await?;
+                wire::receive(&mut keeper).await
+            };
+            match timeout_at(until, asked).await {
+                Ok(Ok((FromKeeper::Described(found), _))) => return Some(found),
+                // The command before this one was its last. Another one may start next.
+                Ok(Err(_)) if !is_ending => {
+                    is_ending = true;
+                    until = until.min(Instant::now() + ENDING);
+                }
+                Ok(Err(_)) => {}
+                _ => break,
+            }
+        } else if !is_ending || matches!(claim(dir), Ok(Some(_))) {
+            return None;
+        }
+        sleep(POLL).await;
     }
+    Some(Found::busy())
 }
 
 /// The same, but only for this iPhone through this proxy. `None` also after a
@@ -1089,5 +1113,24 @@ fn detach(command: &mut Command) {
         // SAFETY: the handles belong to this process and stay open. A failure
         // only means that there is nothing to pass on.
         unsafe { SetHandleInformation(handle.cast(), HANDLE_FLAG_INHERIT, 0) };
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    /// As a program has the files that this process starts while it holds them.
+    #[test]
+    fn the_iphone_is_free_at_once_when_another_program_has_the_files_open() {
+        let dir = std::env::temp_dir().join(format!("oh-{}", Uuid::new_v4().simple()));
+        let looking = claim_to_look(&dir).unwrap().unwrap();
+        let _open = [&looking._claim.0.0, &looking._looking.0].map(|f| f.try_clone().unwrap());
+        assert!(claim(&dir).unwrap().is_none());
+        drop(looking);
+        assert!(claim(&dir).unwrap().is_some());
+        let file = File::open(dir.join(handover::LOOKING_LOCK)).unwrap();
+        assert!(file.try_lock().is_ok());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

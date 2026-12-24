@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize, de::IgnoredAny};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
-use super::{private, shortcut};
+use super::{invite, private, shortcut};
 use crate::{
     cli::way::Computer,
     phone::{Error, Result},
@@ -33,6 +33,8 @@ use crate::{
 /// How long to wait for another process that changes something. That takes a moment,
 /// unless it was suspended.
 const LOCK: Duration = Duration::from_secs(3);
+/// The same for the owner who takes control. A mark does it after this.
+const TAKING: Duration = Duration::from_millis(300);
 /// The same for a file that could not be read. Every request reads several.
 const REPLACING: Duration = Duration::from_millis(300);
 
@@ -279,6 +281,10 @@ pub enum Told {
 pub struct Welcome {
     /// The hash of the digits.
     code: String,
+    /// The hash of what comes with the address instead. It is too long to guess, so a
+    /// wrong one costs nothing. Otherwise any page could use up the guesses.
+    #[serde(default)]
+    link: String,
     guesses: u8,
     pub name: String,
     pub rights: Rights,
@@ -301,6 +307,16 @@ pub struct Welcome {
 }
 
 impl Welcome {
+    /// It ended because of too many wrong digits.
+    pub fn is_guessed_out(&self) -> bool {
+        self.guesses == 0
+    }
+
+    /// The take that keeps the agents out.
+    pub fn take(&self) -> u64 {
+        self.take
+    }
+
     pub fn is_going_on(&self) -> bool {
         matches!(self.step, Step::Waiting | Step::Invited)
     }
@@ -320,6 +336,14 @@ impl Plea {
     fn is_there(&self, now: u64) -> bool {
         self.seen + PLEA_LIFE > now
     }
+}
+
+/// What opens the page of a [`Welcome`].
+pub struct Keys {
+    /// Six digits, which the owner can type.
+    pub code: String,
+    /// The end of the address, for the ways that open it.
+    pub link: String,
 }
 
 /// What an invitation gave.
@@ -404,6 +428,10 @@ pub struct State {
     /// no longer counts. Older versions did not count.
     #[serde(rename = "pauses", default)]
     takes: u64,
+    /// The marks that `takes` has counted. Older versions do not know it, so it is only
+    /// there when needed.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    counted: BTreeSet<String>,
     /// An older version wrote this. It means nothing any more.
     #[serde(default, skip_serializing, rename = "trust_captures")]
     _trust_captures: IgnoredAny,
@@ -435,6 +463,7 @@ impl Default for State {
             version: 1,
             taken: false,
             takes: 0,
+            counted: BTreeSet::new(),
             _trust_captures: IgnoredAny,
             protected: RECOMMENDED.iter().map(|id| (*id).to_owned()).collect(),
             generation: 0,
@@ -487,6 +516,11 @@ impl State {
         }
     }
 
+    /// Whether the server that ran last was for this iPhone.
+    pub fn is_for(&self, iphone: &str) -> bool {
+        self.iphone.as_deref() == Some(iphone)
+    }
+
     /// Ends the login of one agent, for whichever iPhone.
     pub fn disconnect(&mut self, id: &str) -> bool {
         let mut all = std::iter::once(&mut self.connections).chain(self.elsewhere.values_mut());
@@ -520,11 +554,14 @@ impl State {
     /// Gives control to the owner. Returns how often that has happened, and
     /// whether agents had control until now.
     pub fn take(&mut self) -> (u64, bool) {
+        // One that is going on gives back what it took.
+        self.end_welcome(Step::Over);
         self.takes += 1;
         (self.takes, !std::mem::replace(&mut self.taken, true))
     }
 
-    /// Returns control to the agents. `false` when they had it already.
+    /// Returns control to the agents, once no mark is left. `false` when they had it
+    /// already.
     pub fn give(&mut self) -> bool {
         let was_taken = self.taken;
         self.end_welcome(Step::Over);
@@ -532,20 +569,15 @@ impl State {
         was_taken
     }
 
-    /// Shows a page on the iPhone that makes one invitation. `take` must still keep the
-    /// agents out. Returns the digits that open the page.
-    pub fn welcome(
-        &mut self,
-        now: u64,
-        (name, rights): (String, Rights),
-        (take, gives_back): (u64, bool),
-    ) -> Option<String> {
-        if !self.taken || self.takes != take {
-            return None;
-        }
+    /// Takes control for a page on the iPhone that makes one invitation. Returns what
+    /// [`State::take`] does, and what opens the page.
+    fn welcome(&mut self, now: u64, name: String, rights: Rights) -> (u64, bool, Keys) {
+        let (take, gives_back) = self.take();
         let code = six_digits();
+        let link = BASE64_URL_SAFE_NO_PAD.encode(random::<16>());
         self.welcome = Some(Welcome {
             code: hash(&code),
+            link: hash(&link),
             guesses: GUESSES,
             name,
             rights,
@@ -559,7 +591,7 @@ impl State {
             take,
             gives_back,
         });
-        Some(code)
+        (take, gives_back, Keys { code, link })
     }
 
     /// The latest one, also when it has just ended.
@@ -567,19 +599,24 @@ impl State {
         self.welcome.as_ref()
     }
 
-    /// The same for a page that says this code. Every wrong one is a guess.
+    /// The same for a page that says this code. While nobody pressed the button, wrong
+    /// digits are a guess. Later the code gives nothing away.
     pub fn welcomed_with(&mut self, now: u64, code: &str) -> Option<&mut Welcome> {
         let welcome = self.welcome.as_mut()?;
-        if welcome.guesses == 0 || (welcome.is_going_on() && welcome.until <= now) {
+        if welcome.is_going_on() && welcome.until <= now {
             return None;
         }
-        if same(&welcome.code, &hash(code)) {
+        let said = hash(code);
+        let knows_digits = welcome.guesses > 0 && same(&welcome.code, &said);
+        if knows_digits || same(&welcome.link, &said) {
             return self.welcome.as_mut();
         }
-        welcome.guesses -= 1;
-        // Whoever pressed the button already goes on.
-        if welcome.guesses == 0 && welcome.step == Step::Waiting {
-            self.end_welcome(Step::Over);
+        let is_guess = code.len() == 6 && code.bytes().all(|b| b.is_ascii_digit());
+        if is_guess && welcome.step == Step::Waiting {
+            welcome.guesses -= 1;
+            if welcome.guesses == 0 {
+                self.end_welcome(Step::Over);
+            }
         }
         None
     }
@@ -703,6 +740,19 @@ impl State {
         true
     }
 
+    /// Ends the one of this take, and the owner keeps control.
+    pub fn keep_from_welcome(&mut self, take: u64) {
+        if let Some(welcome) = self.welcome.as_mut().filter(|w| w.take == take) {
+            welcome.gives_back = false;
+            self.end_welcome(Step::Over);
+        }
+    }
+
+    /// Ends the one of this take. `false` when it had ended.
+    pub fn end_welcome_of(&mut self, take: u64) -> bool {
+        self.welcome.as_ref().is_some_and(|w| w.take == take) && self.end_welcome(Step::Over)
+    }
+
     /// Whether [`State::lapse`] would change something.
     pub fn is_lapsed(&self, now: u64) -> bool {
         let life = |w: &Welcome| if w.is_going_on() { 0 } else { WELCOME_MEMORY };
@@ -716,6 +766,18 @@ impl State {
         if self.is_lapsed(now) && !self.end_welcome(Step::Over) {
             self.welcome = None;
         }
+    }
+
+    /// So that whatever was asked for before these takes stays refused without the marks.
+    fn count(&mut self, marks: &Marks) {
+        self.takes += marks.uncounted(&self.counted);
+        self.counted.extend(marks.0.iter().cloned());
+    }
+
+    fn with(mut self, marks: &Marks) -> Self {
+        self.taken |= marks.are_there();
+        self.takes += marks.uncounted(&self.counted);
+        self
     }
 
     /// Whether this device may open another approval page.
@@ -1083,6 +1145,72 @@ fn six_digits() -> String {
 
 pub(super) const STATE: &str = "state.json";
 
+/// Files that say that the owner took control, each with a random name. Making one needs
+/// no lock and no state that can be read. Only returning control deletes them, so whoever
+/// writes an older state later changes nothing about it.
+///
+/// They have to be read before the state. Otherwise control could be returned in between,
+/// and it would look as if nobody had taken it.
+#[derive(Debug, Default)]
+pub(crate) struct Marks(BTreeSet<String>);
+
+impl Marks {
+    const FOLDER: &str = "taken";
+
+    pub fn read(dir: &Path) -> io::Result<Self> {
+        let entries = match fs::read_dir(dir.join(Self::FOLDER)) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
+            entries => entries?,
+        };
+        let name = |entry: io::Result<fs::DirEntry>| {
+            entry.map(|entry| entry.file_name().to_string_lossy().into_owned())
+        };
+        entries.map(name).collect::<io::Result<_>>().map(Self)
+    }
+
+    fn add(dir: &Path) -> io::Result<()> {
+        let folder = dir.join(Self::FOLDER);
+        fs::create_dir_all(&folder)?;
+        let name = uuid::Uuid::new_v4().to_string();
+        let mut file = private::options();
+        let file = file.write(true).create_new(true).open(folder.join(name))?;
+        // It counts already. This is only for a computer that loses its power now.
+        let _ = file.sync_all();
+        Ok(())
+    }
+
+    fn remove(&self, dir: &Path) -> Result<()> {
+        for name in &self.0 {
+            let mark = dir.join(Self::FOLDER).join(name);
+            match fs::remove_file(&mark) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => {
+                    return Err(Error::Invalid(format!(
+                        "you still have control, because {} cannot be deleted: {e}. Delete it \
+                         yourself, and run `ohand give` again",
+                        mark.display()
+                    )));
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    pub fn are_there(&self) -> bool {
+        !self.0.is_empty()
+    }
+
+    pub fn uncounted(&self, counted: &BTreeSet<String>) -> u64 {
+        self.0.difference(counted).count() as u64
+    }
+}
+
+/// The takes that whoever returns control knows of. Later ones stay.
+pub(super) struct Known {
+    marks: Marks,
+    takes: u64,
+}
+
 /// The state on disk. Clones share the clock.
 #[derive(Clone)]
 pub struct Store {
@@ -1109,13 +1237,26 @@ impl Store {
     }
 
     pub fn open(dir: &Path) -> Result<Self> {
-        private::secure_dir(dir).map_err(|e| broken("secure the folder", &e))?;
-        let store = Self {
+        Self::open_within(dir, LOCK)
+    }
+
+    pub(super) fn open_to_take(dir: &Path) -> Result<Self> {
+        Self::open_within(dir, TAKING)
+    }
+
+    /// Without looking whether anything in it can be used.
+    pub(crate) fn unchecked(dir: &Path) -> Self {
+        Self {
             dir: dir.to_owned(),
             ahead: Arc::default(),
             holder: uuid::Uuid::new_v4(),
-        };
-        let lock = store.lock(true)?;
+        }
+    }
+
+    fn open_within(dir: &Path, longest: Duration) -> Result<Self> {
+        private::secure_dir(dir).map_err(|e| broken("secure the folder", &e))?;
+        let store = Self::unchecked(dir);
+        let lock = store.lock_within(true, longest)?;
         if !store.file().exists() {
             let mut state = State::default();
             // The owner deleted the state, but the shortcut still works.
@@ -1149,7 +1290,16 @@ impl Store {
     }
 
     pub fn read(&self) -> Result<State> {
-        self.parse(self.whole(STATE))
+        let marks = self.marks()?;
+        Ok(self.parse(self.whole(STATE))?.with(&marks))
+    }
+
+    fn marks(&self) -> Result<Marks> {
+        Marks::read(&self.dir).map_err(|e| {
+            let folder = self.dir.join(Marks::FOLDER);
+            let what = format!("see in {} whether you have control", folder.display());
+            broken(&what, &e)
+        })
     }
 
     /// Reads a file that is only ever changed with [`Store::replace`]. That does not
@@ -1177,10 +1327,107 @@ impl Store {
 
     /// Change the state. Nothing else can change it in between, and it is on
     /// disk when this returns.
+    ///
+    /// `change` does not see the marks.
     pub fn update<T>(&self, change: impl FnOnce(&mut State) -> T) -> Result<T> {
-        let lock = self.lock(true)?;
+        self.update_within(LOCK, change)
+    }
+
+    /// See [`State::welcome`]. The owner may have control by a mark already.
+    pub(super) fn welcome(
+        &self,
+        iphone: &str,
+        name: String,
+        rights: Rights,
+    ) -> Result<(u64, bool, Keys)> {
+        let (now, marks) = (self.now(), self.marks()?);
+        let begun = self.update(|state| {
+            state.is_for(iphone).then(|| {
+                state.end_welcome(Step::Over);
+                state.count(&marks);
+                state.taken |= marks.are_there();
+                state.welcome(now, name, rights)
+            })
+        })?;
+        begun.ok_or_else(invite::another_server)
+    }
+
+    /// Gives control to the owner, and does not need the settings for that. Returns how
+    /// often that has happened, if it can tell, whether it is new, and why the settings
+    /// were not changed.
+    pub(super) fn take(&self) -> Result<Taken> {
+        let had_control = self.read().is_ok_and(|state| state.is_taken());
+        match self.update_within(TAKING, |state| state.take()) {
+            Ok(_) => Ok(Taken {
+                count: self.read().ok().map(|state| state.takes()),
+                is_new: !had_control,
+                trouble: None,
+            }),
+            Err(why) => self.take_by_mark(why),
+        }
+    }
+
+    pub(super) fn take_by_mark(&self, why: Error) -> Result<Taken> {
+        let had_control = self.read().is_ok_and(|state| state.is_taken());
+        if Marks::add(&self.dir).is_err() {
+            return Err(why);
+        }
+        Ok(Taken {
+            count: self.read().ok().map(|state| state.takes()),
+            is_new: !had_control,
+            trouble: Some(why),
+        })
+    }
+
+    /// For [`Store::give`]. Whoever returns control calls this before anything that may
+    /// wait, because the owner can take it again meanwhile.
+    pub(super) fn known(&self) -> Result<Known> {
+        let marks = self.marks()?;
+        // Without a state there was no take.
+        let takes = match self.whole(STATE) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => 0,
+            data => self.parse(data)?.takes,
+        };
+        Ok(Known { marks, takes })
+    }
+
+    /// Returns control to the agents. `false` when they had it already. An error when the
+    /// owner took it again meanwhile.
+    pub(super) fn give(&self, known: &Known) -> Result<bool> {
+        let given = self.update(|state| {
+            if state.taken && state.takes != known.takes {
+                return None;
+            }
+            state.count(&known.marks);
+            Some(state.give())
+        })?;
+        let again = || {
+            Error::Invalid(
+                "you took control again meanwhile, so you still have it. Run `ohand give` once \
+                 more to return it"
+                    .into(),
+            )
+        };
+        let given = given.ok_or_else(again)?;
+        known.marks.remove(&self.dir)?;
+        if self.marks()?.are_there() {
+            return Err(again());
+        }
+        Ok(given || known.marks.are_there())
+    }
+
+    fn update_within<T>(
+        &self,
+        longest: Duration,
+        change: impl FnOnce(&mut State) -> T,
+    ) -> Result<T> {
+        let lock = self.lock_within(true, longest)?;
         let before = self.load_locked(&lock)?;
         let mut state = before.clone();
+        if !state.counted.is_empty() {
+            let marks = self.marks()?;
+            state.counted.retain(|name| marks.0.contains(name));
+        }
         let result = change(&mut state);
         if state != before {
             self.write(&state)?;
@@ -1240,8 +1487,8 @@ impl Store {
         let file = self.file();
         let file = file.display();
         // Starting over would return control to the agents, so only the owner does it.
-        let delete = "delete it. That disconnects every agent, protects only the recommended apps, \
-                      and lets agents use the iPhone until you run `ohand take`";
+        let delete = "delete it. That disconnects every agent and protects only the recommended \
+                      apps. Run `ohand take` first, or agents can use the iPhone after that";
         let data = data.map_err(|e| match e.kind() {
             io::ErrorKind::NotFound => broken("read the state", &e),
             _ => Error::Invalid(format!(
@@ -1276,6 +1523,13 @@ impl Store {
         drop(file);
         fs::rename(new, self.dir.join(name))
     }
+}
+
+/// What came of [`Store::take`].
+pub(super) struct Taken {
+    pub count: Option<u64>,
+    pub is_new: bool,
+    pub trouble: Option<Error>,
 }
 
 fn broken(what: &str, e: &io::Error) -> Error {
@@ -1581,6 +1835,139 @@ mod tests {
         state.register(now, client(now, 1)).unwrap();
         assert_eq!(state.clients.len(), 1 + MAX_CLIENTS);
         assert!(state.clients.contains_key(&connected));
+    }
+
+    #[test]
+    fn a_take_without_the_lock_lasts_until_control_is_returned() {
+        let store = temporary();
+        let rules = crate::cli::rules::Rules::in_folder(store.dir().to_owned());
+        let now = || {
+            let state = store.read().unwrap();
+            let seen = (state.takes(), state.is_taken());
+            assert_eq!(rules.takes().unwrap(), seen);
+            seen
+        };
+        let give = || store.give(&store.known()?);
+        store.take().unwrap();
+        give().unwrap();
+        let older = fs::read(store.file()).unwrap();
+        let lock = store.lock(true).unwrap();
+        let taken = store.take().unwrap();
+        assert!(taken.is_new && taken.trouble.is_some());
+        assert_eq!((taken.count, now()), (Some(2), (2, true)));
+        assert!(give().is_err());
+        // Whoever kept the lock saves what it had read before.
+        store.replace(STATE, &older).unwrap();
+        drop(lock);
+        assert_eq!(now(), (2, true));
+        store.update(State::forget_asking).unwrap();
+        assert_eq!(now(), (2, true));
+
+        // This one only knows of the first take.
+        let known = store.known().unwrap();
+        store.take_by_mark(Error::Invalid("again".into())).unwrap();
+        let why = store.give(&known).unwrap_err().to_string();
+        assert!(why.contains("again meanwhile"), "{why}");
+        assert_eq!(now(), (3, true));
+        assert!(give().unwrap());
+        assert_eq!(now(), (3, false));
+        assert!(!give().unwrap());
+        store.take().unwrap();
+        assert_eq!(now(), (4, true));
+        // Older versions can read it again.
+        assert!(
+            !fs::read_to_string(store.file())
+                .unwrap()
+                .contains("counted")
+        );
+
+        // It is not lost with the state either.
+        fs::write(store.file(), "{").unwrap();
+        let taken = store.take().unwrap();
+        assert!(taken.count.is_none());
+        assert!(store.read().is_err() && rules.takes().is_err());
+        fs::remove_file(store.file()).unwrap();
+        assert_eq!(rules.takes().unwrap(), (1, true));
+        Store::open(store.dir()).unwrap();
+        assert_eq!(now(), (1, true));
+        assert!(give().unwrap());
+        assert_eq!(now(), (1, false));
+    }
+
+    /// While `ohand give` waits, or after it was suspended.
+    #[test]
+    fn returning_control_does_not_end_a_take_that_came_later() {
+        let store = temporary();
+        for has_control in [true, false] {
+            if has_control {
+                store.take().unwrap();
+            }
+            let known = store.known().unwrap();
+            assert!(store.take().unwrap().trouble.is_none());
+            assert!(store.give(&known).is_err());
+            assert!(store.read().unwrap().is_taken());
+            // The next one knows of it.
+            assert!(store.give(&store.known().unwrap()).unwrap());
+            assert!(!store.read().unwrap().is_taken());
+        }
+        // Somebody else returned it already.
+        store.take().unwrap();
+        let known = store.known().unwrap();
+        store.take_by_mark(Error::Invalid("x".into())).unwrap();
+        assert!(store.give(&store.known().unwrap()).unwrap());
+        assert!(!store.give(&known).unwrap());
+    }
+
+    #[test]
+    fn what_cannot_be_deleted_is_named() {
+        let store = temporary();
+        let folder = store.dir().join(Marks::FOLDER).join("folder");
+        fs::create_dir_all(&folder).unwrap();
+        assert!(store.read().unwrap().is_taken());
+        let why = store.give(&store.known().unwrap()).unwrap_err().to_string();
+        assert!(why.contains(&*folder.to_string_lossy()), "{why}");
+        fs::remove_dir(&folder).unwrap();
+        store.give(&store.known().unwrap()).unwrap();
+        assert!(!store.read().unwrap().is_taken());
+
+        // When nobody can tell, every input is refused.
+        let taken = store.dir().join(Marks::FOLDER);
+        fs::remove_dir(&taken).unwrap();
+        fs::write(&taken, "").unwrap();
+        assert!(store.read().is_err());
+        let why = Error::Invalid("why".into());
+        let why = super::super::handover::not_taken(store.dir(), &why).to_string();
+        assert!(why.contains("agents can send no input now"), "{why}");
+    }
+
+    /// For a person: `cargo test --release --lib how_long_a_look -- --ignored --nocapture`
+    #[test]
+    #[ignore = "checks nothing"]
+    fn how_long_a_look_at_the_state_takes() {
+        let store = temporary();
+        let rules = crate::cli::rules::Rules::in_folder(store.dir().to_owned());
+        for marks in [0, 1, 10] {
+            for _ in 0..marks {
+                store.take_by_mark(Error::Invalid("busy".into())).unwrap();
+            }
+            let time = |look: &dyn Fn()| {
+                let mut all: Vec<_> = (0..5000)
+                    .map(|_| {
+                        let begin = Instant::now();
+                        look();
+                        begin.elapsed()
+                    })
+                    .collect();
+                all.sort();
+                (all[2500], all[4950])
+            };
+            println!(
+                "{marks} more marks, half and 99%: only the file {:?}, server {:?}, commands {:?}",
+                time(&|| drop(store.parse(store.whole(STATE)).unwrap())),
+                time(&|| drop(store.read().unwrap())),
+                time(&|| assert!(rules.takes().is_ok())),
+            );
+        }
     }
 
     #[test]

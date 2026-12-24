@@ -234,7 +234,8 @@ apps. Protect it if agents do not need it: `ohand protected add com.apple.shortc
   leave the app yourself.
 - The front app is checked right before an action, and about every 0.5 seconds while typing. Adding an app to the list
   also stops an action that is running in it.
-- Control Center is not detected. An agent has to look for it in the screenshot.
+- A tap at a point does not notice Control Center, so an agent has to look for it in the screenshot. A tap by name is
+  refused when it covers the app.
 - A WebDriverAgent runner has no login and ignores this list. Do not leave one reachable while you use `ohand serve`.
 - A notification from a protected app is still visible while another app is in front.
 
@@ -260,14 +261,19 @@ Only your user can open the folder, and tokens are stored as hashes. `ohand` sto
 the folder on macOS or Windows.
 
 **If `state.json` cannot be read or is damaged, agents and commands can send no input.** Only `ohand key lock` still works.
-`ohand take` fails then, and says what to do:
+Run `ohand take` first, because it works then too and you keep control. It cannot tell whether everything has stopped, so
+look at the iPhone. Then repair the file, and run `ohand give`:
 
 - After a run with `sudo`, the file may belong to root. Give it back with `sudo chown "$(id -un)" <file>`.
-- Or delete it. That disconnects every agent and protects only the recommended apps. **Agents can use the iPhone again
-  then,** so run `ohand take` first thing.
+- Or delete it. That disconnects every agent and protects only the recommended apps. **Without `ohand take` before, agents
+  can use the iPhone after that.**
 
-If another `ohand` keeps the files locked, for example because it was suspended with Ctrl-Z, commands give up after 3
-seconds. When `ohand take` gives up like this, **you may not have control**. The message says so, and how to stop the agents.
+If another `ohand` keeps the files locked, for example because it was suspended with Ctrl-Z, `ohand take` works all the
+same. Other commands give up after 3 seconds, also `ohand give`. End that process first. If you take control again while
+`ohand give` still waits or is suspended, you keep it, and `ohand give` says so.
+
+For this, `ohand take` makes a file in the folder `taken`. Only `ohand give` deletes it. A server from an older version does not
+know these files, so restart it after an update.
 
 ## HTTPS
 

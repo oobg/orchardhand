@@ -34,7 +34,7 @@ use crate::{
         keys::Layout,
         tree::{Read, Tree, Unread},
     },
-    elements::{self, Given, Named, Unclear},
+    elements::{self, Given, Named, NoSection, Part, Unclear},
     phone::Point,
     serve::state::is_bundle_id,
 };
@@ -295,7 +295,7 @@ impl Session {
             } => self.lock(*show, timer).await,
             Request::Apps => self.apps(timer).await,
             Request::Screen => self.screen(timer).await,
-            Request::Read { json, ids } => self.read(*json, *ids, timer).await,
+            Request::Read { json, ids, part } => self.read(*json, *ids, part, timer).await,
             Request::Check { json } => self.check(*json, timer).await,
             Request::Open { app, show } => self.open(app, *show, timer).await,
             Request::Batch {
@@ -534,14 +534,30 @@ impl Session {
     }
 
     /// It does not count as a picture, so an input at a point still needs one.
-    async fn read(&mut self, json: bool, ids: bool, timer: &mut Timer) -> Result<Answer, Why> {
-        let (front, tree) = self.tree(ids, timer).await?;
+    async fn read(
+        &mut self,
+        json: bool,
+        ids: bool,
+        part: &Part,
+        timer: &mut Timer,
+    ) -> Result<Answer, Why> {
+        let (front, tree) = self.tree(ids, !json && *part != Part::All, timer).await?;
         let mut answer = Answer::new(Ending::Ok, None);
         answer.app = name_of(&front);
         answer.text = Some(if json {
             elements::json(&tree)
         } else {
-            elements::text(&tree)
+            elements::part(&tree, part).map_err(|none| match none {
+                NoSection::Unknown => Why::new(
+                    Code::Invalid,
+                    "no section has this name now; see them with `ohand screen --outline`",
+                ),
+                NoSection::Incomplete => Why::new(
+                    Code::NoData,
+                    "a part of the screen did not arrive, and what did has no section with this \
+                     name; repeat the command",
+                ),
+            })?
         });
         Ok(answer)
     }
@@ -549,7 +565,8 @@ impl Session {
     /// What is wrong on the screen for people who use it with VoiceOver, without the
     /// names on it.
     async fn check(&mut self, json: bool, timer: &mut Timer) -> Result<Answer, Why> {
-        let (front, tree) = self.tree(false, timer).await?;
+        // Only what is wrong comes back.
+        let (front, tree) = self.tree(false, true, timer).await?;
         if front == Front::Home {
             return Err(Why::new(
                 Code::NotInFront,
@@ -572,12 +589,18 @@ impl Session {
 
     /// What is on the screen, and the app that was in front all the time. The same
     /// rules as for a picture.
-    async fn tree(&mut self, ids: bool, timer: &mut Timer) -> Result<(Front, Tree), Why> {
+    async fn tree(
+        &mut self,
+        ids: bool,
+        is_part: bool,
+        timer: &mut Timer,
+    ) -> Result<(Front, Tree), Why> {
         self.recheck_switcher(timer).await;
         let before = timer.time("front", self.front()).await?;
         let how = Read {
             keep_out: self.still_permitted()?.protected(),
             quick: !ids,
+            is_part,
         };
         let control = self.control.clone();
         let reading = self.watched(control.read_tree(how));
@@ -777,6 +800,7 @@ impl Session {
             how: Read {
                 keep_out: self.still_permitted()?.protected(),
                 quick: true,
+                ..Read::default()
             },
             seen: named.screen.clone(),
             expect: Some(expect),

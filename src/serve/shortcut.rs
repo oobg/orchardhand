@@ -227,16 +227,8 @@ impl Door {
                 connections::serve(listener, None, app, stop.clone()).await;
             }
         };
-        let both = async {
-            tokio::join!(
-                connections::serve(self.listener, None, app, stop.clone()),
-                asks
-            )
-        };
-        tokio::select! {
-            _ = both => {}
-            () = welcome::end_in_time(&store) => {}
-        }
+        let page = connections::serve(self.listener, None, app, stop.clone());
+        tokio::join!(page, asks);
     }
 }
 
@@ -274,10 +266,10 @@ async fn take(
             "You have control, but a finger or key may still be held down. Check the screen."
                 .into_response()
         }
-        Ok(Ok(LetGo::NoAnswer | LetGo::NoServer | LetGo::NoAnswerFromCommands)) => {
-            "You have control, but the last action may not have stopped yet. Check the screen."
-                .into_response()
-        }
+        Ok(Ok(
+            LetGo::NoAnswer | LetGo::NoServer | LetGo::NoAnswerFromCommands | LetGo::Unknown,
+        )) => "You have control, but the last action may not have stopped yet. Check the screen."
+            .into_response(),
         Ok(Err(_)) | Err(_) => {
             let why = if handover::is_blocked(&dir) {
                 "You do NOT have control yet, but agents can send no input now: ohand cannot read \

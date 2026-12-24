@@ -124,8 +124,7 @@ pub async fn with_iphone(options: Options, iphone: Address) -> Result<()> {
     // The commands and the server would both send inputs to the iPhone.
     let _claim = keeper::take_over(options.store.dir()).await?;
     let file = iphone.pairing_file.clone();
-    let key = Pairing::read(&file)?.iphone();
-    let phone = move || {
+    let phone = move |key| {
         say!("Connecting to the iPhone now. If its developer image is missing, it is restored.");
         let phone = tailscale(iphone);
         Same { phone, file, key }
@@ -219,7 +218,10 @@ async fn with_bash(program: &Path, at_login: bool) -> io::Result<bool> {
 
 fn bash(program: &Path, at_login: bool) -> Command {
     let mut command = Command::new("bash");
-    command.args(["-s", "--", "--from"]).arg(program);
+    // Setup itself may be what runs this.
+    command
+        .args(["-s", "--", "--no-setup", "--from"])
+        .arg(program);
     command.args(at_login.then_some("--autostart"));
     command
 }
@@ -246,7 +248,7 @@ async fn with_powershell(program: &Path, at_login: bool) -> io::Result<bool> {
     let ended = Command::new("powershell.exe")
         .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
         .arg(&file)
-        .arg("-From")
+        .args(["-NoSetup", "-From"])
         .arg(program)
         .args(at_login.then_some("-Autostart"))
         .stdin(Stdio::null())

@@ -124,10 +124,11 @@ impl Security {
 }
 
 /// Serve until Ctrl-C or a stop signal. The connection that `phone` makes is
-/// opened at once, unless the owner has control, and stays open.
+/// opened at once, unless the owner has control, and stays open. It gets the iPhone's
+/// public key.
 pub async fn run<C: Connect>(
     options: Options,
-    phone: impl FnOnce() -> C + Send + 'static,
+    phone: impl FnOnce(String) -> C + Send + 'static,
 ) -> Result<()> {
     let failed =
         |what: &str, e: std::io::Error| Error::Invalid(format!("not started: {what}: {e}"));
@@ -195,7 +196,8 @@ pub async fn run<C: Connect>(
         Some((folder, _)) => folder.clone(),
         None => store.dir().join("pretend"),
     };
-    let desk = Desk::open(phone, Arc::new(store.clone()), limits, home)
+    let key = iphone.clone();
+    let desk = Desk::open(move || phone(key), Arc::new(store.clone()), limits, home)
         .map_err(|e| failed("cannot start the iPhone thread", e))?;
 
     // Their pages ended with the last server.
@@ -254,9 +256,13 @@ pub async fn run<C: Connect>(
     }
     let app = app(sites, desk.clone(), store.clone(), feed, runs);
     let owner = async {
-        if let Ok(door) = door {
-            door.serve(store.clone(), stop.clone()).await;
-        }
+        let door = async {
+            if let Ok(door) = door {
+                door.serve(store.clone(), stop.clone()).await;
+            }
+        };
+        let ending = stop.run_until_cancelled(welcome::end_in_time(&store));
+        tokio::join!(door, ending)
     };
     let server = connections::serve(listener, tls, app, stop.clone());
     let mut server = std::pin::pin!(async { tokio::join!(server, owner) });

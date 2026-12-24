@@ -21,7 +21,7 @@ use uuid::Uuid;
 
 use super::{
     invite, journal, private,
-    state::{STATE, State, Step, Store},
+    state::{Keys, Known, Marks, Rights, STATE, State, Store, Taken},
 };
 use crate::phone::{Error, Result};
 
@@ -33,6 +33,10 @@ const COMMANDS_LOCK: &str = "phone.lock";
 /// Held as well by a command that only looks, such as `ohand status`. It sends no
 /// input, so it has nothing to stop.
 pub(crate) const LOOKING_LOCK: &str = "looking.lock";
+/// Held by `ohand invite` for as long as it runs. More than one can hold it.
+const INVITING_LOCK: &str = "inviting.lock";
+/// How long another program may keep that lock.
+const INVITING: Duration = Duration::from_secs(3);
 const POLL: Duration = Duration::from_millis(50);
 
 #[derive(Serialize, Deserialize)]
@@ -47,10 +51,11 @@ struct Answer {
 
 /// The owner has taken control. [`wait`] says what became of it.
 pub struct Take {
-    /// How often that has happened.
+    /// How often that has happened. 0 when nobody can tell.
     pub count: u64,
-    /// Agents had control until then.
-    pub is_new: bool,
+    /// Why the settings could not be changed. The owner has control all the same, and
+    /// cannot return it before that is solved.
+    pub trouble: Option<Error>,
     /// The answer that was there before.
     earlier: Option<Uuid>,
 }
@@ -69,6 +74,8 @@ pub enum LetGo {
     NoAnswer,
     /// The same for the background process of the command line.
     NoAnswerFromCommands,
+    /// The settings cannot be read, so nobody can answer.
+    Unknown,
 }
 
 /// Shows that a server runs, until it is dropped.
@@ -128,23 +135,35 @@ fn forget(store: &Store, file: &str) -> Result<()> {
 }
 
 fn open(store: &Store) -> io::Result<fs::File> {
+    open_named(store, "serve.lock")
+}
+
+fn open_named(store: &Store, name: &str) -> io::Result<fs::File> {
     private::options()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
-        .open(store.dir().join("serve.lock"))
+        .open(store.dir().join(name))
 }
 
 pub fn is_served(store: &Store) -> bool {
     // When in doubt, wait for an answer.
-    !open(store).is_ok_and(|file| file.try_lock_shared().is_ok())
+    !open(store).is_ok_and(|file| is_free(&file).is_ok())
+}
+
+/// Only looks. A program that this process starts at the same moment has the file open
+/// as well, so closing it would not always give the lock back.
+fn is_free(file: &fs::File) -> std::result::Result<(), fs::TryLockError> {
+    file.try_lock_shared()?;
+    let _ = file.unlock();
+    Ok(())
 }
 
 fn is_used_by_commands(store: &Store) -> bool {
     let is_used = || {
         let is_locked = match fs::File::open(store.dir().join(COMMANDS_LOCK)) {
-            Ok(file) => file.try_lock_shared().is_err(),
+            Ok(file) => is_free(&file).is_err(),
             Err(e) => e.kind() != io::ErrorKind::NotFound,
         };
         is_locked && !is_only_looked(store)
@@ -161,7 +180,7 @@ fn is_used_by_commands(store: &Store) -> bool {
 
 fn is_only_looked(store: &Store) -> bool {
     fs::File::open(store.dir().join(LOOKING_LOCK))
-        .is_ok_and(|file| matches!(file.try_lock_shared(), Err(fs::TryLockError::WouldBlock)))
+        .is_ok_and(|file| matches!(is_free(&file), Err(fs::TryLockError::WouldBlock)))
 }
 
 /// Whether something may still be pressed, whoever left it. Also when nobody can
@@ -203,8 +222,8 @@ pub(crate) fn note_released(dir: &Path, holder: Uuid, released: bool) {
 }
 
 /// The owner has looked at the screen, and nothing is pressed.
-pub fn checked(store: &Store) -> Result<()> {
-    match fs::remove_file(store.dir().join(HELD)) {
+pub fn checked(dir: &Path) -> Result<()> {
+    match fs::remove_file(dir.join(HELD)) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => {
             Err(Error::Invalid(format!("cannot delete {HELD}: {e}")))
         }
@@ -221,9 +240,15 @@ pub fn answer(store: &Store, take: u64, released: bool) {
         released,
         id: Uuid::new_v4(),
     };
+    // Without the lock, which somebody may keep. Only a whole file ever gets its place.
+    let new = store.dir().join(format!("{FILE}.{}.new", answer.id));
     let save = || {
-        let _lock = store.lock(true).map_err(io::Error::other)?;
-        store.replace(FILE, &serde_json::to_vec(&answer)?)
+        let mut file = private::options().write(true).create_new(true).open(&new)?;
+        file.write_all(&serde_json::to_vec(&answer)?)?;
+        drop(file);
+        fs::rename(&new, store.dir().join(FILE)).inspect_err(|_| {
+            let _ = fs::remove_file(&new);
+        })
     };
     if let Err(e) = save() {
         complain!("warning: cannot tell `ohand take` that everything stopped: {e}");
@@ -250,12 +275,93 @@ pub fn take(store: &Store) -> Result<Take> {
 /// The same. The activity log shows what it came `from`.
 pub fn take_from(store: &Store, from: &str) -> Result<Take> {
     let earlier = read(store).map(|answer| answer.id);
-    let (count, is_new) = store.update(|s| {
-        // An earlier one that was left gives back what it took.
-        s.end_welcome(Step::Over);
-        s.take()
-    })?;
-    if is_new {
+    let taken = store.take().map_err(|why| not_taken(store.dir(), &why))?;
+    Ok(note(store, from, earlier, taken))
+}
+
+/// The same for a folder that may not be usable for anything else.
+pub fn take_in(dir: &Path) -> Result<(Store, Take)> {
+    match Store::open_to_take(dir) {
+        Ok(store) => take(&store).map(|take| (store, take)),
+        Err(why) => {
+            let store = Store::unchecked(dir);
+            let earlier = read(&store).map(|answer| answer.id);
+            let taken = store.take_by_mark(why);
+            let taken = taken.map_err(|why| not_taken(dir, &why))?;
+            let take = note(&store, "owner", earlier, taken);
+            Ok((store, take))
+        }
+    }
+}
+
+/// What an owner who invites an agent has until it is connected.
+pub(super) struct Inviting {
+    pub take: Take,
+    /// What opens the page on the iPhone.
+    pub keys: Keys,
+    /// The system lets go of it however the command ends. See [`is_inviting`].
+    _runs: fs::File,
+}
+
+/// Gives control to the owner for as long as an invitation of an agent takes. Unlike
+/// [`take`], this needs the settings, because the invitation is in them.
+/// Only while the state is for `iphone`.
+pub(super) fn take_to_invite(
+    store: &Store,
+    iphone: &str,
+    name: String,
+    rights: Rights,
+) -> Result<Inviting> {
+    let failed = |e: io::Error| Error::Invalid(format!("nobody was invited: cannot lock: {e}"));
+    let runs = open_named(store, INVITING_LOCK).map_err(failed)?;
+    // Before the invitation is there. The server holds it only while it looks.
+    let begin = Instant::now();
+    loop {
+        match runs.try_lock_shared() {
+            Ok(()) => break,
+            Err(fs::TryLockError::WouldBlock) if begin.elapsed() < INVITING => sleep(POLL),
+            Err(fs::TryLockError::WouldBlock) => {
+                return Err(Error::Invalid(format!(
+                    "nobody was invited, because another program keeps {} locked. End it and try \
+                     again",
+                    store.dir().join(INVITING_LOCK).display()
+                )));
+            }
+            Err(fs::TryLockError::Error(e)) => return Err(failed(e)),
+        }
+    }
+    let earlier = read(store).map(|answer| answer.id);
+    let (count, is_new, keys) = store.welcome(iphone, name, rights)?;
+    let taken = Taken {
+        count: Some(count),
+        is_new,
+        trouble: None,
+    };
+    Ok(Inviting {
+        take: note(store, "owner", earlier, taken),
+        keys,
+        _runs: runs,
+    })
+}
+
+/// Ends the invitation, and the owner keeps control. While the settings cannot be changed,
+/// the server would return it once the command is gone. So this takes it again then,
+/// which does not need them.
+pub(super) fn keep(store: &Store, inviting: &Inviting) -> Result<()> {
+    let count = inviting.take.count;
+    if store.update(|s| s.keep_from_welcome(count)).is_err() {
+        take(store)?;
+    }
+    Ok(())
+}
+
+/// Whether a command that invites an agent runs. Also when nobody can tell.
+pub(super) fn is_inviting(store: &Store) -> bool {
+    !open_named(store, INVITING_LOCK).is_ok_and(|file| file.try_lock().is_ok())
+}
+
+fn note(store: &Store, from: &str, earlier: Option<Uuid>, taken: Taken) -> Take {
+    if taken.is_new {
         journal::write(
             store,
             journal::Kind::Login,
@@ -265,16 +371,19 @@ pub fn take_from(store: &Store, from: &str) -> Result<Take> {
             "ok",
         );
     }
-    Ok(Take {
-        count,
-        is_new,
+    Take {
+        count: taken.count.unwrap_or_default(),
+        trouble: taken.trouble,
         earlier,
-    })
+    }
 }
 
-/// Whether nobody can send an input because the state cannot be read. When there is no
-/// state, commands go on with the defaults.
+/// Whether nobody can send an input because it cannot be read who has control. When there
+/// is no state, commands go on with the defaults.
 pub fn is_blocked(dir: &Path) -> bool {
+    if Marks::read(dir).is_err() {
+        return true;
+    }
     match fs::read(dir.join(STATE)) {
         Ok(data) => serde_json::from_slice::<State>(&data).is_err(),
         Err(e) => e.kind() != io::ErrorKind::NotFound,
@@ -307,7 +416,18 @@ pub fn not_taken(dir: &Path, why: &Error) -> Error {
 
 /// Returns control to the agents. `false` when they had it already.
 pub fn give(store: &Store) -> Result<bool> {
-    let given = store.update(|s| s.give())?;
+    given(store, &store.known()?)
+}
+
+/// The same for a folder. Opening it may wait, and the owner may take control meanwhile.
+pub fn give_in(dir: &Path) -> Result<bool> {
+    let known = Store::unchecked(dir).known();
+    let store = Store::open(dir)?;
+    given(&store, &known?)
+}
+
+fn given(store: &Store, known: &Known) -> Result<bool> {
+    let given = store.give(known)?;
     if given {
         owner_did(store, "control.returned", "ok");
     }
@@ -329,6 +449,9 @@ pub fn wait_and_tell(store: &Store, take: &Take, longest: Duration, waits: impl 
     let mut waits = Some(waits);
     let begin = Instant::now();
     let mut silent = None;
+    if take.count == 0 {
+        return LetGo::Unknown;
+    }
     loop {
         // Looked at before the answer, which is there before they end.
         let is_running = if is_served(store) {
@@ -362,5 +485,21 @@ pub fn wait_and_tell(store: &Store, take: &Take, longest: Duration, waits: impl 
                 sleep(POLL);
             }
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_look_does_not_keep_a_lock() {
+        let store = super::super::state::temporary();
+        let file = open(&store).unwrap();
+        // As a program has it that this process starts at the same moment.
+        let _open = file.try_clone().unwrap();
+        is_free(&file).unwrap();
+        drop(file);
+        assert!(open(&store).unwrap().try_lock().is_ok());
     }
 }

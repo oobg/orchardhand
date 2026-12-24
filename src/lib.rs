@@ -42,6 +42,7 @@ pub mod notices;
 pub mod pair;
 pub mod phone;
 pub mod proxy;
+pub mod risk;
 pub mod runner;
 pub mod serve;
 pub mod steps;

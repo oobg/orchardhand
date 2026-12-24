@@ -45,6 +45,9 @@ pub struct Read {
     /// about half a second. The values of fields on web pages are withheld then,
     /// because only the identifier may say that one takes a password.
     pub quick: bool,
+    /// Whoever asked gets only a part of it. So after an input with an unknown result,
+    /// they have not seen what it did.
+    pub is_part: bool,
 }
 
 /// Why there is no tree.
@@ -881,7 +884,7 @@ impl Secrets {
 
 /// Whether a field with this name or identifier takes a password or a code, or
 /// something else that should not be passed on. `None` if it is too long to tell.
-fn names_a_secret(text: &str) -> Option<bool> {
+pub(crate) fn names_a_secret(text: &str) -> Option<bool> {
     let same = comparable(text)?;
     let letters = without_signs(&same);
     let field = without_field(&letters);
