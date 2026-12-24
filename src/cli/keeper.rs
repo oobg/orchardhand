@@ -771,14 +771,30 @@ pub fn interrupted(request: &Request, why: Why) -> Answer {
 /// What the background process says about its iPhone. `None` when there is no
 /// such process.
 pub async fn describe(dir: &Path) -> Option<Found> {
-    let mut keeper = wire::connect(dir).await.ok()?;
-    let asked = async {
-        wire::send(&mut keeper, &ToKeeper::Describe, &[]).await?;
-        wire::receive(&mut keeper).await
-    };
-    match timeout(DESCRIBING, asked).await {
-        Ok(Ok((FromKeeper::Described(found), _))) => Some(found),
-        _ => Some(Found::busy()),
+    for _ in 0..3 {
+        let mut keeper = wire::connect(dir).await.ok()?;
+        let asked = async {
+            wire::send(&mut keeper, &ToKeeper::Describe, &[]).await?;
+            wire::receive(&mut keeper).await
+        };
+        match timeout(DESCRIBING, asked).await {
+            Ok(Ok((FromKeeper::Described(found), _))) => return Some(found),
+            // It is ending, because the command before this one was its last.
+            Ok(Err(_)) => until_it_ended(dir).await,
+            _ => break,
+        }
+    }
+    Some(Found::busy())
+}
+
+/// Another command may have started a new process already, and that one has to go on.
+async fn until_it_ended(dir: &Path) {
+    let until = Instant::now() + STOPPING;
+    while Instant::now() < until
+        && !matches!(claim(dir), Ok(Some(_)))
+        && wire::connect(dir).await.is_err()
+    {
+        sleep(POLL).await;
     }
 }
 
