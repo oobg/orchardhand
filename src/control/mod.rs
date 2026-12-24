@@ -158,8 +158,11 @@ pub trait Device: Send + 'static {
     /// `None` when it cannot. It may miss a change, and it never says what changed.
     fn changes(&mut self) -> Option<Changes>;
     /// Tells what is in front without being asked, for as long as the phone is ready
-    /// for input. `None` when it cannot, and then only [`Device::ask_front`] says.
-    fn fronts(&mut self) -> Option<Fronts>;
+    /// for input. `None` when it cannot, and then only [`Device::ask_front`] says. A
+    /// device around another one has to pass this on, or input is slower.
+    fn fronts(&mut self) -> Option<Fronts> {
+        None
+    }
     fn touch(&mut self, touch: Touch) -> impl Future<Output = Result<(), Fault>> + Send;
     fn key(&mut self, usage: u8, down: bool) -> impl Future<Output = Result<(), Fault>> + Send;
     /// The emoji keyboard was open at the last answer about the app in front. Keys
