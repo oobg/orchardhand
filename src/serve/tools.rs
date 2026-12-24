@@ -290,6 +290,8 @@ struct StoppedStep {
 const LONGEST_WAIT: u32 = 45;
 /// The name of the tool.
 const WAIT: &str = "iphone_wait_event";
+/// Of all agents together. Each holds a connection, and one device has 48 of them.
+const MOST_WAITING: usize = 24;
 /// How often it looks whether the user disconnected the agent that waits.
 const STILL_THERE: Duration = Duration::from_millis(500);
 
@@ -527,6 +529,9 @@ impl Tools {
         let Some(_place) = self.waiting.take(&caller.connection) else {
             return failed(TOO_MANY);
         };
+        if self.waiting.all() > MOST_WAITING {
+            return failed("too many agents wait already. Look again later instead");
+        }
         let disconnected = async {
             while self.may_hear(caller, event) {
                 sleep(STILL_THERE).await;

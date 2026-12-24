@@ -286,7 +286,7 @@ impl Places {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn all(&self) -> usize {
+    pub(super) fn all(&self) -> usize {
         self.counts().values().sum()
     }
 
