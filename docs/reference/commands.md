@@ -28,7 +28,7 @@ They work before or after the command. Without any, `ohand` uses the iPhone save
 | `lock` | Turns the screen off. Only you can unlock it | Real iPhone | Not supported |
 | `pair <FILE> [--cable]` | Makes a pairing file over Wi-Fi with a 6-digit code, or over the cable. Refuses an existing file | Real iPhone | |
 | `start <BUNDLE_ID>` | Starts an installed runner and stays connected until Ctrl-C | | Not tried |
-| `serve` | Runs the [MCP server](../access.md) for agents until Ctrl-C. A real iPhone needs `--host` and `--pairing-file` | Pretend iPhone | Not tried |
+| `serve` | Runs the [MCP server](../access.md) for agents until Ctrl-C. A real iPhone needs `--host` and `--pairing-file` | Pretend iPhone, and a real one once | Not supported |
 | `approve`, `connections`, `disconnect`, `take`, `give`, `view`, `protected`, `activity` | [Manage the agents](../access.md#commands) of the server on this computer | No iPhone needed | |
 
 `start` has two more options: `--bind <IP>`, the iPhone address on which the runner listens (default `127.0.0.1`), and

@@ -68,7 +68,7 @@ AXPTranslatorResponse
       └─ resultData: dictionary keyed by attribute number, or another object
 ```
 
-- An entry of `treeDump` whose `resultData` is a **dictionary with only integer keys** is an element on screen. In Calculator that was 24 of 170. Skip the rest.
+- An entry of `treeDump` whose `resultData` is a **dictionary with only integer keys** is an element on screen. In Calculator that was 24 of 170. Skip the rest. On an iPhone 13 Pro Max with iOS 27.2.1, the further data also had one more such dictionary for every element, in which every value was true or false. Those are no elements either.
 - The first element is the app itself. Its name is the app name and its position is the whole screen. This held on both screens.
 - Data without `treeDump` may be a notice that the screen is changing. [Q1] Do not treat it as an error but wait for the next data.
 

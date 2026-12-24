@@ -3,7 +3,11 @@
 
 mod common;
 
-use std::{path::PathBuf, process::Output, time::Duration};
+use std::{
+    path::PathBuf,
+    process::Output,
+    time::{Duration, Instant},
+};
 
 use common::{Fake, Folder, PNG, ohand};
 use orchardhand::cli::{
@@ -751,6 +755,43 @@ async fn inputs_that_ended_leave_no_doubt() {
     assert!(text(&taken.stdout).contains("nothing had to stop"));
 }
 
+/// `ohand status` and `ohand devices` connect too, but they send no input.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_command_that_only_looks_has_nothing_to_stop() {
+    let folder = Folder::new();
+    let store = Store::open(&folder.0).unwrap();
+    let begin = Instant::now();
+    let looking = keeper::claim_to_look(&folder.0).unwrap().unwrap();
+    assert!(keeper::claim(&folder.0).unwrap().is_none());
+    let taken = run(&folder, &["take"]).await;
+    assert!(taken.status.success(), "{}", text(&taken.stderr));
+    assert!(text(&taken.stdout).contains("nothing had to stop"));
+    assert!(begin.elapsed() < Duration::from_secs(20));
+    drop(looking);
+
+    // Neither do several in a row.
+    let dir = folder.0.clone();
+    let until = Instant::now() + Duration::from_secs(3);
+    let looking = spawn_blocking(move || {
+        while Instant::now() < until {
+            let _looking = keeper::claim_to_look(&dir).unwrap();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    });
+    while !looking.is_finished() {
+        let take = handover::take(&store).unwrap();
+        let let_go = handover::wait(&store, &take, Duration::from_secs(20));
+        assert_eq!(let_go, LetGo::NoServer);
+    }
+    looking.await.unwrap();
+
+    // Another command that holds the iPhone may send something.
+    let _claim = keeper::claim(&folder.0).unwrap().unwrap();
+    let take = handover::take(&store).unwrap();
+    let let_go = handover::wait(&store, &take, Duration::from_millis(200));
+    assert_eq!(let_go, LetGo::NoAnswerFromCommands);
+}
+
 /// The owner takes control right before it ends, which it cannot have noticed yet.
 #[tokio::test(flavor = "multi_thread")]
 async fn taking_control_is_answered_by_a_process_that_ends() {
@@ -797,4 +838,42 @@ async fn a_picture_ends_when_the_owner_takes_control() {
     assert!(taken.status.success(), "{}", text(&taken.stderr));
     assert_eq!(code(&screen), "taken_over");
     assert!(!picture.exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn long_names_do_not_keep_the_iphone_from_being_locked_or_the_process_from_ending() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let _keeping = keep(&folder, &phone, LONG).await;
+    // Every letter, and as many ways to read them as possible.
+    let latin: Vec<String> = ('a'..='z').map(|c| format!("{c}r").repeat(30)).collect();
+    phone.at().others = latin.clone();
+    let korean = "가나다라마바사아자차카타파하".chars();
+    let mut wanted: Vec<String> = korean.map(|c| String::from(c).repeat(60)).collect();
+    wanted.push("가".repeat(5_000));
+    wanted.push("a".repeat(5_000));
+    for name in &wanted {
+        let opening = ohand(&folder)
+            .args(["open", name, "--json"])
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let began = std::time::Instant::now();
+        let lock = run(&folder, &["key", "lock"]).await;
+        assert!(lock.status.success(), "{}", text(&lock.stdout));
+        assert!(began.elapsed() < Duration::from_secs(5), "{name}");
+        let opened = spawn_blocking(|| opening.wait_with_output().unwrap()).await;
+        // The other command can come first.
+        let said = text(&opened.unwrap().stdout);
+        assert!(
+            said.contains("app_not_found") || said.contains("locked"),
+            "{said}"
+        );
+        phone.at().front = Front::App(common::APP.into());
+    }
+    assert!(phone.at().launched.is_empty());
+    let opening = ohand(&folder).args(["open", &wanted[0]]).spawn();
+    let began = std::time::Instant::now();
+    assert!(run(&folder, &["stop"]).await.status.success());
+    assert!(began.elapsed() < Duration::from_secs(5));
+    opening.unwrap().wait().unwrap();
 }

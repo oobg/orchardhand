@@ -9,6 +9,7 @@ use tokio::time::{Duration, Instant};
 
 use crate::control::{
     App, Asking, Button, Changes, Connect, Device, Fault, Input, Launch, Reading, Say, Touch,
+    TreeReading,
 };
 
 /// What the iPhone is doing for a request. When two happen at once, the first in
@@ -242,6 +243,19 @@ impl<D: Device> Device for Timed<D> {
             let _running = running;
             screen.await
         })
+    }
+
+    fn read_tree(&mut self, quick: bool) -> TreeReading {
+        let tree = self.inner.read_tree(quick);
+        let running = self.clock.begin(Phase::Other);
+        Box::pin(async move {
+            let _running = running;
+            tree.await
+        })
+    }
+
+    async fn finish(&mut self) {
+        self.inner.finish().await;
     }
 
     async fn capture(&mut self) -> Result<Vec<u8>, Fault> {
