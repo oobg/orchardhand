@@ -8,8 +8,8 @@ use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
 
 use crate::control::{
-    App, Asking, Button, Changes, Connect, Device, Fault, Input, Launch, Reading, Say, Touch,
-    TreeReading,
+    App, Asking, Button, Changes, Connect, Device, Fault, Input, Launch, Powering, Reading, Say,
+    Touch, TreeReading,
 };
 
 /// More than this in one request would only fill the screen.
@@ -126,6 +126,10 @@ impl<D: Device> Device for Measured<D> {
             let _running = running;
             asking.await
         })
+    }
+
+    fn ask_power(&mut self) -> Powering {
+        self.inner.ask_power()
     }
 
     fn read(&mut self) -> Reading {
