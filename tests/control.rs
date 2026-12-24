@@ -5455,3 +5455,87 @@ async fn a_reading_of_nobody_knows_which_app_is_no_look() {
     let next = control.tap_read(reading(), first).await;
     assert_eq!(next.outcome, Outcome::Sent, "{:?}", next.reason);
 }
+
+fn no_more_than(inputs: usize, control: &Control) -> Control {
+    let left = Mutex::new(inputs);
+    control.asking_first(move || {
+        let mut left = left.lock().unwrap();
+        *left = left.checked_sub(1).ok_or("not now")?;
+        Ok(())
+    })
+}
+
+#[tokio::test(start_paused = true)]
+async fn nothing_goes_down_without_permission() {
+    let phone = phone();
+    let all = start(&phone);
+    all.open(launch(WEB)).await;
+    all.open(launch(APP)).await;
+    at(&phone).launched.clear();
+    let control = no_more_than(0, &all);
+    let volume = KeyPress {
+        key: Key::Button(Button::VolumeUp),
+        expect: here(),
+        seen: None,
+    };
+    let swipe = Swipe {
+        expect: here(),
+        seen: None,
+        from: Point::new(0.5, 0.5).unwrap(),
+        to: Point::new(0.5, 0.2).unwrap(),
+        time: Duration::from_millis(300),
+    };
+    let reports = [
+        control.tap(middle()).await,
+        control.tap_read(reading(), first).await,
+        control.scroll(scroll_to(None)).await,
+        control.swipe(swipe).await,
+        control.press_key(volume.clone()).await,
+        control.go(Go::Home, vec![]).await,
+        control.go(Go::Recents, vec![]).await,
+        control.go(Go::Back, vec![]).await,
+        control.open(launch(WEB)).await,
+    ];
+    for (i, report) in reports.iter().enumerate() {
+        assert_eq!(
+            report.reason,
+            Some(Reason::Refused("not now".into())),
+            "{i}"
+        );
+        assert_not_sent(report, &phone);
+    }
+    for step in [
+        point(),
+        one_swipe(),
+        Step::Go(Go::Home),
+        Step::Open(launch(WEB)),
+    ] {
+        let report = control.batch(steps(vec![step])).await;
+        let why = Reason::Refused("not now".into());
+        assert_eq!(stop(&report), (0, Outcome::NotSent, why));
+    }
+    assert!(at(&phone).events.is_empty() && at(&phone).launched.is_empty());
+    // Only for requests through that handle.
+    assert_eq!(all.press_key(volume).await.outcome, Outcome::Sent);
+}
+
+#[tokio::test(start_paused = true)]
+async fn every_input_of_a_request_needs_its_own_permission() {
+    for allowed in 0..4 {
+        let phone = phone();
+        let all = start(&phone);
+        let points = many_points(&phone, &all, 4).await;
+        let report = no_more_than(allowed, &all).batch(points).await;
+        let why = Reason::Refused("not now".into());
+        assert_eq!(stop(&report), (allowed, Outcome::NotSent, why));
+        assert_eq!(taps(&phone), allowed);
+    }
+    // The first one of a double tap may have done something.
+    let phone = phone();
+    let twice = Tap {
+        press: Press::Twice,
+        ..middle()
+    };
+    let report = no_more_than(1, &start(&phone)).tap(twice).await;
+    assert_eq!((report.outcome, taps(&phone)), (Outcome::Unknown, 1));
+}
