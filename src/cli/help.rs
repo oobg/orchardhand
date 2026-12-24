@@ -74,7 +74,7 @@ pub const MORE: &[More] = &[
         ],
         notes: &[
             "Changes nothing on the iPhone. --json prints a list with one object per iPhone.",
-            "It does not say whether the iPhone is locked. `ohand screen` does.",
+            "`ohand status` says more about the saved iPhone, and why it cannot be reached.",
         ],
         examples: &["ohand devices", "ohand devices --json"],
         ..NONE
@@ -103,8 +103,24 @@ pub const MORE: &[More] = &[
         time: "a few seconds",
         notes: &[
             "Asks the connection that is open already, or else connects for a moment: to the saved iPhone, or over the cable when none is saved. --verbose shows where connecting stops.",
+            "Says how the iPhone is reached, whether it is locked, the battery, and why it cannot be reached with one next step. What nobody could tell is `unknown`, or null in JSON. It never shows an address.",
+            "`connected` in JSON says whether there is a connection. `reason` can still be there, for example when the iPhone is locked.",
         ],
-        examples: &["ohand status"],
+        fields: &[
+            "connected",
+            "way",
+            "online",
+            "locked",
+            "battery",
+            "charging",
+            "developer_mode",
+            "developer_image",
+            "paired",
+            "reason",
+            "next",
+            "last_failure",
+        ],
+        examples: &["ohand status", "ohand status --json"],
         ..NONE
     },
     More {
@@ -149,8 +165,29 @@ pub const MORE: &[More] = &[
         group: "Look",
         time: "until you stop it",
         fields: &["type", "at", "input", "state", "since_ms", "app", "reason"],
-        notes: &["For a second terminal. Skip objects whose type you do not know."],
+        notes: &[
+            "For a second terminal. Skip objects whose type you do not know.",
+            "While `ohand serve` runs, it only shows who has control.",
+        ],
         examples: &["ohand events", "ohand events --json"],
+        ..NONE
+    },
+    More {
+        command: "wait",
+        group: "Look",
+        time: "until it happens, at most --timeout",
+        fields: &["outcome", "event", "reason"],
+        notes: &[
+            "The outcome is `came`, `already` when it was so before, `timed_out` or `unknown`. The exit code is 0, 0, 6 and 4.",
+            "`timed_out` and `unknown` do not mean that nothing changed. Look at the screen before you rely on it.",
+            "Use `ohand wait control.returned` after a command said that the owner has control, instead of trying again.",
+            "So far ohand only notices `control.taken` and `control.returned`. The others end with `unknown` at once.",
+            "`unknown` at the end means that the owner took control again in between, maybe after returning it for a moment.",
+        ],
+        examples: &[
+            "ohand wait control.returned",
+            "ohand wait control.taken --timeout 30 --json",
+        ],
         ..NONE
     },
     More {
@@ -355,8 +392,26 @@ pub const MORE: &[More] = &[
             "It needs no picture when it begins with open, home, back or recents and has no tap or swipe.",
             "type has to be the first step in this version.",
             "Keep a step that sends, pays or deletes out of it.",
+            "For a routine that something starts by the clock, give it a --name, so that it never runs twice at a time. --once-per 12h also skips it when it was sent in the last 12 hours. A run that ended in unknown or partial is not repeated in that time either.",
         ],
-        examples: &["ohand run steps.txt --image now.png", "ohand run -"],
+        examples: &[
+            "ohand run steps.txt --image now.png",
+            "ohand run -",
+            "ohand run steps.txt --name morning --once-per 12h",
+        ],
+    },
+    More {
+        command: "runs",
+        group: "Several steps",
+        fields: &["name", "by", "state", "began", "ended", "once_per"],
+        notes: &[
+            "Only runs with a --name, and those of agents that gave a name to iphone_batch. The last 5 for each name.",
+            "by is the agent, and null for ohand run. An agent has names of its own, so its morning is not yours.",
+            "once_per is there when --once-per was given: for how many seconds after it ended the run is not forgotten.",
+            "--json prints a list. Times are in seconds since 1970. The state is queued, running, sent, not_sent, partial or unknown. A run whose process was killed is unknown.",
+        ],
+        examples: &["ohand runs", "ohand runs --json"],
+        ..NONE
     },
     More {
         command: "shell",
@@ -550,6 +605,35 @@ pub const MORE: &[More] = &[
         command: "protected remove",
         notes: &["Only the owner runs this."],
         examples: &["ohand protected remove com.example.bank"],
+        ..NONE
+    },
+    More {
+        command: "hook",
+        group: "For the owner: agents that use the MCP server",
+        notes: &["Only the owner adds hooks. They run as your user, with everything it may do."],
+        examples: &["ohand hook list"],
+        ..NONE
+    },
+    More {
+        command: "hook list",
+        examples: &["ohand hook list"],
+        ..NONE
+    },
+    More {
+        command: "hook add",
+        notes: &[
+            "Only the owner runs this.",
+            "The program gets one line of JSON with `type`, `at` and `seq`. It never holds typed text or the name of an app.",
+            "At most 4 run at the same time, and each is ended after 10 seconds. What they print is thrown away.",
+            "Hooks only run while `ohand serve` or the connection of the commands is open. So far they run for `control.taken` and `control.returned`.",
+        ],
+        examples: &["ohand hook add control.taken -- say \"You have the iPhone\""],
+        ..NONE
+    },
+    More {
+        command: "hook remove",
+        notes: &["Only the owner runs this."],
+        examples: &["ohand hook remove 1"],
         ..NONE
     },
     More {

@@ -44,7 +44,7 @@ sha2 = "0.10"
 subtle = "2"
 thiserror = "2"
 time = { version = "0.3", features = ["formatting"] }
-tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 tokio-util = { version = "0.7", features = ["io", "rt"] }
 tower-service = "0.3"
@@ -53,9 +53,14 @@ url = "2"
 uuid = { version = "1", features = ["v4"] }
 x25519-dalek = { version = "3", features = ["static_secrets"] }
 
-# To keep the background process from holding on to a caller's pipes.
+# To end a hook with all it started, and for a closed terminal.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+# To end a hook with all it started, and to keep the background process from holding
+# on to a caller's pipes.
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
 
 [dev-dependencies]
 # The fake iPhones in the tests speak the iPhone's side with this.
