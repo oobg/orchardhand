@@ -5,7 +5,7 @@
 - An iPhone with iOS 27 or later. We tried one iPhone Air with iOS 27.2.1.
 - A computer with macOS, Windows or Linux. Only macOS was tried with an iPhone.
 - A cable for the first connection.
-- [Rust](https://rustup.rs) 1.88 or later, because there are no downloads yet.
+- [Rust](https://rustup.rs) 1.89 or later, because there are no downloads yet.
 - On Windows, Apple's Apple Devices app. On Linux, `usbmuxd`.
 - To work without the cable, [Tailscale](https://tailscale.com) on both the computer and the iPhone.
 

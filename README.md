@@ -15,6 +15,9 @@ ohand screen --image now.png
 ohand tap 0.5 0.25               # fractions of the screen, from the top left
 ```
 
+- **An agent with its own cloud computer?** Give it this page: [Use a cloud agent](docs/guides/cloud-agent.md).
+- **You use VoiceOver?** Start with [Set up without looking at the screen](docs/start/without-looking.md).
+
 > **Early experiment.** It was tried on one iPhone (iOS 27.2.1) from a Mac. Windows and Linux builds pass their tests,
 > but no iPhone was connected to them.
 
@@ -34,7 +37,7 @@ refuses on cellular data, and the next ones use it again.
 
 ## Install
 
-There are no downloads yet. Build it with [Rust](https://rustup.rs) 1.88 or later:
+There are no downloads yet. Build it with [Rust](https://rustup.rs) 1.89 or later:
 
 ```sh
 git clone https://github.com/oobg/orchardhand

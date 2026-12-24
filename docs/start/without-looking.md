@@ -3,9 +3,6 @@
 This page is for one person alone, with VoiceOver on the iPhone and a screen reader on the computer. It has no
 pictures, and no step depends on color or on a place on the screen.
 
-**Pairing without a cable is not in `main` yet** ([#72](https://github.com/oobg/orchardhand/pull/72)). Steps 3 and 4
-need it.
-
 Some steps end with a note:
 
 - "Not checked" means that nobody has done this step with VoiceOver on a real iPhone.
@@ -116,13 +113,20 @@ to allow it. Not checked.
 ## 4. Check the connection
 
 1. Unlock the iPhone and leave it on Wi-Fi.
-2. On the computer, run this with your iPhone's address:
+2. On the computer, save your iPhone's address and the file. You do this once:
 
    ```sh
-   ohand --pairing-file ~/iphone.plist --host <iPhone Tailscale IP> status
+   ohand use <iPhone Tailscale IP> --pairing-file ~/iphone.plist
    ```
 
-3. **"ready (native)"** means that the computer can reach and control the iPhone. You can also read this while the
+   It says: "Saved. Commands without options now use this iPhone."
+3. Check the connection:
+
+   ```sh
+   ohand status
+   ```
+
+4. **"ready (native)"** means that the computer can reach and control the iPhone. You can also read this while the
    iPhone is locked. Worked without VoiceOver.
 
 The first time after a restart it takes longer. You read "Mounting Apple's developer disk image, needed after every
@@ -131,25 +135,18 @@ restart...". Keep the iPhone unlocked. This took 71 seconds the one time it was 
 Then try a change that you can hear. This opens Calculator:
 
 ```sh
-ohand --pairing-file ~/iphone.plist --host <iPhone Tailscale IP> open com.apple.calculator
+ohand open com.apple.calculator
 ```
 
 VoiceOver should say something from Calculator. Not checked.
-
-To type less, save the address and the file for this terminal window:
-
-```sh
-export OHAND_PAIRING_FILE=~/iphone.plist
-export OHAND_HOST=<iPhone Tailscale IP>
-ohand status
-```
 
 **Leave out `ohand tap` for now while VoiceOver is on.** With VoiceOver, one tap only selects an item. What a tap from
 `ohand` does then is not checked ([#55](https://github.com/oobg/orchardhand/issues/55)).
 
 ## 5. When the connection is lost
 
-Run `ohand status` and read the last line. Each message has one next step:
+Run `ohand status` and read the last line. Each message has one next step. `ohand status --verbose` also says each step
+on a line of its own, so you hear how far it got.
 
 - **"The iPhone is locked. Unlock it to continue."** Unlock it. The command waits up to 10 minutes and then goes on by
   itself.
@@ -158,19 +155,44 @@ Run `ohand status` and read the last line. Each message has one next step:
 - **"connection refused"**. Connect the iPhone to Wi-Fi. iOS refuses new connections on cellular data. You can tell
   Siri: "Turn on Wi-Fi."
 - **"turn on Developer Mode in Settings > Privacy & Security"**. Do step 1 again.
-- **"cannot read the pairing file"**. The file is not where you said. Check its name and folder.
+- **"the first connection worked, but not the second one"**. The iPhone's Wi-Fi is fine. A proxy or a firewall on the
+  computer's side stops the second connection. The same is true if you hear "the tunnel" before "it did not answer in
+  time".
+- **"this pairing file was made before ohand could check that it talks to your iPhone"**. The file is too old. Pair
+  again as in step 3, with a new file name.
+- **"whatever answered is not the iPhone that was paired"**. Check the address with `tailscale status`. Pair again only
+  if you erased the iPhone.
+- **"whatever answered refused the connection before it proved that it is your iPhone"**. Check the address. Do not
+  pair again because of this.
+- **"this pairing was refused"**. If you removed the pairing on the iPhone, pair again as in step 3.
+- **"other users can open the pairing file"**. Run the `chmod` command that the message ends with.
+- **"cannot open the pairing file"**. The file is not where you said. Check its name and folder.
 - **Another message, or the same one again.** Restart the iPhone, unlock it once with the passcode, and wait a minute.
   After a restart, nothing can reach the iPhone until you unlock it.
 
-If nothing helps, pair again as in step 3 and use a new file name. `ohand pair` never replaces a file. Not checked:
-what you read when the pairing was removed on the iPhone.
+`ohand pair` never replaces a file, so use a new file name each time. After a new pairing, run `ohand use` again with
+the new file.
 
 How long an iPhone can be reached after it goes to sleep is not checked
 ([#78](https://github.com/oobg/orchardhand/issues/78)).
 
 ## Stop it yourself
 
-Turn off Tailscale in its app on the iPhone. Then nobody can reach the iPhone over Tailscale, and a command that is
+**On the computer,** run these two commands in this order:
+
+```sh
+ohand stop
+ohand take
+```
+
+1. `ohand stop` closes the connection. It says "Closed the connection." or "No connection was open."
+2. `ohand take` refuses every new command on this computer, also your own, until you run `ohand give`. It says "You have
+   control. Agents can do nothing until `ohand give`."
+
+Without `ohand stop` first, `ohand take` can end with an error, because it cannot tell if something still runs. It has
+taken control even then. If you use `ohand serve`, run only `ohand take`. It waits until everything has stopped.
+
+**On the iPhone,** turn off Tailscale in its app. Then nobody can reach the iPhone over Tailscale, and a command that is
 running fails. An input that has already arrived cannot be taken back. Not checked with VoiceOver.
 
 A computer that is paired may still reach the iPhone on the same Wi-Fi or over the cable. Where iOS lists the pairings
