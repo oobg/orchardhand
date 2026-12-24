@@ -5439,19 +5439,35 @@ async fn each_reader_has_screens_of_their_own() {
     }
     assert_eq!(tap("quiet", &quiet).await, None);
     assert_eq!(tap("busy", &busy[1]).await, Some(Reason::OldMark));
-    // Those who have left take no place. All others keep theirs.
-    for reader in 0..64 {
-        read(&reader.to_string()).await;
-    }
-    let mut new = Vec::new();
-    for _ in 0..8 {
+}
+
+#[tokio::test(start_paused = true)]
+async fn readers_that_have_left_take_no_place_from_others() {
+    let phone = phone();
+    let control = start(&phone);
+    let others: Vec<String> = (0..63).map(|reader| reader.to_string()).collect();
+    for reader in &others {
         let how = Read {
-            gone: (0..64).map(|reader| reader.to_string()).collect(),
-            ..by("new")
+            reader: reader.clone(),
+            ..Read::default()
         };
-        new.push(control.read_tree(how).await.unwrap().screen_id);
+        control.read_tree(how).await.unwrap();
     }
-    assert_eq!(tap("new", &new[0]).await, None);
+    for (gone, reason) in [(others, None), (Vec::new(), Some(Reason::OldMark))] {
+        let how = Read {
+            gone,
+            ..Read::default()
+        };
+        let tree = control.read_tree(how.clone()).await.unwrap();
+        for _ in 0..7 + usize::from(reason.is_some()) {
+            control.read_tree(how.clone()).await.unwrap();
+        }
+        let tap = TapRead {
+            seen: Some(tree.screen_id),
+            ..reading()
+        };
+        assert_eq!(control.tap_read(tap, first).await.reason, reason);
+    }
 }
 
 #[tokio::test(start_paused = true)]
