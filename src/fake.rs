@@ -471,13 +471,15 @@ impl Device for Fake {
     }
 
     async fn button(&mut self, button: Button, down: bool) -> Result<(), Fault> {
-        if button != Button::Home {
-            return Err(Fault::Unsupported);
-        }
+        let (name, front) = match button {
+            Button::Home => ("home", Front::Home),
+            Button::Lock => ("lock", Front::Locked),
+            _ => return Err(Fault::Unsupported),
+        };
         if down {
-            self.act("home".into()).await?;
+            self.act(name.into()).await?;
             let mut state = self.state();
-            state.front = Front::Home;
+            state.front = front;
             state.screen_changes();
         }
         Ok(())

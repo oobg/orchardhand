@@ -1,0 +1,656 @@
+//! The commands of this computer while the server runs.
+
+use super::*;
+use crate::{
+    cli::{
+        answer::{Answer as Told, Ending, Go, Key, Move as Step, Press, Request, Wait},
+        keeper,
+        saved::{self, Address},
+        wire::{self, FromKeeper, Listener, ToKeeper},
+    },
+    serve::commands,
+};
+
+/// A server with the socket for commands.
+pub(super) struct Both {
+    server: Server,
+    desk: Desk,
+    pub(super) address: Address,
+    pub(super) dir: std::path::PathBuf,
+    answering: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for Both {
+    fn drop(&mut self) {
+        self.answering.abort();
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+pub(super) fn folder() -> std::path::PathBuf {
+    // The path of a socket has to be short.
+    let name = uuid::Uuid::new_v4().simple().to_string();
+    let dir = std::env::temp_dir().join(format!("ohc-{}", &name[..8]));
+    saved::secure(&dir).unwrap();
+    dir
+}
+
+pub(super) fn address(dir: &std::path::Path) -> Address {
+    let pairing = dir.join("pairing.plist");
+    if !pairing.exists() {
+        saved::write_new(&pairing, b"").unwrap();
+    }
+    Address::new("100.64.0.0".parse().unwrap(), 1, &pairing).unwrap()
+}
+
+pub(super) async fn both(phone: Fake) -> Both {
+    both_with(phone, |_| {}).await
+}
+
+async fn both_with(phone: Fake, before: impl FnOnce(&Store)) -> Both {
+    let dir = folder();
+    let store = Store::open(&dir).unwrap();
+    before(&store);
+    let (used, access) = (phone.clone(), Arc::new(store.clone()));
+    let desk = Desk::open(move || used, access, quick(), Some(dir.clone())).unwrap();
+    let server = start_at(phone, tailnet::allow, store, desk.clone()).await;
+    let address = address(&dir);
+    let listener = Listener::open(&dir).unwrap();
+    let answering = {
+        let (desk, dir, address) = (desk.clone(), dir.clone(), address.clone());
+        let stop = server.stop.clone();
+        tokio::spawn(async move { commands::serve(listener, desk, &dir, address, stop).await })
+    };
+    Both {
+        server,
+        desk,
+        address,
+        dir,
+        answering,
+    }
+}
+
+impl Both {
+    async fn ask(&self, request: Request) -> Told {
+        keeper::ask(&self.dir, &self.address, &request, &|_| {}, &|| {})
+            .await
+            .unwrap()
+    }
+
+    /// The answer to one message as it is.
+    async fn hears(&self, message: &ToKeeper) -> FromKeeper {
+        let mut client = wire::connect(&self.dir).await.unwrap();
+        wire::send(&mut client, message, &[]).await.unwrap();
+        wire::receive(&mut client).await.unwrap().0
+    }
+
+    fn logged(&self) -> Vec<(String, String, String)> {
+        let log = journal::read(&self.server.store, 100).unwrap();
+        let entry = |e: journal::Entry| (e.app, e.action, e.result);
+        log.into_iter().map(entry).collect()
+    }
+}
+
+fn home() -> Request {
+    Request::Go {
+        to: Go::Home,
+        show: false,
+    }
+}
+
+fn lock() -> Request {
+    Request::Key {
+        key: Key::Lock,
+        capture: None,
+        show: false,
+    }
+}
+
+fn tap() -> Request {
+    Request::Tap {
+        x: 0.5,
+        y: 0.5,
+        press: Press::Once,
+        wait: Wait::Sent,
+        capture: None,
+        show: false,
+    }
+}
+
+fn long_text() -> Request {
+    Request::Type {
+        text: "a".repeat(900),
+        keyboard: Some(crate::cli::answer::Keyboard::English),
+        capture: None,
+        show: false,
+    }
+}
+
+fn waits(seconds: f64, count: usize) -> Request {
+    Request::Batch {
+        steps: vec![Step::Wait { seconds }; count],
+        capture: None,
+        show: false,
+    }
+}
+
+fn code(answer: &Told) -> &str {
+    answer.reason.as_ref().map_or("", |why| &why.code)
+}
+
+fn log(app: &str, action: &str, result: &str) -> (String, String, String) {
+    (app.into(), action.into(), result.into())
+}
+
+#[tokio::test]
+async fn commands_and_agents_share_one_connection_and_one_queue() {
+    let both = both(Fake::default()).await;
+    assert_eq!(both.ask(Request::Screen).await.outcome, Ending::Ok);
+    assert_eq!(both.ask(tap()).await.outcome, Ending::Sent);
+    assert_eq!(both.server.tap().await, ("sent".into(), false));
+    assert_eq!(both.server.phone.connections(), 1);
+    let logged = both.logged();
+    assert!(logged.contains(&log("commands", "screen", "ok")));
+    assert!(logged.contains(&log("commands", "tap", "sent")));
+    let events = both.desk.live().events();
+    let taps: Vec<_> = events.iter().filter(|e| e.kind == "input.tap").collect();
+    let who: Vec<_> = taps.iter().map(|e| e.agent.as_deref().unwrap()).collect();
+    assert_eq!(who, ["commands", "Test"]);
+    assert!(taps.iter().all(|e| e.state == Some("sent")));
+
+    // Together, one waits for the other.
+    let (first, second) = tokio::join!(
+        result(both.server.call("iphone_open_app", open_app())),
+        both.ask(home()),
+    );
+    assert_eq!(first["structuredContent"]["outcome"], "sent", "{first}");
+    assert_eq!(second.outcome, Ending::Sent, "{second:?}");
+    let found = keeper::check(&both.dir, &both.address).await.unwrap();
+    assert!(found.unwrap().connected);
+}
+
+#[tokio::test]
+async fn an_input_of_one_makes_the_picture_of_the_other_old() {
+    let both = both(Fake::default()).await;
+    let capture = both.server.look().await;
+    assert_eq!(both.ask(home()).await.outcome, Ending::Sent);
+    let actions = both.server.phone.actions().len();
+    let tap_there = json!({ "x": 0.5, "y": 0.5, "capture": capture });
+    let refused = both.server.outcome("iphone_tap", tap_there).await;
+    assert_eq!(refused, ("not_sent".into(), true));
+
+    assert_eq!(both.ask(Request::Screen).await.outcome, Ending::Ok);
+    let opened = both.server.outcome("iphone_open_app", open_app()).await;
+    assert_eq!(opened, ("sent".into(), false));
+    let refused = both.ask(tap()).await;
+    assert_eq!(
+        (refused.outcome, code(&refused)),
+        (Ending::NotSent, "no_capture")
+    );
+    assert_eq!(both.server.phone.actions().len(), actions + 1);
+}
+
+/// It can show protected apps, whoever opened it.
+#[tokio::test]
+async fn an_app_switcher_that_a_command_opened_is_hidden_from_agents() {
+    let both = both(Fake::default()).await;
+    let recents = Request::Go {
+        to: Go::Recents,
+        show: false,
+    };
+    assert_eq!(both.ask(recents).await.outcome, Ending::Sent);
+    let look = result(both.server.call("iphone_screenshot", json!({}))).await;
+    assert_eq!(look["isError"], true, "{look}");
+}
+
+#[tokio::test]
+async fn taking_control_stops_a_command_and_those_that_wait() {
+    let both = both(Fake::default()).await;
+    let _serving = handover::serve(&both.server.store).unwrap();
+    assert_eq!(both.ask(Request::Screen).await.outcome, Ending::Ok);
+    let later = async {
+        in_use(&both.server.phone).await;
+        let take = async {
+            sleep(Duration::from_millis(100)).await;
+            handover::take(&both.server.store).unwrap()
+        };
+        tokio::join!(both.ask(home()), take)
+    };
+    let (typed, (waited, take)) = tokio::join!(both.ask(long_text()), later);
+    assert_eq!(
+        (typed.outcome, code(&typed)),
+        (Ending::Unknown, "taken_over")
+    );
+    assert_eq!(
+        (waited.outcome, code(&waited)),
+        (Ending::NotSent, "taken_over")
+    );
+    assert!(!both.server.phone.is_held());
+    let store = both.server.store.clone();
+    let wait = move || handover::wait(&store, &take, Duration::from_secs(20));
+    let said = tokio::task::spawn_blocking(wait).await.unwrap();
+    assert_eq!(said, handover::LetGo::Released);
+
+    // Only the screen can still be turned off.
+    assert_eq!(code(&both.ask(home()).await), "taken_over");
+    let locked = both.ask(lock()).await;
+    assert_eq!(locked.outcome, Ending::Sent, "{locked:?}");
+    handover::give(&both.server.store).unwrap();
+    assert_eq!(code(&both.ask(home()).await), "locked");
+    both.server.phone.show(app_in_front(APP));
+    assert_eq!(both.ask(home()).await.outcome, Ending::Sent);
+}
+
+#[tokio::test]
+async fn the_screen_can_be_turned_off_before_there_is_a_connection() {
+    let both = both_with(Fake::default(), |store| {
+        handover::take(store).unwrap();
+    })
+    .await;
+    sleep(Duration::from_millis(200)).await;
+    assert_eq!(both.server.phone.connections(), 0);
+    let found = keeper::describe(&both.dir).await.unwrap();
+    assert!(!found.connected && found.error.unwrap().contains("you have control"));
+    let locked = both.ask(lock()).await;
+    assert_eq!(locked.outcome, Ending::Sent, "{locked:?}");
+}
+
+#[tokio::test]
+async fn a_command_that_leaves_stops_its_input() {
+    let both = both(Fake::default()).await;
+    assert_eq!(both.ask(Request::Screen).await.outcome, Ending::Ok);
+    tokio::select! {
+        answer = both.ask(long_text()) => panic!("{answer:?}"),
+        () = async {
+            in_use(&both.server.phone).await;
+            sleep(Duration::from_millis(100)).await;
+        } => {}
+    }
+    assert_eq!(both.ask(home()).await.outcome, Ending::Sent);
+    assert!(!both.server.phone.is_held());
+    let keys = both.server.phone.actions().len();
+    assert!(keys < 700, "{keys}");
+    assert!(both.logged().contains(&log("commands", "type", "unknown")));
+    assert!(!handover::may_be_held(&both.dir));
+}
+
+#[tokio::test]
+async fn what_the_server_cannot_do_is_refused_at_once_and_says_why() {
+    let both = both(Fake::default()).await;
+    let began = std::time::Instant::now();
+    let work = |version: &str, address: Address| ToKeeper::Work {
+        version: version.into(),
+        address,
+        request: home(),
+    };
+    let mut elsewhere = both.address.clone();
+    elsewhere.port += 1;
+    for (message, words) in [
+        (work("0.0.1-1", both.address.clone()), "another version"),
+        (work(wire::VERSION, elsewhere.clone()), "another iPhone"),
+        (ToKeeper::Stop, "stop the server"),
+    ] {
+        let FromKeeper::Refused(why) = both.hears(&message).await else {
+            panic!("it is not refused: {words}");
+        };
+        assert!(why.contains(words), "{why}");
+    }
+    // A newer one can ask for something that this server has never heard of.
+    let unknown = json!({ "work": {
+        "version": "99.0.0-1",
+        "address": both.address,
+        "request": { "do": "dance", "to": "music" },
+    } });
+    let mut client = wire::connect(&both.dir).await.unwrap();
+    wire::send(&mut client, &unknown, &[]).await.unwrap();
+    let (reply, _) = wire::receive(&mut client).await.unwrap();
+    assert!(matches!(reply, FromKeeper::Refused(why) if why.contains("another version")));
+    let stopped = keeper::stop(&both.dir).await.unwrap_err().to_string();
+    assert!(stopped.contains("stop the server"), "{stopped}");
+    let tabs = keeper::net(&both.dir, &both.address, &crate::cli::net::Ask::Tabs).await;
+    assert!(tabs.unwrap_err().to_string().contains("ohand net"));
+    let other = keeper::ask(&both.dir, &elsewhere, &home(), &|_| {}, &|| {}).await;
+    assert!(other.unwrap_err().to_string().contains("another iPhone"));
+    assert!(began.elapsed() < Duration::from_secs(3));
+    assert!(both.server.phone.actions().is_empty());
+}
+
+#[tokio::test]
+async fn steps_that_take_too_long_are_refused_before_the_first() {
+    let both = both(Fake::default()).await;
+    // The tests allow 120 seconds.
+    let long = both.ask(waits(50.0, 3)).await;
+    assert_eq!((long.outcome, code(&long)), (Ending::NotSent, "invalid"));
+    let why = long.reason.unwrap().message;
+    assert!(
+        why.contains("at least 150 seconds") && why.contains("Split them"),
+        "{why}"
+    );
+    let typed = Request::Batch {
+        steps: vec![Step::Type {
+            text: "가".repeat(4100),
+            keyboard: None,
+        }],
+        capture: None,
+        show: false,
+    };
+    assert_eq!(code(&both.ask(typed).await), "invalid");
+    assert!(both.server.phone.actions().is_empty());
+}
+
+#[tokio::test]
+async fn commands_have_four_places_and_leave_the_others_to_agents() {
+    let both = both(Fake::default()).await;
+    assert_eq!(both.ask(Request::Screen).await.outcome, Ending::Ok);
+    let more = async {
+        in_use(&both.server.phone).await;
+        let waiting = async {
+            let ask = || both.ask(home());
+            let all = tokio::join!(ask(), ask(), ask(), ask(), ask());
+            [all.0, all.1, all.2, all.3, all.4]
+        };
+        let agent = result(both.server.call("iphone_status", json!({})));
+        tokio::join!(waiting, agent)
+    };
+    let text = Request::Type {
+        text: "a".repeat(100),
+        keyboard: Some(crate::cli::answer::Keyboard::English),
+        capture: None,
+        show: false,
+    };
+    let (typed, (waited, agent)) = tokio::join!(both.ask(text), more);
+    assert_eq!(typed.outcome, Ending::Sent, "{typed:?}");
+    let busy = waited.iter().filter(|a| code(a) == "busy").count();
+    let sent = waited.iter().filter(|a| a.outcome == Ending::Sent).count();
+    assert_eq!((busy, sent), (2, 3), "{waited:?}");
+    assert_ne!(agent["isError"], true, "{agent}");
+}
+
+#[tokio::test]
+async fn a_command_without_a_connection_holds_nobody_up() {
+    let both = both(Fake::with(Trouble::Unreachable)).await;
+    let answer = both.ask(home()).await;
+    assert_eq!(
+        (answer.outcome, code(&answer)),
+        (Ending::NotSent, "not_connected")
+    );
+    assert!(both.desk.live().working().is_none());
+    assert!(both.logged().contains(&log("commands", "go", "not sent")));
+}
+
+#[tokio::test]
+async fn a_server_that_stops_answers_its_commands() {
+    let mut both = both(Fake::default()).await;
+    assert_eq!(both.ask(Request::Screen).await.outcome, Ending::Ok);
+    let stop = async {
+        in_use(&both.server.phone).await;
+        sleep(Duration::from_millis(50)).await;
+        both.server.stop.cancel();
+        both.desk.close().await
+    };
+    let waits = async {
+        in_use(&both.server.phone).await;
+        both.ask(home()).await
+    };
+    let (typed, waited, released) = tokio::join!(both.ask(long_text()), waits, stop);
+    assert_eq!((typed.outcome, code(&typed)), (Ending::Unknown, "stopped"));
+    assert_eq!(
+        (waited.outcome, code(&waited)),
+        (Ending::NotSent, "stopped")
+    );
+    assert!(released && !both.server.phone.is_held());
+    let ended = timeout(Duration::from_secs(1), &mut both.answering).await;
+    assert!(ended.is_ok(), "nobody is left");
+}
+
+/// A picture that is under way still comes, so that the connection is quiet when it
+/// is closed.
+#[tokio::test]
+async fn a_server_that_stops_lets_a_read_end() {
+    let pace = crate::fake::Pace {
+        front: Duration::ZERO,
+        ready: Duration::ZERO,
+        touch: Duration::ZERO,
+        launch: Duration::ZERO,
+        picture: Duration::from_millis(600),
+        change: Duration::ZERO,
+        settle: Duration::ZERO,
+    };
+    let both = both(Fake::at_pace(pace)).await;
+    let stop = async {
+        while both.desk.live().working().is_none() {
+            sleep(Duration::from_millis(5)).await;
+        }
+        sleep(Duration::from_millis(100)).await;
+        both.desk.close().await
+    };
+    let (seen, released) = tokio::join!(both.ask(Request::Screen), stop);
+    assert_eq!(seen.outcome, Ending::Ok, "{seen:?}");
+    assert!(seen.png.is_some() && released);
+}
+
+/// Both only looked, so the screen is compared or the app in front asked for again.
+#[tokio::test]
+async fn looking_does_not_make_the_picture_of_the_other_old() {
+    let both = both(Fake::default()).await;
+    assert_eq!(both.ask(Request::Screen).await.outcome, Ending::Ok);
+    let capture = both.server.look().await;
+    let tapped = both.ask(tap()).await;
+    assert_eq!(tapped.outcome, Ending::Sent, "{tapped:?}");
+    let there = json!({ "x": 0.5, "y": 0.5, "capture": capture });
+    let late = both.server.outcome("iphone_tap", there).await;
+    assert_eq!(late.0, "not_sent", "the command has tapped");
+
+    let capture = both.server.look().await;
+    assert_eq!(both.ask(Request::Screen).await.outcome, Ending::Ok);
+    let there = json!({ "x": 0.5, "y": 0.5, "capture": capture });
+    let tapped = both.server.outcome("iphone_tap", there).await;
+    assert_eq!(tapped, ("sent".into(), false));
+}
+
+/// Agents on the same computer could open the owner's page.
+#[tokio::test]
+async fn the_page_does_not_quote_what_a_command_was_given() {
+    let shown = |both: &Both| serde_json::to_string(&both.desk.live().events()).unwrap();
+    let mine = both(Fake::default()).await;
+    assert_eq!(mine.ask(Request::Screen).await.outcome, Ending::Ok);
+    let typed = Request::Type {
+        text: "hunter2 \u{1f351}".into(),
+        keyboard: Some(crate::cli::answer::Keyboard::English),
+        capture: None,
+        show: false,
+    };
+    assert_eq!(mine.ask(typed).await.outcome, Ending::NotSent);
+    let open = Request::Open {
+        app: "Password".into(),
+        show: false,
+    };
+    assert_eq!(code(&mine.ask(open).await), "app_not_found");
+    let events = shown(&mine);
+    for private in ["hunter2", "\u{1f351}", "Password", "com.apple"] {
+        assert!(!events.contains(private), "{private}: {events}");
+    }
+    assert!(events.contains("No app has a name like this"), "{events}");
+
+    let far = both(Fake::with(Trouble::Unreachable)).await;
+    assert_eq!(code(&far.ask(home()).await), "not_connected");
+    assert!(!shown(&far).contains("there is no iPhone"));
+}
+
+fn has_locked(both: &Both) -> bool {
+    both.server.phone.actions().iter().any(|a| a == "lock")
+}
+
+/// A batch of an agent that waits for longer than the test.
+fn agent_waits() -> Value {
+    json!({ "steps": [{ "action": "home" }, { "action": "pause", "seconds": 10 }, { "action": "home" }] })
+}
+
+#[tokio::test]
+async fn turning_the_screen_off_ends_a_batch_between_two_steps() {
+    let both = both(Fake::default()).await;
+    assert_eq!(both.ask(Request::Screen).await.outcome, Ending::Ok);
+    let lock_soon = async {
+        while both.server.phone.actions().is_empty() {
+            sleep(Duration::from_millis(5)).await;
+        }
+        sleep(Duration::from_millis(300)).await;
+        let began = std::time::Instant::now();
+        let locked = both.ask(lock()).await;
+        assert_eq!(locked.outcome, Ending::Sent, "{locked:?}");
+        assert!(
+            began.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            began.elapsed()
+        );
+    };
+    let steps = vec![
+        Step::Go { to: Go::Home },
+        Step::Wait { seconds: 30.0 },
+        Step::Go { to: Go::Home },
+    ];
+    let mine = both.ask(Request::Batch {
+        steps,
+        capture: None,
+        show: true,
+    });
+    let (answer, ()) = tokio::join!(mine, lock_soon);
+    assert_eq!((answer.outcome, answer.done), (Ending::Partial, Some(1)));
+    let why = answer.reason.unwrap().message;
+    assert!(why.contains("turned the screen off"), "{why}");
+    assert_eq!(both.server.phone.actions(), ["home", "lock"]);
+    assert!(!handover::may_be_held(&both.dir));
+}
+
+#[tokio::test]
+async fn turning_the_screen_off_ends_the_batch_of_an_agent_too() {
+    let both = both(Fake::default()).await;
+    both.server.look().await;
+    let lock_soon = async {
+        while both.server.phone.actions().is_empty() {
+            sleep(Duration::from_millis(5)).await;
+        }
+        let began = std::time::Instant::now();
+        assert_eq!(both.ask(lock()).await.outcome, Ending::Sent);
+        assert!(
+            began.elapsed() < Duration::from_secs(4),
+            "{:?}",
+            began.elapsed()
+        );
+    };
+    let batch = result(both.server.call("iphone_batch", agent_waits()));
+    let (answer, ()) = tokio::join!(batch, lock_soon);
+    let answer = answer.to_string();
+    assert!(answer.contains("turned the screen off"), "{answer}");
+    assert_eq!(both.server.phone.actions(), ["home", "lock"]);
+}
+
+#[tokio::test]
+async fn turning_the_screen_off_has_a_place_of_its_own_before_the_others() {
+    let both = both(Fake::default()).await;
+    assert_eq!(both.ask(Request::Screen).await.outcome, Ending::Ok);
+    let text = Request::Type {
+        text: "a".repeat(100),
+        keyboard: Some(crate::cli::answer::Keyboard::English),
+        capture: None,
+        show: false,
+    };
+    let more = async {
+        in_use(&both.server.phone).await;
+        let ask = || both.ask(home());
+        let locks = async {
+            while both.desk.waiting() < 3 {
+                sleep(Duration::from_millis(2)).await;
+            }
+            both.ask(lock()).await
+        };
+        tokio::join!(ask(), ask(), ask(), locks)
+    };
+    let (typed, (first, second, third, locked)) = tokio::join!(both.ask(text), more);
+    assert_eq!(typed.outcome, Ending::Sent, "{typed:?}");
+    assert_eq!(locked.outcome, Ending::Sent, "{locked:?}");
+    for later in [first, second, third] {
+        assert_eq!((later.outcome, code(&later)), (Ending::NotSent, "locked"));
+    }
+    assert!(has_locked(&both));
+
+    // Nothing of it is left for the next batch.
+    both.server.phone.show(app_in_front(APP));
+    let next = Request::Batch {
+        steps: vec![Step::Go { to: Go::Home }, Step::Wait { seconds: 0.1 }],
+        capture: None,
+        show: false,
+    };
+    let next = both.ask(next).await;
+    assert_eq!(
+        (next.outcome, next.done),
+        (Ending::Sent, Some(2)),
+        "{next:?}"
+    );
+}
+
+#[tokio::test]
+async fn an_input_that_was_let_go_leaves_no_mark_when_its_end_is_unknown() {
+    let both = both(Fake::default()).await;
+    assert_eq!(both.ask(Request::Screen).await.outcome, Ending::Ok);
+    both.server.phone.trouble(Trouble::Silence);
+    let steps = vec![Step::Go { to: Go::Home }, Step::Wait { seconds: 0.1 }];
+    let answer = both.ask(Request::Batch {
+        steps,
+        capture: None,
+        show: false,
+    });
+    let answer = answer.await;
+    assert_eq!(answer.outcome, Ending::Unknown, "{answer:?}");
+    assert!(!both.server.phone.is_held());
+    assert!(!handover::may_be_held(&both.dir), "{answer:?}");
+}
+
+/// Two short presses of the Home button open the app switcher.
+#[tokio::test]
+async fn presses_of_the_home_button_are_never_close_together() {
+    let both = both(Fake::default()).await;
+    let apart = Duration::from_millis(900);
+    assert_eq!(both.ask(home()).await.outcome, Ending::Sent);
+    let began = std::time::Instant::now();
+    assert_eq!(both.ask(home()).await.outcome, Ending::Sent);
+    assert!(began.elapsed() > apart, "{:?}", began.elapsed());
+
+    // Also of an agent after a command, and between two steps.
+    let began = std::time::Instant::now();
+    both.server.look().await;
+    let homes = json!({ "steps": [{ "action": "home" }, { "action": "home" }] });
+    assert_eq!(both.server.outcome("iphone_batch", homes).await.0, "sent");
+    assert!(began.elapsed() > 2 * apart, "{:?}", began.elapsed());
+    let homes = Request::Batch {
+        steps: vec![Step::Go { to: Go::Home }; 2],
+        capture: None,
+        show: false,
+    };
+    let began = std::time::Instant::now();
+    assert_eq!(both.ask(homes).await.outcome, Ending::Sent);
+    assert!(began.elapsed() > apart, "{:?}", began.elapsed());
+}
+
+#[tokio::test]
+async fn an_agent_with_the_name_of_the_commands_is_told_apart() {
+    let both = both(Fake::default()).await;
+    assert_eq!(both.ask(home()).await.outcome, Ending::Sent);
+    let caller = access::Caller {
+        connection: both.server.id.clone(),
+        app: "commands".into(),
+    };
+    let order = crate::serve::desk::Order::Open {
+        app: APP.into(),
+        show: false,
+    };
+    both.desk.submit(caller, order).await;
+    let events = both.desk.live().events();
+    let who = |e: &crate::serve::live::Event| (e.agent.clone().unwrap(), e.is_command);
+    let who: Vec<_> = events
+        .iter()
+        .filter(|e| e.input.is_some())
+        .map(who)
+        .collect();
+    assert_eq!(who, [("commands".into(), true), ("commands".into(), false)]);
+}
