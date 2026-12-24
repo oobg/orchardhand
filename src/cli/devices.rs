@@ -30,6 +30,10 @@ pub struct Found {
     pub connected: bool,
     pub developer_mode: Option<bool>,
     pub developer_image: Option<bool>,
+    pub locked: Option<bool>,
+    /// In percent.
+    pub battery: Option<u8>,
+    pub charging: Option<bool>,
     pub error: Option<String>,
 }
 
@@ -43,6 +47,9 @@ impl Found {
             connected: false,
             developer_mode: None,
             developer_image: None,
+            locked: None,
+            battery: None,
+            charging: None,
             error: None,
         }
     }

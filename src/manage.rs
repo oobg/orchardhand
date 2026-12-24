@@ -8,6 +8,8 @@ use std::{
 
 use clap::{Subcommand, ValueEnum};
 use orchardhand::{
+    hooks,
+    notices::Kind,
     phone::{Error, Result},
     serve::{
         approval_warnings,
@@ -70,6 +72,9 @@ pub enum Manage {
     /// Apps that agents can neither see nor use
     #[command(subcommand)]
     Protected(Protected),
+    /// Programs that run when something happens
+    #[command(subcommand)]
+    Hook(Hook),
     /// Show what agents did
     Activity {
         /// How many entries, the latest last
@@ -103,6 +108,26 @@ pub enum Protected {
     Remove {
         /// From `ohand protected list`
         bundle_id: String,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum Hook {
+    /// List the hooks and their numbers
+    List,
+    /// Run a program every time something happens. It gets the event as one line of
+    /// JSON on its standard input
+    Add {
+        /// When to run it
+        event: Kind,
+        /// The program and what it is given, after `--`. No shell reads it
+        #[arg(last = true, required = true)]
+        command: Vec<String>,
+    },
+    /// Remove a hook
+    Remove {
+        /// From `ohand hook list`
+        number: u64,
     },
 }
 
@@ -188,6 +213,7 @@ pub fn run(command: Manage) -> Result<()> {
             );
         }
         Manage::Protected(command) => protected(&store, command)?,
+        Manage::Hook(command) => hook(&store, command)?,
         Manage::Activity { limit } => {
             let entries = journal::read(&store, limit)
                 .map_err(|e| Error::Invalid(format!("cannot read the activity log: {e}")))?;
@@ -336,6 +362,41 @@ fn protected(store: &Store, command: Protected) -> Result<()> {
             if !removed {
                 return Err(Error::Invalid("this app is not protected".into()));
             }
+        }
+    }
+    Ok(())
+}
+
+fn hook(store: &Store, command: Hook) -> Result<()> {
+    match command {
+        Hook::List => {
+            let hooks = hooks::list(store.dir())?;
+            for hook in &hooks {
+                println!("{}  {}  {:?}", hook.id, hook.on.name(), hook.command);
+            }
+            if hooks.is_empty() {
+                println!("There is no hook.");
+            }
+        }
+        Hook::Add { event, command } => {
+            let hook = hooks::add(store.dir(), event, command)?;
+            handover::owner_did(store, "hook.added", event.name());
+            println!(
+                "Hook {} runs {:?} at every {}, while `ohand serve` or the connection of the \
+                 commands is open.",
+                hook.id,
+                hook.command,
+                event.name()
+            );
+            if !event.is_known() {
+                eprintln!("warning: ohand cannot notice {} yet.", event.name());
+            }
+        }
+        Hook::Remove { number } => {
+            if !hooks::remove(store.dir(), number)? {
+                return Err(Error::Invalid("there is no hook with this number".into()));
+            }
+            handover::owner_did(store, "hook.removed", "ok");
         }
     }
     Ok(())
