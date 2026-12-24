@@ -1,0 +1,299 @@
+//! DTX messages, as far as listening to the iPhone needs them.
+//!
+//! Sending uses the library. Receiving is done here, because the library hides
+//! the numbers that match an answer to its question, and because giving up on a
+//! read must not lose the place in the stream.
+
+use std::{collections::HashMap, io};
+
+use idevice::dvt::message::{Aux, AuxValue, Message, MessageHeader, PayloadHeader};
+use plist::Value;
+use tokio::io::{AsyncRead, AsyncReadExt};
+
+const HEADER: usize = 32;
+const START: u32 = 0x1F3D_5B79;
+/// More than any message is said to take.
+const LARGEST: usize = 32 << 20;
+const FAILED: u32 = 4;
+
+/// A method call on the channel that is always there.
+pub fn call(id: u32, method: &str, argument: impl Into<Value>, wants_reply: bool) -> Vec<u8> {
+    Message::new(
+        MessageHeader::new(0, 1, id, 0, 0, wants_reply),
+        PayloadHeader::method_invocation(),
+        Some(Aux::from_values(vec![AuxValue::archived_value(argument)])),
+        Some(Value::from(method)),
+    )
+    .serialize()
+}
+
+/// The same without an argument. It always wants an answer.
+pub fn question(id: u32, method: &str) -> Vec<u8> {
+    Message::new(
+        MessageHeader::new(0, 1, id, 0, 0, true),
+        PayloadHeader::method_invocation(),
+        None,
+        Some(Value::from(method)),
+    )
+    .serialize()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Received {
+    pub id: u32,
+    /// 0 for something the phone says on its own, more for an answer.
+    pub turn: u32,
+    channel: u32,
+    pub wants_reply: bool,
+    kind: u32,
+    /// The arguments that are bytes. Those are the only ones used here.
+    pub arguments: Vec<Vec<u8>>,
+    /// The method name, still archived.
+    pub body: Vec<u8>,
+}
+
+impl Received {
+    pub fn answers(&self, id: u32) -> bool {
+        self.turn > 0 && self.id == id && self.kind != FAILED
+    }
+
+    /// Says that the message came, and nothing more.
+    pub fn acknowledgement(&self) -> Vec<u8> {
+        let header = MessageHeader::new(0, 1, self.id, self.turn + 1, self.channel as i32, false);
+        Message::new(header, PayloadHeader::new(), None, None).serialize()
+    }
+}
+
+/// Collects bytes until a message is whole.
+#[derive(Default)]
+pub struct Inbox {
+    bytes: Vec<u8>,
+    /// Messages that come in several pieces.
+    pieces: HashMap<(u32, u32, u32), Vec<u8>>,
+}
+
+impl Inbox {
+    /// The next message, or `None` once the phone has closed the connection.
+    /// Dropping the future keeps everything that has already come.
+    pub async fn next(
+        &mut self,
+        stream: &mut (impl AsyncRead + Unpin),
+    ) -> io::Result<Option<Received>> {
+        loop {
+            while let Some(whole) = self.take()? {
+                if let Some(message) = whole {
+                    return Ok(Some(message));
+                }
+            }
+            if stream.read_buf(&mut self.bytes).await? == 0 {
+                return Ok(None);
+            }
+        }
+    }
+
+    /// Take one piece out of the buffer. The outer `None` means that more bytes
+    /// have to come, and the inner one that the piece did not complete a message.
+    fn take(&mut self) -> io::Result<Option<Option<Received>>> {
+        let Some(header) = self.bytes.get(..HEADER) else {
+            return Ok(None);
+        };
+        let word = |at| u32_at(header, at).unwrap_or_default();
+        if word(0) != START || word(4) as usize != HEADER {
+            return Err(broken("not the start of a message"));
+        }
+        let (piece, pieces) = (word(8) & 0xFFFF, word(8) >> 16);
+        let length = word(12) as usize;
+        let (id, turn, channel) = (word(16), word(20), word(24));
+        let wants_reply = word(28) == 1;
+        if length > LARGEST {
+            return Err(broken("too large"));
+        }
+        // The first of several pieces is only a header, for the length of all.
+        let is_announcement = pieces > 1 && piece == 0;
+        let end = HEADER + if is_announcement { 0 } else { length };
+        if self.bytes.len() < end {
+            return Ok(None);
+        }
+        let mut data = self.bytes[HEADER..end].to_vec();
+        self.bytes.drain(..end);
+        if pieces > 1 {
+            let key = (id, turn, channel);
+            let so_far = self.pieces.entry(key).or_default();
+            so_far.append(&mut data);
+            if so_far.len() > LARGEST {
+                return Err(broken("too large"));
+            }
+            if piece + 1 < pieces {
+                return Ok(Some(None));
+            }
+            data = self.pieces.remove(&key).unwrap_or_default();
+        }
+        // The next message starts in the right place even if this one is odd.
+        let (kind, arguments, body) = parts(&data).unwrap_or_default();
+        Ok(Some(Some(Received {
+            id,
+            turn,
+            channel,
+            wants_reply,
+            kind,
+            arguments,
+            body,
+        })))
+    }
+}
+
+type Parts = (u32, Vec<Vec<u8>>, Vec<u8>);
+
+fn parts(data: &[u8]) -> Option<Parts> {
+    let kind = u32_at(data, 0)?;
+    let arguments = u32_at(data, 4)? as usize;
+    let total = u32_at(data, 8)? as usize;
+    let rest = data.get(16..)?.get(..total)?;
+    let (arguments, body) = rest.split_at_checked(arguments)?;
+    Some((
+        kind,
+        byte_arguments(arguments).unwrap_or_default(),
+        body.to_vec(),
+    ))
+}
+
+fn byte_arguments(area: &[u8]) -> Option<Vec<Vec<u8>>> {
+    let mut found = Vec::new();
+    // Its header only repeats the length.
+    let mut rest = area.get(16..)?;
+    while !rest.is_empty() {
+        let kind = u32_at(rest, 0)?;
+        rest = &rest[4..];
+        let length = match kind {
+            // Takes the place of a key.
+            0x0A => 0,
+            0x01 | 0x02 => {
+                let length = u32_at(rest, 0)? as usize;
+                rest = &rest[4..];
+                length
+            }
+            0x03 => 4,
+            0x06 | 0x09 => 8,
+            _ => return None,
+        };
+        let (value, after) = rest.split_at_checked(length)?;
+        if kind == 0x02 {
+            found.push(value.to_vec());
+        }
+        rest = after;
+    }
+    Some(found)
+}
+
+fn u32_at(bytes: &[u8], at: usize) -> Option<u32> {
+    let bytes = bytes.get(at..at + 4)?;
+    Some(u32::from_le_bytes(bytes.try_into().ok()?))
+}
+
+fn broken(why: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, why)
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+
+    /// Cut a message into an announcement and `count` pieces.
+    pub fn in_pieces(message: &[u8], count: usize) -> Vec<u8> {
+        let (header, data) = message.split_at(HEADER);
+        let header = |piece: usize, length: usize| {
+            let mut h = header.to_vec();
+            h[8..10].copy_from_slice(&(piece as u16).to_le_bytes());
+            h[10..12].copy_from_slice(&(count as u16 + 1).to_le_bytes());
+            h[12..16].copy_from_slice(&(length as u32).to_le_bytes());
+            h
+        };
+        let mut all = header(0, data.len());
+        for (i, chunk) in data.chunks(data.len().div_ceil(count)).enumerate() {
+            all.extend(header(i + 1, chunk.len()));
+            all.extend(chunk);
+        }
+        all
+    }
+
+    async fn all(bytes: &[u8]) -> io::Result<Vec<Received>> {
+        let (mut inbox, mut stream) = (Inbox::default(), bytes);
+        let mut messages = Vec::new();
+        while let Some(message) = inbox.next(&mut stream).await? {
+            messages.push(message);
+        }
+        Ok(messages)
+    }
+
+    #[test]
+    fn a_call_has_the_documented_bytes() {
+        let bytes = call(7, "hello:", true, true);
+        let word = |at| u32_at(&bytes, at).unwrap();
+        assert_eq!(bytes[..4], [0x79, 0x5B, 0x3D, 0x1F]);
+        assert_eq!((word(4), word(8)), (32, 1 << 16));
+        assert_eq!(word(12) as usize, bytes.len() - HEADER);
+        assert_eq!([16, 20, 24, 28].map(word), [7, 0, 0, 1]);
+        // A method call, whose arguments and body fill the rest.
+        assert_eq!((word(32), word(44)), (2, 0));
+        assert_eq!(word(40) as usize, bytes.len() - HEADER - 16);
+        assert_eq!(word(48), 496);
+        assert_eq!(word(56) as usize, word(36) as usize - 16);
+        assert_eq!((word(64), word(68)), (0x0A, 0x02));
+    }
+
+    #[tokio::test]
+    async fn pieces_and_neighbours_come_out_whole() {
+        let one = call(1, "one:", "가".repeat(500), false);
+        let two = call(2, "two:", true, true);
+        let whole = all(&[one.clone(), two.clone()].concat()).await.unwrap();
+        assert_eq!(whole.len(), 2);
+        assert_eq!(whole[0].arguments.len(), 1);
+        assert!(whole[1].wants_reply && !whole[0].wants_reply);
+        for count in [1, 2, 7] {
+            let bytes = [in_pieces(&one, count), two.clone()].concat();
+            assert_eq!(all(&bytes).await.unwrap(), whole, "{count}");
+        }
+    }
+
+    #[tokio::test]
+    async fn giving_up_keeps_what_has_come() {
+        use tokio::io::AsyncWriteExt;
+        let bytes = call(1, "one:", "text", false);
+        let (mut ours, mut theirs) = tokio::io::duplex(4096);
+        let mut inbox = Inbox::default();
+        theirs.write_all(&bytes[..40]).await.unwrap();
+        let soon = std::time::Duration::from_millis(20);
+        let early = tokio::time::timeout(soon, inbox.next(&mut ours)).await;
+        assert!(early.is_err());
+        theirs.write_all(&bytes[40..]).await.unwrap();
+        assert_eq!(inbox.next(&mut ours).await.unwrap().unwrap().id, 1);
+    }
+
+    #[tokio::test]
+    async fn an_answer_is_not_a_call_with_the_same_number() {
+        let call = all(&call(3, "x:", true, true)).await.unwrap().remove(0);
+        assert!(!call.answers(3));
+        let answer = all(&call.acknowledgement()).await.unwrap().remove(0);
+        assert_eq!((answer.id, answer.turn, answer.wants_reply), (3, 1, false));
+        assert!(answer.answers(3) && !answer.answers(4));
+        let refusal = Received {
+            kind: FAILED,
+            ..answer
+        };
+        assert!(!refusal.answers(3));
+    }
+
+    #[tokio::test]
+    async fn broken_bytes_are_errors_and_odd_messages_are_not() {
+        assert!(all(&[0; 64]).await.is_err());
+        let mut huge = call(1, "x:", true, false);
+        huge[12..16].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(all(&huge).await.is_err());
+        // Lengths inside the message that point past its end.
+        for at in [36, 40, 72] {
+            let mut odd = call(1, "x:", true, false);
+            odd[at..at + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+            assert_eq!(all(&odd).await.unwrap()[0].arguments.len(), 0, "{at}");
+        }
+    }
+}

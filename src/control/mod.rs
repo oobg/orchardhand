@@ -149,6 +149,11 @@ pub trait Device: Send + 'static {
     /// Tells when the screen changes, for as long as the phone is ready for input.
     /// `None` when it cannot. It may miss a change, and it never says what changed.
     fn changes(&mut self) -> Option<Changes>;
+    /// Tells what is in front without being asked, for as long as the phone is ready
+    /// for input. `None` when it cannot, and then only [`Device::ask_front`] says.
+    fn fronts(&mut self) -> Option<Fronts> {
+        None
+    }
     fn touch(&mut self, touch: Touch) -> impl Future<Output = Result<(), Fault>> + Send;
     fn key(&mut self, usage: u8, down: bool) -> impl Future<Output = Result<(), Fault>> + Send;
     fn button(
@@ -170,6 +175,22 @@ pub struct Scene {
 }
 
 pub type Changes = watch::Receiver<Scene>;
+
+/// What is in front, as the phone tells it on its own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Heard {
+    pub front: Front,
+    /// When `front` became this.
+    pub since: Instant,
+    /// The phone was asked for a sign of life at this time and answered, so it had
+    /// nothing else to tell until then. Silence alone never means that nothing
+    /// changed.
+    pub asked: Instant,
+}
+
+/// `None` inside until the phone has told it once. Once the sender is gone, nobody
+/// listens any more.
+pub type Fronts = watch::Receiver<Option<Heard>>;
 pub type Reading = Pin<Box<dyn Future<Output = Result<RawScreen, Fault>> + Send>>;
 
 /// Opens connections. Called again whenever the last one is gone.
@@ -241,6 +262,9 @@ pub struct Limits {
     pub switch_to_space: Duration,
     /// While typing, check the app in front again after this long.
     pub recheck: Duration,
+    /// Where the phone tells on its own what is in front, input stops when the last
+    /// sign that it still does is older than this, and the phone is asked.
+    pub unseen: Duration,
 }
 
 impl Default for Limits {
@@ -277,6 +301,7 @@ impl Default for Limits {
             switch_gap: ms(400),
             switch_to_space: ms(2500),
             recheck: ms(500),
+            unseen: s(1),
         }
     }
 }
@@ -1137,7 +1162,9 @@ impl Control {
         let queue = limits.queue;
         let (closing_tx, closing) = watch::channel(false);
         let released = Arc::new(Mutex::new(true));
-        let worker = worker::Worker::new(connect, limits, link_tx, closing, released.clone());
+        let hub = Arc::new(Hub::new());
+        let (free, news) = (released.clone(), hub.clone());
+        let worker = worker::Worker::new(connect, limits, link_tx, closing, free, news);
         let (rests, resting) = mpsc::unbounded_channel();
         tokio::spawn(worker.run(waiting, resting));
         Self {
@@ -1148,7 +1175,7 @@ impl Control {
             closing: Arc::new(closing_tx),
             released,
             rests,
-            hub: Arc::new(Hub::new()),
+            hub,
         }
     }
 

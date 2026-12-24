@@ -84,6 +84,7 @@ impl<C: Connect> Worker<C> {
                 self.step(step, &mut run).await
             })
             .await;
+            let result = self.explain(result).await;
             let step = self.conclude(result);
             if let Some(gate) = &batch.gate {
                 gate.after(i, &step);
@@ -337,6 +338,7 @@ impl<C: Connect> Worker<C> {
                 }
                 let request = typing(&step, Some(expect)).ok_or(Reason::NoField)?;
                 let result = self.type_text(request).await;
+                let result = self.explain(result).await;
                 self.release().await;
                 result
             }

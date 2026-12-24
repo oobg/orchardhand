@@ -59,6 +59,15 @@ pub enum Kind {
     Taken,
     #[serde(rename = "control.returned")]
     Returned,
+    /// The connection to the iPhone was lost or stopped answering. `reason` says
+    /// which. There is no `state`.
+    #[serde(rename = "control.lost")]
+    Lost,
+    /// Something else came to the front while an input went out, and the rest of
+    /// that input is held back. It never says what came. `input` is there when the
+    /// input has events of its own.
+    #[serde(rename = "app.changed")]
+    AppChanged,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -192,12 +201,21 @@ impl Hub {
 
     /// Something that is not about one input.
     pub fn tell(&self, kind: Kind, reason: Option<String>) {
+        self.tell_all(kind, None, reason);
+    }
+
+    /// Something that happened to an input, unless that has no events.
+    pub fn tell_about(&self, kind: Kind, input: Option<u64>) {
+        self.tell_all(kind, input, None);
+    }
+
+    fn tell_all(&self, kind: Kind, input: Option<u64>, reason: Option<String>) {
         self.send(Event {
             v: VERSION,
             seq: 0,
             at: UNIX_EPOCH,
             kind,
-            input: None,
+            input,
             state: None,
             app: None,
             point: None,

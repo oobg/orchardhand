@@ -1,0 +1,690 @@
+//! Hears from the iPhone when another app comes to the front.
+//!
+//! Written from `docs/spec/screen-reading-protocol.md`. The service only tells
+//! about changes, so the list of processes says where things start. It never says
+//! that the phone was locked, so that is asked along with every sign of life.
+
+use std::{collections::HashMap, io, pin::Pin, sync::Arc, time::Duration};
+
+use plist::Dictionary;
+use tokio::{
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
+    sync::{Notify, oneshot, watch},
+    task::JoinHandle,
+    time::{Instant, sleep_until, timeout},
+};
+
+use super::{
+    archive::{Archive, Item},
+    dtx::{self, Inbox, Received},
+};
+use crate::control::{Front, Fronts, Heard};
+
+pub const SERVICE: &str = "com.apple.accessibility.axAuditDaemon.remoteserver.shim.remote";
+const SWITCH: &str = "deviceSetAppMonitoringEnabled:";
+const CHANGED: &str = "hostAppStateChanged:";
+/// Any question with a short answer would do.
+const SIGN: &str = "deviceApiVersion";
+/// The value of `state` for an app in front, as seen on a phone.
+const IN_FRONT: i64 = 8;
+const HOME_SCREEN: &str = "com.apple.springboard";
+const WEB_PAGES: &str = "com.apple.WebKit.";
+const LARGEST_GREETING: usize = 1 << 16;
+
+const OPEN: Duration = Duration::from_secs(5);
+const END: Duration = Duration::from_secs(1);
+/// From one sign of life to the next.
+const BEAT: Duration = Duration::from_millis(250);
+/// Without a sign of life for this long, nobody listens any more.
+const SILENT: Duration = Duration::from_secs(3);
+/// How often to compare with the list, in case the phone kept something to itself.
+const COMPARE: Duration = Duration::from_secs(5);
+/// The list may be behind for a moment after a change.
+const AFTER_CHANGE: Duration = Duration::from_secs(2);
+
+/// A process that iOS counts as in front.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Shown {
+    pub name: String,
+    pub bundle_id: Option<String>,
+    /// Draws a web page for some app.
+    pub is_page: bool,
+}
+
+/// What the notifications leave out.
+pub trait Ask: Send + 'static {
+    /// The processes in front, by their number.
+    fn list(&self) -> impl Future<Output = Option<HashMap<i64, Shown>>> + Send;
+    fn is_locked(&self) -> impl Future<Output = Option<bool>> + Send;
+    /// What counts as in front when these are shown.
+    fn front(&self, shown: &HashMap<i64, Shown>) -> Front;
+}
+
+pub struct Listener {
+    heard: Fronts,
+    hurry: Arc<Notify>,
+    stop: oneshot::Sender<()>,
+    task: JoinHandle<()>,
+}
+
+impl Listener {
+    /// Starts in the background. Until it knows what is in front, and whenever it
+    /// ends, the caller has to ask in another way.
+    pub fn start<S, O>(open: O, ask: impl Ask + Sync) -> Self
+    where
+        S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+        O: Future<Output = io::Result<S>> + Send + 'static,
+    {
+        let (tx, heard) = watch::channel(None);
+        let (stop, mut stopped) = oneshot::channel();
+        let hurry = Arc::new(Notify::new());
+        let soon = hurry.clone();
+        let task = tokio::spawn(async move {
+            let opened = async {
+                let mut stream = open.await?;
+                check_in(&mut stream).await?;
+                Ok::<_, io::Error>(stream)
+            };
+            let mut stream = tokio::select! {
+                opened = timeout(OPEN, opened) => match opened {
+                    Ok(Ok(stream)) => stream,
+                    _ => return,
+                },
+                _ = &mut stopped => return,
+            };
+            let mut inbox = Inbox::default();
+            let mut session = Session {
+                ask: &ask,
+                heard: tx,
+                shown: None,
+                locked: false,
+                asked: Instant::now(),
+                last_change: Instant::now(),
+                changes: 0,
+                id: 0,
+            };
+            let ended = session
+                .run(&mut stream, &mut inbox, &soon, &mut stopped)
+                .await;
+            let id = session.id;
+            // From here on, nobody may take silence for no change.
+            drop(session);
+            if ended.is_ok() {
+                let _ = timeout(END, switch_off(&mut stream, &mut inbox, id)).await;
+            }
+        });
+        Self {
+            heard,
+            hurry,
+            stop,
+            task,
+        }
+    }
+
+    pub fn is_live(&self) -> bool {
+        !self.task.is_finished()
+    }
+
+    /// `None` once it has ended.
+    pub fn heard(&self) -> Option<Fronts> {
+        self.heard.has_changed().ok()?;
+        Some(self.heard.clone())
+    }
+
+    /// What is in front from now on. `None` when this cannot tell.
+    pub fn front(&self) -> impl Future<Output = Option<Front>> + Send + 'static {
+        let asked = Instant::now();
+        let is_ready = self.heard.borrow().is_some();
+        let mut heard = self.heard.clone();
+        self.hurry.notify_one();
+        async move {
+            if !is_ready {
+                return None;
+            }
+            let is_new = |h: &Option<Heard>| h.as_ref().is_some_and(|h| h.asked >= asked);
+            let front = heard.wait_for(is_new).await.ok()?.as_ref()?.front.clone();
+            (!matches!(front, Front::Unclear(_))).then_some(front)
+        }
+    }
+
+    pub async fn stop(self) {
+        let _ = self.stop.send(());
+        let _ = timeout(END * 2, self.task).await;
+    }
+}
+
+struct Session<'a, A> {
+    ask: &'a A,
+    heard: watch::Sender<Option<Heard>>,
+    /// Not known before the first list, and after a message nobody could read.
+    shown: Option<HashMap<i64, Shown>>,
+    locked: bool,
+    /// The last sign of life was asked for at this time.
+    asked: Instant,
+    last_change: Instant,
+    changes: u64,
+    /// Of the last message to the phone.
+    id: u32,
+}
+
+type Answer<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// Waits for as long as nothing was asked.
+async fn answer<T>(asked: &mut Option<Answer<'_, T>>) -> T {
+    let answer = match asked {
+        Some(asked) => asked.await,
+        None => std::future::pending().await,
+    };
+    *asked = None;
+    answer
+}
+
+/// One question for a sign of life, along with one about the lock.
+struct Beat {
+    id: u32,
+    asked: Instant,
+    answered: bool,
+    locked: Option<bool>,
+}
+
+impl<A: Ask> Session<'_, A> {
+    /// Ends well only when asked to stop.
+    async fn run(
+        &mut self,
+        stream: &mut (impl AsyncRead + AsyncWrite + Unpin),
+        inbox: &mut Inbox,
+        hurry: &Notify,
+        stopped: &mut oneshot::Receiver<()>,
+    ) -> io::Result<()> {
+        let mut capabilities = Dictionary::new();
+        capabilities.insert("com.apple.private.DTXConnection".into(), 1.into());
+        let id = self.next_id();
+        let hello = dtx::call(id, "_notifyOfPublishedCapabilities:", capabilities, false);
+        let on = dtx::call(self.next_id(), SWITCH, true, false);
+        send(stream, &[hello, on].concat()).await?;
+
+        let ask = self.ask;
+        let mut beat: Option<Beat> = None;
+        let mut locking: Option<Answer<Option<bool>>> = None;
+        let mut listing: Option<Answer<Option<HashMap<i64, Shown>>>> = None;
+        let mut changes_before = 0;
+        let mut compare_at = Instant::now();
+        let mut beat_at = Instant::now();
+        loop {
+            let silent_at = beat.as_ref().map_or(beat_at, |b| b.asked) + SILENT;
+            let is_beating = beat.is_some();
+            tokio::select! {
+                biased;
+                _ = &mut *stopped => return Ok(()),
+                message = inbox.next(stream) => {
+                    let message = message?.ok_or(io::ErrorKind::UnexpectedEof)?;
+                    if message.wants_reply {
+                        send(stream, &message.acknowledgement()).await?;
+                    }
+                    match &mut beat {
+                        Some(beat) if message.answers(beat.id) => beat.answered = true,
+                        _ => self.take(&message),
+                    }
+                }
+                locked = answer(&mut locking) =>
+                {
+                                        let Some(locked) = locked else {
+                        return Err(io::ErrorKind::InvalidData.into());
+                    };
+                    if let Some(beat) = &mut beat {
+                        beat.locked = Some(locked);
+                    }
+                }
+                list = answer(&mut listing) =>
+                {
+                                        let list = list.ok_or(io::ErrorKind::InvalidData)?;
+                    // Otherwise nobody knows which of the two is newer.
+                    if self.changes == changes_before {
+                        self.shown = Some(list);
+                        self.tell();
+                        compare_at = Instant::now() + COMPARE;
+                    }
+                }
+                () = hurry.notified(), if !is_beating => beat_at = Instant::now(),
+                () = sleep_until(beat_at), if !is_beating => {}
+                () = sleep_until(silent_at), if is_beating => {
+                    return Err(io::ErrorKind::TimedOut.into());
+                }
+            }
+            if let Some(b) = beat.take_if(|b| b.answered && b.locked.is_some()) {
+                self.locked = b.locked == Some(true);
+                self.asked = b.asked;
+                self.tell();
+                // The phone has switched the notifications on by now, so nothing
+                // is missed between the list and the first of them.
+                let now = Instant::now();
+                let is_calm = self.shown.is_none() || self.last_change + AFTER_CHANGE <= now;
+                if listing.is_none() && (self.shown.is_none() || compare_at <= now) && is_calm {
+                    changes_before = self.changes;
+                    listing = Some(Box::pin(ask.list()));
+                }
+            }
+            if beat.is_none() && beat_at <= Instant::now() {
+                let (id, asked) = (self.next_id(), Instant::now());
+                beat_at = asked + BEAT;
+                send(stream, &dtx::question(id, SIGN)).await?;
+                locking = Some(Box::pin(ask.is_locked()));
+                beat = Some(Beat {
+                    id,
+                    asked,
+                    answered: false,
+                    locked: None,
+                });
+            }
+        }
+    }
+
+    fn next_id(&mut self) -> u32 {
+        self.id += 1;
+        self.id
+    }
+
+    fn take(&mut self, message: &Received) {
+        let method = Archive::open(&message.body);
+        let method = method.as_ref().and_then(Archive::root).and_then(Item::text);
+        if message.turn > 0 || method != Some(CHANGED) {
+            return;
+        }
+        self.changes += 1;
+        self.last_change = Instant::now();
+        match message.arguments.first().and_then(|a| change_from(a)) {
+            Some(change) => {
+                let Some(shown) = &mut self.shown else {
+                    return;
+                };
+                change.apply(shown);
+            }
+            None => self.shown = None,
+        }
+        self.tell();
+    }
+
+    fn tell(&self) {
+        let front = match &self.shown {
+            _ if self.locked => Front::Locked,
+            Some(shown) => self.ask.front(shown),
+            None => Front::Unclear("the iPhone has not said yet".into()),
+        };
+        self.heard.send_if_modified(|heard| {
+            // Nobody waits for this until the first list is there.
+            if heard.is_none() && self.shown.is_none() {
+                return false;
+            }
+            let last = heard.take();
+            let is_same = last.as_ref().is_some_and(|last| last.front == front);
+            let since = last.filter(|_| is_same).map(|last| last.since);
+            *heard = Some(Heard {
+                front,
+                since: since.unwrap_or_else(Instant::now),
+                asked: self.asked,
+            });
+            true
+        });
+    }
+}
+
+/// One process came to the front or left it.
+#[derive(Debug, PartialEq)]
+struct Change {
+    process: i64,
+    /// `None` when it is not in front any more.
+    shown: Option<Shown>,
+}
+
+impl Change {
+    fn apply(self, all: &mut HashMap<i64, Shown>) {
+        match self.shown {
+            // The Home Screen is always there, behind any app.
+            Some(new) if new.bundle_id.as_deref() == Some(HOME_SCREEN) => {}
+            None if is_home(all.get(&self.process)) => {}
+            // The list has better names.
+            Some(new) => {
+                all.entry(self.process).or_insert(new);
+            }
+            None => {
+                all.remove(&self.process);
+            }
+        }
+    }
+}
+
+fn is_home(shown: Option<&Shown>) -> bool {
+    shown.is_some_and(|s| s.name == super::HOME_SCREEN)
+}
+
+fn change_from(argument: &[u8]) -> Option<Change> {
+    let archive = Archive::open(argument)?;
+    let root = archive.root()?;
+    // The specification has it as it is, and a phone sent it wrapped.
+    let about = root.entry("Value").unwrap_or(root);
+    let process = about.entry("pid")?.number()?;
+    let state = about.entry("state")?.number()?;
+    if state != IN_FRONT {
+        return Some(Change {
+            process,
+            shown: None,
+        });
+    }
+    let text = |key| about.entry(key).and_then(Item::text);
+    let bundle_id = text("displayID").filter(|id| !id.is_empty());
+    let program = text("execName").and_then(|path| path.rsplit('/').next());
+    // The programs of the system are called like the end of their ID.
+    let last = bundle_id.and_then(|id| id.rsplit('.').next());
+    Some(Change {
+        process,
+        shown: Some(Shown {
+            name: program.or(last).unwrap_or_default().into(),
+            bundle_id: bundle_id.map(Into::into),
+            is_page: bundle_id.is_some_and(|id| id.starts_with(WEB_PAGES)),
+        }),
+    })
+}
+
+/// Services whose name ends in `.shim.remote` want this before their own messages.
+async fn check_in(stream: &mut (impl AsyncRead + AsyncWrite + Unpin)) -> io::Result<()> {
+    let mut hello = Dictionary::new();
+    for (key, value) in [
+        ("Label", "ohand"),
+        ("ProtocolVersion", "2"),
+        ("Request", "RSDCheckin"),
+    ] {
+        hello.insert(key.into(), value.into());
+    }
+    let mut text = Vec::new();
+    plist::to_writer_xml(&mut text, &hello).map_err(io::Error::other)?;
+    let length = (text.len() as u32).to_be_bytes();
+    send(stream, &[&length[..], &text].concat()).await?;
+    for _ in 0..2 {
+        let length = stream.read_u32().await? as usize;
+        if length > LARGEST_GREETING {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        let mut answer = vec![0; length];
+        stream.read_exact(&mut answer).await?;
+        let answer: Dictionary = plist::from_bytes(&answer).map_err(io::Error::other)?;
+        if answer.contains_key("Error") {
+            return Err(io::ErrorKind::ConnectionRefused.into());
+        }
+    }
+    Ok(())
+}
+
+/// Left on, the iPhone would keep sending while it is connected.
+async fn switch_off(
+    stream: &mut (impl AsyncRead + AsyncWrite + Unpin),
+    inbox: &mut Inbox,
+    last: u32,
+) -> io::Result<()> {
+    let off = dtx::call(last + 1, SWITCH, false, false);
+    send(stream, &[off, dtx::question(last + 2, SIGN)].concat()).await?;
+    while let Some(message) = inbox.next(stream).await? {
+        if message.answers(last + 2) {
+            break;
+        }
+    }
+    Ok(())
+}
+
+async fn send(stream: &mut (impl AsyncWrite + Unpin), bytes: &[u8]) -> io::Result<()> {
+    timeout(SILENT, async {
+        stream.write_all(bytes).await?;
+        stream.flush().await
+    })
+    .await?
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use plist::Value;
+    use tokio::{
+        io::{DuplexStream, duplex},
+        sync::mpsc,
+        time::sleep,
+    };
+
+    use super::*;
+
+    const NOTES: &str = "com.example.notes";
+    const WEB: &str = "com.example.web";
+
+    /// What the phone answers when it is asked.
+    #[derive(Clone)]
+    struct Phone(Arc<Mutex<(HashMap<i64, Shown>, bool, usize)>>);
+
+    impl Ask for Phone {
+        async fn list(&self) -> Option<HashMap<i64, Shown>> {
+            let list = {
+                let mut phone = self.0.lock().unwrap();
+                phone.2 += 1;
+                phone.0.clone()
+            };
+            sleep(Duration::from_millis(100)).await;
+            Some(list)
+        }
+
+        async fn is_locked(&self) -> Option<bool> {
+            Some(self.0.lock().unwrap().1)
+        }
+
+        fn front(&self, shown: &HashMap<i64, Shown>) -> Front {
+            super::super::front_among(shown.values(), &["InputUI".to_owned()])
+        }
+    }
+
+    fn shown(name: &str, id: &str) -> Shown {
+        Shown {
+            name: name.into(),
+            bundle_id: Some(id.into()),
+            is_page: false,
+        }
+    }
+
+    enum Do {
+        Say(Vec<u8>),
+        Hush,
+    }
+
+    /// The service. What it is told to switch comes out of the receiver.
+    async fn serve(
+        mut stream: DuplexStream,
+        mut orders: mpsc::UnboundedReceiver<Do>,
+        switched: mpsc::UnboundedSender<bool>,
+    ) {
+        let length = stream.read_u32().await.unwrap();
+        let mut hello = vec![0; length as usize];
+        stream.read_exact(&mut hello).await.unwrap();
+        let hello: Dictionary = plist::from_bytes(&hello).unwrap();
+        assert_eq!(hello["Request"].as_string(), Some("RSDCheckin"));
+        for request in ["RSDCheckin", "StartService"] {
+            let mut text = Vec::new();
+            let answer = Dictionary::from_iter([("Request", Value::from(request))]);
+            plist::to_writer_xml(&mut text, &answer).unwrap();
+            stream.write_u32(text.len() as u32).await.unwrap();
+            stream.write_all(&text).await.unwrap();
+        }
+        let mut inbox = Inbox::default();
+        let mut is_hushed = false;
+        loop {
+            tokio::select! {
+                message = inbox.next(&mut stream) => {
+                    let Ok(Some(message)) = message else { return };
+                    let method = Archive::open(&message.body).unwrap();
+                    if method.root().and_then(Item::text) == Some(SWITCH) {
+                        let on = plist::from_bytes::<Value>(&message.arguments[0]).unwrap();
+                        let on = format!("{on:?}").contains("Boolean(true)");
+                        switched.send(on).unwrap();
+                    }
+                    if message.wants_reply && !is_hushed {
+                        stream.write_all(&message.acknowledgement()).await.unwrap();
+                    }
+                }
+                Some(order) = orders.recv() => match order {
+                    Do::Say(bytes) => stream.write_all(&bytes).await.unwrap(),
+                    Do::Hush => is_hushed = true,
+                },
+            }
+        }
+    }
+
+    fn change(process: i64, id: &str, state: i64) -> Do {
+        let about = Dictionary::from_iter([
+            ("pid", Value::from(process)),
+            ("state", state.into()),
+            ("displayID", id.into()),
+        ]);
+        let wrapped = Dictionary::from_iter([
+            ("ObjectType", Value::from("passthrough")),
+            ("Value", about.into()),
+        ]);
+        Do::Say(dtx::call(70, CHANGED, wrapped, false))
+    }
+
+    struct Setup {
+        phone: Phone,
+        listener: Listener,
+        orders: mpsc::UnboundedSender<Do>,
+        switched: mpsc::UnboundedReceiver<bool>,
+    }
+
+    /// Listening to a phone with one app in front.
+    async fn setup() -> Setup {
+        let list = HashMap::from([
+            (1, shown("SpringBoard", HOME_SCREEN)),
+            (2, shown("InputUI", "com.apple.InputUI")),
+            (3, shown("Notes", NOTES)),
+        ]);
+        let phone = Phone(Arc::new(Mutex::new((list, false, 0))));
+        let (ours, theirs) = duplex(1 << 16);
+        let (orders, todo) = mpsc::unbounded_channel();
+        let (tx, switched) = mpsc::unbounded_channel();
+        tokio::spawn(serve(theirs, todo, tx));
+        let listener = Listener::start(async { Ok(ours) }, phone.clone());
+        assert_eq!(listener.front().await, None, "nothing is known yet");
+        let mut heard = listener.heard().unwrap();
+        heard.wait_for(Option::is_some).await.unwrap();
+        Setup {
+            phone,
+            listener,
+            orders,
+            switched,
+        }
+    }
+
+    impl Setup {
+        fn front(&self) -> Front {
+            let heard = self.listener.heard().unwrap();
+            let heard = heard.borrow();
+            heard.as_ref().unwrap().front.clone()
+        }
+
+        async fn hear(&self, order: Do) -> Front {
+            self.orders.send(order).ok().unwrap();
+            sleep(Duration::from_millis(1)).await;
+            self.front()
+        }
+    }
+
+    fn app(id: &str) -> Front {
+        Front::App(id.into())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_app_that_comes_or_goes_is_known_at_once() {
+        let mut s = setup().await;
+        assert_eq!(s.switched.recv().await, Some(true));
+        assert_eq!(s.front(), app(NOTES));
+        // The new one may come before the old one has left.
+        assert!(matches!(s.hear(change(4, WEB, 8)).await, Front::Unclear(_)));
+        assert_eq!(s.hear(change(3, NOTES, 4)).await, app(WEB));
+        assert_eq!(s.hear(change(1, HOME_SCREEN, 8)).await, app(WEB));
+        assert_eq!(s.hear(change(4, WEB, 4)).await, Front::Home);
+        assert_eq!(s.hear(change(1, HOME_SCREEN, 4)).await, Front::Home);
+        assert_eq!(s.hear(change(3, NOTES, 8)).await, app(NOTES));
+        // A process that serves the system does not count.
+        assert_eq!(s.hear(change(9, "com.apple.InputUI", 8)).await, app(NOTES));
+        assert_eq!(s.listener.front().await, Some(app(NOTES)));
+        s.listener.stop().await;
+        assert_eq!(s.switched.recv().await, Some(false));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_sign_of_life_comes_often_and_an_answer_is_never_older_than_its_question() {
+        let s = setup().await;
+        for _ in 0..20 {
+            sleep(Duration::from_millis(130)).await;
+            let heard = s.listener.heard().unwrap();
+            let asked = heard.borrow().as_ref().unwrap().asked;
+            assert!(asked.elapsed() <= BEAT * 2, "{:?}", asked.elapsed());
+            let now = Instant::now();
+            assert_eq!(s.listener.front().await, Some(app(NOTES)));
+            assert!(heard.borrow().as_ref().unwrap().asked >= now);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn silence_ends_it_instead_of_looking_like_no_change() {
+        let s = setup().await;
+        s.orders.send(Do::Hush).ok().unwrap();
+        let heard = s.listener.heard().unwrap();
+        let last = heard.borrow().as_ref().unwrap().asked;
+        assert_eq!(s.listener.front().await, None);
+        assert!(last.elapsed() <= SILENT + BEAT * 2);
+        assert!(s.listener.heard().is_none() && heard.has_changed().is_err());
+        sleep(Duration::from_millis(1)).await;
+        assert!(!s.listener.is_live());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_lock_and_what_nobody_told_are_found_soon() {
+        let s = setup().await;
+        s.phone.0.lock().unwrap().1 = true;
+        assert_eq!(s.listener.front().await, Some(Front::Locked));
+        sleep(Duration::from_millis(1)).await;
+        s.phone.0.lock().unwrap().1 = false;
+        assert_eq!(s.listener.front().await, Some(app(NOTES)));
+        // The app ended, and no message said so.
+        s.phone.0.lock().unwrap().0.remove(&3);
+        sleep(COMPARE + BEAT * 2).await;
+        assert_eq!(s.front(), Front::Home);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_list_from_around_a_change_does_not_undo_it() {
+        let s = setup().await;
+        // The list keeps the old state for a while.
+        sleep(COMPARE - BEAT).await;
+        s.hear(change(4, WEB, 8)).await;
+        assert_eq!(s.hear(change(3, NOTES, 4)).await, app(WEB));
+        sleep(AFTER_CHANGE - BEAT * 2).await;
+        assert_eq!((s.front(), s.phone.0.lock().unwrap().2), (app(WEB), 1));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn after_a_change_nobody_can_read_the_list_decides() {
+        let s = setup().await;
+        let odd = dtx::call(70, CHANGED, "something else", false);
+        assert!(matches!(s.hear(Do::Say(odd)).await, Front::Unclear(_)));
+        assert_eq!(s.listener.front().await, None);
+        sleep(BEAT * 2).await;
+        assert_eq!(s.front(), app(NOTES));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_service_that_refuses_only_ends_the_listening() {
+        let (ours, theirs) = duplex(1 << 10);
+        drop(theirs);
+        let phone = Phone(Arc::default());
+        let listener = Listener::start(async { Ok(ours) }, phone);
+        sleep(Duration::from_millis(10)).await;
+        assert_eq!(listener.front().await, None);
+        assert!(listener.heard().is_none());
+        listener.stop().await;
+    }
+}

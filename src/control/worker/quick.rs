@@ -80,6 +80,18 @@ impl<C: Connect> Worker<C> {
         {
             result = result.and(self.hear(batch, &mut watch, asked, front, report));
         }
+        // The phone told that another app came. If the only open tap was over before
+        // that, the answer makes it certain.
+        let is_away = self.guard.as_ref().is_some_and(|g| g.other().is_some());
+        if result.is_err() && is_away {
+            let asked = Instant::now();
+            if let Ok(front) = ask!(self, self.limits.call, ask_front())
+                && let Err(reason) = self.judge(front.clone(), &watch.expect)
+            {
+                let _ = self.hear(batch, &mut watch, asked, front, report);
+                result = Err(reason);
+            }
+        }
         let failed = result.err();
         let gone = matches!(failed, Some(Reason::WrongApp { .. } | Reason::KeptOut(_)));
         let mut last = None;
@@ -188,6 +200,7 @@ impl<C: Connect> Worker<C> {
                 // A screen that can tell is worth reading before every tap.
                 self.careful = before.as_ref().is_some_and(|s| s.covered.is_some());
                 let known = self.arm_touch(&expect).await?;
+                self.stay_in(&expect);
                 if self.careful {
                     return Ok(());
                 }
@@ -215,7 +228,11 @@ impl<C: Connect> Worker<C> {
         if left == 0 {
             return Ok(());
         }
-        if watch.question.is_none() && self.is_worth_asking(watch, left) {
+        let is_told = self
+            .guard
+            .as_ref()
+            .is_some_and(|g| g.sure_until().is_some());
+        if !is_told && watch.question.is_none() && self.is_worth_asking(watch, left) {
             // On a fast connection the answer is there before the next tap.
             watch.question = Some((Instant::now(), self.question()?));
         }
@@ -243,6 +260,23 @@ impl<C: Connect> Worker<C> {
         let give_up = Instant::now() + self.limits.call;
         loop {
             self.go_on()?;
+            let sure = self.guard.as_ref().and_then(Guard::sure_until);
+            if let Some(sure) = sure.filter(|sure| sure.elapsed() <= self.limits.unseen) {
+                // The phone tells every change, so no question is needed.
+                watch.question = None;
+                if sure > watch.known {
+                    watch.known = sure;
+                    self.settle_open(batch, watch, report);
+                }
+                if watch.open.len() < self.limits.quick_taps {
+                    return Ok(());
+                }
+                if Instant::now() >= give_up {
+                    return Err(Reason::TooSlow);
+                }
+                self.nap(NOTICE).await;
+                continue;
+            }
             let must_wait = watch.open.len() >= self.limits.quick_taps
                 || watch.known.elapsed() > self.limits.fresh;
             if watch.question.is_none() && !must_wait && !self.is_worth_asking(watch, left) {

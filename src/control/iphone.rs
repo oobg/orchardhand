@@ -6,10 +6,14 @@
 //! quiet for a minute and come back. So a failed service is opened again inside
 //! the same tunnel, and only a closed tunnel counts as a lost connection.
 
+mod archive;
+mod dtx;
+mod listen;
 mod motion;
 
 use std::{
     borrow::Cow,
+    collections::HashMap,
     net::{IpAddr, Ipv4Addr, UdpSocket},
     path::PathBuf,
     sync::Arc,
@@ -37,11 +41,12 @@ use tokio::{
     time::{Instant, sleep, timeout},
 };
 
+use listen::{Listener, Shown};
 use motion::Motion;
 
 use super::{
-    App, Asking, Button, Changes, Connect, Device, Fault, Front, Input, Launch, Reading, Say,
-    Scene, Touch,
+    App, Asking, Button, Changes, Connect, Device, Fault, Front, Fronts, Input, Launch, Reading,
+    Say, Scene, Touch,
 };
 use crate::{
     media,
@@ -173,6 +178,7 @@ fn route_to(host: IpAddr, port: u16) -> Option<IpAddr> {
 pub struct IPhone {
     adapter: AdapterHandle,
     rsd: RsdHandshake,
+    system_screens: Vec<String>,
     questions: Arc<Mutex<Questions>>,
     // Services stay open between calls. Each is taken out while in use, so one
     // that was interrupted halfway is never used again.
@@ -182,6 +188,7 @@ pub struct IPhone {
     buttons: Option<IndigoHidClient<Socket>>,
     keyboard: Option<Keyboard>,
     stream: Option<LiveStream>,
+    listener: Option<Listener>,
 }
 
 /// A keyboard that iOS believes is plugged in. Keys sent without one ignore the
@@ -222,13 +229,14 @@ impl IPhone {
         let questions = Questions {
             adapter: adapter.clone(),
             rsd: rsd.clone(),
-            system_screens,
+            system_screens: system_screens.clone(),
             processes: None,
             settings: None,
         };
         Self {
             adapter,
             rsd,
+            system_screens,
             questions: Arc::new(Mutex::new(questions)),
             apps: None,
             images: None,
@@ -236,7 +244,30 @@ impl IPhone {
             buttons: None,
             keyboard: None,
             stream: None,
+            listener: None,
         }
+    }
+
+    /// Start to hear about the app in front, unless that is under way already.
+    fn listen(&mut self) {
+        if self.listener.as_ref().is_some_and(Listener::is_live) {
+            return;
+        }
+        let Some(service) = self.rsd.services.get(listen::SERVICE) else {
+            return;
+        };
+        let (mut opener, port) = (self.adapter.clone(), service.port);
+        let open = async move { opener.connect(port).await.map_err(std::io::Error::other) };
+        self.listener = Some(Listener::start(
+            open,
+            Sidelines {
+                questions: self.questions.clone(),
+                adapter: self.adapter.clone(),
+                rsd: self.rsd.clone(),
+                system_screens: self.system_screens.clone(),
+                settings: Mutex::default(),
+            },
+        ));
     }
 
     async fn connect<S: RsdService + Send + 'static>(&mut self) -> Result<S, IdeviceError> {
@@ -256,6 +287,7 @@ impl IPhone {
             in_front: processes_in_front(&list)
                 .unwrap_or_default()
                 .into_iter()
+                .filter(|p| !p.is_page)
                 .map(|p| p.name)
                 .collect(),
         })
@@ -488,6 +520,38 @@ impl Questions {
     }
 }
 
+/// What the listener has to ask for. The lock has a connection of its own here, so
+/// that it never waits for the list.
+struct Sidelines {
+    questions: Arc<Mutex<Questions>>,
+    adapter: AdapterHandle,
+    rsd: RsdHandshake,
+    system_screens: Vec<String>,
+    settings: Mutex<Option<LockdownClient>>,
+}
+
+impl listen::Ask for Sidelines {
+    async fn list(&self) -> Option<HashMap<i64, Shown>> {
+        let list = self.questions.lock().await.process_list().await.ok()?;
+        let shown = list.iter().filter(|p| is_in_front(p) == Some(true));
+        shown
+            .map(|p| {
+                let number = p.get("pid").and_then(Value::as_signed_integer)?;
+                Some((number, shown_from(p)))
+            })
+            .collect()
+    }
+
+    async fn is_locked(&self) -> Option<bool> {
+        let mut settings = self.settings.lock().await;
+        retried!(try_locked, &self.adapter, &self.rsd, &mut settings).ok()?
+    }
+
+    fn front(&self, shown: &HashMap<i64, Shown>) -> Front {
+        front_among(shown.values(), &self.system_screens)
+    }
+}
+
 async fn try_processes(
     adapter: &mut AdapterHandle,
     rsd: &RsdHandshake,
@@ -547,8 +611,16 @@ async fn fault(adapter: &AdapterHandle, error: IdeviceError) -> Fault {
 
 impl Device for IPhone {
     fn ask_front(&mut self) -> Asking {
+        let heard = self.listener.as_ref().map(Listener::front);
         let questions = self.questions.clone();
-        Box::pin(async move { questions.lock().await.front().await })
+        Box::pin(async move {
+            if let Some(heard) = heard
+                && let Some(front) = heard.await
+            {
+                return Ok(front);
+            }
+            questions.lock().await.front().await
+        })
     }
 
     /// Not possible yet: no service we may build on returns the screen as text.
@@ -598,6 +670,7 @@ impl Device for IPhone {
         if !self.stream.as_ref().is_some_and(LiveStream::is_live) {
             // Input services have to be opened after the stream they rely on.
             self.release().await;
+            self.listen();
             match media::start(&mut self.adapter, &self.rsd).await {
                 Ok(mut stream) => {
                     stream.wait_until_live().await;
@@ -609,6 +682,7 @@ impl Device for IPhone {
                 }
             }
         }
+        self.listen();
         match self.try_arm(input).await {
             Ok(()) => Ok(()),
             Err(e) => Err(fault(&self.adapter, e).await),
@@ -619,9 +693,23 @@ impl Device for IPhone {
         self.touches = None;
         self.buttons = None;
         self.unplug().await;
-        if let Some(stream) = self.stream.take() {
-            stream.stop().await;
-        }
+        let (stream, listener) = (self.stream.take(), self.listener.take());
+        tokio::join!(
+            async {
+                if let Some(stream) = stream {
+                    stream.stop().await;
+                }
+            },
+            async {
+                if let Some(listener) = listener {
+                    listener.stop().await;
+                }
+            },
+        );
+    }
+
+    fn fronts(&mut self) -> Option<Fronts> {
+        self.listener.as_ref()?.heard()
     }
 
     fn changes(&mut self) -> Option<Changes> {
@@ -749,19 +837,26 @@ fn front_of(list: &[Dictionary], locked: Option<bool>, system_screens: &[String]
         Some(true) => return Front::Locked,
         None => return Front::Unclear("the iPhone did not say if it is locked".into()),
     }
-    let Some(mut in_front) = processes_in_front(list) else {
+    let Some(in_front) = processes_in_front(list) else {
         return Front::Unclear("the iPhone did not say".into());
     };
-    let all = in_front.len();
-    in_front.retain(|p| p.name != HOME_SCREEN);
-    if in_front.len() == all {
+    front_among(&in_front, system_screens)
+}
+
+fn front_among<'a>(
+    in_front: impl IntoIterator<Item = &'a Shown>,
+    system_screens: &[String],
+) -> Front {
+    let (home, others): (Vec<_>, Vec<_>) =
+        in_front.into_iter().partition(|p| p.name == HOME_SCREEN);
+    if home.is_empty() {
         return Front::Unclear("the Home Screen is not running".into());
     }
-    in_front.retain(|p| !system_screens.contains(&p.name));
-    let is_page = |p: &Dictionary| is_in_front(p) == Some(true) && shows_web_pages(p);
-    match in_front.as_slice() {
+    let (pages, mut apps): (Vec<_>, Vec<_>) = others.into_iter().partition(|p| p.is_page);
+    apps.retain(|p| !system_screens.contains(&p.name));
+    match apps.as_slice() {
         // Some app shows that page, and the iPhone did not say which.
-        [] if list.iter().any(is_page) => Front::Unclear("a web page without its app".into()),
+        [] if !pages.is_empty() => Front::Unclear("a web page without its app".into()),
         [] => Front::Home,
         [one] => match &one.bundle_id {
             Some(id) => Front::App(id.clone()),
@@ -769,12 +864,6 @@ fn front_of(list: &[Dictionary], locked: Option<bool>, system_screens: &[String]
         },
         several => Front::Unclear(format!("{} processes at once", several.len())),
     }
-}
-
-#[derive(Debug, PartialEq, Eq)]
-struct InFront {
-    name: String,
-    bundle_id: Option<String>,
 }
 
 /// iOS draws web pages in processes of its own, which it marks along with the app
@@ -788,20 +877,22 @@ fn shows_web_pages(p: &Dictionary) -> bool {
 }
 
 /// Processes marked as in front, or `None` when no process carries the mark.
-fn processes_in_front(list: &[Dictionary]) -> Option<Vec<InFront>> {
-    let text = |p: &Dictionary, key| {
-        let text = p.get(key).and_then(Value::as_string)?;
+fn processes_in_front(list: &[Dictionary]) -> Option<Vec<Shown>> {
+    let shown = list.iter().filter(|p| is_in_front(p) == Some(true));
+    let is_marked = list.iter().any(|p| is_in_front(p).is_some());
+    is_marked.then(|| shown.map(shown_from).collect())
+}
+
+fn shown_from(process: &Dictionary) -> Shown {
+    let text = |key| {
+        let text = process.get(key).and_then(Value::as_string)?;
         (!text.is_empty()).then(|| text.to_owned())
     };
-    list.iter().any(|p| is_in_front(p).is_some()).then(|| {
-        list.iter()
-            .filter(|p| is_in_front(p) == Some(true) && !shows_web_pages(p))
-            .map(|p| InFront {
-                name: text(p, "name").unwrap_or_default(),
-                bundle_id: text(p, "bundleIdentifier"),
-            })
-            .collect()
-    })
+    Shown {
+        name: text("name").unwrap_or_default(),
+        bundle_id: text("bundleIdentifier"),
+        is_page: shows_web_pages(process),
+    }
 }
 
 fn is_in_front(process: &Dictionary) -> Option<bool> {
@@ -846,9 +937,10 @@ mod tests {
             process("Clock", "com.apple.mobiletimer", Some(false)),
             process("launchd", "", None),
         ];
-        let found = |name: &str, id: Option<&str>| InFront {
+        let found = |name: &str, id: Option<&str>| Shown {
             name: name.into(),
             bundle_id: id.map(Into::into),
+            is_page: false,
         };
         assert_eq!(
             processes_in_front(&list).unwrap(),
