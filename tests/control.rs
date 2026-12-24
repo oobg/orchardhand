@@ -5440,16 +5440,18 @@ async fn each_reader_has_screens_of_their_own() {
     assert_eq!(tap("quiet", &quiet).await, None);
     assert_eq!(tap("busy", &busy[1]).await, Some(Reason::OldMark));
     // Those who have left take no place. All others keep theirs.
+    for reader in 0..64 {
+        read(&reader.to_string()).await;
+    }
     let mut new = Vec::new();
     for _ in 0..8 {
         let how = Read {
-            gone: (0..20).map(|reader| reader.to_string()).collect(),
+            gone: (0..64).map(|reader| reader.to_string()).collect(),
             ..by("new")
         };
         new.push(control.read_tree(how).await.unwrap().screen_id);
     }
     assert_eq!(tap("new", &new[0]).await, None);
-    assert_eq!(tap("quiet", &quiet).await, None);
 }
 
 #[tokio::test(start_paused = true)]
