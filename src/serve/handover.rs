@@ -253,6 +253,12 @@ pub fn owner_did(store: &Store, what: &str, result: &str) {
 
 /// Waits until everything from before this take has stopped.
 pub fn wait(store: &Store, take: &Take, longest: Duration) -> LetGo {
+    wait_and_tell(store, take, longest, || {})
+}
+
+/// `waits` is called once, when somebody runs who has not answered yet.
+pub fn wait_and_tell(store: &Store, take: &Take, longest: Duration, waits: impl FnOnce()) -> LetGo {
+    let mut waits = Some(waits);
     let begin = Instant::now();
     let mut silent = None;
     loop {
@@ -281,7 +287,12 @@ pub fn wait(store: &Store, take: &Take, longest: Duration) -> LetGo {
                     None => LetGo::NoServer,
                 };
             }
-            _ => sleep(POLL),
+            _ => {
+                if let Some(waits) = waits.take() {
+                    waits();
+                }
+                sleep(POLL);
+            }
         }
     }
 }
