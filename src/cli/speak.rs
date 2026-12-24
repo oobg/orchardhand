@@ -421,7 +421,7 @@ mod tests {
         let said = hear(voice(), &[(0, News::Done), (500, TAKEN)]).await;
         assert_eq!(said, whole(&["You have control."]));
         let said = hear(voice(), &[(0, PROTECTED), (500, TAKEN)]).await;
-        assert_eq!(said[0].1, false);
+        assert!(!said[0].1);
         assert_eq!(said[1..], whole(&["You have control."]));
         // It began and did not get far, so nothing is working.
         let said = hear(voice(), &[(0, News::Started), (100, PROTECTED)]).await;
