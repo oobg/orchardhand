@@ -16,10 +16,10 @@ use tokio::{
 };
 
 use super::{
-    Ask, Basis, Candidate, Change, Changes, Connect, Device, Direction, Expect, Fault, Field,
-    Front, Halt, HiddenApp, Input, Job, Launch, Limits, Link, Look, Method, Outcome, Press, Reason,
-    Report, Scroll, Scrolled, Shot, ShotId, Tap, Target, Ticket, Touch, Tracks, Turn, Type, Typed,
-    Wait,
+    Ask, Basis, Button, Candidate, Change, Changes, Connect, Device, Direction, Expect, Fault,
+    Field, Front, Halt, HiddenApp, Input, Job, Key, KeyPress, Launch, Limits, Link, Look, Method,
+    Outcome, Press, Reason, Report, Scroll, Scrolled, Shot, ShotId, Swipe, Tap, Target, Ticket,
+    Touch, Tracks, Turn, Type, Typed, Wait,
     event::{Evidence, State, Track},
     keys::{self, Layout, Stroke, Verdict},
     screen::{Element, Mark, RawScreen, Screen, Selector},
@@ -50,6 +50,9 @@ const BEFORE_CAPTURE: Duration = Duration::from_secs(1);
 const SWIPE: (f64, f64) = (0.70, 0.35);
 const SWIPE_FRAMES: u32 = 24;
 const SWIPE_FRAME: Duration = Duration::from_millis(16);
+/// A swipe that begins this close to the top or bottom may open Control Center or
+/// Notification Center, or leave the app.
+const EDGE: f64 = 0.06;
 const SWIPE_REST: Duration = Duration::from_millis(150);
 
 /// How closely to look at the screen after an input.
@@ -507,6 +510,16 @@ impl<C: Connect> Worker<C> {
             Ask::Scroll(scroll, tx) => {
                 self.name(scroll.seen);
                 let result = self.scroll(scroll, After::Settled).await;
+                self.finish(result, tx);
+            }
+            Ask::Swipe(swipe, tx) => {
+                self.name(swipe.seen);
+                let result = self.drag(swipe).await;
+                self.finish(result, tx);
+            }
+            Ask::Key(press, tx) => {
+                self.name(press.seen);
+                let result = self.press_key(press).await;
                 self.finish(result, tx);
             }
             Ask::Type(text, tx) => {
@@ -1222,6 +1235,7 @@ impl<C: Connect> Worker<C> {
                 let sent = match event(i) {
                     Event::Touch(t) => call!(self, self.limits.event, touch(t)),
                     Event::Key(k) => call!(self, self.limits.event, key(k, false)),
+                    Event::Button(b) => call!(self, self.limits.event, button(b, false)),
                 };
                 match sent {
                     Ok(()) => {
@@ -1425,6 +1439,119 @@ impl<C: Connect> Worker<C> {
             .map_err(|e| Reason::Invalid(e.to_string()))?;
         self.gesture(&path).await?;
         self.aftermath(expect, before, after).await
+    }
+
+    async fn drag(&mut self, swipe: Swipe) -> Result<Report, Reason> {
+        let expect = self.expected(swipe.expect.clone())?;
+        let path = path_of(&swipe)?;
+        let before = self.read_screen().await.ok();
+        if before.as_ref().is_some_and(Screen::is_landscape) {
+            return Err(Reason::Landscape);
+        }
+        self.uncovered(before.as_ref())?;
+        self.arm_touch(&expect).await?;
+        let result = self.gesture(&path).await;
+        if !(EDGE..=1.0 - EDGE).contains(&swipe.from.y()) {
+            // Nobody can tell what covers the app now.
+            self.shot = None;
+        }
+        result?;
+        self.aftermath(&expect, before.as_ref(), After::Settled)
+            .await
+    }
+
+    // --- Keys and buttons ---
+
+    async fn press_key(&mut self, press: KeyPress) -> Result<Report, Reason> {
+        let stroke = match press.key {
+            Key::Button(button @ (Button::Home | Button::Lock)) => return self.leave(button).await,
+            Key::Button(button) => {
+                let expect = self.expected(press.expect)?;
+                self.arm(&expect, Input::Buttons).await?;
+                self.check_front(&expect).await?;
+                self.push(button).await?;
+                return self.aftermath(&expect, None, After::Front).await;
+            }
+            Key::Return => Stroke::RETURN,
+            Key::Backspace => Stroke::BACKSPACE,
+            Key::Tab => Stroke::TAB,
+            Key::Up => Stroke::UP,
+            Key::Down => Stroke::DOWN,
+            Key::Left => Stroke::LEFT,
+            Key::Right => Stroke::RIGHT,
+        };
+        let expect = self.expected(press.expect)?;
+        let before = self.read_screen().await.ok();
+        self.uncovered(before.as_ref())?;
+        let result = async {
+            self.arm(&expect, Input::Keys).await?;
+            self.press_all(&expect, &[stroke]).await
+        }
+        .await;
+        // The on-screen keyboard is hidden until then.
+        self.release().await;
+        result?;
+        self.aftermath(&expect, before.as_ref(), After::Settled)
+            .await
+    }
+
+    /// Home and Lock are for any app. On a locked phone they would wake it.
+    async fn leave(&mut self, button: Button) -> Result<Report, Reason> {
+        if self.look_after.is_some() {
+            return Err(Reason::LookFirst);
+        }
+        let not_locked = |front| match front {
+            Front::Locked => Err(Reason::WrongApp {
+                expected: Expect::Home,
+                actual: Front::Locked,
+            }),
+            _ => Ok(()),
+        };
+        if self.armed_at.is_none() {
+            not_locked(self.confirm().await?)?;
+        }
+        self.still_wanted()?;
+        self.armed_at = Some(Instant::now());
+        ask!(self, self.limits.open, arm(Input::Buttons)).map_err(Reason::Phone)?;
+        not_locked(self.confirm().await?)?;
+        self.still_wanted()?;
+        self.push(button).await?;
+        // Whatever was looked at before is gone.
+        self.shot = None;
+        self.last_app = None;
+        let wanted = match button {
+            Button::Lock => Front::Locked,
+            _ => Front::Home,
+        };
+        let until = Instant::now() + self.limits.settle;
+        let front = loop {
+            let front = self.confirm().await?;
+            if front == wanted || front == Front::Hidden || Instant::now() >= until {
+                break front;
+            }
+            self.hold(POLL).await?;
+        };
+        if button == Button::Lock {
+            self.release().await;
+        }
+        let mut report = Report::new(Outcome::Sent, None);
+        if front == Front::Hidden {
+            report.reason = Some(Reason::AppNotChecked);
+        } else {
+            report.front_changed = Some(front != wanted);
+        }
+        report.front = Some(front);
+        Ok(report)
+    }
+
+    async fn push(&mut self, button: Button) -> Result<(), Reason> {
+        self.touched = true;
+        let mut result = ask!(self, self.limits.event, button(button, true)).map_err(Reason::Phone);
+        if result.is_ok() {
+            result = self.hold(self.limits.button_hold).await;
+        }
+        let released = self.let_go(|_| Event::Button(button), 1).await;
+        result.and(released)
     }
 
     // --- Typing ---
@@ -1690,6 +1817,7 @@ fn admit(waiting: &mut VecDeque<Job>, length: usize, job: Job) {
 enum Event {
     Touch(Touch),
     Key(u8),
+    Button(Button),
 }
 
 fn check_press(press: Press) -> Result<(), Reason> {
@@ -1700,6 +1828,32 @@ fn check_press(press: Press) -> Result<(), Reason> {
         ))),
         _ => Ok(()),
     }
+}
+
+/// Even steps, with the finger at the end for the last one.
+fn path_of(swipe: &Swipe) -> Result<Vec<(Point, Duration)>, Reason> {
+    let invalid = |why: String| Err(Reason::Invalid(why));
+    if swipe.from == swipe.to {
+        return invalid("a swipe needs two different points".into());
+    }
+    if swipe.time < 2 * SWIPE_FRAME || swipe.time > MAX_LONG_PRESS {
+        return invalid(format!(
+            "a swipe lasts between {} milliseconds and {} seconds",
+            (2 * SWIPE_FRAME).as_millis(),
+            MAX_LONG_PRESS.as_secs()
+        ));
+    }
+    let steps = (swipe.time.as_millis() / SWIPE_FRAME.as_millis()) as u32;
+    let (from, to) = (swipe.from, swipe.to);
+    (0..steps)
+        .map(|i| {
+            let part = f64::from(i) / f64::from(steps - 1);
+            let at = |a: f64, b: f64| (a + (b - a) * part).clamp(0.0, 1.0);
+            Point::new(at(from.x(), to.x()), at(from.y(), to.y()))
+                .map(|point| (point, swipe.time / steps))
+                .map_err(|e| Reason::Invalid(e.to_string()))
+        })
+        .collect()
 }
 
 fn check_scroll(until: Option<&Selector>, max_steps: u32) -> Result<(), Reason> {

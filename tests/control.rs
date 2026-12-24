@@ -8,10 +8,10 @@ use std::{
 
 use orchardhand::{
     control::{
-        App, Asking, Basis, Batch, BatchReport, Change, Changes, Condition, Connect, Control,
-        Device, Direction, Expect, Fault, Field, Front, Gate, Halt, HiddenApp, Input, Launch,
-        Limits, Link, Look, Method, Next, Outcome, Press, Reading, Reason, Report, Say, Scene,
-        Scroll, ShotId, Step, Tap, Target, Touch, Type, Wait,
+        App, Asking, Basis, Batch, BatchReport, Button, Change, Changes, Condition, Connect,
+        Control, Device, Direction, Expect, Fault, Field, Front, Gate, Halt, HiddenApp, Input, Key,
+        KeyPress, Launch, Limits, Link, Look, Method, Next, Outcome, Press, Reading, Reason,
+        Report, Say, Scene, Scroll, ShotId, Step, Swipe, Tap, Target, Touch, Type, Wait,
         event::{Event as Told, Events, Evidence, Kind as EventKind, State},
         keys::{Layout, Verdict},
         screen::{Element, Frame, Kind, RawScreen, Selector},
@@ -36,6 +36,7 @@ enum Event {
     Move,
     Up,
     Key(u8, bool),
+    Button(Button, bool),
     Paste,
 }
 
@@ -177,6 +178,8 @@ impl Phone {
                     change(self);
                 }
             }
+            Event::Button(Button::Home, false) => self.front = Front::Home,
+            Event::Button(Button::Lock, false) => self.front = Front::Locked,
             Event::Key(usage, false) if usage < 0xE0 => {
                 if let Some(text) = &self.field_after_keys
                     && let Some(field) = self.elements.iter_mut().find(|e| e.focused)
@@ -282,6 +285,10 @@ impl Device for Line {
 
     async fn key(&mut self, usage: u8, down: bool) -> Result<(), Fault> {
         self.take(Event::Key(usage, down)).await
+    }
+
+    async fn button(&mut self, button: Button, down: bool) -> Result<(), Fault> {
+        self.take(Event::Button(button, down)).await
     }
 
     async fn set_clipboard(&mut self, _: &str) -> Result<(), Fault> {
@@ -3146,4 +3153,152 @@ async fn a_phone_that_got_ready_for_the_wrong_app_is_let_go_again() {
     assert_eq!(report.outcome, Outcome::NotSent, "{:?}", report.reason);
     assert_eq!(taps(&phone), 1);
     assert!(!at(&phone).armed);
+}
+
+// --- Swipes, keys and buttons ---
+
+fn swipe(from: (f64, f64), to: (f64, f64), ms: u64) -> Swipe {
+    Swipe {
+        expect: here(),
+        seen: None,
+        from: Point::new(from.0, from.1).unwrap(),
+        to: Point::new(to.0, to.1).unwrap(),
+        time: Duration::from_millis(ms),
+    }
+}
+
+fn key(key: Key) -> KeyPress {
+    KeyPress {
+        key,
+        expect: here(),
+        seen: None,
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_swipe_takes_the_time_it_was_given() {
+    for ms in [32, 300, 1000, 10_000] {
+        let phone = phone();
+        let report = start(&phone).swipe(swipe((0.9, 0.5), (0.1, 0.5), ms)).await;
+        assert_eq!((report.outcome, report.reason), (Outcome::Sent, None));
+        let p = at(&phone);
+        assert_eq!((p.events[0], p.events[1]), (Event::Down, Event::Move));
+        assert_eq!(p.events.last(), Some(&Event::Up));
+        let time = (*p.times.last().unwrap() - p.times[0]).as_millis() as u64;
+        assert!(time.abs_diff(ms) <= ms / 10 + 20, "{ms}: {time}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_impossible_swipe_or_one_for_another_app_is_refused() {
+    let phone = phone();
+    let control = start(&phone);
+    for swipe in [
+        swipe((0.5, 0.5), (0.5, 0.5), 300),
+        swipe((0.5, 0.5), (0.5, 0.1), 5),
+        swipe((0.5, 0.5), (0.5, 0.1), 10_001),
+    ] {
+        let report = control.swipe(swipe).await;
+        assert_not_sent(&report, &phone);
+        assert!(matches!(report.reason, Some(Reason::Invalid(_))));
+    }
+    at(&phone).front = Front::App("com.example.web".into());
+    let report = control.swipe(swipe((0.5, 0.5), (0.5, 0.1), 300)).await;
+    assert_not_sent(&report, &phone);
+}
+
+#[tokio::test(start_paused = true)]
+async fn after_a_swipe_from_the_edge_the_old_capture_is_worth_nothing() {
+    for (from, good) in [(0.5, true), (0.01, false), (0.99, false)] {
+        let phone = phone();
+        at(&phone).readable = false;
+        let control = start(&phone);
+        let seen = Some(control.capture().await.unwrap().id);
+        let first = Swipe {
+            seen,
+            ..swipe((0.5, from), (0.5, 0.4), 300)
+        };
+        // Usually the capture after the swipe replaces the old one. Not here.
+        at(&phone).image.clear();
+        let report = control.swipe(first).await;
+        assert_eq!((report.outcome, report.capture), (Outcome::Sent, None));
+        let tap = control.tap(Tap { seen, ..middle() }).await;
+        assert_eq!(tap.outcome == Outcome::Sent, good, "{from}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_key_goes_to_the_right_app_only_and_gives_the_keyboard_back() {
+    for (k, usage) in [
+        (Key::Return, 0x28),
+        (Key::Backspace, 0x2A),
+        (Key::Tab, 0x2B),
+        (Key::Right, 0x4F),
+        (Key::Left, 0x50),
+        (Key::Down, 0x51),
+        (Key::Up, 0x52),
+    ] {
+        let phone = phone();
+        let control = start(&phone);
+        let report = control.press_key(key(k)).await;
+        assert_eq!((report.outcome, report.reason), (Outcome::Sent, None));
+        assert_eq!(
+            at(&phone).events,
+            [Event::Key(usage, true), Event::Key(usage, false)]
+        );
+        assert!(!at(&phone).armed);
+        at(&phone).front = Front::App("com.example.web".into());
+        assert_eq!(control.press_key(key(k)).await.outcome, Outcome::NotSent);
+        assert_eq!(at(&phone).events.len(), 2);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn home_and_lock_work_in_any_app_but_never_on_a_locked_phone() {
+    for (button, front) in [(Button::Home, Front::Home), (Button::Lock, Front::Locked)] {
+        let phone = phone();
+        at(&phone).front = Front::App("com.example.web".into());
+        // They need neither an app nor a capture.
+        at(&phone).readable = false;
+        let control = start(&phone);
+        let press = KeyPress {
+            key: Key::Button(button),
+            expect: None,
+            seen: None,
+        };
+        let report = control.press_key(press.clone()).await;
+        assert_eq!((report.outcome, report.reason), (Outcome::Sent, None));
+        assert_eq!(report.front, Some(front));
+        assert_eq!(report.front_changed, Some(false));
+        let sent = [Event::Button(button, true), Event::Button(button, false)];
+        assert_eq!(at(&phone).events, sent);
+        assert_eq!(at(&phone).armed, button == Button::Home);
+
+        at(&phone).front = Front::Locked;
+        let report = control.press_key(press.clone()).await;
+        assert_eq!(report.outcome, Outcome::NotSent);
+        assert_eq!(at(&phone).events, sent);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_button_is_always_let_go_and_may_be_unknown() {
+    for (broken_at, how) in [(0, Break::Hang), (0, Break::Refuse), (1, Break::Hang)] {
+        let phone = phone();
+        at(&phone).broken = Some((broken_at, how));
+        let control = start(&phone);
+        let volume = key(Key::Button(Button::VolumeUp));
+        let report = control.press_key(volume.clone()).await;
+        assert_eq!(report.outcome, Outcome::Unknown);
+        let up = Event::Button(Button::VolumeUp, false);
+        assert_eq!(at(&phone).events.last(), Some(&up));
+        let report = control.press_key(key(Key::Button(Button::Home))).await;
+        assert_eq!(report.reason, Some(Reason::LookFirst));
+    }
+    let phone = phone();
+    at(&phone).front = Front::App("com.example.web".into());
+    let report = start(&phone)
+        .press_key(key(Key::Button(Button::VolumeDown)))
+        .await;
+    assert_not_sent(&report, &phone);
 }
