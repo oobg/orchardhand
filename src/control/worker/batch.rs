@@ -397,7 +397,9 @@ impl<C: Connect> Worker<C> {
                 let front = self.still_in(Some(&expect), &expect).await?;
                 let mut report = Report::new(Outcome::NotSent, None);
                 let unseen = self.look_after;
-                let (shot, pictured) = self.picture(self.limits.capture).await?;
+                let (shot, pictured) = self
+                    .picture(self.limits.capture, Some(front.clone()))
+                    .await?;
                 let shows = match pictured {
                     None => self.still_shows(&front).await,
                     Some(pictured) if pictured == front => Ok(()),
@@ -632,9 +634,9 @@ impl<C: Connect> Worker<C> {
                 }
                 None => {
                     if sent {
-                        let _ = self.hold(BEFORE_CAPTURE).await;
+                        let _ = self.until_drawn(Instant::now() + BEFORE_CAPTURE).await;
                     }
-                    match self.picture(self.limits.read).await {
+                    match self.picture(self.limits.read, Some(front)).await {
                         Ok((shot, front)) => {
                             report.capture = Some(shot);
                             report.front = front.or(report.front.take());
