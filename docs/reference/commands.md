@@ -27,11 +27,13 @@ They work before or after the command. Without any, `ohand` uses the iPhone save
 | `devices`, `use`, `screen`, `tap`, `swipe`, `key`, `type`, `home`, `back`, `recents`, `open`, `apps`, `events`, [`wait`](events.md#wait-and-hooks), `shell`, `run`, `runs`, `alias`, `preset`, `do`, `stop` | [Control the iPhone from a terminal](../cli.md). Over Tailscale only, not over the cable | Real iPhone, [in part](../cli.md) | `screen`, `tap` and `type` with a pretend one |
 | [`history [clear\|off\|on]`](../cli.md#history) | Shows how the last commands ended and how long they took. `--limit` and `--json` change what it prints | No iPhone needed | Not noted |
 | `net tabs`, `net listen <TAB>`, `net show [REQUEST]` | [What a Safari tab sends and receives](../network.md), without values. Over Tailscale only | Pretend iPhone | Not supported |
+| `labs [on\|off <NAME>]` | Lists [features to try](../cli.md#labs) before they are finished. The list is empty for now | No iPhone needed | |
 | `lock` | Turns the screen off. Only you can unlock it | Real iPhone | Not supported |
 | `pair <FILE> [--cable]` | Makes a pairing file over Wi-Fi with a 6-digit code, or over the cable. Refuses an existing file | Real iPhone | |
 | `start <BUNDLE_ID>` | Starts an installed runner and stays connected until Ctrl-C | | Not tried |
 | `serve` | Runs the [MCP server](../access.md) for agents until Ctrl-C. A real iPhone needs `--host` and `--pairing-file` | Pretend iPhone, and a real one once | Not supported |
 | `approve`, `connections`, `disconnect`, `take`, `give`, `shortcut`, `view`, `protected`, [`hook`](events.md#wait-and-hooks), `activity` | [Manage the agents](../access.md#commands) of the server on this computer | No iPhone needed | |
+| `help [COMMAND]`, `help agent`, `help results` | Shows examples, everything on one page, or all results and reasons. `--json` for programs | No iPhone needed | |
 
 `start` has two more options: `--bind <IP>`, the iPhone address on which the runner listens (default `127.0.0.1`), and
 `--port <PORT>` (default `8100`).

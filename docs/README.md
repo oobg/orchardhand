@@ -12,14 +12,16 @@ With VoiceOver: [Set up without looking at the screen](start/without-looking.md)
 
 ## Guides
 
-1. [Command line](cli.md): control the iPhone from a terminal, like adb
+1. [Command line](cli.md): control the iPhone from a terminal, like adb. Also [routines that run by the
+   clock](cli.md#routines-that-run-by-the-clock), [short names](cli.md#short-names) and [presets](cli.md#presets)
 2. [Keep one connection open](guides/open-connection.md) with the Rust module
 3. [Send several steps at once](guides/batches.md)
 4. [Use a runner](guides/runner.md) to read the screen as text
 5. [Connect through a local proxy](guides/proxy.md), when Tailscale runs without root
 6. [Accessibility check](check.md) of one screen, not a command yet
 7. [Network activity](network.md) of a Safari tab, for listening
-8. [Login and access control](access.md): connect an AI agent to the MCP server, take control back and protect apps
+8. [Login and access control](access.md): connect an AI agent to the MCP server, take control back, also [from the
+   iPhone](access.md#from-the-iphone), and protect apps
 9. [MCP server and install scripts](serve.md)
 10. [Use a cloud agent](guides/cloud-agent.md) with its own Linux computer, and how it works fast
 
@@ -28,8 +30,8 @@ With VoiceOver: [Set up without looking at the screen](start/without-looking.md)
 1. [Commands](reference/commands.md)
 2. [Results and reasons](reference/results.md)
 3. [Screen elements](reference/screen-elements.md)
-4. [Events](reference/events.md)
-5. [`ohand status`](reference/status.md)
+4. [Events](reference/events.md), and how to [wait for one or run a program](reference/events.md#wait-and-hooks)
+5. [`ohand status`](reference/status.md): why the iPhone cannot be controlled, and what to do
 
 ## Safety
 
@@ -43,7 +45,7 @@ Records of what we saw and measured:
 
 1. [Observations on a real iPhone](observations.md)
 2. [Feasibility](feasibility.md): what was tested, what was only read about, and what is unknown
-3. [Control module: sources and measurements](spec/sources-control.md) (Korean)
+3. [Control module: sources and measurements](spec/sources-control.md), with a few lines in Korean
 4. [MCP server: sources](spec/sources-server.md)
 5. [Without the developer image](without-ddi.md): what still works, and how the image is restored
 6. [Access and authentication](security.md): how the runner was restricted and tested
