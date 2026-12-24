@@ -658,7 +658,7 @@ async fn a_check_shows_no_text_of_the_screen() {
     let mut lines = said.lines();
     assert_eq!(
         lines.next(),
-        Some("\"Notes\", 3 elements. 2 recommendations.")
+        Some("\"Notes\", 3 elements. 2 recommendations, 1 not fully judged.")
     );
     assert_eq!(
         lines.next(),

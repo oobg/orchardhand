@@ -88,6 +88,8 @@ pub struct Pace {
     pub settle: Duration,
 }
 
+type Then = Box<dyn FnOnce() + Send>;
+
 struct State {
     pace: Option<Pace>,
     /// Questions about the app in front.
@@ -110,6 +112,9 @@ struct State {
     is_dark: bool,
     /// It only changes at once, when something is opened.
     screen: watch::Sender<Scene>,
+    /// Happen once.
+    before_input: Option<Then>,
+    during_input: Option<Then>,
 }
 
 impl State {
@@ -160,6 +165,8 @@ impl Default for Fake {
                 is_still: true,
                 changed: None,
             }),
+            before_input: None,
+            during_input: None,
         })))
     }
 }
@@ -248,6 +255,19 @@ impl Fake {
         self.state().front = front;
     }
 
+    /// Does this once while the iPhone gets ready for the next touch or key. By then
+    /// everything was checked, and nothing was sent yet.
+    #[cfg(test)]
+    pub fn before_input(&self, act: impl FnOnce() + Send + 'static) {
+        self.state().before_input = Some(Box::new(act));
+    }
+
+    /// Does this once, when the next action has arrived and is not answered yet.
+    #[cfg(test)]
+    pub fn during_input(&self, act: impl FnOnce() + Send + 'static) {
+        self.state().during_input = Some(Box::new(act));
+    }
+
     #[cfg(test)]
     pub fn stops_moving(&self) {
         self.state().screen_changes();
@@ -282,6 +302,10 @@ impl Fake {
                 trouble => trouble,
             }
         };
+        let then = self.state().during_input.take();
+        if let Some(then) = then {
+            then();
+        }
         match trouble {
             Trouble::Slow => tokio::time::sleep(SLOW).await,
             Trouble::AfterAction => return Err(Fault::Lost("the connection was lost".into())),
@@ -502,6 +526,10 @@ impl Device for Fake {
             tokio::time::sleep(SLOW).await;
         }
         self.before_action()?;
+        let then = self.state().before_input.take();
+        if let Some(then) = then {
+            then();
+        }
         if !self.is_ready() {
             self.takes(|pace| pace.ready).await;
         }

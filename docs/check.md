@@ -15,6 +15,7 @@ ohand check          # or ohand check --json
 | --- | --- | --- |
 | `no_name` | Possible problem | A control has a name that is empty or has only characters that cannot be seen. [WCAG 4.1.2](https://www.w3.org/WAI/WCAG22/Understanding/name-role-value.html) |
 | `small_target` | Possible problem | The shorter side is under 28 points, [Apple's minimum](https://developer.apple.com/design/human-interface-guidelines/accessibility) |
+| `small_target` | To confirm | The same for a link. One inside of a text is as high as its line, which is fine |
 | `same_name` | To confirm | Several controls have the same name. Often fine, as with "Delete" in a list |
 | `small_target` | Recommendation | The shorter side is under 44 points, Apple's default size |
 
@@ -22,7 +23,8 @@ Controls are buttons, switches, links, keys, fields, sliders and tabs. The size 
 
 ## Output
 
-The plain text has one thing per line, the result first.
+The plain text has one thing per line, the result first. The first line also says how many elements were not fully judged.
+Findings that would sound the same share a line. After five elements, a line only says how many more there are.
 
 ```text
 "Shop", 6 elements. 2 possible problems, 1 to confirm, 1 recommendation.
@@ -30,14 +32,14 @@ The plain text has one thing per line, the result first.
 2. Possible problem. Button, e6 @40,700. Small, 24 by 24 points. Apple's minimum is 28 by 28.
 3. To confirm. 2 elements have the same name, e3 @350,200, e4 @350,260. Can they be told apart by ear?
 4. Recommendation. Button, e2 @40,80. Small, 40 by 44 points. Apple recommends 44 by 44.
-Not checked: contrast, cut-off text, pictures without a description, elements that a screen reader does not get.
+Not checked: contrast, cut-off text, pictures without a description, whether the names make sense, elements that a screen reader does not get.
 Names are left out, because they can be private.
 ```
 
 `@350,80` is the place in points from the top left. To see the name, look for the same place in
 [`ohand screen`](cli.md#read-the-screen), as long as the screen has not changed.
 
-The JSON (`ohand.check`, version 1) has the same in `findings`, `not_judged` and `not_checked`, without sentences. If the
+The JSON (`ohand.check`, version 1) has the same in `findings`, `not_judged` and `not_checked`, without sentences and with every element. If the
 screen could not be checked, the answer has a `reason` like that of any other command. The exit code says whether the
 check ran, not whether it found something.
 
@@ -48,7 +50,7 @@ Both show characters that cannot be seen, such as zero-width spaces and marks th
 
 ## What it does not say
 
-- **Nothing found does not mean that the app is easy to use.** Contrast, cut-off text, pictures without a description and elements missing from the tree are never checked, and every report says so.
+- **Nothing found does not mean that the app is easy to use.** Contrast, cut-off text, pictures without a description, whether the names make sense and elements missing from the tree are never checked, and every report says so. A button called `ic_close` is not found.
 - **What the iPhone did not send is not judged.** `not_judged` lists elements without a known type, name or size. Fields with an empty name are there too, and keys are not measured. If part of the screen did not arrive, nothing on it is judged.
 
 ## Private data

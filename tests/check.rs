@@ -70,7 +70,7 @@ fn says_the_result_first_and_the_most_serious_first() {
          3. To confirm. 2 elements are called \"삭제\", e3, e4. Can they be told apart by ear?\n\
          4. Recommendation. Button \"Help\", e2. Small, 40 by 44 points. Apple recommends 44 by 44.\n\
          Not checked: contrast, cut-off text, pictures without a description, \
-         elements that a screen reader does not get.\n"
+         whether the names make sense, elements that a screen reader does not get.\n"
     );
 }
 
@@ -92,7 +92,7 @@ fn json_has_the_same_findings_without_sentences() {
             "not_judged": [],
             "not_checked": [
                 "contrast", "cut_off_text", "pictures_without_description",
-                "elements_missing_from_tree",
+                "meaning_of_names", "elements_missing_from_tree",
             ],
             "names_left_out": false, "warnings": []
         })
@@ -109,7 +109,7 @@ fn without_names_it_says_where_things_are() {
         element("e5", "password_field", json!("hunter2"), 20.0, 20.0),
     ];
     for (i, element) in elements.iter_mut().enumerate() {
-        element["tap"] = json!({ "x": 195.04, "y": 100 * i, "source": "device" });
+        element["tap"] = json!({ "x": 194.96, "y": 100 * i, "source": "device" });
     }
     let report = run(&tree(elements)).without_names();
     assert_eq!(
@@ -120,7 +120,7 @@ fn without_names_it_says_where_things_are() {
          3. To confirm. 2 elements have the same name, e2 @195,100, e3 @195,200. Can they be told apart by ear?\n\
          4. Recommendation. Button, e1 @195,0. Small, 40 by 40 points. Apple recommends 44 by 44.\n\
          Not checked: contrast, cut-off text, pictures without a description, \
-         elements that a screen reader does not get.\n\
+         whether the names make sense, elements that a screen reader does not get.\n\
          Names are left out, because they can be private.\n"
     );
     let json: Value = serde_json::from_str(&report.json()).unwrap();
@@ -136,13 +136,97 @@ fn without_names_it_says_where_things_are() {
     }
 }
 
+/// Some people only hear the first line, and nobody hears 40 numbers in a row.
+#[test]
+fn it_is_short_enough_to_listen_to() {
+    let all = |kind: &str, name: &str, height: f64| {
+        let many = (1..=40).map(|i| {
+            let mut element = element(&format!("e{i}"), kind, json!(name), 44.0, height);
+            element["tap"] = json!({ "x": 350, "y": 20 * i, "source": "device" });
+            element
+        });
+        run(&tree(many.collect())).without_names()
+    };
+    let small = all("button", "Delete", 30.0);
+    let said = small.plain(Language::English);
+    assert_eq!(small.findings.len(), 41);
+    assert!(
+        said.starts_with(
+            "\"Shop\", 40 elements. 1 to confirm, 40 recommendations.\n\
+         1. To confirm. 40 elements have the same name, e1 @350,20, e2 @350,40, e3 @350,60, \
+         e4 @350,80, e5 @350,100, and 35 more. Can they be told apart by ear?\n\
+         2. Recommendation. 40 buttons, e1 @350,20, e2 @350,40, e3 @350,60, e4 @350,80, \
+         e5 @350,100, and 35 more. Small, 44 by 30 points. Apple recommends 44 by 44.\n\
+         Not checked: "
+        ),
+        "{said}"
+    );
+    let said = all("button", "", 50.0).plain(Language::English);
+    assert!(
+        said.contains("1. Possible problem. 40 buttons without a name, e1 @350,20,"),
+        "{said}"
+    );
+    assert!(said.contains("Give each a name that says what it does."));
+
+    let unknown = all("unknown", "x", 50.0);
+    assert_eq!(unknown.not_fully_judged(), 40);
+    let said = unknown.plain(Language::English);
+    assert!(
+        said.starts_with(
+            "\"Shop\", 40 elements. Nothing found by the checks that ran, but 40 elements were not \
+         fully judged.\nNot judged: 40 elements, because the iPhone did not say what kind of \
+         element it is. Which: e1, e2, e3, e4, e5, and 35 more.\n"
+        ),
+        "{said}"
+    );
+}
+
+#[test]
+fn elements_that_differ_are_not_put_together() {
+    let report = run(&tree(vec![
+        element("e1", "button", json!("a"), 20.0, 20.0),
+        element("e2", "tab", json!("b"), 20.0, 20.0),
+        element("e3", "button", json!("c"), 20.0, 21.0),
+        element("e4", "button", json!("d"), 30.0, 30.0),
+        element("e5", "button", json!("e"), 20.0, 20.0),
+    ]));
+    let lines = |report: &Report| report.plain(Language::English).lines().count() - 2;
+    // Every name is worth a line.
+    assert_eq!(lines(&report), 5);
+    // One more says that the names are left out.
+    let report = report.without_names();
+    assert_eq!(lines(&report), 4 + 1);
+    let said = report.plain(Language::English);
+    assert!(said.contains("1. Possible problem. 2 buttons, e1, e5. Small, 20 by 20"));
+}
+
+#[test]
+fn a_small_link_may_be_inside_of_a_text() {
+    let report = run(&tree(vec![
+        element("e1", "link", json!("terms"), 60.0, 17.0),
+        element("e2", "link", json!("Help"), 60.0, 30.0),
+    ]));
+    assert_eq!(
+        found(&report),
+        [
+            (Level::Confirm, Rule::SmallTarget, vec!["e1"]),
+            (Level::Advice, Rule::SmallTarget, vec!["e2"]),
+        ]
+    );
+    let said = report.plain(Language::English);
+    assert!(said.contains(
+        "1. To confirm. Link \"terms\", e1. Small, 60 by 17 points. Apple's minimum is 28 by 28. \
+         A link inside of a text may be smaller.\n"
+    ), "{said}");
+}
+
 #[test]
 fn sizes_have_two_limits() {
     let sizes = [27.9, 28.0, 43.9, 43.96, 44.0];
     let screen = tree(
         (1..)
             .zip(sizes)
-            .map(|(i, s)| element(&format!("e{i}"), "link", json!(format!("n{i}")), 100.0, s))
+            .map(|(i, s)| element(&format!("e{i}"), "tab", json!(format!("n{i}")), 100.0, s))
             .collect(),
     );
     assert_eq!(
@@ -180,8 +264,9 @@ fn does_not_judge_what_the_iphone_did_not_say() {
         ]
     );
     let text = report.plain(Language::English);
-    assert!(text.starts_with("\"Shop\", 7 elements. Nothing found by the checks that ran.\n"));
-    assert!(text.contains("\nNot judged: e1, e6, because no name arrived, or it was left out because it may be secret. Check it by ear.\n"));
+    assert!(text.starts_with("\"Shop\", 7 elements. Nothing found by the checks that ran, but 7 elements were not fully judged.\n"));
+    assert!(text.contains("\nNot judged: the name of 2 elements, because none arrived, or it was left out because it may be secret. Check it by ear. Which: e1, e6.\n"));
+    assert!(text.contains("\nNot judged: the size of 1 key, because keys are not measured.\n"));
 }
 
 #[test]

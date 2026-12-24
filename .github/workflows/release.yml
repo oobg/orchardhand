@@ -5,8 +5,9 @@ name: Release
 on:
   push:
     tags: ["v*"]
-  # Only builds, to see that a release would work.
+  # Only builds, to see that a release would work. Not for a draft.
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - .github/workflows/release.yml
       # A new dependency needs its license text.
@@ -23,6 +24,7 @@ concurrency:
 
 jobs:
   build:
+    if: ${{ !github.event.pull_request.draft }}
     strategy:
       fail-fast: false
       matrix:

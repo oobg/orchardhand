@@ -143,7 +143,7 @@ pub struct Report {
     pub findings: Vec<Finding>,
     pub not_judged: Vec<NotJudged>,
     /// What no tree can show.
-    pub not_checked: [Unchecked; 4],
+    pub not_checked: [Unchecked; 5],
     /// Whether [`Report::without_names`] took the names out.
     pub names_left_out: bool,
     /// Passed on from the tree.
@@ -195,8 +195,8 @@ pub struct Found {
     pub name: Option<String>,
     /// In points, to one decimal.
     pub size: Option<Size>,
-    /// Where to press, in points from the top left. Without a name, it tells where
-    /// the element is.
+    /// Where to press, in whole points from the top left, like in `ohand screen`.
+    /// Without a name, it tells where the element is.
     pub at: Option<Place>,
 }
 
@@ -241,6 +241,8 @@ pub enum Unchecked {
     Contrast,
     CutOffText,
     PicturesWithoutDescription,
+    /// A button can be called "button" or like its file, such as "ic_close".
+    MeaningOfNames,
     ElementsMissingFromTree,
 }
 
@@ -308,6 +310,7 @@ impl Report {
                 Unchecked::Contrast,
                 Unchecked::CutOffText,
                 Unchecked::PicturesWithoutDescription,
+                Unchecked::MeaningOfNames,
                 Unchecked::ElementsMissingFromTree,
             ],
             names_left_out: false,
@@ -323,6 +326,12 @@ impl Report {
         }
         self.names_left_out = true;
         self
+    }
+
+    /// How many elements at least one check could not judge.
+    pub fn not_fully_judged(&self) -> usize {
+        let open: HashSet<_> = self.not_judged.iter().flat_map(|n| &n.elements).collect();
+        open.len()
     }
 
     pub fn count(&self, level: Level) -> usize {
@@ -381,7 +390,10 @@ fn judge(elements: &[Element]) -> (Vec<Finding>, Vec<NotJudged>) {
             None => skip(Why::SizeUnknown),
             Some(size) => {
                 let side = size.width.min(size.height);
-                let level = if side < MINIMUM {
+                let level = if side < MINIMUM && element.kind == Kind::Link {
+                    // One inside of a text is as high as its line, and that is fine.
+                    Some(Level::Confirm)
+                } else if side < MINIMUM {
                     Some(Level::Problem)
                 } else if side < RECOMMENDED {
                     Some(Level::Advice)
@@ -586,8 +598,8 @@ impl Element {
             name: self.name.clone(),
             size: self.size(),
             at: self.tap.as_ref().map(|tap| Place {
-                x: tenths(tap.x),
-                y: tenths(tap.y),
+                x: tap.x.round_ties_even(),
+                y: tap.y.round_ties_even(),
             }),
         }
     }

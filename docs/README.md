@@ -32,6 +32,7 @@ With VoiceOver: [Set up without looking at the screen](start/without-looking.md)
 3. [Screen elements](reference/screen-elements.md)
 4. [Events](reference/events.md), and how to [wait for one or run a program](reference/events.md#wait-and-hooks)
 5. [`ohand status`](reference/status.md): why the iPhone cannot be controlled, and what to do
+6. [`ohand setup`](reference/setup.md): connect your iPhone, one step at a time
 
 ## Safety
 

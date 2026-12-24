@@ -832,3 +832,54 @@ async fn an_agent_with_the_name_of_the_commands_is_told_apart() {
         .collect();
     assert_eq!(who, [("commands".into(), true), ("commands".into(), false)]);
 }
+
+/// Through the server and through the background process.
+#[tokio::test]
+async fn a_command_does_not_begin_once_the_owner_took_control() {
+    let phone = Fake::default();
+    let both = both(phone.clone()).await;
+    phone.before_input(take_and_give(&both.server.store));
+    let told = both.ask(home()).await;
+    assert_eq!(phone.actions(), [""; 0]);
+    assert_eq!((told.outcome, code(&told)), (Ending::NotSent, "taken_over"));
+
+    let phone = Fake::default();
+    let dir = folder();
+    let address = address(&dir);
+    let keeping = {
+        let (dir, address, phone) = (dir.clone(), address.clone(), phone.clone());
+        let idle = Duration::from_secs(60);
+        tokio::spawn(async move { keeper::keep(&dir, address, phone, idle).await })
+    };
+    while keeper::describe(&dir).await.is_none() {
+        sleep(Duration::from_millis(5)).await;
+    }
+    let ask = async |request| {
+        let told = keeper::ask(&dir, &address, &request, &|_| {}, &|| {}).await;
+        told.unwrap()
+    };
+    let store = Store::open(&dir).unwrap();
+    let back = Request::Batch {
+        steps: vec![crate::cli::answer::Move::Go { to: Go::Home }],
+        capture: None,
+        show: false,
+    };
+    for request in [home(), back] {
+        phone.before_input(take_and_give(&store));
+        let told = ask(request).await;
+        assert_eq!(phone.actions(), [""; 0]);
+        assert_eq!((told.outcome, code(&told)), (Ending::NotSent, "taken_over"));
+        // It lets go of the iPhone, and gets ready again for the next one.
+        while phone.is_ready() {
+            sleep(Duration::from_millis(5)).await;
+        }
+    }
+    // The screen can be turned off all the same. The take may end the wait for the
+    // answer, so how it ended is not always known.
+    phone.before_input(take_and_give(&store));
+    let told = ask(lock()).await;
+    assert_eq!(phone.actions(), ["lock"], "{told:?}");
+    keeper::stop(&dir).await.unwrap();
+    keeping.await.unwrap().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
