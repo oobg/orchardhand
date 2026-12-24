@@ -8,11 +8,12 @@ use std::{
 };
 
 use base64::{Engine, prelude::BASE64_STANDARD};
+use tokio::sync::watch;
 
 use crate::{
     control::{
         App, Asking, Button, Changes, Connect, Device, Fault, Front, Input, Launch, Reading, Say,
-        Touch,
+        Scene, Touch,
     },
     phone::Point,
 };
@@ -55,6 +56,8 @@ struct State {
     ready: bool,
     finger: bool,
     keys: BTreeSet<u8>,
+    /// A screen on which nothing ever moves.
+    screen: watch::Sender<Scene>,
 }
 
 /// Clones are the same iPhone.
@@ -73,6 +76,10 @@ impl Default for Fake {
             ready: false,
             finger: false,
             keys: BTreeSet::new(),
+            screen: watch::Sender::new(Scene {
+                is_still: true,
+                changed: None,
+            }),
         })))
     }
 }
@@ -229,7 +236,7 @@ impl Device for Fake {
     }
 
     fn changes(&mut self) -> Option<Changes> {
-        None
+        Some(self.state().screen.subscribe())
     }
 
     async fn button(&mut self, button: Button, down: bool) -> Result<(), Fault> {

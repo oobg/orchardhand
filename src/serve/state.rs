@@ -237,8 +237,8 @@ pub struct State {
     #[serde(rename = "paused")]
     taken: bool,
     /// How often the owner took control. What an agent saw or asked for before
-    /// no longer counts.
-    #[serde(rename = "pauses")]
+    /// no longer counts. Older versions did not count.
+    #[serde(rename = "pauses", default)]
     takes: u64,
     /// An older version wrote this. It means nothing any more.
     #[serde(default, skip_serializing, rename = "trust_captures")]
@@ -930,6 +930,36 @@ mod tests {
         let new = fs::read_to_string(store.file()).unwrap();
         assert!(!new.contains("trust_captures"));
         assert!(store.read().unwrap().taken);
+    }
+
+    #[test]
+    fn a_file_from_before_the_takes_were_counted_is_read() {
+        let store = temporary();
+        let good: serde_json::Value =
+            serde_json::from_slice(&fs::read(store.file()).unwrap()).unwrap();
+        for taken in [true, false] {
+            let mut old = good.clone();
+            old["paused"] = taken.into();
+            old.as_object_mut().unwrap().remove("pauses");
+            fs::write(store.file(), old.to_string()).unwrap();
+            // As the server opens it and as the commands read it.
+            let state = Store::open(store.dir()).unwrap().read().unwrap();
+            assert_eq!((state.taken, state.takes), (taken, 0));
+            let rules = crate::cli::rules::Rules::in_folder(store.dir().to_owned());
+            assert_eq!(rules.read().unwrap().paused, taken);
+            assert_eq!(rules.permit().is_err(), taken);
+        }
+        // Who has control is never guessed.
+        for missing in ["paused", "protected", "generation"] {
+            let mut bad = good.clone();
+            bad.as_object_mut().unwrap().remove(missing);
+            fs::write(store.file(), bad.to_string()).unwrap();
+            assert!(store.read().is_err(), "{missing}");
+        }
+        let mut bad = good.clone();
+        bad["pauses"] = "many".into();
+        fs::write(store.file(), bad.to_string()).unwrap();
+        assert!(store.read().is_err());
     }
 
     #[test]

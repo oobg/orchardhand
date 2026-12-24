@@ -85,7 +85,7 @@ async fn take(
     claim.hold();
     let taken = tokio::task::spawn_blocking(move || {
         let take = handover::take(&store)?;
-        Ok::<_, Error>(handover::wait(&store, take, PATIENCE))
+        Ok::<_, Error>(handover::wait(&store, &take, PATIENCE))
     });
     match taken.await {
         Ok(Ok(LetGo::Released)) => {

@@ -1,19 +1,19 @@
 mod manage;
 
-use std::{
-    net::IpAddr,
-    path::{Path, PathBuf},
-    process::ExitCode,
-};
+use std::{net::IpAddr, path::PathBuf, process::ExitCode};
 
 use clap::{Args, Parser, Subcommand};
 use orchardhand::{
     STACK_SIZE,
+    cli::{
+        self, keeper,
+        saved::{self, Address, write_new},
+    },
     control::iphone::Tailscale,
     fake::Fake,
     launch,
     native::{Native, NativeAt, REMOTE_PAIRING_PORT},
-    phone::{Error, Phone, Point, Reach, Result},
+    phone::{Error, Phone, Reach, Result},
     proxy::LocalProxy,
     runner::RunnerAt,
     serve::{self, state::Store},
@@ -42,19 +42,18 @@ struct Target {
     )]
     runner: Option<String>,
     /// Reach the iPhone at this IP address instead of over the cable
-    #[arg(
-        long,
-        env = "OHAND_HOST",
-        hide_env_values = true,
-        global = true,
-        requires = "pairing_file"
-    )]
+    #[arg(long, env = "OHAND_HOST", hide_env_values = true, global = true)]
     host: Option<IpAddr>,
     /// Port the iPhone accepts paired computers on
     #[arg(long, global = true, default_value_t = REMOTE_PAIRING_PORT)]
     host_port: u16,
     /// Pairing file made by `ohand pair`
-    #[arg(long, env = "OHAND_PAIRING_FILE", global = true)]
+    #[arg(
+        long,
+        env = "OHAND_PAIRING_FILE",
+        hide_env_values = true,
+        global = true
+    )]
     pairing_file: Option<PathBuf>,
     /// Reach the iPhone's Tailscale address through this SOCKS5 proxy, e.g.
     /// 127.0.0.1:1055. For Tailscale in userspace mode. It has to run on this
@@ -64,7 +63,7 @@ struct Target {
         env = "OHAND_PROXY",
         value_name = "IP:PORT",
         global = true,
-        requires = "host"
+        conflicts_with = "runner"
     )]
     proxy: Option<LocalProxy>,
 }
@@ -73,20 +72,10 @@ struct Target {
 enum Command {
     /// Check that the iPhone can be controlled
     Status,
-    /// Print what is on screen, or save it as a PNG
-    Screen {
-        #[arg(long, value_name = "FILE")]
-        image: Option<PathBuf>,
-    },
-    /// Tap a point, given as fractions of the screen (0.5 0.5 is the center)
-    Tap { x: f64, y: f64 },
-    /// Bring an app to the front, e.g. com.apple.calculator
-    Open { bundle_id: String },
+    #[command(flatten)]
+    Phone(cli::Command),
     /// Turn the screen off. Only you can unlock it again
     Lock,
-    /// Put text into the focused field. Without a runner this pastes, which
-    /// replaces the iPhone's clipboard
-    Type { text: String },
     /// Pair a new iPhone over Wi-Fi so --host works later. No cable needed
     Pair {
         /// Where to save the pairing. The file must not exist yet
@@ -154,25 +143,64 @@ get the agents' access to your iPhone.";
 fn main() -> ExitCode {
     let cli = Cli::parse();
     // Windows gives the main thread 1 MiB of stack, which is too little here.
-    let result = std::thread::Builder::new()
+    std::thread::Builder::new()
         .stack_size(STACK_SIZE)
-        .spawn(|| tokio::runtime::Runtime::new()?.block_on(async { Ok(run(cli).await) }))
-        .and_then(|thread| {
-            thread
-                .join()
-                .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
-        })
-        .unwrap_or_else(|e: std::io::Error| Err(Error::Invalid(format!("cannot start: {e}"))));
-    match result {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(e) => {
-            eprintln!("error: {e}");
-            ExitCode::FAILURE
+        .spawn(|| start(cli))
+        .map(|thread| thread.join().unwrap_or(ExitCode::FAILURE))
+        .unwrap_or_else(|e| fail(&Error::Invalid(format!("cannot start: {e}"))))
+}
+
+fn start(Cli { target, command }: Cli) -> ExitCode {
+    match command {
+        Command::Phone(command) if target.runner.is_none() || command.is_local() => {
+            match target.address(&command) {
+                Ok(address) => cli::run(command, address),
+                Err(e) => fail(&e),
+            }
+        }
+        command => match run(target, command) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => fail(&e),
+        },
+    }
+}
+
+fn fail(e: &Error) -> ExitCode {
+    eprintln!("error: {e}");
+    ExitCode::FAILURE
+}
+
+impl Target {
+    /// The iPhone that the command line names.
+    fn address(&self, command: &cli::Command) -> Result<Option<Address>> {
+        let host = match command {
+            cli::Command::Use { address } => Some(*address),
+            _ => self.host,
+        };
+        match (host, &self.pairing_file) {
+            (Some(host), Some(file)) => {
+                let address = Address::new(host, self.host_port, file)?;
+                Ok(Some(address.through(self.proxy)))
+            }
+            (Some(_), None) => Err(no_pairing_file()),
+            // Without the proxy the iPhone would be reached directly.
+            (None, _) if self.proxy.is_some() => {
+                let saved = Address::load(&saved::folder()?)?;
+                Ok(saved.map(|address| address.through(self.proxy)))
+            }
+            (None, _) => Ok(None),
         }
     }
 }
 
-async fn run(Cli { target, command }: Cli) -> Result<()> {
+/// Not left to clap, which does not see `--pairing-file` after the command when
+/// the address comes from the environment.
+fn no_pairing_file() -> Error {
+    Error::Invalid("an address also needs --pairing-file".into())
+}
+
+#[tokio::main]
+async fn run(target: Target, command: Command) -> Result<()> {
     match command {
         Command::Pair { file, cable } => return pair(file, cable).await,
         Command::Start {
@@ -233,61 +261,45 @@ async fn run(Cli { target, command }: Cli) -> Result<()> {
                     None => phone,
                 }
             };
-            return serve::run(options()?, phone).await;
+            let options = options()?;
+            // The commands and the server would both send inputs to the iPhone.
+            let _claim = keeper::take_over(options.store.dir()).await?;
+            return serve::run(options, phone).await;
         }
         _ => {}
     }
     if let Some(url) = target.runner {
         return control(RunnerAt(url).reach().await?, command).await;
     }
-    let phone = native_at(
-        target.host,
-        target.host_port,
-        target.pairing_file,
-        target.proxy,
-    );
+    let phone = native_at(target)?;
     control(phone.reach().await?, command).await
 }
 
-fn native_at(
-    host: Option<IpAddr>,
-    port: u16,
-    pairing_file: Option<PathBuf>,
-    proxy: Option<LocalProxy>,
-) -> NativeAt {
-    match (host, pairing_file) {
-        (Some(host), Some(pairing_file)) => NativeAt::Network {
+fn native_at(target: Target) -> Result<NativeAt> {
+    match (target.host, target.pairing_file) {
+        (Some(host), Some(pairing_file)) => Ok(NativeAt::Network {
             host,
-            port,
+            port: target.host_port,
             pairing_file,
-            proxy,
-        },
-        _ => NativeAt::Cable,
+            proxy: target.proxy,
+        }),
+        (Some(_), None) => Err(no_pairing_file()),
+        (None, _) if target.proxy.is_some() => {
+            Err(Error::Invalid("--proxy also needs --host".into()))
+        }
+        (None, _) => Ok(NativeAt::Cable),
     }
 }
 
 async fn control(mut phone: impl Phone, command: Command) -> Result<()> {
     match command {
         Command::Status => println!("{}", phone.status().await?),
-        Command::Screen { image: None } => {
-            for node in phone.read().await? {
-                println!("{node}");
-            }
-        }
-        Command::Screen { image: Some(file) } => {
-            let png = phone.screenshot().await?;
-            write_private(&file, &png)?;
-        }
-        Command::Tap { x, y } => phone.tap(Point::new(x, y)?).await?,
-        Command::Open { bundle_id } => phone.open(&bundle_id).await?,
+        Command::Phone(command) => cli::run_on(phone, command).await?,
         Command::Lock => phone.lock().await?,
-        Command::Type { text } => phone.type_text(&text).await?,
         Command::Pair { .. }
         | Command::Start { .. }
         | Command::Serve { .. }
-        | Command::Manage(_) => {
-            unreachable!("handled in run")
-        }
+        | Command::Manage(_) => unreachable!("handled in run"),
     }
     Ok(())
 }
@@ -310,31 +322,11 @@ async fn pair(file: PathBuf, cable: bool) -> Result<()> {
             .inspect_err(|_| eprintln!("To pair over the USB cable instead, add --cable."))?
     };
     // Waiting can take minutes. Do not write over a file that appeared since.
-    write(
-        std::fs::OpenOptions::new().create_new(true),
-        &file,
-        &pairing.to_bytes(),
-    )
-    .inspect_err(|_| {
-        eprintln!("The iPhone now lists a pairing that this computer lost. Remove it there.");
-    })?;
+    write_new(&file, &pairing.to_bytes())
+        .map_err(|e| Error::Invalid(format!("cannot write {}: {e}", file.display())))
+        .inspect_err(|_| {
+            eprintln!("The iPhone now lists a pairing that this computer lost. Remove it there.");
+        })?;
     println!("Saved. Anyone with this file can control the iPhone, so keep it private.");
     Ok(())
-}
-
-fn write_private(file: &Path, data: &[u8]) -> Result<()> {
-    let mut options = std::fs::OpenOptions::new();
-    write(options.create(true).truncate(true), file, data)
-}
-
-/// Screenshots and pairing files are only for the current user.
-fn write(options: &mut std::fs::OpenOptions, file: &Path, data: &[u8]) -> Result<()> {
-    use std::io::Write;
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(options, 0o600);
-    options
-        .write(true)
-        .open(file)
-        .and_then(|mut f| f.write_all(data))
-        .map_err(|e| Error::Invalid(format!("cannot write {}: {e}", file.display())))
 }
