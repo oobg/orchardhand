@@ -47,10 +47,13 @@ use crate::{
     media,
     native::{Native, REMOTE_PAIRING_PORT},
     phone::Point,
+    proxy::LocalProxy,
 };
 
 type Socket = Box<dyn ReadWrite>;
 
+/// Only iOS itself can put something here.
+const SYSTEM_EXTENSIONS: &str = "/System/Library/ExtensionKit/Extensions/";
 const CONNECT: Duration = Duration::from_secs(30);
 const CONSUMER_PAGE: u64 = 0x0C;
 const CLIPBOARD: &str = "general";
@@ -70,6 +73,7 @@ pub struct Tailscale {
     host: IpAddr,
     port: u16,
     pairing_file: PathBuf,
+    proxy: Option<LocalProxy>,
     system_screens: Vec<String>,
 }
 
@@ -80,12 +84,20 @@ impl Tailscale {
             host,
             port: REMOTE_PAIRING_PORT,
             pairing_file,
+            proxy: None,
             system_screens: SYSTEM_SCREENS.map(String::from).to_vec(),
         }
     }
 
     pub fn port(mut self, port: u16) -> Self {
         self.port = port;
+        self
+    }
+
+    /// For Tailscale in userspace mode, which adds no network interface and only
+    /// offers this proxy. Whether the proxy is Tailscale's cannot be checked.
+    pub fn proxy(mut self, proxy: LocalProxy) -> Self {
+        self.proxy = Some(proxy);
         self
     }
 
@@ -97,8 +109,11 @@ impl Tailscale {
     }
 
     async fn open(&self, say: Say<'_>) -> Result<IPhone, Fault> {
-        only_tailscale(self.host, route_to(self.host, self.port))?;
-        let connecting = Native::over_network(self.host, self.port, &self.pairing_file);
+        // The proxy itself refuses every address that is not Tailscale's.
+        if self.proxy.is_none() {
+            only_tailscale(self.host, route_to(self.host, self.port))?;
+        }
+        let connecting = Native::over_network(self.host, self.port, &self.pairing_file, self.proxy);
         let failed = |why: String| {
             Fault::Failed(format!(
                 "{why}. After a restart, unlock the iPhone once. On cellular data iOS refuses new connections, so it may need Wi-Fi"
@@ -106,6 +121,8 @@ impl Tailscale {
         };
         let mut native = match timeout(CONNECT, connecting).await {
             Ok(Ok(native)) => native,
+            // Neither a restart nor Wi-Fi explains these.
+            Ok(Err(crate::phone::Error::Invalid(why))) => return Err(Fault::Failed(why)),
             Ok(Err(e)) => return Err(failed(e.to_string())),
             Err(_) => return Err(failed("the iPhone did not answer".into())),
         };
@@ -743,7 +760,10 @@ fn front_of(list: &[Dictionary], locked: Option<bool>, system_screens: &[String]
         return Front::Unclear("the Home Screen is not running".into());
     }
     in_front.retain(|p| !system_screens.contains(&p.name));
+    let is_page = |p: &Dictionary| is_in_front(p) == Some(true) && shows_web_pages(p);
     match in_front.as_slice() {
+        // Some app shows that page, and the iPhone did not say which.
+        [] if list.iter().any(is_page) => Front::Unclear("a web page without its app".into()),
         [] => Front::Home,
         [one] => match &one.bundle_id {
             Some(id) => Front::App(id.clone()),
@@ -759,22 +779,35 @@ struct InFront {
     bundle_id: Option<String>,
 }
 
+/// iOS draws web pages in processes of its own, which it marks along with the app
+/// that shows the page. Anything else without a bundle ID stays unclear.
+fn shows_web_pages(p: &Dictionary) -> bool {
+    let text = |key| p.get(key).and_then(Value::as_string);
+    text("name").is_some_and(|name| name.starts_with("com.apple.WebKit."))
+        && text("realAppName").is_some_and(|path| path.starts_with(SYSTEM_EXTENSIONS))
+        && text("bundleIdentifier").is_none_or(str::is_empty)
+        && p.get("isApplication").and_then(Value::as_boolean) == Some(false)
+}
+
 /// Processes marked as in front, or `None` when no process carries the mark.
 fn processes_in_front(list: &[Dictionary]) -> Option<Vec<InFront>> {
-    let mark = |p: &Dictionary| p.get("foregroundRunning").and_then(Value::as_boolean);
     let text = |p: &Dictionary, key| {
         let text = p.get(key).and_then(Value::as_string)?;
         (!text.is_empty()).then(|| text.to_owned())
     };
-    list.iter().any(|p| mark(p).is_some()).then(|| {
+    list.iter().any(|p| is_in_front(p).is_some()).then(|| {
         list.iter()
-            .filter(|p| mark(p) == Some(true))
+            .filter(|p| is_in_front(p) == Some(true) && !shows_web_pages(p))
             .map(|p| InFront {
                 name: text(p, "name").unwrap_or_default(),
                 bundle_id: text(p, "bundleIdentifier"),
             })
             .collect()
     })
+}
+
+fn is_in_front(process: &Dictionary) -> Option<bool> {
+    process.get("foregroundRunning").and_then(Value::as_boolean)
 }
 
 fn keyboard_error(error: MainKeyboardError) -> IdeviceError {
@@ -860,6 +893,46 @@ mod tests {
             (&[], Some(false)),
         ] {
             let front = front(list, locked);
+            assert!(matches!(front, Front::Unclear(_)), "{front:?}");
+        }
+    }
+
+    #[test]
+    fn an_app_that_shows_a_web_page_is_still_one_app() {
+        let web = |name: &str, path: &str, is_app: bool| {
+            let mut p = process(name, "", Some(true));
+            p.insert("realAppName".into(), format!("{path}/{name}").into());
+            p.insert("isApplication".into(), is_app.into());
+            p
+        };
+        let system = "/System/Library/ExtensionKit/Extensions/WebContentExtension.appex";
+        let page = web("com.apple.WebKit.WebContent", system, false);
+        let front = |more: &[Dictionary]| {
+            let mut list = vec![
+                process("SpringBoard", "com.apple.springboard", Some(true)),
+                process("MobileSafari", "com.apple.mobilesafari", Some(true)),
+            ];
+            list.extend_from_slice(more);
+            front_of(&list, Some(false), &SYSTEM_SCREENS.map(String::from))
+        };
+        let safari = Front::App("com.apple.mobilesafari".into());
+        assert_eq!(front(&[]), safari);
+        let gpu = web("com.apple.WebKit.GPU", system, false);
+        assert_eq!(front(&[page.clone(), page.clone(), gpu]), safari);
+        let home = process("SpringBoard", "com.apple.springboard", Some(true));
+        let nobody = front_of(&[home, page.clone()], Some(false), &[]);
+        assert!(matches!(nobody, Front::Unclear(_)), "{nobody:?}");
+        for other in [
+            web("com.apple.WebKit.WebContent", system, true),
+            web(
+                "com.apple.WebKit.WebContent",
+                "/var/containers/Bundle",
+                false,
+            ),
+            web("com.apple.Other", system, false),
+            process("com.apple.WebKit.GPU", "", Some(true)),
+        ] {
+            let front = front(&[page.clone(), other]);
             assert!(matches!(front, Front::Unclear(_)), "{front:?}");
         }
     }

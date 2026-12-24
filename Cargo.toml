@@ -19,13 +19,18 @@ test = true
 [dependencies]
 axum = { version = "0.8", default-features = false, features = ["form", "http1", "json", "query", "tokio"] }
 base64 = "0.22"
+chacha20poly1305 = "0.10"
 clap = { version = "4", features = ["derive", "env"] }
 dirs = "6"
+ed25519-dalek = "3"
 getrandom = "0.4"
+hkdf = "0.12"
 hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 if-addrs = "0.16"
+mdns-sd = { version = "0.23", default-features = false, features = ["async"] }
 plist = "1.8"
+png = "0.18.1"
 regex = { version = "1", default-features = false, features = ["std", "perf", "unicode"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-native-roots"] }
 rmcp = { version = "3.17", default-features = false, features = ["macros", "server", "transport-streamable-http-server"] }
@@ -43,10 +48,18 @@ tokio-util = { version = "0.7", features = ["rt"] }
 tower-service = "0.3"
 url = "2"
 uuid = { version = "1", features = ["v4"] }
+x25519-dalek = { version = "3", features = ["static_secrets"] }
+
+# To keep the background process from holding on to a caller's pipes.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation"] }
 
 [dev-dependencies]
+# The fake iPhones in the tests speak the iPhone's side with this.
+idevice-srp = "0.6"
 rcgen = { version = "0.14", default-features = false, features = ["pem", "ring"] }
 tokio = { version = "1", features = ["test-util"] }
+x25519-dalek = { version = "3", features = ["static_secrets"] }
 
 # Pinned past v0.1.68 for tunnel fixes that are not in a release yet.
 [dependencies.idevice]
@@ -54,4 +67,3 @@ git = "https://github.com/jkcoxson/idevice"
 rev = "49e95846aede47a819177fcd51fcfbf92f1087a1"
 default-features = false
 features = ["ring", "usbmuxd", "tcp", "rsd", "core_device", "core_device_proxy", "display_stream", "mobile_image_mounter", "tss", "remote_pairing", "tunnel_tcp_stack", "xctest"]
-

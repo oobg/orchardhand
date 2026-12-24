@@ -24,8 +24,10 @@ Over plain HTTP, `ohand` cannot tell whether a browser really shows a page, so h
 
 | Permission | Allows |
 | --- | --- |
-| See the screen (`iphone.read`) | status, screenshot, screen text |
-| Control (`iphone.control`) | tap, type, open apps, lock |
+| See the screen (`iphone.read`) | status, screenshot |
+| Control (`iphone.control`) | tap, scroll, type, open apps |
+
+Tapping, scrolling and typing need a screenshot first, so an agent with only the control permission can only open apps.
 
 `ohand approve <number> --only see` or `--only control` gives only one of them. To change permissions, disconnect the
 agent and connect it again. Renewing a token always returns all the permissions you approved, even if the app asks for
@@ -59,12 +61,13 @@ and add your own.
 **Shortcuts, Messages, Mail, App Store, Safari and Phone are not on the list.** Shortcuts can run actions of other
 apps. Protect it if agents do not need it: `ohand protected add com.apple.shortcuts`.
 
-- **If `ohand` cannot tell which app is in front, it blocks.** Neither way to reach a real iPhone can tell yet, so for
-  now only `iphone_status` works on a real iPhone.
+- **If `ohand` cannot tell which app is in front, it blocks.** This happens when Developer Mode is off, so
+  agents cannot control the iPhone then.
 - A tap on an icon or a link can still bring a protected app to the front. Agents are then blocked, and you have to
   leave the app yourself.
-- The front app is checked before an action starts, not while it runs. Adding an app to the list stops an action that
-  was started in it.
+- The front app is checked right before an action, and about every 0.5 seconds while typing. Adding an app to the list
+  also stops an action that is running in it.
+- Control Center is not detected. An agent has to look for it in the screenshot.
 - A WebDriverAgent runner has no login and ignores this list. Do not leave one reachable while you use `ohand serve`.
 - A notification from a protected app is still visible while another app is in front.
 
@@ -87,8 +90,7 @@ latest entries in an equal share of half of it.
 `OHAND_STATE_DIR` changes the folder. Set it for both the server and the commands.
 
 Only your user can open the folder, and tokens are stored as hashes. `ohand` stops if someone else was given access to
-the folder on macOS or Windows. If `state.json` is damaged, `ohand` refuses
-everything until you delete it.
+the folder on macOS or Windows. If `state.json` is damaged, `ohand` refuses everything until you delete it.
 
 ## HTTPS
 
@@ -101,7 +103,7 @@ stay there.** If the name should not be public, rename the computer in Tailscale
 
 ```sh
 tailscale cert my-mac.example.ts.net
-ohand serve --allow-host my-mac.example.ts.net \
+ohand serve --host <iPhone Tailscale IP> --pairing-file ~/iphone.plist --allow-host my-mac.example.ts.net \
   --tls-cert my-mac.example.ts.net.crt --tls-key my-mac.example.ts.net.key
 ```
 

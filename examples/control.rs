@@ -32,6 +32,7 @@ tap APP|home X Y [sent|seen] tap a point, in fractions of the screen; with the l
 taps APP|home X,Y... [show]  tap points in one batch and tell if the screen changed;
                              with the last word, also capture it at the end
 twice APP|home X Y           tap a point twice
+hand-over                    let go of the iPhone, as when its owner takes it
 go home|back|recents         leave the app in front, whichever it is
 scroll APP|home up|down      scroll one step
 swipe APP|home X,Y X,Y MS    drag a finger from one point to the other
@@ -40,8 +41,17 @@ key APP|home NAME            return, backspace, tab, up, down, left, right, volu
 type APP korean|english TEXT type into the focused field, never a password
 wait SECONDS";
 
-#[tokio::main]
-async fn main() {
+fn main() {
+    // Without optimization, the default of 2 MB is too small to connect.
+    tokio::runtime::Builder::new_multi_thread()
+        .thread_stack_size(8 * 1024 * 1024)
+        .enable_all()
+        .build()
+        .expect("cannot start")
+        .block_on(commands());
+}
+
+async fn commands() {
     let (Ok(host), Ok(pairing)) = (
         std::env::var("OHAND_HOST"),
         std::env::var("OHAND_PAIRING_FILE"),
@@ -122,6 +132,11 @@ async fn run(control: &Control, words: &[&str], line: &str, last: &mut Seen) {
     let report = match *words {
         ["link"] => return println!("{:?}", control.link()),
         ["front"] => return println!("{:?}", control.front().await),
+        ["hand-over"] => {
+            let handed = control.hand_over("taken_over").await;
+            control.hand_back();
+            return println!("{handed:?}");
+        }
         ["apps"] => return println!("{:?}", control.apps().await),
         ["capture", file] => {
             return match control.capture().await {
@@ -257,7 +272,7 @@ async fn run(control: &Control, words: &[&str], line: &str, last: &mut Seen) {
                 "back" => Go::Back,
                 _ => Go::Recents,
             };
-            control.go(go).await
+            control.go(go, Vec::new()).await
         }
         ["scroll", app, way @ ("up" | "down")] => {
             let direction = if way == "up" {

@@ -180,6 +180,7 @@ impl<C: Connect> Worker<C> {
             return Err((0, Reason::Invalid(why)));
         }
         let mut sent = false;
+        let mut in_switcher = false;
         for (i, step) in steps.iter().enumerate() {
             // A look during the batch does not count, because the caller has not
             // seen it. Leaving an app needs none.
@@ -190,6 +191,11 @@ impl<C: Connect> Worker<C> {
             if self.look_after.is_some() && !is_harmless {
                 return Err((i, Reason::LookFirst));
             }
+            let leaves = matches!(step, Step::Open(_) | Step::Go(_));
+            if in_switcher && !leaves {
+                return Err((i, Reason::AppSwitcher));
+            }
+            in_switcher = matches!(step, Step::Go(Go::Recents));
             self.check_step(step, sent).map_err(|reason| (i, reason))?;
             sent |= step.is_input();
         }
@@ -281,10 +287,19 @@ impl<C: Connect> Worker<C> {
             Step::Go(Go::Home) => Some(Expect::Home),
             _ => run.expect.clone(),
         };
+        let opens = match step {
+            Step::Open(_) | Step::Go(Go::Home) => target.clone(),
+            Step::Go(Go::Back) => {
+                self.agreed = self.before_this().await?;
+                self.agreed.clone().map(Expect::App)
+            }
+            _ => None,
+        };
         let mut answer = gate.before(Next {
             step: i,
             action: step,
             app: target.as_ref(),
+            opens: opens.as_ref(),
         });
         loop {
             tokio::select! {
@@ -356,6 +371,10 @@ impl<C: Connect> Worker<C> {
                 Ok(report)
             }
             Step::Go(go) => {
+                if go == Go::Recents {
+                    // Nobody has looked at what it shows.
+                    self.named = None;
+                }
                 let report = self.go(go).await?;
                 run.expect = match (go, &report.front) {
                     (Go::Home, _) => Some(Expect::Home),
@@ -377,7 +396,18 @@ impl<C: Connect> Worker<C> {
                 let expect = run.expect()?;
                 let front = self.still_in(Some(&expect), &expect).await?;
                 let mut report = Report::new(Outcome::NotSent, None);
-                report.capture = Some(self.capture(self.limits.capture).await?);
+                let unseen = self.look_after;
+                let (shot, pictured) = self.picture(self.limits.capture).await?;
+                let shows = match pictured {
+                    None => self.still_shows(&front).await,
+                    Some(pictured) if pictured == front => Ok(()),
+                    Some(other) => Err(Reason::OutdatedPicture(other)),
+                };
+                if let Err(reason) = shows {
+                    self.unsee(unseen);
+                    return Err(reason);
+                }
+                report.capture = Some(shot);
                 report.checked = Some(Basis::Capture);
                 report.front = Some(front);
                 Ok(report)
@@ -570,6 +600,7 @@ impl<C: Connect> Worker<C> {
         if self.unwanted().is_some() {
             return;
         }
+        let unseen = self.look_after;
         let last = match &mut report.stopped {
             Some(stopped) => Some(&mut stopped.report),
             None => report.done.last_mut(),
@@ -579,6 +610,10 @@ impl<C: Connect> Worker<C> {
             report.capture = last.capture.take();
             last.front.clone()
         });
+        if self.may_show().is_err() {
+            report.front = shown;
+            return;
+        }
         if report.screen.is_none() && report.capture.is_none() {
             let Ok(front) = ask!(self, self.limits.call, ask_front()) else {
                 return;
@@ -599,11 +634,36 @@ impl<C: Connect> Worker<C> {
                     if sent {
                         let _ = self.hold(BEFORE_CAPTURE).await;
                     }
-                    report.capture = self.capture(self.limits.read).await.ok();
+                    match self.picture(self.limits.read).await {
+                        Ok((shot, front)) => {
+                            report.capture = Some(shot);
+                            report.front = front.or(report.front.take());
+                        }
+                        // What came to the front instead.
+                        Err(reason) => {
+                            if let Some(front) = reason.front() {
+                                report.front = Some(front.clone());
+                            }
+                        }
+                    }
                 }
             }
         } else {
             report.front = shown;
+        }
+        if report.capture.is_some() && self.keep_out.is_empty() {
+            let before = report.front.clone();
+            let shows = match &before {
+                Some(before) => self.still_shows(before).await,
+                None => Err(Reason::OutdatedPicture(Front::Unclear(
+                    "nobody asked".into(),
+                ))),
+            };
+            if let Err(reason) = shows {
+                report.capture = None;
+                report.front = reason.front().cloned();
+                self.unsee(unseen);
+            }
         }
         if report
             .front

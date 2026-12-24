@@ -6,87 +6,77 @@
 
 <p align="center">Give your AI agent a real iPhone. Let it see, tap, and type.</p>
 
-> **Status:** early experiment, tried on one iPhone (iOS 27.2.1) from a Mac. Without a cable, `ohand` can
-> take screenshots, tap and open apps over Tailscale. Known problems: some taps are lost, `type` needs someone
-> to allow each paste on the phone, and every command makes a new connection, which iOS **refuses on cellular**.
-> After the iPhone restarts, `ohand` restores the developer image, which has worked once. The runner has not been tried
-> on a real iPhone.
-> `ohand serve`, the MCP server, has only been tried with a pretend iPhone. On a real one it blocks everything but
-> the status, because it cannot tell yet whether a [protected app](docs/access.md#protected-apps) is in front.
-> See [what is and is not verified](docs/feasibility.md) (Korean).
-
-## Goals
-
-- iOS 27 or later.
-- Control it from Windows, Linux or macOS. You should not need a Mac or Xcode to use it.
-- Works without a paid Apple developer account.
-
-## How it works
-
-`ohand` has two ways to reach an iPhone, behind the same commands:
-
-- **Native** uses the developer services built into iOS 27. Nothing is installed on the phone.
-- **Runner** talks to a [WebDriverAgent](https://github.com/appium/WebDriverAgent) app that you sign and install.
-
-Both need Developer Mode. They also need Apple's developer disk image, which is gone after every restart, so
-`ohand` tries to [download and mount it](docs/without-ddi.md) when it is missing. It comes from
-[a public mirror on GitHub](https://github.com/doronz88/DeveloperDiskImage), and `ohand` checks its SHA-256.
+`ohand` controls an iPhone with iOS 27 from a computer, over a cable or Tailscale. Nothing is installed on the iPhone,
+and you need neither a Mac nor a paid Apple developer account.
 
 ```sh
-ohand status                     # iPhone on the USB cable, native
-ohand screen --image screen.png
+ohand open com.apple.calculator
+ohand screen --image now.png
 ohand tap 0.5 0.25               # fractions of the screen, from the top left
-ohand type "hello"
-
-ohand pair ~/iphone.plist        # once, over the cable
-ohand --pairing-file ~/iphone.plist --host <iphone Tailscale IP> tap 0.5 0.25
-
-ohand --runner http://<iphone>:8100 screen   # visible text, through a runner
 ```
 
-### For AI agents
+> **Early experiment.** It was tried on one iPhone (iOS 27.2.1) from a Mac. Windows and Linux builds pass their tests,
+> but no iPhone was connected to them.
+
+## What works today
+
+| | Tried on |
+| --- | --- |
+| Take a screenshot, tap, open an app, lock the screen | a real iPhone |
+| Type Korean and English with keys, like a keyboard | a real iPhone |
+| Put Apple's developer image back after a restart | a real iPhone, once |
+| [Rust module](docs/guides/open-connection.md) that keeps one connection open, checks the app in front and types Korean and English with keys | a real iPhone, in part |
+| [MCP server](docs/access.md) for AI agents. You approve each agent and can pause them all | a pretend iPhone only. **It can control a real one, but nobody has tried that yet** |
+| Read the screen as text, through a [runner app](docs/guides/runner.md) that you sign | a pretend runner only |
+
+Some taps are lost, so look at the screen after each one. The first `ohand` command opens a connection, which iOS
+refuses on cellular data, and the next ones use it again.
+
+## Install
+
+There are no downloads yet. Build it with [Rust](https://rustup.rs) 1.88 or later:
 
 ```sh
-ohand serve --fake               # try it with a pretend iPhone
-ohand approve <number>           # in another terminal: let in the agent whose page shows this number
+git clone https://github.com/oobg/orchardhand
+cd orchardhand
+cargo build --release            # makes target/release/ohand
 ```
 
-Add the printed address to your agent as a Streamable HTTP MCP server. It opens a page with a number.
-You approve that number in the terminal, after checking the app and what it may do. Agents cannot see or use protected
-apps, and `ohand pause` stops all of them. See [login and access control](docs/access.md).
-
-A real iPhone needs [HTTPS](docs/access.md#https). The server listens on Tailscale only and does not start without it.
-See [the server guide](docs/serve.md) (Korean).
-
-The runner has no authentication. Read [access and authentication](docs/security.md) (Korean) before you expose it to a network.
-
-## Build
-
-```sh
-cargo build --release
-```
-
-To install for your user only, without administrator rights, and optionally start `ohand serve` at login:
-
-```sh
-scripts/install.sh               # macOS and Linux; --autostart, --uninstall
-scripts\install.ps1              # Windows; -Autostart, -Uninstall
-```
-
+`scripts/install.sh`, or `scripts\install.ps1` on Windows, [installs it for your user](docs/start/install.md#install).
 Windows also needs Apple's Apple Devices app, and Linux needs `usbmuxd`.
+
+## First steps
+
+1. Turn on Developer Mode on the iPhone, in Settings > Privacy & Security.
+2. Connect the iPhone by cable, unlock it and run `ohand status`.
+3. To go without the cable, [pair once on the same Wi-Fi](docs/start/connect.md#3-pair-for-tailscale) and use the
+   iPhone's Tailscale address:
+
+   ```sh
+   ohand pair ~/iphone.plist
+   ohand --pairing-file ~/iphone.plist --host <iPhone Tailscale IP> status
+   ```
+
+[Connect an iPhone](docs/start/connect.md) explains each step and what to do when one fails.
+
+To try the server for agents without an iPhone, start Tailscale and run `ohand serve --fake`. Add the address it prints
+to your agent, then [approve the agent](docs/access.md#connect-an-agent).
+
+## Safety
+
+- `ohand` and the MCP server refuse to act in the apps on your [protected list](docs/access.md#protected-apps), which
+  starts with many banking and payment apps. That list does not count through a runner. Only the MCP server asks for
+  approval.
+- Run your agent on another computer or as another user than `ohand serve`. Otherwise it can approve itself.
+- Anyone with the pairing file can control the iPhone. Keep it like a password.
+- A runner has no login either. Never open it to a network you do not control.
+- Text on the screen can try to give your agent orders. Confirm messages, payments and account changes yourself.
+
+Read [Safety](docs/safety.md) before you let an agent use it.
 
 ## Documentation
 
-- [Login and access control](docs/access.md)
-
-These documents are in Korean.
-
-- [Feasibility](docs/feasibility.md): what was tested, what was only read about, and what is unknown
-- [MCP server and installation](docs/serve.md)
-- [Device observations](docs/observations.md) and [clean-room rules and sources](docs/clean-room.md)
-- [Access and authentication](docs/security.md)
-- [Developer disk image](docs/without-ddi.md): what works without it, and how it is restored
-- [DroidPod feature comparison](docs/droidpod-parity.md)
+**[All pages, in order](docs/README.md):** getting started, guides, reference, safety, and notes for contributors.
 
 ## Name
 
@@ -95,5 +85,5 @@ orchard + farmhand: a hand that works the orchard for you.
 ## License
 
 [MIT](LICENSE). It uses [idevice](https://github.com/jkcoxson/idevice) (MIT). The runner is built from
-WebDriverAgent (BSD 3-Clause), which is downloaded at build time. This repository contains only a small patch to it
-(see [LICENSES](LICENSES)).
+[WebDriverAgent](https://github.com/appium/WebDriverAgent) (BSD 3-Clause), which is downloaded at build time. This
+repository contains only a small patch to it (see [LICENSES](LICENSES)).

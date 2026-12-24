@@ -20,7 +20,7 @@ use std::{
 };
 
 use base64::{Engine, prelude::BASE64_URL_SAFE_NO_PAD};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::IgnoredAny};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
@@ -132,9 +132,9 @@ impl Rights {
     /// What the owner is told.
     fn words(self) -> &'static str {
         match (self.read, self.control) {
-            (true, true) => "see the screen, and control it: tap, type, open apps, lock",
+            (true, true) => "see the screen, and control it: tap, scroll, type, open apps",
             (true, false) => "see the screen",
-            (false, true) => "control the iPhone: tap, type, open apps, lock",
+            (false, true) => "control the iPhone: tap, scroll, type, open apps",
             (false, false) => "nothing",
         }
     }
@@ -233,7 +233,14 @@ pub struct Tokens {
 #[serde(deny_unknown_fields)]
 pub struct State {
     version: u32,
-    pub paused: bool,
+    paused: bool,
+    /// How often the owner paused. What an agent saw before no longer counts.
+    /// Older versions did not count.
+    #[serde(default)]
+    pub pauses: u64,
+    /// An older version wrote this. It means nothing any more.
+    #[serde(default, skip_serializing, rename = "trust_captures")]
+    _trust_captures: IgnoredAny,
     pub protected: BTreeSet<String>,
     /// Goes up when the owner disconnects everyone. Whatever was approved before
     /// is worth nothing then.
@@ -249,6 +256,8 @@ impl Default for State {
         Self {
             version: 1,
             paused: false,
+            pauses: 0,
+            _trust_captures: IgnoredAny,
             protected: RECOMMENDED.iter().map(|id| (*id).to_owned()).collect(),
             generation: 0,
             asking: BTreeMap::new(),
@@ -259,6 +268,19 @@ impl Default for State {
 }
 
 impl State {
+    pub fn is_paused(&self) -> bool {
+        self.paused
+    }
+
+    pub fn pause(&mut self) {
+        self.paused = true;
+        self.pauses += 1;
+    }
+
+    pub fn resume(&mut self) {
+        self.paused = false;
+    }
+
     /// Whether this device may open another approval page.
     pub fn may_ask(&self, now: u64, device: IpAddr) -> std::result::Result<(), TooMany> {
         let open = self.asking.values().filter(|a| a.until > now);
@@ -520,13 +542,16 @@ pub struct Store {
 impl Store {
     /// The current user's own folder, or `OHAND_STATE_DIR`.
     pub fn open_default() -> Result<Self> {
-        let dir = match std::env::var_os("OHAND_STATE_DIR") {
+        Self::open(&Self::default_dir()?)
+    }
+
+    pub fn default_dir() -> Result<PathBuf> {
+        Ok(match std::env::var_os("OHAND_STATE_DIR") {
             Some(dir) => PathBuf::from(dir),
             None => dirs::data_local_dir()
                 .ok_or_else(|| Error::Invalid("this computer has no user data folder".into()))?
                 .join("orchardhand"),
-        };
-        Self::open(&dir)
+        })
     }
 
     pub fn open(dir: &Path) -> Result<Self> {
@@ -863,6 +888,52 @@ mod tests {
         assert!(store.update(|s| s.paused = false).is_err());
         assert!(Store::open(store.dir()).is_err());
         fs::remove_file(store.file()).unwrap();
+        assert!(store.read().is_err());
+    }
+
+    #[test]
+    fn a_setting_that_was_removed_is_read_and_dropped() {
+        let store = temporary();
+        let mut old: serde_json::Value =
+            serde_json::from_slice(&fs::read(store.file()).unwrap()).unwrap();
+        for value in [true, false] {
+            old["trust_captures"] = value.into();
+            fs::write(store.file(), old.to_string()).unwrap();
+            assert!(!store.read().unwrap().paused);
+        }
+        store.update(|s| s.paused = true).unwrap();
+        let new = fs::read_to_string(store.file()).unwrap();
+        assert!(!new.contains("trust_captures"));
+        assert!(store.read().unwrap().paused);
+    }
+
+    #[test]
+    fn a_file_from_before_the_pauses_were_counted_is_read() {
+        let store = temporary();
+        let good: serde_json::Value =
+            serde_json::from_slice(&fs::read(store.file()).unwrap()).unwrap();
+        for paused in [true, false] {
+            let mut old = good.clone();
+            old["paused"] = paused.into();
+            old.as_object_mut().unwrap().remove("pauses");
+            fs::write(store.file(), old.to_string()).unwrap();
+            // As the server opens it and as the commands read it.
+            let state = Store::open(store.dir()).unwrap().read().unwrap();
+            assert_eq!((state.paused, state.pauses), (paused, 0));
+            let rules = crate::cli::rules::Rules::in_folder(store.dir().to_owned());
+            assert_eq!(rules.read().unwrap().paused, paused);
+            assert_eq!(rules.permit().is_err(), paused);
+        }
+        // Whether control is paused is never guessed.
+        for missing in ["paused", "protected", "generation"] {
+            let mut bad = good.clone();
+            bad.as_object_mut().unwrap().remove(missing);
+            fs::write(store.file(), bad.to_string()).unwrap();
+            assert!(store.read().is_err(), "{missing}");
+        }
+        let mut bad = good.clone();
+        bad["pauses"] = "many".into();
+        fs::write(store.file(), bad.to_string()).unwrap();
         assert!(store.read().is_err());
     }
 
