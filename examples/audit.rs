@@ -71,9 +71,6 @@ async fn run() -> Result<(), Failure> {
     let host: IpAddr = host
         .parse()
         .map_err(|_| "OHAND_HOST is not an IP address")?;
-    if !is_tailscale(host) {
-        return Err("give the iPhone's Tailscale IPv4 address, which starts with 100".into());
-    }
     let mut phone = timeout(CONNECT, Phone::connect(host, pairing.as_ref()))
         .await
         .map_err(|_| "the iPhone did not answer")??;
@@ -140,7 +137,8 @@ struct Phone {
 
 impl Phone {
     async fn connect(host: IpAddr, pairing: &Path) -> Result<Self, Failure> {
-        // Also checks that it is the iPhone that was paired.
+        // Also checks that the address is in Tailscale, and that it is the iPhone
+        // that was paired.
         let native = Native::over_network(host, REMOTE_PAIRING_PORT, pairing, None).await?;
         let (adapter, rsd) = native.into_tunnel();
         Ok(Self { adapter, rsd })
@@ -173,11 +171,6 @@ impl Phone {
         service.rsd_checkin().await?;
         Ok(service.get_socket().ok_or("the audit service closed")?)
     }
-}
-
-/// Tailscale hands out addresses from 100.64.0.0/10.
-fn is_tailscale(host: IpAddr) -> bool {
-    matches!(host, IpAddr::V4(ip) if ip.octets()[0] == 100 && ip.octets()[1] & 0xC0 == 64)
 }
 
 fn is_in_front(list: Option<&Value>, app: &str) -> bool {
@@ -522,7 +515,10 @@ fn resolve(value: &Value, objects: &[Value], depth: usize, left: &mut usize) -> 
 mod tests {
     use std::sync::{Arc, Mutex};
 
-    use idevice::dvt::message::{Aux, MessageHeader, PayloadHeader};
+    use idevice::{
+        dvt::message::{Aux, MessageHeader, PayloadHeader},
+        remote_pairing::RpPairingFile,
+    };
     use tokio::io::{AsyncWriteExt, DuplexStream};
 
     use super::*;
@@ -684,12 +680,23 @@ mod tests {
         assert_eq!(names(&calls)[1..], CLEARING);
     }
 
-    #[test]
-    fn only_tailscale_addresses_are_dialed() {
-        let ok = |ip: &str| is_tailscale(ip.parse().unwrap());
-        assert!(ok("100.64.0.0") && ok("100.127.255.255"));
-        assert!(!ok("100.63.255.255") && !ok("100.128.0.0") && !ok("192.0.2.1"));
-        assert!(!ok("2001:db8::1"));
+    /// The check itself is in `Native`. This one goes through it.
+    #[tokio::test]
+    async fn only_tailscale_addresses_are_dialed() {
+        let name = format!("ohand-audit-{}.plist", std::process::id());
+        let file = std::env::temp_dir().join(name);
+        let pairing = RpPairingFile::generate("test").to_bytes();
+        let mut pairing: Dictionary = plist::from_bytes(&pairing).unwrap();
+        // A valid key that belongs to nobody.
+        let key = [vec![0x58], vec![0x66; 31]].concat();
+        pairing.insert("iphone_public_key".into(), Value::Data(key));
+        plist::to_file_xml(&file, &pairing).unwrap();
+        for host in ["100.63.255.255", "192.0.2.1", "127.0.0.1", "2001:db8::1"] {
+            let result = Phone::connect(host.parse().unwrap(), &file).await;
+            let error = result.err().unwrap().to_string();
+            assert!(error.contains("Tailscale IPv4 address"), "{host}: {error}");
+        }
+        std::fs::remove_file(&file).unwrap();
     }
 
     #[test]
