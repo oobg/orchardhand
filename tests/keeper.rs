@@ -807,7 +807,7 @@ async fn long_names_do_not_keep_the_iphone_from_being_locked_or_the_process_from
     let latin: Vec<String> = ('a'..='z').map(|c| String::from(c).repeat(60)).collect();
     phone.at().others = latin.clone();
     let korean = "가나다라마바사아자차카타파하".chars();
-    let mut wanted: Vec<String> = korean.map(|c| String::from(c).repeat(30)).collect();
+    let mut wanted: Vec<String> = korean.map(|c| String::from(c).repeat(60)).collect();
     wanted.push("가".repeat(5_000));
     wanted.push("a".repeat(5_000));
     for name in &wanted {
