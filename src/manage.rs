@@ -75,7 +75,7 @@ pub fn run(command: Manage) -> Result<()> {
         Manage::Connections => {
             let mut state = store.read()?;
             state.forget_expired(now);
-            if state.paused {
+            if state.is_paused() {
                 println!("Paused. `ohand resume` lets agents continue.");
             }
             for (id, connection) in &state.connections {
@@ -101,11 +101,15 @@ pub fn run(command: Manage) -> Result<()> {
             println!("Disconnected: {gone}");
         }
         Manage::Pause => {
-            store.update(|s| s.paused = true)?;
+            store.update(|s| s.pause())?;
             println!("Paused. Agents can do nothing until `ohand resume`.");
+            println!(
+                "A running input stops now. If the iPhone does not confirm that the finger or key \
+                 was lifted, `ohand activity` shows \"may still be pressed\"."
+            );
         }
         Manage::Resume => {
-            store.update(|s| s.paused = false)?;
+            store.update(|s| s.resume())?;
             println!("Agents can continue.");
         }
         Manage::Protected(command) => protected(&store, command)?,

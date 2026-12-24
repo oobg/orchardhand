@@ -55,3 +55,8 @@ Libraries:
 - rmcp's `auth` feature is for clients only.
 - sha2, subtle and getrandom do the hashing, constant-time comparison and randomness. rustls does HTTPS.
 - The official [TypeScript SDK](https://github.com/modelcontextprotocol/typescript-sdk) 1.32.3 was used as a test client.
+
+## Connection to the control module
+
+Written from `src/control/` on the branches `oobg/cleanroom-control` and `oobg/control-without-developer-mode`, their pull
+request texts and `docs/spec/sources-control.md`. No other implementation was read.
