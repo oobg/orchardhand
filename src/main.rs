@@ -95,6 +95,9 @@ enum Command {
     },
     #[command(flatten)]
     Phone(cli::Command),
+    /// Any other word is looked up in `ohand alias list`.
+    #[command(external_subcommand)]
+    Other(Vec<String>),
     /// Turn the screen off. Only you can unlock it again
     Lock,
     /// Pair a new iPhone over Wi-Fi so --host works later. No cable needed
@@ -177,6 +180,16 @@ fn start(
         command,
     }: Cli,
 ) -> ExitCode {
+    let command = match command {
+        Command::Other(words) => match cli::aliased(&words) {
+            Ok(command) => Command::Phone(command),
+            Err(e) => {
+                eprintln!("error: {e}");
+                return ExitCode::from(2);
+            }
+        },
+        command => command,
+    };
     if let Err(e) = target.complete(&command) {
         return fail(&e);
     }
@@ -470,7 +483,8 @@ async fn control(mut phone: impl Phone, command: Command) -> Result<()> {
         Command::Pair { .. }
         | Command::Start { .. }
         | Command::Serve { .. }
-        | Command::Manage(_) => unreachable!("handled in run"),
+        | Command::Manage(_)
+        | Command::Other(_) => unreachable!("handled in run"),
     }
     Ok(())
 }
