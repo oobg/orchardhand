@@ -8,6 +8,7 @@
 //! The phone is reached through [`Device`] and [`Connect`], so the rules here are
 //! tested against a fake phone. [`iphone`] is the real one.
 
+pub mod event;
 pub mod iphone;
 pub mod keys;
 pub mod screen;
@@ -25,12 +26,16 @@ use std::{
     time::Duration,
 };
 
-use tokio::sync::{Mutex, mpsc, oneshot, watch};
+use tokio::{
+    sync::{Mutex, mpsc, oneshot, watch},
+    time::Instant,
+};
 
 /// Tells callers why connecting takes long, for example that the owner has to
 /// unlock the phone.
 pub use crate::image_restore::Say;
 use crate::phone::Point;
+use event::{Events, Hub, Track};
 use keys::{Layout, Verdict};
 use screen::{Element, Frame, Kind, RawScreen, Screen, Selector};
 
@@ -150,12 +155,17 @@ pub trait Device: Send + 'static {
     fn arm(&mut self, input: Input) -> impl Future<Output = Result<(), Fault>> + Send;
     /// Undo [`Device::arm`], so that the phone goes back to how its owner left it.
     fn release(&mut self) -> impl Future<Output = ()> + Send;
+    /// Tells when the screen changes, for as long as the phone is ready for input.
+    /// `None` when it cannot. It may miss a change, and it never says what changed.
+    fn changes(&mut self) -> Option<Changes>;
     fn touch(&mut self, touch: Touch) -> impl Future<Output = Result<(), Fault>> + Send;
     fn key(&mut self, usage: u8, down: bool) -> impl Future<Output = Result<(), Fault>> + Send;
     fn set_clipboard(&mut self, text: &str) -> impl Future<Output = Result<(), Fault>> + Send;
 }
 
 pub type Asking = Pin<Box<dyn Future<Output = Result<Front, Fault>> + Send>>;
+/// When the screen last changed.
+pub type Changes = watch::Receiver<Option<Instant>>;
 pub type Reading = Pin<Box<dyn Future<Output = Result<RawScreen, Fault>> + Send>>;
 
 /// Opens connections. Called again whenever the last one is gone.
@@ -189,8 +199,8 @@ pub struct Limits {
     pub capture: Duration,
     /// Reading the screen within another action.
     pub read: Duration,
-    /// How long the phone stays ready for more input. Meanwhile it streams its
-    /// screen and may hide the on-screen keyboard.
+    /// How long the phone stays ready after the last request, because getting
+    /// ready again takes a second. Meanwhile it streams its screen.
     pub idle: Duration,
     /// One touch or key event.
     pub event: Duration,
@@ -202,6 +212,8 @@ pub struct Limits {
     pub seen: Duration,
     /// The same where the capture also has to show which app is in front.
     pub seen_hidden: Duration,
+    /// How long to watch for a change on screen after an input.
+    pub change: Duration,
     /// How long to wait for the screen to stop changing after an input.
     pub settle: Duration,
     /// Everything a single request does, except letting go and checking.
@@ -245,11 +257,12 @@ impl Default for Limits {
             call: s(10),
             capture: s(60),
             read: s(20),
-            idle: s(5),
+            idle: s(30),
             event: s(3),
             fresh: s(3),
             seen: s(60),
             seen_hidden: s(30),
+            change: s(1),
             settle: s(5),
             action: s(120),
             batch: s(120),
@@ -257,7 +270,7 @@ impl Default for Limits {
             hidden_taps: 8,
             tap_hold: ms(50),
             tap_gap: ms(150),
-            quick_taps: 6,
+            quick_taps: 3,
             key_hold: ms(30),
             key_gap: ms(40),
             space_gap: ms(120),
@@ -440,12 +453,16 @@ impl fmt::Debug for Shot {
 pub enum Basis {
     Tree,
     Capture,
+    /// Only for [`Report::checked`]: the screen stream showed if anything changed.
+    Stream,
 }
 
 /// What came of an input.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Report {
     pub outcome: Outcome,
+    /// Names the input in the [`Control::events`]. Only taps have one so far.
+    pub input: Option<u64>,
     /// How it was known, before the input, that nothing covers the app.
     pub basis: Option<Basis>,
     /// What shows the result: [`Report::screen`] or [`Report::capture`].
@@ -474,6 +491,7 @@ impl Report {
     fn new(outcome: Outcome, reason: Option<Reason>) -> Self {
         Self {
             outcome,
+            input: None,
             basis: None,
             checked: None,
             reason,
@@ -534,8 +552,23 @@ pub struct Tap {
     pub seen: Option<ShotId>,
     pub target: Target,
     pub press: Press,
-    /// Wait for the screen to stop changing. Turn off for keypads.
-    pub settle: bool,
+    pub wait: Wait,
+}
+
+/// When a tap comes back to the caller. The checks before it are always the same,
+/// and [`Control::events`] tells how it goes on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Wait {
+    /// As soon as it went out. The connection is still checked in the background,
+    /// and when it is gone, the next input is refused until someone has looked.
+    Sent,
+    /// Once the screen changed, or did not in time. [`Report::change`] says which,
+    /// and neither proves what the tap did.
+    Seen,
+    /// After a check of the app in front and one look at the screen. For keypads.
+    Checked,
+    /// Like `Checked`, and once the screen has stopped changing.
+    Settled,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -846,11 +879,14 @@ enum Ask {
     ),
     Capture(oneshot::Sender<Result<Shot, Reason>>),
     Open(Launch, oneshot::Sender<Report>),
-    Tap(Tap, oneshot::Sender<Report>),
+    Tap(Tap, Arc<Track>, oneshot::Sender<Report>),
     Scroll(Scroll, oneshot::Sender<Report>),
     Type(Type, oneshot::Sender<Report>),
-    Batch(Batch, oneshot::Sender<BatchReport>),
+    Batch(Batch, Tracks, oneshot::Sender<BatchReport>),
 }
+
+/// One for each step of a batch that is a tap.
+type Tracks = Vec<Option<Arc<Track>>>;
 
 struct Job {
     ask: Ask,
@@ -917,6 +953,7 @@ pub struct Control {
     stops: Arc<AtomicU64>,
     closing: Arc<watch::Sender<bool>>,
     released: Arc<Mutex<bool>>,
+    hub: Arc<Hub>,
 }
 
 impl Control {
@@ -951,7 +988,13 @@ impl Control {
             stops: Arc::default(),
             closing: Arc::new(closing_tx),
             released,
+            hub: Arc::new(Hub::new()),
         }
+    }
+
+    /// What happens to every input from now on, whoever sends it.
+    pub fn events(&self) -> Events {
+        self.hub.subscribe()
     }
 
     pub fn link(&self) -> Link {
@@ -1019,7 +1062,15 @@ impl Control {
     }
 
     pub async fn tap(&self, tap: Tap) -> Report {
-        self.input(|tx| Ask::Tap(tap, tx)).await
+        let point = match tap.target {
+            Target::Point(point) => Some(point),
+            Target::Element(_) => None,
+        };
+        let track = Track::queue(&self.hub, tap.expect.as_ref(), point);
+        let mut report = self.input(|tx| Ask::Tap(tap, track.clone(), tx)).await;
+        report.input = Some(track.input);
+        track.ended(&report);
+        report
     }
 
     pub async fn scroll(&self, scroll: Scroll) -> Report {
@@ -1032,7 +1083,18 @@ impl Control {
 
     /// Several steps without coming back to the caller in between.
     pub async fn batch(&self, batch: Batch) -> BatchReport {
-        self.ask(|tx| Ask::Batch(batch, tx))
+        let tracks = batch.steps.iter().map(|step| match step {
+            Step::Tap { target, .. } => {
+                let point = match target {
+                    Target::Point(point) => Some(*point),
+                    Target::Element(_) => None,
+                };
+                Some(Track::queue(&self.hub, None, point))
+            }
+            _ => None,
+        });
+        let tracks = tracks.collect();
+        self.ask(|tx| Ask::Batch(batch, tracks, tx))
             .await
             .unwrap_or_else(|(started, reason)| BatchReport {
                 done: Vec::new(),

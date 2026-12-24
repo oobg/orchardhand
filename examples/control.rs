@@ -11,7 +11,8 @@ use std::{io::BufRead, net::IpAddr, time::Duration};
 use orchardhand::{
     control::{
         Batch, Connect, Control, Direction, Expect, Field, HiddenApp, Launch, Limits, Method,
-        Press, Scroll, Shot, ShotId, Step, Tap, Target, Type, iphone::Tailscale, keys::Layout,
+        Press, Scroll, Shot, ShotId, Step, Tap, Target, Type, Wait, iphone::Tailscale,
+        keys::Layout,
     },
     phone::Point,
 };
@@ -25,7 +26,8 @@ link | front | apps          show the connection, the app in front, the apps
 capture FILE                 save the screen as a PNG; look at it before the next input,
                              which counts as saying that nothing covers the app
 open APP                     bring an app to the front
-tap APP|home X Y             tap a point, in fractions of the screen
+tap APP|home X Y [sent|seen] tap a point, in fractions of the screen; with the last
+                             word, come back once it went out or the screen changed
 taps APP|home X,Y X,Y...     tap points in one batch, with one capture at the end
 scroll APP|home up|down      scroll one step
 type APP korean|english TEXT type into the focused field, never a password
@@ -81,6 +83,15 @@ async fn main() {
                     hidden,
                     &say,
                 ));
+                if let Some(mut events) = control.as_ref().map(Control::events) {
+                    tokio::spawn(async move {
+                        while let Some(event) = events.next().await {
+                            if let Ok(line) = serde_json::to_string(&event) {
+                                println!("{line}");
+                            }
+                        }
+                    });
+                }
             }
             (["wait", seconds], _) => {
                 let seconds = seconds.parse().unwrap_or(1);
@@ -129,7 +140,13 @@ async fn run(control: &Control, words: &[&str], line: &str, last: &mut Seen) {
             };
             control.open(app).await
         }
-        ["tap", app, x, y] => {
+        ["tap", app, x, y, ref wait @ ..] => {
+            let wait = match wait {
+                [] => Wait::Settled,
+                ["sent"] => Wait::Sent,
+                ["seen"] => Wait::Seen,
+                _ => return println!("{HELP}"),
+            };
             let point = match (x.parse(), y.parse()) {
                 (Ok(x), Ok(y)) => Point::new(x, y),
                 _ => return println!("{HELP}"),
@@ -142,7 +159,7 @@ async fn run(control: &Control, words: &[&str], line: &str, last: &mut Seen) {
                 seen,
                 target: Target::Point(point),
                 press: Press::Once,
-                settle: true,
+                wait,
             };
             control.tap(tap).await
         }

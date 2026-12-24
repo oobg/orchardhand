@@ -6,6 +6,8 @@
 //! quiet for a minute and come back. So a failed service is opened again inside
 //! the same tunnel, and only a closed tunnel counts as a lost connection.
 
+mod motion;
+
 use std::{
     borrow::Cow,
     net::{IpAddr, Ipv4Addr, UdpSocket},
@@ -35,7 +37,11 @@ use tokio::{
     time::{Instant, sleep, timeout},
 };
 
-use super::{App, Asking, Connect, Device, Fault, Front, Input, Launch, Reading, Say, Touch};
+use motion::Motion;
+
+use super::{
+    App, Asking, Changes, Connect, Device, Fault, Front, Input, Launch, Reading, Say, Touch,
+};
 use crate::{
     media,
     native::{Native, REMOTE_PAIRING_PORT},
@@ -575,6 +581,10 @@ impl Device for IPhone {
         }
     }
 
+    fn changes(&mut self) -> Option<Changes> {
+        self.stream.as_ref().map(|s| s.changes.subscribe())
+    }
+
     async fn touch(&mut self, touch: Touch) -> Result<(), Fault> {
         match self.try_touch(touch).await {
             Ok(()) => Ok(()),
@@ -602,10 +612,11 @@ impl Device for IPhone {
     }
 }
 
-/// Keeps a screen stream open and throws its packets away as they come.
+/// Keeps a screen stream open and only notes when its packets come.
 struct LiveStream {
     stop: oneshot::Sender<()>,
     last_packet: Arc<watch::Sender<Instant>>,
+    changes: Arc<watch::Sender<Option<Instant>>>,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -614,16 +625,23 @@ impl LiveStream {
         let (stop, mut stopped) = oneshot::channel();
         let last_packet = Arc::new(watch::Sender::new(Instant::now()));
         let seen = last_packet.clone();
+        let changes = Arc::new(watch::Sender::new(None));
+        let changed = changes.clone();
         let task = tokio::spawn(async move {
+            let mut motion = Motion::default();
             loop {
                 tokio::select! {
                     // Also ends when the phone that owns this is dropped.
                     _ = &mut stopped => break,
-                    open = stream.discard_one() => {
-                        if !open {
-                            return;
+                    packet = stream.next() => {
+                        let Some(packet) = packet else { return };
+                        let now = Instant::now();
+                        seen.send_replace(now);
+                        if let media::Packet::Video(data) = packet
+                            && motion.is_change(&data, now)
+                        {
+                            changed.send_replace(Some(now));
                         }
-                        seen.send_replace(Instant::now());
                     }
                 }
             }
@@ -632,6 +650,7 @@ impl LiveStream {
         Self {
             stop,
             last_packet,
+            changes,
             task,
         }
     }

@@ -2,7 +2,10 @@
 
 use std::{
     collections::VecDeque,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, SystemTime},
 };
 
@@ -15,7 +18,8 @@ use tokio::{
 use super::{
     Ask, Basis, Candidate, Change, Connect, Device, Direction, Expect, Fault, Field, Front, Halt,
     HiddenApp, Input, Job, Launch, Limits, Link, Look, Method, Outcome, Press, Reason, Report,
-    Scroll, Scrolled, Shot, ShotId, Tap, Target, Ticket, Touch, Turn, Type, Typed,
+    Scroll, Scrolled, Shot, ShotId, Tap, Target, Ticket, Touch, Tracks, Turn, Type, Typed, Wait,
+    event::{Evidence, State, Track},
     keys::{self, Layout, Stroke, Verdict},
     screen::{Element, Mark, RawScreen, Screen, Selector},
 };
@@ -29,6 +33,8 @@ const DOUBLE_TAP_GAP: Duration = Duration::from_millis(100);
 const DOUBLE_TAP_LATEST: Duration = Duration::from_millis(250);
 /// How soon a request that is no longer wanted is given up.
 const NOTICE: Duration = Duration::from_millis(20);
+/// How old an answer may be that came while the phone got ready for a touch.
+const WHILE_OPENING: Duration = Duration::from_millis(1500);
 /// How often to look again while waiting for the screen or an app.
 const POLL: Duration = Duration::from_millis(300);
 /// Without a readable screen nobody knows when it stops changing.
@@ -43,6 +49,10 @@ const SWIPE_REST: Duration = Duration::from_millis(150);
 /// How closely to look at the screen after an input.
 #[derive(Clone, Copy, PartialEq)]
 enum After {
+    /// Not at all. The rest goes on in the background.
+    Nothing,
+    /// Only for the first change.
+    Change,
     /// Only at the app in front. The next step of a batch looks for itself.
     Front,
     Once,
@@ -166,6 +176,14 @@ pub(super) struct Worker<C: Connect> {
     /// Apps that are left alone whatever a batch expects.
     keep_out: Vec<String>,
     halt: Halt,
+    /// Tells others how the tap of this moment is going.
+    track: Option<Arc<Track>>,
+    tracks: Tracks,
+
+    /// The last good answer about the app in front, and when it was asked for.
+    front: Option<(Front, Instant)>,
+    /// Set in the background when nobody knows if a tap arrived.
+    doubt: Arc<AtomicBool>,
 }
 
 impl<C: Connect> Worker<C> {
@@ -211,6 +229,10 @@ impl<C: Connect> Worker<C> {
             spent: false,
             keep_out: Vec::new(),
             halt: Halt::default(),
+            track: None,
+            tracks: Vec::new(),
+            front: None,
+            doubt: Arc::default(),
         }
     }
 
@@ -328,6 +350,7 @@ impl<C: Connect> Worker<C> {
                 self.shot = None;
                 self.pending = None;
                 self.last_app = None;
+                self.front = None;
                 self.link.send_replace(Link::Up);
             }
             Err(fault) => self.back_off(&fault),
@@ -399,7 +422,12 @@ impl<C: Connect> Worker<C> {
         self.spent = false;
         self.keep_out.clear();
         self.halt = Halt::default();
+        self.track = None;
+        self.tracks.clear();
         self.start_input();
+        if self.doubt.swap(false, Ordering::AcqRel) {
+            self.distrust();
+        }
         match job.ask {
             Ask::Front(tx) => {
                 let front = ask!(self, self.limits.call, ask_front())
@@ -428,12 +456,14 @@ impl<C: Connect> Worker<C> {
                 let result = self.open(app).await;
                 self.finish(result, tx);
             }
-            Ask::Tap(tap, tx) => {
+            Ask::Tap(tap, track, tx) => {
                 self.name(tap.seen);
-                let after = if tap.settle {
-                    After::Settled
-                } else {
-                    After::Once
+                self.track = Some(track);
+                let after = match tap.wait {
+                    Wait::Sent => After::Nothing,
+                    Wait::Seen => After::Change,
+                    Wait::Checked => After::Once,
+                    Wait::Settled => After::Settled,
                 };
                 let result = self.tap(tap, after, None).await;
                 self.finish(result, tx);
@@ -451,9 +481,14 @@ impl<C: Connect> Worker<C> {
                 self.release().await;
                 self.finish(result, tx);
             }
-            Ask::Batch(batch, tx) => self.batch(batch, tx).await,
+            Ask::Batch(batch, tracks, tx) => {
+                self.tracks = tracks;
+                self.batch(batch, tx).await;
+            }
         }
         self.turn = None;
+        self.track = None;
+        self.tracks.clear();
         *released = self.let_go;
         if self.armed_at.is_some() {
             self.armed_at = Some(Instant::now());
@@ -502,6 +537,10 @@ impl<C: Connect> Worker<C> {
         }
         if report.outcome == Outcome::Unknown {
             self.distrust();
+        }
+        if let Some(track) = &self.track {
+            report.input = Some(track.input);
+            track.ended(&report);
         }
         report
     }
@@ -566,8 +605,12 @@ impl<C: Connect> Worker<C> {
 
     /// Reading still helps when the app in front is not clear, so say so and go on.
     async fn front_or_unclear(&mut self) -> Result<Front, Reason> {
+        let asked = Instant::now();
         match ask!(self, self.limits.call, ask_front()) {
-            Ok(front) => Ok(front),
+            Ok(front) => {
+                self.front = Some((front.clone(), asked));
+                Ok(front)
+            }
             Err(fault @ Fault::Lost(_)) => Err(Reason::Phone(fault)),
             Err(fault) => Ok(Front::Unclear(fault.to_string())),
         }
@@ -798,6 +841,7 @@ impl<C: Connect> Worker<C> {
                 return self.trust_capture();
             }
             self.judge(front, expect)?;
+            self.front = Some((expected_front(expect), asked));
             if asked.elapsed() <= self.limits.fresh {
                 return self.still_wanted();
             }
@@ -854,15 +898,109 @@ impl<C: Connect> Worker<C> {
         ask!(self, self.limits.open, arm(input)).map_err(Reason::Phone)
     }
 
+    /// Get ready for a touch and make sure that the right app is in front. Gives
+    /// the time of the question that said so.
+    async fn arm_touch(&mut self, expect: &Expect) -> Result<Instant, Reason> {
+        // Both at once, because each waits for the phone. This is only for an app
+        // that was in front a moment ago, so that a refused input still hardly ever
+        // shows on the phone.
+        let was_there = self.front.as_ref().is_some_and(|(front, asked)| {
+            is_expected(front, expect) && asked.elapsed() <= self.limits.seen
+        });
+        if was_there {
+            self.still_wanted()?;
+            let asked = Instant::now();
+            let mut question = self.question()?;
+            self.armed_at = Some(asked);
+            ask!(self, self.limits.open, arm(Input::Touch)).map_err(Reason::Phone)?;
+            match self.answer(&mut question, self.limits.call).await? {
+                Some(Ok(front)) => {
+                    if let Err(reason) = self.judge(front, expect) {
+                        self.front = None;
+                        self.release().await;
+                        return Err(reason);
+                    }
+                    if asked.elapsed() <= WHILE_OPENING {
+                        self.still_wanted()?;
+                        return Ok(asked);
+                    }
+                }
+                None | Some(Err(Fault::Slow)) => {}
+                Some(Err(fault)) => return Err(Reason::Phone(fault)),
+            }
+        } else {
+            self.arm(expect, Input::Touch).await?;
+        }
+        let asked = Instant::now();
+        self.check_front(expect).await?;
+        Ok(asked)
+    }
+
+    /// Tell when the screen changes after a touch that began at `down`. With a
+    /// question, nobody else waits to see if the connection carried the touch.
+    fn follow(&mut self, down: Instant, question: Option<Question>) -> Option<JoinHandle<()>> {
+        let track = self.track.clone()?;
+        track.sent();
+        let changes = self.device.as_mut().and_then(Device::changes);
+        let (limit, doubt) = (self.limits.change, self.doubt.clone());
+        Some(tokio::spawn(async move {
+            let mut unwatched = Some("nothing watched the screen");
+            if let Some(mut changes) = changes {
+                let change = changes.wait_for(|at| at.is_some_and(|at| at >= down));
+                unwatched = match timeout(limit, change).await {
+                    Ok(Ok(_)) => return track.seen(Evidence::Stream),
+                    Ok(Err(_)) => Some("the screen stream ended"),
+                    Err(_) => None,
+                };
+            }
+            if let Some(question) = question {
+                let answer = question.await.unwrap_or(Err(Fault::Slow));
+                if let Err(fault) = answer {
+                    doubt.store(true, Ordering::Release);
+                    return track.unknown(Some(fault.to_string()));
+                }
+            }
+            track.no_change(unwatched.map(String::from));
+        }))
+    }
+
+    /// A tap that comes back before the app in front was checked again.
+    async fn follow_alone(&mut self, down: Instant, after: After) -> Result<Report, Reason> {
+        let question = self.question()?;
+        let mut following = self.follow(down, Some(question));
+        let mut report = Report::new(Outcome::Sent, None);
+        if let (After::Change, Some(following)) = (after, &mut following) {
+            let over = over(self.turn.clone(), self.closing.clone());
+            tokio::select! {
+                biased;
+                () = over => return Ok(report),
+                _ = following => {}
+            }
+            match self.track.as_ref().map(|t| t.state()) {
+                Some(State::Seen) => report.change = Change::Changed,
+                Some(State::NoChange) => report.change = Change::Same,
+                _ => {
+                    self.doubt.store(false, Ordering::Release);
+                    return Err(Reason::Phone(Fault::Slow));
+                }
+            }
+            report.checked = Some(Basis::Stream);
+        }
+        Ok(report)
+    }
+
     /// Inputs are never acknowledged. An answer to a later question at least
     /// proves that the connection carried everything before it.
     async fn confirm(&mut self) -> Result<Front, Reason> {
+        let asked = Instant::now();
         let first = ask!(self, self.limits.call, ask_front());
         let front = match first {
             Err(Fault::Slow | Fault::Failed(_)) => ask!(self, self.limits.call, ask_front()),
             other => other,
         };
-        front.map_err(Reason::Phone)
+        let front = front.map_err(Reason::Phone)?;
+        self.front = Some((front.clone(), asked));
+        Ok(front)
     }
 
     async fn aftermath(
@@ -1006,8 +1144,11 @@ impl<C: Connect> Worker<C> {
             return Err(Reason::Landscape);
         }
         self.uncovered(before.as_ref())?;
-        self.arm(&expect, Input::Touch).await?;
-        self.check_front(&expect).await?;
+        self.arm_touch(&expect).await?;
+        if let Some(track) = &self.track {
+            track.begin(&expect, point);
+        }
+        let down = Instant::now();
         match tap.press {
             Press::Once => self.gesture(&[(point, self.limits.tap_hold)]).await?,
             Press::Long(time) => self.gesture(&[(point, time)]).await?,
@@ -1027,6 +1168,10 @@ impl<C: Connect> Worker<C> {
                 self.gesture(&[(point, self.limits.tap_hold)]).await?;
             }
         }
+        if matches!(after, After::Nothing | After::Change) {
+            return self.follow_alone(down, after).await;
+        }
+        self.follow(down, None);
         self.aftermath(&expect, before.as_ref(), after).await
     }
 
@@ -1146,8 +1291,7 @@ impl<C: Connect> Worker<C> {
         after: After,
     ) -> Result<Report, Reason> {
         self.uncovered(before)?;
-        self.arm(expect, Input::Touch).await?;
-        self.check_front(expect).await?;
+        self.arm_touch(expect).await?;
         let (from, to) = match direction {
             Direction::Down => SWIPE,
             Direction::Up => (SWIPE.1, SWIPE.0),
@@ -1472,6 +1616,13 @@ fn check_text(request: &Type) -> Result<(), Reason> {
         keys::plan(&request.text, Some(Layout::English)).map_err(Reason::CannotType)?;
     }
     Ok(())
+}
+
+fn expected_front(expect: &Expect) -> Front {
+    match expect {
+        Expect::App(app) => Front::App(app.clone()),
+        Expect::Home => Front::Home,
+    }
 }
 
 fn is_expected(front: &Front, expect: &Expect) -> bool {
