@@ -216,12 +216,8 @@ async fn only_a_yes_starts_it_at_login() {
 async fn makes_another_invitation_when_nobody_used_the_first() {
     let home = Pretend::there().answering(["", ""]);
     let first = [Ok(None), Err(error("the agent did not stop"))];
-    let mut all = home.let_in.borrow_mut();
-    first
-        .into_iter()
-        .rev()
-        .for_each(|done| all.push_front(done));
-    drop(all);
+    let all = first.into_iter().chain(home.let_in.take()).collect();
+    home.let_in.replace(all);
     assert_eq!(home.run(false).await, None, "nobody answered the last one");
     let said = home.said.take();
     let expected = [Line::InviteAgain, Line::NotInvited, Line::InviteAgain];
@@ -270,6 +266,16 @@ async fn a_running_server_is_used_and_left_alone() {
     assert_eq!(home.run(false).await, Some(true));
     assert_eq!(home.said.take(), [Line::HasAgent]);
     assert!(home.did.take().is_empty());
+    for (is_there, then) in [(true, Line::HasAgent), (false, Line::InviteLater)] {
+        let home = served(Pretend {
+            is_there,
+            has_agent: true,
+            ..Pretend::default()
+        });
+        assert_eq!(home.run(true).await, Some(true));
+        assert_eq!(home.said.take(), [Line::LoginUnchanged, then]);
+        assert!(home.did.take().is_empty());
+    }
     let home = served(Pretend::there().ending_after(0));
     assert_eq!(home.run(false).await, Some(true));
     assert_eq!(home.said.take(), [Line::InviteStopped]);

@@ -52,8 +52,8 @@ waits up to 5 minutes.
 It speaks English or Korean, like the computer. To choose, set `LC_ALL`, for example `LC_ALL=en_US.UTF-8 ohand setup`.
 Reasons that come from other parts of `ohand` are in English in both.
 
-If a server for this iPhone runs already, setup uses that one and does not ask about the login. If an agent was let in
-before, it invites no other one. Use `ohand invite` for that.
+If a server for this iPhone runs already, setup uses that one and does not ask about the login. `--at-login` changes
+nothing then, and setup says so. If an agent was let in before, it invites no other one. Use `ohand invite` for that.
 
 Without a terminal it starts no server and invites nobody. `ohand setup --at-login` starts the server now and at every
 login without asking, also without a terminal. `ohand setup --not-at-login` ends that.

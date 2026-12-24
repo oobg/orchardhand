@@ -53,6 +53,9 @@ pub async fn finish(home: &impl Home, at_login: bool) -> Result<bool> {
         Running::ForAnother => return Err(begin::another_iphone()),
         // Whoever started it decides when it ends.
         Running::Yes => {
+            if at_login {
+                home.say(&Line::LoginUnchanged.into());
+            }
             if !home.is_there() {
                 home.say(&Line::InviteLater.into());
             } else if home.has_agent()? {

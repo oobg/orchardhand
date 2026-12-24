@@ -402,6 +402,9 @@ lines! {
     NotAtLogin
         "ohand could not be made to start by itself. {detail} To let your agent go on, run `{ohand} serve` and keep that window open."
         "ohand가 저절로 시작되게 하지 못했습니다. 이유는 영어로 이렇습니다. {detail} 에이전트가 계속 쓰게 하려면 `{ohand} serve` 명령을 실행하고 그 창을 열어 두세요.";
+    LoginUnchanged
+        "A server for this iPhone runs already, so nothing was changed about the login. If it does not start by itself yet, stop it and run `{ohand} setup --at-login` again."
+        "이 아이폰의 서버가 이미 실행 중이라서 로그인 설정은 바꾸지 않았습니다. 아직 저절로 시작되지 않는다면, 서버를 멈추고 `{ohand} setup --at-login` 명령을 다시 실행하세요.";
     NoLongerAtLogin
         "ohand no longer starts by itself."
         "이제 ohand가 저절로 시작되지 않습니다.";
