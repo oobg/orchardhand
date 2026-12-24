@@ -305,6 +305,7 @@ pub const MORE: &[More] = &[
         notes: &[
             "The picture has to come from `ohand grid screen`, or from --image on another `ohand grid` command, which draws the same grid again.",
             "Everything that refuses `ohand tap` refuses this too.",
+            "When several use the iPhone, give --capture with the name of your picture. Otherwise the cell counts in the last grid, which another command may have drawn in another size.",
         ],
         examples: &[
             "ohand grid tap H12 --image now.png",
