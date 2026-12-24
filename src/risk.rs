@@ -92,7 +92,7 @@ const RISKY: [&str; 80] = [
 /// Whole words, because other words begin like them, such as "Bookmark".
 const RISKY_WORDS: [&str; 6] = ["bet", "book", "end", "get", "sos", "tip"];
 /// Also with one word between them, such as "Try it free".
-const RISKY_PAIRS: [[&str; 3]; 9] = [
+const RISKY_PAIRS: [[&str; 2]; 10] = [
     ["check", "out"],
     ["continue", "with"],
     ["go", "live"],
