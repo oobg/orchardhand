@@ -15,6 +15,7 @@ mod connections;
 pub mod desk;
 pub mod handover;
 pub mod journal;
+pub mod live;
 mod login;
 pub(crate) mod private;
 pub mod state;
@@ -23,6 +24,7 @@ pub mod tailnet;
 mod tests;
 mod tls;
 mod tools;
+pub mod view;
 
 use std::{
     net::{IpAddr, SocketAddr},
@@ -77,6 +79,8 @@ pub struct Options {
     /// A certificate and its key, for HTTPS.
     pub tls: Option<(PathBuf, PathBuf)>,
     pub store: Store,
+    /// Where the owner's page gets its picture from.
+    pub screen: Option<Arc<dyn view::Screen>>,
     /// Where the commands note that they left the app switcher open. `None` for a
     /// pretend iPhone, which it is not about.
     pub switcher: Option<PathBuf>,
@@ -120,6 +124,17 @@ pub async fn run<C: Connect>(
     println!(
         "Add this address to an agent. Its page shows a number: run `ohand approve <number>`."
     );
+    // Agents do not need it, so they do not have to wait for it.
+    let _view = match view::open(store.clone(), desk.clone(), options.screen).await {
+        Ok(view) => {
+            println!("To see the iPhone and take control in a browser, run `ohand view`.");
+            Some(view)
+        }
+        Err(e) => {
+            eprintln!("warning: `ohand view` does not work: {e}");
+            None
+        }
+    };
     let state = store.read()?;
     if state.is_taken() {
         println!(

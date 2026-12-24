@@ -9,6 +9,10 @@ use crate::control::{Batch, Condition, Gate, Go, Halt, Next, Step};
 /// Each picture is a few megabytes.
 const PICTURES: usize = 3;
 
+pub const NOTHING: &str = "nothing in this batch does anything. Use iphone_screenshot to look";
+pub const NO_CAPTURE: &str =
+    "a batch that taps or scrolls needs the number of your newest screenshot";
+
 /// One step of a batch.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Move {
@@ -225,9 +229,7 @@ impl Hands<'_> {
             return Err(LEFT.into());
         }
         if !steps.iter().any(Move::is_input) {
-            return Err(
-                "nothing in this batch does anything. Use iphone_screenshot to look".into(),
-            );
+            return Err(NOTHING.into());
         }
         let pictures = steps.iter().filter(|s| **s == Move::Picture).count();
         if pictures > PICTURES {
@@ -237,11 +239,7 @@ impl Hands<'_> {
             self.access.permit(run.caller, Need::Look)?;
         }
         if capture.is_none() && steps.iter().any(Move::needs_look) {
-            return Err(
-                "a batch that taps or scrolls needs the number of your newest \
-                        screenshot"
-                    .into(),
-            );
+            return Err(NO_CAPTURE.into());
         }
         // From here on, protecting another app ends the batch.
         let keep_out = self.access.protected()?;
@@ -256,7 +254,10 @@ impl Hands<'_> {
         }
         let expect = match &front {
             Front::Locked => return Err(LOCKED.into()),
-            Front::App(id) => Expect::App(id.clone()),
+            Front::App(id) => {
+                self.live.aim(run.input, id);
+                Expect::App(id.clone())
+            }
             _ => Expect::Home,
         };
         let mut plan = Vec::with_capacity(steps.len());
@@ -292,7 +293,7 @@ impl Hands<'_> {
             steps: plan,
         };
         run.give(&**self.access);
-        if self.switcher.is_open {
+        if self.switcher.is_open() {
             self.switcher.begins();
         }
         let mut report = {

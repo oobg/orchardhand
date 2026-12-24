@@ -19,7 +19,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::{private, state::Store};
+use super::{journal, private, state::Store};
 use crate::phone::{Error, Result};
 
 const FILE: &str = "handover.json";
@@ -46,8 +46,6 @@ struct Answer {
 pub struct Take {
     /// How often that has happened.
     pub count: u64,
-    /// Agents had control until now.
-    pub is_new: bool,
     /// The answer that was there before.
     earlier: Option<Uuid>,
 }
@@ -109,7 +107,7 @@ fn open(store: &Store) -> io::Result<fs::File> {
         .open(store.dir().join("serve.lock"))
 }
 
-fn is_served(store: &Store) -> bool {
+pub fn is_served(store: &Store) -> bool {
     // When in doubt, wait for an answer.
     !open(store).is_ok_and(|file| file.try_lock_shared().is_ok())
 }
@@ -196,15 +194,7 @@ pub fn answer(store: &Store, take: u64, released: bool) {
     };
     let save = || {
         let _lock = store.lock(true).map_err(io::Error::other)?;
-        let new = store.dir().join("handover.new");
-        let mut file = private::options()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(&new)?;
-        file.write_all(&serde_json::to_vec(&answer)?)?;
-        drop(file);
-        fs::rename(new, store.dir().join(FILE))
+        store.replace(FILE, &serde_json::to_vec(&answer)?)
     };
     if let Err(e) = save() {
         eprintln!("warning: cannot tell `ohand take` that everything stopped: {e}");
@@ -217,14 +207,36 @@ fn read(store: &Store) -> Option<Answer> {
     serde_json::from_slice(&data).ok()
 }
 
+/// Whether the iPhone confirmed that nothing is held down after this take, which
+/// is the latest one. `None` until everything has stopped.
+pub fn released(store: &Store, take: u64) -> Option<bool> {
+    read(store)
+        .filter(|answer| answer.take == take)
+        .map(|answer| answer.released)
+}
+
+/// Gives control to the owner.
 pub fn take(store: &Store) -> Result<Take> {
     let earlier = read(store).map(|answer| answer.id);
     let (count, is_new) = store.update(|s| s.take())?;
-    Ok(Take {
-        count,
-        is_new,
-        earlier,
-    })
+    if is_new {
+        owner_did(store, "control.taken", "ok");
+    }
+    Ok(Take { count, earlier })
+}
+
+/// Returns control to the agents. `false` when they had it already.
+pub fn give(store: &Store) -> Result<bool> {
+    let given = store.update(|s| s.give())?;
+    if given {
+        owner_did(store, "control.returned", "ok");
+    }
+    Ok(given)
+}
+
+/// Notes in the activity log what the owner changed.
+pub fn owner_did(store: &Store, what: &str, result: &str) {
+    journal::write(store, journal::Kind::Login, "-", "owner", what, result);
 }
 
 /// Waits until everything from before this take has stopped.

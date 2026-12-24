@@ -553,6 +553,11 @@ impl Session {
         let control = self.control.clone();
         // Until it is clear how this ends, also when it is dropped halfway.
         self.seen = None;
+        let wait = if show {
+            control::Wait::Settled
+        } else {
+            control::Wait::Checked
+        };
         let report = match request {
             Request::Tap {
                 x, y, press, wait, ..
@@ -607,7 +612,7 @@ impl Session {
                     seen: shot,
                 };
                 timer
-                    .time("input", self.watched(control.press_key(press)))
+                    .time("input", self.watched(control.press_key_and(press, wait)))
                     .await
             }
             Request::Type { text, keyboard, .. } => {
@@ -621,7 +626,7 @@ impl Session {
                     submit: false,
                 };
                 timer
-                    .time("input", self.watched(control.type_text(text)))
+                    .time("input", self.watched(control.type_text_and(text, wait)))
                     .await
             }
             _ => return Err(Why::new("invalid", "this is not an input")),
@@ -945,6 +950,16 @@ impl Session {
         timer: &mut Timer,
     ) -> Answer {
         let why = stopped.or_else(|| report.reason.as_ref().map(Why::from));
+        let why = why.map(|why| match report.letters_follow {
+            true => Why::new(
+                &why.code,
+                format!(
+                    "{}. Letters that were already sent may still appear for a moment",
+                    why.message
+                ),
+            ),
+            false => why,
+        });
         let mut answer = Answer::new(report.outcome.into(), why);
         answer.input = report.input;
         answer.state = match (report.outcome, report.change) {

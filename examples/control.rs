@@ -21,6 +21,8 @@ use tokio::{sync::mpsc, time::Instant};
 const HELP: &str = "\
 probe                        list process fields and what is in front
 system NAME...               name the screens iOS always reports as in front
+pace HOLD GAP SPACE SWITCH SWITCH-TO-SPACE
+                             milliseconds for typing from the next `connect` on
 connect                      open the connection that the rest uses
 link | front | apps          show the connection, the app in front, the apps
 capture FILE                 save the screen as a PNG; look at it before the next input,
@@ -72,6 +74,7 @@ async fn commands() {
         }
     });
     let mut system = Vec::new();
+    let mut limits = Limits::default();
     let mut control: Option<Control> = None;
     let mut seen = None;
     while let Some(line) = lines.recv().await {
@@ -87,8 +90,27 @@ async fn commands() {
             (["system", names @ ..], _) => {
                 system = names.iter().map(ToString::to_string).collect();
             }
+            (["pace", times @ ..], _) => {
+                let times = times.iter().map(|t| t.parse().map(Duration::from_millis));
+                let times: Result<Vec<_>, _> = times.collect();
+                let Ok([hold, gap, space, switch, switch_to_space]) = times.as_deref() else {
+                    println!("{HELP}");
+                    continue;
+                };
+                limits = Limits {
+                    key_hold: *hold,
+                    key_gap: *gap,
+                    space_gap: *space,
+                    switch_gap: *switch,
+                    switch_to_space: *switch_to_space,
+                    ..Limits::default()
+                };
+            }
             (["connect"], _) => {
-                control = Some(Control::start(phone(), Limits::default()));
+                if let Some(old) = control.take() {
+                    old.close().await;
+                }
+                control = Some(Control::start(phone(), limits.clone()));
                 if let Some(mut events) = control.as_ref().map(Control::events) {
                     tokio::spawn(async move {
                         while let Some(event) = events.next().await {
