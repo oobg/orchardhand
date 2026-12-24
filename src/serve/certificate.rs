@@ -134,11 +134,14 @@ impl Authority {
 
     /// The one in the settings folder, or a new one the first time.
     fn open(store: &Store) -> Result<(Vec<u8>, Self)> {
-        let _lock = store.lock(true)?;
         let file = store.dir().join(FILE);
-        if !fs::exists(&file).map_err(|e| unreadable(&e))? {
-            save(store)?;
+        {
+            let _lock = store.lock(true)?;
+            if !fs::exists(&file).map_err(|e| unreadable(&e))? {
+                save(store)?;
+            }
         }
+        // Without the lock, because this can take a second on Windows.
         check(&file)?;
         let data = fs::read(&file).map_err(|e| unreadable(&e))?;
         let authority = Self::read(&data)?;

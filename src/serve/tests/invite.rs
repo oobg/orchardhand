@@ -185,8 +185,10 @@ async fn start_own() -> Server {
     let site = sites[0].clone();
     assert_eq!(site.0, format!("https://{address}"));
     let (id, tokens) = connect(&store, Rights::ALL, &site.resource());
-    let app = app(sites, desk_for(&phone, store.clone()), store.clone());
+    let desk = desk_for(&phone, store.clone());
     let stop = CancellationToken::new();
+    let feed = Feed::new(store.dir(), stop.clone()).that_knows_all();
+    let app = app(sites, desk, store.clone(), feed.clone(), store.dir().into());
     let allow = tailnet::allow;
     let listener = TailnetOnly { listener, allow };
     let done = connections::serve(listener, Some(tls), app, stop.clone());
@@ -195,6 +197,7 @@ async fn start_own() -> Server {
         address,
         phone,
         store,
+        feed,
         id,
         tokens,
         stop,
