@@ -113,6 +113,25 @@ swipe up
 - For now, `type` has to be the first step, because the screen cannot be read as text yet.
 - Put anything that is hard to undo, such as sending or paying, in a command of its own.
 
+### Routines that run by the clock
+
+A name keeps the same routine from running twice at a time:
+
+```sh
+ohand run steps.txt --name morning --once-per 12h
+```
+
+- It does not start while a run with this name waits or runs. The result is `not_sent` with `already_running`.
+- `--once-per 12h` also skips it when it was sent in the last 12 hours (`already_done`). The time can be in `s`, `m`, `h`
+  or `d`, and counts from the end of the last run.
+- A run that ended in `unknown` or `partial` counts too (`run_unclear`), because it may have done something. The same is
+  true for one whose process was killed. Look at the iPhone first.
+- `ohand runs` lists the runs that wait or run, and the last 5 for each name.
+- An agent that gives a name to [`iphone_batch`](serve.md#several-steps-at-once) follows the same rule.
+
+Only the names, the times and the results are saved, not the steps. The names count for this computer, whichever iPhone
+it uses. This was only tried with a pretend iPhone.
+
 ## Short names
 
 `ohand alias add notes com.apple.mobilenotes` gives an app a name for `open`, also in `run`. Apple's calculator, clock,

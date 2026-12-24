@@ -28,6 +28,19 @@ pub struct Address {
     pub proxy: Option<LocalProxy>,
 }
 
+/// For people, in whole minutes, hours or days.
+pub fn ago(age: Duration) -> String {
+    let minutes = age.as_secs() / 60;
+    let (count, unit) = match minutes {
+        0 => return "less than a minute ago".into(),
+        1..60 => (minutes, "minute"),
+        60..1440 => (minutes / 60, "hour"),
+        _ => (minutes / 1440, "day"),
+    };
+    let plural = if count == 1 { "" } else { "s" };
+    format!("{count} {unit}{plural} ago")
+}
+
 /// The same folder as `ohand serve` uses, so that both follow the same rules.
 pub fn folder() -> Result<PathBuf> {
     match std::env::var_os("OHAND_STATE_DIR") {

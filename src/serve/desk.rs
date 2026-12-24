@@ -35,7 +35,7 @@ use super::{
 };
 use crate::{
     cli::{
-        saved,
+        runs, saved,
         switcher::{Watch, Watched},
     },
     control::{
@@ -234,6 +234,8 @@ struct Job {
     takes: u64,
     /// Its number among the events, unless it only looks.
     input: Option<u64>,
+    /// A batch with a name keeps others with that name away.
+    run: RefCell<Option<runs::Run>>,
     _place: Place,
 }
 
@@ -241,6 +243,9 @@ impl Job {
     /// Gives the answer back when the agent has left.
     fn finish(self, live: &Live, answer: Answer) -> Result<(), Answer> {
         live.ended(self.input, &answer);
+        if let Some(run) = self.run.take() {
+            run.finish(run_state(&answer));
+        }
         self.reply.send(answer)
     }
 }
@@ -448,9 +453,15 @@ impl Desk {
     }
 
     pub async fn submit(&self, caller: Caller, order: Order) -> Answer {
+        self.submit_run(caller, order, None).await
+    }
+
+    /// The name of `run` stays taken until the request has ended, also when the agent
+    /// has left before.
+    pub async fn submit_run(&self, caller: Caller, order: Order, run: Option<runs::Run>) -> Answer {
         let input = self.live.queued(&caller, &order);
         let lost = order.failed(true, "the server stopped while working on this");
-        match self.enter(caller, order, input) {
+        match self.enter(caller, order, input, run) {
             Ok(answer) => answer.await.unwrap_or(lost),
             Err(refused) => {
                 self.live.ended(input, &refused);
@@ -465,6 +476,7 @@ impl Desk {
         caller: Caller,
         order: Order,
         input: Option<u64>,
+        run: Option<runs::Run>,
     ) -> Result<oneshot::Receiver<Answer>, Answer> {
         let takes = match self.access.takes() {
             Ok((takes, false)) => takes,
@@ -482,6 +494,7 @@ impl Desk {
             reply,
             takes,
             input,
+            run: run.into(),
             _place: place,
         };
         match self.jobs.try_send(job) {
@@ -653,6 +666,18 @@ fn refuse(access: &dyn Access, caller: &Caller, order: &Order, why: &str, taken:
     answer
 }
 
+fn run_state(answer: &Answer) -> runs::State {
+    match answer {
+        Answer::Batch(batch) => match batch.outcome {
+            Outcome::Sent if batch.stopped.is_none() => runs::State::Sent,
+            Outcome::Sent => runs::State::Partial,
+            Outcome::NotSent => runs::State::NotSent,
+            Outcome::Unknown => runs::State::Unknown,
+        },
+        _ => runs::State::Unknown,
+    }
+}
+
 fn mark_taken(answer: &mut Answer, result: &mut String) {
     match answer {
         Answer::Acted(acted) => acted.taken_over = true,
@@ -804,6 +829,9 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
             let answer = refuse(&*access, caller, order, &why, taken);
             let _ = job.finish(&self.live, answer);
             return;
+        }
+        if let Some(run) = job.run.borrow_mut().as_mut() {
+            run.begins();
         }
         self.live.work(Some(Working {
             agent: caller.app.clone(),
@@ -1543,6 +1571,7 @@ mod tests {
             reply,
             takes: 0,
             input: None,
+            run: None.into(),
             _place: Places::default().take("test").unwrap(),
         };
         let close = CancellationToken::new();
@@ -1569,6 +1598,7 @@ mod tests {
             reply,
             takes: 0,
             input: None,
+            run: None.into(),
             _place: Places::default().take("test").unwrap(),
         };
         worker.handle(job, &CancellationToken::new()).await;

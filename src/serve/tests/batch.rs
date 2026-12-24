@@ -1,6 +1,7 @@
 //! Several steps in one request.
 
 use super::*;
+use crate::cli::runs;
 
 const OTHER: &str = "com.example.other";
 
@@ -352,4 +353,37 @@ async fn a_batch_says_when_a_finger_may_still_be_down() {
     let log = std::fs::read_to_string(server.store.dir().join("actions.jsonl")).unwrap();
     assert!(log.contains("may still be pressed"), "{log}");
     assert!(!server.phone.actions().contains(&"home".to_owned()));
+}
+
+#[tokio::test]
+async fn a_batch_with_a_name_does_not_run_twice_at_a_time() {
+    let server = start(Fake::with(Trouble::Slow)).await;
+    let named = |name: &str| json!({ "steps": [act("home")], "name": name });
+    let folder = server.store.dir().to_owned();
+    let (first, second) = tokio::join!(
+        result(server.call("iphone_batch", named("morning"))),
+        async {
+            while runs::list(&folder).unwrap().is_empty() {
+                sleep(Duration::from_millis(5)).await;
+            }
+            result(server.call("iphone_batch", named("Morning"))).await
+        }
+    );
+    assert_eq!(first["structuredContent"]["outcome"], "sent", "{first}");
+    let second = &second["structuredContent"];
+    assert_eq!(second["outcome"], "not_sent", "{second}");
+    let why = second["stopped"]["reason"].as_str().unwrap();
+    assert!(why.contains("already"), "{why}");
+    assert_eq!(server.phone.actions(), ["home"]);
+    let ran = runs::list(&folder).unwrap();
+    assert_eq!((ran.len(), ran[0].state), (1, runs::State::Sent));
+
+    // A command keeps the name from the agents in the same way.
+    let held = runs::Run::start(&folder, "morning", None).unwrap().unwrap();
+    let kept = result(server.call("iphone_batch", named("morning"))).await;
+    assert_eq!(kept["structuredContent"]["outcome"], "not_sent", "{kept}");
+    drop(held);
+    let wrong = result(server.call("iphone_batch", named("../x"))).await;
+    assert_eq!(wrong["structuredContent"]["outcome"], "not_sent", "{wrong}");
+    assert_eq!(server.phone.actions(), ["home"]);
 }

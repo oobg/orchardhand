@@ -296,8 +296,24 @@ pub const MORE: &[More] = &[
             "It needs no picture when it begins with open, home, back or recents and has no tap or swipe.",
             "type has to be the first step in this version.",
             "Keep a step that sends, pays or deletes out of it.",
+            "For a routine that something starts by the clock, give it a --name, so that it never runs twice at a time. --once-per 12h also skips it when it was sent in the last 12 hours. A run that ended in unknown or partial is not repeated in that time either.",
         ],
-        examples: &["ohand run steps.txt --image now.png", "ohand run -"],
+        examples: &[
+            "ohand run steps.txt --image now.png",
+            "ohand run -",
+            "ohand run steps.txt --name morning --once-per 12h",
+        ],
+    },
+    More {
+        command: "runs",
+        group: "Several steps",
+        fields: &["name", "state", "began", "ended"],
+        notes: &[
+            "Only runs with a --name, and those of agents that gave a name to iphone_batch. The last 5 for each name.",
+            "--json prints a list. Times are in seconds since 1970. The state is queued, running, sent, not_sent, partial or unknown. A run whose process was killed is unknown.",
+        ],
+        examples: &["ohand runs", "ohand runs --json"],
+        ..NONE
     },
     More {
         command: "shell",

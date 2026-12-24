@@ -423,12 +423,14 @@ pub async fn run() -> Result<()> {
 
 // --- The commands ---
 
-/// Passes a request on, and starts the background process if there is none.
+/// Passes a request on, and starts the background process if there is none. `began`
+/// hears when the request has its turn.
 pub async fn ask(
     dir: &Path,
     address: &Address,
     request: &Request,
     say: &(dyn Fn(&str) + Sync),
+    began: &(dyn Fn() + Sync),
 ) -> Result<Answer> {
     let message = ToKeeper::Work {
         version: wire::VERSION.into(),
@@ -438,7 +440,7 @@ pub async fn ask(
     // A process may be about to end, or be from an older version.
     for _ in 0..3 {
         let mut keeper = reach(dir, address).await?;
-        match converse(&mut keeper, &message, request, say).await? {
+        match converse(&mut keeper, &message, request, say, began).await? {
             Some(answer) => return Ok(answer),
             None => {
                 stop(dir).await?;
@@ -495,6 +497,7 @@ async fn converse(
     message: &ToKeeper,
     request: &Request,
     say: &(dyn Fn(&str) + Sync),
+    began: &(dyn Fn() + Sync),
 ) -> Result<Option<Answer>> {
     if wire::send(keeper, message, &[]).await.is_err() {
         return Ok(None);
@@ -502,7 +505,10 @@ async fn converse(
     let mut started = false;
     loop {
         match wire::receive(keeper).await {
-            Ok((FromKeeper::Started, _)) => started = true,
+            Ok((FromKeeper::Started, _)) => {
+                started = true;
+                began();
+            }
             Ok((FromKeeper::Say(message), _)) => say(&message),
             Ok((FromKeeper::Done(mut answer), png)) => {
                 answer.png = (!png.is_empty()).then_some(png);

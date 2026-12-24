@@ -1,6 +1,6 @@
 //! What an agent sees: the tools, their descriptions and their results.
 
-use std::time::Duration;
+use std::{path::PathBuf, time::Duration};
 
 use axum::http::request::Parts;
 use base64::{Engine, prelude::BASE64_STANDARD};
@@ -20,6 +20,7 @@ use super::{
     state::Rights,
 };
 use crate::{
+    cli::runs::Run,
     control::{self, keys::Layout},
     phone::Point,
 };
@@ -216,6 +217,10 @@ struct Batch {
     /// The number of your newest screenshot. Needed when a step taps or scrolls.
     #[serde(default)]
     capture: Option<u64>,
+    /// A name for this routine, such as "morning": up to 40 letters, digits, - and _.
+    /// Nothing is sent while a batch or a command with the same name waits or runs.
+    #[serde(default)]
+    name: Option<String>,
     /// Answer with a picture of the screen at the end.
     #[serde(default = "yes")]
     show: bool,
@@ -298,6 +303,8 @@ pub fn called(message: &[u8]) -> Option<(String, Rights)> {
 #[derive(Clone)]
 pub struct Tools {
     pub desk: Desk,
+    /// Where the names of runs are kept.
+    pub runs: PathBuf,
 }
 
 #[tool_router]
@@ -439,12 +446,19 @@ impl Tools {
                 Err(why) => return batch_report(Batched::failed(0, false, why), i),
             }
         }
+        let run = match batch.name {
+            Some(name) => match self.start_run(name).await {
+                Ok(run) => Some(run),
+                Err(why) => return batch_report(Batched::failed(steps.len(), false, why), 0),
+            },
+            None => None,
+        };
         let order = Order::Batch {
             steps,
             capture: batch.capture,
             show: batch.show,
         };
-        self.submit(&parts, left, order).await
+        self.submit_run(&parts, left, order, run).await
     }
 }
 
@@ -480,13 +494,35 @@ impl From<control::Outcome> for Outcome {
 impl Tools {
     /// `left` is how rmcp says that the agent hung up.
     async fn submit(&self, parts: &Parts, left: CancellationToken, order: Order) -> CallToolResult {
+        self.submit_run(parts, left, order, None).await
+    }
+
+    /// The same rule as for `ohand run --name`.
+    async fn start_run(&self, name: String) -> Result<Run, String> {
+        let folder = self.runs.clone();
+        let starting = tokio::task::spawn_blocking(move || Run::start(&folder, &name, None));
+        match starting.await {
+            Ok(Ok(Ok(run))) => Ok(run),
+            Ok(Ok(Err(why))) => Err(why.message),
+            Ok(Err(e)) => Err(e.to_string()),
+            Err(_) => Err("the name could not be checked".into()),
+        }
+    }
+
+    async fn submit_run(
+        &self,
+        parts: &Parts,
+        left: CancellationToken,
+        order: Order,
+        run: Option<Run>,
+    ) -> CallToolResult {
         let Some(caller) = parts.extensions.get::<Caller>() else {
             return refused("nobody checked who sent this".into());
         };
         let answer = tokio::select! {
             biased;
             () = left.cancelled() => return refused("the agent left".into()),
-            answer = self.desk.submit(caller.clone(), order) => answer,
+            answer = self.desk.submit_run(caller.clone(), order, run) => answer,
         };
         match answer {
             Answer::Status(line) => CallToolResult::success(vec![ContentBlock::text(line)]),

@@ -124,6 +124,9 @@ Reading the screen as text and turning the screen off are not available here yet
 | `pause` | waits up to 10 seconds, for example until an app has drawn itself |
 | `picture` | takes a picture to look at afterwards, at most 3 |
 
+A batch can also have a `name`, such as `"morning"`. Then nothing is sent while a batch or an
+[`ohand run`](cli.md#routines-that-run-by-the-clock) with the same name waits or runs.
+
 The answer has a picture of the end, unless `show` is false. Only that one counts as a look for the next input.
 
 - **It ends at the first step that fails**, and also at the lock screen or an app that is not expected. `done` counts the

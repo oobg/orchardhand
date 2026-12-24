@@ -89,6 +89,15 @@ codes! {
     Busy "busy"
         "Other commands are waiting for the iPhone."
         "Wait a moment, then repeat the command.";
+    AlreadyRunning "already_running"
+        "A run with this name is waiting for its turn or running."
+        "Wait until it has ended. `ohand runs` shows it.";
+    AlreadyDone "already_done"
+        "A run with this name was sent within the time of --once-per."
+        "Nothing to do. Leave out --once-per to run it all the same.";
+    RunUnclear "run_unclear"
+        "The last run with this name, within the time of --once-per, may have done all or a part of its steps."
+        "Run `ohand screen --image now.png` and see what it did. If it is still needed, run it without --once-per.";
     StillDown "still_down"
         "The iPhone has not confirmed that the last finger or key was lifted."
         "Wait a few seconds, then repeat the command.";
