@@ -82,7 +82,7 @@ do not depend on that.
 
 ### Tap by name
 
-`{ "name": "7", "type": "button" }` instead of a point and a capture taps the one thing with exactly this name, by the
+`{ "name": "7", "type": "key" }` instead of a point and a capture taps the one thing with exactly this name, by the
 [rules of `ohand tap --name`](cli.md#tap-by-name). `type` is optional. If several have the name, nothing is tapped, the
 answer lists them, and `number` chooses one.
 

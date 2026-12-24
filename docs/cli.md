@@ -119,7 +119,7 @@ It needs Developer Mode, and was tried with a pretend iPhone only.
 
 ```sh
 ohand tap --name Save
-ohand tap --name 7 --type button
+ohand tap --name 7 --type key
 ohand tap --name Reply --number 2
 ```
 

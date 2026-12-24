@@ -228,7 +228,7 @@ pub const MORE: &[More] = &[
             "ohand tap 0.5 0.25 --hold 1",
             "ohand tap 0.5 0.25 --double",
             "ohand tap --name Save",
-            "ohand tap --name 7 --type button",
+            "ohand tap --name 7 --type key",
             "ohand tap --name Reply --number 2",
         ],
     },
