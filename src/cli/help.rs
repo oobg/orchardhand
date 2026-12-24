@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use super::{
     alias::{Alias, Aliases},
     answer::Ending,
-    labs, preset,
+    labs, own, preset,
     reason::Code,
     rules::Rules,
     saved::Address,
@@ -66,7 +66,7 @@ pub const MORE: &[More] = &[
         time: "a few seconds when nothing is missing, or as long as the owner needs",
         notes: &[
             "For the owner. Looks for Tailscale, the iPhone, the pairing and Developer Mode, and looks at the screen once. It says one thing to do at a time.",
-            "In a terminal it waits for Return and goes on. Otherwise it ends with exit code 1 when the owner has to do something, and goes on when it is run again. Only for the code it waits up to 5 minutes in both cases.",
+            "In a terminal it notices what you did and goes on. Otherwise it ends with exit code 1 when the owner has to do something, and goes on when it is run again. Only for the pairing it waits up to 5 minutes then.",
             "Never writes over a pairing file. It changes no settings and starts nothing with the computer.",
         ],
         examples: &["ohand setup"],
@@ -541,10 +541,16 @@ pub const MORE: &[More] = &[
             "capture",
             "unchecked",
             "input",
+            "done",
+            "screen",
             "reason",
             "next",
         ],
-        notes: &["The preset has to be measured on this iPhone first. See `ohand help preset`."],
+        notes: &[
+            "`calc` has to be measured on this iPhone first. See `ohand help preset`.",
+            "A preset of the owner reads the screen before each step. When it does not fit, nothing more is pressed, and the answer says at which step and what is there.",
+            "needs_person means that a step may not be undone. Only a person at a terminal can agree to it. It can come in the middle, when only the screen says so.",
+        ],
         examples: &["ohand do calc \"12+3\" --image now.png"],
         ..NONE
     },
@@ -620,6 +626,23 @@ pub const MORE: &[More] = &[
     More {
         command: "preset show",
         examples: &["ohand preset show calc"],
+        ..NONE
+    },
+    More {
+        command: "preset save",
+        notes: &[
+            "Only the owner makes presets. It asks a question, so it needs a person at a terminal.",
+            "A step names a button by its type and name from `ohand screen`, never by a place. See `ohand help preset`.",
+        ],
+        examples: &["ohand preset save note steps.txt --app com.apple.mobilenotes"],
+        ..NONE
+    },
+    More {
+        command: "preset remove",
+        notes: &[
+            "Only the owner runs this. It asks a question, so it needs a person at a terminal.",
+        ],
+        examples: &["ohand preset remove note"],
         ..NONE
     },
     More {
@@ -995,7 +1018,9 @@ It can only stand for a command of ohand, not for a shell command or another ali
 const PRESET: &str = "\
 Presets, step by step
 
-A preset is a few presses on the first screen of one app, with blanks to fill. There is one: `calc`.
+A preset is a few presses in one app, with blanks to fill. `calc` is built in, and the owner can make more.
+
+The built-in one presses places, so it is measured first:
 
 1. See what there is and what it does:
      ohand preset list
@@ -1009,13 +1034,36 @@ A preset is a few presses on the first screen of one app, with blanks to fill. T
 5. Use it:
      ohand do calc \"12+3\" --image now.png
 
-You cannot make your own yet, because ohand cannot check a button by its name.
+The owner makes others from a file with one step per line. This one could be steps.txt:
+     see --type heading --name Folders
+     tap --type button --name 'New Note'
+     tap --type text_field --name Note
+     type {text} --name Note --keyboard english
+     tap --type button --name Share
+     see --type heading --name 'Share Note'
+Save it, which asks a question and needs a person at a terminal. Then anybody can use it:
+     ohand preset save note steps.txt --app com.apple.mobilenotes
+     ohand preset show note
+     ohand do note \"Buy milk\" --image now.png
 
+- `tap` needs the type and the name exactly as in `ohand screen`. Exactly one thing on the screen may have both.
+- `see` says what else has to be there before the next tap or text, or at the end. Use it to tell two pages apart.
+- `type` takes only a blank like {text}. The text is given to `ohand do` and is not saved. The field has to have the
+  keyboard, so tap it first.
+- Before each step ohand reads the screen and waits up to 8 seconds until it fits. Otherwise it presses nothing more and
+  says at which step, and what is there: screen_differs.
+- Names like Send, Pay, Delete or OK ask a person at a terminal each time, and so do names in another script. Next, Done,
+  Change and Follow ask when the screen has a word like delete. Without a person, the reason is needs_person.
+- ohand knows such words only in English and Korean, and not all. Saving lists the buttons that do not ask, and the owner
+  can make more of them ask, there or with --ask in the file.
+- An agent may use the presets that are there. It must not make or change any, nor answer the question.
+
+About the built-in one:
 - Before each use, ohand compares how every place looks now with how it looked when it was measured. If one differs, it
   presses nothing and says screen_differs.
 - The text size, the iOS version and the app version cannot be checked. Every result says so.
 - The places are saved in the folder measured in the folder of ohand, which `ohand help agent` names at the end.
-- An agent may measure presets. Use --accept only after you have looked at marked.png yourself.
+- An agent may measure it. Use --accept only after you have looked at marked.png yourself.
 ";
 
 const LABS: &str = "\
@@ -1600,6 +1648,10 @@ fn here(dir: &Path) -> Value {
             });
             json!({"name": name, "about": about, "measured": measured})
         })
+        .chain(own::list(dir).into_iter().map(|(name, about)| {
+            // Nothing to measure.
+            json!({"name": name, "about": about, "measured": null})
+        }))
         .collect();
     let labs: Vec<Value> = labs::ALL
         .iter()
@@ -1664,12 +1716,12 @@ fn here_text(dir: &Path) -> String {
     let rows: Vec<_> = list("presets")
         .iter()
         .map(|p| {
-            let state = if p["measured"] == true {
-                "ready"
-            } else {
-                "not measured on this iPhone yet"
+            let state = match p["measured"].as_bool() {
+                Some(true) => " (ready)",
+                Some(false) => " (not measured on this iPhone yet)",
+                None => "",
             };
-            (word(&p["name"]), format!("{} ({state})", word(&p["about"])))
+            (word(&p["name"]), format!("{}{state}", word(&p["about"])))
         })
         .collect();
     text += &table(&rows, 4);
