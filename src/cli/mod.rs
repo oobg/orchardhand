@@ -6,6 +6,7 @@
 mod alias;
 pub mod answer;
 pub mod calls;
+pub mod cause;
 pub mod devices;
 pub mod help;
 pub mod keeper;
@@ -17,7 +18,9 @@ pub mod rules;
 pub mod saved;
 mod script;
 pub mod session;
+pub mod status;
 pub(crate) mod switcher;
+pub mod way;
 pub mod wire;
 
 use std::{
@@ -1001,7 +1004,7 @@ fn read_text() -> Result<String> {
     Ok(end.strip_suffix('\r').unwrap_or(end).to_owned())
 }
 
-fn json(value: &impl serde::Serialize) -> Result<String> {
+pub fn json(value: &impl serde::Serialize) -> Result<String> {
     serde_json::to_string(value).map_err(|e| Error::Invalid(e.to_string()))
 }
 

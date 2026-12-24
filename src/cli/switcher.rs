@@ -16,7 +16,7 @@ use tokio::{
 
 use crate::control::{
     App, Asking, Batch, Button, Changes, Connect, Control, Device, Expect, Fault, Front, Input,
-    Launch, Reading, Reason, Say, Scene, Shot, Step, Touch,
+    Launch, Powering, Reading, Reason, Say, Scene, Shot, Step, Touch,
 };
 
 /// How long the app switcher may stay on the screen after something else counts as
@@ -267,6 +267,10 @@ impl<D: Device> Device for Watched<D> {
 
     fn ask_front(&mut self) -> Asking {
         self.inner.ask_front()
+    }
+
+    fn ask_power(&mut self) -> Powering {
+        self.inner.ask_power()
     }
 
     fn read(&mut self) -> Reading {

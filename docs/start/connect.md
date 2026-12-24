@@ -60,6 +60,8 @@ ohand status
 
 ## When it does not work
 
+`ohand status` names the cause and one next step. [All causes](../reference/status.md#causes)
+
 | What you see | What to do |
 | --- | --- |
 | `usbmuxd is not running` | Install the Apple Devices app on Windows, or `usbmuxd` on Linux |

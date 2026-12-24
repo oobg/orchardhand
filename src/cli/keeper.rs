@@ -28,6 +28,7 @@ use uuid::Uuid;
 
 use super::{
     answer::{Answer, Ending, Request, Why},
+    cause::{Cause, LastFailure},
     devices::Found,
     reason::Code,
     rules::Rules,
@@ -116,6 +117,7 @@ pub async fn keep<C: Connect>(
         keeper.has_stopped(takes, true);
     }
     let mut follow_owner = std::pin::pin!(keeper.follow_owner());
+    let mut follow_link = std::pin::pin!(keeper.follow_link());
     let mut clients = JoinSet::new();
     let mut last_used = Instant::now();
     let mut told_to_end = std::pin::pin!(told_to_end());
@@ -151,6 +153,7 @@ pub async fn keep<C: Connect>(
             () = keeper.stop.notified() => break,
             () = &mut told_to_end => break,
             () = &mut follow_owner => {}
+            () = &mut follow_link => {}
         }
     }
     // Dropping a request stops its input and lets go of what is held down.
@@ -253,6 +256,25 @@ impl Keeper {
             if !taken && std::mem::take(&mut handed_over) {
                 self.control.hand_back();
             }
+        }
+    }
+
+    /// Remembers why the iPhone could not be reached, for `ohand status`. Never ends.
+    async fn follow_link(&self) {
+        let mut noted = 0;
+        loop {
+            noted = match self.control.link() {
+                Link::Down {
+                    error, failures, ..
+                } => {
+                    if failures > 0 && failures != noted {
+                        LastFailure::note(self.rules.folder(), Cause::of(&error));
+                    }
+                    failures
+                }
+                _ => 0,
+            };
+            sleep(WATCH).await;
         }
     }
 

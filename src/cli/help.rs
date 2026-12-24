@@ -74,7 +74,7 @@ pub const MORE: &[More] = &[
         ],
         notes: &[
             "Changes nothing on the iPhone. --json prints a list with one object per iPhone.",
-            "It does not say whether the iPhone is locked. `ohand screen` does.",
+            "`ohand status` says more about the saved iPhone, and why it cannot be reached.",
         ],
         examples: &["ohand devices", "ohand devices --json"],
         ..NONE
@@ -103,8 +103,24 @@ pub const MORE: &[More] = &[
         time: "a few seconds",
         notes: &[
             "Asks the connection that is open already, or else connects for a moment: to the saved iPhone, or over the cable when none is saved. --verbose shows where connecting stops.",
+            "Says how the iPhone is reached, whether it is locked, the battery, and why it cannot be reached with one next step. What nobody could tell is `unknown`, or null in JSON. It never shows an address.",
+            "`connected` in JSON says whether there is a connection. `reason` can still be there, for example when the iPhone is locked.",
         ],
-        examples: &["ohand status"],
+        fields: &[
+            "connected",
+            "way",
+            "online",
+            "locked",
+            "battery",
+            "charging",
+            "developer_mode",
+            "developer_image",
+            "paired",
+            "reason",
+            "next",
+            "last_failure",
+        ],
+        examples: &["ohand status", "ohand status --json"],
         ..NONE
     },
     More {

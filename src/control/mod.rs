@@ -133,6 +133,11 @@ pub trait Device: Send + 'static {
     /// Ask what is in front. Like a reading, the returned future does not hold on
     /// to the device, so that touches can go out meanwhile.
     fn ask_front(&mut self) -> Asking;
+    /// Start asking for the battery. It never fails, because nothing depends on it,
+    /// and what the phone does not say stays unknown.
+    fn ask_power(&mut self) -> Powering {
+        Box::pin(async { Power::default() })
+    }
     /// Start reading the screen as text. The returned future does not hold on to
     /// the device, so other calls work while the phone is still answering.
     fn read(&mut self) -> Reading;
@@ -164,6 +169,15 @@ pub trait Device: Send + 'static {
     fn set_clipboard(&mut self, text: &str) -> impl Future<Output = Result<(), Fault>> + Send;
 }
 
+/// `None` when the phone did not say it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Power {
+    /// How full the battery is.
+    pub percent: Option<u8>,
+    pub charging: Option<bool>,
+}
+
+pub type Powering = Pin<Box<dyn Future<Output = Power> + Send>>;
 pub type Asking = Pin<Box<dyn Future<Output = Result<Front, Fault>> + Send>>;
 /// What the screen is doing, without saying what is on it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -997,6 +1011,7 @@ pub enum Link {
 
 enum Ask {
     Front(oneshot::Sender<Result<Front, Reason>>),
+    FrontAndPower(oneshot::Sender<Result<(Front, Powering), Reason>>),
     Apps(oneshot::Sender<Result<Vec<App>, Reason>>),
     Resolve(String, oneshot::Sender<Result<String, Reason>>),
     Look(
@@ -1020,7 +1035,7 @@ impl Ask {
         match self {
             Self::Open(..) | Self::Tap(..) | Self::Scroll(..) | Self::Swipe(..) => true,
             Self::Go(..) | Self::Key(..) | Self::Type(..) | Self::Batch(..) => true,
-            Self::Front(_) | Self::Apps(_) | Self::Resolve(..) => false,
+            Self::Front(_) | Self::FrontAndPower(_) | Self::Apps(_) | Self::Resolve(..) => false,
             Self::Look(..) | Self::Capture(_) => false,
         }
     }
@@ -1238,6 +1253,14 @@ impl Control {
 
     pub async fn front(&self) -> Result<Front, Reason> {
         self.ask(Ask::Front).await.unwrap_or_else(|(_, e)| Err(e))
+    }
+
+    /// What is in front, and the battery, which was asked for at the same time. The
+    /// caller decides how long to wait for it.
+    pub async fn front_and_power(&self) -> Result<(Front, Powering), Reason> {
+        self.ask(Ask::FrontAndPower)
+            .await
+            .unwrap_or_else(|(_, e)| Err(e))
     }
 
     /// Installed apps. iOS leaves some of its own out.

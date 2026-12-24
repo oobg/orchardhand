@@ -19,6 +19,7 @@ use super::{
     reason::Code,
     rules::{Policy, Rules},
     saved,
+    status::Health,
     switcher::{Watch, Watched},
 };
 use crate::{
@@ -152,12 +153,13 @@ impl Session {
                 found.connected = true;
                 // There is no connection before the image is mounted.
                 found.developer_image = Some(true);
-                found.developer_mode = match self.control.front().await {
-                    // Only with Developer Mode does iOS list what is running.
-                    Ok(Front::App(_) | Front::Home) => Some(true),
-                    Ok(Front::Hidden) => Some(false),
-                    _ => None,
-                };
+                if let Ok((front, power)) = self.control.front_and_power().await {
+                    let health = Health::from(Some(front), power).await;
+                    found.developer_mode = health.developer_mode;
+                    found.locked = health.locked;
+                    found.battery = health.power.percent;
+                    found.charging = health.power.charging;
+                }
             }
             Link::Connecting => found.error = Some("connecting".into()),
             Link::Preparing(what) => {
