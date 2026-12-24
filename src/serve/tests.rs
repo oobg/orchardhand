@@ -488,7 +488,7 @@ async fn rejects_huge_requests() {
 
 /// No accounts, only who has control.
 #[derive(Clone, Default)]
-struct Switch {
+pub(super) struct Switch {
     taken: Arc<AtomicBool>,
     takes: Arc<AtomicU64>,
     /// What the desk said after each take.
@@ -496,12 +496,12 @@ struct Switch {
 }
 
 impl Switch {
-    fn take(&self) {
+    pub(super) fn take(&self) {
         self.taken.store(true, Ordering::SeqCst);
         self.takes.fetch_add(1, Ordering::SeqCst);
     }
 
-    fn give(&self) {
+    pub(super) fn give(&self) {
         self.taken.store(false, Ordering::SeqCst);
     }
 
@@ -549,17 +549,17 @@ impl Access for Switch {
 
 /// Waits until the iPhone received something. With [`Trouble::Slow`] it is then
 /// busy for [`SLOW`].
-async fn in_use(phone: &Fake) {
+pub(super) async fn in_use(phone: &Fake) {
     while phone.actions().is_empty() {
         sleep(Duration::from_millis(5)).await;
     }
 }
 
-fn open(app: &str) -> Order {
+pub(super) fn open(app: &str) -> Order {
     Order::Open { app: app.into() }
 }
 
-fn caller() -> Caller {
+pub(super) fn caller() -> Caller {
     Caller {
         connection: "test".into(),
         app: "Test".into(),
@@ -798,8 +798,10 @@ async fn taking_control_lets_go_of_what_is_held_down() {
             async {
                 in_use(&phone).await;
                 access.take();
+                assert!(phone.is_ready());
                 assert!(access.answer(1).await);
                 assert!(!phone.is_held(), "typing: {typing}");
+                assert!(!phone.is_ready(), "the owner needs the keyboard");
             }
         );
         assert_eq!(outcome(&running), Outcome::Unknown);

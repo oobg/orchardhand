@@ -56,6 +56,9 @@ const OPENING: Duration = Duration::from_secs(1);
 /// How long letting go of the iPhone may take. One finger or key can take 6
 /// seconds, and there are at most two.
 const LET_GO: Duration = Duration::from_secs(15);
+/// How much longer handing the iPhone over may take, to close the screen stream
+/// and the keyboard.
+const REST: Duration = Duration::from_secs(4);
 
 /// `capture` is the number of the picture that the agent decided on.
 #[derive(Debug, Clone, PartialEq)]
@@ -289,6 +292,7 @@ impl Desk {
                         waiting: VecDeque::new(),
                         access,
                         stopped_for: None,
+                        handed_over: false,
                         looked: HashMap::new(),
                         limits,
                         control: None,
@@ -310,6 +314,8 @@ impl Desk {
                             () = sleep(WATCH) => continue,
                         };
                         let Some(job) = job else { break };
+                        // Control may be back since, which is told before this runs.
+                        worker.notice_take().await;
                         worker.handle(job, &close).await;
                     }
                     worker.queue.close();
@@ -343,7 +349,8 @@ impl Desk {
     pub async fn close(&self) -> bool {
         self.closing.cancel();
         // What was running and then the connection itself.
-        let _ = timeout(2 * LET_GO + Duration::from_secs(1), self.stopped()).await;
+        let longest = 2 * LET_GO + REST + Duration::from_secs(1);
+        let _ = timeout(longest, self.stopped()).await;
         self.released.load(Ordering::SeqCst)
     }
 
@@ -400,6 +407,8 @@ struct Worker<F> {
     access: Arc<dyn Access>,
     /// The take that everything before was stopped for.
     stopped_for: Option<u64>,
+    /// The control module was told that the owner has the iPhone.
+    handed_over: bool,
     /// After which take each connection last saw the screen.
     looked: HashMap<String, u64>,
     limits: Limits,
@@ -506,6 +515,20 @@ async fn stop(control: &Control) -> bool {
     timeout(LET_GO, control.stop()).await == Ok(true)
 }
 
+/// Like [`stop`], for the owner. Only once new requests are refused, because the
+/// control module would run them.
+async fn hand_over(control: &Control) -> bool {
+    match timeout(LET_GO + REST, control.hand_over("taken_over")).await {
+        Ok(handed) => {
+            if !handed.at_rest {
+                eprintln!("warning: the iPhone may not show its own keyboard for a moment");
+            }
+            handed.lifted
+        }
+        Err(_) => false,
+    }
+}
+
 impl<C: Connect, F: FnOnce() -> C> Worker<F> {
     async fn next(&mut self) -> Option<Job> {
         match self.waiting.pop_front() {
@@ -516,16 +539,30 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
 
     /// Stops whatever is left when the owner has taken control, and says so.
     async fn notice_take(&mut self) {
-        let Ok((takes, _)) = self.access.takes() else {
+        let Ok((takes, taken)) = self.access.takes() else {
             return;
         };
-        if self.stopped_for == Some(takes) {
-            return;
+        if self.stopped_for != Some(takes) {
+            self.stop_for(takes, taken).await;
         }
+        if !taken
+            && std::mem::take(&mut self.handed_over)
+            && let Some(control) = &self.control
+        {
+            control.hand_back();
+        }
+    }
+
+    async fn stop_for(&mut self, takes: u64, taken: bool) {
         drop_waiting(&*self.access, &mut self.queue, &mut self.waiting);
         self.captures.clear();
         // Without a connection nothing can be held down.
         let released = match &self.control {
+            // Before the first request there is nothing to hand over.
+            Some(control) if !self.handed_over && (taken || self.stopped_for.is_some()) => {
+                self.handed_over = true;
+                hand_over(control).await
+            }
             Some(control) => stop(control).await,
             None => true,
         };
@@ -610,11 +647,19 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
                 drop_waiting(&*access, &mut self.queue, &mut self.waiting);
                 if given.get() {
                     stopping.set(true);
+                    let let_go = async {
+                        if is_taken_over(&*access, takes) {
+                            self.handed_over = true;
+                            hand_over(&control).await
+                        } else {
+                            stop(&control).await
+                        }
+                    };
                     let released = if ended.get().is_some() {
-                        stop(&control).await
+                        let_go.await
                     } else {
                         // Its own report says best whether anything went out.
-                        tokio::join!(stop(&control), timeout(LET_GO, &mut work)).0
+                        tokio::join!(let_go, timeout(LET_GO, &mut work)).0
                     };
                     if !released {
                         held.set(true);
@@ -1053,5 +1098,94 @@ fn explain(reason: &Reason) -> String {
                               screenshot first"
             .into(),
         reason => reason.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{super::tests::*, *};
+    use crate::{
+        control::event::{Event, Events, Kind},
+        fake::{Fake, Trouble},
+    };
+
+    fn worker(phone: Fake, access: &Switch) -> (Worker<impl FnOnce() -> Fake>, mpsc::Sender<Job>) {
+        let (jobs, queue) = mpsc::channel(QUEUE);
+        let worker = Worker {
+            phone: Some(|| phone),
+            queue,
+            waiting: VecDeque::new(),
+            access: Arc::new(access.clone()),
+            stopped_for: None,
+            handed_over: false,
+            looked: HashMap::new(),
+            limits: Limits::default(),
+            control: None,
+            captures: HashMap::new(),
+            must_look: HashSet::new(),
+            numbers: 0,
+            latest: None,
+            dead: false,
+        };
+        (worker, jobs)
+    }
+
+    async fn told(events: &mut Events) -> Vec<Kind> {
+        let mut kinds = Vec::new();
+        while let Ok(Some(Event { kind, .. })) = timeout(WATCH / 10, events.next()).await {
+            kinds.push(kind);
+        }
+        kinds
+    }
+
+    #[tokio::test]
+    async fn tells_once_that_the_owner_has_the_iphone_and_that_it_is_back() {
+        let access = Switch::default();
+        let (mut worker, _jobs) = worker(Fake::default(), &access);
+        let mut events = worker.control().events();
+        worker.notice_take().await;
+        assert_eq!(told(&mut events).await, [], "nobody took it");
+
+        access.take();
+        worker.notice_take().await;
+        worker.notice_take().await;
+        // `ohand take` again changes nothing.
+        access.take();
+        worker.notice_take().await;
+        assert_eq!(told(&mut events).await, [Kind::Taken]);
+        access.give();
+        worker.notice_take().await;
+        worker.notice_take().await;
+        assert_eq!(told(&mut events).await, [Kind::Returned]);
+
+        // Both before anyone looked.
+        access.take();
+        access.give();
+        worker.notice_take().await;
+        let both = [Kind::Taken, Kind::Returned];
+        assert_eq!(told(&mut events).await, both);
+    }
+
+    #[tokio::test]
+    async fn tells_it_once_when_an_input_was_running() {
+        let (access, phone) = (Switch::default(), Fake::with(Trouble::Slow));
+        let (mut worker, _jobs) = worker(phone.clone(), &access);
+        let mut events = worker.control().events();
+        worker.notice_take().await;
+        let (reply, _answer) = oneshot::channel();
+        let job = Job {
+            caller: caller(),
+            order: open("com.example.app"),
+            reply,
+            takes: 0,
+            _place: Places::default().take("test").unwrap(),
+        };
+        let close = CancellationToken::new();
+        tokio::join!(worker.handle(job, &close), async {
+            in_use(&phone).await;
+            access.take();
+        });
+        worker.notice_take().await;
+        assert_eq!(told(&mut events).await, [Kind::Taken]);
     }
 }
