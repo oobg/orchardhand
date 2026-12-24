@@ -1,0 +1,210 @@
+//! While the server runs, it has the only connection to the iPhone. So it answers
+//! the commands of this computer in the place of their background process, through
+//! the same socket. Only the user who runs the server can reach that.
+
+use std::{
+    path::Path,
+    sync::{Arc, atomic::AtomicBool},
+    time::Duration,
+};
+
+use serde_json::Value;
+use tokio::{
+    task::JoinSet,
+    time::{sleep, timeout},
+};
+use tokio_util::sync::CancellationToken;
+
+use super::desk::{Coming, Desk, News};
+use crate::cli::{
+    answer::{Answer, Request},
+    devices::Found,
+    keeper::{HEARING, pass_on},
+    rules::Rules,
+    saved::Address,
+    session::describe,
+    wire::{self, FromKeeper, Listener, Server, ToKeeper},
+};
+
+const RUNNING: &str = "`ohand serve` keeps the connection to the iPhone. To end it, stop the \
+                       server where it runs";
+const OTHER_VERSION: &str = "`ohand serve` is another version than this command. Start the server \
+                             again with this version, and repeat the command";
+const OTHER_IPHONE: &str = "`ohand serve` uses another iPhone. Stop the server first, or use the \
+                            iPhone that it was started with";
+const NO_NET: &str = "`ohand net` does not work while `ohand serve` runs. Stop the server first";
+/// How often it looks for a connection that has not been begun.
+const POLL: Duration = Duration::from_millis(100);
+const AFTER_AN_ERROR: Duration = Duration::from_secs(1);
+
+struct Door {
+    desk: Desk,
+    rules: Rules,
+    address: Address,
+    /// Whether a command has reached the iPhone before.
+    was_up: AtomicBool,
+    stop: CancellationToken,
+}
+
+/// Answers commands until `stop`, and then those that are still there. Their requests
+/// end with the desk.
+pub async fn serve(
+    mut listener: Listener,
+    desk: Desk,
+    folder: &Path,
+    address: Address,
+    stop: CancellationToken,
+) {
+    let door = Arc::new(Door {
+        desk,
+        rules: Rules::in_folder(folder.to_owned()),
+        address,
+        was_up: AtomicBool::new(false),
+        stop: stop.clone(),
+    });
+    let mut clients = JoinSet::new();
+    loop {
+        tokio::select! {
+            () = stop.cancelled() => break,
+            client = listener.accept() => match client {
+                Ok(client) => {
+                    let door = door.clone();
+                    clients.spawn(async move { door.answer(client).await });
+                }
+                Err(e) => {
+                    complain!("warning: a command could not reach the server: {e}");
+                    sleep(AFTER_AN_ERROR).await;
+                }
+            },
+            Some(_) = clients.join_next() => {}
+        }
+    }
+    drop(listener);
+    while clients.join_next().await.is_some() {}
+}
+
+/// `None` when it comes from another version.
+fn understood(message: Value) -> Option<ToKeeper> {
+    let mut parts = message.as_object().into_iter().flat_map(|m| m.values());
+    let version = parts.find_map(|part| part.get("version"));
+    if version.is_some_and(|version| version != wire::VERSION) {
+        return None;
+    }
+    serde_json::from_value(message).ok()
+}
+
+impl Door {
+    async fn answer(&self, mut client: Server) {
+        let heard = timeout(HEARING, wire::receive::<Value>(&mut client)).await;
+        let Ok(Ok((message, _))) = heard else {
+            return;
+        };
+        let refused = |why: &str| FromKeeper::Refused(why.into());
+        // Another version may ask for something that is not known here.
+        let Some(message) = understood(message) else {
+            let _ = wire::send(&mut client, &refused(OTHER_VERSION), &[]).await;
+            return;
+        };
+        let is_other = |address: &Address| {
+            (address.host, address.port) != (self.address.host, self.address.port)
+        };
+        let reply = match message {
+            ToKeeper::Stop | ToKeeper::HandOver { .. } => refused(RUNNING),
+            ToKeeper::Describe => FromKeeper::Described(self.describe().await),
+            ToKeeper::Work { address, .. }
+            | ToKeeper::Watch { address, .. }
+            | ToKeeper::Net { address, .. }
+            | ToKeeper::Check { address, .. }
+                if is_other(&address) =>
+            {
+                refused(OTHER_IPHONE)
+            }
+            ToKeeper::Check { .. } => FromKeeper::Described(self.describe().await),
+            ToKeeper::Work { request, asked, .. } => {
+                return self.work(client, request, asked).await;
+            }
+            ToKeeper::Watch { .. } => return self.watch(client).await,
+            ToKeeper::Net { .. } => refused(NO_NET),
+            // Only means something after another message.
+            ToKeeper::Enough => return,
+        };
+        let _ = wire::send(&mut client, &reply, &[]).await;
+    }
+
+    async fn describe(&self) -> Found {
+        let found = match self.desk.control() {
+            // An input that is running would answer late, and only the link counts.
+            Some(_) if self.desk.live().working().is_some() => Found::busy(),
+            Some(control) => describe(&control).await,
+            None => Found {
+                error: Some("not connected yet, because you have control".into()),
+                ..Found::new("saved", "tailscale")
+            },
+        };
+        found.through(self.address.proxy)
+    }
+
+    async fn watch(&self, client: Server) {
+        let watching = async {
+            let control = loop {
+                match self.desk.control() {
+                    Some(control) => break control,
+                    None => sleep(POLL).await,
+                }
+            };
+            pass_on(&control, client).await;
+        };
+        tokio::select! {
+            () = watching => {}
+            () = self.stop.cancelled() => {}
+        }
+    }
+
+    async fn work(&self, client: Server, request: Request, before: Option<u64>) {
+        let (mut from, mut to) = tokio::io::split(client);
+        // Before waiting for the turn, so that going on again allows nothing that
+        // came while the owner had control.
+        let asked = match self.rules.arrive() {
+            Ok(asked) => before.unwrap_or(asked),
+            Err(_) if request.only_locks() => 0,
+            Err(why) => {
+                let answer = FromKeeper::Done(Box::new(Answer::refused(&request, why)));
+                let _ = wire::send(&mut to, &answer, &[]).await;
+                return;
+            }
+        };
+        let mut rules = self.rules.clone();
+        rules.asked_at(asked);
+        let (news, mut told) = tokio::sync::mpsc::unbounded_channel();
+        let left = CancellationToken::new();
+        let coming = Coming {
+            request,
+            rules,
+            asked,
+            news,
+            left: left.clone(),
+        };
+        let mut work = std::pin::pin!(self.desk.command(coming, &self.was_up));
+        // Nothing more is expected, so this means that the client left.
+        let mut leaving = std::pin::pin!(wire::receive::<ToKeeper>(&mut from));
+        let mut answer = loop {
+            tokio::select! {
+                biased;
+                Some(news) = told.recv() => match news {
+                    News::Say(message) => {
+                        let _ = wire::send(&mut to, &FromKeeper::Say(message), &[]).await;
+                    }
+                    News::Starts(sure) => {
+                        if wire::send(&mut to, &FromKeeper::Started, &[]).await.is_ok() {
+                            let _ = sure.send(());
+                        }
+                    }
+                },
+                answer = &mut work => break answer,
+                _ = &mut leaving, if !left.is_cancelled() => left.cancel(),
+            }
+        };
+        let attachment = answer.attachment();
+        let _ = wire::send(&mut to, &FromKeeper::Done(Box::new(answer)), &attachment).await;
+    }
+}

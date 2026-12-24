@@ -48,8 +48,10 @@ You can keep Screen Curtain on. Not checked.
    your passcode. Not checked.
 
 **If you do not hear "Developer Mode" in step 3:** Apple says that it can be missing until a computer has started to
-pair with the iPhone. How to bring it up without a Mac is not checked
-([#66](https://github.com/oobg/orchardhand/issues/66)).
+pair with the iPhone. Connect the iPhone by cable, unlock it, and run `ohand pair --show-developer-mode` on the computer.
+If the iPhone asks whether to trust this computer, choose "Trust". Then start again at step 1.
+If you chose not to trust it before and the question does not come back, unplug the cable and plug it in again.
+Not checked: if the entry then appears ([#66](https://github.com/oobg/orchardhand/issues/66)).
 
 ## 2. Connect the iPhone to Tailscale
 
@@ -79,8 +81,8 @@ You move between the computer and the iPhone here. Read this step to the end fir
 **After you choose `orchardhand` on the iPhone, you have 2 minutes to enter the code.** The whole step has to be done
 within 5 minutes. If the time runs out, nothing is saved, and you start again.
 
-1. On the iPhone, open Settings, "Privacy & Security", "Developer Mode", and then "Remote Device Pairing". Stay there.
-   Not checked.
+1. On the iPhone, open Settings, "Privacy & Security", and then "Developer Mode". Stay there. The list of devices should
+   be on that page. Not checked.
 2. On the computer, run:
 
    ```sh
@@ -126,8 +128,9 @@ to allow it. Not checked.
    ohand status
    ```
 
-4. **"ready (native)"** means that the computer can reach and control the iPhone. You can also read this while the
-   iPhone is locked. Worked without VoiceOver.
+4. Read the first line. **"ready (native)"** means that the computer can reach and control the iPhone. Worked without
+   VoiceOver. **"connected, The iPhone is locked."** means that it can be reached, and you only have to unlock it.
+   Not checked on a real iPhone. The lines after it say one fact each, such as "Battery: 83%, charging".
 
 The first time after a restart it takes longer. You read "Mounting Apple's developer disk image, needed after every
 restart...". Keep the iPhone unlocked. This took 71 seconds the one time it was measured.
@@ -145,7 +148,8 @@ VoiceOver should say something from Calculator. Not checked.
 
 ## 5. When the connection is lost
 
-Run `ohand status` and read the last line. Each message has one next step. `ohand status --verbose` also says each step
+Run `ohand status`. The first line says what went wrong, and the line that begins with "Next:" says what to do. The list
+below says more about the first line. `ohand status --verbose` also says each step
 on a line of its own, so you hear how far it got.
 
 - **"The iPhone is locked. Unlock it to continue."** Unlock it. The command waits up to 10 minutes and then goes on by
@@ -187,7 +191,8 @@ ohand stop
 ```
 
 1. `ohand take` refuses every new command on this computer from then on, also your own, until you run `ohand give`. It
-   can end with an error, because it cannot tell if something still runs. New commands are refused even then.
+   also stops what runs. If it ends with an error, something may still be held down on the iPhone. New commands are
+   refused even then. [What to do then](../access.md#take-control)
 2. `ohand stop` closes the connection, which also ends what still runs. It says "Closed the connection." or "No
    connection was open."
 

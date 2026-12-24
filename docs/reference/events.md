@@ -14,6 +14,8 @@ There are three ways to hear what happens, besides the Rust module:
 | --- | --- | --- |
 | `control.taken` | The owner took control | Yes |
 | `control.returned` | The owner gave control back | Yes |
+| `invitation.used` | An agent logged in with an [invitation](../access.md#invite-an-agent). Only for hooks | Yes |
+| `invitation.reused` | An invitation came back, and the login it gave has ended. Only for hooks | Yes |
 | `app.changed` | Another app came to the front | [Not yet](https://github.com/oobg/orchardhand/issues/75) |
 | `control.lost` | The connection to the iPhone was lost | [Not yet](https://github.com/oobg/orchardhand/issues/75) |
 
@@ -34,6 +36,7 @@ ohand hook remove 1
 | `unknown` | Nobody can tell. It comes at once when `ohand` does not notice this event yet, and at the end when the owner took control again in between, maybe after returning it for a moment | 4 |
 
 What happens between two calls can be missed. Look at the screen before you rely on it.
+One agent can wait 4 times at once, and all agents together 24 times. Further calls get an error at once.
 
 A hook gets the event as one line of JSON on its standard input:
 
@@ -48,7 +51,8 @@ A hook gets the event as one line of JSON on its standard input:
 - A return that lasts less than 0.2 seconds can run no hook.
 - No shell reads the command. The program starts in your home folder, and what it prints is thrown away.
 - It gets no other environment variables of `ohand`, because they may hold keys and passwords. It only gets `PATH`, `HOME`,
-  `TMPDIR`, `LANG` and `LC_*`, and on Windows `Path` and the usual system and user folders.
+  `TMPDIR`, `LANG` and `LC_*`. On Linux it also gets `DISPLAY`, `WAYLAND_DISPLAY`, `DBUS_SESSION_BUS_ADDRESS` and
+  `XDG_RUNTIME_DIR`, which `notify-send` needs. On Windows it gets `Path` and the usual system and user folders.
 - At most 4 hooks run at the same time, and each is ended after 10 seconds. There can be 20.
 - When a hook ends, everything that it started is ended too. The same happens when `ohand serve` stops or its terminal is
   closed. On macOS and Linux, a program that leaves the process group of the hook goes on. When `ohand` is killed with
@@ -97,6 +101,42 @@ As JSON, one event looks like this. The values are made up.
 | `since_ms` | Milliseconds since the finger was lifted |
 | `evidence` | `stream` when the screen stream showed the change |
 | `reason` | Why it ended this way, in words |
+
+## Whole commands
+
+`ohand events` also tells about each command as a whole, such as a tap, a swipe, typed text or all steps of `run`:
+
+| `type` | Meaning |
+| --- | --- |
+| `command.started` | It has its turn |
+| `command.done` | It was sent. This does not prove what the app did |
+| `command.refused` | Your rules or the locked iPhone were in the way. Also for commands that only look |
+| `command.failed` | Nothing was sent |
+| `command.partial` | The first steps were sent, and the rest was not |
+| `command.unclear` | Nobody knows if it arrived |
+
+`reason` is a [code](results.md). `input`, `state` and `app` are null. What agents do through `ohand serve` is not in here.
+
+## Spoken
+
+```sh
+ohand events --speak
+```
+
+The computer says "Working", "Done", "Partly done", "Failed", "Unclear", "Refused" with a reason, and who has control. It never says the
+name of an app or typed text.
+
+- Commands never wait for the voice.
+- What ends within a second, or while the voice still speaks, is told together, like "3 done."
+- A refusal and a change of control cut in at once. The same refusal is not repeated within 5 seconds.
+- `ohand` only stops its own words. With `spd-say` it cannot, so there it finishes its sentence first. Refusals, changes of
+  control and what went wrong can interrupt a screen reader there. "Working" and "Done" are left out while it speaks.
+- When the voice does not work, a warning comes once in the terminal.
+- It is off unless you ask for it, and ends with Control-C or when the connection is closed.
+- It uses `say` on macOS, `spd-say` or `espeak` on Linux, and the voice of Windows.
+- While `ohand serve` runs, it only says who has control.
+
+**How it was tested:** only with a pretend iPhone and a stand-in for the voice, without sound. Not yet with a real voice.
 
 ## States
 

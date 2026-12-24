@@ -6,7 +6,7 @@
 | --- | --- |
 | `adb devices` | `ohand devices` |
 | `adb connect` | `ohand use <Tailscale IP> --pairing-file <FILE>`, once |
-| `input tap` | `ohand tap 0.5 0.25` |
+| `input tap` | `ohand tap 0.5 0.25`, or `ohand tap --name Save` |
 | `input swipe` | `ohand swipe up`, or `ohand swipe 0.9 0.5 0.1 0.5` |
 | `input text` | `ohand type "hello" --keyboard english` |
 | `input keyevent HOME`, `BACK`, `APP_SWITCH` | `ohand home`, `ohand back`, `ohand recents` |
@@ -61,6 +61,9 @@ switcher can show protected apps, so there is no picture of it and no input unti
 The first picture then comes after 2 seconds or more, once the screen has changed and is still. If it never changes,
 open another app.
 
+Two presses of the Home button that follow each other soon open the app switcher. So `ohand` leaves at least one second
+between them, also between commands and agents. Whether one second is enough was not checked on an iPhone.
+
 `back` only knows apps that this connection has seen in front. `open` works from any app and reports success only once
 the new app is in front. If another app stays in front, `ohand` goes home and opens it once more. None of these needs a
 picture, and none unlocks the iPhone.
@@ -100,11 +103,13 @@ screen 1f0c22ab-1 | app "Notes" | 390x844 pt | orientation=? | complete | 2 elem
 
 - `@195,120` is the place to tap in points. `ohand tap` takes fractions, so divide by the size in the second line: `ohand
   tap 0.5 0.142`.
-- `value=withheld` may be a password, so `ohand` never prints what is in there.
+- `value=withheld` may be a password, so `ohand` never prints what is in there. `name=withheld` is
+  a name with such a value in it. Without `--ids`, this also hides what is in the fields of web pages.
 - `INCOMPLETE missing=elements` in the second line means that something on the screen is missing in the list.
 - `--ids` also waits for the names that developers gave the elements. That takes up to about 3 seconds longer, and some
   apps never send them. **The number on Calculator's display is only there**, like `id="StandardInputView;value:56"`.
-- It is no picture, so a tap or swipe still needs one from `--image`.
+- It is no picture, so a swipe or a tap at a point still needs one from `--image`. [A tap by name](#tap-by-name) does
+  not.
 - The rules for protected apps and for the app switcher are the same as for pictures.
 - `--json` prints everything in [this format](spec/screen-tree-format.md). Without `--ids`, it has `identifier` in
   `not_requested`. If the screen could not be read, the answer has
@@ -113,6 +118,43 @@ screen 1f0c22ab-1 | app "Notes" | 390x844 pt | orientation=? | complete | 2 elem
   written like `\u200b`, also with `--json`. Emoji stay as they are.
 
 It needs Developer Mode, and was tried with a pretend iPhone only.
+
+## Tap by name
+
+```sh
+ohand tap --name Save
+ohand tap --name 7 --type key
+ohand tap --name Reply --number 2
+```
+
+`ohand` reads the screen right before the tap, so this needs no picture. It is for agents that cannot see pictures, and
+for people who cannot.
+
+- The name has to be exactly like in `ohand screen`. `--type` takes the words from there, such as `button`.
+- **Only when exactly one thing has the name, it is tapped.** Otherwise nothing is, and the reason is `not_found` or
+  `ambiguous`. The answer then lists those that have it, in `choices` with `--json`. Choose one with `--number`, which
+  counts in the order of the list.
+- Nothing is tapped either when a part of the screen did not arrive (`incomplete`), when it is turned off or outside the
+  screen (`not_tappable`), on the Home Screen or when something like Control Center covers the app (`covered`), or when the iPhone does not
+  say that it is upright (`orientation_unknown`).
+- **The screen may change before the tap.** `ohand` then reads it again. When anything on it says something else, or it
+  keeps moving, nothing is tapped (`screen_changed`), and the answer has the new screen. Only a clock, a timer or a
+  percentage may go on, unless it is in a field. A change that the screen stream missed, and a change after the last reading, are not noticed.
+- **Say which screen you chose from:** `ohand tap --name OK --screen 7f3a9c21-12`. The number is in the first line of
+  `ohand screen`. Then an `OK` of another dialog, which came since, is not tapped. **Without `--screen`, it is tapped**, because `ohand` only knows the screen from
+  right before the tap. The last 8 screens are known
+  (`old_screen`). The same app has to be in front (`wrong_app`).
+- **Only what you were shown is compared with that screen.** If just a `withheld` value is another one by now, you are not told.
+- **After typing, or after `unknown`, choose from a new reading.** After `unknown`, no earlier number counts.
+- The iPhone does not say which of two things is on top. When something else is in the same place, nothing is tapped
+  (`overlapped`).
+- If another app comes to the front in between, or the owner protects the app or takes control, nothing is tapped.
+- A dialog that asks for a permission is not noticed.
+- It takes about 4 seconds, and longer when the screen is read again. After `unknown`, run `ohand screen` first.
+- It does not work with `--runner`, nor as a step of `run`.
+
+On a real iPhone, only the part that reads and taps was tried, with the keys of Calculator. This command was tried with a
+pretend one.
 
 ## Fast taps
 
@@ -124,9 +166,37 @@ screen was moving anyway, nobody can tell, and it only says `sent`. None of this
 - `ohand events` in a second terminal shows every tap as it happens. With `--json` it prints one object per line. Skip
   objects whose `type` you do not know. For `run`, each tap ends at `sent`, and `input.batch` tells whether the screen
   changed.
+- `ohand events --speak` also [says it aloud](reference/events.md#spoken) on the computer.
 - `ohand wait control.returned` waits until the owner gives control back. See [Events](reference/events.md).
 - `--timing` also lists every call to the iPhone, such as `app in front`, `get ready` and `touch`, and when it began.
   With `--json` they are in `calls`. They hold no app names, no text and no positions.
+
+## A grid over the picture
+
+For screens that say nothing about their buttons in the accessibility tree, such as many games. It is a second choice:
+commands cannot tap a button by its name yet ([#15](https://github.com/oobg/orchardhand/issues/15)), but that will be
+the better way wherever it works. **Only tried with a pretend iPhone.** How often an agent picks the right cell in a real
+app was not measured.
+
+```sh
+ohand grid screen --image now.png            # a picture with 16 columns and a name in every cell
+ohand grid tap H12 --image now.png           # taps the middle of H12, and draws the same grid on the result
+ohand grid tap H12.3                         # one ninth of H12, for something small
+ohand grid swipe H28 H8 --time 1             # drags from one cell to the other
+```
+
+- Letters name the columns and numbers the rows. There are as many rows as keep the cells about square.
+- `--size` on `grid screen` takes 2 to 26 columns. Fewer make larger cells and names. In a ninth, 1 is at the top left, 3
+  at the top right and 9 at the bottom right.
+- A cell only becomes a point. Everything that refuses `ohand tap` refuses it too: an old picture, a changed screen, a
+  protected app, and the owner's control.
+- A cell counts only in the last picture, and only if that one has a grid. After a plain `ohand screen` it is refused with
+  `old_capture`. Without any grid, or when `--size` on the input differs from the last grid, the reason is `no_grid`.
+- Hold the iPhone upright. A picture that is wider than high gets no grid. A game that is turned sideways was not tried.
+- When several use the iPhone, give `--capture` with the name of your picture. Otherwise the cell counts in the last grid,
+  which another command may have drawn in another size.
+- The lines are only in your file. `ohand screen` right before gives the same screen without them.
+- `ohand run` does not know cells yet, and agents of `ohand serve` have no tool for them.
 
 ## Several steps
 
@@ -143,7 +213,8 @@ wait 0.5
 swipe up
 ```
 
-- The steps are `tap`, `swipe up` or `swipe down`, `type`, `open`, `home`, `back`, `recents` and `wait SECONDS`, at most 20 in 2 minutes.
+- The steps are `tap`, `swipe up` or `swipe down`, `type`, `open`, `home`, `back`, `recents` and `wait SECONDS`, at
+  most 20 in 2 minutes, or in 45 seconds [while the server runs](#while-ohand-serve-runs).
 - All lines are read before the first step goes out.
 - It stops at the first step that fails, or when another app comes to the front.
 - To tap or swipe, it needs a picture from just before, like a single input. That also counts for taps after an `open`.
@@ -187,7 +258,9 @@ built-in name in its letters. If `aliases.json` is damaged, only commands that n
 the file is.
 
 `ohand alias add down "swipe up" --command` makes `ohand down`. It can only stand for a command of `ohand`, never for a
-shell command or another alias.
+shell command or another alias. An alias stands for up to 200 characters.
+
+Agents see and use the names for apps too: [Short names and presets](serve.md#short-names-and-presets).
 
 ## Presets
 
@@ -210,6 +283,25 @@ ohand do calc "12+3" --image result.png
   names of the buttons, which `ohand` cannot read yet ([#104](https://github.com/oobg/orchardhand/issues/104)).
 - The owner's rules count as for any input. Values are not saved or logged, but your shell may keep them in its history.
 
+## History
+
+`ohand history` shows what the commands did in the last 7 days:
+
+```text
+2026-01-02T03:04:05Z  tap      sent         812 ms
+2026-01-02T03:04:09Z  open     not_sent      95 ms  protected
+```
+
+- **It only holds the time, the kind of command, how it ended, the reason code and how long it took.** Never what was
+  typed, where was tapped, the name of an app or an alias, an address, or a message. It is a file on this computer that
+  only your user can read, and it has no log of the libraries that `ohand` uses.
+- `ohand history clear` deletes it. `ohand history off` deletes it and stops it, until `ohand history on`.
+- Entries older than 7 days are deleted by the next command that uses the iPhone, or when you look. Above 1 MB, the oldest go first.
+- If it cannot be written, the command works as usual and prints a warning. It waits at most 0.2 seconds for that.
+- `--json` prints one object per line. `v` changes when a field changes its meaning, and `ms` includes connecting.
+- `status`, `events`, `wait`, `net` and commands with `--runner` are not in it, nor is what agents do through `ohand serve`. For that, see
+  [`ohand activity`](access.md#commands). Agents have no tool to read the history.
+
 ## The connection
 
 The first command starts a background process that keeps one connection open, because a new one takes time and iOS
@@ -224,8 +316,27 @@ refuses it on cellular data.
 
 **Two computers that use the same iPhone do not know about each other.** Their inputs can mix, so use one at a time.
 
-On one computer, only one `ohand` uses the iPhone at a time. When `ohand serve` starts, it ends this process, and the commands that need
-the iPhone fail until the server ends. `ohand serve --fake` uses no iPhone and changes nothing here.
+### While `ohand serve` runs
+
+The server has the only connection to the iPhone, so your commands use it too. When it starts, it ends the background
+process. A command that runs then has up to 15 seconds to end, and those that wait move to the server.
+`ohand serve --fake` uses no iPhone and changes nothing here.
+
+- **Commands and agents wait for each other in one queue.** At most 4 commands wait or run at once. The next one is
+  refused with `busy`.
+- `ohand key lock` goes first and has places of its own. A running batch, also one of an agent, ends before its next step
+  and says that the screen was turned off. A single input that is running, like a long text, ends first.
+- An input of an agent makes your last picture old, and the other way around. Only looking does not. Neither gets the
+  other's pictures.
+- `ohand run` has 45 seconds instead of 2 minutes. If the waits and the text alone take longer, nothing is sent. Split the
+  steps, or stop the server.
+- `ohand view` shows your commands as `Your command` and writes `Agent` before the name of every agent. In
+  `ohand activity` they are called `commands`, and no agent gets that name.
+- `ohand stop` does not end the server, and `ohand net` does not work. A command for another iPhone, or from another version
+  of `ohand`, is refused and says what to do.
+- When the server ends, a running command is stopped, and one that only looks gets its answer first.
+
+This was only tried with a pretend iPhone.
 
 ## Results
 
@@ -256,7 +367,7 @@ The commands follow the same file as `ohand serve`.
 - A locked iPhone gets no input.
 - `key lock` turns the screen off whatever is in front, also after `ohand take` or when the rules cannot be read.
 - If the iPhone does not say which app is in front, there is no picture and no input. `open` and `home` still work.
-- If the file is damaged, everything is refused.
+- If the file cannot be read or is damaged, everything else is refused. See [where it is stored](access.md#where-it-is-stored).
 
 **These rules do not stop a program that runs as your user.** An agent with a terminal can use every command without the
 login of `ohand serve`, change the rules file, or read the pairing file. Run agents that you do not trust as another

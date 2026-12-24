@@ -2,11 +2,22 @@
 
 Pair once over Wi-Fi, and the iPhone works over Tailscale. You need no cable, so you can skip step 2.
 
+[`ohand setup`](../reference/setup.md) goes through these steps with you, except the cable. It was tested only with a
+pretend iPhone so far. This page is the way by hand.
+
 ## 1. Turn on Developer Mode
 
 On the iPhone, open Settings > Privacy & Security > Developer Mode and turn it on. The iPhone restarts.
 
-If the entry is missing, `ohand` cannot show it yet ([#66](https://github.com/oobg/orchardhand/issues/66)).
+If the entry is missing, connect the iPhone by cable, unlock it and run:
+
+```sh
+ohand pair --show-developer-mode
+```
+
+It asks the iPhone to show the entry and changes nothing else. You turn Developer Mode on yourself. If the iPhone asks
+whether to trust this computer, choose Trust. Not checked: if the entry then appears on a new iPhone
+([#66](https://github.com/oobg/orchardhand/issues/66)).
 
 ## 2. Check the cable connection (optional)
 
@@ -31,7 +42,8 @@ ohand pair ~/iphone.plist
 
 1. Connect the iPhone to the same Wi-Fi as the computer. Only this step needs it.
 2. Run the command. It waits for 5 minutes.
-3. On the iPhone, open Settings > Privacy & Security > Developer Mode > Remote Device Pairing and choose `orchardhand`.
+3. On the iPhone, open Settings > Privacy & Security > Developer Mode and choose `orchardhand` in the list of devices there.
+   The names were read on one iPhone in Korean. Where `orchardhand` appears in the list was not checked.
 4. Type the 6-digit code that the command prints. After a wrong code, choose `orchardhand` again to get a new one. Three
    wrong codes end it.
 

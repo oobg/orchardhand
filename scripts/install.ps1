@@ -31,7 +31,7 @@ param(
     [Parameter(ParameterSetName = 'Install')] [string] $From,
     # Install the newest release.
     [Parameter(ParameterSetName = 'Install')] [switch] $Download,
-    # Run "ohand serve" when you sign in.
+    # Run "ohand serve" when you sign in. Without -ServeArgs, earlier ones stay.
     [Parameter(ParameterSetName = 'Install')] [switch] $Autostart,
     # What to add to "ohand serve".
     [Parameter(ParameterSetName = 'Install')] [string[]] $ServeArgs = @(),
@@ -174,6 +174,14 @@ if (Test-Path -LiteralPath $Bin) {
 }
 if ($Autostart -and (Get-Task) -and -not (Get-Autostart)) {
     throw "The task $TaskName was not made by this script, or was changed since. Rename it first."
+}
+
+if ($Autostart -and -not $PSBoundParameters.ContainsKey('ServeArgs') -and (Get-Autostart)) {
+    if ($Installed.Program -ne $Bin) {
+        throw "The autostart is for $($Installed.Program), which is gone. Give its -ServeArgs again."
+    }
+    $Autostart = $false
+    Write-Output 'Keeping the arguments of the autostart that is there.'
 }
 
 if ($Uninstall) {

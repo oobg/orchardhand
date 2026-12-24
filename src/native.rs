@@ -16,15 +16,13 @@ use idevice::{
     },
     core_device_proxy::CoreDeviceProxy,
     provider::IdeviceProvider,
-    remote_pairing::{
-        RemotePairingClient, RpPairingFile, connect_tls_psk_tunnel_native,
-        errors::RemotePairingError,
-    },
+    remote_pairing::{RemotePairingClient, RpPairingFile, errors::RemotePairingError},
     rsd::RsdHandshake,
     tcp::{adapter::Adapter, handle::AdapterHandle},
-    usbmuxd::{Connection, UsbmuxdAddr, UsbmuxdConnection},
+    tunnel::CdTunnel,
+    usbmuxd::{Connection, UsbmuxdAddr},
 };
-use tokio::{net::TcpStream, time::timeout};
+use tokio::{io::BufWriter, net::TcpStream, time::timeout};
 
 use crate::{
     identity::{Overheard, Paired, Pairing, Proved},
@@ -33,6 +31,7 @@ use crate::{
     phone::{Error, Node, Phone, Point, Reach, Result},
     proxy::LocalProxy,
     steps::Steps,
+    tunnel_tls,
 };
 
 const LABEL: &str = "orchardhand";
@@ -117,7 +116,7 @@ fn is_closed(e: &std::io::Error) -> bool {
     )
 }
 
-fn connect_error(e: IdeviceError) -> Error {
+pub(crate) fn connect_error(e: IdeviceError) -> Error {
     Error::Connect(explain(e))
 }
 
@@ -150,9 +149,15 @@ fn uncertain(e: IdeviceError) -> Error {
     Error::Uncertain(e.to_string())
 }
 
+/// Where this computer lists and reaches what is on the cable.
+pub(crate) fn usbmuxd() -> Result<UsbmuxdAddr> {
+    UsbmuxdAddr::from_env_var().map_err(|e| Error::Invalid(format!("USBMUXD_SOCKET_ADDRESS: {e}")))
+}
+
 /// The only iPhone connected by cable.
 pub async fn usb_provider() -> Result<Box<dyn IdeviceProvider>> {
-    let mut mux = UsbmuxdConnection::default().await.map_err(|_| {
+    let addr = usbmuxd()?;
+    let mut mux = addr.connect(0).await.map_err(|_| {
         Error::Connect(
             "usbmuxd is not running. Windows needs the Apple Devices app, Linux needs usbmuxd"
                 .into(),
@@ -161,11 +166,7 @@ pub async fn usb_provider() -> Result<Box<dyn IdeviceProvider>> {
     let mut devices = mux.get_devices().await.map_err(connect_error)?;
     devices.retain(|d| d.connection_type == Connection::Usb);
     match devices.as_slice() {
-        [device] => {
-            let addr = UsbmuxdAddr::from_env_var()
-                .map_err(|e| Error::Invalid(format!("USBMUXD_SOCKET_ADDRESS: {e}")))?;
-            Ok(Box::new(device.to_provider(addr, LABEL)))
-        }
+        [device] => Ok(Box::new(device.to_provider(addr, LABEL))),
         [] => Err(Error::Connect("no iPhone is connected by cable".into())),
         _ => Err(Error::Invalid("connect only one iPhone by cable".into())),
     }
@@ -240,23 +241,31 @@ impl Native {
         let name = format!("encrypting the tunnel on port {port}");
         let encrypting = async {
             // Only the iPhone that proved itself knows this secret.
-            connect_tls_psk_tunnel_native(stream, iphone.secret())
+            tunnel_tls::connect(stream, iphone.secret())
                 .await
-                .map_err(|e| match e {
+                .map_err(|e| match e.kind() {
                     // Who closed it cannot be seen from here.
-                    IdeviceError::Socket(e) if is_closed(&e) => Error::Invalid(format!(
+                    _ if is_closed(&e) => Error::Invalid(format!(
                         "the first connection worked, but the second one, for the tunnel, to port \
                          {port}{through} was closed when the encryption started. {CLOSED}"
                     )),
-                    e => connect_error(e),
+                    // The words come from `tunnel_tls`.
+                    ErrorKind::InvalidData => Error::Connect(e.to_string()),
+                    _ => connect_error(e.into()),
                 })
         };
-        let tunnel = steps.take(name, encrypting).await?;
+        let stream = steps.take(name, encrypting).await?;
+        let opening = async {
+            // Its small writes leave as one record.
+            let tunnel = CdTunnel::handshake(BufWriter::new(stream)).await;
+            tunnel.map_err(connect_error)
+        };
+        let tunnel = steps.take("opening the tunnel", opening).await?;
         let bad = |_| Error::Connect("the iPhone sent a bad tunnel address".into());
         let ours: IpAddr = tunnel.info.client_address.parse().map_err(bad)?;
         let theirs: IpAddr = tunnel.info.server_address.parse().map_err(bad)?;
         let port = tunnel.info.server_rsd_port;
-        let adapter = Adapter::new(Box::new(tunnel.into_inner()), ours, theirs);
+        let adapter = Adapter::new(Box::new(tunnel.into_inner().into_inner()), ours, theirs);
         steps
             .take(
                 "listing the services in the tunnel",

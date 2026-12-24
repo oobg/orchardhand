@@ -3,8 +3,19 @@
 //! It has a key of its own, which opens nothing for agents and cannot return
 //! control. Agents that read or change the shortcut could keep the owner from
 //! stopping them, so the key exists only while the Shortcuts app is protected.
+//!
+//! The iPhone does not trust the certificate that ohand makes. So there is a door
+//! of its own with plain HTTP, only for this and only for the address of the
+//! iPhone. Tailscale encrypts the way there, and no other device can use that
+//! address. When another program has this place, it would get a key that can only
+//! take control, and could answer whatever it likes. So the owner is told when the
+//! server has no door.
 
-use std::{fs, io, time::Duration};
+use std::{
+    fs, io,
+    net::{IpAddr, SocketAddr},
+    time::Duration,
+};
 
 use axum::{
     Extension, Router,
@@ -13,12 +24,18 @@ use axum::{
     response::{IntoResponse, Response},
     routing::post,
 };
+use serde::Serialize;
+use tokio::net::TcpListener;
+use tokio_util::sync::CancellationToken;
 
 use super::{
-    connections::Claim,
+    connections::{self, Claim},
     handover::{self, LetGo},
-    journal, only,
+    invite, journal,
+    login::Site,
+    only, only_at,
     state::{Store, hash, same, secret},
+    tailnet::{TailnetOnly, allow},
 };
 use crate::phone::{Error, Result};
 
@@ -68,6 +85,82 @@ fn is_key(store: &Store, given: &str) -> bool {
     fs::read_to_string(store.dir().join(FILE)).is_ok_and(|key| same(&key, &hash(given)))
 }
 
+/// What the owner has to know when there is no [`Door`].
+pub fn closed(why: &str) -> String {
+    format!(
+        "the shortcut on the iPhone cannot take control now, and must not be used, even if it says \
+         something else: {why}"
+    )
+}
+
+/// Whether the shortcut can take control. `None` when it is off.
+#[derive(Debug, Serialize)]
+pub struct Works {
+    pub works: bool,
+    pub why_not: Option<String>,
+}
+
+impl Works {
+    pub fn look(store: &Store) -> Option<Self> {
+        if !is_on(store) {
+            return None;
+        }
+        let why_not = match invite::serving(store) {
+            Some(serving) => serving.shortcut.err(),
+            None => Some("`ohand serve` is not running".into()),
+        };
+        Some(Self {
+            works: why_not.is_none(),
+            why_not,
+        })
+    }
+}
+
+/// Where the shortcut takes control.
+pub struct Door {
+    pub(super) listener: TailnetOnly,
+    site: Site,
+}
+
+impl Door {
+    /// At the port after the one for agents. The server also works without it, so
+    /// this says why there is none.
+    pub async fn open(agents: SocketAddr, iphone: IpAddr) -> std::result::Result<Self, String> {
+        if agents.is_ipv4() != iphone.is_ipv4() {
+            return Err("`ohand serve` needs --address with an IPv4 address for it".into());
+        }
+        let port = agents.port().checked_add(1);
+        let port = port.ok_or("there is no port after 65535. Give `ohand serve` a lower --port")?;
+        let opened = Self::at(SocketAddr::new(agents.ip(), port), iphone).await;
+        opened.map_err(|e| {
+            format!(
+                "`ohand serve` could not use port {port}, maybe because another program has it: {e}"
+            )
+        })
+    }
+
+    pub(super) async fn at(address: SocketAddr, iphone: IpAddr) -> io::Result<Self> {
+        let listener = TcpListener::bind(address).await?;
+        Ok(Self {
+            site: Site(format!("http://{}", listener.local_addr()?)),
+            listener: TailnetOnly {
+                listener,
+                allow,
+                only: Some(iphone),
+            },
+        })
+    }
+
+    pub fn address(&self) -> String {
+        format!("{}{PATH}", self.site.0)
+    }
+
+    pub async fn serve(self, store: Store, stop: CancellationToken) {
+        let app = only_at(vec![self.site], routes(store));
+        connections::serve(self.listener, None, app, stop).await;
+    }
+}
+
 pub fn routes(store: Store) -> Router {
     Router::new().route(PATH, post(take)).with_state(store)
 }
@@ -88,6 +181,7 @@ async fn take(
     }
     // Even on a connection that is being closed, taking control comes first.
     claim.hold();
+    let dir = store.dir().to_owned();
     let taken = tokio::task::spawn_blocking(move || {
         let take = handover::take_from(&store, NAME)?;
         Ok::<_, Error>(handover::wait(&store, &take, PATIENCE))
@@ -101,12 +195,17 @@ async fn take(
             "You have control, but a finger or key may still be held down. Check the screen."
                 .into_response()
         }
-        Ok(Ok(LetGo::NoAnswer | LetGo::NoServer | LetGo::NoAnswerFromCommands)) => {
-            "You have control, but the last action may not have stopped yet. Check the screen."
-                .into_response()
-        }
+        Ok(Ok(
+            LetGo::NoAnswer | LetGo::NoServer | LetGo::NoAnswerFromCommands | LetGo::Unknown,
+        )) => "You have control, but the last action may not have stopped yet. Check the screen."
+            .into_response(),
         Ok(Err(_)) | Err(_) => {
-            let why = "You may NOT have control: ohand could not save it. Check the computer.";
+            let why = if handover::is_blocked(&dir) {
+                "You do NOT have control yet, but agents can send no input now: ohand cannot read \
+                 its settings. Check the computer."
+            } else {
+                "You may NOT have control: ohand could not save it. Check the computer."
+            };
             (StatusCode::INTERNAL_SERVER_ERROR, why).into_response()
         }
     }

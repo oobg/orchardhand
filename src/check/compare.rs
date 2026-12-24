@@ -8,7 +8,7 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 use super::{
     App, FORMAT, Finding, Language, NotJudged, Place, Report, Rule, Size, Unchecked, VERSION,
-    english, is_ref, visible_json,
+    english, is_ref, not_fully_judged, visible_json,
 };
 
 /// How far something can be from its old place, in points, and still be there.
@@ -49,7 +49,10 @@ pub struct Comparison {
     pub not_found: Vec<Finding>,
     /// Rules that only one of the two reports has.
     pub rules_not_compared: Vec<Rule>,
-    /// These three are about the screen now.
+    /// How many elements could be tapped before. Without any, little was judged.
+    pub controls_before: usize,
+    /// These are about the screen now.
+    pub controls: usize,
     pub not_judged: Vec<NotJudged>,
     pub not_checked: Vec<Unchecked>,
     pub warnings: Vec<String>,
@@ -93,6 +96,7 @@ pub fn compare(before: Report, now: Report) -> Result<Comparison, Unlike> {
         let findings = findings.into_iter().filter(|f| is_shared(&f.rule));
         findings.map(Some).collect()
     };
+    let controls_before = before.controls;
     let before_at = before.captured_at;
     let mut before = shared(before.findings);
     let mut after = shared(now.findings);
@@ -121,6 +125,8 @@ pub fn compare(before: Report, now: Report) -> Result<Comparison, Unlike> {
         still_there: still.into_iter().map(|(_, found)| found).collect(),
         not_found: before.into_iter().flatten().collect(),
         rules_not_compared,
+        controls_before,
+        controls: now.controls,
         not_judged: now.not_judged,
         not_checked: now.not_checked,
         warnings: now.warnings,
@@ -134,6 +140,11 @@ impl Comparison {
         match language {
             Language::English => english::comparison(self),
         }
+    }
+
+    /// How many elements at least one check could not judge now.
+    pub fn not_fully_judged(&self) -> usize {
+        not_fully_judged(&self.not_judged)
     }
 
     pub fn json(&self) -> String {
@@ -172,8 +183,11 @@ fn moved(old: &Finding, new: &Finding) -> bool {
                 }
                 (old, new) => old == new,
             };
-            let column =
-                matches!((old.at, new.at), (Some(old), Some(new)) if is_same(old.x, new.x));
+            let column = match (old.at, new.at) {
+                (Some(old), Some(new)) => is_same(old.x, new.x),
+                // Neither has a place. Otherwise the same screen would have changed.
+                (old, new) => old == new,
+            };
             old.kind == new.kind && size && column
         })
 }

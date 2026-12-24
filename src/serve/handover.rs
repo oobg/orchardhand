@@ -19,7 +19,10 @@ use std::{
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::{journal, private, state::Store};
+use super::{
+    invite, journal, private,
+    state::{Known, Marks, STATE, State, Store, Taken},
+};
 use crate::phone::{Error, Result};
 
 const FILE: &str = "handover.json";
@@ -44,8 +47,11 @@ struct Answer {
 
 /// The owner has taken control. [`wait`] says what became of it.
 pub struct Take {
-    /// How often that has happened.
+    /// How often that has happened. 0 when nobody can tell.
     pub count: u64,
+    /// Why the settings could not be changed. The owner has control all the same, and
+    /// cannot return it before that is solved.
+    pub trouble: Option<Error>,
     /// The answer that was there before.
     earlier: Option<Uuid>,
 }
@@ -64,6 +70,8 @@ pub enum LetGo {
     NoAnswer,
     /// The same for the background process of the command line.
     NoAnswerFromCommands,
+    /// The settings cannot be read, so nobody can answer.
+    Unknown,
 }
 
 /// Shows that a server runs, until it is dropped. Two servers would answer for
@@ -73,26 +81,32 @@ pub fn serve(store: &Store) -> Result<fs::File> {
     let file = open(store).map_err(failed)?;
     // `ohand take` holds the lock for a moment when it looks.
     for _ in 0..20 {
+        // Both locks at once, so that nobody takes the files of an earlier server
+        // for those of this one.
+        let state = store.lock(true)?;
         match file.try_lock() {
             Ok(()) => {
-                forget(store)?;
+                for old in [FILE, invite::FILE] {
+                    forget(store, old)?;
+                }
                 return Ok(file);
             }
-            Err(fs::TryLockError::WouldBlock) => sleep(POLL),
+            Err(fs::TryLockError::WouldBlock) => {}
             Err(fs::TryLockError::Error(e)) => return Err(failed(e)),
         }
+        drop(state);
+        sleep(POLL);
     }
     Err(Error::Invalid(
         "not started: another `ohand serve` runs with the same settings folder".into(),
     ))
 }
 
-/// The answers of an earlier server are worth nothing.
-fn forget(store: &Store) -> Result<()> {
-    let _lock = store.lock(true)?;
-    match fs::remove_file(store.dir().join(FILE)) {
+/// What an earlier server wrote is worth nothing.
+fn forget(store: &Store, file: &str) -> Result<()> {
+    match fs::remove_file(store.dir().join(file)) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => Err(Error::Invalid(format!(
-            "not started: cannot delete {FILE}: {e}"
+            "not started: cannot delete {file}: {e}"
         ))),
         _ => Ok(()),
     }
@@ -150,7 +164,7 @@ pub(crate) fn mark_held(dir: &Path, holder: Uuid) {
         .and_then(|mut file| file.write_all(holder.to_string().as_bytes()));
     match mark {
         Err(e) if e.kind() != io::ErrorKind::AlreadyExists => {
-            eprintln!("warning: cannot remember that a finger may be down: {e}");
+            complain!("warning: cannot remember that a finger may be down: {e}");
         }
         _ => {}
     }
@@ -174,8 +188,8 @@ pub(crate) fn note_released(dir: &Path, holder: Uuid, released: bool) {
 }
 
 /// The owner has looked at the screen, and nothing is pressed.
-pub fn checked(store: &Store) -> Result<()> {
-    match fs::remove_file(store.dir().join(HELD)) {
+pub fn checked(dir: &Path) -> Result<()> {
+    match fs::remove_file(dir.join(HELD)) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => {
             Err(Error::Invalid(format!("cannot delete {HELD}: {e}")))
         }
@@ -192,19 +206,23 @@ pub fn answer(store: &Store, take: u64, released: bool) {
         released,
         id: Uuid::new_v4(),
     };
+    // Without the lock, which somebody may keep. Only a whole file ever gets its place.
+    let new = store.dir().join(format!("{FILE}.{}.new", answer.id));
     let save = || {
-        let _lock = store.lock(true).map_err(io::Error::other)?;
-        store.replace(FILE, &serde_json::to_vec(&answer)?)
+        let mut file = private::options().write(true).create_new(true).open(&new)?;
+        file.write_all(&serde_json::to_vec(&answer)?)?;
+        drop(file);
+        fs::rename(&new, store.dir().join(FILE)).inspect_err(|_| {
+            let _ = fs::remove_file(&new);
+        })
     };
     if let Err(e) = save() {
-        eprintln!("warning: cannot tell `ohand take` that everything stopped: {e}");
+        complain!("warning: cannot tell `ohand take` that everything stopped: {e}");
     }
 }
 
 fn read(store: &Store) -> Option<Answer> {
-    let _lock = store.lock(false).ok()?;
-    let data = fs::read(store.dir().join(FILE)).ok()?;
-    serde_json::from_slice(&data).ok()
+    serde_json::from_slice(&store.whole(FILE).ok()?).ok()
 }
 
 /// Whether the iPhone confirmed that nothing is held down after this take, which
@@ -215,12 +233,6 @@ pub fn released(store: &Store, take: u64) -> Option<bool> {
         .map(|answer| answer.released)
 }
 
-/// Whether something may still be held down since the latest take, also once the
-/// owner has returned control.
-pub fn is_in_doubt(store: &Store, take: u64) -> bool {
-    released(store, take) == Some(false) && may_be_held(store.dir())
-}
-
 /// Gives control to the owner, who asks for it on this computer.
 pub fn take(store: &Store) -> Result<Take> {
     take_from(store, "owner")
@@ -229,8 +241,27 @@ pub fn take(store: &Store) -> Result<Take> {
 /// The same. The activity log shows what it came `from`.
 pub fn take_from(store: &Store, from: &str) -> Result<Take> {
     let earlier = read(store).map(|answer| answer.id);
-    let (count, is_new) = store.update(|s| s.take())?;
-    if is_new {
+    let taken = store.take().map_err(|why| not_taken(store.dir(), &why))?;
+    Ok(note(store, from, earlier, taken))
+}
+
+/// The same for a folder that may not be usable for anything else.
+pub fn take_in(dir: &Path) -> Result<(Store, Take)> {
+    match Store::open_to_take(dir) {
+        Ok(store) => take(&store).map(|take| (store, take)),
+        Err(why) => {
+            let store = Store::unchecked(dir);
+            let earlier = read(&store).map(|answer| answer.id);
+            let taken = store.take_by_mark(why);
+            let taken = taken.map_err(|why| not_taken(dir, &why))?;
+            let take = note(&store, "owner", earlier, taken);
+            Ok((store, take))
+        }
+    }
+}
+
+fn note(store: &Store, from: &str, earlier: Option<Uuid>, taken: Taken) -> Take {
+    if taken.is_new {
         journal::write(
             store,
             journal::Kind::Login,
@@ -240,12 +271,63 @@ pub fn take_from(store: &Store, from: &str) -> Result<Take> {
             "ok",
         );
     }
-    Ok(Take { count, earlier })
+    Take {
+        count: taken.count.unwrap_or_default(),
+        trouble: taken.trouble,
+        earlier,
+    }
+}
+
+/// Whether nobody can send an input because it cannot be read who has control. When there
+/// is no state, commands go on with the defaults.
+pub fn is_blocked(dir: &Path) -> bool {
+    if Marks::read(dir).is_err() {
+        return true;
+    }
+    match fs::read(dir.join(STATE)) {
+        Ok(data) => serde_json::from_slice::<State>(&data).is_err(),
+        Err(e) => e.kind() != io::ErrorKind::NotFound,
+    }
+}
+
+/// What the owner has to know when taking control failed because of `why`.
+pub fn not_taken(dir: &Path, why: &Error) -> Error {
+    let had_control = || {
+        let data = fs::read(dir.join(STATE)).ok()?;
+        Some(serde_json::from_slice::<State>(&data).ok()?.is_taken())
+    };
+    Error::Invalid(if is_blocked(dir) {
+        format!(
+            "agents can send no input now, but you do not have control yet. Look at the iPhone, \
+             because this cannot tell whether something is still pressed. {why}"
+        )
+    } else if had_control() == Some(true) {
+        format!(
+            "you had control already, and agents can do nothing until `ohand give`. But this \
+             cannot tell whether everything stopped: {why}"
+        )
+    } else {
+        format!(
+            "you do NOT have control, and agents may go on. To stop them now, end `ohand serve` \
+             and run `ohand stop`. {why}"
+        )
+    })
 }
 
 /// Returns control to the agents. `false` when they had it already.
 pub fn give(store: &Store) -> Result<bool> {
-    let given = store.update(|s| s.give())?;
+    given(store, &store.known()?)
+}
+
+/// The same for a folder. Opening it may wait, and the owner may take control meanwhile.
+pub fn give_in(dir: &Path) -> Result<bool> {
+    let known = Store::unchecked(dir).known();
+    let store = Store::open(dir)?;
+    given(&store, &known?)
+}
+
+fn given(store: &Store, known: &Known) -> Result<bool> {
+    let given = store.give(known)?;
     if given {
         owner_did(store, "control.returned", "ok");
     }
@@ -259,8 +341,17 @@ pub fn owner_did(store: &Store, what: &str, result: &str) {
 
 /// Waits until everything from before this take has stopped.
 pub fn wait(store: &Store, take: &Take, longest: Duration) -> LetGo {
+    wait_and_tell(store, take, longest, || {})
+}
+
+/// `waits` is called once, when somebody runs who has not answered yet.
+pub fn wait_and_tell(store: &Store, take: &Take, longest: Duration, waits: impl FnOnce()) -> LetGo {
+    let mut waits = Some(waits);
     let begin = Instant::now();
     let mut silent = None;
+    if take.count == 0 {
+        return LetGo::Unknown;
+    }
     loop {
         // Looked at before the answer, which is there before they end.
         let is_running = if is_served(store) {
@@ -287,7 +378,12 @@ pub fn wait(store: &Store, take: &Take, longest: Duration) -> LetGo {
                     None => LetGo::NoServer,
                 };
             }
-            _ => sleep(POLL),
+            _ => {
+                if let Some(waits) = waits.take() {
+                    waits();
+                }
+                sleep(POLL);
+            }
         }
     }
 }

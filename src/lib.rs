@@ -4,11 +4,29 @@
 //! [`control`], which keeps one connection open. Policy that must hold for every
 //! agent (login, protected apps, who has control) belongs in [`serve`].
 
+/// Like `println!`, for a server that goes on when nobody reads what it says.
+/// `println!` would panic, in the middle of a login for example.
+macro_rules! say {
+    ($($what:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stdout(), $($what)*);
+    }};
+}
+
+/// Like `eprintln!`, in the same way.
+macro_rules! complain {
+    ($($what:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr(), $($what)*);
+    }};
+}
+
 pub mod bounded;
 pub mod check;
 pub mod cli;
 pub mod control;
 pub mod developer_image;
+pub mod developer_mode;
 pub mod elements;
 mod ending;
 pub mod fake;
@@ -26,6 +44,7 @@ pub mod proxy;
 pub mod runner;
 pub mod serve;
 pub mod steps;
+mod tunnel_tls;
 
 /// For threads that talk to the iPhone, whose futures are large.
 pub const STACK_SIZE: usize = 8 * 1024 * 1024;
