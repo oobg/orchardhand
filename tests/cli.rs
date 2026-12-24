@@ -1057,3 +1057,21 @@ fn status_and_lock_do_not_connect_beside_another_ohand() {
         assert!(error.contains("another ohand"), "{error}");
     }
 }
+
+#[test]
+fn no_alias_hides_a_command() {
+    let folder = Folder::new();
+    let help = String::from_utf8(run(&folder, &["--help"]).stdout).unwrap();
+    let commands = help.split_once("Commands:").unwrap().1;
+    let names = commands
+        .lines()
+        .take_while(|line| !line.starts_with("Options:"))
+        .filter(|line| line.starts_with("  ") && !line.starts_with("   "))
+        .filter_map(|line| line.split_whitespace().next());
+    let names: Vec<_> = names.chain(["pause", "resume"]).collect();
+    assert!(names.contains(&"take") && names.contains(&"lock"), "{help}");
+    for name in names {
+        let out = run(&folder, &["alias", "add", name, "--command", "home"]);
+        assert!(!out.status.success(), "{name}");
+    }
+}

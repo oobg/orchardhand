@@ -88,6 +88,42 @@ fn write(options: &mut fs::OpenOptions, file: &Path, data: &[u8]) -> io::Result<
     file.write_all(data)
 }
 
+/// Like [`write_private`], but a reader sees either the old file or the new one.
+/// Two processes can do this at once.
+pub fn replace(file: &Path, value: &impl Serialize) -> Result<()> {
+    let save = || {
+        file.parent().map(secure).transpose()?;
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        let new = file.with_extension(format!("{}.new", &id[..8]));
+        let done = write_new(&new, &serde_json::to_vec_pretty(value)?)
+            .and_then(|()| fs::rename(&new, file));
+        if done.is_err() {
+            let _ = fs::remove_file(new);
+        }
+        done
+    };
+    save().map_err(|e: io::Error| Error::Invalid(format!("cannot save: {e}")))
+}
+
+/// Keeps other processes away from the file with this name, until it is dropped.
+/// They can read it together when nobody needs it `alone`.
+pub fn lock(dir: &Path, name: &str, alone: bool) -> Result<fs::File> {
+    let lock = || {
+        secure(dir)?;
+        let mut options = fs::OpenOptions::new();
+        options.read(true).write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let file = options.open(dir.join(format!("{name}.lock")))?;
+        match alone {
+            true => file.lock()?,
+            false => file.lock_shared()?,
+        }
+        Ok(file)
+    };
+    lock().map_err(|e: io::Error| Error::Invalid(format!("cannot lock {name}: {e}")))
+}
+
 /// Is there while the app switcher may be open, because no service says so and the
 /// next process cannot find out.
 const SWITCHER: &str = "app-switcher";
