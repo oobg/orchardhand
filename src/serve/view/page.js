@@ -169,6 +169,8 @@ function speak(title, detail) {
     wasCutOff = true;
   } else if (isLive && now.connected && wasCutOff) {
     link = "ohand reaches the iPhone again.";
+  } else {
+    wasCutOff = false;
   }
   setText("say-link", link);
 
