@@ -409,6 +409,9 @@ async fn stopped(store: &Store, take: &Take) -> bool {
 
 const COPY: &str = "Type c and press Return, and ohand copies the text for your agent here.";
 
+const ONCE: &str = "The invitation is made already, and ohand gives its text only once. To start \
+                    again, press Control-C here and run the command again.";
+
 /// The ways, in words first.
 fn introduce(owner: &impl Owner, invite: &Invite, serving: &Serving, code: &str) {
     owner.say(&format!("Invite an agent. It may {}.", invite.rights));
@@ -504,7 +507,7 @@ async fn follow(store: &Store, owner: &impl Owner, url: Option<&str>) -> Result<
                         owner.say("Give this text to your agent:\n");
                         owner.say(&text);
                     }
-                    None => owner.say("The invitation is made already. Its text is on the iPhone."),
+                    None => owner.say(ONCE),
                 },
                 ("", Some(url)) if opening.is_none() && until.is_none() => {
                     owner.say("Opening the page on the iPhone.");
