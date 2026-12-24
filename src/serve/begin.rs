@@ -125,13 +125,17 @@ pub async fn with_iphone(options: Options, iphone: Address) -> Result<()> {
     let _claim = keeper::take_over(options.store.dir()).await?;
     let phone = move || {
         say!("Connecting to the iPhone now. If its developer image is missing, it is restored.");
-        let phone = Tailscale::new(iphone.host, iphone.pairing_file).port(iphone.port);
-        match iphone.proxy {
-            Some(proxy) => phone.proxy(proxy),
-            None => phone,
-        }
+        tailscale(iphone)
     };
     run(options, phone).await
+}
+
+pub(super) fn tailscale(iphone: Address) -> Tailscale {
+    let phone = Tailscale::new(iphone.host, iphone.pairing_file).port(iphone.port);
+    match iphone.proxy {
+        Some(proxy) => phone.proxy(proxy),
+        None => phone,
+    }
 }
 
 /// The script that installs ohand also knows how to start it at login, and how to

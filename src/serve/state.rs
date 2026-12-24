@@ -45,6 +45,12 @@ const REFRESH_TOKEN_LIFE: u64 = 30 * DAY;
 pub const APPROVAL_LIFE: u64 = 10 * MINUTE;
 /// How long an invitation waits for its agent.
 pub const INVITATION_LIFE: u64 = 10 * MINUTE;
+/// How long the page on the iPhone waits for its button, and how often someone may
+/// guess the code that opens it.
+pub const WELCOME_LIFE: u64 = 5 * MINUTE;
+const GUESSES: u8 = 5;
+/// How long the page can still hear what became of it.
+const WELCOME_MEMORY: u64 = 2 * MINUTE;
 /// More at once are a mistake. The oldest ones end.
 const INVITATIONS: usize = 10;
 /// Asking and registering need no permission. So there are limits for each device
@@ -216,6 +222,69 @@ pub struct Invitation {
     pub ended: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Step {
+    /// Nobody pressed the button yet.
+    Waiting,
+    /// There is an invitation that nobody has used yet.
+    Invited,
+    Connected,
+    /// Its time is over, or the owner ended it.
+    Over,
+}
+
+/// One go of `ohand invite` in a terminal: the page on the iPhone that makes an
+/// invitation. The owner has control from the first step until the invitation is
+/// used or worth nothing. So no agent sees the page or the text, and none can press
+/// the button.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Welcome {
+    /// The hash of the digits.
+    code: String,
+    /// The hash of what comes with the address instead. It is too long to guess, so a
+    /// wrong one costs nothing. Otherwise any page could use up the guesses.
+    #[serde(default)]
+    link: String,
+    guesses: u8,
+    pub name: String,
+    pub rights: Rights,
+    pub until: u64,
+    pub step: Step,
+    /// The page was there, with the right code.
+    pub is_open: bool,
+    /// The hash of the invitation.
+    pub invitation: Option<String>,
+    /// The take that keeps the agents out.
+    take: u64,
+    /// Agents had control before, so they get it back.
+    gives_back: bool,
+}
+
+impl Welcome {
+    /// It ended because of too many wrong digits.
+    pub fn is_guessed_out(&self) -> bool {
+        self.guesses == 0
+    }
+
+    /// The take that keeps the agents out.
+    pub fn take(&self) -> u64 {
+        self.take
+    }
+
+    pub fn is_going_on(&self) -> bool {
+        matches!(self.step, Step::Waiting | Step::Invited)
+    }
+}
+
+/// What opens the page of a [`Welcome`].
+pub struct Keys {
+    /// Six digits, which the owner can type.
+    pub code: String,
+    /// The end of the address, for the ways that open it.
+    pub link: String,
+}
+
 /// What an invitation gave.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Accepted {
@@ -314,6 +383,8 @@ pub struct State {
     /// Older versions do not know it, so it is only there when needed.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     invitations: BTreeMap<String, Invitation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    welcome: Option<Welcome>,
     pub clients: BTreeMap<String, Registered>,
     pub connections: BTreeMap<String, Connection>,
     /// The iPhone that all of this is about. Older versions did not note it.
@@ -337,6 +408,7 @@ impl Default for State {
             generation: 0,
             asking: BTreeMap::new(),
             invitations: BTreeMap::new(),
+            welcome: None,
             clients: BTreeMap::new(),
             connections: BTreeMap::new(),
             iphone: None,
@@ -355,6 +427,7 @@ impl State {
         };
         self.generation += 1;
         self.asking.clear();
+        self.end_welcome(Step::Over);
         self.invitations.clear();
         let own = self.elsewhere.remove(iphone).unwrap_or_default();
         let left = std::mem::replace(&mut self.connections, own);
@@ -398,6 +471,8 @@ impl State {
     /// Gives control to the owner. Returns how often that has happened, and
     /// whether agents had control until now.
     pub fn take(&mut self) -> (u64, bool) {
+        // One that is going on gives back what it took.
+        self.end_welcome(Step::Over);
         self.takes += 1;
         (self.takes, !std::mem::replace(&mut self.taken, true))
     }
@@ -405,7 +480,125 @@ impl State {
     /// Returns control to the agents, once no mark is left. `false` when they had it
     /// already.
     pub fn give(&mut self) -> bool {
-        std::mem::take(&mut self.taken)
+        let was_taken = self.taken;
+        self.end_welcome(Step::Over);
+        self.taken = false;
+        was_taken
+    }
+
+    /// Takes control for a page on the iPhone that makes one invitation. Returns what
+    /// [`State::take`] does, and what opens the page.
+    fn welcome(&mut self, now: u64, name: String, rights: Rights) -> (u64, bool, Keys) {
+        let (take, gives_back) = self.take();
+        let code = six_digits();
+        let link = BASE64_URL_SAFE_NO_PAD.encode(random::<16>());
+        self.welcome = Some(Welcome {
+            code: hash(&code),
+            link: hash(&link),
+            guesses: GUESSES,
+            name,
+            rights,
+            until: now + WELCOME_LIFE,
+            step: Step::Waiting,
+            is_open: false,
+            invitation: None,
+            take,
+            gives_back,
+        });
+        (take, gives_back, Keys { code, link })
+    }
+
+    /// The latest one, also when it has just ended.
+    pub fn welcomed(&self) -> Option<&Welcome> {
+        self.welcome.as_ref()
+    }
+
+    /// The same for a page that says this code. While nobody pressed the button, wrong
+    /// digits are a guess. Later the code gives nothing away.
+    pub fn welcomed_with(&mut self, now: u64, code: &str) -> Option<&mut Welcome> {
+        let welcome = self.welcome.as_mut()?;
+        if welcome.is_going_on() && welcome.until <= now {
+            return None;
+        }
+        let said = hash(code);
+        let knows_digits = welcome.guesses > 0 && same(&welcome.code, &said);
+        if knows_digits || same(&welcome.link, &said) {
+            return self.welcome.as_mut();
+        }
+        let is_guess = code.len() == 6 && code.bytes().all(|b| b.is_ascii_digit());
+        if is_guess && welcome.step == Step::Waiting {
+            welcome.guesses -= 1;
+            if welcome.guesses == 0 {
+                self.end_welcome(Step::Over);
+            }
+        }
+        None
+    }
+
+    /// Makes the invitation of the page. `false` when that was done, or it is over.
+    pub fn invite_welcomed(&mut self, now: u64, code: String) -> bool {
+        let waits = |w: &&mut Welcome| w.step == Step::Waiting && w.until > now;
+        let Some(welcome) = self.welcome.as_mut().filter(waits) else {
+            return false;
+        };
+        welcome.step = Step::Invited;
+        welcome.until = now + INVITATION_LIFE;
+        welcome.invitation = Some(code.clone());
+        let invitation = Invitation {
+            name: welcome.name.clone(),
+            rights: welcome.rights,
+            until: welcome.until,
+            used: false,
+            ended: false,
+        };
+        self.invite(now, code, invitation);
+        true
+    }
+
+    /// Ends it, together with an invitation that nobody used, and returns control to
+    /// the agents, unless the owner took it otherwise. `false` when it had ended.
+    pub fn end_welcome(&mut self, step: Step) -> bool {
+        let Some(welcome) = self.welcome.as_mut().filter(|w| w.is_going_on()) else {
+            return false;
+        };
+        welcome.step = step;
+        if step != Step::Connected
+            && let Some(invitation) = &welcome.invitation
+        {
+            self.invitations.remove(invitation);
+        }
+        if welcome.gives_back && self.takes == welcome.take {
+            self.taken = false;
+        }
+        true
+    }
+
+    /// Ends the one of this take, and the owner keeps control.
+    pub fn keep_from_welcome(&mut self, take: u64) {
+        if let Some(welcome) = self.welcome.as_mut().filter(|w| w.take == take) {
+            welcome.gives_back = false;
+            self.end_welcome(Step::Over);
+        }
+    }
+
+    /// Ends the one of this take. `false` when it had ended.
+    pub fn end_welcome_of(&mut self, take: u64) -> bool {
+        self.welcome.as_ref().is_some_and(|w| w.take == take) && self.end_welcome(Step::Over)
+    }
+
+    /// Whether [`State::lapse`] would change something.
+    pub fn is_lapsed(&self, now: u64) -> bool {
+        let life = |w: &Welcome| if w.is_going_on() { 0 } else { WELCOME_MEMORY };
+        self.welcome
+            .as_ref()
+            .is_some_and(|w| w.until + life(w) <= now)
+    }
+
+    /// Also when the command that began it is gone.
+    pub fn lapse(&mut self, now: u64) {
+        if self.is_lapsed(now) && !self.end_welcome(Step::Over) {
+            self.welcome = None;
+        }
     }
 
     /// So that whatever was asked for before these takes stays refused without the marks.
@@ -525,8 +718,14 @@ impl State {
         }
         invitation.used = true;
         invitation.until = now + INVITATION_LIFE;
+        let name = invitation.name.clone();
+        // The text is worth nothing now, so agents may see the iPhone again.
+        let welcome = self.welcome.as_ref();
+        if welcome.is_some_and(|w| w.invitation.as_ref() == Some(&key)) {
+            self.end_welcome(Step::Connected);
+        }
         Ok(Accepted {
-            name: invitation.name.clone(),
+            name,
             rights: given,
             invitation: key,
         })
@@ -567,6 +766,7 @@ impl State {
     pub fn disconnect_all(&mut self) -> usize {
         self.generation += 1;
         self.asking.clear();
+        self.end_welcome(Step::Over);
         self.invitations.clear();
         let count = self.all_connections().count();
         self.connections.clear();
@@ -964,6 +1164,17 @@ impl Store {
     /// `change` does not see the marks.
     pub fn update<T>(&self, change: impl FnOnce(&mut State) -> T) -> Result<T> {
         self.update_within(LOCK, change)
+    }
+
+    /// See [`State::welcome`]. The owner may have control by a mark already.
+    pub(super) fn welcome(&self, name: String, rights: Rights) -> Result<(u64, bool, Keys)> {
+        let (now, marks) = (self.now(), self.marks()?);
+        self.update(|state| {
+            state.end_welcome(Step::Over);
+            state.count(&marks);
+            state.taken |= marks.are_there();
+            state.welcome(now, name, rights)
+        })
     }
 
     /// Gives control to the owner, and does not need the settings for that. Returns how
