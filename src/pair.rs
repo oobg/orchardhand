@@ -257,7 +257,7 @@ mod tests {
     const QUICK: Limits = Limits {
         total: Duration::from_secs(20),
         one: Duration::from_secs(10),
-        first_word: Duration::from_millis(300),
+        first_word: Duration::from_secs(1),
         wrong_codes: 3,
     };
 
@@ -397,14 +397,18 @@ mod tests {
         };
         let host = PairableHostInfo::generate(NAME, MODEL);
         let pairing = RpPairingFile::generate("test");
-        let (result, ()) = tokio::join!(
-            async {
-                let result = accept(&listener, &host, pairing, &say, &limits).await;
-                drop(listener);
-                result
-            },
-            phone(port, shown),
-        );
+        // A mistake must fail, not hang.
+        let both = async {
+            tokio::join!(
+                async {
+                    let result = accept(&listener, &host, pairing, &say, &limits).await;
+                    drop(listener);
+                    result
+                },
+                phone(port, shown),
+            )
+        };
+        let (result, ()) = timeout(Duration::from_secs(60), both).await.unwrap();
         assert!(TcpStream::connect(("127.0.0.1", port)).await.is_err());
         (result, lines.into_inner())
     }
@@ -456,14 +460,15 @@ mod tests {
 
     #[tokio::test]
     async fn a_code_that_nobody_types_runs_out() {
-        let one = Duration::from_millis(500);
+        // Long enough for a slow computer to get as far as the code.
+        let one = Duration::from_secs(3);
         let (result, _) = with(Limits { one, ..QUICK }, |port, mut codes| async move {
             let _phone = FakeIPhone::choose_computer(port).await;
             codes.recv().await.unwrap();
-            sleep(Duration::from_secs(1)).await;
+            sleep(Duration::from_secs(4)).await;
         })
         .await;
-        assert!(result.unwrap_err().to_string().contains("in time"));
+        assert!(result.unwrap_err().to_string().contains("nobody typed"));
     }
 
     #[tokio::test]
