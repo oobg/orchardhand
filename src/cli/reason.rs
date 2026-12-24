@@ -48,8 +48,8 @@ codes! {
         "Another app came to the front while the picture was taken or the screen was read."
         "Repeat the command.";
     WrongApp "wrong_app"
-        "The app in front is not the one in your last picture."
-        "Run `ohand screen --image now.png` and check where you are.";
+        "The app in front is not the one in your last picture, or not the one of the screen that --screen names."
+        "Look again with `ohand screen --image now.png` or `ohand screen`, and check where you are.";
     AppNotFound "app_not_found"
         "No app has a name like this, or several do."
         "Find it with `ohand apps`, then use the bundle ID.";

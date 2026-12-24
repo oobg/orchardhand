@@ -353,7 +353,7 @@ impl From<&Reason> for Why {
             Reason::WrongApp { .. } => {
                 return Self::new(
                     Code::WrongApp,
-                    "the app in front is not the one in that picture",
+                    "the app in front is not the one that you looked at",
                 );
             }
             Reason::AppHidden => Code::AppHidden,

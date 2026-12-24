@@ -113,10 +113,10 @@ Getting ready takes about a second, and a dialog may open meanwhile. `Control::t
 
 1. If the screen stream was already open and the screen stayed still from the start of the reading until the press, press.
 2. If not, read again. Everything about the screen is checked again, and the caller chooses again. It has to be the same element: the same `type`, `name`, `identifier`, `frame`, `tap`, `on` and `enabled`.
-3. **Everything else has to say the same too**, because an `OK` may belong to another dialog by then: the same elements in the same order, with the same `type`, `name`, `value`, `value_status` and `on`. Only a time or a percentage may differ, when it is the whole text, like `9:59`, `오후 3:05` or `87%`. Any other number may be an amount to pay.
+3. **Everything else has to say the same too**, because an `OK` may belong to another dialog by then: the same elements in the same order, with the same `type`, `name` and `value`. Only a time or a percentage may differ, when it is the whole text, like `9:59`, `오후 3:05` or `87%`. Any other number may be an amount to pay. What is in a field always counts, also a time or a percentage. A value that is `withheld` is compared too, but stays hidden: only a hash is kept, with a key that is new each time the program starts.
 4. If the screen changed since the start of that reading too, read once more, three times in all. A change after the last reading means that nothing is sent. One during it is taken for something that keeps moving, like a cursor that blinks.
 
-If rule 2 or 3 fails, the reason is `Moved`, and the new screen comes with the answer. A caller who chose from an earlier reading can give its `screen_id`. Then rule 3 also compares with that one. The last 8 are kept.
+If rule 2 or 3 fails, the reason is `Moved`, and the new screen comes with the answer. A caller who chose from an earlier reading can give its `screen_id`. Then rule 3 also compares with that one, and the same app has to be in front, or the reason is `WrongApp`. The last 8 are kept.
 
 What this does not notice:
 

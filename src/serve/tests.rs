@@ -2013,6 +2013,13 @@ async fn an_agent_gets_the_new_screen_when_it_changed_since_it_chose() {
     assert_eq!(server.phone.actions(), actions);
     let told = std::fs::read_to_string(server.store.dir().join("actions.jsonl")).unwrap();
     assert!(!told.contains("Delete"), "{told}");
+    // Another app says the same.
+    let screen = &read_now(&server).await;
+    server.phone.show(Front::App("com.example.other".into()));
+    let other = result(server.call("iphone_tap", tap(screen))).await;
+    assert_eq!(other["structuredContent"]["outcome"], "not_sent");
+    assert!(other.to_string().contains("app in front"), "{other}");
+    assert_eq!(server.phone.actions(), actions);
 }
 
 /// For agents that cannot see pictures.

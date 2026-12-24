@@ -1047,7 +1047,45 @@ async fn a_name_is_tapped_on_the_screen_that_it_was_chosen_from() {
     assert_eq!(sent.outcome, Ending::Sent, "{:?}", sent.reason);
     let unknown = ask(&mut session, from("screen 1-1 |")).await;
     assert_refused(&unknown, "old_screen");
+    // Another app says the same.
+    phone.at().front = Front::App("com.example.other".into());
+    let other = ask(&mut session, from(&now)).await;
+    assert_refused(&other, "wrong_app");
     assert_eq!(phone.taps(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn another_amount_in_a_field_is_noticed_without_telling_it() {
+    let (phone, folder) = with_keypad();
+    let mut session = start(&phone, &folder);
+    let with = |amount: &str| {
+        let mut tree = keypad();
+        tree.elements.push(RawElement {
+            name: Some("Amount".into()),
+            value: Some(amount.into()),
+            traits: Some(1 << 18),
+            ..RawElement::default()
+        });
+        Some(tree)
+    };
+    phone.at().tree = with("1000");
+    let read = Request::Read {
+        json: false,
+        ids: false,
+    };
+    let text = ask(&mut session, read).await.text.unwrap();
+    phone.at().tree = with("9000");
+    let mut tap = named("Save", None, None);
+    if let Request::TapNamed { named, .. } = &mut tap {
+        let screen = text.split("screen ").nth(1).unwrap();
+        named.screen = Some(screen.split(' ').next().unwrap().into());
+    }
+    let changed = ask(&mut session, tap).await;
+    assert_refused(&changed, "screen_changed");
+    let now = changed.screen.unwrap();
+    assert!(now.contains("value=withheld"), "{now}");
+    assert!(!now.contains("9000"), "{now}");
+    assert_eq!(phone.taps(), 0);
 }
 
 #[tokio::test(start_paused = true)]
