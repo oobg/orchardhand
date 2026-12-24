@@ -12,7 +12,10 @@ use std::{
     io,
     path::Path,
     process::{Child, Command, Stdio},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::Duration,
 };
 
@@ -31,7 +34,7 @@ use super::{
     wire::{self, Client, FromKeeper, Listener, Server, ToKeeper},
 };
 use crate::{
-    control::{Connect, Limits, Link, iphone::Tailscale},
+    control::{Connect, Control, Limits, Link, iphone::Tailscale},
     phone::{Error, Result},
 };
 
@@ -85,9 +88,12 @@ pub async fn keep<C: Connect>(
     };
     let mut listener = Listener::open(dir)?;
     let rules = Rules::in_folder(dir.to_owned());
+    let session = Session::start(connect, Limits::default(), rules);
     let keeper = Arc::new(Keeper {
         address,
-        session: Mutex::new(Session::start(connect, Limits::default(), rules)),
+        control: session.control(),
+        session: Mutex::new(session),
+        watching: AtomicUsize::new(0),
         stop: Notify::new(),
     });
     let mut clients = JoinSet::new();
@@ -95,9 +101,7 @@ pub async fn keep<C: Connect>(
     let mut told_to_end = std::pin::pin!(told_to_end());
     loop {
         // Without a client, nobody else holds the session.
-        let offline =
-            clients.is_empty() && matches!(keeper.session.lock().await.link(), Link::Down { .. });
-        let limit = if offline {
+        let limit = if keeper.is_offline() {
             idle.min(IDLE_OFFLINE)
         } else {
             idle
@@ -114,13 +118,13 @@ pub async fn keep<C: Connect>(
             Some(_) = clients.join_next() => {
                 // The next command connects at once, instead of waiting for the
                 // next of ever rarer tries.
-                if clients.is_empty() && keeper.is_offline().await {
+                if keeper.is_idle(clients.len()) && keeper.is_offline() {
                     break;
                 }
                 last_used = Instant::now();
             }
             () = sleep_until(wake) => {
-                if clients.is_empty() && last_used.elapsed() >= limit {
+                if keeper.is_idle(clients.len()) && last_used.elapsed() >= limit {
                     break;
                 }
             }
@@ -148,14 +152,20 @@ async fn told_to_end() {
 
 struct Keeper {
     address: Address,
+    control: Control,
     session: Mutex<Session>,
+    /// How many clients only listen. They do not keep the connection open.
+    watching: AtomicUsize,
     stop: Notify,
 }
 
 impl Keeper {
-    /// Only without a client, because a running request holds the session.
-    async fn is_offline(&self) -> bool {
-        matches!(self.session.lock().await.link(), Link::Down { .. })
+    fn is_offline(&self) -> bool {
+        matches!(self.control.link(), Link::Down { .. })
+    }
+
+    fn is_idle(&self, clients: usize) -> bool {
+        clients <= self.watching.load(Ordering::SeqCst)
     }
 
     /// A client that leaves or stays silent only ends its own request.
@@ -174,9 +184,23 @@ impl Keeper {
                 let link = self.describe().await;
                 FromKeeper::Described(link)
             }
-            ToKeeper::Work { version, .. } if version != wire::VERSION => FromKeeper::OtherVersion,
-            ToKeeper::Work { address, .. } if address != self.address => FromKeeper::OtherIphone,
+            ToKeeper::Work { version, .. } | ToKeeper::Watch { version, .. }
+                if version != wire::VERSION =>
+            {
+                FromKeeper::OtherVersion
+            }
+            ToKeeper::Work { address, .. } | ToKeeper::Watch { address, .. }
+                if address != self.address =>
+            {
+                FromKeeper::OtherIphone
+            }
             ToKeeper::Work { request, .. } => return self.work(client, &request).await,
+            ToKeeper::Watch { .. } => {
+                self.watching.fetch_add(1, Ordering::SeqCst);
+                self.watch(client).await;
+                self.watching.fetch_sub(1, Ordering::SeqCst);
+                return;
+            }
         };
         let _ = wire::send(&mut client, &reply, &[]).await;
     }
@@ -186,6 +210,23 @@ impl Keeper {
         match self.session.try_lock() {
             Ok(session) => session.describe().await,
             Err(_) => Found::busy(),
+        }
+    }
+
+    async fn watch(&self, client: Server) {
+        let (mut from, mut to) = tokio::io::split(client);
+        let mut events = self.control.events();
+        let pass_on = async {
+            wire::send(&mut to, &FromKeeper::Started, &[]).await?;
+            while let Some(event) = events.next().await {
+                let event = FromKeeper::Event(serde_json::to_value(event)?);
+                wire::send(&mut to, &event, &[]).await?;
+            }
+            io::Result::Ok(())
+        };
+        tokio::select! {
+            _ = pass_on => {}
+            _ = wire::receive::<ToKeeper>(&mut from) => {}
         }
     }
 
@@ -253,12 +294,49 @@ pub async fn ask(
         let mut keeper = reach(dir, address).await?;
         match converse(&mut keeper, &message, request, say).await? {
             Some(answer) => return Ok(answer),
-            None => stop(dir).await.map(|_| ())?,
+            None => {
+                stop(dir).await?;
+            }
         }
     }
-    Err(Error::Connect(
-        "the background process keeps ending; try again".into(),
-    ))
+    Err(keeps_ending())
+}
+
+/// Hands every event to `each`, until the connection is closed or `each` fails.
+pub async fn watch(
+    dir: &Path,
+    address: &Address,
+    mut each: impl FnMut(&serde_json::Value) -> Result<()>,
+) -> Result<()> {
+    let message = ToKeeper::Watch {
+        version: wire::VERSION.into(),
+        address: address.clone(),
+    };
+    for _ in 0..3 {
+        let mut keeper = reach(dir, address).await?;
+        let mut started = false;
+        if wire::send(&mut keeper, &message, &[]).await.is_ok() {
+            loop {
+                match wire::receive(&mut keeper).await {
+                    Ok((FromKeeper::Started, _)) => started = true,
+                    Ok((FromKeeper::Event(event), _)) => each(&event)?,
+                    Ok((FromKeeper::OtherIphone, _)) => return Err(other_iphone()),
+                    _ if started => return Ok(()),
+                    _ => break,
+                }
+            }
+        }
+        stop(dir).await?;
+    }
+    Err(keeps_ending())
+}
+
+fn other_iphone() -> Error {
+    Error::Invalid("ohand keeps a connection to another iPhone. Run `ohand stop` first".into())
+}
+
+fn keeps_ending() -> Error {
+    Error::Connect("the background process keeps ending; try again".into())
 }
 
 /// `None` when nothing was begun and another try is safe.
@@ -281,9 +359,7 @@ async fn converse(
                 return Ok(Some(answer));
             }
             Ok((FromKeeper::OtherIphone, _)) => {
-                return Err(Error::Invalid(
-                    "ohand keeps a connection to another iPhone. Run `ohand stop` first".into(),
-                ));
+                return Err(other_iphone());
             }
             Ok(_) => return Ok(None),
             Err(_) if !started => return Ok(None),

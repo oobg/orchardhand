@@ -12,10 +12,9 @@
 | `exec-out screencap -p` | `ohand screen --image -` |
 | `am start` | `ohand open com.apple.calculator` |
 | `pm list packages` | `ohand apps` |
+| `adb kill-server` | `ohand stop` |
 
-> **Not tried on a real iPhone yet.** Each command still makes its own connection. An input needs a picture taken over
-> the same connection, so on a real iPhone `tap`, `swipe` and `type` answer `not_sent` until the connection stays open
-> between commands. That is the next step.
+> **Not tried on a real iPhone yet.** So far only a pretend one was used.
 
 ## Set up
 
@@ -43,6 +42,31 @@ someone else may have taken a picture in between.
 needs `--keyboard korean` or `--keyboard english`, the one that is on the screen now, because the screen cannot be read
 as text yet. By naming it you also say that the field is not a password. `type -` reads the text from standard input,
 which keeps it out of your shell history.
+
+## Fast taps
+
+`ohand tap` comes back once the screen changed, or after about a second without a change. It says which. Neither proves
+what the tap did.
+
+- `--wait sent` comes back as soon as the tap left this computer.
+- `--image after.png` waits until the screen is still and saves a picture, which takes longest.
+- `ohand events` in a second terminal shows every tap as it happens. With `--json` it prints one object per line. Skip
+  objects whose `type` you do not know.
+
+## The connection
+
+The first command starts a background process that keeps one connection open, because a new one takes time and iOS
+refuses it on cellular data.
+
+- It listens on a local socket that only your user can open, never on a network port.
+- It ends after 30 minutes without a command, or with `ohand stop`. `ohand events` does not keep it running. When the
+  connection is lost for good, it ends sooner, and the next command connects again.
+- Nothing starts it when the computer starts.
+- It remembers the last picture. A new process starts without one.
+- Ctrl-C on a command stops its input and lifts the finger. The result is `unknown` then.
+
+It holds a lock on `phone.lock` in the folder of `ohand serve`. The server does not look at that lock yet, so **run
+`ohand stop` before `ohand serve`**, and do not use these commands while the server runs.
 
 ## Results
 
@@ -84,5 +108,6 @@ With `--runner`, only pausing is respected, because a runner does not say which 
 ## Missing for now
 
 - `key`, and swipes between two points: the control module has no call for them yet.
+- `logs`, `tree`, `shell` and `run`.
 - Commands over the cable: `tap`, `type`, `open` and `screen` now reach the iPhone over Tailscale only. The old way over
   the cable could not check the app in front and replaced the clipboard.

@@ -16,6 +16,7 @@ pub enum Request {
         x: f64,
         y: f64,
         press: Press,
+        wait: Wait,
         capture: Option<String>,
         show: bool,
     },
@@ -49,6 +50,16 @@ pub enum Press {
     Once,
     Twice,
     Seconds(f64),
+}
+
+/// When a tap comes back. A picture of the result takes longer than both.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, clap::ValueEnum)]
+#[serde(rename_all = "snake_case")]
+pub enum Wait {
+    /// As soon as it left this computer
+    Sent,
+    /// Once the screen changed, or did not within a second
+    Seen,
 }
 
 /// Where the finger moves.
@@ -169,6 +180,14 @@ impl From<&Reason> for Why {
     }
 }
 
+/// The same words as in the events.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Noticed {
+    Seen,
+    NoChange,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Installed {
     pub name: String,
@@ -185,6 +204,12 @@ pub struct Step {
 pub struct Answer {
     pub outcome: Ending,
     pub reason: Option<Why>,
+    /// The number of this input in `ohand events`.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub input: Option<u64>,
+    /// What was noticed after a tap. Neither proves what the tap did.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub state: Option<Noticed>,
     /// The app in front, when the iPhone says it and the owner does not protect it.
     pub app: Option<String>,
     /// Names the picture in `png` for the next input.
@@ -203,6 +228,8 @@ impl Answer {
         Self {
             outcome,
             reason,
+            input: None,
+            state: None,
             app: None,
             capture: None,
             apps: None,

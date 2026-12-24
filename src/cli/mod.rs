@@ -21,7 +21,7 @@ use std::{
 use clap::{Args, Subcommand};
 
 use crate::phone::{Error, Phone, Point, Result};
-use answer::{Answer, Ending, Keyboard, Press, Request, Step, Way, Why};
+use answer::{Answer, Ending, Keyboard, Noticed, Press, Request, Step, Wait, Way, Why};
 use rules::Rules;
 use saved::Address;
 
@@ -58,6 +58,14 @@ pub enum Command {
         /// Keep the finger down for this long
         #[arg(long, value_name = "SECONDS")]
         hold: Option<f64>,
+        /// When to come back
+        #[arg(
+            long,
+            value_name = "STATE",
+            default_value = "seen",
+            conflicts_with = "image"
+        )]
+        wait: Wait,
         #[command(flatten)]
         look: Look,
         #[command(flatten)]
@@ -97,6 +105,12 @@ pub enum Command {
     Apps {
         #[command(flatten)]
         out: Out,
+    },
+    /// Show what happens to every tap, as it happens. Ends with Ctrl-C
+    Events {
+        /// Print one JSON object per line
+        #[arg(long)]
+        json: bool,
     },
     /// Close the connection that is kept open between commands
     Stop,
@@ -198,6 +212,26 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
             keeper::run().await?;
             return Ok(ExitCode::SUCCESS);
         }
+        Command::Events { json } => {
+            let address = saved_or(find(given)?)?;
+            let each = |event: &serde_json::Value| {
+                let line = if json {
+                    event.to_string()
+                } else {
+                    event_line(event)
+                };
+                writeln!(std::io::stdout(), "{line}")
+                    .map_err(|e| Error::Invalid(format!("cannot print: {e}")))
+            };
+            tokio::select! {
+                ended = keeper::watch(&dir, &address, each) => {
+                    ended?;
+                    eprintln!("The connection was closed.");
+                }
+                _ = tokio::signal::ctrl_c() => {}
+            }
+            return Ok(ExitCode::SUCCESS);
+        }
         command => request(command)?,
     };
     // Before anything is sent.
@@ -206,11 +240,7 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
             "a PNG would fill the terminal; send it to a file or a program".into(),
         ));
     }
-    let address = find(given)?.ok_or_else(|| {
-        Error::Invalid(
-            "no iPhone is saved. Run: ohand use <Tailscale IP> --pairing-file <FILE>".into(),
-        )
-    })?;
+    let address = saved_or(find(given)?)?;
     let began = Instant::now();
     let say = |message: &str| eprintln!("{message}");
     let answer = tokio::select! {
@@ -221,6 +251,33 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
         }
     };
     present(&answer, image.as_deref(), out, began)
+}
+
+fn saved_or(address: Option<Address>) -> Result<Address> {
+    address.ok_or_else(|| {
+        Error::Invalid(
+            "no iPhone is saved. Run: ohand use <Tailscale IP> --pairing-file <FILE>".into(),
+        )
+    })
+}
+
+/// For people. A kind that this version does not know still gets a line.
+fn event_line(event: &serde_json::Value) -> String {
+    let text = |key: &str| match &event[key] {
+        serde_json::Value::String(text) => Some(text.clone()),
+        serde_json::Value::Null => None,
+        other => Some(other.to_string()),
+    };
+    let mut parts = vec![
+        text("at").unwrap_or_default(),
+        text("type").unwrap_or_default(),
+    ];
+    parts.extend(text("input").map(|n| format!("#{n}")));
+    parts.extend(text("state"));
+    parts.extend(text("since_ms").map(|ms| format!("after {ms} ms")));
+    parts.extend(text("app"));
+    parts.extend(text("reason").map(|why| format!("({why})")));
+    parts.join("  ")
 }
 
 /// For the runner, which has only simple commands. It does not say which app is
@@ -290,6 +347,7 @@ fn request(command: Command) -> Result<Asked> {
             y,
             double,
             hold,
+            wait,
             look,
             out,
         } => {
@@ -302,6 +360,7 @@ fn request(command: Command) -> Result<Asked> {
                 x,
                 y,
                 press,
+                wait,
                 capture: look.capture,
                 show: look.image.is_some(),
             };
@@ -333,8 +392,12 @@ fn request(command: Command) -> Result<Asked> {
             let show = image.is_some();
             (Request::Open { app, show }, image, out)
         }
-        Command::Devices { .. } | Command::Use { .. } | Command::Stop | Command::Keep => {
-            return Err(Error::Invalid("this command needs no iPhone".into()));
+        Command::Devices { .. }
+        | Command::Use { .. }
+        | Command::Events { .. }
+        | Command::Stop
+        | Command::Keep => {
+            return Err(Error::Invalid("this command does not work here".into()));
         }
     })
 }
@@ -403,6 +466,11 @@ fn describe(answer: &Answer) -> String {
         Ending::Unknown => "unknown",
     }
     .to_owned();
+    match answer.state {
+        Some(Noticed::Seen) => text += "  the screen changed",
+        Some(Noticed::NoChange) => text += "  no change was noticed",
+        None => {}
+    }
     if let Some(app) = &answer.app {
         text += &format!("  app: {app}");
     }

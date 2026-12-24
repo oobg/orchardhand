@@ -8,8 +8,7 @@
 
 > **Status:** early experiment, tried on one iPhone (iOS 27.2.1) from a Mac. Without a cable, `ohand` can
 > take screenshots, tap and open apps over Tailscale. The commands were rewritten since and have not been tried on an
-> iPhone. **`tap`, `swipe` and `type` do not work there yet**, because every command makes a new connection, which iOS
-> also refuses on cellular.
+> iPhone. They keep one connection open, because iOS **refuses new ones on cellular**.
 > After the iPhone restarts, `ohand` restores the developer image, which has worked once. The runner has not been tried
 > on a real iPhone.
 > There is no MCP server and no authentication. See [what is and is not verified](docs/feasibility.md) (Korean).

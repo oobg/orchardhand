@@ -29,6 +29,11 @@ pub enum ToKeeper {
         address: Address,
         request: Request,
     },
+    /// Asks for everything that happens to inputs from now on.
+    Watch {
+        version: String,
+        address: Address,
+    },
     Describe,
     /// Must stay the same in every version.
     Stop,
@@ -43,6 +48,8 @@ pub enum FromKeeper {
     Say(String),
     /// The attachment is the picture.
     Done(Answer),
+    /// As the control module made it, so that new kinds pass through.
+    Event(serde_json::Value),
     OtherVersion,
     OtherIphone,
     Described(Found),

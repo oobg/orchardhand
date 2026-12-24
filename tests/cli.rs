@@ -7,7 +7,7 @@ use std::time::Duration;
 use common::{APP, BANK, Fake, Folder, PNG};
 use orchardhand::{
     cli::{
-        answer::{Answer, Ending, Keyboard, Press, Request, Way},
+        answer::{Answer, Ending, Keyboard, Press, Request, Wait, Way},
         rules::Rules,
         session::Session,
     },
@@ -33,6 +33,7 @@ fn pressing(press: Press) -> Request {
         x: 0.5,
         y: 0.5,
         press,
+        wait: Wait::Seen,
         capture: None,
         show: false,
     }

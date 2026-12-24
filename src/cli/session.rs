@@ -9,14 +9,15 @@ use std::time::{Duration, Instant};
 use tokio::time::sleep;
 
 use super::{
-    answer::{Answer, Ending, Installed, Keyboard, Press, Request, Step, Way, Why},
+    answer::{Answer, Ending, Installed, Keyboard, Noticed, Press, Request, Step, Wait, Way, Why},
     devices::Found,
     rules::{Policy, Rules},
 };
 use crate::{
     control::{
-        self, Connect, Control, Direction, Expect, Field, Front, HiddenApp, Launch, Limits, Link,
-        Method, Outcome, Reason, Report, Say, Scroll, Shot, ShotId, Tap, Target, keys::Layout,
+        self, Change, Connect, Control, Direction, Expect, Field, Front, HiddenApp, Launch, Limits,
+        Link, Method, Outcome, Reason, Report, Say, Scroll, Shot, ShotId, Tap, Target,
+        keys::Layout,
     },
     phone::Point,
 };
@@ -79,14 +80,15 @@ impl Session {
         }
     }
 
-    pub fn link(&self) -> Link {
-        self.control.link()
+    /// For what may happen while a request is running.
+    pub(super) fn control(&self) -> Control {
+        self.control.clone()
     }
 
     /// For `ohand devices`. It never says which app is in front.
     pub async fn describe(&self) -> Found {
         let mut found = Found::new("saved", "tailscale");
-        match self.link() {
+        match self.control.link() {
             Link::Up | Link::Quiet => {
                 found.connected = true;
                 // There is no connection before the image is mounted.
@@ -327,13 +329,19 @@ impl Session {
         // Until it is clear how this ends, also when it is dropped halfway.
         self.seen = None;
         let report = match request {
-            Request::Tap { x, y, press, .. } => {
+            Request::Tap {
+                x, y, press, wait, ..
+            } => {
                 let tap = Tap {
                     expect,
                     seen: shot,
                     target: Target::Point(point(*x, *y)?),
                     press: press_of(*press)?,
-                    settle: show,
+                    wait: match wait {
+                        _ if show => control::Wait::Settled,
+                        Wait::Sent => control::Wait::Sent,
+                        Wait::Seen => control::Wait::Seen,
+                    },
                 };
                 timer.time("input", self.watched(control.tap(tap))).await
             }
@@ -375,7 +383,7 @@ impl Session {
         let reusable = report.0.outcome == Outcome::NotSent
             || (report.0.outcome == Outcome::Sent
                 && report.0.capture.is_none()
-                && report.0.front.as_ref() == Some(&seen.front)
+                && report.0.front.as_ref().is_none_or(|f| *f == seen.front)
                 && seen.front != Front::Hidden);
         let answer = self.conclude(report, show, timer).await;
         if reusable && self.seen.is_none() {
@@ -433,6 +441,12 @@ impl Session {
     ) -> Answer {
         let why = stopped.or_else(|| report.reason.as_ref().map(Why::from));
         let mut answer = Answer::new(report.outcome.into(), why);
+        answer.input = report.input;
+        answer.state = match (report.outcome, report.change) {
+            (Outcome::Sent, Change::Changed) => Some(Noticed::Seen),
+            (Outcome::Sent, Change::Same) => Some(Noticed::NoChange),
+            _ => None,
+        };
         let front = report.front.filter(|front| self.allowed(front).is_ok());
         answer.app = front.as_ref().and_then(name_of);
         if report.outcome == Outcome::NotSent || !show {

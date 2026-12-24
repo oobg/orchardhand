@@ -9,8 +9,10 @@ use std::{
 };
 
 use orchardhand::control::{
-    App, Asking, Connect, Device, Fault, Front, Input, Launch, Reading, Say, Touch,
+    App, Asking, Changes, Connect, Device, Fault, Front, Input, Launch, Reading, Say, Touch,
 };
+
+use tokio::{sync::watch, time::Instant};
 
 pub const APP: &str = "com.example.notes";
 pub const BANK: &str = "com.example.bank";
@@ -30,6 +32,9 @@ pub struct Phone {
     pub touches: Vec<Touch>,
     pub keys: usize,
     pub launched: Vec<String>,
+    /// Whether the screen changes when a finger lifts.
+    pub reacts: bool,
+    changes: watch::Sender<Option<Instant>>,
 }
 
 #[derive(Clone)]
@@ -48,6 +53,8 @@ impl Fake {
             touches: Vec::new(),
             keys: 0,
             launched: Vec::new(),
+            reacts: true,
+            changes: watch::Sender::new(None),
         })))
     }
 
@@ -123,6 +130,10 @@ impl Device for Fake {
 
     async fn release(&mut self) {}
 
+    fn changes(&mut self) -> Option<Changes> {
+        Some(self.at().changes.subscribe())
+    }
+
     async fn touch(&mut self, touch: Touch) -> Result<(), Fault> {
         let time = {
             let mut phone = self.at();
@@ -130,6 +141,9 @@ impl Device for Fake {
                 return Err(Fault::Lost("cut".into()));
             }
             phone.touches.push(touch);
+            if phone.reacts && matches!(touch, Touch::Up(_)) {
+                phone.changes.send_replace(Some(Instant::now()));
+            }
             phone.touch_time
         };
         tokio::time::sleep(time).await;
