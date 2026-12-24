@@ -181,7 +181,7 @@ fn does_not_judge_what_the_iphone_did_not_say() {
     );
     let text = report.plain(Language::English);
     assert!(text.starts_with("\"Shop\", 7 elements. Nothing found by the checks that ran.\n"));
-    assert!(text.contains("\nNot judged: e1, e6, because no name arrived. Check it by ear.\n"));
+    assert!(text.contains("\nNot judged: e1, e6, because no name arrived, or it was left out because it may be secret. Check it by ear.\n"));
 }
 
 #[test]

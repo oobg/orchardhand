@@ -476,7 +476,7 @@ fn is_telling(name: &str) -> bool {
 /// A name without what a reader may not notice: upper case, spaces, characters
 /// that cannot be seen, and different ways to write the same character. `None` if
 /// it is too long, before or after.
-fn comparable(name: &str) -> Option<String> {
+pub(crate) fn comparable(name: &str) -> Option<String> {
     let too_long = |text: &str| text.chars().nth(LONGEST_COMPARED).is_some();
     if too_long(name) {
         return None;

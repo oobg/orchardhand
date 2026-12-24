@@ -37,6 +37,11 @@ ohand lock
 
 Only you can unlock it again.
 
+## When something does not work
+
+`ohand status` says whether the iPhone can be controlled, and if not, [why and what to do](../reference/status.md).
+`ohand help results` explains every reason that a command can give.
+
 ## What to expect
 
 Through a Tailscale relay server, a tap took 1 to 4 seconds and opening an app 3 to 8 seconds. Apps with many photos

@@ -56,6 +56,12 @@ pub struct Phone {
     /// How long that takes.
     pub tree_time: Duration,
     pub no_tree: Option<Unread>,
+    /// What comes instead of [`elements`].
+    pub tree: Option<RawTree>,
+    /// Everything is a little lower at every reading.
+    pub scrolls: bool,
+    /// The app that comes to the front while the screen is read.
+    pub front_after_tree: Option<Front>,
     /// How long each picture takes.
     pub capture_time: Duration,
     pub captured: Option<Instant>,
@@ -131,6 +137,9 @@ impl Fake {
             trees: 0,
             tree_time: Duration::ZERO,
             no_tree: None,
+            tree: None,
+            scrolls: false,
+            front_after_tree: None,
             capture_time: Duration::ZERO,
             captured: None,
             picture: PNG.to_vec(),
@@ -291,9 +300,25 @@ impl Device for Fake {
                 phone.tree_time
             };
             sleep(time).await;
-            match phone.at().no_tree.clone() {
-                Some(unread) => Err(unread),
-                None => Ok(elements(quick)),
+            let mut phone = phone.at();
+            if let Some(front) = phone.front_after_tree.take() {
+                phone.front = front;
+            }
+            match (phone.no_tree.clone(), phone.tree.clone()) {
+                (Some(unread), _) => Err(unread),
+                (None, tree) => {
+                    let mut tree = tree.unwrap_or_else(|| elements(quick));
+                    if phone.scrolls {
+                        phone.changes.send_replace(Scene {
+                            is_still: true,
+                            changed: Some(Instant::now()),
+                        });
+                        for frame in tree.elements.iter_mut().filter_map(|e| e.frame.as_mut()) {
+                            frame[1] += phone.trees as f64;
+                        }
+                    }
+                    Ok(tree)
+                }
             }
         })
     }

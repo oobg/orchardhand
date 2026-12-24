@@ -21,7 +21,7 @@ Then trust the developer on the iPhone, in Settings > General > VPN & Device Man
 app expires after 7 days, and you run `install` again.
 
 `ohand` never asks for your Apple account. We have not run `install` to the end yet. The
-[feasibility notes](../feasibility.md) (Korean) describe signing from Windows and Linux, which we only read about.
+[feasibility notes](../feasibility.md) describe signing from Windows and Linux, which we only read about.
 
 ## Start
 

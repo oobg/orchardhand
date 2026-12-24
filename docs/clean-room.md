@@ -29,6 +29,8 @@ On the same day another worker wrote the [Web Inspector protocol](spec/web-inspe
 | Public articles, forum logs, READMEs, issues and pull request descriptions about similar tools | Cited there as R1 to R12. This was before the rule above excluded issues and pull request descriptions, so **treat every statement marked "reported" as unconfirmed** until our iPhone shows it |
 | Search summaries about `webinspector.c` of libimobiledevice and of ios-webkit-debug-proxy, one line in another project's design document taken from Appium source, and C examples in a `design.md` | Seen by accident. No source file of these tools was opened, and nothing was taken from them. [Details](spec/web-inspector-protocol.md#what-was-seen-and-not-used) |
 
+The worker who wrote `src/tunnel_tls.rs` had read the source of `idevice` (MIT) for the same connection, so that file is not clean-room work. No code was copied: OpenSSL does the encryption, and the file only sets it up.
+
 For DroidPod, only the README, `docs/tools.md` and `docs/security.md` were read.
 
 ## What other tools say

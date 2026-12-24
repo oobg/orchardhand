@@ -202,9 +202,7 @@ pub fn answer(store: &Store, take: u64, released: bool) {
 }
 
 fn read(store: &Store) -> Option<Answer> {
-    let _lock = store.lock(false).ok()?;
-    let data = fs::read(store.dir().join(FILE)).ok()?;
-    serde_json::from_slice(&data).ok()
+    serde_json::from_slice(&store.whole(FILE).ok()?).ok()
 }
 
 /// Whether the iPhone confirmed that nothing is held down after this take, which
@@ -213,12 +211,6 @@ pub fn released(store: &Store, take: u64) -> Option<bool> {
     read(store)
         .filter(|answer| answer.take == take)
         .map(|answer| answer.released)
-}
-
-/// Whether something may still be held down since the latest take, also once the
-/// owner has returned control.
-pub fn is_in_doubt(store: &Store, take: u64) -> bool {
-    released(store, take) == Some(false) && may_be_held(store.dir())
 }
 
 /// Gives control to the owner, who asks for it on this computer.
@@ -259,6 +251,12 @@ pub fn owner_did(store: &Store, what: &str, result: &str) {
 
 /// Waits until everything from before this take has stopped.
 pub fn wait(store: &Store, take: &Take, longest: Duration) -> LetGo {
+    wait_and_tell(store, take, longest, || {})
+}
+
+/// `waits` is called once, when somebody runs who has not answered yet.
+pub fn wait_and_tell(store: &Store, take: &Take, longest: Duration, waits: impl FnOnce()) -> LetGo {
+    let mut waits = Some(waits);
     let begin = Instant::now();
     let mut silent = None;
     loop {
@@ -287,7 +285,12 @@ pub fn wait(store: &Store, take: &Take, longest: Duration) -> LetGo {
                     None => LetGo::NoServer,
                 };
             }
-            _ => sleep(POLL),
+            _ => {
+                if let Some(waits) = waits.take() {
+                    waits();
+                }
+                sleep(POLL);
+            }
         }
     }
 }

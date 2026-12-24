@@ -40,7 +40,9 @@ pub(super) fn report(report: &Report) -> String {
                 return "Not judged: part of the screen did not arrive. Read it again.".to_owned();
             }
             Why::TypeUnknown => "the iPhone did not say what kind of element it is",
-            Why::NameUnknown => "no name arrived. Check it by ear",
+            Why::NameUnknown => {
+                "no name arrived, or it was left out because it may be secret. Check it by ear"
+            }
             Why::SizeUnknown => "no size arrived",
             Why::KeySize => "keys are not measured",
         };
