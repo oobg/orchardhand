@@ -141,7 +141,7 @@ ohand run steps.txt --name morning --once-per 12h
   of yours or of another agent is another routine.
 - You and each agent have up to 50 names. The oldest one makes room for a new one, but never while the time of its
   `--once-per` has not passed. If all 50 are kept like this, a new name is refused with `too_many_names`. The runs of an
-  agent are forgotten after 30 days.
+  agent are forgotten after 30 days. An agent that is approved again starts with no names.
 - If the clock of the computer was set back, `--once-per` can refuse with `clock_changed`. Run it once without
   `--once-per`, and the times fit again.
 
