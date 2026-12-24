@@ -315,6 +315,12 @@ impl From<&Reason> for Why {
             Reason::NotConfirmed => "not_confirmed",
             Reason::NotMoved => "not_in_front",
             Reason::NoEarlierApp => "no_earlier_app",
+            Reason::OutdatedPicture(_) => {
+                return Self::new(
+                    "app_changed",
+                    "something else came to the front while the picture was taken; try again",
+                );
+            }
             Reason::KeptOut(_) => {
                 return Self::new("protected", "the owner protects that app");
             }
