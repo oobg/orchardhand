@@ -456,6 +456,12 @@ impl IPhone {
 impl Device for IPhone {
     async fn front(&mut self) -> Result<Front, Fault> {
         let locked = self.locked().await?;
+        if locked.is_none() {
+            // Not `Unclear`, because an app may still be opened over that.
+            return Err(Fault::Failed(
+                "the iPhone did not say if it is locked".into(),
+            ));
+        }
         let service = RemoteServerClient::<Socket>::rsd_service_name();
         if !self.rsd.services.contains_key(&*service) {
             return Ok(front_without_list(locked));
