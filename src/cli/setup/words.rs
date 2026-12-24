@@ -3,6 +3,8 @@
 //! They are meant to be heard: whole sentences, one or two at a time, and never an
 //! address, the name of a device or a key.
 
+use std::path::{Path, PathBuf};
+
 /// Follows the settings of this computer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Language {
@@ -20,7 +22,8 @@ const MENUS: &[(&str, &str, &str)] = &[
 
 macro_rules! lines {
     ($($name:ident $english:literal $korean:literal;)*) => {
-        /// What setup can say. `{detail}` is filled in later.
+        /// What setup can say. `{detail}` is filled in later. `{ohand}` is only in the
+        /// commands to run, because a whole path is long to hear.
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
         pub enum Line { $($name,)* }
 
@@ -45,11 +48,11 @@ lines! {
         "I will notice when that is done."
         "다 되면 제가 알아차립니다.";
     RunAgain
-        "Then run `ohand setup` again. It goes on from here."
-        "그다음 `ohand setup` 명령을 다시 실행하세요. 여기서부터 이어집니다.";
+        "Then run `{ohand} setup` again. It goes on from here."
+        "그다음 `{ohand} setup` 명령을 다시 실행하세요. 여기서부터 이어집니다.";
     Stopped
-        "Stopped. Run `ohand setup` to go on from here."
-        "멈췄습니다. `ohand setup` 명령을 실행하면 여기서부터 이어집니다.";
+        "Stopped. Run `{ohand} setup` to go on from here."
+        "멈췄습니다. `{ohand} setup` 명령을 실행하면 여기서부터 이어집니다.";
 
     // Tailscale.
     TailscaleMissing
@@ -145,17 +148,17 @@ lines! {
         "The iPhone no longer accepts the pairing from before, so I make a new one."
         "아이폰이 예전 페어링을 받아 주지 않아 새로 페어링합니다.";
     PairingRefused
-        "The iPhone refused this pairing. Only if you removed the pairing on the iPhone or erased it, run `ohand setup --pair-again`."
-        "아이폰이 이 페어링을 거절했습니다. 아이폰에서 페어링을 지웠거나 아이폰을 초기화했을 때만 `ohand setup --pair-again` 명령을 실행하세요.";
+        "The iPhone refused this pairing. Only if you removed the pairing on the iPhone or erased it, run `{ohand} setup --pair-again`."
+        "아이폰이 이 페어링을 거절했습니다. 아이폰에서 페어링을 지웠거나 아이폰을 초기화했을 때만 `{ohand} setup --pair-again` 명령을 실행하세요.";
     PairingFile
-        "The saved pairing cannot be used. {detail} To pair again, run `ohand setup --pair-again`."
-        "저장된 페어링을 쓸 수 없습니다. 이유는 영어로 이렇습니다. {detail} 새로 페어링하려면 `ohand setup --pair-again` 명령을 실행하세요.";
+        "The saved pairing cannot be used. {detail} To pair again, run `{ohand} setup --pair-again`."
+        "저장된 페어링을 쓸 수 없습니다. 이유는 영어로 이렇습니다. {detail} 새로 페어링하려면 `{ohand} setup --pair-again` 명령을 실행하세요.";
     OtherIphone
         "The iPhone that you paired is not in Tailscale yet. Open the Tailscale app on that one and turn it on."
         "페어링한 아이폰이 아직 Tailscale에 없습니다. 그 아이폰에서 Tailscale 앱을 열고 켜세요.";
     OtherDevice
-        "Something else answered in place of your iPhone, so I stopped. Only if you erased the iPhone, run `ohand setup --pair-again`."
-        "아이폰이 아닌 다른 기기가 대신 답해서 멈췄습니다. 아이폰을 초기화했을 때만 `ohand setup --pair-again` 명령을 실행하세요.";
+        "Something else answered in place of your iPhone, so I stopped. Only if you erased the iPhone, run `{ohand} setup --pair-again`."
+        "아이폰이 아닌 다른 기기가 대신 답해서 멈췄습니다. 아이폰을 초기화했을 때만 `{ohand} setup --pair-again` 명령을 실행하세요.";
 
     // Connecting.
     Connecting
@@ -207,8 +210,8 @@ lines! {
         "Setup cannot go on. {detail}"
         "더 이어 갈 수 없습니다. 이유는 영어로 이렇습니다. {detail}";
     Taken
-        "You have control of the iPhone. To go on, run `ohand give` in another window."
-        "지금 아이폰의 제어권은 사용자에게 있습니다. 이어 가려면 다른 창에서 `ohand give` 명령을 실행하세요.";
+        "You have control of the iPhone. To go on, run `{ohand} give` in another window."
+        "지금 아이폰의 제어권은 사용자에게 있습니다. 이어 가려면 다른 창에서 `{ohand} give` 명령을 실행하세요.";
     Served
         "A running `ohand serve` uses the iPhone. Stop `ohand serve` first. Nothing was changed."
         "실행 중인 `ohand serve`가 아이폰을 쓰고 있습니다. 먼저 `ohand serve`를 멈추세요. 바뀐 것은 없습니다.";
@@ -224,13 +227,13 @@ lines! {
         "The file with the saved iPhone is damaged, so I cannot tell if you had set up a proxy. If you need one, press Control-C, and use `ohand use` with --proxy instead. To go on without a proxy, press Return."
         "저장된 아이폰 파일이 망가져 프록시를 쓰셨는지 알 수 없습니다. 필요하면 Control-C를 누르고, 대신 `ohand use` 명령에 --proxy를 붙여 쓰세요. 프록시 없이 이어 가려면 Return을 누르세요.";
     NotAnswered
-        "Nobody answered, so I did not connect. Run `ohand setup` again in a terminal to go on."
-        "답이 없어 연결하지 않았습니다. 이어 가려면 터미널에서 `ohand setup` 명령을 다시 실행하세요.";
+        "Nobody answered, so I did not connect. Run `{ohand} setup` again in a terminal to go on."
+        "답이 없어 연결하지 않았습니다. 이어 가려면 터미널에서 `{ohand} setup` 명령을 다시 실행하세요.";
 
     // The end, until setup can start the server and invite an agent (#111).
     TryIt
-        "To try it, run `ohand open com.apple.calculator`."
-        "시험해 보려면 `ohand open com.apple.calculator` 명령을 실행하세요.";
+        "To try it, run `{ohand} open com.apple.calculator`."
+        "시험해 보려면 `{ohand} open com.apple.calculator` 명령을 실행하세요.";
     LetAgentsIn
         "To let an agent on another computer use it, read `ohand help serve`."
         "다른 컴퓨터의 에이전트가 쓰게 하려면 `ohand help serve` 명령으로 도움말을 읽으세요.";
@@ -256,7 +259,8 @@ impl Words {
         Self { line, detail }
     }
 
-    pub fn told_in(&self, language: Language) -> String {
+    /// `ohand` is how the owner has to call this program.
+    pub fn told_in(&self, language: Language, ohand: &str) -> String {
         let mut text = self.line.text(language).to_owned();
         for (place, english, korean) in MENUS {
             let name = match language {
@@ -266,9 +270,55 @@ impl Words {
             };
             text = text.replace(place, &name);
         }
-        // Last, so that nothing in it is taken for a place.
+        // Last, so that nothing in them is taken for a place.
+        let text = text.replace("{ohand}", ohand);
         text.replace("{detail}", self.detail.as_deref().unwrap_or_default())
     }
+}
+
+/// How to call this program in a terminal: by name, or by its path if its name is
+/// not known there or means another one.
+pub fn this_program() -> String {
+    let home = std::env::home_dir().filter(|_| !cfg!(windows));
+    std::env::current_exe()
+        .ok()
+        .and_then(|program| {
+            let folders = std::env::var_os("PATH").unwrap_or_default();
+            path_of(&program, std::env::split_paths(&folders), home.as_deref())
+        })
+        .unwrap_or_else(|| "ohand".into())
+}
+
+/// `None` when the name is enough.
+fn path_of(
+    program: &Path,
+    folders: impl IntoIterator<Item = PathBuf>,
+    home: Option<&Path>,
+) -> Option<String> {
+    let name = format!("ohand{}", std::env::consts::EXE_SUFFIX);
+    let first = folders
+        .into_iter()
+        .map(|folder| folder.join(&name))
+        .find(|file| file.is_file());
+    let real = |file: &Path| file.canonicalize().ok();
+    if first.is_some_and(|first| real(&first).is_some_and(|first| Some(first) == real(program))) {
+        return None;
+    }
+    let is_plain = |text: &str| {
+        let mut all = text.chars();
+        all.all(|c| c.is_alphanumeric() || "/\\:._-".contains(c))
+    };
+    // Shorter to hear.
+    let in_home = home.and_then(|home| program.strip_prefix(home).ok()?.to_str());
+    if let Some(rest) = in_home.filter(|rest| is_plain(rest)) {
+        return Some(format!("~/{rest}"));
+    }
+    let path = program.to_str()?;
+    Some(match is_plain(path) {
+        true => path.into(),
+        false if cfg!(windows) => format!("& '{}'", path.replace('\'', "''")),
+        false => format!("'{}'", path.replace('\'', r"'\''")),
+    })
 }
 
 impl Language {
@@ -356,7 +406,7 @@ mod tests {
     fn every_line_is_for_the_ear() {
         for language in [Language::English, Language::Korean] {
             for line in Line::ALL {
-                let said = Words::with(*line, "Why.").told_in(language);
+                let said = Words::with(*line, "Why.").told_in(language, "ohand");
                 assert!(said.ends_with(['.', '?']), "{said}");
                 for odd in ["{", "}", "|", ">", "\n", "  ", "(", "—", ";"] {
                     // Only the English name of a menu is in brackets.
@@ -372,8 +422,60 @@ mod tests {
         let words = Words::with(Line::Failed, "Read {settings}.");
         assert!(
             words
-                .told_in(Language::English)
+                .told_in(Language::English, "ohand")
                 .ends_with("Read {settings}.")
+        );
+    }
+
+    #[test]
+    fn the_path_is_only_in_commands_that_have_to_be_run() {
+        let told = |line: Line| Words::from(line).told_in(Language::English, "~/bin/ohand");
+        assert_eq!(
+            told(Line::Stopped),
+            "Stopped. Run `~/bin/ohand setup` to go on from here."
+        );
+        for line in Line::ALL {
+            for language in [Language::English, Language::Korean] {
+                let text = line.text(language);
+                for (at, _) in text.match_indices("{ohand}") {
+                    assert!(text[..at].ends_with('`'), "{text}");
+                    assert!(text.contains("un `") || text.contains("실행하"), "{text}");
+                }
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn calls_the_program_by_its_name_only_where_that_works() {
+        let home = crate::serve::state::temporary();
+        let home = home.dir().canonicalize().unwrap();
+        let file = |folder: &str| {
+            let folder = home.join(folder);
+            std::fs::create_dir_all(&folder).unwrap();
+            let file = folder.join("ohand");
+            std::fs::write(&file, folder.to_str().unwrap()).unwrap();
+            file
+        };
+        let (mine, odd, other) = (file("bin"), file("it's odd"), file("other"));
+        let links = home.join("links");
+        std::fs::create_dir_all(&links).unwrap();
+        std::os::unix::fs::symlink(&mine, links.join("ohand")).unwrap();
+        let folder = |file: &Path| file.parent().unwrap().to_owned();
+        let told = |program: &Path, folders: &[PathBuf]| {
+            path_of(program, folders.iter().cloned(), Some(&home))
+        };
+        assert_eq!(told(&mine, &[home.join("none"), folder(&mine)]), None);
+        assert_eq!(told(&mine, &[links]), None);
+        assert_eq!(told(&mine, &[]).unwrap(), "~/bin/ohand");
+        // Another one comes first.
+        let both = [folder(&other), folder(&mine)];
+        assert_eq!(told(&mine, &both).unwrap(), "~/bin/ohand");
+        let quoted = format!("'{}'", odd.to_str().unwrap().replace('\'', r"'\''"));
+        assert_eq!(told(&odd, &[]).unwrap(), quoted);
+        assert_eq!(
+            path_of(&mine, [], None).as_deref(),
+            mine.to_str().filter(|path| !path.contains(' '))
         );
     }
 

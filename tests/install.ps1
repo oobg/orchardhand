@@ -80,6 +80,25 @@ try {
     Assert ((Get-Task).Actions[0].Execute -eq 'notepad.exe') 'touched a task it does not own'
     Unregister-ScheduledTask -TaskName orchardhand -Confirm:$false
 
+    # In a folder of the user that is in PATH already.
+    $before = $env:USERPROFILE, $env:Path
+    try {
+        $env:USERPROFILE = Join-Path $tmp 'user'
+        $usual = Join-Path $env:USERPROFILE '.cargo\bin'
+        New-Item -ItemType Directory $usual | Out-Null
+        $env:Path = "$usual\;$env:Path"
+        $said = (& $install -From $Ohand) -join "`n"
+        Assert (Test-Path "$usual\ohand.exe") 'did not use a folder in PATH'
+        Assert ($said -notlike '*to run it by name*') 'it is in PATH already'
+        & $install -Uninstall
+        Assert (Test-Path $usual) 'removed a folder it does not own'
+    } finally { $env:USERPROFILE, $env:Path = $before }
+    # The line to copy is one that PowerShell can read.
+    $said = @(& $install -From $Ohand -InstallDir "$tmp\it's here")
+    Assert ($said[-1] -like "*SetEnvironmentVariable*it''s here*") "no line to copy: $($said[-1])"
+    [scriptblock]::Create($said[-1]) | Out-Null
+    & $install -Uninstall
+
     # From a release, here a folder.
     $release = Join-Path $tmp 'a release'
     $zip = Join-Path $release 'ohand-x86_64-pc-windows-msvc.zip'

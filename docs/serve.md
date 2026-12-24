@@ -224,8 +224,9 @@ scripts\install.ps1 -NoAutostart
 scripts\install.ps1 -Uninstall
 ```
 
-- It installs for your user only: `~/.local/bin` on macOS and Linux,
-  `%LOCALAPPDATA%\Programs\orchardhand` on Windows. It needs no administrator rights and does not change PATH.
+- It installs for your user only: in `.local/bin`, `bin` or `.cargo/bin` of your home folder if that is in PATH already,
+  and otherwise in `~/.local/bin`, or `%LOCALAPPDATA%\Programs\orchardhand` on Windows. It needs no administrator rights
+  and does not change PATH.
 - The scripts record what they installed, in `~/.config/orchardhand/installed` or
   `%LOCALAPPDATA%\Programs\orchardhand.install.json`. They never run, replace or remove a program, service or task with
   the same name that they did not install, or that was changed since.

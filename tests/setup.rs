@@ -135,7 +135,7 @@ impl Pretend {
         let done = done.map_or(None, |done| done.unwrap());
         for words in self.said.borrow().iter() {
             for language in [Language::English, Language::Korean] {
-                let line = words.told_in(language);
+                let line = words.told_in(language, "ohand");
                 assert!(
                     !line.contains("100.") && line.ends_with(['.', '?']),
                     "{line}"
@@ -153,7 +153,7 @@ impl Pretend {
         self.said
             .borrow()
             .iter()
-            .any(|line| line.told_in(Language::English).contains(words))
+            .any(|line| line.told_in(Language::English, "ohand").contains(words))
     }
 
     fn lines(&self) -> Vec<Line> {
@@ -444,7 +444,7 @@ async fn return_says_the_present_thing_again() {
     let said = world.said.borrow();
     let said: Vec<_> = said[1..]
         .iter()
-        .map(|w| w.told_in(Language::English))
+        .map(|w| w.told_in(Language::English, "ohand"))
         .collect();
     let begins = [
         "Now pair",
@@ -1065,9 +1065,10 @@ mod program {
         tailscale(&folder, r#"{"BackendState":"Stopped"}"#);
         let out = setup(&folder, &[]).await;
         assert_eq!(out.status.code(), Some(1));
-        assert!(
-            text(&out.stdout).ends_with("Then run `ohand setup` again. It goes on from here.\n")
-        );
+        // By its path, because the program of the tests is not in PATH.
+        let program = env!("CARGO_BIN_EXE_ohand").replace(&std::env::var("HOME").unwrap(), "~");
+        let last = format!("Then run `{program} setup` again. It goes on from here.\n");
+        assert!(text(&out.stdout).ends_with(&last), "{}", text(&out.stdout));
         for name in ["OHAND_PROXY", "OHAND_HOST", "OHAND_PAIRING_FILE"] {
             let mut elsewhere = ohand(&folder);
             let out = elsewhere.env(name, "127.0.0.1:1").arg("setup").output();

@@ -678,6 +678,8 @@ fn unsaved_pairing(dir: &Path) -> Option<PathBuf> {
 pub struct Real<'a> {
     dir: &'a Path,
     language: Language,
+    /// How to call this program here.
+    ohand: String,
     is_there: bool,
     /// Every line that someone types. Reading cannot be stopped, so it has one thread
     /// for all of setup, and no Return is lost between two questions.
@@ -689,6 +691,7 @@ impl<'a> Real<'a> {
         Self {
             dir,
             language: Language::of_this_computer(),
+            ohand: words::this_program(),
             is_there: std::io::stdin().is_terminal() && std::io::stdout().is_terminal(),
             lines: Mutex::default(),
         }
@@ -706,7 +709,7 @@ fn read_lines() -> mpsc::UnboundedReceiver<()> {
 
 impl World for Real<'_> {
     fn say(&self, words: &Words) {
-        println!("{}", words.told_in(self.language));
+        println!("{}", words.told_in(self.language, &self.ohand));
     }
 
     fn is_there(&self) -> bool {

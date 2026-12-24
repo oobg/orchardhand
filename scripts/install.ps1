@@ -41,7 +41,8 @@ param(
     # Never begin "ohand setup" afterwards.
     [Parameter(ParameterSetName = 'Install')] [switch] $NoSetup,
     [Parameter(ParameterSetName = 'Uninstall', Mandatory)] [switch] $Uninstall,
-    # Default: where it is installed, or %LOCALAPPDATA%\Programs\orchardhand.
+    # Default: where it is installed, or .local\bin, bin or .cargo\bin in the user's
+    # folder if that is in PATH already, or %LOCALAPPDATA%\Programs\orchardhand.
     [string] $InstallDir
 )
 Set-StrictMode -Version 2
@@ -57,8 +58,18 @@ $Installed = $null
 if (Test-Path -LiteralPath $Record) {
     $Installed = Get-Content -LiteralPath $Record -Raw -Encoding UTF8 | ConvertFrom-Json
 }
+$Usual = '.local\bin', 'bin', '.cargo\bin' | ForEach-Object { Join-Path $env:USERPROFILE $_ }
+
+function Test-InPath([string] $Folder) {
+    return @($env:Path -split ';' | ForEach-Object { $_.TrimEnd('\') }) -contains $Folder.TrimEnd('\')
+}
+
 if (-not $InstallDir) {
-    $InstallDir = if ($Installed) { Split-Path -Parent $Installed.Program } else { Join-Path $Programs 'orchardhand' }
+    $InstallDir = if ($Installed) { Split-Path -Parent $Installed.Program } else {
+        $found = $Usual | Where-Object { (Test-InPath $_) -and (Test-Path -LiteralPath $_ -PathType Container) } |
+            Select-Object -First 1
+        if ($found) { $found } else { Join-Path $Programs 'orchardhand' }
+    }
 }
 if ($InstallDir -notmatch '^([A-Za-z]:[\\/]|\\\\)') {
     throw '-InstallDir must be a full path, such as C:\Tools\orchardhand.'
@@ -198,7 +209,8 @@ if ($Uninstall) {
     foreach ($file in $Bin, $Old, $Record) {
         if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file -Force }
     }
-    if ((Test-Path -LiteralPath $InstallDir) -and -not (Get-ChildItem -LiteralPath $InstallDir -Force)) {
+    # The usual folders are for other programs too.
+    if ($Usual -notcontains $InstallDir -and (Test-Path -LiteralPath $InstallDir) -and -not (Get-ChildItem -LiteralPath $InstallDir -Force)) {
         Remove-Item -LiteralPath $InstallDir
     }
     Write-Output 'Removed ohand. Pairing files and downloads were not touched.'
@@ -262,16 +274,20 @@ if (Get-Autostart) {
     Start-ScheduledTask -TaskName $TaskName -TaskPath '\'
     Write-Output 'ohand serve starts when you sign in, in its own window, and is starting now.'
 }
-if (($env:Path -split ';') -notcontains $InstallDir) {
-    Write-Output "To run it by name, add $InstallDir to your PATH."
-}
 
 # An update leaves everything as it is, and whoever wants the autostart has an iPhone.
-if ($NoSetup -or -not $isFirst -or (Get-Autostart)) { return }
-if ([Environment]::UserInteractive -and -not [Console]::IsInputRedirected -and -not [Console]::IsOutputRedirected) {
+if ($NoSetup -or -not $isFirst -or (Get-Autostart)) {
+    # Nothing to begin.
+} elseif ([Environment]::UserInteractive -and -not [Console]::IsInputRedirected -and -not [Console]::IsOutputRedirected) {
     & $Bin setup
     # The installation is done, however this ended.
     $global:LASTEXITCODE = 0
 } else {
     Write-Output "To connect your iPhone, run: & '$Bin' setup"
+}
+# Last, where it is still seen after a long setup. The owner decides whether to run it.
+if (-not (Test-InPath $InstallDir)) {
+    $quoted = $InstallDir -replace "'", "''"
+    Write-Output 'To run it by name, copy this line, and then open a new terminal:'
+    Write-Output "  [Environment]::SetEnvironmentVariable('Path', [Environment]::GetEnvironmentVariable('Path', 'User') + ';$quoted', 'User')"
 }

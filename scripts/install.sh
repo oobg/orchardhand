@@ -12,8 +12,9 @@
 #
 # After the first installation in a terminal, "ohand setup" begins by itself.
 # Needs no administrator rights and does not change PATH. Running it again
-# updates ohand and keeps the autostart as it was. OHAND_INSTALL_DIR changes
-# where it goes (default: ~/.local/bin). A file in ~/.config/orchardhand records
+# updates ohand and keeps the autostart as it was. It goes to ~/.local/bin, ~/bin or
+# ~/.cargo/bin, whichever is in PATH already, and otherwise to ~/.local/bin.
+# OHAND_INSTALL_DIR names another folder. A file in ~/.config/orchardhand records
 # what was installed, and nothing else is replaced or removed.
 #
 # Without a checkout around it, it downloads too:
@@ -71,6 +72,51 @@ record() {
     rm -f "$new" "$RECORD"
     rmdir "$(dirname "$RECORD")" 2>/dev/null || true
   fi
+}
+
+# --- Calling it by name -----------------------------------------------------
+
+in_path() { [[ ":$PATH:" == *":$1:"* || ":$PATH:" == *":$1/:"* ]]; }
+
+# Folders of tools that come and go with a version or a project are not for this.
+usual_folder() {
+  local dir
+  for dir in "$HOME/.local/bin" "$HOME/bin" "$HOME/.cargo/bin"; do
+    if in_path "$dir" && [ -d "$dir" ] && [ -w "$dir" ] && [ -O "$dir" ]; then
+      echo "$dir"
+      return
+    fi
+  done
+  echo "$HOME/.local/bin"
+}
+
+# One line for the shell of the owner, who decides whether to run it.
+path_hint() {
+  local dir file
+  dir=$(printf %q "$BIN_DIR")
+  # shellcheck disable=SC2088 # to be read, and for the shell of the owner
+  case "${SHELL##*/}" in
+    fish) echo "To run it by name, copy this line:"; echo "  fish_add_path $dir"; return ;;
+    zsh) file='~/.zshrc' ;;
+    bash)
+      file='~/.bashrc'
+      # The terminal of macOS opens login shells, which read only the first of these.
+      if [ "$OS" = macos ]; then
+        file='~/.bash_profile'
+        if [ ! -e "$HOME/.bash_profile" ] && [ -e "$HOME/.profile" ]; then file='~/.profile'; fi
+      fi
+      ;;
+    *) echo "To run it by name, add $BIN_DIR to your PATH."; return ;;
+  esac
+  echo "To run it by name, copy this line, and then open a new terminal:"
+  # Begins with an empty line, because the file may not end with one.
+  # shellcheck disable=SC2016 # $PATH is for later
+  printf "  printf '\\\\n%%s\\\\n' %s >> %s\n" "$(quoted "export PATH=$dir:\"\$PATH\"")" "$file"
+}
+
+quoted() {
+  local quote="'\\''"
+  printf "'%s'" "${1//\'/$quote}"
 }
 
 # --- Downloading ------------------------------------------------------------
@@ -247,7 +293,7 @@ done
 installed=$(recorded program)
 BIN_DIR=${OHAND_INSTALL_DIR:-}
 if [ -z "$BIN_DIR" ]; then
-  if [ -n "$installed" ]; then BIN_DIR=$(dirname "$installed"); else BIN_DIR="$HOME/.local/bin"; fi
+  if [ -n "$installed" ]; then BIN_DIR=$(dirname "$installed"); else BIN_DIR=$(usual_folder); fi
 fi
 [[ "$BIN_DIR" == /* && "$BIN_DIR" != *$'\n'* ]] ||
   die "OHAND_INSTALL_DIR must be a full path that starts with /"
@@ -341,20 +387,19 @@ if is_ours autostart "$AUTOSTART"; then
   echo "ohand serve starts at login and is starting now."
   "${OS}_hint"
 fi
-case ":$PATH:" in
-  *":$BIN_DIR:"*) ;;
-  *) echo "To run it by name, add $BIN_DIR to your PATH." ;;
-esac
 
 # An update leaves everything as it is, and whoever wants the autostart has an iPhone.
-if [ "$setup" = no ] || [ -n "$installed" ] || is_ours autostart "$AUTOSTART"; then exit; fi
+if [ "$setup" = no ] || [ -n "$installed" ] || is_ours autostart "$AUTOSTART"; then
+  :
 # The input can be this script itself, so the keyboard is asked for by its own name.
-if [ -t 1 ] && { : < /dev/tty; } 2>/dev/null; then
+elif [ -t 1 ] && { : < /dev/tty; } 2>/dev/null; then
   rm -rf "$work"
   # The installation is done, however this ends.
   "$BIN" setup < /dev/tty || true
 else
   echo "To connect your iPhone, run: $(printf %q "$BIN") setup"
 fi
+# Last, where it is still seen after a long setup.
+in_path "${BIN_DIR%/}" || path_hint
 exit
 }
