@@ -519,7 +519,7 @@ pub const FIELDS: &[(&str, &str, &str)] = &[
     (
         "state",
         "string",
-        "After a tap: `seen` when the screen changed, `no_change` when it did not. Neither proves what the tap did",
+        "After a tap: `seen` when the screen changed, `no_change` when it did not. Neither proves what the tap did. It can be missing with --image, and then the picture shows it",
     ),
     ("done", "integer", "How many steps were done"),
     ("apps", "array", "Objects with `name` and `bundle_id`"),
@@ -744,7 +744,7 @@ Type Korean
      ohand tap 0.1 0.955 --image now.png
      # now.png shows ㅂㅈㄷㄱ
      ohand type \"안녕하세요\" --keyboard korean --image now.png
-     # not_confirmed is normal here. Read the text in now.png
+     # not_confirmed is normal here. Read the text in now.png. The cursor can look like part of a letter
      # save it with the button of the app, here at the top right
      ohand tap 0.87 0.075 --image now.png
 
@@ -762,8 +762,8 @@ Move between apps
      # calculator is in front again
      ohand home
 
-Several steps at once, such as the keys of a calculator after you cleared the old number. Here steps.txt has the lines
-`tap 0.146 0.56`, `tap 0.382 0.56` and `wait 0.5`:
+Several steps at once, such as the keys of a calculator. Clear the old number first, unless it shows 0. Here
+steps.txt has the lines `tap 0.146 0.56`, `tap 0.382 0.56` and `wait 0.5`:
      ohand screen --image now.png
      ohand run steps.txt --image now.png
 
