@@ -15,6 +15,14 @@ const ROWS: [f64; 5] = [0.4526, 0.5602, 0.6677, 0.7748, 0.8824];
 /// A keypad on which every button looks different, moved down by `shift` pixels.
 /// `clear` changes the label of the button that clears.
 fn keypad(width: usize, height: usize, shift: usize, clear: bool) -> Vec<u8> {
+    draw(width, height, shift as f64 / height as f64, clear)
+}
+
+fn keypad_at(width: usize, height: usize, shift: f64) -> Vec<u8> {
+    draw(width, height, shift, false)
+}
+
+fn draw(width: usize, height: usize, shift: f64, clear: bool) -> Vec<u8> {
     let mut data = vec![0; width * height * 3];
     let mut fill = |x: usize, y: usize, size: usize, value: u8| {
         for y in y..(y + size).min(height) {
@@ -26,7 +34,7 @@ fn keypad(width: usize, height: usize, shift: usize, clear: bool) -> Vec<u8> {
         for (column, x) in COLUMNS.iter().enumerate() {
             let (left, top) = (
                 (x * width as f64) as usize - 50,
-                (y * height as f64) as usize - 50 + shift,
+                ((y + shift) * height as f64) as usize - 50,
             );
             fill(left, top, 100, 60);
             // The bits of the number are its label.
@@ -320,4 +328,56 @@ async fn aliases_stand_for_apps_and_commands() {
     assert!(run(&folder, &add).await.status.success());
     let out = run(&folder, &["open", "b"]).await;
     assert!(text(&out.stdout).contains("protected"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn other_screen_sizes_are_measured_on_their_own() {
+    // An old small screen, a common one and a large one. The keys are 5% higher
+    // than on the iPhone that the preset comes from.
+    for (width, height) in [(750, 1334), (1206, 2622), (1320, 2868)] {
+        let (phone, folder) = (Fake::new(), Folder::new());
+        let _keeping = keep(&folder, &phone, LONG).await;
+        let picture = keypad_at(width, height, -0.05);
+        phone.at().picture = picture;
+        let marked = folder.0.join("marked.png");
+        let mut args: Vec<String> = ["preset", "measure", "calc", "--image"]
+            .map(String::from)
+            .to_vec();
+        args.push(marked.to_str().unwrap().into());
+        let names = [
+            ["", "clear", "%", "/"],
+            ["7", "8", "9", "*"],
+            ["4", "5", "6", "-"],
+            ["1", "2", "3", "+"],
+            ["", "0", ".", "="],
+        ];
+        for (row, y) in names.iter().zip(ROWS) {
+            for (name, x) in row.iter().zip(COLUMNS).filter(|(name, _)| !name.is_empty()) {
+                args.extend(["--at".into(), format!("{name}={x},{}", y - 0.05)]);
+            }
+        }
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let out = run(&folder, &args).await;
+        assert!(out.status.success(), "{width}: {}", text(&out.stderr));
+        accept(&folder).await;
+        let out = run(&folder, &["do", "calc", "7"]).await;
+        assert!(out.status.success(), "{width}: {}", text(&out.stdout));
+        let touches = phone.at().touches.clone();
+        let last = |back: usize| {
+            let downs: Vec<_> = touches
+                .iter()
+                .filter_map(|t| match t {
+                    Touch::Down(at) => Some((at.x(), at.y())),
+                    _ => None,
+                })
+                .collect();
+            downs[downs.len() - 1 - back]
+        };
+        for (at, wanted) in [
+            (last(1), (COLUMNS[0], ROWS[1] - 0.05)),
+            (last(0), (COLUMNS[3], ROWS[4] - 0.05)),
+        ] {
+            assert!((at.0 - wanted.0).abs() < 1e-9 && (at.1 - wanted.1).abs() < 1e-9);
+        }
+    }
 }

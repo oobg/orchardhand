@@ -238,7 +238,7 @@ pub enum PresetAction {
         #[arg(long, value_name = "FILE", required_unless_present = "accept")]
         image: Option<PathBuf>,
         /// Move a cross, such as 7=0.15,0.56
-        #[arg(long = "at", value_name = "PLACE=X,Y", value_parser = place)]
+        #[arg(long = "at", value_name = "PLACE=X,Y", value_parser = place, allow_hyphen_values = true)]
         moved: Vec<(String, (f64, f64))>,
         /// You have looked at the picture, and every cross is where it should be
         #[arg(long, conflicts_with_all = ["image", "moved"])]
