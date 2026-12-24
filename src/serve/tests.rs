@@ -1847,6 +1847,29 @@ async fn a_tap_by_name_needs_both_permissions() {
 }
 
 #[tokio::test]
+async fn nothing_on_the_home_screen_is_tapped_by_name() {
+    let phone = keypad();
+    phone.shows(RawTree {
+        app_name: Some(" ".into()),
+        elements: vec![RawElement {
+            name: Some("Airplane Mode".into()),
+            frame: Some([20.0, 100.0, 60.0, 60.0]),
+            traits: Some(1),
+            ..RawElement::default()
+        }],
+        size: Some((390.0, 800.0)),
+        orientation: Some(Orientation::Portrait),
+        has_ended: true,
+        ..RawTree::default()
+    });
+    phone.show(Front::Home);
+    let server = start(phone).await;
+    let tap = json!({ "name": "Airplane Mode" });
+    assert_eq!(server.outcome("iphone_tap", tap).await.0, "not_sent");
+    server.assert_untouched();
+}
+
+#[tokio::test]
 async fn a_tap_names_either_a_point_or_a_thing() {
     let server = start(keypad()).await;
     let capture = server.look().await;

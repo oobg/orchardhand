@@ -895,6 +895,18 @@ async fn something_is_tapped_by_its_name_without_a_picture() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_tap_by_name_uses_up_the_last_picture_unless_nothing_was_sent() {
+    let (phone, folder) = with_keypad();
+    let mut session = start(&phone, &folder);
+    ask(&mut session, Request::Screen).await;
+    ask(&mut session, named("7", None, None)).await;
+    assert_eq!(ask(&mut session, tap()).await.outcome, Ending::Sent);
+    ask(&mut session, Request::Screen).await;
+    ask(&mut session, named("Save", None, None)).await;
+    assert_refused(&ask(&mut session, tap()).await, "no_capture");
+}
+
+#[tokio::test(start_paused = true)]
 async fn nothing_is_tapped_when_it_is_not_clear_what() {
     let (phone, folder) = with_keypad();
     let mut session = start(&phone, &folder);
@@ -925,6 +937,17 @@ async fn nothing_is_tapped_when_it_is_not_clear_what() {
         phone.at().tree = Some(tree);
         assert_refused(&ask(&mut session, named("Save", None, None)).await, code);
     }
+    // Control Center over the Home Screen looks the same as the Home Screen.
+    phone.at().front = Front::Home;
+    for app_name in [Some(" ".into()), None] {
+        phone.at().tree = Some(RawTree {
+            app_name,
+            ..keypad()
+        });
+        let answer = ask(&mut session, named("Save", None, None)).await;
+        assert_refused(&answer, "covered");
+    }
+    phone.at().front = Front::App(APP.into());
     phone.at().no_tree = Some(Unread::ServiceMissing);
     assert_refused(
         &ask(&mut session, named("Save", None, None)).await,

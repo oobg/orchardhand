@@ -303,6 +303,7 @@ impl From<&Unclear> for Why {
     fn from(unclear: &Unclear) -> Self {
         let code = match unclear {
             Unclear::NoName => Code::Invalid,
+            Unclear::NoApp => Code::Covered,
             Unclear::Incomplete => Code::Incomplete,
             Unclear::NotFound | Unclear::NoSuchNumber(_) => Code::NotFound,
             Unclear::Ambiguous(_) => Code::Ambiguous,

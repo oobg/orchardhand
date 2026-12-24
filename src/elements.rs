@@ -77,6 +77,9 @@ pub struct Choice {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Unclear {
     NoName,
+    /// The Home Screen, or something of the system such as Control Center. The iPhone
+    /// does not say which, also when it says that the Home Screen is in front.
+    NoApp,
     /// Something on the screen did not arrive, so nobody knows if there is another.
     Incomplete,
     NotFound,
@@ -91,6 +94,10 @@ impl fmt::Display for Unclear {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NoName => write!(f, "give the name of something on the screen"),
+            Self::NoApp => write!(
+                f,
+                "this may be the Home Screen or something like Control Center, where nothing is tapped by its name"
+            ),
             Self::Incomplete => write!(
                 f,
                 "a part of the screen did not arrive, so there may be another one with this name"
@@ -148,6 +155,10 @@ pub fn find<'a>(tree: &'a Tree, wanted: &Named) -> Result<&'a Element, Unclear> 
     if wanted.name.trim().is_empty() {
         return Err(Unclear::NoName);
     }
+    let app = tree.app.name.as_deref().unwrap_or_default();
+    if app.trim().is_empty() {
+        return Err(Unclear::NoApp);
+    }
     // Identifiers that were not asked for do not matter here.
     if !tree.has_all_elements() {
         return Err(Unclear::Incomplete);
@@ -203,6 +214,7 @@ mod tests {
         let phone = crate::fake::Fake::default();
         phone.shows(RawTree {
             size: Some((390.0, 844.0)),
+            app_name: Some("Notes".into()),
             elements,
             has_gaps,
             has_ended: true,

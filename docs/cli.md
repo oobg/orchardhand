@@ -120,7 +120,7 @@ for people who cannot.
   `ambiguous`. The answer then lists those that have it, in `choices` with `--json`. Choose one with `--number`, which
   counts in the order of the list.
 - Nothing is tapped either when a part of the screen did not arrive (`incomplete`), when it is turned off or outside the
-  screen (`not_tappable`), when something like Control Center covers the app (`covered`), or when the iPhone does not
+  screen (`not_tappable`), on the Home Screen or when something like Control Center covers the app (`covered`), or when the iPhone does not
   say that it is upright (`orientation_unknown`).
 - If another app comes to the front in between, or the owner protects the app or takes control, nothing is tapped.
 - A dialog that asks for a permission is not noticed.
