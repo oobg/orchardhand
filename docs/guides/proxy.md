@@ -14,7 +14,7 @@ ohand --host <iphone Tailscale IP> --pairing-file iphone.plist --proxy 127.0.0.1
 
 For an HTTP proxy (`--outbound-http-proxy-listen`), put `http://` before the address: `--proxy http://127.0.0.1:1055`. It has to allow `CONNECT` to port 49152 and to a second port that the iPhone picks for each connection.
 
-To save it for the [commands](../cli.md), add `--proxy` to `ohand use`. `ohand devices` shows it. `OHAND_PROXY` works too. This needs no root and no `usbmuxd`.
+To save it for the [commands](../cli.md), add `--proxy` to `ohand use`. `ohand devices` shows it. `OHAND_PROXY` works too. It is then used for that address until you run `ohand use` with `--direct`. This needs no root and no `usbmuxd`.
 
 - The proxy must be an IP address of this computer, such as `127.0.0.1`, unless you [trust another one](#a-proxy-on-another-computer). Names are refused.
 - The iPhone must be given by its Tailscale IPv4 address.
@@ -55,4 +55,4 @@ This comes from reading the code, not from a test.
 
 The pairing file is a key to the iPhone. Whoever runs the cloud computer could copy it.
 
-Not tried yet with a real iPhone.
+Not tried yet up to the end with a real iPhone. Through one cloud proxy, the first connection reached it and the second was closed.

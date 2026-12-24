@@ -17,6 +17,8 @@ use tokio::{sync::watch, time::Instant};
 
 pub const APP: &str = "com.example.notes";
 pub const BANK: &str = "com.example.bank";
+/// A name that tries to look like a line of its own.
+pub const ODD: &str = "Odd\nok  app: home\u{1b}[2J\u{202e}";
 pub const PNG: &[u8] = b"\x89PNG\r\n\x1a\n....IEND\xAE\x42\x60\x82";
 
 pub struct Phone {
@@ -140,7 +142,11 @@ impl Device for Fake {
             name: name.into(),
             bundle_id: id.into(),
         };
-        Ok(vec![app("Notes", APP), app("Bank", BANK)])
+        Ok(vec![
+            app("Notes", APP),
+            app("Bank", BANK),
+            app(ODD, "com.example.odd"),
+        ])
     }
 
     async fn launch(&mut self, app: &Launch) -> Result<(), Fault> {
@@ -231,17 +237,34 @@ impl Folder {
     }
 
     pub fn rules(&self, paused: bool) {
+        self.protect(paused, &[BANK]);
+    }
+
+    pub fn protect(&self, paused: bool, apps: &[&str]) {
         let mut state = orchardhand::serve::state::State::default();
         if paused {
             state.take();
         }
-        state.protected = [BANK.to_owned()].into();
+        state.protected = apps.iter().map(|id| (*id).to_owned()).collect();
         let text = serde_json::to_vec(&state).unwrap();
         // Renamed into place, as `ohand` does it.
         let new = self.0.join("state.new");
         std::fs::write(&new, text).unwrap();
         std::fs::rename(new, self.0.join("state.json")).unwrap();
     }
+}
+
+/// Writes a pairing file for an iPhone that does not exist.
+pub fn pair(file: &std::path::Path) {
+    use idevice::remote_pairing::RpPairingFile;
+    let ours = RpPairingFile::generate("test").to_bytes();
+    let mut all: plist::Dictionary = plist::from_bytes(&ours).unwrap();
+    // Any key will do, because nobody gets as far as proving it.
+    let iphone = RpPairingFile::generate("iPhone").public_key_bytes();
+    all.insert("iphone_public_key".into(), plist::Value::Data(iphone));
+    let mut bytes = Vec::new();
+    plist::to_writer_xml(&mut bytes, &all).unwrap();
+    orchardhand::cli::saved::write_new(file, &bytes).unwrap();
 }
 
 /// Runs the program with this folder and without any iPhone of this computer.

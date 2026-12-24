@@ -31,7 +31,8 @@ ohand devices
 
 `use` saves the address and where the pairing file is, not its contents. Only your user can read what it saves, and
 `ohand` refuses a pairing file that other users can open. `devices` changes nothing on the iPhone and never shows a
-whole identifier or the iPhone's address.
+whole identifier or the iPhone's address. A proxy that was saved for an address stays in use for it, until you save it
+again with `--direct`.
 
 ## Look, then act
 
@@ -51,18 +52,20 @@ someone else may have taken a picture in between.
 half a second, or in `--time SECONDS`.
 
 `home` goes to the Home Screen, `back` to the app that was in front before, and `recents` to the app switcher. The
-switcher can show protected apps, so there is no picture of it and no input until you `open` an app or go `home`. `back` only
-knows apps that this connection has seen in front. `open` works from any app and reports success only once the new app is
-in front. If another app stays in front, `ohand` goes home and opens it once more. None of these needs a picture, and none
-unlocks the iPhone. App names have to be exact, and some iPhones list them in English.
+switcher can show protected apps, so there is no picture of it and no input until you `open` an app, also after
+`ohand stop`. `home` is enough only if an app was in front before, because nothing else shows that the button worked.
+`back` only knows apps that this connection has seen in front. `open` works from any app and reports
+success only once the new app is in front. If another app stays in front, `ohand` goes home and opens it once more. None
+of these needs a picture, and none unlocks the iPhone. App names have to be exact, and some iPhones list them in
+English.
 
 `key` presses one key: `return`, `backspace`, `tab`, `up`, `down`, `left` or `right`. It also presses the buttons `home`,
 `lock`, `volume-up` and `volume-down`, which need no picture. `key lock` turns the screen off, and only you can unlock it.
 
-`type` presses keys and never uses the clipboard. It
-needs `--keyboard korean` or `--keyboard english`, the one that is on the screen now, because the screen cannot be read
-as text yet. By naming it you also say that the field is not a password. `type -` reads the text from standard input,
-which keeps it out of your shell history.
+`type` presses keys and never uses the clipboard. It needs `--keyboard korean` or `--keyboard english`, the one that is
+on the screen now, because the screen cannot be read as text yet. By naming it you also say that the field is not a
+password. While it runs, other users of this computer can see `type "text"` in the list of processes, and your shell
+keeps it in its history. For anything private, use `type -`, which reads the text from standard input.
 
 Letters go out faster than the iPhone writes them, so `type` waits until it has caught up. That takes about 35 ms for each
 key press, and most Korean syllables need two or three. Each change between Korean and English adds about 3 seconds. While
@@ -144,6 +147,7 @@ The commands follow the same file as `ohand serve`.
 - While a protected app is in front, there is no picture and no input. `home` and `open` still work, so that you can leave
   it. `open` refuses to open a protected app.
 - A locked iPhone gets no input.
+- `key lock` turns the screen off whatever is in front, also after `ohand take` or when the rules cannot be read.
 - If the iPhone does not say which app is in front, there is no picture and no input. `open` and `home` still work.
 - If the file is damaged, everything is refused.
 
