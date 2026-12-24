@@ -14,7 +14,7 @@ use std::{
     process::{Child, Command, Stdio},
     sync::{
         Arc, Mutex as StdMutex, PoisonError,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicU32, AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -110,6 +110,7 @@ pub async fn keep<C: Connect>(
         stopped_for: StdMutex::default(),
         holder: Uuid::new_v4(),
         watching: AtomicUsize::new(0),
+        noted: AtomicU32::new(0),
         stop: Notify::new(),
     });
     // Nothing has run yet.
@@ -156,6 +157,8 @@ pub async fn keep<C: Connect>(
             () = &mut follow_link => {}
         }
     }
+    // Without a connection it ends as soon as the last command has left.
+    keeper.note_failure();
     // Dropping a request stops its input and lets go of what is held down.
     clients.shutdown().await;
     let released = keeper.session.lock().await.close().await;
@@ -195,6 +198,8 @@ struct Keeper {
     holder: Uuid,
     /// How many clients only listen. They do not keep the connection open.
     watching: AtomicUsize,
+    /// The failure in a row that was remembered last.
+    noted: AtomicU32,
     stop: Notify,
 }
 
@@ -261,20 +266,22 @@ impl Keeper {
 
     /// Remembers why the iPhone could not be reached, for `ohand status`. Never ends.
     async fn follow_link(&self) {
-        let mut noted = 0;
         loop {
-            noted = match self.control.link() {
-                Link::Down {
-                    error, failures, ..
-                } => {
-                    if failures > 0 && failures != noted {
-                        LastFailure::note(self.rules.folder(), Cause::of(&error));
-                    }
-                    failures
-                }
-                _ => 0,
-            };
+            self.note_failure();
             sleep(WATCH).await;
+        }
+    }
+
+    fn note_failure(&self) {
+        let (failures, error) = match self.control.link() {
+            Link::Down {
+                error, failures, ..
+            } => (failures, error),
+            _ => (0, String::new()),
+        };
+        // Zero is also what a connection says that was closed on purpose.
+        if self.noted.swap(failures, Ordering::SeqCst) != failures && failures > 0 {
+            LastFailure::note(self.rules.folder(), Cause::of(&error));
         }
     }
 
