@@ -21,7 +21,7 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use unicode_normalization::UnicodeNormalization;
 use uuid::Uuid;
 
-use super::{Front, Reason};
+use super::{Front, Layout, Reason};
 use crate::{
     check::{comparable, is_hidden},
     phone::Point,
@@ -116,6 +116,20 @@ pub struct RawTree {
     /// When this arrived, and how long it took from asking.
     pub arrived: Option<OffsetDateTime>,
     pub took: Duration,
+}
+
+impl RawTree {
+    /// Which keyboard is up, going by the letters on its keys.
+    pub(super) fn keyboard(&self) -> Option<Layout> {
+        Layout::with_keys(|letter| {
+            self.elements.iter().any(|e| {
+                Kind::of(e.traits.unwrap_or_default()) == Kind::Key
+                    && e.name
+                        .as_deref()
+                        .is_some_and(|name| name.eq_ignore_ascii_case(letter))
+            })
+        })
+    }
 }
 
 #[derive(Clone, Default)]

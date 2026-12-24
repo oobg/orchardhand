@@ -84,8 +84,14 @@ password. While it runs, other users of this computer can see `type "text"` in t
 keeps it in its history. For anything private, use `type -`, which reads the text from standard input.
 
 The iPhone writes letters more slowly than they can be sent, so `type` stays only a few letters ahead of it. That takes about
-35 ms for each key press, and most Korean syllables need two or three. Each change between Korean and English adds about 3 seconds. While
-the emoji keyboard is open, `type` sends nothing and ends with `screen_unreadable`. Close that keyboard first.
+35 ms for each key press, and most Korean syllables need two or three. Each change between Korean and English adds about 0.4
+seconds. While the emoji keyboard is open, `type` sends nothing and ends with `screen_unreadable`. Close that keyboard first.
+
+`type` changes the keyboard with Caps Lock. That can be turned off in the iPhone's settings. So before the first text that
+needs a change, `type` presses Caps Lock once and looks at the letters on the screen's keyboard. This writes nothing, takes
+about 7 seconds, and happens once until `ohand` closes the connection. If the keyboard did not change, `type` presses
+Caps Lock again, so that the capitals are not locked, and uses Control-Space instead. Then each change adds about 3
+seconds. This was tested with one Korean and one English keyboard. With a third language, the wrong keyboard may come up.
 
 At most 30 keys go out before the iPhone has confirmed again that the right app is in front. If it does not answer, typing
 stops and ends as `unknown`. After a stop, letters that were already sent may still appear for a moment.

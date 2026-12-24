@@ -28,7 +28,7 @@ pub(super) struct Schedule {
     pub(super) frames: Vec<Frame>,
     /// How long the phone may still be busy with keys it already has.
     behind: Duration,
-    /// Since the last change of keyboard.
+    /// Since the last Control-Space.
     since_switch: Option<Duration>,
 }
 
@@ -40,7 +40,8 @@ impl Schedule {
         let mut down = None;
         for &s in strokes {
             let gap = match s {
-                Stroke::SWITCH => limits.switch_gap,
+                Stroke::SWITCH => limits.caps_gap,
+                Stroke::SLOW_SWITCH => limits.switch_gap,
                 Stroke::SPACE => limits.space_gap,
                 _ => Duration::ZERO,
             };
@@ -56,7 +57,7 @@ impl Schedule {
                 plan.push(wait, vec![]);
                 wait = limits.key_gap;
             }
-            if s == Stroke::SWITCH {
+            if s == Stroke::SWITCH || s == Stroke::SLOW_SWITCH {
                 // Letters that the phone has not written yet would change too.
                 before += plan.behind;
             }
@@ -84,11 +85,15 @@ impl Schedule {
                 }
                 plan.push(limits.key_hold, vec![]);
             }
-            if s == Stroke::SWITCH {
+            if s == Stroke::SLOW_SWITCH {
                 plan.since_switch = Some(Duration::ZERO);
             }
             down = None;
-            wait = gap.max(limits.key_gap);
+            wait = match s {
+                // The next letter already goes in with the other keyboard.
+                Stroke::SWITCH => limits.key_gap,
+                _ => gap.max(limits.key_gap),
+            };
         }
         if down.is_some() {
             plan.push(limits.key_hold, vec![]);
@@ -357,7 +362,7 @@ mod tests {
             [vec![4], vec![space], vec![5], vec![]]
         );
         // Soon after a change of keyboard, it still waits.
-        let changed = [Stroke::SWITCH, A, Stroke::SPACE];
+        let changed = [Stroke::SLOW_SWITCH, A, Stroke::SPACE];
         let frames = Schedule::of(&changed, &limits).frames;
         let at = frames.iter().position(|f| f.down == [space]).unwrap();
         let switched = frames.iter().position(|f| f.down.is_empty()).unwrap();
@@ -368,17 +373,36 @@ mod tests {
     #[test]
     fn a_change_of_keyboard_waits_until_the_phone_wrote_what_came_before() {
         let limits = Limits::default();
-        let mut strokes = [A, B].repeat(20);
-        strokes.extend([Stroke::SWITCH, A]);
-        let plan = Schedule::of(&strokes, &limits);
-        let control = Stroke::SWITCH.modifier.unwrap();
-        let at = plan.frames.iter().position(|f| f.down == [control]);
-        let until: Duration = plan.frames[..=at.unwrap()].iter().map(|f| f.wait).sum();
-        assert!(until >= limits.key_lag * 40, "{until:?}");
-        // The phone never has more than it writes in a moment.
-        let most = plan.frames.iter().map(|f| f.behind).max().unwrap();
-        assert!(most <= limits.key_lag * 8, "{most:?}");
-        // And the whole takes at least as long as the phone needs for it.
-        assert!(plan.time() >= limits.key_lag * 42);
+        for (switch, gap) in [
+            (Stroke::SWITCH, limits.caps_gap),
+            (Stroke::SLOW_SWITCH, limits.switch_gap),
+        ] {
+            let mut strokes = [A, B].repeat(20);
+            strokes.extend([switch, A]);
+            let plan = Schedule::of(&strokes, &limits);
+            let first = switch.modifier.unwrap_or(switch.key);
+            let at = plan.frames.iter().position(|f| f.down == [first]);
+            let until: Duration = plan.frames[..=at.unwrap()].iter().map(|f| f.wait).sum();
+            assert!(until >= limits.key_lag * 40 + gap, "{until:?}");
+            // The phone never has more than it writes in a moment.
+            let most = plan.frames.iter().map(|f| f.behind).max().unwrap();
+            assert!(most <= limits.key_lag * 8, "{most:?}");
+            // And the whole takes at least as long as the phone needs for it.
+            assert!(plan.time() >= limits.key_lag * 42);
+        }
+    }
+
+    #[test]
+    fn letters_and_spaces_follow_caps_lock_at_once() {
+        let limits = Limits::default();
+        let caps = Stroke::SWITCH.key;
+        let frames = Schedule::of(&[A, Stroke::SWITCH, Stroke::SPACE, B], &limits).frames;
+        let at = |down: &[u8]| frames.iter().position(|f| f.down == down).unwrap();
+        let (caps, space) = (at(&[caps]), at(&[Stroke::SPACE.key]));
+        // Held for longer, it would lock the capitals.
+        assert!(frames[caps + 1].down.is_empty());
+        assert_eq!(frames[caps + 1].wait, limits.key_hold);
+        let waited: Duration = frames[caps + 1..=space].iter().map(|f| f.wait).sum();
+        assert!(waited <= Duration::from_millis(50), "{waited:?}");
     }
 }

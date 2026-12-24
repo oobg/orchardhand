@@ -54,6 +54,25 @@ On the same day, the typing speed was measured in Notes on an iPhone 13 Pro Max 
 | While the emoji keyboard is open | `StickerPickerService` is added to what is in front, and English goes in instead of Korean |
 | Switching the keyboard with Caps Lock while letters are still piled up | The letters after it go in with the other keyboard. Control-space is assumed to do the same, so the keyboard is switched only after those letters are done |
 
+On 2026-12-25, the same iPhone was used to find a faster change of keyboard. Notes changes `#1024-7`, `...` and straight quotes by itself, which is not counted.
+
+| Test | Result |
+|---|---|
+| A letter 0 to 1.2 seconds after Control-Space | Always went in with the new keyboard (16 of 16) |
+| The first space 0 to 1.2 seconds after Control-Space | Always lost (16 of 16). It was not lost after 2 seconds (once) |
+| One or two extra spaces right after Control-Space, to be lost instead of the real one | Did not help. The extra ones never appeared, and real spaces were still lost in each of 24 texts with six changes |
+| Letting go of Control or Space first, 30 to 50 ms apart | The same spaces were lost (12 texts) |
+| Letters and spaces 0 to 0.8 seconds after Caps Lock | None lost (31 of 31) |
+| Caps Lock for 5 ms, 0 to 150 ms after a letter | Changed the keyboard 2 of 40 times |
+| Caps Lock for 5 ms, 200 to 300 ms after a letter | Changed the keyboard 30 of 30 times |
+| Caps Lock for 60 ms | Sometimes locked the capitals instead |
+| 221 mixed characters with 8 changes in Notes, Caps Lock 0.3 seconds after the last letter was due | 18 of 20 without a mistake |
+| The same, 0.4 seconds | 20 of 20 without a mistake. Used since then |
+| Pressing Caps Lock once and reading the letters on the screen's keyboard, before the first text | Worked on 3 of 3 connections, and took about 7 seconds more |
+| An iPhone where Caps Lock does not change the keyboard | Only tested with a pretend iPhone, because no setting was changed |
+| Whether the iPhone tells if Caps Lock is on | The keyboard that `idevice` describes to it has no lights, so there is no way to hear it. Not tried |
+| After the keyboard is removed | The keyboard on the screen is the one that Caps Lock changed to |
+
 **No value was found that tells about Control Center.** So input is only sent when the reading of the screen says that nothing covers it, or when the caller names the newest capture, taken within 60 seconds, after looking at it.
 
 Why spaces get lost is not known. We assume that the notice about the changed keyboard swallows them while it is shown.

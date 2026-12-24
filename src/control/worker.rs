@@ -264,6 +264,9 @@ pub(super) struct Worker<C: Connect> {
     shot: Option<(ShotId, Instant)>,
     /// This device has no way to read the screen, so do not ask every time.
     unreadable: bool,
+    /// Whether Caps Lock changes the keyboard of this iPhone. `None` until it was
+    /// tried. The owner can change that, so it is only kept here.
+    caps_switches: Option<bool>,
     /// This phone needs a check of its own before every tap of a batch.
     careful: bool,
     /// Set by an unknown outcome to the number of the last reading before it.
@@ -351,6 +354,7 @@ impl<C: Connect> Worker<C> {
             captures: 0,
             shot: None,
             unreadable: false,
+            caps_switches: None,
             careful: false,
             latest: None,
             pending: None,
@@ -2378,6 +2382,79 @@ impl<C: Connect> Worker<C> {
 
     // --- Typing ---
 
+    /// The keys for `text`, and the keyboard they leave the phone on.
+    async fn plan_keys(
+        &mut self,
+        expect: &Expect,
+        text: &str,
+        layout: Option<Layout>,
+    ) -> Result<(Vec<Stroke>, Option<Layout>), Reason> {
+        let plan = |layout| {
+            keys::plan(text, layout).map_err(|e| match e {
+                keys::Refused::LayoutUnknown => Reason::KeyboardUnknown,
+                e => Reason::CannotType(e),
+            })
+        };
+        let mut planned = plan(layout)?;
+        let has_switch = planned.strokes.contains(&Stroke::SWITCH);
+        if has_switch
+            && self.caps_switches.is_none()
+            && let Some(layout) = self.try_caps_lock(expect).await?
+        {
+            planned = plan(Some(layout))?;
+        }
+        if self.caps_switches != Some(true) {
+            for stroke in &mut planned.strokes {
+                if *stroke == Stroke::SWITCH {
+                    *stroke = Stroke::SLOW_SWITCH;
+                }
+            }
+        }
+        Ok((planned.strokes, planned.layout))
+    }
+
+    /// Finds out if Caps Lock changes the keyboard, before anything is typed: it goes
+    /// by the letters on the screen before and after. Where it does not, it would
+    /// lock the capitals, so a second press takes that back. Gives the keyboard that
+    /// is up then, if the screen shows it.
+    async fn try_caps_lock(&mut self, expect: &Expect) -> Result<Option<Layout>, Reason> {
+        let Some(before) = self.keyboard_on_screen().await? else {
+            return Ok(None);
+        };
+        let mut now = None;
+        for _ in 0..2 {
+            let known = self.arm_keys(expect).await?;
+            self.press_all(expect, &[Stroke::SWITCH], Some(known))
+                .await?;
+            now = self.keyboard_on_screen().await?;
+            if now == Some(before.other()) {
+                // Also when only the second press did it: then the first one got lost.
+                self.caps_switches = Some(true);
+                return Ok(now);
+            }
+        }
+        if now == Some(before) {
+            self.caps_switches = Some(false);
+        }
+        Ok(now)
+    }
+
+    /// Goes by the letters on the keys. The phone hides them while ours is connected.
+    async fn keyboard_on_screen(&mut self) -> Result<Option<Layout>, Reason> {
+        self.release().await;
+        self.still_wanted()?;
+        let Some(device) = self.device.as_mut() else {
+            return Err(Reason::Phone(Fault::Lost("not connected".into())));
+        };
+        let reading = timeout(self.limits.read, device.read_tree(true));
+        let over = over(self.turn.clone(), self.closing.clone());
+        tokio::select! {
+            biased;
+            () = over => Err(self.why(Reason::Interrupted)),
+            tree = reading => Ok(tree.ok().and_then(Result::ok).and_then(|tree| tree.keyboard())),
+        }
+    }
+
     async fn type_text(&mut self, request: Type, after: After) -> Result<Report, Reason> {
         let expect = self.expected(request.expect.clone())?;
         check_text(&request)?;
@@ -2405,13 +2482,7 @@ impl<C: Connect> Worker<C> {
         };
         let (strokes, layout) = match request.method {
             Method::Paste => (vec![Stroke::PASTE], layout),
-            Method::Keys => {
-                let plan = keys::plan(&request.text, layout).map_err(|e| match e {
-                    keys::Refused::LayoutUnknown => Reason::KeyboardUnknown,
-                    e => Reason::CannotType(e),
-                })?;
-                (plan.strokes, plan.layout)
-            }
+            Method::Keys => self.plan_keys(&expect, &request.text, layout).await?,
         };
         let time = typing::Schedule::of(&strokes, &self.limits).time();
         let left = self.deadline.saturating_duration_since(Instant::now());

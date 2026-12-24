@@ -285,9 +285,13 @@ pub struct Limits {
     pub key_rest: Duration,
     /// Around spaces.
     pub space_gap: Duration,
-    /// Around a change of keyboard.
+    /// From the last letter to Caps Lock, which changes the keyboard. An iPhone
+    /// ignores it for almost 200 ms after another key.
+    pub caps_gap: Duration,
+    /// Around Control-Space, for an iPhone where Caps Lock does not change the
+    /// keyboard.
     pub switch_gap: Duration,
-    /// From a change of keyboard to the next space. On a phone, spaces within
+    /// From Control-Space to the next space. On a phone, spaces within
     /// about a second went missing, while letters did not.
     pub switch_to_space: Duration,
     /// Ask again what is in front after this long while typing. The keys go on
@@ -330,6 +334,7 @@ impl Default for Limits {
             unproven_keys: 30,
             key_rest: ms(500),
             space_gap: ms(25),
+            caps_gap: ms(400),
             switch_gap: ms(400),
             switch_to_space: ms(2500),
             recheck: ms(100),

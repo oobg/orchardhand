@@ -33,8 +33,10 @@ impl Stroke {
     pub const LEFT: Self = Self::plain(0x50);
     pub const DOWN: Self = Self::plain(0x51);
     pub const UP: Self = Self::plain(0x52);
-    /// Control-Space moves to the other keyboard.
-    pub const SWITCH: Self = Self::with(LEFT_CONTROL, KEY_SPACE);
+    /// Caps Lock moves to the other keyboard, unless that is turned off in Settings.
+    pub const SWITCH: Self = Self::plain(0x39);
+    /// Control-Space always does, but iOS then loses the spaces of the next moment.
+    pub const SLOW_SWITCH: Self = Self::with(LEFT_CONTROL, KEY_SPACE);
     /// Alone it writes nothing, but it cancels the capital that iOS puts at the
     /// start of a sentence.
     pub const SHIFT: Self = Self::plain(LEFT_SHIFT);
@@ -46,6 +48,7 @@ impl Stroke {
         let is_key = self.key == KEY_SPACE || english_char(self.key, false).is_some();
         is_key && self.modifier.is_none_or(|m| m == LEFT_SHIFT)
             || self == Self::SWITCH
+            || self == Self::SLOW_SWITCH
             || self == Self::SHIFT
     }
 
@@ -72,7 +75,19 @@ pub enum Layout {
 }
 
 impl Layout {
-    fn other(self) -> Self {
+    /// Goes by some letters that the keys on the screen show.
+    pub(super) fn with_keys(has: impl Fn(&str) -> bool) -> Option<Self> {
+        match (
+            ["ㅁ", "ㄴ", "ㅇ"].into_iter().all(&has),
+            ["a", "s", "d"].into_iter().all(&has),
+        ) {
+            (true, false) => Some(Self::Korean),
+            (false, true) => Some(Self::English),
+            _ => None,
+        }
+    }
+
+    pub(super) fn other(self) -> Self {
         match self {
             Self::Korean => Self::English,
             Self::English => Self::Korean,
