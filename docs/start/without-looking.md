@@ -48,8 +48,10 @@ You can keep Screen Curtain on. Not checked.
    your passcode. Not checked.
 
 **If you do not hear "Developer Mode" in step 3:** Apple says that it can be missing until a computer has started to
-pair with the iPhone. How to bring it up without a Mac is not checked
-([#66](https://github.com/oobg/orchardhand/issues/66)).
+pair with the iPhone. Connect the iPhone by cable, unlock it, and run `ohand pair --show-developer-mode` on the computer.
+If the iPhone asks whether to trust this computer, choose "Trust". Then start again at step 1.
+If you chose not to trust it before and the question does not come back, unplug the cable and plug it in again.
+Not checked: if the entry then appears ([#66](https://github.com/oobg/orchardhand/issues/66)).
 
 ## 2. Connect the iPhone to Tailscale
 

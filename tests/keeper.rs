@@ -678,16 +678,61 @@ async fn the_screen_is_read_as_text() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_check_shows_no_text_of_the_screen() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let _keeping = keep(&folder, &phone, LONG).await;
+    let check = run(&folder, &["check"]).await;
+    let said = text(&check.stdout);
+    assert_eq!(check.status.code(), Some(0), "{said}");
+    let mut lines = said.lines();
+    assert_eq!(
+        lines.next(),
+        Some("\"Notes\", 3 elements. 2 recommendations, 1 not fully judged.")
+    );
+    assert_eq!(
+        lines.next(),
+        Some(
+            "1. Recommendation. Button, e1 @195,120. Small, 350 by 40 points. Apple recommends 44 by 44."
+        )
+    );
+    assert!(said.contains("\nNot checked: contrast"), "{said}");
+
+    let check = run(&folder, &["check", "--json"]).await;
+    let json = text(&check.stdout);
+    let report: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(report["format"], "ohand.check");
+    assert_eq!(report["app"]["bundle_id"], common::APP);
+    assert_eq!(report["complete"], true);
+    for said in [said, json] {
+        for private in ["Save", "\"Password", "hunter2", "value:56"] {
+            assert!(!said.contains(private), "{private}: {said}");
+        }
+    }
+    assert_eq!(phone.at().captures, 0);
+    assert_eq!(phone.at().trees, 2);
+
+    phone.at().front = Front::Home;
+    let check = run(&folder, &["check", "--json"]).await;
+    assert_ne!(check.status.code(), Some(0));
+    assert!(text(&check.stdout).contains("not_in_front"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn text_follows_the_same_rules_as_a_picture() {
     let (phone, folder) = (Fake::new(), Folder::new());
     let _keeping = keep(&folder, &phone, LONG).await;
     let refused = async |code: &str| {
-        let out = run(&folder, &["screen", "--json"]).await;
-        let said = text(&out.stdout);
-        assert_ne!(out.status.code(), Some(0), "{said}");
-        let answer: serde_json::Value = serde_json::from_str(&said).unwrap();
-        assert_eq!(answer["reason"]["code"], code, "{said}");
-        assert!(!said.contains("Save"), "{said}");
+        for command in ["screen", "check"] {
+            let out = run(&folder, &[command, "--json"]).await;
+            let said = text(&out.stdout);
+            assert_ne!(out.status.code(), Some(0), "{said}");
+            let answer: serde_json::Value = serde_json::from_str(&said).unwrap();
+            assert_eq!(answer["reason"]["code"], code, "{command}: {said}");
+            assert!(
+                !said.contains("Save") && !said.contains("findings"),
+                "{said}"
+            );
+        }
     };
     folder.protect(false, &[common::BANK]);
     for (front, code) in [
@@ -710,9 +755,26 @@ async fn text_follows_the_same_rules_as_a_picture() {
 
     // The app switcher can show protected apps.
     let trees = phone.at().trees;
-    assert!(run(&folder, &["recents"]).await.status.success());
+    let recents = run(&folder, &["recents"]).await;
+    let said = text(&recents.stdout) + &text(&recents.stderr);
+    assert!(recents.status.success(), "{said}");
     refused("app_switcher").await;
     assert_eq!(phone.at().trees, trees);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_is_read_when_the_rules_are_damaged() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let _keeping = keep(&folder, &phone, LONG).await;
+    std::fs::write(folder.0.join("state.json"), "{}").unwrap();
+    for command in ["screen", "check"] {
+        let out = run(&folder, &[command, "--json"]).await;
+        let said = text(&out.stdout);
+        assert_ne!(out.status.code(), Some(0), "{said}");
+        let answer: serde_json::Value = serde_json::from_str(&said).unwrap();
+        assert_eq!(answer["reason"]["code"], "rules_unreadable", "{said}");
+    }
+    assert_eq!(phone.at().trees, 0);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -731,7 +793,8 @@ async fn text_that_was_read_while_something_changed_is_not_shown() {
         }),
         ("taken_over", &|| folder.rules(true)),
     ];
-    for (code, change) in changes {
+    let both = ["screen", "check"].map(|command| changes.map(|change| (command, change)));
+    for (command, (code, change)) in both.into_iter().flatten() {
         folder.protect(false, &[common::BANK]);
         let before = {
             let mut phone = phone.at();
@@ -745,10 +808,14 @@ async fn text_that_was_read_while_something_changed_is_not_shown() {
             }
             change();
         };
-        let (out, ()) = tokio::join!(run(&folder, &["screen", "--json"]), reading);
+        let args = [command, "--json"];
+        let (out, ()) = tokio::join!(run(&folder, &args), reading);
         let said = text(&out.stdout);
-        assert_ne!(out.status.code(), Some(0), "{code}: {said}");
-        assert!(!said.contains("Save"), "{code}: {said}");
+        assert_ne!(out.status.code(), Some(0), "{command} {code}: {said}");
+        assert!(
+            !said.contains("Save") && !said.contains("findings"),
+            "{command} {code}: {said}"
+        );
         let answer: serde_json::Value = serde_json::from_str(&said).unwrap();
         assert_eq!(answer["reason"]["code"], code, "{said}");
     }

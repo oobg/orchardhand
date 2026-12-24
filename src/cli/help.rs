@@ -98,8 +98,12 @@ pub const MORE: &[More] = &[
         notes: &[
             "The owner does this once: the iPhone and this computer are on the same Wi-Fi, and the owner types a code on the iPhone. --cable pairs over the cable instead.",
             "Whoever has the file can control the iPhone.",
+            "--show-developer-mode is for an iPhone without Developer Mode in its settings. It needs the cable and sends that one request. The owner turns Developer Mode on.",
         ],
-        examples: &["ohand pair ~/iphone.plist"],
+        examples: &[
+            "ohand pair ~/iphone.plist",
+            "ohand pair --show-developer-mode",
+        ],
         ..NONE
     },
     More {
@@ -174,6 +178,31 @@ pub const MORE: &[More] = &[
             "ohand screen --outline",
             "ohand screen --section keyboard",
         ],
+        ..NONE
+    },
+    More {
+        command: "check",
+        group: "Look",
+        time: "2 to 4 s",
+        fields: &[
+            "format",
+            "version",
+            "app",
+            "complete",
+            "findings",
+            "not_judged",
+            "not_checked",
+            "reason",
+            "next",
+        ],
+        notes: &[
+            "Finds buttons without a name, small touch areas and names that are used twice, on this one screen. Open the screen first.",
+            "It shows no names, because they can be private. @195,120 is the same place as in `ohand screen`.",
+            "In JSON, each of the `findings` has a `level` (problem, confirm or advice), a `rule` and its `elements`. `reason` is only there when nothing could be checked.",
+            "Nothing found does not mean that the app is easy to use. The answer always lists what was not checked.",
+            "Tried with a pretend iPhone only.",
+        ],
+        examples: &["ohand check", "ohand check --json"],
         ..NONE
     },
     More {

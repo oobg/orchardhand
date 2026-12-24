@@ -393,7 +393,7 @@ The commands follow the same file as `ohand serve`.
 - A locked iPhone gets no input.
 - `key lock` turns the screen off whatever is in front, also after `ohand take` or when the rules cannot be read.
 - If the iPhone does not say which app is in front, there is no picture and no input. `open` and `home` still work.
-- If the file is damaged, everything is refused.
+- If the file cannot be read or is damaged, everything else is refused. See [where it is stored](access.md#where-it-is-stored).
 
 **These rules do not stop a program that runs as your user.** An agent with a terminal can use every command without the
 login of `ohand serve`, change the rules file, or read the pairing file. Run agents that you do not trust as another

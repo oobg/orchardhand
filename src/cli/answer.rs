@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{calls::Call, reason::Code};
 use crate::{
+    check::{Language, Refusal},
     control::{self, Front, Outcome, Reason, tree::Unread},
     elements::{Choice, Named, Part, Unclear},
 };
@@ -23,6 +24,10 @@ pub enum Request {
         ids: bool,
         /// Only as text.
         part: Part,
+    },
+    /// Accessibility problems on the screen, without the names on it.
+    Check {
+        json: bool,
     },
     /// Reads the screen right before it, so it needs no picture.
     TapNamed {
@@ -101,7 +106,10 @@ pub enum Move {
 
 impl Request {
     pub fn is_input(&self) -> bool {
-        !matches!(self, Self::Apps | Self::Screen | Self::Read { .. })
+        !matches!(
+            self,
+            Self::Apps | Self::Screen | Self::Read { .. } | Self::Check { .. }
+        )
     }
 
     /// Turning the screen off shows and sends nothing, so the owner can always do
@@ -283,6 +291,18 @@ impl Why {
             code: code.as_str().into(),
             message: message.into(),
         }
+    }
+}
+
+impl From<&Refusal> for Why {
+    fn from(refusal: &Refusal) -> Self {
+        let code = match refusal {
+            Refusal::Protected => Code::Protected,
+            Refusal::BadProtectedList => Code::RulesUnreadable,
+            Refusal::AppUnknown => Code::AppUnclear,
+            _ => Code::BadData,
+        };
+        Self::new(code, refusal.plain(Language::English))
     }
 }
 

@@ -1170,14 +1170,19 @@ async fn after_an_unknown_tap_by_name_the_screen_has_to_be_read_first() {
     assert_eq!(answer.outcome, Ending::Unknown);
     let again = ask(&mut session, named("Save", None, None)).await;
     assert_refused(&again, "look_first");
-    // What happened may be in another part.
-    for part in [Part::Outline, Part::Section("start".into())] {
-        let read = Request::Read {
-            json: false,
-            ids: false,
-            part,
-        };
-        assert_eq!(ask(&mut session, read).await.outcome, Ending::Ok);
+    // What happened may be in another part, or is nothing that `check` tells.
+    let part = |part| Request::Read {
+        json: false,
+        ids: false,
+        part,
+    };
+    for look in [
+        part(Part::Outline),
+        part(Part::Section("start".into())),
+        Request::Check { json: false },
+        Request::Check { json: true },
+    ] {
+        assert_eq!(ask(&mut session, look).await.outcome, Ending::Ok);
         let again = ask(&mut session, named("Save", None, None)).await;
         assert_refused(&again, "look_first");
     }
@@ -1581,6 +1586,7 @@ fn no_command_goes_around_tailscale() {
         &["devices"],
         &["apps"],
         &["screen"],
+        &["check"],
         &["screen", "--image", "-"],
         &["tap", "0.5", "0.5"],
         &["swipe", "up"],
