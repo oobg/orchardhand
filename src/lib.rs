@@ -5,9 +5,11 @@
 //! agent (login, protected apps, pause) belongs in [`serve`].
 
 pub mod check;
+pub mod cli;
 pub mod control;
 pub mod developer_image;
 pub mod fake;
+pub mod identity;
 mod image_restore;
 pub mod launch;
 mod media;
@@ -17,6 +19,7 @@ pub mod phone;
 pub mod proxy;
 pub mod runner;
 pub mod serve;
+pub mod steps;
 
 /// For threads that talk to the iPhone, whose futures are large.
 pub const STACK_SIZE: usize = 8 * 1024 * 1024;
