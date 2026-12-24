@@ -1,0 +1,88 @@
+# Send several steps at once
+
+A batch sends up to 20 steps in one request, in up to 120 seconds. Use it for keypads and other screens you know, where
+looking after every tap takes too long. It is part of the [Rust module](open-connection.md), not of the commands.
+
+On a real iPhone, six taps with a capture at the end took 5.5 seconds, against 10.9 seconds one by one. Each was
+measured once, and later changes were not measured.
+
+## Example
+
+This taps two points in Calculator. The points are examples, so take yours from the picture.
+
+```rust
+use orchardhand::{
+    control::{Batch, Control, Expect, Limits, Press, Step, Target, iphone::Tailscale},
+    phone::Point,
+};
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let host = std::env::var("OHAND_HOST")?.parse()?;
+    let pairing = std::env::var("OHAND_PAIRING_FILE")?.into();
+    let control = Control::start(Tailscale::new(host, pairing), Limits::default());
+
+    let shot = control.capture().await?;
+    std::fs::write("now.png", &shot.png)?;
+    // Look at now.png here. Naming the capture below says that you did.
+
+    let tap = |x, y| {
+        Point::new(x, y).map(|point| Step::Tap {
+            target: Target::Point(point),
+            press: Press::Once,
+        })
+    };
+    let batch = Batch {
+        expect: Some(Expect::App("com.apple.calculator".into())),
+        seen: Some(shot.id),
+        steps: vec![tap(0.15, 0.7)?, tap(0.85, 0.7)?],
+        ..Batch::default()
+    };
+    let report = control.batch(batch).await;
+    println!("{} steps done", report.done.len());
+    if let Some(stopped) = report.stopped {
+        println!(
+            "stopped at step {}: {:?}",
+            stopped.step, stopped.report.outcome
+        );
+    }
+    control.close().await;
+    Ok(())
+}
+```
+
+`expect` names the app, and `seen` says that you looked at this capture. To try taps without writing a program, use
+`taps` in the [example](open-connection.md#try-it).
+
+## Steps
+
+| Step | What it does |
+| --- | --- |
+| `Tap` | Taps a point, or an element once it is there and holds still |
+| `Type` | Types into the focused field |
+| `Scroll` | Scrolls one step, or until an element is visible |
+| `Open` | Opens an app. The batch expects that app from then on |
+| `Wait` | Goes on as soon as a condition holds, and stops if it does not in time |
+| `Check` | Stops unless a condition holds now |
+| `Pause` | Waits a fixed time |
+| `Capture` | Takes a picture for you to look at later. It does not allow further steps |
+
+**Elements cannot be read on a real iPhone yet.** There, a step or condition that needs an element stops the batch, and
+typing ends it because nobody can confirm the text. That leaves taps on points, opening apps and pauses.
+
+## When it stops
+
+The first failed step ends the batch, and so does another app, the lock screen or an unknown result. Nothing is repeated.
+
+- `done` lists the finished steps. `stopped` says which step ended it and why.
+- Quick taps go out before the check of the app in front comes back. **Up to three can reach another app** that has just
+  come to the front. `more_sent` counts those after the step that stopped.
+- `change` tells whether the screen changed. Set `show` to also get the screen at the end.
+- `Halt::stop` ends the batch between steps. `Control::stop` also cuts a press short.
+
+## Keep it safe
+
+- Put sending, paying and deleting in a request of its own, after a new look at the screen. A batch cannot take back what
+  it already did.
+- List apps to leave alone in `keep_out`. The batch never opens them and stops when one is in front.
+- Set a `Gate` to be asked before every step, for example to wait for the owner's approval.

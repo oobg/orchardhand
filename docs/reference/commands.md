@@ -1,0 +1,49 @@
+# Commands
+
+`ohand [OPTIONS] <COMMAND>`. `ohand --help` prints the same list.
+
+## Options
+
+They work before or after the command. Without any, `ohand` uses the iPhone on the USB cable.
+
+| Option | Environment | Meaning |
+| --- | --- | --- |
+| `--host <IP>` | `OHAND_HOST` | Reach the iPhone at this address instead of over the cable. Needs `--pairing-file` |
+| `--pairing-file <FILE>` | `OHAND_PAIRING_FILE` | File made by `ohand pair` |
+| `--host-port <PORT>` | | Port on which the iPhone accepts paired computers. Default `49152` |
+| `--runner <URL>` | `OHAND_RUNNER` | Use a [runner](../guides/runner.md), like `http://<iPhone>:8100`. Not together with `--host` |
+
+`pair` and `start` always use the cable.
+
+## Commands
+
+"Tried" says where the command was tested. "Pretend" means a stand-in for the runner on the computer.
+
+| Command | What it does | Tried without a runner | Tried with a runner |
+| --- | --- | --- | --- |
+| `status` | Checks that the iPhone can be controlled | Real iPhone | Pretend |
+| `screen --image <FILE>` | Saves the screen as a PNG. Replaces the file | Real iPhone | Pretend |
+| `screen` | Prints the visible text and where it is | Not supported | Pretend |
+| `tap <X> <Y>` | Taps a point, in fractions of the screen from 0 to 1 | Real iPhone | Pretend |
+| `open <BUNDLE_ID>` | Brings an app to the front, like `com.apple.calculator` | Real iPhone | Not tried |
+| `type <TEXT>` | Puts text into the focused field. Without a runner it replaces the clipboard and pastes | Real iPhone | Pretend |
+| `lock` | Turns the screen off. Only you can unlock it | Real iPhone | Not supported |
+| `pair <FILE>` | Makes a pairing file over the cable. Refuses an existing file | Real iPhone | |
+| `start <BUNDLE_ID>` | Starts an installed runner and stays connected until Ctrl-C | | Not tried |
+
+`start` has two more options: `--bind <IP>`, the iPhone address on which the runner listens (default `127.0.0.1`), and
+`--port <PORT>` (default `8100`).
+
+Without a runner, every command except `pair`, even `status`, mounts the developer disk image when it is missing.
+
+On macOS and Linux, only your user can read a new PNG or pairing file. On Windows the folder decides.
+
+## Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| 0 | The command was carried out. For inputs this does not mean that the app reacted |
+| 1 | It failed. The reason is on standard error, after `error:` |
+| 2 | Wrong arguments |
+
+The three results `sent`, `not sent` and `unknown` belong to the [Rust module](results.md), not to these commands yet.
