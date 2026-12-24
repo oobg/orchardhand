@@ -29,15 +29,13 @@ use super::{
     session::shown,
 };
 
-mod names;
-
 use crate::{
     control::tree::names_a_secret,
     elements::{self, Kind, Named, written},
     phone::{Error, Result},
+    risk::{Asks, asks, is_foreign, is_risky, is_vague},
     serve::state::is_bundle_id,
 };
-use names::{always_asks, asks_near_risk, is_foreign, is_risky, is_vague};
 
 const VERSION: u32 = 1;
 const FOLDER: &str = "presets";
@@ -136,12 +134,12 @@ impl fmt::Display for Step {
 impl Step {
     /// Whether it asks a person, whatever is on the screen.
     fn always_asks(&self) -> bool {
-        matches!(self, Self::Tap { thing, ask } if *ask || always_asks(&thing.name))
+        matches!(self, Self::Tap { thing, ask } if *ask || asks(&thing.name) == Asks::Always)
     }
 
     /// Whether it asks a person when something risky is on the screen.
     fn asks_near_risk(&self) -> bool {
-        matches!(self, Self::Tap { thing, .. } if asks_near_risk(&thing.name))
+        matches!(self, Self::Tap { thing, .. } if asks(&thing.name) == Asks::NearRisk)
     }
 
     fn wants(&self) -> (Kind, &str) {

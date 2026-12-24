@@ -1,5 +1,5 @@
 //! What the name of a button says about pressing it, in English and Korean. No list
-//! knows every name, so the owner sees which buttons are pressed without a question.
+//! knows every name, so [`Asks::Never`] does not mean that a button is harmless.
 
 use unicode_normalization::UnicodeNormalization;
 
@@ -7,60 +7,85 @@ use crate::check::is_hidden;
 
 /// Beginnings of words, because of forms such as "Deleting". One too many only costs a
 /// question.
-const RISKY: [&str; 47] = [
+const RISKY: [&str; 65] = [
     "accept",
+    "agree",
     "allow",
     "approv",
+    "archiv",
     "bid",
     "block",
+    "booking",
     "buy",
     "call",
     "checkout",
     "clear",
     "delet",
+    "destroy",
     "dial",
     "discard",
     "donat",
     "empty",
     "eras",
+    "format",
     "forward",
+    "gift",
     "install",
     "leave",
     "logout",
     "order",
+    "overwrit",
     "paid",
     "paperplane",
     "pay",
     "post",
     "publish",
     "purchas",
+    "record",
+    "redeem",
+    "refund",
     "remov",
+    "renew",
+    "replac",
     "reply",
     "report",
+    "repost",
     "resend",
     "reserv",
     "reset",
+    "retweet",
     "sell",
     "send",
     "share",
     "sign",
     "submit",
     "subscrib",
+    "trade",
+    "trading",
     "transfer",
     "trash",
+    "unfollow",
     "uninstall",
+    "unlock",
     "unsubscrib",
     "upgrad",
+    "vote",
+    "voting",
     "wipe",
     "withdraw",
-    "agree",
-    "booking",
 ];
 /// Whole words, because other words begin like them, such as "Bookmark".
-const RISKY_WORDS: [&str; 2] = ["book", "get"];
-const RISKY_PAIRS: [[&str; 2]; 3] = [["check", "out"], ["log", "out"], ["log", "off"]];
+const RISKY_WORDS: [&str; 3] = ["book", "end", "get"];
+/// Also with one word between them, such as "Try it free".
+const RISKY_PAIRS: [[&str; 2]; 5] = [
+    ["check", "out"],
+    ["hang", "up"],
+    ["log", "off"],
+    ["log", "out"],
+    ["try", "free"],
+];
 /// Anywhere in the name, without spaces.
-const RISKY_KOREAN: [&str; 45] = [
+const RISKY_KOREAN: [&str; 56] = [
     "보내",
     "전송",
     "발송",
@@ -106,6 +131,17 @@ const RISKY_KOREAN: [&str; 45] = [
     "통화",
     "답장",
     "나가기",
+    "환불",
+    "후원",
+    "기부",
+    "입찰",
+    "양도",
+    "투표",
+    "해제",
+    "교체",
+    "끊기",
+    "종료",
+    "녹음",
 ];
 
 /// The answer to a question that the name does not say. Beginnings of words.
@@ -163,7 +199,7 @@ impl Words {
     }
 
     fn have(&self, wanted: &[&str]) -> bool {
-        self.all.iter().any(|word| wanted.contains(&&**word))
+        self.all.iter().any(|word| wanted.contains(&bare(word)))
     }
 
     fn contain(&self, wanted: &[&str]) -> bool {
@@ -171,10 +207,17 @@ impl Words {
     }
 
     fn are_risky(&self) -> bool {
-        let pairs = || self.all.windows(2);
+        let have_pair = |[first, second]: &[&str; 2]| {
+            let mut from = self
+                .all
+                .iter()
+                .enumerate()
+                .filter(|(_, word)| word == first);
+            from.any(|(at, _)| self.all.iter().skip(at + 1).take(2).any(|w| w == second))
+        };
         self.begin(&RISKY)
             || self.have(&RISKY_WORDS)
-            || pairs().any(|pair| RISKY_PAIRS.iter().any(|risky| pair == risky))
+            || RISKY_PAIRS.iter().any(have_pair)
             || self.contain(&RISKY_KOREAN)
     }
 
@@ -187,9 +230,34 @@ impl Words {
     }
 }
 
+fn bare(word: &str) -> &str {
+    word.strip_prefix("btn").unwrap_or(word)
+}
+
 fn begins(word: &str, with: &[&str]) -> bool {
-    let bare = word.strip_prefix("btn").unwrap_or(word);
-    with.iter().any(|start| bare.starts_with(start))
+    with.iter().any(|start| bare(word).starts_with(start))
+}
+
+/// When to ask a person before a button with this name is pressed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Asks {
+    /// It may do something that nobody can take back, or nobody here can read it.
+    Always,
+    /// Its name says only that it goes on, so it depends on the texts around it: ask
+    /// when one of them [`is_risky`].
+    NearRisk,
+    Never,
+}
+
+pub fn asks(name: &str) -> Asks {
+    let words = Words::of(name);
+    if is_foreign(name) || is_risky(name) || words.agree() {
+        Asks::Always
+    } else if words.begin(&GOES_ON) || words.contain(&GOES_ON_KOREAN) {
+        Asks::NearRisk
+    } else {
+        Asks::Never
+    }
 }
 
 /// Whether pressing it may do something that nobody can take back, or something next to
@@ -219,17 +287,6 @@ pub fn is_foreign(name: &str) -> bool {
             | '‘' | '’' | '“' | '”' | '«' | '»' | '·' | '•' | '–' | '—' | '−' | '×')
     };
     name.chars().any(is_hidden) || !name.nfkc().all(is_known)
-}
-
-/// Whether a person has to agree each time, whatever is on the screen.
-pub fn always_asks(name: &str) -> bool {
-    is_foreign(name) || is_risky(name) || Words::of(name).agree()
-}
-
-/// Whether a person has to agree when something risky is on the screen.
-pub fn asks_near_risk(name: &str) -> bool {
-    let words = Words::of(name);
-    words.begin(&GOES_ON) || words.contain(&GOES_ON_KOREAN)
 }
 
 /// Whether it says nothing about what it does.
@@ -301,8 +358,49 @@ mod tests {
             "허용",
             "$4.99",
             "4,900 원",
+            "quickPay",
+            "btnend",
+            "환불 요청",
+            "후원하기",
+            "기부",
+            "입찰",
+            "양도하기",
+            "투표하기",
+            "알림 해제",
+            "기기 교체",
+            "전화 끊기",
+            "통화 종료",
+            "녹음",
+            "Refund",
+            "Place Bid",
+            "Trade",
+            "Trading",
+            "Send Gift",
+            "Redeem",
+            "Renew now",
+            "Try Free",
+            "Try it free",
+            "발행",
+            "Reply",
+            "Repost",
+            "Retweet",
+            "Vote",
+            "Unfollow",
+            "Wipe",
+            "Destroy",
+            "Format disk",
+            "Overwrite",
+            "Replace",
+            "Archive",
+            "Unlock",
+            "나가기",
+            "Hang Up",
+            "HangUp",
+            "End",
+            "endCall",
+            "Record",
         ] {
-            assert!(is_risky(name) && always_asks(name), "{name}");
+            assert!(is_risky(name) && asks(name) == Asks::Always, "{name}");
         }
         for name in [
             "Save",
@@ -319,8 +417,14 @@ mod tests {
             "Don’t save",
             "원 그리기",
             "Tab 2",
+            "Weekend",
+            "Endless",
+            "Information",
+            "Free",
+            "Try again",
+            "Traditional",
         ] {
-            assert!(!always_asks(name) && !asks_near_risk(name), "{name}");
+            assert_eq!(asks(name), Asks::Never, "{name}");
         }
     }
 
@@ -341,7 +445,7 @@ mod tests {
             "진행",
             "계속 진행",
         ] {
-            assert!(always_asks(name), "{name}");
+            assert_eq!(asks(name), Asks::Always, "{name}");
         }
         for name in [
             "Next",
@@ -353,7 +457,7 @@ mod tests {
             "다음",
             "완료",
         ] {
-            assert!(!always_asks(name) && asks_near_risk(name), "{name}");
+            assert_eq!(asks(name), Asks::NearRisk, "{name}");
         }
         for name in ["OK", "Yes, continue", "다음", "확인", "계속하기", "O.K."] {
             assert!(is_vague(name), "{name}");
@@ -361,7 +465,9 @@ mod tests {
         for name in ["Next page", "Yesterday", "네트워크", "Save", "+"] {
             assert!(!is_vague(name), "{name}");
         }
-        assert!(!always_asks("Yesterday") && !always_asks("네트워크"));
+        for name in ["Yesterday", "네트워크"] {
+            assert_eq!(asks(name), Asks::Never, "{name}");
+        }
     }
 
     #[test]
@@ -377,12 +483,12 @@ mod tests {
             "🗑",
             "\u{100000}",
         ] {
-            assert!(is_foreign(name) && always_asks(name), "{name}");
+            assert!(is_foreign(name) && asks(name) == Asks::Always, "{name}");
         }
         for name in ["Save…", "Don’t save", "저장 (2)", "A–Z", "Ｓａｖｅ"] {
             assert!(!is_foreign(name), "{name}");
         }
         // Nobody can tell from its letters.
-        assert!(!always_asks("Enviar"));
+        assert_eq!(asks("Enviar"), Asks::Never);
     }
 }
