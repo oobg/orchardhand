@@ -211,7 +211,6 @@ async fn run(Cli { target, command }: Cli) -> Result<()> {
             };
             return serve::run(options(None)?, phone).await;
         }
-        Command::Status => manage::notice(),
         _ => {}
     }
     if let Some(url) = target.runner {

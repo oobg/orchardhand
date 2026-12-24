@@ -59,7 +59,7 @@ async fn show() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// Taps, types and scrolls, with a few requests waiting most of the time.
+/// Taps, types and opens an app, with a few requests waiting most of the time.
 async fn work(desk: Desk, caller: Caller) {
     for round in 0..=usize::MAX {
         let Answer::View(seen) = desk.submit(caller.clone(), Order::Screenshot).await else {
@@ -78,10 +78,16 @@ async fn work(desk: Desk, caller: Caller) {
             keyboard: Layout::English,
             capture,
         };
-        let orders = match round % 2 {
-            0 => vec![tap(0.5, 0.89), tap(0.3, 0.33), text],
-            _ => vec![tap(0.62, 0.7), text],
+        // A capture is good for one input, and opening an app needs none.
+        let input = match round % 3 {
+            0 => tap(0.5, 0.89),
+            1 => text,
+            _ => tap(0.3, 0.33),
         };
+        let open = Order::Open {
+            app: "com.example.orchard".into(),
+        };
+        let orders = [input, open.clone(), open];
         let all = orders.into_iter().map(|order| {
             let (desk, caller) = (desk.clone(), caller.clone());
             tokio::spawn(async move { desk.submit(caller, order).await })

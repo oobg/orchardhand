@@ -149,12 +149,20 @@ pub async fn run<C: Connect>(
     };
     stop.cancel();
     let _ = tokio::time::timeout(GOODBYE, server).await;
-    if !desk.close().await {
-        let held = "stopped, but the iPhone did not confirm that the last finger or key was \
-                    lifted. Check its screen";
-        return result.and(Err(Error::Invalid(held.into())));
+    ended(result, desk.close().await)
+}
+
+/// What `ohand serve` ends with. `released`: nothing is held down on the iPhone.
+fn ended(result: Result<()>, released: bool) -> Result<()> {
+    if released {
+        return result;
     }
-    result
+    let held = "the iPhone did not confirm that the last finger or key was lifted, so it may still \
+                be pressed. Check its screen";
+    Err(Error::Invalid(match result {
+        Ok(()) => format!("stopped, but {held}"),
+        Err(e) => format!("{e}. Also, {held}"),
+    }))
 }
 
 /// What the owner should know before approving this app.
@@ -282,8 +290,7 @@ async fn check_token(State(store): State<Store>, request: Request, next: Next) -
         Err(status) => return status.into_response(),
     };
     let claim = parts.extensions.get::<Claim>();
-    if claim.is_some_and(|claim| !claim.accept(id)) {
-        let why = "too many requests of this agent at once";
+    if let Some(Err(why)) = claim.map(|claim| claim.accept(id)) {
         return (StatusCode::SERVICE_UNAVAILABLE, why).into_response();
     }
     // Tells the agent how to ask for more. The desk decides again on its own.
