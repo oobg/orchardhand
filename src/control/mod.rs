@@ -1486,7 +1486,7 @@ impl Control {
         let input = tracks.batch.as_ref().map(|track| track.input);
         self.ask(|tx| Ask::Batch(batch, tracks, tx))
             .await
-            .unwrap_or_else(|(started, reason)| batch_failed(input, failed(started, reason)))
+            .unwrap_or_else(|(begun, reason)| batch_failed(input, failed(begun, reason)))
     }
 
     async fn input(&self, make: impl FnOnce(oneshot::Sender<Report>) -> Ask) -> Report {
