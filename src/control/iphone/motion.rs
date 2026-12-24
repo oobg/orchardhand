@@ -12,9 +12,9 @@
 //! has to stand out from it. The first frames after a tap had 3600 bytes and more,
 //! and a change between two dark apps had some of 22000 and more.
 //!
-//! A change that is smaller than the pulse goes unnoticed. The other way round, only
-//! this stream can notice an app that came and went between two answers about the
-//! app in front.
+//! A change goes unnoticed if its frames are not half as large again as the largest
+//! of the pulse. That matters for an app that came and went between two answers about
+//! the app in front: only this stream can notice it.
 
 use std::collections::VecDeque;
 
@@ -38,8 +38,8 @@ const PULSE_SPREAD: usize = 150;
 /// The largest frame that may belong to a pulse.
 const PULSE_LARGEST: usize = 4000;
 /// Once the pulse is known, this many frames in a row that do not stand out from it
-/// are a still screen. With 15, a slow part in
-/// the middle of a change of app counted as still.
+/// are a still screen. With 15, a slow part in the middle of a change of app counted
+/// as still.
 const PULSE_FRAMES: u32 = 20;
 
 #[derive(Default)]
