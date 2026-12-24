@@ -2,7 +2,10 @@
 
 use std::{
     collections::VecDeque,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
     time::{Duration, SystemTime},
 };
 
@@ -13,9 +16,11 @@ use tokio::{
 };
 
 use super::{
-    Ask, Basis, Candidate, Change, Connect, Device, Direction, Expect, Fault, Field, Front, Input,
-    Job, Launch, Limits, Link, Look, Method, Outcome, Press, Reason, Report, Scroll, Scrolled,
-    Shot, ShotId, Tap, Target, Ticket, Touch, Turn, Type, Typed,
+    Ask, Basis, Button, Candidate, Change, Changes, Connect, Device, Direction, Expect, Fault,
+    Field, Front, Halt, HiddenApp, Input, Job, Key, KeyPress, Launch, Limits, Link, Look, Method,
+    Outcome, Press, Reason, Report, Scene, Scroll, Scrolled, Shot, ShotId, Swipe, Tap, Target,
+    Ticket, Touch, Tracks, Turn, Type, Typed, Wait,
+    event::{Evidence, State, Track},
     keys::{self, Layout, Stroke, Verdict},
     screen::{Element, Mark, RawScreen, Screen, Selector},
 };
@@ -25,10 +30,21 @@ const MAX_STEPS: u32 = 50;
 const MAX_LONG_PRESS: Duration = Duration::from_secs(10);
 const DOUBLE_TAP_GAP: Duration = Duration::from_millis(100);
 /// The most to wait between the two for news about the app in front. Any later,
-/// iOS may take the second tap for a new one.
+/// iOS may take the second tap for a new one. On a real iPhone a change showed at
+/// most 212 ms after the touch, so a screen that is still the same then has not
+/// reacted to the first.
 const DOUBLE_TAP_LATEST: Duration = Duration::from_millis(250);
+/// The most to wait for a still screen before the first.
+const DOUBLE_TAP_CALM: Duration = Duration::from_secs(2);
 /// How soon a request that is no longer wanted is given up.
 const NOTICE: Duration = Duration::from_millis(20);
+/// How old an answer may be that came while the phone got ready for a touch.
+const WHILE_OPENING: Duration = Duration::from_millis(1500);
+/// How old the question from after the last tap may be for the next one to use it.
+const STILL_GOOD: Duration = Duration::from_millis(500);
+/// No change is from a tap sooner than this after the touch, as long as nobody
+/// knows how fast the phone answers. On a real one it took at least 132 ms.
+const SOONEST: Duration = Duration::from_millis(100);
 /// How often to look again while waiting for the screen or an app.
 const POLL: Duration = Duration::from_millis(300);
 /// Without a readable screen nobody knows when it stops changing.
@@ -39,6 +55,19 @@ const SWIPE: (f64, f64) = (0.70, 0.35);
 const SWIPE_FRAMES: u32 = 24;
 const SWIPE_FRAME: Duration = Duration::from_millis(16);
 const SWIPE_REST: Duration = Duration::from_millis(150);
+
+/// How closely to look at the screen after an input.
+#[derive(Clone, Copy, PartialEq)]
+enum After {
+    /// Not at all. The rest goes on in the background.
+    Nothing,
+    /// Only for the first change.
+    Change,
+    /// Only at the app in front. The next step of a batch looks for itself.
+    Front,
+    Once,
+    Settled,
+}
 
 /// Runs one call with a time limit and keeps track of the connection's health.
 macro_rules! call {
@@ -81,6 +110,10 @@ async fn over(turn: Option<Arc<Turn>>, closing: watch::Receiver<bool>) {
     }
 }
 
+// After the macros, because they are used there too.
+mod batch;
+mod quick;
+
 /// A reading that goes on while the worker does other things.
 struct Pending {
     number: u64,
@@ -99,17 +132,47 @@ impl Drop for Pending {
 /// nobody waits any more it still runs to its end, because cutting it off costs
 /// the open service.
 type Question = JoinHandle<Result<Front, Fault>>;
+/// The answer once it has come, for everyone who needs it.
+type Answered = watch::Receiver<Option<Result<Front, Fault>>>;
+
+/// What the screen was doing when a finger went down.
+struct Watched {
+    changes: Option<Changes>,
+    down: Instant,
+    /// It was still, and no earlier tap can be the cause of a change from now on.
+    is_clear: bool,
+}
+
+impl Watched {
+    /// The screen has been still, and somebody watched it, since the touch.
+    fn is_unmoved(&self) -> bool {
+        self.is_clear
+            && self.changes.as_ref().is_some_and(|changes| {
+                let scene = *changes.borrow();
+                changes.has_changed().is_ok()
+                    && scene.is_still
+                    && scene.changed.is_none_or(|at| at < self.down)
+            })
+    }
+}
 
 pub(super) struct Worker<C: Connect> {
     connect: C,
     device: Option<C::Device>,
     limits: Limits,
+    hidden: watch::Receiver<HiddenApp>,
     link: watch::Sender<Link>,
     closing: watch::Receiver<bool>,
     /// Held while a request runs. Says whether the last finger and key that went
     /// down are known to be up again.
     released: Arc<Mutex<bool>>,
-    let_go: bool,
+    /// What may still be down, because no release got through.
+    held: Vec<Event>,
+    /// When to try again to let go of it, and how often that failed.
+    lift_at: Instant,
+    lift_failures: u32,
+    /// Requests that did something and whose callers may not know it yet.
+    unread: Vec<Arc<Turn>>,
     waiting: VecDeque<Job>,
 
     failures: u32,
@@ -131,6 +194,8 @@ pub(super) struct Worker<C: Connect> {
     shot: Option<(ShotId, Instant)>,
     /// This device has no way to read the screen, so do not ask every time.
     unreadable: bool,
+    /// This phone needs a check of its own before every tap of a batch.
+    careful: bool,
     /// Set by an unknown outcome to the number of the last reading before it.
     look_after: Option<u64>,
 
@@ -141,12 +206,41 @@ pub(super) struct Worker<C: Connect> {
     touched: bool,
     /// How it was known that nothing covers the app.
     basis: Option<Basis>,
+    /// The capture the caller named, if it is the newest.
+    named: Option<(ShotId, Instant)>,
+    /// The input relied on that capture alone.
+    unchecked: bool,
+    /// Earlier steps of a batch used up the named capture for a hidden app.
+    spent: bool,
+    /// Apps that are left alone whatever a batch expects.
+    keep_out: Vec<String>,
+    halt: Halt,
+    /// Tells others how the tap of this moment is going.
+    track: Option<Arc<Track>>,
+    tracks: Tracks,
+
+    /// The last good answer about the app in front, and when it was asked for.
+    front: Option<(Front, Instant)>,
+    /// Set in the background when nobody knows if a tap arrived.
+    doubt: Arc<AtomicBool>,
+    /// The question from right after the last tap, and when it was asked.
+    checking: Option<(Instant, Answered)>,
+    /// When a finger last went down for a tap.
+    last_down: watch::Sender<Option<Instant>>,
+    last_up: Option<Instant>,
+    /// The shortest time that the phone took for an answer.
+    trip: Option<Duration>,
+    /// Milliseconds that the last answer about the app in front took.
+    answer_ms: Arc<AtomicU64>,
+    /// From the first tap of a batch, and whether the screen was still then.
+    batch_watch: Option<(Changes, Instant, bool)>,
 }
 
 impl<C: Connect> Worker<C> {
     pub fn new(
         connect: C,
         limits: Limits,
+        hidden: watch::Receiver<HiddenApp>,
         link: watch::Sender<Link>,
         closing: watch::Receiver<bool>,
         released: Arc<Mutex<bool>>,
@@ -156,10 +250,14 @@ impl<C: Connect> Worker<C> {
             connect,
             device: None,
             limits,
+            hidden,
             link,
             closing,
             released,
-            let_go: true,
+            held: Vec::new(),
+            lift_at: now,
+            lift_failures: 0,
+            unread: Vec::new(),
             waiting: VecDeque::new(),
             failures: 0,
             retry_at: now,
@@ -170,6 +268,7 @@ impl<C: Connect> Worker<C> {
             captures: 0,
             shot: None,
             unreadable: false,
+            careful: false,
             latest: None,
             pending: None,
             last_app: None,
@@ -178,6 +277,21 @@ impl<C: Connect> Worker<C> {
             deadline: now,
             touched: false,
             basis: None,
+            named: None,
+            unchecked: false,
+            spent: false,
+            keep_out: Vec::new(),
+            halt: Halt::default(),
+            track: None,
+            tracks: Tracks::default(),
+            front: None,
+            doubt: Arc::default(),
+            checking: None,
+            last_down: watch::Sender::new(None),
+            last_up: None,
+            trip: None,
+            answer_ms: Arc::default(),
+            batch_watch: None,
         }
     }
 
@@ -230,6 +344,9 @@ impl<C: Connect> Worker<C> {
             return self.retry_at;
         }
         let mut ping = self.last_call + self.limits.ping;
+        if !self.held.is_empty() {
+            ping = ping.min(self.lift_at);
+        }
         if let Some(armed) = self.armed_at {
             ping = ping.min(armed + self.limits.idle);
         }
@@ -239,9 +356,56 @@ impl<C: Connect> Worker<C> {
         }
     }
 
+    /// Let go of what an earlier connection or a deaf phone left down. iOS takes
+    /// it only while the screen stream runs, like any input.
+    async fn lift_held(&mut self) -> bool {
+        while let Some(&event) = self.held.last() {
+            let input = match event {
+                Event::Touch(_) => Input::Touch,
+                Event::Key(_) => Input::Keys,
+                Event::Button(_) => Input::Buttons,
+            };
+            self.armed_at = Some(Instant::now());
+            let mut result = call!(self, self.limits.open, arm(input));
+            if result.is_ok() {
+                result = self.lift(event).await;
+            }
+            if result.is_err() {
+                let pause = self.pause_after(self.lift_failures);
+                self.lift_failures = self.lift_failures.saturating_add(1);
+                self.lift_at = Instant::now() + pause;
+                return false;
+            }
+            self.held.pop();
+        }
+        self.lift_failures = 0;
+        true
+    }
+
+    async fn lift(&mut self, event: Event) -> Result<(), Fault> {
+        match event {
+            Event::Touch(t) => call!(self, self.limits.event, touch(t)),
+            Event::Key(k) => call!(self, self.limits.event, key(k, false)),
+            Event::Button(b) => call!(self, self.limits.event, button(b, false)),
+        }
+    }
+
+    fn pause_after(&self, failures: u32) -> Duration {
+        let first = self.limits.retry_first;
+        first
+            .saturating_mul(2_u32.saturating_pow(failures))
+            .min(self.limits.retry_max)
+    }
+
     /// False when every handle is gone or control is closing.
     async fn maintain(&mut self, jobs: &mut mpsc::Receiver<Job>) -> bool {
         let now = Instant::now();
+        if self.device.is_some() && !self.held.is_empty() && now >= self.lift_at {
+            let released = self.released.clone();
+            let mut released = released.lock().await;
+            *released = self.lift_held().await;
+            return true;
+        }
         if self
             .armed_at
             .is_some_and(|armed| now >= armed + self.limits.idle)
@@ -285,15 +449,21 @@ impl<C: Connect> Worker<C> {
             Ok(device) => {
                 self.device = Some(device);
                 self.unreadable = false;
+                self.careful = false;
                 self.armed_at = None;
                 self.failures = 0;
                 self.last_call = Instant::now();
                 self.quiet_since = None;
+                self.lift_failures = 0;
+                self.lift_at = self.last_call;
                 // What was on screen before may be long gone.
                 self.latest = None;
                 self.shot = None;
                 self.pending = None;
                 self.last_app = None;
+                self.front = None;
+                self.checking = None;
+                self.trip = None;
                 self.link.send_replace(Link::Up);
             }
             Err(fault) => self.back_off(&fault),
@@ -311,11 +481,7 @@ impl<C: Connect> Worker<C> {
     }
 
     fn back_off(&mut self, fault: &Fault) {
-        let pause = self
-            .limits
-            .retry_first
-            .saturating_mul(2_u32.saturating_pow(self.failures))
-            .min(self.limits.retry_max);
+        let pause = self.pause_after(self.failures);
         self.failures = self.failures.saturating_add(1);
         self.retry_at = Instant::now() + pause;
         if self.device.is_none() {
@@ -361,8 +527,25 @@ impl<C: Connect> Worker<C> {
         let mut released = released.lock().await;
         self.turn = Some(job.turn);
         self.deadline = Instant::now() + self.limits.action;
-        self.touched = false;
-        self.basis = None;
+        self.named = None;
+        self.spent = false;
+        self.keep_out.clear();
+        self.halt = Halt::default();
+        self.track = None;
+        self.tracks = Tracks::default();
+        self.batch_watch = None;
+        self.start_input();
+        // A caller who never got the answer does not know what happened.
+        let nobody_knows = self.unread.iter().any(|turn| turn.has_left());
+        self.unread.retain(|t| !t.is_read() && !t.has_left());
+        if self.doubt.swap(false, Ordering::AcqRel) || nobody_knows {
+            self.distrust();
+        }
+        let was_unsure = self.look_after.is_some();
+        if job.ask.is_input() && !self.held.is_empty() {
+            // Refused later if this does not work.
+            self.lift_held().await;
+        }
         match job.ask {
             Ask::Front(tx) => {
                 let front = ask!(self, self.limits.call, ask_front())
@@ -391,32 +574,85 @@ impl<C: Connect> Worker<C> {
                 let result = self.open(app).await;
                 self.finish(result, tx);
             }
-            Ask::Tap(tap, tx) => {
-                let result = self.tap(tap).await;
+            Ask::Tap(tap, track, tx) => {
+                self.name(tap.seen);
+                self.track = Some(track);
+                let after = match tap.wait {
+                    Wait::Sent => After::Nothing,
+                    Wait::Seen => After::Change,
+                    Wait::Checked => After::Once,
+                    Wait::Settled => After::Settled,
+                };
+                let result = self.tap(tap, after, None).await;
                 self.finish(result, tx);
             }
             Ask::Scroll(scroll, tx) => {
-                let result = self.scroll(scroll).await;
+                self.name(scroll.seen);
+                let result = self.scroll(scroll, After::Settled).await;
+                self.finish(result, tx);
+            }
+            Ask::Swipe(swipe, tx) => {
+                self.name(swipe.seen);
+                let result = self.drag(swipe).await;
+                self.finish(result, tx);
+            }
+            Ask::Key(press, tx) => {
+                self.name(press.seen);
+                let result = self.press_key(press).await;
                 self.finish(result, tx);
             }
             Ask::Type(text, tx) => {
+                self.name(text.seen);
                 let result = self.type_text(text).await;
                 // The on-screen keyboard is hidden until then, and whoever looks
                 // next would see everything in another place.
                 self.release().await;
                 self.finish(result, tx);
             }
+            Ask::Batch(batch, tracks, tx) => {
+                self.tracks = tracks;
+                self.batch(batch, tx).await;
+            }
         }
-        self.turn = None;
-        *released = self.let_go;
+        let turn = self.turn.take();
+        if self.touched || was_unsure && self.look_after.is_none() {
+            self.unread.extend(turn);
+        }
+        self.track = None;
+        self.tracks = Tracks::default();
+        *released = self.held.is_empty();
         if self.armed_at.is_some() {
             self.armed_at = Some(Instant::now());
         }
     }
 
+    /// Forget what the input before this one did.
+    fn start_input(&mut self) {
+        self.touched = false;
+        self.basis = None;
+        self.unchecked = false;
+    }
+
+    /// From here on, nobody can say that nothing went out, and a capture from
+    /// before does not show what the input did. The one that this request named
+    /// stays good until its end.
+    fn begin_input(&mut self) {
+        self.touched = true;
+        self.shot = None;
+    }
+
+    /// Only the newest capture can still show what is on screen.
+    fn name(&mut self, seen: Option<ShotId>) {
+        self.named = self.shot.filter(|(id, _)| Some(*id) == seen);
+    }
+
+    fn finish(&mut self, result: Result<Report, Reason>, tx: oneshot::Sender<Report>) {
+        let _ = tx.send(self.conclude(result));
+    }
+
     /// An error before anything went out is safe to retry. After that, nobody
     /// knows, and the next input has to wait until someone has looked.
-    fn finish(&mut self, result: Result<Report, Reason>, tx: oneshot::Sender<Report>) {
+    fn conclude(&mut self, result: Result<Report, Reason>) -> Report {
         let mut report = result.unwrap_or_else(|reason| {
             let reason = self.why(reason);
             let outcome = if self.touched {
@@ -428,14 +664,23 @@ impl<C: Connect> Worker<C> {
         });
         if report.outcome != Outcome::NotSent {
             report.basis = self.basis;
+            if self.unchecked {
+                report.reason.get_or_insert(Reason::AppNotChecked);
+            }
         }
-        let unknown = report.outcome == Outcome::Unknown;
-        let undelivered = tx.send(report).is_err();
-        // A caller who never got the answer does not know either.
-        if unknown || (undelivered && self.touched) {
-            self.look_after = Some(self.readings);
-            self.shot = None;
+        if report.outcome == Outcome::Unknown {
+            self.distrust();
         }
+        if let Some(track) = &self.track {
+            report.input = Some(track.input);
+            track.ended(&report);
+        }
+        report
+    }
+
+    fn distrust(&mut self) {
+        self.look_after = Some(self.readings);
+        self.shot = None;
     }
 
     /// The caller left, or someone stopped the request.
@@ -444,7 +689,7 @@ impl<C: Connect> Worker<C> {
         if turn.has_left() {
             Some(Reason::CallerLeft)
         } else if turn.is_over() || *self.closing.borrow() {
-            Some(Reason::Interrupted)
+            Some(turn.why_stopped())
         } else {
             None
         }
@@ -466,6 +711,14 @@ impl<C: Connect> Worker<C> {
         }
     }
 
+    /// Whether to go on, asked only while nothing is held down.
+    fn go_on(&self) -> Result<(), Reason> {
+        if self.halt.is_set() {
+            return Err(Reason::Halted);
+        }
+        self.still_wanted()
+    }
+
     // --- Reading ---
 
     async fn capture(&mut self, wait: Duration) -> Result<Shot, Reason> {
@@ -485,8 +738,12 @@ impl<C: Connect> Worker<C> {
 
     /// Reading still helps when the app in front is not clear, so say so and go on.
     async fn front_or_unclear(&mut self) -> Result<Front, Reason> {
+        let asked = Instant::now();
         match ask!(self, self.limits.call, ask_front()) {
-            Ok(front) => Ok(front),
+            Ok(front) => {
+                self.front = Some((front.clone(), asked));
+                Ok(front)
+            }
             Err(fault @ Fault::Lost(_)) => Err(Reason::Phone(fault)),
             Err(fault) => Ok(Front::Unclear(fault.to_string())),
         }
@@ -526,6 +783,10 @@ impl<C: Connect> Worker<C> {
         self.note(&result);
         self.unreadable = matches!(result, Err(Fault::Unsupported));
         let raw = result.map_err(Reason::NoScreen)?;
+        if !raw.is_sound() {
+            let fault = Fault::Failed("the iPhone sent a broken list of elements".into());
+            return Err(Reason::NoScreen(fault));
+        }
         let after = self.front_or_unclear().await?;
         let front = if after == pending.front {
             after
@@ -605,12 +866,22 @@ impl<C: Connect> Worker<C> {
             return Err(Reason::NoScreen(Fault::Unsupported));
         }
         let mut pending = self.begin_reading().await?;
-        let screen = self
-            .finish_reading(&mut pending, self.limits.read)
-            .await?
-            .ok_or(Reason::NoScreen(Fault::Slow))?;
-        self.remember(&screen);
-        Ok(screen)
+        let until = Instant::now() + self.limits.read;
+        loop {
+            let left = until.saturating_duration_since(Instant::now());
+            let wait = left.min(Duration::from_millis(100));
+            if let Some(screen) = self.finish_reading(&mut pending, wait).await? {
+                self.remember(&screen);
+                return Ok(screen);
+            }
+            if left.is_zero() {
+                return Err(Reason::NoScreen(Fault::Slow));
+            }
+            // After an input, the reading shows what it did, so finish it.
+            if !self.touched {
+                self.go_on()?;
+            }
+        }
     }
 
     /// Read until two readings in a row look the same. The flag tells whether
@@ -637,10 +908,19 @@ impl<C: Connect> Worker<C> {
 
     // --- Before and after an input ---
 
-    fn expected(&self, asked: Option<Expect>) -> Result<Expect, Reason> {
+    /// Nothing from before stands in the way of an input.
+    fn is_settled(&self) -> Result<(), Reason> {
         if self.look_after.is_some() {
-            return Err(Reason::LookFirst);
+            Err(Reason::LookFirst)
+        } else if !self.held.is_empty() {
+            Err(Reason::StillDown)
+        } else {
+            Ok(())
         }
+    }
+
+    fn expected(&self, asked: Option<Expect>) -> Result<Expect, Reason> {
+        self.is_settled()?;
         asked
             .or_else(|| self.last_app.clone().map(Expect::App))
             .ok_or(Reason::NoExpectedApp)
@@ -648,10 +928,10 @@ impl<C: Connect> Worker<C> {
 
     /// The app in front does not change when Control Center opens over it, so
     /// something else has to show that nothing covers the app.
-    fn uncovered(&mut self, screen: Option<&Screen>, seen: Option<ShotId>) -> Result<(), Reason> {
+    fn uncovered(&mut self, screen: Option<&Screen>) -> Result<(), Reason> {
         let shown = self
-            .shot
-            .filter(|(id, asked)| Some(*id) == seen && asked.elapsed() <= self.limits.seen);
+            .named
+            .filter(|(_, asked)| asked.elapsed() <= self.limits.seen);
         self.basis = match screen.filter(|s| !s.is_empty()).and_then(|s| s.covered) {
             Some(true) => return Err(Reason::CoveredBySystem),
             Some(false) => Some(Basis::Tree),
@@ -667,8 +947,11 @@ impl<C: Connect> Worker<C> {
             .as_mut()
             .ok_or_else(|| Reason::Phone(Fault::Lost("not connected".into())))?;
         let asking = timeout(self.limits.call, device.ask_front());
-        Ok(tokio::spawn(async {
-            asking.await.unwrap_or(Err(Fault::Slow))
+        let (asked, answer_ms) = (Instant::now(), self.answer_ms.clone());
+        Ok(tokio::spawn(async move {
+            let answer = asking.await.unwrap_or(Err(Fault::Slow));
+            answer_ms.store(asked.elapsed().as_millis() as u64, Ordering::Release);
+            answer
         }))
     }
 
@@ -703,7 +986,11 @@ impl<C: Connect> Worker<C> {
                 Err(Fault::Slow) => continue,
                 Err(fault) => return Err(Reason::Phone(fault)),
             };
+            if front == Front::Hidden {
+                return self.trust_capture();
+            }
             self.judge(front, expect)?;
+            self.front = Some((expected_front(expect), asked));
             if asked.elapsed() <= self.limits.fresh {
                 return self.still_wanted();
             }
@@ -711,7 +998,35 @@ impl<C: Connect> Worker<C> {
         Err(Reason::TooSlow)
     }
 
+    fn allowed(&self, front: &Front) -> Result<(), Reason> {
+        match front {
+            Front::App(app) if self.keep_out.iter().any(|k| k.eq_ignore_ascii_case(app)) => {
+                Err(Reason::KeptOut(front.clone()))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Nothing but the caller's look at a capture says that the right app is in
+    /// front, so it has to be recent and is never used for a second request.
+    fn trust_capture(&mut self) -> Result<(), Reason> {
+        if *self.hidden.borrow() == HiddenApp::Refuse {
+            return Err(Reason::AppHidden);
+        }
+        // Between two keys of one text there is nothing new to look at.
+        let recent = |(_, asked): (ShotId, Instant)| asked.elapsed() <= self.limits.seen_hidden;
+        if !self.touched && (self.spent || !self.named.is_some_and(recent)) {
+            return Err(Reason::NeedsNewCapture);
+        }
+        self.unchecked = true;
+        self.still_wanted()
+    }
+
     fn judge(&mut self, front: Front, expect: &Expect) -> Result<(), Reason> {
+        self.allowed(&front)?;
+        if front == Front::Hidden {
+            return self.trust_capture();
+        }
         if is_expected(&front, expect) {
             return Ok(());
         }
@@ -724,6 +1039,7 @@ impl<C: Connect> Worker<C> {
     /// Getting ready shows on the phone, so an input that is going to be refused
     /// must not start it. The caller still checks again right before the input.
     async fn arm(&mut self, expect: &Expect, input: Input) -> Result<(), Reason> {
+        self.checking = None;
         if self.armed_at.is_none() {
             self.check_front(expect).await?;
         }
@@ -732,27 +1048,254 @@ impl<C: Connect> Worker<C> {
         ask!(self, self.limits.open, arm(input)).map_err(Reason::Phone)
     }
 
+    /// Get ready for a touch and make sure that the right app is in front. Gives
+    /// the time of the question that said so.
+    async fn arm_touch(&mut self, expect: &Expect) -> Result<Instant, Reason> {
+        // Both at once, because each waits for the phone. This is only for an app
+        // that was in front a moment ago, so that a refused input still hardly ever
+        // shows on the phone.
+        let was_there = self.front.as_ref().is_some_and(|(front, asked)| {
+            is_expected(front, expect) && asked.elapsed() <= self.limits.seen
+        });
+        if was_there {
+            self.still_wanted()?;
+            // The question from after the last tap is as good as a new one.
+            let last = self.checking.take();
+            let recent = last.filter(|(asked, _)| asked.elapsed() <= STILL_GOOD);
+            let (asked, mut question) = match recent {
+                Some((asked, mut answer)) => {
+                    let answer = async move {
+                        let answer = answer.wait_for(Option::is_some).await;
+                        let answer = answer.ok().and_then(|a| a.clone());
+                        answer.unwrap_or(Err(Fault::Slow))
+                    };
+                    (asked, tokio::spawn(answer))
+                }
+                None => (Instant::now(), self.question()?),
+            };
+            let was_armed = self.armed_at.is_some();
+            let arming = Instant::now();
+            self.armed_at = Some(arming);
+            ask!(self, self.limits.open, arm(Input::Touch)).map_err(Reason::Phone)?;
+            if was_armed {
+                // Then it is only one question and its answer.
+                let trip = arming.elapsed();
+                self.trip = Some(self.trip.map_or(trip, |t| t.min(trip)));
+            }
+            match self.answer(&mut question, self.limits.call).await? {
+                Some(Ok(front)) => {
+                    if let Err(reason) = self.judge(front, expect) {
+                        self.front = None;
+                        self.release().await;
+                        return Err(reason);
+                    }
+                    if asked.elapsed() <= WHILE_OPENING {
+                        self.still_wanted()?;
+                        return Ok(asked);
+                    }
+                }
+                None | Some(Err(Fault::Slow)) => {}
+                Some(Err(fault)) => return Err(Reason::Phone(fault)),
+            }
+        } else {
+            self.arm(expect, Input::Touch).await?;
+        }
+        let asked = Instant::now();
+        self.check_front(expect).await?;
+        Ok(asked)
+    }
+
+    /// How long the change from a tap takes at least.
+    fn soonest(&self) -> Duration {
+        self.trip.unwrap_or(SOONEST)
+    }
+
+    /// The screen is still, and no change from an earlier tap is on its way.
+    fn is_clear(&self, scene: Scene) -> bool {
+        let waiting = self.last_down.borrow().is_some_and(|last| {
+            last.elapsed() < self.limits.change && scene.changed.is_none_or(|at| at < last)
+        });
+        scene.is_still && !waiting
+    }
+
+    /// Between two taps, only a fast answer or a screen that was still before can
+    /// show that the second goes to the same place. Make sure of one of them.
+    async fn calm(&mut self, expect: &Expect) -> Result<(), Reason> {
+        let answer = Duration::from_millis(self.answer_ms.load(Ordering::Acquire));
+        if !answer.is_zero() && answer < DOUBLE_TAP_LATEST {
+            return Ok(());
+        }
+        let is_clear = |this: &mut Self| {
+            let changes = this.device.as_mut().and_then(Device::changes);
+            changes.map(|changes| this.is_clear(*changes.borrow()))
+        };
+        let until = Instant::now() + DOUBLE_TAP_CALM;
+        let mut waited = false;
+        while is_clear(self) == Some(false) && Instant::now() < until {
+            waited = true;
+            self.hold(NOTICE).await?;
+        }
+        if waited {
+            self.check_front(expect).await?;
+        }
+        if is_clear(self) == Some(true) {
+            Ok(())
+        } else {
+            Err(Reason::SecondTapUnsafe)
+        }
+    }
+
+    /// After the first of two taps, wait for a sign that the second goes to the
+    /// same screen.
+    async fn may_tap_again(&mut self, expect: &Expect, first: &Watched) -> Result<(), Reason> {
+        let lifted = Instant::now();
+        let mut question = self.question()?;
+        loop {
+            match self.answer(&mut question, NOTICE).await? {
+                Some(Ok(front)) => {
+                    self.judge(front, expect)?;
+                    break;
+                }
+                Some(Err(Fault::Slow)) => return Err(Reason::SecondTapUnsafe),
+                Some(Err(fault)) => return Err(Reason::Phone(fault)),
+                None if lifted.elapsed() < DOUBLE_TAP_LATEST => {}
+                None if first.is_unmoved() => break,
+                None => return Err(Reason::SecondTapUnsafe),
+            }
+        }
+        self.hold(DOUBLE_TAP_GAP.saturating_sub(lifted.elapsed()))
+            .await
+    }
+
+    /// Look at the screen stream right before a touch.
+    fn watch(&mut self) -> Watched {
+        let changes = self.device.as_mut().and_then(Device::changes);
+        let scene = changes.as_ref().map(|c| *c.borrow()).unwrap_or_default();
+        let is_clear = self.is_clear(scene);
+        let down = Instant::now();
+        self.last_down.send_replace(Some(down));
+        if self.tracks.batch.is_some() && self.batch_watch.is_none() {
+            self.batch_watch = changes.clone().map(|c| (c, down, scene.is_still));
+        }
+        Watched {
+            changes,
+            down,
+            is_clear,
+        }
+    }
+
+    /// The tap went out. Tell when the screen changes. With an answer to wait for,
+    /// nobody else finds out if the connection carried the touch.
+    fn follow(&mut self, watched: Watched, answer: Option<Answered>) -> Option<JoinHandle<()>> {
+        let track = self.track.clone()?;
+        if self.tracks.batch.is_some() {
+            track.sent(Instant::now(), None);
+            return None;
+        }
+        track.sent(Instant::now(), None);
+        let (limit, doubt) = (self.limits.change, self.doubt.clone());
+        let (soonest, trip) = (self.soonest(), self.trip.unwrap_or_default());
+        let last_down = self.last_down.subscribe();
+        Some(tokio::spawn(async move {
+            let mut is_same = false;
+            if let Some(mut changes) = watched.changes.filter(|_| watched.is_clear) {
+                let down = watched.down;
+                let change = changes.wait_for(|s| s.changed.is_some_and(|at| at >= down));
+                match timeout(limit, change).await {
+                    Ok(scene) => {
+                        let at = scene.ok().and_then(|scene| scene.changed);
+                        let last = (*last_down.borrow()).unwrap_or(down);
+                        // Not faster than the phone can answer, and too early for
+                        // a tap after this one.
+                        let is_mine =
+                            |at| at >= down + soonest && (last == down || at < last + trip);
+                        if at.is_some_and(is_mine) {
+                            return track.seen(Evidence::Stream);
+                        }
+                    }
+                    Err(_) => is_same = true,
+                }
+            }
+            if let Some(mut answer) = answer {
+                let lost = match answer.wait_for(Option::is_some).await.as_deref() {
+                    Ok(Some(Ok(_))) => None,
+                    Ok(Some(Err(fault))) => Some(fault.to_string()),
+                    Ok(None) | Err(_) => Some(Fault::Slow.to_string()),
+                };
+                if lost.is_some() {
+                    doubt.store(true, Ordering::Release);
+                    return track.unknown(lost);
+                }
+            }
+            if is_same {
+                track.no_change();
+            }
+        }))
+    }
+
+    /// A tap that comes back before the app in front was checked again.
+    async fn follow_alone(&mut self, watched: Watched, after: After) -> Result<Report, Reason> {
+        let asked = Instant::now();
+        let question = self.question()?;
+        let (tx, answer) = watch::channel(None);
+        tokio::spawn(async move {
+            let answer = question.await.unwrap_or(Err(Fault::Slow));
+            tx.send_replace(Some(answer));
+        });
+        // The next tap can build on it.
+        self.checking = Some((asked, answer.clone()));
+        let mut following = self.follow(watched, Some(answer));
+        let mut report = Report::new(Outcome::Sent, None);
+        if let (After::Change, Some(following)) = (after, &mut following) {
+            let over = over(self.turn.clone(), self.closing.clone());
+            tokio::select! {
+                biased;
+                () = over => return Ok(report),
+                _ = following => {}
+            }
+            match self.track.as_ref().map(|t| t.state()) {
+                Some(State::Seen) => report.change = Change::Changed,
+                Some(State::NoChange) => report.change = Change::Same,
+                Some(State::Sent) => return Ok(report),
+                _ => {
+                    self.doubt.store(false, Ordering::Release);
+                    return Err(Reason::Phone(Fault::Slow));
+                }
+            }
+            report.checked = Some(Basis::Stream);
+        }
+        Ok(report)
+    }
+
     /// Inputs are never acknowledged. An answer to a later question at least
     /// proves that the connection carried everything before it.
     async fn confirm(&mut self) -> Result<Front, Reason> {
+        let asked = Instant::now();
         let first = ask!(self, self.limits.call, ask_front());
         let front = match first {
             Err(Fault::Slow | Fault::Failed(_)) => ask!(self, self.limits.call, ask_front()),
             other => other,
         };
-        front.map_err(Reason::Phone)
+        let front = front.map_err(Reason::Phone)?;
+        self.front = Some((front.clone(), asked));
+        Ok(front)
     }
 
     async fn aftermath(
         &mut self,
         expect: &Expect,
         before: Option<&Screen>,
-        settle: bool,
+        after: After,
     ) -> Result<Report, Reason> {
+        let settle = after == After::Settled;
         let sent = Instant::now();
         let front = self.confirm().await?;
         let mut report = Report::new(Outcome::Sent, None);
-        if let Some((screen, settled)) = self.read_settled(settle).await {
+        let look = match after {
+            After::Front => None,
+            _ => self.read_settled(settle).await,
+        };
+        if let Some((screen, settled)) = look {
             report.change = match before {
                 // A screen that never rests changes on its own.
                 Some(_) if settled == Some(false) => Change::NotCompared,
@@ -780,7 +1323,7 @@ impl<C: Connect> Worker<C> {
             _ => front,
         };
         report.front_changed = match &front {
-            Front::Unclear(_) => None,
+            Front::Unclear(_) | Front::Hidden => None,
             front => Some(!is_expected(front, expect)),
         };
         if report.front_changed != Some(false) {
@@ -798,7 +1341,7 @@ impl<C: Connect> Worker<C> {
     async fn gesture(&mut self, path: &[(Point, Duration)]) -> Result<(), Reason> {
         let mut at = path[0].0;
         let mut result = Ok(());
-        self.touched = true;
+        self.begin_input();
         for (i, &(point, pause)) in path.iter().enumerate() {
             at = point;
             let touch = if i == 0 {
@@ -815,6 +1358,7 @@ impl<C: Connect> Worker<C> {
             }
         }
         let lifted = self.let_go(|_| Event::Touch(Touch::Up(at)), 1).await;
+        self.last_up = Some(Instant::now());
         result.and(lifted)
     }
 
@@ -835,15 +1379,10 @@ impl<C: Connect> Worker<C> {
     /// and it is never given up because a caller left.
     async fn let_go(&mut self, event: impl Fn(usize) -> Event, count: usize) -> Result<(), Reason> {
         let mut result = Ok(());
-        self.let_go = true;
         for i in 0..count {
             let mut up = false;
             for _ in 0..2 {
-                let sent = match event(i) {
-                    Event::Touch(t) => call!(self, self.limits.event, touch(t)),
-                    Event::Key(k) => call!(self, self.limits.event, key(k, false)),
-                };
-                match sent {
+                match self.lift(event(i)).await {
                     Ok(()) => {
                         up = true;
                         break;
@@ -851,24 +1390,30 @@ impl<C: Connect> Worker<C> {
                     Err(fault) => result = Err(Reason::Phone(fault)),
                 }
             }
-            self.let_go &= up;
+            if !up {
+                self.held.push(event(i));
+                self.lift_failures = 0;
+                self.lift_at = Instant::now() + self.limits.retry_first;
+            }
         }
         result
     }
 
-    async fn tap(&mut self, tap: Tap) -> Result<Report, Reason> {
+    /// `found` is where the target is on a screen read just now.
+    async fn tap(
+        &mut self,
+        tap: Tap,
+        after: After,
+        found: Option<(Screen, Mark)>,
+    ) -> Result<Report, Reason> {
         let expect = self.expected(tap.expect)?;
-        if let Press::Long(time) = tap.press
-            && time > MAX_LONG_PRESS
-        {
-            return Err(Reason::Invalid(format!(
-                "a press can last at most {} seconds",
-                MAX_LONG_PRESS.as_secs()
-            )));
-        }
+        check_press(tap.press)?;
         let (point, before) = match &tap.target {
             Target::Element(selector) => {
-                let (screen, mark) = self.locate(selector).await?;
+                let (screen, mark) = match found {
+                    Some(found) => found,
+                    None => self.locate(selector).await?,
+                };
                 (target_point(&screen, mark)?, Some(screen))
             }
             Target::Point(point) => (*point, self.read_screen().await.ok()),
@@ -876,29 +1421,29 @@ impl<C: Connect> Worker<C> {
         if before.as_ref().is_some_and(Screen::is_landscape) {
             return Err(Reason::Landscape);
         }
-        self.uncovered(before.as_ref(), tap.seen)?;
-        self.arm(&expect, Input::Touch).await?;
-        self.check_front(&expect).await?;
+        self.uncovered(before.as_ref())?;
+        self.arm_touch(&expect).await?;
+        if tap.press == Press::Twice {
+            self.calm(&expect).await?;
+        }
+        if let Some(track) = &self.track {
+            track.begin(Some(&expect), Some(point));
+        }
+        let watched = self.watch();
         match tap.press {
             Press::Once => self.gesture(&[(point, self.limits.tap_hold)]).await?,
             Press::Long(time) => self.gesture(&[(point, time)]).await?,
             Press::Twice => {
                 self.gesture(&[(point, self.limits.tap_hold)]).await?;
-                let lifted = Instant::now();
-                // Over a relay, an answer takes longer than iOS waits for the
-                // second tap. The check after the input then has to do.
-                let mut question = self.question()?;
-                match self.answer(&mut question, DOUBLE_TAP_LATEST).await? {
-                    Some(Ok(front)) => self.judge(front, &expect)?,
-                    None | Some(Err(Fault::Slow)) => {}
-                    Some(Err(fault)) => return Err(Reason::Phone(fault)),
-                }
-                self.hold(DOUBLE_TAP_GAP.saturating_sub(lifted.elapsed()))
-                    .await?;
+                self.may_tap_again(&expect, &watched).await?;
                 self.gesture(&[(point, self.limits.tap_hold)]).await?;
             }
         }
-        self.aftermath(&expect, before.as_ref(), tap.settle).await
+        if matches!(after, After::Nothing | After::Change) {
+            return self.follow_alone(watched, after).await;
+        }
+        self.follow(watched, None);
+        self.aftermath(&expect, before.as_ref(), after).await
     }
 
     /// Find one element on a screen read just now.
@@ -928,20 +1473,10 @@ impl<C: Connect> Worker<C> {
         }
     }
 
-    async fn scroll(&mut self, scroll: Scroll) -> Result<Report, Reason> {
+    async fn scroll(&mut self, scroll: Scroll, after: After) -> Result<Report, Reason> {
         let expect = self.expected(scroll.expect)?;
-        if !(1..=MAX_STEPS).contains(&scroll.max_steps) {
-            return Err(Reason::Invalid(format!(
-                "scroll between 1 and {MAX_STEPS} steps"
-            )));
-        }
-        let max_steps = match &scroll.until {
-            Some(s) if s.is_blank() => return Err(Reason::BlankSelector),
-            Some(s) if s.mark.is_some() => {
-                return Err(Reason::Invalid(
-                    "marks do not outlive a scroll; look for a name instead".into(),
-                ));
-            }
+        check_scroll(scroll.until.as_ref(), scroll.max_steps)?;
+        let max_steps = match scroll.until {
             Some(_) => scroll.max_steps,
             None => 1,
         };
@@ -970,7 +1505,7 @@ impl<C: Connect> Worker<C> {
         let mut unmoved = 0;
         loop {
             let swiped = self
-                .swipe(&expect, scroll.direction, before.as_ref(), scroll.seen)
+                .swipe(&expect, scroll.direction, before.as_ref(), after)
                 .await;
             let mut report = match swiped {
                 Ok(report) => report,
@@ -1000,11 +1535,16 @@ impl<C: Connect> Worker<C> {
             } else {
                 0
             };
-            let left = report.front_changed == Some(true);
+            // Without the app in front, every further swipe needs its own capture.
+            let left = report.front_changed == Some(true) || self.unchecked || self.halt.is_set();
             if scrolled.found.is_some() || steps == max_steps || unmoved == 2 || left {
                 if scrolled.found.is_none() {
-                    report.reason = Some(Reason::NotFound {
-                        on_screen: candidates(screen),
+                    report.reason = Some(if self.halt.is_set() {
+                        Reason::Halted
+                    } else {
+                        Reason::NotFound {
+                            on_screen: candidates(screen),
+                        }
                     });
                 }
                 report.scrolled = Some(scrolled);
@@ -1019,11 +1559,10 @@ impl<C: Connect> Worker<C> {
         expect: &Expect,
         direction: Direction,
         before: Option<&Screen>,
-        seen: Option<ShotId>,
+        after: After,
     ) -> Result<Report, Reason> {
-        self.uncovered(before, seen)?;
-        self.arm(expect, Input::Touch).await?;
-        self.check_front(expect).await?;
+        self.uncovered(before)?;
+        self.arm_touch(expect).await?;
         let (from, to) = match direction {
             Direction::Down => SWIPE,
             Direction::Up => (SWIPE.1, SWIPE.0),
@@ -1041,30 +1580,123 @@ impl<C: Connect> Worker<C> {
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| Reason::Invalid(e.to_string()))?;
         self.gesture(&path).await?;
-        self.aftermath(expect, before, true).await
+        self.aftermath(expect, before, after).await
+    }
+
+    async fn drag(&mut self, swipe: Swipe) -> Result<Report, Reason> {
+        let expect = self.expected(swipe.expect.clone())?;
+        let path = path_of(&swipe)?;
+        let before = self.read_screen().await.ok();
+        if before.as_ref().is_some_and(Screen::is_landscape) {
+            return Err(Reason::Landscape);
+        }
+        self.uncovered(before.as_ref())?;
+        self.arm_touch(&expect).await?;
+        self.gesture(&path).await?;
+        self.aftermath(&expect, before.as_ref(), After::Settled)
+            .await
+    }
+
+    // --- Keys and buttons ---
+
+    async fn press_key(&mut self, press: KeyPress) -> Result<Report, Reason> {
+        let stroke = match press.key {
+            Key::Button(button @ (Button::Home | Button::Lock)) => return self.leave(button).await,
+            Key::Button(button) => {
+                let expect = self.expected(press.expect)?;
+                self.arm(&expect, Input::Buttons).await?;
+                self.check_front(&expect).await?;
+                self.push(button).await?;
+                return self.aftermath(&expect, None, After::Front).await;
+            }
+            Key::Return => Stroke::RETURN,
+            Key::Backspace => Stroke::BACKSPACE,
+            Key::Tab => Stroke::TAB,
+            Key::Up => Stroke::UP,
+            Key::Down => Stroke::DOWN,
+            Key::Left => Stroke::LEFT,
+            Key::Right => Stroke::RIGHT,
+        };
+        let expect = self.expected(press.expect)?;
+        let before = self.read_screen().await.ok();
+        self.uncovered(before.as_ref())?;
+        let result = async {
+            self.arm(&expect, Input::Keys).await?;
+            self.press_all(&expect, &[stroke]).await
+        }
+        .await;
+        // The on-screen keyboard is hidden until then.
+        self.release().await;
+        result?;
+        self.aftermath(&expect, before.as_ref(), After::Settled)
+            .await
+    }
+
+    /// Home and Lock are for any app. On a locked phone they would wake it.
+    async fn leave(&mut self, button: Button) -> Result<Report, Reason> {
+        self.is_settled()?;
+        let not_locked = |front| match front {
+            Front::Locked => Err(Reason::WrongApp {
+                expected: Expect::Home,
+                actual: Front::Locked,
+            }),
+            _ => Ok(()),
+        };
+        if self.armed_at.is_none() {
+            not_locked(self.confirm().await?)?;
+        }
+        self.still_wanted()?;
+        self.armed_at = Some(Instant::now());
+        ask!(self, self.limits.open, arm(Input::Buttons)).map_err(Reason::Phone)?;
+        not_locked(self.confirm().await?)?;
+        self.still_wanted()?;
+        self.push(button).await?;
+        self.last_app = None;
+        let wanted = match button {
+            Button::Lock => Front::Locked,
+            _ => Front::Home,
+        };
+        let until = Instant::now() + self.limits.settle;
+        let front = loop {
+            let front = self.confirm().await?;
+            if front == wanted || front == Front::Hidden || Instant::now() >= until {
+                break front;
+            }
+            self.hold(POLL).await?;
+        };
+        if button == Button::Lock {
+            self.release().await;
+        }
+        let mut report = Report::new(Outcome::Sent, None);
+        if front == Front::Hidden {
+            report.reason = Some(Reason::AppNotChecked);
+        } else {
+            report.front_changed = Some(front != wanted);
+        }
+        report.front = Some(front);
+        Ok(report)
+    }
+
+    async fn push(&mut self, button: Button) -> Result<(), Reason> {
+        self.begin_input();
+        let mut result = ask!(self, self.limits.event, button(button, true)).map_err(Reason::Phone);
+        if result.is_ok() {
+            result = self.hold(self.limits.button_hold).await;
+        }
+        let released = self.let_go(|_| Event::Button(button), 1).await;
+        result.and(released)
     }
 
     // --- Typing ---
 
     async fn type_text(&mut self, request: Type) -> Result<Report, Reason> {
         let expect = self.expected(request.expect.clone())?;
-        if request.text.is_empty() && !request.clear {
-            return Err(Reason::Invalid("there is no text to type".into()));
-        }
+        check_text(&request)?;
         let vouched = matches!(request.field, Field::Vouched(_));
-        if vouched && (request.clear || request.submit) {
-            return Err(Reason::Invalid(
-                "emptying a field and pressing Return need the screen to be read".into(),
-            ));
-        }
-        // Text without keys is refused before the phone is bothered at all.
-        if request.method == Method::Keys {
-            keys::plan(&request.text, Some(Layout::English)).map_err(Reason::CannotType)?;
-        }
         let (mut before, layout) = match request.field {
             Field::Vouched(layout) => {
                 let screen = self.read_screen().await.ok();
-                self.uncovered(screen.as_ref(), request.seen)?;
+                self.uncovered(screen.as_ref())?;
                 (None, Some(layout))
             }
             Field::Read => {
@@ -1078,7 +1710,7 @@ impl<C: Connect> Worker<C> {
                 if field.secure {
                     return Err(Reason::SecureField);
                 }
-                self.uncovered(Some(&screen), request.seen)?;
+                self.uncovered(Some(&screen))?;
                 (field.value.clone(), screen.keyboard())
             }
         };
@@ -1092,7 +1724,9 @@ impl<C: Connect> Worker<C> {
                 (plan.strokes, plan.layout)
             }
         };
-        if self.time_for(&strokes) * 2 > self.limits.action {
+        let time = self.time_for(&strokes);
+        let left = self.deadline.saturating_duration_since(Instant::now());
+        if time * 2 > self.limits.action || time > left {
             return Err(Reason::Invalid(
                 "the text is too long to type at once; split it".into(),
             ));
@@ -1102,7 +1736,7 @@ impl<C: Connect> Worker<C> {
         if request.clear && before.as_deref() != Some("") {
             self.press_all(&expect, &[Stroke::SELECT_ALL, Stroke::BACKSPACE])
                 .await?;
-            let mut report = self.aftermath(&expect, None, true).await?;
+            let mut report = self.aftermath(&expect, None, After::Settled).await?;
             let now = field_value(&report);
             if now.as_deref() != Some("") {
                 report.outcome = Outcome::Unknown;
@@ -1120,12 +1754,12 @@ impl<C: Connect> Worker<C> {
         }
 
         let mut report = if request.text.is_empty() {
-            self.aftermath(&expect, None, false).await?
+            self.aftermath(&expect, None, After::Once).await?
         } else {
             if request.method == Method::Paste {
                 self.check_front(&expect).await?;
                 // The clipboard belongs to the owner, so changing it counts.
-                self.touched = true;
+                self.begin_input();
                 ask!(self, self.limits.call, set_clipboard(&request.text))
                     .map_err(Reason::Phone)?;
             }
@@ -1133,7 +1767,7 @@ impl<C: Connect> Worker<C> {
             if !request.submit {
                 self.release().await;
             }
-            self.aftermath(&expect, None, true).await?
+            self.aftermath(&expect, None, After::Settled).await?
         };
         let after = if vouched { None } else { field_value(&report) };
         let verdict = keys::judge(before.as_deref(), after.as_deref(), &request.text);
@@ -1159,7 +1793,7 @@ impl<C: Connect> Worker<C> {
                 self.press_all(&expect, &[Stroke::RETURN]).await?;
                 self.release().await;
                 report = self
-                    .aftermath(&expect, report.screen.as_ref(), true)
+                    .aftermath(&expect, report.screen.as_ref(), After::Settled)
                     .await?;
                 typed.returned = true;
             }
@@ -1222,7 +1856,7 @@ impl<C: Connect> Worker<C> {
         // Let go in reverse order, including a key that may or may not be down.
         let held: Vec<u8> = [Some(s.key), s.modifier].into_iter().flatten().collect();
         let mut result = Ok(());
-        self.touched = true;
+        self.begin_input();
         for &usage in held.iter().rev() {
             result = ask!(self, self.limits.event, key(usage, true)).map_err(Reason::Phone);
             if result.is_err() {
@@ -1252,9 +1886,7 @@ impl<C: Connect> Worker<C> {
     }
 
     async fn open(&mut self, mut app: Launch) -> Result<Report, Reason> {
-        if self.look_after.is_some() {
-            return Err(Reason::LookFirst);
-        }
+        self.is_settled()?;
         // iOS leaves some of its own apps out of the list, so an ID is used as it is.
         app.app = self.resolve(app.app).await?;
         let expect = Expect::App(app.app.clone());
@@ -1264,15 +1896,29 @@ impl<C: Connect> Worker<C> {
                 actual: Front::Locked,
             });
         }
+        self.allowed(&Front::App(app.app.clone()))?;
         self.still_wanted()?;
         let launched = ask!(self, self.limits.open, launch(&app));
         // A refusal means that nothing happened. Without an answer, it may have.
-        self.touched = !matches!(launched, Err(Fault::Failed(_) | Fault::Unsupported));
+        if !matches!(launched, Err(Fault::Failed(_) | Fault::Unsupported)) {
+            self.begin_input();
+        }
         launched.map_err(Reason::Phone)?;
         self.last_app = None;
         let until = Instant::now() + self.limits.settle;
         loop {
             let front = self.confirm().await?;
+            if front == Front::Hidden {
+                // The phone did accept it, and only a capture can show the result.
+                let _ = self.hold(BEFORE_CAPTURE).await;
+                let mut report = Report::new(Outcome::Sent, Some(Reason::AppNotChecked));
+                report.capture = self.capture(self.limits.read).await.ok();
+                report.checked = report.capture.as_ref().map(|_| Basis::Capture);
+                report.front = Some(front);
+                report.restarted = Some(app.restarts());
+                report.opened = Some(app.app);
+                return Ok(report);
+            }
             let arrived = is_expected(&front, &expect);
             if arrived || Instant::now() >= until {
                 let mut report = if arrived {
@@ -1299,9 +1945,85 @@ fn admit(waiting: &mut VecDeque<Job>, length: usize, job: Job) {
     }
 }
 
+#[derive(Clone, Copy)]
 enum Event {
     Touch(Touch),
     Key(u8),
+    Button(Button),
+}
+
+fn check_press(press: Press) -> Result<(), Reason> {
+    match press {
+        Press::Long(time) if time > MAX_LONG_PRESS => Err(Reason::Invalid(format!(
+            "a press can last at most {} seconds",
+            MAX_LONG_PRESS.as_secs()
+        ))),
+        _ => Ok(()),
+    }
+}
+
+/// Even steps, with the finger at the end for the last one.
+fn path_of(swipe: &Swipe) -> Result<Vec<(Point, Duration)>, Reason> {
+    let invalid = |why: String| Err(Reason::Invalid(why));
+    if swipe.from == swipe.to {
+        return invalid("a swipe needs two different points".into());
+    }
+    if swipe.time < 2 * SWIPE_FRAME || swipe.time > MAX_LONG_PRESS {
+        return invalid(format!(
+            "a swipe lasts between {} milliseconds and {} seconds",
+            (2 * SWIPE_FRAME).as_millis(),
+            MAX_LONG_PRESS.as_secs()
+        ));
+    }
+    let steps = (swipe.time.as_millis() / SWIPE_FRAME.as_millis()) as u32;
+    let (from, to) = (swipe.from, swipe.to);
+    (0..steps)
+        .map(|i| {
+            let part = f64::from(i) / f64::from(steps - 1);
+            let at = |a: f64, b: f64| (a + (b - a) * part).clamp(0.0, 1.0);
+            Point::new(at(from.x(), to.x()), at(from.y(), to.y()))
+                .map(|point| (point, swipe.time / steps))
+                .map_err(|e| Reason::Invalid(e.to_string()))
+        })
+        .collect()
+}
+
+fn check_scroll(until: Option<&Selector>, max_steps: u32) -> Result<(), Reason> {
+    if !(1..=MAX_STEPS).contains(&max_steps) {
+        return Err(Reason::Invalid(format!(
+            "scroll between 1 and {MAX_STEPS} steps"
+        )));
+    }
+    match until {
+        Some(s) if s.is_blank() => Err(Reason::BlankSelector),
+        Some(s) if s.mark.is_some() => Err(Reason::Invalid(
+            "marks do not outlive a scroll; look for a name instead".into(),
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// Text without keys is refused before the phone is bothered at all.
+fn check_text(request: &Type) -> Result<(), Reason> {
+    if request.text.is_empty() && !request.clear {
+        return Err(Reason::Invalid("there is no text to type".into()));
+    }
+    if matches!(request.field, Field::Vouched(_)) && (request.clear || request.submit) {
+        return Err(Reason::Invalid(
+            "emptying a field and pressing Return need the screen to be read".into(),
+        ));
+    }
+    if request.method == Method::Keys {
+        keys::plan(&request.text, Some(Layout::English)).map_err(Reason::CannotType)?;
+    }
+    Ok(())
+}
+
+fn expected_front(expect: &Expect) -> Front {
+    match expect {
+        Expect::App(app) => Front::App(app.clone()),
+        Expect::Home => Front::Home,
+    }
 }
 
 fn is_expected(front: &Front, expect: &Expect) -> bool {
