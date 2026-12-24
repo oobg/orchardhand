@@ -1729,6 +1729,7 @@ async fn the_screen_is_read_as_text_and_that_is_no_look() {
     let read = result(server.call("iphone_read_screen", json!({}))).await;
     assert_ne!(read["isError"], true, "{read}");
     let text = read["content"][0]["text"].as_str().unwrap();
+    assert!(text.starts_with(crate::elements::NOTE), "{text}");
     assert!(text.contains("[e1] button \"Pick\" @195,120"), "{text}");
     assert!(text.contains("\"Password\" value=withheld"), "{text}");
     assert!(!read.to_string().contains("hunter2"));
