@@ -7,12 +7,13 @@ use crate::check::is_hidden;
 
 /// Beginnings of words, because of forms such as "Deleting". One too many only costs a
 /// question.
-const RISKY: [&str; 65] = [
+const RISKY: [&str; 73] = [
     "accept",
     "agree",
     "allow",
     "approv",
     "archiv",
+    "authori",
     "bid",
     "block",
     "booking",
@@ -20,7 +21,9 @@ const RISKY: [&str; 65] = [
     "call",
     "checkout",
     "clear",
+    "deactivat",
     "delet",
+    "deposit",
     "destroy",
     "dial",
     "discard",
@@ -31,6 +34,8 @@ const RISKY: [&str; 65] = [
     "forward",
     "gift",
     "install",
+    "invit",
+    "join",
     "leave",
     "logout",
     "order",
@@ -44,6 +49,7 @@ const RISKY: [&str; 65] = [
     "record",
     "redeem",
     "refund",
+    "regist",
     "remov",
     "renew",
     "replac",
@@ -53,6 +59,7 @@ const RISKY: [&str; 65] = [
     "resend",
     "reserv",
     "reset",
+    "restor",
     "retweet",
     "sell",
     "send",
@@ -69,13 +76,14 @@ const RISKY: [&str; 65] = [
     "unlock",
     "unsubscrib",
     "upgrad",
+    "upload",
     "vote",
     "voting",
     "wipe",
     "withdraw",
 ];
 /// Whole words, because other words begin like them, such as "Bookmark".
-const RISKY_WORDS: [&str; 3] = ["book", "end", "get"];
+const RISKY_WORDS: [&str; 4] = ["book", "end", "get", "tip"];
 /// Also with one word between them, such as "Try it free".
 const RISKY_PAIRS: [[&str; 2]; 5] = [
     ["check", "out"],
@@ -85,7 +93,7 @@ const RISKY_PAIRS: [[&str; 2]; 5] = [
     ["try", "free"],
 ];
 /// Anywhere in the name, without spaces.
-const RISKY_KOREAN: [&str; 56] = [
+const RISKY_KOREAN: [&str; 65] = [
     "보내",
     "전송",
     "발송",
@@ -142,6 +150,15 @@ const RISKY_KOREAN: [&str; 56] = [
     "끊기",
     "종료",
     "녹음",
+    "구독",
+    "가입",
+    "초대",
+    "수락",
+    "답글",
+    "댓글",
+    "재설정",
+    "설치",
+    "언팔로우",
 ];
 
 /// The answer to a question that the name does not say. Beginnings of words.
@@ -151,6 +168,84 @@ const AGREES_KOREAN: [&str; 3] = ["확인", "진행", "좋아요"];
 /// Mostly only the next page, but sometimes also the answer to a question.
 const GOES_ON: [&str; 3] = ["continu", "next", "done"];
 const GOES_ON_KOREAN: [&str; 3] = ["계속", "다음", "완료"];
+/// What it changes can mostly be changed back, but not always.
+const CHANGES: [&str; 8] = [
+    "apply", "applie", "chang", "complet", "disabl", "enabl", "finish", "follow",
+];
+/// Whole words, because of "Movies" and "Turnover".
+const CHANGES_WORDS: [&str; 2] = ["move", "turn"];
+const CHANGES_KOREAN: [&str; 6] = ["켜기", "끄기", "변경", "적용", "이동", "팔로우"];
+
+/// For the texts around a button and not for its name: money, sending, deleting, and
+/// ending or changing an account. Words that many apps always show, such as Subscribe,
+/// Comments or Share, would ask at every step, so they only count in a name.
+const NEAR: [&str; 21] = [
+    "buy",
+    "checkout",
+    "deactivat",
+    "delet",
+    "deposit",
+    "destroy",
+    "eras",
+    "paid",
+    "pay",
+    "purchas",
+    "refund",
+    "remov",
+    "resend",
+    "send",
+    "transfer",
+    "trash",
+    "undone",
+    "unsubscrib",
+    "wipe",
+    "withdraw",
+    "withdrew",
+];
+const NEAR_PAIRS: [[&str; 2]; 6] = [
+    ["cancel", "membership"],
+    ["cancel", "subscription"],
+    ["check", "out"],
+    ["clear", "all"],
+    ["close", "account"],
+    ["place", "order"],
+];
+const NEAR_KOREAN: [&str; 23] = [
+    "결제",
+    "지불",
+    "구매",
+    "구입",
+    "주문하",
+    "송금",
+    "이체",
+    "입금",
+    "출금",
+    "납부",
+    "충전",
+    "환불",
+    "보내",
+    "전송",
+    "발송",
+    "삭제",
+    "지우",
+    "비우",
+    "폐기",
+    "초기화",
+    "해지",
+    "탈퇴",
+    "되돌릴수",
+];
+/// Only with a word of the second list.
+const ACCOUNT: [&str; 7] = [
+    "account",
+    "passcode",
+    "password",
+    "계정",
+    "비밀번호",
+    "암호",
+    "패스워드",
+];
+const ACCOUNT_CHANGES: [&str; 6] = ["chang", "reset", "변경", "재설정", "바꾸", "바꿀"];
 
 struct Words {
     /// Also those inside of one like `btnSend`.
@@ -206,19 +301,37 @@ impl Words {
         wanted.iter().any(|part| self.joined.contains(part))
     }
 
-    fn are_risky(&self) -> bool {
-        let have_pair = |[first, second]: &[&str; 2]| {
+    fn have_pair(&self, pairs: &[[&str; 2]]) -> bool {
+        pairs.iter().any(|[first, second]| {
             let mut from = self
                 .all
                 .iter()
                 .enumerate()
                 .filter(|(_, word)| word == first);
             from.any(|(at, _)| self.all.iter().skip(at + 1).take(2).any(|w| w == second))
-        };
+        })
+    }
+
+    fn are_risky(&self) -> bool {
         self.begin(&RISKY)
             || self.have(&RISKY_WORDS)
-            || RISKY_PAIRS.iter().any(have_pair)
+            || self.have_pair(&RISKY_PAIRS)
             || self.contain(&RISKY_KOREAN)
+    }
+
+    fn are_risky_nearby(&self) -> bool {
+        self.begin(&NEAR)
+            || self.have_pair(&NEAR_PAIRS)
+            || self.contain(&NEAR_KOREAN)
+            || self.contain(&ACCOUNT) && self.contain(&ACCOUNT_CHANGES)
+    }
+
+    fn depend(&self) -> bool {
+        self.begin(&GOES_ON)
+            || self.contain(&GOES_ON_KOREAN)
+            || self.begin(&CHANGES)
+            || self.have(&CHANGES_WORDS)
+            || self.contain(&CHANGES_KOREAN)
     }
 
     fn agree(&self) -> bool {
@@ -243,27 +356,28 @@ fn begins(word: &str, with: &[&str]) -> bool {
 pub enum Asks {
     /// It may do something that nobody can take back, or nobody here can read it.
     Always,
-    /// Its name says only that it goes on, so it depends on the texts around it: ask
-    /// when one of them [`is_risky`].
+    /// Its name says only that it goes on or changes something, so it depends on the
+    /// texts around it: ask when one of them [`is_risky`].
     NearRisk,
     Never,
 }
 
 pub fn asks(name: &str) -> Asks {
     let words = Words::of(name);
-    if is_foreign(name) || is_risky(name) || words.agree() {
+    if is_foreign(name) || words.are_risky() || has_price(name) || words.agree() {
         Asks::Always
-    } else if words.begin(&GOES_ON) || words.contain(&GOES_ON_KOREAN) {
+    } else if words.depend() {
         Asks::NearRisk
     } else {
         Asks::Never
     }
 }
 
-/// Whether pressing it may do something that nobody can take back, or something next to
-/// this text may.
+/// Whether a button next to this text may do something that nobody can take back. This is
+/// for the texts on the screen when a name [`Asks::NearRisk`], and looks at the short list
+/// (`NEAR`) and for prices. For the name of a button use [`asks`], which has the long one.
 pub fn is_risky(text: &str) -> bool {
-    Words::of(text).are_risky() || has_price(text)
+    Words::of(text).are_risky_nearby() || has_price(text)
 }
 
 /// The App Store writes only the price on the button that buys.
@@ -360,6 +474,24 @@ mod tests {
             "4,900 원",
             "quickPay",
             "btnend",
+            "구독하기",
+            "가입",
+            "초대",
+            "수락",
+            "답글 달기",
+            "댓글",
+            "비밀번호 재설정",
+            "설치",
+            "언팔로우",
+            "Upload",
+            "Deposit",
+            "Tip",
+            "Restore Purchases",
+            "Deactivate account",
+            "Join",
+            "Register",
+            "Authorize",
+            "Invite friends",
             "환불 요청",
             "후원하기",
             "기부",
@@ -400,7 +532,7 @@ mod tests {
             "endCall",
             "Record",
         ] {
-            assert!(is_risky(name) && asks(name) == Asks::Always, "{name}");
+            assert!(asks(name) == Asks::Always, "{name}");
         }
         for name in [
             "Save",
@@ -423,6 +555,11 @@ mod tests {
             "Free",
             "Try again",
             "Traditional",
+            "Tips",
+            "Movies",
+            "Turnover",
+            "Apple",
+            "Return",
         ] {
             assert_eq!(asks(name), Asks::Never, "{name}");
         }
@@ -456,17 +593,97 @@ mod tests {
             "계속하기",
             "다음",
             "완료",
+            "켜기",
+            "끄기",
+            "이름 변경",
+            "적용",
+            "폴더로 이동",
+            "팔로우",
+            "Follow",
+            "Change",
+            "Apply",
+            "Turn on",
+            "Enable",
+            "Disable",
+            "Move",
+            "Finish",
+            "Complete",
         ] {
             assert_eq!(asks(name), Asks::NearRisk, "{name}");
         }
         for name in ["OK", "Yes, continue", "다음", "확인", "계속하기", "O.K."] {
             assert!(is_vague(name), "{name}");
         }
-        for name in ["Next page", "Yesterday", "네트워크", "Save", "+"] {
+        for name in [
+            "Turn on",
+            "Follow",
+            "변경",
+            "Next page",
+            "Yesterday",
+            "네트워크",
+            "Save",
+            "+",
+        ] {
             assert!(!is_vague(name), "{name}");
         }
         for name in ["Yesterday", "네트워크"] {
             assert_eq!(asks(name), Asks::Never, "{name}");
+        }
+    }
+
+    #[test]
+    fn texts_that_are_always_there_are_not_risky() {
+        for text in [
+            "결제 금액",
+            "12,000원",
+            "구매를 확정할까요?",
+            "김하나에게 송금",
+            "주문하기 전에 확인하세요",
+            "메시지를 보내시겠어요?",
+            "모두 삭제됩니다",
+            "되돌릴 수 없어요",
+            "정기 결제 해지",
+            "회원 탈퇴",
+            "비밀번호 변경",
+            "계정을 바꾸시겠습니까?",
+            "You will pay $4.99",
+            "Purchase",
+            "Place your order",
+            "All messages will be deleted",
+            "This cannot be undone",
+            "Send to everyone?",
+            "Cancel your subscription",
+            "Change password",
+        ] {
+            assert!(is_risky(text), "{text}");
+        }
+        for text in [
+            "구독",
+            "구독자 1만명",
+            "댓글 12",
+            "답글 달기",
+            "가입",
+            "공유",
+            "주문 내역",
+            "예약",
+            "좋아요",
+            "계정",
+            "이름 변경",
+            "Subscribe",
+            "Comments",
+            "Reply",
+            "Join",
+            "Share",
+            "Orders",
+            "Posts",
+            "Account",
+            "Change photo",
+        ] {
+            assert!(!is_risky(text), "{text}");
+        }
+        // As the name of a button they still ask.
+        for name in ["구독", "댓글 12", "가입", "공유", "Share", "Join"] {
+            assert_eq!(asks(name), Asks::Always, "{name}");
         }
     }
 
