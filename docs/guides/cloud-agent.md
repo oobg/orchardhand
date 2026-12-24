@@ -164,7 +164,8 @@ not work, and that there is another way:
 2. You connect to its [MCP server](../access.md). The pairing file then stays on the owner's computer, and the owner can
    delete the one of the VM.
 
-That a cloud agent reaches `ohand serve` through such a proxy is not tried yet.
+This was tried once: a cloud agent behind such a proxy was allowed in, and used the Calculator of a real iPhone through
+`ohand serve` on a Mac in the tailnet. That short test ran without a certificate. With HTTPS it is not tried yet.
 
 If the proxy refused the second port with `403`, the owner can also ask whoever runs the VM's network to allow it.
 
