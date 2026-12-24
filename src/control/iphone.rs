@@ -758,7 +758,10 @@ fn front_of(list: &[Dictionary], locked: Option<bool>, system_screens: &[String]
         return Front::Unclear("the Home Screen is not running".into());
     }
     in_front.retain(|p| !system_screens.contains(&p.name));
+    let is_page = |p: &Dictionary| is_in_front(p) == Some(true) && shows_web_pages(p);
     match in_front.as_slice() {
+        // Some app shows that page, and the iPhone did not say which.
+        [] if list.iter().any(is_page) => Front::Unclear("a web page without its app".into()),
         [] => Front::Home,
         [one] => match &one.bundle_id {
             Some(id) => Front::App(id.clone()),
@@ -786,20 +789,23 @@ fn shows_web_pages(p: &Dictionary) -> bool {
 
 /// Processes marked as in front, or `None` when no process carries the mark.
 fn processes_in_front(list: &[Dictionary]) -> Option<Vec<InFront>> {
-    let mark = |p: &Dictionary| p.get("foregroundRunning").and_then(Value::as_boolean);
     let text = |p: &Dictionary, key| {
         let text = p.get(key).and_then(Value::as_string)?;
         (!text.is_empty()).then(|| text.to_owned())
     };
-    list.iter().any(|p| mark(p).is_some()).then(|| {
+    list.iter().any(|p| is_in_front(p).is_some()).then(|| {
         list.iter()
-            .filter(|p| mark(p) == Some(true) && !shows_web_pages(p))
+            .filter(|p| is_in_front(p) == Some(true) && !shows_web_pages(p))
             .map(|p| InFront {
                 name: text(p, "name").unwrap_or_default(),
                 bundle_id: text(p, "bundleIdentifier"),
             })
             .collect()
     })
+}
+
+fn is_in_front(process: &Dictionary) -> Option<bool> {
+    process.get("foregroundRunning").and_then(Value::as_boolean)
 }
 
 fn keyboard_error(error: MainKeyboardError) -> IdeviceError {
@@ -911,6 +917,9 @@ mod tests {
         assert_eq!(front(&[]), safari);
         let gpu = web("com.apple.WebKit.GPU", system, false);
         assert_eq!(front(&[page.clone(), page.clone(), gpu]), safari);
+        let home = process("SpringBoard", "com.apple.springboard", Some(true));
+        let nobody = front_of(&[home, page.clone()], Some(false), &[]);
+        assert!(matches!(nobody, Front::Unclear(_)), "{nobody:?}");
         for other in [
             web("com.apple.WebKit.WebContent", system, true),
             web(
