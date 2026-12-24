@@ -133,7 +133,14 @@ async fn over_cable() -> Vec<Found> {
 
 async fn over_tailscale(address: &Address) -> Found {
     let mut found = Found::new("saved", "tailscale");
-    let connecting = Native::over_network(address.host, address.port, &address.pairing_file);
+    let proxy = match address.proxy() {
+        Ok(proxy) => proxy,
+        Err(e) => {
+            found.error = Some(e.to_string());
+            return found;
+        }
+    };
+    let connecting = Native::over_network(address.host, address.port, &address.pairing_file, proxy);
     let mut phone = match timeout(CONNECT, connecting).await {
         Ok(Ok(phone)) => phone,
         Ok(Err(e)) => {

@@ -37,6 +37,16 @@ jobs:
             target/release/ohand
             target/release/ohand.exe
 
+      # Like a cloud agent's computer. Runs before anything below adds an
+      # interface named like Tailscale's. `setpriv` makes sudo impossible.
+      - name: Connect without root, usbmuxd or a Tailscale interface (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          [ "$(id -u)" != 0 ]
+          [ ! -e /var/run/usbmuxd ]
+          [ ! -e /sys/class/net/tailscale0 ]
+          setpriv --no-new-privs cargo test --locked --release --test proxy
+
       # These machines are thrown away, so real autostarts are fine here.
       - name: Install, update and remove (macOS)
         if: runner.os == 'macOS'

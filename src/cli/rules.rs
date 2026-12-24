@@ -17,6 +17,9 @@ const VERSION: u32 = 1;
 pub struct Policy {
     version: u32,
     pub paused: bool,
+    /// How often the owner paused.
+    #[serde(default)]
+    pauses: u64,
     protected: BTreeSet<String>,
 }
 
@@ -25,6 +28,7 @@ impl Default for Policy {
         Self {
             version: VERSION,
             paused: false,
+            pauses: 0,
             protected: State::default().protected,
         }
     }
@@ -46,13 +50,27 @@ impl Policy {
 #[derive(Debug, Clone)]
 pub struct Rules {
     file: PathBuf,
+    /// What [`Rules::pauses`] said when the current request came.
+    asked: Option<u64>,
 }
 
 impl Rules {
     pub fn in_folder(dir: PathBuf) -> Self {
         Self {
             file: dir.join("state.json"),
+            asked: None,
         }
+    }
+
+    /// `None` when the rules cannot be read, and then nothing is allowed anyway.
+    pub fn pauses(&self) -> Option<u64> {
+        self.read().ok().map(|policy| policy.pauses)
+    }
+
+    /// From now on, refuses when the owner paused after that, even if control goes
+    /// on again.
+    pub fn asked_at(&mut self, pauses: Option<u64>) {
+        self.asked = pauses;
     }
 
     pub fn read(&self) -> Result<Policy, Why> {
@@ -76,6 +94,12 @@ impl Rules {
         let policy = self.read()?;
         if policy.paused {
             return Err(Why::new(Code::Paused, "the owner paused control"));
+        }
+        if self.asked.is_some_and(|asked| asked != policy.pauses) {
+            return Err(Why::new(
+                Code::Paused,
+                "the owner paused control after this was asked for. Look again before you go on",
+            ));
         }
         Ok(policy)
     }
@@ -110,7 +134,7 @@ mod tests {
         write(&good);
         let policy = rules.permit().unwrap();
         assert!(policy.protects("com.example.bank") && !policy.protects("com.apple.Passbook"));
-        state.paused = true;
+        state.pause();
         write(&serde_json::to_string(&state).unwrap());
         assert_eq!(rules.permit().unwrap_err().code, "paused");
         for bad in [

@@ -14,8 +14,10 @@ New here? Read the pages under Start in order.
 2. [Keep one connection open](guides/open-connection.md) with the Rust module
 3. [Send several steps at once](guides/batches.md)
 4. [Use a runner](guides/runner.md) to read the screen as text
-5. [Login and access control](access.md): connect an AI agent to the MCP server, pause it and protect apps
-6. [MCP server and install scripts](serve.md) (Korean, partly English)
+5. [Connect through a local proxy](guides/proxy.md), when Tailscale runs without root
+6. [Accessibility check](check.md) of one screen, not a command yet
+7. [Login and access control](access.md): connect an AI agent to the MCP server, pause it and protect apps
+8. [MCP server and install scripts](serve.md)
 
 ## Reference
 
@@ -23,7 +25,6 @@ New here? Read the pages under Start in order.
 2. [Results and reasons](reference/results.md)
 3. [Screen elements](reference/screen-elements.md)
 4. [Events](reference/events.md)
-5. [Accessibility check](check.md), a library function for now
 
 ## Safety
 
@@ -59,7 +60,7 @@ Research and rules:
 
 | Planned | Issue |
 | --- | --- |
-| Use a real iPhone through the MCP server, with batches and code mode | [#18](https://github.com/oobg/orchardhand/issues/18), [#19](https://github.com/oobg/orchardhand/issues/19) |
+| Batches and code mode in the MCP server | [#19](https://github.com/oobg/orchardhand/issues/19) |
 | Take control back from an agent | [#26](https://github.com/oobg/orchardhand/issues/26) |
 | Watch the iPhone in a browser | [#27](https://github.com/oobg/orchardhand/issues/27) |
 | Read the screen as text without a runner | [#15](https://github.com/oobg/orchardhand/issues/15) |
