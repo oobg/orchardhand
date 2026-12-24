@@ -115,7 +115,8 @@ wait 0.5
 swipe up
 ```
 
-- The steps are `tap`, `swipe up` or `swipe down`, `type`, `open`, `home`, `back`, `recents` and `wait SECONDS`, at most 20 in 2 minutes.
+- The steps are `tap`, `swipe up` or `swipe down`, `type`, `open`, `home`, `back`, `recents` and `wait SECONDS`, at
+  most 20 in 2 minutes, or in 45 seconds [while the server runs](#while-ohand-serve-runs).
 - All lines are read before the first step goes out.
 - It stops at the first step that fails, or when another app comes to the front.
 - To tap or swipe, it needs a picture from just before, like a single input. That also counts for taps after an `open`.
@@ -198,8 +199,23 @@ refuses it on cellular data.
 
 **Two computers that use the same iPhone do not know about each other.** Their inputs can mix, so use one at a time.
 
-On one computer, only one `ohand` uses the iPhone at a time. When `ohand serve` starts, it ends this process, and the commands that need
-the iPhone fail until the server ends. `ohand serve --fake` uses no iPhone and changes nothing here.
+### While `ohand serve` runs
+
+The server has the only connection to the iPhone, so your commands use it too. When it starts, it ends the background
+process. `ohand serve --fake` uses no iPhone and changes nothing here.
+
+- **Commands and agents wait for each other in one queue.** At most 4 commands wait or run at once. The next one is
+  refused with `busy`.
+- An input of an agent makes your last picture old, and the other way around. Only looking does not. Neither gets the
+  other's pictures.
+- `ohand run` has 45 seconds instead of 2 minutes. If the waits and the text alone take longer, nothing is sent. Split the
+  steps, or stop the server.
+- `ohand view` and `ohand activity` show your commands as `commands`.
+- `ohand stop` does not end the server, and `ohand net` does not work. A command for another iPhone, or from another version
+  of `ohand`, is refused and says what to do.
+- When the server ends, a running command is stopped, and one that only looks gets its answer first.
+
+This was only tried with a pretend iPhone.
 
 ## Results
 

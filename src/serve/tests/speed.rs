@@ -2,8 +2,17 @@
 
 use base64::{Engine, prelude::BASE64_STANDARD};
 
-use super::*;
-use crate::fake::Pace;
+use super::{
+    commands::{address, both, folder},
+    *,
+};
+use crate::{
+    cli::{
+        answer::{Ending, Request},
+        keeper,
+    },
+    fake::Pace,
+};
 
 const fn ms(ms: u64) -> Duration {
     Duration::from_millis(ms)
@@ -224,4 +233,39 @@ async fn a_batch_that_opens_an_app_first_does_not_leave_a_protected_one() {
     let batch = result(server.call("iphone_batch", batch)).await;
     assert_eq!(batch["structuredContent"]["outcome"], "not_sent", "{batch}");
     server.assert_untouched();
+}
+
+/// The way through the queue of the server may not be felt.
+#[tokio::test]
+async fn the_queue_adds_less_than_20_ms() {
+    let both = both(Fake::default()).await;
+    let alone = folder();
+    let keeping = {
+        let (dir, address) = (alone.clone(), address(&alone));
+        let idle = Duration::from_secs(60);
+        tokio::spawn(async move { keeper::keep(&dir, address, Fake::default(), idle).await })
+    };
+    while keeper::describe(&alone).await.is_none() {
+        sleep(Duration::from_millis(5)).await;
+    }
+    let (first, second) = (address(&alone), both.address.clone());
+    let mut times = [Vec::new(), Vec::new()];
+    // In turns, so that both meet the same load.
+    for _ in 0..21 {
+        for (at, (dir, address)) in [(&alone, &first), (&both.dir, &second)].iter().enumerate() {
+            let began = std::time::Instant::now();
+            let answer = keeper::ask(dir, address, &Request::Apps, &|_| {}, &|| {}).await;
+            times[at].push(began.elapsed());
+            assert_eq!(answer.unwrap().outcome, Ending::Ok);
+        }
+    }
+    keeping.abort();
+    let _ = std::fs::remove_dir_all(&alone);
+    times.iter_mut().for_each(|times| times.sort());
+    let [without, with] = times.map(|times| times[10]);
+    println!("without the server {without:?}, with it {with:?}");
+    assert!(
+        with < without + Duration::from_millis(20),
+        "{without:?} {with:?}"
+    );
 }

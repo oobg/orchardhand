@@ -28,6 +28,7 @@ use crate::{
 };
 
 mod batch;
+mod commands;
 mod speed;
 
 const NAME: &str = "orchard.example.ts.net";
@@ -64,13 +65,22 @@ async fn start(phone: Fake) -> Server {
 }
 
 async fn start_with(phone: Fake, allow: fn(IpAddr, IpAddr) -> bool) -> Server {
+    let store = temporary();
+    let desk = desk_for(&phone, store.clone());
+    start_at(phone, allow, store, desk).await
+}
+
+async fn start_at(
+    phone: Fake,
+    allow: fn(IpAddr, IpAddr) -> bool,
+    store: Store,
+    desk: Desk,
+) -> Server {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let sites = sites(address, &[NAME.into()], false).unwrap();
     let site = sites[0].clone();
-    let store = temporary();
     let (id, tokens) = connect(&store, Rights::ALL, &site.resource());
-    let desk = desk_for(&phone, store.clone());
     let stop = CancellationToken::new();
     let feed = Feed::new(store.dir(), stop.clone()).that_knows_all();
     let app = app(sites, desk, store.clone(), feed.clone(), store.dir().into());

@@ -5,7 +5,12 @@
 //! at once could show the cards of protected apps, and a touch could hit one.
 
 use std::{
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    io,
+    path::PathBuf,
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -14,6 +19,7 @@ use tokio::{
     time::{Instant, sleep, timeout_at},
 };
 
+use super::saved;
 use crate::control::{
     App, Asking, Batch, Button, Changes, Connect, Control, Device, Expect, Fault, Front, Input,
     Launch, Powering, Reading, Reason, Say, Scene, Shot, Step, Touch, TreeReading,
@@ -32,6 +38,47 @@ const NOTICE: Duration = Duration::from_millis(100);
 /// How long the app switcher may take to open. Only a still screen shows when it
 /// changes.
 const OPENS: Duration = Duration::from_secs(1);
+
+/// Whether the app switcher may be open. No service of the iPhone says so. Whoever
+/// uses the same iPhone has to have the same one, and the next process finds it in
+/// the folder.
+#[derive(Clone)]
+pub struct Memory {
+    folder: Option<PathBuf>,
+    is_open: Arc<AtomicBool>,
+    pub watch: Watch,
+}
+
+impl Memory {
+    pub fn new(folder: Option<PathBuf>) -> Self {
+        let is_open = folder.as_deref().is_some_and(saved::in_switcher);
+        Self {
+            folder,
+            is_open: Arc::new(AtomicBool::new(is_open)),
+            watch: Watch::default(),
+        }
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.is_open.load(Ordering::SeqCst)
+    }
+
+    /// Before an input that can open it. After an error nothing may be sent.
+    pub fn opens(&self) -> io::Result<()> {
+        self.is_open.store(true, Ordering::SeqCst);
+        self.watch.opens();
+        self.folder.as_deref().map_or(Ok(()), saved::opens_switcher)
+    }
+
+    /// Once it is surely gone from the screen.
+    pub fn is_gone(&self) {
+        self.is_open.store(false, Ordering::SeqCst);
+        self.watch.end();
+        if let Some(folder) = &self.folder {
+            saved::left_switcher(folder);
+        }
+    }
+}
 
 /// Notices when the app switcher is left and what the screen does after that.
 #[derive(Clone, Default)]

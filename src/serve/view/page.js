@@ -270,6 +270,8 @@ function describe(event) {
   switch (event.type) {
     case "input.tap": return "Tap";
     case "input.scroll": return "Scroll";
+    case "input.swipe": return "Swipe";
+    case "input.key": return "Press a key or button";
     case "input.open": return "Open app";
     case "input.text": return `Type ${event.length} ${event.length === 1 ? "character" : "characters"}`;
     case "input.batch": return `${event.steps} ${event.steps === 1 ? "step" : "steps"} at once`;
