@@ -205,8 +205,9 @@ fn append(store: &Store, kind: Kind, mut entries: Vec<Entry>, max_size: usize) -
         .open(store.dir().join(kind.file()))?;
     let mut data = Vec::new();
     io::Read::read_to_end(&mut file, &mut data)?;
+    let length = data.len();
     // Where the file differs from what is on disk.
-    let mut changed = data.len();
+    let mut changed = length;
     if kind == Kind::Other
         && let [entry] = entries.as_mut_slice()
         && let Some((start, end, times)) = find_repeated(&data, entry)
@@ -217,7 +218,6 @@ fn append(store: &Store, kind: Kind, mut entries: Vec<Entry>, max_size: usize) -
     }
     if data.last().is_some_and(|b| *b != b'\n') {
         data.push(b'\n'); // the last line was cut off by a crash
-        changed = changed.min(data.len() - 1);
     }
     for entry in &entries {
         serde_json::to_writer(&mut data, entry)?;
@@ -227,12 +227,17 @@ fn append(store: &Store, kind: Kind, mut entries: Vec<Entry>, max_size: usize) -
         data = shares(&data, max_size / 2);
         changed = 0;
     }
-    file.set_len(changed as u64)?;
-    file.seek(SeekFrom::Start(changed as u64))?;
-    let written = file.write_all(&data[changed..]);
+    if changed < length {
+        // What is there stays until all of the new file is written. Windows does not
+        // replace a file that is open.
+        drop(file);
+        return store.replace(kind.file(), &data);
+    }
+    file.seek(SeekFrom::Start(length as u64))?;
+    let written = file.write_all(&data[length..]);
     if written.is_err() {
         // On a full disk, or these would be there twice later.
-        let _ = file.set_len(changed as u64);
+        let _ = file.set_len(length as u64);
     }
     written
 }
@@ -449,6 +454,36 @@ mod tests {
             (most + 5, "a swipe".into(), 1),
         ];
         assert_eq!(all[HELD_BACK..], last);
+    }
+
+    /// Older entries have to be written again then, not only the new one.
+    #[test]
+    fn a_write_that_fails_leaves_the_earlier_entries() {
+        for (kind, action) in [
+            (Kind::Login, "connect"),
+            (Kind::Action, "tap"),
+            // This one repeats an earlier one, so both become one line.
+            (Kind::Other, "look"),
+        ] {
+            let store = temporary();
+            let most = if kind == Kind::Other { MAX_SIZE } else { 1000 };
+            for (n, other) in [action, "b", "c"].into_iter().enumerate() {
+                add(&store, kind, entry(n as u64, "a", other), most).unwrap();
+            }
+            let file = store.dir().join(kind.file());
+            let before = fs::read(&file).unwrap();
+            let most = most.min(before.len());
+            // Nothing new can be written.
+            let new = store.dir().join(format!("{}.new", kind.file()));
+            fs::create_dir(&new).unwrap();
+            assert!(add(&store, kind, entry(9, "a", action), most).is_err());
+            assert_eq!(fs::read(&file).unwrap(), before);
+            fs::remove_dir(&new).unwrap();
+            add(&store, kind, entry(9, "a", action), most).unwrap();
+            let last = got(&store).pop().unwrap();
+            let times = if kind == Kind::Other { 2 } else { 1 };
+            assert_eq!(last, (9, format!("a {action}"), times));
+        }
     }
 
     #[test]

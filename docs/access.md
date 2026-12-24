@@ -209,6 +209,7 @@ latest entries in an equal share of half of it.
 
 When the server cannot write to the log, it keeps up to 200 logins and 200 actions in memory. They are written with their
 own times as soon as it can write again. `log.incomplete` says how many more there were. They are lost.
+Entries that wait are only in memory, so they are lost if the server ends before it can write again.
 
 ## Where it is stored
 
