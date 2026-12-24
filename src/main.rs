@@ -499,7 +499,7 @@ async fn status_of(address: Address, verbose: bool) -> Result<()> {
         }
         return Ok(());
     }
-    let _claim = keeper::claim(&dir)
+    let _claim = keeper::claim_to_look(&dir)
         .map_err(|e| Error::Invalid(format!("cannot claim the iPhone: {e}")))?
         .ok_or_else(|| {
             Error::Invalid("another ohand uses the iPhone, for example `ohand serve`".into())
