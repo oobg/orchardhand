@@ -20,7 +20,7 @@ use idevice::{
     rsd::RsdHandshake,
     tcp::{adapter::Adapter, handle::AdapterHandle},
     tunnel::CdTunnel,
-    usbmuxd::{Connection, UsbmuxdAddr, UsbmuxdConnection},
+    usbmuxd::{Connection, UsbmuxdAddr},
 };
 use tokio::{io::BufWriter, net::TcpStream, time::timeout};
 
@@ -116,7 +116,7 @@ fn is_closed(e: &std::io::Error) -> bool {
     )
 }
 
-fn connect_error(e: IdeviceError) -> Error {
+pub(crate) fn connect_error(e: IdeviceError) -> Error {
     Error::Connect(explain(e))
 }
 
@@ -149,9 +149,15 @@ fn uncertain(e: IdeviceError) -> Error {
     Error::Uncertain(e.to_string())
 }
 
+/// Where this computer lists and reaches what is on the cable.
+pub(crate) fn usbmuxd() -> Result<UsbmuxdAddr> {
+    UsbmuxdAddr::from_env_var().map_err(|e| Error::Invalid(format!("USBMUXD_SOCKET_ADDRESS: {e}")))
+}
+
 /// The only iPhone connected by cable.
 pub async fn usb_provider() -> Result<Box<dyn IdeviceProvider>> {
-    let mut mux = UsbmuxdConnection::default().await.map_err(|_| {
+    let addr = usbmuxd()?;
+    let mut mux = addr.connect(0).await.map_err(|_| {
         Error::Connect(
             "usbmuxd is not running. Windows needs the Apple Devices app, Linux needs usbmuxd"
                 .into(),
@@ -160,11 +166,7 @@ pub async fn usb_provider() -> Result<Box<dyn IdeviceProvider>> {
     let mut devices = mux.get_devices().await.map_err(connect_error)?;
     devices.retain(|d| d.connection_type == Connection::Usb);
     match devices.as_slice() {
-        [device] => {
-            let addr = UsbmuxdAddr::from_env_var()
-                .map_err(|e| Error::Invalid(format!("USBMUXD_SOCKET_ADDRESS: {e}")))?;
-            Ok(Box::new(device.to_provider(addr, LABEL)))
-        }
+        [device] => Ok(Box::new(device.to_provider(addr, LABEL))),
         [] => Err(Error::Connect("no iPhone is connected by cable".into())),
         _ => Err(Error::Invalid("connect only one iPhone by cable".into())),
     }
