@@ -59,6 +59,7 @@ struct State {
     trouble: Trouble,
     front: Front,
     next_front: Option<Front>,
+    tree: Option<RawTree>,
     actions: Vec<String>,
     connections: usize,
     looks: usize,
@@ -90,6 +91,7 @@ impl Default for Fake {
             trouble: Trouble::None,
             front: Front::App("com.example.orchard".into()),
             next_front: None,
+            tree: None,
             actions: Vec::new(),
             connections: 0,
             looks: 0,
@@ -154,6 +156,11 @@ impl Fake {
     /// Changes what is in front as soon as the next picture is taken.
     pub fn show_during_look(&self, front: Front) {
         self.state().next_front = Some(front);
+    }
+
+    /// What reading its screen gives from now on.
+    pub fn shows(&self, tree: RawTree) {
+        self.state().tree = Some(tree);
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -248,13 +255,14 @@ impl Device for Fake {
             state.front = next;
         }
         let trouble = state.trouble;
+        let tree = state.tree.clone();
         Box::pin(async move {
             match trouble {
                 Trouble::NoText => return Err(Unread::ServiceMissing),
                 Trouble::Slow => tokio::time::sleep(SLOW).await,
                 _ => {}
             }
-            Ok(elements(quick))
+            Ok(tree.unwrap_or_else(|| elements(quick)))
         })
     }
 

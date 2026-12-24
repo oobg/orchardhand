@@ -8,6 +8,7 @@ pub mod check;
 pub mod cli;
 pub mod control;
 pub mod developer_image;
+pub mod elements;
 pub mod fake;
 pub mod identity;
 mod image_restore;
