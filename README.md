@@ -47,7 +47,7 @@ cargo build --release            # makes target/release/ohand
 ```
 
 `scripts/install.sh`, or `scripts\install.ps1` on Windows, [installs it for your user](docs/start/install.md#install).
-Windows also needs Apple's Apple Devices app, and Linux needs `usbmuxd`.
+Windows also needs Apple's Apple Devices app and [Strawberry Perl](https://strawberryperl.com), and Linux needs `usbmuxd` and `perl`.
 
 ## First steps
 

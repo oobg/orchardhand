@@ -251,3 +251,36 @@ async fn a_proper_end_is_no_error() {
     ours.read_to_end(&mut out).await.unwrap();
     assert_eq!(out, b"bye");
 }
+
+/// Only what OpenSSL really does with these suites.
+#[tokio::test]
+async fn the_first_message_offers_only_what_is_supported() {
+    let (ours, mut theirs) = duplex(ONE_MIB);
+    let asking = tokio::spawn(async move { connect(ours, &SECRET).await.map(|_| ()) });
+    let mut head = [0; 5];
+    theirs.read_exact(&mut head).await.unwrap();
+    let mut hello = vec![0; usize::from(u16::from_be_bytes([head[3], head[4]]))];
+    theirs.read_exact(&mut hello).await.unwrap();
+    drop(theirs);
+    assert_eq!(
+        asking.await.unwrap().unwrap_err().kind(),
+        ErrorKind::UnexpectedEof
+    );
+
+    let two = |at: usize| u16::from_be_bytes([hello[at], hello[at + 1]]);
+    // The kind and length, the version, a random number, and no session.
+    assert_eq!((hello[0], two(4), hello[38]), (1, 0x0303, 0));
+    let suites = usize::from(two(39)) / 2;
+    let suites: Vec<_> = (0..suites).map(|n| two(41 + 2 * n)).collect();
+    assert_eq!(suites, [0x00AF, 0x008C]);
+    let mut at = 41 + 2 * suites.len() + 2 + 2;
+    let mut extensions = Vec::new();
+    while at < hello.len() {
+        extensions.push(two(at));
+        at += 4 + usize::from(two(at + 2));
+    }
+    extensions.sort_unstable();
+    // signature_algorithms, encrypt_then_mac, extended_master_secret and
+    // renegotiation_info.
+    assert_eq!(extensions, [0x000D, 0x0016, 0x0017, 0xFF01]);
+}
