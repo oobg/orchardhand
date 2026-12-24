@@ -8,8 +8,8 @@ use std::time::{Duration, SystemTime};
 
 use plist::{Dictionary, Uid, Value};
 
-/// What every value counts for, however short it is.
-const VALUE: usize = 16;
+/// What every value counts for, however short it is. About what it takes in memory.
+const VALUE: usize = 128;
 const DEEPEST: usize = 64;
 const TRAILER: usize = 32;
 
@@ -89,7 +89,8 @@ impl<'a> List<'a> {
             8 => Value::Uid(Uid::new(number(self.bytes(at, low + 1)?)?)),
             0xA | 0xC => {
                 let (at, length) = self.length(at, low)?;
-                let mut items = Vec::new();
+                (length <= self.left / VALUE).then_some(())?;
+                let mut items = Vec::with_capacity(length);
                 for item in self.references(at, length)? {
                     items.push(self.object(item?, depth + 1)?);
                 }
@@ -245,11 +246,13 @@ mod tests {
     #[test]
     fn stops_at_the_limits() {
         let text = written(&Value::from("x".repeat(1000)));
-        assert!(read(&text, 1016).is_some());
-        assert_eq!(read(&text, 1015), None);
+        assert!(read(&text, 1000 + VALUE).is_some());
+        assert_eq!(read(&text, 999 + VALUE), None);
         let mut names = Dictionary::new();
         names.insert("k".repeat(1000), 1.into());
-        assert_eq!(read(&written(&names.into()), 1000), None);
+        let names = written(&names.into());
+        assert!(read(&names, 1000 + 3 * VALUE).is_some());
+        assert_eq!(read(&names, 999 + 3 * VALUE), None);
         let nested = |n| (0..n).fold(Value::from(1), |inner, _| vec![inner].into());
         assert!(read(&written(&nested(DEEPEST)), MOST).is_some());
         assert_eq!(read(&written(&nested(DEEPEST + 1)), MOST), None);

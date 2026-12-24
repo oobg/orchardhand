@@ -59,6 +59,9 @@ pub struct Counts {
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Request {
+    /// Whose values are in it, for the hider.
+    #[serde(skip)]
+    pub(super) site: String,
     pub number: usize,
     pub method: Option<String>,
     pub address: String,
@@ -128,6 +131,7 @@ pub struct Cookie {
 impl Request {
     pub(super) fn new(number: usize) -> Self {
         Self {
+            site: String::new(),
             number,
             method: None,
             address: String::new(),

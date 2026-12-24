@@ -25,7 +25,7 @@ pub use self::report::{
     Body, Cookie, Counts, Ended, Header, Report, Request, SLOW, State, VERSION,
 };
 use self::{
-    hide::Hider,
+    hide::{Hider, site},
     log::{BodyAnswer, Cookies, Log},
     wire::{Form, Incoming, Relay, Wire},
 };
@@ -275,12 +275,12 @@ impl Inspector {
         if !matches!(text("WIRTypeKey"), Some("WIRTypeWebPage" | "WIRTypeWeb")) {
             return None;
         }
+        let address = text("WIRURLKey").unwrap_or("about:blank");
+        self.hider.site = site(address, address);
         Some(Tab {
             number: page.get(PAGE)?.as_unsigned_integer()?,
             title: self.hider.title(text("WIRTitleKey").unwrap_or_default()),
-            address: self
-                .hider
-                .address(text("WIRURLKey").unwrap_or("about:blank")),
+            address: self.hider.address(address),
             taken: text(CONNECTION).is_some_and(|id| id != self.connection),
         })
     }
@@ -724,6 +724,7 @@ impl Page<'_> {
             Pending::Disable => {}
             Pending::Body(at) => {
                 let request = &mut self.log.requests[at];
+                hider.site.clone_from(&request.site);
                 let kind = request.mime.clone().unwrap_or_default();
                 let body = result::<BodyAnswer>(message).filter(|_| !is_error);
                 request.response_body = Some(match body {

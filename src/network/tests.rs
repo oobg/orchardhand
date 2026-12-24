@@ -252,7 +252,7 @@ impl Phone {
                 "name": "session", "value": "SECRET", "domain": "shop.example", "path": "/",
                 "expires": 1_798_102_800_000_u64, "session": false, "httpOnly": true,
                 "secure": false, "sameSite": "Lax",
-            }]}),
+            }, {"name": "SECRET@mail.example"}]}),
             _ => json!({}),
         };
         let answer = json!({"result": result, "id": inner["id"]});
@@ -322,6 +322,7 @@ fn event(name: &str, params: Json) -> Say {
 fn sent(id: &str, at: f64, method: &str, url: &str) -> Json {
     json!({
         "requestId": id, "timestamp": at, "type": "XHR",
+        "documentURL": "https://shop.example/",
         "request": {
             "url": url, "method": method, "postData": "{\"pin\":\"SECRET\"}",
             "headers": {"Authorization": "Bearer SECRET", "Content-Type": "application/json"},
@@ -410,6 +411,38 @@ async fn lists_tabs_without_opening_any() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn another_site_cannot_compare_its_guesses() {
+    let address = "https://shop.example/a?pin=1234";
+    let mut from_other = sent("2", 1.0, "GET", address);
+    from_other["documentURL"] = "https://other.example/".into();
+    let to_other = sent("3", 1.0, "GET", "https://other.example/a?pin=1234");
+    let pretend = Pretend {
+        events: vec![
+            event("requestWillBeSent", sent("1", 1.0, "GET", address)),
+            event("requestWillBeSent", from_other),
+            event("requestWillBeSent", to_other),
+            event("requestWillBeSent", sent("4", 1.0, "GET", address)),
+            // Late answers count for the site of their request.
+            received("1", 200),
+            received("2", 200),
+            received("4", 200),
+        ],
+        ..Pretend::default()
+    };
+    let (report, _) = watch(pretend, seconds(5)).await;
+    let requests = report.unwrap().requests;
+    assert_eq!(requests[0].address, requests[3].address);
+    assert_eq!(requests[0].request_headers, requests[3].request_headers);
+    assert_eq!(requests[0].response_headers, requests[3].response_headers);
+    for other in &requests[1..3] {
+        let pin = |request: &Request| request.address.split_once('?').unwrap().1.to_owned();
+        assert_ne!(pin(&requests[0]), pin(other));
+        assert_ne!(requests[0].request_headers, other.request_headers);
+    }
+    assert_ne!(requests[0].response_headers, requests[1].response_headers);
+}
+
+#[tokio::test(start_paused = true)]
 async fn puts_events_together_and_hides_values() {
     for form in [Form::Plain, Form::Wrapped] {
         let pretend = Pretend {
@@ -463,8 +496,9 @@ Answer to request 2:
 name: text [hidden 2, 1 to 15 characters]
 Sent with request 3:
 pin: text [hidden 2, 1 to 15 characters]
-Cookies: 1.
+Cookies: 2.
 session: [hidden 2, 1 to 15 characters], for shop.example/, not Secure, HttpOnly, SameSite Lax, expires 2026-12-24T09:00:00Z.
+[hidden 5, 16 to 31 characters]: [empty], Secure not known, HttpOnly not known, SameSite not known, expiry not known.
 Note: 1 answers belong to requests that are not in this list.
 Note: 1 WebSocket messages were not read.
 ";

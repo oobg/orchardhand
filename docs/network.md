@@ -41,11 +41,12 @@ All, in order:
 
 ## Private data
 
-- **Values are hidden as soon as they arrive, and there is no option to show them.** Equal values get the same number within one run, so a session that changed can be noticed. Of the length only a range is shown, such as 16 to 31 characters.
-- Addresses keep the server, the path and the names in the query. Parts of the path that look like a token, a number of a person or an email address are hidden.
+- **Values are hidden as soon as they arrive, and there is no option to show them.** Equal values get the same number within one run, so a session that changed can be noticed. This holds only for what pages of one site send to one server. The same value elsewhere gets another number. Of the length only a range is shown, such as 16 to 31 characters.
+- Addresses keep the server, the path and the names in the query. Parts of the path that look like a token, a number of a person or an email address are hidden, and so is everything after a part such as `reset` or `token`. The same goes for addresses in titles.
+- **A random token in a path can still be shown,** in full or in part, also a long one, when nothing before it says what it is.
 - The size of an answer is shown from 1 KB on. Smaller ones are only "under 1 KB", since a short answer can be a single token. The size of a sent body is never shown.
-- Headers keep their names. Only harmless ones, such as `Content-Type`, keep their value.
+- Headers and cookies keep their names, unless a name looks like an email address or a token. Only harmless headers, such as `Content-Type`, keep their value, and `Date` and `Expires` only when it is a date.
 - Cookies are listed with `--cookies`: name, server, path, expiry, `Secure`, `HttpOnly` and `SameSite`.
 - `--body` shows the names in a JSON or form body and the kinds of the values, for up to 20 bodies of at most 1 MB. Other bodies are not shown.
 - **Titles, paths and names can still say something private,** such as a person's name used as a path. Read a report before you share it.
-- When the owner protects Safari (`com.apple.mobilesafari`) or has taken control, nothing is read.
+- When the owner protects Safari (`com.apple.mobilesafari`) or has taken control, nothing is read. **The example checks this only once, when it starts.** What the owner changes later does not stop it. Press Ctrl-C.

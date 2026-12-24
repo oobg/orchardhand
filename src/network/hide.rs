@@ -20,24 +20,27 @@ const MOST_LINES: usize = 200;
 const FIRST: usize = 3;
 const DEEPEST: usize = 8;
 
-/// The part of an address after one of these is a secret, however short.
-const BEFORE_SECRETS: [&str; 16] = [
+/// Everything in a path after a part with one of these is a secret, however short.
+const BEFORE_SECRETS: [&str; 15] = [
     "token",
-    "tokens",
     "reset",
-    "verify",
+    "verif",
     "confirm",
-    "invite",
-    "invitation",
-    "key",
+    "invit",
     "password",
+    "passwd",
+    "passcode",
     "secret",
     "session",
     "magic",
-    "otp",
-    "code",
-    "activate",
-    "unsubscribe",
+    "activat",
+    "recover",
+    "credential",
+    "unsubscrib",
+];
+/// The same, but only as words of their own: `apiKey`, not `monkey`.
+const SHORT_BEFORE_SECRETS: [&str; 9] = [
+    "key", "keys", "otp", "otps", "code", "codes", "pin", "pins", "pwd",
 ];
 
 /// Headers whose values are shown. They say how something is sent, not who sent
@@ -77,8 +80,12 @@ const ADDRESSES: [&str; 5] = [
     "referer",
 ];
 
-/// Gives equal values the same number, so that a changed one can be noticed.
+/// Gives equal values of one site the same number, so that a changed one can be
+/// noticed. Another site must not find out a value by sending guesses, so its
+/// equal values get other numbers.
 pub(super) struct Hider {
+    /// Whose values come next, from [`site`].
+    pub site: String,
     salt: [u8; 32],
     seen: HashMap<[u8; 32], usize>,
 }
@@ -88,6 +95,7 @@ impl Hider {
         let mut salt = [0; 32];
         getrandom::fill(&mut salt).expect("the system has random numbers");
         Self {
+            site: String::new(),
             salt,
             seen: HashMap::new(),
         }
@@ -107,6 +115,8 @@ impl Hider {
         // Not the value itself, so that it is in memory only once.
         let mut hash = Sha256::new();
         hash.update(self.salt);
+        hash.update(&self.site);
+        hash.update([0]);
         hash.update(value);
         let next = self.seen.len() + 1;
         let label = match self.seen.get(&<[u8; 32]>::from(hash.clone().finalize())) {
@@ -122,7 +132,8 @@ impl Hider {
 
     /// A name that the page chose. Some pages use secrets as names.
     pub fn name(&mut self, name: &str) -> String {
-        if looks_secret(name) {
+        let plain = fully_decoded(name);
+        if looks_secret(name) || looks_secret(&plain) || plain.contains(['=', '%']) {
             self.hide(name)
         } else {
             clean(name, 100)
@@ -162,24 +173,35 @@ impl Hider {
     /// Everything after the server.
     fn path(&mut self, url: &Url) -> String {
         let mut out = String::new();
-        let mut parts = url.path().split('/').skip(1);
+        // A part can hide more parts.
+        let mut parts = url.path().split('/').skip(1).flat_map(|part| {
+            let part = fully_decoded(part);
+            let parts = part.split(['/', '\\']).take(MOST_PARTS + 1);
+            parts.map(str::to_owned).collect::<Vec<_>>()
+        });
         let mut after_secret = false;
         for part in parts.by_ref().take(MOST_PARTS) {
-            let part = decoded(part);
-            // Some servers put a session behind a semicolon.
-            let (part, more) = part.split_once(';').unwrap_or((&part, ""));
             out.push('/');
+            let before_secret = is_before_secret(&part);
             if part.is_empty() {
-            } else if after_secret || looks_secret(part) {
-                out.push_str(&self.hide(part));
+            } else if after_secret || part.contains('%') {
+                out.push_str(&self.hide(&part));
             } else {
-                out.push_str(part);
+                // Such as `token=…`, or a session behind a semicolon.
+                let ends = |c| "=?#&;".contains(c) || (before_secret && ":,".contains(c));
+                let (name, rest) = part.split_at(part.find(ends).unwrap_or(part.len()));
+                if looks_secret(name) {
+                    out.push_str(&self.hide(name));
+                } else {
+                    out.push_str(name);
+                }
+                let mut value = rest.chars();
+                out.extend(value.next());
+                if !value.as_str().is_empty() {
+                    out.push_str(&self.hide(value.as_str()));
+                }
             }
-            if !more.is_empty() {
-                let _ = write!(out, ";{}", self.hide(more));
-            }
-            let mut words = part.split(['-', '_', '.']);
-            after_secret = words.any(|w| BEFORE_SECRETS.iter().any(|s| w.eq_ignore_ascii_case(s)));
+            after_secret |= before_secret;
         }
         if parts.next().is_some() {
             out.push_str("/…");
@@ -202,7 +224,7 @@ impl Hider {
             let pair = pair.replace('+', " ");
             out.push(match pair.split_once('=') {
                 Some((name, value)) => {
-                    let name = self.name(&decoded(name));
+                    let name = self.name(&fully_decoded(name));
                     format!("{name}={}", self.hide(&decoded(value)))
                 }
                 // It may be a name or a value.
@@ -222,7 +244,11 @@ impl Hider {
             self.address(value)
         } else if is_in(&HARMLESS) || is_in(&ADDRESSES) {
             if name.eq_ignore_ascii_case("date") || name.eq_ignore_ascii_case("expires") {
-                return clean(value, 40);
+                // Written again, so that nothing else can be in it.
+                return match httpdate::parse_http_date(value) {
+                    Ok(date) => httpdate::fmt_http_date(date),
+                    Err(_) => self.hide(value),
+                };
             }
             self.sentence(value)
         } else {
@@ -230,32 +256,65 @@ impl Hider {
         }
     }
 
-    /// Text such as the reason of a failure, without addresses and secrets.
+    /// Text such as a harmless header, without addresses and secrets.
     pub fn sentence(&mut self, text: &str) -> String {
-        self.words(text, looks_secret)
+        self.words(text, looks_secret, false)
+    }
+
+    /// Why something failed. Unlike in a header, `name=value` is not usual here.
+    pub fn reason(&mut self, text: &str) -> String {
+        self.words(text, looks_secret, true)
     }
 
     /// The title of a tab. The owner has to recognize it, so only what is
     /// clearly private is taken out.
     pub fn title(&mut self, text: &str) -> String {
-        self.words(text, |word| word.contains('@'))
+        self.words(text, |word| word.contains('@'), true)
     }
 
-    fn words(&mut self, text: &str, is_secret: fn(&str) -> bool) -> String {
+    /// `short_addresses` also looks for addresses without `https://`.
+    fn words(&mut self, text: &str, is_secret: fn(&str) -> bool, short_addresses: bool) -> String {
         let mut out = Vec::new();
         let text: String = text.chars().take(LONGEST).collect();
         for word in text.split_whitespace() {
             let word = clean(word, LONGEST);
+            let plain = fully_decoded(&word);
             out.push(if word.contains("://") {
                 let start = word.find(|c: char| c.is_ascii_alphabetic()).unwrap_or(0);
                 self.address(word[start..].trim_end_matches(['.', ',', ')', '"', '\'', '>', ';']))
-            } else if is_secret(&word) {
+            } else if is_secret(&word) || is_secret(&plain) {
                 self.hide(&word)
+            } else if short_addresses {
+                self.short_address(word, &plain)
             } else {
                 word
             });
         }
         out.join(" ")
+    }
+
+    /// A word that may be an address without `https://`. `plain` is the same word
+    /// without `%20` and the like.
+    fn short_address(&mut self, word: String, plain: &str) -> String {
+        let trimmed = |text: &str| {
+            let end = |c: char| c.is_ascii_punctuation() && !"/=&#".contains(c);
+            text.trim_end_matches(end).len()
+        };
+        let (start, end) = (word.find(char::is_alphanumeric), trimmed(&word));
+        if let Some(address) = start.and_then(|start| word.get(start..end)) {
+            let server = address.find(['/', '?', '#']).map(|at| &address[..at]);
+            if let Some(server) = server.filter(|server| is_server(server))
+                && let Ok(url) = Url::parse(&format!("https://{address}"))
+            {
+                return clean(&format!("{server}{}", self.path(&url)), LONGEST);
+            }
+        }
+        let has_value = plain[..trimmed(plain)].contains(['?', '=']);
+        if has_value || (plain != word && plain.contains('%')) {
+            self.hide(&word)
+        } else {
+            word
+        }
     }
 
     /// The names in a body and the kinds of their values, one per line.
@@ -312,6 +371,48 @@ impl Hider {
     }
 }
 
+/// Values are compared only when the same site's page sent them to the same server.
+pub(super) fn site(page: &str, address: &str) -> String {
+    let server = |text| {
+        let url = Url::parse(text).ok();
+        let server = url.as_ref().and_then(Url::host_str);
+        server.unwrap_or_default().to_owned()
+    };
+    format!("{} {}", server(page), server(address))
+}
+
+/// Whether this can be a server, such as `shop.example:8443`.
+fn is_server(text: &str) -> bool {
+    let (name, port) = text.split_once(':').unwrap_or((text, ""));
+    let last = name.rsplit_once('.').map_or("", |(_, last)| last);
+    port.bytes().all(|b| b.is_ascii_digit())
+        && name
+            .chars()
+            .all(|c| c.is_alphanumeric() || "-.".contains(c))
+        && !last.is_empty()
+        && last.chars().all(char::is_alphabetic)
+}
+
+/// Whether what follows this part of a path is a secret.
+fn is_before_secret(part: &str) -> bool {
+    let small = part.to_ascii_lowercase();
+    let is_word = |at: usize, length: usize| {
+        let bytes = part.as_bytes();
+        let starts =
+            at == 0 || !bytes[at - 1].is_ascii_alphabetic() || bytes[at].is_ascii_uppercase();
+        starts
+            && bytes
+                .get(at + length)
+                .is_none_or(|next| !next.is_ascii_lowercase())
+    };
+    BEFORE_SECRETS.iter().any(|word| small.contains(word))
+        || SHORT_BEFORE_SECRETS.iter().any(|word| {
+            small
+                .match_indices(word)
+                .any(|(at, _)| is_word(at, word.len()))
+        })
+}
+
 /// Whether something that is usually a plain word could be a password, a number
 /// that belongs to a person, or a token. Hides too much rather than too little.
 fn looks_secret(text: &str) -> bool {
@@ -338,6 +439,19 @@ pub(super) fn clean(text: &str, most: usize) -> String {
         out.push('…');
     }
     out
+}
+
+/// Also what was encoded more than once. After a few times a `%` may be left.
+fn fully_decoded(text: &str) -> String {
+    let mut text = text.to_owned();
+    for _ in 0..4 {
+        let next = decoded(&text);
+        if next == text {
+            break;
+        }
+        text = next;
+    }
+    text
 }
 
 /// Reads `%20` and the like.
@@ -384,7 +498,11 @@ mod tests {
             (
                 "https://a.example/password-reset/abc/x;jsessionid=1F",
                 "https://a.example/password-reset/[hidden 1, 1 to 15 characters]\
-                 /x;[hidden 2, 1 to 15 characters]",
+                 /[hidden 2, 1 to 15 characters]",
+            ),
+            (
+                "https://a.example/list/x;jsessionid=1F",
+                "https://a.example/list/x;[hidden 1, 1 to 15 characters]",
             ),
             (
                 "https://a.example/%EC%83%81%ED%92%88/red-shoes?abc",
@@ -407,6 +525,103 @@ mod tests {
             ("", "/"),
         ] {
             assert_eq!(Hider::new().address(address), shown);
+        }
+    }
+
+    #[test]
+    fn short_secrets_in_paths_are_hidden() {
+        for (path, shown) in [
+            ("/resetPassword/ab1", "/resetPassword/#"),
+            ("/reset/kim/ab1", "/reset/#/#"),
+            ("/token=ab1/list", "/token=#/#"),
+            ("/a%2Freset%2Fab1", "/a/reset/#"),
+            ("/a%252Freset%252Fab1", "/a/reset/#"),
+            ("/me%2540mail.example/x", "/#/x"),
+            ("/me%25252525252540mail.example/x", "/#/x"),
+            ("/x%3Fy%3Dab1/z", "/x?#/z"),
+            ("/apiKey:ab1", "/apiKey:#"),
+            ("/APIKey/ab1", "/APIKey/#"),
+            (
+                "/monkey/barcode/keyboard/pinned/red",
+                "/monkey/barcode/keyboard/pinned/red",
+            ),
+            ("/wiki/Special:Search", "/wiki/Special:Search"),
+        ] {
+            let address = Hider::new().address(&format!("https://a.example{path}"));
+            assert_eq!(
+                without_labels(&address),
+                format!("https://a.example{shown}")
+            );
+        }
+    }
+
+    /// `#` in place of what is hidden.
+    fn without_labels(text: &str) -> String {
+        let mut parts = text.split("[hidden");
+        let mut out = parts.next().unwrap().to_owned();
+        for part in parts {
+            out.push('#');
+            out.push_str(part.split_once(']').unwrap().1);
+        }
+        out
+    }
+
+    #[test]
+    fn titles_lose_values_of_addresses() {
+        for (title, shown) in [
+            ("shop.example/cb?code=ab1", "shop.example/cb?code=#"),
+            ("(shop.example:8443?code=ab1)", "shop.example:8443/?code=#"),
+            (
+                "shop.example/reset/ab1 - Shop",
+                "shop.example/reset/# - Shop",
+            ),
+            ("shop.example/#ab1", "shop.example/##"),
+            ("shop.example/cb%3Fcode%3Dab1", "shop.example/cb?#"),
+            ("Shop code=ab1", "Shop #"),
+            ("Shop ?ab1", "Shop #"),
+            ("Shop code%3Dab1", "Shop #"),
+            ("me%2540mail.example", "#"),
+            (
+                "Really?! Yes and/or no, 50% off",
+                "Really?! Yes and/or no, 50% off",
+            ),
+            ("Node.js/Express 1.5/2 = ?", "Node.js/Express 1.5/2 # ?"),
+        ] {
+            assert_eq!(without_labels(&Hider::new().title(title)), shown);
+        }
+        let reason = Hider::new().reason("No answer from shop.example/cb?code=ab1.");
+        assert_eq!(
+            without_labels(&reason),
+            "No answer from shop.example/cb?code=#"
+        );
+    }
+
+    #[test]
+    fn names_that_look_private_are_hidden() {
+        for (name, shown) in [
+            ("session_id", "session_id"),
+            ("kim@mail.example", "#"),
+            ("kim%40mail.example", "#"),
+            ("kim%2540mail.example", "#"),
+            ("a=ab1", "#"),
+            ("abcdefghijklmnopqrstuvwxyz", "#"),
+        ] {
+            assert_eq!(without_labels(&Hider::new().name(name)), shown);
+        }
+    }
+
+    #[test]
+    fn numbers_are_not_shared_between_sites() {
+        let mut hider = Hider::new();
+        let (shop, other) = ("https://shop.example/a", "https://other.example/b");
+        let mut of = |page, address| {
+            hider.site = site(page, address);
+            hider.hide("1234")
+        };
+        let own = of(shop, shop);
+        assert_eq!(own, of(shop, "https://shop.example/c?d"));
+        for (page, address) in [(other, other), (other, shop), (shop, other), ("", shop)] {
+            assert_ne!(own, of(page, address));
         }
     }
 
@@ -478,6 +693,12 @@ mod tests {
                 "Date",
                 "Thu, 24 Dec 2026 09:00:00 GMT",
                 "Thu, 24 Dec 2026 09:00:00 GMT",
+            ),
+            ("Expires", "ab1", "[hidden 5, 1 to 15 characters]"),
+            (
+                "date",
+                "Thu, 24 Dec 2026 09:00:00 ab1",
+                "[hidden 6, 16 to 31 characters]",
             ),
         ] {
             assert_eq!(hider.header(name, value), shown, "{name}");
