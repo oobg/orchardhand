@@ -184,6 +184,10 @@ async fn a_preset_is_made_from_steps_and_cannot_open_a_protected_app() {
         ("other", "tap 0.5 0.5".into()),
         ("other", format!("open {BANK}\ntype hi --keyboard english")),
         ("other", format!("open {BANK}\nwait 1")),
+        ("other", format!("open {BANK}\ntap 0.5 0.5\nswipe up")),
+        ("other", format!("open {BANK}\ntap 0.5 0.5\nhome")),
+        ("other", format!("open {BANK}\ntap 0.5 0.5\nopen {CALC}")),
+        ("other", format!("open {BANK}\ntap 0.5 0.5 --hold 1")),
         ("other", r#"{"version":1,"shell":"ls"}"#.into()),
     ] {
         let out = save(name, steps).await;
@@ -215,6 +219,76 @@ async fn a_preset_is_made_from_steps_and_cannot_open_a_protected_app() {
             .status
             .success()
     );
+}
+
+/// Saving checks a preset, but its file can be changed afterwards.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_preset_file_with_any_other_step_is_refused_when_read() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let _keeping = keep(&folder, &phone, LONG).await;
+    phone.at().picture = screen();
+    measure(&folder).await;
+    accept(&folder).await;
+
+    let calc: serde_json::Value =
+        serde_json::from_str(include_str!("../src/cli/presets/calc.json")).unwrap();
+    std::fs::create_dir_all(folder.0.join("presets")).unwrap();
+    let write = |preset: &serde_json::Value| {
+        std::fs::write(folder.0.join("presets/calc.json"), preset.to_string()).unwrap();
+    };
+    let before = (phone.taps(), phone.at().launched.len());
+    let others = [
+        "type hi",
+        "type hi --keyboard english",
+        "key return",
+        "swipe up",
+        "swipe 0.5 0.8 0.5 0.2",
+        "tap 0.5 0.5",
+        "tap 0.5 0.5 --hold 1",
+        "press 1 --hold 1",
+        "press 1 --double",
+        "open com.apple.mobilephone",
+        "home",
+        "back",
+        "recents",
+        "screen",
+        "run steps.txt",
+        "do calc 1+1",
+        "send",
+        "pay",
+        "Press 1",
+        " press 1",
+        "wait -1",
+        "wait 61",
+        "wait NaN",
+        "",
+    ];
+    for other in others {
+        // At the end, so that a preset checked step by step would press first.
+        let mut changed = calc.clone();
+        changed["steps"].as_array_mut().unwrap().push(other.into());
+        write(&changed);
+        for args in [
+            &["do", "calc", "12+3"][..],
+            &["preset", "check", "calc"],
+            &["preset", "measure", "calc", "--accept"],
+        ] {
+            let out = run(&folder, args).await;
+            assert_eq!(out.status.code(), Some(1), "{other:?} in {args:?}");
+            let why = text(&out.stderr) + &text(&out.stdout);
+            assert!(
+                why.contains("not known") || why.contains("no place"),
+                "{other:?} in {args:?}: {why}"
+            );
+        }
+    }
+    assert_eq!((phone.taps(), phone.at().launched.len()), before);
+
+    // The same file without the extra step does run.
+    write(&calc);
+    let out = run(&folder, &["do", "calc", "12+3"]).await;
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(phone.taps(), before.0 + 7);
 }
 
 #[tokio::test(flavor = "multi_thread")]
