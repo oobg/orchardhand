@@ -175,7 +175,7 @@ async fn pair(dir: &Path, world: &impl World) -> std::result::Result<PathBuf, St
     world.wait().await;
     let pairing = world.pair(HOW_TO_PAIR).await.map_err(|e| {
         Stop::Todo(format!(
-            "{} To try again, check that the iPhone is on the same Wi-Fi as this computer.",
+            "{} To try again, keep the iPhone at hand and unlocked.",
             sentence(&e.to_string())
         ))
     })?;
@@ -219,7 +219,7 @@ async fn look(
     world: &impl World,
 ) -> std::result::Result<Address, Stop> {
     if handover::is_served(&Store::open(dir)?) {
-        world.say("A running `ohand serve` uses the iPhone, so ohand did not look at the screen.");
+        world.say("A running `ohand serve` uses the iPhone, so nothing was checked.");
         return Ok(address.clone());
     }
     world.say("Looking at the screen once. The first time after a restart takes a minute or more.");
@@ -230,7 +230,10 @@ async fn look(
         return todo(LOCKED);
     }
     let Some(why) = answer.reason else {
-        world.say("The connection works, and ohand can see the screen. The picture was not kept.");
+        world.say(
+            "Your iPhone is ready. The connection works, and ohand can see the screen. The \
+             picture was not kept.",
+        );
         return Ok(address.clone());
     };
     match why.code.as_str() {
@@ -240,7 +243,7 @@ async fn look(
         // The iPhone answered, and what it shows is not for ohand.
         "protected" | "app_unclear" | "app_switcher" | "app_changed" => {
             world.say(
-                "The connection works. ohand did not look at the screen, because an app that you \
+                "Your iPhone is ready. The connection works. ohand did not look at the screen, because an app that you \
                  protect may be open.",
             );
             Ok(address.clone())

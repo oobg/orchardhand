@@ -80,11 +80,12 @@ impl Pretend {
         let done = setup::run(&folder.0, again, self).await.unwrap();
         // For the ear: no address, no table, no arrows, and only whole sentences.
         for line in self.said.borrow().iter() {
-            for odd in ["100.", "|", ">", "PRIVATE", "->", "\u{1b}", "  "] {
+            for odd in ["100.", "|", ">", "->", "\u{1b}", "  "] {
                 assert!(!line.contains(odd), "{line}");
             }
             assert!(line.ends_with('.'), "{line}");
         }
+        assert_no_key(folder, &self.said.borrow().join("\n"));
         if let Some(address) = &done {
             assert!(address.is_saved_in(&folder.0));
         }
@@ -158,6 +159,29 @@ impl World for Pretend {
     }
 }
 
+/// Nothing of any pairing file, except the words that all of them share.
+fn assert_no_key(folder: &Folder, said: &str) {
+    for (_, content) in files(folder)
+        .iter()
+        .filter(|(name, _)| name != "iphone.json")
+    {
+        let content = String::from_utf8_lossy(content);
+        let values = content
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.starts_with('<'));
+        let mut count = 0;
+        for value in values {
+            assert!(!said.contains(value), "a key was shown");
+            count += 1;
+        }
+        assert!(
+            count >= 3,
+            "both keys of this computer and the one of the iPhone"
+        );
+    }
+}
+
 /// Every file that setup writes, with its content.
 fn files(folder: &Folder) -> Vec<(String, Vec<u8>)> {
     let mut all: Vec<_> = fs::read_dir(&folder.0)
@@ -203,6 +227,28 @@ async fn pairs_once_and_then_changes_nothing() {
     }
     assert_eq!((world.pairs.get(), world.looks.get()), (1, 4));
     assert_eq!(files(&folder), before);
+}
+
+/// Not even the rules of the owner are there yet.
+#[tokio::test]
+async fn works_in_a_folder_that_does_not_exist_yet() {
+    let folder = Folder::new();
+    let inside = Folder(folder.0.join("new"));
+    let world = Pretend::ready();
+    assert!(world.run(&inside).await);
+    assert_eq!((world.pairs.get(), world.looks.get()), (1, 1));
+}
+
+#[tokio::test]
+async fn a_running_server_is_left_alone() {
+    let folder = Folder::new();
+    save(&folder, FIRST);
+    let lock = fs::File::create(folder.0.join("serve.lock")).unwrap();
+    lock.lock().unwrap();
+    let world = Pretend::ready();
+    assert!(world.run(&folder).await);
+    assert_eq!(world.looks.get(), 0);
+    assert!(world.heard("nothing was checked") && !world.heard("ready"));
 }
 
 #[tokio::test]
@@ -487,11 +533,13 @@ mod program {
         assert!(
             text(&out.stdout).ends_with("Then run `ohand setup` again. It goes on from here.\n")
         );
-        let mut proxied = ohand(&folder);
-        let out = proxied.env("OHAND_PROXY", "127.0.0.1:1").arg("setup");
-        let out = out.output().unwrap();
-        assert_eq!(out.status.code(), Some(1));
-        assert!(text(&out.stderr).contains("OHAND_PROXY"));
+        for name in ["OHAND_PROXY", "OHAND_HOST", "OHAND_PAIRING_FILE"] {
+            let mut elsewhere = ohand(&folder);
+            let out = elsewhere.env(name, "127.0.0.1:1").arg("setup").output();
+            let out = out.unwrap();
+            assert_eq!(out.status.code(), Some(1));
+            assert!(text(&out.stderr).contains(name));
+        }
         for args in [["--host", "100.64.0.0"], ["--proxy", "127.0.0.1:1"]] {
             let out = setup(&folder, &args).await;
             assert_eq!(out.status.code(), Some(1));

@@ -626,17 +626,24 @@ async fn control(mut phone: impl Phone, command: Command) -> Result<()> {
 
 #[tokio::main]
 async fn set_up(target: &Target, pair_again: bool) -> Result<ExitCode> {
+    let given = |name| std::env::var_os(name).is_some_and(|value| !value.is_empty());
+    let elsewhere = [
+        "OHAND_HOST",
+        "OHAND_PAIRING_FILE",
+        "OHAND_RUNNER",
+        "OHAND_PROXY",
+    ];
+    // Later commands would use that and not what is saved here.
+    if let Some(name) = elsewhere.into_iter().find(|name| given(name)) {
+        return Err(Error::Invalid(format!(
+            "`ohand setup` finds the iPhone itself, and {name} names another way. Unset it, or save \
+             the iPhone with `ohand use`"
+        )));
+    }
     if target.host.is_some() || target.runner.is_some() || target.pairing_file.is_some() {
         return Err(Error::Invalid(
             "`ohand setup` finds the iPhone itself. Leave out --host, --runner and --pairing-file, \
              or save the iPhone with `ohand use`"
-                .into(),
-        ));
-    }
-    if target.proxy()?.is_some() {
-        return Err(Error::Invalid(
-            "`ohand setup` does not use the proxy in OHAND_PROXY. Unset it, or save the iPhone with \
-             `ohand use`"
                 .into(),
         ));
     }
@@ -660,7 +667,7 @@ async fn set_up(target: &Target, pair_again: bool) -> Result<ExitCode> {
 /// The place for the last step of #111: start the server for this iPhone and make
 /// one message for the agent. Until then it only says where to read on.
 fn let_agents_in(_iphone: &Address) {
-    println!("Your iPhone is ready. To try it, run `ohand open com.apple.calculator`.");
+    println!("To try it, run `ohand open com.apple.calculator`.");
     println!("To let an agent on another computer use it, read `ohand help serve`.");
 }
 

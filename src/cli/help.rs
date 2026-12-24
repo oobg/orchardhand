@@ -66,7 +66,7 @@ pub const MORE: &[More] = &[
         time: "a few seconds when nothing is missing, or as long as the owner needs",
         notes: &[
             "For the owner. Looks for Tailscale, the iPhone, the pairing and Developer Mode, and looks at the screen once. It says one thing to do at a time.",
-            "In a terminal it waits for Return and goes on. Otherwise it ends with exit code 1 when the owner has to do something, and goes on when it is run again.",
+            "In a terminal it waits for Return and goes on. Otherwise it ends with exit code 1 when the owner has to do something, and goes on when it is run again. Only for the code it waits up to 5 minutes in both cases.",
             "Never writes over a pairing file. It changes no settings and starts nothing with the computer.",
         ],
         examples: &["ohand setup"],

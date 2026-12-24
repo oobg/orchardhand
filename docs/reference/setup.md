@@ -18,7 +18,8 @@ It goes through these steps:
 6. It looks at the screen once. The picture is not kept.
 
 When you have to do something, it says one thing, and where it is on the iPhone. In a terminal it then waits until you
-press Return, and goes on. Without a terminal it ends with exit code 1. Run it again afterwards.
+press Return, and goes on. Without a terminal it ends with exit code 1. Run it again afterwards. Only for the code it waits
+up to 5 minutes in both cases.
 
 It does not start a server or invite an agent yet ([#111](https://github.com/oobg/orchardhand/issues/111)).
 
@@ -36,8 +37,9 @@ It needs no administrator rights, changes no settings, and starts nothing with t
 
 - If Developer Mode is missing in Settings, `ohand` cannot show it yet
   ([#66](https://github.com/oobg/orchardhand/issues/66)).
-- It does not take `--host`, `--pairing-file`, `--runner`, `--proxy` or `OHAND_PROXY`. Use [`ohand pair` and `ohand
+- It does not take `--host`, `--pairing-file`, `--runner` or `--proxy`, or their environment variables. Use [`ohand pair` and `ohand
   use`](../start/connect.md) for those. An iPhone that is saved with a proxy is only checked.
+- While `ohand serve` runs, it checks nothing.
 - It pairs over Wi-Fi only. For the cable, use `ohand pair --cable`.
 
 **How it was tested:** only with a pretend iPhone, a pretend pairing and a stand-in for the `tailscale` command. Not yet
