@@ -35,7 +35,13 @@ const OFFLINE: &str =
     "Your iPhone is offline in Tailscale. On the iPhone, open the Tailscale app and turn it on.";
 const OTHER_IPHONE: &str = "The iPhone that was paired did not answer in Tailscale, but another \
     device did. On the iPhone that you paired, open the Tailscale app, turn it on, and log in with \
-    the same account as on this computer.";
+    the same account as on this computer. If you paired the wrong iPhone, run `ohand setup \
+    --pair-again` and choose the right one.";
+const SERVED: &str = "A running `ohand serve` uses the iPhone, so setup cannot connect to it. Stop \
+    `ohand serve` first. Nothing was changed.";
+const PROXY_UNKNOWN: &str = "The file with the saved iPhone is damaged, so ohand cannot tell if you \
+    had set up a proxy. Setup now connects without a proxy. If you need one, press Control-C, and \
+    use `ohand use` with --proxy instead.";
 const DEVELOPER_MODE_FIRST: &str = "This iPhone was not paired yet. First, on the iPhone, open \
     Settings, then Privacy & Security, then Developer Mode. Turn it on if it is off. The iPhone \
     then restarts, asks once more, and needs to be unlocked. If Developer Mode is not there, \
@@ -91,8 +97,12 @@ fn todo<T>(what: &str) -> std::result::Result<T, Stop> {
 /// said then. `again` makes a new pairing and leaves the old file alone.
 pub async fn run(dir: &Path, mut again: bool, world: &impl World) -> Result<Option<Address>> {
     let _only_one = saved::lock(dir, "setup")?;
+    let is_damaged = saved::is_damaged(dir)?;
+    if is_damaged && (again || unsaved_pairing(dir).is_some()) {
+        world.say(PROXY_UNKNOWN);
+    }
     loop {
-        match go_on(dir, &mut again, world).await {
+        match go_on(dir, &mut again, is_damaged, world).await {
             Ok(address) => return Ok(Some(address)),
             Err(Stop::Todo(what)) => {
                 world.say(&what);
@@ -112,6 +122,7 @@ pub async fn run(dir: &Path, mut again: bool, world: &impl World) -> Result<Opti
 async fn go_on(
     dir: &Path,
     again: &mut bool,
+    is_damaged: bool,
     world: &impl World,
 ) -> std::result::Result<Address, Stop> {
     let unsaved = if *again { None } else { unsaved_pairing(dir) };
@@ -139,8 +150,10 @@ async fn go_on(
     };
     world.say("Tailscale is on.");
     let at = saved.as_ref().map(|address| address.host);
-    match iphones.iter().find(|iphone| Some(iphone.address) == at) {
-        Some(iphone) if !iphone.online => return todo(OFFLINE),
+    let known = iphones.iter().find(|iphone| Some(iphone.address) == at);
+    match known {
+        // It may be back with a new address.
+        Some(iphone) if !iphone.online => {}
         Some(_) => {
             world.say("The iPhone was paired before.");
             return look(dir, saved.as_ref().expect("it has an address"), world).await;
@@ -156,6 +169,16 @@ async fn go_on(
     if online.is_empty() {
         return todo(OFFLINE);
     }
+    // Before anybody types a code for nothing.
+    if handover::is_served(&Store::open(dir)?) {
+        return match known {
+            Some(_) => todo(OFFLINE),
+            None => Err(Stop::End(SERVED.into())),
+        };
+    }
+    if known.is_some() {
+        world.say("The saved iPhone is offline. Checking if it has a new address.");
+    }
     let (file, port) = match (unsaved, saved) {
         (Some(file), _) => (file, REMOTE_PAIRING_PORT),
         (None, Some(address)) => (address.pairing_file, address.port),
@@ -165,7 +188,14 @@ async fn go_on(
             (file, REMOTE_PAIRING_PORT)
         }
     };
-    let address = find(dir, &file, port, &online, world).await?;
+    let address = match find(dir, &file, port, &online, is_damaged, world).await? {
+        Ok(address) => address,
+        // What other devices answer does not matter then.
+        Err(why) if known.is_some() && !why.as_deref().is_some_and(is_ours) => {
+            return todo(OFFLINE);
+        }
+        Err(why) => return Err(why.map_or(Stop::Todo(OTHER_IPHONE.into()), |why| explain(&why))),
+    };
     choose(dir, &address).await?;
     world.say("The iPhone was found and saved.");
     look(dir, &address, world).await
@@ -192,26 +222,37 @@ async fn pair(dir: &Path, world: &impl World) -> std::result::Result<PathBuf, St
     Ok(file)
 }
 
-/// The one that proves to be the paired iPhone. Nothing is saved before that.
+/// Only the paired iPhone gets far enough to say this.
+fn is_ours(message: &str) -> bool {
+    matches!(Cause::of(message), Cause::Locked | Cause::DeveloperMode)
+}
+
+/// The one that proves to be the paired iPhone, or why there is none if anything but
+/// another device answered. Nothing is saved before that.
 async fn find(
     dir: &Path,
     file: &Path,
     port: u16,
     hosts: &[IpAddr],
+    is_damaged: bool,
     world: &impl World,
-) -> std::result::Result<Address, Stop> {
+) -> Result<std::result::Result<Address, Option<String>>> {
     let mut why = None;
     for host in hosts {
-        let proxy = saved::proxy_for(dir, *host)?;
+        let proxy = match is_damaged {
+            // The owner was told.
+            true => None,
+            false => saved::proxy_for(dir, *host)?,
+        };
         let address = Address::new(*host, port, file)?.through(proxy);
         match world.prove(&address).await.map_err(|e| e.to_string()) {
-            Ok(()) => return Ok(address),
+            Ok(()) => return Ok(Ok(address)),
             // Another one of the owner's devices, which says nothing about this one.
             Err(e) if Cause::of(&e) == Cause::OtherDevice => {}
             Err(e) => why = why.or(Some(e)),
         }
     }
-    Err(why.map_or(Stop::Todo(OTHER_IPHONE.into()), |why| explain(&why)))
+    Ok(Err(why))
 }
 
 async fn look(

@@ -340,6 +340,7 @@ async fn saves_only_the_iphone_that_proves_itself() {
     };
     assert!(!world.run(&folder).await);
     assert!(world.heard("On the iPhone that you paired"));
+    assert!(world.heard("If you paired the wrong iPhone, run `ohand setup --pair-again`"));
     assert_eq!(world.proofs.borrow().len(), 2);
     assert!(Address::load(&folder.0).unwrap().is_none());
 }
@@ -353,6 +354,89 @@ async fn a_new_address_needs_no_new_pairing() {
     let now = saved(&folder);
     assert_eq!((now.host, now.port, world.pairs.get()), (FIRST, 1, 0));
     assert!(now.pairing_file.ends_with("mine.plist"));
+}
+
+/// The same iPhone can be in Tailscale twice, and the old one stays there as offline.
+#[tokio::test]
+async fn finds_the_saved_iphone_behind_an_offline_address() {
+    let gone = Iphone {
+        online: false,
+        ..iphone(SECOND)
+    };
+    let both = || Tailnet::On(vec![gone, iphone(FIRST)]);
+    let folder = Folder::new();
+    save(&folder, SECOND);
+    let world = Pretend::new(both());
+    assert!(world.run(&folder).await);
+    let now = saved(&folder);
+    assert_eq!((now.host, now.port, world.pairs.get()), (FIRST, 1, 0));
+    assert!(now.pairing_file.ends_with("mine.plist"));
+    assert_eq!(*world.proofs.borrow(), [FIRST]);
+
+    // Only another device of the owner is there, whatever it says.
+    for others in [OTHER, "timed out", "connection refused"] {
+        let folder = Folder::new();
+        save(&folder, SECOND);
+        let before = files(&folder);
+        let world = Pretend {
+            at: SECOND,
+            others,
+            ..Pretend::new(both())
+        };
+        assert!(!world.run(&folder).await);
+        assert!(world.heard("Your iPhone is offline"), "{:?}", world.said);
+        assert_eq!((world.pairs.get(), files(&folder)), (0, before));
+    }
+}
+
+#[tokio::test]
+async fn a_damaged_file_does_not_keep_anyone_from_pairing_again() {
+    let folder = Folder::new();
+    save(&folder, FIRST);
+    fs::write(folder.0.join("iphone.json"), b"{\"host\":").unwrap();
+    let world = Pretend::ready();
+    assert!(!world.run(&folder).await);
+    assert!(world.heard("damaged") && world.heard("--pair-again"));
+    assert_eq!(world.pairs.get(), 0);
+
+    // It ends before the iPhone was found, and goes on with the same pairing.
+    let lost = Pretend {
+        at: SECOND,
+        others: "timed out",
+        ..Pretend::ready()
+    };
+    assert!(!lost.run_with(&folder, true).await);
+    assert!(world.run(&folder).await);
+    assert_eq!((lost.pairs.get(), world.pairs.get()), (1, 0));
+    for told in [&lost, &world] {
+        assert!(told.heard("without a proxy"), "{:?}", told.said);
+    }
+    assert_eq!(saved(&folder).host, FIRST);
+    assert!(world.run(&folder).await);
+    assert!(!world.heard("proxy"));
+
+    // Nobody can even read this one, so nothing is paired.
+    let folder = Folder::new();
+    fs::create_dir(folder.0.join("iphone.json")).unwrap();
+    let world = Pretend::ready();
+    assert!(setup::run(&folder.0, true, &world).await.is_err());
+    assert_eq!(world.pairs.get(), 0);
+}
+
+#[tokio::test]
+async fn says_that_a_server_is_in_the_way_before_the_code() {
+    let folder = Folder::new();
+    save(&folder, FIRST);
+    let before = files(&folder);
+    let lock = fs::File::create(folder.0.join("serve.lock")).unwrap();
+    lock.lock().unwrap();
+    let world = Pretend::ready();
+    assert!(!world.run_with(&folder, true).await);
+    assert!(world.heard("Stop `ohand serve` first"), "{:?}", world.said);
+    assert_eq!((world.pairs.get(), files(&folder)), (0, before));
+    drop(lock);
+    assert!(world.run_with(&folder, true).await);
+    assert_eq!(world.pairs.get(), 1);
 }
 
 /// It was saved by hand, so it counts although it is someone else's.
