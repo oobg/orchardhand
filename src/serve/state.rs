@@ -300,6 +300,13 @@ pub struct State {
     invitations: BTreeMap<String, Invitation>,
     pub clients: BTreeMap<String, Registered>,
     pub connections: BTreeMap<String, Connection>,
+    /// The iPhone that all of this is about. Older versions did not note it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    iphone: Option<String>,
+    /// Connections for other iPhones. They are good again when `ohand serve` runs
+    /// for that iPhone.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub elsewhere: BTreeMap<String, BTreeMap<String, Connection>>,
 }
 
 impl Default for State {
@@ -315,11 +322,47 @@ impl Default for State {
             invitations: BTreeMap::new(),
             clients: BTreeMap::new(),
             connections: BTreeMap::new(),
+            iphone: None,
+            elsewhere: BTreeMap::new(),
         }
     }
 }
 
 impl State {
+    /// The server runs for this iPhone now. What the owner allowed for another one
+    /// does not count here. Returns how many agents that leaves out.
+    pub fn serves(&mut self, iphone: &str) -> usize {
+        let last = self.iphone.replace(iphone.to_owned());
+        let Some(last) = last.filter(|last| last != iphone) else {
+            return 0;
+        };
+        self.generation += 1;
+        self.asking.clear();
+        self.invitations.clear();
+        let own = self.elsewhere.remove(iphone).unwrap_or_default();
+        let left = std::mem::replace(&mut self.connections, own);
+        let count = left.len();
+        if count > 0 {
+            self.elsewhere.insert(last, left);
+        }
+        count
+    }
+
+    /// Ends the login of one agent, for whichever iPhone.
+    pub fn disconnect(&mut self, id: &str) -> bool {
+        let mut all = std::iter::once(&mut self.connections).chain(self.elsewhere.values_mut());
+        let is_found = all.any(|connections| connections.remove(id).is_some());
+        self.elsewhere
+            .retain(|_, connections| !connections.is_empty());
+        is_found
+    }
+
+    fn all_connections(&self) -> impl Iterator<Item = (&String, &Connection)> {
+        self.connections
+            .iter()
+            .chain(self.elsewhere.values().flatten())
+    }
+
     pub fn is_protected(&self, bundle_id: &str) -> bool {
         self.protected
             .iter()
@@ -425,9 +468,9 @@ impl State {
         let key = hash(code);
         // Noticed for as long as the connection lasts.
         let came = |c: &Connection| c.invitation.as_ref() == Some(&key);
-        let first = self.connections.iter().find(|(_, c)| came(c));
+        let first = self.all_connections().find(|(_, c)| came(c));
         if let Some((id, name)) = first.map(|(id, c)| (id.clone(), c.name.clone())) {
-            self.connections.remove(&id);
+            self.disconnect(&id);
             if let Some(invitation) = self.invitations.get_mut(&key) {
                 invitation.ended = true;
             }
@@ -490,7 +533,10 @@ impl State {
         self.generation += 1;
         self.asking.clear();
         self.invitations.clear();
-        std::mem::take(&mut self.connections).len()
+        let count = self.all_connections().count();
+        self.connections.clear();
+        self.elsewhere.clear();
+        count
     }
 
     pub fn register(
@@ -499,9 +545,8 @@ impl State {
         client: Registered,
     ) -> std::result::Result<String, TooMany> {
         let used: BTreeSet<&str> = self
-            .connections
-            .values()
-            .map(|c| c.client_id.as_str())
+            .all_connections()
+            .map(|(_, c)| c.client_id.as_str())
             .chain(self.asking.values().map(|a| a.client_id.as_str()))
             .collect();
         let mut unused: Vec<(u64, IpAddr, String)> = self
@@ -555,7 +600,7 @@ impl State {
         self.forget_expired(now);
         let id = loop {
             let id = short_id(8);
-            if !self.connections.contains_key(&id) {
+            if self.all_connections().all(|(other, _)| *other != id) {
                 break id;
             }
         };
@@ -632,6 +677,11 @@ impl State {
     }
 
     pub fn forget_expired(&mut self, now: u64) {
+        for connections in self.elsewhere.values_mut() {
+            connections.retain(|_, c| c.refresh_until > now);
+        }
+        self.elsewhere
+            .retain(|_, connections| !connections.is_empty());
         self.connections.retain(|_, c| c.refresh_until > now);
     }
 }
@@ -955,6 +1005,44 @@ mod tests {
         assert!(state.is_invited(&accepted.invitation));
         assert!(state.accept(0, "code", Rights::ALL).is_err());
         assert!(!state.is_invited(&accepted.invitation));
+    }
+
+    #[test]
+    fn a_connection_is_good_for_one_iphone_only() {
+        let mut state = State::default();
+        let connect = |state: &mut State, name: &str| {
+            state.connect(0, name.into(), "app".into(), Rights::ALL, "here".into())
+        };
+        // From an older version, which did not note the iPhone.
+        let (first, mine) = connect(&mut state, "First");
+        assert_eq!(state.serves("one"), 0);
+        let is_in =
+            |state: &State, tokens: &Tokens| state.identify(0, &tokens.access, "here").is_some();
+        assert!(is_in(&state, &mine));
+        let number = state.ask(0, asking(1)).unwrap();
+        let generation = state.generation;
+
+        assert_eq!(state.serves("two"), 1);
+        assert!(!is_in(&state, &mine));
+        let refreshed = state.refresh(0, &mine.refresh, "app", "here");
+        assert!(matches!(refreshed, Err(RefreshError::Invalid)));
+        assert!(state.asking(0, &number).is_none());
+        let client = ("Late".into(), "app".into());
+        let late = state.connect_approved(generation, 0, client, Rights::ALL, "here".into());
+        assert!(late.is_none(), "approved for the other iPhone");
+        let (_, second) = connect(&mut state, "Second");
+
+        let kept = serde_json::to_vec(&state).unwrap();
+        let mut state: State = serde_json::from_slice(&kept).unwrap();
+        assert_eq!((state.serves("two"), state.serves("one")), (0, 1));
+        assert!(is_in(&state, &mine) && !is_in(&state, &second));
+        assert_eq!(state.serves("two"), 1);
+        assert!(state.disconnect(&first) && !state.disconnect(&first));
+        assert_eq!(state.serves("one"), 1);
+        assert!(!is_in(&state, &mine));
+        assert_eq!(state.disconnect_all(), 1);
+        assert_eq!(state.serves("two"), 0);
+        assert!(!is_in(&state, &second));
     }
 
     #[test]

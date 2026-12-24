@@ -14,6 +14,7 @@ use super::{
 use crate::{
     cli::{keeper, saved::Address},
     control::iphone::Tailscale,
+    identity::Pairing,
     phone::{Error, Result},
 };
 
@@ -22,6 +23,7 @@ pub const NAME: &str = "Invited agent";
 /// A new program can be checked by the system before it runs the first time.
 const STARTING: Duration = Duration::from_secs(60);
 const POLL: Duration = Duration::from_millis(200);
+const SCRIPT: &[u8] = include_bytes!("../../scripts/install.sh");
 
 /// Who keeps the server running.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,27 +47,40 @@ pub async fn begin(
     start: Start,
     tell: impl FnOnce(Message) + Send + 'static,
 ) -> Result<()> {
-    if !is_running(&store) {
-        let iphone = Address::load(store.dir())?.ok_or_else(|| {
-            Error::Invalid("no iPhone is saved yet. Pair one, then save it with `ohand use`".into())
-        })?;
+    let iphone = Address::load(store.dir())?.ok_or_else(|| {
+        Error::Invalid("no iPhone is saved yet. Pair one, then save it with `ohand use`".into())
+    })?;
+    let saved = Pairing::read(&iphone.pairing_file)?.iphone();
+    let is_for_it = || serving(&store).is_some_and(|serving| serving.iphone == saved);
+    if !is_for_it() {
         match start {
+            Start::Here if is_running(&store) => return Err(another_iphone()),
             Start::Here => return here(store, iphone, tell).await,
             Start::AtLogin => at_login().await?,
         }
     }
     let is_there = async {
-        while serving(&store).is_none() {
+        while !is_for_it() {
             sleep(POLL).await;
         }
     };
     if tokio::time::timeout(STARTING, is_there).await.is_err() {
-        return Err(Error::Invalid(
-            "the server did not start. Run `ohand serve` to see why".into(),
-        ));
+        return Err(match serving(&store) {
+            Some(_) => another_iphone(),
+            None => Error::Invalid("the server did not start. Run `ohand serve` to see why".into()),
+        });
     }
     tell(invite(&store, NAME, Rights::ALL)?);
     Ok(())
+}
+
+fn another_iphone() -> Error {
+    Error::Invalid(
+        "`ohand serve` runs for another iPhone than the saved one. Stop it and try again. If it \
+         starts at login with its own --host or --fake, those arguments were kept. Install the \
+         autostart again with the ones you want"
+            .into(),
+    )
 }
 
 async fn here(
@@ -80,6 +95,7 @@ async fn here(
         security: Security::Own,
         switcher: Some(store.dir().to_owned()),
         store: store.clone(),
+        pairing: None,
         screen: None,
     };
     let server = with_iphone(options, iphone);
@@ -102,6 +118,10 @@ async fn here(
 
 /// Serves an iPhone on Tailscale until Ctrl-C, and keeps the commands away from it.
 pub async fn with_iphone(options: Options, iphone: Address) -> Result<()> {
+    let options = Options {
+        pairing: Some(iphone.pairing_file.clone()),
+        ..options
+    };
     // The commands and the server would both send inputs to the iPhone.
     let _claim = keeper::take_over(options.store.dir()).await?;
     let phone = move || {
@@ -152,7 +172,7 @@ pub async fn install(program: &Path, at_login: bool) -> Result<()> {
 }
 
 async fn with_bash(program: &Path, at_login: bool) -> io::Result<bool> {
-    run_script(&mut bash(program, at_login)).await
+    run_script(&mut bash(program, at_login), SCRIPT).await
 }
 
 fn bash(program: &Path, at_login: bool) -> Command {
@@ -163,13 +183,18 @@ fn bash(program: &Path, at_login: bool) -> Command {
 }
 
 /// Without a file, which someone else could change.
-async fn run_script(command: &mut Command) -> io::Result<bool> {
+async fn run_script(command: &mut Command, text: &[u8]) -> io::Result<bool> {
     let mut script = command.stdin(Stdio::piped()).spawn()?;
+    let mut written = Ok(());
     if let Some(mut input) = script.stdin.take() {
-        let all = include_bytes!("../../scripts/install.sh");
-        input.write_all(all).await?;
+        written = input.write_all(text).await;
     }
-    Ok(script.wait().await?.success())
+    let is_done = script.wait().await?.success();
+    // One that ended early has said why. That it read no further says nothing.
+    if is_done {
+        written?;
+    }
+    Ok(is_done)
 }
 
 async fn with_powershell(program: &Path, at_login: bool) -> io::Result<bool> {
@@ -197,6 +222,15 @@ mod tests {
     use crate::serve::state::temporary;
 
     #[tokio::test]
+    async fn a_script_that_ends_early_is_not_an_error_of_its_own() {
+        let mut long = b"exit 3\n".to_vec();
+        long.resize(1 << 20, b'#');
+        let mut command = Command::new("bash");
+        let done = run_script(command.arg("-s"), &long).await;
+        assert!(!done.unwrap());
+    }
+
+    #[tokio::test]
     async fn installs_itself_without_a_checkout() {
         let folder = temporary();
         let folder = folder.dir();
@@ -212,7 +246,7 @@ mod tests {
             .stdout(Stdio::null());
         // Again, as after an update.
         for _ in 0..2 {
-            assert!(run_script(&mut command).await.unwrap());
+            assert!(run_script(&mut command, SCRIPT).await.unwrap());
             let installed = std::fs::read(bin.join("ohand")).unwrap();
             assert_eq!(installed, std::fs::read(&program).unwrap());
         }

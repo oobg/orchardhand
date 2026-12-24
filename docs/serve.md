@@ -220,6 +220,7 @@ scripts\install.ps1 -Uninstall
 - Autostart runs `ohand serve` with the given arguments when you log in. It does not see environment variables such as
   `OHAND_HOST`, so give every value as an argument.
 - Running it again updates `ohand` and keeps the autostart. If that fails, the old version stays.
+- `--autostart` keeps the arguments of an autostart that is there. `--autostart -- ARGS` replaces them.
 - Without Tailscale, macOS and Linux try again every 30 seconds, Windows every 5 minutes.
 - On a Linux server, `loginctl enable-linger` keeps it running after you log out. The script does not do this for you.
 - On Windows the `ohand serve` window stays visible. If you close it, the server starts again within 5 minutes. Use

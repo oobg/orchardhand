@@ -448,6 +448,7 @@ async fn run(target: Target, command: Command) -> Result<()> {
                     security,
                     switcher: (!fake).then(|| store.dir().to_owned()),
                     store,
+                    pairing: None,
                     screen,
                 })
             };
