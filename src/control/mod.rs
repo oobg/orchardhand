@@ -128,6 +128,17 @@ pub enum Touch {
 pub enum Input {
     Touch,
     Keys,
+    Buttons,
+}
+
+/// A button on the side of the iPhone, or the Home button that newer ones no
+/// longer have but still understand.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Button {
+    Home,
+    Lock,
+    VolumeUp,
+    VolumeDown,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -160,6 +171,11 @@ pub trait Device: Send + 'static {
     fn changes(&mut self) -> Option<Changes>;
     fn touch(&mut self, touch: Touch) -> impl Future<Output = Result<(), Fault>> + Send;
     fn key(&mut self, usage: u8, down: bool) -> impl Future<Output = Result<(), Fault>> + Send;
+    fn button(
+        &mut self,
+        button: Button,
+        down: bool,
+    ) -> impl Future<Output = Result<(), Fault>> + Send;
     fn set_clipboard(&mut self, text: &str) -> impl Future<Output = Result<(), Fault>> + Send;
 }
 
@@ -230,6 +246,7 @@ pub struct Limits {
     /// at most this many can still go to whatever came to the front.
     pub quick_taps: usize,
     pub key_hold: Duration,
+    pub button_hold: Duration,
     pub key_gap: Duration,
     /// Around spaces.
     pub space_gap: Duration,
@@ -272,6 +289,7 @@ impl Default for Limits {
             tap_gap: ms(150),
             quick_taps: 3,
             key_hold: ms(30),
+            button_hold: ms(200),
             key_gap: ms(40),
             space_gap: ms(120),
             switch_gap: ms(400),
@@ -591,6 +609,46 @@ pub struct Scroll {
     pub max_steps: u32,
 }
 
+/// Drag a finger from one point to another.
+#[derive(Debug, Clone)]
+pub struct Swipe {
+    pub expect: Option<Expect>,
+    /// The caller has just looked at this capture, and nothing like Control
+    /// Center covers the app. Only needed when the screen cannot tell.
+    ///
+    /// A swipe from the top or bottom edge can open Control Center, so the next
+    /// input needs a new one.
+    pub seen: Option<ShotId>,
+    pub from: Point,
+    pub to: Point,
+    /// From touching to lifting, up to 10 seconds. A short one lets a list glide on.
+    pub time: Duration,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Key {
+    Return,
+    /// Deletes what is before the cursor.
+    Backspace,
+    Tab,
+    Up,
+    Down,
+    Left,
+    Right,
+    /// The buttons. Home and Lock work in any app, but not on a locked iPhone.
+    Button(Button),
+}
+
+/// Press one key or button.
+#[derive(Debug, Clone)]
+pub struct KeyPress {
+    pub key: Key,
+    /// Like [`Tap::expect`]. Not used for Home and Lock.
+    pub expect: Option<Expect>,
+    /// Like [`Tap::seen`]. Not used for buttons.
+    pub seen: Option<ShotId>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Field {
     /// Find the focused field and its keyboard by reading the screen.
@@ -881,6 +939,8 @@ enum Ask {
     Open(Launch, oneshot::Sender<Report>),
     Tap(Tap, Arc<Track>, oneshot::Sender<Report>),
     Scroll(Scroll, oneshot::Sender<Report>),
+    Swipe(Swipe, oneshot::Sender<Report>),
+    Key(KeyPress, oneshot::Sender<Report>),
     Type(Type, oneshot::Sender<Report>),
     Batch(Batch, Tracks, oneshot::Sender<BatchReport>),
 }
@@ -1075,6 +1135,16 @@ impl Control {
 
     pub async fn scroll(&self, scroll: Scroll) -> Report {
         self.input(|tx| Ask::Scroll(scroll, tx)).await
+    }
+
+    pub async fn swipe(&self, swipe: Swipe) -> Report {
+        self.input(|tx| Ask::Swipe(swipe, tx)).await
+    }
+
+    /// Press one key or button. A key takes some seconds, because the iPhone has
+    /// to notice a keyboard first and gets its own back afterwards.
+    pub async fn press_key(&self, key: KeyPress) -> Report {
+        self.input(|tx| Ask::Key(key, tx)).await
     }
 
     pub async fn type_text(&self, text: Type) -> Report {
