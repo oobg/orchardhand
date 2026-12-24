@@ -2,20 +2,22 @@
 
 use std::fmt::{self, Write};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::Tab;
 use crate::check::visible_json;
 
 /// The version of the JSON. It changes when a field changes its meaning.
 pub const VERSION: u32 = 1;
+pub const FORMAT: &str = "ohand.net";
 /// From here on a request counts as slow, in milliseconds.
 pub const SLOW: u64 = 1000;
 /// Smaller answers are not told apart, in bytes.
 const SMALL: u64 = 1000;
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Report {
+    #[serde(skip_deserializing, default = "format_name")]
     pub(super) format: &'static str,
     pub(super) version: u32,
     pub tab: Tab,
@@ -34,7 +36,7 @@ pub struct Report {
     pub unfamiliar: Vec<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Ended {
     TimeOver,
@@ -43,7 +45,7 @@ pub enum Ended {
     SafariClosed,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Counts {
     /// Requests over the limit.
     pub not_kept: usize,
@@ -57,7 +59,7 @@ pub struct Counts {
     pub moved: usize,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Request {
     /// Whose values are in it, for the hider.
     #[serde(skip)]
@@ -88,7 +90,7 @@ pub struct Request {
     pub response_body: Option<Body>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum State {
     Running,
@@ -100,13 +102,13 @@ pub enum State {
     Left,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Header {
     pub name: String,
     pub value: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Body {
     /// Names and kinds of values, never the values.
     pub fields: Vec<String>,
@@ -114,7 +116,7 @@ pub struct Body {
     pub missing: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Cookie {
     pub name: String,
     pub value: String,
@@ -170,13 +172,9 @@ impl Request {
     }
 }
 
-impl fmt::Display for Request {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}. ", self.number)?;
-        if let Some(method) = &self.method {
-            write!(f, "{method} ")?;
-        }
-        write!(f, "{}: ", self.address)?;
+impl Request {
+    /// How it ended, in a few words each.
+    fn result(&self) -> Vec<String> {
         let mut parts = Vec::new();
         if let Some(status) = self.status {
             parts.push(match meaning(status) {
@@ -194,19 +192,102 @@ impl fmt::Display for Request {
             State::Left => Some("the page was left before it finished"),
         };
         parts.extend(state.map(String::from));
-        parts.extend(self.reason.clone());
-        parts.extend(self.ms.map(time));
-        parts.extend(self.bytes.map(size));
-        if self.under_1_kb {
-            parts.push("under 1 KB".into());
-        }
+        parts
+    }
+
+    fn size(&self) -> Option<String> {
+        let small = self.under_1_kb.then(|| "under 1 KB".into());
+        self.bytes.map(size).or(small)
+    }
+
+    fn origin(&self) -> Option<&'static str> {
         match self.source.as_deref() {
-            Some("memory-cache" | "disk-cache") => parts.push("from the cache".into()),
-            Some("service-worker") => parts.push("from a service worker".into()),
-            _ => {}
+            Some("memory-cache" | "disk-cache") => Some("from the cache"),
+            Some("service-worker") => Some("from a service worker"),
+            _ => None,
         }
+    }
+
+    /// Everything about it, one thing per line. `count` is how many requests there
+    /// are.
+    pub fn details(&self, count: usize) -> String {
+        let mut out = format!("Request {} of {count}.\n", self.number);
+        let mut line = |name: &str, text: String| {
+            let _ = writeln!(out, "{name}: {text}");
+        };
+        let method = self.method.as_deref().unwrap_or("Not known");
+        line("Method", method.into());
+        line("Address", self.address.clone());
+        line("Result", self.result().join(", "));
+        if let Some(reason) = &self.reason {
+            line("Reason", reason.clone());
+        }
+        let slow = if self.is_slow() { ", slow" } else { "" };
+        let ms = self.ms.map(|ms| time(ms) + slow);
+        line("Time", ms.unwrap_or_else(|| "not known".into()));
+        let origin = self.origin().map(String::from);
+        let size: Vec<_> = self.size().into_iter().chain(origin).collect();
+        if !size.is_empty() {
+            line("Received", size.join(", "));
+        }
+        let kind: Vec<_> = [&self.kind, &self.mime].into_iter().flatten().collect();
+        if let [first, rest @ ..] = &kind[..] {
+            let rest = rest.iter().map(|kind| format!(", {kind}"));
+            line("Kind", format!("{first}{}", rest.collect::<String>()));
+        }
+        for (which, headers) in [
+            ("Sent", &self.request_headers),
+            ("Received", &self.response_headers),
+        ] {
+            let _ = writeln!(out, "{which} headers: {}.", headers.len());
+            for header in headers {
+                let _ = writeln!(out, "{}: {}", header.name, header.value);
+            }
+        }
+        for (which, body) in [
+            ("Sent body", &self.request_body),
+            ("Received body", &self.response_body),
+        ] {
+            let _ = match body {
+                None => writeln!(out, "{which}: not read. Listen again with --body."),
+                Some(Body {
+                    missing: Some(why), ..
+                }) => writeln!(out, "{which}: not shown, {why}."),
+                Some(body) => writeln!(out, "{which}:\n{}", body.fields.join("\n")),
+            };
+        }
+        out
+    }
+}
+
+/// One line for listening. The whole address is only in [`Request::details`].
+impl fmt::Display for Request {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}. ", self.number)?;
+        if let Some(method) = &self.method {
+            write!(f, "{method} ")?;
+        }
+        let address = self.address.split(['?', '#']).next().unwrap_or_default();
+        let address = address.strip_prefix("https://").unwrap_or(address);
+        write!(f, "{}: ", brief(address))?;
+        let mut parts = self.result();
+        parts.extend(self.reason.as_deref().map(brief));
+        parts.extend(self.ms.map(time));
+        parts.extend(self.size());
+        parts.extend(self.origin().map(String::from));
         write!(f, "{}.", parts.join(", "))
     }
+}
+
+/// Without the numbers and lengths of hidden values.
+fn brief(text: &str) -> String {
+    let mut parts = text.split("[hidden");
+    let mut out = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        out.push_str("[hidden]");
+        out.push_str(part.split_once(']').map_or("", |(_, rest)| rest));
+    }
+    out
 }
 
 impl fmt::Display for Cookie {
@@ -256,12 +337,15 @@ impl Report {
             );
         } else {
             let one = if self.requests.len() == 1 { "" } else { "s" };
+            let slowest = self.requests.iter().filter_map(|r| r.ms).max();
+            let slowest = slowest.map(|ms| format!(" The slowest took {}.", time(ms)));
+            let slowest = slowest.unwrap_or_default();
             let _ = writeln!(
                 out,
-                "{} request{one}: {} failed, {} slow, {} not finished.",
+                "{} request{one}: {} failed, {} more slow, {} not finished.{slowest}",
                 self.requests.len(),
                 count(&Request::has_failed),
-                count(&Request::is_slow),
+                count(&|r| r.is_slow() && !r.has_failed()),
                 count(&|r| r.state == State::Running),
             );
         }
@@ -273,35 +357,32 @@ impl Report {
             }
             Ended::SafariClosed => out.push_str("Safari was closed, so the end is missing.\n"),
         }
+        // Each one only once. The numbers tell the order.
+        let mut heard = false;
         for (title, belongs) in [
             ("Failed", Request::has_failed as fn(&Request) -> bool),
-            ("Slow, 1 second or more", Request::is_slow),
-            ("All, in order", |_| true),
+            ("Slow, 1 second or more", |r| r.is_slow() && !r.has_failed()),
+            ("in order", |r| !r.is_slow() && !r.has_failed()),
         ] {
             let mut requests = self.requests.iter().filter(|r| belongs(r)).peekable();
-            if requests.peek().is_some() {
-                let _ = writeln!(out, "{title}:");
+            if requests.peek().is_none() {
+                continue;
             }
+            let _ = match (title, heard) {
+                ("in order", true) => writeln!(out, "The others, in order:"),
+                ("in order", false) => writeln!(out, "All, in order:"),
+                _ => writeln!(out, "{title}:"),
+            };
+            heard = true;
             for request in requests {
                 let _ = writeln!(out, "{request}");
             }
         }
-        for request in &self.requests {
-            for (which, body) in [
-                ("Sent with", &request.request_body),
-                ("Answer to", &request.response_body),
-            ] {
-                let Some(body) = body else { continue };
-                let _ = write!(out, "{which} request {}", request.number);
-                match &body.missing {
-                    Some(why) => writeln!(out, ": not shown, {why}."),
-                    None => writeln!(out, ":"),
-                }
-                .expect("writing to a string");
-                for field in &body.fields {
-                    let _ = writeln!(out, "{field}");
-                }
-            }
+        let has_body = |r: &&Request| r.request_body.is_some() || r.response_body.is_some();
+        let read = self.requests.iter().filter(has_body);
+        let read: Vec<_> = read.map(|r| r.number.to_string()).collect();
+        if !read.is_empty() {
+            let _ = writeln!(out, "With a body in the details: {}.", read.join(", "));
         }
         if let Some(cookies) = &self.cookies {
             let _ = writeln!(out, "Cookies: {}.", cookies.len());
@@ -325,6 +406,10 @@ impl Report {
     pub fn json(&self) -> String {
         visible_json(self)
     }
+}
+
+fn format_name() -> &'static str {
+    FORMAT
 }
 
 fn time(ms: u64) -> String {
