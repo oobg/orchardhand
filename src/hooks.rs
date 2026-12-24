@@ -420,9 +420,19 @@ mod tests {
         feed.tell(Kind::Lost);
         let size = || fs::read(&ticks).map_or(0, |ticks| ticks.len());
         until(|| (size() > 0).then_some(())).await;
-        sleep(longest + Duration::from_secs(1)).await;
-        let before = size();
-        sleep(Duration::from_millis(500)).await;
-        assert_eq!(size(), before, "it still runs");
+        sleep(longest).await;
+        // Windows can take more than a second to end them.
+        let ended = async {
+            loop {
+                let before = size();
+                sleep(Duration::from_millis(500)).await;
+                if size() == before {
+                    return;
+                }
+            }
+        };
+        timeout(Duration::from_secs(20), ended)
+            .await
+            .expect("it still runs");
     }
 }
