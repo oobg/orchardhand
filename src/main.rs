@@ -1,6 +1,6 @@
 mod manage;
 
-use std::{net::IpAddr, path::PathBuf, process::ExitCode};
+use std::{net::IpAddr, path::PathBuf, process::ExitCode, sync::Arc};
 
 use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use orchardhand::{
@@ -406,7 +406,7 @@ async fn run(target: Target, command: Command) -> Result<()> {
             tls_key,
             insecure_http,
         } => {
-            let options = || {
+            let options = |screen| {
                 let store = Store::open_default()?;
                 Ok(serve::Options {
                     port,
@@ -415,10 +415,12 @@ async fn run(target: Target, command: Command) -> Result<()> {
                     tls: tls_cert.clone().zip(tls_key),
                     switcher: (!fake).then(|| store.dir().to_owned()),
                     store,
+                    screen,
                 })
             };
             if fake {
-                return serve::run(options()?, Fake::default).await;
+                let fake = Fake::default();
+                return serve::run(options(Some(Arc::new(fake.clone())))?, || fake).await;
             }
             let proxy = target.host.map(|host| target.proxy_to(host)).transpose()?;
             let (Some(host), Some(pairing_file), None) =
@@ -447,7 +449,7 @@ async fn run(target: Target, command: Command) -> Result<()> {
                     None => phone,
                 }
             };
-            let options = options()?;
+            let options = options(None)?;
             // The commands and the server would both send inputs to the iPhone.
             let _claim = keeper::take_over(options.store.dir()).await?;
             return serve::run(options, phone).await;

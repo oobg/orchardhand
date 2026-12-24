@@ -14,6 +14,7 @@ use orchardhand::{
         handover::{self, LetGo},
         journal,
         state::{Rights, Store, is_bundle_id},
+        view,
     },
 };
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
@@ -53,6 +54,13 @@ pub enum Manage {
     /// Return control to the agents. Nothing that was dropped is sent
     #[command(alias = "resume")]
     Give,
+    /// Show the iPhone in a browser on this computer, with a button to take
+    /// control. Prints an address that works once
+    View {
+        /// Close every page that is open, and forget the addresses
+        #[arg(long)]
+        close: bool,
+    },
     /// Apps that agents can neither see nor use
     #[command(subcommand)]
     Protected(Protected),
@@ -122,18 +130,31 @@ pub fn run(command: Manage) -> Result<()> {
         Manage::Take { checked } => {
             if checked {
                 handover::checked(&store)?;
-                owner_did(&store, "control.checked", "ok");
+                handover::owner_did(&store, "control.checked", "ok");
             }
             take(&store)?;
         }
         Manage::Give => {
-            if store.update(|s| s.give())? {
-                owner_did(&store, "control.returned", "ok");
+            if handover::give(&store)? {
                 println!("Agents have control. They have to look at the screen again first.");
                 println!("An agent that may not see the screen can open apps right away.");
             } else {
                 println!("Agents already have control.");
             }
+        }
+        Manage::View { close: true } => {
+            if view::close(&store)? {
+                println!("Every page closes now. `ohand view` prints a new address.");
+            } else {
+                println!("`ohand serve` is not running, so no page is open.");
+            }
+        }
+        Manage::View { close: false } => {
+            println!("{}", view::address(&store)?);
+            eprintln!(
+                "Open it in a browser on this computer within 2 minutes. It works once. Whoever \
+                 has that page can see the iPhone and return control to the agents."
+            );
         }
         Manage::Protected(command) => protected(&store, command)?,
         Manage::Activity { limit } => {
@@ -163,9 +184,6 @@ const STOPPING: Duration = Duration::from_secs(40);
 
 fn take(store: &Store) -> Result<()> {
     let take = handover::take(store)?;
-    if take.is_new {
-        owner_did(store, "control.taken", "ok");
-    }
     println!("You have control. Agents can do nothing until `ohand give`.");
     match handover::wait(store, &take, STOPPING) {
         LetGo::NoServer => println!(
@@ -204,10 +222,6 @@ fn take(store: &Store) -> Result<()> {
         }
     }
     Ok(())
-}
-
-fn owner_did(store: &Store, what: &str, result: &str) {
-    journal::write(store, journal::Kind::Login, "-", "owner", what, result);
 }
 
 fn approve(store: &Store, number: &str, only: Option<Only>) -> Result<()> {
