@@ -549,7 +549,7 @@ impl Session {
         part: &Part,
         timer: &mut Timer,
     ) -> Result<Answer, Why> {
-        let (front, tree) = self.tree(ids, timer).await?;
+        let (front, tree) = self.tree(ids, !json && *part != Part::All, timer).await?;
         let mut answer = Answer::new(Ending::Ok, None);
         answer.app = name_of(&front);
         answer.text = Some(if json {
@@ -572,12 +572,18 @@ impl Session {
 
     /// What is on the screen, and the app that was in front all the time. The same
     /// rules as for a picture.
-    async fn tree(&mut self, ids: bool, timer: &mut Timer) -> Result<(Front, Tree), Why> {
+    async fn tree(
+        &mut self,
+        ids: bool,
+        is_part: bool,
+        timer: &mut Timer,
+    ) -> Result<(Front, Tree), Why> {
         self.recheck_switcher(timer).await;
         let before = timer.time("front", self.front()).await?;
         let how = Read {
             keep_out: self.still_permitted()?.protected(),
             quick: !ids,
+            is_part,
         };
         let control = self.control.clone();
         let reading = self.watched(control.read_tree(how));
@@ -859,6 +865,7 @@ impl Session {
             how: Read {
                 keep_out: self.still_permitted()?.protected(),
                 quick: true,
+                ..Read::default()
             },
             seen: named.screen.clone(),
             expect: Some(expect),

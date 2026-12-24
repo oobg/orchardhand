@@ -1376,7 +1376,7 @@ impl Hands<'_> {
     }
 
     async fn read(&mut self, run: &Run<'_>, ids: bool, part: &Part) -> Result<Answer, String> {
-        let (_, tree) = self.tree(run, ids).await?;
+        let (_, tree) = self.tree(run, ids, *part != Part::All).await?;
         let text = elements::part(&tree, part).map_err(|none| match none {
             NoSection::Unknown => "no section has this name now. Ask for the outline",
             NoSection::Incomplete => {
@@ -1394,7 +1394,12 @@ impl Hands<'_> {
 
     /// What is on the screen, and the app that was in front all the time. The same
     /// rules as for a picture.
-    async fn tree(&mut self, run: &Run<'_>, ids: bool) -> Result<(Front, Tree), String> {
+    async fn tree(
+        &mut self,
+        run: &Run<'_>,
+        ids: bool,
+        is_part: bool,
+    ) -> Result<(Front, Tree), String> {
         let before = self.front(run).await?;
         if self.switcher.memory.watch.is_leaving() {
             self.wait_for_switcher(&before).await;
@@ -1407,6 +1412,7 @@ impl Hands<'_> {
         let how = Read {
             keep_out,
             quick: !ids,
+            is_part,
         };
         let tree = self.phone.read_tree(how).await;
         // A protected app could have come to the front.
@@ -1654,6 +1660,7 @@ impl Hands<'_> {
                     how: Read {
                         keep_out: run.keep_out.borrow().clone().unwrap_or_default(),
                         quick: true,
+                        ..Read::default()
                     },
                     seen: named.screen.clone(),
                     expect,
@@ -1671,7 +1678,7 @@ impl Hands<'_> {
                     (Some(Reason::NotPicked(_)), _) => why().map(|why| (NOT_ONE, why.to_string())),
                     (_, Some(tree)) => {
                         self.give(run, &tree);
-                        Some((MOVED, elements::text(&tree)))
+                        Some((CHOOSE_AGAIN, elements::text(&tree)))
                     }
                     _ => None,
                 };
@@ -1885,6 +1892,8 @@ const LOOK_FIRST: &str =
 const NOT_ONE: &str = "nothing was tapped, because it is not clear what to tap";
 const MOVED: &str = "nothing was tapped, because the screen changed before the tap or keeps moving. Look \
 at it again";
+const CHOOSE_AGAIN: &str = "nothing was tapped, because the screen changed before the tap or keeps moving. \
+Choose again from the screen below, with its number";
 const OLD_SCREEN: &str = "nothing was tapped, because that screen is not one of the last 8 that were read. Read \
 it again and choose from that";
 const OVERLAPPED: &str = "nothing was tapped, because something else on the screen is in the same place. Take a \
@@ -1896,7 +1905,7 @@ const NO_EARLIER_APP: &str = "no earlier app is known. Open the one you mean ins
 pub(super) const TOO_MANY: &str = "too many of your requests are waiting. Send one after the other";
 
 /// Reasons that tell the agent what to do, and what the owner reads instead.
-const FOR_OWNER: [(&str, &str); 21] = [
+const FOR_OWNER: [(&str, &str); 22] = [
     (DISCONNECTED, "You disconnected this agent."),
     (
         NO_PERMISSION,
@@ -1925,6 +1934,7 @@ const FOR_OWNER: [(&str, &str); 21] = [
         "The screen did not have exactly one thing with the name that the agent gave.",
     ),
     (MOVED, "The screen changed before the tap."),
+    (CHOOSE_AGAIN, "The screen changed before the tap."),
     (
         OLD_SCREEN,
         "The agent chose from a screen that it had read too long ago.",
