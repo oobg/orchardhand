@@ -41,8 +41,17 @@ key APP|home NAME            return, backspace, tab, up, down, left, right, volu
 type APP korean|english TEXT type into the focused field, never a password
 wait SECONDS";
 
-#[tokio::main]
-async fn main() {
+fn main() {
+    // Without optimization, the default of 2 MB is too small to connect.
+    tokio::runtime::Builder::new_multi_thread()
+        .thread_stack_size(8 * 1024 * 1024)
+        .enable_all()
+        .build()
+        .expect("cannot start")
+        .block_on(commands());
+}
+
+async fn commands() {
     let (Ok(host), Ok(pairing)) = (
         std::env::var("OHAND_HOST"),
         std::env::var("OHAND_PAIRING_FILE"),
