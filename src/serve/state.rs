@@ -753,10 +753,17 @@ impl Marks {
         Ok(())
     }
 
-    fn remove(&self, dir: &Path) -> io::Result<()> {
+    fn remove(&self, dir: &Path) -> Result<()> {
         for name in &self.0 {
-            match fs::remove_file(dir.join(Self::FOLDER).join(name)) {
-                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            let mark = dir.join(Self::FOLDER).join(name);
+            match fs::remove_file(&mark) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => {
+                    return Err(Error::Invalid(format!(
+                        "you still have control, because {} cannot be deleted: {e}. Delete it \
+                         yourself, and run `ohand give` again",
+                        mark.display()
+                    )));
+                }
                 _ => {}
             }
         }
@@ -770,6 +777,12 @@ impl Marks {
     pub fn uncounted(&self, counted: &BTreeSet<String>) -> u64 {
         self.0.difference(counted).count() as u64
     }
+}
+
+/// The takes that whoever returns control knows of. Later ones stay.
+pub(super) struct Known {
+    marks: Marks,
+    takes: u64,
 }
 
 /// The state on disk. Clones share the clock.
@@ -856,7 +869,11 @@ impl Store {
     }
 
     fn marks(&self) -> Result<Marks> {
-        Marks::read(&self.dir).map_err(|e| broken("see whether you have control", &e))
+        Marks::read(&self.dir).map_err(|e| {
+            let folder = self.dir.join(Marks::FOLDER);
+            let what = format!("see in {} whether you have control", folder.display());
+            broken(&what, &e)
+        })
     }
 
     /// Reads a file that is only ever changed with [`Store::replace`]. That does not
@@ -917,23 +934,41 @@ impl Store {
         })
     }
 
-    /// Returns control to the agents. `false` when they had it already. A take that comes
-    /// meanwhile stays.
-    pub(super) fn give(&self) -> Result<bool> {
-        // Before the wait for the lock, during which the owner may take control again.
+    /// For [`Store::give`]. Whoever returns control calls this before anything that may
+    /// wait, because the owner can take it again meanwhile.
+    pub(super) fn known(&self) -> Result<Known> {
         let marks = self.marks()?;
-        self.give_up(&marks)
+        // Without a state there was no take.
+        let takes = match self.whole(STATE) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => 0,
+            data => self.parse(data)?.takes,
+        };
+        Ok(Known { marks, takes })
     }
 
-    fn give_up(&self, marks: &Marks) -> Result<bool> {
+    /// Returns control to the agents. `false` when they had it already. An error when the
+    /// owner took it again meanwhile.
+    pub(super) fn give(&self, known: &Known) -> Result<bool> {
         let given = self.update(|state| {
-            state.count(marks);
-            state.give()
+            if state.taken && state.takes != known.takes {
+                return None;
+            }
+            state.count(&known.marks);
+            Some(state.give())
         })?;
-        marks
-            .remove(&self.dir)
-            .map_err(|e| broken("return control", &e))?;
-        Ok(given || marks.are_there())
+        let again = || {
+            Error::Invalid(
+                "you took control again meanwhile, so you still have it. Run `ohand give` once \
+                 more to return it"
+                    .into(),
+            )
+        };
+        let given = given.ok_or_else(again)?;
+        known.marks.remove(&self.dir)?;
+        if self.marks()?.are_there() {
+            return Err(again());
+        }
+        Ok(given || known.marks.are_there())
     }
 
     fn update_within<T>(
@@ -1323,14 +1358,15 @@ mod tests {
             assert_eq!(rules.takes().unwrap(), seen);
             seen
         };
+        let give = || store.give(&store.known()?);
         store.take().unwrap();
-        store.give().unwrap();
+        give().unwrap();
         let older = fs::read(store.file()).unwrap();
         let lock = store.lock(true).unwrap();
         let taken = store.take().unwrap();
         assert!(taken.is_new && taken.trouble.is_some());
         assert_eq!((taken.count, now()), (Some(2), (2, true)));
-        assert!(store.give().is_err());
+        assert!(give().is_err());
         // Whoever kept the lock saves what it had read before.
         store.replace(STATE, &older).unwrap();
         drop(lock);
@@ -1339,13 +1375,14 @@ mod tests {
         assert_eq!(now(), (2, true));
 
         // This one only knows of the first take.
-        let seen = store.marks().unwrap();
+        let known = store.known().unwrap();
         store.take_by_mark(Error::Invalid("again".into())).unwrap();
-        assert!(store.give_up(&seen).unwrap());
+        let why = store.give(&known).unwrap_err().to_string();
+        assert!(why.contains("again meanwhile"), "{why}");
         assert_eq!(now(), (3, true));
-        assert!(store.give().unwrap());
+        assert!(give().unwrap());
         assert_eq!(now(), (3, false));
-        assert!(!store.give().unwrap());
+        assert!(!give().unwrap());
         store.take().unwrap();
         assert_eq!(now(), (4, true));
         // Older versions can read it again.
@@ -1364,8 +1401,54 @@ mod tests {
         assert_eq!(rules.takes().unwrap(), (1, true));
         Store::open(store.dir()).unwrap();
         assert_eq!(now(), (1, true));
-        assert!(store.give().unwrap());
+        assert!(give().unwrap());
         assert_eq!(now(), (1, false));
+    }
+
+    /// While `ohand give` waits, or after it was suspended.
+    #[test]
+    fn returning_control_does_not_end_a_take_that_came_later() {
+        let store = temporary();
+        for has_control in [true, false] {
+            if has_control {
+                store.take().unwrap();
+            }
+            let known = store.known().unwrap();
+            assert!(store.take().unwrap().trouble.is_none());
+            assert!(store.give(&known).is_err());
+            assert!(store.read().unwrap().is_taken());
+            // The next one knows of it.
+            assert!(store.give(&store.known().unwrap()).unwrap());
+            assert!(!store.read().unwrap().is_taken());
+        }
+        // Somebody else returned it already.
+        store.take().unwrap();
+        let known = store.known().unwrap();
+        store.take_by_mark(Error::Invalid("x".into())).unwrap();
+        assert!(store.give(&store.known().unwrap()).unwrap());
+        assert!(!store.give(&known).unwrap());
+    }
+
+    #[test]
+    fn what_cannot_be_deleted_is_named() {
+        let store = temporary();
+        let folder = store.dir().join(Marks::FOLDER).join("folder");
+        fs::create_dir_all(&folder).unwrap();
+        assert!(store.read().unwrap().is_taken());
+        let why = store.give(&store.known().unwrap()).unwrap_err().to_string();
+        assert!(why.contains(&*folder.to_string_lossy()), "{why}");
+        fs::remove_dir(&folder).unwrap();
+        store.give(&store.known().unwrap()).unwrap();
+        assert!(!store.read().unwrap().is_taken());
+
+        // When nobody can tell, every input is refused.
+        let taken = store.dir().join(Marks::FOLDER);
+        fs::remove_dir(&taken).unwrap();
+        fs::write(&taken, "").unwrap();
+        assert!(store.read().is_err());
+        let why = Error::Invalid("why".into());
+        let why = super::super::handover::not_taken(store.dir(), &why).to_string();
+        assert!(why.contains("agents can send no input now"), "{why}");
     }
 
     /// For a person: `cargo test --release --lib how_long_a_look -- --ignored --nocapture`

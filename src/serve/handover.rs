@@ -21,7 +21,7 @@ use uuid::Uuid;
 
 use super::{
     invite, journal, private,
-    state::{STATE, State, Store, Taken},
+    state::{Known, Marks, STATE, State, Store, Taken},
 };
 use crate::phone::{Error, Result};
 
@@ -278,9 +278,12 @@ fn note(store: &Store, from: &str, earlier: Option<Uuid>, taken: Taken) -> Take 
     }
 }
 
-/// Whether nobody can send an input because the state cannot be read. When there is no
-/// state, commands go on with the defaults.
+/// Whether nobody can send an input because it cannot be read who has control. When there
+/// is no state, commands go on with the defaults.
 pub fn is_blocked(dir: &Path) -> bool {
+    if Marks::read(dir).is_err() {
+        return true;
+    }
     match fs::read(dir.join(STATE)) {
         Ok(data) => serde_json::from_slice::<State>(&data).is_err(),
         Err(e) => e.kind() != io::ErrorKind::NotFound,
@@ -313,7 +316,18 @@ pub fn not_taken(dir: &Path, why: &Error) -> Error {
 
 /// Returns control to the agents. `false` when they had it already.
 pub fn give(store: &Store) -> Result<bool> {
-    let given = store.give()?;
+    given(store, &store.known()?)
+}
+
+/// The same for a folder. Opening it may wait, and the owner may take control meanwhile.
+pub fn give_in(dir: &Path) -> Result<bool> {
+    let known = Store::unchecked(dir).known();
+    let store = Store::open(dir)?;
+    given(&store, &known?)
+}
+
+fn given(store: &Store, known: &Known) -> Result<bool> {
+    let given = store.give(known)?;
     if given {
         owner_did(store, "control.returned", "ok");
     }

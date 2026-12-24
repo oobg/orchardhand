@@ -170,6 +170,9 @@ pub fn run(command: Manage) -> Result<()> {
     if let Manage::Take { checked } = command {
         return take(checked);
     }
+    if let Manage::Give = command {
+        return give();
+    }
     let store = Store::open_default()?;
     let now = store.now();
     match command {
@@ -208,14 +211,7 @@ pub fn run(command: Manage) -> Result<()> {
             println!("Disconnected: {gone}");
         }
         Manage::Take { checked } => take(checked)?,
-        Manage::Give => {
-            if handover::give(&store)? {
-                println!("Agents have control. They have to look at the screen again first.");
-                println!("An agent that may not see the screen can open apps right away.");
-            } else {
-                println!("Agents already have control.");
-            }
-        }
+        Manage::Give => give()?,
         Manage::Shortcut { setting } => {
             if setting == Setting::On {
                 let key = shortcut::turn_on(&store)?;
@@ -269,6 +265,16 @@ pub fn run(command: Manage) -> Result<()> {
                 );
             }
         }
+    }
+    Ok(())
+}
+
+fn give() -> Result<()> {
+    if handover::give_in(&Store::default_dir()?)? {
+        println!("Agents have control. They have to look at the screen again first.");
+        println!("An agent that may not see the screen can open apps right away.");
+    } else {
+        println!("Agents already have control.");
     }
     Ok(())
 }

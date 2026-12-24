@@ -216,7 +216,8 @@ look at the iPhone. Then repair the file, and run `ohand give`:
   can use the iPhone after that.**
 
 If another `ohand` keeps the files locked, for example because it was suspended with Ctrl-Z, `ohand take` works all the
-same. Other commands give up after 3 seconds, also `ohand give`. End that process first.
+same. Other commands give up after 3 seconds, also `ohand give`. End that process first. If you take control again while
+`ohand give` still waits or is suspended, you keep it, and `ohand give` says so.
 
 For this, `ohand take` makes a file in the folder `taken`. Only `ohand give` deletes it. A server from an older version does not
 know these files, so restart it after an update.
