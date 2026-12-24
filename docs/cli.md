@@ -17,6 +17,9 @@
 | `adb shell` | `ohand shell`, for the commands here only |
 | `adb kill-server` | `ohand stop` |
 
+`ohand help` has first steps and examples, also without this page. Agents start with `ohand help agent`, which holds
+everything on one page, or with `ohand help --json`. After a refusal, the line `Next:`, or `next` in JSON, says what to do.
+
 > **Tried on one real iPhone**, over Tailscale: `devices`, `apps`, `open`, `home`, `back`, `recents`, `screen`, `tap`,
 > `swipe`, `key return`, `type`, `run`, `events` and `stop`. The other keys were only tried with a pretend one.
 > Web pages in Safari and Naver were tried too, and are slow when they show many photos.
@@ -172,6 +175,7 @@ the iPhone fail until the server ends. `ohand serve --fake` uses no iPhone and c
 | `partial` | 5 | For `run`: some steps went out and the rest did not. Do not run the whole file again |
 
 `--json` prints one JSON object. Use `reason.code` in programs, because the text of `reason.message` may change.
+After `ohand take` the code is `taken_over`. It was `paused` before.
 `--timing` shows how long each part took, on standard error. With `--image -` the picture is the only thing on standard
 output, and the result goes to standard error.
 
@@ -195,6 +199,14 @@ user or on another computer.
 
 With `--runner`, only `ohand take` is respected, because a runner does not say which app is in front. It refuses new
 commands. **It cannot stop one that is running already.**
+
+## Labs
+
+`ohand labs` lists features that can be tried before they are finished, with what is known not to work. All are off until
+you run `ohand labs on <NAME>`. The list is empty for now.
+
+A lab never loosens the owner's rules. It may change or go away in any release. Agents get no tool to turn one on, but
+one that can use your terminal could run this command, as said above.
 
 ## What cannot work
 

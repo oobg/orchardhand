@@ -7,9 +7,12 @@ mod alias;
 pub mod answer;
 pub mod calls;
 pub mod devices;
+pub mod help;
 pub mod keeper;
+pub mod labs;
 mod picture;
 mod preset;
+pub mod reason;
 pub mod rules;
 pub mod saved;
 mod script;
@@ -30,6 +33,7 @@ use crate::phone::{Error, Phone, Point, Result};
 use alias::{Alias, Aliases};
 use answer::{Answer, Ending, Go, Key, Keyboard, Noticed, Press, Request, Wait, Way, Why};
 use preset::{Measured, Preset};
+use reason::Code;
 use rules::Rules;
 use saved::Address;
 
@@ -61,7 +65,9 @@ pub enum Command {
     },
     /// Tap a point, given as fractions of the screen (0.5 0.5 is the center)
     Tap {
+        /// How far from the left, from 0 to 1
         x: f64,
+        /// How far from the top, from 0 to 1
         y: f64,
         /// Tap twice
         #[arg(long, conflicts_with = "hold")]
@@ -84,6 +90,7 @@ pub enum Command {
     },
     /// Move a finger: up or down by about a third of the screen, or X1 Y1 X2 Y2
     Swipe {
+        /// A direction, or where it starts and ends
         #[arg(required = true, num_args = 1..=4, value_name = "up|down|X1 Y1 X2 Y2")]
         path: Vec<String>,
         /// Between two points: how long it takes, up to 10. A short one lets a list glide on
@@ -96,6 +103,7 @@ pub enum Command {
     },
     /// Press one key or button once
     Key {
+        /// Which one
         key: Key,
         #[command(flatten)]
         look: Look,
@@ -104,7 +112,7 @@ pub enum Command {
     },
     /// Type into the field that has the keyboard, key by key. Not for passwords
     Type {
-        /// Use - to read it from standard input
+        /// What to type. Use - to read it from standard input
         text: String,
         /// The keyboard that is on the screen now
         #[arg(long)]
@@ -158,7 +166,7 @@ pub enum Command {
     /// Run steps from a file without a pause in between: tap, swipe, type, open,
     /// home, back, recents and wait SECONDS, one per line. Stops at the first surprise
     Run {
-        /// Use - to read the steps from standard input
+        /// The steps, one per line. Use - for standard input
         file: PathBuf,
         #[command(flatten)]
         look: Look,
@@ -172,6 +180,7 @@ pub enum Command {
     },
     /// Run a preset, such as: do calc "12+3"
     Do {
+        /// From `ohand preset list`
         name: String,
         /// One for each blank of the preset
         values: Vec<String>,
@@ -192,6 +201,11 @@ pub enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// List features to try before they are finished, or turn one on or off
+    Labs {
+        #[command(subcommand)]
+        action: Option<LabsAction>,
+    },
     /// Close the connection that is kept open between commands
     Stop,
     #[command(name = keeper::COMMAND, hide = true)]
@@ -199,9 +213,24 @@ pub enum Command {
 }
 
 #[derive(Subcommand)]
+pub enum LabsAction {
+    /// Turn one on. Only the owner should do this
+    On {
+        /// From `ohand labs`
+        name: String,
+    },
+    /// Turn one off
+    Off {
+        /// From `ohand labs`
+        name: String,
+    },
+}
+
+#[derive(Subcommand)]
 pub enum AliasAction {
     /// Add or replace one, such as: add calc com.apple.calculator
     Add {
+        /// The new name
         name: String,
         /// A bundle ID, or with --command a line such as "swipe up"
         target: String,
@@ -209,21 +238,27 @@ pub enum AliasAction {
         #[arg(long)]
         command: bool,
     },
+    /// List your names and the built-in ones
     List,
+    /// Remove one of your names
     Remove {
+        /// The name to remove
         name: String,
     },
 }
 
 #[derive(Subcommand)]
 pub enum PresetAction {
+    /// List them
     List,
     /// Show what it does
     Show {
+        /// From `ohand preset list`
         name: String,
     },
     /// Find out where its places are on this iPhone. Opens the app, presses nothing
     Measure {
+        /// From `ohand preset list`
         name: String,
         /// Save a picture with a cross on every place that would be pressed
         #[arg(long, value_name = "FILE", required_unless_present = "accept")]
@@ -237,6 +272,7 @@ pub enum PresetAction {
     },
     /// Compare the screen that is in front now. Presses and opens nothing
     Check {
+        /// From `ohand preset list`
         name: String,
     },
 }
@@ -263,6 +299,7 @@ impl Command {
             Self::Devices { .. }
                 | Self::Use { .. }
                 | Self::Shell
+                | Self::Labs { .. }
                 | Self::Stop
                 | Self::Keep
                 | Self::Alias { .. }
@@ -271,7 +308,10 @@ impl Command {
 
     /// Whether options that name an iPhone mean nothing to it.
     pub fn needs_no_iphone(&self) -> bool {
-        matches!(self, Self::Stop | Self::Keep | Self::Alias { .. })
+        matches!(
+            self,
+            Self::Stop | Self::Keep | Self::Alias { .. } | Self::Labs { .. }
+        )
     }
 
     /// `ohand key lock`.
@@ -381,6 +421,19 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
             println!("{text}");
             return Ok(ExitCode::SUCCESS);
         }
+        Command::Labs { action } => {
+            let (name, on) = match action {
+                Some(LabsAction::On { name }) => (name, true),
+                Some(LabsAction::Off { name }) => (name, false),
+                None => {
+                    println!("{}", labs::describe(&dir, labs::ALL)?);
+                    return Ok(ExitCode::SUCCESS);
+                }
+            };
+            labs::switch(&dir, labs::ALL, &name, on)?;
+            println!("{name} is {}.", if on { "on" } else { "off" });
+            return Ok(ExitCode::SUCCESS);
+        }
         Command::Keep => {
             keeper::run().await?;
             return Ok(ExitCode::SUCCESS);
@@ -439,7 +492,7 @@ async fn ask(dir: &Path, address: &Address, request: &Request) -> Result<Answer>
         answer = keeper::ask(dir, address, request, &say) => answer,
         // Leaving is enough to stop the request.
         _ = tokio::signal::ctrl_c() => {
-            Ok(keeper::interrupted(request, Why::new("stopped", "you stopped it")))
+            Ok(keeper::interrupted(request, Why::new(Code::Stopped, "you stopped it")))
         }
     }
 }
@@ -454,16 +507,14 @@ fn refuse_terminal(image: Option<&Path>) -> Result<()> {
 }
 
 /// The command that a name stands for, with what came after the name.
-pub fn aliased(words: &[String]) -> Result<Command> {
+pub fn aliased(words: &[String], root: &clap::Command) -> Result<Command> {
     let (name, rest) = words
         .split_first()
         .ok_or_else(|| Error::Invalid("give a command".into()))?;
     let aliases = Aliases::load(&saved::folder()?)?;
-    let line = aliases.command(name).ok_or_else(|| {
-        Error::Invalid(format!(
-            "there is no command or alias {name}; see `ohand help`"
-        ))
-    })?;
+    let line = aliases
+        .command(name)
+        .ok_or_else(|| help::unknown(root, name))?;
     script::command_with(line, rest)
 }
 
@@ -614,7 +665,7 @@ fn compare(preset: &Preset, measured: &Measured, screen: &mut Answer, refused: E
     if let Some(why) = why {
         screen.outcome = refused;
         screen.reason = Some(Why::new(
-            "screen_differs",
+            Code::ScreenDiffers,
             format!("nothing was pressed: {why}. If the app is right, measure the preset again"),
         ));
         return false;
@@ -691,6 +742,10 @@ async fn shell(given: Option<Address>) -> Result<ExitCode> {
         if matches!(line.trim(), "exit" | "quit") {
             break;
         }
+        if let Some(topic) = line.trim().strip_prefix("help") {
+            println!("{}", shell_help(topic)?);
+            continue;
+        }
         let done = match script::command(&line) {
             Ok(None) => continue,
             Ok(Some(command)) if command.reads_input() => Err(Error::Invalid(
@@ -705,6 +760,13 @@ async fn shell(given: Option<Address>) -> Result<ExitCode> {
         });
     }
     Ok(last)
+}
+
+/// The same pages as `ohand help`, for the commands that work in the shell.
+fn shell_help(topic: &str) -> Result<String> {
+    let root = help::dress(script::line_command());
+    let page = help::text(&root, &saved::folder()?, &script::words(topic)?);
+    Ok(page.unwrap_or_else(|e| e.to_string()))
 }
 
 fn saved_or(address: Option<Address>) -> Result<Address> {
@@ -889,6 +951,7 @@ fn request(command: Command) -> Result<Asked> {
         | Command::Use { .. }
         | Command::Shell
         | Command::Events { .. }
+        | Command::Labs { .. }
         | Command::Alias { .. }
         | Command::Do { .. }
         | Command::Preset { .. }
@@ -962,7 +1025,11 @@ fn present(answer: &Answer, image: Option<&Path>, out: Out, began: Instant) -> R
         eprintln!("The old picture was removed, because it does not show the screen any more.");
     }
     let text = if out.json {
-        json(answer)?
+        let mut value = serde_json::to_value(answer).map_err(|e| Error::Invalid(e.to_string()))?;
+        if let Some(next) = next_of(answer) {
+            value["next"] = next.into();
+        }
+        value.to_string()
     } else {
         describe(answer)
     };
@@ -983,6 +1050,11 @@ fn present(answer: &Answer, image: Option<&Path>, out: Out, began: Instant) -> R
         }
     }
     Ok(ExitCode::from(answer.outcome.exit_code()))
+}
+
+fn next_of(answer: &Answer) -> Option<&'static str> {
+    let code = answer.reason.as_ref().map_or("", |why| &why.code);
+    reason::next(answer.outcome, code)
 }
 
 /// Someone could take an old picture for the result, and repeat what they did.
@@ -1028,6 +1100,9 @@ fn describe(answer: &Answer) -> String {
     }
     if !answer.unchecked.is_empty() {
         text += &format!("  not checked: {}", answer.unchecked.join(", "));
+    }
+    if let Some(next) = next_of(answer) {
+        text += &format!("\nNext: {next}");
     }
     text
 }
