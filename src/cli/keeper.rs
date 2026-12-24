@@ -1046,24 +1046,55 @@ pub async fn stop_unless_served(dir: &Path) -> Result<Stopped> {
     let Ok(mut keeper) = wire::connect(dir).await else {
         return Ok(Stopped::None);
     };
-    // It may be ending already, and then the lock tells.
-    if wire::send(&mut keeper, &ToKeeper::Stop, &[]).await.is_ok()
-        && let Ok(Ok((FromKeeper::Refused(why), _))) =
-            timeout(HEARING, wire::receive(&mut keeper)).await
-    {
-        return Ok(Stopped::Refused(why));
-    }
+    let answer = async {
+        wire::send(&mut keeper, &ToKeeper::Stop, &[]).await?;
+        wire::receive(&mut keeper).await
+    };
+    let is_ending = match timeout(HEARING, answer).await {
+        Ok(Ok((FromKeeper::Refused(why), _))) => return Ok(Stopped::Refused(why)),
+        // It may have been ending already, and then it says nothing.
+        Ok(_) => true,
+        Err(_) => false,
+    };
+    let mut next = std::pin::pin!(async {
+        match is_ending {
+            true => until_the_next_answers(dir).await,
+            false => std::future::pending().await,
+        }
+    });
     let until = Instant::now() + STOPPING;
     while Instant::now() < until {
         match claim(dir) {
             Ok(Some(_)) => return Ok(Stopped::Ended),
-            Ok(None) => sleep(POLL).await,
+            Ok(None) => {}
             Err(e) => return Err(Error::Invalid(format!("cannot look for ohand: {e}"))),
+        }
+        tokio::select! {
+            () = &mut next => return Ok(Stopped::Ended),
+            () = sleep(POLL) => {}
         }
     }
     Err(Error::Invalid(
         "the background process does not end; its log is in the ohand folder".into(),
     ))
+}
+
+/// Another command may start the next process so soon that the lock is never seen free.
+/// One that is ending answers nobody any more, so an answer comes from the next one.
+async fn until_the_next_answers(dir: &Path) {
+    loop {
+        sleep(POLL).await;
+        let Ok(mut keeper) = wire::connect(dir).await else {
+            continue;
+        };
+        if wire::send(&mut keeper, &ToKeeper::Describe, &[])
+            .await
+            .is_ok()
+            && wire::receive::<FromKeeper>(&mut keeper).await.is_ok()
+        {
+            return;
+        }
+    }
 }
 
 /// For `ohand serve`: ends the background process of the commands, and keeps new
