@@ -60,7 +60,8 @@ fn screen() -> Vec<u8> {
     keypad(600, 1300, 0, false)
 }
 
-async fn measure(folder: &Folder) {
+/// Gives the number of the picture.
+async fn measure(folder: &Folder) -> String {
     let marked = folder.0.join("marked.png");
     let args = [
         "preset",
@@ -72,10 +73,18 @@ async fn measure(folder: &Folder) {
     let out = run(folder, &args).await;
     assert!(out.status.success(), "{}", text(&out.stderr));
     assert_ne!(std::fs::read(marked).unwrap(), screen());
+    number(&out)
 }
 
-async fn accept(folder: &Folder) {
-    let out = run(folder, &["preset", "measure", "calc", "--accept"]).await;
+fn number(measured: &std::process::Output) -> String {
+    let said = text(&measured.stdout);
+    let number = said.trim().rsplit(' ').next().unwrap();
+    assert!(number.len() == 4 && number.parse::<u32>().is_ok(), "{said}");
+    number.into()
+}
+
+async fn accept(folder: &Folder, number: &str) {
+    let out = run(folder, &["preset", "measure", "calc", "--accept", number]).await;
     assert!(out.status.success(), "{}", text(&out.stderr));
 }
 
@@ -85,17 +94,22 @@ async fn the_calculator_is_measured_once_and_then_pressed() {
     let _keeping = keep(&folder, &phone, LONG).await;
     phone.at().picture = screen();
     let sum = ["do", "calc", "12+3", "--json"];
-    for prepare in [0, 1] {
-        if prepare == 1 {
-            // Nobody has looked at the marks yet.
-            measure(&folder).await;
-        }
+    let mut numbers = Vec::new();
+    for _ in 0..3 {
         let out = run(&folder, &sum).await;
         assert_eq!(out.status.code(), Some(1));
         assert!(text(&out.stderr).contains("not measured"));
+        // Nobody has looked at the marks yet.
+        numbers.push(measure(&folder).await);
     }
+    // Another program may have measured since somebody looked.
+    assert_ne!(numbers[1], numbers[2]);
+    let old = ["preset", "measure", "calc", "--accept", &numbers[1]];
+    let out = run(&folder, &old).await;
+    assert!(text(&out.stderr).contains("newest picture"));
+    assert_eq!(run(&folder, &sum).await.status.code(), Some(1));
     assert_eq!(phone.taps(), 0, "measuring presses nothing");
-    accept(&folder).await;
+    accept(&folder, &numbers[2]).await;
     let check = run(&folder, &["preset", "check", "calc"]).await;
     assert!(check.status.success(), "{}", text(&check.stdout));
 
@@ -132,8 +146,8 @@ async fn nothing_is_pressed_when_the_screen_differs_or_the_value_is_wrong() {
     let (phone, folder) = (Fake::new(), Folder::new());
     let _keeping = keep(&folder, &phone, LONG).await;
     phone.at().picture = screen();
-    measure(&folder).await;
-    accept(&folder).await;
+    let number = measure(&folder).await;
+    accept(&folder, &number).await;
     for (what, picture) in [
         ("moved", keypad(600, 1300, 30, false)),
         ("larger", keypad(700, 1500, 0, false)),
@@ -168,135 +182,70 @@ async fn nothing_is_pressed_when_the_screen_differs_or_the_value_is_wrong() {
     assert_eq!((phone.taps(), phone.at().launched.len()), (0, launched));
 }
 
+/// How places look tells large digits apart, but not Save and Delete.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_preset_is_made_from_steps_and_cannot_open_a_protected_app() {
-    let (phone, folder) = (Fake::new(), Folder::new());
-    let _keeping = keep(&folder, &phone, LONG).await;
-    let steps = folder.0.join("steps.txt");
-    let save = |name: &'static str, text: String| {
-        std::fs::write(&steps, text).unwrap();
-        let file = steps.to_str().unwrap().to_owned();
-        let folder = &folder;
-        async move { run(folder, &["preset", "save", name, &file]).await }
-    };
-    let good = format!("open {BANK}\ntap 0.5 0.5\nwait 0.1\ntap 0.5 0.5\n");
-    let out = save("mine", good.clone()).await;
-    assert!(
-        text(&out.stdout).contains("press place1"),
-        "{}",
-        text(&out.stderr)
-    );
-    for (name, steps) in [
-        ("mine", good.clone()),
-        ("../x", good.clone()),
-        ("other", "tap 0.5 0.5".into()),
-        ("other", format!("open {BANK}\ntype hi --keyboard english")),
-        ("other", format!("open {BANK}\nwait 1")),
-        ("other", format!("open {BANK}\ntap 0.5 0.5\nswipe up")),
-        ("other", format!("open {BANK}\ntap 0.5 0.5\nhome")),
-        ("other", format!("open {BANK}\ntap 0.5 0.5\nopen {CALC}")),
-        ("other", format!("open {BANK}\ntap 0.5 0.5 --hold 1")),
-        ("other", r#"{"version":1,"shell":"ls"}"#.into()),
-    ] {
-        let out = save(name, steps).await;
-        assert_eq!(out.status.code(), Some(1), "{name}");
-    }
-    let marked = folder.0.join("marked.png");
-    let args = [
-        "preset",
-        "measure",
-        "mine",
-        "--image",
-        marked.to_str().unwrap(),
-    ];
-    let out = run(&folder, &args).await;
-    assert!(text(&out.stdout).contains("protected"));
-    assert!(phone.at().launched.is_empty() && !marked.exists());
-
+async fn there_are_only_built_in_presets() {
+    let folder = Folder::new();
+    let calc = include_str!("../src/cli/presets/calc.json");
+    std::fs::create_dir(folder.0.join("presets")).unwrap();
+    std::fs::write(folder.0.join("presets/mine.json"), calc).unwrap();
     let list = text(&run(&folder, &["preset", "list"]).await.stdout);
-    assert!(list.contains("mine") && list.contains("calc"));
-    assert!(
-        run(&folder, &["preset", "remove", "mine"])
-            .await
-            .status
-            .success()
-    );
-    assert!(
-        !run(&folder, &["preset", "remove", "calc"])
-            .await
-            .status
-            .success()
-    );
+    assert!(list.contains("calc") && !list.contains("mine"), "{list}");
+    assert!(!run(&folder, &["do", "mine", "1"]).await.status.success());
+    for gone in [
+        &["preset", "save", "x", "-"][..],
+        &["preset", "remove", "calc"],
+    ] {
+        assert_eq!(run(&folder, gone).await.status.code(), Some(2));
+    }
 }
 
-/// Saving checks a preset, but its file can be changed afterwards.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_preset_file_with_any_other_step_is_refused_when_read() {
+async fn damaged_names_stop_only_what_needs_them() {
     let (phone, folder) = (Fake::new(), Folder::new());
     let _keeping = keep(&folder, &phone, LONG).await;
-    phone.at().picture = screen();
-    measure(&folder).await;
-    accept(&folder).await;
-
-    let calc: serde_json::Value =
-        serde_json::from_str(include_str!("../src/cli/presets/calc.json")).unwrap();
-    std::fs::create_dir_all(folder.0.join("presets")).unwrap();
-    let write = |preset: &serde_json::Value| {
-        std::fs::write(folder.0.join("presets/calc.json"), preset.to_string()).unwrap();
-    };
-    let before = (phone.taps(), phone.at().launched.len());
-    let others = [
-        "type hi",
-        "type hi --keyboard english",
-        "key return",
-        "swipe up",
-        "swipe 0.5 0.8 0.5 0.2",
-        "tap 0.5 0.5",
-        "tap 0.5 0.5 --hold 1",
-        "press 1 --hold 1",
-        "press 1 --double",
-        "open com.apple.mobilephone",
-        "home",
-        "back",
-        "recents",
-        "screen",
-        "run steps.txt",
-        "do calc 1+1",
-        "send",
-        "pay",
-        "Press 1",
-        " press 1",
-        "wait -1",
-        "wait 61",
-        "wait NaN",
-        "",
-    ];
-    for other in others {
-        // At the end, so that a preset checked step by step would press first.
-        let mut changed = calc.clone();
-        changed["steps"].as_array_mut().unwrap().push(other.into());
-        write(&changed);
-        for args in [
-            &["do", "calc", "12+3"][..],
-            &["preset", "check", "calc"],
-            &["preset", "measure", "calc", "--accept"],
-        ] {
-            let out = run(&folder, args).await;
-            assert_eq!(out.status.code(), Some(1), "{other:?} in {args:?}");
-            let why = text(&out.stderr) + &text(&out.stdout);
-            assert!(
-                why.contains("not known") || why.contains("no place"),
-                "{other:?} in {args:?}: {why}"
-            );
-        }
+    let file = folder.0.join("aliases.json");
+    std::fs::write(&file, "{\"a\"").unwrap();
+    let out = run(&folder, &["open", "calculator"]).await;
+    let why = text(&out.stderr);
+    assert!(
+        why.contains(file.to_str().unwrap()) && why.contains("delete it"),
+        "{why}"
+    );
+    assert!(run(&folder, &["open", CALC]).await.status.success());
+    for command in [
+        &["home"][..],
+        &["key", "volume-up"],
+        &["key", "lock"],
+        &["lock"],
+    ] {
+        phone.at().front = Front::Home;
+        let out = run(&folder, command).await;
+        assert!(out.status.success(), "{command:?}: {}", text(&out.stderr));
     }
-    assert_eq!((phone.taps(), phone.at().launched.len()), before);
+    let add = run(&folder, &["alias", "add", "b", BANK]).await;
+    assert_eq!(add.status.code(), Some(1));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "{\"a\"");
+}
 
-    // The same file without the extra step does run.
-    write(&calc);
-    let out = run(&folder, &["do", "calc", "12+3"]).await;
-    assert!(out.status.success(), "{}", text(&out.stderr));
-    assert_eq!(phone.taps(), before.0 + 7);
+#[tokio::test(flavor = "multi_thread")]
+async fn names_added_at_the_same_time_are_all_kept() {
+    let folder = Folder::new();
+    let adding: Vec<_> = (0..24)
+        .map(|n| {
+            let mut command = common::ohand(&folder);
+            command.args(["alias", "add", &format!("name{n}"), BANK]);
+            command.stdout(std::process::Stdio::null()).spawn().unwrap()
+        })
+        .collect();
+    for mut one in adding {
+        assert!(one.wait().unwrap().success());
+    }
+    let list = text(&run(&folder, &["alias", "list"]).await.stdout);
+    assert_eq!(list.lines().filter(|line| line.contains(BANK)).count(), 24);
+    let left = std::fs::read_dir(&folder.0).unwrap();
+    let left = left.filter(|f| f.as_ref().unwrap().path().extension() == Some("new".as_ref()));
+    assert_eq!(left.count(), 0);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -304,9 +253,12 @@ async fn aliases_stand_for_apps_and_commands() {
     let (phone, folder) = (Fake::new(), Folder::new());
     let _keeping = keep(&folder, &phone, LONG).await;
     assert!(run(&folder, &["open", "계산기"]).await.status.success());
+    // A built-in name always stands for the same app.
     let add = ["alias", "add", "계산기", "com.example.notes"];
+    assert_eq!(run(&folder, &add).await.status.code(), Some(1));
+    let add = ["alias", "add", "memo", "com.example.notes"];
     assert!(run(&folder, &add).await.status.success());
-    assert!(run(&folder, &["open", "계산기"]).await.status.success());
+    assert!(run(&folder, &["open", "memo"]).await.status.success());
     assert_eq!(phone.at().launched, [CALC, "com.example.notes"]);
 
     let add = ["alias", "add", "notes", "open 계산기", "--command"];
@@ -359,7 +311,7 @@ async fn other_screen_sizes_are_measured_on_their_own() {
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         let out = run(&folder, &args).await;
         assert!(out.status.success(), "{width}: {}", text(&out.stderr));
-        accept(&folder).await;
+        accept(&folder, &number(&out)).await;
         let out = run(&folder, &["do", "calc", "7"]).await;
         assert!(out.status.success(), "{width}: {}", text(&out.stdout));
         let touches = phone.at().touches.clone();
