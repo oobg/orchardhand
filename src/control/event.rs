@@ -72,7 +72,10 @@ pub enum Kind {
     CommandRefused,
     #[serde(rename = "command.failed")]
     CommandFailed,
-    /// Nobody knows if all of it arrived.
+    /// The first steps went out, and the rest was not sent.
+    #[serde(rename = "command.partial")]
+    CommandPartial,
+    /// Nobody knows if it arrived.
     #[serde(rename = "command.unclear")]
     CommandUnclear,
 }

@@ -550,7 +550,8 @@ impl<'a> Telling<'a> {
             _ if !self.is_input => return,
             Ending::Ok | Ending::Sent => Told::CommandDone,
             Ending::Failed | Ending::NotSent => Told::CommandFailed,
-            Ending::Unknown | Ending::Partial => Told::CommandUnclear,
+            Ending::Partial => Told::CommandPartial,
+            Ending::Unknown => Told::CommandUnclear,
         };
         self.control.tell(kind, code);
     }

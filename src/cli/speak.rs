@@ -31,6 +31,7 @@ const LONGEST: Duration = Duration::from_secs(20);
 pub enum News {
     Started,
     Done,
+    Partial,
     Failed,
     Unclear,
     Refused(&'static str),
@@ -44,6 +45,7 @@ impl News {
         Some(match event["type"].as_str()? {
             "command.started" => Self::Started,
             "command.done" => Self::Done,
+            "command.partial" => Self::Partial,
             "command.failed" => Self::Failed,
             "command.unclear" => Self::Unclear,
             "command.refused" => Self::Refused(match code {
@@ -61,11 +63,15 @@ impl News {
 }
 
 pub trait Voice {
-    /// Begins to say this, and stops what it said before.
-    fn say(&mut self, words: &str);
-    /// Until it has said everything.
-    fn finished(&mut self) -> impl Future<Output = ()> + Send;
+    /// Begins to say this. It is `important` when nobody may miss it.
+    fn say(&mut self, words: &str, important: bool);
+    /// Until it has said everything. `false` when it could not.
+    fn finished(&mut self) -> impl Future<Output = bool> + Send;
+    /// Whether it can stop its own words without stopping those of other programs.
+    fn can_stop(&self) -> bool;
     fn stop(&mut self);
+    /// Tells once that nothing can be heard.
+    fn warn(&self);
 }
 
 /// What ended or began since the last time that something was said about it.
@@ -73,6 +79,7 @@ pub trait Voice {
 struct Gathered {
     began: bool,
     done: usize,
+    partial: usize,
     failed: usize,
     unclear: usize,
     /// When to tell it.
@@ -84,6 +91,7 @@ impl Gathered {
         match news {
             News::Started => self.began = true,
             News::Done => self.done += 1,
+            News::Partial => self.partial += 1,
             News::Failed => self.failed += 1,
             News::Unclear => self.unclear += 1,
             News::Refused(_) | News::Control(_) => return,
@@ -91,16 +99,24 @@ impl Gathered {
         self.due.get_or_insert_with(|| Instant::now() + GATHER);
     }
 
+    fn ended(&self) -> usize {
+        self.done + self.went_wrong()
+    }
+
+    fn went_wrong(&self) -> usize {
+        self.partial + self.failed + self.unclear
+    }
+
     /// It ended the command that began.
     fn was_refused(&mut self) {
         self.began = false;
-        if self.done + self.failed + self.unclear == 0 {
+        if self.ended() == 0 {
             self.due = None;
         }
     }
 
     fn words(&self) -> String {
-        if self.done + self.failed + self.unclear == 0 {
+        if self.ended() == 0 {
             return if self.began { "Working." } else { "" }.into();
         }
         let count = |count: usize, word: &str| match count {
@@ -110,6 +126,7 @@ impl Gathered {
         };
         let all = [
             count(self.done, "Done"),
+            count(self.partial, "Partly done"),
             count(self.failed, "Failed"),
             count(self.unclear, "Unclear"),
         ];
@@ -124,18 +141,25 @@ pub async fn run(mut news: mpsc::UnboundedReceiver<News>, mut voice: impl Voice)
     let mut now: Option<(News, Instant)> = None;
     let mut last_refusal: Option<(&'static str, Instant)> = None;
     let mut is_open = true;
+    let mut has_warned = false;
+    let mut warn = |voice: &_| {
+        if !std::mem::replace(&mut has_warned, true) {
+            Voice::warn(voice);
+        }
+    };
     loop {
         if now.is_none() {
             if let Some(next) = urgent.pop_front() {
                 if let News::Refused(words) | News::Control(words) = next {
-                    voice.say(words);
+                    voice.say(words, true);
                 }
                 now = Some((next, Instant::now()));
             } else if gathered
                 .due
                 .is_some_and(|due| due <= Instant::now() || !is_open)
             {
-                voice.say(&std::mem::take(&mut gathered).words());
+                let gathered = std::mem::take(&mut gathered);
+                voice.say(&gathered.words(), gathered.went_wrong() > 0);
                 now = Some((News::Done, Instant::now()));
             } else if !is_open {
                 return;
@@ -153,8 +177,10 @@ pub async fn run(mut news: mpsc::UnboundedReceiver<News>, mut voice: impl Voice)
                     urgent = [control].into();
                     gathered = Gathered::default();
                     last_refusal = None;
-                    voice.stop();
-                    now = None;
+                    if voice.can_stop() {
+                        voice.stop();
+                        now = None;
+                    }
                 }
                 Some(refusal @ News::Refused(words)) => {
                     gathered.was_refused();
@@ -166,15 +192,21 @@ pub async fn run(mut news: mpsc::UnboundedReceiver<News>, mut voice: impl Voice)
                     // Who has control is said to the end.
                     urgent.retain(|news| matches!(news, News::Control(_)));
                     urgent.push_back(refusal);
-                    if !matches!(now, Some((News::Control(_), _))) {
+                    if voice.can_stop() && !matches!(now, Some((News::Control(_), _))) {
                         voice.stop();
                         now = None;
                     }
                 }
                 Some(other) => gathered.add(other),
             },
-            () = voice.finished(), if now.is_some() => now = None,
+            could = voice.finished(), if now.is_some() => {
+                if !could {
+                    warn(&voice);
+                }
+                now = None;
+            }
             () = sleep_until(ends), if now.is_some() => {
+                warn(&voice);
                 voice.stop();
                 now = None;
             }
@@ -237,20 +269,27 @@ impl Program {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .kill_on_drop(true);
-        // Without a window that flashes up.
+        // Control-C in the terminal is for ohand, which then ends this itself.
+        #[cfg(unix)]
+        command.process_group(0);
+        // The same, and without a window that flashes up.
         #[cfg(windows)]
-        command.creation_flags(0x0800_0000);
+        command.creation_flags(0x0800_0200);
         command
     }
 }
 
 impl Voice for Program {
-    fn say(&mut self, words: &str) {
-        self.stop();
+    fn say(&mut self, words: &str, important: bool) {
         let mut command = self.command();
         match self.kind {
             Kind::Say | Kind::Espeak => command.arg(words),
-            Kind::Dispatcher => command.args(["--wait", words]),
+            // `message` is said to the end, even when a screen reader begins to speak.
+            // `notification` is left out while something else speaks.
+            Kind::Dispatcher => {
+                let priority = if important { "message" } else { "notification" };
+                command.args(["--wait", "--priority", priority, words])
+            }
             // The words are from this file and have no quotes.
             Kind::Windows => command.args([
                 "-NoProfile",
@@ -262,31 +301,34 @@ impl Voice for Program {
                 ),
             ]),
         };
-        match command.spawn() {
-            Ok(child) => self.speaking = Some(child),
-            Err(e) => eprintln!("warning: cannot speak: {}", e.kind()),
-        }
+        self.speaking = command.spawn().ok();
     }
 
-    async fn finished(&mut self) {
-        if let Some(speaking) = &mut self.speaking {
-            let _ = speaking.wait().await;
-        }
+    async fn finished(&mut self) -> bool {
+        let could = match &mut self.speaking {
+            Some(speaking) => speaking.wait().await.is_ok_and(|status| status.success()),
+            None => false,
+        };
         self.speaking = None;
+        could
+    }
+
+    fn can_stop(&self) -> bool {
+        // One service speaks for all programs there, and `spd-say` can only stop all.
+        !matches!(self.kind, Kind::Dispatcher)
     }
 
     fn stop(&mut self) {
-        // Dropping it ends the program.
-        if self.speaking.take().is_some() && matches!(self.kind, Kind::Dispatcher) {
-            // Another program speaks for this one.
-            let _ = self.command().arg("--cancel").kill_on_drop(false).spawn();
-        }
+        // Dropping it ends this one program and no other.
+        self.speaking = None;
     }
-}
 
-impl Drop for Program {
-    fn drop(&mut self) {
-        self.stop();
+    fn warn(&self) {
+        eprintln!(
+            "warning: the voice of this computer does not work, so silence does not mean that \
+             nothing happens. Try `{}` by itself.",
+            self.file.file_stem().unwrap_or_default().display()
+        );
     }
 }
 
@@ -339,25 +381,38 @@ mod tests {
         said: Arc<Mutex<Vec<(String, bool)>>>,
         until: Option<Instant>,
         hangs: bool,
+        fails: bool,
+        shares: bool,
+        warned: Arc<Mutex<usize>>,
     }
 
     impl Voice for Pretend {
-        fn say(&mut self, words: &str) {
+        fn say(&mut self, words: &str, _important: bool) {
+            assert!(self.until.is_none(), "it still speaks");
             self.said.lock().unwrap().push((words.into(), false));
             self.until = Some(Instant::now() + Duration::from_secs(2));
         }
 
-        async fn finished(&mut self) {
+        async fn finished(&mut self) -> bool {
             match self.until {
                 Some(until) if !self.hangs => sleep_until(until).await,
                 _ => std::future::pending().await,
             }
             self.said.lock().unwrap().last_mut().unwrap().1 = true;
             self.until = None;
+            !self.fails
+        }
+
+        fn can_stop(&self) -> bool {
+            !self.shares
         }
 
         fn stop(&mut self) {
             self.until = None;
+        }
+
+        fn warn(&self) {
+            *self.warned.lock().unwrap() += 1;
         }
     }
 
@@ -448,8 +503,79 @@ mod tests {
             hangs: true,
             ..Pretend::default()
         };
+        let warned = voice.warned.clone();
         let said = hear(voice, &[(0, News::Done), (5000, News::Done)]).await;
         assert_eq!(said.len(), 2);
+        assert_eq!(*warned.lock().unwrap(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_voice_that_fails_is_told_once() {
+        for (fails, times) in [(true, 1), (false, 0)] {
+            let voice = Pretend {
+                fails,
+                ..Pretend::default()
+            };
+            let warned = voice.warned.clone();
+            // Cutting it off is not a failure.
+            hear(voice, &[(0, News::Done), (1500, TAKEN), (9000, News::Done)]).await;
+            assert_eq!(*warned.lock().unwrap(), times);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_voice_that_others_use_too_is_never_cut() {
+        let voice = Pretend {
+            shares: true,
+            ..Pretend::default()
+        };
+        let all = [
+            (0, News::Done),
+            (1500, PROTECTED),
+            (1600, TAKEN),
+            (1700, News::Done),
+        ];
+        let said = hear(voice, &all).await;
+        assert_eq!(said, whole(&["Done.", "You have control.", "Done."]));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn half_done_is_not_unclear() {
+        let all = [(0, News::Partial), (100, News::Unclear)];
+        let said = hear(Pretend::default(), &all).await;
+        assert_eq!(said, whole(&["Partly done. Unclear."]));
+        let event = json!({"type": "command.partial"});
+        assert_eq!(News::of(&event), Some(News::Partial));
+    }
+
+    /// On Linux the service that speaks is shared with the screen reader.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn never_stops_what_others_say() {
+        use std::{fs, os::unix::fs::PermissionsExt};
+        let dir = std::env::temp_dir().join(format!("ohand-voice-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&dir).unwrap();
+        let (file, given) = (dir.join("spd-say"), dir.join("given"));
+        let script = format!("#!/bin/sh\necho \"$*\" >> '{}'\n", given.display());
+        fs::write(&file, script).unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o700)).unwrap();
+        let mut voice = Program {
+            file,
+            kind: Kind::Dispatcher,
+            speaking: None,
+        };
+        assert!(!voice.can_stop());
+        for (words, important) in [("Done.", false), ("You have control.", true)] {
+            voice.say(words, important);
+            assert!(voice.finished().await);
+        }
+        voice.stop();
+        drop(voice);
+        assert_eq!(
+            fs::read_to_string(given).unwrap(),
+            "--wait --priority notification Done.\n--wait --priority message You have control.\n"
+        );
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

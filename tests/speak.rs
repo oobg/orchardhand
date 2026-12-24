@@ -7,6 +7,7 @@ mod common;
 use std::{
     fs,
     os::unix::fs::PermissionsExt,
+    path::Path,
     process::{Child, Command, Stdio},
     time::{Duration, Instant},
 };
@@ -39,7 +40,12 @@ fn listening(folder: &Folder) -> Command {
 
 /// Writes down the last thing it is told to say, and then does `rest`.
 fn listen(folder: &Folder, rest: &str) -> Listener {
+    listen_to(folder, rest, &folder.0.join("warnings"))
+}
+
+fn listen_to(folder: &Folder, rest: &str, warnings: &Path) -> Listener {
     let mut command = listening(folder);
+    command.stderr(fs::File::create(warnings).unwrap());
     let said = folder.0.join("said");
     let script = format!(
         "#!/bin/sh\nfor words; do :; done\necho \"$words\" >> '{}'\n{rest}\n",
@@ -109,6 +115,19 @@ async fn no_command_waits_for_the_voice() {
         assert!(Instant::now() < until, "{}", said(&folder));
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_broken_voice_is_told_once() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let _keeping = keep(&folder, &phone, LONG).await;
+    let warnings = folder.0.join("warnings");
+    let _listener = listen_to(&folder, "exit 1", &warnings);
+    until_heard(&folder, "one.", &["home"]).await;
+    run(&folder, &["take"]).await;
+    until_heard(&folder, "You have control.", &["--version"]).await;
+    let warned = fs::read_to_string(warnings).unwrap();
+    assert_eq!(warned.matches("does not work").count(), 1, "{warned}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
