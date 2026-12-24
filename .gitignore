@@ -1,0 +1,6 @@
+/target
+*.mobiledevicepairing
+*pairing*.plist
+*.mobileprovision
+*.p12
+*.ipa
