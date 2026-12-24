@@ -1,6 +1,9 @@
 //! What an agent sees: the tools, their descriptions and their results.
 
-use std::time::{Duration, Instant};
+use std::{
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 
 use axum::http::request::Parts;
 use base64::{Engine, prelude::BASE64_STANDARD};
@@ -23,7 +26,11 @@ use super::{
     timing::Times,
 };
 use crate::{
-    cli::picture,
+    cli::{
+        alias::check_name,
+        picture,
+        runs::{Agent, Kept, Run},
+    },
     control::{self, keys::Layout},
     notices::{Feed, Kind, Told},
     phone::Point,
@@ -233,6 +240,10 @@ struct Batch {
     /// The number of your newest screenshot. Needed when a step taps or scrolls.
     #[serde(default)]
     capture: Option<u64>,
+    /// A name for this routine, such as "morning": up to 40 letters, digits, - and _.
+    /// Nothing is sent while another batch of yours with the same name waits or runs.
+    #[serde(default)]
+    name: Option<String>,
     /// Answer with a picture of the screen at the end.
     #[serde(default = "yes")]
     show: bool,
@@ -340,6 +351,9 @@ pub fn called(message: &[u8]) -> Option<(String, Rights)> {
     Some((message.params.name, needed))
 }
 
+const NO_LIST: &str = "the list of runs on the user's computer cannot be used, so nothing was sent. \
+     Leave out the name, or ask the user to run `ohand runs` there, which says why";
+
 #[derive(Clone)]
 pub struct Tools {
     desk: Desk,
@@ -347,6 +361,8 @@ pub struct Tools {
     feed: Feed,
     /// The agents that wait. Apart from the queue, which has one place at the front.
     waiting: Places,
+    /// Where the names of runs are kept.
+    runs: PathBuf,
 }
 
 #[tool_router]
@@ -508,12 +524,22 @@ impl Tools {
                 }
             }
         }
+        let run = match batch.name {
+            Some(name) => match self.start_run(&parts, name).await {
+                Ok(run) => Some(run),
+                Err(why) => {
+                    let failed = Batched::failed(steps.len(), false, why);
+                    return batch_report(failed, 0, Times::default());
+                }
+            },
+            None => None,
+        };
         let order = Order::Batch {
             steps,
             capture: batch.capture,
             show: batch.show,
         };
-        self.submit(&parts, left, order).await
+        self.submit_run(&parts, left, order, run).await
     }
 
     #[tool(
@@ -608,12 +634,13 @@ impl Tools {
         }
     }
 
-    pub fn new(desk: Desk, store: Store, feed: Feed) -> Self {
+    pub fn new(desk: Desk, store: Store, feed: Feed, runs: PathBuf) -> Self {
         Self {
             desk,
             store,
             feed,
             waiting: Places::default(),
+            runs,
         }
     }
 
@@ -630,6 +657,42 @@ impl Tools {
 
     /// `left` is how rmcp says that the agent hung up.
     async fn submit(&self, parts: &Parts, left: CancellationToken, order: Order) -> CallToolResult {
+        self.submit_run(parts, left, order, None).await
+    }
+
+    /// The same rule as for `ohand run --name`.
+    async fn start_run(&self, parts: &Parts, name: String) -> Result<Kept, String> {
+        let Some(caller) = parts.extensions.get::<Caller>().cloned() else {
+            return Err(UNCHECKED.into());
+        };
+        check_name(&name).map_err(|e| e.to_string())?;
+        let folder = self.runs.clone();
+        let starting = tokio::task::spawn_blocking(move || {
+            let agent = Agent {
+                connection: &caller.connection,
+                app: &caller.app,
+            };
+            Run::start(&folder, Some(agent), &name, None)
+        });
+        match starting.await {
+            Ok(Ok(Ok(run))) => Ok(Kept::new(run)),
+            Ok(Ok(Err(why))) => Err(why.message),
+            // It can name files of this computer, which is nothing for an agent.
+            Ok(Err(e)) => {
+                eprintln!("warning: a batch with a name was refused: {e}");
+                Err(NO_LIST.into())
+            }
+            Err(_) => Err(NO_LIST.into()),
+        }
+    }
+
+    async fn submit_run(
+        &self,
+        parts: &Parts,
+        left: CancellationToken,
+        order: Order,
+        run: Option<Kept>,
+    ) -> CallToolResult {
         let Some(caller) = parts.extensions.get::<Caller>() else {
             return refused(UNCHECKED.into());
         };
@@ -637,7 +700,7 @@ impl Tools {
         let (mut answer, mut times) = tokio::select! {
             biased;
             () = left.cancelled() => return refused("the agent left".into()),
-            answer = self.desk.submit_timed(caller.clone(), order) => answer,
+            answer = self.desk.submit_timed(caller.clone(), order, run) => answer,
         };
         let began = Instant::now();
         shrink(answer.pictures()).await;

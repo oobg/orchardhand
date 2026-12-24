@@ -9,7 +9,7 @@ use super::{
     state::{Store, is_bundle_id},
 };
 use crate::cli::{
-    alias::{Alias, Aliases},
+    alias::{Alias, Aliases, check_name},
     preset,
 };
 
@@ -55,6 +55,8 @@ pub fn list(store: &Store, caller: &Caller) -> Result<Names, String> {
     let mut apps = Vec::new();
     for (name, alias, _) in aliases.list() {
         if let Alias::App(app) = alias
+            // Someone may have written the file by hand, and an agent reads this.
+            && check_name(&name).is_ok()
             && is_bundle_id(&app)
             && !store.is_protected(&app)?
         {

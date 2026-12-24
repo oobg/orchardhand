@@ -499,7 +499,7 @@ mod tests {
 
         let listening = setup.listening(1);
         setup.until("page-7 Network.enable").await;
-        let apps = keeper::ask(&setup.dir, &setup.address, &Request::Apps, &|_| {}).await;
+        let apps = keeper::ask(&setup.dir, &setup.address, &Request::Apps, &|_| {}, &|| {}).await;
         assert_eq!(apps.unwrap().outcome, Ending::Ok);
         assert!(!listening.is_finished());
         let answer = listening.await.unwrap().unwrap();
