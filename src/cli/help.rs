@@ -451,6 +451,16 @@ pub const MORE: &[More] = &[
         ..NONE
     },
     More {
+        command: "shortcut",
+        group: "For the owner: agents that use the MCP server",
+        notes: &[
+            "Needs `ohand serve`. A shortcut on the iPhone then takes control without the computer. Nobody has tried it with a real iPhone yet.",
+            "Only the owner runs this. It prints a key that can only take control, and it only works while the Shortcuts app is protected.",
+        ],
+        examples: &["ohand shortcut on", "ohand shortcut off"],
+        ..NONE
+    },
+    More {
         command: "view",
         group: "For the owner: agents that use the MCP server",
         notes: &[

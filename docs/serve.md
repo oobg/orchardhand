@@ -38,12 +38,16 @@ listens on `127.0.0.1`, and has no tools for agents.
    the range is checked, so another network that also uses 100.64.0.0/10 is not filtered here.
 3. **Host and Origin.** Only the listening address and the names from `--allow-host` are accepted, with the right port.
    This stops malicious web pages.
-4. **Login and permission.** See [Login and access control](access.md).
+4. **Login and permission.** See [Login and access control](access.md). `/take` accepts only the key of the shortcut, and
+   that key works nowhere else.
 
 The server keeps at most 48 connections from one device and 96 in total. At the limit, it closes the oldest connection
 that never had an accepted request, then the oldest idle one. Beyond these limits, up to 8 closing connections may take
 at most a second to finish sending an answer. A connection that sends no complete request header within 30 seconds, or
 no complete body within 15, is closed too.
+
+When all of these are busy, up to 8 more connections are let in, at most 2 from one device. They do not work for agents.
+So the [shortcut](access.md#from-the-iphone) can take control even then.
 
 One agent can use 8 connections at a time, so that others on the same device get through. Further requests get
 `503` until one is free. The answer says whether the agent has too many requests or its connection was closed to make

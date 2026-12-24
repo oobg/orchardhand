@@ -76,10 +76,7 @@ impl Access for Store {
 
     fn is_protected(&self, bundle_id: &str) -> Result<bool, String> {
         let state = self.read().map_err(|_| REFUSED)?;
-        Ok(state
-            .protected
-            .iter()
-            .any(|id| id.eq_ignore_ascii_case(bundle_id)))
+        Ok(state.is_protected(bundle_id))
     }
 
     fn protected(&self) -> Result<Vec<String>, String> {
