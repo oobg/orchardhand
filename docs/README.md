@@ -13,7 +13,8 @@ With VoiceOver: [Set up without looking at the screen](start/without-looking.md)
 ## Guides
 
 1. [Command line](cli.md): control the iPhone from a terminal, like adb. Also [routines that run by the
-   clock](cli.md#routines-that-run-by-the-clock), [short names](cli.md#short-names) and [presets](cli.md#presets)
+   clock](cli.md#routines-that-run-by-the-clock), [short names](cli.md#short-names),
+   [presets](cli.md#presets) and [what the commands did](cli.md#history)
 2. [Keep one connection open](guides/open-connection.md) with the Rust module
 3. [Send several steps at once](guides/batches.md)
 4. [Use a runner](guides/runner.md) to read the screen as text
@@ -32,7 +33,8 @@ With VoiceOver: [Set up without looking at the screen](start/without-looking.md)
 3. [Screen elements](reference/screen-elements.md)
 4. [Events](reference/events.md), and how to [wait for one or run a program](reference/events.md#wait-and-hooks)
 5. [`ohand status`](reference/status.md): why the iPhone cannot be controlled, and what to do
-6. [`ohand setup`](reference/setup.md): connect your iPhone, one step at a time
+6. [Learned times](reference/learned-times.md): what `ohand stats` stores, and how it will be used
+7. [`ohand setup`](reference/setup.md): connect your iPhone, one step at a time
 
 ## Safety
 

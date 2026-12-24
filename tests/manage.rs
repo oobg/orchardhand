@@ -5,6 +5,7 @@ use std::{
     net::IpAddr,
     path::PathBuf,
     process::{Command, Stdio},
+    time::{Duration, Instant},
 };
 
 use orchardhand::serve::{
@@ -88,7 +89,7 @@ fn the_owner_keeps_control_until_giving_it_back() {
 fn an_old_answer_says_nothing_about_a_new_take() {
     let owner = Owner::new();
     let store = Store::open(&owner.0).unwrap();
-    let longest = std::time::Duration::from_millis(200);
+    let longest = Duration::from_millis(200);
     let serving = handover::serve(&store).unwrap();
     handover::answer(&store, 5, true);
     let take = handover::take(&store).unwrap();
@@ -119,7 +120,7 @@ fn taking_control_says_what_the_server_did() {
             .stderr(Stdio::piped())
             .spawn();
         while store.read().unwrap().takes() == takes {
-            std::thread::sleep(std::time::Duration::from_millis(5));
+            std::thread::sleep(Duration::from_millis(5));
         }
         handover::answer(&store, takes + 1, released);
         let output = take.unwrap().wait_with_output().unwrap();
@@ -140,7 +141,7 @@ fn taking_control_says_what_the_server_did() {
     let commands = std::fs::File::create(owner.0.join("phone.lock")).unwrap();
     commands.lock().unwrap();
     let take = handover::take(&store).unwrap();
-    let wait = || handover::wait(&store, &take, std::time::Duration::from_millis(200));
+    let wait = || handover::wait(&store, &take, Duration::from_millis(200));
     assert_eq!(wait(), handover::LetGo::NoAnswerFromCommands);
     // It ends without one.
     let mut take = owner
@@ -311,4 +312,147 @@ fn disconnecting_everyone_forgets_the_numbers() {
     let number = owner.ask();
     owner.ok("disconnect --all");
     assert!(!owner.approve(&number, "y\n").0);
+}
+
+/// What all of them say at the same time, and that they end soon.
+fn soon<'a>(owner: &Owner, commands: &[&'a str]) -> Vec<(&'a str, bool, String)> {
+    let running: Vec<_> = commands
+        .iter()
+        .map(|command| {
+            let mut program = owner.command(command);
+            let program = program.stdout(Stdio::piped()).stderr(Stdio::piped());
+            (*command, program.spawn().unwrap())
+        })
+        .collect();
+    let until = Instant::now() + Duration::from_secs(20);
+    let ended = running.into_iter().map(|(command, mut running)| {
+        while running.try_wait().unwrap().is_none() {
+            if Instant::now() > until {
+                running.kill().unwrap();
+                panic!("{command} does not end");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let output = running.wait_with_output().unwrap();
+        let text = String::from_utf8([output.stdout, output.stderr].concat()).unwrap();
+        (command, output.status.success(), text)
+    });
+    ended.collect()
+}
+
+const COMMANDS: [&str; 4] = ["take", "give", "connections", "disconnect --all"];
+
+#[test]
+fn a_state_that_cannot_be_read_ends_every_command_and_says_what_to_do() {
+    type Damage = fn(&std::path::Path);
+    let breaks: [(&str, Damage); 3] = [
+        ("damaged", |file| std::fs::write(file, "{").unwrap()),
+        ("cannot read", |file| {
+            std::fs::remove_file(file).unwrap();
+            std::fs::create_dir(file).unwrap();
+        }),
+        #[cfg(unix)]
+        ("cannot read", |file| {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o0)).unwrap();
+        }),
+        #[cfg(not(unix))]
+        ("damaged", |file| std::fs::write(file, "").unwrap()),
+    ];
+    for (why, damage) in breaks {
+        let owner = Owner::new();
+        owner.ok("connections");
+        let file = owner.0.join("state.json");
+        damage(&file);
+        if std::fs::read(&file).is_ok_and(|data| data.len() > 5) {
+            continue; // root can read everything
+        }
+        for (command, ok, text) in soon(&owner, &COMMANDS) {
+            assert!(!ok && text.contains(why), "{command}: {text}");
+            assert!(text.contains("state.json") && text.contains("delete it"));
+            let is_told = text.contains("agents can send no input now");
+            assert_eq!(is_told, command == "take", "{command}: {text}");
+        }
+        if file.is_dir() {
+            std::fs::remove_dir(&file).unwrap();
+        } else {
+            std::fs::remove_file(&file).unwrap();
+        }
+        assert!(soon(&owner, &["take"])[0].1);
+    }
+}
+
+#[test]
+fn a_process_that_keeps_the_lock_holds_nobody_up_for_long() {
+    let owner = Owner::new();
+    let store = Store::open(&owner.0).unwrap();
+    for is_taken in [false, true] {
+        let lock = store.lock(true).unwrap();
+        for (command, ok, text) in soon(&owner, &COMMANDS) {
+            assert!(!ok && text.contains("suspended"), "{command}: {text}");
+            let words = match is_taken {
+                false => "you do NOT have control",
+                true => "you had control already",
+            };
+            assert_eq!(text.contains(words), command == "take", "{text}");
+        }
+        drop(lock);
+        assert!(soon(&owner, &["take"])[0].1);
+    }
+}
+
+#[test]
+fn an_invitation_needs_a_server_and_a_plain_name() {
+    let owner = Owner::new();
+    let (ok, text) = owner.run("invite");
+    assert!(
+        !ok && text.contains("`ohand serve` is not running"),
+        "{text}"
+    );
+    for name in ["", "two\nlines", &"x".repeat(61)] {
+        let output = owner.command("invite").args(["--name", name]).output();
+        let output = output.unwrap();
+        assert!(!output.status.success() && output.stdout.is_empty());
+        let why = String::from_utf8(output.stderr).unwrap();
+        assert!(why.contains("a name has"), "{why}");
+    }
+}
+
+#[test]
+fn the_certificate_is_shown_saved_and_replaced_without_its_key() {
+    let owner = Owner::new();
+    let (ok, text) = owner.run("certificate");
+    assert!(!ok && text.contains("ohand serve"), "{text}");
+    owner.ok("certificate replace");
+    let shown = owner.ok("certificate");
+    assert!(
+        shown.contains("SHA-256: ") && shown.contains("Valid until: "),
+        "{shown}"
+    );
+    assert_eq!(owner.ok("certificate"), shown);
+    let file = owner.0.join("ca.pem");
+    let save = || {
+        let mut command = owner.command("certificate save");
+        let output = command.arg(&file).output().unwrap();
+        (
+            output.status.success(),
+            [output.stdout, output.stderr].concat(),
+        )
+    };
+    assert!(save().0);
+    let saved = std::fs::read_to_string(&file).unwrap();
+    assert!(saved.starts_with("-----BEGIN CERTIFICATE") && !saved.contains("PRIVATE"));
+    assert!(!save().0, "it would replace a file");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), saved);
+
+    owner.connect("Agent");
+    let replaced = owner.ok("certificate replace");
+    assert!(replaced.contains("Disconnected: 1"), "{replaced}");
+    assert!(owner.ok("connections").contains("No agent"));
+    assert_ne!(owner.ok("certificate"), shown);
+    let log = owner.ok("activity");
+    assert!(log.contains("certificate  replaced"), "{log}");
+    for text in [shown, replaced, log] {
+        assert!(!text.contains("KEY"), "{text}");
+    }
 }

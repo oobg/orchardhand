@@ -15,7 +15,7 @@ use crate::{
 
 /// A server with the socket for commands.
 pub(super) struct Both {
-    server: Server,
+    pub(super) server: Server,
     desk: Desk,
     pub(super) address: Address,
     pub(super) dir: std::path::PathBuf,
@@ -54,9 +54,10 @@ async fn both_with(phone: Fake, before: impl FnOnce(&Store)) -> Both {
     let store = Store::open(&dir).unwrap();
     before(&store);
     let (used, access) = (phone.clone(), Arc::new(store.clone()));
-    let desk = Desk::open(move || used, access, quick(), Some(dir.clone())).unwrap();
-    let server = start_at(phone, tailnet::allow, store, desk.clone()).await;
     let address = address(&dir);
+    let home = Some((dir.clone(), address.clone()));
+    let desk = Desk::open(move || used, access, quick(), home).unwrap();
+    let server = start_at(phone, tailnet::allow, store, desk.clone()).await;
     let listener = Listener::open(&dir).unwrap();
     let answering = {
         let (desk, dir, address) = (desk.clone(), dir.clone(), address.clone());
@@ -73,7 +74,7 @@ async fn both_with(phone: Fake, before: impl FnOnce(&Store)) -> Both {
 }
 
 impl Both {
-    async fn ask(&self, request: Request) -> Told {
+    pub(super) async fn ask(&self, request: Request) -> Told {
         keeper::ask(&self.dir, &self.address, &request, &|_| {}, &|| {})
             .await
             .unwrap()
@@ -319,6 +320,9 @@ async fn a_command_gets_the_same_answer_through_the_server() {
             let without = named("Secret plan", Some(&from[1]));
             let without = session.handle(&without, &|_| {}).await;
             assert_eq!(code(&with), "screen_changed");
+            let said = crate::cli::describe(&with);
+            let next = "from the screen below, with its number in --screen.\nThe screen now: ";
+            assert!(said.contains(next), "{said}");
             assert_eq!(told(with), told(without));
         }
         for phone in [&both.server.phone, &alone] {
@@ -876,4 +880,37 @@ async fn a_command_does_not_begin_once_the_owner_took_control() {
     keeper::stop(&dir).await.unwrap();
     keeping.await.unwrap().unwrap();
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Also while another process keeps the lock.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unreadable_state_stops_agents_and_not_the_owner() {
+    for (is_unreadable, is_locked) in [(true, false), (false, true), (true, true)] {
+        let both = both(Fake::default()).await;
+        let steps = json!([
+            { "action": "pause", "seconds": 10 },
+            { "action": "tap", "x": 0.5, "y": 0.5 },
+        ]);
+        let capture = both.server.look().await;
+        let batch = json!({ "steps": steps, "capture": capture, "show": false });
+        let batch =
+            is_unreadable.then(|| tokio::spawn(result(both.server.call("iphone_batch", batch))));
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let _held = is_locked.then(|| both.server.store.lock(true).unwrap());
+        let begin = std::time::Instant::now();
+        if is_unreadable {
+            let file = both.dir.join("state.json");
+            std::fs::remove_file(&file).unwrap();
+            std::fs::create_dir(&file).unwrap();
+            assert_eq!(code(&both.ask(home()).await), "rules_unreadable");
+        }
+        let locked = both.ask(lock()).await;
+        assert_eq!(locked.outcome, Ending::Sent, "{:?}", locked.reason);
+        if let Some(batch) = batch {
+            let batch = batch.await.unwrap();
+            assert_ne!(batch["structuredContent"]["outcome"], "sent", "{batch}");
+        }
+        assert!(begin.elapsed() < Duration::from_secs(9));
+        assert_eq!(both.server.phone.actions(), ["lock"]);
+    }
 }
