@@ -2,13 +2,13 @@
 
 ## The state now
 
-`ohand serve` only accepts agents that you approved. A runner has no authentication.
+`ohand serve` only accepts agents that you invited or approved. A runner has no authentication.
 
 | Way | Who can control the iPhone |
 | --- | --- |
 | A. Native | Computers paired with the iPhone, or anyone with a file made by `ohand pair` |
 | B. Runner | **Everyone** who can reach the address that the runner listens on |
-| `ohand serve` | [Agents that the user of this computer approved](access.md) |
+| `ohand serve` | [Agents that the user of this computer invited or approved](access.md) |
 
 What `ohand serve` stops and what it does not stop is in the [server page](serve.md).
 

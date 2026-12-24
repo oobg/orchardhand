@@ -10,11 +10,13 @@
 //!    These are checked again while the request runs.
 
 pub mod access;
+pub mod certificate;
 mod clients;
 mod commands;
 mod connections;
 pub mod desk;
 pub mod handover;
+pub mod invite;
 pub mod journal;
 pub mod live;
 mod login;
@@ -55,6 +57,7 @@ use self::{
     access::Caller,
     connections::{Claim, read_body},
     desk::Desk,
+    invite::Trust,
     journal::Kind,
     login::Site,
     state::{Rights, Store},
@@ -86,14 +89,33 @@ pub struct Options {
     pub address: Option<IpAddr>,
     /// Names besides the address that agents use for this computer.
     pub names: Vec<String>,
-    /// A certificate and its key, for HTTPS.
-    pub tls: Option<(PathBuf, PathBuf)>,
+    pub security: Security,
     pub store: Store,
     /// Where the owner's page gets its picture from.
     pub screen: Option<Arc<dyn view::Screen>>,
     /// The iPhone, for commands that ask for the same one. `None` for a pretend one,
     /// which they do not use. Otherwise the caller holds the claim to the iPhone.
     pub commands: Option<Address>,
+}
+
+/// How agents reach the server.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Security {
+    /// HTTPS with the certificate that ohand makes.
+    Own,
+    /// HTTPS with a certificate and its key from the owner.
+    Files(PathBuf, PathBuf),
+    PlainHttp,
+}
+
+impl Security {
+    fn trust(&self) -> Trust {
+        match self {
+            Self::Own => Trust::Own,
+            Self::Files(..) => Trust::Public,
+            Self::PlainHttp => Trust::Nothing,
+        }
+    }
 }
 
 /// Serve until Ctrl-C or a stop signal. The connection that `phone` makes is
@@ -107,11 +129,16 @@ pub async fn run<C: Connect>(
     let look = || tailnet::local_addresses().map_err(|e| failed("cannot list networks", e));
     let ip = tailnet::choose(&look()?, options.address)?;
     let address = SocketAddr::new(ip, options.port);
-    let tls = match &options.tls {
-        Some((cert, key)) => Some(tls::load(cert, key)?),
-        None => None,
+    let trust = options.security.trust();
+    let sites = sites(address, &options.names, trust)?;
+    let tls = match &options.security {
+        Security::Own => {
+            let names = options.names.iter().map(|name| name.to_ascii_lowercase());
+            Some(certificate::config(&options.store, ip, names.collect())?)
+        }
+        Security::Files(cert, key) => Some(tls::load(cert, key)?),
+        Security::PlainHttp => None,
     };
-    let sites = sites(address, &options.names, tls.is_some())?;
     let listener = TcpListener::bind(address)
         .await
         .map_err(|e| failed(&format!("cannot listen on port {}", options.port), e))?;
@@ -121,6 +148,8 @@ pub async fn run<C: Connect>(
     };
     let store = options.store;
     let _serving = handover::serve(&store)?;
+    // At once, so that nobody is invited to the address of the last server.
+    invite::note(&store, &sites, trust)?;
     let limits = Limits {
         batch: LONGEST_BATCH,
         ..Limits::default()
@@ -137,8 +166,13 @@ pub async fn run<C: Connect>(
     // Their pages ended with the last server.
     store.update(state::State::forget_asking)?;
     println!("Serving MCP on Tailscale only: {}", sites[0].resource());
+    if trust == Trust::Own {
+        let public = certificate::public(&store)?;
+        println!("Certificate (SHA-256): {}", public.fingerprint);
+    }
     println!(
-        "Add this address to an agent. Its page shows a number: run `ohand approve <number>`."
+        "To let an agent in, run `ohand invite` and give it the text. An agent that has the \
+         address and shows a number instead: run `ohand approve <number>`."
     );
     // Agents do not need it, so they do not have to wait for it.
     let _view = match view::open(store.clone(), desk.clone(), options.screen).await {
@@ -229,10 +263,10 @@ pub fn approval_warnings(asking: &state::Asking) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Every address and name of this server. A certificate is for names only.
-fn sites(address: SocketAddr, names: &[String], tls: bool) -> Result<Vec<Site>> {
+/// Every address and name of this server. A public certificate is for names only.
+fn sites(address: SocketAddr, names: &[String], trust: Trust) -> Result<Vec<Site>> {
     let mut hosts = Vec::new();
-    if !tls {
+    if trust != Trust::Public {
         hosts.push(address.to_string());
     }
     for name in names {
@@ -246,9 +280,13 @@ fn sites(address: SocketAddr, names: &[String], tls: bool) -> Result<Vec<Site>> 
         hosts.push(format!("{name}:{}", address.port()));
     }
     if hosts.is_empty() {
-        return Err(Error::Invalid("HTTPS needs --allow-host".into()));
+        return Err(Error::Invalid("--tls-cert needs --allow-host".into()));
     }
-    let scheme = if tls { "https" } else { "http" };
+    let scheme = if trust == Trust::Nothing {
+        "http"
+    } else {
+        "https"
+    };
     Ok(hosts
         .into_iter()
         .map(|host| Site(format!("{scheme}://{host}")))
@@ -268,7 +306,7 @@ fn app(sites: Vec<Site>, desk: Desk, store: Store, feed: Feed, runs: PathBuf) ->
         .with_allowed_hosts(hosts)
         .with_allowed_origins(origins.clone())
         .enforce_origin_validation();
-    let tools = Tools::new(desk, store.clone(), feed, runs);
+    let tools = Tools::new(desk, store.clone(), feed.clone(), runs);
     let mcp = StreamableHttpService::new(
         move || Ok(tools.clone()),
         Arc::new(NeverSessionManager::default()),
@@ -277,7 +315,7 @@ fn app(sites: Vec<Site>, desk: Desk, store: Store, feed: Feed, runs: PathBuf) ->
     Router::new()
         .route_service(PATH, mcp)
         .route_layer(from_fn_with_state(store.clone(), check_token))
-        .merge(login::routes(store.clone()))
+        .merge(login::routes(store.clone(), feed))
         .merge(shortcut::routes(store))
         .layer(axum::extract::DefaultBodyLimit::max(MAX_LOGIN_BODY))
         .layer(from_fn_with_state(Arc::<[Site]>::from(sites), check_site))

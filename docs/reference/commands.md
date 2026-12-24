@@ -34,14 +34,14 @@ They work before or after the command. Without any, `ohand` uses the iPhone save
 | `pair <FILE> [--cable]` | Makes a pairing file over Wi-Fi with a 6-digit code, or over the cable. Refuses an existing file | Real iPhone | |
 | `start <BUNDLE_ID>` | Starts an installed runner and stays connected until Ctrl-C | | Not tried |
 | `serve` | Runs the [MCP server](../access.md) for agents until Ctrl-C. A real iPhone needs `--host` and `--pairing-file` | Pretend iPhone, and a real one once | Not supported |
-| `approve`, `connections`, `disconnect`, `take`, `give`, `shortcut`, `view`, `protected`, [`hook`](events.md#wait-and-hooks), `activity` | [Manage the agents](../access.md#commands) of the server on this computer | No iPhone needed | |
+| `invite`, `certificate`, `approve`, `connections`, `disconnect`, `take`, `give`, `shortcut`, `view`, `protected`, [`hook`](events.md#wait-and-hooks), `activity` | [Manage the agents](../access.md#commands) of the server on this computer | No iPhone needed | |
 | `help [COMMAND]`, `help agent`, `help results` | Shows examples, everything on one page, or all results and reasons. `--json` for programs | No iPhone needed | |
 
 `start` has two more options: `--bind <IP>`, the iPhone address on which the runner listens (default `127.0.0.1`), and
 `--port <PORT>` (default `8100`).
 
-`serve` listens only on this computer's Tailscale address. A real iPhone needs [HTTPS](../access.md#https) or
-`--insecure-http`. The options:
+`serve` listens only on this computer's Tailscale address, and makes its own certificate for
+[HTTPS](../access.md#https). The options:
 
 | Option | Meaning |
 | --- | --- |
@@ -49,8 +49,8 @@ They work before or after the command. Without any, `ohand` uses the iPhone save
 | `--address <IP>` | Which of this computer's Tailscale addresses to use, if not the first |
 | `--allow-host <NAME>` | Another name that agents use for this computer, like its MagicDNS name. Can be repeated |
 | `--fake` | Uses a pretend iPhone. Not together with `--runner` or `--host` |
-| `--tls-cert <FILE>`, `--tls-key <FILE>` | Certificate and key for HTTPS. Both need `--allow-host` with the name in the certificate |
-| `--insecure-http` | Serves a real iPhone without a certificate. An agent cannot tell then whether it talks to `ohand` or to another program on that address |
+| `--tls-cert <FILE>`, `--tls-key <FILE>` | Another certificate and its key, for apps that cannot be given one. Both need `--allow-host` with the name in the certificate |
+| `--insecure-http` | Serves without a certificate. An agent cannot tell then whether it talks to `ohand` or to another program on that address |
 
 Without a runner, every command that connects to the iPhone, even `status`, mounts the developer disk image when it is missing.
 `pair` does not.
