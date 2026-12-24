@@ -54,6 +54,9 @@ use crate::phone::{Error, Result};
 const FILE: &str = "view.json";
 /// Seconds that a new address waits to be opened.
 const CODE_LIFE: u64 = 120;
+/// A browser without video asks for a picture every 3 seconds. Without this, the
+/// reason why there is none would come and go.
+const LINGER: Duration = Duration::from_secs(5);
 /// Seconds that a page works.
 const PAGE_LIFE: u64 = 12 * 60 * 60;
 /// How often an open page is checked again.
@@ -196,13 +199,17 @@ impl Curtain {
         Watching(self.watching.clone())
     }
 
-    /// Looks at the app in front for as long as somebody watches. Never ends.
+    /// Looks at the app in front for as long as somebody watches, and a little
+    /// longer. Never ends.
     async fn follow(&self, desk: &Desk) {
         // Until when pictures were fine, and when that was last known.
         let mut last: Option<(Instant, Instant)> = None;
         let mut was_hidden = false;
+        let mut watched = Instant::now();
         loop {
-            if self.watching.load(Ordering::SeqCst) == 0 {
+            if self.watching.load(Ordering::SeqCst) > 0 {
+                watched = Instant::now();
+            } else if watched.elapsed() > LINGER {
                 (last, was_hidden) = (None, false);
                 self.seen.send_replace(Seen {
                     fine: None,
@@ -466,6 +473,8 @@ struct Now {
     /// After taking control: whether the iPhone confirmed that nothing is held
     /// down. `None` while things are still stopping.
     released: Option<bool>,
+    /// Something may still be held down, whoever has control.
+    held: bool,
     working: Option<Working>,
     waiting: usize,
     connected: Option<bool>,
@@ -523,6 +532,9 @@ impl Page {
             control: state
                 .as_ref()
                 .map(|s| if s.is_taken() { "owner" } else { "agent" }),
+            held: state
+                .as_ref()
+                .is_some_and(|s| handover::is_in_doubt(&self.store, s.takes())),
             released: state
                 .filter(|s| s.is_taken())
                 .and_then(|s| handover::released(&self.store, s.takes())),

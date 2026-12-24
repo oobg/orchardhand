@@ -11,10 +11,12 @@ use orchardhand::{
         App, Asking, Basis, Batch, BatchReport, Button, Change, Changes, Condition, Connect,
         Control, Device, Direction, Expect, Fault, Field, Front, Gate, Go, Halt, HandOver, Input,
         Key, KeyPress, Launch, Limits, Link, Look, Method, Next, Outcome, Press, Reading, Reason,
-        Report, Say, Scene, Scroll, ShotId, Step, Swipe, Tap, Target, Touch, Type, Wait,
+        Report, Say, Scene, Scroll, ShotId, Step, Swipe, Tap, Target, Touch, TreeReading, Type,
+        Wait,
         event::{Event as Told, Events, Evidence, Kind as EventKind, State},
         keys::{Layout, Verdict},
         screen::{Element, Frame, Kind, RawScreen, Selector},
+        tree::{RawElement, RawTree, Read, Unread},
     },
     phone::Point,
 };
@@ -59,6 +61,8 @@ struct Phone {
 
     front: Front,
     front_delay: Duration,
+    /// How often it was asked what is in front.
+    questions: usize,
     /// Front becomes this once a finger lifts.
     front_after_touch: Option<Front>,
     /// What happens once this many fingers have lifted.
@@ -71,6 +75,11 @@ struct Phone {
     reads: usize,
     /// Rows move up by this much with each swipe.
     swipe_moves: f64,
+    /// What reading the screen as text gives, and what happens meanwhile.
+    tree: Result<RawTree, Unread>,
+    trees_read: usize,
+    during_tree: Option<Then>,
+    finished: bool,
     restless: bool,
     /// This comes to the front with the first key.
     front_after_keys: Option<Front>,
@@ -91,6 +100,11 @@ struct Phone {
     /// Tells when the screen changes, this long after a finger lifts.
     stream: Option<Arc<watch::Sender<Scene>>>,
     change_delay: Option<Duration>,
+    /// More changes of the screen: from when to when, in milliseconds after an event.
+    moves: Vec<(Event, u64, u64)>,
+    /// Taking a picture takes this long. It shows the screen as it was at the end.
+    picture_delay: Duration,
+    pictured: Vec<Instant>,
     /// What to do instead of taking the event with this number.
     broken: Option<(usize, Break)>,
     /// Touches and keys get no answer at all.
@@ -159,6 +173,18 @@ impl Phone {
     fn apply(&mut self, event: Event) {
         self.events.push(event);
         self.times.push(Instant::now());
+        for &(_, from, to) in self.moves.iter().filter(|(on, ..)| *on == event) {
+            let stream = self.stream.clone().unwrap();
+            tokio::spawn(async move {
+                sleep(Duration::from_millis(from)).await;
+                stream.send_replace(Scene {
+                    is_still: false,
+                    changed: Some(Instant::now()),
+                });
+                sleep(Duration::from_millis(to - from)).await;
+                stream.send_modify(|scene| scene.is_still = true);
+            });
+        }
         match event {
             Event::Up => {
                 if let (Some(stream), Some(delay)) = (self.stream.clone(), self.change_delay) {
@@ -228,6 +254,7 @@ impl Device for Line {
     fn ask_front(&mut self) -> Asking {
         let (front, delay) = {
             let mut p = self.0.lock().unwrap();
+            p.questions += 1;
             if std::mem::take(&mut p.front_lost) {
                 return Box::pin(async { Err(Fault::Lost("cut".into())) });
             }
@@ -269,9 +296,34 @@ impl Device for Line {
         })
     }
 
+    fn read_tree(&mut self, quick: bool) -> TreeReading {
+        let phone = self.0.clone();
+        Box::pin(async move {
+            let delay = phone.lock().unwrap().read_delay;
+            sleep(delay).await;
+            let mut p = phone.lock().unwrap();
+            p.trees_read += 1;
+            if let Some(change) = p.during_tree.take() {
+                change(&mut p);
+            }
+            let mut tree = p.tree.clone();
+            if let Ok(tree) = &mut tree {
+                tree.has_ids &= !quick;
+            }
+            tree
+        })
+    }
+
+    async fn finish(&mut self) {
+        self.0.lock().unwrap().finished = true;
+    }
+
     async fn capture(&mut self) -> Result<Vec<u8>, Fault> {
+        let delay = self.0.lock().unwrap().picture_delay;
+        sleep(delay).await;
         let mut p = self.0.lock().unwrap();
         p.captures += 1;
+        p.pictured.push(Instant::now());
         if let Some(change) = p.before_picture.take() {
             change(&mut p);
         }
@@ -387,6 +439,7 @@ fn phone() -> Shared {
         unlock_wait: None,
         front: Front::App(APP.into()),
         front_delay: Duration::from_millis(50),
+        questions: 0,
         front_after_touch: None,
         after_touches: None,
         elements: vec![
@@ -399,6 +452,23 @@ fn phone() -> Shared {
         read_delay: Duration::from_millis(100),
         reads: 0,
         swipe_moves: 0.0,
+        tree: Ok(RawTree {
+            size: Some((400.0, 800.0)),
+            app_name: Some("메모".into()),
+            elements: vec![RawElement {
+                name: Some("확인".into()),
+                identifier: Some("ok".into()),
+                frame: Some([40.0, 160.0, 320.0, 44.0]),
+                traits: Some(1),
+                ..RawElement::default()
+            }],
+            has_ids: true,
+            has_ended: true,
+            ..RawTree::default()
+        }),
+        trees_read: 0,
+        during_tree: None,
+        finished: false,
         restless: false,
         field_after_keys: None,
         front_after_keys: None,
@@ -412,6 +482,9 @@ fn phone() -> Shared {
         emoji_keyboard: false,
         stream: Some(Arc::new(watch::Sender::new(STILL))),
         change_delay: None,
+        moves: Vec::new(),
+        picture_delay: Duration::ZERO,
+        pictured: Vec::new(),
         broken: None,
         deaf: false,
         front_lost: false,
@@ -4289,4 +4362,318 @@ async fn letters_do_not_go_to_the_emoji_keyboard() {
     assert_eq!(report.reason, Some(Reason::KeyboardUnknown));
     assert!(key_downs(&phone).is_empty());
     assert!(!at(&phone).armed);
+}
+
+// --- Fewer questions and shorter waits --------------------------------------
+
+/// A phone that does not let anyone read its screen, like a real one.
+fn unreadable() -> Shared {
+    let phone = phone();
+    at(&phone).readable = false;
+    phone
+}
+
+async fn two_taps(control: &Control) -> BatchReport {
+    let batch = Batch {
+        seen: Some(control.capture().await.unwrap().id),
+        keep_out: vec!["com.example.bank".into()],
+        ..steps([point(), point()])
+    };
+    control.batch(batch).await
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_end_of_a_batch_is_checked_once_before_its_picture_and_once_after() {
+    let phone = unreadable();
+    at(&phone).change_delay = Some(Duration::from_millis(150));
+    // Too slow to ask between the taps.
+    at(&phone).front_delay = Duration::from_millis(900);
+    let control = start(&phone);
+    // Now the app was in front a moment ago.
+    two_taps(&control).await;
+    let questions = at(&phone).questions;
+    let captures = at(&phone).captures;
+    let report = two_taps(&control).await;
+    assert!(
+        report.stopped.is_none() && report.capture.is_some(),
+        "{report:?}"
+    );
+    assert_eq!(
+        at(&phone).captures - captures,
+        2,
+        "one of them to look at first"
+    );
+    // Before the taps, after them, and after the picture.
+    assert_eq!(at(&phone).questions - questions, 3);
+}
+
+#[tokio::test(start_paused = true)]
+async fn what_was_in_front_before_a_picture_does_not_allow_it() {
+    let bank = || Front::App("com.example.bank".into());
+    let phone = unreadable();
+    let control = start(&phone);
+    let batch = Batch {
+        seen: Some(control.capture().await.unwrap().id),
+        keep_out: vec!["com.example.bank".into()],
+        ..steps([point(), point()])
+    };
+    // It comes while the picture is taken, and the stream misses that.
+    at(&phone).before_picture = Some(|p| p.front = Front::App("com.example.bank".into()));
+    let report = control.batch(batch).await;
+    assert!(report.capture.is_none() && report.done.iter().all(|r| r.capture.is_none()));
+    assert_eq!(at(&phone).captures, 2, "it was taken, but not given out");
+    assert_eq!(at(&phone).front, bank());
+}
+
+/// Taps or holds, and gives how many pictures that took, when the last one was
+/// asked for and when the answer came, in milliseconds after the finger lifted.
+async fn result_of(press: Press, moves: &[(Event, u64, u64)], picture: u64) -> [u64; 3] {
+    let phone = unreadable();
+    at(&phone).front_delay = Duration::from_millis(5);
+    at(&phone).picture_delay = Duration::from_millis(picture);
+    at(&phone).moves = moves.to_vec();
+    let control = start(&phone);
+    let seen = Some(control.capture().await.unwrap().id);
+    let tap = Tap {
+        seen,
+        press,
+        ..middle()
+    };
+    let report = control.tap(tap).await;
+    assert!(report.capture.is_some(), "{report:?}");
+    let answered = Instant::now();
+    let p = at(&phone);
+    let lifted = p.events.iter().rposition(|e| *e == Event::Up).unwrap();
+    let after = |at: Instant| (at - p.times[lifted]).as_millis() as u64;
+    let last = after(*p.pictured.last().unwrap()) - picture;
+    [p.captures as u64 - 1, last, after(answered)]
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_picture_is_asked_for_once_the_screen_changed_and_stays_still() {
+    let [pictures, asked, answered] = result_of(Press::Once, &[(Event::Up, 150, 300)], 1600).await;
+    assert!(
+        pictures == 1 && (600..700).contains(&asked) && answered < 2400,
+        "{asked} {answered}"
+    );
+    // A button that changes nothing.
+    let [pictures, asked, _] = result_of(Press::Once, &[], 1600).await;
+    assert!(pictures == 1 && (1000..1100).contains(&asked), "{asked}");
+    // What lit up under the finger is not the result.
+    let hold = Press::Long(Duration::from_secs(1));
+    let [pictures, asked, _] = result_of(hold, &[(Event::Down, 120, 220)], 1600).await;
+    assert!(pictures == 1 && (1000..1100).contains(&asked), "{asked}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_result_that_comes_after_another_change_is_in_the_picture() {
+    let hold = Press::Long(Duration::from_secs(1));
+    let mut again = 0;
+    for picture in [0, 50, 400, 1600] {
+        for from in (300..=950).step_by(50) {
+            for (press, on, first) in [
+                // The button lights up, or something else moves, before the result.
+                (Press::Once, Event::Up, 120),
+                // It lights up while the finger is on it.
+                (hold, Event::Down, 120),
+                (hold, Event::Down, 900),
+            ] {
+                let moves = [(on, first, first + 100), (Event::Up, from, from + 200)];
+                let [pictures, asked, _] = result_of(press, &moves, picture).await;
+                let case = format!("{press:?} {first} {from} {picture}: {pictures} at {asked}");
+                assert!(pictures <= 2, "{case}");
+                // At the longest wait, it is asked for whatever the screen does.
+                assert!(asked >= from + 200 || asked >= 1000, "{case}");
+                again += usize::from(pictures == 2);
+            }
+        }
+    }
+    assert!(again > 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_late_change_does_not_hide_that_the_result_came_before_it() {
+    for late in [1100, 1300, 1500, 1900] {
+        let moves = [
+            (Event::Up, 120, 220),
+            (Event::Up, 700, 800),
+            (Event::Up, late, late + 100),
+        ];
+        let [pictures, asked, _] = result_of(Press::Once, &moves, 1600).await;
+        assert!(
+            pictures == 2 && asked > 800,
+            "{late}: {pictures} at {asked}"
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_old_picture_is_not_given_out_when_the_new_one_fails() {
+    let phone = unreadable();
+    at(&phone).front_delay = Duration::from_millis(5);
+    at(&phone).moves = vec![(Event::Up, 120, 220), (Event::Up, 700, 900)];
+    let control = start(&phone);
+    let seen = Some(control.capture().await.unwrap().id);
+    let later = phone.clone();
+    tokio::spawn(async move {
+        sleep(Duration::from_millis(750)).await;
+        at(&later).image = b"broken".to_vec();
+    });
+    let report = control.tap(Tap { seen, ..middle() }).await;
+    assert_eq!(report.outcome, Outcome::Sent);
+    assert_eq!((at(&phone).captures, report.capture.is_none()), (3, true));
+}
+
+#[tokio::test(start_paused = true)]
+async fn opening_an_app_uses_an_answer_from_right_before() {
+    let ask = async |control: &Control| control.front().await.unwrap();
+    // What happens between the question and the request, and how often opening asks.
+    let count = async |between: &str| {
+        let phone = unreadable();
+        let control = start(&phone);
+        let seen = Some(control.capture().await.unwrap().id);
+        ask(&control).await;
+        match between {
+            "nothing" => {}
+            "a while" => sleep(Duration::from_millis(1600)).await,
+            "an input" => {
+                control.tap(Tap { seen, ..middle() }).await;
+            }
+            "home" => {
+                control.go(Go::Home, Vec::new()).await;
+            }
+            "another app" => {
+                control.open(launch("com.example.other")).await;
+            }
+            "the owner" => {
+                control.hand_over("test").await;
+                control.hand_back();
+            }
+            other => panic!("{other}"),
+        }
+        let before = at(&phone).questions;
+        let report = control.open(launch(APP)).await;
+        assert_eq!(report.outcome, Outcome::Sent);
+        at(&phone).questions - before
+    };
+    assert_eq!(count("nothing").await, 1, "only whether it opened");
+    for between in ["a while", "an input", "home", "another app", "the owner"] {
+        assert_eq!(count(between).await, 2, "{between}");
+    }
+    // A phone that locks changes its screen.
+    let phone = unreadable();
+    let control = start(&phone);
+    control.capture().await.unwrap();
+    ask(&control).await;
+    at(&phone).front = Front::Locked;
+    at(&phone).stream.as_ref().unwrap().send_replace(Scene {
+        is_still: true,
+        changed: Some(Instant::now()),
+    });
+    let report = control.open(launch(APP)).await;
+    assert_eq!(report.outcome, Outcome::NotSent);
+    assert!(at(&phone).launched.is_empty());
+    // The lock screen is no answer to use again.
+    let phone = unreadable();
+    let control = start(&phone);
+    at(&phone).front = Front::Locked;
+    ask(&control).await;
+    let report = control.open(launch(APP)).await;
+    assert_eq!(report.outcome, Outcome::NotSent);
+    assert!(at(&phone).launched.is_empty());
+}
+
+fn keep_out(app: &str) -> Read {
+    Read {
+        keep_out: vec![app.into()],
+        ..Read::default()
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_screen_is_read_as_text_without_any_input() {
+    let phone = phone();
+    let control = start(&phone);
+    let tree = control.read_tree(Read::default()).await.unwrap();
+    assert!(tree.complete);
+    assert_eq!(tree.app.bundle_id.as_deref(), Some(APP));
+    assert_eq!(tree.elements[0].name.as_deref(), Some("확인"));
+    let quick = Read {
+        quick: true,
+        ..Read::default()
+    };
+    let quick = control.read_tree(quick).await.unwrap();
+    assert!(quick.complete);
+    assert_eq!(quick.not_requested, ["identifier"]);
+    assert_ne!(quick.screen_id, tree.screen_id);
+    assert_eq!(at(&phone).events, []);
+    assert_eq!(at(&phone).times_armed, 0);
+    // What it gives is what the accessibility check takes.
+    let report = orchardhand::check::check(&tree.json(), [WEB]).unwrap();
+    assert!(
+        !report
+            .plain(orchardhand::check::Language::English)
+            .is_empty()
+    );
+    control.close().await;
+    assert!(at(&phone).finished);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_locked_phone_is_not_read() {
+    let phone = phone();
+    at(&phone).front = Front::Locked;
+    let control = start(&phone);
+    let locked = control.read_tree(Read::default()).await;
+    assert_eq!(locked.unwrap_err(), Unread::Locked);
+    assert_eq!(at(&phone).trees_read, 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_app_to_keep_out_of_is_not_read() {
+    // It is in front already, or nobody can say.
+    for front in [Front::App(APP.into()), Front::Hidden] {
+        let phone = phone();
+        at(&phone).front = front;
+        let control = start(&phone);
+        let refused = control.read_tree(keep_out(&APP.to_uppercase())).await;
+        assert!(matches!(refused.unwrap_err(), Unread::Refused(_)));
+        assert_eq!(at(&phone).trees_read, 0);
+    }
+    // Any change of app during the reading, because either may have been read.
+    let enters: Then = |p| p.front = Front::App(WEB.into());
+    let leaves: Then = |p| p.front = Front::Home;
+    for (change, app) in [(enters, WEB), (leaves, WEB)] {
+        let phone = phone();
+        at(&phone).during_tree = Some(change);
+        let control = start(&phone);
+        let refused = control.read_tree(keep_out(app)).await;
+        assert!(matches!(refused.unwrap_err(), Unread::Refused(_)));
+        assert_eq!(at(&phone).trees_read, 1);
+        // Nobody to keep out of: the screen comes, but not the name of its app.
+        at(&phone).during_tree = Some(|p| p.front = Front::App(APP.into()));
+        let tree = control.read_tree(Read::default()).await.unwrap();
+        assert_eq!(tree.app.bundle_id, None);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_app_switcher_is_not_read_when_there_are_apps_to_keep_out_of() {
+    let phone = phone();
+    let control = start(&phone);
+    control.go(Go::Recents, vec![]).await;
+    let refused = control.read_tree(keep_out(WEB)).await;
+    assert!(matches!(refused.unwrap_err(), Unread::Refused(_)));
+    assert_eq!(at(&phone).trees_read, 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn why_there_is_no_screen_is_passed_on() {
+    let phone = phone();
+    at(&phone).tree = Err(Unread::CleanupUnconfirmed);
+    let control = start(&phone);
+    let unread = control.read_tree(Read::default()).await.unwrap_err();
+    assert_eq!(unread, Unread::CleanupUnconfirmed);
+    // The rest goes on.
+    assert_eq!(control.tap(middle()).await.outcome, Outcome::Sent);
 }

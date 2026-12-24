@@ -499,7 +499,7 @@ async fn status_of(address: Address, verbose: bool) -> Result<()> {
         }
         return Ok(());
     }
-    let _claim = keeper::claim(&dir)
+    let _claim = keeper::claim_to_look(&dir)
         .map_err(|e| Error::Invalid(format!("cannot claim the iPhone: {e}")))?
         .ok_or_else(|| {
             Error::Invalid("another ohand uses the iPhone, for example `ohand serve`".into())
@@ -605,11 +605,10 @@ mod tests {
                 "{} is gone",
                 more.command
             );
-            for field in more
-                .fields
-                .iter()
-                .filter(|_| !["devices", "events", "runs"].contains(&more.command))
-            {
+            for field in more.fields.iter().filter(|_| {
+                !["devices", "events", "runs"].contains(&more.command)
+                    && !more.command.starts_with("net")
+            }) {
                 assert!(
                     help::FIELDS.iter().any(|(name, ..)| name == field),
                     "{field}"

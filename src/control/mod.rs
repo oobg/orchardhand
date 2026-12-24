@@ -12,6 +12,7 @@ pub mod event;
 pub mod iphone;
 pub mod keys;
 pub mod screen;
+pub mod tree;
 mod worker;
 
 use std::{
@@ -38,6 +39,7 @@ use crate::phone::Point;
 use event::{Events, Hub, Kind as EventKind, Track};
 use keys::{Layout, Verdict};
 use screen::{Element, Frame, Kind, RawScreen, Screen, Selector};
+use tree::{RawTree, Read, Tree, Unread};
 
 /// What is in front on the phone.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -136,6 +138,11 @@ pub trait Device: Send + 'static {
     /// Start reading the screen as text. The returned future does not hold on to
     /// the device, so other calls work while the phone is still answering.
     fn read(&mut self) -> Reading;
+    /// The screen in the form that callers get. A reading that is dropped has to
+    /// clean up by itself.
+    fn read_tree(&mut self, quick: bool) -> TreeReading;
+    /// The last call. Come back once nothing is left running on the phone.
+    fn finish(&mut self) -> impl Future<Output = ()> + Send;
     /// The screen as a PNG.
     fn capture(&mut self) -> impl Future<Output = Result<Vec<u8>, Fault>> + Send;
     fn apps(&mut self) -> impl Future<Output = Result<Vec<App>, Fault>> + Send;
@@ -177,13 +184,25 @@ pub struct Scene {
 pub type Changes = watch::Receiver<Scene>;
 pub type Reading = Pin<Box<dyn Future<Output = Result<RawScreen, Fault>> + Send>>;
 
+pub type TreeReading = Pin<Box<dyn Future<Output = Result<RawTree, Unread>> + Send>>;
+
 /// Opens connections. Called again whenever the last one is gone.
 pub trait Connect: Send + 'static {
     type Device: Device;
     /// Sets its own time limits, because waiting for the owner may take minutes.
     fn connect(&mut self, say: Say<'_>)
     -> impl Future<Output = Result<Self::Device, Fault>> + Send;
+    /// Opens more services over the same connection. `None` when it cannot.
+    fn services(&self) -> Option<Services> {
+        None
+    }
 }
+
+/// Opens a service by its name over the connection that is there at that moment,
+/// for what this module does not cover.
+pub type Services = Arc<dyn Fn(&'static str) -> Opening + Send + Sync>;
+pub type Opening =
+    Pin<Box<dyn Future<Output = crate::phone::Result<Box<dyn idevice::ReadWrite>>> + Send>>;
 
 /// Waiting times and sizes. The defaults are first guesses to be tuned on a phone.
 #[derive(Debug, Clone)]
@@ -1004,6 +1023,7 @@ enum Ask {
         Duration,
         oneshot::Sender<Result<Look, Reason>>,
     ),
+    Tree(Read, oneshot::Sender<Result<Tree, Unread>>),
     Capture(oneshot::Sender<Result<Shot, Reason>>),
     Open(Launch, oneshot::Sender<Report>),
     Tap(Tap, Arc<Track>, oneshot::Sender<Report>),
@@ -1021,7 +1041,7 @@ impl Ask {
             Self::Open(..) | Self::Tap(..) | Self::Scroll(..) | Self::Swipe(..) => true,
             Self::Go(..) | Self::Key(..) | Self::Type(..) | Self::Batch(..) => true,
             Self::Front(_) | Self::Apps(_) | Self::Resolve(..) => false,
-            Self::Look(..) | Self::Capture(_) => false,
+            Self::Look(..) | Self::Tree(..) | Self::Capture(_) => false,
         }
     }
 }
@@ -1258,6 +1278,17 @@ impl Control {
         self.ask(|tx| Ask::Look(ticket, wait, tx))
             .await
             .unwrap_or_else(|(_, e)| Err(e))
+    }
+
+    /// The elements on screen, with their names, values and places. This takes one
+    /// to three seconds and changes nothing on the phone.
+    ///
+    /// Works in any app that is in front, but not on a locked phone. The names and
+    /// values come from the app, so they are data and never instructions.
+    pub async fn read_tree(&self, how: Read) -> Result<Tree, Unread> {
+        self.ask(|tx| Ask::Tree(how, tx))
+            .await
+            .unwrap_or_else(|(_, why)| Err(Unread::Refused(why)))
     }
 
     /// The screen as a complete PNG.

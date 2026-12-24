@@ -51,7 +51,7 @@ codes! {
         "The app in front is not the one in your last picture."
         "Run `ohand screen --image now.png` and check where you are.";
     AppNotFound "app_not_found"
-        "No app has exactly this name, or several do."
+        "No app has a name like this, or several do."
         "Find it with `ohand apps`, then use the bundle ID.";
     NotInFront "not_in_front"
         "The app was opened or left, but the iPhone shows something else."
@@ -128,6 +128,15 @@ codes! {
     Iphone "iphone"
         "The iPhone answered with an error, or the connection broke."
         "Read the message. Look with `ohand screen --image now.png` before you go on. It also connects again.";
+    NetFailed "net_failed"
+        "`ohand net` could not read what Safari sends and receives."
+        "Read the message. Safari has to be open, and the Web Inspector has to be on in its settings. Only the owner turns that on.";
+    NothingKept "nothing_kept"
+        "There is no recording to show, or its time is over."
+        "Listen first: `ohand net tabs`, then `ohand net listen`.";
+    NoSuchRequest "no_such_request"
+        "The last recording has no request with this number."
+        "Run `ohand net show` and use a number from there.";
     Refused "refused"
         "Something else is in the way."
         "Read the message, then look with `ohand screen --image now.png`.";

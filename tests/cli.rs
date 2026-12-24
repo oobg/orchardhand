@@ -171,16 +171,36 @@ async fn protected_apps_are_neither_shown_nor_opened() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_name_that_is_not_exact_gets_suggestions_and_opens_nothing() {
+async fn a_name_that_is_not_clear_gets_suggestions_and_opens_nothing() {
     let (phone, folder) = (Fake::new(), Folder::new());
     let mut session = start(&phone, &folder);
-    for (name, found) in [("note", true), ("no tes", true), ("mail", false)] {
+    for (name, found) in [("note", true), ("mail", false), ("메일", false)] {
         let answer = ask(&mut session, open(name)).await;
         assert_refused(&answer, "app_not_found");
         let message = answer.reason.unwrap().message;
         assert_eq!(message.contains(APP), found, "{message}");
     }
     assert!(phone.at().launched.is_empty());
+
+    for name in ["NOTES", "no tes", "노츠"] {
+        let answer = ask(&mut session, open(name)).await;
+        assert_eq!(answer.app.as_deref(), Some(APP), "{name}");
+        let heard = (name == "노츠").then_some("Notes");
+        assert_eq!(answer.found_by_sound.as_deref(), heard, "{name}");
+    }
+    let answer = ask(&mut session, batch(vec![open_step("notes")])).await;
+    assert_eq!(answer.outcome, Ending::Sent);
+    // The step after it would press something in an app that was only guessed.
+    let answer = ask(&mut session, batch(vec![open_step("노츠")])).await;
+    assert_refused(&answer, "app_not_found");
+    assert!(answer.reason.unwrap().message.contains(APP));
+    assert_eq!(phone.at().launched, [APP; 4]);
+
+    // However it is written, a protected app stays closed.
+    assert_refused(&ask(&mut session, open("뱅크")).await, "protected");
+    let answer = ask(&mut session, batch(vec![open_step("bank")])).await;
+    assert_refused(&answer, "protected");
+    assert_eq!(phone.at().launched.len(), 4);
 }
 
 #[tokio::test(start_paused = true)]
@@ -539,6 +559,10 @@ async fn the_name_of_an_app_cannot_write_lines_of_its_own() {
     assert!(near.contains("com.example.odd"), "{near}");
     let odd = |c: char| c.is_control() || c == '\u{202e}';
     assert!(!near.contains(odd) && !apps.iter().any(|app| app.name.contains(odd)));
+    // The listed name opens it.
+    let listed = apps.iter().find(|app| app.bundle_id == "com.example.odd");
+    let answer = ask(&mut session, open(&listed.unwrap().name)).await;
+    assert_eq!(answer.outcome, Ending::Sent, "{:?}", answer.reason);
 }
 
 #[tokio::test(start_paused = true)]
@@ -860,19 +884,17 @@ async fn several_steps_go_out_in_one_request() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn steps_stop_at_a_protected_app_and_say_that_some_went_out() {
+async fn steps_with_a_protected_app_do_not_start() {
     let (phone, folder) = (Fake::new(), Folder::new());
     let mut session = start(&phone, &folder);
-    // Refused as a whole, because this is known before anything is sent.
-    let steps = vec![open_step(APP), open_step(BANK)];
-    let answer = ask(&mut session, batch(steps)).await;
-    assert_eq!((answer.outcome, answer.done), (Ending::NotSent, Some(0)));
+    // Refused as a whole, also by name, because this is known before anything is
+    // sent.
+    for bank in [BANK, "Bank"] {
+        let steps = vec![open_step(APP), open_step(bank)];
+        let answer = ask(&mut session, batch(steps)).await;
+        assert_eq!((answer.outcome, answer.done), (Ending::NotSent, Some(0)));
+    }
     assert!(phone.at().launched.is_empty());
-    // By name, it is only known when it is about to be opened.
-    let steps = vec![open_step(APP), open_step("Bank")];
-    let answer = ask(&mut session, batch(steps)).await;
-    assert_eq!((answer.outcome, answer.done), (Ending::Partial, Some(1)));
-    assert_eq!(phone.at().launched, [APP]);
 }
 
 #[tokio::test(start_paused = true)]

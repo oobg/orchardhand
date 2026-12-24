@@ -18,10 +18,12 @@ pub mod journal;
 pub mod live;
 mod login;
 pub(crate) mod private;
+pub mod shortcut;
 pub mod state;
 pub mod tailnet;
 #[cfg(test)]
 mod tests;
+mod timing;
 mod tls;
 mod tools;
 pub mod view;
@@ -244,7 +246,8 @@ fn app(sites: Vec<Site>, desk: Desk, store: Store, runs: PathBuf) -> Router {
     Router::new()
         .route_service(PATH, mcp)
         .route_layer(from_fn_with_state(store.clone(), check_token))
-        .merge(login::routes(store))
+        .merge(login::routes(store.clone()))
+        .merge(shortcut::routes(store))
         .layer(axum::extract::DefaultBodyLimit::max(MAX_LOGIN_BODY))
         .layer(from_fn_with_state(Arc::<[Site]>::from(sites), check_site))
 }

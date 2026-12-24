@@ -18,7 +18,7 @@ With VoiceOver: [Set up without looking at the screen](start/without-looking.md)
 4. [Use a runner](guides/runner.md) to read the screen as text
 5. [Connect through a local proxy](guides/proxy.md), when Tailscale runs without root
 6. [Accessibility check](check.md) of one screen, not a command yet
-7. [Network activity](network.md) of a Safari tab, not a command yet
+7. [Network activity](network.md) of a Safari tab, for listening
 8. [Login and access control](access.md): connect an AI agent to the MCP server, take control back and protect apps
 9. [MCP server and install scripts](serve.md)
 10. [Use a cloud agent](guides/cloud-agent.md) with its own Linux computer, and how it works fast
@@ -41,11 +41,11 @@ With VoiceOver: [Set up without looking at the screen](start/without-looking.md)
 Records of what we saw and measured:
 
 1. [Observations on a real iPhone](observations.md)
-2. [Feasibility](feasibility.md) (Korean): what was tested, what was only read about, and what is unknown
+2. [Feasibility](feasibility.md): what was tested, what was only read about, and what is unknown
 3. [Control module: sources and measurements](spec/sources-control.md) (Korean)
-4. [MCP server: sources](spec/sources-server.md) (Korean)
+4. [MCP server: sources](spec/sources-server.md)
 5. [Without the developer image](without-ddi.md): what still works, and how the image is restored
-6. [Access and authentication](security.md) (Korean): how the runner was restricted and tested
+6. [Access and authentication](security.md): how the runner was restricted and tested
 
 Specifications. **They describe goals, not what `ohand` does today:**
 
@@ -66,6 +66,6 @@ Research and rules:
 | Planned | Issue |
 | --- | --- |
 | Code mode in the MCP server | [#19](https://github.com/oobg/orchardhand/issues/19) |
-| Watch a real iPhone in a browser. The page shows only a pretend one so far | [#27](https://github.com/oobg/orchardhand/issues/27) |
+| Watch a real iPhone in a browser. The page shows only a pretend one so far | [#107](https://github.com/oobg/orchardhand/issues/107) |
 | Read the screen as text without a runner | [#15](https://github.com/oobg/orchardhand/issues/15) |
-| Guided first setup | [#16](https://github.com/oobg/orchardhand/issues/16) |
+| Set up with one command | [#111](https://github.com/oobg/orchardhand/issues/111) |
