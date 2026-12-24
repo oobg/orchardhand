@@ -164,7 +164,7 @@ pub(crate) fn mark_held(dir: &Path, holder: Uuid) {
         .and_then(|mut file| file.write_all(holder.to_string().as_bytes()));
     match mark {
         Err(e) if e.kind() != io::ErrorKind::AlreadyExists => {
-            eprintln!("warning: cannot remember that a finger may be down: {e}");
+            complain!("warning: cannot remember that a finger may be down: {e}");
         }
         _ => {}
     }
@@ -217,7 +217,7 @@ pub fn answer(store: &Store, take: u64, released: bool) {
         })
     };
     if let Err(e) = save() {
-        eprintln!("warning: cannot tell `ohand take` that everything stopped: {e}");
+        complain!("warning: cannot tell `ohand take` that everything stopped: {e}");
     }
 }
 

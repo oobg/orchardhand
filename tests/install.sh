@@ -143,6 +143,9 @@ cp "$file" "$tmp/before"
 "$install" --from "$ohand"                  # keeps the autostart
 registered || fail "an update lost the autostart"
 cmp "$file" "$tmp/before"
+"$install" --from "$ohand" --autostart      # keeps its arguments
+registered || fail "turning it on again lost the autostart"
+cmp "$file" "$tmp/before"
 if [ -n "${OHAND_EXPECT_URL:-}" ]; then
   # The server at login uses the usual settings folder.
   for _ in $(seq 20); do

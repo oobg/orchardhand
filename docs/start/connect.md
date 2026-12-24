@@ -9,7 +9,15 @@ pretend iPhone so far. This page is the way by hand.
 
 On the iPhone, open Settings > Privacy & Security > Developer Mode and turn it on. The iPhone restarts.
 
-If the entry is missing, `ohand` cannot show it yet ([#66](https://github.com/oobg/orchardhand/issues/66)).
+If the entry is missing, connect the iPhone by cable, unlock it and run:
+
+```sh
+ohand pair --show-developer-mode
+```
+
+It asks the iPhone to show the entry and changes nothing else. You turn Developer Mode on yourself. If the iPhone asks
+whether to trust this computer, choose Trust. Not checked: if the entry then appears on a new iPhone
+([#66](https://github.com/oobg/orchardhand/issues/66)).
 
 ## 2. Check the cable connection (optional)
 

@@ -15,7 +15,7 @@ use crate::{
 
 /// A server with the socket for commands.
 pub(super) struct Both {
-    server: Server,
+    pub(super) server: Server,
     desk: Desk,
     pub(super) address: Address,
     pub(super) dir: std::path::PathBuf,
@@ -50,13 +50,17 @@ pub(super) async fn both(phone: Fake) -> Both {
 }
 
 async fn both_with(phone: Fake, before: impl FnOnce(&Store)) -> Both {
-    let dir = folder();
+    both_in(folder(), phone, before).await
+}
+
+async fn both_in(dir: std::path::PathBuf, phone: Fake, before: impl FnOnce(&Store)) -> Both {
     let store = Store::open(&dir).unwrap();
     before(&store);
     let (used, access) = (phone.clone(), Arc::new(store.clone()));
-    let desk = Desk::open(move || used, access, quick(), Some(dir.clone())).unwrap();
-    let server = start_at(phone, tailnet::allow, store, desk.clone()).await;
     let address = address(&dir);
+    let home = Some((dir.clone(), address.clone()));
+    let desk = Desk::open(move || used, access, quick(), home).unwrap();
+    let server = start_at(phone, tailnet::allow, store, desk.clone()).await;
     let listener = Listener::open(&dir).unwrap();
     let answering = {
         let (desk, dir, address) = (desk.clone(), dir.clone(), address.clone());
@@ -73,7 +77,7 @@ async fn both_with(phone: Fake, before: impl FnOnce(&Store)) -> Both {
 }
 
 impl Both {
-    async fn ask(&self, request: Request) -> Told {
+    pub(super) async fn ask(&self, request: Request) -> Told {
         keeper::ask(&self.dir, &self.address, &request, &|_| {}, &|| {})
             .await
             .unwrap()
@@ -131,6 +135,14 @@ fn long_text() -> Request {
 fn waits(seconds: f64, count: usize) -> Request {
     Request::Batch {
         steps: vec![Step::Wait { seconds }; count],
+        capture: None,
+        show: false,
+    }
+}
+
+fn home_and_wait() -> Request {
+    Request::Batch {
+        steps: vec![Step::Go { to: Go::Home }, Step::Wait { seconds: 60.0 }],
         capture: None,
         show: false,
     }
@@ -294,11 +306,17 @@ async fn a_command_gets_the_same_answer_through_the_server() {
             named("Secret plan", Some("1-1")),
             named("7", None),
             named("Nothing", None),
+            Request::Check { json: false },
+            Request::Check { json: true },
         ] {
             let with = told(both.ask(request.clone()).await);
             let without = told(session.handle(&request, &|_| {}).await);
             assert_eq!(with, without, "{front:?}");
             assert!(!with.contains("hunter2"), "{with}");
+            if matches!(request, Request::Check { .. }) {
+                // Never a name from the screen.
+                assert!(!with.contains("Secret plan"), "{with}");
+            }
             if is_tapped && matches!(request, Request::Read { .. }) {
                 assert!(with.contains("Secret plan") && with.contains("withheld"));
             }
@@ -319,6 +337,9 @@ async fn a_command_gets_the_same_answer_through_the_server() {
             let without = named("Secret plan", Some(&from[1]));
             let without = session.handle(&without, &|_| {}).await;
             assert_eq!(code(&with), "screen_changed");
+            let said = crate::cli::describe(&with);
+            let next = "from the screen below, with its number in --screen.\nThe screen now: ";
+            assert!(said.contains(next), "{said}");
             assert_eq!(told(with), told(without));
         }
         for phone in [&both.server.phone, &alone] {
@@ -454,6 +475,7 @@ async fn what_the_server_cannot_do_is_refused_at_once_and_says_why() {
         version: version.into(),
         address,
         request: home(),
+        asked: None,
     };
     let mut elsewhere = both.address.clone();
     elsewhere.port += 1;
@@ -782,26 +804,25 @@ async fn an_input_that_was_let_go_leaves_no_mark_when_its_end_is_unknown() {
 #[tokio::test]
 async fn presses_of_the_home_button_are_never_close_together() {
     let both = both(Fake::default()).await;
-    let apart = Duration::from_millis(900);
-    assert_eq!(both.ask(home()).await.outcome, Ending::Sent);
-    let began = std::time::Instant::now();
-    assert_eq!(both.ask(home()).await.outcome, Ending::Sent);
-    assert!(began.elapsed() > apart, "{:?}", began.elapsed());
-
+    for _ in 0..2 {
+        assert_eq!(both.ask(home()).await.outcome, Ending::Sent);
+    }
     // Also of an agent after a command, and between two steps.
-    let began = std::time::Instant::now();
     both.server.look().await;
     let homes = json!({ "steps": [{ "action": "home" }, { "action": "home" }] });
     assert_eq!(both.server.outcome("iphone_batch", homes).await.0, "sent");
-    assert!(began.elapsed() > 2 * apart, "{:?}", began.elapsed());
     let homes = Request::Batch {
         steps: vec![Step::Go { to: Go::Home }; 2],
         capture: None,
         show: false,
     };
-    let began = std::time::Instant::now();
     assert_eq!(both.ask(homes).await.outcome, Ending::Sent);
-    assert!(began.elapsed() > apart, "{:?}", began.elapsed());
+    let homes = both.server.phone.homes();
+    assert_eq!(homes.len(), 6);
+    for two in homes.windows(2) {
+        let apart = two[1] - two[0];
+        assert!(apart >= Duration::from_secs(1), "{apart:?}");
+    }
 }
 
 #[tokio::test]
@@ -827,6 +848,132 @@ async fn an_agent_with_the_name_of_the_commands_is_told_apart() {
     assert_eq!(who, [("commands".into(), true), ("commands".into(), false)]);
 }
 
+// --- The server takes over from the background process ---
+
+type Keeping = tokio::task::JoinHandle<std::io::Result<()>>;
+
+async fn background(phone: &Fake) -> (std::path::PathBuf, Address, Keeping) {
+    let dir = folder();
+    let address = address(&dir);
+    let (at, to, phone) = (dir.clone(), address.clone(), phone.clone());
+    let idle = Duration::from_secs(60);
+    let keeping = tokio::spawn(async move { keeper::keep(&at, to, phone, idle).await });
+    while keeper::describe(&dir).await.is_none() {
+        sleep(Duration::from_millis(5)).await;
+    }
+    (dir, address, keeping)
+}
+
+fn asks(
+    dir: &std::path::Path,
+    address: &Address,
+    request: Request,
+) -> tokio::task::JoinHandle<Told> {
+    let (dir, address) = (dir.to_owned(), address.clone());
+    tokio::spawn(async move {
+        let asked = keeper::ask(&dir, &address, &request, &|_| {}, &|| {});
+        asked.await.unwrap()
+    })
+}
+
+#[tokio::test]
+async fn a_server_that_starts_lets_a_command_end_and_gets_those_that_wait() {
+    let phone = Fake::default();
+    let (dir, address, keeping) = background(&phone).await;
+    let screen = asks(&dir, &address, Request::Screen).await.unwrap();
+    assert_eq!(screen.outcome, Ending::Ok);
+    let text = Request::Type {
+        text: "a".repeat(60),
+        keyboard: Some(crate::cli::answer::Keyboard::English),
+        capture: None,
+        show: false,
+    };
+    let typing = asks(&dir, &address, text);
+    in_use(&phone).await;
+    let waiting = asks(&dir, &address, home());
+    sleep(Duration::from_millis(100)).await;
+    let _claim = keeper::take_over(&dir).await.unwrap();
+    // It has the iPhone only after the other connection was closed.
+    assert!(!phone.actions().contains(&"home".to_owned()));
+    keeping.await.unwrap().unwrap();
+    let typed = typing.await.unwrap();
+    assert_eq!(typed.outcome, Ending::Sent, "{typed:?}");
+    assert!(!waiting.is_finished());
+    let both = both_in(dir, phone, |_| {}).await;
+    let waited = waiting.await.unwrap();
+    assert_eq!(waited.outcome, Ending::Sent, "{waited:?}");
+    let homes = both.server.phone.actions();
+    assert_eq!(homes.iter().filter(|a| *a == "home").count(), 1);
+    assert_eq!(both.server.phone.connections(), 2);
+    assert!(both.logged().contains(&log("commands", "go", "sent")));
+}
+
+/// Giving control back does not bring back what was asked for before the take, also when
+/// that moved to the server meanwhile.
+#[tokio::test]
+async fn taking_control_works_while_the_server_takes_over() {
+    // Also while another process keeps the settings locked.
+    for is_locked in [false, true] {
+        taken_while_the_server_takes_over(is_locked).await;
+    }
+}
+
+async fn taken_while_the_server_takes_over(is_locked: bool) {
+    let phone = Fake::default();
+    let (dir, address, keeping) = background(&phone).await;
+    let store = Store::open(&dir).unwrap();
+    let running = asks(&dir, &address, home_and_wait());
+    sleep(Duration::from_millis(300)).await;
+    let waiting = asks(&dir, &address, home());
+    sleep(Duration::from_millis(100)).await;
+    let server = {
+        let dir = dir.clone();
+        tokio::spawn(async move { keeper::take_over(&dir).await })
+    };
+    sleep(Duration::from_millis(300)).await;
+    assert!(!server.is_finished(), "a command still runs");
+    let began = std::time::Instant::now();
+    let kept = is_locked.then(|| store.lock(true).unwrap());
+    let take = handover::take(&store).unwrap();
+    assert_eq!(take.trouble.is_some(), is_locked);
+    let asked = store.clone();
+    let wait = move || handover::wait(&asked, &take, Duration::from_secs(20));
+    let said = tokio::task::spawn_blocking(wait).await.unwrap();
+    assert!(
+        began.elapsed() < Duration::from_secs(if is_locked { 5 } else { 3 }),
+        "{:?}",
+        began.elapsed()
+    );
+    assert_eq!(said, handover::LetGo::Released);
+    assert_eq!(code(&running.await.unwrap()), "taken_over");
+    let _claim = server.await.unwrap().unwrap();
+    keeping.await.unwrap().unwrap();
+    drop(kept);
+    handover::give(&store).unwrap();
+    let both = both_in(dir, phone, |_| {}).await;
+    let waited = waiting.await.unwrap();
+    assert_eq!(
+        (waited.outcome, code(&waited)),
+        (Ending::NotSent, "taken_over")
+    );
+    assert_eq!(both.server.phone.actions(), ["home"], "only the first one");
+}
+
+#[tokio::test]
+async fn a_command_that_takes_too_long_does_not_keep_the_server_from_starting() {
+    let phone = Fake::default();
+    let (dir, address, keeping) = background(&phone).await;
+    let running = asks(&dir, &address, home_and_wait());
+    sleep(Duration::from_millis(300)).await;
+    let began = std::time::Instant::now();
+    let _claim = keeper::take_over(&dir).await.unwrap();
+    let took = began.elapsed();
+    assert!((15..25).contains(&took.as_secs()), "{took:?}");
+    keeping.await.unwrap().unwrap();
+    assert_eq!(code(&running.await.unwrap()), "stopped");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Through the server and through the background process.
 #[tokio::test]
 async fn a_command_does_not_begin_once_the_owner_took_control() {
@@ -838,20 +985,8 @@ async fn a_command_does_not_begin_once_the_owner_took_control() {
     assert_eq!((told.outcome, code(&told)), (Ending::NotSent, "taken_over"));
 
     let phone = Fake::default();
-    let dir = folder();
-    let address = address(&dir);
-    let keeping = {
-        let (dir, address, phone) = (dir.clone(), address.clone(), phone.clone());
-        let idle = Duration::from_secs(60);
-        tokio::spawn(async move { keeper::keep(&dir, address, phone, idle).await })
-    };
-    while keeper::describe(&dir).await.is_none() {
-        sleep(Duration::from_millis(5)).await;
-    }
-    let ask = async |request| {
-        let told = keeper::ask(&dir, &address, &request, &|_| {}, &|| {}).await;
-        told.unwrap()
-    };
+    let (dir, address, keeping) = background(&phone).await;
+    let ask = async |request| asks(&dir, &address, request).await.unwrap();
     let store = Store::open(&dir).unwrap();
     let back = Request::Batch {
         steps: vec![crate::cli::answer::Move::Go { to: Go::Home }],

@@ -3,15 +3,17 @@
 
 use std::{path::Path, time::Duration};
 
-use idevice::{
-    mobile_image_mounter::ImageMounter,
-    usbmuxd::{Connection, UsbmuxdConnection},
-};
+use idevice::{mobile_image_mounter::ImageMounter, usbmuxd::Connection};
 use serde::{Deserialize, Serialize};
 use tokio::time::timeout;
 
 use super::{keeper, saved::Address};
-use crate::{media, native::Native, phone::Phone, proxy::LocalProxy};
+use crate::{
+    media,
+    native::{self, Native},
+    phone::Phone,
+    proxy::LocalProxy,
+};
 
 const CONNECT: Duration = Duration::from_secs(30);
 const ASK: Duration = Duration::from_secs(10);
@@ -140,7 +142,7 @@ pub async fn list(dir: &Path, saved: Option<&Address>) -> Vec<Found> {
 
 async fn over_cable() -> Vec<Found> {
     let devices = timeout(ASK, async {
-        let mut mux = UsbmuxdConnection::default().await.ok()?;
+        let mut mux = native::usbmuxd().ok()?.connect(0).await.ok()?;
         mux.get_devices().await.ok()
     });
     devices

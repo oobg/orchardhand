@@ -325,7 +325,7 @@ pub async fn open(store: Store, desk: Desk, screen: Option<Arc<dyn Screen>>) -> 
             () = curtain.follow(&desk) => {}
             result = axum::serve(listener, router(page)) => {
                 if let Err(e) = result {
-                    eprintln!("warning: `ohand view` stopped working: {e}");
+                    complain!("warning: `ohand view` stopped working: {e}");
                 }
             }
         }
@@ -454,7 +454,7 @@ fn done<T>(result: Result<T>) -> Response {
     match result {
         Ok(_) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => {
-            eprintln!("warning: the page could not change who has control: {e}");
+            complain!("warning: the page could not change who has control: {e}");
             StatusCode::INTERNAL_SERVER_ERROR.into_response()
         }
     }

@@ -144,6 +144,8 @@ for people who cannot.
   `ohand screen`. Then an `OK` of another dialog, which came since, is not tapped. **Without `--screen`, it is tapped**, because `ohand` only knows the screen from
   right before the tap. The last 8 screens are known
   (`old_screen`). The same app has to be in front (`wrong_app`).
+- **Only what you were shown is compared with that screen.** If just a `withheld` value is another one by now, you are not told.
+- **After typing, or after `unknown`, choose from a new reading.** After `unknown`, no earlier number counts.
 - The iPhone does not say which of two things is on top. When something else is in the same place, nothing is tapped
   (`overlapped`).
 - If another app comes to the front in between, or the owner protects the app or takes control, nothing is tapped.
@@ -317,7 +319,8 @@ refuses it on cellular data.
 ### While `ohand serve` runs
 
 The server has the only connection to the iPhone, so your commands use it too. When it starts, it ends the background
-process. `ohand serve --fake` uses no iPhone and changes nothing here.
+process. A command that runs then has up to 15 seconds to end, and those that wait move to the server.
+`ohand serve --fake` uses no iPhone and changes nothing here.
 
 - **Commands and agents wait for each other in one queue.** At most 4 commands wait or run at once. The next one is
   refused with `busy`.
