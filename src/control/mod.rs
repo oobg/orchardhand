@@ -465,6 +465,14 @@ pub enum Reason {
     NotConfirmed,
     #[error("spaces went missing; compare the field with the text")]
     SpacesMissing,
+    #[error("the field holds something else than the text")]
+    OtherText,
+    #[error("the iPhone or the app changed quotes, dots, dashes or capitals of the text")]
+    Restyled,
+    #[error("the keyboard went to another field")]
+    FieldChanged,
+    #[error("Caps Lock went up late, so typing stopped there")]
+    CapsHeld,
     /// The text leaves out which. [`Reason::front`] has it.
     #[error("this is one of the apps to leave alone")]
     KeptOut(Front),
@@ -578,6 +586,9 @@ pub struct Report {
     /// Typing was stopped, and letters that were already sent may still appear for a
     /// moment.
     pub letters_follow: bool,
+    /// Typing was stopped, and the other keyboard may be up now or the capitals may be
+    /// locked.
+    pub keyboard_left: bool,
     /// For opening an app: whether it was quit first.
     pub restarted: Option<bool>,
     /// For opening an app: its bundle ID.
@@ -602,6 +613,7 @@ impl Report {
             scrolled: None,
             typed: None,
             letters_follow: false,
+            keyboard_left: false,
             restarted: None,
             opened: None,
         }

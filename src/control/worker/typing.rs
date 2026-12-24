@@ -8,6 +8,8 @@ const FOR_SHORTCUTS: Duration = Duration::from_millis(1500);
 /// After an input that was stopped, the keyboard goes away this soon, even if the
 /// phone is still writing.
 const STOPPED: Duration = Duration::from_millis(300);
+/// Caps Lock that is held for longer may lock the capitals instead.
+const SHORT_PRESS: Duration = Duration::from_millis(50);
 
 /// All keys that are down from a moment on. One of these is one report to the phone,
 /// so the next key can go down in the same report that lets go of the last one.
@@ -120,6 +122,22 @@ impl Schedule {
     }
 }
 
+/// Refuse keys that would take too long.
+pub(super) fn check_length(
+    strokes: &[Stroke],
+    limits: &Limits,
+    deadline: Instant,
+) -> Result<(), Reason> {
+    let time = Schedule::of(strokes, limits).time();
+    let left = deadline.saturating_duration_since(Instant::now());
+    if time * 2 > limits.action || time > left {
+        return Err(Reason::Invalid(
+            "the text is too long to type at once; split it".into(),
+        ));
+    }
+    Ok(())
+}
+
 impl<C: Connect> Worker<C> {
     /// Get ready for keys. Gives a time at which the right app was in front.
     pub(super) async fn arm_keys(&mut self, expect: &Expect) -> Result<Instant, Reason> {
@@ -199,7 +217,9 @@ impl<C: Connect> Worker<C> {
         }
         if result.is_err() && !behind.is_zero() {
             self.keys_until = Some(written.min(Instant::now() + STOPPED));
-            self.letters_follow = is_text;
+            let is_letter =
+                |s: &Stroke| ![Stroke::SWITCH, Stroke::SLOW_SWITCH, Stroke::SHIFT].contains(s);
+            self.letters_follow = is_text && strokes.iter().any(is_letter);
         }
         result
     }
@@ -257,10 +277,17 @@ impl<C: Connect> Worker<C> {
             sent += frame.starts;
             // The phone may have caught up during a wait, which only makes this less.
             *behind = frame.behind;
+            let was_caps = down.contains(&Stroke::SWITCH.key);
+            let since = last;
             last = Instant::now();
             self.begin_input();
             self.input_at = None;
+            self.keyboard_left |= frame.down.contains(&Stroke::SWITCH.key)
+                || frame.down == [keys::LEFT_CONTROL, Stroke::SPACE.key];
             self.set_keys(&frame.down, down).await?;
+            if was_caps && since.elapsed() > SHORT_PRESS {
+                return Err(Reason::CapsHeld);
+            }
         }
         Ok(())
     }

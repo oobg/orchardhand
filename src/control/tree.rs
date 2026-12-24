@@ -118,7 +118,62 @@ pub struct RawTree {
     pub took: Duration,
 }
 
+/// Where the letters go now.
+#[derive(Debug, PartialEq)]
+pub(super) enum Focus {
+    Field(FocusedField),
+    Password,
+    /// No field, or more than one.
+    Unclear,
+}
+
+/// What it holds is only to compare. It never leaves the control module.
+#[derive(PartialEq)]
+pub(super) struct FocusedField {
+    kind: Kind,
+    name: Option<String>,
+    /// Left edge and width. The rest moves with the keyboard and with the text.
+    across: Option<[f64; 2]>,
+    pub(super) value: String,
+}
+
+impl FocusedField {
+    pub(super) fn is_same_field(&self, other: &Self) -> bool {
+        (self.kind, &self.name, self.across) == (other.kind, &other.name, other.across)
+    }
+}
+
+impl std::fmt::Debug for FocusedField {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FocusedField")
+            .field("kind", &self.kind)
+            .finish_non_exhaustive()
+    }
+}
+
 impl RawTree {
+    pub(super) fn focus(self) -> Focus {
+        let is_focused = |e: &RawElement| {
+            let traits = e.traits.unwrap_or_default();
+            traits & FOCUSED != 0 && Kind::of(traits).is_field()
+        };
+        let mut focused: Vec<_> = self.elements.into_iter().filter(is_focused).collect();
+        let (Some(field), true) = (focused.pop(), focused.is_empty()) else {
+            return Focus::Unclear;
+        };
+        let kind = Kind::of(field.traits.unwrap_or_default());
+        let value = field.value.unwrap_or_default();
+        if kind == Kind::PasswordField || is_only_dots(&value) {
+            return Focus::Password;
+        }
+        Focus::Field(FocusedField {
+            kind,
+            name: field.name,
+            across: field.frame.map(|[x, _, width, _]| [x, width]),
+            value,
+        })
+    }
+
     /// Which keyboard is up, going by the letters on its keys.
     pub(super) fn keyboard(&self) -> Option<Layout> {
         Layout::with_keys(|letter| {

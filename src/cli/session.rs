@@ -1139,9 +1139,17 @@ impl Session {
             if report.letters_follow {
                 why.message += ". Letters that were already sent may still appear for a moment";
             }
+            if report.keyboard_left {
+                why.message += ". The other keyboard may be up now, or the capitals may be locked";
+            }
             why
         });
-        let mut answer = Answer::new(report.outcome.into(), why);
+        let ending = match (report.outcome, &report.reason) {
+            // All keys went out, but not all of the text is there.
+            (Outcome::Sent, Some(Reason::OtherText | Reason::SpacesMissing)) => Ending::Partial,
+            (outcome, _) => outcome.into(),
+        };
+        let mut answer = Answer::new(ending, why);
         answer.input = report.input;
         answer.state = match (report.outcome, report.change) {
             (Outcome::Sent, Change::Changed) => Some(Noticed::Seen),

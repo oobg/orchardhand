@@ -14,7 +14,7 @@ use orchardhand::{
         Report, Say, Scene, Scroll, ShotId, Step, Swipe, Tap, TapRead, Target, Touch, TreeReading,
         Type, Wait,
         event::{Event as Told, Events, Evidence, Kind as EventKind, State},
-        keys::{Layout, Verdict},
+        keys::{self, Layout, Verdict},
         screen::{Element, Frame, Kind, RawScreen, Selector},
         tree::{Orientation, RawElement, RawTree, Read, Tree, Unread},
     },
@@ -81,13 +81,18 @@ struct Phone {
     tree: Result<RawTree, Unread>,
     trees_read: usize,
     during_tree: Option<Then>,
+    during_second_tree: Option<Then>,
     /// The keyboard that the screen shows as text, unless ours is connected.
     keyboard: Option<Layout>,
     /// Caps Lock changes the keyboard. Else it locks the capitals.
     caps_switches: bool,
     caps_locked: bool,
+    /// Letting go of Caps Lock takes this long.
+    caps_late: Duration,
     /// So many presses of Caps Lock do nothing.
     caps_lost: usize,
+    /// A field that the text of the screen shows, with what the keys wrote into it.
+    page: Option<Page>,
     /// What happens whenever the phone gets ready for input, one each time.
     at_arm: VecDeque<Then>,
     /// The control module ends while it gets ready or opens an app.
@@ -251,18 +256,33 @@ impl Phone {
             }
             Event::Button(Button::Lock, false) => self.front = Front::Locked,
             Event::Key(CAPS_LOCK, true) => {
+                if let Some(page) = &mut self.page {
+                    page.finish(self.keyboard);
+                }
                 if self.caps_lost > 0 {
                     self.caps_lost -= 1;
                 } else if self.caps_switches {
-                    self.keyboard = self.keyboard.map(|now| match now {
-                        Layout::Korean => Layout::English,
-                        Layout::English => Layout::Korean,
-                    });
+                    self.keyboard = self.keyboard.map(other);
                 } else {
                     self.caps_locked = !self.caps_locked;
                 }
             }
-            Event::Key(usage, false) if usage < 0xE0 => {
+            Event::Key(usage, true) => {
+                let locked = self.caps_locked;
+                if let Some(page) = &mut self.page {
+                    page.press(usage, self.keyboard, locked);
+                }
+            }
+            Event::Key(usage, false) if usage >= 0xE0 => {
+                if let Some(page) = &mut self.page {
+                    page.modifiers.retain(|m| *m != usage);
+                    if page.switches {
+                        page.switches = false;
+                        self.keyboard = self.keyboard.map(other);
+                    }
+                }
+            }
+            Event::Key(_, false) => {
                 if let Some(front) = self.front_after_keys.take() {
                     self.front = front;
                 }
@@ -273,6 +293,81 @@ impl Phone {
                 }
             }
             _ => {}
+        }
+    }
+}
+
+fn other(now: Layout) -> Layout {
+    match now {
+        Layout::Korean => Layout::English,
+        Layout::English => Layout::Korean,
+    }
+}
+
+#[derive(Default)]
+struct Page {
+    name: Option<String>,
+    is_password: bool,
+    done: String,
+    /// The app replaces this in what was written.
+    replaces: Option<(&'static str, &'static str)>,
+    /// Since the last change of the keyboard.
+    strokes: Vec<keys::Stroke>,
+    modifiers: Vec<u8>,
+    switches: bool,
+}
+
+impl Page {
+    fn holding(text: &str) -> Self {
+        Self {
+            done: text.into(),
+            ..Self::default()
+        }
+    }
+
+    fn finish(&mut self, keyboard: Option<Layout>) {
+        let strokes = std::mem::take(&mut self.strokes);
+        self.done += &keys::play(&strokes, keyboard.unwrap_or(Layout::English));
+    }
+
+    fn press(&mut self, usage: u8, keyboard: Option<Layout>, locked: bool) {
+        if usage >= 0xE0 {
+            self.modifiers.push(usage);
+            return;
+        }
+        if self.modifiers.contains(&keys::LEFT_CONTROL) {
+            self.finish(keyboard);
+            self.switches = true;
+            return;
+        }
+        if usage == keys::Stroke::BACKSPACE.key {
+            self.finish(keyboard);
+            self.done.pop();
+            return;
+        }
+        let has_shift = self.modifiers.contains(&keys::LEFT_SHIFT);
+        let is_letter = (0x04..=0x1D).contains(&usage);
+        let is_capital = has_shift || locked && is_letter && keyboard == Some(Layout::English);
+        self.strokes.push(keys::Stroke {
+            modifier: is_capital.then_some(keys::LEFT_SHIFT),
+            key: usage,
+        });
+    }
+
+    fn text(&self, keyboard: Option<Layout>) -> String {
+        let rest = keys::play(&self.strokes, keyboard.unwrap_or(Layout::English));
+        let text = self.done.clone() + &rest;
+        self.replaces
+            .map_or(text.clone(), |(a, b)| text.replace(a, b))
+    }
+
+    fn element(&self, keyboard: Option<Layout>) -> RawElement {
+        RawElement {
+            name: self.name.clone(),
+            value: Some(self.text(keyboard)),
+            frame: Some([20.0, 100.0, 300.0, 40.0]),
+            traits: Some(1 << 18 | 1 << 21 | u64::from(self.is_password) << 24),
+            ..RawElement::default()
         }
     }
 }
@@ -337,9 +432,16 @@ impl Device for Line {
             if let Some(change) = p.during_tree.take() {
                 change(&mut p);
             }
+            if p.trees_read == 2
+                && let Some(change) = p.during_second_tree.take()
+            {
+                change(&mut p);
+            }
             let mut tree = p.tree.clone();
             if let Ok(tree) = &mut tree {
                 tree.has_ids &= !quick;
+                tree.elements
+                    .extend(p.page.as_ref().map(|page| page.element(p.keyboard)));
                 let letters = match p.keyboard.filter(|_| !p.armed) {
                     Some(Layout::Korean) => vec!["ㅁ", "ㄴ", "ㅇ"],
                     // Capitals at the start of a sentence.
@@ -434,6 +536,10 @@ impl Device for Line {
     async fn keys(&mut self, down: &[u8]) -> Result<(), Fault> {
         let held = held_keys(&self.0);
         for &key in held.iter().filter(|k| !down.contains(k)) {
+            if key == CAPS_LOCK {
+                let late = at(&self.0).caps_late;
+                sleep(late).await;
+            }
             self.take(Event::Key(key, false)).await?;
         }
         for &key in down.iter().filter(|k| !held.contains(k)) {
@@ -518,10 +624,13 @@ fn phone() -> Shared {
         }),
         trees_read: 0,
         during_tree: None,
+        during_second_tree: None,
         keyboard: None,
         caps_switches: true,
         caps_locked: false,
+        caps_late: Duration::ZERO,
         caps_lost: 0,
+        page: None,
         at_arm: VecDeque::new(),
         dies: false,
         finished: false,
@@ -1493,11 +1602,12 @@ async fn caps_lock_changes_the_keyboard_after_one_check() {
     let typed = [CAPS_LOCK, CAPS_LOCK, 0x15, 0x0E, 0x2C, CAPS_LOCK, 0x04];
     assert_eq!(pressed(&phone), typed);
     assert_eq!(at(&phone).keyboard, Some(Layout::English));
+    // Two for the check, and one before it and after it, for the field.
     let trees = at(&phone).trees_read;
-    assert_eq!(trees, 2);
+    assert_eq!(trees, 4);
     let report = control.type_text(text("b 나", Layout::English)).await;
     assert_eq!(report.outcome, Outcome::Sent);
-    assert_eq!(at(&phone).trees_read, trees, "it was checked again");
+    assert_eq!(at(&phone).trees_read, trees + 1, "it was checked again");
     assert_eq!(at(&phone).keyboard, Some(Layout::Korean));
     assert!(held_keys(&phone).is_empty());
 }
@@ -1536,6 +1646,238 @@ async fn control_space_changes_the_keyboard_where_caps_lock_does_not() {
         assert_eq!(pressed[caps..], [0x2C, 0x04, 0x2C, 0x04]);
         assert!(!at(&phone).caps_locked, "the capitals stay locked");
     }
+}
+
+fn vouched(text: &str, layout: Layout, seen: ShotId) -> Type {
+    Type {
+        seen: Some(seen),
+        field: Field::Vouched(layout),
+        ..typing(text)
+    }
+}
+
+/// The phone shows a field that can be read, with this keyboard.
+async fn on_a_page(page: Page, keyboard: Layout) -> (Shared, Control, ShotId) {
+    let phone = phone();
+    at(&phone).readable = false;
+    at(&phone).page = Some(page);
+    at(&phone).keyboard = Some(keyboard);
+    let control = start(&phone);
+    let seen = control.capture().await.unwrap().id;
+    (phone, control, seen)
+}
+
+fn written(phone: &Shared) -> String {
+    let p = at(phone);
+    p.page.as_ref().unwrap().text(p.keyboard)
+}
+
+fn caps_presses(phone: &Shared) -> usize {
+    let is_caps = |e: &&Event| **e == Event::Key(CAPS_LOCK, true);
+    at(phone).events.iter().filter(is_caps).count()
+}
+
+#[tokio::test(start_paused = true)]
+async fn what_was_typed_is_compared_with_the_field_and_not_passed_on() {
+    let (phone, control, seen) = on_a_page(Page::holding("전에 "), Layout::Korean).await;
+    let report = control
+        .type_text(vouched("가 a 나", Layout::Korean, seen))
+        .await;
+    assert_eq!((report.outcome, report.reason), (Outcome::Sent, None));
+    assert_eq!(written(&phone), "전에 가 a 나");
+    // The first letters after Caps Lock said that it works.
+    assert_eq!(caps_presses(&phone), 2);
+    let typed = report.typed.unwrap();
+    assert_eq!(typed.verdict, Verdict::Exact);
+    assert_eq!((typed.before, typed.after), (None, None));
+    assert_eq!(typed.layout, Some(Layout::Korean));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_lost_change_of_the_keyboard_is_typed_again_from_there() {
+    // The first press, also while it is not known what Caps Lock does, or a later one.
+    for lost in 1..=3 {
+        let (phone, control, seen) = on_a_page(Page::holding("앞"), Layout::Korean).await;
+        if lost == 1 {
+            at(&phone).caps_lost = 1;
+        } else {
+            let first = control
+                .type_text(vouched("가 a", Layout::Korean, seen))
+                .await;
+            assert_eq!(first.reason, None);
+            at(&phone).page = Some(Page {
+                replaces: Some(("rkqt", "flat")),
+                ..Page::holding("앞")
+            });
+            at(&phone).caps_lost = 1;
+        }
+        let start = at(&phone).keyboard.unwrap();
+        let text = ["", "나무 tree 각하", "tree 나무 a", "a 나 bc 값 d"][lost];
+        let seen = control.capture().await.unwrap().id;
+        let report = control.type_text(vouched(text, start, seen)).await;
+        assert_eq!(written(&phone), format!("앞{text}"));
+        assert_eq!((report.outcome, report.reason), (Outcome::Sent, None));
+        assert_eq!(report.typed.unwrap().layout, at(&phone).keyboard);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn where_caps_lock_locks_the_capitals_the_text_is_right_and_they_are_unlocked() {
+    for (start, text) in [
+        (Layout::Korean, "가나 abc 다"),
+        (Layout::English, "abc 가나 de"),
+    ] {
+        let (phone, control, seen) = on_a_page(Page::default(), start).await;
+        at(&phone).caps_switches = false;
+        let report = control.type_text(vouched(text, start, seen)).await;
+        assert_eq!(written(&phone), text);
+        assert_eq!((report.outcome, report.reason), (Outcome::Sent, None));
+        assert_eq!(caps_presses(&phone), 2);
+        assert!(!at(&phone).caps_locked);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn what_the_app_changes_on_its_own_is_told_apart_from_wrong_text() {
+    for (replaces, reason) in [
+        (("...", "…"), Reason::Restyled),
+        (("wait", "salt"), Reason::OtherText),
+    ] {
+        let page = Page {
+            replaces: Some(replaces),
+            ..Page::default()
+        };
+        let (phone, control, seen) = on_a_page(page, Layout::English).await;
+        let report = control
+            .type_text(vouched("wait...", Layout::English, seen))
+            .await;
+        assert_eq!(report.outcome, Outcome::Sent);
+        assert_eq!(report.reason, Some(reason));
+        let deleted = Event::Key(keys::Stroke::BACKSPACE.key, true);
+        assert!(!at(&phone).events.contains(&deleted));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn no_key_goes_to_a_password_field() {
+    let page = Page {
+        is_password: true,
+        ..Page::default()
+    };
+    let (phone, control, seen) = on_a_page(page, Layout::English).await;
+    let report = control
+        .type_text(vouched("a 가", Layout::English, seen))
+        .await;
+    assert_not_sent(&report, &phone);
+    assert_eq!(report.reason, Some(Reason::SecureField));
+}
+
+#[tokio::test(start_paused = true)]
+async fn typing_stops_when_the_keyboard_goes_to_another_field() {
+    // Once the first letters after Caps Lock are out.
+    let in_another: Then = |p| {
+        p.page = Some(Page {
+            name: Some("Other".into()),
+            ..Page::default()
+        });
+    };
+    let in_a_password: Then = |p| {
+        p.page = Some(Page {
+            is_password: true,
+            ..Page::default()
+        });
+    };
+    for (moves, reason) in [
+        (in_another, Reason::FieldChanged),
+        (in_a_password, Reason::SecureField),
+    ] {
+        let (phone, control, seen) = on_a_page(Page::default(), Layout::English).await;
+        at(&phone).during_second_tree = Some(moves);
+        let report = control
+            .type_text(vouched("a 가 and more", Layout::English, seen))
+            .await;
+        assert_eq!(report.outcome, Outcome::Unknown);
+        assert_eq!(report.reason, Some(reason));
+        assert!(report.keyboard_left);
+        assert_eq!(written(&phone), "");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn typing_stops_after_a_long_press_of_caps_lock() {
+    let (phone, control, seen) = on_a_page(Page::default(), Layout::English).await;
+    at(&phone).caps_late = Duration::from_millis(80);
+    let report = control
+        .type_text(vouched("a 가", Layout::English, seen))
+        .await;
+    assert_eq!(report.outcome, Outcome::Unknown);
+    assert_eq!(report.reason, Some(Reason::CapsHeld));
+    assert!(report.keyboard_left);
+    assert_eq!(written(&phone), "a ");
+    assert_eq!(
+        caps_presses(&phone),
+        1,
+        "nobody knows what another one does"
+    );
+    assert!(held_keys(&phone).is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_check_that_is_stopped_tells_of_the_keyboard_and_of_no_letters() {
+    let phone = phone();
+    at(&phone).keyboard = Some(Layout::Korean);
+    let control = start(&phone);
+    at(&phone).front_after_keys = Some(Front::Home);
+    let report = control
+        .type_text(Type {
+            field: Field::Vouched(Layout::Korean),
+            ..typing("a")
+        })
+        .await;
+    assert_eq!(report.outcome, Outcome::Unknown);
+    assert!(report.keyboard_left);
+    assert!(!report.letters_follow);
+    assert_eq!(pressed(&phone), [CAPS_LOCK]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn after_connecting_again_caps_lock_is_looked_at_again() {
+    let (phone, control, seen) = on_a_page(Page::default(), Layout::Korean).await;
+    let report = control
+        .type_text(vouched("가 a", Layout::Korean, seen))
+        .await;
+    assert_eq!(report.reason, None);
+    at(&phone).caps_switches = false;
+    at(&phone).front_lost = true;
+    let _ = control.capture().await;
+    let _ = control.front().await;
+    sleep(Duration::from_secs(30)).await;
+    assert!(at(&phone).connected_at.len() > 1);
+    at(&phone).page = Some(Page::default());
+    let seen = control.capture().await.unwrap().id;
+    let report = control
+        .type_text(vouched("a 가", Layout::English, seen))
+        .await;
+    assert_eq!(report.reason, None);
+    assert_eq!(written(&phone), "a 가");
+    assert!(!at(&phone).caps_locked);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_text_that_is_refused_does_not_press_caps_lock() {
+    let (phone, control, seen) = on_a_page(Page::default(), Layout::English).await;
+    let long = "a 가 ".repeat(400);
+    let report = control
+        .type_text(vouched(&long, Layout::English, seen))
+        .await;
+    assert_not_sent(&report, &phone);
+    at(&phone).emoji_keyboard = true;
+    let seen = control.capture().await.unwrap().id;
+    let report = control
+        .type_text(vouched("a 가", Layout::English, seen))
+        .await;
+    assert_not_sent(&report, &phone);
+    assert_eq!(report.reason, Some(Reason::KeyboardUnknown));
 }
 
 #[tokio::test(start_paused = true)]

@@ -20,13 +20,16 @@ use super::{
     Ask, Basis, Button, Candidate, Change, Changes, Connect, Device, Direction, Expect, Fault,
     Field, Front, Go, Halt, Input, Job, Key, KeyPress, Launch, Limits, Link, Look, Method, Outcome,
     Permit, Pick, Power, Powering, Press, Reason, Report, SCREENS_KEPT, Scene, Scroll, Scrolled,
-    Shot, ShotId, Swipe, Tap, TapRead, Target, Ticket, Touch, Tracks, Turn, Type, Typed, Wait,
+    Shot, ShotId, Swipe, Tap, TapRead, Target, Ticket, Touch, Tracks, TreeReading, Turn, Type,
+    Typed, Wait,
     event::{Evidence, State, Track},
     keys::{self, Layout, Stroke, Verdict},
     screen::{Element, Mark, RawScreen, Screen, Selector},
-    tree::{self, Read, Says, Tree, Unread},
+    tree::{self, RawTree, Read, Says, Tree, Unread},
 };
 use crate::phone::Point;
+
+use checking::Planned;
 
 const MAX_STEPS: u32 = 50;
 const MAX_LONG_PRESS: Duration = Duration::from_secs(10);
@@ -147,6 +150,7 @@ async fn over(turn: Option<Arc<Turn>>, closing: watch::Receiver<bool>) {
 
 // After the macros, because they are used there too.
 mod batch;
+mod checking;
 mod quick;
 mod typing;
 
@@ -245,6 +249,8 @@ pub(super) struct Worker<C: Connect> {
     keys_until: Option<Instant>,
     /// Typing was stopped, and the phone may still be writing.
     letters_follow: bool,
+    /// A key that changes the keyboard went down, and nobody has seen what it did.
+    keyboard_left: bool,
     /// The owner had the iPhone since the last request.
     handed_over: bool,
     /// When the connection stopped answering.
@@ -348,6 +354,7 @@ impl<C: Connect> Worker<C> {
             has_keyboard: false,
             keys_until: None,
             letters_follow: false,
+            keyboard_left: false,
             handed_over: false,
             quiet_since: None,
             readings: 0,
@@ -562,6 +569,7 @@ impl<C: Connect> Worker<C> {
             Ok(device) => {
                 self.device = Some(device);
                 self.unreadable = false;
+                self.caps_switches = None;
                 self.careful = false;
                 self.armed_at = None;
                 self.unplugged();
@@ -852,6 +860,7 @@ impl<C: Connect> Worker<C> {
             report.basis = self.basis;
         }
         report.letters_follow = std::mem::take(&mut self.letters_follow);
+        report.keyboard_left = std::mem::take(&mut self.keyboard_left);
         if report.outcome == Outcome::Unknown {
             self.distrust();
         }
@@ -2382,37 +2391,6 @@ impl<C: Connect> Worker<C> {
 
     // --- Typing ---
 
-    /// The keys for `text`, and the keyboard they leave the phone on.
-    async fn plan_keys(
-        &mut self,
-        expect: &Expect,
-        text: &str,
-        layout: Option<Layout>,
-    ) -> Result<(Vec<Stroke>, Option<Layout>), Reason> {
-        let plan = |layout| {
-            keys::plan(text, layout).map_err(|e| match e {
-                keys::Refused::LayoutUnknown => Reason::KeyboardUnknown,
-                e => Reason::CannotType(e),
-            })
-        };
-        let mut planned = plan(layout)?;
-        let has_switch = planned.strokes.contains(&Stroke::SWITCH);
-        if has_switch
-            && self.caps_switches.is_none()
-            && let Some(layout) = self.try_caps_lock(expect).await?
-        {
-            planned = plan(Some(layout))?;
-        }
-        if self.caps_switches != Some(true) {
-            for stroke in &mut planned.strokes {
-                if *stroke == Stroke::SWITCH {
-                    *stroke = Stroke::SLOW_SWITCH;
-                }
-            }
-        }
-        Ok((planned.strokes, planned.layout))
-    }
-
     /// Finds out if Caps Lock changes the keyboard, before anything is typed: it goes
     /// by the letters on the screen before and after. Where it does not, it would
     /// lock the capitals, so a second press takes that back. Gives the keyboard that
@@ -2480,23 +2458,38 @@ impl<C: Connect> Worker<C> {
                 (field.value.clone(), screen.keyboard())
             }
         };
-        let (strokes, layout) = match request.method {
-            Method::Paste => (vec![Stroke::PASTE], layout),
-            Method::Keys => self.plan_keys(&expect, &request.text, layout).await?,
-        };
-        let time = typing::Schedule::of(&strokes, &self.limits).time();
-        let left = self.deadline.saturating_duration_since(Instant::now());
-        if time * 2 > self.limits.action || time > left {
-            return Err(Reason::Invalid(
-                "the text is too long to type at once; split it".into(),
-            ));
+        let has_keys = request.method == Method::Keys && !request.text.is_empty();
+        let mut planned = Planned::new(if has_keys { &request.text } else { "" }, layout)?;
+        // Before the first key, so that a text that is refused changes nothing.
+        let mut slow = planned.strokes.clone();
+        if self.caps_switches != Some(true) {
+            let switches = slow.iter_mut().filter(|s| **s == Stroke::SWITCH);
+            switches.for_each(|s| *s = Stroke::SLOW_SWITCH);
         }
-        let mut known = Some(self.arm_keys(&expect).await?);
+        typing::check_length(&slow, &self.limits, self.deadline)?;
+        let (known, mut field) = if has_keys {
+            self.arm_and_look(&expect).await?
+        } else {
+            (self.arm_keys(&expect).await?, None)
+        };
+        let mut known = Some(known);
         let has_emoji = self.device.as_ref().is_some_and(Device::has_emoji_keyboard);
         if has_emoji && request.method == Method::Keys && layout.is_some() {
             self.release().await;
             return Err(Reason::KeyboardUnknown);
         }
+        if field.is_none() && planned.has_switch() && self.caps_switches.is_none() {
+            let up = self.try_caps_lock(&expect).await?;
+            // That took a while, so look again where the letters go.
+            let (now, there) = self.arm_and_look(&expect).await?;
+            (known, field) = (Some(now), there);
+            if up.is_some() {
+                planned = Planned::new(&request.text, up)?;
+            }
+        }
+        // What it held is gone then.
+        let field = field.filter(|_| !request.clear);
+        let mut layout = planned.end;
 
         if request.clear && before.as_deref() != Some("") {
             let clearing = [Stroke::SELECT_ALL, Stroke::BACKSPACE];
@@ -2518,6 +2511,7 @@ impl<C: Connect> Worker<C> {
             before = now;
         }
 
+        let mut seen = None;
         let mut report = if request.text.is_empty() {
             self.aftermath(&expect, None, After::Once).await?
         } else {
@@ -2527,8 +2521,16 @@ impl<C: Connect> Worker<C> {
                 self.begin_input();
                 ask!(self, self.limits.call, set_clipboard(&request.text))
                     .map_err(Reason::Phone)?;
+                self.press_all(&expect, &[Stroke::PASTE], known.take())
+                    .await?;
+            } else if let (Some(field), Some(known)) = (&field, known) {
+                let checked = self.type_checked(&expect, &request.text, planned, field, known);
+                let (verdict, up) = checked.await?;
+                (seen, layout) = (Some(verdict), up);
+            } else {
+                self.press_text(&expect, &planned.strokes, known).await?;
             }
-            self.press_all(&expect, &strokes, known.take()).await?;
+            self.keyboard_left = false;
             // Without a reading, there is nothing to compare anyway.
             let after = if vouched && !request.submit {
                 after
@@ -2541,9 +2543,16 @@ impl<C: Connect> Worker<C> {
             self.aftermath(&expect, None, after).await?
         };
         let after = if vouched { None } else { field_value(&report) };
-        let verdict = keys::judge(before.as_deref(), after.as_deref(), &request.text);
+        let verdict = match seen {
+            Some(seen) if vouched => seen,
+            _ => keys::judge(before.as_deref(), after.as_deref(), &request.text),
+        };
         report.reason = match &verdict {
-            Verdict::Exact | Verdict::Different => None,
+            Verdict::Exact => None,
+            // Here the caller gets to see what the field holds.
+            Verdict::Different | Verdict::Restyled if !vouched => None,
+            Verdict::Different => Some(Reason::OtherText),
+            Verdict::Restyled => Some(Reason::Restyled),
             Verdict::MissingSpaces(_) => Some(Reason::SpacesMissing),
             Verdict::Unchanged | Verdict::Empty | Verdict::NotCompared => {
                 Some(Reason::NotConfirmed)
