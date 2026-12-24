@@ -41,6 +41,9 @@ iPhone shows one.
 **Anyone with this file can control the iPhone**, so keep it private. `pair`
 never overwrites a file.
 
+The file also holds the iPhone's public key. `ohand` checks it at every connection over the network and sends nothing
+else until it matches. **Files made before this check are refused**, so pair again to a new file.
+
 Turn on Tailscale on both devices and use the iPhone's Tailscale address:
 
 ```sh
@@ -65,6 +68,9 @@ ohand status
 | `orchardhand` is not in the list on the iPhone | Check that both are on the same Wi-Fi. Guest networks often keep devices apart. Otherwise use `--cable` |
 | `turn on Developer Mode ...` | See step 1 |
 | `The iPhone is locked. Unlock it to continue.` | Unlock it. `ohand` waits up to 10 minutes |
+| `this pairing file was made before ...` | Pair again to a new file |
+| `whatever answered is not the iPhone that was paired ...` | Check the address. Only if you erased the iPhone yourself, pair again. Otherwise something else answers in its place |
+| `... before it proved that it is your iPhone` | Check the address and what is on the way to the iPhone. Do not pair again because of this |
 | The **first** connection over Tailscale is refused | Put the iPhone on Wi-Fi. iOS refuses new connections on cellular data, even when Tailscale works |
 | `the first connection worked, but ...` or `the proxy closed the tunnel connection ...` | Not the iPhone's Wi-Fi. A proxy or a firewall on the way stops the **second** connection, which goes to another port and is encrypted. See [proxies](../guides/proxy.md) |
 | No connection after a restart | Unlock the iPhone once. Tailscale seems to come back only after that |

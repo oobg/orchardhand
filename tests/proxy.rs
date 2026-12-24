@@ -17,7 +17,12 @@ impl PairingFile {
     fn new() -> Self {
         let name = format!("ohand-proxy-{}.plist", uuid::Uuid::new_v4());
         let file = std::env::temp_dir().join(name);
-        std::fs::write(&file, RpPairingFile::generate("test").to_bytes()).unwrap();
+        let ours = RpPairingFile::generate("test").to_bytes();
+        let mut all: plist::Dictionary = plist::from_bytes(&ours).unwrap();
+        // Any key will do, because nobody gets as far as proving it.
+        let iphone = RpPairingFile::generate("iPhone").public_key_bytes();
+        all.insert("iphone_public_key".into(), plist::Value::Data(iphone));
+        plist::to_file_xml(&file, &all).unwrap();
         Self(file)
     }
 }
