@@ -32,7 +32,7 @@ use super::{
     state::is_bundle_id,
 };
 use crate::{
-    cli::saved,
+    cli::{saved, switcher},
     control::{
         Connect, Control, Direction, Expect, Fault, Field, Front, Launch, Limits, Link, Method,
         Outcome, Press, Reason, Report, Scroll, Shot, ShotId, Tap, Target, Type, Wait,
@@ -461,6 +461,9 @@ struct Switcher {
     is_open: bool,
     /// What counted as in front at first.
     under: Option<Front>,
+    /// When something else came to the front. Its cards can stay on the screen for a
+    /// moment.
+    leaving: Option<Instant>,
 }
 
 impl Switcher {
@@ -469,6 +472,7 @@ impl Switcher {
             is_open: folder.as_deref().is_some_and(saved::in_switcher),
             folder,
             under: None,
+            leaving: None,
         }
     }
 
@@ -478,11 +482,15 @@ impl Switcher {
             return;
         }
         if self.under.get_or_insert_with(|| front.clone()) != front {
-            self.left();
+            self.leaving.get_or_insert_with(Instant::now);
         }
     }
 
     fn left(&mut self) {
+        self.leaving = Some(Instant::now());
+    }
+
+    fn is_gone(&mut self) {
         if std::mem::take(&mut self.is_open)
             && let Some(folder) = &self.folder
         {
@@ -919,10 +927,23 @@ impl Hands<'_> {
         self.switcher.is_open && !self.access.protected().is_ok_and(|apps| apps.is_empty())
     }
 
-    async fn capture(&mut self) -> Result<Shot, Reason> {
-        if self.may_be_in_switcher() {
-            return Err(Reason::AppSwitcher);
+    /// Forgets the app switcher once it is surely gone from the screen.
+    async fn wait_for_switcher(&mut self) -> Result<(), Reason> {
+        if !self.may_be_in_switcher() {
+            return Ok(());
         }
+        let since = self.switcher.leaving.ok_or(Reason::AppSwitcher)?;
+        let keep_out = self.access.protected().map_err(|_| Reason::AppSwitcher)?;
+        let front = self.phone.front().await?;
+        if let Some(shot) = switcher::gone(self.phone, &front, since, keep_out).await? {
+            *self.latest = Some(shot.id);
+        }
+        self.switcher.is_gone();
+        Ok(())
+    }
+
+    async fn capture(&mut self) -> Result<Shot, Reason> {
+        self.wait_for_switcher().await?;
         let shot = self.phone.capture().await?;
         *self.latest = Some(shot.id);
         Ok(shot)
@@ -1133,7 +1154,7 @@ impl Hands<'_> {
         }
         let may_look = self.access.permit(run.caller, Need::Look).is_ok();
         let at = Instant::now();
-        let shot = match report.capture {
+        let shot = match report.capture.filter(|_| !self.may_be_in_switcher()) {
             Some(shot) => {
                 *self.latest = Some(shot.id);
                 Some(shot)

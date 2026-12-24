@@ -32,6 +32,7 @@ pub struct Phone {
     pub breaks: bool,
     pub connections: usize,
     pub captures: usize,
+    pub first_capture: Option<Instant>,
     pub picture: Vec<u8>,
     pub touches: Vec<Touch>,
     pub keys: usize,
@@ -56,6 +57,13 @@ impl Phone {
             changed: None,
         });
     }
+
+    pub fn stops_moving(&mut self) {
+        self.changes.send_replace(Scene {
+            is_still: true,
+            changed: Some(Instant::now()),
+        });
+    }
 }
 
 #[derive(Clone)]
@@ -71,6 +79,7 @@ impl Fake {
             breaks: false,
             connections: 0,
             captures: 0,
+            first_capture: None,
             picture: PNG.to_vec(),
             touches: Vec::new(),
             keys: 0,
@@ -131,6 +140,7 @@ impl Device for Fake {
     async fn capture(&mut self) -> Result<Vec<u8>, Fault> {
         let mut phone = self.at();
         phone.captures += 1;
+        phone.first_capture.get_or_insert_with(Instant::now);
         if let Some(front) = phone.front_after_capture.take() {
             phone.front = front;
         }

@@ -246,10 +246,15 @@ impl Hands<'_> {
         // From here on, protecting another app ends the batch.
         let keep_out = self.access.protected()?;
         *run.keep_out.borrow_mut() = Some(keep_out.clone());
+        let looks = |s: &Move| s.needs_look() || *s == Move::Picture;
+        if self.switcher.leaving.is_some() && steps.iter().any(looks) {
+            self.wait_for_switcher().await.map_err(|r| explain(&r))?;
+        }
         let front = self.front(run).await?;
-        // The control module does not know that it may be open.
-        let mut early = steps.iter().take_while(|step| !step.leaves(&front));
-        if self.may_be_in_switcher() && early.any(|s| s.needs_look() || *s == Move::Picture) {
+        // The control module does not know that it may be open, and its cards stay on
+        // the screen for a moment after an app was opened.
+        let in_switcher = self.may_be_in_switcher();
+        if in_switcher && steps.iter().any(looks) {
             return Err(SWITCHER.into());
         }
         let expect = match &front {
@@ -284,7 +289,7 @@ impl Hands<'_> {
                 takes: run.takes,
                 progress: run.progress.clone(),
             })),
-            show,
+            show: show && !in_switcher,
             steps: plan,
         };
         run.given.set(true);
