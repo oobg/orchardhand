@@ -4,6 +4,7 @@ use std::{
     fs, io,
     net::IpAddr,
     path::{Path, PathBuf},
+    time::{Duration, Instant},
 };
 
 use serde::{Deserialize, Serialize};
@@ -12,6 +13,10 @@ use crate::{
     phone::{Error, Result},
     proxy::LocalProxy,
 };
+
+/// How long to wait for another process that changes a file. That takes a moment,
+/// unless it was suspended.
+const LOCK: Duration = Duration::from_secs(3);
 
 /// How to reach one iPhone.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -105,23 +110,57 @@ pub fn replace(file: &Path, value: &impl Serialize) -> Result<()> {
     save().map_err(|e: io::Error| Error::Invalid(format!("cannot save: {e}")))
 }
 
-/// Keeps other processes away from the file with this name, until it is dropped.
-/// They can read it together when nobody needs it `alone`.
-pub fn lock(dir: &Path, name: &str, alone: bool) -> Result<fs::File> {
-    let lock = || {
+/// Keeps other processes from changing the file with this name, until it is dropped.
+/// Whoever only reads it needs no lock, because of [`replace`].
+pub fn lock(dir: &Path, name: &str) -> Result<fs::File> {
+    let failed = |e: io::Error| Error::Invalid(format!("cannot lock {name}: {e}"));
+    let open = || {
         secure(dir)?;
         let mut options = fs::OpenOptions::new();
         options.read(true).write(true).create(true).truncate(false);
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        let file = options.open(dir.join(format!("{name}.lock")))?;
-        match alone {
-            true => file.lock()?,
-            false => file.lock_shared()?,
-        }
-        Ok(file)
+        options.open(dir.join(format!("{name}.lock")))
     };
-    lock().map_err(|e: io::Error| Error::Invalid(format!("cannot lock {name}: {e}")))
+    let file = open().map_err(failed)?;
+    let until = Instant::now() + LOCK;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(fs::TryLockError::Error(e)) => return Err(failed(e)),
+            Err(fs::TryLockError::WouldBlock) if Instant::now() < until => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(fs::TryLockError::WouldBlock) => {
+                return Err(Error::Invalid(format!(
+                    "nothing was changed, because another ohand has been changing {name} for more \
+                     than {} seconds. It may be suspended with Ctrl-Z. Let it go on with fg, or \
+                     end it, and try again",
+                    LOCK.as_secs()
+                )));
+            }
+        }
+    }
+}
+
+/// Removes what processes that were killed during [`replace`] left behind. Only for
+/// whoever holds the lock, because another process may be at it otherwise.
+pub fn sweep(file: &Path) {
+    let (Some(dir), Some(stem)) = (file.parent(), file.file_stem()) else {
+        return;
+    };
+    let start = format!("{}.", stem.to_string_lossy());
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let id = name.to_str().and_then(|name| {
+            let rest = name.strip_prefix(&start)?;
+            rest.strip_suffix(".new")
+        });
+        // Named like `replace` does it, and nothing else.
+        if id.is_some_and(|id| id.len() == 8 && id.chars().all(|c| c.is_ascii_hexdigit())) {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
 }
 
 /// Is there while the app switcher may be open, because no service says so and the
