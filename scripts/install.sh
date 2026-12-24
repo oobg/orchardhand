@@ -4,7 +4,8 @@
 #   scripts/install.sh                        build from this checkout and install
 #   scripts/install.sh --download             install the newest release instead
 #   scripts/install.sh --from FILE            install an ohand that is already built
-#   scripts/install.sh --autostart [-- ARGS]  also run "ohand serve ARGS" at login
+#   scripts/install.sh --autostart [-- ARGS]  also run "ohand serve ARGS" at login.
+#                                             Without "--", earlier ARGS stay
 #   scripts/install.sh --no-autostart         install, and stop running it at login
 #   scripts/install.sh --uninstall            remove ohand and its autostart
 #
@@ -35,7 +36,7 @@ UNIT_FILE="$CONFIG/systemd/user/$UNIT"
 die() { echo "error: $*" >&2; exit 1; }
 usage() {
   if [ -f "$SCRIPT" ]; then
-    sed -n '4,9p' "$SCRIPT" | cut -c3-
+    sed -n '4,10p' "$SCRIPT" | cut -c3-
   else
     echo "options: --download, --from FILE, --autostart [-- ARGS], --no-autostart, --uninstall"
   fi
@@ -220,7 +221,7 @@ case "$(uname -s)" in
 esac
 [ -z "${SUDO_USER:-}" ] || die "run this without sudo: it installs for the current user only"
 
-action=install from='' autostart=keep download=no
+action=install from='' autostart=keep download=no given=no
 serve_args=()
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -229,7 +230,7 @@ while [ $# -gt 0 ]; do
     --autostart) autostart=on ;;
     --no-autostart) autostart=off ;;
     --uninstall) action=uninstall ;;
-    --) shift; serve_args=("$@"); break ;;
+    --) shift; given=yes serve_args=("$@"); break ;;
     *) usage ;;
   esac
   shift
@@ -284,6 +285,12 @@ if [ "$autostart" = on ]; then
   ! foreign_autostart ||
     die "$AUTOSTART was not made by this script, or was changed since. Move it away first"
   "${OS}_check"
+  if [ "$given" = no ] && is_ours autostart "$AUTOSTART"; then
+    [ "$installed" = "$BIN" ] ||
+      die "the autostart is for ${installed:-a program} that is gone. Give its arguments again after --autostart --"
+    autostart=keep
+    echo "Keeping the arguments of the autostart that is there."
+  fi
 fi
 new='' work=''
 trap 'rm -rf "$new" "$work"' EXIT

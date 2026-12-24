@@ -599,7 +599,7 @@ impl Login {
 
     /// The owner did not see it happen.
     fn tell_used(&self, name: &str, device: IpAddr) {
-        println!(
+        say!(
             "The invitation for {name:?} was used from {device}. If that was not your agent, run \
              `ohand connections` and `ohand disconnect <ID>`."
         );
@@ -612,14 +612,21 @@ impl Login {
             Uninvited::Unknown => {
                 "the invitation is wrong or its 10 minutes are over. Ask the owner for a new one"
             }
-            Uninvited::Used(name) => {
-                let kind = Kind::Login;
-                journal::write(&self.store, kind, "-", &name, "invitation", "disconnected");
-                println!(
-                    "The invitation for {name:?} came a second time, so its agent is \
-                     disconnected. If the agent did not do that itself, someone else has the text."
-                );
-                self.feed.tell(Notable::Reused);
+            Uninvited::Used { name, is_news } => {
+                // Whoever has it could send it again and again.
+                if is_news {
+                    let kind = Kind::Login;
+                    journal::write(&self.store, kind, "-", &name, "invitation", "disconnected");
+                    say!(
+                        "The invitation for {name:?} came a second time, so its agent is \
+                         disconnected. If the agent did not do that itself, someone else has the \
+                         text."
+                    );
+                    self.feed.tell(Notable::Reused);
+                } else {
+                    let kind = Kind::Other;
+                    journal::write(&self.store, kind, "-", &name, "invitation", "came_again");
+                }
                 "the invitation was used before, so whoever used it is disconnected now. Ask the \
                  owner for a new one"
             }

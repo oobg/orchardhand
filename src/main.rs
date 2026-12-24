@@ -17,14 +17,14 @@ use orchardhand::{
         status::{self, Status},
         way::{self, Kind, Way},
     },
-    control::iphone::Tailscale,
+    developer_mode,
     fake::Fake,
     launch,
-    native::{Native, NativeAt, REMOTE_PAIRING_PORT},
+    native::{Native, NativeAt, REMOTE_PAIRING_PORT, usb_provider},
     phone::{Error, Phone, Reach, Result},
     proxy::LocalProxy,
     runner::RunnerAt,
-    serve::{self, state::Store},
+    serve::{self, shortcut::Works, state::Store},
     steps::Steps,
 };
 
@@ -124,10 +124,15 @@ enum Command {
     /// Pair a new iPhone over Wi-Fi so --host works later. No cable needed
     Pair {
         /// Where to save the pairing. The file must not exist yet
-        file: PathBuf,
+        #[arg(required_unless_present = "show_developer_mode")]
+        file: Option<PathBuf>,
         /// Pair over the USB cable instead
         #[arg(long)]
         cable: bool,
+        /// Only ask the iPhone on the cable to show Developer Mode in Settings, if
+        /// it is missing there. Does not turn it on, and does not pair
+        #[arg(long, conflicts_with_all = ["file", "cable"])]
+        show_developer_mode: bool,
     },
     /// Start a runner that is already installed
     Start {
@@ -372,6 +377,27 @@ impl Target {
         address.is_some_and(|address| address.is_saved_in(dir))
     }
 
+    /// The iPhone for `ohand serve`.
+    fn to_serve(&self) -> Result<Address> {
+        let iphone = match (self.host, &self.pairing_file, &self.runner) {
+            (Some(host), Some(file), None) => Some(Address {
+                host,
+                port: self.host_port,
+                pairing_file: file.clone(),
+                proxy: self.proxy_to(host)?,
+            }),
+            (None, None, None) => self.saved()?,
+            _ => None,
+        };
+        iphone.ok_or_else(|| {
+            Error::Invalid(
+                "ohand serve reaches the iPhone over Tailscale only. Save one with `ohand use`, \
+                 give --host and --pairing-file, or try it with --fake"
+                    .into(),
+            )
+        })
+    }
+
     /// The iPhone from `ohand use`. A proxy given now replaces the saved one.
     fn saved(&self) -> Result<Option<Address>> {
         let saved = Address::load(&saved::folder()?)?;
@@ -401,7 +427,12 @@ fn no_pairing_file() -> Error {
 #[tokio::main]
 async fn run(target: Target, command: Command) -> Result<()> {
     match command {
-        Command::Pair { file, cable } => return pair(file, cable).await,
+        Command::Pair { file, cable, .. } => {
+            return match file {
+                Some(file) => pair(file, cable).await,
+                None => show_developer_mode().await,
+            };
+        }
         Command::Start {
             bundle_id,
             bind,
@@ -430,53 +461,24 @@ async fn run(target: Target, command: Command) -> Result<()> {
                 }
                 None => serve::Security::Own,
             };
-            let options = |screen, commands| {
+            let options = |screen| {
                 let store = Store::open_default()?;
                 Ok(serve::Options {
                     port,
                     address,
                     names: allow_host,
                     security,
-                    commands,
+                    commands: None,
                     store,
                     screen,
                 })
             };
             if fake {
                 let fake = Fake::default();
-                return serve::run(options(Some(Arc::new(fake.clone())), None)?, || fake).await;
+                return serve::run(options(Some(Arc::new(fake.clone())))?, || fake).await;
             }
-            let proxy = target.host.map(|host| target.proxy_to(host)).transpose()?;
-            let (Some(host), Some(pairing_file), None) =
-                (target.host, target.pairing_file, target.runner)
-            else {
-                return Err(Error::Invalid(
-                    "ohand serve reaches the iPhone over Tailscale only. Give --host and \
-                     --pairing-file, or --fake to try it"
-                        .into(),
-                ));
-            };
-            let (port, proxy) = (target.host_port, proxy.flatten());
-            let address = Address {
-                host,
-                port,
-                pairing_file: pairing_file.clone(),
-                proxy,
-            };
-            let phone = move || {
-                println!(
-                    "Connecting to the iPhone now. If its developer image is missing, it is restored."
-                );
-                let phone = Tailscale::new(host, pairing_file).port(port);
-                match proxy {
-                    Some(proxy) => phone.proxy(proxy),
-                    None => phone,
-                }
-            };
-            let options = options(None, Some(address))?;
-            // The commands and the server would both send inputs to the iPhone.
-            let _claim = keeper::take_over(options.store.dir()).await?;
-            return serve::run(options, phone).await;
+            let iphone = target.to_serve()?;
+            return serve::begin::with_iphone(options(None)?, iphone).await;
         }
         _ => {}
     }
@@ -516,6 +518,11 @@ async fn status(target: &Target, verbose: bool, json: bool) -> ExitCode {
                 .with_last(&dir, target.is_saved(&dir))
         }
         (None, Err(e)) => return fail(&e),
+    };
+    let store = saved::folder().and_then(|dir| Store::open(&dir));
+    let found = Status {
+        shortcut: store.ok().and_then(|store| Works::look(&store)),
+        ..found
     };
     let headline = found.headline();
     if json {
@@ -667,6 +674,20 @@ fn let_agents_in(_iphone: &Address) {
     println!("To let an agent on another computer use it, read `ohand help serve`.");
 }
 
+async fn show_developer_mode() -> Result<()> {
+    let iphone = usb_provider().await?;
+    developer_mode::show(&*iphone, developer_mode::PATIENCE, &|line| {
+        println!("{line}");
+    })
+    .await?;
+    println!("The iPhone was asked to show Developer Mode. Nothing was turned on.");
+    println!(
+        "On the iPhone, open Settings, then Privacy & Security. Developer Mode is near the end. \
+         If Settings was open, close it first."
+    );
+    Ok(())
+}
+
 async fn pair(file: PathBuf, cable: bool) -> Result<()> {
     if file.exists() {
         return Err(Error::Invalid(format!("{} already exists", file.display())));
@@ -745,7 +766,10 @@ mod tests {
                 more.command
             );
             for field in more.fields.iter().filter(|_| {
-                !["devices", "events", "history", "runs", "status", "wait"].contains(&more.command)
+                ![
+                    "check", "devices", "events", "history", "runs", "status", "wait",
+                ]
+                .contains(&more.command)
                     && !more.command.starts_with("net")
             }) {
                 assert!(

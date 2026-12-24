@@ -356,6 +356,35 @@ async fn a_new_address_needs_no_new_pairing() {
     assert!(now.pairing_file.ends_with("mine.plist"));
 }
 
+#[tokio::test]
+async fn what_was_measured_goes_when_another_address_is_saved() {
+    let folder = Folder::new();
+    let times = folder.0.join("times.json");
+    save(&folder, FIRST);
+    fs::write(&times, "{}").unwrap();
+    assert!(Pretend::ready().run(&folder).await);
+    assert!(times.exists(), "it is the same iPhone");
+
+    // It cannot be deleted, so the iPhone from before stays.
+    save(&folder, SECOND);
+    fs::remove_file(&times).unwrap();
+    fs::create_dir(&times).unwrap();
+    let world = Pretend::ready();
+    assert!(!world.run(&folder).await);
+    assert!(
+        world.heard("times.json: it is a folder"),
+        "{:?}",
+        world.said
+    );
+    assert_eq!(saved(&folder).host, SECOND);
+
+    fs::remove_dir(&times).unwrap();
+    fs::write(&times, "{}").unwrap();
+    assert!(world.run(&folder).await);
+    assert_eq!(saved(&folder).host, FIRST);
+    assert!(!times.exists());
+}
+
 /// The same iPhone can be in Tailscale twice, and the old one stays there as offline.
 #[tokio::test]
 async fn finds_the_saved_iphone_behind_an_offline_address() {
@@ -406,11 +435,17 @@ async fn a_damaged_file_does_not_keep_anyone_from_pairing_again() {
         ..Pretend::ready()
     };
     assert!(!lost.run_with(&folder, true).await);
+    assert!(lost.heard("without a proxy"), "{:?}", lost.said);
+    // Only when somebody says that no proxy is needed.
+    let before = files(&folder);
+    assert!(!world.run(&folder).await);
+    assert!(world.heard("Nobody answered"), "{:?}", world.said);
+    assert!(world.proofs.borrow().is_empty() && world.looks.get() == 0);
+    assert_eq!(files(&folder), before);
+    world.patience.set(1);
     assert!(world.run(&folder).await);
+    assert!(world.heard("Check if you need one."), "{:?}", world.said);
     assert_eq!((lost.pairs.get(), world.pairs.get()), (1, 0));
-    for told in [&lost, &world] {
-        assert!(told.heard("without a proxy"), "{:?}", told.said);
-    }
     assert_eq!(saved(&folder).host, FIRST);
     assert!(world.run(&folder).await);
     assert!(!world.heard("proxy"));

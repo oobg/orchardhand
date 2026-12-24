@@ -33,8 +33,10 @@ impl Stroke {
     pub const LEFT: Self = Self::plain(0x50);
     pub const DOWN: Self = Self::plain(0x51);
     pub const UP: Self = Self::plain(0x52);
-    /// Control-Space moves to the other keyboard.
-    pub const SWITCH: Self = Self::with(LEFT_CONTROL, KEY_SPACE);
+    /// Caps Lock moves to the other keyboard, unless that is turned off in Settings.
+    pub const SWITCH: Self = Self::plain(0x39);
+    /// Control-Space always does, but iOS then loses the spaces of the next moment.
+    pub const SLOW_SWITCH: Self = Self::with(LEFT_CONTROL, KEY_SPACE);
     /// Alone it writes nothing, but it cancels the capital that iOS puts at the
     /// start of a sentence.
     pub const SHIFT: Self = Self::plain(LEFT_SHIFT);
@@ -46,6 +48,7 @@ impl Stroke {
         let is_key = self.key == KEY_SPACE || english_char(self.key, false).is_some();
         is_key && self.modifier.is_none_or(|m| m == LEFT_SHIFT)
             || self == Self::SWITCH
+            || self == Self::SLOW_SWITCH
             || self == Self::SHIFT
     }
 
@@ -72,7 +75,19 @@ pub enum Layout {
 }
 
 impl Layout {
-    fn other(self) -> Self {
+    /// Goes by some letters that the keys on the screen show.
+    pub(super) fn with_keys(has: impl Fn(&str) -> bool) -> Option<Self> {
+        match (
+            ["ㅁ", "ㄴ", "ㅇ"].into_iter().all(&has),
+            ["a", "s", "d"].into_iter().all(&has),
+        ) {
+            (true, false) => Some(Self::Korean),
+            (false, true) => Some(Self::English),
+            _ => None,
+        }
+    }
+
+    pub(super) fn other(self) -> Self {
         match self {
             Self::Korean => Self::English,
             Self::English => Self::Korean,
@@ -364,7 +379,7 @@ pub fn compose(text: &str) -> String {
 
 /// What the presses should produce, according to our model of the 2-set
 /// composer. iOS may differ, so typed text is still read back afterwards.
-fn play(strokes: &[Stroke], start: Layout) -> String {
+pub fn play(strokes: &[Stroke], start: Layout) -> String {
     let mut layout = start;
     let mut out = String::new();
     let mut now = Composing::default();
@@ -461,6 +476,8 @@ pub enum Verdict {
     Exact,
     /// Only spaces are missing. Positions count characters of the typed text from 0.
     MissingSpaces(Vec<usize>),
+    /// All there, but the iPhone or the app changed quotes, dots, dashes or capitals.
+    Restyled,
     /// The field changed, but to something else. Apps may format or hide text.
     Different,
     Unchanged,
@@ -494,9 +511,141 @@ pub fn judge(before: Option<&str>, after: Option<&str>, text: &str) -> Verdict {
         if added == text {
             return Verdict::Exact;
         }
+        if is_restyled(added, &text) {
+            return Verdict::Restyled;
+        }
         missing = missing.or_else(|| missing_spaces(added, &text));
     }
     missing.map_or(Verdict::Different, Verdict::MissingSpaces)
+}
+
+fn is_korean(c: char) -> bool {
+    ('가'..='힣').contains(&c) || ('ㄱ'..='ㅣ').contains(&c)
+}
+
+/// Whether iOS made `got` out of `text` on its own: other quotes, dots, dashes or
+/// capitals. All letters in capitals mean Caps Lock instead.
+fn is_restyled(got: &str, text: &str) -> bool {
+    let (got, text) = (unstyled(got), unstyled(text));
+    let is_locked = got == got.to_uppercase();
+    got == text || !is_locked && got.to_lowercase() == text.to_lowercase()
+}
+
+/// Undoes what iOS does to quotes, dots and dashes on its own.
+fn unstyled(text: &str) -> String {
+    let text = text.replace('…', "...").replace('—', "--");
+    let plain = |c| match c {
+        '‘' | '’' => '\'',
+        '“' | '”' => '"',
+        c => c,
+    };
+    text.chars().map(plain).collect()
+}
+
+/// What typing put into a field, which held `before`. An empty field may give a
+/// hint as its value, which goes away with the first letter.
+fn added<'a>(before: &str, after: &'a str) -> impl Iterator<Item = &'a str> {
+    let cuts = before.char_indices().map(|(i, _)| i).chain([before.len()]);
+    let mut all: Vec<_> = cuts
+        .filter_map(|at| {
+            after
+                .strip_prefix(&before[..at])
+                .and_then(|rest| rest.strip_suffix(&before[at..]))
+        })
+        .collect();
+    all.push(after);
+    all.into_iter()
+}
+
+/// How far a field got with some presses.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Progress {
+    /// It holds all of their text.
+    Done,
+    /// The same, but with other quotes, dots, dashes or capitals.
+    Restyled,
+    /// It holds what comes out when one switch does nothing, and this many characters
+    /// at the end of that are wrong.
+    Slipped {
+        wrong: usize,
+    },
+    Other(Verdict),
+}
+
+/// Compare a field before and after some presses.
+pub(super) fn progress(before: &str, after: &str, strokes: &[Stroke], start: Layout) -> Progress {
+    let (before, after) = (compose(before), compose(after));
+    let text = play(strokes, start);
+    if added(&before, &after).any(|added| added == text) {
+        return Progress::Done;
+    }
+    if added(&before, &after).any(|added| is_restyled(added, &text)) {
+        return Progress::Restyled;
+    }
+    let switches = strokes.iter().enumerate();
+    for (at, _) in switches.filter(|(_, s)| **s == Stroke::SWITCH) {
+        let right = play(&strokes[..at], start);
+        let wanted = text[right.len()..].chars().next().map(is_korean);
+        let mut rest = added(&before, &after).filter_map(|added| added.strip_prefix(&*right));
+        let slipped = rest.find(|rest| {
+            let first = rest.chars().next().filter(|c| c.is_alphabetic());
+            first.is_some_and(|c| Some(is_korean(c)) != wanted)
+        });
+        if let Some(rest) = slipped {
+            let wrong = rest.chars().count();
+            return Progress::Slipped { wrong };
+        }
+    }
+    Progress::Other(judge(Some(&before), Some(&after), &text))
+}
+
+/// What the letters after the first switch say about it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Switched {
+    Yes,
+    /// This many characters at the end of the field are wrong.
+    No {
+        wrong: usize,
+    },
+}
+
+/// Whether the first switch, at `first`, changed the keyboard. `None` when the letters
+/// fit neither. When it locked the capitals, the letters may be capitals.
+pub(super) fn did_switch(
+    before: &str,
+    after: &str,
+    strokes: &[Stroke],
+    first: usize,
+    start: Layout,
+) -> Option<Switched> {
+    let (before, after) = (compose(before), compose(after));
+    let text = play(strokes, start);
+    // An app may already add the rest of a word.
+    let is_there =
+        |added: &str| unstyled(added).starts_with(&unstyled(&text)) || is_restyled(added, &text);
+    if added(&before, &after).any(is_there) {
+        return Some(Switched::Yes);
+    }
+    let without = [&strokes[..first], &strokes[first + 1..]].concat();
+    let slipped = play(&without, start).to_lowercase();
+    let text = text.to_lowercase();
+    let mut all = added(&before, &after).map(str::to_lowercase);
+    let wrong = all.find(|added| *added == slipped || *added == text)?;
+    let right = play(&strokes[..first], start).chars().count();
+    Some(Switched::No {
+        wrong: wrong.chars().count().saturating_sub(right),
+    })
+}
+
+/// How much of `text` a field holds, in bytes, if what was added to it is the start
+/// of that.
+pub(super) fn holds(before: &str, after: &str, text: &str) -> Option<usize> {
+    let (before, after) = (compose(before), compose(after));
+    if after == before {
+        return Some(0);
+    }
+    let mut all = added(&before, &after).filter(|added| text.starts_with(added));
+    all.next().map(str::len)
 }
 
 fn missing_spaces(got: &str, wanted: &str) -> Option<Vec<usize>> {
@@ -639,5 +788,54 @@ mod tests {
         assert_eq!(judge(Some(""), Some(""), text), Verdict::Empty);
         assert_eq!(judge(Some("a"), Some("a"), text), Verdict::Unchanged);
         assert_eq!(judge(None, Some(text), text), Verdict::NotCompared);
+    }
+
+    #[test]
+    fn a_lost_switch_shows_in_the_first_letter_of_the_other_keyboard() {
+        let strokes = plan("가 wifi 값 ok", Some(Layout::Korean)).unwrap().strokes;
+        let after = |after| progress("앞 ", after, &strokes, Layout::Korean);
+        assert_eq!(after("앞 가 wifi 값 ok"), Progress::Done);
+        assert_eq!(after("앞 가 WiFi 값 ok"), Progress::Restyled);
+        // The first switch got lost, so every later one went the wrong way. iOS made
+        // words of some letters.
+        assert_eq!(
+            after("앞 가 쟈랴 flat ㅐㅏ"),
+            Progress::Slipped { wrong: 10 }
+        );
+        assert_eq!(
+            after("앞 가 wifi flat ㅐㅏ"),
+            Progress::Slipped { wrong: 7 }
+        );
+        // Not the keyboard, so nothing is deleted.
+        for other in ["앞 가 WIFI 값 OK", "앞 가 wifi 갑 ok", "앞 가 ", "앞"] {
+            assert!(matches!(after(other), Progress::Other(_)), "{other}");
+        }
+    }
+
+    #[test]
+    fn the_first_letters_tell_whether_the_keyboard_changed() {
+        let strokes = plan("가 ab", Some(Layout::Korean)).unwrap().strokes;
+        let first = strokes.iter().position(|s| *s == Stroke::SWITCH).unwrap();
+        let after = |after| did_switch("", after, &strokes, first, Layout::Korean);
+        assert_eq!(after("가 ab"), Some(Switched::Yes));
+        assert_eq!(after("가 about"), Some(Switched::Yes), "the app went on");
+        assert_eq!(after("가 뮤"), Some(Switched::No { wrong: 1 }));
+        assert_eq!(after("가 AB"), Some(Switched::No { wrong: 2 }));
+        assert_eq!(after("다른 글"), None);
+    }
+
+    #[test]
+    fn only_the_start_of_the_text_counts_as_kept() {
+        assert_eq!(holds("앞", "앞가 a", "가 a나"), Some("가 a".len()));
+        assert_eq!(holds("앞", "앞", "가"), Some(0));
+        assert_eq!(holds("앞", "앞나", "가"), None);
+        assert_eq!(holds("앞뒤", "앞", "가"), None);
+    }
+
+    #[test]
+    fn quotes_and_dots_that_the_app_changed_are_not_wrong() {
+        let judge = |after| judge(Some(""), Some(after), "\"a\" -- it's...");
+        assert_eq!(judge("“a” — it’s…"), Verdict::Restyled);
+        assert_eq!(judge("“a” — its…"), Verdict::Different);
     }
 }

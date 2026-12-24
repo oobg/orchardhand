@@ -315,9 +315,13 @@ pub struct Limits {
     pub key_rest: Duration,
     /// Around spaces.
     pub space_gap: Duration,
-    /// Around a change of keyboard.
+    /// From the last letter to Caps Lock, which changes the keyboard. An iPhone
+    /// ignores it for almost 200 ms after another key.
+    pub caps_gap: Duration,
+    /// Around Control-Space, for an iPhone where Caps Lock does not change the
+    /// keyboard.
     pub switch_gap: Duration,
-    /// From a change of keyboard to the next space. On a phone, spaces within
+    /// From Control-Space to the next space. On a phone, spaces within
     /// about a second went missing, while letters did not.
     pub switch_to_space: Duration,
     /// Ask again what is in front after this long while typing. The keys go on
@@ -367,6 +371,7 @@ impl Default for Limits {
             unproven_keys: 30,
             key_rest: ms(500),
             space_gap: ms(25),
+            caps_gap: ms(400),
             switch_gap: ms(400),
             switch_to_space: ms(2500),
             recheck: ms(100),
@@ -499,6 +504,14 @@ pub enum Reason {
     NotConfirmed,
     #[error("spaces went missing; compare the field with the text")]
     SpacesMissing,
+    #[error("the field holds something else than the text")]
+    OtherText,
+    #[error("the iPhone or the app changed quotes, dots, dashes or capitals of the text")]
+    Restyled,
+    #[error("the keyboard went to another field")]
+    FieldChanged,
+    #[error("Caps Lock went up late, so typing stopped there")]
+    CapsHeld,
     /// The text leaves out which. [`Reason::front`] has it.
     #[error("this is one of the apps to leave alone")]
     KeptOut(Front),
@@ -614,6 +627,9 @@ pub struct Report {
     /// Typing was stopped, and letters that were already sent may still appear for a
     /// moment.
     pub letters_follow: bool,
+    /// Typing was stopped, and the other keyboard may be up now or the capitals may be
+    /// locked.
+    pub keyboard_left: bool,
     /// For opening an app: whether it was quit first.
     pub restarted: Option<bool>,
     /// For opening an app: its bundle ID.
@@ -638,6 +654,7 @@ impl Report {
             scrolled: None,
             typed: None,
             letters_follow: false,
+            keyboard_left: false,
             restarted: None,
             opened: None,
         }

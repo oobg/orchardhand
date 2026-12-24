@@ -20,14 +20,16 @@ use super::{
     Ask, Basis, Button, Candidate, Change, Changes, Connect, Device, Direction, Expect, Fault,
     Field, Front, Fronts, Go, Halt, Input, Job, Key, KeyPress, Launch, Limits, Link, Look, Method,
     Outcome, Permit, Pick, Power, Powering, Press, Reason, Report, SCREENS_KEPT, Scene, Scroll,
-    Scrolled, Shot, ShotId, Swipe, Tap, TapRead, Target, Ticket, Touch, Tracks, Turn, Type, Typed,
-    Wait,
+    Scrolled, Shot, ShotId, Swipe, Tap, TapRead, Target, Ticket, Touch, Tracks, TreeReading, Turn,
+    Type, Typed, Wait,
     event::{Evidence, Hub, Kind as EventKind, State, Track},
     keys::{self, Layout, Stroke, Verdict},
     screen::{Element, Mark, RawScreen, Screen, Selector},
-    tree::{self, Read, Says, Tree, Unread},
+    tree::{self, RawTree, Read, Says, Tree, Unread},
 };
 use crate::phone::Point;
+
+use checking::Planned;
 
 const MAX_STEPS: u32 = 50;
 const MAX_LONG_PRESS: Duration = Duration::from_secs(10);
@@ -151,6 +153,7 @@ async fn over(turn: Option<Arc<Turn>>, closing: watch::Receiver<bool>) {
 
 // After the macros, because they are used there too.
 mod batch;
+mod checking;
 mod quick;
 mod told;
 mod typing;
@@ -204,6 +207,16 @@ impl Watched {
     }
 }
 
+/// A screen that a caller got.
+struct Known {
+    id: String,
+    front: Option<Front>,
+    /// Only what the caller got. `None` once nobody knows what an input did since, so
+    /// it has to be read again before anything is chosen from it.
+    shows: Option<Says>,
+    is_quick: bool,
+}
+
 /// A reading to tap on.
 struct Shown {
     tree: Tree,
@@ -253,6 +266,8 @@ pub(super) struct Worker<C: Connect> {
     keys_until: Option<Instant>,
     /// Typing was stopped, and the phone may still be writing.
     letters_follow: bool,
+    /// A key that changes the keyboard went down, and nobody has seen what it did.
+    keyboard_left: bool,
     /// The owner had the iPhone since the last request.
     handed_over: bool,
     /// When the connection stopped answering.
@@ -264,7 +279,7 @@ pub(super) struct Worker<C: Connect> {
     pending: Option<Pending>,
     /// The names of the last screens that callers got, what was in front and what they
     /// said.
-    screens: VecDeque<(String, Option<Front>, Says)>,
+    screens: VecDeque<Known>,
     /// The app on the screen the caller read last.
     last_app: Option<String>,
     captures: u64,
@@ -272,6 +287,9 @@ pub(super) struct Worker<C: Connect> {
     shot: Option<(ShotId, Instant)>,
     /// This device has no way to read the screen, so do not ask every time.
     unreadable: bool,
+    /// Whether Caps Lock changes the keyboard of this iPhone. `None` until it was
+    /// tried. The owner can change that, so it is only kept here.
+    caps_switches: Option<bool>,
     /// This phone needs a check of its own before every tap of a batch.
     careful: bool,
     /// Set by an unknown outcome to the number of the last reading before it.
@@ -366,12 +384,14 @@ impl<C: Connect> Worker<C> {
             has_keyboard: false,
             keys_until: None,
             letters_follow: false,
+            keyboard_left: false,
             handed_over: false,
             quiet_since: None,
             readings: 0,
             captures: 0,
             shot: None,
             unreadable: false,
+            caps_switches: None,
             careful: false,
             latest: None,
             pending: None,
@@ -494,6 +514,8 @@ impl<C: Connect> Worker<C> {
             self.armed_at = Some(Instant::now());
             let mut result = call!(self, self.limits.open, arm(input));
             if result.is_ok() {
+                // What was held down may do something only now.
+                self.outdate_screens();
                 result = self.lift(event).await;
             }
             if result.is_err() {
@@ -584,6 +606,7 @@ impl<C: Connect> Worker<C> {
             Ok(device) => {
                 self.device = Some(device);
                 self.unreadable = false;
+                self.caps_switches = None;
                 self.careful = false;
                 self.armed_at = None;
                 self.unplugged();
@@ -906,6 +929,7 @@ impl<C: Connect> Worker<C> {
             report.basis = self.basis;
         }
         report.letters_follow = std::mem::take(&mut self.letters_follow);
+        report.keyboard_left = std::mem::take(&mut self.keyboard_left);
         if report.outcome == Outcome::Unknown {
             self.distrust();
         }
@@ -919,6 +943,13 @@ impl<C: Connect> Worker<C> {
     fn distrust(&mut self) {
         self.look_after = Some(self.readings);
         self.shot = None;
+        self.outdate_screens();
+    }
+
+    fn outdate_screens(&mut self) {
+        for known in &mut self.screens {
+            known.shows = None;
+        }
     }
 
     /// The caller left, or someone stopped the request.
@@ -2009,30 +2040,32 @@ impl<C: Connect> Worker<C> {
         let seen = match &tap.seen {
             None => None,
             Some(id) => {
-                let kept = self.screens.iter().find(|(kept, ..)| kept == id);
-                let (_, front, says) = kept.ok_or(Reason::OldMark)?;
-                let of = match front {
+                let kept = self.screens.iter().find(|kept| kept.id == *id);
+                let kept = kept.ok_or(Reason::OldMark)?;
+                let of = match &kept.front {
                     Some(Front::App(app)) => Expect::App(app.clone()),
                     Some(Front::Home) => Expect::Home,
                     _ => return Err(Reason::NoExpectedApp),
                 };
-                Some((of, says.clone()))
+                Some((of, kept.shows.clone(), kept.is_quick))
             }
         };
-        let mut expect = tap.expect;
-        let mut shown = self.read_to_tap(&tap.how, &mut expect).await?;
-        let expect = expect.ok_or(Reason::NoExpectedApp)?;
-        let says = match seen {
-            None => shown.tree.says(),
-            Some((of, says)) => {
-                // Another app may say the same.
-                self.judge(shown.front.clone(), &of)?;
-                says
-            }
-        };
-        if shown.tree.says() != says {
-            return Ok(self.moved(shown));
+        let mut how = tap.how;
+        if let Some((_, _, is_quick)) = seen {
+            // With identifiers, less is withheld.
+            how.quick &= is_quick;
         }
+        let mut expect = tap.expect;
+        let mut shown = self.read_to_tap(&how, &mut expect).await?;
+        let expect = expect.ok_or(Reason::NoExpectedApp)?;
+        if let Some((of, shows, _)) = seen {
+            // Another app may say the same.
+            self.judge(shown.front.clone(), &of)?;
+            if shows != Some(shown.tree.shows()) {
+                return Ok(self.moved(shown));
+            }
+        }
+        let says = shown.tree.says();
         let picked = choose(&mut pick, &shown.tree)?;
         let mut readings = 1;
         loop {
@@ -2054,9 +2087,7 @@ impl<C: Connect> Worker<C> {
             if is_last {
                 return Ok(self.moved(shown));
             }
-            shown = self
-                .read_to_tap(&tap.how, &mut Some(expect.clone()))
-                .await?;
+            shown = self.read_to_tap(&how, &mut Some(expect.clone())).await?;
             // The same name in the same place may be a button of another dialog.
             let is_same = shown.tree.says() == says
                 && choose(&mut pick, &shown.tree).is_ok_and(|now| now.is_still(&picked));
@@ -2078,8 +2109,12 @@ impl<C: Connect> Worker<C> {
 
     fn keep(&mut self, tree: &Tree, front: Option<Front>) {
         self.screens.truncate(SCREENS_KEPT - 1);
-        self.screens
-            .push_front((tree.screen_id.clone(), front, tree.says()));
+        self.screens.push_front(Known {
+            id: tree.screen_id.clone(),
+            front,
+            shows: Some(tree.shows()),
+            is_quick: tree.is_quick(),
+        });
     }
 
     /// Read a screen that is good enough to tap on. Without `expect`, the app that is
@@ -2564,6 +2599,48 @@ impl<C: Connect> Worker<C> {
 
     // --- Typing ---
 
+    /// Finds out if Caps Lock changes the keyboard, before anything is typed: it goes
+    /// by the letters on the screen before and after. Where it does not, it would
+    /// lock the capitals, so a second press takes that back. Gives the keyboard that
+    /// is up then, if the screen shows it.
+    async fn try_caps_lock(&mut self, expect: &Expect) -> Result<Option<Layout>, Reason> {
+        let Some(before) = self.keyboard_on_screen().await? else {
+            return Ok(None);
+        };
+        let mut now = None;
+        for _ in 0..2 {
+            let known = self.arm_keys(expect).await?;
+            self.press_all(expect, &[Stroke::SWITCH], Some(known))
+                .await?;
+            now = self.keyboard_on_screen().await?;
+            if now == Some(before.other()) {
+                // Also when only the second press did it: then the first one got lost.
+                self.caps_switches = Some(true);
+                return Ok(now);
+            }
+        }
+        if now == Some(before) {
+            self.caps_switches = Some(false);
+        }
+        Ok(now)
+    }
+
+    /// Goes by the letters on the keys. The phone hides them while ours is connected.
+    async fn keyboard_on_screen(&mut self) -> Result<Option<Layout>, Reason> {
+        self.release().await;
+        self.still_wanted()?;
+        let Some(device) = self.device.as_mut() else {
+            return Err(Reason::Phone(Fault::Lost("not connected".into())));
+        };
+        let reading = timeout(self.limits.read, device.read_tree(true));
+        let over = over(self.turn.clone(), self.closing.clone());
+        tokio::select! {
+            biased;
+            () = over => Err(self.why(Reason::Interrupted)),
+            tree = reading => Ok(tree.ok().and_then(Result::ok).and_then(|tree| tree.keyboard())),
+        }
+    }
+
     async fn type_text(&mut self, request: Type, after: After) -> Result<Report, Reason> {
         let expect = self.expected(request.expect.clone())?;
         check_text(&request)?;
@@ -2589,29 +2666,38 @@ impl<C: Connect> Worker<C> {
                 (field.value.clone(), screen.keyboard())
             }
         };
-        let (strokes, layout) = match request.method {
-            Method::Paste => (vec![Stroke::PASTE], layout),
-            Method::Keys => {
-                let plan = keys::plan(&request.text, layout).map_err(|e| match e {
-                    keys::Refused::LayoutUnknown => Reason::KeyboardUnknown,
-                    e => Reason::CannotType(e),
-                })?;
-                (plan.strokes, plan.layout)
-            }
-        };
-        let time = typing::Schedule::of(&strokes, &self.limits).time();
-        let left = self.deadline.saturating_duration_since(Instant::now());
-        if time * 2 > self.limits.action || time > left {
-            return Err(Reason::Invalid(
-                "the text is too long to type at once; split it".into(),
-            ));
+        let has_keys = request.method == Method::Keys && !request.text.is_empty();
+        let mut planned = Planned::new(if has_keys { &request.text } else { "" }, layout)?;
+        // Before the first key, so that a text that is refused changes nothing.
+        let mut slow = planned.strokes.clone();
+        if self.caps_switches != Some(true) {
+            let switches = slow.iter_mut().filter(|s| **s == Stroke::SWITCH);
+            switches.for_each(|s| *s = Stroke::SLOW_SWITCH);
         }
-        let mut known = Some(self.arm_keys(&expect).await?);
+        typing::check_length(&slow, &self.limits, self.deadline)?;
+        let (known, mut field) = if has_keys {
+            self.arm_and_look(&expect).await?
+        } else {
+            (self.arm_keys(&expect).await?, None)
+        };
+        let mut known = Some(known);
         let has_emoji = self.device.as_ref().is_some_and(Device::has_emoji_keyboard);
         if has_emoji && request.method == Method::Keys && layout.is_some() {
             self.release().await;
             return Err(Reason::KeyboardUnknown);
         }
+        if field.is_none() && planned.has_switch() && self.caps_switches.is_none() {
+            let up = self.try_caps_lock(&expect).await?;
+            // That took a while, so look again where the letters go.
+            let (now, there) = self.arm_and_look(&expect).await?;
+            (known, field) = (Some(now), there);
+            if up.is_some() {
+                planned = Planned::new(&request.text, up)?;
+            }
+        }
+        // What it held is gone then.
+        let field = field.filter(|_| !request.clear);
+        let mut layout = planned.end;
 
         if request.clear && before.as_deref() != Some("") {
             let clearing = [Stroke::SELECT_ALL, Stroke::BACKSPACE];
@@ -2633,6 +2719,7 @@ impl<C: Connect> Worker<C> {
             before = now;
         }
 
+        let mut seen = None;
         let mut report = if request.text.is_empty() {
             self.aftermath(&expect, None, After::Once).await?
         } else {
@@ -2642,8 +2729,16 @@ impl<C: Connect> Worker<C> {
                 self.begin_input();
                 ask!(self, self.limits.call, set_clipboard(&request.text))
                     .map_err(Reason::Phone)?;
+                self.press_all(&expect, &[Stroke::PASTE], known.take())
+                    .await?;
+            } else if let (Some(field), Some(known)) = (&field, known) {
+                let checked = self.type_checked(&expect, &request.text, planned, field, known);
+                let (verdict, up) = checked.await?;
+                (seen, layout) = (Some(verdict), up);
+            } else {
+                self.press_text(&expect, &planned.strokes, known).await?;
             }
-            self.press_all(&expect, &strokes, known.take()).await?;
+            self.keyboard_left = false;
             // Without a reading, there is nothing to compare anyway.
             let after = if vouched && !request.submit {
                 after
@@ -2656,9 +2751,16 @@ impl<C: Connect> Worker<C> {
             self.aftermath(&expect, None, after).await?
         };
         let after = if vouched { None } else { field_value(&report) };
-        let verdict = keys::judge(before.as_deref(), after.as_deref(), &request.text);
+        let verdict = match seen {
+            Some(seen) if vouched => seen,
+            _ => keys::judge(before.as_deref(), after.as_deref(), &request.text),
+        };
         report.reason = match &verdict {
-            Verdict::Exact | Verdict::Different => None,
+            Verdict::Exact => None,
+            // Here the caller gets to see what the field holds.
+            Verdict::Different | Verdict::Restyled if !vouched => None,
+            Verdict::Different => Some(Reason::OtherText),
+            Verdict::Restyled => Some(Reason::Restyled),
             Verdict::MissingSpaces(_) => Some(Reason::SpacesMissing),
             Verdict::Unchanged | Verdict::Empty | Verdict::NotCompared => {
                 Some(Reason::NotConfirmed)

@@ -103,6 +103,8 @@ struct State {
     /// Something shows for a moment during the next picture.
     flashes: bool,
     actions: Vec<String>,
+    /// When the Home button went down.
+    homes: Vec<std::time::Instant>,
     connections: usize,
     looks: usize,
     ready: bool,
@@ -157,6 +159,7 @@ impl Default for Fake {
             tree: None,
             flashes: false,
             actions: Vec::new(),
+            homes: Vec::new(),
             connections: 0,
             looks: 0,
             ready: false,
@@ -191,6 +194,11 @@ impl Fake {
         let fake = Self::default();
         fake.state().pace = Some(pace);
         fake
+    }
+
+    #[cfg(test)]
+    pub fn set_pace(&self, pace: Pace) {
+        self.state().pace = Some(pace);
     }
 
     /// How often it was asked what is in front.
@@ -236,6 +244,11 @@ impl Fake {
     /// Whether it was made ready for touches or keys and not released since.
     pub fn is_ready(&self) -> bool {
         self.state().ready
+    }
+
+    /// When each press of the Home button arrived.
+    pub fn homes(&self) -> Vec<std::time::Instant> {
+        self.state().homes.clone()
     }
 
     /// Every action that arrived, in order. A key counts when it goes down.
@@ -598,6 +611,9 @@ impl Device for Fake {
             _ => return Err(Fault::Unsupported),
         };
         if down {
+            if button == Button::Home {
+                self.state().homes.push(std::time::Instant::now());
+            }
             self.act(name.into()).await?;
             let mut state = self.state();
             state.front = front;

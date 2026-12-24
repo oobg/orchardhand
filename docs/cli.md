@@ -84,11 +84,32 @@ password. While it runs, other users of this computer can see `type "text"` in t
 keeps it in its history. For anything private, use `type -`, which reads the text from standard input.
 
 The iPhone writes letters more slowly than they can be sent, so `type` stays only a few letters ahead of it. That takes about
-35 ms for each key press, and most Korean syllables need two or three. Each change between Korean and English adds about 3 seconds. While
-the emoji keyboard is open, `type` sends nothing and ends with `screen_unreadable`. Close that keyboard first.
+35 ms for each key press, and most Korean syllables need two or three. Each change between Korean and English adds about 0.4
+seconds. While the emoji keyboard is open, `type` sends nothing and ends with `screen_unreadable`. Close that keyboard first.
+
+`type` changes the keyboard with Caps Lock. That can be turned off in the iPhone's settings, and then Caps Lock locks the
+capitals. So with the first change after `ohand` connects, `type` looks at the letters that come after it. If they
+are wrong, it deletes them, presses Caps Lock again so that the capitals are not locked, and uses Control-Space from then
+on. Each of those changes adds about 3 seconds. If the field cannot be read, `type` presses Caps Lock before the text and
+looks at the keyboard on the screen, which takes about 7 seconds. This was tested with one Korean and one English keyboard.
+With a third language, the wrong keyboard may come up, and the check at the end then says that the text is wrong.
+
+At the end `type` reads the field and compares it with the text. What the field holds is never shown or kept.
+
+| Result | Meaning |
+| --- | --- |
+| `sent`, no reason | The field holds the text |
+| `sent`, `restyled` | The iPhone or the app changed quotes, dots, dashes or capitals, such as `WiFi` for `wifi` |
+| `sent`, `not_confirmed` | The field could not be read. Look at a picture |
+| `partial`, `other_text` or `spaces_missing` | The field holds something else. Look at a picture and correct it |
+
+If a change of the keyboard got lost, `type` deletes what came after it and types that again, once. It never types
+into a field that hides its text, and it stops if the keyboard goes to another field. If the iPhone cannot be read and the
+second press of Caps Lock gets lost, the capitals may stay locked, and `ohand` cannot see that.
 
 At most 30 keys go out before the iPhone has confirmed again that the right app is in front. If it does not answer, typing
-stops and ends as `unknown`. After a stop, letters that were already sent may still appear for a moment.
+stops and ends as `unknown`. After a stop, letters that were already sent may still appear for a moment, and the other
+keyboard may be up or the capitals may be locked. The message says so.
 
 ## Read the screen
 
@@ -144,6 +165,8 @@ for people who cannot.
   `ohand screen`. Then an `OK` of another dialog, which came since, is not tapped. **Without `--screen`, it is tapped**, because `ohand` only knows the screen from
   right before the tap. The last 8 screens are known
   (`old_screen`). The same app has to be in front (`wrong_app`).
+- **Only what you were shown is compared with that screen.** If just a `withheld` value is another one by now, you are not told.
+- **After typing, or after `unknown`, choose from a new reading.** After `unknown`, no earlier number counts.
 - The iPhone does not say which of two things is on top. When something else is in the same place, nothing is tapped
   (`overlapped`).
 - If another app comes to the front in between, or the owner protects the app or takes control, nothing is tapped.
@@ -317,7 +340,8 @@ refuses it on cellular data.
 ### While `ohand serve` runs
 
 The server has the only connection to the iPhone, so your commands use it too. When it starts, it ends the background
-process. `ohand serve --fake` uses no iPhone and changes nothing here.
+process. A command that runs then has up to 15 seconds to end, and those that wait move to the server.
+`ohand serve --fake` uses no iPhone and changes nothing here.
 
 - **Commands and agents wait for each other in one queue.** At most 4 commands wait or run at once. The next one is
   refused with `busy`.
@@ -364,7 +388,7 @@ The commands follow the same file as `ohand serve`.
 - A locked iPhone gets no input.
 - `key lock` turns the screen off whatever is in front, also after `ohand take` or when the rules cannot be read.
 - If the iPhone does not say which app is in front, there is no picture and no input. `open` and `home` still work.
-- If the file is damaged, everything is refused.
+- If the file cannot be read or is damaged, everything else is refused. See [where it is stored](access.md#where-it-is-stored).
 
 **These rules do not stop a program that runs as your user.** An agent with a terminal can use every command without the
 login of `ohand serve`, change the rules file, or read the pairing file. Run agents that you do not trust as another
