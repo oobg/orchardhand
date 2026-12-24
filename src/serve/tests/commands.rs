@@ -294,11 +294,17 @@ async fn a_command_gets_the_same_answer_through_the_server() {
             named("Secret plan", Some("1-1")),
             named("7", None),
             named("Nothing", None),
+            Request::Check { json: false },
+            Request::Check { json: true },
         ] {
             let with = told(both.ask(request.clone()).await);
             let without = told(session.handle(&request, &|_| {}).await);
             assert_eq!(with, without, "{front:?}");
             assert!(!with.contains("hunter2"), "{with}");
+            if matches!(request, Request::Check { .. }) {
+                // Never a name from the screen.
+                assert!(!with.contains("Secret plan"), "{with}");
+            }
             if is_tapped && matches!(request, Request::Read { .. }) {
                 assert!(with.contains("Secret plan") && with.contains("withheld"));
             }
