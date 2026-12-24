@@ -24,6 +24,7 @@ use tokio::{
     task::JoinSet,
     time::{Instant, sleep, sleep_until, timeout},
 };
+use uuid::Uuid;
 
 use super::{
     answer::{Answer, Ending, Request, Why},
@@ -105,6 +106,7 @@ pub async fn keep<C: Connect>(
         session: Mutex::new(session),
         inputs: Mutex::new(()),
         stopped_for: StdMutex::default(),
+        holder: Uuid::new_v4(),
         watching: AtomicUsize::new(0),
         stop: Notify::new(),
     });
@@ -153,6 +155,7 @@ pub async fn keep<C: Connect>(
     // Dropping a request stops its input and lets go of what is held down.
     clients.shutdown().await;
     let released = keeper.session.lock().await.close().await;
+    handover::note_released(dir, keeper.holder, released);
     // `ohand take` may be waiting for this.
     if let Ok((takes, _)) = keeper.rules.takes()
         && keeper.stopped_for() != Some(takes)
@@ -184,6 +187,8 @@ struct Keeper {
     inputs: Mutex<()>,
     /// The latest take after which everything stopped.
     stopped_for: StdMutex<Option<u64>>,
+    /// For what its inputs may leave down.
+    holder: Uuid,
     /// How many clients only listen. They do not keep the connection open.
     watching: AtomicUsize,
     stop: Notify,
@@ -205,7 +210,8 @@ impl Keeper {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Answers `ohand take`, like the server does.
+    /// Answers `ohand take`, like the server does. `released`: nothing from this
+    /// process is held down.
     fn has_stopped(&self, takes: u64, released: bool) {
         *self
             .stopped_for
@@ -215,7 +221,10 @@ impl Keeper {
             return;
         }
         match Store::open(self.rules.folder()) {
-            Ok(store) => handover::answer(&store, takes, released),
+            Ok(mut store) => {
+                store.holder = self.holder;
+                handover::answer(&store, takes, released);
+            }
             Err(e) => eprintln!("warning: cannot tell `ohand take` that everything stopped: {e}"),
         }
     }
@@ -356,6 +365,12 @@ impl Keeper {
                 true => None,
                 false => Some(self.inputs.lock().await),
             };
+            // Also for the case that this process is killed meanwhile.
+            let dir = self.rules.folder();
+            let is_marked = request.is_input() && !handover::may_be_held(dir);
+            if is_marked {
+                handover::mark_held(dir, self.holder);
+            }
             wire::send(&mut to, &FromKeeper::Started, &[]).await.ok()?;
             let tell = |message: &str| {
                 let _ = say.send(message.to_owned());
@@ -367,7 +382,13 @@ impl Keeper {
                     Some(message) = said.recv() => {
                         wire::send(&mut to, &FromKeeper::Say(message), &[]).await.ok()?;
                     }
-                    answer = &mut working => return Some((answer, to)),
+                    answer = &mut working => {
+                        // Otherwise the next take or the end of this process tells.
+                        if is_marked && matches!(answer.outcome, Ending::Sent | Ending::NotSent) {
+                            handover::unmark_held(dir, self.holder);
+                        }
+                        return Some((answer, to));
+                    }
                 }
             }
         };

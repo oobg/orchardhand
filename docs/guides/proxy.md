@@ -55,4 +55,4 @@ This comes from reading the code, not from a test.
 
 The pairing file is a key to the iPhone. Whoever runs the cloud computer could copy it.
 
-Not tried yet with a real iPhone.
+Not tried yet up to the end with a real iPhone. Through one cloud proxy, the first connection reached it and the second was closed.

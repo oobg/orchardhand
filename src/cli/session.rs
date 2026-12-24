@@ -18,6 +18,7 @@ use super::{
     picture,
     rules::{Policy, Rules},
     saved,
+    switcher::{Watch, Watched},
 };
 use crate::{
     control::{
@@ -33,8 +34,8 @@ const WATCH: Duration = Duration::from_millis(100);
 const POLL: Duration = Duration::from_millis(20);
 const CONNECTING: Duration = Duration::from_secs(45);
 const SOON: Duration = Duration::from_secs(5);
-const SWITCHER: &str = "the app switcher may be open; open an app first. Going home is only enough \
-                        when an app was in front before";
+const SWITCHER: &str = "the app switcher may be open; open an app first, and another one if that is not enough. \
+                        Going home only counts when an app was in front before";
 /// Restoring the developer image can wait for the owner to unlock the iPhone.
 const PREPARING: Duration = Duration::from_secs(20 * 60);
 /// An app needs a moment to draw itself.
@@ -67,6 +68,7 @@ pub struct Session {
     /// The app switcher may be open. No service says so, and the app from before
     /// still counts as in front.
     in_switcher: bool,
+    watch: Watch,
     /// How often the owner had taken control at the last request.
     pauses: Option<u64>,
     /// The rules when the current request began.
@@ -81,6 +83,12 @@ trait Interrupted {
 impl Interrupted for Report {
     fn was_interrupted(&self) -> bool {
         self.reason == Some(Reason::Interrupted)
+    }
+}
+
+impl<T> Interrupted for Result<T, Reason> {
+    fn was_interrupted(&self) -> bool {
+        self.is_err()
     }
 }
 
@@ -113,6 +121,8 @@ impl Session {
         let calls = Calls::default();
         let fresh = limits.seen;
         let in_switcher = saved::in_switcher(rules.folder());
+        let watch = Watch::default();
+        let connect = Watched::new(connect, watch.clone());
         Self {
             control: Control::start(Measured::new(connect, calls.clone()), limits),
             calls,
@@ -122,6 +132,7 @@ impl Session {
             fresh,
             was_up: false,
             in_switcher,
+            watch,
             pauses: None,
             policy: None,
         }
@@ -340,22 +351,24 @@ impl Session {
 
     /// What is in front before steps that could leave the app switcher.
     async fn under_switcher(&self) -> Option<Front> {
-        match self.in_switcher {
-            true => self.control.front().await.ok(),
-            false => None,
+        if !self.in_switcher {
+            self.watch.end();
+            return None;
         }
+        self.watch.begin();
+        self.control.front().await.ok()
     }
 
-    /// Forgets the app switcher when these steps, which were all done, surely left
-    /// it. iOS confirms that it opened an app, but not that it noticed the Home
-    /// button. That only shows when an app was in front before.
-    fn went(&mut self, moves: &[Move], done: &[Report], before: Option<Front>) {
+    /// Whether these steps, which were all done, left the app switcher. iOS confirms
+    /// that it opened an app, but not that it noticed the Home button. That only shows
+    /// when an app was in front before.
+    fn has_left(&self, moves: &[Move], done: &[Report], before: Option<Front>) -> bool {
         let leaves = |step: &Move| matches!(step, Move::Go { .. } | Move::Open { .. });
         let Some(last) = moves.iter().rposition(leaves) else {
-            return;
+            return false;
         };
         let Some(report) = done.get(last) else {
-            return;
+            return false;
         };
         let earlier = done[..last].last().map_or(before, |r| r.front.clone());
         let has_left = match &moves[last] {
@@ -365,13 +378,31 @@ impl Session {
             }
             _ => true,
         };
-        if has_left && report.outcome == Outcome::Sent && report.reason.is_none() {
-            self.left_switcher();
+        has_left && report.outcome == Outcome::Sent && report.reason.is_none()
+    }
+
+    /// Forgets the app switcher once it is surely gone from the screen.
+    async fn wait_for_switcher(&mut self, front: Option<&Front>, timer: &mut Timer) {
+        let (Some(front), true) = (front, self.in_switcher) else {
+            return;
+        };
+        let Ok(policy) = self.rules.permit() else {
+            return;
+        };
+        let keep_out = policy.protected();
+        if !keep_out.is_empty() {
+            let (control, watch) = (self.control.clone(), self.watch.clone());
+            let waiting = self.watched(watch.gone(&control, front, keep_out));
+            if timer.time("app switcher", waiting).await.0.is_err() {
+                return;
+            }
         }
+        self.left_switcher();
     }
 
     fn left_switcher(&mut self) {
         self.in_switcher = false;
+        self.watch.end();
         saved::left_switcher(self.rules.folder());
     }
 
@@ -604,10 +635,14 @@ impl Session {
         self.will_go(&[Move::Go { to }])?;
         self.seen = None;
         let before = self.under_switcher().await;
-        let report = timer
+        let mut report = timer
             .time("input", self.watched(control.go(to.into(), keep_out)))
             .await;
-        self.went(&[Move::Go { to }], std::slice::from_ref(&report.0), before);
+        let done = std::slice::from_ref(&report.0);
+        if self.has_left(&[Move::Go { to }], done, before) {
+            report.0.capture = None;
+            self.wait_for_switcher(report.0.front.as_ref(), timer).await;
+        }
         Ok(self.conclude(report, show, timer).await)
     }
 
@@ -719,6 +754,23 @@ impl Session {
         timer: &mut Timer,
     ) -> Result<Answer, Why> {
         let steps = moves.iter().map(step_of).collect::<Result<Vec<_>, _>>()?;
+        let recents = |step: &Move| matches!(step, Move::Go { to: Go::Recents });
+        let touches = |step: &Move| {
+            matches!(
+                step,
+                Move::Tap { .. } | Move::Swipe { .. } | Move::Type { .. }
+            )
+        };
+        let switcher_from = match self.in_switcher && !self.rules.permit()?.protected().is_empty() {
+            true => Some(0),
+            false => moves.iter().position(recents),
+        };
+        // Its cards stay on the screen for a moment after an app was opened.
+        if switcher_from.is_some_and(|first| moves[first..].iter().any(touches)) {
+            let mut why = Why::from(&Reason::AppSwitcher);
+            why.message = SWITCHER.into();
+            return Err(why);
+        }
         // Opening an app needs no picture, and later steps then expect that app.
         let opens = matches!(moves.first(), Some(Move::Open { .. } | Move::Go { .. }));
         let seen = match self.last_picture(capture) {
@@ -742,7 +794,7 @@ impl Session {
             expect,
             seen: seen.map(|seen| seen.shot),
             keep_out: self.still_permitted()?.protected(),
-            show,
+            show: show && switcher_from.is_none(),
             steps,
             ..Batch::default()
         };
@@ -750,11 +802,14 @@ impl Session {
         let before = self.under_switcher().await;
         let control = self.control.clone();
         self.seen = None;
-        let (report, stopped) = timer
+        let (mut report, stopped) = timer
             .time("input", self.watched(control.batch(batch)))
             .await;
-        if report.stopped.is_none() {
-            self.went(moves, &report.done, before);
+        if report.stopped.is_none() && self.has_left(moves, &report.done, before) {
+            // Without a picture of its own, a batch does not say what is in front.
+            let named = report.done.iter().rev().find_map(|r| r.front.clone());
+            report.front = report.front.or(named);
+            self.wait_for_switcher(report.front.as_ref(), timer).await;
         }
         let done = report.done.len();
         let mut last = match report.stopped {
@@ -810,6 +865,7 @@ impl Session {
         };
         let control = self.control.clone();
         self.seen = None;
+        self.under_switcher().await;
         let mut report = timer
             .time("input", self.watched(control.open(launch.clone())))
             .await;
@@ -827,8 +883,11 @@ impl Session {
                     .await;
             }
         }
-        if report.0.outcome == Outcome::Sent && report.0.reason.is_none() {
-            self.left_switcher();
+        if self.in_switcher {
+            report.0.capture = None;
+            if report.0.outcome == Outcome::Sent && report.0.reason.is_none() {
+                self.wait_for_switcher(report.0.front.as_ref(), timer).await;
+            }
         }
         let is_behind = is_behind(&report);
         let mut answer = self.conclude(report, show, timer).await;

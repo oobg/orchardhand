@@ -3,10 +3,15 @@
 //! The command changes the state. Whoever uses the iPhone notices that, which is
 //! the server or the background process of the command line, and never both. It then
 //! answers in a file of its own, once nothing from before is running any more.
+//!
+//! Whoever may have left a finger or key down leaves a mark, because nobody else
+//! knows. It goes away once the same process hears from the iPhone that it was
+//! lifted, or when the owner has looked at the screen.
 
 use std::{
     fs, io,
     io::Write,
+    path::Path,
     thread::sleep,
     time::{Duration, Instant},
 };
@@ -18,6 +23,8 @@ use super::{private, state::Store};
 use crate::phone::{Error, Result};
 
 const FILE: &str = "handover.json";
+/// The mark. It holds the random ID of who left it.
+const HELD: &str = "may-be-held";
 /// Held by the background process of the command line while it runs.
 const COMMANDS_LOCK: &str = "phone.lock";
 const POLL: Duration = Duration::from_millis(50);
@@ -45,7 +52,8 @@ pub struct Take {
 /// What became of the input that was running.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum LetGo {
-    /// Nothing that uses the iPhone runs, so there was nothing to stop.
+    /// Neither the server nor the background process of the command line runs, so
+    /// there was nothing to stop.
     NoServer,
     /// Everything stopped, and nothing is held down.
     Released,
@@ -110,7 +118,58 @@ fn is_used_by_commands(store: &Store) -> bool {
     }
 }
 
+/// Whether something may still be pressed, whoever left it. Also when nobody can
+/// tell.
+pub fn may_be_held(dir: &Path) -> bool {
+    !matches!(fs::symlink_metadata(dir.join(HELD)), Err(e) if e.kind() == io::ErrorKind::NotFound)
+}
+
+/// From now on something may be down. A mark that is there already stays.
+pub(crate) fn mark_held(dir: &Path, holder: Uuid) {
+    let mark = private::options()
+        .write(true)
+        .create_new(true)
+        .open(dir.join(HELD))
+        .and_then(|mut file| file.write_all(holder.to_string().as_bytes()));
+    match mark {
+        Err(e) if e.kind() != io::ErrorKind::AlreadyExists => {
+            eprintln!("warning: cannot remember that a finger may be down: {e}");
+        }
+        _ => {}
+    }
+}
+
+/// Nothing is down any more, as far as `holder` knows.
+pub(crate) fn unmark_held(dir: &Path, holder: Uuid) {
+    let file = dir.join(HELD);
+    if fs::read_to_string(&file).is_ok_and(|mark| mark == holder.to_string()) {
+        let _ = fs::remove_file(file);
+    }
+}
+
+/// What `holder` learned about its own inputs.
+pub(crate) fn note_released(dir: &Path, holder: Uuid, released: bool) {
+    if released {
+        unmark_held(dir, holder);
+    } else {
+        mark_held(dir, holder);
+    }
+}
+
+/// The owner has looked at the screen, and nothing is pressed.
+pub fn checked(store: &Store) -> Result<()> {
+    match fs::remove_file(store.dir().join(HELD)) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => {
+            Err(Error::Invalid(format!("cannot delete {HELD}: {e}")))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// `released`: nothing from this process is held down.
 pub fn answer(store: &Store, take: u64, released: bool) {
+    note_released(store.dir(), store.holder, released);
+    let released = released && !may_be_held(store.dir());
     let answer = Answer {
         take,
         released,
@@ -173,7 +232,11 @@ pub fn wait(store: &Store, take: &Take, longest: Duration) -> LetGo {
                 };
             }
             _ if !is_running || begin.elapsed() > longest => {
-                return silent.unwrap_or(LetGo::NoServer);
+                return match silent {
+                    Some(silent) => silent,
+                    None if may_be_held(store.dir()) => LetGo::NotConfirmed,
+                    None => LetGo::NoServer,
+                };
             }
             _ => sleep(POLL),
         }

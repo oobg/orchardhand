@@ -42,7 +42,12 @@ pub enum Manage {
     /// Take control: stop the running input, drop everything that waits, and
     /// keep agents out until `ohand give`
     #[command(alias = "pause")]
-    Take,
+    Take {
+        /// You looked at the iPhone, and nothing on it is pressed. For when it did
+        /// not confirm that itself
+        #[arg(long)]
+        checked: bool,
+    },
     /// Return control to the agents. Nothing that was dropped is sent
     #[command(alias = "resume")]
     Give,
@@ -108,7 +113,12 @@ pub fn run(command: Manage) -> Result<()> {
             }
             println!("Disconnected: {gone}");
         }
-        Manage::Take => take(&store)?,
+        Manage::Take { checked } => {
+            if checked {
+                handover::checked(&store)?;
+            }
+            take(&store)?;
+        }
         Manage::Give => {
             if store.update(|s| s.give())? {
                 owner_did(&store, "control.returned", "ok");
@@ -151,7 +161,10 @@ fn take(store: &Store) -> Result<()> {
     }
     println!("You have control. Agents can do nothing until `ohand give`.");
     match handover::wait(store, &take, STOPPING) {
-        LetGo::NoServer => println!("Nothing was using the iPhone, so nothing had to stop."),
+        LetGo::NoServer => println!(
+            "No server and no background process was running, so nothing had to stop. A command \
+             with `--runner` that is running goes on until it ends."
+        ),
         LetGo::Released => {
             println!(
                 "Everything that waited is cancelled, and nothing is held down. An input that was \
@@ -168,7 +181,8 @@ fn take(store: &Store) -> Result<()> {
         LetGo::NotConfirmed => {
             return Err(Error::Invalid(
                 "agents are stopped, but the iPhone did not confirm that the last finger or \
-                 key was lifted. Check its screen"
+                 key was lifted. Check its screen. Once nothing is pressed, run \
+                 `ohand take --checked`"
                     .into(),
             ));
         }

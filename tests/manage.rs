@@ -131,6 +131,10 @@ fn taking_control_says_what_the_server_did() {
     }
     drop(serving);
     assert!(handover::serve(&store).is_ok());
+    // Nobody runs any more who could know it.
+    let (ok, text) = owner.run("take");
+    assert!(!ok && text.contains("take --checked"), "{text}");
+    handover::checked(&store).unwrap();
     // The background process of the commands gives no answer.
     let commands = std::fs::File::create(owner.0.join("phone.lock")).unwrap();
     commands.lock().unwrap();

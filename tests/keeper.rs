@@ -627,9 +627,123 @@ async fn taking_control_is_confirmed_without_a_server() {
     assert!(text(&taken.stderr).contains("did not confirm"));
     let held = held.wait_with_output().unwrap();
     assert_eq!(code(&held), "taken_over");
+    // It goes on trying, and then it knows.
     phone.at().keeps_finger = false;
+    while phone.is_held() {
+        sleep(Duration::from_millis(10)).await;
+    }
+    let taken = run(&folder, &["take"]).await;
+    assert!(taken.status.success(), "{}", text(&taken.stderr));
     run(&folder, &["stop"]).await;
     keeping.await.unwrap().unwrap();
+    let taken = run(&folder, &["take"]).await;
+    assert!(text(&taken.stdout).contains("nothing had to stop"));
+}
+
+/// Begins a long press, and returns once the finger is down.
+async fn hold(folder: &Folder, phone: &Fake, seconds: &str) -> std::process::Child {
+    let picture = folder.0.join("now.png");
+    let screen = ["screen", "--image", picture.to_str().unwrap()];
+    assert!(run(folder, &screen).await.status.success());
+    let held = ohand(folder)
+        .args(["tap", "0.5", "0.5", "--hold", seconds])
+        .spawn()
+        .unwrap();
+    while !phone.is_held() {
+        sleep(Duration::from_millis(10)).await;
+    }
+    held
+}
+
+/// Without and with a new background process, until the owner has looked.
+async fn stays_unconfirmed(folder: &Folder) {
+    let fails = async || {
+        let taken = run(folder, &["take"]).await;
+        assert!(!taken.status.success(), "{}", text(&taken.stdout));
+        assert!(text(&taken.stderr).contains("`ohand take --checked`"));
+    };
+    fails().await;
+    let new = Fake::new();
+    let keeping = keep(folder, &new, LONG).await;
+    fails().await;
+    // Its own inputs say nothing about the finger from before.
+    run(folder, &["give"]).await;
+    hold(folder, &new, "8").await.kill().unwrap();
+    while new.is_held() {
+        sleep(Duration::from_millis(10)).await;
+    }
+    fails().await;
+    let checked = run(folder, &["take", "--checked"]).await;
+    assert!(checked.status.success(), "{}", text(&checked.stderr));
+    assert!(run(folder, &["take"]).await.status.success());
+    run(folder, &["stop"]).await;
+    keeping.await.unwrap().unwrap();
+    let taken = run(folder, &["take"]).await;
+    assert!(text(&taken.stdout).contains("nothing had to stop"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_process_does_not_know_that_the_finger_was_lifted() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let keeping = keep(&folder, &phone, LONG).await;
+    let mut held = hold(&folder, &phone, "8").await;
+    phone.at().keeps_finger = true;
+    assert!(!run(&folder, &["take"]).await.status.success());
+    held.wait().unwrap();
+    run(&folder, &["stop"]).await;
+    keeping.await.unwrap().unwrap();
+    assert!(phone.is_held());
+    stays_unconfirmed(&folder).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_connection_that_is_lost_during_a_press_leaves_a_doubt() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let keeping = keep(&folder, &phone, LONG).await;
+    let mut held = hold(&folder, &phone, "1").await;
+    phone.at().reachable = false;
+    phone.at().breaks = true;
+    assert_eq!(held.wait().unwrap().code(), Some(4));
+    // Without a connection it ends by itself.
+    timeout(Duration::from_secs(20), keeping)
+        .await
+        .expect("it goes on")
+        .unwrap()
+        .unwrap();
+    assert!(phone.is_held());
+    stays_unconfirmed(&folder).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_process_that_is_killed_during_a_press_leaves_a_doubt() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let keeping = keep(&folder, &phone, LONG).await;
+    let mut held = hold(&folder, &phone, "8").await;
+    keeping.abort();
+    assert!(keeping.await.unwrap_err().is_cancelled());
+    held.wait().unwrap();
+    stays_unconfirmed(&folder).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn inputs_that_ended_leave_no_doubt() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let keeping = keep(&folder, &phone, LONG).await;
+    let picture = folder.0.join("now.png");
+    run(&folder, &["screen", "--image", picture.to_str().unwrap()]).await;
+    for (command, code) in [
+        (&["tap", "0.5", "0.5"][..], 0),
+        (&["home"], 0),
+        (&["tap", "0.5", "0.5"], 3),
+    ] {
+        let out = run(&folder, command).await;
+        assert_eq!(out.status.code(), Some(code), "{}", text(&out.stdout));
+        assert!(!handover::may_be_held(&folder.0));
+    }
+    keeping.abort();
+    let _ = keeping.await;
+    let taken = run(&folder, &["take"]).await;
+    assert!(text(&taken.stdout).contains("nothing had to stop"));
 }
 
 /// The owner takes control right before it ends, which it cannot have noticed yet.

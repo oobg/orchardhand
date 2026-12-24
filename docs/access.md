@@ -62,7 +62,13 @@ reached the iPhone, and `unknown` if something may have.
 4. `ohand` closes its keyboard, because the iPhone may not show its own while that is connected.
 
 The command then says whether the iPhone confirmed the lift. If it did not, look at the screen: something may still be
-pressed. You keep control after a restart, until `ohand give`.
+pressed. `ohand take` keeps failing like this, also after a restart, until one of these happens:
+
+- The same process reaches the iPhone again and lifts it. `ohand` tries that by itself.
+- You run `ohand take --checked`, which says that you looked and nothing is pressed. If it still fails, end the process
+  with `ohand stop` or by stopping the server, and run it again.
+
+You keep control after a restart, until `ohand give`.
 
 `ohand give` sends nothing that was dropped. Pictures from before no longer count, so agents have to look at the screen
 again first. An agent that may not see the screen can open apps right away. Agents cannot return control themselves,
