@@ -130,10 +130,10 @@ much is sent, and can end the connection. They cannot pretend to be the iPhone, 
 
 **First see which connection failed.** `status --verbose` prints one line for each step.
 
-- **It failed at `connecting to port 49152`:** the first connection. Check the proxy's answer in step 1, then the
-  iPhone.
-- **It failed at a later step with `the tunnel` in its name:** the second connection. The iPhone has already answered,
-  so the iPhone's Wi-Fi is fine. **Do not ask the owner to turn it on.**
+- **It failed at `connecting to port 49152`, `checking the iPhone's key` or `asking for a tunnel`:** the first
+  connection. Check the proxy's answer in step 1, then the iPhone.
+- **It failed at a step after these, with `the tunnel` in its name:** the second connection. The iPhone has
+  already answered, so look at your own network and its proxy first. **Do not ask the owner to turn on Wi-Fi.**
 
 | What you read | What to do |
 | --- | --- |
@@ -142,8 +142,8 @@ much is sent, and can end the connection. They cannot pretend to be the iPhone, 
 | `the proxy did not connect to port 49152: it could not connect to the iPhone` | Ask the owner to unlock the iPhone and to check Tailscale and Wi-Fi. Try once more |
 | `the first connection worked, but not the second one` | The second port did not open. See below |
 | `the first connection worked, but the second one ... was closed` | It opened, and ended when the encryption started. See below |
-| `it did not answer in time`, at `connecting to port 49152` or `checking the iPhone's key` | Ask the owner to unlock the iPhone and to check Tailscale and Wi-Fi. Try once more |
-| `it did not answer in time`, at a later step with `the tunnel` | The second connection got no answer. See below |
+| `it did not answer in time`, at `connecting to port 49152`, `checking the iPhone's key` or `asking for a tunnel` | Ask the owner to unlock the iPhone and to check Tailscale and Wi-Fi. Try once more |
+| `it did not answer in time`, at a step with `the tunnel` after these | The second connection got no answer. See below |
 | `this pairing was refused` | Ask the owner if they removed the pairing. Only then ask for a new one. Not checked with a real iPhone |
 | `this pairing file was made before ...` | The file is too old. Ask the owner for a new one, as in step 3 |
 | `whatever answered is not the iPhone that was paired` | Stop. Check the address with the owner. Do not ask for a new pairing, unless the owner erased the iPhone |

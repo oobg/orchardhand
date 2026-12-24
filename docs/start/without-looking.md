@@ -182,16 +182,16 @@ How long an iPhone can be reached after it goes to sleep is not checked
 **On the computer,** run these two commands in this order:
 
 ```sh
-ohand stop
 ohand take
+ohand stop
 ```
 
-1. `ohand stop` closes the connection. It says "Closed the connection." or "No connection was open."
-2. `ohand take` refuses every new command on this computer, also your own, until you run `ohand give`. It says "You have
-   control. Agents can do nothing until `ohand give`."
+1. `ohand take` refuses every new command on this computer from then on, also your own, until you run `ohand give`. It
+   can end with an error, because it cannot tell if something still runs. New commands are refused even then.
+2. `ohand stop` closes the connection, which also ends what still runs. It says "Closed the connection." or "No
+   connection was open."
 
-Without `ohand stop` first, `ohand take` can end with an error, because it cannot tell if something still runs. It has
-taken control even then. If you use `ohand serve`, run only `ohand take`. It waits until everything has stopped.
+If you use `ohand serve`, run only `ohand take`. It waits until everything has stopped.
 
 **On the iPhone,** turn off Tailscale in its app. Then nobody can reach the iPhone over Tailscale, and a command that is
 running fails. An input that has already arrived cannot be taken back. Not checked with VoiceOver.
