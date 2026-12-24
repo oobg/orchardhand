@@ -67,6 +67,10 @@ struct Phone {
     times_armed: usize,
     /// What to do instead of taking the event with this number.
     broken: Option<(usize, Break)>,
+    /// Touches and keys get no answer at all.
+    deaf: bool,
+    /// The next question about the app in front loses the connection.
+    front_lost: bool,
     image: Vec<u8>,
     captures: usize,
     apps: Vec<App>,
@@ -103,6 +107,7 @@ impl Line {
             let mut p = self.0.lock().unwrap();
             let n = p.events.len();
             let action = p.broken.filter(|(at, _)| *at == n).map(|(_, b)| b);
+            let action = action.or(p.deaf.then_some(Break::Hang));
             if action.is_some() {
                 p.broken = None;
             } else {
@@ -150,7 +155,10 @@ impl Phone {
 impl Device for Line {
     async fn front(&mut self) -> Result<Front, Fault> {
         let (front, delay) = {
-            let p = self.0.lock().unwrap();
+            let mut p = self.0.lock().unwrap();
+            if std::mem::take(&mut p.front_lost) {
+                return Err(Fault::Lost("cut".into()));
+            }
             (p.front.clone(), p.front_delay)
         };
         sleep(delay).await;
@@ -288,6 +296,8 @@ fn phone() -> Shared {
         armed: false,
         times_armed: 0,
         broken: None,
+        deaf: false,
+        front_lost: false,
         image: PNG.to_vec(),
         captures: 0,
         apps: Vec::new(),
@@ -1269,7 +1279,7 @@ async fn typing_stops_when_another_app_comes_to_the_front() {
     let report = control.type_text(typing(&text)).await;
     assert_eq!(report.outcome, Outcome::Unknown);
     assert!(matches!(report.reason, Some(Reason::WrongApp { .. })));
-    assert!(at(&phone).events.len() < 100);
+    assert!(at(&phone).events.len() < 40);
 }
 
 #[tokio::test(start_paused = true)]
@@ -1370,4 +1380,202 @@ fn secrets_stay_out_of_debug_output() {
         !shown.contains("s3cret") && shown.contains("TOKEN"),
         "{shown}"
     );
+}
+
+// --- Stopping ---
+
+fn long_press() -> Tap {
+    Tap {
+        press: Press::Long(Duration::from_secs(9)),
+        ..middle()
+    }
+}
+
+/// Start an input and let it run for a while.
+async fn running(control: &Control, tap: Tap) -> tokio::task::JoinHandle<Report> {
+    let control = control.clone();
+    let task = tokio::spawn(async move { control.tap(tap).await });
+    sleep(Duration::from_secs(1)).await;
+    task
+}
+
+#[tokio::test(start_paused = true)]
+async fn stopping_ends_everything_asked_so_far_and_waits_for_the_release() {
+    let phone = phone();
+    let control = start(&phone);
+    let first = running(&control, long_press()).await;
+    let second = running(&control, middle()).await;
+    assert_eq!(at(&phone).events, [Event::Down]);
+
+    let began = Instant::now();
+    assert!(control.stop().await);
+    assert!(began.elapsed() < Duration::from_millis(200));
+    assert_eq!(at(&phone).events, [Event::Down, Event::Up]);
+    let (first, second) = (first.await.unwrap(), second.await.unwrap());
+    assert_eq!(first.outcome, Outcome::Unknown);
+    assert_eq!(second.outcome, Outcome::NotSent);
+    for report in [first, second] {
+        assert_eq!(report.reason, Some(Reason::Interrupted));
+    }
+
+    // What comes later runs as usual.
+    look(&control).await;
+    assert_eq!(control.tap(middle()).await.outcome, Outcome::Sent);
+    assert!(control.stop().await);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_touch_without_an_answer_does_not_delay_stopping_or_leaving() {
+    for leaving in [true, false] {
+        let phone = phone();
+        at(&phone).broken = Some((0, Break::Hang));
+        let control = start(&phone);
+        let task = running(&control, middle()).await;
+        assert!(at(&phone).events.is_empty());
+        if leaving {
+            task.abort();
+            sleep(Duration::from_millis(100)).await;
+        } else {
+            let began = Instant::now();
+            assert!(control.stop().await);
+            assert!(began.elapsed() < Duration::from_millis(100));
+        }
+        assert_eq!(at(&phone).events, [Event::Up]);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn stopping_says_when_the_release_was_never_confirmed() {
+    let phone = phone();
+    let control = start(&phone);
+    let task = running(&control, long_press()).await;
+    at(&phone).deaf = true;
+    assert!(!control.stop().await);
+    assert_eq!(task.await.unwrap().outcome, Outcome::Unknown);
+}
+
+#[tokio::test(start_paused = true)]
+async fn closing_lifts_the_finger_ends_the_stream_and_refuses_the_rest() {
+    let phone = phone();
+    let control = start(&phone);
+    let first = running(&control, long_press()).await;
+    let second = running(&control, middle()).await;
+    assert!(at(&phone).armed);
+    assert!(control.close().await);
+    assert!(!at(&phone).armed);
+    assert_eq!(at(&phone).events, [Event::Down, Event::Up]);
+    assert_eq!(first.await.unwrap().outcome, Outcome::Unknown);
+    let late = control.tap(middle()).await;
+    for report in [second.await.unwrap(), late] {
+        assert_eq!(report.outcome, Outcome::NotSent);
+        assert!(matches!(
+            report.reason,
+            Some(Reason::Stopped | Reason::Interrupted)
+        ));
+    }
+    sleep(Duration::from_secs(300)).await;
+    assert_eq!(at(&phone).connected_at.len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn closing_does_not_wait_for_a_connection() {
+    let phone = phone();
+    at(&phone).unlock_wait = Some(Duration::from_secs(600));
+    let control = start(&phone);
+    let waiting = running(&control, middle()).await;
+    let began = Instant::now();
+    assert!(control.close().await);
+    assert!(began.elapsed() < Duration::from_secs(1));
+    let report = waiting.await.unwrap();
+    assert_eq!(
+        (report.outcome, report.reason),
+        (Outcome::NotSent, Some(Reason::Stopped))
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_stream_ends_with_the_last_handle() {
+    let phone = phone();
+    let control = start(&phone);
+    control.tap(middle()).await;
+    assert!(at(&phone).armed);
+    drop(control);
+    sleep(Duration::from_millis(100)).await;
+    assert!(!at(&phone).armed);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_capture_from_before_a_new_connection_does_not_count() {
+    let phone = phone();
+    at(&phone).readable = false;
+    let control = start(&phone);
+    let seen = Some(control.capture().await.unwrap().id);
+    at(&phone).front_lost = true;
+    assert!(control.front().await.is_err());
+    let report = control.tap(Tap { seen, ..middle() }).await;
+    assert_eq!(at(&phone).connected_at.len(), 2);
+    assert_not_sent(&report, &phone);
+    assert_eq!(report.reason, Some(Reason::MayBeCovered));
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_error_names_the_other_app_only_when_asked() {
+    let phone = phone();
+    let bank = Front::App("com.example.bank".into());
+    at(&phone).front = bank.clone();
+    let control = start(&phone);
+    let refused = control.tap(middle()).await.reason.unwrap();
+    at(&phone).launch_works = false;
+    let missed = control.open(launch(APP)).await.reason.unwrap();
+    for reason in [refused, missed] {
+        assert!(!reason.to_string().contains("bank"), "{reason}");
+        assert_eq!(reason.front(), Some(&bank));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_app_is_not_opened_on_a_locked_phone_and_is_known_by_its_id() {
+    let phone = phone();
+    at(&phone).apps = vec![App {
+        name: "지도".into(),
+        bundle_id: "com.example.maps".into(),
+    }];
+    let control = start(&phone);
+    for name in ["지도", "com.example.maps"] {
+        assert_eq!(control.resolve(name).await.unwrap(), "com.example.maps");
+    }
+    at(&phone).front = Front::Locked;
+    let report = control.open(launch("지도")).await;
+    assert_not_sent(&report, &phone);
+    assert_eq!(report.reason.unwrap().front(), Some(&Front::Locked));
+    assert!(at(&phone).launched.is_empty());
+    at(&phone).front = Front::Home;
+    let report = control.open(launch("지도")).await;
+    assert_eq!(report.opened.as_deref(), Some("com.example.maps"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_second_tap_of_two_needs_the_app_too_and_must_not_come_late() {
+    let twice = || Tap {
+        press: Press::Twice,
+        ..middle()
+    };
+    for (delay, taps) in [(50, 2), (200, 2), (400, 1)] {
+        let phone = phone();
+        at(&phone).front_delay = Duration::from_millis(delay);
+        let report = start(&phone).tap(twice()).await;
+        assert_eq!(at(&phone).events.len(), 2 * taps, "{delay}");
+        if taps == 1 {
+            assert_eq!(report.outcome, Outcome::Unknown);
+            assert_eq!(report.reason, Some(Reason::TooSlow));
+        } else {
+            assert_eq!(report.outcome, Outcome::Sent);
+        }
+    }
+    let phone = phone();
+    at(&phone).front_after_touch = Some(Front::Home);
+    let report = start(&phone).tap(twice()).await;
+    assert_eq!(at(&phone).events.len(), 2);
+    assert_eq!(report.outcome, Outcome::Unknown);
+    assert_eq!(report.reason.unwrap().front(), Some(&Front::Home));
 }

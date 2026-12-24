@@ -457,6 +457,12 @@ impl Device for IPhone {
     async fn front(&mut self) -> Result<Front, Fault> {
         let list = self.process_list().await?;
         let locked = self.locked().await?;
+        if locked.is_none() {
+            // Not `Unclear`, because an app may still be opened over that.
+            return Err(Fault::Failed(
+                "the iPhone did not say if it is locked".into(),
+            ));
+        }
         Ok(front_of(&list, locked, &self.system_screens))
     }
 
