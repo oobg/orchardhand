@@ -52,9 +52,9 @@ ohand approve <number>           # in another terminal: let in the agent whose p
 
 Add the printed address to your agent as a Streamable HTTP MCP server. It opens a page with a number.
 You approve that number in the terminal, after checking the app and what it may do. Agents cannot see or use protected
-apps, and `ohand take` gives you control until `ohand give`. `ohand view` shows what they do in a browser. See [login and access control](docs/access.md).
+apps, and `ohand take` gives you control until `ohand give`. See [login and access control](docs/access.md).
 
-A real iPhone needs [HTTPS](docs/access.md#https). The MCP server listens on Tailscale only and does not start without it.
+A real iPhone needs [HTTPS](docs/access.md#https). The server listens on Tailscale only and does not start without it.
 See [the server guide](docs/serve.md).
 
 The runner has no authentication. Read [access and authentication](docs/security.md) (Korean) before you expose it to a network.
