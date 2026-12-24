@@ -928,21 +928,31 @@ mod tests {
                 start: Duration::from_millis(100),
                 ..PATIENT
             };
-            let began = Instant::now();
-            let (result, _) = with(limits, |port, _codes| async move {
-                let until = Instant::now() + Duration::from_secs(3);
-                while Instant::now() < until {
-                    let Ok(mut stream) = TcpStream::connect(("127.0.0.1", port)).await else {
-                        break;
-                    };
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let host = PairableHostInfo::generate(NAME, MODEL);
+            let pairing = RpPairingFile::generate("test");
+            let leave = Notify::new();
+            let others = async {
+                loop {
+                    let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
                     if is_iphone {
                         let _ = stream.write_all(MAGIC).await;
                     }
                     sleep(Duration::from_millis(20)).await;
                 }
-                assert!(began.elapsed() < Duration::from_secs(2), "{is_iphone}");
-            })
-            .await;
+            };
+            // The end of this, and not when the others notice it. Windows tries a closed
+            // port again for about 2 seconds.
+            let ended = async {
+                tokio::select! {
+                    result = accept(&listener, &host, pairing, &|_| {}, &leave, &limits) => result,
+                    () = others => unreachable!("never ends"),
+                }
+            };
+            let result = timeout(Duration::from_secs(2), ended)
+                .await
+                .unwrap_or_else(|_| panic!("it still waits, {is_iphone}"));
             assert!(result.err().unwrap().to_string().contains(NOBODY));
         }
     }
