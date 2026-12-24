@@ -13,13 +13,16 @@ Every agent needs an invitation or your approval before it can use `ohand serve`
 The text has the address, the [certificate](#https) and an invitation, and tells the agent what to do. You do not have to
 approve anything. The invitation lets in **one agent, once, within 10 minutes**.
 
-- **Until then the text is a secret.** Whoever uses it first gets in. If an agent says that its invitation was used already
-  and it was not the agent itself, look at `ohand connections` and disconnect the stranger.
+- **Until then the text is a secret.** Whoever uses it first gets in.
+- **An invitation that comes back ends the login it gave**, because two parties had it. Make a new one then.
+- `ohand serve` says when an invitation is used or comes back. [Hooks](reference/events.md#wait-and-hooks) can tell you too.
+- `ohand connections` shows the name of the invitation and the address of the device that used it.
 - `ohand invite --only see` or `--only control` gives only one of the [permissions](#connect-an-agent-without-an-invitation).
 - `ohand invite --name <name>` sets the name in `ohand connections` and the activity log.
 - `ohand disconnect --all` also ends invitations that nobody has used.
 - An app that opens a login page by itself can use the invitation there: choose **I have an invitation**. The browser and
-  the app both need the certificate for that.
+  the app both need the certificate for that. The page shows which app asks, where the login goes and what it allows.
+  Only continue on a page that you opened yourself. It takes the invitation only from the device that opened it.
 
 The activity log says when an invitation was made and used, but never contains the invitation.
 
@@ -213,6 +216,8 @@ So `ohand serve` makes its own certificate the first time. Nothing is published,
 - **Agents trust one certificate of `ohand`, which is valid for 20 years.** `ohand invite` gives it to them.
 - With its key, `ohand` signs another certificate for the address of this computer and the names from `--allow-host`.
   That one lasts 90 days. `ohand` makes a new one after 30 days and at every start. Agents do not notice.
+- **That certificate is good for addresses, names that end in `ts.net`, and the names from `--allow-host` at the first
+  start.** Programs refuse it for any other name.
 - `ohand` does not start if others can read the file with the key.
 
 ### If your address changes
@@ -220,6 +225,17 @@ So `ohand serve` makes its own certificate the first time. Nothing is published,
 `ohand serve` stops when its Tailscale address is gone. At the next start, it signs a certificate for the new address.
 Agents keep the certificate they trust, but need the new address and a new invitation, because a login is good for one
 address only. The server also accepts the names from `--allow-host`, and those can stay the same.
+
+### If you add a name later
+
+Names that end in `ts.net` need nothing. For another name, `ohand serve` stops and prints the command that makes a new
+certificate, with all the names:
+
+```sh
+ohand certificate replace --allow-host my-mac.example.com
+```
+
+This disconnects every agent, as below. `--allow-host` replaces the earlier names, so repeat the ones you keep.
 
 ### If someone may have copied the key
 
@@ -245,9 +261,9 @@ The agent uses it for this address only, and never turns the check off:
 
 | Program | How |
 | --- | --- |
-| curl | `--cacert ohand-ca.pem`, never `-k` |
+| curl | `--cacert ohand-ca.pem`, never `-k`. On Windows also `--ssl-revoke-best-effort`, because the certificate names no list of revoked ones |
 | Python | `ssl.create_default_context(cafile="ohand-ca.pem")` |
-| Node.js | `NODE_EXTRA_CA_CERTS=ohand-ca.pem`. That process then accepts it for every address. Not tried |
+| Node.js | `NODE_EXTRA_CA_CERTS=ohand-ca.pem`. That process then accepts it for every address |
 
 Do not add it to the certificates that a whole computer trusts. Whoever has the key could then pose as any website there.
 

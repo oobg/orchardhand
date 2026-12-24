@@ -1,6 +1,7 @@
 //! `ohand invite`, and HTTPS with the certificate that ohand makes.
 
 use super::*;
+use crate::notices::Kind as Notable;
 use crate::serve::{
     begin::{Start, begin},
     invite::{Message, invite, note},
@@ -37,6 +38,7 @@ fn logged(store: &Store) -> Vec<(String, String, String)> {
 async fn an_invitation_lets_one_agent_in_without_an_approval() {
     let server = start(Fake::default()).await;
     let _serving = serving(&server, Trust::Nothing);
+    let mut told = server.feed.listen();
     let code = code(&server, Rights::ALL);
     let (status, tokens) = server.token(&with_code(&code)).await;
     assert_eq!(status, 200, "{tokens}");
@@ -50,20 +52,32 @@ async fn an_invitation_lets_one_agent_in_without_an_approval() {
     ];
     assert_eq!(server.token(&refresh).await.0, 200);
 
+    let connected = || {
+        let connections = server.store.read().unwrap().connections;
+        connections.into_values().find(|c| c.name == "Cloud")
+    };
+    let connection = connected().unwrap();
+    assert_eq!(connection.device, Some(server.address.ip()));
+    assert!(connection.invitation.is_some());
+    assert_eq!(told.try_recv().unwrap().kind, Notable::Invited);
+
+    // Long after it would have ended.
+    server.store.wait(2 * state::INVITATION_LIFE);
     let (status, again) = server.token(&with_code(&code)).await;
     assert_eq!((status, &again["error"]), (400, &json!("invalid_grant")));
     let why = again["error_description"].as_str().unwrap();
-    assert!(why.contains("was used already"), "{why}");
-    let state = server.store.read().unwrap();
-    let invited: Vec<_> = state.connections.values().map(|c| &*c.name).collect();
-    assert_eq!(invited.iter().filter(|name| **name == "Cloud").count(), 1);
+    assert!(why.contains("was used before"), "{why}");
+    assert!(connected().is_none(), "what it gave has ended");
+    assert_eq!(server.refusal(Some(access), "iphone_tap").await.0, 401);
+    assert_eq!(told.try_recv().unwrap().kind, Notable::Reused);
+    assert!(told.try_recv().is_err());
 
     let entry = |app: &str, action: &str, result: &str| {
         logged(&server.store).contains(&(app.into(), action.into(), result.into()))
     };
     assert!(entry("owner", "invitation", "made"));
     assert!(entry("Cloud", "invitation", "connected"));
-    assert!(entry("Cloud", "invitation", "used_again"));
+    assert!(entry("Cloud", "invitation", "disconnected"));
     for file in std::fs::read_dir(server.store.dir()).unwrap() {
         let file = file.unwrap().path();
         // On Windows, nobody can read the locks while they are held.
@@ -145,6 +159,13 @@ async fn an_app_with_its_own_login_takes_an_invitation_on_its_page() {
     );
     let form = form.text().await.unwrap();
     assert!(!form.contains("refresh"), "it would empty the field");
+    for shown in [
+        "127.0.0.1",
+        "tap, scroll, type",
+        "opened this page yourself",
+    ] {
+        assert!(form.contains(shown), "{shown}: {form}");
+    }
     let send = async |page: &str, code: &str| {
         let fields = [("page", page), ("invitation", code)];
         let request = http().post(&address).form(&fields);
@@ -166,8 +187,18 @@ async fn an_app_with_its_own_login_takes_an_invitation_on_its_page() {
     let (status, tokens) = server.token(&exchange(&client, &back["code"])).await;
     assert_eq!((status, &tokens["scope"]), (200, &json!(Rights::READ)));
 
+    let names = || {
+        let connections = server.store.read().unwrap().connections;
+        connections
+            .into_values()
+            .map(|c| c.name)
+            .collect::<Vec<_>>()
+    };
+    assert!(names().contains(&"Cloud".into()), "{:?}", names());
+
     // It was used, whichever way comes next.
     assert_eq!(server.token_error(&with_code(&code)).await, "invalid_grant");
+    assert!(!names().contains(&"Cloud".into()), "{:?}", names());
     let (page, _) = server.page(&client, &[]).await;
     assert_eq!(send(&page, &code).await.status(), 400);
     assert_eq!(server.wait(&page).await.status(), 200, "still asks");
@@ -189,6 +220,24 @@ async fn the_setup_invites_to_a_server_that_runs_already() {
     assert!(texts[0].contains(&server.url("/mcp")), "{}", texts[0]);
 }
 
+/// The app has not picked up its tokens yet.
+#[tokio::test]
+async fn an_invitation_that_comes_back_ends_a_login_that_is_going_on() {
+    let server = start(Fake::default()).await;
+    let _serving = serving(&server, Trust::Nothing);
+    let client = server.register("Agent").await;
+    let (page, _) = server.page(&client, &[]).await;
+    let code = code(&server, Rights::ALL);
+    let fields = [("page", &page), ("invitation", &code)];
+    let sent = http().post(server.url("/authorize/invitation"));
+    let sent = sent.header("Origin", &server.site.0).form(&fields).send();
+    assert_eq!(sent.await.unwrap().status(), 303);
+    let back = returned(&server.wait(&page).await);
+    assert_eq!(server.token_error(&with_code(&code)).await, "invalid_grant");
+    let exchange = exchange(&client, &back["code"]);
+    assert_eq!(server.token_error(&exchange).await, "invalid_grant");
+}
+
 // --- HTTPS -------------------------------------------------------------------
 
 /// Like the real server: an own certificate for its address and a name.
@@ -198,8 +247,7 @@ async fn start_own() -> Server {
     let address = listener.local_addr().unwrap();
     let store = temporary();
     let sites = sites(address, &[NAME.into()], Trust::Own).unwrap();
-    let names = vec![address.ip().to_string(), NAME.into()];
-    let tls = certificate::config(&store, names).unwrap();
+    let tls = certificate::config(&store, address.ip(), vec![NAME.into()]).unwrap();
     let site = sites[0].clone();
     assert_eq!(site.0, format!("https://{address}"));
     let (id, tokens) = connect(&store, Rights::ALL, &site.resource());
@@ -248,11 +296,13 @@ async fn only_an_agent_with_the_certificate_connects_and_a_new_one_needs_a_new_i
         let stranger = trusting(None, server.address).get(url).send().await;
         assert!(stranger.unwrap_err().is_connect());
     }
-    let other = certificate::public(&temporary()).unwrap().pem;
+    let elsewhere = temporary();
+    certificate::replace(&elsewhere, Vec::new()).unwrap();
+    let other = certificate::public(&elsewhere).unwrap().pem;
     let other = trusting(Some(&other), server.address);
     assert!(other.get(server.url(metadata)).send().await.is_err());
 
-    certificate::replace(&server.store).unwrap();
+    certificate::replace(&server.store, Vec::new()).unwrap();
     // A new connection, as after a while without requests.
     let known = trusting(Some(&before), server.address);
     let refused = known.get(server.url(metadata)).send().await;
@@ -281,7 +331,8 @@ async fn run(folder: &std::path::Path, program: &str, script: &str) -> (bool, St
     command
         .args(["-c", script])
         .current_dir(folder)
-        .env("NO_PROXY", "*");
+        .env("NO_PROXY", "*")
+        .env("TMPDIR", folder);
     let done = tokio::task::spawn_blocking(move || command.output());
     let done = done.await.unwrap().unwrap();
     let said = [done.stdout, done.stderr].concat();
@@ -306,8 +357,9 @@ async fn an_agent_gets_in_with_nothing_but_the_text() {
     let from = text.find("(umask").unwrap();
     let login = &text[from..from + text[from..].find("\n)").unwrap() + 2];
     let (_, said) = run(folder, "sh", login).await;
-    assert_eq!(said.trim(), "200", "{login}");
-    let login = std::fs::read(folder.join("ohand-login.json")).unwrap();
+    let file = said.trim().strip_prefix("200 ").expect(&said);
+    let login = std::fs::read(file).unwrap();
+    std::fs::remove_dir_all(std::path::Path::new(file).parent().unwrap()).unwrap();
     let login: Value = serde_json::from_slice(&login).unwrap();
     let access = login["access_token"].as_str();
     let trusted = trusting(Some(&text[pem..]), server.address);

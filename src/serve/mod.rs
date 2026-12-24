@@ -130,9 +130,8 @@ pub async fn run<C: Connect>(
     let sites = sites(address, &options.names, trust)?;
     let tls = match &options.security {
         Security::Own => {
-            let mut names = vec![ip.to_string()];
-            names.extend(options.names.iter().map(|name| name.to_ascii_lowercase()));
-            Some(certificate::config(&options.store, names)?)
+            let names = options.names.iter().map(|name| name.to_ascii_lowercase());
+            Some(certificate::config(&options.store, ip, names.collect())?)
         }
         Security::Files(cert, key) => Some(tls::load(cert, key)?),
         Security::PlainHttp => None,
@@ -282,7 +281,7 @@ fn app(sites: Vec<Site>, desk: Desk, store: Store, feed: Feed, runs: PathBuf) ->
         .with_allowed_hosts(hosts)
         .with_allowed_origins(origins.clone())
         .enforce_origin_validation();
-    let tools = Tools::new(desk, store.clone(), feed, runs);
+    let tools = Tools::new(desk, store.clone(), feed.clone(), runs);
     let mcp = StreamableHttpService::new(
         move || Ok(tools.clone()),
         Arc::new(NeverSessionManager::default()),
@@ -291,7 +290,7 @@ fn app(sites: Vec<Site>, desk: Desk, store: Store, feed: Feed, runs: PathBuf) ->
     Router::new()
         .route_service(PATH, mcp)
         .route_layer(from_fn_with_state(store.clone(), check_token))
-        .merge(login::routes(store.clone()))
+        .merge(login::routes(store.clone(), feed))
         .merge(shortcut::routes(store))
         .layer(axum::extract::DefaultBodyLimit::max(MAX_LOGIN_BODY))
         .layer(from_fn_with_state(Arc::<[Site]>::from(sites), check_site))

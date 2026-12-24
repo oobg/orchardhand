@@ -122,7 +122,12 @@ pub enum Certificate {
     },
     /// Make a new one with a new key and disconnect every agent. Do this when
     /// someone may have copied the key
-    Replace,
+    Replace {
+        /// Make it good for this name too, as `ohand serve --allow-host` needs it.
+        /// Names that end in ts.net need nothing. Without this, the names stay
+        #[arg(long, value_name = "NAME")]
+        allow_host: Vec<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -175,8 +180,11 @@ pub fn run(command: Manage) -> Result<()> {
                 println!("You have control. `ohand give` returns it to the agents.");
             }
             for (id, connection) in &state.connections {
+                let device = connection.device;
+                let from = device.map_or(String::new(), |ip| format!("  from {ip}"));
+                let invited = connection.invitation.as_ref().map_or("", |_| "  invited");
                 println!(
-                    "{id}  {}  {}  since {}",
+                    "{id}  {}  {}  since {}{from}{invited}",
                     rights(connection.rights),
                     connection.name,
                     date(connection.created)
@@ -350,8 +358,8 @@ fn invite(store: &Store, name: &str, only: Option<Only>) -> Result<()> {
 }
 
 fn certificate(store: &Store, command: Option<Certificate>) -> Result<()> {
-    if matches!(command, Some(Certificate::Replace)) {
-        let gone = certificate::replace(store)?;
+    if let Some(Certificate::Replace { allow_host }) = command {
+        let gone = certificate::replace(store, allow_host)?;
         handover::owner_did(store, "certificate", "replaced");
         println!(
             "The certificate has a new key, also for a server that is running. Disconnected: \

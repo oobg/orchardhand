@@ -11,7 +11,8 @@ challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 "$ohand" certificate save "$tmp/ca.pem" >&2
-http() { curl -sS -m 10 --noproxy '*' --cacert "$tmp/ca.pem" "$@"; }
+# The certificate names no place that lists revoked ones, which curl on Windows wants.
+http() { curl --ssl-revoke-best-effort -sS -m 10 --noproxy '*' --cacert "$tmp/ca.pem" "$@"; }
 field() { sed -n "s/.*\"$1\":\"\([^\"]*\)\".*/\1/p"; }
 
 client=$(http "$site/register" -H 'Content-Type: application/json' \

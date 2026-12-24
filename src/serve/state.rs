@@ -201,8 +201,20 @@ pub struct Invitation {
     pub name: String,
     pub rights: Rights,
     pub until: u64,
-    /// Still there, to tell a second agent from a wrong invitation.
+    /// Still there for a while, to notice when it comes back.
     pub used: bool,
+    /// It came back, so not even its first login goes on.
+    #[serde(default)]
+    pub ended: bool,
+}
+
+/// What an invitation gave.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Accepted {
+    pub name: String,
+    pub rights: Rights,
+    /// The hash of the invitation.
+    pub invitation: String,
 }
 
 /// Why an invitation does not let someone in.
@@ -210,8 +222,10 @@ pub struct Invitation {
 pub enum Uninvited {
     /// It never existed, or its time is over.
     Unknown,
-    /// Someone else has used the one with this name.
+    /// The one with this name was used before. Whoever used it is disconnected now.
     Used(String),
+    /// It came from another device than the one that opened the page.
+    Elsewhere,
     /// It gives nothing of what the app asks for, and is still good.
     Nothing,
 }
@@ -229,6 +243,12 @@ pub struct Connection {
     /// The one MCP endpoint its tokens are good for.
     pub resource: String,
     pub created: u64,
+    /// The device that picked up the tokens. Older versions did not note it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<IpAddr>,
+    /// The hash of the invitation that it came with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invitation: Option<String>,
     access: String,
     access_until: u64,
     /// Part of every refresh token of this connection, however old. With the
@@ -394,18 +414,31 @@ impl State {
         self.invitations.insert(code, invitation);
     }
 
-    /// Uses up an invitation. Returns the name and what of `wanted` it gives.
+    /// Uses up an invitation, for what of `wanted` it gives. When it comes back, two
+    /// parties had it, and what the first one got ends.
     pub fn accept(
         &mut self,
         now: u64,
         code: &str,
         wanted: Rights,
-    ) -> std::result::Result<(String, Rights), Uninvited> {
-        let invitation = self.invitations.get_mut(&hash(code));
+    ) -> std::result::Result<Accepted, Uninvited> {
+        let key = hash(code);
+        // Noticed for as long as the connection lasts.
+        let came = |c: &Connection| c.invitation.as_ref() == Some(&key);
+        let first = self.connections.iter().find(|(_, c)| came(c));
+        if let Some((id, name)) = first.map(|(id, c)| (id.clone(), c.name.clone())) {
+            self.connections.remove(&id);
+            if let Some(invitation) = self.invitations.get_mut(&key) {
+                invitation.ended = true;
+            }
+            return Err(Uninvited::Used(name));
+        }
+        let invitation = self.invitations.get_mut(&key);
         let Some(invitation) = invitation.filter(|i| i.until > now) else {
             return Err(Uninvited::Unknown);
         };
         if invitation.used {
+            invitation.ended = true;
             return Err(Uninvited::Used(invitation.name.clone()));
         }
         let given = invitation.rights.and(wanted);
@@ -413,7 +446,18 @@ impl State {
             return Err(Uninvited::Nothing);
         }
         invitation.used = true;
-        Ok((invitation.name.clone(), given))
+        invitation.until = now + INVITATION_LIFE;
+        Ok(Accepted {
+            name: invitation.name.clone(),
+            rights: given,
+            invitation: key,
+        })
+    }
+
+    /// Whether a login with this used invitation may go on.
+    pub fn is_invited(&self, invitation: &str) -> bool {
+        let invitation = self.invitations.get(invitation);
+        invitation.is_some_and(|i| i.used && !i.ended)
     }
 
     /// Answers an open page with an invitation in place of the owner. `None` when
@@ -424,17 +468,20 @@ impl State {
         number: &str,
         page: &str,
         code: &str,
-    ) -> Option<std::result::Result<String, Uninvited>> {
+        device: IpAddr,
+    ) -> Option<std::result::Result<Accepted, Uninvited>> {
         let asking = self.asking(now, number)?;
         if asking.page != page || asking.given.is_some() {
             return None;
         }
+        if asking.device != device {
+            return Some(Err(Uninvited::Elsewhere));
+        }
         let accepted = self.accept(now, code, asking.rights);
-        Some(accepted.map(|(name, rights)| {
+        Some(accepted.inspect(|accepted| {
             if let Some(asking) = self.asking.get_mut(number) {
-                asking.given = Some(rights);
+                asking.given = Some(accepted.rights);
             }
-            name
         }))
     }
 
@@ -519,6 +566,8 @@ impl State {
             rights,
             resource,
             created: now,
+            device: None,
+            invitation: None,
             access: String::new(),
             access_until: 0,
             family: hash(&family),
@@ -528,6 +577,14 @@ impl State {
         let tokens = connection.renew(now, &id, &family);
         self.connections.insert(id.clone(), connection);
         (id, tokens)
+    }
+
+    /// Notes where a new connection came from.
+    pub fn came(&mut self, id: &str, device: IpAddr, invitation: Option<String>) {
+        if let Some(connection) = self.connections.get_mut(id) {
+            connection.device = Some(device);
+            connection.invitation = invitation;
+        }
     }
 
     /// The live connection this access token belongs to.
@@ -874,6 +931,30 @@ mod tests {
         assert!(state.collect(APPROVAL_LIFE, &number, "page").is_none());
         assert_eq!(state.collect(0, &number, "page"), Some((Rights::ALL, 0)));
         assert!(state.collect(0, &number, "page").is_none());
+    }
+
+    #[test]
+    fn a_page_takes_an_invitation_only_from_its_own_device() {
+        let mut state = State::default();
+        let invitation = Invitation {
+            name: "Cloud".into(),
+            rights: Rights::ALL,
+            until: 60,
+            used: false,
+            ended: false,
+        };
+        state.invite(0, hash("code"), invitation);
+        let number = state.ask(0, asking(1)).unwrap();
+        let mut answer = |from| state.answer_invited(0, &number, "page", "code", device(from));
+        assert!(matches!(answer(2), Some(Err(Uninvited::Elsewhere))));
+        let Some(Ok(accepted)) = answer(1) else {
+            panic!("it is still good");
+        };
+        assert_eq!((&*accepted.name, accepted.rights), ("Cloud", Rights::ALL));
+        assert!(answer(1).is_none(), "answered already");
+        assert!(state.is_invited(&accepted.invitation));
+        assert!(state.accept(0, "code", Rights::ALL).is_err());
+        assert!(!state.is_invited(&accepted.invitation));
     }
 
     #[test]
