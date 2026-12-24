@@ -2,6 +2,7 @@
 
 use std::{
     collections::VecDeque,
+    panic::{AssertUnwindSafe, catch_unwind},
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -23,7 +24,7 @@ use super::{
     event::{Evidence, State, Track},
     keys::{self, Layout, Stroke, Verdict},
     screen::{Element, Mark, RawScreen, Screen, Selector},
-    tree::{Read, Tree, Unread},
+    tree::{self, Read, Says, Tree, Unread},
 };
 use crate::phone::Point;
 
@@ -62,6 +63,8 @@ const PICTURE_CALM: Duration = Duration::from_secs(1);
 const PICTURE_AFTER: Duration = Duration::from_millis(300);
 /// How often [`Worker::tap_read`] reads the screen at most, because it changed.
 const TAP_READINGS: u32 = 3;
+/// How many screens a caller can still name, because somebody read them.
+const SCREENS_KEPT: usize = 8;
 /// One scroll step, as positions down the screen. It ends with a pause, so the
 /// list stops with the finger instead of gliding on.
 const SWIPE: (f64, f64) = (0.70, 0.35);
@@ -252,6 +255,8 @@ pub(super) struct Worker<C: Connect> {
     readings: u64,
     latest: Option<Screen>,
     pending: Option<Pending>,
+    /// What the last screens said that callers got, with their names.
+    screens: VecDeque<(String, Says)>,
     /// The app on the screen the caller read last.
     last_app: Option<String>,
     captures: u64,
@@ -348,6 +353,7 @@ impl<C: Connect> Worker<C> {
             careful: false,
             latest: None,
             pending: None,
+            screens: VecDeque::new(),
             last_app: None,
             look_after: None,
             turn: None,
@@ -705,10 +711,13 @@ impl<C: Connect> Worker<C> {
                     Unread::Refused(reason) => Unread::Refused(self.why(reason)),
                     unread => unread,
                 });
-                let tree = tree.map(|(tree, _)| tree);
-                if tree.as_ref().is_ok_and(Tree::has_all_elements) {
-                    self.look_after = None;
-                }
+                let tree = tree.map(|(tree, front)| {
+                    if tree.has_all_elements() && front.is_some() {
+                        self.look_after = None;
+                    }
+                    self.keep(&tree);
+                    tree
+                });
                 let _ = tx.send(tree);
             }
             Ask::Capture(tx) => {
@@ -791,15 +800,20 @@ impl<C: Connect> Worker<C> {
     /// stays good until its end.
     fn begin_input(&mut self) {
         self.touched = true;
-        if let Some(turn) = &self.turn {
-            turn.begun.store(true, Ordering::Release);
-        }
+        self.may_send();
         self.told = None;
         self.input_at = Some(Instant::now());
         self.shot = None;
         if let Some(batch) = &self.tracks.batch {
             // However it ends from here, it is not safe to repeat.
             batch.begin(None, None);
+        }
+    }
+
+    /// If this module ends from here on, nobody can say that nothing went out.
+    fn may_send(&self) {
+        if let Some(turn) = &self.turn {
+            turn.begun.store(true, Ordering::Release);
         }
     }
 
@@ -1790,16 +1804,24 @@ impl<C: Connect> Worker<C> {
     }
 
     /// Tap what `pick` chooses on a screen read just now.
-    async fn tap_read(&mut self, tap: TapRead, pick: Pick) -> Result<Report, Reason> {
+    async fn tap_read(&mut self, tap: TapRead, mut pick: Pick) -> Result<Report, Reason> {
         self.is_settled()?;
         check_press(tap.press)?;
+        let seen = match &tap.seen {
+            None => None,
+            Some(id) => {
+                let kept = self.screens.iter().find(|(kept, _)| kept == id);
+                Some(kept.ok_or(Reason::OldMark)?.1.clone())
+            }
+        };
         let mut expect = tap.expect;
         let mut shown = self.read_to_tap(&tap.how, &mut expect).await?;
         let expect = expect.ok_or(Reason::NoExpectedApp)?;
-        let id = pick(&shown.tree).map_err(Reason::NotPicked)?;
-        let picked = shown.tree.element(&id).cloned();
-        let mut picked =
-            picked.ok_or_else(|| Reason::NotPicked(format!("no element is called {id}")))?;
+        let says = seen.unwrap_or_else(|| shown.tree.says());
+        if shown.tree.says() != says {
+            return Ok(self.moved(shown.tree));
+        }
+        let picked = choose(&mut pick, &shown.tree)?;
         let mut readings = 1;
         loop {
             let point = shown.tree.point_of(&picked)?;
@@ -1807,7 +1829,7 @@ impl<C: Connect> Worker<C> {
             let is_last = readings == TAP_READINGS;
             let may_tap = match self.since(&shown) {
                 Since::Same => true,
-                // Two readings had it in the same place.
+                // Two readings said the same.
                 Since::Unknown => readings > 1,
                 // Every reading had a change in it, so something keeps moving.
                 Since::Changed(at) => is_last && at < shown.arrived,
@@ -1818,14 +1840,34 @@ impl<C: Connect> Worker<C> {
                 return self.press_at(&expect, point, tap.press, None, after).await;
             }
             if is_last {
-                return Err(Reason::Moved);
+                return Ok(self.moved(shown.tree));
             }
             shown = self
                 .read_to_tap(&tap.how, &mut Some(expect.clone()))
                 .await?;
-            picked = shown.tree.again(&picked).cloned().ok_or(Reason::Moved)?;
+            // The same name in the same place may be a button of another dialog.
+            let is_same = shown.tree.says() == says
+                && choose(&mut pick, &shown.tree).is_ok_and(|now| now.is_still(&picked));
+            if !is_same {
+                return Ok(self.moved(shown.tree));
+            }
             readings += 1;
         }
+    }
+
+    /// The caller can choose again from what is there now.
+    fn moved(&mut self, tree: Tree) -> Report {
+        self.keep(&tree);
+        Report {
+            tree: Some(tree),
+            ..Report::new(Outcome::NotSent, Some(Reason::Moved))
+        }
+    }
+
+    fn keep(&mut self, tree: &Tree) {
+        self.screens.truncate(SCREENS_KEPT - 1);
+        self.screens
+            .push_front((tree.screen_id.clone(), tree.says()));
     }
 
     /// Read a screen that is good enough to tap on. Without `expect`, the app that is
@@ -1859,6 +1901,10 @@ impl<C: Connect> Worker<C> {
         }
         if !tree.complete {
             return Err(Reason::Incomplete);
+        }
+        if !tree.has_ended() {
+            let why = Unread::CleanupUnconfirmed.to_string();
+            return Err(Reason::NoScreen(Fault::Failed(why)));
         }
         Ok(Shown {
             tree,
@@ -2472,6 +2518,7 @@ impl<C: Connect> Worker<C> {
         }
         self.allowed(&Front::App(app.app.clone()))?;
         self.still_wanted()?;
+        self.may_send();
         let launched = ask!(self, self.limits.open, launch(&app));
         // A refusal means that nothing happened. Without an answer, it may have.
         if !matches!(launched, Err(Fault::Failed(_) | Fault::Unsupported)) {
@@ -2549,6 +2596,15 @@ fn after_tap(wait: Wait) -> After {
         Wait::Checked => After::Once,
         Wait::Settled => After::Settled,
     }
+}
+
+/// The element that the caller wants. An error in its code only ends this request.
+fn choose(pick: &mut Pick, tree: &Tree) -> Result<tree::Element, Reason> {
+    let id = catch_unwind(AssertUnwindSafe(|| pick(tree)))
+        .unwrap_or_else(|_| Err("choosing an element failed".into()))
+        .map_err(Reason::NotPicked)?;
+    let element = tree.elements.iter().find(|e| e.id == id).cloned();
+    element.ok_or_else(|| Reason::NotPicked(format!("no element is called {id}")))
 }
 
 fn check_press(press: Press) -> Result<(), Reason> {

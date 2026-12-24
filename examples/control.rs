@@ -179,6 +179,7 @@ async fn run(control: &Control, words: &[&str], line: &str, last: &mut Seen) {
         ["pick", app, name] => {
             let tap = TapRead {
                 how: Read::default(),
+                seen: None,
                 expect: expect(app),
                 press: Press::Once,
                 wait: Wait::Seen,
