@@ -1760,6 +1760,40 @@ async fn a_batch_sends_every_tap_once_and_looks_only_at_the_end() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_batch_can_bring_its_own_time() {
+    let secs = Duration::from_secs;
+    let limits = Limits {
+        batch: secs(10),
+        ..Limits::default()
+    };
+    // Without a time of its own, with a shorter one and with a longer one.
+    for (time, pause, stopped_at) in [
+        (None, 6, Some(2)),
+        (Some(secs(5)), 3, Some(2)),
+        (Some(secs(30)), 12, None),
+        // One step alone is longer than all may take, so nothing is sent.
+        (None, 11, Some(1)),
+        (Some(secs(5)), 6, Some(1)),
+    ] {
+        let phone = phone();
+        let control = Control::start(phone.clone(), limits.clone());
+        let pause = Step::Pause(secs(pause));
+        let batch = Batch {
+            time,
+            ..steps([Step::Go(Go::Home), pause.clone(), pause, Step::Go(Go::Home)])
+        };
+        let report = control.batch(batch).await;
+        let stopped = report.stopped.map(|stopped| stopped.step);
+        assert_eq!(stopped.is_none(), stopped_at.is_none(), "{time:?}");
+        if stopped_at == Some(1) {
+            assert_eq!((stopped, report.done.len()), (Some(1), 0), "{time:?}");
+        } else if stopped_at.is_some() {
+            assert!(!report.done.is_empty(), "{time:?}");
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn nothing_more_is_sent_once_something_else_is_in_front() {
     let web = || Front::App("com.example.web".into());
     let cases: [(Then, Option<Front>); 4] = [

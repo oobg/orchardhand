@@ -55,6 +55,12 @@ const PREPARING: Duration = Duration::from_secs(20 * 60);
 /// An app needs a moment to draw itself.
 const OPENING: Duration = Duration::from_secs(1);
 
+/// How long the steps of a command may take, also while `ohand serve` runs. Its own
+/// limit is for agents, which give up sooner.
+pub fn batch_time() -> Duration {
+    Limits::default().batch
+}
+
 /// The last picture that was handed out.
 #[derive(Clone)]
 struct Seen {
@@ -1024,6 +1030,7 @@ impl Session {
             seen: seen.map(|seen| seen.shot),
             keep_out: self.still_permitted()?.protected(),
             show: show && switcher_from.is_none(),
+            time: Some(batch_time()),
             steps,
             halt: self.halt.clone(),
             gate: Some(Arc::new(Apart(self.switcher.watch.clone()))),

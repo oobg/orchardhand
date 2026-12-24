@@ -214,7 +214,7 @@ swipe up
 ```
 
 - The steps are `tap`, `swipe up` or `swipe down`, `type`, `open`, `home`, `back`, `recents` and `wait SECONDS`, at
-  most 20 in 2 minutes, or in 45 seconds [while the server runs](#while-ohand-serve-runs).
+  most 20 in 2 minutes.
 - All lines are read before the first step goes out.
 - It stops at the first step that fails, or when another app comes to the front.
 - To tap or swipe, it needs a picture from just before, like a single input. That also counts for taps after an `open`.
@@ -373,8 +373,7 @@ process. A command that runs then has up to 15 seconds to end, and those that wa
   and says that the screen was turned off. A single input that is running, like a long text, ends first.
 - An input of an agent makes your last picture old, and the other way around. Only looking does not. Neither gets the
   other's pictures.
-- `ohand run` has 45 seconds instead of 2 minutes. If the waits and the text alone take longer, nothing is sent. Split the
-  steps, or stop the server.
+- `ohand run` keeps its 2 minutes, and agents wait meanwhile. If the waits and the text alone take longer, nothing is sent.
 - `ohand view` shows your commands as `Your command` and writes `Agent` before the name of every agent. In
   `ohand activity` they are called `commands`, and no agent gets that name.
 - `ohand stop` does not end the server, and `ohand net` does not work. A command for another iPhone, or from another version

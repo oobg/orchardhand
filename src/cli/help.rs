@@ -497,7 +497,7 @@ pub const MORE: &[More] = &[
         notes: &[
             "Use it when you know every step and need not look in between.",
             "All lines are read before the first step goes out.",
-            "It has 2 minutes, or 45 seconds while `ohand serve` runs. Waits and text that alone take longer are refused then before the first step.",
+            "It has 2 minutes. While `ohand serve` runs, waits and text that alone take longer are refused before the first step.",
             "It needs no picture when it begins with open, home, back or recents and has no tap or swipe.",
             "type has to be the first step in this version.",
             "Keep a step that sends, pays or deletes out of it.",
