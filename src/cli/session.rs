@@ -588,6 +588,11 @@ impl Session {
         let control = self.control.clone();
         // Until it is clear how this ends, also when it is dropped halfway.
         self.seen = None;
+        let wait = if show {
+            control::Wait::Settled
+        } else {
+            control::Wait::Checked
+        };
         let report = match request {
             Request::Tap {
                 x, y, press, wait, ..
@@ -642,7 +647,7 @@ impl Session {
                     seen: shot,
                 };
                 timer
-                    .time("input", self.watched(control.press_key(press)))
+                    .time("input", self.watched(control.press_key_and(press, wait)))
                     .await
             }
             Request::Type { text, keyboard, .. } => {
@@ -656,7 +661,7 @@ impl Session {
                     submit: false,
                 };
                 timer
-                    .time("input", self.watched(control.type_text(text)))
+                    .time("input", self.watched(control.type_text_and(text, wait)))
                     .await
             }
             _ => return Err(Why::new(Code::Invalid, "this is not an input")),
@@ -1001,6 +1006,12 @@ impl Session {
         timer: &mut Timer,
     ) -> Answer {
         let why = stopped.or_else(|| report.reason.as_ref().map(Why::from));
+        let why = why.map(|mut why| {
+            if report.letters_follow {
+                why.message += ". Letters that were already sent may still appear for a moment";
+            }
+            why
+        });
         let mut answer = Answer::new(report.outcome.into(), why);
         answer.input = report.input;
         answer.state = match (report.outcome, report.change) {
@@ -1047,14 +1058,15 @@ impl Session {
     }
 }
 
-/// An app chooses its own name, so line breaks and characters that change how a
-/// terminal shows the rest are left out.
-fn shown(name: &str) -> String {
-    let harmful = |c: char| {
-        c.is_control()
-            || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')
-    };
-    name.replace(harmful, " ").trim().into()
+/// Line breaks and characters that change how a terminal shows the rest.
+pub(super) fn is_harmful(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')
+}
+
+/// Without these, because apps and other people choose such texts.
+pub(super) fn shown(name: &str) -> String {
+    name.replace(is_harmful, " ").trim().into()
 }
 
 /// Whether an app was opened and something else is in front.
