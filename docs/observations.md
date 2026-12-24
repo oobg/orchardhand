@@ -125,6 +125,10 @@ The same day, the same iPhone was restarted without a cable and with Developer M
 
 - Whether there was a restart between mounting the image and 13:11. The owner said there was, but there is no record. If there was, the explanation above does not hold.
 
+## Web Inspector service
+
+- On 2026-12-24, with iOS 27.2.1, the check-in to `com.apple.webinspector.shim.remote` succeeded over Tailscale in about 0.4 seconds. Nothing was sent after it, and no page was read.
+
 ## Not tested
 
 - The exact moment the connection comes back around the first unlock
