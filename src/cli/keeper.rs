@@ -19,6 +19,7 @@ use std::{
     time::Duration,
 };
 
+use serde_json::Value;
 use tokio::{
     sync::{Mutex, MutexGuard, Notify},
     task::JoinSet,
@@ -344,9 +345,12 @@ impl Keeper {
 
     /// A client that leaves or stays silent only ends its own request.
     async fn serve(&self, mut client: Server) {
-        let heard = timeout(HEARING, wire::receive::<ToKeeper>(&mut client)).await;
+        let heard = timeout(HEARING, wire::receive::<Value>(&mut client)).await;
         let Ok(Ok((message, _))) = heard else {
             return;
+        };
+        let Some(message) = wire::understood(message) else {
+            return self.make_way(client).await;
         };
         let reply = match message {
             ToKeeper::Stop => {
@@ -357,14 +361,6 @@ impl Keeper {
             ToKeeper::Describe => {
                 let link = self.describe().await;
                 FromKeeper::Described(link)
-            }
-            ToKeeper::Work { version, .. }
-            | ToKeeper::Watch { version, .. }
-            | ToKeeper::Net { version, .. }
-            | ToKeeper::Check { version, .. }
-                if version != wire::VERSION =>
-            {
-                FromKeeper::OtherVersion
             }
             ToKeeper::Work { address, .. }
             | ToKeeper::Watch { address, .. }
@@ -387,6 +383,22 @@ impl Keeper {
             }
         };
         let _ = wire::send(&mut client, &reply, &[]).await;
+    }
+
+    /// A command from another version ends this process next. So it hears that only
+    /// after the request that is running, and none begins until it has done so.
+    async fn make_way(&self, client: Server) {
+        let (mut from, mut to) = tokio::io::split(client);
+        let ready = async {
+            let _turn = self.session.lock().await;
+            let _ = wire::send(&mut to, &FromKeeper::OtherVersion, &[]).await;
+            sleep(HEARING).await;
+        };
+        tokio::select! {
+            () = ready => {}
+            // It left.
+            _ = wire::receive::<Value>(&mut from) => {}
+        }
     }
 
     async fn describe(&self) -> Found {
@@ -528,6 +540,41 @@ pub async fn run() -> Result<()> {
 
 // --- The commands ---
 
+/// How often a command looks for the background process or starts one.
+const TRIES: usize = 4;
+
+/// Why the background process did not begin a request.
+enum Gone {
+    /// It is from another version.
+    Other,
+    /// It ended, or was about to.
+    Lost,
+}
+
+/// Until another try makes sense. Ends a process of another version. The connection to
+/// it has to stay open until then, so that it begins nothing meanwhile.
+async fn before_next_try(dir: &Path, gone: Gone, tried: usize) -> Result<()> {
+    match gone {
+        Gone::Lost if tried + 2 < TRIES => until_it_ended(dir).await,
+        // An older one only hangs up when it does not understand a request.
+        Gone::Other | Gone::Lost => {
+            stop(dir).await?;
+        }
+    }
+    Ok(())
+}
+
+/// Another command may have started a new process already, and that one has to go on.
+async fn until_it_ended(dir: &Path) {
+    let until = Instant::now() + STOPPING;
+    while Instant::now() < until
+        && !matches!(claim(dir), Ok(Some(_)))
+        && wire::connect(dir).await.is_err()
+    {
+        sleep(POLL).await;
+    }
+}
+
 /// Passes a request on, and starts the background process if there is none. `began`
 /// hears when the request has its turn.
 pub async fn ask(
@@ -542,14 +589,11 @@ pub async fn ask(
         address: address.clone(),
         request: request.clone(),
     };
-    // A process may be about to end, or be from an older version.
-    for _ in 0..3 {
+    for tried in 0..TRIES {
         let mut keeper = reach(dir, address).await?;
         match converse(&mut keeper, &message, request, say, began).await? {
-            Some(answer) => return Ok(answer),
-            None => {
-                stop(dir).await?;
-            }
+            Ok(answer) => return Ok(answer),
+            Err(gone) => before_next_try(dir, gone, tried).await?,
         }
     }
     Err(keeps_ending())
@@ -559,15 +603,16 @@ pub async fn ask(
 pub async fn watch(
     dir: &Path,
     address: &Address,
-    mut each: impl FnMut(&serde_json::Value) -> Result<()>,
+    mut each: impl FnMut(&Value) -> Result<()>,
 ) -> Result<()> {
     let message = ToKeeper::Watch {
         version: wire::VERSION.into(),
         address: address.clone(),
     };
-    for _ in 0..3 {
+    for tried in 0..TRIES {
         let mut keeper = reach(dir, address).await?;
         let mut started = false;
+        let mut gone = Gone::Lost;
         if wire::send(&mut keeper, &message, &[]).await.is_ok() {
             loop {
                 match wire::receive(&mut keeper).await {
@@ -576,11 +621,15 @@ pub async fn watch(
                     Ok((FromKeeper::OtherIphone, _)) => return Err(other_iphone()),
                     Ok((FromKeeper::Refused(why), _)) => return Err(Error::Invalid(why)),
                     _ if started => return Ok(()),
-                    _ => break,
+                    Ok(_) => {
+                        gone = Gone::Other;
+                        break;
+                    }
+                    Err(_) => break,
                 }
             }
         }
-        stop(dir).await?;
+        before_next_try(dir, gone, tried).await?;
     }
     Err(keeps_ending())
 }
@@ -597,7 +646,7 @@ pub async fn net(
         address: address.clone(),
         ask: ask.clone(),
     };
-    for _ in 0..3 {
+    for tried in 0..TRIES {
         let (mut from, mut to) = tokio::io::split(reach(dir, address).await?);
         let sent = wire::send(&mut to, &message, &[]).await;
         let started = AtomicBool::new(false);
@@ -622,20 +671,19 @@ pub async fn net(
                 }
             }
         };
-        match done {
+        let gone = match done {
             Ok((FromKeeper::Net(None), result)) => return Ok(Ok(result)),
             Ok((FromKeeper::Net(Some(why)), _)) => return Ok(Err(why)),
             Ok((FromKeeper::OtherIphone, _)) => return Err(other_iphone()),
             Ok((FromKeeper::Refused(why), _)) => return Err(Error::Invalid(why)),
-            // It is from another version or was about to end.
-            Ok(_) => {}
-            Err(_) if !started.load(Ordering::Relaxed) => {}
+            Ok(_) => Gone::Other,
+            Err(_) if !started.load(Ordering::Relaxed) => Gone::Lost,
             Err(_) => {
                 let why = "the background process ended meanwhile";
                 return Ok(Err(Why::new(Code::Stopped, why)));
             }
-        }
-        stop(dir).await?;
+        };
+        before_next_try(dir, gone, tried).await?;
     }
     Err(keeps_ending())
 }
@@ -652,16 +700,16 @@ fn keeps_ending() -> Error {
     Error::Connect("the background process keeps ending; try again".into())
 }
 
-/// `None` when nothing was begun and another try is safe.
+/// [`Gone`] when nothing was begun and another try is safe.
 async fn converse(
     keeper: &mut Client,
     message: &ToKeeper,
     request: &Request,
     say: &(dyn Fn(&str) + Sync),
     began: &(dyn Fn() + Sync),
-) -> Result<Option<Answer>> {
+) -> Result<std::result::Result<Answer, Gone>> {
     if wire::send(keeper, message, &[]).await.is_err() {
-        return Ok(None);
+        return Ok(Err(Gone::Lost));
     }
     let mut started = false;
     loop {
@@ -677,15 +725,15 @@ async fn converse(
                 } else if !attachment.is_empty() {
                     answer.png = Some(attachment);
                 }
-                return Ok(Some(*answer));
+                return Ok(Ok(*answer));
             }
             Ok((FromKeeper::OtherIphone, _)) => return Err(other_iphone()),
             Ok((FromKeeper::Refused(why), _)) => return Err(Error::Invalid(why)),
-            Ok(_) => return Ok(None),
-            Err(_) if !started => return Ok(None),
+            Ok(_) => return Ok(Err(Gone::Other)),
+            Err(_) if !started => return Ok(Err(Gone::Lost)),
             Err(_) => {
                 let why = Why::new(Code::Stopped, "the background process ended meanwhile");
-                return Ok(Some(interrupted(request, why)));
+                return Ok(Ok(interrupted(request, why)));
             }
         }
     }
@@ -734,7 +782,11 @@ pub async fn check(dir: &Path, address: &Address) -> Result<Option<Found>> {
         Ok(Ok((FromKeeper::OtherIphone, _))) => Err(other_iphone()),
         Ok(Ok((FromKeeper::Refused(why), _))) => Err(Error::Invalid(why)),
         Err(_) => Ok(Some(Found::busy())),
-        _ => {
+        Ok(Err(_)) => {
+            until_it_ended(dir).await;
+            Ok(None)
+        }
+        Ok(Ok(_)) => {
             stop(dir).await?;
             Ok(None)
         }

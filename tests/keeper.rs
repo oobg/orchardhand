@@ -13,6 +13,7 @@ use common::{Fake, Folder, PNG, ohand};
 use orchardhand::cli::{
     keeper,
     saved::{Address, write_private},
+    wire::{self, FromKeeper},
 };
 use orchardhand::{
     control::{Front, tree::Unread},
@@ -784,6 +785,67 @@ async fn hold(folder: &Folder, phone: &Fake, seconds: &str) -> std::process::Chi
         sleep(Duration::from_millis(10)).await;
     }
     held
+}
+
+/// The other version ends this process as soon as it has heard back.
+#[tokio::test(flavor = "multi_thread")]
+async fn another_version_waits_until_a_running_input_has_ended() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let keeping = keep(&folder, &phone, LONG).await;
+    for request in [
+        serde_json::json!({ "version": "0.0.1-1", "request": { "do": "dance" } }),
+        serde_json::json!({ "version": "0.0.1-1" }),
+    ] {
+        let held = hold(&folder, &phone, "1").await;
+        let mut other = wire::connect(&folder.0).await.unwrap();
+        let work = serde_json::json!({ "work": request });
+        wire::send(&mut other, &work, &[]).await.unwrap();
+        let (reply, _) = wire::receive::<FromKeeper>(&mut other).await.unwrap();
+        assert!(matches!(reply, FromKeeper::OtherVersion));
+        assert!(!phone.is_held());
+        let held = held.wait_with_output().unwrap();
+        assert!(held.status.success(), "{}", text(&held.stdout));
+
+        // Nothing begins before the process ends or the other one leaves.
+        let captures = phone.at().captures;
+        let screen = ["screen", "--image", "-"];
+        let next = run(&folder, &screen);
+        let leaves = async {
+            sleep(Duration::from_millis(500)).await;
+            assert_eq!(phone.at().captures, captures);
+            drop(other);
+        };
+        let (next, ()) = tokio::join!(next, leaves);
+        assert!(next.status.success(), "{}", text(&next.stderr));
+    }
+    run(&folder, &["stop"]).await;
+    keeping.await.unwrap().unwrap();
+}
+
+/// Two builds in turns: while a command waits, its process is replaced by another one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_command_that_lost_its_process_leaves_the_next_one_alone() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    save(&folder);
+    let claim = keeper::claim(&folder.0).unwrap().unwrap();
+    let mut old = wire::Listener::open(&folder.0).unwrap();
+    let replaced = async {
+        let mut client = old.accept().await.unwrap();
+        wire::receive::<serde_json::Value>(&mut client)
+            .await
+            .unwrap();
+        drop(claim);
+        let keeping = keep(&folder, &phone, LONG).await;
+        drop(client);
+        keeping
+    };
+    let screen = ["screen", "--image", "-"];
+    let (out, keeping) = tokio::join!(run(&folder, &screen), replaced);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(phone.at().captures, 1);
+    assert!(!keeping.is_finished());
+    run(&folder, &["stop"]).await;
+    keeping.await.unwrap().unwrap();
 }
 
 /// Without and with a new background process, until the owner has looked.
