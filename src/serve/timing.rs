@@ -8,8 +8,8 @@ use serde::Serialize;
 use tokio::time::{Duration, Instant};
 
 use crate::control::{
-    App, Asking, Button, Changes, Connect, Device, Fault, Input, Launch, Reading, Say, Touch,
-    TreeReading,
+    App, Asking, Button, Changes, Connect, Device, Fault, Fronts, Input, Launch, Reading, Say,
+    Touch, TreeReading,
 };
 
 /// What the iPhone is doing for a request. When two happen at once, the first in
@@ -287,6 +287,10 @@ impl<D: Device> Device for Timed<D> {
 
     fn changes(&mut self) -> Option<Changes> {
         self.inner.changes()
+    }
+
+    fn fronts(&mut self) -> Option<Fronts> {
+        self.inner.fronts()
     }
 
     async fn touch(&mut self, touch: Touch) -> Result<(), Fault> {

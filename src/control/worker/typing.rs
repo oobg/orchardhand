@@ -249,6 +249,7 @@ impl<C: Connect> Worker<C> {
                 proof.went.push_back((last, proof.sent));
             }
             self.begin_input();
+            self.input_at = None;
             self.set_keys(&frame.down, down).await?;
         }
         Ok(())

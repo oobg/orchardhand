@@ -38,6 +38,8 @@ fn seven_taps(capture: u64, show: bool) -> Value {
 #[tokio::test]
 #[ignore = "takes a minute and checks nothing"]
 async fn how_long_requests_take() {
+    // Drawing the first picture takes seconds in a debug build.
+    crate::fake::full_size();
     // Most of it is waiting, so they do not slow each other down.
     let tables = tokio::join!(
         table("slow link", SLOW_LINK, false),
@@ -178,10 +180,43 @@ async fn asks_what_is_in_front_only_as_often_as_needed() {
     );
     let open = json!({ "app": APP, "show": false });
     let done = result(server.call("iphone_open_app", open)).await;
-    assert_eq!((images(&done), since()), (0, 3), "{done}");
+    assert_eq!((images(&done), since()), (0, 2), "{done}");
     // Nobody has seen the screen since.
     let tap = json!({ "x": 0.5, "y": 0.5, "capture": capture + 1 });
     assert_eq!(server.outcome("iphone_tap", tap).await.0, "not_sent");
+}
+
+/// The iPhone tells about another app much sooner than it answers.
+#[tokio::test]
+async fn news_of_another_app_stops_a_batch_through_the_server() {
+    let slow = Pace {
+        front: ms(1500),
+        ..AT_ONCE
+    };
+    let taps_after = async |tells: bool| {
+        let server = start(Fake::at_pace(slow)).await;
+        if tells {
+            server.phone.tells();
+        }
+        let capture = server.look().await;
+        let lifts = || {
+            let actions = server.phone.actions();
+            actions.iter().filter(|a| a.starts_with("up")).count()
+        };
+        let other = async {
+            while lifts() < 1 {
+                tokio::time::sleep(ms(5)).await;
+            }
+            server.phone.show(app_in_front("com.example.other"));
+        };
+        let batch = result(server.call("iphone_batch", seven_taps(capture, false)));
+        let (done, ()) = tokio::join!(batch, other);
+        let text = done.to_string();
+        assert!(text.contains("no longer the one"), "{text}");
+        lifts() - 1
+    };
+    assert_eq!(taps_after(true).await, 0);
+    assert_eq!(taps_after(false).await, 2);
 }
 
 #[tokio::test]
