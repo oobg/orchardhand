@@ -12,6 +12,7 @@
 | `exec-out screencap -p` | `ohand screen --image -` |
 | `am start` | `ohand open com.apple.calculator` |
 | `pm list packages` | `ohand apps` |
+| `adb shell` | `ohand shell`, for the commands here only |
 | `adb kill-server` | `ohand stop` |
 
 > **Not tried on a real iPhone yet.** So far only a pretend one was used.
@@ -53,6 +54,28 @@ what the tap did.
 - `ohand events` in a second terminal shows every tap as it happens. With `--json` it prints one object per line. Skip
   objects whose `type` you do not know.
 
+## Several steps
+
+`ohand shell` reads one command per line, without the word `ohand`. It is not a shell on the iPhone, and it runs no
+other programs.
+
+`ohand run steps.txt` sends steps without a pause in between:
+
+```text
+# tap twice, wait, then type
+tap 0.5 0.3
+tap 0.5 0.4 --double
+wait 0.5
+swipe up
+```
+
+- The steps are `tap`, `swipe`, `type`, `open` and `wait SECONDS`, at most 20 in 2 minutes.
+- All lines are read before the first step goes out.
+- It stops at the first step that fails, or when another app comes to the front.
+- Unless the first step is `open`, it needs a picture from just before, like a single input.
+- For now, `type` has to be the first step, because the screen cannot be read as text yet.
+- Put anything that is hard to undo, such as sending or paying, in a command of its own.
+
 ## The connection
 
 The first command starts a background process that keeps one connection open, because a new one takes time and iOS
@@ -78,6 +101,7 @@ It holds a lock on `phone.lock` in the folder of `ohand serve`. The server does 
 | | 2 | Wrong arguments |
 | `not_sent` | 3 | Nothing reached the iPhone. Trying again is safe |
 | `unknown` | 4 | It may have arrived. Look before you do anything else. `ohand` never repeats it |
+| `partial` | 5 | For `run`: some steps went out and the rest did not. Do not run the whole file again |
 
 `--json` prints one JSON object. Use `reason.code` in programs, because the text of `reason.message` may change.
 `--timing` shows how long each part took, on standard error. With `--image -` the picture is the only thing on standard
@@ -108,6 +132,6 @@ With `--runner`, only pausing is respected, because a runner does not say which 
 ## Missing for now
 
 - `key`, and swipes between two points: the control module has no call for them yet.
-- `logs`, `tree`, `shell` and `run`.
+- `logs` and `tree`.
 - Commands over the cable: `tap`, `type`, `open` and `screen` now reach the iPhone over Tailscale only. The old way over
   the cable could not check the app in front and replaced the clipboard.

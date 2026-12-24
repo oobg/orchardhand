@@ -8,6 +8,7 @@ pub mod devices;
 pub mod keeper;
 pub mod rules;
 pub mod saved;
+mod script;
 pub mod session;
 pub mod wire;
 
@@ -106,6 +107,18 @@ pub enum Command {
         #[command(flatten)]
         out: Out,
     },
+    /// Type commands one after another. This is not a shell on the iPhone
+    Shell,
+    /// Run steps from a file without a pause in between: tap, swipe, type, open
+    /// and wait SECONDS, one per line. Stops at the first surprise
+    Run {
+        /// Use - to read the steps from standard input
+        file: PathBuf,
+        #[command(flatten)]
+        look: Look,
+        #[command(flatten)]
+        out: Out,
+    },
     /// Show what happens to every tap, as it happens. Ends with Ctrl-C
     Events {
         /// Print one JSON object per line
@@ -123,8 +136,20 @@ impl Command {
     pub fn is_local(&self) -> bool {
         matches!(
             self,
-            Self::Devices { .. } | Self::Use { .. } | Self::Stop | Self::Keep
+            Self::Devices { .. } | Self::Use { .. } | Self::Shell | Self::Stop | Self::Keep
         )
+    }
+}
+
+impl Command {
+    /// Whether it needs the standard input for itself.
+    fn reads_input(&self) -> bool {
+        match self {
+            Self::Shell | Self::Keep => true,
+            Self::Type { text, .. } => text == "-",
+            Self::Run { file, .. } => file == Path::new("-"),
+            _ => false,
+        }
     }
 }
 
@@ -199,6 +224,7 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
             }
             return Ok(ExitCode::SUCCESS);
         }
+        Command::Shell => return Box::pin(shell(given)).await,
         Command::Stop => {
             let text = if keeper::stop(&dir).await? {
                 "Closed the connection."
@@ -251,6 +277,52 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
         }
     };
     present(&answer, image.as_deref(), out, began)
+}
+
+/// Reads commands until the end of the input. It ends like the last command.
+async fn shell(given: Option<Address>) -> Result<ExitCode> {
+    let (lines, mut typed) = tokio::sync::mpsc::channel(1);
+    // Waiting for a line cannot be stopped, so it gets a thread of its own.
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lines().map_while(std::io::Result::ok) {
+            if lines.blocking_send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let asks = std::io::stdin().is_terminal();
+    if asks {
+        eprintln!(
+            "Commands without `ohand`, for example: tap 0.5 0.5. `help` lists them, `exit` ends."
+        );
+    }
+    let mut last = ExitCode::SUCCESS;
+    loop {
+        if asks {
+            eprint!("ohand> ");
+        }
+        let line = tokio::select! {
+            line = typed.recv() => line,
+            _ = tokio::signal::ctrl_c() => None,
+        };
+        let Some(line) = line else { break };
+        if matches!(line.trim(), "exit" | "quit") {
+            break;
+        }
+        let done = match script::command(&line) {
+            Ok(None) => continue,
+            Ok(Some(command)) if command.reads_input() => Err(Error::Invalid(
+                "this does not work inside of `ohand shell`".into(),
+            )),
+            Ok(Some(command)) => carry_out(command, given.clone()).await,
+            Err(e) => Err(e),
+        };
+        last = done.unwrap_or_else(|e| {
+            eprintln!("{e}");
+            ExitCode::FAILURE
+        });
+    }
+    Ok(last)
 }
 
 fn saved_or(address: Option<Address>) -> Result<Address> {
@@ -351,15 +423,10 @@ fn request(command: Command) -> Result<Asked> {
             look,
             out,
         } => {
-            let press = match hold {
-                Some(seconds) => Press::Seconds(seconds),
-                None if double => Press::Twice,
-                None => Press::Once,
-            };
             let request = Request::Tap {
                 x,
                 y,
-                press,
+                press: Press::from_options(double, hold),
                 wait,
                 capture: look.capture,
                 show: look.image.is_some(),
@@ -392,8 +459,24 @@ fn request(command: Command) -> Result<Asked> {
             let show = image.is_some();
             (Request::Open { app, show }, image, out)
         }
+        Command::Run { file, look, out } => {
+            let text = if file == Path::new("-") {
+                read_text()?
+            } else {
+                std::fs::read_to_string(&file)
+                    .map_err(|e| Error::Invalid(format!("cannot read {}: {e}", file.display())))?
+            };
+            let steps = script::steps(&text)?.into_iter().map(|(_, step)| step);
+            let request = Request::Batch {
+                steps: steps.collect(),
+                capture: look.capture,
+                show: look.image.is_some(),
+            };
+            (request, look.image, out)
+        }
         Command::Devices { .. }
         | Command::Use { .. }
+        | Command::Shell
         | Command::Events { .. }
         | Command::Stop
         | Command::Keep => {
@@ -464,8 +547,12 @@ fn describe(answer: &Answer) -> String {
         Ending::Sent => "sent",
         Ending::NotSent => "not_sent",
         Ending::Unknown => "unknown",
+        Ending::Partial => "partial",
     }
     .to_owned();
+    if let Some(done) = answer.done {
+        text += &format!("  steps done: {done}");
+    }
     match answer.state {
         Some(Noticed::Seen) => text += "  the screen changed",
         Some(Noticed::NoChange) => text += "  no change was noticed",

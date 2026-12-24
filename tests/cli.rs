@@ -7,7 +7,7 @@ use std::time::Duration;
 use common::{APP, BANK, Fake, Folder, PNG};
 use orchardhand::{
     cli::{
-        answer::{Answer, Ending, Keyboard, Press, Request, Wait, Way},
+        answer::{Answer, Ending, Keyboard, Move, Press, Request, Wait, Way},
         rules::Rules,
         session::Session,
     },
@@ -243,6 +243,75 @@ async fn a_lost_connection_is_opened_again_for_the_next_request() {
     ask(&mut session, tap()).await;
     let screen = ask(&mut session, Request::Screen).await;
     assert_eq!(screen.reason.unwrap().code, "not_connected");
+}
+
+fn batch(steps: Vec<Move>) -> Request {
+    Request::Batch {
+        steps,
+        capture: None,
+        show: false,
+    }
+}
+
+fn tap_step() -> Move {
+    Move::Tap {
+        x: 0.5,
+        y: 0.5,
+        press: Press::Once,
+    }
+}
+
+fn open_step(app: &str) -> Move {
+    Move::Open { app: app.into() }
+}
+
+#[tokio::test(start_paused = true)]
+async fn several_steps_go_out_in_one_request() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let mut session = start(&phone, &folder);
+    let steps = || batch(vec![tap_step(), Move::Wait { seconds: 0.5 }, tap_step()]);
+    assert_refused(&ask(&mut session, steps()).await, "no_capture");
+    ask(&mut session, Request::Screen).await;
+    let answer = ask(&mut session, steps()).await;
+    assert_eq!((answer.outcome, answer.done), (Ending::Sent, Some(3)));
+    assert_eq!(phone.taps(), 2);
+    // Nobody has seen what the steps did.
+    assert_refused(&ask(&mut session, tap()).await, "no_capture");
+}
+
+#[tokio::test(start_paused = true)]
+async fn steps_stop_at_a_protected_app_and_say_that_some_went_out() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let mut session = start(&phone, &folder);
+    // Refused as a whole, because this is known before anything is sent.
+    let steps = vec![open_step(APP), open_step(BANK)];
+    let answer = ask(&mut session, batch(steps)).await;
+    assert_eq!((answer.outcome, answer.done), (Ending::NotSent, Some(0)));
+    assert!(phone.at().launched.is_empty());
+    // By name, it is only known when it is about to be opened.
+    let steps = vec![open_step(APP), open_step("Bank")];
+    let answer = ask(&mut session, batch(steps)).await;
+    assert_eq!((answer.outcome, answer.done), (Ending::Partial, Some(1)));
+    assert_eq!(phone.at().launched, [APP]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn pausing_stops_the_remaining_steps() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let mut session = start(&phone, &folder);
+    ask(&mut session, Request::Screen).await;
+    let steps = vec![tap_step(), Move::Wait { seconds: 30.0 }, tap_step()];
+    let pause = async {
+        while phone.taps() == 0 {
+            sleep(Duration::from_millis(10)).await;
+        }
+        sleep(Duration::from_secs(5)).await;
+        folder.rules(true, false);
+    };
+    let (answer, ()) = tokio::join!(ask(&mut session, batch(steps)), pause);
+    assert_eq!((answer.outcome, answer.done), (Ending::Partial, Some(1)));
+    assert_eq!(answer.reason.unwrap().code, "paused");
+    assert_eq!(phone.taps(), 1);
 }
 
 // --- The program itself ---

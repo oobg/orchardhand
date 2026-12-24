@@ -9,15 +9,17 @@ use std::time::{Duration, Instant};
 use tokio::time::sleep;
 
 use super::{
-    answer::{Answer, Ending, Installed, Keyboard, Noticed, Press, Request, Step, Wait, Way, Why},
+    answer::{
+        Answer, Ending, Installed, Keyboard, Move, Noticed, Press, Request, Step, Wait, Way, Why,
+    },
     devices::Found,
     rules::{Policy, Rules},
 };
 use crate::{
     control::{
-        self, Change, Connect, Control, Direction, Expect, Field, Front, HiddenApp, Launch, Limits,
-        Link, Method, Outcome, Reason, Report, Say, Scroll, Shot, ShotId, Tap, Target,
-        keys::Layout,
+        self, Batch, BatchReport, Change, Connect, Control, Direction, Expect, Field, Front,
+        HiddenApp, Launch, Limits, Link, Method, Outcome, Reason, Report, Say, Scroll, Shot,
+        ShotId, Tap, Target, keys::Layout,
     },
     phone::Point,
 };
@@ -49,6 +51,24 @@ pub struct Session {
     trusting: bool,
     /// Whether there has been a connection.
     was_up: bool,
+}
+
+/// Whether an input ended because of [`Control::stop`].
+trait Interrupted {
+    fn was_interrupted(&self) -> bool;
+}
+
+impl Interrupted for Report {
+    fn was_interrupted(&self) -> bool {
+        self.reason == Some(Reason::Interrupted)
+    }
+}
+
+impl Interrupted for BatchReport {
+    fn was_interrupted(&self) -> bool {
+        let stopped = self.stopped.as_ref();
+        stopped.is_some_and(|stopped| stopped.report.was_interrupted())
+    }
 }
 
 #[derive(Default)]
@@ -139,6 +159,11 @@ impl Session {
             Request::Apps => self.apps(timer).await,
             Request::Screen => self.screen(timer).await,
             Request::Open { app, show } => self.open(app, *show, timer).await,
+            Request::Batch {
+                steps,
+                capture,
+                show,
+            } => self.batch(steps, capture.as_deref(), *show, timer).await,
             Request::Tap { capture, show, .. }
             | Request::Swipe { capture, show, .. }
             | Request::Type { capture, show, .. } => {
@@ -295,35 +320,12 @@ impl Session {
         show: bool,
         timer: &mut Timer,
     ) -> Result<Answer, Why> {
-        const LOOK: &str = "take one with `ohand screen --image`, look at it, and try again";
-        let Some(seen) = self.seen.clone() else {
-            return Err(Why::new(
-                "no_capture",
-                format!("an input needs a picture of the screen from just before it; {LOOK}"),
-            ));
-        };
-        if capture.is_some_and(|name| name != seen.name) {
-            return Err(Why::new(
-                "old_capture",
-                format!("that is not the last picture; {LOOK}"),
-            ));
-        }
+        let seen = self.last_picture(capture)?;
         if let Request::Tap { x, y, press, .. } = request {
             point(*x, *y)?;
             press_of(*press)?;
         }
-        // The control module compares the app with the one in front right before
-        // every input, so asking here as well would only take time.
-        self.allowed(&seen.front)?;
-        let expect = Some(match &seen.front {
-            Front::App(id) => Expect::App(id.clone()),
-            Front::Home => Expect::Home,
-            Front::Locked => {
-                return Err(Why::new("locked", "the iPhone was locked in that picture"));
-            }
-            // No app has this ID, so it stops when the iPhone does name one.
-            _ => Expect::App("hidden".into()),
-        });
+        let expect = Some(self.app_in(&seen)?);
         let shot = Some(seen.shot);
         let control = self.control.clone();
         // Until it is clear how this ends, also when it is dropped halfway.
@@ -349,10 +351,7 @@ impl Session {
                 let scroll = Scroll {
                     expect,
                     seen: shot,
-                    direction: match way {
-                        Way::Up => Direction::Down,
-                        Way::Down => Direction::Up,
-                    },
+                    direction: direction(*way),
                     until: None,
                     max_steps: 1,
                 };
@@ -365,11 +364,7 @@ impl Session {
                     expect,
                     seen: shot,
                     text: text.clone(),
-                    field: match keyboard {
-                        Some(Keyboard::Korean) => Field::Vouched(Layout::Korean),
-                        Some(Keyboard::English) => Field::Vouched(Layout::English),
-                        None => Field::Read,
-                    },
+                    field: field(*keyboard),
                     method: Method::Keys,
                     clear: false,
                     submit: false,
@@ -389,6 +384,110 @@ impl Session {
         if reusable && self.seen.is_none() {
             self.seen = Some(seen);
         }
+        Ok(answer)
+    }
+
+    fn last_picture(&self, named: Option<&str>) -> Result<Seen, Why> {
+        const LOOK: &str = "take one with `ohand screen --image`, look at it, and try again";
+        let seen = self.seen.clone().ok_or_else(|| {
+            Why::new(
+                "no_capture",
+                format!("an input needs a picture of the screen from just before it; {LOOK}"),
+            )
+        })?;
+        if named.is_some_and(|name| name != seen.name) {
+            return Err(Why::new(
+                "old_capture",
+                format!("that is not the last picture; {LOOK}"),
+            ));
+        }
+        Ok(seen)
+    }
+
+    /// The control module compares this with the app in front right before every
+    /// input, so asking the iPhone here as well would only take time.
+    fn app_in(&self, seen: &Seen) -> Result<Expect, Why> {
+        self.allowed(&seen.front)?;
+        Ok(match &seen.front {
+            Front::App(id) => Expect::App(id.clone()),
+            Front::Home => Expect::Home,
+            Front::Locked => {
+                return Err(Why::new("locked", "the iPhone was locked in that picture"));
+            }
+            // No app has this ID, so it stops when the iPhone does name one.
+            _ => Expect::App("hidden".into()),
+        })
+    }
+
+    /// Stops at the first step that fails or whose result is not certain.
+    async fn batch(
+        &mut self,
+        moves: &[Move],
+        capture: Option<&str>,
+        show: bool,
+        timer: &mut Timer,
+    ) -> Result<Answer, Why> {
+        let steps = moves.iter().map(step_of).collect::<Result<Vec<_>, _>>()?;
+        // Opening an app needs no picture, and later steps then expect that app.
+        let opens = matches!(moves.first(), Some(Move::Open { .. }));
+        let seen = match self.last_picture(capture) {
+            Err(_) if opens && capture.is_none() => None,
+            seen => Some(seen?),
+        };
+        let expect = match &seen {
+            Some(seen) if !opens => Some(self.app_in(seen)?),
+            _ => None,
+        };
+        if opens {
+            timer.time("front", self.front()).await?;
+        }
+        let batch = Batch {
+            expect,
+            seen: seen.map(|seen| seen.shot),
+            keep_out: self.rules.permit()?.protected(),
+            steps,
+            ..Batch::default()
+        };
+        let control = self.control.clone();
+        self.seen = None;
+        let (report, stopped) = timer
+            .time("input", self.watched(control.batch(batch)))
+            .await;
+        let done = report.done.len();
+        let mut last = match report.stopped {
+            None => {
+                let mut last = report
+                    .done
+                    .last()
+                    .cloned()
+                    .ok_or_else(|| Why::new("refused", "there was nothing to do"))?;
+                // Waiting sends nothing, but the steps before it did.
+                last.outcome = Outcome::Sent;
+                last
+            }
+            Some(stopped) => {
+                let mut last = stopped.report;
+                if stopped.more_sent > 0 {
+                    last.outcome = Outcome::Unknown;
+                }
+                last
+            }
+        };
+        let sent = done > 0 || last.outcome != Outcome::NotSent;
+        let partial = done > 0 && last.outcome == Outcome::NotSent;
+        last.front = report.front;
+        last.capture = report.capture;
+        last.change = Change::NotCompared;
+        last.input = None;
+        if partial {
+            // Only for the picture, which shows what the first steps did.
+            last.outcome = Outcome::Sent;
+        }
+        let mut answer = self.conclude((last, stopped), show && sent, timer).await;
+        if partial {
+            answer.outcome = Ending::Partial;
+        }
+        answer.done = Some(done);
         Ok(answer)
     }
 
@@ -412,7 +511,7 @@ impl Session {
     }
 
     /// Runs an input, and stops it when the owner changes the rules meanwhile.
-    async fn watched(&self, input: impl Future<Output = Report>) -> (Report, Option<Why>) {
+    async fn watched<T: Interrupted>(&self, input: impl Future<Output = T>) -> (T, Option<Why>) {
         tokio::pin!(input);
         loop {
             tokio::select! {
@@ -426,8 +525,8 @@ impl Session {
                     };
                     // The report still says whether anything was sent.
                     let (_, report) = tokio::join!(self.control.stop(), input);
-                    let finished = report.reason != Some(Reason::Interrupted);
-                    return (report, (!finished).then_some(why));
+                    let why = report.was_interrupted().then_some(why);
+                    return (report, why);
                 }
             }
         }
@@ -487,6 +586,50 @@ fn name_of(front: &Front) -> Option<String> {
         Front::Home => Some("home".into()),
         Front::Locked => Some("locked".into()),
         Front::Hidden | Front::Unclear(_) => None,
+    }
+}
+
+fn step_of(step: &Move) -> Result<control::Step, Why> {
+    Ok(match step {
+        Move::Tap { x, y, press } => control::Step::Tap {
+            target: Target::Point(point(*x, *y)?),
+            press: press_of(*press)?,
+        },
+        Move::Swipe { way } => control::Step::Scroll {
+            direction: direction(*way),
+            until: None,
+            max_steps: 1,
+        },
+        Move::Type { text, keyboard } => control::Step::Type {
+            text: text.clone(),
+            field: field(*keyboard),
+            clear: false,
+            submit: false,
+        },
+        Move::Open { app } => control::Step::Open(Launch {
+            app: app.clone(),
+            ..Launch::default()
+        }),
+        Move::Wait { seconds } => control::Step::Pause(
+            Duration::try_from_secs_f64(*seconds)
+                .map_err(|_| Why::new("invalid", "give the seconds as a number from 0"))?,
+        ),
+    })
+}
+
+/// Naming the keyboard also says that the field is not a password.
+fn field(keyboard: Option<Keyboard>) -> Field {
+    match keyboard {
+        Some(Keyboard::Korean) => Field::Vouched(Layout::Korean),
+        Some(Keyboard::English) => Field::Vouched(Layout::English),
+        None => Field::Read,
+    }
+}
+
+fn direction(way: Way) -> Direction {
+    match way {
+        Way::Up => Direction::Down,
+        Way::Down => Direction::Up,
     }
 }
 

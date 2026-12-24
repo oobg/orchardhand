@@ -80,6 +80,10 @@ impl Default for Policy {
 }
 
 impl Policy {
+    pub fn protected(&self) -> Vec<String> {
+        self.protected.iter().cloned().collect()
+    }
+
     pub fn protects(&self, bundle_id: &str) -> bool {
         self.protected
             .iter()

@@ -1,0 +1,176 @@
+//! Commands written as lines, for `ohand shell` and `ohand run`.
+
+use std::time::Duration;
+
+use clap::{Parser, Subcommand};
+
+use super::{
+    Command,
+    answer::{Keyboard, Move, Press, Way},
+};
+use crate::phone::{Error, Result};
+
+/// Splits a line like a shell does, with quotes and backslashes, and nothing
+/// else: no variables, no patterns and no programs.
+fn words(line: &str) -> Result<Vec<String>> {
+    let mut words = Vec::new();
+    let mut word: Option<String> = None;
+    let mut quote = None;
+    let mut letters = line.chars();
+    while let Some(c) = letters.next() {
+        match (quote, c) {
+            (Some(q), c) if c == q => quote = None,
+            (None, '\'' | '"') => {
+                quote = Some(c);
+                word.get_or_insert_default();
+            }
+            (None | Some('"'), '\\') => {
+                let next = letters
+                    .next()
+                    .ok_or_else(|| Error::Invalid("the line ends with a backslash".into()))?;
+                word.get_or_insert_default().push(next);
+            }
+            (None, c) if c.is_whitespace() => words.extend(word.take()),
+            (None, '#') if word.is_none() => break,
+            (_, c) => word.get_or_insert_default().push(c),
+        }
+    }
+    if quote.is_some() {
+        return Err(Error::Invalid("a quote is not closed".into()));
+    }
+    words.extend(word);
+    Ok(words)
+}
+
+fn parse<T: Parser>(line: &str) -> Result<Option<T>> {
+    let words = words(line)?;
+    if words.is_empty() {
+        return Ok(None);
+    }
+    T::try_parse_from(words)
+        .map(Some)
+        .map_err(|e| Error::Invalid(e.render().to_string().trim_end().into()))
+}
+
+#[derive(Parser)]
+#[command(no_binary_name = true, disable_version_flag = true)]
+struct Line {
+    #[command(subcommand)]
+    command: Command,
+}
+
+/// One line of `ohand shell`. `None` for an empty one.
+pub fn command(line: &str) -> Result<Option<Command>> {
+    Ok(parse::<Line>(line)?.map(|line| line.command))
+}
+
+#[derive(Parser)]
+#[command(
+    no_binary_name = true,
+    disable_version_flag = true,
+    disable_help_subcommand = true
+)]
+struct StepLine {
+    #[command(subcommand)]
+    step: StepCommand,
+}
+
+#[derive(Subcommand)]
+enum StepCommand {
+    Tap {
+        x: f64,
+        y: f64,
+        #[arg(long, conflicts_with = "hold")]
+        double: bool,
+        #[arg(long, value_name = "SECONDS")]
+        hold: Option<f64>,
+    },
+    Swipe {
+        way: Way,
+    },
+    Type {
+        text: String,
+        #[arg(long)]
+        keyboard: Option<Keyboard>,
+    },
+    Open {
+        app: String,
+    },
+    /// Wait for this many seconds
+    Wait {
+        seconds: f64,
+    },
+}
+
+/// Reads all lines before anything is done, so that a mistake in the last one
+/// does not stop halfway. Every step comes with the number of its line.
+pub fn steps(text: &str) -> Result<Vec<(usize, Move)>> {
+    let mut steps = Vec::new();
+    for (i, line) in text.lines().enumerate() {
+        let number = i + 1;
+        let step =
+            parse::<StepLine>(line).map_err(|e| Error::Invalid(format!("line {number}: {e}")))?;
+        let Some(StepLine { step }) = step else {
+            continue;
+        };
+        let step = match step {
+            StepCommand::Tap { x, y, double, hold } => Move::Tap {
+                x,
+                y,
+                press: Press::from_options(double, hold),
+            },
+            StepCommand::Swipe { way } => Move::Swipe { way },
+            StepCommand::Type { text, keyboard } => Move::Type { text, keyboard },
+            StepCommand::Open { app } => Move::Open { app },
+            StepCommand::Wait { seconds } => {
+                if Duration::try_from_secs_f64(seconds).is_err() {
+                    return Err(Error::Invalid(format!(
+                        "line {number}: give the seconds as a number from 0"
+                    )));
+                }
+                Move::Wait { seconds }
+            }
+        };
+        steps.push((number, step));
+    }
+    if steps.is_empty() {
+        return Err(Error::Invalid("there are no steps in it".into()));
+    }
+    Ok(steps)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lines_are_split_like_in_a_shell() {
+        let split = |line: &str| words(line).unwrap();
+        assert_eq!(
+            split(r#"type "a  b" 'c"d' e\ f"#),
+            ["type", "a  b", "c\"d", "e f"]
+        );
+        assert_eq!(split("open x # not this"), ["open", "x"]);
+        assert_eq!(split("type a#b ''"), ["type", "a#b", ""]);
+        // Nothing is expanded or run.
+        assert_eq!(split("type $HOME;ls *"), ["type", "$HOME;ls", "*"]);
+        assert!(split("  # only a comment").is_empty());
+        assert!(words("type 'open").is_err());
+        assert!(words("type a\\").is_err());
+    }
+
+    #[test]
+    fn a_mistake_names_its_line_before_anything_is_done() {
+        let found = steps("open com.example.notes\n\n# then\nwait 0.5\ntap 0.5 0.5 --double\n");
+        let numbers: Vec<usize> = found.unwrap().iter().map(|(n, _)| *n).collect();
+        assert_eq!(numbers, [1, 4, 5]);
+        for bad in ["tap 0.5", "wait -1", "stop", "tap 0.5 0.5 --image x"] {
+            let error = steps(&format!("swipe up\n{bad}"))
+                .err()
+                .unwrap()
+                .to_string();
+            assert!(error.starts_with("line 2:"), "{error}");
+        }
+        assert!(steps("# nothing").is_err());
+    }
+}

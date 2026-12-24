@@ -142,6 +142,59 @@ async fn it_ends_when_nobody_uses_it_and_only_one_can_run() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn shell_and_run_use_the_same_connection() {
+    use std::io::Write;
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let _keeping = keep(&folder, &phone, LONG).await;
+    let mut shell = ohand(&folder)
+        .arg("shell")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let picture = folder.0.join("with space.png");
+    let script = format!(
+        "# look first\nscreen --image '{}'\nno-such-command\ntap 0.5 0.5\nexit\ntap 0.1 0.1\n",
+        picture.display()
+    );
+    shell
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(script.as_bytes())
+        .unwrap();
+    let output = spawn_blocking(move || shell.wait_with_output().unwrap());
+    let output = timeout(Duration::from_secs(30), output)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert!(text(&output.stdout).contains("sent"));
+    assert_eq!(phone.taps(), 1);
+
+    let steps = folder.0.join("steps");
+    std::fs::write(&steps, "tap 0.5 0.5\ntap 0.5 0.5\nswipe").unwrap();
+    let run_steps = ["run", steps.to_str().unwrap(), "--json"];
+    let broken = run(&folder, &run_steps).await;
+    assert_eq!(broken.status.code(), Some(1));
+    assert!(text(&broken.stderr).contains("line 3"));
+    assert_eq!(
+        phone.taps(),
+        1,
+        "nothing may go out before all lines are read"
+    );
+    std::fs::write(&steps, "tap 0.5 0.5\ntap 0.5 0.5\n").unwrap();
+    let done = run(&folder, &run_steps).await;
+    let answer: serde_json::Value = serde_json::from_slice(&done.stdout).unwrap();
+    assert_eq!(
+        (&answer["outcome"], &answer["done"]),
+        (&"sent".into(), &2.into())
+    );
+    assert_eq!((phone.taps(), phone.at().connections), (3, 1));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn another_iphone_is_refused_while_one_is_connected() {
     let (phone, folder) = (Fake::new(), Folder::new());
     let _keeping = keep(&folder, &phone, LONG).await;

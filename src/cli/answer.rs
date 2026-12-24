@@ -36,6 +36,36 @@ pub enum Request {
         app: String,
         show: bool,
     },
+    /// Several steps without coming back in between.
+    Batch {
+        steps: Vec<Move>,
+        capture: Option<String>,
+        show: bool,
+    },
+}
+
+/// A step of [`Request::Batch`].
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(tag = "do", rename_all = "snake_case")]
+pub enum Move {
+    Tap {
+        x: f64,
+        y: f64,
+        press: Press,
+    },
+    Swipe {
+        way: Way,
+    },
+    Type {
+        text: String,
+        keyboard: Option<Keyboard>,
+    },
+    Open {
+        app: String,
+    },
+    Wait {
+        seconds: f64,
+    },
 }
 
 impl Request {
@@ -50,6 +80,16 @@ pub enum Press {
     Once,
     Twice,
     Seconds(f64),
+}
+
+impl Press {
+    pub fn from_options(double: bool, hold: Option<f64>) -> Self {
+        match hold {
+            Some(seconds) => Self::Seconds(seconds),
+            None if double => Self::Twice,
+            None => Self::Once,
+        }
+    }
 }
 
 /// When a tap comes back. A picture of the result takes longer than both.
@@ -88,6 +128,8 @@ pub enum Ending {
     Sent,
     NotSent,
     Unknown,
+    /// Some steps went out and the rest did not, so do not repeat all of them.
+    Partial,
 }
 
 impl Ending {
@@ -98,6 +140,7 @@ impl Ending {
             Self::Failed => 1,
             Self::NotSent => 3,
             Self::Unknown => 4,
+            Self::Partial => 5,
         }
     }
 }
@@ -214,6 +257,9 @@ pub struct Answer {
     pub app: Option<String>,
     /// Names the picture in `png` for the next input.
     pub capture: Option<String>,
+    /// For several steps: how many were done.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub done: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub apps: Option<Vec<Installed>>,
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
@@ -232,6 +278,7 @@ impl Answer {
             state: None,
             app: None,
             capture: None,
+            done: None,
             apps: None,
             timing: Vec::new(),
             png: None,
