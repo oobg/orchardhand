@@ -20,12 +20,12 @@ use std::{
     pin::Pin,
     sync::{
         Arc,
-        atomic::{AtomicU8, Ordering},
+        atomic::{AtomicU8, AtomicU64, Ordering},
     },
     time::Duration,
 };
 
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{Mutex, mpsc, oneshot, watch};
 
 /// Tells callers why connecting takes long, for example that the owner has to
 /// unlock the phone.
@@ -73,6 +73,12 @@ pub enum HiddenApp {
 impl HiddenApp {
     /// What the owner has to know before choosing [`HiddenApp::TrustCapture`].
     pub const WARNING: &str = "On an iPhone that does not say which app is in front, inputs now rely only on captures. Apps cannot be blocked by name there, so a mistake can reach any app, including banking and payment apps.";
+
+    fn explain(self, say: Say<'_>) {
+        if self == Self::TrustCapture {
+            say(Self::WARNING);
+        }
+    }
 }
 
 /// Where an input is meant to go.
@@ -128,7 +134,9 @@ pub struct App {
 /// What a phone must be able to do. Every call may be dropped halfway when it
 /// takes too long, and the next call must still work.
 pub trait Device: Send + 'static {
-    fn front(&mut self) -> impl Future<Output = Result<Front, Fault>> + Send;
+    /// Ask what is in front. Like a reading, the returned future does not hold on
+    /// to the device, so that touches can go out meanwhile.
+    fn ask_front(&mut self) -> Asking;
     /// Start reading the screen as text. The returned future does not hold on to
     /// the device, so other calls work while the phone is still answering.
     fn read(&mut self) -> Reading;
@@ -147,6 +155,7 @@ pub trait Device: Send + 'static {
     fn set_clipboard(&mut self, text: &str) -> impl Future<Output = Result<(), Fault>> + Send;
 }
 
+pub type Asking = Pin<Box<dyn Future<Output = Result<Front, Fault>> + Send>>;
 pub type Reading = Pin<Box<dyn Future<Output = Result<RawScreen, Fault>> + Send>>;
 
 /// Opens connections. Called again whenever the last one is gone.
@@ -239,7 +248,7 @@ impl Default for Limits {
             space_gap: ms(120),
             switch_gap: ms(400),
             switch_to_space: ms(2500),
-            recheck: s(2),
+            recheck: ms(500),
         }
     }
 }
@@ -287,11 +296,14 @@ pub enum Reason {
     CallerLeft,
     #[error("the control worker stopped")]
     Stopped,
+    #[error("the request was stopped")]
+    Interrupted,
     #[error("an earlier input may or may not have arrived; read or capture the screen first")]
     LookFirst,
     #[error("say which app this is for, or read its screen first")]
     NoExpectedApp,
-    #[error("expected {expected:?} in front, but it is {actual}")]
+    /// The text leaves out what is in front. [`Reason::front`] has it.
+    #[error("{}", if *actual == Front::Locked { "the iPhone is locked" } else { "the expected app is not in front" })]
     WrongApp { expected: Expect, actual: Front },
     #[error("Control Center or something else of the system covers the app")]
     CoveredBySystem,
@@ -341,7 +353,8 @@ pub enum Reason {
     Invalid(String),
     #[error("apps with that name: {}", .0.len())]
     AppChoice(Vec<App>),
-    #[error("the app was opened, but {0} is in front")]
+    /// The text leaves out what is in front. [`Reason::front`] has it.
+    #[error("the app was opened, but it is not in front")]
     NotInFront(Front),
     #[error("the field could not be emptied")]
     NotCleared,
@@ -357,6 +370,18 @@ pub enum Reason {
     NoScreen(Fault),
     #[error("{0}")]
     Phone(Fault),
+}
+
+impl Reason {
+    /// What was in front instead. It may name a private app, so the text of the
+    /// error leaves it out and the caller decides who gets to see it.
+    pub fn front(&self) -> Option<&Front> {
+        match self {
+            Self::WrongApp { actual, .. } => Some(actual),
+            Self::NotInFront(front) => Some(front),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -415,6 +440,8 @@ pub struct Report {
     pub typed: Option<Typed>,
     /// For opening an app: whether it was quit first.
     pub restarted: Option<bool>,
+    /// For opening an app: its bundle ID.
+    pub opened: Option<String>,
 }
 
 impl Report {
@@ -433,6 +460,7 @@ impl Report {
             scrolled: None,
             typed: None,
             restarted: None,
+            opened: None,
         }
     }
 }
@@ -613,6 +641,7 @@ pub enum Link {
 enum Ask {
     Front(oneshot::Sender<Result<Front, Reason>>),
     Apps(oneshot::Sender<Result<Vec<App>, Reason>>),
+    Resolve(String, oneshot::Sender<Result<String, Reason>>),
     Look(
         Option<Ticket>,
         Duration,
@@ -631,16 +660,29 @@ struct Job {
 }
 
 /// Settles who acts first: the worker starting a request, or its caller leaving.
-#[derive(Default)]
-struct Turn(AtomicU8);
+struct Turn {
+    state: AtomicU8,
+    /// Counts calls of [`Control::stop`]. More than `stopped` means that this
+    /// request was there before one of them.
+    stops: Arc<AtomicU64>,
+    stopped: u64,
+}
 
 impl Turn {
     const WAITING: u8 = 0;
     const STARTED: u8 = 1;
     const LEFT: u8 = 2;
 
+    fn new(stops: Arc<AtomicU64>) -> Self {
+        Self {
+            state: AtomicU8::new(Self::WAITING),
+            stopped: stops.load(Ordering::Acquire),
+            stops,
+        }
+    }
+
     fn change(&self, to: u8) -> bool {
-        self.0
+        self.state
             .compare_exchange(Self::WAITING, to, Ordering::AcqRel, Ordering::Acquire)
             .is_ok()
     }
@@ -650,7 +692,12 @@ impl Turn {
     }
 
     fn has_left(&self) -> bool {
-        self.0.load(Ordering::Acquire) == Self::LEFT
+        self.state.load(Ordering::Acquire) == Self::LEFT
+    }
+
+    /// Nobody waits for it any more, or it was stopped.
+    fn is_over(&self) -> bool {
+        self.has_left() || self.stops.load(Ordering::Acquire) != self.stopped
     }
 }
 
@@ -659,7 +706,7 @@ struct Leave(Arc<Turn>);
 
 impl Drop for Leave {
     fn drop(&mut self) {
-        self.0.0.store(Turn::LEFT, Ordering::Release);
+        self.0.state.store(Turn::LEFT, Ordering::Release);
     }
 }
 
@@ -668,6 +715,10 @@ pub struct Control {
     jobs: mpsc::Sender<Job>,
     link: watch::Receiver<Link>,
     queue: Duration,
+    hidden: Arc<watch::Sender<HiddenApp>>,
+    stops: Arc<AtomicU64>,
+    closing: Arc<watch::Sender<bool>>,
+    released: Arc<Mutex<bool>>,
 }
 
 impl Control {
@@ -684,18 +735,56 @@ impl Control {
         hidden: HiddenApp,
         say: Say<'_>,
     ) -> Self {
-        if hidden == HiddenApp::TrustCapture {
-            say(HiddenApp::WARNING);
-        }
+        hidden.explain(say);
+        let (hidden_tx, hidden) = watch::channel(hidden);
         let (jobs, waiting) = mpsc::channel(limits.queue_length.max(1));
         let (link_tx, link) = watch::channel(Link::Connecting);
         let queue = limits.queue;
-        tokio::spawn(worker::Worker::new(connect, limits, hidden, link_tx).run(waiting));
-        Self { jobs, link, queue }
+        let (closing_tx, closing) = watch::channel(false);
+        let released = Arc::new(Mutex::new(true));
+        let worker =
+            worker::Worker::new(connect, limits, hidden, link_tx, closing, released.clone());
+        tokio::spawn(worker.run(waiting));
+        Self {
+            jobs,
+            link,
+            queue,
+            hidden: Arc::new(hidden_tx),
+            stops: Arc::default(),
+            closing: Arc::new(closing_tx),
+            released,
+        }
     }
 
     pub fn link(&self) -> Link {
         self.link.borrow().clone()
+    }
+
+    /// Change the owner's choice without a new connection. It counts from the next
+    /// check of the app in front, so a text that is being typed stops when this
+    /// refuses it. `say` passes on what the choice means.
+    pub fn set_hidden(&self, hidden: HiddenApp, say: Say<'_>) {
+        hidden.explain(say);
+        self.hidden.send_replace(hidden);
+    }
+
+    /// Stop every request made so far, running or waiting, and come back once no
+    /// finger or key is held down. Later requests run as usual.
+    ///
+    /// False when the phone never confirmed the last release, so a finger or key
+    /// may still be down.
+    pub async fn stop(&self) -> bool {
+        self.stops.fetch_add(1, Ordering::AcqRel);
+        *self.released.lock().await
+    }
+
+    /// Like [`Control::stop`], and then close the screen stream and the
+    /// connection for good. Every later request is refused.
+    pub async fn close(&self) -> bool {
+        self.closing.send_replace(true);
+        let released = self.stop().await;
+        self.jobs.closed().await;
+        released
     }
 
     pub async fn front(&self) -> Result<Front, Reason> {
@@ -705,6 +794,14 @@ impl Control {
     /// Installed apps. iOS leaves some of its own out.
     pub async fn apps(&self) -> Result<Vec<App>, Reason> {
         self.ask(Ask::Apps).await.unwrap_or_else(|(_, e)| Err(e))
+    }
+
+    /// The bundle ID of the one installed app with exactly this name, to check
+    /// before opening it. A bundle ID is returned as it is.
+    pub async fn resolve(&self, app: &str) -> Result<String, Reason> {
+        self.ask(|tx| Ask::Resolve(app.into(), tx))
+            .await
+            .unwrap_or_else(|(_, e)| Err(e))
     }
 
     /// Read the screen as text, waiting at most `wait` for the phone.
@@ -751,7 +848,7 @@ impl Control {
         &self,
         make: impl FnOnce(oneshot::Sender<T>) -> Ask,
     ) -> Result<T, (bool, Reason)> {
-        let turn = Arc::new(Turn::default());
+        let turn = Arc::new(Turn::new(self.stops.clone()));
         let _leave = Leave(turn.clone());
         let (tx, mut rx) = oneshot::channel();
         let job = Job {
@@ -776,7 +873,9 @@ impl Control {
                 rx.await
             }
         };
-        answer.map_err(|_| match turn.0.load(Ordering::Acquire) {
+        answer.map_err(|_| match turn.state.load(Ordering::Acquire) {
+            Turn::WAITING if *self.closing.borrow() => (false, Reason::Stopped),
+            Turn::WAITING if turn.is_over() => (false, Reason::Interrupted),
             Turn::WAITING => (false, Reason::Busy),
             _ => (true, Reason::Stopped),
         })

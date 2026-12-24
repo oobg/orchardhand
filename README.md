@@ -9,7 +9,7 @@
 > **Status:** early experiment, tried on one iPhone (iOS 27.2.1) from a Mac. Without a cable, `ohand` can
 > take screenshots, tap and open apps over Tailscale. Known problems: some taps are lost, `type` needs someone
 > to allow each paste on the phone, and every command makes a new connection, which iOS **refuses on cellular**.
-> After the iPhone restarts, `ohand` **hangs** while restoring the developer image. The runner has not been tried
+> After the iPhone restarts, `ohand` restores the developer image, which has worked once. The runner has not been tried
 > on a real iPhone.
 > `ohand serve`, the MCP server, has only been tried with a pretend iPhone. It reaches a real one over Tailscale only,
 > not over the cable or through a runner. See [what is and is not verified](docs/feasibility.md) (Korean).
@@ -28,7 +28,8 @@
 - **Runner** talks to a [WebDriverAgent](https://github.com/appium/WebDriverAgent) app that you sign and install.
 
 Both need Developer Mode. They also need Apple's developer disk image, which is gone after every restart, so
-`ohand` tries to [download and mount it](docs/without-ddi.md) when it is missing. After a restart this currently hangs.
+`ohand` tries to [download and mount it](docs/without-ddi.md) when it is missing. It comes from
+[a public mirror on GitHub](https://github.com/doronz88/DeveloperDiskImage), and `ohand` checks its SHA-256.
 
 ```sh
 ohand status                     # iPhone on the USB cable, native
