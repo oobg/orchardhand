@@ -35,8 +35,8 @@ It needs no administrator rights, changes no settings, and starts nothing with t
 
 ## What it cannot do
 
-- If Developer Mode is missing in Settings, `ohand` cannot show it yet
-  ([#66](https://github.com/oobg/orchardhand/issues/66)).
+- If Developer Mode is missing in Settings, the cable is needed once:
+  [`ohand pair --show-developer-mode`](../start/connect.md#1-turn-on-developer-mode).
 - It does not take `--host`, `--pairing-file`, `--runner` or `--proxy`, or their environment variables. Use [`ohand pair` and `ohand
   use`](../start/connect.md) for those. An iPhone that is saved with a proxy is only checked.
 - While `ohand serve` runs, it checks nothing.

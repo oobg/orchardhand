@@ -18,9 +18,10 @@ use orchardhand::{
         way::{self, Kind, Way},
     },
     control::iphone::Tailscale,
+    developer_mode,
     fake::Fake,
     launch,
-    native::{Native, NativeAt, REMOTE_PAIRING_PORT},
+    native::{Native, NativeAt, REMOTE_PAIRING_PORT, usb_provider},
     phone::{Error, Phone, Reach, Result},
     proxy::LocalProxy,
     runner::RunnerAt,
@@ -124,10 +125,15 @@ enum Command {
     /// Pair a new iPhone over Wi-Fi so --host works later. No cable needed
     Pair {
         /// Where to save the pairing. The file must not exist yet
-        file: PathBuf,
+        #[arg(required_unless_present = "show_developer_mode")]
+        file: Option<PathBuf>,
         /// Pair over the USB cable instead
         #[arg(long)]
         cable: bool,
+        /// Only ask the iPhone on the cable to show Developer Mode in Settings, if
+        /// it is missing there. Does not turn it on, and does not pair
+        #[arg(long, conflicts_with_all = ["file", "cable"])]
+        show_developer_mode: bool,
     },
     /// Start a runner that is already installed
     Start {
@@ -413,7 +419,12 @@ fn no_pairing_file() -> Error {
 #[tokio::main]
 async fn run(target: Target, command: Command) -> Result<()> {
     match command {
-        Command::Pair { file, cable } => return pair(file, cable).await,
+        Command::Pair { file, cable, .. } => {
+            return match file {
+                Some(file) => pair(file, cable).await,
+                None => show_developer_mode().await,
+            };
+        }
         Command::Start {
             bundle_id,
             bind,
@@ -669,6 +680,20 @@ async fn set_up(target: &Target, pair_again: bool) -> Result<ExitCode> {
 fn let_agents_in(_iphone: &Address) {
     println!("To try it, run `ohand open com.apple.calculator`.");
     println!("To let an agent on another computer use it, read `ohand help serve`.");
+}
+
+async fn show_developer_mode() -> Result<()> {
+    let iphone = usb_provider().await?;
+    developer_mode::show(&*iphone, developer_mode::PATIENCE, &|line| {
+        println!("{line}");
+    })
+    .await?;
+    println!("The iPhone was asked to show Developer Mode. Nothing was turned on.");
+    println!(
+        "On the iPhone, open Settings, then Privacy & Security. Developer Mode is near the end. \
+         If Settings was open, close it first."
+    );
+    Ok(())
 }
 
 async fn pair(file: PathBuf, cable: bool) -> Result<()> {

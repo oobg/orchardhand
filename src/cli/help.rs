@@ -98,8 +98,12 @@ pub const MORE: &[More] = &[
         notes: &[
             "The owner does this once: the iPhone and this computer are on the same Wi-Fi, and the owner types a code on the iPhone. --cable pairs over the cable instead.",
             "Whoever has the file can control the iPhone.",
+            "--show-developer-mode is for an iPhone without Developer Mode in its settings. It needs the cable and sends that one request. The owner turns Developer Mode on.",
         ],
-        examples: &["ohand pair ~/iphone.plist"],
+        examples: &[
+            "ohand pair ~/iphone.plist",
+            "ohand pair --show-developer-mode",
+        ],
         ..NONE
     },
     More {

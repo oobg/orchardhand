@@ -38,7 +38,8 @@ const OTHER_IPHONE: &str = "The iPhone that was paired did not answer in Tailsca
     the same account as on this computer.";
 const DEVELOPER_MODE_FIRST: &str = "This iPhone was not paired yet. First, on the iPhone, open \
     Settings, then Privacy & Security, then Developer Mode. Turn it on if it is off. The iPhone \
-    then restarts, asks once more, and needs to be unlocked.";
+    then restarts, asks once more, and needs to be unlocked. If Developer Mode is not there, \
+    connect the iPhone by cable and run `ohand pair --show-developer-mode` in another window.";
 const DEVELOPER_MODE: &str = "Developer Mode is off. On the iPhone, open Settings, then Privacy & \
     Security, then Developer Mode, and turn it on. The iPhone then restarts, asks once more, and \
     needs to be unlocked.";
