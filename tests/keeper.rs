@@ -348,11 +348,12 @@ async fn a_saved_proxy_is_always_used() {
     let folder = Folder::new();
     save(&folder);
     let pairing = folder.0.join("pairing.plist");
-    std::fs::write(
-        &pairing,
-        idevice::remote_pairing::RpPairingFile::generate("test").to_bytes(),
-    )
-    .unwrap();
+    let new = idevice::remote_pairing::RpPairingFile::generate;
+    let mut keys: plist::Dictionary = plist::from_bytes(&new("test").to_bytes()).unwrap();
+    // Any key will do, because nobody gets as far as proving it.
+    let iphone = plist::Value::Data(new("iPhone").public_key_bytes());
+    keys.insert("iphone_public_key".into(), iphone);
+    plist::to_file_xml(&pairing, &keys).unwrap();
     // Nothing listens there.
     let pairing = pairing.to_str().unwrap();
     let used = ["use", "100.64.0.0", "--pairing-file", pairing, "--proxy"];

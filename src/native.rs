@@ -17,7 +17,7 @@ use idevice::{
     core_device_proxy::CoreDeviceProxy,
     provider::IdeviceProvider,
     remote_pairing::{
-        RemotePairingClient, RpPairingFile, RpPairingSocket, connect_tls_psk_tunnel_native,
+        RemotePairingClient, RpPairingFile, connect_tls_psk_tunnel_native,
         errors::RemotePairingError,
     },
     rsd::RsdHandshake,
@@ -27,6 +27,7 @@ use idevice::{
 use tokio::{net::TcpStream, time::timeout};
 
 use crate::{
+    identity::{Overheard, Paired, Pairing, Proved},
     image_restore::{self, Say},
     media,
     phone::{Error, Node, Phone, Point, Reach, Result},
@@ -180,7 +181,8 @@ impl Native {
     }
 
     /// Connect without a cable, using a pairing file made by [`Native::pair`].
-    /// With a proxy, every connection goes through it.
+    /// With a proxy, every connection goes through it. Whoever answers has to
+    /// prove that it is the iPhone that was paired.
     pub async fn over_network(
         host: IpAddr,
         port: u16,
@@ -204,35 +206,18 @@ impl Native {
         } else {
             ""
         };
-        let mut pairing = steps
+        let pairing = steps
             .take("reading the pairing file", async {
-                RpPairingFile::read_from_file(pairing_file)
-                    .await
-                    .map_err(|e| Error::Invalid(format!("cannot read the pairing file: {e}")))
+                Pairing::read(pairing_file)
             })
             .await?;
         let name = format!("connecting to port {port}{through}");
         let stream = steps.take(name, dial(host, port, proxy)).await?;
-        let mut client = RemotePairingClient::new(RpPairingSocket::new(stream), LABEL);
-        // Only prove the existing pairing. Falling back to a new one would put
-        // a surprise prompt on the phone.
-        steps
-            .take("greeting the iPhone", async {
-                client.attempt_pair_verify().await.map_err(connect_error)
-            })
-            .await?;
-        steps
-            .take("proving the pairing", async {
-                client
-                    .validate_pairing(&mut pairing)
-                    .await
-                    .map_err(connect_error)
-            })
+        let mut iphone = steps
+            .take("checking the iPhone's key", Proved::new(stream, &pairing))
             .await?;
         let port = steps
-            .take("asking for a tunnel", async {
-                client.create_tcp_listener().await.map_err(connect_error)
-            })
+            .take("asking for a tunnel", iphone.tunnel_port())
             .await?;
         // A proxy may allow the first port and not this one, or look at the
         // first bytes and close the connection when they are encrypted.
@@ -253,7 +238,8 @@ impl Native {
         let stream = steps.take(name, connecting).await?;
         let name = format!("encrypting the tunnel on port {port}");
         let encrypting = async {
-            connect_tls_psk_tunnel_native(stream, client.encryption_key())
+            // Only the iPhone that proved itself knows this secret.
+            connect_tls_psk_tunnel_native(stream, iphone.secret())
                 .await
                 .map_err(|e| match e {
                     IdeviceError::Socket(e) if proxy.is_some() && is_closed(&e) => {
@@ -295,7 +281,7 @@ impl Native {
 
     /// Create the pairing that [`Native::over_network`] needs. Works over the
     /// cable, and the iPhone may ask its owner to allow it.
-    pub async fn pair(&mut self, name: &str) -> Result<RpPairingFile> {
+    pub async fn pair(&mut self, name: &str) -> Result<Pairing> {
         let port = self
             .rsd
             .services
@@ -311,11 +297,13 @@ impl Native {
         xpc.do_handshake().await.map_err(connect_error)?;
         xpc.recv_root().await.map_err(connect_error)?;
         let mut pairing = RpPairingFile::generate(name);
-        RemotePairingClient::new(xpc, name)
+        let (xpc, heard) = Overheard::new(xpc);
+        let mut client = RemotePairingClient::new(xpc, name);
+        client
             .connect(&mut pairing, async || "000000".to_string())
             .await
             .map_err(|e| Error::Device(explain(e)))?;
-        Ok(pairing)
+        heard.finish(Paired::Asked, pairing, client.encryption_key())
     }
 
     /// Make sure the iPhone can be controlled. The developer services come from
@@ -519,15 +507,13 @@ fn to_hid(fraction: f64) -> u16 {
 mod tests {
     use std::net::SocketAddr;
 
-    use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
         net::TcpListener,
     };
 
     use super::*;
-
-    const TUNNEL: u16 = 50_123;
+    use crate::identity::tests::{PORT as TUNNEL, Trick, answer, pairing};
 
     /// What the proxy does with the second connection.
     #[derive(Clone, Copy)]
@@ -550,8 +536,13 @@ mod tests {
     }
 
     /// An HTTP proxy whose answers arrive in odd pieces, and behind it an iPhone
-    /// that offers a tunnel.
-    async fn proxy_with_iphone(listener: TcpListener, second: Second) {
+    /// that offers a tunnel, or someone else who plays a trick.
+    async fn proxy_with_iphone(
+        listener: TcpListener,
+        second: Second,
+        trick: Trick,
+        ours: RpPairingFile,
+    ) {
         let (mut stream, _) = listener.accept().await.unwrap();
         assert_eq!(asked_port(&mut stream).await, 49152);
         stream.set_nodelay(true).unwrap();
@@ -560,7 +551,7 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         let (iphone, there) = tokio::io::duplex(64 * 1024);
-        let iphone = offer_tunnel(iphone);
+        let iphone = answer(iphone, ours, trick);
         let (mut from_iphone, mut to_iphone) = tokio::io::split(there);
         let (mut from_us, mut to_us) = stream.into_split();
         let carry = async {
@@ -599,50 +590,15 @@ mod tests {
                 assert_eq!(first[0], 0x16);
             }
         };
-        tokio::join!(iphone, carry, next);
-    }
-
-    /// The iPhone's side of proving a pairing, without checking anything.
-    async fn offer_tunnel(stream: tokio::io::DuplexStream) {
-        use chacha20poly1305::{ChaCha20Poly1305, KeyInit, Nonce, aead::Aead};
-        use idevice::remote_pairing::RpPairingSocketProvider;
-        use serde_json::json;
-
-        let mut socket = RpPairingSocket::new_device(stream);
-        let pairing = |parts: &[u8]| json!({"event": {"_0": {"pairingData": {"_0": {"data": B64.encode(parts)}}}}});
-        socket.recv_plain().await.unwrap();
-        let hello = json!({"response": {"_1": {"handshake": {"_0": {}}}}});
-        socket.send_plain(hello, 0).await.unwrap();
-
-        let message = socket.recv_plain().await.unwrap();
-        let mut at = &message;
-        for key in ["event", "_0", "pairingData", "_0", "data"] {
-            at = &at.as_dictionary().unwrap()[key];
+        if trick == Trick::None {
+            tokio::join!(iphone, carry, next);
+            return;
         }
-        let parts = B64.decode(at.as_string().unwrap()).unwrap();
-        // Its state, then its public key.
-        assert_eq!(parts[..5], [6, 1, 1, 3, 32]);
-        let theirs: [u8; 32] = parts[5..].try_into().unwrap();
-        let secret = x25519_dalek::StaticSecret::from([5; 32]);
-        let ours = x25519_dalek::PublicKey::from(&secret);
-        let shared = secret.diffie_hellman(&theirs.into()).to_bytes();
-        let answer = [&[6, 1, 2, 3, 32], &ours.as_bytes()[..]].concat();
-        socket.send_plain(pairing(&answer), 1).await.unwrap();
-        socket.recv_plain().await.unwrap();
-        socket.send_plain(pairing(&[6, 1, 4]), 2).await.unwrap();
-
-        socket.recv_plain().await.unwrap();
-        let mut key = [0; 32];
-        hkdf::Hkdf::<sha2::Sha512>::new(None, &shared)
-            .expand(b"ServerEncrypt-main", &mut key)
-            .unwrap();
-        let answer = json!({"response": {"_1": {"createListener": {"port": TUNNEL}}}});
-        let sealed = ChaCha20Poly1305::new(&key.into())
-            .encrypt(&Nonce::default(), answer.to_string().as_bytes())
-            .unwrap();
-        socket.send_encrypted(sealed, 3).await.unwrap();
-        // Keeps the connection open, as an iPhone does.
-        let _ = socket.recv_plain().await;
+        let both = async { tokio::join!(iphone, carry) };
+        tokio::select! {
+            (got_more, _) = both => assert!(!got_more),
+            () = next => panic!("someone else got a second connection"),
+        }
     }
 
     #[tokio::test]
@@ -656,10 +612,14 @@ mod tests {
     }
 
     /// Returns the error and the steps.
-    async fn fail(proxy: impl Future<Output = ()>, address: SocketAddr) -> (String, Vec<String>) {
+    async fn fail(
+        proxy: impl Future<Output = ()>,
+        address: SocketAddr,
+        pairing: &Pairing,
+    ) -> (String, Vec<String>) {
         let name = format!("ohand-native-{}.plist", uuid::Uuid::new_v4());
         let file = std::env::temp_dir().join(name);
-        std::fs::write(&file, RpPairingFile::generate("test").to_bytes()).unwrap();
+        std::fs::write(&file, pairing.to_bytes()).unwrap();
         let lines = std::sync::Mutex::new(Vec::new());
         let say = |line: &str| lines.lock().unwrap().push(line.to_owned());
         let steps = Steps::new(&say);
@@ -701,7 +661,10 @@ mod tests {
             ),
         ] {
             let (listener, address) = listen().await;
-            let (error, steps) = fail(proxy_with_iphone(listener, second), address).await;
+            let pairing = pairing();
+            let ours = pairing.ours.clone();
+            let proxy = proxy_with_iphone(listener, second, Trick::None, ours);
+            let (error, steps) = fail(proxy, address, &pairing).await;
             assert!(error.contains(why), "{error}");
             let stopped = !matches!(second, Second::AcceptAndStaySilent);
             // It is not the iPhone's fault, and there is something to do.
@@ -713,7 +676,7 @@ mod tests {
                 "{last}"
             );
             let all = steps.join("\n");
-            for done in ["port 49152", "greeting", "proving", "asking for a tunnel"] {
+            for done in ["port 49152", "the iPhone's key", "asking for a tunnel"] {
                 let done = |l: &&String| l.starts_with("Done: ") && l.contains(done);
                 assert!(steps.iter().any(|l| done(&l)), "{all}");
             }
@@ -721,6 +684,30 @@ mod tests {
                 assert!(!all.contains(secret), "{all}");
                 assert!(!error.contains(secret), "{error}");
             }
+        }
+    }
+
+    /// The check of the iPhone's key is part of every connection over the network.
+    #[tokio::test]
+    async fn someone_else_gets_no_tunnel() {
+        for (trick, why) in [
+            (Trick::OtherKey, "is not the iPhone that was paired"),
+            (Trick::NoProof, "is not the iPhone that was paired"),
+            (Trick::Refuses, "before it proved that it is your iPhone"),
+        ] {
+            let (listener, address) = listen().await;
+            let pairing = pairing();
+            let ours = pairing.ours.clone();
+            let proxy = proxy_with_iphone(listener, Second::AcceptAndStaySilent, trick, ours);
+            let (error, steps) = fail(proxy, address, &pairing).await;
+            assert!(error.contains(why), "{error}");
+            // Nobody can talk the user into a new pairing.
+            assert!(!error.to_lowercase().contains("pair again"), "{error}");
+            let last = steps.last().unwrap();
+            assert!(
+                last.starts_with("Failed: checking the iPhone's key"),
+                "{last}"
+            );
         }
     }
 
@@ -734,9 +721,9 @@ mod tests {
             // Until the other side gives up.
             let _ = stream.read_to_end(&mut Vec::new()).await;
         };
-        let (error, _) = fail(silent, address).await;
+        let (error, _) = fail(silent, address, &pairing()).await;
         assert!(
-            error.contains("greeting the iPhone: it did not answer in time"),
+            error.contains("checking the iPhone's key: it did not answer in time"),
             "{error}"
         );
     }

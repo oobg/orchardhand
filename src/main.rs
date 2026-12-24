@@ -59,7 +59,7 @@ struct Target {
     proxy: Option<String>,
     /// Also accept a private address of another computer in --proxy, but not in
     /// OHAND_PROXY. Whoever runs the proxy sees when and how much is sent, and
-    /// could pretend to be the iPhone
+    /// can end the connection
     #[arg(long, global = true)]
     proxy_trusted: bool,
 }

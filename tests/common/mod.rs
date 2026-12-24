@@ -248,6 +248,19 @@ impl Folder {
     }
 }
 
+/// Writes a pairing file for an iPhone that does not exist.
+pub fn pair(file: &std::path::Path) {
+    use idevice::remote_pairing::RpPairingFile;
+    let ours = RpPairingFile::generate("test").to_bytes();
+    let mut all: plist::Dictionary = plist::from_bytes(&ours).unwrap();
+    // Any key will do, because nobody gets as far as proving it.
+    let iphone = RpPairingFile::generate("iPhone").public_key_bytes();
+    all.insert("iphone_public_key".into(), plist::Value::Data(iphone));
+    let mut bytes = Vec::new();
+    plist::to_writer_xml(&mut bytes, &all).unwrap();
+    orchardhand::cli::saved::write_new(file, &bytes).unwrap();
+}
+
 /// Runs the program with this folder and without any iPhone of this computer.
 pub fn ohand(folder: &Folder) -> std::process::Command {
     let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_ohand"));

@@ -59,7 +59,7 @@ impl LocalProxy {
 
     /// Like [`LocalProxy::from_str`], but also accepts a private address of
     /// another computer. Only for a proxy that the user said to trust: whoever
-    /// runs it could pretend to be the iPhone.
+    /// runs it sees when and how much is sent, and can end the connection.
     pub fn trusted(text: &str) -> Result<Self> {
         Self {
             trusted: true,
@@ -90,8 +90,8 @@ impl LocalProxy {
             Ok(self)
         } else if is_private(ip) {
             Err(Error::Invalid(
-                "the proxy is not on this computer. Whoever runs it could pretend to be the \
-                 iPhone. If you trust them, add --proxy-trusted"
+                "the proxy is not on this computer. Whoever runs it sees when and how \
+                 much is sent, and can end the connection. If you trust them, add --proxy-trusted"
                     .into(),
             ))
         } else {

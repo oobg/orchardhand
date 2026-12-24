@@ -47,7 +47,7 @@ This accepts private IPv4 addresses only: `10.0.0.0/8`, `172.16.0.0/12`, `192.16
 | --- | --- |
 | Sees | The iPhone's Tailscale address, the ports, and when and how much is sent. Also the first messages of a connection, which are not encrypted and can describe the iPhone |
 | Does not see | Screens, taps, typed text and the pairing file, while you are connected to your iPhone. These are encrypted between `ohand` and the iPhone |
-| Could do | End connections, or **pretend to be the iPhone**. `ohand` does not check the iPhone's key yet, so what you type would go to them. They cannot control your real iPhone this way |
+| Could do | End connections. They cannot pretend to be the iPhone, because `ohand` [checks its key](../safety.md) |
 
 This comes from reading the code, not from a test.
 

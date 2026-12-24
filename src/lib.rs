@@ -9,6 +9,7 @@ pub mod cli;
 pub mod control;
 pub mod developer_image;
 pub mod fake;
+pub mod identity;
 mod image_restore;
 pub mod launch;
 mod media;

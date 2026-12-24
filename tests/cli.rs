@@ -807,8 +807,7 @@ fn no_command_goes_around_tailscale() {
     }
     let folder = Folder::new();
     let file = folder.0.join("pairing.plist");
-    let pairing = idevice::remote_pairing::RpPairingFile::generate("test").to_bytes();
-    orchardhand::cli::saved::write_new(&file, &pairing).unwrap();
+    common::pair(&file);
     let steps = folder.0.join("steps.txt");
     std::fs::write(&steps, "home").unwrap();
     let options = ["--host-port", "1", "--pairing-file", file.to_str().unwrap()];

@@ -1,6 +1,8 @@
 //! `ohand` with a pretend SOCKS5 proxy, as on a computer where Tailscale runs
 //! without root. CI also runs this where there is no `usbmuxd`.
 
+mod common;
+
 use std::{
     io::{Read, Write},
     net::TcpListener,
@@ -9,16 +11,13 @@ use std::{
     thread,
 };
 
-use idevice::remote_pairing::RpPairingFile;
-
 struct PairingFile(PathBuf);
 
 impl PairingFile {
     fn new() -> Self {
         let name = format!("ohand-proxy-{}.plist", uuid::Uuid::new_v4());
         let file = std::env::temp_dir().join(name);
-        let pairing = RpPairingFile::generate("test").to_bytes();
-        orchardhand::cli::saved::write_new(&file, &pairing).unwrap();
+        common::pair(&file);
         Self(file)
     }
 }

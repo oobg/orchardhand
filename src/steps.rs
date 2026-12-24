@@ -3,7 +3,11 @@
 //! what was sent.
 
 use std::{
+    future::poll_fn,
+    panic::{AssertUnwindSafe, catch_unwind},
+    pin::Pin,
     sync::{Mutex, PoisonError},
+    task::Poll,
     time::{Duration, Instant},
 };
 
@@ -33,7 +37,7 @@ impl<'a> Steps<'a> {
         // These futures are large, and each one inside another adds up.
         let work = Box::pin(work);
         *self.now() = Some((name.into(), Instant::now()));
-        match work.await {
+        match unbroken(work).await {
             Ok(done) => {
                 if let Some((name, began)) = self.now().take() {
                     (self.say)(&format!("Done: {name}, {}", seconds(began)));
@@ -73,6 +77,42 @@ impl<'a> Steps<'a> {
     }
 }
 
+/// A library that gives up in the middle of a broken answer only fails this step.
+/// Whoever is waiting for the connection hears of it and can try again.
+async fn unbroken<T>(mut work: Pin<Box<impl Future<Output = Result<T>>>>) -> Result<T> {
+    // After a panic, `work` is not touched again.
+    poll_fn(|cx| {
+        catch_unwind(AssertUnwindSafe(|| work.as_mut().poll(cx))).unwrap_or_else(|_| {
+            let why = "the other side sent a broken answer";
+            Poll::Ready(Err(Error::Invalid(why.into())))
+        })
+    })
+    .await
+}
+
 fn seconds(began: Instant) -> String {
     format!("{:.2} s", began.elapsed().as_secs_f64())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_panic_only_fails_its_step() {
+        let lines = Mutex::new(Vec::new());
+        let say = |line: &str| lines.lock().unwrap().push(line.to_owned());
+        let steps = Steps::new(&say);
+        let broken = async {
+            tokio::task::yield_now().await;
+            let nothing: [u8; 0] = [];
+            Ok(nothing[std::hint::black_box(1)])
+        };
+        let error = steps.take("reading", broken).await.unwrap_err();
+        assert!(error.to_string().contains("broken answer"), "{error}");
+        assert!(steps.take("reading again", async { Ok(()) }).await.is_ok());
+        let lines = lines.lock().unwrap();
+        assert!(lines[0].starts_with("Failed: reading, "), "{lines:?}");
+        assert!(lines[1].starts_with("Done: reading again, "), "{lines:?}");
+    }
 }
