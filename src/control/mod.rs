@@ -174,10 +174,13 @@ pub struct Limits {
     pub tap_hold: Duration,
     pub key_hold: Duration,
     pub key_gap: Duration,
-    /// Around spaces. One went missing in a test on a phone, cause unknown.
+    /// Around spaces.
     pub space_gap: Duration,
-    /// After changing the keyboard.
+    /// Around a change of keyboard.
     pub switch_gap: Duration,
+    /// From a change of keyboard to the next space. On a phone, spaces within
+    /// about a second went missing, while letters did not.
+    pub switch_to_space: Duration,
     /// While typing, check the app in front again after this long.
     pub recheck: Duration,
 }
@@ -207,6 +210,7 @@ impl Default for Limits {
             key_gap: ms(40),
             space_gap: ms(120),
             switch_gap: ms(400),
+            switch_to_space: ms(2500),
             recheck: s(2),
         }
     }

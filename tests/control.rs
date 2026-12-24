@@ -60,7 +60,10 @@ struct Phone {
     field_after_keys: Option<String>,
 
     events: Vec<Event>,
+    /// When each event came.
+    times: Vec<Instant>,
     armed: bool,
+    times_armed: usize,
     /// What to do instead of taking the event with this number.
     broken: Option<(usize, Break)>,
     image: Vec<u8>,
@@ -117,6 +120,7 @@ impl Line {
 impl Phone {
     fn apply(&mut self, event: Event) {
         self.events.push(event);
+        self.times.push(Instant::now());
         match event {
             Event::Up => {
                 if self.events.iter().rev().nth(1) == Some(&Event::Move) {
@@ -197,7 +201,9 @@ impl Device for Line {
     }
 
     async fn arm(&mut self, _: Input) -> Result<(), Fault> {
-        self.0.lock().unwrap().armed = true;
+        let mut p = self.0.lock().unwrap();
+        p.armed = true;
+        p.times_armed += 1;
         Ok(())
     }
 
@@ -272,7 +278,9 @@ fn phone() -> Shared {
         restless: false,
         field_after_keys: None,
         events: Vec::new(),
+        times: Vec::new(),
         armed: false,
+        times_armed: 0,
         broken: None,
         image: PNG.to_vec(),
         apps: Vec::new(),
@@ -419,6 +427,8 @@ async fn nothing_is_sent_unless_the_expected_app_is_in_front() {
                 actual: front
             })
         );
+        // Getting ready alone already shows on the phone.
+        assert_eq!(at(&phone).times_armed, 0);
     }
 }
 
@@ -932,11 +942,36 @@ async fn typed_text_is_read_back_before_return() {
     assert_eq!(typed.after.as_deref(), Some("안녕 wifi"));
     assert_eq!((typed.verdict, typed.returned), (Verdict::Exact, true));
     assert_eq!(typed.layout, Some(Layout::English));
+    assert!(!at(&phone).armed, "the keyboard is still plugged in");
     assert_eq!(
         at(&phone).events.iter().filter(|e| **e == RETURN).count(),
         1
     );
     assert!(held_keys(&phone).is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_space_waits_after_a_change_of_keyboard() {
+    let phone = phone();
+    at(&phone).elements = field();
+    start(&phone).type_text(typing("가 ab 나 다 1 2")).await;
+    let p = at(&phone);
+    let (mut control, mut switched) = (false, None);
+    let mut waits = Vec::new();
+    for (event, time) in p.events.iter().zip(&p.times) {
+        match *event {
+            Event::Key(0xE0, down) => control = down,
+            Event::Key(0x2C, true) if control => switched = Some(*time),
+            Event::Key(0x2C, true) => waits.extend(switched.map(|at| *time - at)),
+            _ => {}
+        }
+    }
+    // Two changes, and spaces after "ab", "나", "다" and "1".
+    assert_eq!(waits.len(), 4);
+    assert!(
+        waits.iter().all(|w| *w >= Duration::from_millis(2500)),
+        "{waits:?}"
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -1041,6 +1076,7 @@ async fn typing_cut_at_any_key_is_unknown_and_leaves_no_key_down() {
             let report = start(&phone).type_text(typing("까a")).await;
             assert_eq!(report.outcome, Outcome::Unknown, "event {broken_at}");
             assert!(held_keys(&phone).is_empty(), "event {broken_at}");
+            assert!(!at(&phone).armed, "event {broken_at}");
         }
     }
 }

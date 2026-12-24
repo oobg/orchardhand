@@ -308,6 +308,9 @@ impl<C: Connect> Worker<C> {
             }
             Ask::Type(text, tx) => {
                 let result = self.type_text(text).await;
+                // The on-screen keyboard is hidden until then, and whoever looks
+                // next would see everything in another place.
+                self.release().await;
                 self.finish(result, tx);
             }
         }
@@ -536,7 +539,12 @@ impl<C: Connect> Worker<C> {
         Err(Reason::TooSlow)
     }
 
-    async fn arm(&mut self, input: Input) -> Result<(), Reason> {
+    /// Getting ready shows on the phone, so an input that is going to be refused
+    /// must not start it. The caller still checks again right before the input.
+    async fn arm(&mut self, expect: &Expect, input: Input) -> Result<(), Reason> {
+        if self.armed_at.is_none() {
+            self.check_front(expect).await?;
+        }
         self.still_wanted()?;
         self.armed_at = Some(Instant::now());
         call!(self, self.limits.open, arm(input)).map_err(Reason::Phone)
@@ -668,7 +676,7 @@ impl<C: Connect> Worker<C> {
         if before.as_ref().is_some_and(Screen::is_landscape) {
             return Err(Reason::Landscape);
         }
-        self.arm(Input::Touch).await?;
+        self.arm(&expect, Input::Touch).await?;
         self.check_front(&expect).await?;
         match tap.press {
             Press::Once => self.gesture(&[(point, self.limits.tap_hold)]).await?,
@@ -799,7 +807,7 @@ impl<C: Connect> Worker<C> {
         direction: Direction,
         before: Option<&Screen>,
     ) -> Result<Report, Reason> {
-        self.arm(Input::Touch).await?;
+        self.arm(expect, Input::Touch).await?;
         self.check_front(expect).await?;
         let (from, to) = match direction {
             Direction::Down => SWIPE,
@@ -864,12 +872,12 @@ impl<C: Connect> Worker<C> {
                 (plan.strokes, plan.layout)
             }
         };
-        if strokes.iter().map(|s| self.time_for(*s)).sum::<Duration>() * 2 > self.limits.action {
+        if self.time_for(&strokes) * 2 > self.limits.action {
             return Err(Reason::Invalid(
                 "the text is too long to type at once; split it".into(),
             ));
         }
-        self.arm(Input::Keys).await?;
+        self.arm(&expect, Input::Keys).await?;
 
         if request.clear && before.as_deref() != Some("") {
             self.press_all(&expect, &[Stroke::SELECT_ALL, Stroke::BACKSPACE])
@@ -902,6 +910,9 @@ impl<C: Connect> Worker<C> {
                     .map_err(Reason::Phone)?;
             }
             self.press_all(&expect, &strokes).await?;
+            if !request.submit {
+                self.release().await;
+            }
             self.aftermath(&expect, None, !vouched).await?
         };
         let after = if vouched { None } else { field_value(&report) };
@@ -926,6 +937,7 @@ impl<C: Connect> Worker<C> {
                 report.reason = Some(Reason::ReturnHeldBack);
             } else {
                 self.press_all(&expect, &[Stroke::RETURN]).await?;
+                self.release().await;
                 report = self
                     .aftermath(&expect, report.screen.as_ref(), true)
                     .await?;
@@ -947,22 +959,40 @@ impl<C: Connect> Worker<C> {
         }
     }
 
-    fn time_for(&self, s: Stroke) -> Duration {
-        let (before, after) = self.gaps(s);
-        before + self.limits.key_hold + after
+    /// At most, because not every change of keyboard is followed by a space.
+    fn time_for(&self, strokes: &[Stroke]) -> Duration {
+        let one = |s: &Stroke| {
+            let (before, after) = self.gaps(*s);
+            let wait = if *s == Stroke::SWITCH {
+                self.limits.switch_to_space
+            } else {
+                Duration::ZERO
+            };
+            before + self.limits.key_hold + after + wait
+        };
+        strokes.iter().map(one).sum()
     }
 
     async fn press_all(&mut self, expect: &Expect, strokes: &[Stroke]) -> Result<(), Reason> {
         self.check_front(expect).await?;
         let mut checked = Instant::now();
+        let mut switched: Option<Instant> = None;
         for &s in strokes {
-            let (before, after) = self.gaps(s);
+            let (mut before, after) = self.gaps(s);
+            if s == Stroke::SPACE
+                && let Some(at) = switched
+            {
+                before = before.max(self.limits.switch_to_space.saturating_sub(at.elapsed()));
+            }
             self.hold(before).await?;
             if checked.elapsed() >= self.limits.recheck {
                 self.check_front(expect).await?;
                 checked = Instant::now();
             }
             self.press(s).await?;
+            if s == Stroke::SWITCH {
+                switched = Some(Instant::now());
+            }
             self.hold(after).await?;
         }
         Ok(())

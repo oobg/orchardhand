@@ -8,7 +8,6 @@
 
 use std::{
     borrow::Cow,
-    collections::HashMap,
     net::{IpAddr, Ipv4Addr, UdpSocket},
     path::PathBuf,
     sync::Arc,
@@ -21,8 +20,8 @@ use idevice::{
         AppServiceClient, CoreDeviceError, CoreDeviceServiceClient, ImageFormat,
         PasteboardServiceClient, ScreenCaptureServiceClient,
         hid::{
-            ButtonState, IndigoHidClient, TOUCHSCREEN_STATE_CONTACT, TOUCHSCREEN_STATE_RELEASE,
-            UniversalHidServiceClient,
+            KeyboardUsage, MainKeyboardError, MainKeyboardService, TOUCHSCREEN_STATE_CONTACT,
+            TOUCHSCREEN_STATE_RELEASE, UniversalHidServiceClient,
         },
     },
     dvt::remote_server::RemoteServerClient,
@@ -32,7 +31,7 @@ use idevice::{
 use plist::{Dictionary, Value};
 use tokio::{
     sync::{oneshot, watch},
-    time::{Instant, timeout},
+    time::{Instant, sleep, timeout},
 };
 
 use super::{App, Connect, Device, Fault, Front, Input, Launch, Reading, Say, Touch};
@@ -50,6 +49,10 @@ const DEVICE_INFO: &str = "com.apple.instruments.server.services.deviceinfo";
 /// The library numbers channels from 1, and this connection only opens one.
 const DEVICE_INFO_CHANNEL: i32 = 1;
 const HOME_SCREEN: &str = "SpringBoard";
+/// Seen on a phone as in front whatever the owner was looking at.
+const SYSTEM_SCREENS: [&str; 2] = ["AccessibilityUIServer", "InputUI"];
+/// iOS needs a moment to notice a keyboard that was just plugged in.
+const KEYBOARD_READY: Duration = Duration::from_millis(1500);
 /// Without video for this long, the stream that input depends on may have ended.
 const STREAM_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -68,7 +71,7 @@ impl Tailscale {
             host,
             port: REMOTE_PAIRING_PORT,
             pairing_file,
-            system_screens: Vec::new(),
+            system_screens: SYSTEM_SCREENS.map(String::from).to_vec(),
         }
     }
 
@@ -77,10 +80,10 @@ impl Tailscale {
         self
     }
 
-    /// Processes besides the Home Screen that iOS always reports as in front.
-    /// Until they are named, the app in front stays unclear and nothing is sent.
+    /// More processes that this iPhone always reports as in front. While an
+    /// unnamed one is there, the app in front stays unclear and nothing is sent.
     pub fn system_screens(mut self, names: Vec<String>) -> Self {
-        self.system_screens = names;
+        self.system_screens.extend(names);
         self
     }
 
@@ -153,10 +156,16 @@ pub struct IPhone {
     processes: Option<RemoteServerClient<Socket>>,
     images: Option<ScreenCaptureServiceClient<Socket>>,
     touches: Option<UniversalHidServiceClient<Socket>>,
-    keys: Option<IndigoHidClient<Socket>>,
+    keyboard: Option<Keyboard>,
     stream: Option<LiveStream>,
-    /// Bundle IDs of processes seen so far, by process ID and name.
-    known: HashMap<(u64, String), String>,
+}
+
+/// A keyboard that iOS believes is plugged in. Keys sent without one ignore the
+/// selected language: on a phone, Korean came out as English letters.
+struct Keyboard {
+    client: UniversalHidServiceClient<Socket>,
+    service: MainKeyboardService,
+    held: Vec<u8>,
 }
 
 /// The app service without the library's parsing, which drops unknown fields.
@@ -194,9 +203,8 @@ impl IPhone {
             processes: None,
             images: None,
             touches: None,
-            keys: None,
+            keyboard: None,
             stream: None,
-            known: HashMap::new(),
         }
     }
 
@@ -267,7 +275,7 @@ impl IPhone {
             in_front: processes_in_front(&list)
                 .unwrap_or_default()
                 .into_iter()
-                .map(|(_, name)| name)
+                .map(|p| p.name)
                 .collect(),
         })
     }
@@ -288,48 +296,6 @@ impl IPhone {
             .collect())
     }
 
-    async fn try_bundle_id(&mut self, pid: u64) -> Result<Option<String>, IdeviceError> {
-        let mut client = match self.apps.take() {
-            Some(client) => client,
-            None => self.connect().await?,
-        };
-        let running = client.list_processes().await?;
-        let apps = client.list_apps(false, true, true, true, true).await?;
-        self.apps = Some(client);
-        let Some(program) = running
-            .into_iter()
-            .find(|p| u64::from(p.pid) == pid)
-            .and_then(|p| p.executable_url)
-        else {
-            return Ok(None);
-        };
-        let program = plain_path(&program.relative);
-        Ok(apps
-            .into_iter()
-            .find(|a| is_inside(&program, &plain_path(&a.path)))
-            .map(|a| a.bundle_identifier))
-    }
-
-    async fn bundle_id(&mut self, process: &(u64, String)) -> Result<Option<String>, Fault> {
-        if let Some(id) = self.known.get(process) {
-            return Ok(Some(id.clone()));
-        }
-        let reused = self.apps.is_some();
-        let mut found = self.try_bundle_id(process.0).await;
-        if found.is_err() && reused {
-            found = self.try_bundle_id(process.0).await;
-        }
-        match found {
-            Ok(id) => {
-                if let Some(id) = &id {
-                    self.known.insert(process.clone(), id.clone());
-                }
-                Ok(id)
-            }
-            Err(e) => Err(self.fault(e).await),
-        }
-    }
-
     async fn try_arm(&mut self, input: Input) -> Result<(), IdeviceError> {
         match input {
             Input::Touch => {
@@ -345,8 +311,18 @@ impl IPhone {
             }
             // Nothing can be asked here, so start with a new one.
             Input::Keys => {
-                self.keys = None;
-                self.keys = Some(self.connect().await?);
+                self.unplug().await;
+                let mut client: UniversalHidServiceClient<Socket> = self.connect().await?;
+                let service = client
+                    .create_main_keyboard()
+                    .await
+                    .map_err(keyboard_error)?;
+                self.keyboard = Some(Keyboard {
+                    client,
+                    service,
+                    held: Vec::new(),
+                });
+                sleep(KEYBOARD_READY).await;
             }
         }
         Ok(())
@@ -368,18 +344,34 @@ impl IPhone {
     }
 
     async fn try_key(&mut self, usage: u8, down: bool) -> Result<(), IdeviceError> {
-        let mut client = match self.keys.take() {
-            Some(client) => client,
-            None => self.connect().await?,
+        let Some(k) = self.keyboard.as_mut() else {
+            return Err(IdeviceError::UnexpectedResponse("no keyboard".into()));
         };
-        let state = if down {
-            ButtonState::Down
-        } else {
-            ButtonState::Up
-        };
-        client.send_keyboard(u64::from(usage), state).await?;
-        self.keys = Some(client);
-        Ok(())
+        k.held.retain(|held| *held != usage);
+        if down {
+            k.held.push(usage);
+        }
+        // Every report names all keys that are down, so letting go also works
+        // for a key whose own report was cut off.
+        let held: Vec<KeyboardUsage> = k
+            .held
+            .iter()
+            .map(|&usage| KeyboardUsage::new(usage.into()))
+            .collect::<Result<_, _>>()
+            .map_err(keyboard_error)?;
+        k.client
+            .set_main_keyboard_usages(&mut k.service, held)
+            .await
+            .map_err(keyboard_error)
+    }
+
+    /// iOS hides its own keyboard until this one is gone. If removing it fails,
+    /// closing the connection has to do.
+    async fn unplug(&mut self) {
+        if let Some(mut k) = self.keyboard.take() {
+            let removing = k.client.remove_main_keyboard(&mut k.service);
+            let _ = timeout(Duration::from_secs(3), removing).await;
+        }
     }
 
     async fn try_capture(&mut self) -> Result<Vec<u8>, IdeviceError> {
@@ -428,13 +420,7 @@ impl IPhone {
                 None,
                 None,
             )
-            .await
-            .map(|started| {
-                let program = plain_path(&started.executable_url.relative);
-                let name = program.rsplit('/').next().unwrap_or_default().to_owned();
-                self.known
-                    .insert((u64::from(started.pid), name), app.app.clone());
-            })?;
+            .await?;
         self.apps = Some(client);
         Ok(())
     }
@@ -447,16 +433,16 @@ impl Device for IPhone {
             return Ok(Front::Unclear("the iPhone did not say".into()));
         };
         let all = in_front.len();
-        in_front.retain(|(_, name)| name != HOME_SCREEN);
+        in_front.retain(|p| p.name != HOME_SCREEN);
         if in_front.len() == all {
             return Ok(Front::Unclear("the Home Screen is not running".into()));
         }
-        in_front.retain(|(_, name)| !self.system_screens.contains(name));
+        in_front.retain(|p| !self.system_screens.contains(&p.name));
         match in_front.as_slice() {
             [] => Ok(Front::Home),
-            [one] => Ok(match self.bundle_id(one).await? {
-                Some(id) => Front::App(id),
-                None => Front::Unclear("an app that is not in the list".into()),
+            [one] => Ok(match &one.bundle_id {
+                Some(id) => Front::App(id.clone()),
+                None => Front::Unclear(format!("{}, which is not an app", one.name)),
             }),
             several => Ok(Front::Unclear(format!(
                 "{} processes at once",
@@ -531,7 +517,7 @@ impl Device for IPhone {
 
     async fn release(&mut self) {
         self.touches = None;
-        self.keys = None;
+        self.unplug().await;
         if let Some(stream) = self.stream.take() {
             stream.stop().await;
         }
@@ -625,25 +611,37 @@ fn to_hid(at: Point) -> (u16, u16) {
     (scale(at.x()), scale(at.y()))
 }
 
-/// Processes marked as in front, or `None` when no process carries such a mark.
-/// The exact name of the field has not been confirmed on a phone, so any yes-or-no
-/// field about the foreground is taken, and none at all means unclear.
-fn processes_in_front(list: &[Dictionary]) -> Option<Vec<(u64, String)>> {
-    let mark = |p: &Dictionary| {
-        p.iter()
-            .find(|(key, _)| key.to_lowercase().contains("foreground"))
-            .and_then(|(_, value)| value.as_boolean())
+#[derive(Debug, PartialEq, Eq)]
+struct InFront {
+    name: String,
+    bundle_id: Option<String>,
+}
+
+/// Processes marked as in front, or `None` when no process carries the mark.
+fn processes_in_front(list: &[Dictionary]) -> Option<Vec<InFront>> {
+    let mark = |p: &Dictionary| p.get("foregroundRunning").and_then(Value::as_boolean);
+    let text = |p: &Dictionary, key| {
+        let text = p.get(key).and_then(Value::as_string)?;
+        (!text.is_empty()).then(|| text.to_owned())
     };
     list.iter().any(|p| mark(p).is_some()).then(|| {
         list.iter()
             .filter(|p| mark(p) == Some(true))
-            .map(|p| {
-                let pid = p.get("pid").and_then(Value::as_unsigned_integer);
-                let name = p.get("name").and_then(Value::as_string);
-                (pid.unwrap_or(0), name.unwrap_or("").to_owned())
+            .map(|p| InFront {
+                name: text(p, "name").unwrap_or_default(),
+                bundle_id: text(p, "bundleIdentifier"),
             })
             .collect()
     })
+}
+
+fn keyboard_error(error: MainKeyboardError) -> IdeviceError {
+    match error {
+        MainKeyboardError::Transport => {
+            IdeviceError::Socket(std::io::ErrorKind::NotConnected.into())
+        }
+        other => IdeviceError::UnexpectedResponse(other.to_string()),
+    }
 }
 
 fn field_names(list: &[Dictionary]) -> Vec<String> {
@@ -653,42 +651,16 @@ fn field_names(list: &[Dictionary]) -> Vec<String> {
     names
 }
 
-/// Turn a file URL or a path into a path that can be compared.
-fn plain_path(url: &str) -> String {
-    let path = url.strip_prefix("file://").unwrap_or(url).as_bytes();
-    let mut out = Vec::with_capacity(path.len());
-    let mut i = 0;
-    while i < path.len() {
-        let hex = path
-            .get(i + 1..i + 3)
-            .filter(|_| path[i] == b'%')
-            .and_then(|h| std::str::from_utf8(h).ok())
-            .and_then(|h| u8::from_str_radix(h, 16).ok());
-        out.push(hex.unwrap_or(path[i]));
-        i += if hex.is_some() { 3 } else { 1 };
-    }
-    let path = String::from_utf8_lossy(&out);
-    let path = path.trim_end_matches('/');
-    path.strip_prefix("/private").unwrap_or(path).to_owned()
-}
-
-fn is_inside(program: &str, app: &str) -> bool {
-    !app.is_empty()
-        && program
-            .strip_prefix(app)
-            .is_some_and(|rest| rest.starts_with('/'))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn process(pid: u64, name: &str, front: Option<bool>) -> Dictionary {
+    fn process(name: &str, id: &str, front: Option<bool>) -> Dictionary {
         let mut p = Dictionary::new();
-        p.insert("pid".into(), pid.into());
         p.insert("name".into(), name.into());
+        p.insert("bundleIdentifier".into(), id.into());
         if let Some(front) = front {
-            p.insert("isForeground".into(), front.into());
+            p.insert("foregroundRunning".into(), front.into());
         }
         p
     }
@@ -696,18 +668,23 @@ mod tests {
     #[test]
     fn only_marked_processes_are_in_front() {
         let list = [
-            process(1, "SpringBoard", Some(true)),
-            process(2, "Calculator", Some(true)),
-            process(3, "Clock", Some(false)),
-            process(4, "launchd", None),
+            process("InputUI", "", Some(true)),
+            process("Calculator", "com.apple.calculator", Some(true)),
+            process("Clock", "com.apple.mobiletimer", Some(false)),
+            process("launchd", "", None),
         ];
-        let names: Vec<String> = processes_in_front(&list)
-            .unwrap()
-            .into_iter()
-            .map(|(_, name)| name)
-            .collect();
-        assert_eq!(names, ["SpringBoard", "Calculator"]);
-        assert_eq!(processes_in_front(&[process(1, "a", None)]), None);
+        let found = |name: &str, id: Option<&str>| InFront {
+            name: name.into(),
+            bundle_id: id.map(Into::into),
+        };
+        assert_eq!(
+            processes_in_front(&list).unwrap(),
+            [
+                found("InputUI", None),
+                found("Calculator", Some("com.apple.calculator")),
+            ]
+        );
+        assert_eq!(processes_in_front(&[process("a", "", None)]), None);
     }
 
     #[test]
@@ -720,18 +697,6 @@ mod tests {
         assert_eq!(fault_from(&broken(), true), Fault::Slow);
         assert!(matches!(fault_from(&broken(), false), Fault::Lost(_)));
         assert!(matches!(fault_from(&refused, true), Fault::Failed(_)));
-    }
-
-    #[test]
-    fn a_program_belongs_to_the_app_around_it() {
-        let app = plain_path("/private/var/containers/Bundle/Application/X/My App.app/");
-        let program = "file:///private/var/containers/Bundle/Application/X/My%20App.app/My%20App";
-        assert!(is_inside(&plain_path(program), &app));
-        assert!(!is_inside(
-            "/Applications/Clock.appendix/x",
-            "/Applications/Clock.app"
-        ));
-        assert_eq!(plain_path("/a%"), "/a%");
     }
 
     #[test]
