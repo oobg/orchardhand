@@ -80,6 +80,9 @@ and the same app must still be in front. Each capture is good for one input. Any
 capture. `iphone_tap`, `iphone_open_app` and `iphone_batch` with `"show": false` skip it, which is faster when the
 agent does not need to look.
 
+With protected apps, a picture only counts if nothing moved while it was taken, and is tried up to 3 times. So there is
+none of a screen that keeps moving, such as a film. The answer then says why.
+
 Pictures have half the width and height of the screen, so that they arrive sooner. Positions are parts of the screen and
 do not depend on that.
 
@@ -217,6 +220,7 @@ scripts\install.ps1 -Uninstall
 - Autostart runs `ohand serve` with the given arguments when you log in. It does not see environment variables such as
   `OHAND_HOST`, so give every value as an argument.
 - Running it again updates `ohand` and keeps the autostart. If that fails, the old version stays.
+- `--autostart` keeps the arguments of an autostart that is there. `--autostart -- ARGS` replaces them.
 - Without Tailscale, macOS and Linux try again every 30 seconds, Windows every 5 minutes.
 - On a Linux server, `loginctl enable-linger` keeps it running after you log out. The script does not do this for you.
 - On Windows the `ohand serve` window stays visible. If you close it, the server starts again within 5 minutes. Use

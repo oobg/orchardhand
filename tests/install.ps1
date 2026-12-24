@@ -57,6 +57,8 @@ try {
     Assert ($task.Actions[0].Arguments -eq '"serve" "--fake" "--pairing-file" "C:\a \"b\" c\\"') "arguments: $($task.Actions[0].Arguments)"
     & $install -From $Ohand -InstallDir $dir    # keeps the autostart
     Assert ([bool] (Get-Task)) 'an update lost the autostart'
+    & $install -From $Ohand -InstallDir $dir -Autostart    # keeps its arguments
+    Assert ((Get-Task).Actions[0].Arguments -eq $task.Actions[0].Arguments) 'changed the arguments'
     & $install -From $Ohand -InstallDir $dir -NoAutostart
     Assert (-not (Get-Task)) 'still registered'
     & $install -From $Ohand -InstallDir $dir -Autostart -ServeArgs '--fake'

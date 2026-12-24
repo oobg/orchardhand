@@ -7,8 +7,9 @@
 //! The iPhone does not trust the certificate that ohand makes. So there is a door
 //! of its own with plain HTTP, only for this and only for the address of the
 //! iPhone. Tailscale encrypts the way there, and no other device can use that
-//! address. If another program took the place of a server that is not running, it
-//! would get a key that can only take control.
+//! address. When another program has this place, it would get a key that can only
+//! take control, and could answer whatever it likes. So the owner is told when the
+//! server has no door.
 
 use std::{
     fs, io,
@@ -23,13 +24,14 @@ use axum::{
     response::{IntoResponse, Response},
     routing::post,
 };
+use serde::Serialize;
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 
 use super::{
     connections::{self, Claim},
     handover::{self, LetGo},
-    journal,
+    invite, journal,
     login::Site,
     only, only_at,
     state::{Store, hash, same, secret},
@@ -83,6 +85,37 @@ fn is_key(store: &Store, given: &str) -> bool {
     fs::read_to_string(store.dir().join(FILE)).is_ok_and(|key| same(&key, &hash(given)))
 }
 
+/// What the owner has to know when there is no [`Door`].
+pub fn closed(why: &str) -> String {
+    format!(
+        "the shortcut on the iPhone cannot take control now, and must not be used, even if it says \
+         something else: {why}"
+    )
+}
+
+/// Whether the shortcut can take control. `None` when it is off.
+#[derive(Debug, Serialize)]
+pub struct Works {
+    pub works: bool,
+    pub why_not: Option<String>,
+}
+
+impl Works {
+    pub fn look(store: &Store) -> Option<Self> {
+        if !is_on(store) {
+            return None;
+        }
+        let why_not = match invite::serving(store) {
+            Some(serving) => serving.shortcut.err(),
+            None => Some("`ohand serve` is not running".into()),
+        };
+        Some(Self {
+            works: why_not.is_none(),
+            why_not,
+        })
+    }
+}
+
 /// Where the shortcut takes control.
 pub struct Door {
     pub(super) listener: TailnetOnly,
@@ -90,22 +123,20 @@ pub struct Door {
 }
 
 impl Door {
-    /// At the port after the one for agents. The server also works without it.
-    pub async fn open(agents: SocketAddr, iphone: IpAddr) -> Option<Self> {
-        let opened = async {
-            if agents.is_ipv4() != iphone.is_ipv4() {
-                return Err(io::Error::other("it needs --address with an IPv4 address"));
-            }
-            let port = agents.port().checked_add(1);
-            let port = port.ok_or_else(|| io::Error::other("there is no next port"))?;
-            Self::at(SocketAddr::new(agents.ip(), port), iphone).await
-        };
-        opened
-            .await
-            .inspect_err(|e| {
-                eprintln!("warning: a shortcut on the iPhone cannot take control: {e}");
-            })
-            .ok()
+    /// At the port after the one for agents. The server also works without it, so
+    /// this says why there is none.
+    pub async fn open(agents: SocketAddr, iphone: IpAddr) -> std::result::Result<Self, String> {
+        if agents.is_ipv4() != iphone.is_ipv4() {
+            return Err("`ohand serve` needs --address with an IPv4 address for it".into());
+        }
+        let port = agents.port().checked_add(1);
+        let port = port.ok_or("there is no port after 65535. Give `ohand serve` a lower --port")?;
+        let opened = Self::at(SocketAddr::new(agents.ip(), port), iphone).await;
+        opened.map_err(|e| {
+            format!(
+                "`ohand serve` could not use port {port}, maybe because another program has it: {e}"
+            )
+        })
     }
 
     pub(super) async fn at(address: SocketAddr, iphone: IpAddr) -> io::Result<Self> {

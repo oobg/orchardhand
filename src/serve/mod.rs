@@ -68,12 +68,15 @@ use crate::{
     control::{Connect, Limits},
     ending::asked_to_end,
     hooks,
+    identity::Pairing,
     notices::Feed,
     phone::{Error, Result},
 };
 
 pub const DEFAULT_PORT: u16 = 7717;
 const PATH: &str = "/mcp";
+/// Stands for the pretend iPhone where others have a key.
+const PRETEND: &str = "pretend";
 /// Many agents give up on an answer after a minute.
 const LONGEST_BATCH: Duration = Duration::from_secs(45);
 const MAX_BODY: usize = 256 * 1024;
@@ -88,6 +91,8 @@ pub struct Options {
     pub names: Vec<String>,
     pub security: Security,
     pub store: Store,
+    /// The pairing file of the iPhone. `None` for a pretend one.
+    pub pairing: Option<PathBuf>,
     /// Where the owner's page gets its picture from.
     pub screen: Option<Arc<dyn view::Screen>>,
     /// Where the commands note that they left the app switcher open. `None` for a
@@ -129,12 +134,15 @@ pub async fn run<C: Connect>(
     let ip = tailnet::choose(&look()?, options.address)?;
     let address = SocketAddr::new(ip, options.port);
     let trust = options.security.trust();
+    let iphone = match &options.pairing {
+        Some(file) => Pairing::read(file)?.iphone(),
+        None => PRETEND.to_owned(),
+    };
     let sites = sites(address, &options.names, trust)?;
     let tls = match &options.security {
         Security::Own => {
-            let mut names = vec![ip.to_string()];
-            names.extend(options.names.iter().map(|name| name.to_ascii_lowercase()));
-            Some(certificate::config(&options.store, names)?)
+            let names = options.names.iter().map(|name| name.to_ascii_lowercase());
+            Some(certificate::config(&options.store, ip, names.collect())?)
         }
         Security::Files(cert, key) => Some(tls::load(cert, key)?),
         Security::PlainHttp => None,
@@ -149,12 +157,20 @@ pub async fn run<C: Connect>(
     };
     let door = match options.iphone {
         Some(iphone) => shortcut::Door::open(address, iphone).await,
-        None => None,
+        None => Err("a pretend iPhone has none".to_owned()),
     };
     let store = options.store;
     let _serving = handover::serve(&store)?;
     // At once, so that nobody is invited to the address of the last server.
-    invite::note(&store, &sites, trust, door.as_ref().map(|d| d.address()))?;
+    let left_out = store.update(|s| s.serves(&iphone))?;
+    if left_out > 0 {
+        println!(
+            "This is another iPhone than before. The {left_out} connected with the other one need \
+             a new invitation for this one."
+        );
+    }
+    let shortcut = door.as_ref().map(|d| d.address()).map_err(Clone::clone);
+    invite::note(&store, &sites, trust, &iphone, shortcut)?;
     let limits = Limits {
         batch: LONGEST_BATCH,
         ..Limits::default()
@@ -178,8 +194,10 @@ pub async fn run<C: Connect>(
         "To let an agent in, run `ohand invite` and give it the text. An agent that has the \
          address and shows a number instead: run `ohand approve <number>`."
     );
-    if let Some(door) = door.as_ref().filter(|_| shortcut::is_on(&store)) {
-        println!("The shortcut on the iPhone uses {}", door.address());
+    match &door {
+        _ if !shortcut::is_on(&store) => {}
+        Ok(door) => println!("The shortcut on the iPhone uses {}", door.address()),
+        Err(why) => eprintln!("warning: {}", shortcut::closed(why)),
     }
     // Agents do not need it, so they do not have to wait for it.
     let _view = match view::open(store.clone(), desk.clone(), options.screen).await {
@@ -209,7 +227,7 @@ pub async fn run<C: Connect>(
     hooks.spawn(feed.clone().follow());
     let app = app(sites, desk.clone(), store.clone(), feed, runs);
     let owner = async {
-        if let Some(door) = door {
+        if let Ok(door) = door {
             door.serve(store.clone(), stop.clone()).await;
         }
     };
@@ -298,7 +316,7 @@ fn app(sites: Vec<Site>, desk: Desk, store: Store, feed: Feed, runs: PathBuf) ->
         .with_allowed_hosts(hosts)
         .with_allowed_origins(origins.clone())
         .enforce_origin_validation();
-    let tools = Tools::new(desk, store.clone(), feed, runs);
+    let tools = Tools::new(desk, store.clone(), feed.clone(), runs);
     let mcp = StreamableHttpService::new(
         move || Ok(tools.clone()),
         Arc::new(NeverSessionManager::default()),
@@ -307,7 +325,7 @@ fn app(sites: Vec<Site>, desk: Desk, store: Store, feed: Feed, runs: PathBuf) ->
     let app = Router::new()
         .route_service(PATH, mcp)
         .route_layer(from_fn_with_state(store.clone(), check_token))
-        .merge(login::routes(store.clone()))
+        .merge(login::routes(store.clone(), feed))
         .merge(shortcut::routes(store));
     only_at(sites, app)
 }

@@ -122,7 +122,12 @@ pub enum Certificate {
     },
     /// Make a new one with a new key and disconnect every agent. Do this when
     /// someone may have copied the key
-    Replace,
+    Replace {
+        /// Make it good for this name too, as `ohand serve --allow-host` needs it.
+        /// Names that end in ts.net need nothing. Without this, the names stay
+        #[arg(long, value_name = "NAME")]
+        allow_host: Vec<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -174,21 +179,26 @@ pub fn run(command: Manage) -> Result<()> {
             if state.is_taken() {
                 println!("You have control. `ohand give` returns it to the agents.");
             }
-            for (id, connection) in &state.connections {
+            let elsewhere = state.elsewhere.values().flatten();
+            let all = state.connections.iter().map(|c| (c, ""));
+            for ((id, connection), of) in all.chain(elsewhere.map(|c| (c, "  other iPhone"))) {
+                let device = connection.device;
+                let from = device.map_or(String::new(), |ip| format!("  from {ip}"));
+                let invited = connection.invitation.as_ref().map_or("", |_| "  invited");
                 println!(
-                    "{id}  {}  {}  since {}",
+                    "{id}  {}  {}  since {}{from}{invited}{of}",
                     rights(connection.rights),
                     connection.name,
                     date(connection.created)
                 );
             }
             if state.connections.is_empty() {
-                println!("No agent is connected.");
+                println!("No agent is connected to this iPhone.");
             }
         }
         Manage::Disconnect { id, .. } => {
             let gone = store.update(|s| match &id {
-                Some(id) => usize::from(s.connections.remove(id).is_some()),
+                Some(id) => usize::from(s.disconnect(id)),
                 None => s.disconnect_all(),
             })?;
             if gone == 0 && id.is_some() {
@@ -216,15 +226,22 @@ pub fn run(command: Manage) -> Result<()> {
                 let key = shortcut::turn_on(&store)?;
                 handover::owner_did(&store, "shortcut", "on");
                 println!("{key}");
-                let address = invite::serving(&store).and_then(|serving| serving.shortcut);
+                let place = match invite::serving(&store).map(|serving| serving.shortcut) {
+                    Some(Ok(address)) => format!("The shortcut sends a POST to {address}"),
+                    Some(Err(why)) => format!(
+                        "But {}. Solve that and start `ohand serve` again, which then prints the \
+                         address. The shortcut sends a POST to it",
+                        shortcut::closed(&why)
+                    ),
+                    None => "`ohand serve` is not running. It prints the address that ends in \
+                             /take when it starts. The shortcut sends a POST to it"
+                        .into(),
+                };
                 eprintln!(
                     "\nThis key can only take control. It is shown once, and any key from before \
-                     no longer works.\nThe shortcut sends a POST to {}, and the header\n  \
+                     no longer works.\n{place}, and the header\n  \
                      Authorization: Bearer <key>\nDo not share the shortcut, because the key is in \
-                     it.",
-                    address.as_deref().unwrap_or(
-                        "the address that ends in /take, which `ohand serve` prints when it starts"
-                    )
+                     it."
                 );
             } else if shortcut::turn_off(&store)? {
                 handover::owner_did(&store, "shortcut", "off");
@@ -353,8 +370,8 @@ fn invite(store: &Store, name: &str, only: Option<Only>) -> Result<()> {
 }
 
 fn certificate(store: &Store, command: Option<Certificate>) -> Result<()> {
-    if matches!(command, Some(Certificate::Replace)) {
-        let gone = certificate::replace(store)?;
+    if let Some(Certificate::Replace { allow_host }) = command {
+        let gone = certificate::replace(store, allow_host)?;
         handover::owner_did(store, "certificate", "replaced");
         println!(
             "The certificate has a new key, also for a server that is running. Disconnected: \

@@ -37,6 +37,7 @@ for _ in $(seq 50); do grep -q Serving "$log" && break; sleep 0.1; done
 
 "$ohand" certificate save "$OHAND_STATE_DIR/ca.pem"
 export CURL_CA_BUNDLE="$OHAND_STATE_DIR/ca.pem"
+"$(dirname "$0")/invited.sh" "$ohand" "$url" || fail "an invited agent could not connect"
 token=$("$(dirname "$0")/connect.sh" "$ohand" "$url")
 call() {
   curl -s -m 5 "$url" -H "Authorization: Bearer $token" -H 'Accept: application/json, text/event-stream' \

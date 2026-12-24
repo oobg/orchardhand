@@ -588,7 +588,10 @@ pub const MORE: &[More] = &[
     More {
         command: "certificate replace",
         notes: &["Only the owner runs this. Every agent needs a new invitation afterwards."],
-        examples: &["ohand certificate replace"],
+        examples: &[
+            "ohand certificate replace",
+            "ohand certificate replace --allow-host my-mac.example.com",
+        ],
         ..NONE
     },
     More {

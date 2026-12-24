@@ -13,7 +13,7 @@ use super::{
 };
 use crate::phone::{Error, Result};
 
-const FILE: &str = "serving.json";
+pub(super) const FILE: &str = "serving.json";
 
 /// How agents can tell that they talk to this server.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -26,22 +26,30 @@ pub enum Trust {
     Nothing,
 }
 
-/// The server that runs, or ran last.
+/// The server that runs. A new one deletes what the last one wrote.
 #[derive(Serialize, Deserialize)]
 pub struct Serving {
     /// The addresses for agents, the best one first.
     pub addresses: Vec<String>,
     pub trust: Trust,
-    /// Where the shortcut on the iPhone takes control.
-    #[serde(default)]
-    pub shortcut: Option<String>,
+    /// Which one it controls, see [`crate::identity::Pairing::iphone`].
+    pub iphone: String,
+    /// Where the shortcut on the iPhone takes control, or why it cannot.
+    pub shortcut: std::result::Result<String, String>,
 }
 
-pub fn note(store: &Store, sites: &[Site], trust: Trust, shortcut: Option<String>) -> Result<()> {
+pub fn note(
+    store: &Store,
+    sites: &[Site],
+    trust: Trust,
+    iphone: &str,
+    shortcut: std::result::Result<String, String>,
+) -> Result<()> {
     let addresses = sites.iter().map(Site::resource).collect();
     let serving = Serving {
         addresses,
         trust,
+        iphone: iphone.to_owned(),
         shortcut,
     };
     let _lock = store.lock(true)?;
@@ -51,8 +59,10 @@ pub fn note(store: &Store, sites: &[Site], trust: Trust, shortcut: Option<String
         .map_err(|e| Error::Invalid(format!("not started: cannot save the address: {e}")))
 }
 
-/// `None` when no server runs.
+/// `None` when no server runs, or it is only starting.
 pub fn serving(store: &Store) -> Option<Serving> {
+    // No other server can start in between.
+    let _lock = store.lock(false).ok()?;
     let data = std::fs::read(store.dir().join(FILE)).ok()?;
     let serving: Serving = serde_json::from_slice(&data).ok()?;
     (handover::is_served(store) && !serving.addresses.is_empty()).then_some(serving)
@@ -80,6 +90,7 @@ pub fn invite(store: &Store, name: &str, rights: Rights) -> Result<Message> {
         rights,
         until: now + INVITATION_LIFE,
         used: false,
+        ended: false,
     };
     let until = clock(invitation.until);
     store.update(|s| s.invite(now, hash(&code), invitation))?;
@@ -116,7 +127,11 @@ fn text(
 ) -> String {
     let address = &addresses[0];
     let site = address.strip_suffix(super::PATH).unwrap_or(address);
-    let trust = certificate.map_or("", |_| " --cacert ohand-ca.pem");
+    // The curl of Windows wants a list of revoked certificates, and there is none.
+    let trust = certificate.map_or(
+        "",
+        |_| " --cacert ohand-ca.pem $(curl -V | grep -q Schannel && echo --ssl-revoke-best-effort)",
+    );
     let mut text = format!(
         "You may use my iPhone through ohand, an MCP server (Streamable HTTP).\n\n\
          Address: {address}\n\
@@ -134,8 +149,8 @@ fn text(
             "\n{}. Save the certificate at the end of this message as ohand-ca.pem. Use it for this \
              address and nothing else. Do not add it to the certificates that your computer trusts, \
              and never turn the check of certificates off, such as with curl -k. If the check \
-             fails, stop and tell me. curl takes the file with --cacert, and Python with \
-             ssl.create_default_context(cafile=\"ohand-ca.pem\").\n",
+             fails, stop and tell me. curl takes the file with --cacert (the one of Windows \
+             also needs --ssl-revoke-best-effort), and Python with ssl.create_default_context(cafile=\"ohand-ca.pem\").\n",
             next()
         );
     }
@@ -143,11 +158,11 @@ fn text(
         text,
         "\n{}. Log in with the invitation. Do not print the answer, because it holds your tokens. \
          Keep them in a file that only you can read.\n\n\
-         (umask 077; curl -sS{trust} {site}/token -o ohand-login.json -w '%{{http_code}}' --data @- <<'END'\n\
+         (umask 077; d=$(mktemp -d) && curl -sS{trust} {site}/token -o \"$d/login.json\" -w '%{{http_code}} %{{filename_effective}}' --data @- <<'END'\n\
          grant_type={INVITATION}&client_id={INVITED}&pre-authorized_code={code}\n\
          END\n)\n\n\
-         It worked if this shows 200. If not, the file says why. Do not run it again after a 200, \
-         because that replaces your tokens.\n",
+         It worked if this shows 200, and then the file with your tokens. If not, that file says \
+         why. Do not run it again after a 200, because an invitation that comes back ends the login.\n",
         next()
     );
     let _ = write!(
