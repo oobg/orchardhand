@@ -89,6 +89,21 @@ codes! {
     Busy "busy"
         "Other commands are waiting for the iPhone."
         "Wait a moment, then repeat the command.";
+    AlreadyRunning "already_running"
+        "A run with this name is waiting for its turn or running."
+        "Wait until it has ended. `ohand runs` shows it.";
+    AlreadyDone "already_done"
+        "A run with this name was sent within the time of --once-per."
+        "Nothing to do. Leave out --once-per to run it all the same.";
+    RunUnclear "run_unclear"
+        "The last run with this name, within the time of --once-per, may have done all or a part of its steps."
+        "Run `ohand screen --image now.png` and see what it did. If it is still needed, run it without --once-per.";
+    ClockChanged "clock_changed"
+        "The last run with this name ended later than it is now, so the clock of this computer seems to have changed."
+        "Check the clock and what the last run did. If it is still needed, run it once without --once-per, and the times fit again.";
+    TooManyNames "too_many_names"
+        "There are 50 names for runs already, and each one is in use or was used within its time of --once-per."
+        "Use a name from `ohand runs`, or wait until the time of one has passed.";
     StillDown "still_down"
         "The iPhone has not confirmed that the last finger or key was lifted."
         "Wait a few seconds, then repeat the command.";
@@ -119,6 +134,15 @@ codes! {
     Iphone "iphone"
         "The iPhone answered with an error, or the connection broke."
         "Read the message. Look with `ohand screen --image now.png` before you go on. It also connects again.";
+    NetFailed "net_failed"
+        "`ohand net` could not read what Safari sends and receives."
+        "Read the message. Safari has to be open, and the Web Inspector has to be on in its settings. Only the owner turns that on.";
+    NothingKept "nothing_kept"
+        "There is no recording to show, or its time is over."
+        "Listen first: `ohand net tabs`, then `ohand net listen`.";
+    NoSuchRequest "no_such_request"
+        "The last recording has no request with this number."
+        "Run `ohand net show` and use a number from there.";
     Refused "refused"
         "Something else is in the way."
         "Read the message, then look with `ohand screen --image now.png`.";

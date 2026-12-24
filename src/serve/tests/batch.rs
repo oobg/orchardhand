@@ -1,6 +1,7 @@
 //! Several steps in one request.
 
 use super::*;
+use crate::cli::runs;
 
 const OTHER: &str = "com.example.other";
 
@@ -347,4 +348,167 @@ async fn a_batch_says_when_a_finger_may_still_be_down() {
     let log = std::fs::read_to_string(server.store.dir().join("actions.jsonl")).unwrap();
     assert!(log.contains("may still be pressed"), "{log}");
     assert!(!server.phone.actions().contains(&"home".to_owned()));
+}
+
+/// Whichever way the owner ends it, only the agent that it is about stops.
+#[tokio::test]
+async fn a_batch_and_what_waits_stop_when_the_agent_may_no_longer_act() {
+    type Change = fn(&mut state::State, &str);
+    let changes: [(&str, Change); 3] = [
+        ("disconnect", |s, id| {
+            s.connections.remove(id);
+        }),
+        ("disconnect --all", |s, _| {
+            s.disconnect_all();
+        }),
+        ("no control", |s, id| {
+            s.connections.get_mut(id).unwrap().rights.control = false;
+        }),
+    ];
+    let paused = json!([
+        tap(0.1),
+        { "action": "pause", "seconds": 1 },
+        tap(0.2),
+        tap(0.3),
+        tap(0.4)
+    ]);
+    let quick: Vec<_> = (0..20).map(|_| tap(0.1)).collect();
+    for (name, change) in changes {
+        for (steps, named) in [
+            (paused.clone(), false),
+            (paused.clone(), true),
+            (json!(quick), false),
+        ] {
+            let server = start(Fake::default()).await;
+            let (_, other) = connect(&server.store, Rights::ALL, &server.site.resource());
+            let mut batch = json!({ "steps": steps, "capture": server.look().await });
+            if named {
+                batch["name"] = json!("morning");
+            }
+            let running = result(server.call("iphone_batch", batch));
+            let waiting = async {
+                in_use(&server.phone).await;
+                result(server.call("iphone_open_app", open_app())).await
+            };
+            let of_other = async {
+                in_use(&server.phone).await;
+                sleep(Duration::from_millis(20)).await;
+                let open = json!({ "app": OTHER });
+                let call = server.call_as(Some(&other.access), "iphone_open_app", open);
+                result(call).await
+            };
+            let end = async {
+                in_use(&server.phone).await;
+                sleep(Duration::from_millis(150)).await;
+                server.store.update(|s| change(s, &server.id)).unwrap();
+                let at = std::time::Instant::now();
+                let taps = server.phone.actions().len();
+                (at, taps)
+            };
+            let ended = async {
+                let answer = running.await;
+                (answer, std::time::Instant::now())
+            };
+            let all = async { tokio::join!(ended, waiting, of_other, end) };
+            let all = timeout(Duration::from_secs(20), all).await;
+            let ((batch, stopped), waiting, of_other, (at, taps)) = all.expect(name);
+            let case = format!("{name}: {batch}");
+            assert!(stopped - at < Duration::from_secs(1), "{case}");
+            assert_eq!(
+                batch["structuredContent"]["outcome"], "partly_sent",
+                "{case}"
+            );
+            assert_eq!(images(&batch), 0, "{case}");
+            let kept = runs::list(server.store.dir()).unwrap();
+            let kept: Vec<_> = kept.iter().map(|run| run.state).collect();
+            let expected: &[_] = if named { &[runs::State::Partial] } else { &[] };
+            assert_eq!(kept, expected, "{case}");
+            assert_eq!(
+                waiting["structuredContent"]["outcome"], "not_sent",
+                "{name}"
+            );
+            let actions = server.phone.actions();
+            assert!(!actions.contains(&format!("open {APP}")), "{name}");
+            // One more may have been on its way.
+            let later = actions.iter().skip(taps).filter(|a| a.starts_with("down"));
+            assert!(later.count() <= 1, "{name}: {actions:?}");
+            let lifted = |what: &str| actions.iter().filter(|a| a.starts_with(what)).count();
+            assert_eq!(lifted("down"), lifted("up"), "{name}");
+            let goes_on = name != "disconnect --all";
+            let outcome = &of_other["structuredContent"]["outcome"];
+            assert_eq!(outcome == "sent", goes_on, "{name}: {of_other}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_batch_with_a_name_does_not_run_twice_at_a_time() {
+    let server = start(Fake::with(Trouble::Slow)).await;
+    let named = |name: &str| json!({ "steps": [act("home")], "name": name });
+    let folder = server.store.dir().to_owned();
+    let (first, second) = tokio::join!(
+        result(server.call("iphone_batch", named("morning"))),
+        async {
+            while runs::list(&folder).unwrap().is_empty() {
+                sleep(Duration::from_millis(5)).await;
+            }
+            result(server.call("iphone_batch", named("Morning"))).await
+        }
+    );
+    assert_eq!(first["structuredContent"]["outcome"], "sent", "{first}");
+    let second = &second["structuredContent"];
+    assert_eq!(second["outcome"], "not_sent", "{second}");
+    let why = second["stopped"]["reason"].as_str().unwrap();
+    assert!(why.contains("already"), "{why}");
+    assert_eq!(server.phone.actions(), ["home"]);
+    let ran = runs::list(&folder).unwrap();
+    assert_eq!((ran.len(), ran[0].state), (1, runs::State::Sent));
+
+    assert!(ran[0].by.is_some());
+
+    // The same name of the person is another routine.
+    let held = runs::Run::start(&folder, None, "morning", None).unwrap();
+    let held = held.unwrap();
+    let both = result(server.call("iphone_batch", named("morning"))).await;
+    assert_eq!(both["structuredContent"]["outcome"], "sent", "{both}");
+    drop(held);
+    let wrong = result(server.call("iphone_batch", named("../x"))).await;
+    assert_eq!(wrong["structuredContent"]["outcome"], "not_sent", "{wrong}");
+    assert!(wrong.to_string().contains("up to 40 letters"), "{wrong}");
+
+    std::fs::write(folder.join("runs.json"), "{").unwrap();
+    let damaged = result(server.call("iphone_batch", named("morning"))).await;
+    let said = damaged.to_string();
+    assert!(
+        said.contains("cannot be used, so nothing was sent"),
+        "{said}"
+    );
+    let path = folder.to_str().unwrap();
+    assert!(
+        !said.contains(path) && !said.contains("runs.json"),
+        "{said}"
+    );
+    assert_eq!(server.phone.actions(), ["home", "home"]);
+}
+
+/// Another process can hold the list for seconds, for example a suspended one.
+#[tokio::test]
+async fn the_list_of_runs_never_holds_up_the_iphone() {
+    let server = start(Fake::with(Trouble::Slow)).await;
+    let folder = server.store.dir().to_owned();
+    let named = json!({ "steps": [act("home")], "name": "morning" });
+    let other = async {
+        in_use(&server.phone).await;
+        let held = crate::cli::saved::lock(&folder, "runs.json").unwrap();
+        let began = std::time::Instant::now();
+        // Has its turn after the batch, which has ended for the iPhone by then.
+        result(server.call("iphone_status", json!({}))).await;
+        // Waiting for the list would add 3 seconds to about 2.
+        let took = began.elapsed();
+        assert!(took < Duration::from_millis(4500), "{took:?}");
+        drop(held);
+    };
+    let (first, ()) = tokio::join!(result(server.call("iphone_batch", named)), other);
+    assert_eq!(first["structuredContent"]["outcome"], "sent", "{first}");
+    assert_eq!(runs::list(&folder).unwrap()[0].state, runs::State::Sent);
 }

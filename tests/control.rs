@@ -987,6 +987,24 @@ async fn waiting_has_a_limit_and_says_why() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_look_can_wait_shorter_for_its_turn() {
+    let phone = phone();
+    let control = start(&phone);
+    let busy = {
+        let control = control.clone();
+        let pause = steps([Step::Pause(Duration::from_secs(5))]);
+        tokio::spawn(async move { control.batch(pause).await })
+    };
+    sleep(Duration::from_secs(1)).await;
+    let asked = Instant::now();
+    let turn = Duration::from_secs(2);
+    let reason = control.front_and_power(turn).await.err();
+    assert_eq!((reason, asked.elapsed()), (Some(Reason::Waited), turn));
+    busy.await.unwrap();
+    assert!(control.front_and_power(turn).await.is_ok());
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_full_queue_refuses_at_once() {
     let phone = phone();
     at(&phone).refuse_all = true;
@@ -4116,6 +4134,50 @@ async fn an_app_to_keep_out_of_can_be_left_but_not_entered() {
         (Outcome::NotSent, Some(kept_out))
     );
     assert!(at(&phone).launched.is_empty());
+}
+
+/// The stream misses small changes, so it never replaces the questions about the app.
+#[tokio::test(start_paused = true)]
+async fn what_the_stream_does_not_notice_still_meets_every_check() {
+    let bank = "com.example.bank";
+    let to_bank: Then = |p| p.front = Front::App("com.example.bank".into());
+    let kept_out = Reason::KeptOut(Front::App(bank.into()));
+    let still = || {
+        let phone = phone();
+        at(&phone).readable = false;
+        at(&phone).stream = Some(Arc::new(watch::Sender::new(STILL)));
+        phone
+    };
+    let batch = |seen, list| Batch {
+        seen,
+        keep_out: vec![bank.into()],
+        ..steps(list)
+    };
+    // While the picture is taken, in the batch and at its end.
+    for list in [vec![Step::Capture], vec![Step::Go(Go::Home)]] {
+        let phone = still();
+        at(&phone).before_picture = Some(to_bank);
+        let report = start(&phone).batch(batch(None, list)).await;
+        if let Some(stopped) = report.stopped {
+            assert_eq!(stopped.report.reason, Some(kept_out.clone()));
+        }
+        assert!(report.capture.is_none() && report.done.iter().all(|r| r.capture.is_none()));
+    }
+    // Between the picture and the tap, and right after the first tap.
+    let phone = still();
+    let control = start(&phone);
+    let seen = Some(control.capture().await.unwrap().id);
+    to_bank(&mut at(&phone));
+    let report = control.batch(batch(seen, vec![point(); 2])).await;
+    assert_eq!(stop(&report), (0, Outcome::NotSent, kept_out));
+    assert_eq!(taps(&phone), 0);
+    let phone = still();
+    let control = start(&phone);
+    let seen = Some(control.capture().await.unwrap().id);
+    at(&phone).after_touches = Some((1, to_bank));
+    let report = control.batch(batch(seen, vec![point(); 9])).await;
+    assert!(report.stopped.is_some() && report.capture.is_none());
+    assert!(taps(&phone) <= 1 + Limits::default().quick_taps);
 }
 
 fn key_downs(phone: &Shared) -> Vec<Instant> {
