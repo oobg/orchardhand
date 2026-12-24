@@ -1187,7 +1187,7 @@ async fn says_that_a_server_is_in_the_way_before_the_code() {
     lock.lock().unwrap();
     let world = Pretend::ready();
     assert!(!world.run_with(&folder, true).await);
-    assert!(world.heard("Stop `ohand serve` first"), "{:?}", world.said);
+    assert!(world.heard("Stop it first"), "{:?}", world.said);
     assert_eq!((world.pairs.get(), files(&folder)), (0, before));
     // Someone stops it meanwhile.
     let world = world.there();
