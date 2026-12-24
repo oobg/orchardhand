@@ -1762,6 +1762,80 @@ async fn when_the_first_change_of_the_keyboard_gets_lost_its_letters_are_typed_a
 }
 
 #[tokio::test(start_paused = true)]
+async fn deleting_stops_before_it_reaches_the_text_of_another_field() {
+    // Two are enough for these letters.
+    for after in 1..=2 {
+        let (phone, control, seen) = on_a_page(Page::holding("앞"), Layout::Korean).await;
+        at(&phone).caps_lost = 1;
+        let watched = phone.clone();
+        tokio::spawn(async move {
+            while backspaces(&watched) < after {
+                sleep(Duration::from_millis(1)).await;
+            }
+            at(&watched).page = Some(Page {
+                name: Some("Other".into()),
+                ..Page::holding("다른 칸의 글")
+            });
+        });
+        let report = control
+            .type_text(vouched("가 abcd", Layout::Korean, seen))
+            .await;
+        assert_eq!(written(&phone), "다른 칸의 글", "{after}");
+        assert_eq!(backspaces(&phone), after);
+        assert_eq!(report.outcome, Outcome::Unknown);
+        assert_eq!(report.reason, Some(Reason::FieldChanged));
+        assert!(report.text_deleted);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_hint_in_an_empty_field_is_not_taken_for_text() {
+    let search = |text: &str| Page {
+        name: Some("Search".into()),
+        ..Page::holding(text)
+    };
+    for (page, text, reason) in [
+        // The first key replaces the hint.
+        (
+            Page {
+                selected: "Search".into(),
+                ..search("")
+            },
+            "가 a",
+            None,
+        ),
+        // Whether this is the hint or the text, nobody can tell.
+        (
+            Page {
+                selected: "Search".into(),
+                ..search("")
+            },
+            "Search",
+            Some(Reason::NotConfirmed),
+        ),
+        (search(""), "Search", None),
+    ] {
+        let (_phone, control, seen) = on_a_page(page, Layout::English).await;
+        let report = control
+            .type_text(vouched(text, Layout::English, seen))
+            .await;
+        assert_eq!((report.outcome, report.reason), (Outcome::Sent, reason));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_field_that_shows_only_dots_gets_no_key_whatever_its_name() {
+    let page = Page {
+        name: Some("••••".into()),
+        ..Page::holding("••••")
+    };
+    let (phone, control, seen) = on_a_page(page, Layout::English).await;
+    let report = control.type_text(vouched("a", Layout::English, seen)).await;
+    assert_not_sent(&report, &phone);
+    assert_eq!(report.reason, Some(Reason::SecureField));
+}
+
+#[tokio::test(start_paused = true)]
 async fn deleting_stops_when_a_syllable_comes_apart_in_another_way() {
     let (phone, control, seen) = on_a_page(Page::holding("앞"), Layout::Korean).await;
     at(&phone).page.as_mut().unwrap().behind = " 뒤".into();

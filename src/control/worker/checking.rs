@@ -68,7 +68,7 @@ impl<C: Connect> Worker<C> {
         let reading = self.start_reading()?;
         let known = self.arm_keys(expect).await?;
         match self.wait_for_tree(reading).await?.map(RawTree::focus) {
-            Some(Focus::Field(field)) => Ok((known, Some(field))),
+            Some(Focus::Field(field)) => Ok((known, Some(field.before_typing()))),
             Some(Focus::Password) => {
                 self.release().await;
                 Err(Reason::SecureField)
@@ -128,10 +128,12 @@ impl<C: Connect> Worker<C> {
         if !rest.is_empty() {
             self.press_text(expect, &rest, known.take()).await?;
         }
-        let Some(value) = self.wait_for_text(field, &text).await? else {
+        let seen = self.wait_for_text(field, &text).await?;
+        let seen = seen.as_deref();
+        let Some(value) = seen.and_then(|value| field.compared(value, &text)) else {
             return Ok((Verdict::NotCompared, end));
         };
-        let verdict = keys::judge(Some(&field.value), Some(&value), &text);
+        let verdict = keys::judge(Some(&field.value), Some(value), &text);
         let end = end.filter(|_| !verdict.is_other());
         Ok((verdict, end))
     }
@@ -182,37 +184,29 @@ impl<C: Connect> Worker<C> {
         let [wrong, .., right] = steps else {
             return Ok(true);
         };
-        let holds = |value: &str, text: &str| keys::holds(&field.value, value, text);
+        let find = |value: &str| {
+            let holds = |step: &&String| keys::holds(&field.value, value, step);
+            steps.iter().rfind(holds)
+        };
         let mut now = wrong;
-        let mut left = sent;
-        // The first one shows whether the cursor is behind our letters.
-        let mut count = 1;
-        while now != right {
-            if left == 0 {
-                return Ok(false);
+        for _ in 0..sent {
+            if now == right {
+                break;
             }
-            count = count.min(left);
-            left -= count;
             self.text_deleted = true;
-            let presses = vec![Stroke::BACKSPACE; count];
-            self.press_all(expect, &presses, None).await?;
-            let is_done = |value: &str| match now == wrong {
-                true => steps.iter().any(|step| step != wrong && holds(value, step)),
-                false => holds(value, right),
-            };
+            self.press_all(expect, &[Stroke::BACKSPACE], None).await?;
+            // Every time, because somebody may write or go to another field meanwhile.
+            let is_done = |value: &str| find(value).is_some_and(|step| step != now);
             let Some(value) = self.wait_until(field, is_done).await? else {
                 return Err(Reason::NotConfirmed);
             };
-            let Some(step) = steps.iter().rfind(|step| holds(&value, step)) else {
-                return Ok(false);
-            };
-            if step == now {
-                return Ok(false);
+            match find(&value) {
+                Some(step) if step != now => now = step,
+                _ => return Ok(false),
             }
-            now = step;
-            // One Backspace takes away a letter of a syllable or all of it.
-            let over = now.chars().count().saturating_sub(right.chars().count());
-            count = over.max(1);
+        }
+        if now != right {
+            return Ok(false);
         }
         self.text_deleted = false;
         Ok(true)

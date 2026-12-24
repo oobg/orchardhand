@@ -13,7 +13,7 @@ use orchardhand::{
     cli::{
         self, help, keeper,
         saved::{self, Address, write_new},
-        setup,
+        setup::{self, World, words::Line},
         status::{self, Status},
         way::{self, Kind, Way},
     },
@@ -651,11 +651,11 @@ async fn set_up(target: &Target, pair_again: bool) -> Result<ExitCode> {
         ));
     }
     let dir = saved::folder()?;
-    let world = setup::Real(&dir);
+    let world = setup::Real::new(&dir);
     let done = tokio::select! {
         biased;
         _ = tokio::signal::ctrl_c() => {
-            println!("Stopped. Run `ohand setup` again to go on.");
+            world.say(&Line::Stopped.into());
             None
         }
         done = Box::pin(setup::run(&dir, pair_again, &world)) => done?,
@@ -663,15 +663,15 @@ async fn set_up(target: &Target, pair_again: bool) -> Result<ExitCode> {
     let Some(iphone) = done else {
         return Ok(ExitCode::FAILURE);
     };
-    let_agents_in(&iphone);
+    let_agents_in(&iphone, &world);
     Ok(ExitCode::SUCCESS)
 }
 
 /// The place for the last step of #111: start the server for this iPhone and make
 /// one message for the agent. Until then it only says where to read on.
-fn let_agents_in(_iphone: &Address) {
-    println!("To try it, run `ohand open com.apple.calculator`.");
-    println!("To let an agent on another computer use it, read `ohand help serve`.");
+fn let_agents_in(_iphone: &Address, world: &impl World) {
+    world.say(&Line::TryIt.into());
+    world.say(&Line::LetAgentsIn.into());
 }
 
 async fn show_developer_mode() -> Result<()> {

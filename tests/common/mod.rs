@@ -17,6 +17,7 @@ use orchardhand::{
     control::{
         App, Asking, Button, Changes, Connect, Device, Fault, Front, Fronts, Input, Launch, Power,
         Powering, Reading, Say, Scene, Touch, TreeReading,
+        keys::{Layout, Stroke, play},
         tree::{RawElement, RawTree, Unread},
     },
 };
@@ -422,7 +423,17 @@ impl Device for Fake {
 
     async fn keys(&mut self, down: &[u8]) -> Result<(), Fault> {
         // Shift and the like write nothing on their own.
-        self.at().keys += down.iter().filter(|key| **key < 0xE0).count();
+        let (shifts, pressed): (Vec<u8>, Vec<u8>) = down.iter().partition(|key| **key >= 0xE0);
+        let mut phone = self.at();
+        phone.keys += pressed.len();
+        let has_keyboard = |e: &&mut RawElement| e.traits.unwrap_or_default() & 1 << 21 != 0;
+        let mut elements = phone.tree.iter_mut().flat_map(|tree| &mut tree.elements);
+        if let Some(field) = elements.find(has_keyboard) {
+            let modifier = shifts.first().copied();
+            let strokes = pressed.iter().map(|&key| Stroke { modifier, key });
+            let strokes: Vec<_> = strokes.collect();
+            *field.value.get_or_insert_default() += &play(&strokes, Layout::English);
+        }
         Ok(())
     }
 

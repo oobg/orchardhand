@@ -30,7 +30,7 @@ ohand hook remove 1
 
 | Outcome | Meaning | Exit code |
 | --- | --- | --- |
-| `came` | It happened while you waited | 0 |
+| `came` | It happened while you waited. The `event` is missing when nobody saw when | 0 |
 | `already` | It was so before you asked. Only for the first two events | 0 |
 | `timed_out` | Nothing was noticed in this time | 6 |
 | `unknown` | Nobody can tell. It comes at once when `ohand` does not notice this event yet, and at the end when the owner took control again in between, maybe after returning it for a moment | 4 |
