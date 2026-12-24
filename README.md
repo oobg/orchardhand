@@ -11,7 +11,9 @@
 > to allow each paste on the phone, and every command makes a new connection, which iOS **refuses on cellular**.
 > After the iPhone restarts, `ohand` restores the developer image, which has worked once. The runner has not been tried
 > on a real iPhone.
-> `ohand serve`, the MCP server, has only been tried with a pretend iPhone and has no login. See [what is and is not verified](docs/feasibility.md) (Korean).
+> `ohand serve`, the MCP server, has only been tried with a pretend iPhone. On a real one it blocks everything but
+> the status, because it cannot tell yet whether a [protected app](docs/access.md#protected-apps) is in front.
+> See [what is and is not verified](docs/feasibility.md) (Korean).
 
 ## Goals
 
@@ -46,11 +48,15 @@ ohand --runner http://<iphone>:8100 screen   # visible text, through a runner
 
 ```sh
 ohand serve --fake               # try it with a pretend iPhone
-ohand serve --insecure-http      # MCP (Streamable HTTP) on this computer's Tailscale address
+ohand approve <number>           # in another terminal: let in the agent whose page shows this number
 ```
 
-It listens on Tailscale only and does not start without it. **There is no login yet**: anything your tailnet lets
-reach the port can control the iPhone. Read [the server guide](docs/serve.md) (Korean) first.
+Add the printed address to your agent as a Streamable HTTP MCP server. It opens a page with a number.
+You approve that number in the terminal, after checking the app and what it may do. Agents cannot see or use protected
+apps, and `ohand pause` stops all of them. See [login and access control](docs/access.md).
+
+A real iPhone needs [HTTPS](docs/access.md#https). The server listens on Tailscale only and does not start without it.
+See [the server guide](docs/serve.md) (Korean).
 
 The runner has no authentication. Read [access and authentication](docs/security.md) (Korean) before you expose it to a network.
 
@@ -70,6 +76,8 @@ scripts\install.ps1              # Windows; -Autostart, -Uninstall
 Windows also needs Apple's Apple Devices app, and Linux needs `usbmuxd`.
 
 ## Documentation
+
+- [Login and access control](docs/access.md)
 
 These documents are in Korean.
 

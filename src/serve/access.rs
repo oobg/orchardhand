@@ -1,11 +1,16 @@
-//! Who may do what. Today everyone who can connect may do everything; login,
-//! pairing codes, permissions and pausing replace [`EveryoneOnTheTailnet`].
+//! Who may do what, checked for every request and again while it runs.
 
-use axum::http::{HeaderMap, StatusCode};
+use super::{
+    journal::{self, Kind},
+    state::Store,
+};
 
-/// Whoever sent a request, as established by [`Access::identify`].
+/// The connection a request belongs to.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Caller(pub String);
+pub struct Caller {
+    pub connection: String,
+    pub app: String,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Need {
@@ -15,24 +20,60 @@ pub enum Need {
     Act,
 }
 
+/// Errors are shown to the agent.
 pub trait Access: Send + Sync + 'static {
-    /// Runs before any MCP message is read. This is where a token is checked.
-    fn identify(&self, headers: &HeaderMap) -> Result<Caller, StatusCode>;
-
-    /// Runs when a request reaches the front of the queue and again right before
-    /// the iPhone is used, so pausing or revoking also stops waiting requests.
-    /// The error is shown to the agent.
+    /// Asked before a request starts and all the time while it runs, so that
+    /// pausing and disconnecting stop it.
     fn permit(&self, caller: &Caller, need: Need) -> Result<(), String>;
+
+    fn is_protected(&self, bundle_id: &str) -> Result<bool, String>;
+
+    fn record(&self, caller: &Caller, action: &str, result: &str);
 }
 
-pub struct EveryoneOnTheTailnet;
-
-impl Access for EveryoneOnTheTailnet {
-    fn identify(&self, _: &HeaderMap) -> Result<Caller, StatusCode> {
-        Ok(Caller("tailnet".into()))
+impl Access for Store {
+    fn permit(&self, caller: &Caller, need: Need) -> Result<(), String> {
+        let state = self.read().map_err(|_| REFUSED)?;
+        let now = self.now();
+        let connection = state
+            .connections
+            .get(&caller.connection)
+            .filter(|c| c.is_live(now))
+            .ok_or("the user disconnected this agent")?;
+        if state.paused {
+            return Err(
+                "the user paused all agents. Only the user can resume, on the \
+                        computer that runs ohand"
+                    .into(),
+            );
+        }
+        let allowed = match need {
+            Need::Look => connection.rights.read,
+            Need::Act => connection.rights.control,
+        };
+        if allowed {
+            Ok(())
+        } else {
+            Err("the user did not give this agent that permission".into())
+        }
     }
 
-    fn permit(&self, _: &Caller, _: Need) -> Result<(), String> {
-        Ok(())
+    fn is_protected(&self, bundle_id: &str) -> Result<bool, String> {
+        let state = self.read().map_err(|_| REFUSED)?;
+        Ok(state
+            .protected
+            .iter()
+            .any(|id| id.eq_ignore_ascii_case(bundle_id)))
+    }
+
+    fn record(&self, caller: &Caller, action: &str, result: &str) {
+        let kind = match result {
+            "sent" | "unknown" => Kind::Action,
+            _ => Kind::Other,
+        };
+        journal::write(self, kind, &caller.connection, &caller.app, action, result);
     }
 }
+
+/// The reason is for the owner's terminal, not for an agent.
+const REFUSED: &str = "ohand cannot read its settings, so it refuses everything";

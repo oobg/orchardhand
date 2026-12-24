@@ -84,7 +84,7 @@ jobs:
           Add-LocalGroupMember -SID S-1-5-32-545 -Member visitor
           icacls $shared /grant 'visitor:(OI)(CI)M' /T | Out-Null
           $me = New-Object Management.Automation.PSCredential "$env:COMPUTERNAME\visitor", $password
-          $command = "whoami /groups | findstr S-1-5-32-544; if (`$LASTEXITCODE -eq 0) { exit 9 }; & $shared\tests\install.ps1 $shared\ohand.exe; exit 0"
+          $command = "whoami /groups | findstr S-1-5-32-544; if (`$LASTEXITCODE -eq 0) { exit 9 }; & $shared\tests\install.ps1 $shared\ohand.exe; & $shared\ohand.exe connections; if (`$LASTEXITCODE -ne 0) { exit 8 }; exit 0"
           $run = Start-Process powershell -Credential $me -LoadUserProfile -WorkingDirectory $shared -PassThru -Wait `
             -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', "`"$command`"" `
             -RedirectStandardOutput out.txt -RedirectStandardError err.txt
