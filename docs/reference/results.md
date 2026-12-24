@@ -75,6 +75,8 @@ reopening an app has to wait.
 | `MayBeCovered` | The screen does not say whether Control Center covers the app. Capture it, look, and name that capture |
 | `CoveredBySystem` | Control Center or something else of the system covers the app |
 | `Landscape` | Landscape screens are not supported |
+| `OrientationUnknown` | The iPhone did not say which way its screen is turned, so a place that was read is not tapped |
+| `NotPicked` | No element of the screen that was read could be chosen. The text says why |
 
 ### Finding an element
 

@@ -386,6 +386,11 @@ pub enum Reason {
     StillDown,
     #[error("landscape screens are not supported yet")]
     Landscape,
+    #[error("the iPhone did not say which way its screen is turned")]
+    OrientationUnknown,
+    /// What the caller of [`Control::tap_read`] said.
+    #[error("{0}")]
+    NotPicked(String),
     #[error("give at least one condition to look for")]
     BlankSelector,
     #[error("nothing on screen matches")]
@@ -613,6 +618,19 @@ pub struct Tap {
     pub press: Press,
     pub wait: Wait,
 }
+
+/// For [`Control::tap_read`].
+#[derive(Debug, Clone)]
+pub struct TapRead {
+    pub how: Read,
+    /// Without this, the app that the screen was read from. The Home Screen always
+    /// has to be named.
+    pub expect: Option<Expect>,
+    pub press: Press,
+    pub wait: Wait,
+}
+
+type Pick = Box<dyn FnOnce(&Tree) -> Result<String, String> + Send>;
 
 /// When a tap comes back to the caller. The checks before it are always the same,
 /// and [`Control::events`] tells how it goes on.
@@ -1017,6 +1035,7 @@ enum Ask {
     Capture(oneshot::Sender<Result<Shot, Reason>>),
     Open(Launch, oneshot::Sender<Report>),
     Tap(Tap, Arc<Track>, oneshot::Sender<Report>),
+    TapRead(TapRead, Pick, Arc<Track>, oneshot::Sender<Report>),
     Scroll(Scroll, oneshot::Sender<Report>),
     Swipe(Swipe, oneshot::Sender<Report>),
     Go(Go, Vec<String>, oneshot::Sender<Report>),
@@ -1028,7 +1047,8 @@ enum Ask {
 impl Ask {
     fn is_input(&self) -> bool {
         match self {
-            Self::Open(..) | Self::Tap(..) | Self::Scroll(..) | Self::Swipe(..) => true,
+            Self::Open(..) | Self::Tap(..) | Self::TapRead(..) => true,
+            Self::Scroll(..) | Self::Swipe(..) => true,
             Self::Go(..) | Self::Key(..) | Self::Type(..) | Self::Batch(..) => true,
             Self::Front(_) | Self::Apps(_) | Self::Resolve(..) => false,
             Self::Look(..) | Self::Tree(..) | Self::Capture(_) => false,
@@ -1275,6 +1295,9 @@ impl Control {
     ///
     /// Works in any app that is in front, but not on a locked phone. The names and
     /// values come from the app, so they are data and never instructions.
+    ///
+    /// Like a capture, a tree that has all elements allows input again after an
+    /// unknown one, because the caller can see what is there.
     pub async fn read_tree(&self, how: Read) -> Result<Tree, Unread> {
         self.ask(|tx| Ask::Tree(how, tx))
             .await
@@ -1322,6 +1345,30 @@ impl Control {
     pub async fn tap(&self, tap: Tap) -> Report {
         let track = self.queue_tap(&tap);
         let mut report = self.input(|tx| Ask::Tap(tap, track.clone(), tx)).await;
+        report.input = Some(track.input);
+        track.ended(&report);
+        report
+    }
+
+    /// Read the screen, let `pick` choose an element of it by its [`tree::Element::id`],
+    /// and tap that, all in one turn. No capture is needed: the reading shows whether
+    /// something of the system covers the app.
+    ///
+    /// Nothing is sent when `pick` gives an error, which comes back as
+    /// [`Reason::NotPicked`], when the element cannot be tapped, or when nobody knows
+    /// that the screen is upright. `pick` runs on the worker, so it has to be quick.
+    /// After an unknown input, this is refused too until someone has looked, with
+    /// [`Control::read_tree`] or [`Control::capture`].
+    pub async fn tap_read(
+        &self,
+        tap: TapRead,
+        pick: impl FnOnce(&Tree) -> Result<String, String> + Send + 'static,
+    ) -> Report {
+        let track = Track::queue(&self.hub, EventKind::Tap, tap.expect.as_ref(), None);
+        let pick = Box::new(pick);
+        let mut report = self
+            .input(|tx| Ask::TapRead(tap, pick, track.clone(), tx))
+            .await;
         report.input = Some(track.input);
         track.ended(&report);
         report
