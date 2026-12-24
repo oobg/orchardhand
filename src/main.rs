@@ -166,33 +166,21 @@ enum Command {
         /// Use a pretend iPhone, to try the server without touching a real one
         #[arg(long, conflicts_with_all = ["runner", "host"])]
         fake: bool,
-        /// Serve HTTPS with this certificate (PEM), e.g. from `tailscale cert`.
-        /// Needs --allow-host with the certificate's name. A real iPhone needs
-        /// this or --insecure-http
+        /// Use this certificate (PEM), e.g. from `tailscale cert`, and not the one
+        /// that ohand makes. For agents that cannot be given a certificate. Needs
+        /// --allow-host with the certificate's name
         #[arg(long, value_name = "FILE", requires_all = ["tls_key", "allow_host"])]
         tls_cert: Option<PathBuf>,
         /// The certificate's key. Only your user may be able to read it
         #[arg(long, value_name = "FILE", requires = "tls_cert")]
         tls_key: Option<PathBuf>,
-        /// Serve a real iPhone over plain HTTP. Agents cannot tell then whether
-        /// they talk to this server or to another program on its address
+        /// Serve plain HTTP. Agents cannot tell then whether they talk to this
+        /// server or to another program on its address
         #[arg(long, conflicts_with = "tls_cert")]
         insecure_http: bool,
     },
 }
 
-const NEEDS_HTTPS: &str = "not started: a real iPhone needs HTTPS. Over plain HTTP, agents cannot \
-tell whether they talk to this server or to another program on its address.
-
-`tailscale cert` makes the certificate. It puts the name of this computer and of your tailnet in \
-public logs, and they stay there. If the name should not be public, rename the computer in \
-Tailscale first. Then run:
-
-  tailscale cert <computer>.<tailnet>.ts.net
-  ohand serve --allow-host <computer>.<tailnet>.ts.net \\
-    --tls-cert <computer>.<tailnet>.ts.net.crt --tls-key <computer>.<tailnet>.ts.net.key
-
-To accept the risk of plain HTTP instead, add --insecure-http";
 const INSECURE: &str = "warning: this is plain HTTP. Another program that takes this address could \
 get the agents' access to your iPhone.";
 
@@ -434,13 +422,21 @@ async fn run(target: Target, command: Command) -> Result<()> {
             tls_key,
             insecure_http,
         } => {
+            let security = match tls_cert.zip(tls_key) {
+                Some((cert, key)) => serve::Security::Files(cert, key),
+                None if insecure_http => {
+                    eprintln!("{INSECURE}");
+                    serve::Security::PlainHttp
+                }
+                None => serve::Security::Own,
+            };
             let options = |screen, commands| {
                 let store = Store::open_default()?;
                 Ok(serve::Options {
                     port,
                     address,
                     names: allow_host,
-                    tls: tls_cert.clone().zip(tls_key),
+                    security,
                     commands,
                     store,
                     screen,
@@ -460,12 +456,6 @@ async fn run(target: Target, command: Command) -> Result<()> {
                         .into(),
                 ));
             };
-            if tls_cert.is_none() {
-                if !insecure_http {
-                    return Err(Error::Invalid(NEEDS_HTTPS.into()));
-                }
-                eprintln!("{INSECURE}");
-            }
             let (port, proxy) = (target.host_port, proxy.flatten());
             let address = Address {
                 host,
