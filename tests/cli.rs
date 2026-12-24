@@ -205,7 +205,7 @@ async fn pausing_refuses_new_requests_and_stops_a_running_one() {
         while phone.taps() == 0 {
             sleep(Duration::from_millis(10)).await;
         }
-        folder.rules(true, false);
+        folder.rules(true);
     };
     let (answer, ()) = tokio::join!(ask(&mut session, pressing(Press::Seconds(5.0))), pause);
     assert_eq!(answer.outcome, Ending::Unknown);
@@ -237,20 +237,16 @@ async fn an_unknown_result_needs_a_new_picture_and_is_never_repeated() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_hidden_app_is_only_used_when_the_owner_allows_it() {
+async fn a_hidden_app_is_never_shown_or_used() {
     let (phone, folder) = (Fake::new(), Folder::new());
-    phone.at().front = Front::Hidden;
     let mut session = start(&phone, &folder);
-    let refused = ask(&mut session, Request::Screen).await;
-    assert_eq!(refused.reason.unwrap().code, "app_hidden");
-    folder.rules(false, true);
-    assert_eq!(ask(&mut session, Request::Screen).await.outcome, Ending::Ok);
-    assert_eq!(ask(&mut session, tap()).await.outcome, Ending::Sent);
-    // One picture, one input.
-    assert_refused(&ask(&mut session, tap()).await, "no_capture");
     ask(&mut session, Request::Screen).await;
-    folder.rules(false, false);
+    phone.at().front = Front::Hidden;
     assert_refused(&ask(&mut session, tap()).await, "app_hidden");
+    let screen = ask(&mut session, Request::Screen).await;
+    assert_eq!((screen.outcome, screen.png), (Ending::Failed, None));
+    assert_eq!(screen.reason.unwrap().code, "app_hidden");
+    assert_eq!(phone.taps(), 0);
 }
 
 #[tokio::test(start_paused = true)]
@@ -360,7 +356,7 @@ async fn home_works_from_a_protected_app_and_without_a_picture() {
     );
     phone.at().front = Front::Locked;
     assert_refused(&ask(&mut session, key(Key::Home)).await, "locked");
-    folder.rules(true, false);
+    folder.rules(true);
     assert_refused(&ask(&mut session, key(Key::Home)).await, "paused");
     assert_eq!(phone.at().buttons.len(), 2);
 }
@@ -524,7 +520,7 @@ async fn pausing_stops_the_remaining_steps() {
             sleep(Duration::from_millis(10)).await;
         }
         sleep(Duration::from_secs(5)).await;
-        folder.rules(true, false);
+        folder.rules(true);
     };
     let (answer, ()) = tokio::join!(ask(&mut session, batch(steps)), pause);
     assert_eq!((answer.outcome, answer.done), (Ending::Partial, Some(1)));
@@ -577,7 +573,7 @@ fn an_address_from_the_environment_works_with_a_pairing_file_after_the_command()
 #[test]
 fn a_paused_runner_gets_nothing() {
     let folder = Folder::new();
-    folder.rules(true, false);
+    folder.rules(true);
     // Nothing listens on that port either, so another error would show up.
     let url = "http://127.0.0.1:1";
     let out = run(&folder, &["--runner", url, "tap", "0.5", "0.5"]);
