@@ -840,6 +840,44 @@ async fn a_picture_ends_when_the_owner_takes_control() {
     assert!(!picture.exists());
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn long_names_do_not_keep_the_iphone_from_being_locked_or_the_process_from_ending() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let _keeping = keep(&folder, &phone, LONG).await;
+    // Every letter, and as many ways to read them as possible.
+    let latin: Vec<String> = ('a'..='z').map(|c| format!("{c}r").repeat(30)).collect();
+    phone.at().others = latin.clone();
+    let korean = "가나다라마바사아자차카타파하".chars();
+    let mut wanted: Vec<String> = korean.map(|c| String::from(c).repeat(60)).collect();
+    wanted.push("가".repeat(5_000));
+    wanted.push("a".repeat(5_000));
+    for name in &wanted {
+        let opening = ohand(&folder)
+            .args(["open", name, "--json"])
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let began = std::time::Instant::now();
+        let lock = run(&folder, &["key", "lock"]).await;
+        assert!(lock.status.success(), "{}", text(&lock.stdout));
+        assert!(began.elapsed() < Duration::from_secs(5), "{name}");
+        let opened = spawn_blocking(|| opening.wait_with_output().unwrap()).await;
+        // The other command can come first.
+        let said = text(&opened.unwrap().stdout);
+        assert!(
+            said.contains("app_not_found") || said.contains("locked"),
+            "{said}"
+        );
+        phone.at().front = Front::App(common::APP.into());
+    }
+    assert!(phone.at().launched.is_empty());
+    let opening = ohand(&folder).args(["open", &wanted[0]]).spawn();
+    let began = std::time::Instant::now();
+    assert!(run(&folder, &["stop"]).await.status.success());
+    assert!(began.elapsed() < Duration::from_secs(5));
+    opening.unwrap().wait().unwrap();
+}
+
 /// This test program as a hook: it writes the event to the file and then takes its
 /// time.
 #[test]

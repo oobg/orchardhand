@@ -95,6 +95,7 @@ async fn work(desk: Desk, caller: Caller) {
         };
         let open = Order::Open {
             app: "com.example.orchard".into(),
+            show: true,
         };
         let orders = [input, open.clone(), open];
         let mut all = Vec::new();

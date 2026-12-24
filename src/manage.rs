@@ -14,7 +14,7 @@ use orchardhand::{
     serve::{
         approval_warnings,
         handover::{self, LetGo},
-        journal,
+        journal, shortcut,
         state::{Rights, Store, is_bundle_id},
         view,
     },
@@ -56,6 +56,12 @@ pub enum Manage {
     /// Return control to the agents. Nothing that was dropped is sent
     #[command(alias = "resume")]
     Give,
+    /// Let a shortcut on the iPhone take control. `on` prints a new key for it,
+    /// and `off` removes the key
+    Shortcut {
+        /// Whether it may
+        setting: Setting,
+    },
     /// Show the iPhone in a browser on this computer, with a button to take
     /// control. Prints an address that works once
     View {
@@ -81,6 +87,12 @@ pub enum Manage {
 pub enum Only {
     See,
     Control,
+}
+
+#[derive(Clone, Copy, PartialEq, ValueEnum)]
+pub enum Setting {
+    On,
+    Off,
 }
 
 #[derive(Subcommand)]
@@ -165,6 +177,25 @@ pub fn run(command: Manage) -> Result<()> {
                 println!("An agent that may not see the screen can open apps right away.");
             } else {
                 println!("Agents already have control.");
+            }
+        }
+        Manage::Shortcut { setting } => {
+            if setting == Setting::On {
+                let key = shortcut::turn_on(&store)?;
+                handover::owner_did(&store, "shortcut", "on");
+                println!("{key}");
+                eprintln!(
+                    "\nThis key can only take control. It is shown once, and any key from before \
+                     no longer works.\nThe shortcut sends a POST to the address of `ohand serve`, \
+                     with {} in place of /mcp, and the header\n  Authorization: Bearer <key>\n\
+                     Do not share the shortcut, because the key is in it.",
+                    shortcut::PATH
+                );
+            } else if shortcut::turn_off(&store)? {
+                handover::owner_did(&store, "shortcut", "off");
+                println!("The shortcut no longer works.");
+            } else {
+                println!("There was no key.");
             }
         }
         Manage::View { close: true } => {
@@ -316,11 +347,18 @@ fn protected(store: &Store, command: Protected) -> Result<()> {
         }
         Protected::Remove { bundle_id } => {
             let removed = store.update(|s| {
+                if bundle_id.eq_ignore_ascii_case(shortcut::APP) && shortcut::is_on(store) {
+                    return Err(Error::Invalid(
+                        "agents could change the shortcut that takes control. Turn it off first: \
+                         ohand shortcut off"
+                            .into(),
+                    ));
+                }
                 let before = s.protected.len();
                 s.protected
                     .retain(|id| !id.eq_ignore_ascii_case(&bundle_id));
-                before != s.protected.len()
-            })?;
+                Ok(before != s.protected.len())
+            })??;
             if !removed {
                 return Err(Error::Invalid("this app is not protected".into()));
             }

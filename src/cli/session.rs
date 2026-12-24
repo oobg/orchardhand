@@ -15,7 +15,7 @@ use super::{
     },
     calls::{Calls, Measured},
     devices::Found,
-    picture,
+    names, picture,
     reason::Code,
     rules::{Policy, Rules},
     saved,
@@ -28,6 +28,7 @@ use crate::{
         Swipe, Tap, Target, keys::Layout,
     },
     phone::Point,
+    serve::state::is_bundle_id,
 };
 
 /// How often a running input looks whether the owner took control.
@@ -74,6 +75,22 @@ pub struct Session {
     pauses: Option<u64>,
     /// The rules when the current request began.
     policy: Option<Policy>,
+}
+
+/// An app that was looked up by name.
+struct Located {
+    bundle_id: String,
+    /// Its name, when only the sound fits.
+    by_sound: Option<String>,
+}
+
+impl Located {
+    fn sure(bundle_id: &str) -> Self {
+        Self {
+            bundle_id: bundle_id.into(),
+            by_sound: None,
+        }
+    }
 }
 
 /// Whether an input ended because of [`Control::stop`].
@@ -313,26 +330,48 @@ impl Session {
         Ok(front)
     }
 
-    /// For a name that fits no app or several. Opening the nearest one could be
-    /// the wrong one, so this only names them.
-    async fn suggest(&self, wanted: &str) -> Why {
+    /// The bundle ID for each name. When it is not clear which app is meant, this
+    /// only names those that are near, because the nearest could be the wrong one.
+    /// `by_sound` also takes an app that only sounds like the name.
+    async fn locate(&self, wanted: &[&str], by_sound: bool) -> Result<Vec<Located>, Why> {
         const MOST: usize = 5;
-        let plain = |name: &str| -> String {
-            let letters = name.chars().filter(|c| !c.is_whitespace());
-            letters.flat_map(char::to_lowercase).collect()
-        };
-        let wanted = plain(wanted);
-        let apps = self.control.apps().await.unwrap_or_default();
-        let near = apps.iter().filter(|app| plain(&app.name).contains(&wanted));
-        let near: Vec<_> = near
-            .take(MOST)
-            .map(|app| format!("{} ({})", shown(&app.name), app.bundle_id))
-            .collect();
-        let mut why = Why::from(&Reason::AppChoice(Vec::new()));
-        if !near.is_empty() {
-            why.message += &format!(". Similar names: {}", near.join(", "));
+        if wanted.iter().all(|name| is_bundle_id(name)) {
+            return Ok(wanted.iter().map(|id| Located::sure(id)).collect());
         }
-        why
+        if wanted
+            .iter()
+            .any(|name| !is_bundle_id(name) && names::is_too_long(name))
+        {
+            return Err(Why::from(&Reason::AppChoice(Vec::new())));
+        }
+        let apps = self.control.apps().await.map_err(|r| Why::from(&r))?;
+        let find = |name: &&str| {
+            if is_bundle_id(name) {
+                return Ok(Located::sure(name));
+            }
+            let near = match names::find(&apps, name) {
+                names::Found::One(app) => return Ok(Located::sure(&app.bundle_id)),
+                names::Found::Heard(app) if by_sound => {
+                    return Ok(Located {
+                        bundle_id: app.bundle_id.clone(),
+                        by_sound: Some(shown(&app.name)),
+                    });
+                }
+                names::Found::Heard(app) => vec![app],
+                names::Found::Several(near) => near,
+            };
+            let near: Vec<_> = near
+                .iter()
+                .take(MOST)
+                .map(|app| format!("{} ({})", shown(&app.name), app.bundle_id))
+                .collect();
+            let mut why = Why::from(&Reason::AppChoice(Vec::new()));
+            if !near.is_empty() {
+                why.message += &format!(". Similar names: {}", near.join(", "));
+            }
+            Err(why)
+        };
+        wanted.iter().map(find).collect()
     }
 
     /// Right before steps that can open the app switcher.
@@ -775,6 +814,27 @@ impl Session {
         show: bool,
         timer: &mut Timer,
     ) -> Result<Answer, Why> {
+        // Before the first step goes out.
+        let named = moves.iter().filter_map(|step| match step {
+            Move::Open { app } => Some(app.as_str()),
+            _ => None,
+        });
+        let named: Vec<_> = named.collect();
+        let mut found = match named[..] {
+            [] => Vec::new(),
+            // The next step would already press something in the wrong app.
+            _ => timer.time("find app", self.locate(&named, false)).await?,
+        }
+        .into_iter();
+        let moves: Vec<Move> = moves
+            .iter()
+            .map(|step| match step {
+                Move::Open { .. } => Move::Open {
+                    app: found.next().map(|app| app.bundle_id).unwrap_or_default(),
+                },
+                step => step.clone(),
+            })
+            .collect();
         let steps = moves.iter().map(step_of).collect::<Result<Vec<_>, _>>()?;
         let recents = |step: &Move| matches!(step, Move::Go { to: Go::Recents });
         let touches = |step: &Move| {
@@ -820,14 +880,14 @@ impl Session {
             steps,
             ..Batch::default()
         };
-        self.will_go(moves)?;
+        self.will_go(&moves)?;
         let before = self.under_switcher().await;
         let control = self.control.clone();
         self.seen = None;
         let (mut report, stopped) = timer
             .time("input", self.watched(control.batch(batch)))
             .await;
-        if report.stopped.is_none() && self.has_left(moves, &report.done, before) {
+        if report.stopped.is_none() && self.has_left(&moves, &report.done, before) {
             // Without a picture of its own, a batch does not say what is in front.
             let named = report.done.iter().rev().find_map(|r| r.front.clone());
             report.front = report.front.or(named);
@@ -872,12 +932,11 @@ impl Session {
     }
 
     async fn open(&mut self, app: &str, show: bool, timer: &mut Timer) -> Result<Answer, Why> {
-        let resolved = timer.time("find app", self.control.resolve(app)).await;
-        let bundle_id = match resolved {
-            Ok(id) => id,
-            Err(Reason::AppChoice(_)) => return Err(self.suggest(app).await),
-            Err(reason) => return Err(Why::from(&reason)),
-        };
+        let mut found = timer.time("find app", self.locate(&[app], true)).await?;
+        let Located {
+            bundle_id,
+            by_sound,
+        } = found.remove(0);
         if self.rules.permit()?.protects(&bundle_id) {
             return Err(Why::new(Code::Protected, "the owner protects this app"));
         }
@@ -922,6 +981,7 @@ impl Session {
                 ),
             ));
         }
+        answer.found_by_sound = by_sound;
         Ok(answer)
     }
 
