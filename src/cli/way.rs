@@ -1,7 +1,12 @@
 //! How this computer reaches the iPhone, as Tailscale on this computer tells it.
 //! That is only a look at this computer, and nothing is sent to the iPhone.
 
-use std::{net::IpAddr, path::Path, process::Stdio, time::Duration};
+use std::{
+    net::IpAddr,
+    path::{Path, PathBuf},
+    process::Stdio,
+    time::Duration,
+};
 
 use serde::{Deserialize, Serialize};
 use tokio::{process::Command, time::timeout};
@@ -77,15 +82,17 @@ pub async fn find(host: IpAddr) -> Way {
     timeout(LIMIT, asked).await.unwrap_or_default()
 }
 
-fn programs() -> Vec<std::path::PathBuf> {
-    let mut all = vec!["tailscale".into()];
-    #[cfg(target_os = "macos")]
-    all.push("/Applications/Tailscale.app/Contents/MacOS/Tailscale".into());
-    #[cfg(windows)]
-    if let Some(folder) = std::env::var_os("ProgramFiles") {
-        all.push(Path::new(&folder).join("Tailscale").join("tailscale.exe"));
-    }
-    all
+/// The command, and where the app of macOS or Windows keeps it.
+fn programs() -> impl Iterator<Item = PathBuf> {
+    let app = if cfg!(target_os = "macos") {
+        Some("/Applications/Tailscale.app/Contents/MacOS/Tailscale".into())
+    } else if cfg!(windows) {
+        std::env::var_os("ProgramFiles")
+            .map(|folder| Path::new(&folder).join("Tailscale").join("tailscale.exe"))
+    } else {
+        None
+    };
+    std::iter::once("tailscale".into()).chain(app)
 }
 
 async fn ask(program: &Path) -> Option<Vec<u8>> {

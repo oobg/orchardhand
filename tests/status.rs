@@ -6,31 +6,30 @@ mod common;
 use std::time::{Duration, Instant};
 
 use common::{Fake, Folder, keep, ohand, text};
-use orchardhand::{
-    cli::cause::{Cause, LastFailure},
-    control::{Front, Power},
-};
+use orchardhand::cli::cause::{Cause, LastFailure};
+#[cfg(unix)]
+use orchardhand::control::{Front, Power};
 use serde_json::{Value, json};
 
 const LONG: Duration = Duration::from_secs(600);
 
 /// What `tailscale status --json` says about the iPhone, or a script in its place.
+#[cfg(unix)]
 fn tailscale(folder: &Folder, script: &str) {
+    use std::os::unix::fs::PermissionsExt;
     let file = folder.0.join("bin").join("tailscale");
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
     std::fs::write(&file, format!("#!/bin/sh\n{script}\n")).unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o700)).unwrap();
-    }
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o700)).unwrap();
 }
 
+#[cfg(unix)]
 fn says(peer: Value) -> String {
     let all = json!({"BackendState": "Running", "Peer": {"nodekey:SECRET": peer}});
     format!("echo '{all}'")
 }
 
+#[cfg(unix)]
 fn iphone(online: bool, direct: &str) -> Value {
     json!({"HostName": "SECRET", "TailscaleIPs": ["100.64.0.0"], "Online": online,
         "Active": true, "CurAddr": direct, "Relay": "SECRET"})
