@@ -210,21 +210,35 @@ async fn another_iphone_is_refused_while_one_is_connected() {
 async fn events_show_every_tap_and_do_not_keep_the_connection() {
     use std::io::{BufRead, BufReader};
     let (phone, folder) = (Fake::new(), Folder::new());
-    let keeping = keep(&folder, &phone, Duration::from_secs(2)).await;
+    let keeping = keep(&folder, &phone, Duration::from_secs(4)).await;
     let mut listener = ohand(&folder)
         .args(["events", "--json"])
         .stdout(std::process::Stdio::piped())
         .spawn()
         .unwrap();
     let mut lines = BufReader::new(listener.stdout.take().unwrap()).lines();
+    let (first_line, mut heard) = tokio::sync::oneshot::channel();
+    let events = spawn_blocking(move || {
+        let read = |l: std::io::Result<String>| serde_json::from_str(&l.unwrap()).unwrap();
+        let mut events: Vec<serde_json::Value> = lines.by_ref().take(1).map(read).collect();
+        let _ = first_line.send(());
+        events.extend(lines.map(read));
+        events
+    });
     let picture = folder.0.join("now.png");
     run(&folder, &["screen", "--image", picture.to_str().unwrap()]).await;
+    // It only hears what happens after it has connected.
+    while heard.try_recv().is_err() {
+        let tap = run(&folder, &["tap", "0.5", "0.5"]).await;
+        assert!(tap.status.success(), "{}", text(&tap.stdout));
+    }
 
     let sent = run(&folder, &["tap", "0.5", "0.5", "--json"]).await;
     let sent: serde_json::Value = serde_json::from_slice(&sent.stdout).unwrap();
     assert_eq!(
         (&sent["outcome"], &sent["state"]),
-        (&"sent".into(), &"seen".into())
+        (&"sent".into(), &"seen".into()),
+        "{sent}"
     );
     phone.at().reacts = false;
     let still = run(&folder, &["tap", "0.5", "0.5"]).await;
@@ -237,14 +251,7 @@ async fn events_show_every_tap_and_do_not_keep_the_connection() {
         .expect("a listener keeps it running")
         .unwrap()
         .unwrap();
-    let events: Vec<serde_json::Value> = spawn_blocking(move || {
-        let events = lines
-            .by_ref()
-            .map(|l| serde_json::from_str(&l.unwrap()).unwrap());
-        events.collect()
-    })
-    .await
-    .unwrap();
+    let events = events.await.unwrap();
     assert!(listener.wait().unwrap().success());
     let states = |input: &serde_json::Value| -> Vec<&str> {
         let of_input = events.iter().filter(|e| e["input"] == *input);

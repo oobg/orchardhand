@@ -19,8 +19,7 @@
 
 > **Tried on one real iPhone**, over Tailscale: `devices`, `apps`, `open`, `home`, `back`, `recents`, `screen`, `tap`,
 > `swipe`, `key return`, `type`, `run`, `events` and `stop`. The other keys were only tried with a pretend one.
-> **Safari and apps that show web pages do not work yet:** with one in front, the iPhone does not clearly say which app
-> that is, so only `home`, `back`, `recents` and `open` are possible. #54 fixes this.
+> Web pages in Safari and Naver were tried too, and are slow when they show many photos.
 
 ## Set up
 

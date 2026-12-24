@@ -51,6 +51,8 @@ use crate::{
 
 type Socket = Box<dyn ReadWrite>;
 
+/// Only iOS itself can put something here.
+const SYSTEM_EXTENSIONS: &str = "/System/Library/ExtensionKit/Extensions/";
 const CONNECT: Duration = Duration::from_secs(30);
 const CONSUMER_PAGE: u64 = 0x0C;
 const CLIPBOARD: &str = "general";
@@ -759,6 +761,16 @@ struct InFront {
     bundle_id: Option<String>,
 }
 
+/// iOS draws web pages in processes of its own, which it marks along with the app
+/// that shows the page. Anything else without a bundle ID stays unclear.
+fn shows_web_pages(p: &Dictionary) -> bool {
+    let text = |key| p.get(key).and_then(Value::as_string);
+    text("name").is_some_and(|name| name.starts_with("com.apple.WebKit."))
+        && text("realAppName").is_some_and(|path| path.starts_with(SYSTEM_EXTENSIONS))
+        && text("bundleIdentifier").is_none_or(str::is_empty)
+        && p.get("isApplication").and_then(Value::as_boolean) == Some(false)
+}
+
 /// Processes marked as in front, or `None` when no process carries the mark.
 fn processes_in_front(list: &[Dictionary]) -> Option<Vec<InFront>> {
     let mark = |p: &Dictionary| p.get("foregroundRunning").and_then(Value::as_boolean);
@@ -768,7 +780,7 @@ fn processes_in_front(list: &[Dictionary]) -> Option<Vec<InFront>> {
     };
     list.iter().any(|p| mark(p).is_some()).then(|| {
         list.iter()
-            .filter(|p| mark(p) == Some(true))
+            .filter(|p| mark(p) == Some(true) && !shows_web_pages(p))
             .map(|p| InFront {
                 name: text(p, "name").unwrap_or_default(),
                 bundle_id: text(p, "bundleIdentifier"),
@@ -860,6 +872,43 @@ mod tests {
             (&[], Some(false)),
         ] {
             let front = front(list, locked);
+            assert!(matches!(front, Front::Unclear(_)), "{front:?}");
+        }
+    }
+
+    #[test]
+    fn an_app_that_shows_a_web_page_is_still_one_app() {
+        let web = |name: &str, path: &str, is_app: bool| {
+            let mut p = process(name, "", Some(true));
+            p.insert("realAppName".into(), format!("{path}/{name}").into());
+            p.insert("isApplication".into(), is_app.into());
+            p
+        };
+        let system = "/System/Library/ExtensionKit/Extensions/WebContentExtension.appex";
+        let page = web("com.apple.WebKit.WebContent", system, false);
+        let front = |more: &[Dictionary]| {
+            let mut list = vec![
+                process("SpringBoard", "com.apple.springboard", Some(true)),
+                process("MobileSafari", "com.apple.mobilesafari", Some(true)),
+            ];
+            list.extend_from_slice(more);
+            front_of(&list, Some(false), &SYSTEM_SCREENS.map(String::from))
+        };
+        let safari = Front::App("com.apple.mobilesafari".into());
+        assert_eq!(front(&[]), safari);
+        let gpu = web("com.apple.WebKit.GPU", system, false);
+        assert_eq!(front(&[page.clone(), page.clone(), gpu]), safari);
+        for other in [
+            web("com.apple.WebKit.WebContent", system, true),
+            web(
+                "com.apple.WebKit.WebContent",
+                "/var/containers/Bundle",
+                false,
+            ),
+            web("com.apple.Other", system, false),
+            process("com.apple.WebKit.GPU", "", Some(true)),
+        ] {
+            let front = front(&[page.clone(), other]);
             assert!(matches!(front, Front::Unclear(_)), "{front:?}");
         }
     }
