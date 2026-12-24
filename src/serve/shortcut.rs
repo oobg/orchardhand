@@ -106,9 +106,9 @@ impl Works {
         if !is_on(store) {
             return None;
         }
-        let why_not = match invite::serving(store) {
-            Some(serving) => serving.shortcut.err(),
-            None => Some("`ohand serve` is not running".into()),
+        let why_not = match invite::look(store) {
+            Ok(serving) => serving.shortcut.err(),
+            Err(why) => Some(why.into()),
         };
         Some(Self {
             works: why_not.is_none(),

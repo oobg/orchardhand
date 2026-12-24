@@ -2563,7 +2563,7 @@ async fn serves_https_with_a_certificate() {
 
 struct Window {
     _view: view::View,
-    _serving: std::fs::File,
+    _serving: handover::Running,
     phone: Fake,
     desk: Desk,
     store: Store,

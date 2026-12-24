@@ -292,9 +292,10 @@ pub fn replace(store: &Store, names: Vec<String>) -> Result<usize> {
 fn served(store: &Store) -> Vec<String> {
     let serving = invite::serving(store).filter(|serving| serving.trust == Trust::Own);
     let addresses = serving.map(|serving| serving.addresses).unwrap_or_default();
-    let names = addresses.iter().filter_map(|address| {
+    // The first one is the Tailscale address, which every certificate is good for.
+    let names = addresses.iter().skip(1).filter_map(|address| {
         let url = url::Url::parse(address).ok()?;
-        url.domain().map(str::to_owned)
+        url.host_str().map(str::to_owned)
     });
     names.filter(|name| !is_within(name, &[])).collect()
 }

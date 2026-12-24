@@ -163,11 +163,17 @@ pub async fn run<C: Connect>(
     let store = options.store;
     let _serving = handover::serve(&store)?;
     // At once, so that nobody is invited to the address of the last server.
-    let left_out = store.update(|s| s.serves(&iphone))?;
+    let state::Served { left_out, adopted } = store.update(|s| s.serves(&iphone))?;
     if left_out > 0 {
         say!(
             "This is another iPhone than before. The {left_out} connected with the other one need \
              a new invitation for this one."
+        );
+    }
+    if adopted > 0 {
+        say!(
+            "ohand did not note for which iPhone {adopted} connected agents are, so they count for \
+             this one. If they are for another one, run `ohand disconnect --all`."
         );
     }
     let page = door.as_ref().map(|d| d.pages()).map_err(Clone::clone);

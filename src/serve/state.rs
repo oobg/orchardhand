@@ -388,25 +388,42 @@ impl Default for State {
     }
 }
 
+/// What it means for the agents that were connected.
+#[derive(Debug, Default, PartialEq)]
+pub struct Served {
+    /// They belong to another iPhone.
+    pub left_out: usize,
+    /// They came before ohand noted for which iPhone. They count for this one.
+    pub adopted: usize,
+}
+
 impl State {
     /// The server runs for this iPhone now. What the owner allowed for another one
-    /// does not count here. Returns how many agents that leaves out.
-    pub fn serves(&mut self, iphone: &str) -> usize {
-        let last = self.iphone.replace(iphone.to_owned());
-        let Some(last) = last.filter(|last| last != iphone) else {
-            return 0;
+    /// does not count here.
+    pub fn serves(&mut self, iphone: &str) -> Served {
+        let Some(last) = self.iphone.replace(iphone.to_owned()) else {
+            return Served {
+                adopted: self.connections.len(),
+                ..Served::default()
+            };
         };
+        if last == iphone {
+            return Served::default();
+        }
         self.generation += 1;
         self.asking.clear();
         self.end_welcome(Step::Over);
         self.invitations.clear();
         let own = self.elsewhere.remove(iphone).unwrap_or_default();
         let left = std::mem::replace(&mut self.connections, own);
-        let count = left.len();
-        if count > 0 {
+        let left_out = left.len();
+        if left_out > 0 {
             self.elsewhere.insert(last, left);
         }
-        count
+        Served {
+            left_out,
+            ..Served::default()
+        }
     }
 
     /// Ends the login of one agent, for whichever iPhone.
@@ -1234,14 +1251,17 @@ mod tests {
         };
         // From an older version, which did not note the iPhone.
         let (first, mine) = connect(&mut state, "First");
-        assert_eq!(state.serves("one"), 0);
+        assert_eq!(
+            (state.serves("one").adopted, state.serves("one").adopted),
+            (1, 0)
+        );
         let is_in =
             |state: &State, tokens: &Tokens| state.identify(0, &tokens.access, "here").is_some();
         assert!(is_in(&state, &mine));
         let number = state.ask(0, asking(1)).unwrap();
         let generation = state.generation;
 
-        assert_eq!(state.serves("two"), 1);
+        assert_eq!(state.serves("two").left_out, 1);
         assert!(!is_in(&state, &mine));
         let refreshed = state.refresh(0, &mine.refresh, "app", "here");
         assert!(matches!(refreshed, Err(RefreshError::Invalid)));
@@ -1253,14 +1273,17 @@ mod tests {
 
         let kept = serde_json::to_vec(&state).unwrap();
         let mut state: State = serde_json::from_slice(&kept).unwrap();
-        assert_eq!((state.serves("two"), state.serves("one")), (0, 1));
+        assert_eq!(
+            (state.serves("two").left_out, state.serves("one").left_out),
+            (0, 1)
+        );
         assert!(is_in(&state, &mine) && !is_in(&state, &second));
-        assert_eq!(state.serves("two"), 1);
+        assert_eq!(state.serves("two").left_out, 1);
         assert!(state.disconnect(&first) && !state.disconnect(&first));
-        assert_eq!(state.serves("one"), 1);
+        assert_eq!(state.serves("one").left_out, 1);
         assert!(!is_in(&state, &mine));
         assert_eq!(state.disconnect_all(), 1);
-        assert_eq!(state.serves("two"), 0);
+        assert_eq!(state.serves("two").left_out, 0);
         assert!(!is_in(&state, &second));
     }
 

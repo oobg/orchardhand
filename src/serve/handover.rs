@@ -71,9 +71,27 @@ pub enum LetGo {
     NoAnswerFromCommands,
 }
 
-/// Shows that a server runs, until it is dropped. Two servers would answer for
-/// each other, so there can be only one for each folder.
-pub fn serve(store: &Store) -> Result<fs::File> {
+/// Shows that a server runs, until it is dropped.
+pub struct Running(fs::File);
+
+#[cfg(all(test, unix))]
+impl Running {
+    /// The same open file, as a program has it that this process starts.
+    pub fn shared(&self) -> fs::File {
+        self.0.try_clone().unwrap()
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        // Closing the file is not enough: a program that this process starts at the same
+        // moment has it open as well, until it runs.
+        let _ = self.0.unlock();
+    }
+}
+
+/// Two servers would answer for each other, so there can be only one for each folder.
+pub fn serve(store: &Store) -> Result<Running> {
     let failed = |e: io::Error| Error::Invalid(format!("not started: cannot lock: {e}"));
     let file = open(store).map_err(failed)?;
     // `ohand take` holds the lock for a moment when it looks.
@@ -86,7 +104,7 @@ pub fn serve(store: &Store) -> Result<fs::File> {
                 for old in [FILE, invite::FILE] {
                     forget(store, old)?;
                 }
-                return Ok(file);
+                return Ok(Running(file));
             }
             Err(fs::TryLockError::WouldBlock) => {}
             Err(fs::TryLockError::Error(e)) => return Err(failed(e)),

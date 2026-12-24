@@ -38,7 +38,7 @@ use tokio::time::{Instant, sleep};
 
 use super::{
     handover::{self, LetGo, Take},
-    invite::{self, Serving, serving},
+    invite::{self, Serving, look},
     login::Site,
     only,
     state::{Rights, Step, Store, Welcome},
@@ -285,7 +285,8 @@ async fn make(State(store): State<Store>, Extension(_): Extension<Site>, code: S
 
 /// The text of the one invitation. `None` when there was one before, or it is over.
 fn write(store: &Store, rights: Rights) -> Result<Option<String>> {
-    let (message, code) = invite::write(store, rights)?;
+    let serving = look(store).map_err(|why| Error::Invalid(why.into()))?;
+    let (message, code) = invite::write(store, &serving, rights)?;
     if !store.update(|s| s.invite_welcomed(store.now(), code))? {
         return Ok(None);
     }
@@ -364,9 +365,7 @@ impl Drop for Going<'_> {
 }
 
 pub(super) async fn let_in_with(store: &Store, invite: Invite, owner: &impl Owner) -> Result<bool> {
-    let serving = serving(store).ok_or_else(|| {
-        Error::Invalid("`ohand serve` is not running. Start it first, then invite".into())
-    })?;
+    let serving = look(store).map_err(|why| Error::Invalid(why.into()))?;
     let going = Going {
         store,
         take: handover::take(store)?,
@@ -575,7 +574,7 @@ impl Owner for Real<'_> {
 
     async fn open(&self, url: &str) -> Result<()> {
         let failed = |why: &str| Error::Invalid(why.into());
-        let serving = serving(self.store).ok_or_else(|| failed("`ohand serve` ended"))?;
+        let serving = look(self.store).map_err(failed)?;
         if serving.iphone == super::PRETEND {
             return Err(failed(&format!(
                 "this is a pretend iPhone. Open {url} in a browser on this computer"

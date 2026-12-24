@@ -18,7 +18,7 @@ use crate::{
 struct Home {
     server: Server,
     page: String,
-    _serving: std::fs::File,
+    _serving: handover::Running,
 }
 
 async fn home() -> Home {

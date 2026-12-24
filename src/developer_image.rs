@@ -68,7 +68,7 @@ async fn fetch(cache: &Path, mirror: &str, (name, checksum): (&str, &str)) -> Re
         )));
     }
     if let Err(e) = save(&file, &data) {
-        eprintln!("warning: {name} was not cached and will be downloaded again: {e}");
+        complain!("warning: {name} was not cached and will be downloaded again: {e}");
     }
     Ok(data)
 }

@@ -66,11 +66,24 @@ pub fn note(
 
 /// `None` when no server runs, or it is only starting.
 pub fn serving(store: &Store) -> Option<Serving> {
+    look(store).ok()
+}
+
+/// The server that runs, or why there is none that this program can talk about.
+pub fn look(store: &Store) -> std::result::Result<Serving, &'static str> {
+    const NONE: &str = "`ohand serve` is not running. Start it first";
     // No other server can start in between.
-    let _lock = store.lock(false).ok()?;
-    let data = std::fs::read(store.dir().join(FILE)).ok()?;
-    let serving: Serving = serde_json::from_slice(&data).ok()?;
-    (handover::is_served(store) && !serving.addresses.is_empty()).then_some(serving)
+    let _lock = store.lock(false).map_err(|_| NONE)?;
+    if !handover::is_served(store) {
+        return Err(NONE);
+    }
+    let starting = "`ohand serve` is still starting. Try again in a moment";
+    // A server deletes what the last one wrote, before anything else.
+    let data = std::fs::read(store.dir().join(FILE)).map_err(|_| starting)?;
+    let serving = serde_json::from_slice(&data).ok();
+    serving
+        .filter(|serving: &Serving| !serving.addresses.is_empty())
+        .ok_or("`ohand serve` runs, but another version of it. Stop it and start it again")
 }
 
 /// It has no `Debug`, because the text is a secret.
@@ -81,8 +94,22 @@ pub struct Message {
 
 /// Makes an invitation for an agent that will be called `name`.
 pub fn invite(store: &Store, name: &str, rights: Rights) -> Result<Message> {
+    invite_to(store, None, name, rights)
+}
+
+/// The same, but only when the server runs for this iPhone.
+pub fn invite_to(
+    store: &Store,
+    iphone: Option<&str>,
+    name: &str,
+    rights: Rights,
+) -> Result<Message> {
     let now = store.now();
-    let (message, code) = write(store, rights)?;
+    let serving = look(store).map_err(|why| Error::Invalid(why.into()))?;
+    if iphone.is_some_and(|iphone| iphone != serving.iphone) {
+        return Err(another_iphone());
+    }
+    let (message, code) = write(store, &serving, rights)?;
     let invitation = Invitation {
         name: name.to_owned(),
         rights,
@@ -95,11 +122,17 @@ pub fn invite(store: &Store, name: &str, rights: Rights) -> Result<Message> {
     Ok(message)
 }
 
+pub(super) fn another_iphone() -> Error {
+    Error::Invalid(
+        "`ohand serve` runs for another iPhone than the saved one. Stop it and try again. If it \
+         starts at login with its own --host or --fake, those arguments were kept. Install the \
+         autostart again with the ones you want"
+            .into(),
+    )
+}
+
 /// The text, and the hash of its invitation, which is worth nothing yet.
-pub(super) fn write(store: &Store, rights: Rights) -> Result<(Message, String)> {
-    let serving = serving(store).ok_or_else(|| {
-        Error::Invalid("`ohand serve` is not running. Start it first, then invite".into())
-    })?;
+pub(super) fn write(store: &Store, serving: &Serving, rights: Rights) -> Result<(Message, String)> {
     let certificate = match serving.trust {
         Trust::Own => Some(certificate::public(store)?.pem),
         Trust::Public | Trust::Nothing => None,
