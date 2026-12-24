@@ -9,11 +9,14 @@ use std::{
     time::Duration,
 };
 
-use tokio::time::{Instant, timeout_at};
+use tokio::{
+    sync::watch,
+    time::{Instant, sleep, timeout_at},
+};
 
 use crate::control::{
     App, Asking, Batch, Button, Changes, Connect, Control, Device, Expect, Fault, Front, Input,
-    Launch, Reading, Reason, Say, Shot, Step, Touch,
+    Launch, Reading, Reason, Say, Scene, Shot, Step, Touch,
 };
 
 /// How long the app switcher may stay on the screen after something else counts as
@@ -21,6 +24,11 @@ use crate::control::{
 const LEAVING: Duration = Duration::from_millis(if cfg!(test) { 1500 } else { 2000 });
 /// How long to wait for the screen to change after that.
 const CHANGE: Duration = Duration::from_millis(if cfg!(test) { 1500 } else { 5000 });
+/// Something small can move before the app covers the screen, such as a banner. So
+/// the time begins again with every change, but not longer than this.
+const LONGEST: Duration = Duration::from_millis(if cfg!(test) { 3000 } else { 5000 });
+/// How often to look for another change meanwhile.
+const NOTICE: Duration = Duration::from_millis(100);
 /// How long the app switcher may take to open. Only a still screen shows when it
 /// changes.
 const OPENS: Duration = Duration::from_secs(1);
@@ -31,10 +39,58 @@ pub struct Watch(Arc<Mutex<Seen>>);
 
 #[derive(Default)]
 struct Seen {
-    may_be_open: bool,
-    /// When the last button or request went out that could leave it, and how to
-    /// hear about the screen since.
-    left: Option<(Instant, Option<Changes>)>,
+    is_on: bool,
+    /// The last button or request that could leave it.
+    last: Option<Left>,
+    /// The one that did leave it, when the iPhone says so.
+    left: Option<Left>,
+}
+
+#[derive(Clone)]
+struct Left {
+    at: Instant,
+    changes: Option<Changes>,
+    /// Whether the screen changed soon after. `None` until that is known.
+    sign: Sign,
+    /// The owner opened another app, and nobody saw how the screen changed.
+    by_hand: bool,
+}
+
+type Sign = watch::Receiver<Option<bool>>;
+
+impl Left {
+    fn new(changes: Option<Changes>) -> Self {
+        let at = Instant::now();
+        let (tell, sign) = watch::channel(None);
+        let mut heard = changes.clone();
+        // Also when nobody asks. A change that comes much later could be anything,
+        // such as a clock.
+        tokio::spawn(async move {
+            let new = |scene: &Scene| scene.changed.is_some_and(|changed| changed >= at);
+            let has_changed = match &mut heard {
+                Some(changes) => timeout_at(at + CHANGE, changes.wait_for(new)).await,
+                None => return tell.send_replace(Some(false)),
+            };
+            let has_changed = has_changed.is_ok_and(|scene| scene.is_ok());
+            tell.send_replace(Some(has_changed))
+        });
+        Self {
+            at,
+            changes,
+            sign,
+            by_hand: false,
+        }
+    }
+
+    /// The end of the wait, as far as it is known now.
+    fn until(&self) -> Instant {
+        let last = self.changes.as_ref().and_then(|c| c.borrow().changed);
+        match last.filter(|last| *last >= self.at) {
+            Some(last) => (last + LEAVING).min(self.at + LONGEST),
+            None if self.by_hand => self.at + LONGEST,
+            None => self.at + LEAVING,
+        }
+    }
 }
 
 impl Watch {
@@ -42,12 +98,59 @@ impl Watch {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Before an input that opens the app switcher.
+    pub fn opens(&self) {
+        *self.seen() = Seen::default();
+    }
+
     /// Before an input is sent while the app switcher may be open.
     pub fn begin(&self) {
-        *self.seen() = Seen {
-            may_be_open: true,
-            left: None,
-        };
+        let mut seen = self.seen();
+        seen.last = None;
+        // Once something covers it, whatever comes next says nothing new.
+        let covered = |left: &Left| *left.sign.borrow() == Some(true);
+        seen.is_on = !seen.left.as_ref().is_some_and(covered);
+    }
+
+    /// After an input that left it, as far as the iPhone says.
+    pub fn has_left(&self) {
+        let mut seen = self.seen();
+        if let Some(last) = seen.last.take() {
+            seen.left = Some(last);
+        }
+    }
+
+    /// The iPhone names another app than while it was open, so its owner opened
+    /// that one by hand. When it did is not known, only that it is so now.
+    pub fn was_left_by_hand(&self) {
+        let mut seen = self.seen();
+        if seen.left.is_none() {
+            seen.left = Some(Left {
+                by_hand: true,
+                ..Left::new(None)
+            });
+        }
+    }
+
+    /// The app from before is named again. Its owner may be back in it, or in the
+    /// app switcher.
+    pub fn may_be_back(&self) {
+        let mut seen = self.seen();
+        seen.left = seen.left.take().filter(|left| !left.by_hand);
+    }
+
+    /// The screen can be watched from now on.
+    fn hears(&self, changes: impl FnOnce() -> Option<Changes>) {
+        if let Some(left) = &mut self.seen().left
+            && left.changes.is_none()
+        {
+            left.changes = changes();
+        }
+    }
+
+    /// Whether it is worth asking again if it is gone.
+    pub fn is_leaving(&self) -> bool {
+        self.seen().left.is_some()
     }
 
     /// Once nobody has to know any more.
@@ -56,31 +159,25 @@ impl Watch {
     }
 
     fn is_on(&self) -> bool {
-        self.seen().may_be_open
+        self.seen().is_on
     }
 
     fn leaves(&self, changes: Option<Changes>) {
-        self.seen().left = Some((Instant::now(), changes));
+        self.seen().last = Some(Left::new(changes));
     }
 
     /// Waits until the app switcher is surely gone: the screen has changed since it
     /// was left, some time has passed, and now it is still. An error means that it
-    /// may still be there. The picture is not for anybody. It is only there because
-    /// the control module counts it as the newest one.
+    /// may still be there. On a screen that keeps moving, this can be asked again.
+    /// The picture is not for anybody. It is only there because the control module
+    /// counts it as the newest one.
     pub async fn gone(
         &self,
         control: &Control,
         front: &Front,
         keep_out: Vec<String>,
     ) -> Result<Option<Shot>, Reason> {
-        let left = self.seen().left.take();
-        let (since, changes) = left.ok_or(Reason::AppSwitcher)?;
-        let mut changes = changes.ok_or(Reason::AppSwitcher)?;
-        let changed = changes.wait_for(|scene| scene.changed.is_some_and(|at| at >= since));
-        let changed = timeout_at(since + CHANGE, changed).await;
-        if !changed.is_ok_and(|scene| scene.is_ok()) {
-            return Err(Reason::AppSwitcher);
-        }
+        let mut left = self.seen().left.clone().ok_or(Reason::AppSwitcher)?;
         let expect = match front {
             Front::App(id) => Expect::App(id.clone()),
             _ => Expect::Home,
@@ -90,17 +187,35 @@ impl Watch {
         let batch = Batch {
             expect: Some(expect),
             keep_out,
-            steps: vec![
-                Step::Pause(LEAVING.saturating_sub(since.elapsed())),
-                Step::Capture,
-            ],
+            steps: vec![Step::Capture],
             ..Batch::default()
         };
-        let mut report = control.batch(batch).await;
-        match report.stopped {
-            None => Ok(report.done.pop().and_then(|step| step.capture)),
-            Some(stopped) => Err(stopped.report.reason.unwrap_or(Reason::ScreenMoved)),
+        if left.by_hand {
+            if left.changes.is_none() {
+                // Taking one is also what starts to watch the screen.
+                picture(control, batch.clone()).await?;
+                left = self.seen().left.clone().ok_or(Reason::AppSwitcher)?;
+            }
+        } else {
+            let sign = left.sign.wait_for(Option::is_some).await;
+            if !sign.is_ok_and(|sign| *sign == Some(true)) {
+                self.seen().left = None;
+                return Err(Reason::AppSwitcher);
+            }
         }
+        // It can become later meanwhile.
+        while left.until() > Instant::now() {
+            sleep((left.until() - Instant::now()).min(NOTICE)).await;
+        }
+        picture(control, batch).await
+    }
+}
+
+async fn picture(control: &Control, batch: Batch) -> Result<Option<Shot>, Reason> {
+    let mut report = control.batch(batch).await;
+    match report.stopped {
+        None => Ok(report.done.pop().and_then(|step| step.capture)),
+        Some(stopped) => Err(stopped.report.reason.unwrap_or(Reason::ScreenMoved)),
     }
 }
 
@@ -167,7 +282,9 @@ impl<D: Device> Device for Watched<D> {
     }
 
     async fn arm(&mut self, input: Input) -> Result<(), Fault> {
-        self.inner.arm(input).await
+        self.inner.arm(input).await?;
+        self.watch.hears(|| self.inner.changes());
+        Ok(())
     }
 
     async fn release(&mut self) {

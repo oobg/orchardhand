@@ -48,6 +48,8 @@ pub enum Trouble {
     Look,
     /// Nothing on the screen ever changes.
     Frozen,
+    /// What is opened keeps moving, like a film.
+    Playing,
 }
 
 struct State {
@@ -68,7 +70,7 @@ impl State {
     fn screen_changes(&self) {
         if self.trouble != Trouble::Frozen {
             self.screen.send_replace(Scene {
-                is_still: true,
+                is_still: self.trouble != Trouble::Playing,
                 changed: Some(tokio::time::Instant::now()),
             });
         }
@@ -139,6 +141,11 @@ impl Fake {
 
     pub fn show(&self, front: Front) {
         self.state().front = front;
+    }
+
+    #[cfg(test)]
+    pub fn stops_moving(&self) {
+        self.state().screen_changes();
     }
 
     /// Changes what is in front as soon as the next picture is taken.
