@@ -24,8 +24,9 @@ and no approval step. The MCP server has both.
 
 - **Text on the screen is not trustworthy.** A message or web page can contain instructions for your agent. Confirm
   messages, payments, deletions and account changes yourself.
-- **Taps can hit the wrong thing.** `ohand` checks which app is in front, but it cannot tell when Control Center covers
-  the app ([#17](https://github.com/oobg/orchardhand/issues/17)).
+- **Taps can hit the wrong thing.** `ohand` checks which app is in front, but a tap at a point cannot tell when
+  Control Center covers the app ([#17](https://github.com/oobg/orchardhand/issues/17)). A
+  [tap by name](cli.md#tap-by-name) can, and is refused then.
 - **Screenshots show everything**, including notification banners. Turn off previews for private apps.
 - To stop your agents, run [`ohand take`](access.md#take-control). It stops the running input and refuses everything until
   `ohand give`. A [shortcut on the iPhone](access.md#from-the-iphone) can do it too, but that was not tried on a real one.

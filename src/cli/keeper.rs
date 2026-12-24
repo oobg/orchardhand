@@ -88,7 +88,18 @@ const LETTING_GO: Duration = Duration::from_secs(35);
 const BEFORE_LOCK: Duration = Duration::from_secs(5);
 
 /// The right to connect to the iPhone, until this is dropped.
-pub struct Claim(#[allow(dead_code)] File);
+pub struct Claim(#[allow(dead_code)] Locked);
+
+/// A file with a lock, until this is dropped.
+struct Locked(File);
+
+impl Drop for Locked {
+    fn drop(&mut self) {
+        // Closing the file is not enough: a program that this process starts at the same
+        // moment has it open as well, until it runs.
+        let _ = self.0.unlock();
+    }
+}
 
 /// `None` while another process has it.
 pub fn claim(dir: &Path) -> io::Result<Option<Claim>> {
@@ -100,7 +111,7 @@ pub fn claim(dir: &Path) -> io::Result<Option<Claim>> {
         .truncate(false)
         .open(dir.join(LOCK))?;
     match file.try_lock() {
-        Ok(()) => Ok(Some(Claim(file))),
+        Ok(()) => Ok(Some(Claim(Locked(file)))),
         Err(TryLockError::WouldBlock) => Ok(None),
         Err(TryLockError::Error(e)) => Err(e),
     }
@@ -109,7 +120,7 @@ pub fn claim(dir: &Path) -> io::Result<Option<Claim>> {
 /// The same for a command that sends no input. `ohand take` does not wait for it.
 pub struct Look {
     // Given back first, so that nobody else has the iPhone while this is locked.
-    _looking: File,
+    _looking: Locked,
     _claim: Claim,
 }
 
@@ -126,7 +137,7 @@ pub fn claim_to_look(dir: &Path) -> io::Result<Option<Look>> {
     // `ohand take` holds it for a moment when it looks.
     looking.lock()?;
     Ok(Some(Look {
-        _looking: looking,
+        _looking: Locked(looking),
         _claim: claim,
     }))
 }
@@ -1193,5 +1204,24 @@ fn detach(command: &mut Command) {
         // SAFETY: the handles belong to this process and stay open. A failure
         // only means that there is nothing to pass on.
         unsafe { SetHandleInformation(handle.cast(), HANDLE_FLAG_INHERIT, 0) };
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    /// As a program has the files that this process starts while it holds them.
+    #[test]
+    fn the_iphone_is_free_at_once_when_another_program_has_the_files_open() {
+        let dir = std::env::temp_dir().join(format!("oh-{}", Uuid::new_v4().simple()));
+        let looking = claim_to_look(&dir).unwrap().unwrap();
+        let _open = [&looking._claim.0.0, &looking._looking.0].map(|f| f.try_clone().unwrap());
+        assert!(claim(&dir).unwrap().is_none());
+        drop(looking);
+        assert!(claim(&dir).unwrap().is_some());
+        let file = File::open(dir.join(handover::LOOKING_LOCK)).unwrap();
+        assert!(file.try_lock().is_ok());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -31,7 +31,7 @@ use super::{
 
 use crate::{
     control::tree::names_a_secret,
-    elements::{self, Kind, Named, written},
+    elements::{self, Kind, Named, Part, written},
     phone::{Error, Result},
     risk::{Asks, asks, is_risky, is_vague},
     serve::state::is_bundle_id,
@@ -634,6 +634,8 @@ impl Running<'_> {
             let read = Request::Read {
                 json: true,
                 ids: false,
+                // A thing in another section could have the same name.
+                part: Part::All,
             };
             let answer = self.ask(&read).await?;
             let code = answer.reason.as_ref().map(|why| why.code.clone());

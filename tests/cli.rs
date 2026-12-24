@@ -17,7 +17,7 @@ use orchardhand::{
         Button, Front, Limits, Touch,
         tree::{Orientation, RawElement, RawTree, Unread},
     },
-    elements::{Kind, Named},
+    elements::{Kind, Named, Part},
 };
 use tokio::time::sleep;
 
@@ -851,6 +851,7 @@ async fn a_tap_that_nobody_can_judge_comes_back_as_sent() {
 const READ: Request = Request::Read {
     json: false,
     ids: false,
+    part: Part::All,
 };
 
 /// Two things are called "7", a button and a text below it.
@@ -1027,11 +1028,7 @@ async fn a_name_is_tapped_on_the_screen_that_it_was_chosen_from() {
             show,
         }
     };
-    let read = Request::Read {
-        json: false,
-        ids: false,
-    };
-    let text = ask(&mut session, read).await.text.unwrap();
+    let text = ask(&mut session, READ).await.text.unwrap();
     let sent = ask(&mut session, from(&text)).await;
     assert_eq!(sent.outcome, Ending::Sent, "{:?}", sent.reason);
     assert_eq!(sent.screen, None);
@@ -1069,11 +1066,7 @@ async fn nobody_is_told_that_something_withheld_changed() {
         Some(tree)
     };
     phone.at().tree = with("1000");
-    let read = Request::Read {
-        json: false,
-        ids: false,
-    };
-    let text = ask(&mut session, read).await.text.unwrap();
+    let text = ask(&mut session, READ).await.text.unwrap();
     phone.at().tree = with("9000");
     let mut tap = named("Save", None, None);
     if let Request::TapNamed { named, .. } = &mut tap {
@@ -1123,6 +1116,7 @@ async fn nothing_is_tapped_by_name_where_the_owner_does_not_want_it() {
                 let read = Request::Read {
                     json: true,
                     ids: false,
+                    part: Part::All,
                 };
                 let read = ask(&mut session, read).await.text.unwrap();
                 let read: serde_json::Value = serde_json::from_str(&read).unwrap();
@@ -1176,6 +1170,22 @@ async fn after_an_unknown_tap_by_name_the_screen_has_to_be_read_first() {
     assert_eq!(answer.outcome, Ending::Unknown);
     let again = ask(&mut session, named("Save", None, None)).await;
     assert_refused(&again, "look_first");
+    // What happened may be in another part, or is nothing that `check` tells.
+    let part = |part| Request::Read {
+        json: false,
+        ids: false,
+        part,
+    };
+    for look in [
+        part(Part::Outline),
+        part(Part::Section("start".into())),
+        Request::Check { json: false },
+        Request::Check { json: true },
+    ] {
+        assert_eq!(ask(&mut session, look).await.outcome, Ending::Ok);
+        let again = ask(&mut session, named("Save", None, None)).await;
+        assert_refused(&again, "look_first");
+    }
     assert_eq!(phone.taps(), 0);
     ask(&mut session, READ).await;
     let answer = ask(&mut session, named("Save", None, None)).await;
@@ -1488,7 +1498,13 @@ fn a_runner_is_never_mixed_with_the_saved_iphone() {
             "{args:?}: {error}"
         );
     };
-    refused(&["--runner", url, "shell"], "does not work with a runner");
+    for args in [
+        &["--runner", url, "shell"][..],
+        &["--runner", url, "screen", "--outline"],
+        &["--runner", url, "screen", "--section", "start"],
+    ] {
+        refused(args, "does not work with a runner");
+    }
     refused(
         &["--runner", url, "tap", "--name", "7"],
         "does not work with a runner",
