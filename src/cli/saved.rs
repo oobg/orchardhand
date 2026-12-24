@@ -2,13 +2,16 @@
 
 use std::{
     fs, io,
-    net::IpAddr,
+    net::{IpAddr, SocketAddr},
     path::{Path, PathBuf},
 };
 
 use serde::{Deserialize, Serialize};
 
-use crate::phone::{Error, Result};
+use crate::{
+    phone::{Error, Result},
+    proxy::LocalProxy,
+};
 
 /// How to reach one iPhone.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -16,6 +19,8 @@ pub struct Address {
     pub host: IpAddr,
     pub port: u16,
     pub pairing_file: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    proxy: Option<SocketAddr>,
 }
 
 /// The same folder as `ohand serve` uses, so that both follow the same rules.
@@ -96,7 +101,18 @@ impl Address {
             port,
             pairing_file: std::path::absolute(pairing_file)
                 .map_err(|e| Error::Invalid(format!("cannot find the pairing file: {e}")))?,
+            proxy: None,
         })
+    }
+
+    /// Reaches the iPhone only through this proxy, if there is one.
+    pub fn through(mut self, proxy: Option<LocalProxy>) -> Self {
+        self.proxy = proxy.map(LocalProxy::address);
+        self
+    }
+
+    pub fn proxy(&self) -> Result<Option<LocalProxy>> {
+        self.proxy.map(LocalProxy::new).transpose()
     }
 
     pub fn save(&self, dir: &Path) -> Result<()> {
@@ -117,7 +133,9 @@ impl Address {
         let saved: Self = serde_json::from_slice(&data).map_err(|_| {
             Error::Invalid("the saved iPhone is damaged; run `ohand use` again".into())
         })?;
-        Self::new(saved.host, saved.port, &saved.pairing_file).map(Some)
+        let proxy = saved.proxy()?;
+        let address = Self::new(saved.host, saved.port, &saved.pairing_file)?;
+        Ok(Some(address.through(proxy)))
     }
 }
 
@@ -138,7 +156,13 @@ mod tests {
         let host = "100.64.0.0".parse().unwrap();
         let address = Address::new(host, 1, &pairing).unwrap();
         address.save(&dir).unwrap();
-        assert!(Address::load(&dir).unwrap() == Some(address));
+        assert!(Address::load(&dir).unwrap() == Some(address.clone()));
+        let proxied = address.through(Some("127.0.0.1:1055".parse().unwrap()));
+        proxied.save(&dir).unwrap();
+        assert!(Address::load(&dir).unwrap() == Some(proxied));
+        let saved = fs::read_to_string(dir.join(FILE)).unwrap();
+        fs::write(dir.join(FILE), saved.replace("127.0.0.1", "192.0.2.1")).unwrap();
+        assert!(Address::load(&dir).is_err(), "not on this computer");
 
         #[cfg(unix)]
         {

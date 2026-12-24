@@ -236,7 +236,12 @@ impl Folder {
 /// Runs the program with this folder and without any iPhone of this computer.
 pub fn ohand(folder: &Folder) -> std::process::Command {
     let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_ohand"));
-    for name in ["OHAND_HOST", "OHAND_PAIRING_FILE", "OHAND_RUNNER"] {
+    for name in [
+        "OHAND_HOST",
+        "OHAND_PAIRING_FILE",
+        "OHAND_PROXY",
+        "OHAND_RUNNER",
+    ] {
         command.env_remove(name);
     }
     command

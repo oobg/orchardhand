@@ -604,6 +604,12 @@ fn present(answer: &Answer, image: Option<&Path>, out: Out, began: Instant) -> R
             saved::write_private(file, png)
         };
         lost = saved.err();
+    } else if let Some(file) = image
+        && !to_stdout
+        && answer.outcome != Ending::NotSent
+        && forget_picture(file)
+    {
+        eprintln!("The old picture was removed, because it does not show the screen any more.");
     }
     let text = if out.json {
         json(answer)?
@@ -627,6 +633,16 @@ fn present(answer: &Answer, image: Option<&Path>, out: Out, began: Instant) -> R
         }
     }
     Ok(ExitCode::from(answer.outcome.exit_code()))
+}
+
+/// Someone could take an old picture for the result, and repeat what they did.
+/// Only removes a picture, because a mistyped name may be another file.
+fn forget_picture(file: &Path) -> bool {
+    let mut start = [0; 8];
+    let is_picture = std::fs::File::open(file)
+        .and_then(|mut f| std::io::Read::read_exact(&mut f, &mut start))
+        .is_ok_and(|()| start == *b"\x89PNG\r\n\x1a\n");
+    is_picture && std::fs::remove_file(file).is_ok()
 }
 
 fn describe(answer: &Answer) -> String {

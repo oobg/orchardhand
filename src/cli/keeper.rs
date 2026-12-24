@@ -271,7 +271,10 @@ pub async fn run() -> Result<()> {
     io::Read::read_to_string(&mut io::stdin(), &mut text).map_err(failed)?;
     let address: Address = serde_json::from_str(&text)
         .map_err(|_| Error::Invalid("this command is only for ohand itself".into()))?;
-    let phone = Tailscale::new(address.host, address.pairing_file.clone()).port(address.port);
+    let mut phone = Tailscale::new(address.host, address.pairing_file.clone()).port(address.port);
+    if let Some(proxy) = address.proxy()? {
+        phone = phone.proxy(proxy);
+    }
     keep(&saved::folder()?, address, phone, IDLE)
         .await
         .map_err(failed)

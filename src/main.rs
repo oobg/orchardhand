@@ -7,12 +7,13 @@ use orchardhand::{
     STACK_SIZE,
     cli::{
         self, keeper,
-        saved::{Address, write_private},
+        saved::{self, Address, write_private},
     },
     fake::Fake,
     launch,
     native::{Native, NativeAt, REMOTE_PAIRING_PORT},
     phone::{Error, Phone, Reach, Result},
+    proxy::LocalProxy,
     runner::RunnerAt,
     serve::{self, state::Store},
 };
@@ -53,6 +54,17 @@ struct Target {
         global = true
     )]
     pairing_file: Option<PathBuf>,
+    /// Reach the iPhone's Tailscale address through this SOCKS5 proxy, e.g.
+    /// 127.0.0.1:1055. For Tailscale in userspace mode. It has to run on this
+    /// computer, and nothing connects without it when it fails
+    #[arg(
+        long,
+        env = "OHAND_PROXY",
+        value_name = "IP:PORT",
+        global = true,
+        conflicts_with = "runner"
+    )]
+    proxy: Option<LocalProxy>,
 }
 
 #[derive(Subcommand)]
@@ -159,8 +171,16 @@ impl Target {
             _ => self.host,
         };
         match (host, &self.pairing_file) {
-            (Some(host), Some(file)) => Address::new(host, self.host_port, file).map(Some),
+            (Some(host), Some(file)) => {
+                let address = Address::new(host, self.host_port, file)?;
+                Ok(Some(address.through(self.proxy)))
+            }
             (Some(_), None) => Err(no_pairing_file()),
+            // Without the proxy the iPhone would be reached directly.
+            (None, _) if self.proxy.is_some() => {
+                let saved = Address::load(&saved::folder()?)?;
+                Ok(saved.map(|address| address.through(self.proxy)))
+            }
             (None, _) => Ok(None),
         }
     }
@@ -237,8 +257,12 @@ fn native_at(target: Target) -> Result<NativeAt> {
             host,
             port: target.host_port,
             pairing_file,
+            proxy: target.proxy,
         }),
         (Some(_), None) => Err(no_pairing_file()),
+        (None, _) if target.proxy.is_some() => {
+            Err(Error::Invalid("--proxy also needs --host".into()))
+        }
         (None, _) => Ok(NativeAt::Cable),
     }
 }

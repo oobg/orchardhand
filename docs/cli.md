@@ -38,7 +38,8 @@ whole identifier or an address.
 1. `ohand screen --image now.png` takes a picture.
 2. The next input relies on that picture. It is refused when the picture is more than 60 seconds old, or when another
    app has come to the front.
-3. `--image after.png` on an input saves a picture of the result, and the next input can rely on that one.
+3. `--image after.png` on an input saves a picture of the result, and the next input can rely on that one. When there is
+   no new picture, for example after `unknown`, an old one in that file is removed, unless nothing was sent.
 
 One picture is good for one input. When you tap again without a new one, `ohand` compares the screen with your picture
 by itself, which takes as long as another picture. If the place you tap or much of the screen looks different, nothing is

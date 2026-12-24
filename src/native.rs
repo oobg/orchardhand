@@ -28,6 +28,7 @@ use crate::{
     image_restore::{self, Say},
     media,
     phone::{Error, Node, Phone, Point, Reach, Result},
+    proxy::LocalProxy,
 };
 
 const LABEL: &str = "orchardhand";
@@ -48,6 +49,7 @@ pub enum NativeAt {
         host: IpAddr,
         port: u16,
         pairing_file: PathBuf,
+        proxy: Option<LocalProxy>,
     },
 }
 
@@ -61,7 +63,8 @@ impl Reach for NativeAt {
                 host,
                 port,
                 pairing_file,
-            } => Native::over_network(*host, *port, pairing_file).await?,
+                proxy,
+            } => Native::over_network(*host, *port, pairing_file, *proxy).await?,
         };
         phone.prepare().await?;
         Ok(phone)
@@ -120,12 +123,18 @@ impl Native {
     }
 
     /// Connect without a cable, using a pairing file made by [`Native::pair`].
-    pub async fn over_network(host: IpAddr, port: u16, pairing_file: &Path) -> Result<Self> {
+    /// With a proxy, every connection goes through it.
+    pub async fn over_network(
+        host: IpAddr,
+        port: u16,
+        pairing_file: &Path,
+        proxy: Option<LocalProxy>,
+    ) -> Result<Self> {
         let mut pairing = RpPairingFile::read_from_file(pairing_file)
             .await
             .map_err(|e| Error::Invalid(format!("cannot read the pairing file: {e}")))?;
         let mut pairing_client =
-            RemotePairingClient::new(RpPairingSocket::new(dial(host, port).await?), LABEL);
+            RemotePairingClient::new(RpPairingSocket::new(dial(host, port, proxy).await?), LABEL);
         // Only prove the existing pairing. Falling back to a new one would put
         // a surprise prompt on the phone.
         pairing_client
@@ -140,10 +149,12 @@ impl Native {
             .create_tcp_listener()
             .await
             .map_err(connect_error)?;
-        let tunnel =
-            connect_tls_psk_tunnel_native(dial(host, port).await?, pairing_client.encryption_key())
-                .await
-                .map_err(connect_error)?;
+        let tunnel = connect_tls_psk_tunnel_native(
+            dial(host, port, proxy).await?,
+            pairing_client.encryption_key(),
+        )
+        .await
+        .map_err(connect_error)?;
         let bad = |_| Error::Connect("the iPhone sent a bad tunnel address".into());
         let ours: IpAddr = tunnel.info.client_address.parse().map_err(bad)?;
         let theirs: IpAddr = tunnel.info.server_address.parse().map_err(bad)?;
@@ -236,7 +247,10 @@ async fn discover(adapter: &mut AdapterHandle, port: u16) -> Result<RsdHandshake
     RsdHandshake::new(stream).await.map_err(connect_error)
 }
 
-async fn dial(host: IpAddr, port: u16) -> Result<TcpStream> {
+async fn dial(host: IpAddr, port: u16, proxy: Option<LocalProxy>) -> Result<TcpStream> {
+    if let Some(proxy) = proxy {
+        return proxy.connect(host, port).await;
+    }
     match timeout(Duration::from_secs(10), TcpStream::connect((host, port))).await {
         Ok(Ok(stream)) => {
             // Everything goes through this one connection in small pieces, and

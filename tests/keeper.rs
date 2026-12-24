@@ -320,3 +320,52 @@ async fn the_server_takes_the_iphone_from_the_commands() {
     };
     timeout(Duration::from_secs(5), free).await.unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_old_picture_is_not_left_as_the_result() {
+    for (old, is_left) in [(PNG, false), (&b"my own notes"[..], true)] {
+        let (phone, folder) = (Fake::new(), Folder::new());
+        let _keeping = keep(&folder, &phone, LONG).await;
+        let file = folder.0.join("now.png");
+        std::fs::write(&file, old).unwrap();
+        let tap = ["tap", "0.5", "0.5", "--image", file.to_str().unwrap()];
+        // Nothing was sent, so it still shows the screen.
+        assert_eq!(run(&folder, &tap).await.status.code(), Some(3));
+        assert!(file.exists());
+
+        let other = folder.0.join("other.png");
+        run(&folder, &["screen", "--image", other.to_str().unwrap()]).await;
+        phone.at().breaks = true;
+        let unknown = run(&folder, &tap).await;
+        assert_eq!(unknown.status.code(), Some(4), "{}", text(&unknown.stdout));
+        assert_eq!(file.exists(), is_left);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_saved_proxy_is_always_used() {
+    let folder = Folder::new();
+    save(&folder);
+    let pairing = folder.0.join("pairing.plist");
+    std::fs::write(
+        &pairing,
+        idevice::remote_pairing::RpPairingFile::generate("test").to_bytes(),
+    )
+    .unwrap();
+    // Nothing listens there.
+    let used = [
+        "use",
+        "100.64.0.0",
+        "--proxy",
+        "127.0.0.1:1",
+        "--pairing-file",
+    ];
+    let used = run(&folder, &[&used[..], &[pairing.to_str().unwrap()]].concat()).await;
+    assert!(used.status.success(), "{}", text(&used.stderr));
+    for args in [&["devices"][..], &["apps"]] {
+        let out = run(&folder, args).await;
+        let said = text(&out.stdout) + &text(&out.stderr);
+        assert!(said.contains("the proxy at 127.0.0.1:1"), "{said}");
+    }
+    run(&folder, &["stop"]).await;
+}
