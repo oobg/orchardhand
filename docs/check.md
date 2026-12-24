@@ -2,7 +2,7 @@
 
 Finds buttons without a name, small touch areas and names that are used twice on one iPhone screen. It checks a [screen tree](spec/screen-tree-format.md) and never touches the iPhone.
 
-> **Not a command yet.** `orchardhand::check` is a library function until `ohand` can read the screen. So far it has only seen made-up screens.
+> **Not a command yet.** `orchardhand::check` is a library function for now. So far it has only seen made-up screens.
 
 ## What it finds
 

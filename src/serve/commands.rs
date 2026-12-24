@@ -166,7 +166,7 @@ impl Door {
             Ok(asked) => asked,
             Err(_) if request.only_locks() => 0,
             Err(why) => {
-                let answer = FromKeeper::Done(Answer::refused(&request, why));
+                let answer = FromKeeper::Done(Box::new(Answer::refused(&request, why)));
                 let _ = wire::send(&mut to, &answer, &[]).await;
                 return;
             }
@@ -202,7 +202,7 @@ impl Door {
                 _ = &mut leaving, if !left.is_cancelled() => left.cancel(),
             }
         };
-        let png = answer.png.take().unwrap_or_default();
-        let _ = wire::send(&mut to, &FromKeeper::Done(answer), &png).await;
+        let attachment = answer.attachment();
+        let _ = wire::send(&mut to, &FromKeeper::Done(Box::new(answer)), &attachment).await;
     }
 }

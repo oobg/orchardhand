@@ -33,7 +33,7 @@ ohand tap 0.5 0.25               # fractions of the screen, from the top left
 | [Wait for the owner or run a program](docs/reference/events.md#wait-and-hooks) when control changes hands, run a routine [only once in a while](docs/cli.md#routines-that-run-by-the-clock), list [what a Safari tab sends](docs/network.md), take control [with a shortcut on the iPhone](docs/access.md#from-the-iphone) | a pretend iPhone only |
 | [Rust module](docs/guides/open-connection.md) that keeps one connection open, checks the app in front and types Korean and English with keys | a real iPhone, in part |
 | [MCP server](docs/access.md) for AI agents. You approve each agent and can take control back at any time | a pretend iPhone. One agent used the Calculator of a real one, once and without HTTPS |
-| Read the screen as text, through a [runner app](docs/guides/runner.md) that you sign | a pretend runner only |
+| [Read the screen as text](docs/cli.md#read-the-screen), or through a [runner app](docs/guides/runner.md) that you sign | a pretend iPhone and runner only |
 
 Some taps are lost, so look at the screen after each one. The first `ohand` command opens a connection, which iOS
 refuses on cellular data, and the next ones use it again.

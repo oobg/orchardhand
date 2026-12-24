@@ -16,7 +16,8 @@ use orchardhand::{
     },
     control::{
         App, Asking, Button, Changes, Connect, Device, Fault, Front, Input, Launch, Power,
-        Powering, Reading, Say, Scene, Touch, TreeReading, tree::Unread,
+        Powering, Reading, Say, Scene, Touch, TreeReading,
+        tree::{RawElement, RawTree, Unread},
     },
 };
 
@@ -50,6 +51,17 @@ pub struct Phone {
     pub keeps_finger: bool,
     pub connections: usize,
     pub captures: usize,
+    /// How often its screen was read as text.
+    pub trees: usize,
+    /// How long that takes.
+    pub tree_time: Duration,
+    pub no_tree: Option<Unread>,
+    /// What comes instead of [`elements`].
+    pub tree: Option<RawTree>,
+    /// Everything is a little lower at every reading.
+    pub scrolls: bool,
+    /// The app that comes to the front while the screen is read.
+    pub front_after_tree: Option<Front>,
     /// How long each picture takes.
     pub capture_time: Duration,
     pub captured: Option<Instant>,
@@ -89,6 +101,14 @@ impl Phone {
         });
     }
 
+    /// Something new is on the screen, and it moves.
+    pub fn plays(&mut self) {
+        self.changes.send_replace(Scene {
+            is_still: false,
+            changed: Some(Instant::now()),
+        });
+    }
+
     pub fn stops_moving(&mut self) {
         self.changes.send_replace(Scene {
             is_still: true,
@@ -114,6 +134,12 @@ impl Fake {
             keeps_finger: false,
             connections: 0,
             captures: 0,
+            trees: 0,
+            tree_time: Duration::ZERO,
+            no_tree: None,
+            tree: None,
+            scrolls: false,
+            front_after_tree: None,
             capture_time: Duration::ZERO,
             captured: None,
             picture: PNG.to_vec(),
@@ -197,6 +223,33 @@ impl Fake {
     }
 }
 
+/// A button, a password field with something in it, and a display like the one of
+/// Calculator, which has its number in the identifier.
+fn elements(quick: bool) -> RawTree {
+    let element = |name: &str, value: Option<&str>, y, traits| RawElement {
+        name: Some(name.into()),
+        value: value.map(Into::into),
+        frame: Some([20.0, y, 350.0, 40.0]),
+        traits: Some(traits),
+        ..RawElement::default()
+    };
+    RawTree {
+        size: Some((390.0, 844.0)),
+        app_name: Some("Notes".into()),
+        elements: vec![
+            element("Save", None, 100.0, 1),
+            element("Password", Some("hunter2"), 200.0, 1 << 24),
+            RawElement {
+                identifier: (!quick).then(|| "display;value:56".into()),
+                ..element("", None, 300.0, 1 << 33)
+            },
+        ],
+        has_ids: !quick,
+        has_ended: true,
+        ..RawTree::default()
+    }
+}
+
 impl Connect for Fake {
     type Device = Self;
 
@@ -238,8 +291,36 @@ impl Device for Fake {
         Box::pin(async { Err(Fault::Unsupported) })
     }
 
-    fn read_tree(&mut self, _: bool) -> TreeReading {
-        Box::pin(async { Err(Unread::ServiceMissing) })
+    fn read_tree(&mut self, quick: bool) -> TreeReading {
+        let phone = self.clone();
+        Box::pin(async move {
+            let time = {
+                let mut phone = phone.at();
+                phone.trees += 1;
+                phone.tree_time
+            };
+            sleep(time).await;
+            let mut phone = phone.at();
+            if let Some(front) = phone.front_after_tree.take() {
+                phone.front = front;
+            }
+            match (phone.no_tree.clone(), phone.tree.clone()) {
+                (Some(unread), _) => Err(unread),
+                (None, tree) => {
+                    let mut tree = tree.unwrap_or_else(|| elements(quick));
+                    if phone.scrolls {
+                        phone.changes.send_replace(Scene {
+                            is_still: true,
+                            changed: Some(Instant::now()),
+                        });
+                        for frame in tree.elements.iter_mut().filter_map(|e| e.frame.as_mut()) {
+                            frame[1] += phone.trees as f64;
+                        }
+                    }
+                    Ok(tree)
+                }
+            }
+        })
     }
 
     async fn finish(&mut self) {}

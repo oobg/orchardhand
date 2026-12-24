@@ -108,6 +108,24 @@ The 3 seconds are a starting value, to be set by measuring on a real iPhone. The
 
 Pressing by name uses a screen read under the same conditions. It presses only if exactly one element has the identical `name`. If there is none, the reason is `not_found`. If there are two or more, the reason is `ambiguous` and the `ref` of the candidates is returned.
 
+### When the screen changes before the press
+
+Getting ready takes about a second, and a dialog may open meanwhile. `Control::tap_read` reads the screen and presses in one turn, and keeps to these rules instead of the 3 seconds.
+
+1. If the screen stream was already open and the screen stayed still from the start of the reading until the press, press.
+2. If not, read again. Everything about the screen is checked again, and the caller chooses again. It has to be the same element: the same `type`, `name`, `identifier`, `frame`, `tap`, `on` and `enabled`.
+3. **Everything else has to say the same too**, because an `OK` may belong to another dialog by then: the same elements in the same order, with the same `type`, `name` and `value`. Only a time or a percentage may differ, when it is the whole text, like `9:59`, `오후 3:05` or `87%`. Any other number may be an amount to pay. What is in a field always counts, also a time or a percentage. A value that is `withheld` is compared too, but stays hidden: only a hash is kept, with a key that is new each time the program starts.
+4. If the screen changed since the start of that reading too, read once more, three times in all. A change after the last reading means that nothing is sent. One during it is taken for something that keeps moving, like a cursor that blinks.
+
+If rule 2 or 3 fails, the reason is `Moved`, and the new screen comes with the answer. A caller who chose from an earlier reading can give its `screen_id`. Then rule 3 also compares with that one, and the same app has to be in front, or the reason is `WrongApp`. The last 8 are kept.
+
+What this does not notice:
+
+- **A change between the last reading and the press**, when the screen keeps moving or there is no stream. That can be about 1.2 seconds.
+- A change that the stream missed. It says that something changed, not what.
+
+How often an iPhone needs the second or third reading was not measured.
+
 ### Pressing in a batch
 
 **A batch reads the screen once and presses several times.** For example: check, three taps, check.
@@ -126,14 +144,23 @@ This applies to pressing one at a time and to batches.
 
 - `tap` is `null` or `enabled` is false. The reason is `not_tappable`.
 - Portrait was not confirmed. The reason is `orientation_unknown`.
+- `complete` is false. The reason is `incomplete`.
+- `warnings` has `cleanup_unconfirmed`, or it is not known which app was read.
+- The place to press lies in the `frame` of another element. The list does not say which of them is on top. The reason is `covered`.
 
-All the reasons above are `not_sent`. If the result after pressing is not known, it is `unknown`, and it is not pressed again. The tree does not prove that nothing covers the app, so the app in front and the lock are checked separately.
+All the reasons above are `not_sent`. If the result after pressing is not known, it is `unknown`, and it is not pressed again. The app in front and the lock are checked separately, right before the press.
+
+### Whether something covers the app
+
+On an iPhone 13 Pro Max with iOS 27.2.1, `app.name` was the name of the app whenever the elements were those of an app. It was a single space for the Home Screen, Control Center, Notification Center and the app switcher. The elements were then those of the covering screen, while the question about the app in front could still name the app below.
+
+So a reading whose `app.name` is empty or has nothing to see in it, like a space, is not used for a press in an app. The reason is `covered_by_system`. On the Home Screen this cannot tell whether Control Center is open, but only what is on top is in the list.
 
 ### How to confirm the orientation
 
 | Method | Image | Verdict |
 | --- | --- | --- |
-| Asking `springboardservices` for the orientation | Assumed not needed | **Try this first.** idevice (MIT) has the command `getInterfaceOrientation`. `1` is portrait, `2` upside down, `3` and `4` landscape, `0` unknown. We have not tested it. We also have to check that it gives the orientation of the app in front, not of the Home Screen. |
+| Asking `springboardservices` for the orientation | Assumed not needed | **Try this first.** idevice (MIT) has the command `getInterfaceOrientation`. `1` is portrait, `2` upside down, `3` and `4` landscape, `0` unknown. On a real iPhone it answered `1` in portrait, for the Home Screen and an app, without making a reading longer. Landscape is not tested yet. The control module asks with every reading. |
 | Screen capture | As for the capture path in use | Use it after confirming that a capture turns with the screen. Do not decide from the width and height of the picture alone. |
 | Screen size in the tree | Not needed | **Do not use it as evidence for portrait.** We do not know how the size arrives in landscape. Only watch whether it changes. |
 
