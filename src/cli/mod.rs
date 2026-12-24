@@ -855,7 +855,7 @@ async fn use_preset(
         PresetAction::Show { name } => println!("{}", preset::load(&name)?.describe()),
         PresetAction::Save { name, file, app } => {
             let made = own::Own::read(&app, &read_file(&file)?)?;
-            if own::save(dir, &name, &made, own::person().as_deref()).await? {
+            if own::save(dir, &name, made, own::person().as_deref()).await? {
                 println!("Saved. `ohand do {name}` runs it.");
             } else {
                 println!("Nothing was saved.");

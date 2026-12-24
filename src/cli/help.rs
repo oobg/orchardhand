@@ -449,7 +449,7 @@ pub const MORE: &[More] = &[
         notes: &[
             "`calc` has to be measured on this iPhone first. See `ohand help preset`.",
             "A preset of the owner reads the screen before each step. When it does not fit, nothing more is pressed, and the answer says at which step and what is there.",
-            "needs_person means that a step may not be undone. Only a person at a terminal can agree to it.",
+            "needs_person means that a step may not be undone. Only a person at a terminal can agree to it. It can come in the middle, when only the screen says so.",
         ],
         examples: &["ohand do calc \"12+3\" --image now.png"],
         ..NONE
@@ -877,8 +877,10 @@ Save it, which asks a question and needs a person at a terminal. Then anybody ca
   keyboard, so tap it first.
 - Before each step ohand reads the screen and waits up to 8 seconds until it fits. Otherwise it presses nothing more and
   says at which step, and what is there: screen_differs.
-- Names like Send, Pay or Delete, in English or Korean, ask a person at a terminal each time. Without one, nothing is
-  done and the reason is needs_person. ohand does not know every such name, so the owner adds --ask to others.
+- Names like Send, Pay, Delete or OK ask a person at a terminal each time, and so do names in another script. Next, Done
+  and Continue ask when the screen has a word like delete. Without a person, the reason is needs_person.
+- ohand knows such words only in English and Korean, and not all. Saving lists the buttons that do not ask, and the owner
+  can make more of them ask, there or with --ask in the file.
 - An agent may use the presets that are there. It must not make or change any, nor answer the question.
 
 About the built-in one:

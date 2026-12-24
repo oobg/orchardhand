@@ -11,7 +11,7 @@ use common::{APP, BANK, Fake, Folder, keep, run, text};
 use orchardhand::{
     cli::{
         answer::{Answer, Ending},
-        own::{self, Agree, Own},
+        own::{self, Own, Person},
         saved::Address,
     },
     control::{
@@ -83,12 +83,27 @@ impl Setup {
     }
 
     /// Somebody at the terminal who always says this.
-    fn person(&self, says: bool) -> Box<Agree> {
+    fn person(&self, says: bool) -> Box<Person> {
+        self.says(if says { &["y"] } else { &["n"] })
+    }
+
+    /// Somebody who answers one question after the other, and the last ones the same.
+    /// Leaves at an empty list.
+    fn says(&self, lines: &[&str]) -> Box<Person> {
         let asked = self.asked.clone();
+        let lines: Vec<String> = lines.iter().map(|line| (*line).into()).collect();
+        let next = Mutex::new(0);
         Box::new(move |question| {
             asked.lock().unwrap().push(question);
-            Box::pin(async move { says })
+            let mut next = next.lock().unwrap();
+            let line = lines.get(*next).or(lines.last()).cloned();
+            *next += 1;
+            Box::pin(async move { line })
         })
+    }
+
+    fn last_question(&self) -> String {
+        self.asked.lock().unwrap().last().cloned().unwrap()
     }
 
     async fn run(&self, steps: &str, values: &[&str], person: Option<bool>) -> Answer {
@@ -165,17 +180,24 @@ async fn a_button_with_another_name_is_never_pressed() {
 async fn it_stops_at_the_step_where_the_screen_is_another_one() {
     let first = || page(&[("New", BUTTON)]);
     let steps = "tap --type button --name New\nsee --type text --name 'Save it?'\n\
-                 tap --type button --name OK";
+                 tap --type button --name Continue";
     let cases = [
         // The same button of another question.
-        (page(&[("Delete it?", TEXT), ("OK", BUTTON)]), "step 2"),
+        (
+            page(&[("Delete it?", TEXT), ("Continue", BUTTON)]),
+            "step 2",
+        ),
         // Two of them.
         (
-            page(&[("Save it?", TEXT), ("OK", BUTTON), ("OK", BUTTON)]),
+            page(&[
+                ("Save it?", TEXT),
+                ("Continue", BUTTON),
+                ("Continue", BUTTON),
+            ]),
             "step 3",
         ),
         (
-            page(&[("Save it?", TEXT), ("OK", BUTTON | 1 << 8)]),
+            page(&[("Save it?", TEXT), ("Continue", BUTTON | 1 << 8)]),
             "turned off",
         ),
     ];
@@ -234,14 +256,152 @@ async fn what_cannot_be_undone_needs_a_person_each_time() {
     assert_eq!(code(&answer), "needs_person");
 }
 
+/// The button of a question says only OK.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_answer_to_a_question_needs_a_person() {
+    let asking = page(&[("Delete this chat?", TEXT), ("OK", BUTTON)]);
+    let steps = "see --type text --name 'Delete this chat?'\ntap --type button --name OK";
+    let on = Setup::new(&[asking]).await;
+    let answer = on.run(steps, &[], None).await;
+    assert_eq!(
+        (answer.outcome, code(&answer)),
+        (Ending::NotSent, "needs_person")
+    );
+    assert!(on.phone.at().launched.is_empty());
+    let answer = on.run(steps, &[], Some(true)).await;
+    assert_eq!(answer.outcome, Ending::Sent, "{:?}", answer.reason);
+    let question = on.last_question();
+    assert!(
+        question.contains("The screen says \"Delete this chat?\""),
+        "{question}"
+    );
+}
+
+/// The steps do not say it, but the screen does.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_name_like_next_needs_a_person_when_the_screen_says_something_risky() {
+    let steps = "tap --type button --name New\nsee --type heading --name Chats\n\
+                 tap --type button --name Next";
+    let heading = 1 << 16;
+    let second = |text: &str| page(&[("Chats", heading), (text, TEXT), ("Next", BUTTON)]);
+    let pages = |text: &str| [page(&[("New", BUTTON)]), second(text)];
+    let risky = async {
+        let on = Setup::new(&pages("All messages will be deleted")).await;
+        let answer = on.run(steps, &[], None).await;
+        assert_eq!(
+            (answer.outcome, code(&answer), answer.done),
+            (Ending::Partial, "needs_person", Some(1))
+        );
+        assert_eq!(on.phone.taps(), 1);
+        let on = Setup::new(&pages("All messages will be deleted")).await;
+        let answer = on.run(steps, &[], Some(true)).await;
+        assert_eq!(answer.outcome, Ending::Sent, "{:?}", answer.reason);
+        assert!(on.last_question().contains("will be deleted"));
+    };
+    let harmless = async {
+        let on = Setup::new(&pages("Three new ones")).await;
+        let answer = on.run(steps, &[], None).await;
+        assert_eq!(answer.outcome, Ending::Sent, "{:?}", answer.reason);
+        assert_eq!(on.phone.taps(), 2);
+    };
+    tokio::join!(risky, harmless);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn saving_shows_what_is_tapped_without_a_question_and_can_change_it() {
+    let on = Setup::new(&[page(&[("New", BUTTON)])]).await;
+    let dir = &on.folder.0;
+    let own = || {
+        let steps = "tap --type button --name New\ntap --type button --name Send\n\
+                     tap --type button --name Enviar";
+        Own::read(APP, steps).unwrap()
+    };
+    // They leave, or do not agree in the end.
+    for lines in [&[][..], &["", "n"], &["", ""], &["3", "", "no"]] {
+        let person = on.says(lines);
+        assert!(!own::save(dir, "note", own(), Some(&*person)).await.unwrap());
+        assert!(own::list(dir).is_empty());
+    }
+    on.asked.lock().unwrap().clear();
+    let person = on.says(&["2", "3", "", "y"]);
+    assert!(own::save(dir, "note", own(), Some(&*person)).await.unwrap());
+    let asked = on.asked.lock().unwrap().clone();
+    let listed = |question: &str| {
+        let list = question
+            .split("without asking you:\n")
+            .nth(1)
+            .unwrap()
+            .to_owned();
+        ["1. tap", "2. tap", "3. tap"].map(|step| list.contains(step))
+    };
+    assert_eq!(asked.len(), 4);
+    assert_eq!(listed(&asked[0]), [true, false, true]);
+    assert!(
+        asked[1].contains("2 is none of these steps"),
+        "{}",
+        asked[1]
+    );
+    assert_eq!(listed(&asked[2]), [true, false, false]);
+    assert!(asked[3].contains("Save it as note?"));
+    let answer = run(&on.folder, &["preset", "show", "note"]).await;
+    let shown = text(&answer.stdout);
+    assert!(
+        shown.contains("3. tap button \"Enviar\"   ! asks a person"),
+        "{shown}"
+    );
+}
+
+/// Not in the history, and in no other file.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_text_of_a_preset_is_stored_nowhere() {
+    let on = Setup::new(&[page(&[("Body", FIELD)]), page(&[("Body", FIELD | FOCUSED)])]).await;
+    let dir = &on.folder.0;
+    let steps = "tap --type text_field --name Body\ntype {text} --name Body --keyboard english";
+    let own = Own::read(APP, steps).unwrap();
+    assert!(
+        own::save(dir, "note", own, Some(&*on.says(&["", "y"])))
+            .await
+            .unwrap()
+    );
+    let sent = run(&on.folder, &["do", "note", "hunter2 words"]).await;
+    assert_eq!(sent.status.code(), Some(0), "{}", text(&sent.stdout));
+    assert!(on.phone.at().keys > 0);
+    // The field has the keyboard already, and then the name of it is gone.
+    on.phone.at().tree = Some(page(&[("Other", FIELD)]));
+    let refused = run(&on.folder, &["do", "note", "hunter2 words"]).await;
+    assert!(!refused.status.success());
+    run(&on.folder, &["do", "note", "hunter2", "words"]).await;
+
+    let history = run(&on.folder, &["history"]).await;
+    let history = text(&history.stdout);
+    assert_eq!(history.matches(" do ").count(), 3, "{history}");
+    let mut folders = vec![dir.clone()];
+    let mut files = 0;
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let entry = entry.unwrap();
+            let kind = entry.file_type().unwrap();
+            if kind.is_dir() {
+                folders.push(entry.path());
+            } else if kind.is_file() {
+                let data = std::fs::read(entry.path()).unwrap();
+                let data = String::from_utf8_lossy(&data);
+                assert!(!data.contains("hunter2"), "{:?}", entry.path());
+                files += 1;
+            }
+        }
+    }
+    assert!(files > 2);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_screen_that_changed_after_the_question_is_not_tapped() {
     let pay = |amount: &str| page(&[(amount, TEXT), ("Pay", BUTTON)]);
     let on = Setup::new(&[pay("$10")]).await;
     let phone = on.phone.clone();
-    let agree: Box<Agree> = Box::new(move |_| {
+    let agree: Box<Person> = Box::new(move |_| {
         phone.at().tree = Some(page(&[("$90", TEXT), ("Pay", BUTTON)]));
-        Box::pin(async { true })
+        Box::pin(async { Some("y".into()) })
     });
     let own = Own::read(APP, "tap --type button --name Pay").unwrap();
     let answer = own::run(&on.folder.0, &on.address, &own, &[], false, Some(&*agree))
@@ -330,30 +490,30 @@ async fn only_a_person_makes_and_removes_them_and_anybody_can_use_them() {
     assert!(text(&out.stderr).contains("only the owner"));
     assert!(!dir.join("presets").exists());
 
-    let own = Own::read(APP, "tap --type button --name New").unwrap();
+    let own = || Own::read(APP, "tap --type button --name New").unwrap();
     assert!(
-        own::save(dir, "calc", &own, Some(&*on.person(true)))
+        own::save(dir, "calc", own(), Some(&*on.says(&["", "y"])))
             .await
             .is_err()
     );
     assert!(
-        own::save(dir, "Calc", &own, Some(&*on.person(true)))
+        own::save(dir, "Calc", own(), Some(&*on.says(&["", "y"])))
             .await
             .is_err()
     );
     assert!(
-        own::save(dir, "../x", &own, Some(&*on.person(true)))
+        own::save(dir, "../x", own(), Some(&*on.says(&["", "y"])))
             .await
             .is_err()
     );
     assert!(
-        !own::save(dir, "note", &own, Some(&*on.person(false)))
+        !own::save(dir, "note", own(), Some(&*on.says(&["", "n"])))
             .await
             .unwrap()
     );
     assert!(own::list(dir).is_empty());
     assert!(
-        own::save(dir, "note", &own, Some(&*on.person(true)))
+        own::save(dir, "note", own(), Some(&*on.says(&["", "y"])))
             .await
             .unwrap()
     );

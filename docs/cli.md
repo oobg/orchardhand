@@ -257,10 +257,15 @@ ohand do family "I am on my way"
   preset cannot notice either.
 - **Text is never saved.** A step has a blank like `{text}`, and `ohand do` gets the text. The field has to have the
   keyboard, so tap it first. Names that sound like a password are refused. The result cannot say what the field holds.
-- **Buttons that send, pay or delete ask you each time**, in the terminal, right before the tap. `ohand` knows such names
-  in English and Korean, and lists them when you save. It cannot know all, so add `--ask` to others. A name like `OK`
-  needs a `see` before it, with the question that it answers.
-- Without a person at a terminal, such a preset does nothing and says `needs_person`.
+- **Buttons that send, pay or delete ask you each time**, in the terminal, right before the tap. So do names like `OK`,
+  `Yes` and `Confirm`, and names in another script than English and Korean. Names like `Next`, `Done` and `Continue` ask
+  when a `see` right before them or the screen has a word like delete. All of these words count in English and Korean.
+- **`ohand` does not know every such name**, and none in other languages: `Enviar` looks harmless to it. So saving lists
+  the buttons that are tapped without asking you. Give the numbers of those that should ask each time, or write `--ask`
+  after `tap` in the file.
+- A name like `OK` or `Next` needs a `see` before it, with the question that it answers.
+- Without a person at a terminal, a preset that has to ask does nothing and says `needs_person`. If only the screen shows
+  that it has to ask, it stops there, and the steps before are done.
 - Only you make, replace and remove presets, and an agent uses those that are there. **This is a rule and no lock:** a
   program that runs as your user can change the files, or act as a terminal.
 - When some steps are done already, the result is `partial`, with their number in `done`.
