@@ -271,8 +271,8 @@ lines! {
         "You have control of the iPhone. To go on, run `{ohand} give` in another window."
         "지금 아이폰의 제어권은 사용자에게 있습니다. 이어 가려면 다른 창에서 `{ohand} give` 명령을 실행하세요.";
     Served
-        "A running `{ohand} serve` uses the iPhone. Stop `{ohand} serve` first. Nothing was changed."
-        "실행 중인 `{ohand} serve`가 아이폰을 쓰고 있습니다. 먼저 `{ohand} serve`를 멈추세요. 바뀐 것은 없습니다.";
+        "A server of ohand is running and uses the iPhone. Stop it first. Nothing was changed."
+        "ohand 서버가 실행 중이고 아이폰을 쓰고 있습니다. 먼저 그 서버를 멈추세요. 바뀐 것은 없습니다.";
     AlreadyServed
         "ohand is already running for this iPhone, so nothing was checked."
         "이 아이폰을 위한 ohand가 이미 실행 중이어서 따로 확인하지 않았습니다.";
@@ -368,8 +368,8 @@ lines! {
         "The invitation is over, because a wrong code was entered on the iPhone five times."
         "아이폰에서 틀린 숫자를 다섯 번 넣어 초대가 끝났습니다.";
     ServerEnded
-        "`{ohand} serve` ended, so the invitation is over."
-        "`{ohand} serve` 명령이 끝나서 초대도 끝났습니다.";
+        "The server of ohand ended, so the invitation is over."
+        "ohand 서버가 끝나서 초대도 끝났습니다.";
     InviteStopped
         "Stopped. The invitation is worth nothing now."
         "멈췄습니다. 이 초대는 이제 쓸 수 없습니다.";
