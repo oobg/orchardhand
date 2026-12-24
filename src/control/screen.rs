@@ -85,6 +85,9 @@ pub struct RawScreen {
     /// Width and height in points.
     pub size: (f64, f64),
     pub elements: Vec<Element>,
+    /// Whether something of the system, like Control Center, covers the app.
+    /// `None` when the reading cannot tell. Never guess `false`.
+    pub covered: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -93,6 +96,8 @@ pub struct Screen {
     pub front: Front,
     pub size: (f64, f64),
     pub elements: Vec<Element>,
+    /// Whether something of the system covers the app, if the reading can tell.
+    pub covered: Option<bool>,
     /// When the reading was asked for. The screen is never older than this.
     pub asked_at: SystemTime,
 }
@@ -342,6 +347,7 @@ mod tests {
             front: Front::App("com.example.app".into()),
             size: (400.0, 800.0),
             elements,
+            covered: Some(false),
             asked_at: SystemTime::UNIX_EPOCH,
         }
     }

@@ -10,8 +10,8 @@ use std::{io::BufRead, net::IpAddr, time::Duration};
 
 use orchardhand::{
     control::{
-        Connect, Control, Direction, Expect, Field, Launch, Limits, Method, Press, Scroll, Tap,
-        Target, Type, iphone::Tailscale, keys::Layout,
+        Connect, Control, Direction, Expect, Field, Launch, Limits, Method, Press, Scroll, Shot,
+        ShotId, Tap, Target, Type, iphone::Tailscale, keys::Layout,
     },
     phone::Point,
 };
@@ -22,7 +22,8 @@ probe                        list process fields and what is in front
 system NAME...               name the screens iOS always reports as in front
 connect                      open the connection that the rest uses
 link | front | apps          show the connection, the app in front, the apps
-capture FILE                 save the screen as a PNG
+capture FILE                 save the screen as a PNG; look at it before the next input,
+                             which counts as saying that nothing covers the app
 open APP                     bring an app to the front
 tap APP|home X Y             tap a point, in fractions of the screen
 scroll APP|home up|down      scroll one step
@@ -52,6 +53,7 @@ async fn main() {
     });
     let mut system = Vec::new();
     let mut control: Option<Control> = None;
+    let mut seen = None;
     while let Some(line) = lines.recv().await {
         let began = Instant::now();
         let words: Vec<&str> = line.split_whitespace().collect();
@@ -70,7 +72,7 @@ async fn main() {
                 let seconds = seconds.parse().unwrap_or(1);
                 tokio::time::sleep(Duration::from_secs(seconds)).await;
             }
-            (words, Some(control)) => run(control, words, &line).await,
+            (words, Some(control)) => run(control, words, &line, &mut seen).await,
             _ => println!("{HELP}"),
         }
         println!("  {:.1}s", began.elapsed().as_secs_f64());
@@ -85,14 +87,24 @@ fn expect(app: &str) -> Option<Expect> {
     })
 }
 
-async fn run(control: &Control, words: &[&str], line: &str) {
+/// Where the last capture went, so that newer ones replace it, and its name.
+type Seen = Option<(String, ShotId)>;
+
+fn save(shot: Shot, file: String, seen: &mut Seen) {
+    let saved = std::fs::write(&file, &shot.png);
+    println!("{shot:?} to {file}: {saved:?}");
+    *seen = saved.is_ok().then_some((file, shot.id));
+}
+
+async fn run(control: &Control, words: &[&str], line: &str, last: &mut Seen) {
+    let seen = last.as_ref().map(|(_, id)| *id);
     let report = match *words {
         ["link"] => return println!("{:?}", control.link()),
         ["front"] => return println!("{:?}", control.front().await),
         ["apps"] => return println!("{:?}", control.apps().await),
         ["capture", file] => {
             return match control.capture().await {
-                Ok(png) => println!("{} bytes, {:?}", png.len(), std::fs::write(file, png)),
+                Ok(shot) => save(shot, file.into(), last),
                 Err(e) => println!("{e}"),
             };
         }
@@ -113,6 +125,7 @@ async fn run(control: &Control, words: &[&str], line: &str) {
             };
             let tap = Tap {
                 expect: expect(app),
+                seen,
                 target: Target::Point(point),
                 press: Press::Once,
                 settle: true,
@@ -127,6 +140,7 @@ async fn run(control: &Control, words: &[&str], line: &str) {
             };
             let scroll = Scroll {
                 expect: expect(app),
+                seen,
                 direction,
                 until: None,
                 max_steps: 1,
@@ -143,6 +157,7 @@ async fn run(control: &Control, words: &[&str], line: &str) {
             let text = line.trim_start().splitn(4, ' ').nth(3).unwrap_or_default();
             let text = Type {
                 expect: expect(app),
+                seen,
                 text: text.into(),
                 field: Field::Vouched(layout),
                 method: Method::Keys,
@@ -153,7 +168,13 @@ async fn run(control: &Control, words: &[&str], line: &str) {
         }
         _ => return println!("{HELP}"),
     };
-    println!("{:?}, in front: {:?}", report.outcome, report.front);
+    println!(
+        "{:?}, in front: {:?}, known from {:?}, checked by {:?}",
+        report.outcome, report.front, report.basis, report.checked
+    );
+    if let (Some(shot), Some((file, _))) = (report.capture, last.clone()) {
+        save(shot, file, last);
+    }
     if let Some(reason) = report.reason {
         println!("{reason}");
     }

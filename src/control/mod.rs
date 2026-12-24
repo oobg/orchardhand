@@ -40,6 +40,8 @@ pub enum Front {
     /// An app, by bundle ID.
     App(String),
     Home,
+    /// Nothing is ever sent here.
+    Locked,
     /// The phone answered, but the answer does not name one app.
     Unclear(String),
 }
@@ -49,6 +51,7 @@ impl fmt::Display for Front {
         match self {
             Self::App(id) => write!(f, "{id}"),
             Self::Home => write!(f, "the Home Screen"),
+            Self::Locked => write!(f, "the lock screen"),
             Self::Unclear(why) => write!(f, "something unclear ({why})"),
         }
     }
@@ -167,6 +170,9 @@ pub struct Limits {
     /// An answer about the app in front that took longer than this is too old to
     /// send an input on.
     pub fresh: Duration,
+    /// How long a capture shows that nothing covers the app. The owner may open
+    /// Control Center at any time.
+    pub seen: Duration,
     /// How long to wait for the screen to stop changing after an input.
     pub settle: Duration,
     /// Everything a single request does, except letting go and checking.
@@ -203,6 +209,7 @@ impl Default for Limits {
             idle: s(5),
             event: s(3),
             fresh: s(3),
+            seen: s(60),
             settle: s(5),
             action: s(120),
             tap_hold: ms(50),
@@ -265,6 +272,12 @@ pub enum Reason {
     NoExpectedApp,
     #[error("expected {expected:?} in front, but it is {actual}")]
     WrongApp { expected: Expect, actual: Front },
+    #[error("Control Center or something else of the system covers the app")]
+    CoveredBySystem,
+    #[error(
+        "the screen does not say if Control Center covers the app; capture it, look, and name that capture in the request"
+    )]
+    MayBeCovered,
     #[error("the iPhone is answering too slowly to send an input safely")]
     TooSlow,
     #[error("landscape screens are not supported yet")]
@@ -323,10 +336,38 @@ pub enum Change {
     NotCompared,
 }
 
+/// Names one capture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ShotId(u64);
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct Shot {
+    pub id: ShotId,
+    pub png: Vec<u8>,
+}
+
+impl fmt::Debug for Shot {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:?}, {} bytes", self.id, self.png.len())
+    }
+}
+
+/// What a decision rests on. The elements of the screen always come first, and
+/// a capture only stands in where they are missing or do not say enough.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Basis {
+    Tree,
+    Capture,
+}
+
 /// What came of an input.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Report {
     pub outcome: Outcome,
+    /// How it was known, before the input, that nothing covers the app.
+    pub basis: Option<Basis>,
+    /// What shows the result: [`Report::screen`] or [`Report::capture`].
+    pub checked: Option<Basis>,
     /// What went wrong, or what the caller still has to check.
     pub reason: Option<Reason>,
     /// The app in front afterwards, when the phone said so.
@@ -335,6 +376,8 @@ pub struct Report {
     pub change: Change,
     /// The screen afterwards. `None` means it was not read.
     pub screen: Option<Screen>,
+    /// Taken only when the screen could not be read.
+    pub capture: Option<Shot>,
     /// Whether the screen stopped changing in time. `None` when not waited for.
     pub settled: Option<bool>,
     pub scrolled: Option<Scrolled>,
@@ -347,11 +390,14 @@ impl Report {
     fn new(outcome: Outcome, reason: Option<Reason>) -> Self {
         Self {
             outcome,
+            basis: None,
+            checked: None,
             reason,
             front: None,
             front_changed: None,
             change: Change::NotCompared,
             screen: None,
+            capture: None,
             settled: None,
             scrolled: None,
             typed: None,
@@ -398,6 +444,9 @@ pub struct Tap {
     /// Without this, the app whose screen was read last is expected.
     /// The Home Screen always has to be named.
     pub expect: Option<Expect>,
+    /// The caller has just looked at this capture, and nothing like Control
+    /// Center covers the app. Only needed when the screen cannot tell.
+    pub seen: Option<ShotId>,
     pub target: Target,
     pub press: Press,
     /// Wait for the screen to stop changing. Turn off for keypads.
@@ -415,6 +464,9 @@ pub enum Direction {
 #[derive(Debug, Clone)]
 pub struct Scroll {
     pub expect: Option<Expect>,
+    /// The caller has just looked at this capture, and nothing like Control
+    /// Center covers the app. Only needed when the screen cannot tell.
+    pub seen: Option<ShotId>,
     pub direction: Direction,
     /// Keep going until this is on screen. Without it, scroll one step.
     pub until: Option<Selector>,
@@ -441,6 +493,9 @@ pub enum Method {
 #[derive(Clone)]
 pub struct Type {
     pub expect: Option<Expect>,
+    /// The caller has just looked at this capture, and nothing like Control
+    /// Center covers the app. Only needed when the screen cannot tell.
+    pub seen: Option<ShotId>,
     pub text: String,
     pub field: Field,
     pub method: Method,
@@ -455,6 +510,7 @@ impl fmt::Debug for Type {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Type")
             .field("expect", &self.expect)
+            .field("seen", &self.seen)
             .field("characters", &self.text.chars().count())
             .field("field", &self.field)
             .field("method", &self.method)
@@ -531,7 +587,7 @@ enum Ask {
         Duration,
         oneshot::Sender<Result<Look, Reason>>,
     ),
-    Capture(oneshot::Sender<Result<Vec<u8>, Reason>>),
+    Capture(oneshot::Sender<Result<Shot, Reason>>),
     Open(Launch, oneshot::Sender<Report>),
     Tap(Tap, oneshot::Sender<Report>),
     Scroll(Scroll, oneshot::Sender<Report>),
@@ -614,7 +670,7 @@ impl Control {
     }
 
     /// The screen as a complete PNG.
-    pub async fn capture(&self) -> Result<Vec<u8>, Reason> {
+    pub async fn capture(&self) -> Result<Shot, Reason> {
         self.ask(Ask::Capture).await.unwrap_or_else(|(_, e)| Err(e))
     }
 

@@ -8,9 +8,9 @@ use std::{
 
 use orchardhand::{
     control::{
-        App, Change, Connect, Control, Device, Direction, Expect, Fault, Field, Front, Input,
-        Launch, Limits, Link, Look, Method, Outcome, Press, Reading, Reason, Report, Say, Scroll,
-        Tap, Target, Touch, Type,
+        App, Basis, Change, Connect, Control, Device, Direction, Expect, Fault, Field, Front,
+        Input, Launch, Limits, Link, Look, Method, Outcome, Press, Reading, Reason, Report, Say,
+        Scroll, ShotId, Tap, Target, Touch, Type,
         keys::{Layout, Verdict},
         screen::{Element, Frame, Kind, RawScreen, Selector},
     },
@@ -52,6 +52,7 @@ struct Phone {
 
     elements: Vec<Element>,
     readable: bool,
+    covered: Option<bool>,
     read_delay: Duration,
     /// Rows move up by this much with each swipe.
     swipe_moves: f64,
@@ -67,6 +68,7 @@ struct Phone {
     /// What to do instead of taking the event with this number.
     broken: Option<(usize, Break)>,
     image: Vec<u8>,
+    captures: usize,
     apps: Vec<App>,
     launched: Vec<String>,
     launch_works: bool,
@@ -179,12 +181,15 @@ impl Device for Line {
                     .filter(|e| !(armed && e.kind == Kind::Key))
                     .cloned()
                     .collect(),
+                covered: p.covered,
             })
         })
     }
 
     async fn capture(&mut self) -> Result<Vec<u8>, Fault> {
-        Ok(self.0.lock().unwrap().image.clone())
+        let mut p = self.0.lock().unwrap();
+        p.captures += 1;
+        Ok(p.image.clone())
     }
 
     async fn apps(&mut self) -> Result<Vec<App>, Fault> {
@@ -273,6 +278,7 @@ fn phone() -> Shared {
             element(Kind::Button, "열기", 0.6),
         ],
         readable: true,
+        covered: Some(false),
         read_delay: Duration::from_millis(100),
         swipe_moves: 0.0,
         restless: false,
@@ -283,6 +289,7 @@ fn phone() -> Shared {
         times_armed: 0,
         broken: None,
         image: PNG.to_vec(),
+        captures: 0,
         apps: Vec::new(),
         launched: Vec::new(),
         launch_works: true,
@@ -304,6 +311,7 @@ fn here() -> Option<Expect> {
 fn tap_on(target: Target) -> Tap {
     Tap {
         expect: here(),
+        seen: None,
         target,
         press: Press::Once,
         settle: true,
@@ -321,6 +329,7 @@ fn named(name: &str) -> Tap {
 fn typing(text: &str) -> Type {
     Type {
         expect: here(),
+        seen: None,
         text: text.into(),
         field: Field::Read,
         method: Method::Keys,
@@ -414,6 +423,7 @@ async fn nothing_is_sent_unless_the_expected_app_is_in_front() {
     for front in [
         Front::App("com.example.bank".into()),
         Front::Home,
+        Front::Locked,
         Front::Unclear("two".into()),
     ] {
         let phone = phone();
@@ -457,6 +467,165 @@ async fn the_app_read_last_is_expected_but_the_home_screen_must_be_named() {
         ..middle()
     };
     assert_eq!(control.tap(home).await.outcome, Outcome::Sent);
+}
+
+/// One of every input that touches the screen or the keyboard.
+async fn each_input(control: &Control, expect: Expect, seen: Option<ShotId>) -> [Report; 3] {
+    let expect = Some(expect);
+    let tap = Tap {
+        expect: expect.clone(),
+        seen,
+        ..middle()
+    };
+    let scroll = Scroll {
+        expect: expect.clone(),
+        seen,
+        ..scroll_to(None)
+    };
+    let text = Type {
+        expect,
+        seen,
+        field: Field::Vouched(Layout::Korean),
+        ..typing("가")
+    };
+    [
+        control.tap(tap).await,
+        control.scroll(scroll).await,
+        control.type_text(text).await,
+    ]
+}
+
+#[tokio::test(start_paused = true)]
+async fn nothing_is_sent_to_a_locked_phone() {
+    let phone = phone();
+    at(&phone).front = Front::Locked;
+    let control = start(&phone);
+    for expect in [Expect::Home, here().unwrap()] {
+        for report in each_input(&control, expect, None).await {
+            assert_not_sent(&report, &phone);
+            let locked = matches!(
+                report.reason,
+                Some(Reason::WrongApp {
+                    actual: Front::Locked,
+                    ..
+                })
+            );
+            assert!(locked, "{:?}", report.reason);
+        }
+    }
+    assert_eq!(at(&phone).times_armed, 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn nothing_is_sent_while_the_system_covers_the_app() {
+    let phone = phone();
+    let control = start(&phone);
+    let seen = Some(control.capture().await.unwrap().id);
+    at(&phone).covered = Some(true);
+    // What the screen says beats what the caller says.
+    for report in each_input(&control, here().unwrap(), seen).await {
+        assert_not_sent(&report, &phone);
+        assert_eq!(report.reason, Some(Reason::CoveredBySystem));
+    }
+    assert_eq!(at(&phone).times_armed, 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_screen_that_cannot_tell_needs_a_capture_the_caller_looked_at() {
+    let setups: [fn(&mut Phone); 3] = [
+        |p| p.readable = false,
+        |p| p.covered = None,
+        |p| p.elements = vec![element(Kind::Application, "메모", 0.0)],
+    ];
+    for setup in setups {
+        let phone = phone();
+        setup(&mut at(&phone));
+        let control = start(&phone);
+        for report in each_input(&control, here().unwrap(), None).await {
+            assert_not_sent(&report, &phone);
+            assert_eq!(report.reason, Some(Reason::MayBeCovered));
+        }
+        assert_eq!(at(&phone).times_armed, 0);
+
+        let seen = Some(control.capture().await.unwrap().id);
+        let report = control.tap(Tap { seen, ..middle() }).await;
+        assert_eq!(report.outcome, Outcome::Sent, "{:?}", report.reason);
+        assert_eq!(report.basis, Some(Basis::Capture));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn only_the_newest_capture_counts_and_not_for_long() {
+    let phone = phone();
+    at(&phone).readable = false;
+    let control = start(&phone);
+    let old = Some(control.capture().await.unwrap().id);
+    let new = Some(control.capture().await.unwrap().id);
+    let quick = |seen| Tap {
+        seen,
+        settle: false,
+        ..middle()
+    };
+    assert_not_sent(&control.tap(quick(old)).await, &phone);
+    // A keypad takes several taps on one capture.
+    for _ in 0..2 {
+        assert_eq!(control.tap(quick(new)).await.outcome, Outcome::Sent);
+    }
+    sleep(Duration::from_secs(60)).await;
+    let late = control.tap(quick(new)).await;
+    assert_eq!(late.outcome, Outcome::NotSent);
+    assert_eq!(late.reason, Some(Reason::MayBeCovered));
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unknown_input_uses_up_the_capture_before_it() {
+    let phone = phone();
+    at(&phone).covered = None;
+    at(&phone).broken = Some((1, Break::Refuse));
+    let control = start(&phone);
+    let seen = Some(control.capture().await.unwrap().id);
+    let report = control.tap(Tap { seen, ..middle() }).await;
+    assert_eq!(report.outcome, Outcome::Unknown);
+    assert_eq!(report.basis, Some(Basis::Capture));
+    look(&control).await;
+    let again = control.tap(Tap { seen, ..middle() }).await;
+    assert_eq!(again.outcome, Outcome::NotSent);
+    assert_eq!(again.reason, Some(Reason::MayBeCovered));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_readable_screen_needs_no_capture() {
+    let phone = phone();
+    let control = start(&phone);
+    let tap = control.tap(named("확인")).await;
+    let scroll = control.scroll(scroll_to(None)).await;
+    at(&phone).elements = field();
+    let text = control.type_text(typing("가")).await;
+    for report in [tap, scroll, text] {
+        assert_eq!(report.outcome, Outcome::Sent, "{:?}", report.reason);
+        assert_eq!(report.basis, Some(Basis::Tree));
+        assert_eq!(report.checked, Some(Basis::Tree));
+        assert_eq!(report.capture, None);
+    }
+    assert_eq!(at(&phone).captures, 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn without_a_readable_screen_the_result_is_a_capture_for_the_next_input() {
+    let phone = phone();
+    at(&phone).readable = false;
+    let control = start(&phone);
+    let mut seen = Some(control.capture().await.unwrap().id);
+    for _ in 0..2 {
+        let report = control.tap(Tap { seen, ..middle() }).await;
+        assert_eq!(report.outcome, Outcome::Sent, "{:?}", report.reason);
+        assert_eq!(report.checked, Some(Basis::Capture));
+        seen = report.capture.map(|shot| shot.id);
+    }
+    // A capture that fails does not change what is known about the input.
+    at(&phone).image.clear();
+    let report = control.tap(Tap { seen, ..middle() }).await;
+    assert_eq!((report.outcome, report.checked), (Outcome::Sent, None));
 }
 
 #[tokio::test(start_paused = true)]
@@ -764,7 +933,7 @@ async fn a_late_screen_is_pending_and_can_be_waited_for_while_capturing() {
     let Look::Pending(ticket) = look(&control).await else {
         panic!()
     };
-    assert_eq!(control.capture().await.unwrap(), PNG);
+    assert_eq!(control.capture().await.unwrap().png, PNG);
     let look = control.look(Some(ticket), Duration::from_secs(60)).await;
     let Ok(Look::Ready {
         screen, outdated, ..
@@ -842,6 +1011,7 @@ async fn a_cut_off_image_is_an_error() {
 fn scroll_to(name: Option<&str>) -> Scroll {
     Scroll {
         expect: here(),
+        seen: None,
         direction: Direction::Down,
         until: name.map(Selector::name),
         max_steps: 10,
@@ -1050,7 +1220,9 @@ async fn without_a_readable_screen_the_caller_vouches_and_is_told_nobody_checked
     assert_not_sent(&report, &phone);
     assert_eq!(report.reason, Some(Reason::NoScreen(Fault::Unsupported)));
 
+    let seen = Some(control.capture().await.unwrap().id);
     let vouched = Type {
+        seen,
         field: Field::Vouched(Layout::Korean),
         ..typing("가 a")
     };

@@ -12,9 +12,9 @@ use tokio::{
 };
 
 use super::{
-    Ask, Candidate, Change, Connect, Device, Direction, Expect, Fault, Field, Front, Input, Job,
-    Launch, Limits, Link, Look, Method, Outcome, Press, Reason, Report, Scroll, Scrolled, Tap,
-    Target, Ticket, Touch, Turn, Type, Typed,
+    Ask, Basis, Candidate, Change, Connect, Device, Direction, Expect, Fault, Field, Front, Input,
+    Job, Launch, Limits, Link, Look, Method, Outcome, Press, Reason, Report, Scroll, Scrolled,
+    Shot, ShotId, Tap, Target, Ticket, Touch, Turn, Type, Typed,
     keys::{self, Layout, Stroke, Verdict},
     screen::{Element, Mark, RawScreen, Screen, Selector},
 };
@@ -25,6 +25,8 @@ const MAX_LONG_PRESS: Duration = Duration::from_secs(10);
 const DOUBLE_TAP_GAP: Duration = Duration::from_millis(100);
 /// How often to look again while waiting for the screen or an app.
 const POLL: Duration = Duration::from_millis(300);
+/// Without a readable screen nobody knows when it stops changing.
+const BEFORE_CAPTURE: Duration = Duration::from_secs(1);
 /// One scroll step, as positions down the screen. It ends with a pause, so the
 /// list stops with the finger instead of gliding on.
 const SWIPE: (f64, f64) = (0.70, 0.35);
@@ -82,6 +84,11 @@ pub(super) struct Worker<C: Connect> {
     pending: Option<Pending>,
     /// The app on the screen the caller read last.
     last_app: Option<String>,
+    captures: u64,
+    /// The newest capture and when it was asked for.
+    shot: Option<(ShotId, Instant)>,
+    /// This device has no way to read the screen, so do not ask every time.
+    unreadable: bool,
     /// Set by an unknown outcome to the number of the last reading before it.
     look_after: Option<u64>,
 
@@ -90,6 +97,8 @@ pub(super) struct Worker<C: Connect> {
     deadline: Instant,
     /// Something may have reached the phone.
     touched: bool,
+    /// How it was known that nothing covers the app.
+    basis: Option<Basis>,
 }
 
 impl<C: Connect> Worker<C> {
@@ -107,6 +116,9 @@ impl<C: Connect> Worker<C> {
             armed_at: None,
             quiet_since: None,
             readings: 0,
+            captures: 0,
+            shot: None,
+            unreadable: false,
             latest: None,
             pending: None,
             last_app: None,
@@ -114,6 +126,7 @@ impl<C: Connect> Worker<C> {
             turn: None,
             deadline: now,
             touched: false,
+            basis: None,
         }
     }
 
@@ -203,6 +216,7 @@ impl<C: Connect> Worker<C> {
         match result {
             Ok(device) => {
                 self.device = Some(device);
+                self.unreadable = false;
                 self.armed_at = None;
                 self.failures = 0;
                 self.last_call = Instant::now();
@@ -277,6 +291,7 @@ impl<C: Connect> Worker<C> {
         self.turn = Some(job.turn);
         self.deadline = Instant::now() + self.limits.action;
         self.touched = false;
+        self.basis = None;
         match job.ask {
             Ask::Front(tx) => {
                 let front = call!(self, self.limits.call, front()).map_err(Reason::Phone);
@@ -291,7 +306,7 @@ impl<C: Connect> Worker<C> {
                 let _ = tx.send(look);
             }
             Ask::Capture(tx) => {
-                let image = self.capture().await;
+                let image = self.capture(self.limits.capture).await;
                 let _ = tx.send(image);
             }
             Ask::Open(app, tx) => {
@@ -323,7 +338,7 @@ impl<C: Connect> Worker<C> {
     /// An error before anything went out is safe to retry. After that, nobody
     /// knows, and the next input has to wait until someone has looked.
     fn finish(&mut self, result: Result<Report, Reason>, tx: oneshot::Sender<Report>) {
-        let report = result.unwrap_or_else(|reason| {
+        let mut report = result.unwrap_or_else(|reason| {
             let outcome = if self.touched {
                 Outcome::Unknown
             } else {
@@ -331,11 +346,15 @@ impl<C: Connect> Worker<C> {
             };
             Report::new(outcome, Some(reason))
         });
+        if report.outcome != Outcome::NotSent {
+            report.basis = self.basis;
+        }
         let unknown = report.outcome == Outcome::Unknown;
         let undelivered = tx.send(report).is_err();
         // A caller who never got the answer does not know either.
         if unknown || (undelivered && self.touched) {
             self.look_after = Some(self.readings);
+            self.shot = None;
         }
     }
 
@@ -352,15 +371,19 @@ impl<C: Connect> Worker<C> {
 
     // --- Reading ---
 
-    async fn capture(&mut self) -> Result<Vec<u8>, Reason> {
-        let image = call!(self, self.limits.capture, capture()).map_err(Reason::Phone)?;
+    async fn capture(&mut self, wait: Duration) -> Result<Shot, Reason> {
+        let asked = Instant::now();
+        let image = call!(self, wait, capture()).map_err(Reason::Phone)?;
         if !is_whole_png(&image) {
             return Err(Reason::Phone(Fault::Failed(
                 "the iPhone sent a broken image".into(),
             )));
         }
         self.look_after = None;
-        Ok(image)
+        self.captures += 1;
+        let id = ShotId(self.captures);
+        self.shot = Some((id, asked));
+        Ok(Shot { id, png: image })
     }
 
     /// Reading still helps when the app in front is not clear, so say so and go on.
@@ -398,6 +421,7 @@ impl<C: Connect> Worker<C> {
         };
         let result = result.unwrap_or_else(|e| Err(Fault::Failed(e.to_string())));
         self.note(&result);
+        self.unreadable = matches!(result, Err(Fault::Unsupported));
         let raw = result.map_err(Reason::NoScreen)?;
         let after = self.front_or_unclear().await?;
         let front = if after == pending.front {
@@ -410,6 +434,7 @@ impl<C: Connect> Worker<C> {
             front,
             size: raw.size,
             elements: raw.elements,
+            covered: raw.covered,
             asked_at: pending.asked_at,
         }))
     }
@@ -473,6 +498,9 @@ impl<C: Connect> Worker<C> {
 
     /// Read within another request.
     async fn read_screen(&mut self) -> Result<Screen, Reason> {
+        if self.unreadable {
+            return Err(Reason::NoScreen(Fault::Unsupported));
+        }
         let mut pending = self.begin_reading().await?;
         let screen = self
             .finish_reading(&mut pending, self.limits.read)
@@ -513,6 +541,21 @@ impl<C: Connect> Worker<C> {
         asked
             .or_else(|| self.last_app.clone().map(Expect::App))
             .ok_or(Reason::NoExpectedApp)
+    }
+
+    /// The app in front does not change when Control Center opens over it, so
+    /// something else has to show that nothing covers the app.
+    fn uncovered(&mut self, screen: Option<&Screen>, seen: Option<ShotId>) -> Result<(), Reason> {
+        let shown = self
+            .shot
+            .filter(|(id, asked)| Some(*id) == seen && asked.elapsed() <= self.limits.seen);
+        self.basis = match screen.filter(|s| !s.is_empty()).and_then(|s| s.covered) {
+            Some(true) => return Err(Reason::CoveredBySystem),
+            Some(false) => Some(Basis::Tree),
+            None if shown.is_some() => Some(Basis::Capture),
+            None => return Err(Reason::MayBeCovered),
+        };
+        Ok(())
     }
 
     /// The last thing before an input: the right app is in front right now.
@@ -578,7 +621,16 @@ impl<C: Connect> Worker<C> {
                 None => Change::NotCompared,
             };
             report.settled = settled;
+            if !screen.is_empty() {
+                report.checked = Some(Basis::Tree);
+            }
             report.screen = Some(screen);
+        }
+        if settle && report.checked.is_none() {
+            sleep(BEFORE_CAPTURE).await;
+            // It only informs, so without it the input still counts as sent.
+            report.capture = self.capture(self.limits.read).await.ok();
+            report.checked = report.capture.as_ref().map(|_| Basis::Capture);
         }
         // The app may switch a moment after the input, so prefer the later look.
         let front = match &report.screen {
@@ -670,12 +722,12 @@ impl<C: Connect> Worker<C> {
                 let (screen, mark) = self.locate(selector).await?;
                 (target_point(&screen, mark)?, Some(screen))
             }
-            Target::Point(point) if tap.settle => (*point, self.read_screen().await.ok()),
-            Target::Point(point) => (*point, None),
+            Target::Point(point) => (*point, self.read_screen().await.ok()),
         };
         if before.as_ref().is_some_and(Screen::is_landscape) {
             return Err(Reason::Landscape);
         }
+        self.uncovered(before.as_ref(), tap.seen)?;
         self.arm(&expect, Input::Touch).await?;
         self.check_front(&expect).await?;
         match tap.press {
@@ -758,7 +810,9 @@ impl<C: Connect> Worker<C> {
         let mut steps = 0;
         let mut unmoved = 0;
         loop {
-            let swiped = self.swipe(&expect, scroll.direction, before.as_ref()).await;
+            let swiped = self
+                .swipe(&expect, scroll.direction, before.as_ref(), scroll.seen)
+                .await;
             let mut report = match swiped {
                 Ok(report) => report,
                 Err(reason) if self.touched => {
@@ -806,7 +860,9 @@ impl<C: Connect> Worker<C> {
         expect: &Expect,
         direction: Direction,
         before: Option<&Screen>,
+        seen: Option<ShotId>,
     ) -> Result<Report, Reason> {
+        self.uncovered(before, seen)?;
         self.arm(expect, Input::Touch).await?;
         self.check_front(expect).await?;
         let (from, to) = match direction {
@@ -847,7 +903,11 @@ impl<C: Connect> Worker<C> {
             keys::plan(&request.text, Some(Layout::English)).map_err(Reason::CannotType)?;
         }
         let (mut before, layout) = match request.field {
-            Field::Vouched(layout) => (None, Some(layout)),
+            Field::Vouched(layout) => {
+                let screen = self.read_screen().await.ok();
+                self.uncovered(screen.as_ref(), request.seen)?;
+                (None, Some(layout))
+            }
             Field::Read => {
                 // While keys come from a computer, the on-screen keyboard hides.
                 self.release().await;
@@ -859,6 +919,7 @@ impl<C: Connect> Worker<C> {
                 if field.secure {
                     return Err(Reason::SecureField);
                 }
+                self.uncovered(Some(&screen), request.seen)?;
                 (field.value.clone(), screen.keyboard())
             }
         };
@@ -913,7 +974,7 @@ impl<C: Connect> Worker<C> {
             if !request.submit {
                 self.release().await;
             }
-            self.aftermath(&expect, None, !vouched).await?
+            self.aftermath(&expect, None, true).await?
         };
         let after = if vouched { None } else { field_value(&report) };
         let verdict = keys::judge(before.as_deref(), after.as_deref(), &request.text);

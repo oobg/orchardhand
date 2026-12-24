@@ -25,6 +25,7 @@ use idevice::{
         },
     },
     dvt::remote_server::RemoteServerClient,
+    lockdown::LockdownClient,
     rsd::RsdHandshake,
     tcp::handle::AdapterHandle,
 };
@@ -154,6 +155,7 @@ pub struct IPhone {
     // that was interrupted halfway is never used again.
     apps: Option<AppServiceClient<Socket>>,
     processes: Option<RemoteServerClient<Socket>>,
+    settings: Option<LockdownClient>,
     images: Option<ScreenCaptureServiceClient<Socket>>,
     touches: Option<UniversalHidServiceClient<Socket>>,
     keyboard: Option<Keyboard>,
@@ -201,6 +203,7 @@ impl IPhone {
             system_screens,
             apps: None,
             processes: None,
+            settings: None,
             images: None,
             touches: None,
             keyboard: None,
@@ -259,6 +262,30 @@ impl IPhone {
             },
             Err(e) => Err(self.fault(e).await),
             Ok(list) => Ok(list),
+        }
+    }
+
+    async fn try_locked(&mut self) -> Result<Option<bool>, IdeviceError> {
+        let mut client: LockdownClient = match self.settings.take() {
+            Some(client) => client,
+            None => self.connect().await?,
+        };
+        // Despite its name, this follows the lock and not whether a passcode is
+        // set: on a phone it changed with every lock and unlock.
+        let locked = client.get_value(Some("PasswordProtected"), None).await?;
+        self.settings = Some(client);
+        Ok(locked.as_boolean())
+    }
+
+    async fn locked(&mut self) -> Result<Option<bool>, Fault> {
+        let reused = self.settings.is_some();
+        let mut locked = self.try_locked().await;
+        if locked.is_err() && reused {
+            locked = self.try_locked().await;
+        }
+        match locked {
+            Ok(locked) => Ok(locked),
+            Err(e) => Err(self.fault(e).await),
         }
     }
 
@@ -429,26 +456,8 @@ impl IPhone {
 impl Device for IPhone {
     async fn front(&mut self) -> Result<Front, Fault> {
         let list = self.process_list().await?;
-        let Some(mut in_front) = processes_in_front(&list) else {
-            return Ok(Front::Unclear("the iPhone did not say".into()));
-        };
-        let all = in_front.len();
-        in_front.retain(|p| p.name != HOME_SCREEN);
-        if in_front.len() == all {
-            return Ok(Front::Unclear("the Home Screen is not running".into()));
-        }
-        in_front.retain(|p| !self.system_screens.contains(&p.name));
-        match in_front.as_slice() {
-            [] => Ok(Front::Home),
-            [one] => Ok(match &one.bundle_id {
-                Some(id) => Front::App(id.clone()),
-                None => Front::Unclear(format!("{}, which is not an app", one.name)),
-            }),
-            several => Ok(Front::Unclear(format!(
-                "{} processes at once",
-                several.len()
-            ))),
-        }
+        let locked = self.locked().await?;
+        Ok(front_of(&list, locked, &self.system_screens))
     }
 
     /// Not possible yet: no service we may build on returns the screen as text.
@@ -611,6 +620,33 @@ fn to_hid(at: Point) -> (u16, u16) {
     (scale(at.x()), scale(at.y()))
 }
 
+/// Anything that does not clearly name one app or the Home Screen is unclear.
+fn front_of(list: &[Dictionary], locked: Option<bool>, system_screens: &[String]) -> Front {
+    // The process list calls the lock screen the Home Screen.
+    match locked {
+        Some(false) => {}
+        Some(true) => return Front::Locked,
+        None => return Front::Unclear("the iPhone did not say if it is locked".into()),
+    }
+    let Some(mut in_front) = processes_in_front(list) else {
+        return Front::Unclear("the iPhone did not say".into());
+    };
+    let all = in_front.len();
+    in_front.retain(|p| p.name != HOME_SCREEN);
+    if in_front.len() == all {
+        return Front::Unclear("the Home Screen is not running".into());
+    }
+    in_front.retain(|p| !system_screens.contains(&p.name));
+    match in_front.as_slice() {
+        [] => Front::Home,
+        [one] => match &one.bundle_id {
+            Some(id) => Front::App(id.clone()),
+            None => Front::Unclear(format!("{}, which is not an app", one.name)),
+        },
+        several => Front::Unclear(format!("{} processes at once", several.len())),
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 struct InFront {
     name: String,
@@ -685,6 +721,37 @@ mod tests {
             ]
         );
         assert_eq!(processes_in_front(&[process("a", "", None)]), None);
+    }
+
+    #[test]
+    fn the_app_in_front_counts_only_on_an_unlocked_phone() {
+        let app = "com.apple.calculator";
+        let home = || {
+            ["SpringBoard", "AccessibilityUIServer", "InputUI"]
+                .map(|name| process(name, "", Some(true)))
+                .to_vec()
+        };
+        let with = |name, id| [home(), vec![process(name, id, Some(true))]].concat();
+        let front =
+            |list: &[Dictionary], locked| front_of(list, locked, &SYSTEM_SCREENS.map(String::from));
+        assert_eq!(front(&home(), Some(false)), Front::Home);
+        let calculator = with("Calculator", app);
+        assert_eq!(front(&calculator, Some(false)), Front::App(app.into()));
+        // What a phone answered while locked.
+        assert_eq!(front(&home(), Some(true)), Front::Locked);
+        assert_eq!(front(&calculator, Some(true)), Front::Locked);
+
+        let two = [calculator.clone(), vec![process("Clock", "c", Some(true))]].concat();
+        for (list, locked) in [
+            (&home()[..], None),
+            (&with("Unknown", ""), Some(false)),
+            (&two, Some(false)),
+            (&calculator[1..], Some(false)),
+            (&[], Some(false)),
+        ] {
+            let front = front(list, locked);
+            assert!(matches!(front, Front::Unclear(_)), "{front:?}");
+        }
     }
 
     #[test]
