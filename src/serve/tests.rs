@@ -1749,6 +1749,13 @@ async fn text_that_was_read_while_something_changed_is_not_shown() {
         let read = result(server.call("iphone_read_screen", json!({}))).await;
         assert_eq!(read["isError"], true);
         assert!(!read.to_string().contains("Pick"), "{read}");
+        // Also when no app is protected.
+        server.store.update(|s| s.protected.clear()).unwrap();
+        server.phone.show(app_in_front(APP));
+        server.phone.show_during_look(app_in_front(app));
+        let read = result(server.call("iphone_read_screen", json!({}))).await;
+        assert!(!read.to_string().contains("Pick"), "{read}");
+        assert!(read.to_string().contains("changed"), "{read}");
     }
     let changes: [fn(&mut state::State); 3] = [
         |s| {

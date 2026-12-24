@@ -1346,6 +1346,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn text_that_is_ready_when_the_owner_takes_control_stays_here() {
+        let (access, phone) = (Switch::default(), Fake::default());
+        let (mut worker, _jobs) = worker(phone.clone(), &access);
+        worker.control();
+        worker.notice_take().await;
+        // The app in front is checked before and after the reading.
+        access.take_after(2);
+        let (reply, answer) = oneshot::channel();
+        let job = Job {
+            caller: caller(),
+            order: Order::Read,
+            reply,
+            takes: 0,
+            _place: Places::default().take("test").unwrap(),
+        };
+        worker.handle(job, &CancellationToken::new()).await;
+        assert_eq!(answer.await.unwrap(), Answer::Failed("taken".into()));
+    }
+
+    #[tokio::test]
     async fn a_picture_that_is_ready_when_the_owner_takes_control_stays_here() {
         let (access, phone) = (Switch::default(), Fake::default());
         let (mut worker, _jobs) = worker(phone.clone(), &access);
