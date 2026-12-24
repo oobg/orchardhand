@@ -31,7 +31,8 @@ impl Run {
 
 impl<C: Connect> Worker<C> {
     pub(super) async fn batch(&mut self, mut batch: Batch, tx: oneshot::Sender<BatchReport>) {
-        self.deadline = Instant::now() + self.limits.batch;
+        let time = batch.time.unwrap_or(self.limits.batch);
+        self.deadline = Instant::now() + time;
         self.name(batch.seen);
         self.keep_out = std::mem::take(&mut batch.keep_out);
         self.halt = batch.halt.clone();
@@ -54,7 +55,7 @@ impl<C: Connect> Worker<C> {
             capture: None,
             not_shown: None,
         };
-        if let Err((step, reason)) = self.check_steps(&batch.steps) {
+        if let Err((step, reason)) = self.check_steps(&batch.steps, time) {
             report.stopped = Some(Stopped {
                 step,
                 report: Report::new(Outcome::NotSent, Some(reason)),
@@ -179,7 +180,7 @@ impl<C: Connect> Worker<C> {
     }
 
     /// Find what can never work before anything is sent.
-    fn check_steps(&self, steps: &[Step]) -> Result<(), (usize, Reason)> {
+    fn check_steps(&self, steps: &[Step], most_time: Duration) -> Result<(), (usize, Reason)> {
         if steps.is_empty() || steps.len() > self.limits.batch_steps {
             let most = self.limits.batch_steps;
             let why = format!("a batch has between 1 and {most} steps");
@@ -202,18 +203,19 @@ impl<C: Connect> Worker<C> {
                 return Err((i, Reason::AppSwitcher));
             }
             in_switcher = matches!(step, Step::Go(Go::Recents));
-            self.check_step(step, sent).map_err(|reason| (i, reason))?;
+            self.check_step(step, sent, most_time)
+                .map_err(|reason| (i, reason))?;
             sent |= step.is_input();
         }
         Ok(())
     }
 
-    fn check_step(&self, step: &Step, sent: bool) -> Result<(), Reason> {
+    fn check_step(&self, step: &Step, sent: bool, most_time: Duration) -> Result<(), Reason> {
         let check_time = |time: Duration| {
-            if time > self.limits.batch {
+            if time > most_time {
                 return Err(Reason::Invalid(format!(
                     "a batch can take at most {} seconds",
-                    self.limits.batch.as_secs()
+                    most_time.as_secs()
                 )));
             }
             Ok(())

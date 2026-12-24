@@ -21,7 +21,7 @@ use uuid::Uuid;
 
 use super::{
     invite, journal, private,
-    state::{Known, Marks, STATE, State, Store, Taken},
+    state::{Keys, Known, Marks, Rights, STATE, State, Store, Taken},
 };
 use crate::phone::{Error, Result};
 
@@ -33,6 +33,8 @@ const COMMANDS_LOCK: &str = "phone.lock";
 /// Held as well by a command that only looks, such as `ohand status`. It sends no
 /// input, so it has nothing to stop.
 pub(crate) const LOOKING_LOCK: &str = "looking.lock";
+/// Held by `ohand invite` for as long as it runs. More than one can hold it.
+const INVITING_LOCK: &str = "inviting.lock";
 const POLL: Duration = Duration::from_millis(50);
 
 #[derive(Serialize, Deserialize)]
@@ -113,23 +115,35 @@ fn forget(store: &Store, file: &str) -> Result<()> {
 }
 
 fn open(store: &Store) -> io::Result<fs::File> {
+    open_named(store, "serve.lock")
+}
+
+fn open_named(store: &Store, name: &str) -> io::Result<fs::File> {
     private::options()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
-        .open(store.dir().join("serve.lock"))
+        .open(store.dir().join(name))
 }
 
 pub fn is_served(store: &Store) -> bool {
     // When in doubt, wait for an answer.
-    !open(store).is_ok_and(|file| file.try_lock_shared().is_ok())
+    !open(store).is_ok_and(|file| is_free(&file).is_ok())
+}
+
+/// Only looks. A program that this process starts at the same moment has the file open
+/// as well, so closing it would not always give the lock back.
+fn is_free(file: &fs::File) -> std::result::Result<(), fs::TryLockError> {
+    file.try_lock_shared()?;
+    let _ = file.unlock();
+    Ok(())
 }
 
 fn is_used_by_commands(store: &Store) -> bool {
     let is_used = || {
         let is_locked = match fs::File::open(store.dir().join(COMMANDS_LOCK)) {
-            Ok(file) => file.try_lock_shared().is_err(),
+            Ok(file) => is_free(&file).is_err(),
             Err(e) => e.kind() != io::ErrorKind::NotFound,
         };
         is_locked && !is_only_looked(store)
@@ -146,7 +160,7 @@ fn is_used_by_commands(store: &Store) -> bool {
 
 fn is_only_looked(store: &Store) -> bool {
     fs::File::open(store.dir().join(LOOKING_LOCK))
-        .is_ok_and(|file| matches!(file.try_lock_shared(), Err(fs::TryLockError::WouldBlock)))
+        .is_ok_and(|file| matches!(is_free(&file), Err(fs::TryLockError::WouldBlock)))
 }
 
 /// Whether something may still be pressed, whoever left it. Also when nobody can
@@ -260,6 +274,41 @@ pub fn take_in(dir: &Path) -> Result<(Store, Take)> {
     }
 }
 
+/// What an owner who invites an agent has until it is connected.
+pub(super) struct Inviting {
+    pub take: Take,
+    /// What opens the page on the iPhone.
+    pub keys: Keys,
+    /// The system lets go of it however the command ends. See [`is_inviting`].
+    _runs: fs::File,
+}
+
+/// Gives control to the owner for as long as an invitation of an agent takes. Unlike
+/// [`take`], this needs the settings, because the invitation is in them.
+pub(super) fn take_to_invite(store: &Store, name: String, rights: Rights) -> Result<Inviting> {
+    let failed = |e: io::Error| Error::Invalid(format!("nobody was invited: cannot lock: {e}"));
+    let runs = open_named(store, INVITING_LOCK).map_err(failed)?;
+    // Before the invitation is there. The server holds it only while it looks.
+    runs.lock_shared().map_err(failed)?;
+    let earlier = read(store).map(|answer| answer.id);
+    let (count, is_new, keys) = store.welcome(name, rights)?;
+    let taken = Taken {
+        count: Some(count),
+        is_new,
+        trouble: None,
+    };
+    Ok(Inviting {
+        take: note(store, "owner", earlier, taken),
+        keys,
+        _runs: runs,
+    })
+}
+
+/// Whether a command that invites an agent runs. Also when nobody can tell.
+pub(super) fn is_inviting(store: &Store) -> bool {
+    !open_named(store, INVITING_LOCK).is_ok_and(|file| file.try_lock().is_ok())
+}
+
 fn note(store: &Store, from: &str, earlier: Option<Uuid>, taken: Taken) -> Take {
     if taken.is_new {
         journal::write(
@@ -278,30 +327,47 @@ fn note(store: &Store, from: &str, earlier: Option<Uuid>, taken: Taken) -> Take 
     }
 }
 
-/// Whether nobody can send an input because it cannot be read who has control. When there
-/// is no state, commands go on with the defaults.
+/// How often the settings are read before this says that they cannot be. While another
+/// process replaces the file, Windows does not let anybody read it.
+const LOOKS: u32 = 10;
+const BETWEEN: Duration = Duration::from_millis(30);
+
+/// Whether the owner has control. `None` when that cannot be read. When there is no
+/// state, commands go on with the defaults.
+fn has_control(dir: &Path) -> Option<bool> {
+    let look = || {
+        let is_marked = Marks::read(dir).ok()?.are_there();
+        let state = match fs::read(dir.join(STATE)) {
+            Ok(data) => serde_json::from_slice(&data).ok()?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => State::default(),
+            Err(_) => return None,
+        };
+        Some(is_marked || state.is_taken())
+    };
+    for _ in 1..LOOKS {
+        let known = look();
+        if known.is_some() {
+            return known;
+        }
+        sleep(BETWEEN);
+    }
+    look()
+}
+
+/// Whether nobody can send an input because it cannot be read who has control.
 pub fn is_blocked(dir: &Path) -> bool {
-    if Marks::read(dir).is_err() {
-        return true;
-    }
-    match fs::read(dir.join(STATE)) {
-        Ok(data) => serde_json::from_slice::<State>(&data).is_err(),
-        Err(e) => e.kind() != io::ErrorKind::NotFound,
-    }
+    has_control(dir).is_none()
 }
 
 /// What the owner has to know when taking control failed because of `why`.
 pub fn not_taken(dir: &Path, why: &Error) -> Error {
-    let had_control = || {
-        let data = fs::read(dir.join(STATE)).ok()?;
-        Some(serde_json::from_slice::<State>(&data).ok()?.is_taken())
-    };
-    Error::Invalid(if is_blocked(dir) {
+    let had_control = has_control(dir);
+    Error::Invalid(if had_control.is_none() {
         format!(
             "agents can send no input now, but you do not have control yet. Look at the iPhone, \
              because this cannot tell whether something is still pressed. {why}"
         )
-    } else if had_control() == Some(true) {
+    } else if had_control == Some(true) {
         format!(
             "you had control already, and agents can do nothing until `ohand give`. But this \
              cannot tell whether everything stopped: {why}"
@@ -385,5 +451,46 @@ pub fn wait_and_tell(store: &Store, take: &Take, longest: Duration, waits: impl 
                 sleep(POLL);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_that_cannot_be_read_for_a_moment_do_not_count_as_blocked() {
+        let store = super::super::state::temporary();
+        let file = store.dir().join(STATE);
+        assert!(!is_blocked(store.dir()));
+        let state = fs::read(&file).unwrap();
+        fs::write(&file, "{").unwrap();
+        assert!(is_blocked(store.dir()));
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                sleep(BETWEEN * 3);
+                fs::write(&file, &state).unwrap();
+            });
+            assert!(!is_blocked(store.dir()));
+        });
+        fs::remove_file(&file).unwrap();
+        assert!(!is_blocked(store.dir()));
+        assert_eq!(has_control(store.dir()), Some(false));
+        let marks = store.dir().join("taken");
+        fs::create_dir(&marks).unwrap();
+        fs::write(marks.join("one"), "").unwrap();
+        assert_eq!(has_control(store.dir()), Some(true));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_look_does_not_keep_a_lock() {
+        let store = super::super::state::temporary();
+        let file = open(&store).unwrap();
+        // As a program has it that this process starts at the same moment.
+        let _open = file.try_clone().unwrap();
+        is_free(&file).unwrap();
+        drop(file);
+        assert!(open(&store).unwrap().try_lock().is_ok());
     }
 }

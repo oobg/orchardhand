@@ -6,6 +6,7 @@
 use std::{io, path::Path};
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 use super::{
@@ -15,10 +16,9 @@ use super::{
     saved::Address,
 };
 
-/// Changes with these messages, so that an updated `ohand` replaces an old
-/// process instead of misunderstanding it. Also when that process learns to do more
-/// by itself.
-pub const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "-16");
+/// Changes with the source, so that another build of `ohand` replaces the process in the
+/// background instead of misunderstanding it. `build.rs` makes the second part.
+pub const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "-", env!("OHAND_BUILD"));
 
 const LONGEST_TEXT: usize = 4 * 1024 * 1024;
 const LONGEST_ATTACHMENT: usize = 64 * 1024 * 1024;
@@ -60,6 +60,17 @@ pub enum ToKeeper {
     Stop,
 }
 
+/// `None` when it comes from another version, which may ask for something that is not
+/// known here.
+pub(crate) fn understood(message: Value) -> Option<ToKeeper> {
+    let mut parts = message.as_object().into_iter().flat_map(|m| m.values());
+    let version = parts.find_map(|part| part.get("version"));
+    if version.is_some_and(|version| version != VERSION) {
+        return None;
+    }
+    serde_json::from_value(message).ok()
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FromKeeper {
@@ -96,6 +107,12 @@ pub async fn send(
         to.write_all(part).await?;
     }
     to.flush().await
+}
+
+/// Waits until the other end has everything and leaves. On Windows, [`send`] returns
+/// while a long message is still on its way, and the rest is lost if this process ends.
+pub async fn until_left(from: &mut (impl AsyncRead + Unpin)) -> io::Result<()> {
+    from.read(&mut [0]).await.map(|_| ())
 }
 
 pub async fn receive<T: DeserializeOwned>(

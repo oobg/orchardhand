@@ -93,7 +93,7 @@ pub struct Watch {
     home: Arc<Mutex<Option<Pressed>>>,
 }
 
-/// The Home button last went down or up.
+/// The Home button last went down or up, or may have before this process connected.
 #[derive(Clone, Copy)]
 struct Pressed {
     /// When this was sent, or later, when an answer showed that it had arrived.
@@ -186,6 +186,7 @@ impl Watch {
         if let (Some(home), Some(pressed)) = (&mut *self.home(), pressed)
             && home.at == pressed.at
             && !home.has_arrived
+            && !pressed.has_arrived
         {
             *home = Pressed {
                 at: Instant::now(),
@@ -358,6 +359,11 @@ impl<C: Connect> Connect for Watched<C> {
 
     async fn connect(&mut self, say: Say<'_>) -> Result<Self::Device, Fault> {
         let inner = self.inner.connect(say).await?;
+        // Another process may have pressed it right before.
+        *self.watch.home() = Some(Pressed {
+            at: Instant::now(),
+            has_arrived: true,
+        });
         Ok(Watched::new(inner, self.watch.clone()))
     }
 }
@@ -512,5 +518,20 @@ mod tests {
         phone.ask_front().await.unwrap();
         watch.home_rested().await;
         assert_eq!(begin.elapsed(), front + HOME_APART);
+    }
+
+    /// Nobody knows what the process before it did.
+    #[tokio::test(start_paused = true)]
+    async fn the_first_press_of_home_waits_after_every_new_connection() {
+        let watch = Watch::default();
+        let mut connect = Watched::new(Fake::default(), watch.clone());
+        for _ in 0..2 {
+            let _phone = connect.connect(&|_| {}).await.unwrap();
+            let begin = Instant::now();
+            watch.home_rested().await;
+            assert_eq!(begin.elapsed(), HOME_APART);
+            watch.home_rested().await;
+            assert_eq!(begin.elapsed(), HOME_APART);
+        }
     }
 }

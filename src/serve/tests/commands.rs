@@ -10,7 +10,7 @@ use crate::{
         session::Session,
         wire::{self, FromKeeper, Listener, ToKeeper},
     },
-    elements::Named,
+    elements::{Named, Part},
     serve::commands,
 };
 
@@ -55,12 +55,21 @@ async fn both_with(phone: Fake, before: impl FnOnce(&Store)) -> Both {
 }
 
 async fn both_in(dir: std::path::PathBuf, phone: Fake, before: impl FnOnce(&Store)) -> Both {
+    both_limited(dir, phone, quick(), before).await
+}
+
+async fn both_limited(
+    dir: std::path::PathBuf,
+    phone: Fake,
+    limits: Limits,
+    before: impl FnOnce(&Store),
+) -> Both {
     let store = Store::open(&dir).unwrap();
     before(&store);
     let (used, access) = (phone.clone(), Arc::new(store.clone()));
     let address = address(&dir);
     let home = Some((dir.clone(), address.clone()));
-    let desk = Desk::open(move || used, access, quick(), home).unwrap();
+    let desk = Desk::open(move || used, access, limits, home).unwrap();
     let server = start_at(phone, tailnet::allow, store, desk.clone()).await;
     let listener = Listener::open(&dir).unwrap();
     let answering = {
@@ -206,7 +215,19 @@ async fn an_input_of_one_makes_the_picture_of_the_other_old() {
 }
 
 fn read(json: bool, ids: bool) -> Request {
-    Request::Read { json, ids }
+    Request::Read {
+        json,
+        ids,
+        part: Part::All,
+    }
+}
+
+fn part(part: Part) -> Request {
+    Request::Read {
+        json: false,
+        ids: false,
+        part,
+    }
 }
 
 fn named(name: &str, screen: Option<&str>) -> Request {
@@ -303,6 +324,9 @@ async fn a_command_gets_the_same_answer_through_the_server() {
             read(false, true),
             read(true, false),
             read(true, true),
+            part(Part::Outline),
+            part(Part::Section("start".into())),
+            part(Part::Section("no such one".into())),
             named("Secret plan", None),
             named("Secret plan", Some("1-1")),
             named("7", None),
@@ -318,7 +342,14 @@ async fn a_command_gets_the_same_answer_through_the_server() {
                 // Never a name from the screen.
                 assert!(!with.contains("Secret plan"), "{with}");
             }
-            if is_tapped && matches!(request, Request::Read { .. }) {
+            let is_whole = matches!(
+                request,
+                Request::Read {
+                    part: Part::All,
+                    ..
+                }
+            );
+            if is_tapped && is_whole {
                 assert!(with.contains("Secret plan") && with.contains("withheld"));
             }
         }
@@ -513,12 +544,11 @@ async fn what_the_server_cannot_do_is_refused_at_once_and_says_why() {
 #[tokio::test]
 async fn steps_that_take_too_long_are_refused_before_the_first() {
     let both = both(Fake::default()).await;
-    // The tests allow 120 seconds.
     let long = both.ask(waits(50.0, 3)).await;
     assert_eq!((long.outcome, code(&long)), (Ending::NotSent, "invalid"));
     let why = long.reason.unwrap().message;
     assert!(
-        why.contains("at least 150 seconds") && why.contains("Split them"),
+        why.contains("at least 150 seconds") && why.contains("at most 120"),
         "{why}"
     );
     let typed = Request::Batch {
@@ -531,6 +561,29 @@ async fn steps_that_take_too_long_are_refused_before_the_first() {
     };
     assert_eq!(code(&both.ask(typed).await), "invalid");
     assert!(both.server.phone.actions().is_empty());
+}
+
+#[tokio::test]
+async fn a_command_has_more_time_for_its_steps_than_an_agent() {
+    let limits = Limits {
+        batch: Duration::from_secs(1),
+        ..quick()
+    };
+    let both = both_limited(folder(), Fake::default(), limits, |_| {}).await;
+    let steps = vec![Step::Go { to: Go::Home }, Step::Wait { seconds: 1.5 }];
+    let command = Request::Batch {
+        steps,
+        capture: None,
+        show: false,
+    };
+    let told = both.ask(command).await;
+    assert_eq!(told.outcome, Ending::Sent, "{told:?}");
+
+    let pause = json!({ "action": "pause", "seconds": 0.6 });
+    let steps = json!([{ "action": "home" }, pause, pause, pause]);
+    let answer = both.server.batch(steps).await["structuredContent"].take();
+    assert_eq!(answer["outcome"], "partly_sent", "{answer}");
+    assert!(answer["done"].as_u64().unwrap() < 4, "{answer}");
 }
 
 #[tokio::test]
@@ -979,7 +1032,10 @@ async fn taken_while_the_server_takes_over(is_locked: bool) {
     let (dir, address, keeping) = background(&phone).await;
     let store = Store::open(&dir).unwrap();
     let running = asks(&dir, &address, home_and_wait());
-    sleep(Duration::from_millis(300)).await;
+    // The first press after a new connection waits.
+    while phone.actions().is_empty() {
+        sleep(Duration::from_millis(5)).await;
+    }
     let waiting = asks(&dir, &address, home());
     sleep(Duration::from_millis(100)).await;
     let server = {

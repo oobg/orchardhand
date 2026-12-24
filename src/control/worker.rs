@@ -436,7 +436,8 @@ impl<C: Connect> Worker<C> {
     }
 
     pub async fn run(mut self, mut jobs: mpsc::Receiver<Job>, mut rests: Rests) {
-        self.serve(&mut jobs, &mut rests).await;
+        // Every layer that is not in a box adds its future to the stack of all others.
+        Box::pin(self.serve(&mut jobs, &mut rests)).await;
         // Callers are only told that this has ended once the stream is closed.
         self.release().await;
         if let Some(mut device) = self.device.take() {
@@ -463,7 +464,7 @@ impl<C: Connect> Worker<C> {
                 && let Some(job) = self.waiting.pop_front()
             {
                 if job.turn.start() {
-                    self.work(job).await;
+                    Box::pin(self.work(job)).await;
                 }
                 continue;
             }
@@ -480,7 +481,7 @@ impl<C: Connect> Worker<C> {
                     admit(&mut self.waiting, self.limits.queue_length, job);
                 }
                 () = sleep_until(wake) => {
-                    if !self.maintain(jobs, rests).await {
+                    if !Box::pin(self.maintain(jobs, rests)).await {
                         return;
                     }
                 }
@@ -587,7 +588,7 @@ impl<C: Connect> Worker<C> {
             }
         };
         let result = {
-            let mut connecting = std::pin::pin!(self.connect.connect(&say));
+            let mut connecting = Box::pin(self.connect.connect(&say));
             loop {
                 tokio::select! {
                     result = &mut connecting => break result,
@@ -777,12 +778,13 @@ impl<C: Connect> Worker<C> {
                 let _ = tx.send(look);
             }
             Ask::Tree(how, tx) => {
+                let is_part = how.is_part;
                 let tree = self.read_tree(how).await.map_err(|unread| match unread {
                     Unread::Refused(reason) => Unread::Refused(self.why(reason)),
                     unread => unread,
                 });
                 let tree = tree.map(|(tree, front)| {
-                    if tree.has_all_elements() && front.is_some() {
+                    if !is_part && tree.has_all_elements() && front.is_some() {
                         self.look_after = None;
                     }
                     self.keep(&tree, front);
@@ -832,12 +834,12 @@ impl<C: Connect> Worker<C> {
             }
             Ask::Key(press, wait, tx) => {
                 self.name(press.seen);
-                let result = self.press_key(press, after_keys(wait)).await;
+                let result = Box::pin(self.press_key(press, after_keys(wait))).await;
                 self.finish(result, tx).await;
             }
             Ask::Type(text, wait, tx) => {
                 self.name(text.seen);
-                let result = self.type_text(text, after_keys(wait)).await;
+                let result = Box::pin(self.type_text(text, after_keys(wait))).await;
                 let result = self.explain(result).await;
                 let is_done = matches!(&result, Ok(report) if report.outcome == Outcome::Sent);
                 if wait == Wait::Settled || !is_done {
@@ -849,7 +851,7 @@ impl<C: Connect> Worker<C> {
             }
             Ask::Batch(batch, tracks, tx) => {
                 self.tracks = tracks;
-                self.batch(batch, tx).await;
+                Box::pin(self.batch(batch, tx)).await;
             }
         }
         let turn = self.turn.take();
