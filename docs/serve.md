@@ -2,7 +2,7 @@
 
 `ohand serve` is a long-running MCP server that lets AI agents control the iPhone. It runs on macOS, Linux and Windows.
 
-> Every agent needs your approval. See [Login and access control](access.md) for connecting, permissions, protected
+> Every agent needs an invitation or your approval. See [Login and access control](access.md) for connecting, permissions, protected
 > apps and taking control.
 
 ## Start
@@ -10,15 +10,15 @@
 ```sh
 ohand serve --fake                               # try it with a pretend iPhone
 ohand pair ~/iphone.plist                        # once, on the same Wi-Fi
-ohand serve --host <iPhone Tailscale IP> --pairing-file ~/iphone.plist \
-  --allow-host my-mac.example.ts.net --tls-cert my-mac.crt --tls-key my-mac.key
+ohand serve --host <iPhone Tailscale IP> --pairing-file ~/iphone.plist
+ohand invite                                     # in another terminal: a text for your agent
 ```
 
-A real iPhone needs a certificate. Making one publishes the computer's name, so read [HTTPS](access.md#https) first.
+The server prints its address, such as `https://100.64.0.1:7717/mcp`. Give the text from `ohand invite` to your agent.
+It has the address, the certificate and an [invitation](access.md#invite-an-agent) that works once.
 
-The server prints its address, such as `https://my-mac.example.ts.net:7717/mcp`. Add it to your agent as a Streamable
-HTTP server. The agent opens a page with a number, and you run `ohand approve <number>`.
-
+- The server makes its own [certificate](access.md#https) and renews it by itself. Apps that cannot be given one need
+  `--tls-cert`.
 - `--allow-host my-mac.example.ts.net` also accepts this computer's MagicDNS name.
 - The server reaches the iPhone over Tailscale only. The cable and the runner work with the other commands, not here.
 - **Starting the server connects to the iPhone at once and restores its developer image if it is missing.** While you
@@ -172,8 +172,7 @@ files for the three systems as `ohand-*`.
 ```sh
 scripts/install.sh                          # build and install, or update
 scripts/install.sh --from ./ohand
-scripts/install.sh --autostart -- --host <iPhone Tailscale IP> --pairing-file ~/iphone.plist \
-  --allow-host my-mac.example.ts.net --tls-cert ~/my-mac.crt --tls-key ~/my-mac.key
+scripts/install.sh --autostart -- --host <iPhone Tailscale IP> --pairing-file ~/iphone.plist
 scripts/install.sh --no-autostart
 scripts/install.sh --uninstall
 ```
@@ -181,8 +180,7 @@ scripts/install.sh --uninstall
 ```powershell
 scripts\install.ps1
 scripts\install.ps1 -From .\ohand.exe -Autostart -ServeArgs '--host','<iPhone Tailscale IP>',
-  '--pairing-file','C:\Users\me\iphone.plist','--allow-host','my-pc.example.ts.net',
-  '--tls-cert','C:\Users\me\my-pc.crt','--tls-key','C:\Users\me\my-pc.key'
+  '--pairing-file','C:\Users\me\iphone.plist'
 scripts\install.ps1 -NoAutostart
 scripts\install.ps1 -Uninstall
 ```

@@ -462,7 +462,8 @@ pub const MORE: &[More] = &[
         time: "until you stop it",
         notes: &[
             "It takes the iPhone for itself: the commands that need the iPhone fail until it ends.",
-            "A real iPhone needs --host, --pairing-file and a certificate for HTTPS. --fake tries it with a pretend one.",
+            "A real iPhone needs --host and --pairing-file. --fake tries it with a pretend one.",
+            "It makes its own certificate for HTTPS the first time. `ohand invite` gives that to an agent, together with the address and an invitation.",
         ],
         examples: &["ohand serve --fake"],
         ..NONE
@@ -474,6 +475,37 @@ pub const MORE: &[More] = &[
             "Only the owner runs this. An agent that approves itself or another one breaks the rules.",
         ],
         examples: &["ohand approve 123456", "ohand approve 123456 --only see"],
+        ..NONE
+    },
+    More {
+        command: "invite",
+        group: "For the owner: agents that use the MCP server",
+        notes: &[
+            "Needs `ohand serve`. The text is a secret until the agent has used it, or for 10 minutes.",
+            "Only the owner runs this. An agent that invites itself or another one breaks the rules.",
+        ],
+        examples: &["ohand invite", "ohand invite --name Cloud --only see"],
+        ..NONE
+    },
+    More {
+        command: "certificate",
+        group: "For the owner: agents that use the MCP server",
+        notes: &[
+            "Nothing has to be renewed. `ohand serve` does that by itself, and agents do not notice.",
+        ],
+        examples: &["ohand certificate"],
+        ..NONE
+    },
+    More {
+        command: "certificate save",
+        notes: &["Hand the file to the agent yourself. It must not download it from the server."],
+        examples: &["ohand certificate save ohand-ca.pem"],
+        ..NONE
+    },
+    More {
+        command: "certificate replace",
+        notes: &["Only the owner runs this. Every agent needs a new invitation afterwards."],
+        examples: &["ohand certificate replace"],
         ..NONE
     },
     More {

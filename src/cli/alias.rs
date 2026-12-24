@@ -17,7 +17,7 @@ const FILE: &str = "aliases.json";
 /// The last two are what take and give were called before.
 const SAFETY: [&str; 6] = ["take", "give", "stop", "lock", "pause", "resume"];
 /// Commands of the program that are not in this module.
-const OTHER_COMMANDS: [&str; 17] = [
+const OTHER_COMMANDS: [&str; 19] = [
     "help",
     "lock",
     "pair",
@@ -25,6 +25,8 @@ const OTHER_COMMANDS: [&str; 17] = [
     "status",
     "serve",
     "approve",
+    "invite",
+    "certificate",
     "connections",
     "disconnect",
     "take",

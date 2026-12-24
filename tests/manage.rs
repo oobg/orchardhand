@@ -309,3 +309,56 @@ fn disconnecting_everyone_forgets_the_numbers() {
     owner.ok("disconnect --all");
     assert!(!owner.approve(&number, "y\n").0);
 }
+
+#[test]
+fn an_invitation_needs_a_server_and_a_plain_name() {
+    let owner = Owner::new();
+    let (ok, text) = owner.run("invite");
+    assert!(
+        !ok && text.contains("`ohand serve` is not running"),
+        "{text}"
+    );
+    for name in ["", "two\nlines", &"x".repeat(61)] {
+        let output = owner.command("invite").args(["--name", name]).output();
+        let output = output.unwrap();
+        assert!(!output.status.success() && output.stdout.is_empty());
+        let why = String::from_utf8(output.stderr).unwrap();
+        assert!(why.contains("a name has"), "{why}");
+    }
+}
+
+#[test]
+fn the_certificate_is_shown_saved_and_replaced_without_its_key() {
+    let owner = Owner::new();
+    let shown = owner.ok("certificate");
+    assert!(
+        shown.contains("SHA-256: ") && shown.contains("Valid until: "),
+        "{shown}"
+    );
+    assert_eq!(owner.ok("certificate"), shown);
+    let file = owner.0.join("ca.pem");
+    let save = || {
+        let mut command = owner.command("certificate save");
+        let output = command.arg(&file).output().unwrap();
+        (
+            output.status.success(),
+            [output.stdout, output.stderr].concat(),
+        )
+    };
+    assert!(save().0);
+    let saved = std::fs::read_to_string(&file).unwrap();
+    assert!(saved.starts_with("-----BEGIN CERTIFICATE") && !saved.contains("PRIVATE"));
+    assert!(!save().0, "it would replace a file");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), saved);
+
+    owner.connect("Agent");
+    let replaced = owner.ok("certificate replace");
+    assert!(replaced.contains("Disconnected: 1"), "{replaced}");
+    assert!(owner.ok("connections").contains("No agent"));
+    assert_ne!(owner.ok("certificate"), shown);
+    let log = owner.ok("activity");
+    assert!(log.contains("certificate  replaced"), "{log}");
+    for text in [shown, replaced, log] {
+        assert!(!text.contains("KEY"), "{text}");
+    }
+}

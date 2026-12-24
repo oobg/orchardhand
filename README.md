@@ -30,7 +30,7 @@ ohand tap 0.5 0.25               # fractions of the screen, from the top left
 | Type Korean and English with keys, like a keyboard | a real iPhone |
 | Put Apple's developer image back after a restart | a real iPhone, once |
 | [Rust module](docs/guides/open-connection.md) that keeps one connection open, checks the app in front and types Korean and English with keys | a real iPhone, in part |
-| [MCP server](docs/access.md) for AI agents. You approve each agent and can take control back at any time | a pretend iPhone. One agent used the Calculator of a real one, once and without HTTPS |
+| [MCP server](docs/access.md) for AI agents. You invite or approve each agent and can take control back at any time | a pretend iPhone. One agent used the Calculator of a real one, once and without HTTPS |
 | Read the screen as text, through a [runner app](docs/guides/runner.md) that you sign | a pretend runner only |
 
 Some taps are lost, so look at the screen after each one. The first `ohand` command opens a connection, which iOS
@@ -64,15 +64,15 @@ For the cable, Windows also needs Apple's Apple Devices app, and Linux needs `us
 
 [Connect an iPhone](docs/start/connect.md) explains each step and what to do when one fails.
 
-To try the server for agents without an iPhone, start Tailscale and run `ohand serve --fake`. Add the address it prints
-to your agent, then [approve the agent](docs/access.md#connect-an-agent).
+To try the server for agents without an iPhone, start Tailscale and run `ohand serve --fake`. Then run `ohand invite`
+and [give the text to your agent](docs/access.md#invite-an-agent).
 
 ## Safety
 
 - `ohand` and the MCP server refuse to act in the apps on your [protected list](docs/access.md#protected-apps), which
-  starts with many banking and payment apps. That list does not count through a runner. Only the MCP server asks for
-  approval.
-- Run your agent on another computer or as another user than `ohand serve`. Otherwise it can approve itself.
+  starts with many banking and payment apps. That list does not count through a runner. Only the MCP server needs an
+  invitation or approval.
+- Run your agent on another computer or as another user than `ohand serve`. Otherwise it can invite itself.
 - Anyone with the pairing file can control the iPhone. Keep it like a password.
 - A runner has no login either. Never open it to a network you do not control.
 - Text on the screen can try to give your agent orders. Confirm messages, payments and account changes yourself.

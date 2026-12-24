@@ -1,0 +1,330 @@
+//! `ohand invite`, and HTTPS with the certificate that ohand makes.
+
+use super::*;
+use crate::serve::{
+    invite::{invite, note},
+    login::{INVITATION, INVITED},
+};
+
+/// What `ohand serve` leaves for the commands.
+fn serving(server: &Server, trust: Trust) -> std::fs::File {
+    note(&server.store, std::slice::from_ref(&server.site), trust).unwrap();
+    handover::serve(&server.store).unwrap()
+}
+
+/// The secret in the text of a new invitation.
+fn code(server: &Server, rights: Rights) -> String {
+    let text = invite(&server.store, "Cloud", rights).unwrap().text;
+    let (_, after) = text.split_once("pre-authorized_code=").unwrap();
+    after.lines().next().unwrap().to_owned()
+}
+
+fn with_code(code: &str) -> [(&'static str, &str); 3] {
+    [
+        ("grant_type", INVITATION),
+        ("client_id", INVITED),
+        ("pre-authorized_code", code),
+    ]
+}
+
+fn logged(store: &Store) -> Vec<(String, String, String)> {
+    let all = journal::read(store, 100).unwrap().into_iter();
+    all.map(|e| (e.app, e.action, e.result)).collect()
+}
+
+#[tokio::test]
+async fn an_invitation_lets_one_agent_in_without_an_approval() {
+    let server = start(Fake::default()).await;
+    let _serving = serving(&server, Trust::Nothing);
+    let code = code(&server, Rights::ALL);
+    let (status, tokens) = server.token(&with_code(&code)).await;
+    assert_eq!(status, 200, "{tokens}");
+    assert_eq!(tokens["scope"], "iphone.read iphone.control");
+    let access = tokens["access_token"].as_str().unwrap();
+    result(server.call_as(Some(access), "iphone_open_app", open_app())).await;
+    let refresh = [
+        ("grant_type", "refresh_token"),
+        ("client_id", INVITED),
+        ("refresh_token", tokens["refresh_token"].as_str().unwrap()),
+    ];
+    assert_eq!(server.token(&refresh).await.0, 200);
+
+    let (status, again) = server.token(&with_code(&code)).await;
+    assert_eq!((status, &again["error"]), (400, &json!("invalid_grant")));
+    let why = again["error_description"].as_str().unwrap();
+    assert!(why.contains("was used already"), "{why}");
+    let state = server.store.read().unwrap();
+    let invited: Vec<_> = state.connections.values().map(|c| &*c.name).collect();
+    assert_eq!(invited.iter().filter(|name| **name == "Cloud").count(), 1);
+
+    let entry = |app: &str, action: &str, result: &str| {
+        logged(&server.store).contains(&(app.into(), action.into(), result.into()))
+    };
+    assert!(entry("owner", "invitation", "made"));
+    assert!(entry("Cloud", "invitation", "connected"));
+    assert!(entry("Cloud", "invitation", "used_again"));
+    for file in std::fs::read_dir(server.store.dir()).unwrap() {
+        let file = file.unwrap().path();
+        let text = String::from_utf8_lossy(&std::fs::read(&file).unwrap()).into_owned();
+        assert!(!text.contains(&code), "{}", file.display());
+    }
+}
+
+#[tokio::test]
+async fn two_agents_at_once_cannot_share_an_invitation() {
+    let server = start(Fake::default()).await;
+    let _serving = serving(&server, Trust::Nothing);
+    for _ in 0..5 {
+        let code = code(&server, Rights::ALL);
+        let fields = with_code(&code);
+        let all = tokio::join!(
+            server.token(&fields),
+            server.token(&fields),
+            server.token(&fields),
+            server.token(&fields)
+        );
+        let all = [all.0, all.1, all.2, all.3];
+        let let_in = all.iter().filter(|(status, _)| *status == 200).count();
+        assert_eq!(let_in, 1, "{:?}", all.map(|a| a.0));
+    }
+}
+
+#[tokio::test]
+async fn an_invitation_ends_and_gives_no_more_than_the_owner_chose() {
+    let server = start(Fake::default()).await;
+    let why = invite(&server.store, "Cloud", Rights::ALL).err().unwrap();
+    assert!(why.to_string().contains("not running"), "{why}");
+    let _serving = serving(&server, Trust::Nothing);
+    let see = Rights::parse(Rights::READ).unwrap();
+
+    let only = code(&server, see);
+    // Asking for something else does not use it up.
+    let more = [&with_code(&only)[..], &[("scope", Rights::CONTROL)]].concat();
+    assert_eq!(server.token_error(&more).await, "invalid_grant");
+    let unknown = [&with_code(&only)[..], &[("scope", "iphone.admin")]].concat();
+    assert_eq!(server.token_error(&unknown).await, "invalid_scope");
+    let (status, tokens) = server.token(&with_code(&only)).await;
+    assert_eq!((status, &tokens["scope"]), (200, &json!(Rights::READ)));
+    let access = tokens["access_token"].as_str();
+    assert_eq!(server.refusal(access, "iphone_tap").await.0, 403);
+
+    let late = code(&server, Rights::ALL);
+    server.store.wait(state::INVITATION_LIFE);
+    assert_eq!(server.token_error(&with_code(&late)).await, "invalid_grant");
+    let ended = code(&server, Rights::ALL);
+    server.store.update(state::State::disconnect_all).unwrap();
+    for wrong in [&*ended, "", "x", &state::hash(&ended)] {
+        assert_eq!(server.token_error(&with_code(wrong)).await, "invalid_grant");
+    }
+    let good = code(&server, Rights::ALL);
+    for client in ["", "a b", "a\u{e9}", &"x".repeat(201)] {
+        let fields = with(&with_code(&good), "client_id", Some(client));
+        assert_eq!(server.token_error(&fields).await, "invalid_request");
+    }
+    assert_eq!(server.token(&with_code(&good)).await.0, 200);
+}
+
+#[tokio::test]
+async fn an_app_with_its_own_login_takes_an_invitation_on_its_page() {
+    let server = start(Fake::default()).await;
+    let _serving = serving(&server, Trust::Nothing);
+    let client = server.register("Agent").await;
+    let (page, _) = server.page(&client, &[]).await;
+    let address = server.url("/authorize/invitation");
+    let form = http().get(&address).query(&[("page", &page)]).send();
+    let form = form.await.unwrap();
+    assert_eq!(form.status(), 200);
+    let policy = form.headers()["Content-Security-Policy"].to_str().unwrap();
+    assert!(
+        policy.contains("form-action 'self' http://127.0.0.1"),
+        "{policy}"
+    );
+    let form = form.text().await.unwrap();
+    assert!(!form.contains("refresh"), "it would empty the field");
+    let send = async |page: &str, code: &str| {
+        let fields = [("page", page), ("invitation", code)];
+        let request = http().post(&address).form(&fields);
+        let request = request.header("Origin", &server.site.0);
+        request.send().await.unwrap()
+    };
+    let wrong = send(&page, "wrong").await;
+    assert_eq!(wrong.status(), 400);
+    assert!(wrong.text().await.unwrap().contains("Not accepted"));
+
+    let see = Rights::parse(Rights::READ).unwrap();
+    let code = code(&server, see);
+    assert_eq!(send("other", &code).await.status(), 400);
+    let good = send(&page, &format!(" {code}\n")).await;
+    assert_eq!(good.status(), 303);
+    let next = good.headers()["Location"].to_str().unwrap();
+    assert_eq!(next, format!("/authorize/wait?page={page}"));
+    let back = returned(&server.wait(&page).await);
+    let (status, tokens) = server.token(&exchange(&client, &back["code"])).await;
+    assert_eq!((status, &tokens["scope"]), (200, &json!(Rights::READ)));
+
+    // It was used, whichever way comes next.
+    assert_eq!(server.token_error(&with_code(&code)).await, "invalid_grant");
+    let (page, _) = server.page(&client, &[]).await;
+    assert_eq!(send(&page, &code).await.status(), 400);
+    assert_eq!(server.wait(&page).await.status(), 200, "still asks");
+    let log = logged(&server.store);
+    assert!(log.contains(&("Cloud".into(), "invitation".into(), "used".into())));
+}
+
+// --- HTTPS -------------------------------------------------------------------
+
+/// Like the real server: an own certificate for its address and a name.
+async fn start_own() -> Server {
+    let phone = Fake::default();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let store = temporary();
+    let sites = sites(address, &[NAME.into()], Trust::Own).unwrap();
+    let names = vec![address.ip().to_string(), NAME.into()];
+    let tls = certificate::config(&store, names).unwrap();
+    let site = sites[0].clone();
+    assert_eq!(site.0, format!("https://{address}"));
+    let (id, tokens) = connect(&store, Rights::ALL, &site.resource());
+    let app = app(sites, desk_for(&phone, store.clone()), store.clone());
+    let stop = CancellationToken::new();
+    let allow = tailnet::allow;
+    let listener = TailnetOnly { listener, allow };
+    let done = connections::serve(listener, Some(tls), app, stop.clone());
+    Server {
+        site,
+        address,
+        phone,
+        store,
+        id,
+        tokens,
+        stop,
+        done: tokio::spawn(done),
+    }
+}
+
+/// An agent that trusts this certificate and nothing else.
+fn trusting(pem: Option<&str>, address: SocketAddr) -> reqwest::Client {
+    let mut client = reqwest::Client::builder()
+        .no_proxy()
+        .tls_built_in_root_certs(false)
+        .resolve(NAME, address);
+    if let Some(pem) = pem {
+        client =
+            client.add_root_certificate(reqwest::Certificate::from_pem(pem.as_bytes()).unwrap());
+    }
+    client.build().unwrap()
+}
+
+#[tokio::test]
+async fn only_an_agent_with_the_certificate_connects_and_a_new_one_needs_a_new_invitation() {
+    let server = start_own().await;
+    let before = certificate::public(&server.store).unwrap().pem;
+    let known = trusting(Some(&before), server.address);
+    let metadata = "/.well-known/oauth-authorization-server";
+    let named = format!("https://{NAME}:{}{metadata}", server.address.port());
+    for url in [&server.url(metadata), &named] {
+        assert_eq!(known.get(url).send().await.unwrap().status(), 200, "{url}");
+        let stranger = trusting(None, server.address).get(url).send().await;
+        assert!(stranger.unwrap_err().is_connect());
+    }
+    let other = certificate::public(&temporary()).unwrap().pem;
+    let other = trusting(Some(&other), server.address);
+    assert!(other.get(server.url(metadata)).send().await.is_err());
+
+    certificate::replace(&server.store).unwrap();
+    // A new connection, as after a while without requests.
+    let known = trusting(Some(&before), server.address);
+    let refused = known.get(server.url(metadata)).send().await;
+    assert!(refused.unwrap_err().is_connect());
+    let after = certificate::public(&server.store).unwrap().pem;
+    let again = trusting(Some(&after), server.address);
+    let looked = again.post(server.site.resource());
+    let looked = looked.bearer_auth(&server.tokens.access).send().await;
+    assert_eq!(looked.unwrap().status(), 401, "every login ended");
+    server.stop.cancel();
+    server.done.await.unwrap();
+}
+
+fn is_there(program: &str) -> bool {
+    std::process::Command::new(program)
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+/// Runs what an agent would, in its own folder.
+#[cfg(unix)]
+async fn run(folder: &std::path::Path, program: &str, script: &str) -> (bool, String) {
+    let mut command = std::process::Command::new(program);
+    command
+        .args(["-c", script])
+        .current_dir(folder)
+        .env("NO_PROXY", "*");
+    let done = tokio::task::spawn_blocking(move || command.output());
+    let done = done.await.unwrap().unwrap();
+    let said = [done.stdout, done.stderr].concat();
+    let said = String::from_utf8_lossy(&said).into_owned();
+    (done.status.success(), said)
+}
+
+/// Exactly what the text says, with curl.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_agent_gets_in_with_nothing_but_the_text() {
+    if !is_there("curl") {
+        return;
+    }
+    let server = start_own().await;
+    let _serving = serving(&server, Trust::Own);
+    let text = invite(&server.store, "Cloud", Rights::ALL).unwrap().text;
+    let folder = temporary();
+    let folder = folder.dir();
+    let pem = text.find("-----BEGIN CERTIFICATE").unwrap();
+    std::fs::write(folder.join("ohand-ca.pem"), &text[pem..]).unwrap();
+    let from = text.find("(umask").unwrap();
+    let login = &text[from..from + text[from..].find("\n)").unwrap() + 2];
+    let (_, said) = run(folder, "sh", login).await;
+    assert_eq!(said.trim(), "200", "{login}");
+    let login = std::fs::read(folder.join("ohand-login.json")).unwrap();
+    let login: Value = serde_json::from_slice(&login).unwrap();
+    let access = login["access_token"].as_str();
+    let trusted = trusting(Some(&text[pem..]), server.address);
+    let looked = trusted.post(server.site.resource());
+    let looked = looked.bearer_auth(access.unwrap()).send().await;
+    assert_ne!(looked.unwrap().status(), 401);
+
+    // Without the certificate, curl sends nothing.
+    let bare = format!("curl -sS {}/token", server.site.0);
+    let (went_well, said) = run(folder, "sh", &bare).await;
+    assert!(!went_well && said.contains("certificate"), "{said}");
+}
+
+/// Newer versions of Python turn on the strict checks by themselves.
+#[cfg(unix)]
+#[tokio::test]
+async fn python_accepts_the_certificate_with_its_strictest_checks() {
+    if !is_there("python3") {
+        return;
+    }
+    let server = start_own().await;
+    let folder = temporary();
+    let pem = certificate::public(&server.store).unwrap().pem;
+    std::fs::write(folder.dir().join("ohand-ca.pem"), pem).unwrap();
+    let look = |trust: &str| {
+        format!(
+            "import ssl, urllib.request as r\n\
+             c = ssl.create_default_context({trust})\n\
+             c.verify_flags |= ssl.VERIFY_X509_STRICT\n\
+             o = r.build_opener(r.ProxyHandler({{}}), r.HTTPSHandler(context=c))\n\
+             print(o.open('{}').status)",
+            server.url("/.well-known/oauth-authorization-server")
+        )
+    };
+    let (_, said) = run(folder.dir(), "python3", &look("cafile='ohand-ca.pem'")).await;
+    assert_eq!(said.trim(), "200");
+    let (went_well, said) = run(folder.dir(), "python3", &look("")).await;
+    assert!(
+        !went_well && said.contains("CERTIFICATE_VERIFY_FAILED"),
+        "{said}"
+    );
+}

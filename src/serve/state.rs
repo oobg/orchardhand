@@ -29,12 +29,16 @@ use crate::phone::{Error, Result};
 
 const MINUTE: u64 = 60;
 const HOUR: u64 = 60 * MINUTE;
-const DAY: u64 = 24 * HOUR;
+pub(super) const DAY: u64 = 24 * HOUR;
 pub const ACCESS_TOKEN_LIFE: u64 = HOUR;
 /// An agent that stays away this long has to be connected again.
 const REFRESH_TOKEN_LIFE: u64 = 30 * DAY;
 /// How long an app waits for approval.
 pub const APPROVAL_LIFE: u64 = 10 * MINUTE;
+/// How long an invitation waits for its agent.
+pub const INVITATION_LIFE: u64 = 10 * MINUTE;
+/// More at once are a mistake. The oldest ones end.
+const INVITATIONS: usize = 10;
 /// Asking and registering need no permission. So there are limits for each device
 /// and for all of them together, and nobody is pushed out while a login may still
 /// be going on.
@@ -190,6 +194,28 @@ pub struct Asking {
     pub given: Option<Rights>,
 }
 
+/// Lets one agent in without an approval. Kept by the hash of its secret.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Invitation {
+    /// What the owner calls the agent.
+    pub name: String,
+    pub rights: Rights,
+    pub until: u64,
+    /// Still there, to tell a second agent from a wrong invitation.
+    pub used: bool,
+}
+
+/// Why an invitation does not let someone in.
+#[derive(Debug, PartialEq)]
+pub enum Uninvited {
+    /// It never existed, or its time is over.
+    Unknown,
+    /// Someone else has used the one with this name.
+    Used(String),
+    /// It gives nothing of what the app asks for, and is still good.
+    Nothing,
+}
+
 /// Too many others ask already.
 #[derive(Debug, PartialEq)]
 pub struct TooMany;
@@ -249,6 +275,9 @@ pub struct State {
     generation: u64,
     /// By the number on the page.
     asking: BTreeMap<String, Asking>,
+    /// Older versions do not know it, so it is only there when needed.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    invitations: BTreeMap<String, Invitation>,
     pub clients: BTreeMap<String, Registered>,
     pub connections: BTreeMap<String, Connection>,
 }
@@ -263,6 +292,7 @@ impl Default for State {
             protected: RECOMMENDED.iter().map(|id| (*id).to_owned()).collect(),
             generation: 0,
             asking: BTreeMap::new(),
+            invitations: BTreeMap::new(),
             clients: BTreeMap::new(),
             connections: BTreeMap::new(),
         }
@@ -352,10 +382,67 @@ impl State {
         self.asking.clear();
     }
 
-    /// Ends every connection and every login that is going on.
+    pub fn invite(&mut self, now: u64, code: String, invitation: Invitation) {
+        self.invitations.retain(|_, i| i.until > now);
+        while self.invitations.len() >= INVITATIONS {
+            let oldest = self.invitations.iter().min_by_key(|(_, i)| i.until);
+            let Some(oldest) = oldest.map(|(code, _)| code.clone()) else {
+                break;
+            };
+            self.invitations.remove(&oldest);
+        }
+        self.invitations.insert(code, invitation);
+    }
+
+    /// Uses up an invitation. Returns the name and what of `wanted` it gives.
+    pub fn accept(
+        &mut self,
+        now: u64,
+        code: &str,
+        wanted: Rights,
+    ) -> std::result::Result<(String, Rights), Uninvited> {
+        let invitation = self.invitations.get_mut(&hash(code));
+        let Some(invitation) = invitation.filter(|i| i.until > now) else {
+            return Err(Uninvited::Unknown);
+        };
+        if invitation.used {
+            return Err(Uninvited::Used(invitation.name.clone()));
+        }
+        let given = invitation.rights.and(wanted);
+        if given == Rights::default() {
+            return Err(Uninvited::Nothing);
+        }
+        invitation.used = true;
+        Ok((invitation.name.clone(), given))
+    }
+
+    /// Answers an open page with an invitation in place of the owner. `None` when
+    /// the page is gone or was answered already.
+    pub fn answer_invited(
+        &mut self,
+        now: u64,
+        number: &str,
+        page: &str,
+        code: &str,
+    ) -> Option<std::result::Result<String, Uninvited>> {
+        let asking = self.asking(now, number)?;
+        if asking.page != page || asking.given.is_some() {
+            return None;
+        }
+        let accepted = self.accept(now, code, asking.rights);
+        Some(accepted.map(|(name, rights)| {
+            if let Some(asking) = self.asking.get_mut(number) {
+                asking.given = Some(rights);
+            }
+            name
+        }))
+    }
+
+    /// Ends every connection, every login that is going on and every invitation.
     pub fn disconnect_all(&mut self) -> usize {
         self.generation += 1;
         self.asking.clear();
+        self.invitations.clear();
         std::mem::take(&mut self.connections).len()
     }
 
@@ -525,7 +612,7 @@ pub fn same(a: &str, b: &str) -> bool {
     a.as_bytes().ct_eq(b.as_bytes()).into()
 }
 
-fn random<const N: usize>() -> [u8; N] {
+pub(super) fn random<const N: usize>() -> [u8; N] {
     let mut bytes = [0; N];
     getrandom::fill(&mut bytes).expect("this computer has no source of randomness");
     bytes
