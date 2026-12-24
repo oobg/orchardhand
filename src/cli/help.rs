@@ -149,7 +149,7 @@ pub const MORE: &[More] = &[
         fields: &["app", "capture", "reason", "next"],
         notes: &[
             "Without --image it lists the texts and buttons instead, one per line. That is no picture, so a tap still needs one. @195,120 is a place in points: divide it by the size in the second line to get the two numbers for tap.",
-            "value=withheld may be a password. Do not try to find it out.",
+            "value=withheld may be a password, and name=withheld has one in it. Do not try to find it out. Without --ids, what is in the fields of web pages is withheld too.",
             "Calculator has the number on its display only with --ids.",
             "Reading the texts was tried with a pretend iPhone only.",
         ],

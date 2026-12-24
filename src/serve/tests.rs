@@ -213,7 +213,7 @@ async fn result(request: reqwest::RequestBuilder) -> Value {
     message["result"].take()
 }
 
-const TOOLS: [&str; 9] = [
+const TOOLS: [&str; 10] = [
     "iphone_batch",
     "iphone_enter_text",
     "iphone_names",
