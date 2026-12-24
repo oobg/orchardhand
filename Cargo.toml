@@ -11,6 +11,11 @@ repository = "https://github.com/oobg/orchardhand"
 name = "ohand"
 path = "src/main.rs"
 
+# Its tests use a pretend iPhone, and examples are not tested otherwise.
+[[example]]
+name = "audit"
+test = true
+
 [dependencies]
 aho-corasick = "1"
 axum = { version = "0.8", default-features = false, features = ["form", "http1", "json", "query", "tokio"] }
