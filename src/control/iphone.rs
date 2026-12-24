@@ -6,6 +6,8 @@
 //! quiet for a minute and come back. So a failed service is opened again inside
 //! the same tunnel, and only a closed tunnel counts as a lost connection.
 
+mod motion;
+
 use std::{
     borrow::Cow,
     net::{IpAddr, Ipv4Addr, UdpSocket},
@@ -20,8 +22,8 @@ use idevice::{
         AppServiceClient, CoreDeviceError, CoreDeviceServiceClient, ImageFormat,
         PasteboardServiceClient, ScreenCaptureServiceClient,
         hid::{
-            KeyboardUsage, MainKeyboardError, MainKeyboardService, TOUCHSCREEN_STATE_CONTACT,
-            TOUCHSCREEN_STATE_RELEASE, UniversalHidServiceClient,
+            ButtonState, IndigoHidClient, KeyboardUsage, MainKeyboardError, MainKeyboardService,
+            TOUCHSCREEN_STATE_CONTACT, TOUCHSCREEN_STATE_RELEASE, UniversalHidServiceClient,
         },
     },
     dvt::remote_server::RemoteServerClient,
@@ -35,7 +37,12 @@ use tokio::{
     time::{Instant, sleep, timeout},
 };
 
-use super::{App, Asking, Connect, Device, Fault, Front, Input, Launch, Reading, Say, Touch};
+use motion::Motion;
+
+use super::{
+    App, Asking, Button, Changes, Connect, Device, Fault, Front, Input, Launch, Reading, Say,
+    Scene, Touch,
+};
 use crate::{
     media,
     native::{Native, REMOTE_PAIRING_PORT},
@@ -45,6 +52,7 @@ use crate::{
 type Socket = Box<dyn ReadWrite>;
 
 const CONNECT: Duration = Duration::from_secs(30);
+const CONSUMER_PAGE: u64 = 0x0C;
 const CLIPBOARD: &str = "general";
 const DEVICE_INFO: &str = "com.apple.instruments.server.services.deviceinfo";
 /// The library numbers channels from 1, and this connection only opens one.
@@ -156,6 +164,7 @@ pub struct IPhone {
     apps: Option<AppServiceClient<Socket>>,
     images: Option<ScreenCaptureServiceClient<Socket>>,
     touches: Option<UniversalHidServiceClient<Socket>>,
+    buttons: Option<IndigoHidClient<Socket>>,
     keyboard: Option<Keyboard>,
     stream: Option<LiveStream>,
 }
@@ -209,6 +218,7 @@ impl IPhone {
             apps: None,
             images: None,
             touches: None,
+            buttons: None,
             keyboard: None,
             stream: None,
         }
@@ -265,6 +275,7 @@ impl IPhone {
                     self.touches = Some(self.connect().await?);
                 }
             }
+            Input::Buttons => self.buttons = Some(self.connect().await?),
             // Nothing can be asked here, so start with a new one.
             Input::Keys => {
                 self.unplug().await;
@@ -296,6 +307,28 @@ impl IPhone {
         };
         client.send_touchscreen(state, x, y, None).await?;
         self.touches = Some(client);
+        Ok(())
+    }
+
+    async fn try_button(&mut self, button: Button, down: bool) -> Result<(), IdeviceError> {
+        // From the consumer page of the USB HID usage tables.
+        let usage = match button {
+            Button::Lock => 0x30,
+            Button::Home => 0x40,
+            Button::VolumeUp => 0xE9,
+            Button::VolumeDown => 0xEA,
+        };
+        let state = if down {
+            ButtonState::Down
+        } else {
+            ButtonState::Up
+        };
+        let mut client: IndigoHidClient<Socket> = match self.buttons.take() {
+            Some(client) => client,
+            None => self.connect().await?,
+        };
+        client.send_button(CONSUMER_PAGE, usage, state).await?;
+        self.buttons = Some(client);
         Ok(())
     }
 
@@ -410,9 +443,16 @@ struct Questions {
 
 impl Questions {
     async fn front(&mut self) -> Result<Front, Fault> {
+        let service = RemoteServerClient::<Socket>::rsd_service_name();
+        let has_list = self.rsd.services.contains_key(&*service);
         // Both at once, because each takes a trip to the iPhone and back.
         let (list, locked) = tokio::join!(
-            async { retried!(try_processes, &self.adapter, &self.rsd, &mut self.processes) },
+            async {
+                if !has_list {
+                    return Ok(None);
+                }
+                retried!(try_processes, &self.adapter, &self.rsd, &mut self.processes).map(Some)
+            },
             async { retried!(try_locked, &self.adapter, &self.rsd, &mut self.settings) },
         );
         let (list, locked) = (list?, locked?);
@@ -422,6 +462,9 @@ impl Questions {
                 "the iPhone did not say if it is locked".into(),
             ));
         }
+        let Some(list) = list else {
+            return Ok(front_without_list(locked));
+        };
         Ok(front_of(&list, locked, &self.system_screens))
     }
 
@@ -559,10 +602,15 @@ impl Device for IPhone {
 
     async fn release(&mut self) {
         self.touches = None;
+        self.buttons = None;
         self.unplug().await;
         if let Some(stream) = self.stream.take() {
             stream.stop().await;
         }
+    }
+
+    fn changes(&mut self) -> Option<Changes> {
+        self.stream.as_ref().map(|s| s.changes.subscribe())
     }
 
     async fn touch(&mut self, touch: Touch) -> Result<(), Fault> {
@@ -574,6 +622,13 @@ impl Device for IPhone {
 
     async fn key(&mut self, usage: u8, down: bool) -> Result<(), Fault> {
         match self.try_key(usage, down).await {
+            Ok(()) => Ok(()),
+            Err(e) => Err(fault(&self.adapter, e).await),
+        }
+    }
+
+    async fn button(&mut self, button: Button, down: bool) -> Result<(), Fault> {
+        match self.try_button(button, down).await {
             Ok(()) => Ok(()),
             Err(e) => Err(fault(&self.adapter, e).await),
         }
@@ -592,10 +647,11 @@ impl Device for IPhone {
     }
 }
 
-/// Keeps a screen stream open and throws its packets away as they come.
+/// Keeps a screen stream open and only notes when its packets come.
 struct LiveStream {
     stop: oneshot::Sender<()>,
     last_packet: Arc<watch::Sender<Instant>>,
+    changes: Arc<watch::Sender<Scene>>,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -604,16 +660,23 @@ impl LiveStream {
         let (stop, mut stopped) = oneshot::channel();
         let last_packet = Arc::new(watch::Sender::new(Instant::now()));
         let seen = last_packet.clone();
+        let changes = Arc::new(watch::Sender::new(Scene::default()));
+        let changed = changes.clone();
         let task = tokio::spawn(async move {
+            let mut motion = Motion::default();
             loop {
                 tokio::select! {
                     // Also ends when the phone that owns this is dropped.
                     _ = &mut stopped => break,
-                    open = stream.discard_one() => {
-                        if !open {
-                            return;
+                    packet = stream.next() => {
+                        let Some(packet) = packet else { return };
+                        let now = Instant::now();
+                        seen.send_replace(now);
+                        if let media::Packet::Video(data) = packet
+                            && let Some(scene) = motion.take(&data, now)
+                        {
+                            changed.send_replace(scene);
                         }
-                        seen.send_replace(Instant::now());
                     }
                 }
             }
@@ -622,6 +685,7 @@ impl LiveStream {
         Self {
             stop,
             last_packet,
+            changes,
             task,
         }
     }
@@ -651,6 +715,15 @@ fn fault_from(error: &IdeviceError, tunnel_is_open: bool) -> Fault {
 fn to_hid(at: Point) -> (u16, u16) {
     let scale = |fraction: f64| (fraction * f64::from(u16::MAX)).round() as u16;
     (scale(at.x()), scale(at.y()))
+}
+
+/// The lock state is known even where the list of processes is not offered.
+fn front_without_list(locked: Option<bool>) -> Front {
+    match locked {
+        Some(false) => Front::Hidden,
+        Some(true) => Front::Locked,
+        None => Front::Unclear("the iPhone did not say if it is locked".into()),
+    }
 }
 
 /// Anything that does not clearly name one app or the Home Screen is unclear.
@@ -773,6 +846,10 @@ mod tests {
         // What a phone answered while locked.
         assert_eq!(front(&home(), Some(true)), Front::Locked);
         assert_eq!(front(&calculator, Some(true)), Front::Locked);
+
+        assert_eq!(front_without_list(Some(false)), Front::Hidden);
+        assert_eq!(front_without_list(Some(true)), Front::Locked);
+        assert!(matches!(front_without_list(None), Front::Unclear(_)));
 
         let two = [calculator.clone(), vec![process("Clock", "c", Some(true))]].concat();
         for (list, locked) in [

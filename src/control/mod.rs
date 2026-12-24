@@ -8,6 +8,7 @@
 //! The phone is reached through [`Device`] and [`Connect`], so the rules here are
 //! tested against a fake phone. [`iphone`] is the real one.
 
+pub mod event;
 pub mod iphone;
 pub mod keys;
 pub mod screen;
@@ -19,18 +20,22 @@ use std::{
     future::Future,
     pin::Pin,
     sync::{
-        Arc,
-        atomic::{AtomicU8, AtomicU64, Ordering},
+        Arc, PoisonError,
+        atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
     },
     time::Duration,
 };
 
-use tokio::sync::{Mutex, mpsc, oneshot, watch};
+use tokio::{
+    sync::{Mutex, mpsc, oneshot, watch},
+    time::Instant,
+};
 
 /// Tells callers why connecting takes long, for example that the owner has to
 /// unlock the phone.
 pub use crate::image_restore::Say;
 use crate::phone::Point;
+use event::{Events, Hub, Kind as EventKind, Track};
 use keys::{Layout, Verdict};
 use screen::{Element, Frame, Kind, RawScreen, Screen, Selector};
 
@@ -42,6 +47,8 @@ pub enum Front {
     Home,
     /// Nothing is ever sent here.
     Locked,
+    /// This phone never says which app is in front. Seen with Developer Mode off.
+    Hidden,
     /// The phone answered, but the answer does not name one app.
     Unclear(String),
 }
@@ -52,7 +59,29 @@ impl fmt::Display for Front {
             Self::App(id) => write!(f, "{id}"),
             Self::Home => write!(f, "the Home Screen"),
             Self::Locked => write!(f, "the lock screen"),
+            Self::Hidden => write!(f, "unknown, because this iPhone does not say"),
             Self::Unclear(why) => write!(f, "something unclear ({why})"),
+        }
+    }
+}
+
+/// What to do on a phone that never says which app is in front.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum HiddenApp {
+    #[default]
+    Refuse,
+    /// Send an input when the caller names a capture it has just looked at. Each
+    /// capture is good for one input, or for a few taps of one [`Batch`]. Only the owner of the phone may choose this.
+    TrustCapture,
+}
+
+impl HiddenApp {
+    /// What the owner has to know before choosing [`HiddenApp::TrustCapture`].
+    pub const WARNING: &str = "On an iPhone that does not say which app is in front, inputs now rely only on captures. Apps cannot be blocked by name there, so a mistake can reach any app, including banking and payment apps.";
+
+    fn explain(self, say: Say<'_>) {
+        if self == Self::TrustCapture {
+            say(Self::WARNING);
         }
     }
 }
@@ -99,6 +128,17 @@ pub enum Touch {
 pub enum Input {
     Touch,
     Keys,
+    Buttons,
+}
+
+/// A button on the side of the iPhone, or the Home button that newer ones no
+/// longer have but still understand.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Button {
+    Home,
+    Lock,
+    VolumeUp,
+    VolumeDown,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -126,12 +166,30 @@ pub trait Device: Send + 'static {
     fn arm(&mut self, input: Input) -> impl Future<Output = Result<(), Fault>> + Send;
     /// Undo [`Device::arm`], so that the phone goes back to how its owner left it.
     fn release(&mut self) -> impl Future<Output = ()> + Send;
+    /// Tells when the screen changes, for as long as the phone is ready for input.
+    /// `None` when it cannot. It may miss a change, and it never says what changed.
+    fn changes(&mut self) -> Option<Changes>;
     fn touch(&mut self, touch: Touch) -> impl Future<Output = Result<(), Fault>> + Send;
     fn key(&mut self, usage: u8, down: bool) -> impl Future<Output = Result<(), Fault>> + Send;
+    fn button(
+        &mut self,
+        button: Button,
+        down: bool,
+    ) -> impl Future<Output = Result<(), Fault>> + Send;
     fn set_clipboard(&mut self, text: &str) -> impl Future<Output = Result<(), Fault>> + Send;
 }
 
 pub type Asking = Pin<Box<dyn Future<Output = Result<Front, Fault>> + Send>>;
+/// What the screen is doing, without saying what is on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Scene {
+    /// Nothing moves. False until that is known.
+    pub is_still: bool,
+    /// When a still screen last began to change.
+    pub changed: Option<Instant>,
+}
+
+pub type Changes = watch::Receiver<Scene>;
 pub type Reading = Pin<Box<dyn Future<Output = Result<RawScreen, Fault>> + Send>>;
 
 /// Opens connections. Called again whenever the last one is gone.
@@ -165,8 +223,8 @@ pub struct Limits {
     pub capture: Duration,
     /// Reading the screen within another action.
     pub read: Duration,
-    /// How long the phone stays ready for more input. Meanwhile it streams its
-    /// screen and may hide the on-screen keyboard.
+    /// How long the phone stays ready after the last request, because getting
+    /// ready again takes a second. Meanwhile it streams its screen.
     pub idle: Duration,
     /// One touch or key event.
     pub event: Duration,
@@ -176,12 +234,27 @@ pub struct Limits {
     /// How long a capture shows that nothing covers the app. The owner may open
     /// Control Center at any time.
     pub seen: Duration,
+    /// The same where the capture also has to show which app is in front.
+    pub seen_hidden: Duration,
+    /// How long to watch for a change on screen after an input.
+    pub change: Duration,
     /// How long to wait for the screen to stop changing after an input.
     pub settle: Duration,
     /// Everything a single request does, except letting go and checking.
     pub action: Duration,
+    /// The same for a whole batch.
+    pub batch: Duration,
+    pub batch_steps: usize,
+    /// Taps in one batch that may rely on one capture of a hidden app.
+    pub hidden_taps: usize,
     pub tap_hold: Duration,
+    /// Between two taps on points that follow each other in a batch.
+    pub tap_gap: Duration,
+    /// Such taps do not wait for the check of the app in front. When it changes,
+    /// at most this many can still go to whatever came to the front.
+    pub quick_taps: usize,
     pub key_hold: Duration,
+    pub button_hold: Duration,
     pub key_gap: Duration,
     /// Around spaces.
     pub space_gap: Duration,
@@ -209,14 +282,22 @@ impl Default for Limits {
             call: s(10),
             capture: s(60),
             read: s(20),
-            idle: s(5),
+            idle: s(30),
             event: s(3),
             fresh: s(3),
             seen: s(60),
+            seen_hidden: s(30),
+            change: s(1),
             settle: s(5),
             action: s(120),
+            batch: s(120),
+            batch_steps: 20,
+            hidden_taps: 8,
             tap_hold: ms(50),
+            tap_gap: ms(150),
+            quick_taps: 3,
             key_hold: ms(30),
+            button_hold: ms(200),
             key_gap: ms(40),
             space_gap: ms(120),
             switch_gap: ms(400),
@@ -271,6 +352,9 @@ pub enum Reason {
     Stopped,
     #[error("the request was stopped")]
     Interrupted,
+    /// By [`Control::stop_because`], with its reason.
+    #[error("{0}")]
+    StoppedBecause(String),
     #[error("an earlier input may or may not have arrived; read or capture the screen first")]
     LookFirst,
     #[error("say which app this is for, or read its screen first")]
@@ -284,8 +368,23 @@ pub enum Reason {
         "the screen does not say if Control Center covers the app; capture it, look, and name that capture in the request"
     )]
     MayBeCovered,
+    #[error(
+        "this iPhone does not say which app is in front, and its owner has not allowed inputs that rely on a capture alone"
+    )]
+    AppHidden,
+    #[error(
+        "this iPhone does not say which app is in front; name a new capture for every input, soon after taking it"
+    )]
+    NeedsNewCapture,
+    #[error("sent, but nobody could check which app was in front")]
+    AppNotChecked,
     #[error("the iPhone is answering too slowly to send an input safely")]
     TooSlow,
+    /// Nothing went out, or only the first tap: the outcome says which.
+    #[error("nobody could tell in time that a second tap would still go to the same screen")]
+    SecondTapUnsafe,
+    #[error("a finger or key may still be down, because the iPhone did not confirm the release")]
+    StillDown,
     #[error("landscape screens are not supported yet")]
     Landscape,
     #[error("give at least one condition to look for")]
@@ -327,6 +426,16 @@ pub enum Reason {
     NotConfirmed,
     #[error("spaces went missing; compare the field with the text")]
     SpacesMissing,
+    /// The text leaves out which. [`Reason::front`] has it.
+    #[error("this is one of the apps to leave alone")]
+    KeptOut(Front),
+    /// A [`Gate`] refused the step, for this reason.
+    #[error("{0}")]
+    Refused(String),
+    #[error("it is still there")]
+    StillThere,
+    #[error("the owner paused control")]
+    Halted,
     #[error("ran out of time")]
     OutOfTime,
     #[error("the screen could not be read: {0}")]
@@ -341,7 +450,7 @@ impl Reason {
     pub fn front(&self) -> Option<&Front> {
         match self {
             Self::WrongApp { actual, .. } => Some(actual),
-            Self::NotInFront(front) => Some(front),
+            Self::NotInFront(front) | Self::KeptOut(front) => Some(front),
             _ => None,
         }
     }
@@ -355,9 +464,10 @@ pub enum Change {
     NotCompared,
 }
 
-/// Names one capture.
+/// Names one capture. The number may be passed on and back, but only the number
+/// of the newest capture is ever accepted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ShotId(u64);
+pub struct ShotId(pub u64);
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct Shot {
@@ -377,12 +487,16 @@ impl fmt::Debug for Shot {
 pub enum Basis {
     Tree,
     Capture,
+    /// Only for [`Report::checked`]: the screen stream showed if anything changed.
+    Stream,
 }
 
 /// What came of an input.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Report {
     pub outcome: Outcome,
+    /// Names the input in the [`Control::events`]. Only taps have one so far.
+    pub input: Option<u64>,
     /// How it was known, before the input, that nothing covers the app.
     pub basis: Option<Basis>,
     /// What shows the result: [`Report::screen`] or [`Report::capture`].
@@ -411,6 +525,7 @@ impl Report {
     fn new(outcome: Outcome, reason: Option<Reason>) -> Self {
         Self {
             outcome,
+            input: None,
             basis: None,
             checked: None,
             reason,
@@ -468,11 +583,29 @@ pub struct Tap {
     pub expect: Option<Expect>,
     /// The caller has just looked at this capture, and nothing like Control
     /// Center covers the app. Only needed when the screen cannot tell.
+    ///
+    /// Good for one request that sends something. For more taps on what it shows,
+    /// use a [`Batch`].
     pub seen: Option<ShotId>,
     pub target: Target,
     pub press: Press,
-    /// Wait for the screen to stop changing. Turn off for keypads.
-    pub settle: bool,
+    pub wait: Wait,
+}
+
+/// When a tap comes back to the caller. The checks before it are always the same,
+/// and [`Control::events`] tells how it goes on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Wait {
+    /// As soon as it went out. The connection is still checked in the background,
+    /// and when it is gone, the next input is refused until someone has looked.
+    Sent,
+    /// Once the screen changed, or did not in time. [`Report::change`] says which,
+    /// and neither proves what the tap did.
+    Seen,
+    /// After a check of the app in front and one look at the screen. For keypads.
+    Checked,
+    /// Like `Checked`, and once the screen has stopped changing.
+    Settled,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -493,6 +626,43 @@ pub struct Scroll {
     /// Keep going until this is on screen. Without it, scroll one step.
     pub until: Option<Selector>,
     pub max_steps: u32,
+}
+
+/// Drag a finger from one point to another.
+#[derive(Debug, Clone)]
+pub struct Swipe {
+    pub expect: Option<Expect>,
+    /// The caller has just looked at this capture, and nothing like Control
+    /// Center covers the app. Only needed when the screen cannot tell.
+    pub seen: Option<ShotId>,
+    pub from: Point,
+    pub to: Point,
+    /// From touching to lifting, up to 10 seconds. A short one lets a list glide on.
+    pub time: Duration,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Key {
+    Return,
+    /// Deletes what is before the cursor.
+    Backspace,
+    Tab,
+    Up,
+    Down,
+    Left,
+    Right,
+    /// The buttons. Home and Lock work in any app, but not on a locked iPhone.
+    Button(Button),
+}
+
+/// Press one key or button.
+#[derive(Debug, Clone)]
+pub struct KeyPress {
+    pub key: Key,
+    /// Like [`Tap::expect`]. Not used for Home and Lock.
+    pub expect: Option<Expect>,
+    /// Like [`Tap::seen`]. Not used for buttons.
+    pub seen: Option<ShotId>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -568,6 +738,185 @@ impl fmt::Debug for Launch {
     }
 }
 
+/// Stops a [`Batch`] from outside, for example when the owner pauses control or
+/// closes the connection. It is heard between steps and while waiting, never
+/// with a finger down.
+#[derive(Debug, Clone, Default)]
+pub struct Halt(Arc<AtomicBool>);
+
+impl Halt {
+    pub fn stop(&self) {
+        self.0.store(true, Ordering::Release);
+    }
+
+    fn is_set(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+}
+
+/// Something to look for between two inputs.
+#[derive(Debug, Clone)]
+pub enum Condition {
+    /// On screen. Stops the batch when the screen cannot be read.
+    Shown(Selector),
+    /// No longer on screen. Stops the batch when the screen cannot be read.
+    Gone(Selector),
+    /// In front. From then on the batch expects this app.
+    Front(Expect),
+}
+
+#[derive(Clone)]
+pub enum Step {
+    /// An element is waited for until it is there and has stopped moving. A
+    /// point is tapped at once, so wait for something before it if the screen
+    /// is about to change.
+    Tap { target: Target, press: Press },
+    /// Closes the input session, because the on-screen keyboard is hidden until
+    /// then. The next input opens it again.
+    Type {
+        text: String,
+        /// [`Field::Vouched`] is only for a first step, because nobody has seen
+        /// the screen after any other.
+        field: Field,
+        clear: bool,
+        submit: bool,
+    },
+    Scroll {
+        direction: Direction,
+        until: Option<Selector>,
+        max_steps: u32,
+    },
+    /// From then on the batch expects this app.
+    Open(Launch),
+    /// Go on as soon as this holds, and stop if it does not in time.
+    Wait(Condition, Duration),
+    /// Stop unless this holds now.
+    Check(Condition),
+    /// A fixed wait, for screens that cannot be read.
+    Pause(Duration),
+    /// For the caller to look at later. It does not allow any further step.
+    Capture,
+}
+
+impl fmt::Debug for Step {
+    /// The text may be private, so it stays out of logs.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Tap { target, press } => write!(f, "Tap({target:?}, {press:?})"),
+            Self::Type { text, field, .. } => {
+                write!(f, "Type({} characters, {field:?})", text.chars().count())
+            }
+            Self::Scroll {
+                direction, until, ..
+            } => write!(f, "Scroll({direction:?}, {until:?})"),
+            Self::Open(app) => write!(f, "Open({app:?})"),
+            Self::Wait(condition, time) => write!(f, "Wait({condition:?}, {time:?})"),
+            Self::Check(condition) => write!(f, "Check({condition:?})"),
+            Self::Pause(time) => write!(f, "Pause({time:?})"),
+            Self::Capture => write!(f, "Capture"),
+        }
+    }
+}
+
+/// The step that a [`Gate`] decides on.
+#[derive(Debug, Clone, Copy)]
+pub struct Next<'a> {
+    /// Counted from 0.
+    pub step: usize,
+    pub action: &'a Step,
+    /// The app it is for. For opening an app, this is its bundle ID even when the
+    /// step gave a name. `None` when nobody said yet.
+    pub app: Option<&'a Expect>,
+}
+
+/// Lets whoever offers batches apply their own rules to every step and keep a
+/// record.
+pub trait Gate: fmt::Debug + Send + Sync {
+    /// Asked right before each step. An error refuses it and ends the batch.
+    ///
+    /// This may wait, for example for the owner. The time counts for the batch,
+    /// and the app in front and the age of the capture are checked afterwards.
+    /// It is dropped when the batch is stopped.
+    fn before<'a>(
+        &'a self,
+        next: Next<'a>,
+    ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'a>>;
+
+    /// Told how each step ended, also a refused one and also when the caller has
+    /// left. For taps in quick succession this comes after later ones have begun.
+    /// It should return soon, because the iPhone waits meanwhile.
+    fn after(&self, step: usize, report: &Report);
+}
+
+/// Several steps in one request. Before every step the app in front and the lock
+/// are checked. The first step that fails, or whose result is not certain, ends
+/// the batch, and nothing after it is sent.
+#[derive(Debug, Clone, Default)]
+pub struct Batch {
+    /// Like [`Tap::expect`]. Not needed when the first step opens an app or
+    /// waits for one.
+    pub expect: Option<Expect>,
+    /// Like [`Tap::seen`], for all steps. It is checked once at the start, and it
+    /// expires as it would for single inputs. Captures taken during the batch do
+    /// not replace it, because nobody has looked at them yet.
+    ///
+    /// On a phone that hides the app in front, it is good for a few short taps
+    /// on the screen it shows. After anything else, a new request has to name a
+    /// new capture.
+    pub seen: Option<ShotId>,
+    /// Bundle IDs. The batch stops when one of them is in front and never opens
+    /// one. This cannot work on a phone that hides the app in front.
+    pub keep_out: Vec<String>,
+    /// Finishes a press that has begun. [`Control::stop`] cuts it short.
+    pub halt: Halt,
+    /// Not asked when the batch is refused as a whole before its first step.
+    pub gate: Option<Arc<dyn Gate>>,
+    /// Read or capture the screen at the end, which takes a few seconds. Without
+    /// it, [`BatchReport::change`] says if the screen changed.
+    pub show: bool,
+    pub steps: Vec<Step>,
+}
+
+impl Batch {
+    /// For the description of any tool that offers batches.
+    pub const GUIDE: &str = "Put anything that is hard to undo, such as sending, paying or deleting, in a request of its own or at the very end, and check the screen again right before it. A batch stops at the first surprise, but it cannot take back what it already did.";
+}
+
+/// How a batch ended.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BatchReport {
+    /// Names the batch in the [`Control::events`]. Each tap has its own number.
+    pub input: Option<u64>,
+    /// The steps that were done, in order.
+    pub done: Vec<Report>,
+    /// `None` when every step was done.
+    pub stopped: Option<Stopped>,
+    /// Whether the screen stream showed a change since the first tap of the batch.
+    /// [`Change::NotCompared`] when nobody could tell.
+    pub change: Change,
+    /// What is in front now, when the phone said so.
+    pub front: Option<Front>,
+    /// The screen now, for [`Batch::show`]. Only one of `screen` and `capture` is
+    /// given, and neither when the batch never started, the phone is locked or an app to leave alone
+    /// is in front.
+    pub screen: Option<Screen>,
+    /// The next request can name this one, after a look at it.
+    pub capture: Option<Shot>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Stopped {
+    /// Counted from 0.
+    pub step: usize,
+    /// Quick taps after this step that may have reached the phone too. They are
+    /// sent before the app in front is known, see [`Limits::quick_taps`].
+    pub more_sent: usize,
+    /// [`Report::reason`] says why, or [`Report::typed`] when the field holds
+    /// something else than the text. [`Outcome::Unknown`] means that this step may
+    /// have reached the phone.
+    pub report: Report,
+}
+
 /// Points at a reading that had not finished yet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Ticket(u64);
@@ -612,9 +961,31 @@ enum Ask {
     ),
     Capture(oneshot::Sender<Result<Shot, Reason>>),
     Open(Launch, oneshot::Sender<Report>),
-    Tap(Tap, oneshot::Sender<Report>),
+    Tap(Tap, Arc<Track>, oneshot::Sender<Report>),
     Scroll(Scroll, oneshot::Sender<Report>),
+    Swipe(Swipe, oneshot::Sender<Report>),
+    Key(KeyPress, oneshot::Sender<Report>),
     Type(Type, oneshot::Sender<Report>),
+    Batch(Batch, Tracks, oneshot::Sender<BatchReport>),
+}
+
+impl Ask {
+    fn is_input(&self) -> bool {
+        match self {
+            Self::Open(..) | Self::Tap(..) | Self::Scroll(..) | Self::Swipe(..) => true,
+            Self::Key(..) | Self::Type(..) | Self::Batch(..) => true,
+            Self::Front(_) | Self::Apps(_) | Self::Resolve(..) => false,
+            Self::Look(..) | Self::Capture(_) => false,
+        }
+    }
+}
+
+#[derive(Default)]
+struct Tracks {
+    /// The batch itself, unless it only looks.
+    batch: Option<Arc<Track>>,
+    /// One for each step that is a tap.
+    steps: Vec<Option<Arc<Track>>>,
 }
 
 struct Job {
@@ -625,21 +996,38 @@ struct Job {
 /// Settles who acts first: the worker starting a request, or its caller leaving.
 struct Turn {
     state: AtomicU8,
-    /// Counts calls of [`Control::stop`]. More than `stopped` means that this
-    /// request was there before one of them.
-    stops: Arc<AtomicU64>,
+    stops: Arc<Stops>,
     stopped: u64,
+}
+
+#[derive(Default)]
+struct Stops {
+    /// Counts calls of [`Control::stop`]. More than [`Turn::stopped`] means that a
+    /// request was there before one of them.
+    count: AtomicU64,
+    /// Why the last one came, if it said so.
+    why: std::sync::Mutex<Option<String>>,
+}
+
+impl Stops {
+    fn add(&self, why: Option<String>) {
+        let mut last = self.why.lock().unwrap_or_else(PoisonError::into_inner);
+        *last = why;
+        self.count.fetch_add(1, Ordering::AcqRel);
+    }
 }
 
 impl Turn {
     const WAITING: u8 = 0;
     const STARTED: u8 = 1;
     const LEFT: u8 = 2;
+    /// The caller has the answer.
+    const READ: u8 = 3;
 
-    fn new(stops: Arc<AtomicU64>) -> Self {
+    fn new(stops: Arc<Stops>) -> Self {
         Self {
             state: AtomicU8::new(Self::WAITING),
-            stopped: stops.load(Ordering::Acquire),
+            stopped: stops.count.load(Ordering::Acquire),
             stops,
         }
     }
@@ -654,22 +1042,41 @@ impl Turn {
         self.change(Self::STARTED)
     }
 
+    fn is_read(&self) -> bool {
+        self.state.load(Ordering::Acquire) == Self::READ
+    }
+
     fn has_left(&self) -> bool {
         self.state.load(Ordering::Acquire) == Self::LEFT
     }
 
     /// Nobody waits for it any more, or it was stopped.
     fn is_over(&self) -> bool {
-        self.has_left() || self.stops.load(Ordering::Acquire) != self.stopped
+        self.has_left() || self.stops.count.load(Ordering::Acquire) != self.stopped
+    }
+
+    fn why_stopped(&self) -> Reason {
+        if self.stops.count.load(Ordering::Acquire) == self.stopped {
+            return Reason::Interrupted;
+        }
+        let why = self
+            .stops
+            .why
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        why.clone()
+            .map_or(Reason::Interrupted, Reason::StoppedBecause)
     }
 }
 
-/// Marks the caller as gone when its future is dropped.
+/// Marks the caller as gone when its future is dropped without an answer.
 struct Leave(Arc<Turn>);
 
 impl Drop for Leave {
     fn drop(&mut self) {
-        self.0.state.store(Turn::LEFT, Ordering::Release);
+        if !self.0.is_read() {
+            self.0.state.store(Turn::LEFT, Ordering::Release);
+        }
     }
 }
 
@@ -678,33 +1085,64 @@ pub struct Control {
     jobs: mpsc::Sender<Job>,
     link: watch::Receiver<Link>,
     queue: Duration,
-    stops: Arc<AtomicU64>,
+    hidden: Arc<watch::Sender<HiddenApp>>,
+    stops: Arc<Stops>,
     closing: Arc<watch::Sender<bool>>,
     released: Arc<Mutex<bool>>,
+    hub: Arc<Hub>,
 }
 
 impl Control {
     /// Start connecting in the background. The worker ends when every handle is gone.
     pub fn start(connect: impl Connect, limits: Limits) -> Self {
+        Self::start_with(connect, limits, HiddenApp::Refuse, &|_| {})
+    }
+
+    /// Like [`Control::start`], with the owner's choice for phones that hide the
+    /// app in front. `say` passes on what that choice means.
+    pub fn start_with(
+        connect: impl Connect,
+        limits: Limits,
+        hidden: HiddenApp,
+        say: Say<'_>,
+    ) -> Self {
+        hidden.explain(say);
+        let (hidden_tx, hidden) = watch::channel(hidden);
         let (jobs, waiting) = mpsc::channel(limits.queue_length.max(1));
         let (link_tx, link) = watch::channel(Link::Connecting);
         let queue = limits.queue;
         let (closing_tx, closing) = watch::channel(false);
         let released = Arc::new(Mutex::new(true));
-        let worker = worker::Worker::new(connect, limits, link_tx, closing, released.clone());
+        let worker =
+            worker::Worker::new(connect, limits, hidden, link_tx, closing, released.clone());
         tokio::spawn(worker.run(waiting));
         Self {
             jobs,
             link,
             queue,
+            hidden: Arc::new(hidden_tx),
             stops: Arc::default(),
             closing: Arc::new(closing_tx),
             released,
+            hub: Arc::new(Hub::new()),
         }
+    }
+
+    /// What happens to every input from now on, whoever sends it.
+    pub fn events(&self) -> Events {
+        self.hub.subscribe()
     }
 
     pub fn link(&self) -> Link {
         self.link.borrow().clone()
+    }
+
+    /// Change the owner's choice without a new connection. It counts from the next
+    /// check of the app in front, so a text that is being typed stops when this
+    /// refuses it. `say` passes on what the choice means.
+    pub fn set_hidden(&self, hidden: HiddenApp, say: Say<'_>) {
+        hidden.explain(say);
+        self.hidden.send_replace(hidden);
     }
 
     /// Stop every request made so far, running or waiting, and come back once no
@@ -713,7 +1151,16 @@ impl Control {
     /// False when the phone never confirmed the last release, so a finger or key
     /// may still be down.
     pub async fn stop(&self) -> bool {
-        self.stops.fetch_add(1, Ordering::AcqRel);
+        self.stop_for(None).await
+    }
+
+    /// Like [`Control::stop`]. Every request and event that it ends has this reason.
+    pub async fn stop_because(&self, why: impl Into<String>) -> bool {
+        self.stop_for(Some(why.into())).await
+    }
+
+    async fn stop_for(&self, why: Option<String>) -> bool {
+        self.stops.add(why);
         *self.released.lock().await
     }
 
@@ -760,26 +1207,82 @@ impl Control {
     }
 
     pub async fn tap(&self, tap: Tap) -> Report {
-        self.input(|tx| Ask::Tap(tap, tx)).await
+        let point = match tap.target {
+            Target::Point(point) => Some(point),
+            Target::Element(_) => None,
+        };
+        let track = Track::queue(&self.hub, EventKind::Tap, tap.expect.as_ref(), point);
+        let mut report = self.input(|tx| Ask::Tap(tap, track.clone(), tx)).await;
+        report.input = Some(track.input);
+        track.ended(&report);
+        report
     }
 
     pub async fn scroll(&self, scroll: Scroll) -> Report {
         self.input(|tx| Ask::Scroll(scroll, tx)).await
     }
 
+    pub async fn swipe(&self, swipe: Swipe) -> Report {
+        self.input(|tx| Ask::Swipe(swipe, tx)).await
+    }
+
+    /// Press one key or button. A key takes some seconds, because the iPhone has
+    /// to notice a keyboard first and gets its own back afterwards.
+    pub async fn press_key(&self, key: KeyPress) -> Report {
+        self.input(|tx| Ask::Key(key, tx)).await
+    }
+
     pub async fn type_text(&self, text: Type) -> Report {
         self.input(|tx| Ask::Type(text, tx)).await
     }
 
+    /// Several steps without coming back to the caller in between.
+    pub async fn batch(&self, batch: Batch) -> BatchReport {
+        let sends = |step: &Step| {
+            matches!(
+                step,
+                Step::Tap { .. } | Step::Type { .. } | Step::Scroll { .. } | Step::Open(_)
+            )
+        };
+        let whole = batch.steps.iter().any(sends);
+        let whole =
+            whole.then(|| Track::queue(&self.hub, EventKind::Batch, batch.expect.as_ref(), None));
+        let input = whole.as_ref().map(|track| track.input);
+        let tracks = batch.steps.iter().map(|step| match step {
+            Step::Tap { target, .. } => {
+                let point = match target {
+                    Target::Point(point) => Some(*point),
+                    Target::Element(_) => None,
+                };
+                Some(Track::queue(&self.hub, EventKind::Tap, None, point))
+            }
+            _ => None,
+        });
+        let tracks = Tracks {
+            batch: whole,
+            steps: tracks.collect(),
+        };
+        self.ask(|tx| Ask::Batch(batch, tracks, tx))
+            .await
+            .unwrap_or_else(|(started, reason)| BatchReport {
+                input,
+                done: Vec::new(),
+                stopped: Some(Stopped {
+                    step: 0,
+                    more_sent: 0,
+                    report: failed(started, reason),
+                }),
+                change: Change::NotCompared,
+                front: None,
+                screen: None,
+                capture: None,
+            })
+    }
+
     async fn input(&self, make: impl FnOnce(oneshot::Sender<Report>) -> Ask) -> Report {
-        self.ask(make).await.unwrap_or_else(|(started, reason)| {
-            let outcome = if started {
-                Outcome::Unknown
-            } else {
-                Outcome::NotSent
-            };
-            Report::new(outcome, Some(reason))
-        })
+        self.ask(make)
+            .await
+            .unwrap_or_else(|(started, reason)| failed(started, reason))
     }
 
     /// Queue a request. An error says whether the worker had started on it.
@@ -812,11 +1315,24 @@ impl Control {
                 rx.await
             }
         };
+        if answer.is_ok() {
+            // From here to the caller there is nothing left to wait for.
+            turn.state.store(Turn::READ, Ordering::Release);
+        }
         answer.map_err(|_| match turn.state.load(Ordering::Acquire) {
             Turn::WAITING if *self.closing.borrow() => (false, Reason::Stopped),
-            Turn::WAITING if turn.is_over() => (false, Reason::Interrupted),
+            Turn::WAITING if turn.is_over() => (false, turn.why_stopped()),
             Turn::WAITING => (false, Reason::Busy),
             _ => (true, Reason::Stopped),
         })
     }
+}
+
+fn failed(started: bool, reason: Reason) -> Report {
+    let outcome = if started {
+        Outcome::Unknown
+    } else {
+        Outcome::NotSent
+    };
+    Report::new(outcome, Some(reason))
 }
