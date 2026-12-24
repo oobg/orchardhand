@@ -8,7 +8,9 @@ fn refuses(args: &[&str]) -> String {
 }
 
 fn refuses_exactly(args: &[&str]) -> String {
+    let state = std::env::temp_dir().join(format!("ohand-serve-{}", uuid::Uuid::new_v4()));
     let output = Command::new(env!("CARGO_BIN_EXE_ohand"))
+        .env("OHAND_STATE_DIR", state)
         .arg("serve")
         .args(args)
         .output()
@@ -45,6 +47,12 @@ fn a_real_iphone_is_not_served_over_http_without_asking() {
     let network = &["--host", "127.0.0.1", "--pairing-file", "missing.plist"];
     for args in [cable, network] {
         let reason = refuses_exactly(args);
-        assert!(reason.contains("--insecure-http"), "{reason}");
+        for part in ["tailscale cert", "public logs", "--insecure-http"] {
+            assert!(reason.contains(part), "{reason}");
+        }
     }
+    // Asking for it goes on to the next check.
+    let reason = refuses_exactly(&["--insecure-http", "--address", "127.0.0.1"]);
+    assert!(reason.contains("warning: this is plain HTTP"), "{reason}");
+    assert!(reason.contains("Tailscale addresses"), "{reason}");
 }

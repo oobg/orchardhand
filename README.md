@@ -26,7 +26,7 @@ ohand tap 0.5 0.25               # fractions of the screen, from the top left
 | Type by pasting. Someone has to allow each paste on the iPhone | a real iPhone |
 | Put Apple's developer image back after a restart | a real iPhone, once |
 | [Rust module](docs/guides/open-connection.md) that keeps one connection open, checks the app in front and types Korean and English with keys | a real iPhone, in part |
-| [MCP server](docs/serve.md) (Korean) for AI agents, on your Tailscale network. **It has no login yet** | a pretend iPhone only |
+| [MCP server](docs/access.md) for AI agents. You approve each agent and can pause them all | a pretend iPhone only. **On a real one it only reports the status** |
 | Read the screen as text, through a [runner app](docs/guides/runner.md) that you sign | a pretend runner only |
 
 Some taps are lost, so look at the screen after each one. Every `ohand` command and every request to the server makes
@@ -58,12 +58,14 @@ Windows also needs Apple's Apple Devices app, and Linux needs `usbmuxd`.
 
 [Connect an iPhone](docs/start/connect.md) explains each step and what to do when one fails.
 
-To try the server for agents without an iPhone, start Tailscale and run `ohand serve --fake`.
+To try the server for agents without an iPhone, start Tailscale and run `ohand serve --fake`. Add the address it prints to
+your agent, then [approve the agent](docs/access.md#connect-an-agent).
 
 ## Safety
 
-- `ohand` does what it is told in any app, including banking and payment apps. It has no login, approvals or blocked apps.
-- Every device that your Tailscale rules let reach the server can control the iPhone. Allow only the one your agent runs on.
+- `ohand` does what it is told in any app, including banking and payment apps. Only
+  the MCP server asks for approval and blocks [protected apps](docs/access.md#protected-apps).
+- Run your agent on another computer or as another user than `ohand serve`. Otherwise it can approve itself.
 - Anyone with the pairing file can control the iPhone. Keep it like a password.
 - A runner has no login either. Never open it to a network you do not control.
 - Text on the screen can try to give your agent orders. Confirm messages, payments and account changes yourself.

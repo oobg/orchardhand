@@ -133,7 +133,7 @@
 | 재시동 뒤 이미지 자동 복구 | **멈춘다.** 고친 시험용 빌드만 실기기에서 됐다 | 해당 없음 |
 | `start` | 해당 없음 | 컴파일만 확인 |
 
-`ohand serve`는 가짜 아이폰으로만 확인했다. macOS에서 실제 Tailscale 주소로 열어 같은 컴퓨터의 MCP Inspector로 호출했다. 실기기, 다른 tailnet 기기에서의 접속, Windows의 실제 Tailscale은 아직 확인하지 못했다.
+`ohand serve`는 가짜 아이폰으로만 확인했다. macOS에서 실제 Tailscale 주소로 열어 같은 컴퓨터의 공식 TypeScript SDK로 로그인, 호출, 토큰 갱신을 했다. 앞에 있는 앱을 아직 확인하지 못해 실기기에서는 화면 읽기와 조작을 모두 막는다. 실기기, 다른 tailnet 기기에서의 접속, Windows의 실제 Tailscale은 아직 확인하지 못했다.
 
 ## 오너가 할 일
 

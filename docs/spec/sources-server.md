@@ -32,3 +32,26 @@
 
 - Windows에서 Tailscale 어댑터 이름이 `Tailscale`로 시작한다는 점. 공식 문서에서 찾지 못했다. 다르면 서버는 시작하지 않는다.
 - 관리자가 아닌 사용자가 로그온 작업을 등록할 수 있는지. `schtasks` 문서는 관리자만 된다고 적고, PowerShell 문서에는 언급이 없다. CI에서 일반 사용자로 시험했고 등록됐다.
+
+## Login and access control
+
+Written without looking at similar tools or their documentation. Checked on 2026-12-24.
+
+| Topic | Source | Used for |
+| --- | --- | --- |
+| MCP | [2026-07-28 Authorization](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization) | everything in `login.rs` |
+| OAuth 2.1 | [draft-ietf-oauth-v2-1](https://datatracker.ietf.org/doc/draft-ietf-oauth-v2-1/), [RFC 7636](https://www.rfc-editor.org/rfc/rfc7636) (PKCE), [RFC 8252](https://www.rfc-editor.org/rfc/rfc8252) (loopback) | codes, tokens, redirects |
+| Clients | [draft-ietf-oauth-client-id-metadata-document](https://datatracker.ietf.org/doc/draft-ietf-oauth-client-id-metadata-document/), [RFC 7591](https://www.rfc-editor.org/rfc/rfc7591) | both ways to register |
+| Discovery and audience | [RFC 8414](https://www.rfc-editor.org/rfc/rfc8414), [RFC 9728](https://www.rfc-editor.org/rfc/rfc9728), [RFC 8707](https://www.rfc-editor.org/rfc/rfc8707), [RFC 9207](https://www.rfc-editor.org/rfc/rfc9207) | metadata, `resource`, `iss` |
+| Private addresses | IANA special-purpose registries for [IPv4](https://www.iana.org/assignments/iana-ipv4-special-registry) and [IPv6](https://www.iana.org/assignments/iana-ipv6-special-registry) | fetching metadata documents |
+| Windows permissions | [icacls](https://learn.microsoft.com/windows-server/administration/windows-commands/icacls) | `private.rs` |
+| A real client | [Claude Code's metadata document](https://claude.ai/oauth/claude-code-client-metadata) | `localhost` without a port |
+| Bundle IDs | Apple's iTunes Search API. `com.apple.Passbook` and `com.apple.Preferences` are from memory | recommended protected apps |
+
+Libraries:
+
+- [oxide-auth 0.6.1](https://github.com/HeroicKatora/oxide-auth) was reviewed and not used. It has no resource
+  indicators, refresh token reuse detection or client registration, so most of the login would still be our own code.
+- rmcp's `auth` feature is for clients only.
+- sha2, subtle and getrandom do the hashing, constant-time comparison and randomness. rustls does HTTPS.
+- The official [TypeScript SDK](https://github.com/modelcontextprotocol/typescript-sdk) 1.32.3 was used as a test client.

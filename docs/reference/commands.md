@@ -30,12 +30,14 @@ They work before or after the command. Without any, `ohand` uses the iPhone on t
 | `lock` | Turns the screen off. Only you can unlock it | Real iPhone | Not supported |
 | `pair <FILE>` | Makes a pairing file over the cable. Refuses an existing file | Real iPhone | |
 | `start <BUNDLE_ID>` | Starts an installed runner and stays connected until Ctrl-C | | Not tried |
-| `serve` | Runs the [MCP server](../serve.md) (Korean) for agents until Ctrl-C | Pretend iPhone | Not tried |
+| `serve` | Runs the [MCP server](../access.md) for agents until Ctrl-C. On a real iPhone, agents only get the status for now | Pretend iPhone | Not tried |
+| `approve`, `connections`, `disconnect`, `pause`, `resume`, `protected`, `activity` | [Manage the agents](../access.md#commands) of the server on this computer | No iPhone needed | |
 
 `start` has two more options: `--bind <IP>`, the iPhone address on which the runner listens (default `127.0.0.1`), and
 `--port <PORT>` (default `8100`).
 
-`serve` listens only on this computer's Tailscale address and has no login. Its options:
+`serve` listens only on this computer's Tailscale address. A real iPhone needs [HTTPS](../access.md#https) or
+`--insecure-http`. The options:
 
 | Option | Meaning |
 | --- | --- |
@@ -43,7 +45,8 @@ They work before or after the command. Without any, `ohand` uses the iPhone on t
 | `--address <IP>` | Which of this computer's Tailscale addresses to use, if not the first |
 | `--allow-host <NAME>` | Another name that agents use for this computer, like its MagicDNS name. Can be repeated |
 | `--fake` | Uses a pretend iPhone. Not together with `--runner` or `--host` |
-| `--insecure-http` | Needed for a real iPhone. An agent cannot tell then whether it talks to `ohand` or to another program on that address |
+| `--tls-cert <FILE>`, `--tls-key <FILE>` | Certificate and key for HTTPS. Both need `--allow-host` with the name in the certificate |
+| `--insecure-http` | Serves a real iPhone without a certificate. An agent cannot tell then whether it talks to `ohand` or to another program on that address |
 
 Without a runner, every command except `pair`, even `status`, mounts the developer disk image when it is missing.
 

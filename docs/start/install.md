@@ -35,6 +35,6 @@ administrator rights and does not change your `PATH`. Add that folder to your `P
 pages do.
 
 `--uninstall` (`-Uninstall`) removes it. Your pairing file stays. `--autostart` (`-Autostart`) also starts the MCP server
-when you log in. Read [the server page](../serve.md) (Korean) before you use that.
+when you log in. Read [Login and access control](../access.md) before you use that.
 
 Next: [connect an iPhone](connect.md).
