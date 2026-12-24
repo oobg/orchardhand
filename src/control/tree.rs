@@ -162,7 +162,11 @@ impl RawTree {
             return Focus::Unclear;
         };
         let kind = Kind::of(field.traits.unwrap_or_default());
-        let value = field.value.unwrap_or_default();
+        // Some empty fields give their hint, which is their name too.
+        let value = field
+            .value
+            .filter(|value| field.name.as_ref() != Some(value));
+        let value = value.unwrap_or_default();
         if kind == Kind::PasswordField || is_only_dots(&value) {
             return Focus::Password;
         }

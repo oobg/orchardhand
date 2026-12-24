@@ -82,6 +82,8 @@ struct Phone {
     trees_read: usize,
     during_tree: Option<Then>,
     during_second_tree: Option<Then>,
+    /// At this one, counted from 1.
+    during_later_tree: Option<(usize, Then)>,
     /// The keyboard that the screen shows as text, unless ours is connected.
     keyboard: Option<Layout>,
     /// Caps Lock changes the keyboard. Else it locks the capitals.
@@ -309,6 +311,10 @@ struct Page {
     name: Option<String>,
     is_password: bool,
     done: String,
+    /// The first key replaces or deletes it.
+    selected: String,
+    /// What is behind the cursor.
+    behind: String,
     /// The app replaces this in what was written.
     replaces: Option<(&'static str, &'static str)>,
     /// Since the last change of the keyboard.
@@ -340,9 +346,23 @@ impl Page {
             self.switches = true;
             return;
         }
+        let had_selection = !std::mem::take(&mut self.selected).is_empty();
         if usage == keys::Stroke::BACKSPACE.key {
-            self.finish(keyboard);
-            self.done.pop();
+            if had_selection {
+                return;
+            }
+            // The last syllable goes letter by letter, and the ones before it at once.
+            let count = |strokes: &[keys::Stroke]| {
+                let keyboard = keyboard.unwrap_or(Layout::English);
+                keys::play(strokes, keyboard).chars().count()
+            };
+            let whole = count(&self.strokes);
+            self.strokes.pop();
+            if whole == 0 {
+                self.done.pop();
+            } else if count(&self.strokes) < whole {
+                self.finish(keyboard);
+            }
             return;
         }
         let has_shift = self.modifiers.contains(&keys::LEFT_SHIFT);
@@ -356,7 +376,7 @@ impl Page {
 
     fn text(&self, keyboard: Option<Layout>) -> String {
         let rest = keys::play(&self.strokes, keyboard.unwrap_or(Layout::English));
-        let text = self.done.clone() + &rest;
+        let text = self.done.clone() + &rest + &self.selected + &self.behind;
         self.replaces
             .map_or(text.clone(), |(a, b)| text.replace(a, b))
     }
@@ -435,6 +455,10 @@ impl Device for Line {
             if p.trees_read == 2
                 && let Some(change) = p.during_second_tree.take()
             {
+                change(&mut p);
+            }
+            let read = p.trees_read;
+            if let Some((_, change)) = p.during_later_tree.take_if(|(at, _)| *at == read) {
                 change(&mut p);
             }
             let mut tree = p.tree.clone();
@@ -625,6 +649,7 @@ fn phone() -> Shared {
         trees_read: 0,
         during_tree: None,
         during_second_tree: None,
+        during_later_tree: None,
         keyboard: None,
         caps_switches: true,
         caps_locked: false,
@@ -1693,32 +1718,146 @@ async fn what_was_typed_is_compared_with_the_field_and_not_passed_on() {
     assert_eq!(typed.layout, Some(Layout::Korean));
 }
 
+fn backspaces(phone: &Shared) -> usize {
+    let deleted = Event::Key(keys::Stroke::BACKSPACE.key, true);
+    at(phone).events.iter().filter(|e| **e == deleted).count()
+}
+
 #[tokio::test(start_paused = true)]
-async fn a_lost_change_of_the_keyboard_is_typed_again_from_there() {
-    // The first press, also while it is not known what Caps Lock does, or a later one.
-    for lost in 1..=3 {
-        let (phone, control, seen) = on_a_page(Page::holding("앞"), Layout::Korean).await;
-        if lost == 1 {
-            at(&phone).caps_lost = 1;
-        } else {
-            let first = control
-                .type_text(vouched("가 a", Layout::Korean, seen))
-                .await;
-            assert_eq!(first.reason, None);
-            at(&phone).page = Some(Page {
-                replaces: Some(("rkqt", "flat")),
-                ..Page::holding("앞")
-            });
-            at(&phone).caps_lost = 1;
-        }
-        let start = at(&phone).keyboard.unwrap();
-        let text = ["", "나무 tree 각하", "tree 나무 a", "a 나 bc 값 d"][lost];
-        let seen = control.capture().await.unwrap().id;
+async fn when_the_first_change_of_the_keyboard_gets_lost_its_letters_are_typed_again() {
+    for (start, text, most) in [
+        (Layout::Korean, "나무 tree 각하", 4),
+        (Layout::English, "tree 나무 a", 4),
+    ] {
+        let (phone, control, seen) = on_a_page(Page::holding("앞"), start).await;
+        at(&phone).page.as_mut().unwrap().behind = " 뒤".into();
+        at(&phone).caps_lost = 1;
         let report = control.type_text(vouched(text, start, seen)).await;
-        assert_eq!(written(&phone), format!("앞{text}"));
+        assert_eq!(written(&phone), format!("앞{text} 뒤"));
         assert_eq!((report.outcome, report.reason), (Outcome::Sent, None));
+        assert!((1..=most).contains(&backspaces(&phone)));
+        assert!(!report.text_deleted && !report.keyboard_left);
         assert_eq!(report.typed.unwrap().layout, at(&phone).keyboard);
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn deleting_stops_when_a_syllable_comes_apart_in_another_way() {
+    let (phone, control, seen) = on_a_page(Page::holding("앞"), Layout::Korean).await;
+    at(&phone).page.as_mut().unwrap().behind = " 뒤".into();
+    at(&phone).caps_lost = 1;
+    let report = control
+        .type_text(vouched("가ab", Layout::Korean, seen))
+        .await;
+    assert_eq!(written(&phone), "앞가ㅁ 뒤");
+    assert_eq!(backspaces(&phone), 1);
+    assert!(report.is_partial() && report.text_deleted);
+}
+
+#[tokio::test(start_paused = true)]
+async fn when_a_later_change_of_the_keyboard_gets_lost_nothing_is_deleted() {
+    let (phone, control, seen) = on_a_page(Page::holding("앞"), Layout::Korean).await;
+    let report = control
+        .type_text(vouched("가 a", Layout::Korean, seen))
+        .await;
+    assert_eq!(report.reason, None);
+    at(&phone).caps_lost = 1;
+    let seen = control.capture().await.unwrap().id;
+    let report = control
+        .type_text(vouched(" 나", Layout::English, seen))
+        .await;
+    assert_eq!(written(&phone), "앞가 a sk");
+    assert_eq!(report.reason, Some(Reason::OtherText));
+    assert!(report.is_partial() && report.keyboard_left);
+    assert_eq!(report.typed.unwrap().layout, None);
+    assert_eq!(backspaces(&phone), 0);
+}
+
+/// What a person, the iPhone or the app does to the field while it is typed into.
+const OTHERS: [(&str, Then); 4] = [
+    ("the 글", |p| edit(p, |text| text.replace("teh", "the"))),
+    ("사람 teh 글", |p| edit(p, |text| format!("사람 {text}"))),
+    ("새로 쓴 글", |p| edit(p, |_| "새로 쓴 글".into())),
+    (" 이어 쓴 글", |p| edit(p, |text| text + " 이어 쓴 글")),
+];
+
+fn edit(p: &mut Phone, change: impl FnOnce(String) -> String) {
+    let keyboard = p.keyboard;
+    let page = p.page.as_mut().unwrap();
+    page.finish(keyboard);
+    page.done = change(std::mem::take(&mut page.done));
+}
+
+#[tokio::test(start_paused = true)]
+async fn what_others_wrote_is_never_deleted() {
+    let phones: [fn(&mut Phone); 3] = [|_| {}, |p| p.caps_lost = 1, |p| p.caps_switches = false];
+    let texts = [
+        (Layout::Korean, "가 ab 나"),
+        (Layout::English, "a 나무 b"),
+        (Layout::English, "plain"),
+    ];
+    for (set_up, (start, text)) in phones.iter().flat_map(|p| texts.map(|t| (p, t))) {
+        for (theirs, change) in OTHERS {
+            // At every reading that may come, until one is too late.
+            for reading in 2.. {
+                let page = Page::holding("teh 글");
+                let (phone, control, seen) = on_a_page(page, start).await;
+                set_up(&mut at(&phone));
+                at(&phone).during_later_tree = Some((reading, change));
+                let report = control.type_text(vouched(text, start, seen)).await;
+                let now = written(&phone);
+                if at(&phone).during_later_tree.is_some() {
+                    assert_eq!((now, report.reason), (format!("teh 글{text}"), None));
+                    assert!(reading > 2);
+                    break;
+                }
+                let case = format!("{theirs}, {text}, {reading}: {now}, {report:?}");
+                assert!(now.contains(theirs), "{case}");
+                assert_eq!(report.reason, Some(Reason::OtherText), "{case}");
+                assert!(report.is_partial(), "{case}");
+            }
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_selected_text_that_the_letters_replaced_costs_no_more() {
+    for lost in 0..=1 {
+        for (start, text) in [(Layout::Korean, "가 ab"), (Layout::English, "ab")] {
+            let page = Page {
+                selected: "세상".into(),
+                ..Page::holding("안녕 ")
+            };
+            let (phone, control, seen) = on_a_page(page, start).await;
+            at(&phone).caps_lost = lost;
+            let report = control.type_text(vouched(text, start, seen)).await;
+            assert!(written(&phone).starts_with("안녕 "));
+            assert_eq!(report.reason, Some(Reason::OtherText));
+            assert!(report.is_partial());
+            assert_eq!(backspaces(&phone), 0);
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn deleting_stops_at_once_when_the_cursor_is_somewhere_else() {
+    let (phone, control, seen) = on_a_page(Page::holding("앞"), Layout::Korean).await;
+    at(&phone).caps_lost = 1;
+    // The text stays the same, but the cursor is not behind it any more.
+    at(&phone).during_later_tree = Some((3, |p| {
+        let keyboard = p.keyboard;
+        let page = p.page.as_mut().unwrap();
+        page.finish(keyboard);
+        page.behind = page.done.split_off("앞".len());
+    }));
+    let report = control
+        .type_text(vouched("가 abcd", Layout::Korean, seen))
+        .await;
+    assert_eq!(backspaces(&phone), 1);
+    assert_eq!(report.reason, Some(Reason::OtherText));
+    assert!(report.is_partial() && report.text_deleted);
+    let left: Vec<_> = report.left_behind().collect();
+    assert!(left.contains(&"Some of the text in the field may be deleted"));
 }
 
 #[tokio::test(start_paused = true)]
@@ -1753,8 +1892,7 @@ async fn what_the_app_changes_on_its_own_is_told_apart_from_wrong_text() {
             .await;
         assert_eq!(report.outcome, Outcome::Sent);
         assert_eq!(report.reason, Some(reason));
-        let deleted = Event::Key(keys::Stroke::BACKSPACE.key, true);
-        assert!(!at(&phone).events.contains(&deleted));
+        assert_eq!(backspaces(&phone), 0);
     }
 }
 

@@ -118,6 +118,7 @@ An action reports its `outcome`.
 | Value | Meaning | Safe to try again |
 | --- | --- | --- |
 | `sent` | handed to the iPhone, which does not confirm the effect. Look at the screen | - |
+| `partly_sent` | for text: letters went out, but the field does not hold all of the text, or something else. `detail` says more | no. Look, and correct the text |
 | `not_sent` | nothing happened on the iPhone | yes |
 | `unknown` | it may have happened, for example because the connection was lost or you took control | look first |
 

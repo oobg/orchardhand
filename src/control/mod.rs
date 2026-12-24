@@ -589,6 +589,9 @@ pub struct Report {
     /// Typing was stopped, and the other keyboard may be up now or the capitals may be
     /// locked.
     pub keyboard_left: bool,
+    /// Letters that came out wrong were being deleted when typing stopped, so some of
+    /// the text in the field may be gone.
+    pub text_deleted: bool,
     /// For opening an app: whether it was quit first.
     pub restarted: Option<bool>,
     /// For opening an app: its bundle ID.
@@ -596,6 +599,32 @@ pub struct Report {
 }
 
 impl Report {
+    /// Whether keys went out, but the field does not hold all of the text.
+    pub fn is_partial(&self) -> bool {
+        self.outcome == Outcome::Sent
+            && matches!(self.reason, Some(Reason::OtherText | Reason::SpacesMissing))
+    }
+
+    /// What typing may have left behind when it stopped, in words.
+    pub fn left_behind(&self) -> impl Iterator<Item = &'static str> {
+        [
+            (
+                self.letters_follow,
+                "Letters that were already sent may still appear for a moment",
+            ),
+            (
+                self.text_deleted,
+                "Some of the text in the field may be deleted",
+            ),
+            (
+                self.keyboard_left,
+                "The other keyboard may be up now, or the capitals may be locked",
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(is_so, words)| is_so.then_some(words))
+    }
+
     fn new(outcome: Outcome, reason: Option<Reason>) -> Self {
         Self {
             outcome,
@@ -614,6 +643,7 @@ impl Report {
             typed: None,
             letters_follow: false,
             keyboard_left: false,
+            text_deleted: false,
             restarted: None,
             opened: None,
         }

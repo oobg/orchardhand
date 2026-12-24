@@ -70,7 +70,7 @@ On 2026-12-25, the same iPhone was used to find a faster change of keyboard. Not
 | The same, 0.4 seconds | 20 of 20 without a mistake. Used since then |
 | Pressing Caps Lock once and reading the letters on the screen's keyboard, before the first text | Worked on 3 of 3 connections, and took about 7 seconds more |
 | Instead of that, typing up to the first letters after the first Caps Lock and reading the field | The right answer on 7 of 7 connections. The first mixed text of 37 characters took 15.1 to 20.9 seconds in place of 20.4 to 23.0, with the check at the end (3 each) |
-| Leaving out one Caps Lock on purpose, the first or the second | Every later change went the wrong way too. iOS made English words of some Korean letters. Deleting from there and typing again gave the right text (3 of 3) |
+| Leaving out one Caps Lock on purpose, the first or the second | Every later change went the wrong way too. iOS made English words of some Korean letters. So `type` says that the field holds something else, and deletes nothing |
 | Backspace after Korean letters | The syllable that is still being put together loses one letter at a time. The ones before it go as a whole. So the field is read again after each round |
 | Words, quotes and dots that iOS or Notes changed | `wifi` became `WiFi`, `...` became `…`, straight quotes became curly ones, and `#1024-7` became a tag, which has no text |
 | An iPhone where Caps Lock does not change the keyboard | Only tested with a pretend iPhone, because no setting was changed |
