@@ -4,7 +4,7 @@
 //! OHAND_HOST=<Tailscale address> OHAND_PAIRING_FILE=<file> cargo run --example control
 //! ```
 //!
-//! `probe` and `capture` only read. Everything else touches the iPhone.
+//! `probe`, `tree` and `capture` only read. Everything else touches the iPhone.
 
 use std::{io::BufRead, net::IpAddr, time::Duration};
 
@@ -12,7 +12,7 @@ use orchardhand::{
     control::{
         Batch, Button, Connect, Control, Direction, Expect, Field, Go, Key, KeyPress, Launch,
         Limits, Method, Press, Scroll, Shot, ShotId, Step, Swipe, Tap, Target, Type, Wait,
-        iphone::Tailscale, keys::Layout,
+        iphone::Tailscale, keys::Layout, tree::Read,
     },
     phone::Point,
 };
@@ -25,6 +25,8 @@ pace HOLD GAP SPACE SWITCH SWITCH-TO-SPACE
                              milliseconds for typing from the next `connect` on
 connect                      open the connection that the rest uses
 link | front | apps          show the connection, the app in front, the apps
+tree [quick|json]            print the elements on screen; `quick` does not wait for
+                             identifiers
 capture FILE                 save the screen as a PNG; look at it before the next input,
                              which counts as saying that nothing covers the app
                              and is good for one command
@@ -160,6 +162,17 @@ async fn run(control: &Control, words: &[&str], line: &str, last: &mut Seen) {
             return println!("{handed:?}");
         }
         ["apps"] => return println!("{:?}", control.apps().await),
+        ["tree", ref how @ ..] => {
+            let read = Read {
+                quick: how == ["quick"],
+                ..Read::default()
+            };
+            return match control.read_tree(read).await {
+                Ok(tree) if how == ["json"] => println!("{}", tree.json()),
+                Ok(tree) => println!("{}read in {} ms", tree.short(), tree.took_ms),
+                Err(why) => println!("{why}"),
+            };
+        }
         ["capture", file] => {
             return match control.capture().await {
                 Ok(shot) => save(shot, file.into(), last),

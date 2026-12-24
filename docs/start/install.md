@@ -2,15 +2,20 @@
 
 ## What you need
 
-- An iPhone with iOS 27 or later. We tried one iPhone Air with iOS 27.2.1.
+- An iPhone with iOS 27 or later. We tried an iPhone Air and an iPhone 13 Pro Max, both with iOS 27.2.1.
 - A computer with macOS, Windows or Linux. Only macOS was tried with an iPhone.
-- A cable for the first connection.
+- [Tailscale](https://tailscale.com) on both the computer and the iPhone.
+- The same Wi-Fi for both, once, to pair them. A cable works too.
 - [Rust](https://rustup.rs) 1.89 or later, because there are no downloads yet.
+<<<<<<< HEAD
 - To build it, Perl and a C compiler, because OpenSSL is built too. macOS has Perl, and its compiler comes with
   `xcode-select --install`. On Windows, install [Strawberry Perl](https://strawberryperl.com) and the C++ build tools that
   Rust asks for. On Linux, install `perl`, `make` and `gcc`.
 - On Windows, Apple's Apple Devices app. On Linux, `usbmuxd`.
 - To work without the cable, [Tailscale](https://tailscale.com) on both the computer and the iPhone.
+=======
+- Only for the cable: Apple's Apple Devices app on Windows, or `usbmuxd` on Linux.
+>>>>>>> origin/main
 
 You do not need Xcode, a paid Apple developer account or an app on the iPhone.
 [Using a runner](../guides/runner.md) is the exception.

@@ -186,6 +186,32 @@ fn changes_the_protected_apps() {
     owner.refused("protected add bank");
 }
 
+#[test]
+fn a_shortcut_needs_the_shortcuts_app_to_be_protected() {
+    let owner = Owner::new();
+    let (ok, text) = owner.run("shortcut on");
+    assert!(
+        !ok && text.contains("protected add com.apple.shortcuts"),
+        "{text}"
+    );
+    assert!(owner.ok("shortcut off").contains("no key"));
+    owner.ok("protected add com.apple.shortcuts");
+    let text = owner.ok("shortcut on");
+    assert!(
+        text.contains("/take") && text.contains("Authorization"),
+        "{text}"
+    );
+    let (ok, text) = owner.run("protected remove com.apple.Shortcuts");
+    assert!(!ok && text.contains("shortcut off"), "{text}");
+    owner.ok("shortcut off");
+    owner.ok("protected remove com.apple.shortcuts");
+    let log = owner.ok("activity");
+    assert!(
+        log.contains("shortcut  on") && log.contains("shortcut  off"),
+        "{log}"
+    );
+}
+
 fn device() -> IpAddr {
     IpAddr::from([100, 64, 0, 2])
 }

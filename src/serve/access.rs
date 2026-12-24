@@ -39,6 +39,15 @@ pub trait Access: Send + Sync + 'static {
     /// confirmed that nothing is held down.
     fn let_go(&self, take: u64, released: bool);
 
+    /// Right before an input, for the case that this process is killed meanwhile.
+    /// `true` when [`Access::input_ended`] has to follow.
+    fn input_begins(&self) -> bool {
+        false
+    }
+
+    /// Nothing of the input is held down any more.
+    fn input_ended(&self) {}
+
     fn record(&self, caller: &Caller, action: &str, result: &str);
 }
 
@@ -67,10 +76,7 @@ impl Access for Store {
 
     fn is_protected(&self, bundle_id: &str) -> Result<bool, String> {
         let state = self.read().map_err(|_| REFUSED)?;
-        Ok(state
-            .protected
-            .iter()
-            .any(|id| id.eq_ignore_ascii_case(bundle_id)))
+        Ok(state.is_protected(bundle_id))
     }
 
     fn protected(&self) -> Result<Vec<String>, String> {
@@ -85,6 +91,18 @@ impl Access for Store {
 
     fn let_go(&self, take: u64, released: bool) {
         handover::answer(self, take, released);
+    }
+
+    fn input_begins(&self) -> bool {
+        let is_new = !handover::may_be_held(self.dir());
+        if is_new {
+            handover::mark_held(self.dir(), self.holder);
+        }
+        is_new
+    }
+
+    fn input_ended(&self) {
+        handover::unmark_held(self.dir(), self.holder);
     }
 
     fn record(&self, caller: &Caller, action: &str, result: &str) {
