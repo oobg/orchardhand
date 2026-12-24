@@ -12,7 +12,7 @@
 
 use std::{
     collections::{BTreeMap, HashMap, VecDeque},
-    fs, io,
+    io,
     net::Ipv4Addr,
     sync::{
         Arc, Mutex, PoisonError,
@@ -110,8 +110,7 @@ struct Door {
 }
 
 fn read_door(store: &Store) -> io::Result<Door> {
-    let data = fs::read(store.dir().join(FILE))?;
-    Ok(serde_json::from_slice(&data)?)
+    Ok(serde_json::from_slice(&store.whole(FILE)?)?)
 }
 
 fn change_door<T>(store: &Store, change: impl FnOnce(&mut Door) -> T) -> io::Result<T> {
@@ -495,12 +494,8 @@ impl Opened {
 impl Page {
     /// Whether the page with this token may go on. False when nobody can tell.
     fn is_open(&self, Token(token): &Token) -> bool {
-        let door = self
-            .store
-            .lock(false)
-            .ok()
-            .and_then(|_lock| read_door(&self.store).ok());
-        let (Some(door), now) = (door, self.store.now()) else {
+        let door = read_door(&self.store);
+        let (Ok(door), now) = (door, self.store.now()) else {
             return false;
         };
         let tokens = self.tokens.lock().unwrap_or_else(PoisonError::into_inner);
