@@ -1776,7 +1776,7 @@ async fn a_batch_can_bring_its_own_time() {
         (Some(secs(5)), 6, Some(1)),
     ] {
         let phone = phone();
-        let control = Control::start(phone.clone(), limits.clone());
+        let control = Control::start(Fake(phone.clone()), limits.clone());
         let pause = Step::Pause(secs(pause));
         let batch = Batch {
             time,
