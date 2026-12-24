@@ -19,7 +19,7 @@ use super::desk::{Coming, Desk, News};
 use crate::cli::{
     answer::{Answer, Request},
     devices::Found,
-    keeper::{HEARING, pass_on},
+    keeper::{HEARING, RECEIVING, pass_on},
     rules::Rules,
     saved::Address,
     session::describe,
@@ -83,16 +83,6 @@ pub async fn serve(
     while clients.join_next().await.is_some() {}
 }
 
-/// `None` when it comes from another version.
-fn understood(message: Value) -> Option<ToKeeper> {
-    let mut parts = message.as_object().into_iter().flat_map(|m| m.values());
-    let version = parts.find_map(|part| part.get("version"));
-    if version.is_some_and(|version| version != wire::VERSION) {
-        return None;
-    }
-    serde_json::from_value(message).ok()
-}
-
 impl Door {
     async fn answer(&self, mut client: Server) {
         let heard = timeout(HEARING, wire::receive::<Value>(&mut client)).await;
@@ -100,8 +90,7 @@ impl Door {
             return;
         };
         let refused = |why: &str| FromKeeper::Refused(why.into());
-        // Another version may ask for something that is not known here.
-        let Some(message) = understood(message) else {
+        let Some(message) = wire::understood(message) else {
             let _ = wire::send(&mut client, &refused(OTHER_VERSION), &[]).await;
             return;
         };
@@ -206,5 +195,8 @@ impl Door {
         };
         let attachment = answer.attachment();
         let _ = wire::send(&mut to, &FromKeeper::Done(Box::new(answer)), &attachment).await;
+        if !left.is_cancelled() {
+            let _ = timeout(RECEIVING, leaving).await;
+        }
     }
 }
