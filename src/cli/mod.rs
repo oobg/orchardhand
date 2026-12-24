@@ -30,8 +30,6 @@ use saved::Address;
 
 /// Slow enough that a list does not glide far.
 const SWIPE_SECONDS: f64 = 0.5;
-/// Windows gives threads less than the control module needs.
-pub const STACK_SIZE: usize = 8 * 1024 * 1024;
 
 #[derive(Subcommand)]
 pub enum Command {
@@ -217,7 +215,7 @@ pub struct Out {
 pub fn run(command: Command, given: Option<Address>) -> ExitCode {
     let done = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
-        .thread_stack_size(STACK_SIZE)
+        .thread_stack_size(crate::STACK_SIZE)
         .enable_all()
         .build()
         .map_err(|e| Error::Invalid(format!("cannot start: {e}")))

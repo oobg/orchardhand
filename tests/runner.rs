@@ -155,3 +155,74 @@ async fn connection_errors_do_not_reveal_the_address() {
     assert!(matches!(error, Error::Connect(_)));
     assert!(!error.to_string().contains(&port.to_string()), "{error}");
 }
+
+#[tokio::test]
+async fn an_action_that_may_have_happened_is_uncertain_and_never_repeated() {
+    // The runner reports a failure for the tap itself.
+    let (mut phone, mut requests) = fake(|path| {
+        if path.ends_with("/tap") {
+            (
+                500,
+                json!({ "value": { "error": "timeout", "message": "slow" } }),
+            )
+        } else {
+            healthy(path)
+        }
+    })
+    .await;
+    let error = phone.tap(Point::new(0.5, 0.5).unwrap()).await.unwrap_err();
+    assert!(matches!(error, Error::Uncertain(_)), "{error}");
+    let mut taps = 0;
+    while let Ok((path, _)) = requests.try_recv() {
+        taps += usize::from(path.ends_with("/tap"));
+    }
+    assert_eq!(taps, 1);
+}
+
+#[tokio::test]
+async fn an_action_whose_preparation_failed_was_not_sent() {
+    let (mut phone, _) = fake(|path| match path {
+        "/session" => (
+            500,
+            json!({ "value": { "error": "x", "message": "no session" } }),
+        ),
+        path => healthy(path),
+    })
+    .await;
+    let error = phone.type_text("hi").await.unwrap_err();
+    assert!(matches!(error, Error::Device(_)), "{error}");
+}
+
+#[tokio::test]
+async fn an_answer_lost_on_the_way_back_is_uncertain() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let taps = tokio::spawn(async move {
+        let mut taps = 0;
+        // Ends when the client has been silent for a while.
+        while let Ok(accepted) =
+            tokio::time::timeout(std::time::Duration::from_millis(500), listener.accept()).await
+        {
+            let mut stream = accepted.unwrap().0;
+            let mut buffer = vec![0; 4096];
+            let n = stream.read(&mut buffer).await.unwrap();
+            let request = String::from_utf8_lossy(&buffer[..n]).into_owned();
+            let path = request.split(' ').nth(1).unwrap();
+            if path.ends_with("/tap") {
+                taps += 1;
+                continue; // hang up without an answer
+            }
+            let body = healthy(path).1.to_string();
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",
+                body.len()
+            );
+            stream.write_all((head + &body).as_bytes()).await.unwrap();
+        }
+        taps
+    });
+    let mut phone = Runner::new(&url).unwrap();
+    let error = phone.tap(Point::new(0.5, 0.5).unwrap()).await.unwrap_err();
+    assert!(matches!(error, Error::Uncertain(_)), "{error}");
+    assert_eq!(taps.await.unwrap(), 1);
+}

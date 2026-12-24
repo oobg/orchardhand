@@ -11,7 +11,9 @@
 > **refuses new ones on cellular**.
 > After the iPhone restarts, `ohand` restores the developer image, which has worked once. The runner has not been tried
 > on a real iPhone.
-> There is no MCP server and no authentication. See [what is and is not verified](docs/feasibility.md) (Korean).
+> `ohand serve`, the MCP server, has only been tried with a pretend iPhone. On a real one it blocks everything but
+> the status, because it cannot tell yet whether a [protected app](docs/access.md#protected-apps) is in front.
+> See [what is and is not verified](docs/feasibility.md) (Korean).
 
 ## Goals
 
@@ -42,6 +44,20 @@ ohand --runner http://<iphone>:8100 screen   # visible text, through a runner
 
 See [Command line](docs/cli.md) for all commands and exit codes. `ohand screen`, `tap`, `type` and `open` no longer work over the cable.
 
+### For AI agents
+
+```sh
+ohand serve --fake               # try it with a pretend iPhone
+ohand approve <number>           # in another terminal: let in the agent whose page shows this number
+```
+
+Add the printed address to your agent as a Streamable HTTP MCP server. It opens a page with a number.
+You approve that number in the terminal, after checking the app and what it may do. Agents cannot see or use protected
+apps, and `ohand pause` stops all of them. See [login and access control](docs/access.md).
+
+A real iPhone needs [HTTPS](docs/access.md#https). The server listens on Tailscale only and does not start without it.
+See [the server guide](docs/serve.md) (Korean).
+
 The runner has no authentication. Read [access and authentication](docs/security.md) (Korean) before you expose it to a network.
 
 ## Build
@@ -50,15 +66,24 @@ The runner has no authentication. Read [access and authentication](docs/security
 cargo build --release
 ```
 
+To install for your user only, without administrator rights, and optionally start `ohand serve` at login:
+
+```sh
+scripts/install.sh               # macOS and Linux; --autostart, --uninstall
+scripts\install.ps1              # Windows; -Autostart, -Uninstall
+```
+
 Windows also needs Apple's Apple Devices app, and Linux needs `usbmuxd`.
 
 ## Documentation
 
 - [Command line](docs/cli.md)
+- [Login and access control](docs/access.md)
 
 These documents are in Korean.
 
 - [Feasibility](docs/feasibility.md): what was tested, what was only read about, and what is unknown
+- [MCP server and installation](docs/serve.md)
 - [Device observations](docs/observations.md) and [clean-room rules and sources](docs/clean-room.md)
 - [Access and authentication](docs/security.md)
 - [Developer disk image](docs/without-ddi.md): what works without it, and how it is restored

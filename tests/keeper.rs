@@ -274,3 +274,24 @@ async fn the_first_command_starts_it_and_does_not_wait_for_its_end() {
     };
     timeout(Duration::from_secs(5), ended).await.unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_server_takes_the_iphone_from_the_commands() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let keeping = keep(&folder, &phone, LONG).await;
+    let claim = keeper::take_over(&folder.0).await.unwrap();
+    timeout(Duration::from_secs(5), keeping)
+        .await
+        .expect("the background process is still there")
+        .unwrap()
+        .unwrap();
+
+    let refused = run(&folder, &["home"]).await;
+    assert_eq!(refused.status.code(), Some(1), "{}", text(&refused.stdout));
+    let said = text(&refused.stdout) + &text(&refused.stderr);
+    assert!(said.contains("ohand serve"), "{said}");
+    assert!(keeper::take_over(&folder.0).await.is_err());
+
+    drop(claim);
+    assert!(keeper::claim(&folder.0).unwrap().is_some());
+}
