@@ -25,7 +25,7 @@ use crate::phone::{Error, Result};
 pub const PATH: &str = "/take";
 pub const APP: &str = "com.apple.shortcuts";
 /// The hash of the key.
-const FILE: &str = "shortcut.key";
+pub const FILE: &str = "shortcut.key";
 /// Someone is waiting with the iPhone in hand. Stopping goes on after this.
 const PATIENCE: Duration = Duration::from_secs(10);
 

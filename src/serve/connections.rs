@@ -265,8 +265,12 @@ impl Table {
         if counts.values().sum::<usize>() < together {
             return Some(());
         }
-        // From whoever has the most, so that a single connection is safe.
-        let mut devices: Vec<_> = counts.into_iter().collect();
+        // From whoever has the most. The only connection of a device stays, and the
+        // new one becomes an extra one instead.
+        let mut devices: Vec<_> = counts
+            .into_iter()
+            .filter(|(_, count)| extra || *count > 1)
+            .collect();
         devices.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
         devices
             .into_iter()
@@ -545,6 +549,26 @@ mod tests {
         phone.hold();
         assert_eq!(all.table().entries[0].agent, None);
         drop(storm);
+    }
+
+    #[test]
+    fn busy_agents_do_not_close_the_only_connection_of_the_phone() {
+        let all = Connections::default();
+        let busy: Vec<_> = (1..TOGETHER)
+            .map(|n| {
+                let seat = all.admit(device(1 + n / FROM_ONE_DEVICE)).unwrap();
+                assert!(seat.accept(n));
+                seat
+            })
+            .collect();
+        // Its request is still on the way.
+        let phone = all.admit(device(9)).unwrap();
+        let more: Vec<_> = (0..50)
+            .filter_map(|n| all.admit(device(3 + n % 4)))
+            .collect();
+        assert!(!phone.leave.is_cancelled());
+        assert!(!busy.iter().any(|s| s.leave.is_cancelled()));
+        drop(more);
     }
 
     #[test]

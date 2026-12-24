@@ -2143,6 +2143,11 @@ async fn the_key_of_the_shortcut_only_takes_control() {
     assert_eq!(server.refusal(Some(&key), "iphone_tap").await.0, 401);
     assert!(!server.store.read().unwrap().is_taken());
 
+    // Starting over does not open the shortcut to agents.
+    std::fs::remove_file(server.store.dir().join("state.json")).unwrap();
+    let store = Store::open(server.store.dir()).unwrap();
+    assert!(store.read().unwrap().is_protected(shortcut::APP));
+
     assert!(shortcut::turn_off(&server.store).unwrap());
     refused(&key).await;
 }
