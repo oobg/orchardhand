@@ -231,6 +231,33 @@ async fn taking_control_or_protecting_an_app_ends_a_batch() {
     }
 }
 
+/// Shorter than it takes the server to look again by itself.
+#[tokio::test]
+async fn taking_control_for_a_moment_between_two_steps_ends_a_batch() {
+    let server = start(Fake::default()).await;
+    let steps = json!([
+        open_step(OTHER),
+        { "action": "pause", "seconds": 0.05 },
+        open_step(APP)
+    ]);
+    let batch = server.call("iphone_batch", json!({ "steps": steps }));
+    let (answer, ()) = tokio::join!(result(batch), async {
+        in_use(&server.phone).await;
+        server.store.update(|s| (s.take(), s.give())).unwrap();
+    });
+    assert_eq!(server.phone.actions(), [format!("open {OTHER}")]);
+    let report = &answer["structuredContent"];
+    assert_eq!(report["reason"], "taken_over", "{answer}");
+    // And the agent has to look before it goes on.
+    let again = json!({ "steps": [act("home")] });
+    let again = result(server.call("iphone_batch", again)).await;
+    assert_eq!(again["structuredContent"]["outcome"], "not_sent", "{again}");
+    server.look().await;
+    let home = json!({ "steps": [act("home")] });
+    let home = result(server.call("iphone_batch", home)).await;
+    assert_eq!(home["structuredContent"]["outcome"], "sent", "{home}");
+}
+
 #[tokio::test]
 async fn an_agent_that_leaves_ends_its_batch_and_has_to_look() {
     let server = start(Fake::with(Trouble::Slow)).await;
