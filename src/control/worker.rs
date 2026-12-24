@@ -2461,7 +2461,7 @@ impl<C: Connect> Worker<C> {
         }
     }
 
-    /// `found` is the field for [`Field::Focused`], if somebody looked for it already.
+    /// `found` is the field for [`Field::Focused`] in a batch, where nothing is deleted.
     async fn type_text(
         &mut self,
         request: Type,
@@ -2472,6 +2472,7 @@ impl<C: Connect> Worker<C> {
         check_text(&request)?;
         let vouched = request.field != Field::Read;
         let mut focused = None;
+        let is_in_batch = found.is_some();
         let (mut before, layout) = match request.field {
             Field::Focused => {
                 let (field, layout) = match found {
@@ -2510,10 +2511,11 @@ impl<C: Connect> Worker<C> {
             switches.for_each(|s| *s = Stroke::SLOW_SWITCH);
         }
         typing::check_length(&slow, &self.limits, self.deadline)?;
-        let (known, mut field) = if has_keys {
-            self.arm_and_look(&expect).await?
-        } else {
-            (self.arm_keys(&expect).await?, None)
+        let (known, mut field) = match &focused {
+            // Nobody else has seen where the letters go.
+            Some(wanted) => self.arm_for(&expect, wanted).await?,
+            None if has_keys => self.arm_and_look(&expect).await?,
+            None => (self.arm_keys(&expect).await?, None),
         };
         let mut known = Some(known);
         let has_emoji = self.device.as_ref().is_some_and(Device::has_emoji_keyboard);
@@ -2521,17 +2523,19 @@ impl<C: Connect> Worker<C> {
             self.release().await;
             return Err(Reason::KeyboardUnknown);
         }
-        if let Some(focused) = &focused {
-            // Nobody else has seen where the letters go.
-            let missing = match &field {
-                Some(field) if field.is_same_field(focused) => None,
-                Some(_) => Some(Reason::FieldChanged),
-                None => Some(Reason::NoField),
-            };
-            if let Some(missing) = missing {
-                self.release().await;
-                return Err(missing);
+        if let Some(wanted) = &focused
+            && is_in_batch
+            && planned.has_switch()
+            && self.caps_switches.is_none()
+        {
+            // Letters that show it might have to be deleted again.
+            let up = self.try_caps_lock(&expect).await?;
+            if self.caps_switches.is_none() {
+                return Err(Reason::KeyboardUnknown);
             }
+            let (now, there) = self.arm_for(&expect, wanted).await?;
+            (known, field) = (Some(now), there);
+            planned = Planned::new(&request.text, up)?;
         }
         if field.is_none() && planned.has_switch() && self.caps_switches.is_none() {
             let up = self.try_caps_lock(&expect).await?;

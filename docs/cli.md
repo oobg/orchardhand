@@ -273,7 +273,8 @@ swipe up
   Without taps and swipes, it can begin with `open`, `home`, `back` or `recents` and no picture.
 - `type` can be the first step, or come right after the `tap` on its field, then without `--keyboard`. It waits up to 5
   seconds until the field has the cursor and the keyboard is there. If not, the run stops there and nothing is typed. It
-  also stops when the field ends up with another text.
+  also stops when the field ends up with another text. In a run, `type` deletes nothing: to find out whether Caps
+  Lock changes the keyboard, it looks at the keyboard on the screen before the text, which takes longer once.
 - After a `tap` and a `type`, a further `tap` or `swipe` needs a new picture, because the keyboard moves the screen. Such
   steps are refused before the first one goes out. After `open`, `home` or `back` they are allowed again.
 - Put anything that is hard to undo, such as sending or paying, in a command of its own.

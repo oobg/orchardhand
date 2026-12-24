@@ -1101,7 +1101,10 @@ impl Session {
         let sent = done > 0 || last.outcome != Outcome::NotSent;
         let partial = done > 0 && last.outcome == Outcome::NotSent;
         // The keys of a text went out, but nobody knows that it is there.
-        let is_cut = stops && last.outcome == Outcome::Sent && done + 1 < moves.len();
+        let is_cut = stops
+            && last.outcome == Outcome::Sent
+            && matches!(moves.get(done), Some(Move::Type { .. }))
+            && done + 1 < moves.len();
         last.front = report.front;
         last.capture = report.capture;
         last.change = report.change;

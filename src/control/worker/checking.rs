@@ -72,12 +72,21 @@ impl<C: Connect> Worker<C> {
         // While keys come from a computer, the on-screen keyboard hides.
         self.release().await;
         let until = Instant::now() + self.limits.settle;
+        let mut failures = 0;
         loop {
             self.go_on()?;
             let reading = self.start_reading()?;
-            let tree = self.wait_for_tree(reading).await?;
-            let found = tree.map_or(Err(Reason::NoField), RawTree::ready_field);
-            let found = found.and_then(|(field, keyboard)| {
+            let Some(tree) = self.wait_for_tree(reading).await? else {
+                failures += 1;
+                if failures >= FAILURES {
+                    self.check_front(expect).await?;
+                    return Err(Reason::KeyboardUnknown);
+                }
+                self.hold(NOTICE).await?;
+                continue;
+            };
+            failures = 0;
+            let found = tree.ready_field().and_then(|(field, keyboard)| {
                 if left.is_some_and(|left| left.is_same_field(&field)) {
                     return Err(Reason::FieldUnclear);
                 }
@@ -105,8 +114,24 @@ impl<C: Connect> Worker<C> {
         let reading = self.start_reading()?;
         match self.wait_for_tree(reading).await? {
             Some(tree) => Ok(tree.field_beside(point)),
-            None => Err(Reason::Phone(Fault::Slow)),
+            None => Err(Reason::KeyboardUnknown),
         }
+    }
+
+    /// [`Self::arm_and_look`], for letters that may only go into this field.
+    pub(super) async fn arm_for(
+        &mut self,
+        expect: &Expect,
+        wanted: &FocusedField,
+    ) -> Result<(Instant, Option<FocusedField>), Reason> {
+        let (known, field) = self.arm_and_look(expect).await?;
+        let missing = match field {
+            Some(field) if field.is_same_field(wanted) => return Ok((known, Some(field))),
+            Some(_) => Reason::FieldChanged,
+            None => Reason::NoField,
+        };
+        self.release().await;
+        Err(missing)
     }
 
     /// Connect the keyboard and see where its letters will go, both at once. Gives a

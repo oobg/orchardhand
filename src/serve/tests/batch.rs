@@ -616,9 +616,18 @@ async fn a_batch_taps_a_field_and_types_into_it_and_keeps_no_text() {
     assert!(!server.phone.actions().contains(&"home".into()));
     assert!(!answer.to_string().contains(TEXT));
 
-    for file in std::fs::read_dir(server.store.dir()).unwrap() {
-        let path = file.unwrap().path();
-        if path.is_file() {
+    let mut folders = vec![server.store.dir().to_owned()];
+    while let Some(folder) = folders.pop() {
+        for file in std::fs::read_dir(folder).unwrap() {
+            let path = file.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+                continue;
+            }
+            // A socket cannot be read.
+            if !path.is_file() {
+                continue;
+            }
             let data = std::fs::read(&path).unwrap();
             let is_in = String::from_utf8_lossy(&data).contains(TEXT);
             assert!(!is_in, "{}", path.display());

@@ -6323,7 +6323,17 @@ async fn without_a_field_that_surely_takes_text_no_key_goes_out() {
         ..message("")
     };
     let nothing: Then = |_| {};
-    let cases: [(Page, Then, Reason); 9] = [
+    let cases: [(Page, Then, Reason); 10] = [
+        (
+            message(""),
+            |p| {
+                p.keyboard = None;
+                let mut key = p.page.as_ref().unwrap().element(None);
+                (key.name, key.traits) = (Some("я".into()), Some(1 << 5));
+                p.tree.as_mut().unwrap().elements.push(key);
+            },
+            Reason::KeyboardUnknown,
+        ),
         (password, nothing, Reason::SecureField),
         (message("••••"), nothing, Reason::SecureField),
         (text(Some("Password"), ""), nothing, Reason::SecureField),
@@ -6430,6 +6440,34 @@ async fn another_text_in_the_field_ends_the_batch_and_nothing_is_deleted() {
     assert_eq!(stopped.report.reason, Some(Reason::OtherText));
     assert_eq!((&*written(&phone), backspaces(&phone)), ("가너", 0));
     assert_eq!(at(&phone).front, Front::App(APP.into()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_batch_finds_out_about_caps_lock_without_a_letter_to_delete() {
+    for (switches, lost) in [(true, 0), (true, 1), (false, 0)] {
+        let (phone, control, seen) = before_a_text(message(""), 0).await;
+        at(&phone).caps_switches = switches;
+        at(&phone).caps_lost = lost;
+        let batch = seen_steps(seen, [point(), enter("가 a 나", Field::Focused)]);
+        let report = control.batch(batch).await;
+        assert_eq!(report.stopped, None, "{switches} {lost}");
+        assert_eq!((&*written(&phone), backspaces(&phone)), ("가 a 나", 0));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_screen_that_cannot_be_read_gets_no_text_and_no_long_wait() {
+    // Before the tap, and after it.
+    for (at_reading, step) in [(1, 0), (2, 1)] {
+        let (phone, control, seen) = before_a_text(message(""), 0).await;
+        at(&phone).during_later_tree = Some((at_reading, |p| p.tree = Err(Unread::ServiceMissing)));
+        let began = Instant::now();
+        let batch = seen_steps(seen, [point(), enter("가", Field::Focused)]);
+        let report = control.batch(batch).await;
+        assert_no_key(&phone, &report, step, &Reason::KeyboardUnknown);
+        assert_eq!(taps(&phone), step);
+        assert!(began.elapsed() < Duration::from_secs(5));
+    }
 }
 
 #[tokio::test(start_paused = true)]
