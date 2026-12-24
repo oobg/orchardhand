@@ -19,8 +19,8 @@ use tokio::{
 use super::{
     Ask, Basis, Button, Candidate, Change, Changes, Connect, Device, Direction, Expect, Fault,
     Field, Front, Go, Halt, Input, Job, Key, KeyPress, Launch, Limits, Link, Look, Method, Outcome,
-    Pick, Power, Powering, Press, Reason, Report, SCREENS_KEPT, Scene, Scroll, Scrolled, Shot,
-    ShotId, Swipe, Tap, TapRead, Target, Ticket, Touch, Tracks, Turn, Type, Typed, Wait,
+    Permit, Pick, Power, Powering, Press, Reason, Report, SCREENS_KEPT, Scene, Scroll, Scrolled,
+    Shot, ShotId, Swipe, Tap, TapRead, Target, Ticket, Touch, Tracks, Turn, Type, Typed, Wait,
     event::{Evidence, State, Track},
     keys::{self, Layout, Stroke, Verdict},
     screen::{Element, Mark, RawScreen, Screen, Selector},
@@ -290,6 +290,7 @@ pub(super) struct Worker<C: Connect> {
     named: Option<(ShotId, Instant)>,
     /// Apps that are left alone whatever a batch expects.
     keep_out: Vec<String>,
+    permit: Option<Permit>,
     halt: Halt,
     /// Tells others how the tap of this moment is going.
     track: Option<Arc<Track>>,
@@ -372,6 +373,7 @@ impl<C: Connect> Worker<C> {
             basis: None,
             named: None,
             keep_out: Vec::new(),
+            permit: None,
             halt: Halt::default(),
             track: None,
             tracks: Tracks::default(),
@@ -670,6 +672,7 @@ impl<C: Connect> Worker<C> {
         self.deadline = Instant::now() + self.limits.action;
         self.named = None;
         self.keep_out = job.keep_out;
+        self.permit = job.permit;
         self.agreed = None;
         self.halt = Halt::default();
         self.track = None;
@@ -914,6 +917,12 @@ impl<C: Connect> Worker<C> {
             return Err(Reason::Halted);
         }
         self.still_wanted()
+    }
+
+    /// The last question before something goes down. Lifting never comes here.
+    fn permitted(&self) -> Result<(), Reason> {
+        let permit = self.permit.as_ref();
+        permit.map_or(Ok(()), |ask| ask().map_err(Reason::Refused))
     }
 
     // --- Reading ---
@@ -1755,6 +1764,7 @@ impl<C: Connect> Worker<C> {
     async fn gesture(&mut self, path: &[(Point, Duration)]) -> Result<(), Reason> {
         let mut at = path[0].0;
         let mut result = Ok(());
+        self.permitted()?;
         self.begin_input();
         for (i, &(point, pause)) in path.iter().enumerate() {
             at = point;
@@ -2380,6 +2390,7 @@ impl<C: Connect> Worker<C> {
     }
 
     async fn push(&mut self, button: Button, time: Duration) -> Result<(), Reason> {
+        self.permitted()?;
         self.begin_input();
         let mut result = ask!(self, self.limits.event, button(button, true)).map_err(Reason::Phone);
         if result.is_ok() {
@@ -2576,6 +2587,7 @@ impl<C: Connect> Worker<C> {
         }
         self.allowed(&Front::App(app.app.clone()))?;
         self.still_wanted()?;
+        self.permitted()?;
         self.may_send();
         let launched = ask!(self, self.limits.open, launch(&app));
         // A refusal means that nothing happened. Without an answer, it may have.
