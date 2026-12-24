@@ -87,6 +87,7 @@
         },
         "parent": { "anyOf": [{ "$ref": "#/$defs/ref" }, { "type": "null" }] },
         "identifier": { "$ref": "#/$defs/text" },
+        "withheld": { "type": "array", "items": { "enum": ["name", "identifier"] }, "uniqueItems": true },
         "raw": {
           "type": "object",
           "required": ["bits"],
