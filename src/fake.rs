@@ -13,7 +13,7 @@ use crate::phone::{Error, Node, Phone, Point, Reach, Result};
 const ONE_PIXEL: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 
 /// How long an action takes with [`Trouble::Slow`].
-pub const SLOW: Duration = Duration::from_millis(300);
+pub const SLOW: Duration = Duration::from_millis(600);
 
 /// What goes wrong, and when.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]

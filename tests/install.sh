@@ -46,8 +46,7 @@ echo "ok: install, update, refuse, remove"
 
 [ "${2:-}" = --autostart ] || exit 0
 export HOME=$real_home
-# Characters that launchd or systemd could misread. The name is only an extra
-# allowed host, which ohand would refuse, so it goes into a path instead.
+# Characters that launchd or systemd could misread.
 odd="$tmp/a \"b\" %h \$HOME & <c>"
 args=(--fake --port 17718 --pairing-file "$odd")
 case "$(uname -s)" in
@@ -78,12 +77,17 @@ if [ -n "${OHAND_EXPECT_URL:-}" ]; then
   [ "$code" = 405 ] || fail "the autostarted server answered $code"
   echo "ok: the autostarted server answers"
 fi
+gone() {
+  # launchd can take a moment to forget an agent.
+  for _ in $(seq 20); do registered || return 0; sleep 0.5; done
+  fail "still registered"
+}
 "$install" --from "$ohand" --no-autostart
 [ ! -e "$file" ] || fail "left $file"
-if registered; then fail "still registered"; fi
+gone
 "$install" --from "$ohand" --autostart -- "${args[@]}"
 "$install" --uninstall
 [ ! -e "$file" ] && [ ! -e "$bin" ] || fail "uninstall left files"
-if registered; then fail "still registered after uninstall"; fi
+gone
 trap 'rm -rf "$tmp"' EXIT
 echo "ok: autostart"

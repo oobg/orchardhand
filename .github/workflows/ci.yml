@@ -50,7 +50,9 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo loginctl enable-linger "$USER"
-          export XDG_RUNTIME_DIR=/run/user/$(id -u)
+          XDG_RUNTIME_DIR=/run/user/$(id -u)
+          export XDG_RUNTIME_DIR
+          for _ in $(seq 20); do [ -S "$XDG_RUNTIME_DIR/bus" ] && break; sleep 0.5; done
           sudo ip link add tailscale0 type dummy
           sudo ip addr add 100.101.102.103/32 dev tailscale0
           sudo ip link set tailscale0 up

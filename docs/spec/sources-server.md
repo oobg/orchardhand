@@ -4,7 +4,7 @@
 
 ## 이 저장소
 
-- 커밋 `e55de77`의 `src/`, `tests/`, `scripts/`, CI, `README.md`, `docs/security.md`
+- 커밋 `84289b0`의 `src/`, `tests/`, `scripts/`, CI, `README.md`, `docs/security.md`
 - 열지 않은 것: `docs/droidpod-parity.md`, 문서에 링크된 다른 아이폰 조작 도구, 다른 브랜치와 작업 폴더
 
 ## 규격과 공식 문서
@@ -22,9 +22,10 @@
 ## 라이브러리의 문서와 소스
 
 - [rmcp 3.17.0](https://github.com/modelcontextprotocol/rust-sdk) (공식 Rust MCP SDK): Streamable HTTP 서버의 설정과 Host·Origin 검사 코드, 시험
-- [if-addrs 0.16.0](https://github.com/messense/if-addrs): 네트워크 주소 목록
+- [if-addrs 0.16.0](https://github.com/messense/if-addrs): 네트워크 주소 목록. Windows에서는 어댑터의 표시 이름(FriendlyName)을 준다
 - [reqwest 0.12.28](https://github.com/seanmonstar/reqwest): 자동 재전송 정책
 - axum 0.8: 서버와 `Listener`
+- [MCP Inspector](https://github.com/modelcontextprotocol/inspector): 소스는 보지 않았다. 공식 클라이언트로 접속되는지 확인하는 데만 썼다
 
 ## 문서로 확인하지 못해 시험이나 추정에 기댄 것
 

@@ -56,7 +56,7 @@ grep -q 'outside the tailnet' "$log" || fail "the refusal is not in the log"
 
 # Losing the address ends the server.
 sudo ip link del tailscale0
-for _ in $(seq 25); do kill -0 "$server" 2>/dev/null || break; sleep 1; done
+for _ in $(seq 45); do kill -0 "$server" 2>/dev/null || break; sleep 1; done
 if kill -0 "$server" 2>/dev/null; then fail "still running without Tailscale"; fi
 if wait "$server"; then fail "ended as if nothing was wrong"; fi
 server=

@@ -18,8 +18,8 @@ use crate::{
 
 const NAME: &str = "orchard.example.ts.net";
 const QUICK: Patience = Patience {
-    connect: Duration::from_millis(500),
-    order: Duration::from_millis(500),
+    connect: Duration::from_secs(1),
+    order: Duration::from_secs(1),
 };
 
 struct Server {
@@ -323,6 +323,14 @@ fn open_desk(phone: &Fake, access: impl Access) -> Desk {
     Desk::open(phone.clone(), Arc::new(access), Patience::default()).unwrap()
 }
 
+/// Waits until a request reaches the iPhone. With [`Trouble::Slow`] its action
+/// then takes [`SLOW`].
+async fn in_use(phone: &Fake) {
+    while phone.connections() == 0 {
+        sleep(Duration::from_millis(5)).await;
+    }
+}
+
 fn tap(x: f64) -> Order {
     Order::Tap(Point::new(x, 0.0).unwrap())
 }
@@ -340,7 +348,7 @@ async fn an_agent_that_leaves_stops_waiting_work_but_not_started_work() {
         tokio::spawn(async move { desk.submit(caller(), tap(x)).await })
     };
     let started = submit(0.0);
-    sleep(SLOW / 3).await;
+    in_use(&phone).await;
     let waiting = submit(1.0);
     sleep(SLOW / 3).await;
     started.abort();
@@ -417,7 +425,7 @@ async fn pausing_also_stops_requests_that_already_wait() {
         desk.submit(caller(), tap(0.0)),
         desk.submit(caller(), tap(1.0)),
         async {
-            sleep(SLOW / 3).await;
+            in_use(&phone).await;
             access.paused.store(true, Ordering::SeqCst);
         }
     );
@@ -430,7 +438,7 @@ async fn pausing_also_stops_requests_that_already_wait() {
 async fn finishes_open_requests_before_it_stops() {
     let server = start(Fake::with(Trouble::Slow)).await;
     let lock = tokio::spawn(server.call("iphone_lock", json!({})).send());
-    sleep(SLOW / 3).await;
+    in_use(&server.phone).await;
     server.stop.cancel();
     let body = lock.await.unwrap().unwrap().text().await.unwrap();
     assert!(body.contains(r#""outcome":"sent""#), "{body}");

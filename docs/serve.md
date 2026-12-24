@@ -22,10 +22,10 @@ ohand serve --allow-host my-mac.example.ts.net   # MagicDNS 이름으로도 접�
 요청은 다음 순서로 확인한다.
 
 1. **듣는 주소.** 이 컴퓨터의 Tailscale 주소 하나에서만 듣는다. `0.0.0.0`, `::`, LAN, `127.0.0.1`은 `--address`로 지정해도 거절한다. Tailscale이 꺼져 있으면 이유를 알리고 시작하지 않는다. 실행 중에 주소가 15초쯤 사라지면 끝낸다.
-2. **접속한 쪽의 주소.** Tailscale 범위나 이 컴퓨터가 아니면 HTTP를 읽기 전에 끊는다. 운영체제에 따라 LAN의 컴퓨터가 Tailscale 주소로 패킷을 보낼 수 있기 때문이다.
+2. **접속한 쪽의 주소.** Tailscale 범위나 이 컴퓨터가 아니면 HTTP를 읽기 전에 끊는다. 운영체제에 따라 LAN의 컴퓨터가 Tailscale 주소로 패킷을 보낼 수 있기 때문이다. 여기서는 주소 범위만 본다. 같은 100.64.0.0/10을 쓰는 다른 네트워크에서 온 연결은 이 단계에서 걸러지지 않는다.
 3. **Host와 Origin.** Host는 듣는 주소와 `--allow-host`로 준 이름만 받고 포트까지 맞아야 한다. Origin이 있으면 같은 주소여야 한다. 악성 웹 페이지가 브라우저를 거쳐 접속하는 것을 막는다.
 
-100.64.0.0/10은 통신사와 다른 VPN도 쓴다. 그래서 인터페이스도 확인한다. Linux와 Windows는 이름이 `tailscale`로 시작해야 한다. macOS는 VPN 이름이 모두 `utun`이라 Tailscale 전용 IPv6 주소(`fd7a:115c:a1e0::/48`)가 함께 있어야 한다. 인터페이스 이름을 바꿨거나 macOS에서 Tailscale IPv6를 껐으면 시작하지 않는다.
+100.64.0.0/10은 통신사와 다른 VPN도 쓴다. 그래서 들을 주소를 고를 때는 인터페이스도 확인한다. Linux와 Windows는 이름이 `tailscale`로 시작해야 한다. macOS는 VPN 이름이 모두 `utun`이라 Tailscale 전용 IPv6 주소(`fd7a:115c:a1e0::/48`)가 함께 있어야 한다. 인터페이스 이름을 바꿨거나 macOS에서 Tailscale IPv6를 껐으면 시작하지 않는다.
 
 인터페이스가 없는 userspace networking 모드(주로 컨테이너)는 지원하지 않는다. 원래 주소를 그대로 넘기는 subnet router 뒤의 기기도 2번에서 끊긴다.
 
