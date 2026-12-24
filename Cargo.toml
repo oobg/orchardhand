@@ -35,6 +35,7 @@ mdns-sd = { version = "0.23", default-features = false, features = ["async"] }
 plist = "1.11"
 png = "0.18.1"
 regex = { version = "1", default-features = false, features = ["std", "perf", "unicode"] }
+qrcodegen = "1"
 rcgen = { version = "0.14", default-features = false, features = ["pem", "ring"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-native-roots"] }
 rmcp = { version = "3.17", default-features = false, features = ["macros", "server", "transport-streamable-http-server"] }
@@ -71,6 +72,7 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globali
 [dev-dependencies]
 # The fake iPhones in the tests speak the iPhone's side with this.
 idevice-srp = "0.6"
+rqrr = { version = "0.11", default-features = false }
 tokio = { version = "1", features = ["test-util"] }
 x25519-dalek = { version = "3", features = ["static_secrets"] }
 

@@ -1,0 +1,671 @@
+//! Lets an agent in from the iPhone: a page with one button that makes an
+//! invitation, and what the owner sees in the terminal meanwhile.
+//!
+//! There are several ways to that page, and none needs a camera or eyes: `ohand`
+//! opens it, or the owner types a short address and a code, or scans both. The
+//! owner can also have the text copied on the computer. All of them give one
+//! invitation with the usual rules.
+//!
+//! The iPhone does not trust the certificate that ohand makes, so the page is at the
+//! [`Door`](super::shortcut::Door) with plain HTTP, where only the iPhone gets an
+//! answer. Tailscale encrypts the way. An agent that controls the iPhone could do
+//! there what its owner can. So the owner has control all the time, see [`Welcome`].
+//!
+//! Other pages in the browser of the iPhone cannot press the button: they get no
+//! answer without the right `Origin`, do not know the code, and cannot show the page
+//! in a frame. The code is behind a `#`, so it is never sent as part of an address.
+
+use std::{
+    future::Future,
+    io::{self, IsTerminal, Write},
+    pin::Pin,
+    process::Stdio,
+    time::Duration,
+};
+
+use axum::{
+    Extension, Json, Router,
+    extract::{Request, State},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
+    middleware::{Next, from_fn},
+    response::{Html, IntoResponse, Response},
+    routing::{get, post},
+};
+use base64::{Engine, prelude::BASE64_STANDARD};
+use serde_json::json;
+use sha2::{Digest, Sha256};
+use tokio::time::{Instant, sleep};
+
+use super::{
+    handover::{self, LetGo, Take},
+    invite::{self, Serving, serving},
+    login::Site,
+    only,
+    state::{Rights, Step, Store, Welcome},
+};
+use crate::{
+    cli::{saved::Address, way},
+    control::{Control, Front, Limits},
+    ending::asked_to_end,
+    identity::Pairing,
+    native::Native,
+    phone::{Error, Result},
+};
+
+mod qr;
+
+const SAFARI: &str = "com.apple.mobilesafari";
+/// Agents get at most a picture or an input to its end.
+const STOPPING: Duration = Duration::from_secs(40);
+const POLL: Duration = Duration::from_millis(200);
+/// From when Safari was told until the page is there.
+const OPENING: Duration = Duration::from_secs(8);
+
+// --- The page ---
+
+pub(super) fn routes(store: Store) -> Router {
+    Router::new()
+        .route("/", get(page))
+        .route("/step", post(step))
+        .route("/invite", post(make))
+        // Not for other paths, which stay unknown.
+        .route_layer(from_fn(guard))
+        .with_state(store)
+}
+
+/// `check_site` made sure of the `Host`. Here a request that does something also has
+/// to say that it comes from this page.
+async fn guard(request: Request, next: Next) -> Response {
+    let site = request.extensions().get::<Site>().map(|site| &*site.0);
+    let is_own = only(request.headers(), header::ORIGIN).is_some_and(|o| Some(o) == site);
+    let mut response = if is_own || request.method() == "GET" {
+        next.run(request).await
+    } else {
+        StatusCode::FORBIDDEN.into_response()
+    };
+    let headers = response.headers_mut();
+    for (name, value) in [
+        (header::CACHE_CONTROL, "no-store"),
+        (header::X_FRAME_OPTIONS, "DENY"),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        (header::REFERRER_POLICY, "same-origin"),
+    ] {
+        headers.insert(name, HeaderValue::from_static(value));
+    }
+    let own = HeaderValue::from_static("same-origin");
+    headers.insert("cross-origin-resource-policy", own);
+    response
+}
+
+const STYLE: &str = include_str!("welcome/page.css");
+const SCRIPT: &str = include_str!("welcome/page.js");
+
+/// It says nothing that not every page of ohand says, and uses up nothing.
+async fn page(State(store): State<Store>, headers: HeaderMap) -> Response {
+    let rights = store.read().ok().and_then(|state| {
+        let going_on = state.welcomed().filter(|w| w.is_going_on());
+        going_on.map(|w| w.rights)
+    });
+    let is_korean = prefers_korean(only(&headers, header::ACCEPT_LANGUAGE).unwrap_or_default());
+    let words = if is_korean { KOREAN } else { ENGLISH };
+    let may = match rights.unwrap_or(Rights::ALL) {
+        Rights { control: false, .. } => words.may_see,
+        Rights { read: false, .. } => words.may_control,
+        _ => words.may_both,
+    };
+    let mut page = include_str!("welcome/page.html").to_owned();
+    for (name, value) in [("lang", words.lang), ("rights", may)]
+        .into_iter()
+        .chain(words.rest.iter().copied())
+        // Last, because they have braces of their own.
+        .chain([("style", STYLE), ("script", SCRIPT)])
+    {
+        page = page.replace(&format!("{{{name}}}"), value);
+    }
+    let hash = |text: &str| BASE64_STANDARD.encode(Sha256::digest(text));
+    let policy = format!(
+        "default-src 'none'; style-src 'sha256-{}'; script-src 'sha256-{}'; connect-src 'self'; \
+         form-action 'none'; frame-ancestors 'none'; base-uri 'none'",
+        hash(STYLE),
+        hash(SCRIPT)
+    );
+    ([(header::CONTENT_SECURITY_POLICY, policy)], Html(page)).into_response()
+}
+
+/// Whichever of the two comes first.
+fn prefers_korean(languages: &str) -> bool {
+    let first = languages.split(',').find_map(|language| {
+        let language = language.trim().to_ascii_lowercase();
+        match language.get(..2)? {
+            "ko" => Some(true),
+            "en" => Some(false),
+            _ => None,
+        }
+    });
+    first.unwrap_or(false)
+}
+
+struct Words {
+    lang: &'static str,
+    may_see: &'static str,
+    may_control: &'static str,
+    may_both: &'static str,
+    rest: &'static [(&'static str, &'static str)],
+}
+
+const ENGLISH: Words = Words {
+    lang: "en",
+    may_see: "It can see this iPhone’s screen.",
+    may_control: "It can control this iPhone.",
+    may_both: "It can see this iPhone’s screen and control it.",
+    rest: &[
+        ("title", "Invite an agent"),
+        ("code", "Code from the computer"),
+        ("wrong", "That code is not right, or its time is over."),
+        ("to_copy", "Copy this for your agent"),
+        ("copy", "Copy"),
+        ("copy_again", "Copy again"),
+        (
+            "by_hand",
+            "Touch and hold the text, then choose Select All and Copy.",
+        ),
+        ("text", "Text for your agent"),
+        ("to_paste", "Paste it to your agent"),
+        (
+            "then",
+            "This page changes by itself when your agent is connected.",
+        ),
+        ("elsewhere", "The invitation is made"),
+        ("connected", "Your agent is connected"),
+        (
+            "try_it",
+            "You can close this page. Try asking your agent to open the Calculator.",
+        ),
+        ("over", "This invitation is over"),
+        (
+            "again",
+            "To make a new one, run “ohand invite” on the computer.",
+        ),
+        (
+            "lost",
+            "The computer does not answer. This page keeps trying.",
+        ),
+        (
+            "encrypted",
+            "Safari says “Not Secure”, but Tailscale encrypts everything between this iPhone and \
+             your computer.",
+        ),
+        ("more", "More"),
+        (
+            "details",
+            "The invitation lets in one agent, once, within 10 minutes. Until then, no other \
+             agent can use this iPhone.",
+        ),
+        ("no_script", "This page needs JavaScript."),
+    ],
+};
+
+const KOREAN: Words = Words {
+    lang: "ko",
+    may_see: "에이전트가 이 아이폰의 화면을 볼 수 있게 됩니다.",
+    may_control: "에이전트가 이 아이폰을 조작할 수 있게 됩니다.",
+    may_both: "에이전트가 이 아이폰의 화면을 보고 조작할 수 있게 됩니다.",
+    rest: &[
+        ("title", "에이전트 초대하기"),
+        ("code", "컴퓨터에 나온 코드"),
+        ("wrong", "코드가 맞지 않거나 시간이 지났습니다."),
+        ("to_copy", "에이전트에게 줄 글을 복사하세요"),
+        ("copy", "복사하기"),
+        ("copy_again", "다시 복사하기"),
+        (
+            "by_hand",
+            "글을 길게 누른 다음 전체 선택과 복사를 차례로 고르세요.",
+        ),
+        ("text", "에이전트에게 줄 글"),
+        ("to_paste", "에이전트에게 붙여 넣으세요"),
+        ("then", "에이전트가 연결되면 이 페이지가 저절로 바뀝니다."),
+        ("elsewhere", "초대를 만들었습니다"),
+        ("connected", "에이전트가 연결됐습니다"),
+        (
+            "try_it",
+            "이 페이지는 닫아도 됩니다. 에이전트에게 계산기를 열어 달라고 해 보세요.",
+        ),
+        ("over", "이 초대는 끝났습니다"),
+        (
+            "again",
+            "새로 초대하려면 컴퓨터에서 ohand invite를 실행하세요.",
+        ),
+        (
+            "lost",
+            "컴퓨터가 답하지 않습니다. 이 페이지가 계속 다시 물어봅니다.",
+        ),
+        (
+            "encrypted",
+            "사파리에 “보안 안 됨”이라고 나오지만, 이 아이폰과 컴퓨터 사이는 Tailscale이 모두 \
+             암호화합니다.",
+        ),
+        ("more", "자세히"),
+        (
+            "details",
+            "초대는 10분 안에 한 번, 에이전트 하나만 쓸 수 있습니다. 그때까지 다른 에이전트는 이 \
+             아이폰을 쓸 수 없습니다.",
+        ),
+        ("no_script", "이 페이지에는 JavaScript가 필요합니다."),
+    ],
+};
+
+/// The page asks this all the time. It says that the page is there.
+async fn step(State(store): State<Store>, code: String) -> Response {
+    let now = store.now();
+    let step = store.update(|s| {
+        let welcome = s.welcomed_with(now, &code)?;
+        welcome.is_open = true;
+        Some(welcome.step)
+    });
+    match step {
+        Ok(Some(step)) => Json(json!({ "step": step })).into_response(),
+        Ok(None) => StatusCode::FORBIDDEN.into_response(),
+        Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    }
+}
+
+/// The button. The text is only in this answer.
+async fn make(State(store): State<Store>, Extension(_): Extension<Site>, code: String) -> Response {
+    let now = store.now();
+    let Ok(rights) = store.update(|s| s.welcomed_with(now, &code).map(|w| w.rights)) else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    let Some(rights) = rights else {
+        return StatusCode::FORBIDDEN.into_response();
+    };
+    match write(&store, rights) {
+        Ok(text) => Json(json!({ "step": Step::Invited, "text": text })).into_response(),
+        Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    }
+}
+
+/// The text of the one invitation. `None` when there was one before, or it is over.
+fn write(store: &Store, rights: Rights) -> Result<Option<String>> {
+    let (message, code) = invite::write(store, rights)?;
+    if !store.update(|s| s.invite_welcomed(store.now(), code))? {
+        return Ok(None);
+    }
+    handover::owner_did(store, "invitation", "made");
+    Ok(Some(message.text))
+}
+
+/// Ends what the command that began it left behind. Part of the server.
+pub(super) async fn end_in_time(store: &Store) {
+    loop {
+        sleep(Duration::from_secs(1)).await;
+        let now = store.now();
+        if store.read().is_ok_and(|state| state.is_lapsed(now)) {
+            let _ = store.update(|s| s.lapse(now));
+        }
+    }
+}
+
+// --- The terminal ---
+
+/// What `ohand invite` was asked for.
+pub struct Invite {
+    /// What the owner calls the agent.
+    pub name: String,
+    pub rights: Rights,
+    /// Show the QR code too. Screen readers would read every block of it.
+    pub qr: bool,
+}
+
+/// What this needs from outside. The tests put a pretend owner in its place.
+pub(super) trait Owner {
+    fn say(&self, line: &str);
+    /// The next line that the owner types. `None` when there will be none.
+    fn line(&self) -> impl Future<Output = Option<String>>;
+    /// Opens this address on the iPhone.
+    fn open(&self, url: &str) -> impl Future<Output = Result<()>>;
+    /// `false` when this computer has no clipboard.
+    fn copy(&self, text: &str) -> bool;
+}
+
+/// Lets one agent in, with the owner at this terminal and at the iPhone. For `ohand
+/// invite` and the end of `ohand setup`. `ohand serve` has to run. Returns whether
+/// an agent is connected.
+pub async fn let_in(store: &Store, invite: Invite) -> Result<bool> {
+    let real = Real::new(store);
+    tokio::select! {
+        done = let_in_with(store, invite, &real) => done,
+        () = asked_to_end() => {
+            real.say("\nStopped. The invitation is worth nothing now.");
+            Ok(false)
+        }
+    }
+}
+
+/// Ends it and returns control to the agents, however this command ends.
+struct Going<'a> {
+    store: &'a Store,
+    take: Take,
+}
+
+impl Drop for Going<'_> {
+    fn drop(&mut self) {
+        let end = self.store.update(|s| {
+            // Otherwise the owner took control meanwhile, which ended it as well.
+            if s.takes() == self.take.count {
+                s.end_welcome(Step::Over);
+                if self.take.is_new {
+                    s.give();
+                }
+            }
+        });
+        if end.is_err() {
+            complain!("warning: agents may still be kept out. `ohand give` lets them in again");
+        }
+    }
+}
+
+pub(super) async fn let_in_with(store: &Store, invite: Invite, owner: &impl Owner) -> Result<bool> {
+    let serving = serving(store).ok_or_else(|| {
+        Error::Invalid("`ohand serve` is not running. Start it first, then invite".into())
+    })?;
+    let going = Going {
+        store,
+        take: handover::take(store)?,
+    };
+    if !stopped(store, &going.take).await {
+        std::mem::forget(going);
+        return Err(Error::Invalid(
+            "nobody was invited, because the agent that used the iPhone did not surely stop. You \
+             have control now. Look at the iPhone, then run `ohand give` and try again"
+                .into(),
+        ));
+    }
+    let take = &going.take;
+    let whom = (invite.name.clone(), invite.rights);
+    let code = store.update(|s| s.welcome(store.now(), whom, (take.count, take.is_new)))?;
+    let code = code.ok_or_else(|| {
+        Error::Invalid("nobody was invited, because control of the iPhone changed hands".into())
+    })?;
+    introduce(owner, &invite, &serving, &code);
+    let page = serving.page.as_ref().ok();
+    let url = page.map(|page| format!("{}/#{code}", page[0]));
+    let connected = follow(store, owner, url.as_deref()).await?;
+    if !take.is_new {
+        owner.say("You still have control. `ohand give` returns it to the agents.");
+    }
+    Ok(connected)
+}
+
+/// Whether nothing from before is running or held down.
+async fn stopped(store: &Store, take: &Take) -> bool {
+    let until = Instant::now() + STOPPING;
+    loop {
+        match handover::wait(store, take, Duration::ZERO) {
+            LetGo::Released => return true,
+            LetGo::NoAnswer if Instant::now() < until => sleep(POLL).await,
+            _ => return false,
+        }
+    }
+}
+
+const COPY: &str = "Type c and press Return, and ohand copies the text for your agent here.";
+
+const ONCE: &str = "The invitation is made already, and ohand gives its text only once. To start \
+                    again, press Control-C here and run the command again.";
+
+/// The ways, in words first.
+fn introduce(owner: &impl Owner, invite: &Invite, serving: &Serving, code: &str) {
+    owner.say(&format!("Invite an agent. It may {}.", invite.rights));
+    owner.say("Until it is connected, no other agent can use the iPhone.\n");
+    let page = match &serving.page {
+        Ok(page) => page,
+        Err(why) => {
+            owner.say(COPY);
+            return owner.say(&format!("The iPhone cannot open the page: {why}."));
+        }
+    };
+    owner.say("Unlock the iPhone and press Return here. ohand opens a page on it.\n");
+    owner.say("Other ways:");
+    owner.say(COPY);
+    let shortest = page.last().unwrap_or(&page[0]);
+    // With spaces, screen readers say one digit at a time.
+    let digits: Vec<String> = code.chars().map(String::from).collect();
+    owner.say(&format!(
+        "On the iPhone, open {shortest} in Safari and enter the code {}.",
+        digits.join(" ")
+    ));
+    if invite.qr
+        && let Some(lines) = qr::lines(&format!("{}/#{code}", page[0]))
+    {
+        owner.say("Point the camera of the iPhone at this:\n");
+        lines.iter().for_each(|line| owner.say(line));
+    }
+    owner.say("");
+}
+
+type Opening<'a> = Pin<Box<dyn Future<Output = Result<()>> + 'a>>;
+
+/// Until an agent is connected or it is over.
+async fn follow(store: &Store, owner: &impl Owner, url: Option<&str>) -> Result<bool> {
+    let mut opening: Option<Opening> = None;
+    // Safari was told, but the page did not say anything yet.
+    let mut until: Option<Instant> = None;
+    let mut listens = true;
+    let mut before = (Step::Waiting, false);
+    loop {
+        let line = tokio::select! {
+            line = owner.line(), if listens => Some(line),
+            opened = async { opening.as_mut().expect("there is one").await }, if opening.is_some() => {
+                opening = None;
+                match opened {
+                    Ok(()) => until = Some(Instant::now() + OPENING),
+                    Err(why) => owner.say(&not_open(&why.to_string())),
+                }
+                None
+            }
+            () = sleep(POLL) => None,
+        };
+        let state = store.read()?;
+        let Some(welcome) = state.welcomed() else {
+            return Ok(over(owner));
+        };
+        // Whether it is open only matters until the button is pressed.
+        let is_open = welcome.is_open && welcome.step == Step::Waiting;
+        let now = (welcome.step, is_open);
+        if now != before {
+            match now {
+                (Step::Waiting, _) => {
+                    until = None;
+                    owner.say("The page is open on the iPhone. Press “Invite an agent” there.");
+                }
+                (Step::Invited, _) => {
+                    until = None;
+                    owner.say("The invitation is made. Paste the text to your agent.");
+                }
+                (Step::Connected, _) => {
+                    owner.say(&connected(&state, welcome).await);
+                    return Ok(true);
+                }
+                (Step::Over, _) => return Ok(over(owner)),
+            }
+            before = now;
+        }
+        if until.is_some_and(|until| until < Instant::now()) {
+            until = None;
+            owner.say(&not_open("the iPhone did not load it"));
+        }
+        match line {
+            None => {}
+            Some(None) => listens = false,
+            Some(Some(line)) => match (line.trim(), url) {
+                ("c" | "C", _) => match write(store, welcome.rights)? {
+                    Some(text) if owner.copy(&text) => {
+                        before = (Step::Invited, false);
+                        owner.say("Copied. Paste the text to your agent.");
+                    }
+                    Some(text) => {
+                        before = (Step::Invited, false);
+                        owner.say("Give this text to your agent:\n");
+                        owner.say(&text);
+                    }
+                    None => owner.say(ONCE),
+                },
+                ("", Some(url)) if opening.is_none() && until.is_none() => {
+                    owner.say("Opening the page on the iPhone.");
+                    opening = Some(Box::pin(owner.open(url)));
+                }
+                _ => owner.say(COPY),
+            },
+        }
+    }
+}
+
+fn not_open(why: &str) -> String {
+    format!("The page did not open: {why}. Press Return to try again. Or: {COPY}")
+}
+
+fn over(owner: &impl Owner) -> bool {
+    owner.say("The invitation is over, and nobody used it. Run `ohand invite` for a new one.");
+    false
+}
+
+async fn connected(state: &super::state::State, welcome: &Welcome) -> String {
+    let came = |c: &&super::state::Connection| {
+        c.invitation.is_some() && c.invitation == welcome.invitation
+    };
+    let device = state.connections.values().find(came).and_then(|c| c.device);
+    let from = match device {
+        Some(ip) => format!(" from {}", way::devices(&[ip]).await[0]),
+        // An app that opened a login page is still on its way.
+        None => String::new(),
+    };
+    format!("Your agent is connected{from}. Try asking it to open the Calculator.")
+}
+
+struct Real<'a> {
+    store: &'a Store,
+    lines: tokio::sync::Mutex<tokio::sync::mpsc::UnboundedReceiver<String>>,
+}
+
+impl<'a> Real<'a> {
+    fn new(store: &'a Store) -> Self {
+        let (typed, lines) = tokio::sync::mpsc::unbounded_channel();
+        // Waiting for a line cannot be stopped, so it gets a thread of its own.
+        std::thread::spawn(move || {
+            for line in io::stdin().lines().map_while(io::Result::ok) {
+                if typed.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        Self {
+            store,
+            lines: tokio::sync::Mutex::new(lines),
+        }
+    }
+}
+
+impl Owner for Real<'_> {
+    fn say(&self, line: &str) {
+        say!("{line}");
+    }
+
+    async fn line(&self) -> Option<String> {
+        self.lines.lock().await.recv().await
+    }
+
+    async fn open(&self, url: &str) -> Result<()> {
+        let failed = |why: &str| Error::Invalid(why.into());
+        let serving = serving(self.store).ok_or_else(|| failed("`ohand serve` ended"))?;
+        if serving.iphone == super::PRETEND {
+            return Err(failed(&format!(
+                "this is a pretend iPhone. Open {url} in a browser on this computer"
+            )));
+        }
+        let iphone = Address::load(self.store.dir())?
+            .filter(|saved| {
+                let pairing = Pairing::read(&saved.pairing_file);
+                pairing.is_ok_and(|pairing| pairing.iphone() == serving.iphone)
+            })
+            .ok_or_else(|| failed("`ohand serve` runs for another iPhone than the saved one"))?;
+        open(self.store, &iphone, url).await
+    }
+
+    fn copy(&self, text: &str) -> bool {
+        // The clipboard over there is not the one in front of the owner.
+        std::env::var_os("SSH_CONNECTION").is_none() && copy(text)
+    }
+}
+
+/// Opens a page in Safari, after the same questions as before every input. The
+/// server let go of the iPhone and does nothing with it, because the owner has
+/// control.
+async fn open(store: &Store, iphone: &Address, url: &str) -> Result<()> {
+    let failed = |why: &str| Err(Error::Invalid(why.into()));
+    let Address {
+        host,
+        port,
+        pairing_file,
+        proxy,
+    } = iphone;
+    // Both at once, because each takes many trips to the iPhone and back.
+    let control = Control::start(super::begin::tailscale(iphone.clone()), Limits::default());
+    let (front, native) = tokio::join!(
+        control.front(),
+        Native::over_network(*host, *port, pairing_file, *proxy)
+    );
+    control.close().await;
+    let mut native = native?;
+    let state = store.read()?;
+    match front {
+        Ok(Front::Locked) => return failed("the iPhone is locked. Unlock it first"),
+        Ok(Front::App(app)) if state.is_protected(&app) => {
+            return failed("a protected app is open on the iPhone. Leave it first");
+        }
+        Ok(Front::App(_) | Front::Home) => {}
+        _ => return failed("the iPhone does not say what is open on it"),
+    }
+    if state.is_protected(SAFARI) {
+        return failed("Safari is a protected app");
+    }
+    if !state.welcomed().is_some_and(|w| w.step == Step::Waiting) {
+        return failed("it is not needed any more");
+    }
+    native.open_page(SAFARI, url).await
+}
+
+/// Puts it where the owner can paste it.
+fn copy(text: &str) -> bool {
+    let programs: &[&[&str]] = if cfg!(target_os = "macos") {
+        &[&["/usr/bin/pbcopy"]]
+    } else if cfg!(windows) {
+        &[&["clip.exe"]]
+    } else {
+        &[&["wl-copy"], &["xclip", "-selection", "clipboard"]]
+    };
+    programs.iter().any(|program| {
+        let child = std::process::Command::new(program[0])
+            .args(&program[1..])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+        child.is_ok_and(|mut child| {
+            let given = child
+                .stdin
+                .take()
+                .map(|mut to| to.write_all(text.as_bytes()));
+            matches!(given, Some(Ok(()))) && child.wait().is_ok_and(|status| status.success())
+        })
+    })
+}
+
+/// Whether the owner can answer here.
+pub fn is_at_terminal() -> bool {
+    io::stdin().is_terminal() && io::stdout().is_terminal()
+}
+
+/// Whether a QR code would be more than noise here.
+pub fn shows_pictures() -> bool {
+    std::env::var_os("TERM").is_none_or(|kind| kind != "dumb")
+}

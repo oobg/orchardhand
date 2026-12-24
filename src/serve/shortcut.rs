@@ -36,6 +36,7 @@ use super::{
     only, only_at,
     state::{Store, hash, same, secret},
     tailnet::{TailnetOnly, allow},
+    welcome,
 };
 use crate::phone::{Error, Result};
 
@@ -116,22 +117,28 @@ impl Works {
     }
 }
 
-/// Where the shortcut takes control.
+/// Where the shortcut takes control, and where the iPhone finds the page that lets
+/// an agent in, see [`welcome`].
 pub struct Door {
     pub(super) listener: TailnetOnly,
-    site: Site,
+    /// The address, and then the names of this computer.
+    sites: Vec<Site>,
 }
 
 impl Door {
     /// At the port after the one for agents. The server also works without it, so
-    /// this says why there is none.
-    pub async fn open(agents: SocketAddr, iphone: IpAddr) -> std::result::Result<Self, String> {
+    /// this says why there is none. `names` also lead here.
+    pub async fn open(
+        agents: SocketAddr,
+        iphone: IpAddr,
+        names: &[String],
+    ) -> std::result::Result<Self, String> {
         if agents.is_ipv4() != iphone.is_ipv4() {
             return Err("`ohand serve` needs --address with an IPv4 address for it".into());
         }
         let port = agents.port().checked_add(1);
         let port = port.ok_or("there is no port after 65535. Give `ohand serve` a lower --port")?;
-        let opened = Self::at(SocketAddr::new(agents.ip(), port), iphone).await;
+        let opened = Self::at(SocketAddr::new(agents.ip(), port), iphone, names).await;
         opened.map_err(|e| {
             format!(
                 "`ohand serve` could not use port {port}, maybe because another program has it: {e}"
@@ -139,10 +146,20 @@ impl Door {
         })
     }
 
-    pub(super) async fn at(address: SocketAddr, iphone: IpAddr) -> io::Result<Self> {
+    pub(super) async fn at(
+        address: SocketAddr,
+        iphone: IpAddr,
+        names: &[String],
+    ) -> io::Result<Self> {
         let listener = TcpListener::bind(address).await?;
+        let address = listener.local_addr()?;
+        let hosts = std::iter::once(address.to_string());
+        let names = names
+            .iter()
+            .map(|name| format!("{name}:{}", address.port()));
+        let sites = hosts.chain(names);
         Ok(Self {
-            site: Site(format!("http://{}", listener.local_addr()?)),
+            sites: sites.map(|host| Site(format!("http://{host}"))).collect(),
             listener: TailnetOnly {
                 listener,
                 allow,
@@ -152,12 +169,22 @@ impl Door {
     }
 
     pub fn address(&self) -> String {
-        format!("{}{PATH}", self.site.0)
+        format!("{}{PATH}", self.sites[0].0)
+    }
+
+    /// Where the page is.
+    pub fn pages(&self) -> Vec<String> {
+        self.sites.iter().map(|site| site.0.clone()).collect()
     }
 
     pub async fn serve(self, store: Store, stop: CancellationToken) {
-        let app = only_at(vec![self.site], routes(store));
-        connections::serve(self.listener, None, app, stop).await;
+        // Not at the address for agents, where other devices could ask for the page.
+        let app = routes(store.clone()).merge(welcome::routes(store.clone()));
+        let app = only_at(self.sites, app);
+        tokio::select! {
+            () = connections::serve(self.listener, None, app, stop) => {}
+            () = welcome::end_in_time(&store) => {}
+        }
     }
 }
 

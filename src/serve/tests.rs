@@ -37,6 +37,7 @@ mod commands;
 mod invite;
 mod speed;
 mod times;
+mod welcome;
 
 const NAME: &str = "orchard.example.ts.net";
 const APP: &str = "com.example.orchard";
@@ -3675,10 +3676,20 @@ async fn says_why_a_shortcut_has_no_place() {
         (SocketAddr::new(me, u16::MAX), "65535"),
         ("[::1]:1".parse().unwrap(), "IPv4"),
     ] {
-        let place = shortcut::Door::open(agents, me).await.map(|d| d.address());
+        let place = shortcut::Door::open(agents, me, &[])
+            .await
+            .map(|d| d.address());
         assert!(place.as_ref().unwrap_err().contains(why), "{place:?}");
         let sites = std::slice::from_ref(&server.site);
-        note(store, sites, Trust::Nothing, "one", place).unwrap();
+        note(
+            store,
+            sites,
+            Trust::Nothing,
+            "one",
+            place,
+            Err("none".into()),
+        )
+        .unwrap();
         let works = works();
         assert!(!works.works && works.why_not.unwrap().contains(why));
     }
@@ -3692,7 +3703,7 @@ async fn only_the_iphone_takes_control_without_https() {
     let key = server.shortcut();
     let me = server.address.ip();
     for (iphone, is_let_in) in [(me, true), ("100.64.0.9".parse().unwrap(), false)] {
-        let door = shortcut::Door::at(SocketAddr::new(me, 0), iphone);
+        let door = shortcut::Door::at(SocketAddr::new(me, 0), iphone, &[]);
         let door = door.await.unwrap();
         let address = door.address();
         assert!(address.starts_with("http://") && address.ends_with("/take"));

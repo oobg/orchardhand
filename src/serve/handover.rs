@@ -21,7 +21,7 @@ use uuid::Uuid;
 
 use super::{
     invite, journal, private,
-    state::{STATE, State, Store},
+    state::{STATE, State, Step, Store},
 };
 use crate::phone::{Error, Result};
 
@@ -49,6 +49,8 @@ struct Answer {
 pub struct Take {
     /// How often that has happened.
     pub count: u64,
+    /// Agents had control until then.
+    pub is_new: bool,
     /// The answer that was there before.
     earlier: Option<Uuid>,
 }
@@ -230,7 +232,11 @@ pub fn take(store: &Store) -> Result<Take> {
 /// The same. The activity log shows what it came `from`.
 pub fn take_from(store: &Store, from: &str) -> Result<Take> {
     let earlier = read(store).map(|answer| answer.id);
-    let (count, is_new) = store.update(|s| s.take())?;
+    let (count, is_new) = store.update(|s| {
+        // An earlier one that was left gives back what it took.
+        s.end_welcome(Step::Over);
+        s.take()
+    })?;
     if is_new {
         journal::write(
             store,
@@ -241,7 +247,11 @@ pub fn take_from(store: &Store, from: &str) -> Result<Take> {
             "ok",
         );
     }
-    Ok(Take { count, earlier })
+    Ok(Take {
+        count,
+        is_new,
+        earlier,
+    })
 }
 
 /// Whether nobody can send an input because the state cannot be read. When there is no

@@ -707,9 +707,15 @@ pub const MORE: &[More] = &[
         group: "For the owner: agents that use the MCP server",
         notes: &[
             "Needs `ohand serve`. The text is a secret until the agent has used it, or for 10 minutes.",
+            "In a terminal, press Return and ohand opens a page on the iPhone with one button. Or type c, and it copies the text on this computer. Until the agent is connected, no other agent can use the iPhone.",
+            "--text only prints the text, as without a terminal. The other agents go on.",
             "Only the owner runs this. An agent that invites itself or another one breaks the rules.",
         ],
-        examples: &["ohand invite", "ohand invite --name Cloud --only see"],
+        examples: &[
+            "ohand invite",
+            "ohand invite --name Cloud --only see",
+            "ohand invite --text",
+        ],
         ..NONE
     },
     More {
