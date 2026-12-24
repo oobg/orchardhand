@@ -63,6 +63,9 @@ impl Entry {
     }
 }
 
+/// Whoever did it waits for this, also the owner who turns off the screen.
+const LOCK: std::time::Duration = std::time::Duration::from_secs(1);
+
 pub fn write(store: &Store, kind: Kind, connection: &str, app: &str, action: &str, result: &str) {
     let entry = Entry {
         time: u64::try_from(store.now_exactly().as_micros()).unwrap_or_default(),
@@ -78,7 +81,7 @@ pub fn write(store: &Store, kind: Kind, connection: &str, app: &str, action: &st
 }
 
 fn add(store: &Store, kind: Kind, mut entry: Entry, max_size: usize) -> io::Result<()> {
-    let _lock = store.lock(true).map_err(io::Error::other)?;
+    let _lock = store.lock_within(true, LOCK).map_err(io::Error::other)?;
     let mut file = private::options()
         .read(true)
         .write(true)

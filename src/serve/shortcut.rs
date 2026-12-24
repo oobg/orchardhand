@@ -208,6 +208,7 @@ async fn take(
     }
     // Even on a connection that is being closed, taking control comes first.
     claim.hold();
+    let dir = store.dir().to_owned();
     let taken = tokio::task::spawn_blocking(move || {
         let take = handover::take_from(&store, NAME)?;
         Ok::<_, Error>(handover::wait(&store, &take, PATIENCE))
@@ -226,7 +227,12 @@ async fn take(
                 .into_response()
         }
         Ok(Err(_)) | Err(_) => {
-            let why = "You may NOT have control: ohand could not save it. Check the computer.";
+            let why = if handover::is_blocked(&dir) {
+                "You do NOT have control yet, but agents can send no input now: ohand cannot read \
+                 its settings. Check the computer."
+            } else {
+                "You may NOT have control: ohand could not save it. Check the computer."
+            };
             (StatusCode::INTERNAL_SERVER_ERROR, why).into_response()
         }
     }
