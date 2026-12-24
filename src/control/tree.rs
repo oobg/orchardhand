@@ -292,7 +292,12 @@ impl Tree {
         elements.truncate(MOST_ELEMENTS);
         if let Some(secrets) = Secrets::of(&secrets) {
             for element in &mut elements {
-                element.leave_out(|text| secrets.are_in(text));
+                let is_key = element.kind == Kind::Key;
+                element.leave_out(|what, text| {
+                    // A key that lost its sign would tell what was typed.
+                    let is_sign = is_key && what != "value" && is_one_character(text);
+                    !is_sign && secrets.are_in(text)
+                });
             }
         }
         let arrived = raw.arrived.unwrap_or_else(OffsetDateTime::now_utc);
@@ -430,23 +435,28 @@ impl Element {
             let name = element
                 .name
                 .take_if(|name| !is_password && !takes_name(name, secret));
-            element.leave_out(|text| repeats(text, secret));
+            element.leave_out(|_, text| repeats(text, secret));
             element.name = name.or(element.name);
         }
         (element, secret.filter(|_| is_password))
     }
 
-    /// Leaves out the texts that contain something secret.
-    fn leave_out(&mut self, is_secret: impl Fn(&str) -> bool) {
+    /// Leaves out the texts that contain something secret. `is_secret` hears which
+    /// text it is, and the text.
+    fn leave_out(&mut self, is_secret: impl Fn(&str, &str) -> bool) {
         for (what, text) in [
             ("name", &mut self.name),
             ("identifier", &mut self.identifier),
         ] {
-            if text.take_if(|text| is_secret(text)).is_some() {
+            if text.take_if(|text| is_secret(what, text)).is_some() {
                 self.withheld.push(what);
             }
         }
-        if self.value.take_if(|value| is_secret(value)).is_some() {
+        if self
+            .value
+            .take_if(|value| is_secret("value", value))
+            .is_some()
+        {
             self.value_status = ValueStatus::Withheld;
         }
     }
@@ -597,6 +607,10 @@ const HINTS: [&str; 6] = ["required", "optional", "code", "필수", "선택", "�
 /// and would take most names away.
 const FOUND_INSIDE: usize = 4;
 const FOUND_AS_WORD: usize = 3;
+
+fn is_one_character(text: &str) -> bool {
+    comparable(text).is_some_and(|text| text.chars().count() == 1)
+}
 
 fn is_long(text: &str) -> bool {
     text.chars().count() >= FOUND_INSIDE
@@ -1384,6 +1398,45 @@ mod tests {
         let tree = tree(boxes.chain(keys).collect());
         assert!(tree.elements.iter().all(|e| e.name.is_some()));
         assert!(tree.elements.iter().all(|e| e.value.is_none()));
+    }
+
+    /// A key that lost something would say what was typed.
+    #[test]
+    fn the_keys_say_the_same_whatever_was_typed() {
+        let screen = |typed: &str| {
+            let mut keys: Vec<_> = "1234567890abcㅎ"
+                .chars()
+                .map(|key| {
+                    let mut key = element(&[5], Some(&key.to_string()), None);
+                    key.identifier.clone_from(&key.name);
+                    key
+                })
+                .collect();
+            keys.push(element(&[17, 18, 24], Some("PIN"), Some(typed)));
+            keys.push(element(&[6], Some(typed), None));
+            let mut tree = tree(keys);
+            let label = tree.elements.pop().unwrap();
+            assert_eq!((label.name, label.withheld), (None, vec!["name"]));
+            tree.elements.pop();
+            let json = serde_json::to_string(&tree.elements).unwrap();
+            let lines = tree.elements.iter().map(Element::line);
+            (json, lines.collect::<Vec<_>>())
+        };
+        let one = screen("1");
+        assert!(!one.0.contains("withheld\":[\""), "{}", one.0);
+        for typed in ["2", "a", "A", "ㅎ", "１"] {
+            assert_eq!(screen(typed), one, "{typed}");
+        }
+        // Only for the sign on a key.
+        let mut key = element(&[5], Some("12"), Some("1"));
+        key.identifier = Some("hunter22".into());
+        let field = |typed| element(&[24], None, Some(typed));
+        let tree = tree(vec![key, field("1"), field("12"), field("hunter22")]);
+        let key = &tree.elements[0];
+        assert_eq!(
+            (&key.name, &key.identifier, &key.value),
+            (&None, &None, &None)
+        );
     }
 
     #[test]
