@@ -347,27 +347,107 @@ async fn a_saved_proxy_is_always_used() {
     let folder = Folder::new();
     save(&folder);
     let pairing = folder.0.join("pairing.plist");
-    std::fs::write(
-        &pairing,
-        idevice::remote_pairing::RpPairingFile::generate("test").to_bytes(),
-    )
-    .unwrap();
+    let new = idevice::remote_pairing::RpPairingFile::generate;
+    let mut keys: plist::Dictionary = plist::from_bytes(&new("test").to_bytes()).unwrap();
+    // Any key will do, because nobody gets as far as proving it.
+    let iphone = plist::Value::Data(new("iPhone").public_key_bytes());
+    keys.insert("iphone_public_key".into(), iphone);
+    plist::to_file_xml(&pairing, &keys).unwrap();
     // Nothing listens there.
-    let used = [
-        "use",
-        "100.64.0.0",
-        "--proxy",
-        "127.0.0.1:1",
-        "--pairing-file",
-    ];
-    let used = run(&folder, &[&used[..], &[pairing.to_str().unwrap()]].concat()).await;
-    assert!(used.status.success(), "{}", text(&used.stderr));
-    for args in [&["devices"][..], &["apps"]] {
-        let out = run(&folder, args).await;
-        let said = text(&out.stdout) + &text(&out.stderr);
-        assert!(said.contains("the proxy at 127.0.0.1:1"), "{said}");
+    let pairing = pairing.to_str().unwrap();
+    let used = ["use", "100.64.0.0", "--pairing-file", pairing, "--proxy"];
+    for proxy in ["127.0.0.1:1", "http://127.0.0.1:1"] {
+        let used = run(&folder, &[&used[..], &[proxy]].concat()).await;
+        assert!(used.status.success(), "{}", text(&used.stderr));
+        for args in [
+            &["devices"][..],
+            &["status"],
+            &["status", "-v"],
+            &["apps"],
+            &["lock"],
+        ] {
+            let out = run(&folder, args).await;
+            let said = text(&out.stdout) + &text(&out.stderr);
+            assert!(
+                said.contains("the proxy did not connect to port 49152"),
+                "{args:?}: {said}"
+            );
+            assert!(!said.contains("usbmuxd"), "{args:?}: {said}");
+        }
+        let devices = text(&run(&folder, &["devices"]).await.stdout);
+        assert!(devices.contains(&format!("proxy: {proxy}  ")), "{devices}");
+        run(&folder, &["stop"]).await;
     }
-    run(&folder, &["stop"]).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_trusted_proxy_is_saved_only_from_the_command_line() {
+    let folder = Folder::new();
+    let pairing = folder.0.join("pairing.plist");
+    write_private(&pairing, b"not one").unwrap();
+    let near = "http://198.18.0.1:1";
+    let used = |arguments: &[&str], environment: Option<&str>| {
+        let mut ohand = ohand(&folder);
+        ohand
+            .args(["use", "100.64.0.0", "--pairing-file"])
+            .arg(&pairing)
+            .args(arguments);
+        if let Some(proxy) = environment {
+            ohand.env("OHAND_PROXY", proxy);
+        }
+        ohand.output().unwrap().status.success()
+    };
+    assert!(!used(&[], Some(near)));
+    assert!(!used(&["--proxy-trusted"], Some(near)));
+    assert!(!used(&["--proxy", near], None));
+    assert!(Address::load(&folder.0).unwrap().is_none(), "it was saved");
+
+    assert!(used(&["--proxy", near, "--proxy-trusted"], None));
+    // The pairing file is not one, so nothing is dialed.
+    let devices = text(&run(&folder, &["devices"]).await.stdout);
+    let shown = format!("proxy: {near} (trusted)");
+    assert!(devices.contains(&shown), "{devices}");
+    // The word counts for the proxy that it was said about.
+    let mut other = ohand(&folder);
+    let other = other
+        .arg("devices")
+        .env("OHAND_PROXY", "http://198.18.0.2:1");
+    let said = text(&other.output().unwrap().stderr);
+    assert!(said.contains("not on this computer"), "{said}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_connection_without_the_proxy_is_not_used_for_one_with_it() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let _keeping = keep(&folder, &phone, LONG).await;
+    let status = run(&folder, &["status"]).await;
+    let said = text(&status.stdout) + &text(&status.stderr);
+    assert!(status.status.success(), "{said}");
+    for command in [&["status"][..], &["apps"], &["lock"]] {
+        let proxied = [command, &["--proxy", "127.0.0.1:1"]].concat();
+        let out = run(&folder, &proxied).await;
+        let said = text(&out.stdout) + &text(&out.stderr);
+        assert!(!out.status.success(), "{said}");
+        assert!(said.contains("through another proxy"), "{said}");
+    }
+    assert!(phone.at().buttons.is_empty());
+}
+
+#[test]
+fn the_background_process_ignores_the_environment() {
+    let folder = Folder::new();
+    let mut kept = ohand(&folder)
+        .arg(keeper::COMMAND)
+        .env("OHAND_HOST", "100.64.0.0")
+        .env("OHAND_PROXY", "not a proxy")
+        .stdin(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(kept.stdin.take());
+    let said = text(&kept.wait_with_output().unwrap().stderr);
+    // It read its input, which says what to connect to.
+    assert!(said.contains("only for ohand itself"), "{said}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

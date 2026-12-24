@@ -1663,6 +1663,7 @@ dependencies = [
  "chacha20poly1305",
  "clap",
  "dirs",
+ "ed25519-dalek",
  "getrandom 0.4.4",
  "hkdf",
  "hyper",
@@ -1692,6 +1693,7 @@ dependencies = [
  "url",
  "uuid",
  "windows-sys 0.61.2",
+ "x25519-dalek",
 ]
 
 [[package]]

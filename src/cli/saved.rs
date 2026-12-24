@@ -2,7 +2,7 @@
 
 use std::{
     fs, io,
-    net::{IpAddr, SocketAddr},
+    net::IpAddr,
     path::{Path, PathBuf},
 };
 
@@ -20,7 +20,7 @@ pub struct Address {
     pub port: u16,
     pub pairing_file: PathBuf,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    proxy: Option<SocketAddr>,
+    pub proxy: Option<LocalProxy>,
 }
 
 /// The same folder as `ohand serve` uses, so that both follow the same rules.
@@ -119,12 +119,8 @@ impl Address {
 
     /// Reaches the iPhone only through this proxy, if there is one.
     pub fn through(mut self, proxy: Option<LocalProxy>) -> Self {
-        self.proxy = proxy.map(LocalProxy::address);
+        self.proxy = proxy;
         self
-    }
-
-    pub fn proxy(&self) -> Result<Option<LocalProxy>> {
-        self.proxy.map(LocalProxy::new).transpose()
     }
 
     pub fn save(&self, dir: &Path) -> Result<()> {
@@ -145,9 +141,8 @@ impl Address {
         let saved: Self = serde_json::from_slice(&data).map_err(|_| {
             Error::Invalid("the saved iPhone is damaged; run `ohand use` again".into())
         })?;
-        let proxy = saved.proxy()?;
         let address = Self::new(saved.host, saved.port, &saved.pairing_file)?;
-        Ok(Some(address.through(proxy)))
+        Ok(Some(address.through(saved.proxy)))
     }
 }
 
@@ -171,12 +166,33 @@ mod tests {
         let address = Address::new(host, 1, &pairing).unwrap();
         address.save(&dir).unwrap();
         assert!(Address::load(&dir).unwrap() == Some(address.clone()));
-        let proxied = address.through(Some("127.0.0.1:1055".parse().unwrap()));
-        proxied.save(&dir).unwrap();
-        assert!(Address::load(&dir).unwrap() == Some(proxied));
-        let saved = fs::read_to_string(dir.join(FILE)).unwrap();
-        fs::write(dir.join(FILE), saved.replace("127.0.0.1", "192.0.2.1")).unwrap();
-        assert!(Address::load(&dir).is_err(), "not on this computer");
+        let file = dir.join(FILE);
+        for form in ["http://127.0.0.1:1055", "127.0.0.1:1055"] {
+            let proxied = address.clone().through(Some(form.parse().unwrap()));
+            proxied.save(&dir).unwrap();
+            let saved: serde_json::Value =
+                serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+            assert_eq!(saved["proxy"], form);
+            assert!(Address::load(&dir).unwrap() == Some(proxied));
+        }
+        let near = "http://198.18.0.1:3130";
+        let trusted = LocalProxy::trusted(near).unwrap();
+        let trusted = address.clone().through(Some(trusted));
+        trusted.save(&dir).unwrap();
+        assert!(Address::load(&dir).unwrap() == Some(trusted));
+        let text = fs::read_to_string(&file).unwrap();
+        fs::write(&file, text.replace("198.18.0.1", "192.0.2.1")).unwrap();
+        assert!(Address::load(&dir).is_err(), "a proxy on the internet");
+
+        let plain = address.through(Some("127.0.0.1:1055".parse().unwrap()));
+        plain.save(&dir).unwrap();
+        let elsewhere = fs::read_to_string(&file).unwrap();
+        fs::write(&file, elsewhere.replace("127.0.0.1", "198.18.0.1")).unwrap();
+        assert!(Address::load(&dir).is_err(), "nobody said to trust it");
+        fs::write(&file, elsewhere.replace("127.0.0.1", "192.0.2.1")).unwrap();
+        assert!(Address::load(&dir).is_err(), "a proxy on another computer");
+        fs::remove_file(&file).unwrap();
+        Address::new(host, 1, &pairing).unwrap().save(&dir).unwrap();
 
         #[cfg(unix)]
         {
