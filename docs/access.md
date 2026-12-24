@@ -108,6 +108,10 @@ has to be on, and `ohand serve` has to run.
 Do not share the shortcut, because the key is in it. If someone else got it, run `ohand shortcut on` again for a new
 key, or `ohand shortcut off`. With the key, someone in your tailnet can stop your agents, but nothing more.
 
+**If control is taken again right after you gave it back, and it was not you, someone else has the key.** Run
+`ohand shortcut off`. In `ohand activity`, `shortcut` stands where `owner` stands for this computer, and wrong keys are
+counted as `wrong_key`.
+
 While there is a key, the Shortcuts app stays protected.
 
 ## Watch in a browser

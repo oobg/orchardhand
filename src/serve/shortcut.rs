@@ -17,7 +17,7 @@ use axum::{
 use super::{
     connections::Claim,
     handover::{self, LetGo},
-    only,
+    journal, only,
     state::{Store, hash, same, secret},
 };
 use crate::phone::{Error, Result};
@@ -28,6 +28,8 @@ pub const APP: &str = "com.apple.shortcuts";
 pub const FILE: &str = "shortcut.key";
 /// Someone is waiting with the iPhone in hand. Stopping goes on after this.
 const PATIENCE: Duration = Duration::from_secs(10);
+/// Its name in the activity log.
+const NAME: &str = "shortcut";
 
 /// Makes a key, which replaces the one before.
 pub fn turn_on(store: &Store) -> Result<String> {
@@ -78,13 +80,16 @@ async fn take(
 ) -> Response {
     let key = only(&headers, header::AUTHORIZATION).and_then(|v| v.strip_prefix("Bearer "));
     if !key.is_some_and(|key| is_key(&store, key.trim())) {
+        // Repeated ones are counted, and push out nothing important.
+        let kind = journal::Kind::Other;
+        journal::write(&store, kind, "-", NAME, "control.taken", "wrong_key");
         let why = "You do NOT have control: the key of this shortcut is wrong.";
         return (StatusCode::UNAUTHORIZED, why).into_response();
     }
     // Even on a connection that is being closed, taking control comes first.
     claim.hold();
     let taken = tokio::task::spawn_blocking(move || {
-        let take = handover::take(&store)?;
+        let take = handover::take_from(&store, NAME)?;
         Ok::<_, Error>(handover::wait(&store, &take, PATIENCE))
     });
     match taken.await {

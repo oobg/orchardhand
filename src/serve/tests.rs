@@ -3011,6 +3011,13 @@ async fn a_shortcut_stops_an_agent_and_says_what_came_of_it() {
         assert!(server.store.read().unwrap().is_taken());
         // Pressing it again is fine.
         assert_eq!(server.take(&key).await.0, 200);
+        // It can be told apart from the owner at the computer.
+        handover::give(&server.store).unwrap();
+        handover::take(&server.store).unwrap();
+        let log = journal::read(&server.store, 100).unwrap();
+        let taken = log.iter().filter(|e| e.action == "control.taken");
+        let from: Vec<_> = taken.map(|e| e.app.as_str()).collect();
+        assert_eq!(from, ["shortcut", "owner"]);
     }
 }
 
@@ -3051,6 +3058,11 @@ async fn the_key_of_the_shortcut_only_takes_control() {
 
     assert!(shortcut::turn_off(&server.store).unwrap());
     refused(&key).await;
+    let log = journal::read(&server.store, 100).unwrap();
+    let wrong: Vec<_> = log.iter().filter(|e| e.app == "shortcut").collect();
+    assert_eq!(wrong.len(), 1, "{wrong:?}");
+    assert_eq!((wrong[0].result.as_str(), wrong[0].times), ("wrong_key", 7));
+    assert!(!format!("{log:?}").contains(&key));
 }
 
 // --- What a server that is killed leaves behind ---
