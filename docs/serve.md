@@ -41,14 +41,16 @@ A request is checked in this order.
    that key works nowhere else.
 
 The server keeps at most 48 connections from one device and 96 in total. At the limit, it closes the oldest connection
-that never had an accepted request, then the oldest idle one. A connection that sends no complete request header within
-30 seconds, or no complete body within 15, is closed too.
+that never had an accepted request, then the oldest idle one. Beyond these limits, up to 8 closing connections may take
+at most a second to finish sending an answer. A connection that sends no complete request header within 30 seconds, or
+no complete body within 15, is closed too.
 
 When all of these are busy, up to 8 more connections are let in, at most 2 from one device. They do not work for agents.
 So the [shortcut](access.md#from-the-iphone) can take control even then.
 
 One agent can use 8 connections at a time, so that others on the same device get through. Further requests get
-`503` until one is free.
+`503` until one is free. The answer says whether the agent has too many requests or its connection was closed to make
+room for others.
 
 Carriers and other VPNs use 100.64.0.0/10 too, so the network interface is checked as well. On Linux and Windows its
 name must start with `tailscale`. On macOS it must also have a Tailscale IPv6 address. The server does not start if you
@@ -67,9 +69,12 @@ not supported.
 | `iphone_enter_text` | types Korean, English, digits and symbols with a keyboard |
 
 Tap, scroll and text name the capture the agent decided on. It must be the agent's newest one, less than 60 seconds old,
-and the same app must still be in front. Most actions answer with a new capture. `iphone_tap` with `"show": false` skips
-it, and the old capture stays valid for the next tap. An input from another agent or `ohand take` makes a capture invalid. A
-screenshot by another agent does not.
+and the same app must still be in front. Each capture is good for one input. Any input, also from another agent, and
+`ohand take` make earlier captures invalid. A screenshot by another agent does not. Most actions answer with a new
+capture. `iphone_tap` with `"show": false` skips it.
+
+An agent whose connection ends before it gets the answer to an action has to take a new screenshot before the next one.
+If it may not see the screen, disconnect it and connect it again.
 
 An action reports its `outcome`.
 

@@ -20,7 +20,7 @@ use std::{
 };
 
 use base64::{Engine, prelude::BASE64_URL_SAFE_NO_PAD};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::IgnoredAny};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
@@ -240,9 +240,9 @@ pub struct State {
     /// no longer counts.
     #[serde(rename = "pauses")]
     takes: u64,
-    /// See [`crate::control::HiddenApp::TrustCapture`].
-    #[serde(default)]
-    pub trust_captures: bool,
+    /// An older version wrote this. It means nothing any more.
+    #[serde(default, skip_serializing, rename = "trust_captures")]
+    _trust_captures: IgnoredAny,
     pub protected: BTreeSet<String>,
     /// Goes up when the owner disconnects everyone. Whatever was approved before
     /// is worth nothing then.
@@ -259,7 +259,7 @@ impl Default for State {
             version: 1,
             taken: false,
             takes: 0,
-            trust_captures: false,
+            _trust_captures: IgnoredAny,
             protected: RECOMMENDED.iter().map(|id| (*id).to_owned()).collect(),
             generation: 0,
             asking: BTreeMap::new(),
@@ -914,6 +914,22 @@ mod tests {
         assert!(Store::open(store.dir()).is_err());
         fs::remove_file(store.file()).unwrap();
         assert!(store.read().is_err());
+    }
+
+    #[test]
+    fn a_setting_that_was_removed_is_read_and_dropped() {
+        let store = temporary();
+        let mut old: serde_json::Value =
+            serde_json::from_slice(&fs::read(store.file()).unwrap()).unwrap();
+        for value in [true, false] {
+            old["trust_captures"] = value.into();
+            fs::write(store.file(), old.to_string()).unwrap();
+            assert!(!store.read().unwrap().taken);
+        }
+        store.update(|s| s.taken = true).unwrap();
+        let new = fs::read_to_string(store.file()).unwrap();
+        assert!(!new.contains("trust_captures"));
+        assert!(store.read().unwrap().taken);
     }
 
     #[test]

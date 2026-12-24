@@ -47,7 +47,6 @@ ohand shortcut on                    # take control from the iPhone, see below; 
 ohand protected list
 ohand protected add com.example.bank
 ohand protected remove com.example.bank
-ohand trust-captures on              # see "When the front app is unknown"; off by default
 ohand activity                       # what agents did
 ```
 
@@ -105,7 +104,8 @@ and add your own.
 **Shortcuts, Messages, Mail, App Store, Safari and Phone are not on the list.** Shortcuts can run actions of other
 apps. Protect it if agents do not need it: `ohand protected add com.apple.shortcuts`.
 
-- **If `ohand` cannot tell which app is in front, it blocks.** This happens when Developer Mode is off.
+- **If `ohand` cannot tell which app is in front, it blocks.** This happens when Developer Mode is off, so
+  agents cannot control the iPhone then.
 - A tap on an icon or a link can still bring a protected app to the front. Agents are then blocked, and you have to
   leave the app yourself.
 - The front app is checked right before an action, and about every 0.5 seconds while typing. Adding an app to the list
@@ -113,19 +113,6 @@ apps. Protect it if agents do not need it: `ohand protected add com.apple.shortc
 - Control Center is not detected. An agent has to look for it in the screenshot.
 - A WebDriverAgent runner has no login and ignores this list. Do not leave one reachable while you use `ohand serve`.
 - A notification from a protected app is still visible while another app is in front.
-
-### When the front app is unknown
-
-`ohand trust-captures on` allows inputs anyway. **Protected apps are then not blocked, including banking and payment
-apps.** Only turn it on if you accept that.
-
-- Each input must name a screenshot less than 30 seconds old, and each screenshot works for one input.
-- The agent also needs the permission to see the screen.
-- A locked iPhone still gets no input.
-- `ohand connections`, `ohand activity`, `ohand status` and the agent's `iphone_status` show that it is on. Inputs sent
-  this way are marked `app not checked` in the activity log.
-
-Turning it off takes effect at once. An input that relied on it stops.
 
 ## Activity log
 

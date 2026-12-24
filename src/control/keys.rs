@@ -28,6 +28,11 @@ impl Stroke {
     pub const SPACE: Self = Self::plain(KEY_SPACE);
     pub const RETURN: Self = Self::plain(KEY_RETURN);
     pub const BACKSPACE: Self = Self::plain(KEY_BACKSPACE);
+    pub const TAB: Self = Self::plain(0x2B);
+    pub const RIGHT: Self = Self::plain(0x4F);
+    pub const LEFT: Self = Self::plain(0x50);
+    pub const DOWN: Self = Self::plain(0x51);
+    pub const UP: Self = Self::plain(0x52);
     /// Control-Space moves to the other keyboard.
     pub const SWITCH: Self = Self::with(LEFT_CONTROL, KEY_SPACE);
     pub const SELECT_ALL: Self = Self::with(LEFT_COMMAND, KEY_A);
