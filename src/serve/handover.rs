@@ -278,27 +278,41 @@ fn note(store: &Store, from: &str, earlier: Option<Uuid>, taken: Taken) -> Take 
     }
 }
 
-/// Whether nobody can send an input because the state cannot be read. When there is no
-/// state, commands go on with the defaults.
-pub fn is_blocked(dir: &Path) -> bool {
-    match fs::read(dir.join(STATE)) {
-        Ok(data) => serde_json::from_slice::<State>(&data).is_err(),
-        Err(e) => e.kind() != io::ErrorKind::NotFound,
+/// How often the settings are read before this says that they cannot be. While another
+/// process replaces the file, Windows does not let anybody read it.
+const LOOKS: u32 = 10;
+const BETWEEN: Duration = Duration::from_millis(30);
+
+/// `None` when they cannot be read, and the defaults when there are none, because then
+/// commands go on with those.
+fn settings(dir: &Path) -> Option<State> {
+    let look = || match fs::read(dir.join(STATE)) {
+        Ok(data) => serde_json::from_slice(&data).ok(),
+        Err(e) => (e.kind() == io::ErrorKind::NotFound).then(State::default),
+    };
+    for _ in 1..LOOKS {
+        if let Some(state) = look() {
+            return Some(state);
+        }
+        std::thread::sleep(BETWEEN);
     }
+    look()
+}
+
+/// Whether nobody can send an input because the settings cannot be read.
+pub fn is_blocked(dir: &Path) -> bool {
+    settings(dir).is_none()
 }
 
 /// What the owner has to know when taking control failed because of `why`.
 pub fn not_taken(dir: &Path, why: &Error) -> Error {
-    let had_control = || {
-        let data = fs::read(dir.join(STATE)).ok()?;
-        Some(serde_json::from_slice::<State>(&data).ok()?.is_taken())
-    };
-    Error::Invalid(if is_blocked(dir) {
+    let settings = settings(dir);
+    Error::Invalid(if settings.is_none() {
         format!(
             "agents can send no input now, but you do not have control yet. Look at the iPhone, \
              because this cannot tell whether something is still pressed. {why}"
         )
-    } else if had_control() == Some(true) {
+    } else if settings.is_some_and(|state| state.is_taken()) {
         format!(
             "you had control already, and agents can do nothing until `ohand give`. But this \
              cannot tell whether everything stopped: {why}"
@@ -371,5 +385,29 @@ pub fn wait_and_tell(store: &Store, take: &Take, longest: Duration, waits: impl 
                 sleep(POLL);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_that_cannot_be_read_for_a_moment_do_not_count_as_blocked() {
+        let store = super::super::state::temporary();
+        let file = store.dir().join(STATE);
+        assert!(!is_blocked(store.dir()));
+        let state = fs::read(&file).unwrap();
+        fs::write(&file, "{").unwrap();
+        assert!(is_blocked(store.dir()));
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(BETWEEN * 3);
+                fs::write(&file, &state).unwrap();
+            });
+            assert!(!is_blocked(store.dir()));
+        });
+        fs::remove_file(&file).unwrap();
+        assert!(!is_blocked(store.dir()));
     }
 }

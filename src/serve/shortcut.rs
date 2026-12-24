@@ -88,12 +88,15 @@ async fn take(
     }
     // Even on a connection that is being closed, taking control comes first.
     claim.hold();
-    let dir = store.dir().to_owned();
     let taken = tokio::task::spawn_blocking(move || {
-        let take = handover::take_from(&store, NAME)?;
-        Ok::<_, Error>(handover::wait(&store, &take, PATIENCE))
+        match handover::take_from(&store, NAME) {
+            Ok(take) => Ok(handover::wait(&store, &take, PATIENCE)),
+            // Reads the settings several times, so not outside of here.
+            Err(_) => Err(handover::is_blocked(store.dir())),
+        }
     });
-    match taken.await {
+    let taken = taken.await;
+    match taken {
         Ok(Ok(LetGo::Released)) => {
             "You have control. Nothing is held down. The last action may have arrived."
                 .into_response()
@@ -107,7 +110,7 @@ async fn take(
         )) => "You have control, but the last action may not have stopped yet. Check the screen."
             .into_response(),
         Ok(Err(_)) | Err(_) => {
-            let why = if handover::is_blocked(&dir) {
+            let why = if matches!(taken, Ok(Err(true))) {
                 "You do NOT have control yet, but agents can send no input now: ohand cannot read \
                  its settings. Check the computer."
             } else {
