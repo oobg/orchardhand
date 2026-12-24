@@ -180,7 +180,17 @@ latest entries in an equal share of half of it.
 `OHAND_STATE_DIR` changes the folder. Set it for both the server and the commands.
 
 Only your user can open the folder, and tokens are stored as hashes. `ohand` stops if someone else was given access to
-the folder on macOS or Windows. If `state.json` is damaged, `ohand` refuses everything until you delete it.
+the folder on macOS or Windows.
+
+**If `state.json` cannot be read or is damaged, agents and commands can send no input.** Only `ohand key lock` still works.
+`ohand take` fails then, and says what to do:
+
+- After a run with `sudo`, the file may belong to root. Give it back with `sudo chown "$(id -un)" <file>`.
+- Or delete it. That disconnects every agent and protects only the recommended apps. **Agents can use the iPhone again
+  then,** so run `ohand take` first thing.
+
+If another `ohand` keeps the files locked, for example because it was suspended with Ctrl-Z, commands give up after 3
+seconds. When `ohand take` gives up like this, **you may not have control**. The message says so, and how to stop the agents.
 
 ## HTTPS
 

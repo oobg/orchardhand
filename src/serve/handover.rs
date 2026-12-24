@@ -19,7 +19,10 @@ use std::{
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::{journal, private, state::Store};
+use super::{
+    journal, private,
+    state::{STATE, State, Store},
+};
 use crate::phone::{Error, Result};
 
 const FILE: &str = "handover.json";
@@ -233,6 +236,39 @@ pub fn take_from(store: &Store, from: &str) -> Result<Take> {
         );
     }
     Ok(Take { count, earlier })
+}
+
+/// Whether nobody can send an input because the state cannot be read. When there is no
+/// state, commands go on with the defaults.
+pub fn is_blocked(dir: &Path) -> bool {
+    match fs::read(dir.join(STATE)) {
+        Ok(data) => serde_json::from_slice::<State>(&data).is_err(),
+        Err(e) => e.kind() != io::ErrorKind::NotFound,
+    }
+}
+
+/// What the owner has to know when taking control failed because of `why`.
+pub fn not_taken(dir: &Path, why: &Error) -> Error {
+    let had_control = || {
+        let data = fs::read(dir.join(STATE)).ok()?;
+        Some(serde_json::from_slice::<State>(&data).ok()?.is_taken())
+    };
+    Error::Invalid(if is_blocked(dir) {
+        format!(
+            "agents can send no input now, but you do not have control yet. Look at the iPhone, \
+             because this cannot tell whether something is still pressed. {why}"
+        )
+    } else if had_control() == Some(true) {
+        format!(
+            "you had control already, and agents can do nothing until `ohand give`. But this \
+             cannot tell whether everything stopped: {why}"
+        )
+    } else {
+        format!(
+            "you do NOT have control, and agents may go on. To stop them now, end `ohand serve` \
+             and run `ohand stop`. {why}"
+        )
+    })
 }
 
 /// Returns control to the agents. `false` when they had it already.

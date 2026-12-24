@@ -16,7 +16,7 @@ use std::{
         Arc,
         atomic::{AtomicU64, Ordering},
     },
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use base64::{Engine, prelude::BASE64_URL_SAFE_NO_PAD};
@@ -26,6 +26,12 @@ use subtle::ConstantTimeEq;
 
 use super::{private, shortcut};
 use crate::phone::{Error, Result};
+
+/// How long to wait for another process that changes something. That takes a moment,
+/// unless it was suspended.
+const LOCK: Duration = Duration::from_secs(3);
+/// The same for a file that could not be read. Every request reads several.
+const REPLACING: Duration = Duration::from_millis(300);
 
 const MINUTE: u64 = 60;
 const HOUR: u64 = 60 * MINUTE;
@@ -547,6 +553,8 @@ fn six_digits() -> String {
     }
 }
 
+pub(super) const STATE: &str = "state.json";
+
 /// The state on disk. Clones share the clock.
 #[derive(Clone)]
 pub struct Store {
@@ -579,7 +587,7 @@ impl Store {
             ahead: Arc::default(),
             holder: uuid::Uuid::new_v4(),
         };
-        let _lock = store.lock(true)?;
+        let lock = store.lock(true)?;
         if !store.file().exists() {
             let mut state = State::default();
             // The owner deleted the state, but the shortcut still works.
@@ -588,7 +596,7 @@ impl Store {
             }
             store.write(&state)?;
         }
-        store.load()?;
+        store.load_locked(&lock)?;
         Ok(store)
     }
 
@@ -613,29 +621,37 @@ impl Store {
     }
 
     pub fn read(&self) -> Result<State> {
-        self.load()
+        self.parse(self.whole(STATE))
     }
 
     /// Reads a file that is only ever changed with [`Store::replace`]. That does not
     /// need the lock. Every request reads one, and many at once would keep whoever
-    /// wants to change something waiting, such as the owner who takes control.
+    /// wants to change something waiting, such as the owner who takes control. Whoever
+    /// holds the lock uses [`Store::whole_locked`], because this may wait for it.
     pub fn whole(&self, name: &str) -> io::Result<Vec<u8>> {
         let file = self.dir.join(name);
         fs::read(&file).or_else(|e| {
-            if e.kind() == io::ErrorKind::NotFound {
+            // Only on Windows does a file that is being replaced look unreadable.
+            if cfg!(unix) || e.kind() == io::ErrorKind::NotFound {
                 return Err(e);
             }
-            // Perhaps it was being replaced just now.
-            let _lock = self.lock(false).map_err(io::Error::other)?;
+            // Perhaps that was just now. Why it cannot be read says more
+            // than why there is no lock.
+            let _lock = self.lock_within(false, REPLACING);
             fs::read(&file)
         })
+    }
+
+    /// The same for whoever holds the lock.
+    pub fn whole_locked(&self, _: &fs::File, name: &str) -> io::Result<Vec<u8>> {
+        fs::read(self.dir.join(name))
     }
 
     /// Change the state. Nothing else can change it in between, and it is on
     /// disk when this returns.
     pub fn update<T>(&self, change: impl FnOnce(&mut State) -> T) -> Result<T> {
-        let _lock = self.lock(true)?;
-        let before = self.load()?;
+        let lock = self.lock(true)?;
+        let before = self.load_locked(&lock)?;
         let mut state = before.clone();
         let result = change(&mut state);
         if state != before {
@@ -644,8 +660,14 @@ impl Store {
         Ok(result)
     }
 
-    /// Held until the file is dropped.
+    /// Held until the file is dropped. Gives up when another process does not let go of
+    /// it. The same process must not ask for it again meanwhile.
     pub fn lock(&self, exclusive: bool) -> Result<fs::File> {
+        self.lock_within(exclusive, LOCK)
+    }
+
+    pub(super) fn lock_within(&self, exclusive: bool, longest: Duration) -> Result<fs::File> {
+        let until = Instant::now() + longest;
         let file = private::options()
             .read(true)
             .write(true)
@@ -653,30 +675,55 @@ impl Store {
             .truncate(false)
             .open(self.dir.join("lock"))
             .and_then(|file| {
-                if exclusive {
-                    file.lock()?;
-                } else {
-                    file.lock_shared()?;
+                loop {
+                    let locked = if exclusive {
+                        file.try_lock()
+                    } else {
+                        file.try_lock_shared()
+                    };
+                    match locked {
+                        Ok(()) => return Ok(file),
+                        Err(fs::TryLockError::Error(e)) => return Err(e),
+                        Err(fs::TryLockError::WouldBlock) if Instant::now() < until => {
+                            std::thread::sleep(Duration::from_millis(2));
+                        }
+                        Err(fs::TryLockError::WouldBlock) => {
+                            return Err(io::Error::other(
+                                "another ohand has been changing it for too long. It may be \
+                                 suspended with Ctrl-Z. Let it go on with fg, or end it, and try \
+                                 again",
+                            ));
+                        }
+                    }
                 }
-                Ok(file)
             });
         file.map_err(|e| broken("lock the state", &e))
     }
 
     fn file(&self) -> PathBuf {
-        self.dir.join("state.json")
+        self.dir.join(STATE)
     }
 
-    fn load(&self) -> Result<State> {
-        let data = self
-            .whole("state.json")
-            .map_err(|e| broken("read the state", &e))?;
+    fn load_locked(&self, lock: &fs::File) -> Result<State> {
+        self.parse(self.whole_locked(lock, STATE))
+    }
+
+    fn parse(&self, data: io::Result<Vec<u8>>) -> Result<State> {
+        let file = self.file();
+        let file = file.display();
+        // Starting over would return control to the agents, so only the owner does it.
+        let delete = "delete it. That disconnects every agent, protects only the recommended apps, \
+                      and lets agents use the iPhone until you run `ohand take`";
+        let data = data.map_err(|e| match e.kind() {
+            io::ErrorKind::NotFound => broken("read the state", &e),
+            _ => Error::Invalid(format!(
+                "cannot read {file}: {e}. Everything is refused until you make it a file that \
+                 you can read, or {delete}"
+            )),
+        })?;
         serde_json::from_slice(&data).map_err(|_| {
-            // Starting over would return control to the agents.
             Error::Invalid(format!(
-                "{} is damaged. Everything is refused until you delete it, which disconnects \
-                 every agent",
-                self.file().display()
+                "{file} is damaged. Everything is refused until you {delete}"
             ))
         })
     }
@@ -684,7 +731,7 @@ impl Store {
     fn write(&self, state: &State) -> Result<()> {
         serde_json::to_vec_pretty(state)
             .map_err(io::Error::from)
-            .and_then(|data| self.replace("state.json", &data))
+            .and_then(|data| self.replace(STATE, &data))
             .map_err(|e| broken("save the state", &e))
     }
 
