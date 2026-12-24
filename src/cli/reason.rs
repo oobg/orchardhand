@@ -202,6 +202,9 @@ codes! {
         "Read the message, then look with `ohand screen --image now.png`.";
 }
 
+/// When the answer already has the new screen.
+pub const CHOOSE_AGAIN: &str = "Choose again from the screen below, with its number in --screen.";
+
 /// What to do now. How it ended counts more than why.
 pub fn next(outcome: Ending, code: &str) -> Option<&'static str> {
     match outcome {
