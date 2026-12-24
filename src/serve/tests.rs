@@ -3345,6 +3345,43 @@ async fn one_agent_can_only_wait_so_often_and_not_after_it_was_disconnected() {
 }
 
 #[tokio::test]
+async fn waiting_agents_leave_connections_for_the_others() {
+    let server = start(Fake::default()).await;
+    let agents: Vec<_> = (0..7)
+        .map(|_| connect(&server.store, Rights::ALL, &server.site.resource()).1)
+        .collect();
+    let wait = |agent: &Tokens| {
+        let asked = json!({ "event": "app.changed", "seconds": 45 });
+        result(server.call_as(Some(&agent.access), "iphone_wait_event", asked))
+    };
+    let mut waiting = tokio::task::JoinSet::new();
+    for agent in agents[..6].iter().flat_map(|agent| [agent; 4]) {
+        waiting.spawn(wait(agent));
+    }
+    server.until_waiting(24).await;
+    let refused = wait(&agents[6]).await;
+    assert_eq!(refused["isError"], true, "{refused}");
+    // Anything else still works.
+    assert_eq!(
+        server.outcome("iphone_open_app", open_app()).await.0,
+        "sent"
+    );
+    waiting.shutdown().await;
+    // Their places are free again.
+    let again = async {
+        loop {
+            let asked = json!({ "event": "app.changed", "seconds": 1 });
+            let call = server.call_as(Some(&agents[6].access), "iphone_wait_event", asked);
+            if result(call).await["isError"] != true {
+                return;
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+    };
+    timeout(Duration::from_secs(10), again).await.unwrap();
+}
+
+#[tokio::test]
 async fn an_agent_that_may_not_see_only_hears_who_has_control() {
     let server = start(Fake::default()).await;
     let only_control = Rights {
