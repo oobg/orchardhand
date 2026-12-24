@@ -304,7 +304,28 @@ async fn a_name_like_next_needs_a_person_when_the_screen_says_something_risky() 
         assert_eq!(answer.outcome, Ending::Sent, "{:?}", answer.reason);
         assert_eq!(on.phone.taps(), 2);
     };
-    tokio::join!(risky, harmless);
+    // Many apps always show the first ones.
+    let social = [
+        ("구독", BUTTON),
+        ("댓글 12", BUTTON),
+        ("공유", BUTTON),
+        ("다음", BUTTON),
+    ];
+    let payment = [("결제 금액", TEXT), ("12,000원", TEXT), ("다음", BUTTON)];
+    let next = async |see: &str, things: &[(&str, u64)]| {
+        let on = Setup::new(&[page(things)]).await;
+        let steps = format!("see {see}\ntap --type button --name 다음");
+        let answer = on.run(&steps, &[], None).await;
+        (answer.outcome, on.phone.taps())
+    };
+    let ((), (), social, payment) = tokio::join!(
+        risky,
+        harmless,
+        next("--type button --name 구독", &social),
+        next("--type text --name '결제 금액'", &payment)
+    );
+    assert_eq!(social, (Ending::Sent, 1));
+    assert_eq!(payment, (Ending::NotSent, 0));
 }
 
 #[tokio::test(flavor = "multi_thread")]

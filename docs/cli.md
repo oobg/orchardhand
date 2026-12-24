@@ -289,8 +289,10 @@ ohand do family "I am on my way"
 - **Text is never saved.** A step has a blank like `{text}`, and `ohand do` gets the text. The field has to have the
   keyboard, so tap it first. Names that sound like a password are refused. The result cannot say what the field holds.
 - **Buttons that send, pay or delete ask you each time**, in the terminal, right before the tap. So do names like `OK`,
-  `Yes` and `Confirm`, and names in another script than English and Korean. Names like `Next`, `Done`,
-  `Change` and `Follow` ask when a `see` right before them or the screen has a word like delete. All of these words count in English and Korean.
+  `Yes` and `Confirm`, and names in another script than English and Korean. Names like `Next`, `Done`, `Change` and
+  `Follow` ask when a `see` right before them or the screen has a word or a price that is about money, sending, deleting,
+  or ending or changing an account. Words that many apps always show, like `Comments`, do not count there. All of these
+  words count in English and Korean.
 - **`ohand` does not know every such name**, and none in other languages: `Enviar` looks harmless to it. So saving lists
   the buttons that are tapped without asking you. Give the numbers of those that should ask each time, or write `--ask`
   after `tap` in the file.
