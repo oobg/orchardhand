@@ -138,7 +138,8 @@ $ ohand screen --section Anna
 - `keyboard` is the keyboard on the screen, while a field has the cursor.
 - **Lists, tabs and dialogs are not marked**, because the iPhone does not tell them apart. Nothing is left out without
   its number.
-- One section alone may miss a dialog that opened in another. List the sections again when something is odd.
+- One section alone may miss a dialog that opened in another. List the sections again when something is odd. After an
+  `unknown` result, only the whole screen is enough: `ohand screen`.
 - When only a part of the screen arrived and the section is not in it, the answer says so. Repeat the command then.
 - If several sections have the name, all of them are shown. `e14` is the same element as in the whole list.
 - It does not save time on the iPhone, which reads the whole screen each time. It is only less to read.
@@ -231,6 +232,7 @@ screen was moving anyway, nobody can tell, and it only says `sent`. None of this
 - `ohand events` in a second terminal shows every tap as it happens. With `--json` it prints one object per line. Skip
   objects whose `type` you do not know. For `run`, each tap ends at `sent`, and `input.batch` tells whether the screen
   changed.
+- `ohand events --speak` also [says it aloud](reference/events.md#spoken) on the computer.
 - `ohand wait control.returned` waits until the owner gives control back. See [Events](reference/events.md).
 - `--timing` also lists every call to the iPhone, such as `app in front`, `get ready` and `touch`, and when it began.
   With `--json` they are in `calls`. They hold no app names, no text and no positions.

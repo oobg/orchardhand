@@ -40,6 +40,7 @@ its battery this way is not checked yet.
 | `reason` | object or null | `code` from the list below, and a `message` for people |
 | `next` | string or null | One thing to do |
 | `last_failure` | object or null | With a connection: the `code` of the last failure of the commands, and `at` in seconds since 1970. Only for the iPhone saved with `ohand use`. Failures of `ohand serve` are not in there |
+| `shortcut` | object or null | `null` when [the shortcut on the iPhone](../access.md#from-the-iphone) is off. Otherwise `works`, and `why_not` when it cannot take control |
 
 `way` and `online` come from the `tailscale` command on this computer. Without it they are `null`.
 

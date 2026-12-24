@@ -161,15 +161,19 @@ Do not try to get around the proxy. Tell the owner that the first connection rea
 not work, and that there is another way:
 
 1. The owner runs [`ohand serve`](../serve.md) on a computer in the tailnet that is always on. That computer connects to
-   the iPhone, and needs no proxy. **It has to serve [HTTPS](../access.md#https), never `--insecure-http`.** Tailscale's
-   encryption begins only behind the proxy. Without a certificate, whoever runs the proxy can read your login token and
-   the pictures of the screen.
+   the iPhone, and needs no proxy. **It has to serve [HTTPS](../access.md#https), which it does by itself, never
+   `--insecure-http`.** Tailscale's encryption begins only behind the proxy. Without a certificate, whoever runs the
+   proxy can read your login token and the pictures of the screen.
 2. The owner changes the access rules in Tailscale from [step 3](#3-owner-decide-then-make-a-pairing-for-this-vm-only).
    The VM may now reach only the port of `ohand serve` on that computer, `7717` unless `--port` changed it, and no longer
    the iPhone.
 3. The owner removes the VM's pairing on the iPhone, as in [End the access](#end-the-access). **Deleting the file in the
    VM is not enough,** because it may have been copied. The new way does not need it.
-4. You connect to the [MCP server](../access.md), and the pairing file of the other computer stays there.
+4. The owner runs [`ohand invite`](../access.md#invite-an-agent) there and pastes the text into the chat within 10
+   minutes. It has the address, the certificate and an invitation that works once. The pairing file stays on that computer.
+5. You do what the text says. **Trust only the certificate in it, and never turn the check off.** Do not download the
+   certificate from the server. If the check fails, someone may read along, or the proxy opens the encryption. Stop and
+   tell the owner.
 
 This was tried once: a cloud agent behind such a proxy was allowed in, and used the Calculator of a real iPhone through
 `ohand serve` on a Mac in the tailnet. That short test ran without a certificate, which is not safe for real use. With

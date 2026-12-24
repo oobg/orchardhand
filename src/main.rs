@@ -17,14 +17,13 @@ use orchardhand::{
         status::{self, Status},
         way::{self, Kind, Way},
     },
-    control::iphone::Tailscale,
     fake::Fake,
     launch,
     native::{Native, NativeAt, REMOTE_PAIRING_PORT},
     phone::{Error, Phone, Reach, Result},
     proxy::LocalProxy,
     runner::RunnerAt,
-    serve::{self, state::Store},
+    serve::{self, shortcut::Works, state::Store},
     steps::Steps,
 };
 
@@ -166,33 +165,21 @@ enum Command {
         /// Use a pretend iPhone, to try the server without touching a real one
         #[arg(long, conflicts_with_all = ["runner", "host"])]
         fake: bool,
-        /// Serve HTTPS with this certificate (PEM), e.g. from `tailscale cert`.
-        /// Needs --allow-host with the certificate's name. A real iPhone needs
-        /// this or --insecure-http
+        /// Use this certificate (PEM), e.g. from `tailscale cert`, and not the one
+        /// that ohand makes. For agents that cannot be given a certificate. Needs
+        /// --allow-host with the certificate's name
         #[arg(long, value_name = "FILE", requires_all = ["tls_key", "allow_host"])]
         tls_cert: Option<PathBuf>,
         /// The certificate's key. Only your user may be able to read it
         #[arg(long, value_name = "FILE", requires = "tls_cert")]
         tls_key: Option<PathBuf>,
-        /// Serve a real iPhone over plain HTTP. Agents cannot tell then whether
-        /// they talk to this server or to another program on its address
+        /// Serve plain HTTP. Agents cannot tell then whether they talk to this
+        /// server or to another program on its address
         #[arg(long, conflicts_with = "tls_cert")]
         insecure_http: bool,
     },
 }
 
-const NEEDS_HTTPS: &str = "not started: a real iPhone needs HTTPS. Over plain HTTP, agents cannot \
-tell whether they talk to this server or to another program on its address.
-
-`tailscale cert` makes the certificate. It puts the name of this computer and of your tailnet in \
-public logs, and they stay there. If the name should not be public, rename the computer in \
-Tailscale first. Then run:
-
-  tailscale cert <computer>.<tailnet>.ts.net
-  ohand serve --allow-host <computer>.<tailnet>.ts.net \\
-    --tls-cert <computer>.<tailnet>.ts.net.crt --tls-key <computer>.<tailnet>.ts.net.key
-
-To accept the risk of plain HTTP instead, add --insecure-http";
 const INSECURE: &str = "warning: this is plain HTTP. Another program that takes this address could \
 get the agents' access to your iPhone.";
 
@@ -384,6 +371,27 @@ impl Target {
         address.is_some_and(|address| address.is_saved_in(dir))
     }
 
+    /// The iPhone for `ohand serve`.
+    fn to_serve(&self) -> Result<Address> {
+        let iphone = match (self.host, &self.pairing_file, &self.runner) {
+            (Some(host), Some(file), None) => Some(Address {
+                host,
+                port: self.host_port,
+                pairing_file: file.clone(),
+                proxy: self.proxy_to(host)?,
+            }),
+            (None, None, None) => self.saved()?,
+            _ => None,
+        };
+        iphone.ok_or_else(|| {
+            Error::Invalid(
+                "ohand serve reaches the iPhone over Tailscale only. Save one with `ohand use`, \
+                 give --host and --pairing-file, or try it with --fake"
+                    .into(),
+            )
+        })
+    }
+
     /// The iPhone from `ohand use`. A proxy given now replaces the saved one.
     fn saved(&self) -> Result<Option<Address>> {
         let saved = Address::load(&saved::folder()?)?;
@@ -434,59 +442,32 @@ async fn run(target: Target, command: Command) -> Result<()> {
             tls_key,
             insecure_http,
         } => {
-            let options = |screen, commands| {
+            let security = match tls_cert.zip(tls_key) {
+                Some((cert, key)) => serve::Security::Files(cert, key),
+                None if insecure_http => {
+                    eprintln!("{INSECURE}");
+                    serve::Security::PlainHttp
+                }
+                None => serve::Security::Own,
+            };
+            let options = |screen| {
                 let store = Store::open_default()?;
                 Ok(serve::Options {
                     port,
                     address,
                     names: allow_host,
-                    tls: tls_cert.clone().zip(tls_key),
-                    commands,
+                    security,
+                    commands: None,
                     store,
                     screen,
                 })
             };
             if fake {
                 let fake = Fake::default();
-                return serve::run(options(Some(Arc::new(fake.clone())), None)?, || fake).await;
+                return serve::run(options(Some(Arc::new(fake.clone())))?, || fake).await;
             }
-            let proxy = target.host.map(|host| target.proxy_to(host)).transpose()?;
-            let (Some(host), Some(pairing_file), None) =
-                (target.host, target.pairing_file, target.runner)
-            else {
-                return Err(Error::Invalid(
-                    "ohand serve reaches the iPhone over Tailscale only. Give --host and \
-                     --pairing-file, or --fake to try it"
-                        .into(),
-                ));
-            };
-            if tls_cert.is_none() {
-                if !insecure_http {
-                    return Err(Error::Invalid(NEEDS_HTTPS.into()));
-                }
-                eprintln!("{INSECURE}");
-            }
-            let (port, proxy) = (target.host_port, proxy.flatten());
-            let address = Address {
-                host,
-                port,
-                pairing_file: pairing_file.clone(),
-                proxy,
-            };
-            let phone = move || {
-                println!(
-                    "Connecting to the iPhone now. If its developer image is missing, it is restored."
-                );
-                let phone = Tailscale::new(host, pairing_file).port(port);
-                match proxy {
-                    Some(proxy) => phone.proxy(proxy),
-                    None => phone,
-                }
-            };
-            let options = options(None, Some(address))?;
-            // The commands and the server would both send inputs to the iPhone.
-            let _claim = keeper::take_over(options.store.dir()).await?;
-            return serve::run(options, phone).await;
+            let iphone = target.to_serve()?;
+            return serve::begin::with_iphone(options(None)?, iphone).await;
         }
         _ => {}
     }
@@ -526,6 +507,11 @@ async fn status(target: &Target, verbose: bool, json: bool) -> ExitCode {
                 .with_last(&dir, target.is_saved(&dir))
         }
         (None, Err(e)) => return fail(&e),
+    };
+    let store = saved::folder().and_then(|dir| Store::open(&dir));
+    let found = Status {
+        shortcut: store.ok().and_then(|store| Works::look(&store)),
+        ..found
     };
     let headline = found.headline();
     if json {

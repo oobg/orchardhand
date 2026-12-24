@@ -25,8 +25,10 @@ pub mod saved;
 mod script;
 pub mod session;
 pub mod setup;
+pub mod speak;
 pub mod status;
 pub(crate) mod switcher;
+pub(crate) mod times;
 pub mod way;
 pub mod wire;
 
@@ -56,6 +58,7 @@ use reason::Code;
 use rules::Rules;
 use runs::Run;
 use saved::Address;
+use speak::{News, Speaker};
 
 /// Slow enough that a list does not glide far.
 const SWIPE_SECONDS: f64 = 0.5;
@@ -251,6 +254,16 @@ pub enum Command {
         #[command(flatten)]
         out: Out,
     },
+    /// Show how long the apps of the saved iPhone usually take
+    Stats {
+        #[command(subcommand)]
+        action: Option<StatsAction>,
+        /// Print JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Delete the times that `ohand stats` shows
+    Forget,
     /// List the runs that have a name: waiting, running and recent ones
     Runs {
         /// Print JSON
@@ -289,6 +302,10 @@ pub enum Command {
         /// Print one JSON object per line
         #[arg(long)]
         json: bool,
+        /// Also say aloud on this computer when commands start, end or are refused
+        /// and who has control. Never says the name of an app or typed text
+        #[arg(long)]
+        speak: bool,
     },
     /// Wait until something happens
     Wait {
@@ -398,6 +415,14 @@ pub enum LabsAction {
         /// From `ohand labs`
         name: String,
     },
+}
+
+#[derive(Subcommand)]
+pub enum StatsAction {
+    /// Delete the times and measure nothing any more
+    Off,
+    /// Measure again
+    On,
 }
 
 #[derive(Subcommand)]
@@ -526,6 +551,8 @@ impl Command {
                 | Self::Keep
                 | Self::Wait { .. }
                 | Self::Alias { .. }
+                | Self::Stats { .. }
+                | Self::Forget
                 | Self::Runs { .. }
         )
     }
@@ -538,6 +565,8 @@ impl Command {
                 | Self::Keep
                 | Self::Wait { .. }
                 | Self::Alias { .. }
+                | Self::Stats { .. }
+                | Self::Forget
                 | Self::Labs { .. }
                 | Self::Runs { .. }
                 | Self::History { .. }
@@ -691,8 +720,12 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
             timeout,
             json,
         } => return wait(&dir, event, timeout, json).await,
-        Command::Events { json } => {
+        Command::Events { json, speak } => {
+            let speaker = speak.then(Speaker::start).transpose()?;
             let each = |event: &serde_json::Value| {
+                if let Some(speaker) = &speaker {
+                    speaker.hear(event);
+                }
                 let line = if json {
                     event.to_string()
                 } else {
@@ -714,6 +747,9 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
                 ended = keeper::watch(&dir, &address, each) => {
                     ended?;
                     eprintln!("The connection was closed.");
+                    if let Some(speaker) = speaker {
+                        speaker.finish(News::Control("The connection was closed.")).await;
+                    }
                 }
                 _ = tokio::signal::ctrl_c() => {}
             }
@@ -729,6 +765,12 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
             for run in runs.iter().filter(|_| !as_json) {
                 println!("{}", run.line());
             }
+            return Ok(ExitCode::SUCCESS);
+        }
+        Command::Stats { action, json } => return show_times(&dir, action, json),
+        Command::Forget => {
+            drop(times::forget(&dir)?);
+            println!("The times were deleted.");
             return Ok(ExitCode::SUCCESS);
         }
         Command::Net { action } => {
@@ -772,7 +814,11 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
 async fn choose(dir: &Path, address: &Address) -> Result<bool> {
     // It may be connected to the iPhone that was saved before.
     let stopped = keeper::stop_unless_served(dir).await?;
+    // The server can go on measuring the one from before, so nothing may be noted
+    // until the new one is saved.
+    let mut _unnoted = None;
     if !address.is_saved_in(dir) {
+        _unnoted = Some(times::forget(dir)?);
         cause::LastFailure::forget(dir);
     }
     address.save(dir)?;
@@ -822,6 +868,34 @@ fn show_history(
                 eprintln!("The history is off. `ohand history on` turns it on.");
             } else if entries.is_empty() {
                 eprintln!("Nothing is noted yet.");
+            }
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn show_times(dir: &Path, action: Option<StatsAction>, as_json: bool) -> Result<ExitCode> {
+    match action {
+        Some(StatsAction::Off) => {
+            times::switch(dir, false)?;
+            println!("The times were deleted, and nothing is measured any more.");
+        }
+        Some(StatsAction::On) => {
+            times::switch(dir, true)?;
+            println!("Times are measured from now on.");
+        }
+        None => {
+            let apps = times::list(dir)?;
+            if as_json {
+                println!("{}", json(&apps)?);
+            }
+            for app in apps.iter().filter(|_| !as_json) {
+                app.lines().for_each(|line| println!("{line}"));
+            }
+            if !times::is_on(dir) {
+                eprintln!("Measuring is off. `ohand stats on` turns it on.");
+            } else if apps.is_empty() {
+                eprintln!("Nothing was measured yet.");
             }
         }
     }
@@ -1528,6 +1602,8 @@ fn request(command: Command) -> Result<Asked> {
         | Command::Labs { .. }
         | Command::History { .. }
         | Command::Alias { .. }
+        | Command::Stats { .. }
+        | Command::Forget
         | Command::Do { .. }
         | Command::Runs { .. }
         | Command::Preset { .. }

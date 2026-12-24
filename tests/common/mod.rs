@@ -75,6 +75,8 @@ pub struct Phone {
     pub others: Vec<String>,
     /// Opening an app does nothing until the Home button is pressed.
     pub stuck: bool,
+    /// The iPhone refuses to open an app.
+    pub refuses: bool,
     /// The Home button does nothing.
     pub ignores_home: bool,
     /// How long after it was asked for another app covers the screen. `None` when
@@ -149,6 +151,7 @@ impl Fake {
             launched: Vec::new(),
             others: Vec::new(),
             stuck: false,
+            refuses: false,
             ignores_home: false,
             covers_after: Some(Duration::ZERO),
             banner_after: None,
@@ -359,6 +362,9 @@ impl Device for Fake {
 
     async fn launch(&mut self, app: &Launch) -> Result<(), Fault> {
         let mut phone = self.at();
+        if phone.refuses {
+            return Err(Fault::Failed("refused".into()));
+        }
         phone.launched.push(app.app.clone());
         if !phone.stuck {
             phone.front = Front::App(app.app.clone());

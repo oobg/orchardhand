@@ -24,6 +24,7 @@ use super::{
     rules::{Policy, Rules},
     status::{self, Health},
     switcher::{Apart, Memory, Watched},
+    times::Observer,
 };
 use crate::{
     control::{
@@ -213,6 +214,11 @@ impl Session {
         } else if let Some(seen) = &mut self.seen {
             seen.is_used = true;
         }
+    }
+
+    /// Learns from what passes by how long an app takes.
+    pub(super) fn observer(&self) -> Observer {
+        self.calls.observer().clone()
     }
 
     /// Asks for the owner's permission again right before every input.
