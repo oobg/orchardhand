@@ -2303,4 +2303,27 @@ async fn the_app_switcher_that_a_command_left_open_is_not_shown() {
     store.update(|s| s.protected.clear()).unwrap();
     let last = desk.submit(me(), Order::Screenshot).await;
     assert!(is_view(&last), "{last:?}");
+    // But the owner can protect one right after somebody left it.
+    let began = std::time::Instant::now();
+    desk.submit(me(), open("com.example.before")).await;
+    assert!(began.elapsed() < Duration::from_millis(1500));
+    store
+        .update(|s| s.protected.insert("com.example.bank".into()))
+        .unwrap();
+    assert!(is_view(&desk.submit(me(), Order::Screenshot).await));
+    assert!(began.elapsed() >= Duration::from_millis(1500));
+    desk.close().await;
+
+    // A screen that kept moving is shown once it is still.
+    let desk = after_recents(&phone, &store).await;
+    phone.trouble(Trouble::Playing);
+    match desk.submit(me(), open("com.example.before")).await {
+        Answer::Acted(acted) => assert!(acted.view.is_none(), "{acted:?}"),
+        other => panic!("{other:?}"),
+    }
+    refused(&desk.submit(me(), Order::Screenshot).await);
+    phone.trouble(Trouble::None);
+    phone.stops_moving();
+    let last = desk.submit(me(), Order::Screenshot).await;
+    assert!(is_view(&last), "{last:?}");
 }

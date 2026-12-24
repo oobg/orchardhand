@@ -46,6 +46,8 @@ pub struct Phone {
     /// How long after it was asked for another app covers the screen. `None` when
     /// the screen never changes.
     pub covers_after: Option<Duration>,
+    /// It goes on moving, like a film.
+    pub plays: bool,
     /// When the last one did.
     pub covered: Option<Instant>,
     /// Whether the screen changes when a finger lifts.
@@ -93,6 +95,7 @@ impl Fake {
             stuck: false,
             ignores_home: false,
             covers_after: Some(Duration::ZERO),
+            plays: false,
             covered: None,
             reacts: true,
             changes: watch::Sender::new(Scene {
@@ -124,7 +127,12 @@ impl Fake {
         let cover = move || {
             let mut phone = phone.at();
             phone.covered = Some(Instant::now());
-            if phone.changes.borrow().is_still {
+            if phone.plays {
+                phone.changes.send_replace(Scene {
+                    is_still: false,
+                    changed: Some(Instant::now()),
+                });
+            } else if phone.changes.borrow().is_still {
                 phone.stops_moving();
             }
         };

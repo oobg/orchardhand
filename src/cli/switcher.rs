@@ -13,7 +13,7 @@ use tokio::time::{Instant, timeout_at};
 
 use crate::control::{
     App, Asking, Batch, Button, Changes, Connect, Control, Device, Expect, Fault, Front, Input,
-    Launch, Reading, Reason, Say, Shot, Step, Touch,
+    Launch, Reading, Reason, Say, Scene, Shot, Step, Touch,
 };
 
 /// How long the app switcher may stay on the screen after something else counts as
@@ -31,10 +31,26 @@ pub struct Watch(Arc<Mutex<Seen>>);
 
 #[derive(Default)]
 struct Seen {
-    may_be_open: bool,
-    /// When the last button or request went out that could leave it, and how to
-    /// hear about the screen since.
-    left: Option<(Instant, Option<Changes>)>,
+    is_on: bool,
+    /// The last button or request that could leave it.
+    last: Option<Left>,
+    /// The one that did leave it, when the iPhone says so.
+    left: Option<Left>,
+}
+
+#[derive(Clone)]
+struct Left {
+    at: Instant,
+    changes: Option<Changes>,
+    /// Whether the screen has changed since.
+    changed: bool,
+}
+
+impl Left {
+    fn has_changed(&self) -> bool {
+        let since = |scene: &Scene| scene.changed.is_some_and(|at| at >= self.at);
+        self.changed || self.changes.as_ref().is_some_and(|c| since(&c.borrow()))
+    }
 }
 
 impl Watch {
@@ -42,12 +58,30 @@ impl Watch {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Before an input that opens the app switcher.
+    pub fn opens(&self) {
+        *self.seen() = Seen::default();
+    }
+
     /// Before an input is sent while the app switcher may be open.
     pub fn begin(&self) {
-        *self.seen() = Seen {
-            may_be_open: true,
-            left: None,
-        };
+        let mut seen = self.seen();
+        seen.last = None;
+        // Once something covers it, whatever comes next says nothing new.
+        seen.is_on = !seen.left.as_ref().is_some_and(Left::has_changed);
+    }
+
+    /// After an input that left it, as far as the iPhone says.
+    pub fn has_left(&self) {
+        let mut seen = self.seen();
+        if let Some(last) = seen.last.take() {
+            seen.left = Some(last);
+        }
+    }
+
+    /// Whether it is worth asking again if it is gone.
+    pub fn is_leaving(&self) -> bool {
+        self.seen().left.is_some()
     }
 
     /// Once nobody has to know any more.
@@ -56,30 +90,44 @@ impl Watch {
     }
 
     fn is_on(&self) -> bool {
-        self.seen().may_be_open
+        self.seen().is_on
     }
 
     fn leaves(&self, changes: Option<Changes>) {
-        self.seen().left = Some((Instant::now(), changes));
+        self.seen().last = Some(Left {
+            at: Instant::now(),
+            changes,
+            changed: false,
+        });
     }
 
     /// Waits until the app switcher is surely gone: the screen has changed since it
     /// was left, some time has passed, and now it is still. An error means that it
-    /// may still be there. The picture is not for anybody. It is only there because
-    /// the control module counts it as the newest one.
+    /// may still be there. On a screen that keeps moving, this can be asked again.
+    /// The picture is not for anybody. It is only there because the control module
+    /// counts it as the newest one.
     pub async fn gone(
         &self,
         control: &Control,
         front: &Front,
         keep_out: Vec<String>,
     ) -> Result<Option<Shot>, Reason> {
-        let left = self.seen().left.take();
-        let (since, changes) = left.ok_or(Reason::AppSwitcher)?;
-        let mut changes = changes.ok_or(Reason::AppSwitcher)?;
-        let changed = changes.wait_for(|scene| scene.changed.is_some_and(|at| at >= since));
-        let changed = timeout_at(since + CHANGE, changed).await;
-        if !changed.is_ok_and(|scene| scene.is_ok()) {
-            return Err(Reason::AppSwitcher);
+        let left = self.seen().left.clone().ok_or(Reason::AppSwitcher)?;
+        let since = left.at;
+        if !left.changed {
+            let has_changed = match left.changes {
+                Some(mut changes) => {
+                    let new = |scene: &Scene| scene.changed.is_some_and(|at| at >= since);
+                    let changed = timeout_at(since + CHANGE, changes.wait_for(new)).await;
+                    changed.is_ok_and(|scene| scene.is_ok())
+                }
+                None => false,
+            };
+            // Without the sign, a later change could be anything.
+            let mut seen = self.seen();
+            seen.left = seen.left.take().filter(|_| has_changed);
+            let left = seen.left.as_mut().ok_or(Reason::AppSwitcher)?;
+            left.changed = true;
         }
         let expect = match front {
             Front::App(id) => Expect::App(id.clone()),
