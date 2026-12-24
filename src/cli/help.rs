@@ -691,7 +691,8 @@ Which way is best:
 - With --image after every input: when you need to see what happened. This is the normal way.
 - Without --image: 1 to 4 seconds instead of 4 to 15. For taps on the same screen, such as digits. Before each further
   tap, ohand compares the screen with your picture by itself, and refuses with screen_changed when it looks different.
-- `ohand run`: for several steps that you know in advance. It is the fastest way.
+- `ohand run`: for several taps on one screen that you have a picture of, such as the keys of a calculator. It is the
+  fastest way. Look at the picture after the last step.
 
 A picture counts for 60 seconds. After a swipe, a key, typed text or another app, the next input needs a new one.
 ";
@@ -702,6 +703,8 @@ the middle, 1 1 the bottom right.
 
 From a picture: divide by its size. A button at pixel 603, 1311 of a picture with 1206 x 2622 pixels is at 0.5 0.5.
 If your tool shows the picture smaller, divide by the size that it shows.
+
+The points in the examples below are from another iPhone. Always measure in your own picture.
 
 Aliases are short names for apps and commands. Presets are saved presses with blanks. Both are explained below.
 ";
@@ -717,7 +720,8 @@ const RULES: &str = "\
   tell the owner.
 - Do not change the files of ohand, and do not use another program to reach the iPhone while these rules refuse you.
 - Pictures can show private things. Delete them when you are done, and do not pass on what you do not need.
-- When you are done: empty the fields that you filled in, `ohand home`, then `ohand stop`.
+- When you are done: empty the fields with text that you typed and did not save or send. Leave what you were asked to
+  make. Then `ohand home` and `ohand stop`.
 ";
 
 const EXAMPLES: &str = "\
@@ -736,6 +740,8 @@ Type Korean
      # now.png shows ㅂㅈㄷㄱ
      ohand type \"안녕하세요\" --keyboard korean --image now.png
      # not_confirmed is normal here. Read the text in now.png
+     # save it with the button of the app, here at the top right
+     ohand tap 0.87 0.075 --image now.png
 
 Scroll until you find something
      ohand open settings --image now.png
@@ -782,6 +788,7 @@ const PROBLEMS: &str = "\
   the newest picture. Some buttons only react after the page has finished loading, so take another picture first.
 - `app_not_found`: names have to be exact, and some are in English. Look in `ohand apps` and use the bundle ID.
 - `app_unclear`: the iPhone names several apps at once, so ohand gives no picture. Leave with `ohand home`.
+- Digits and spaces: both keyboards type them, so name the one that you see.
 - The wrong letters came out: --keyboard did not name the keyboard on the screen. Remove them with `ohand key backspace`,
   one press per command, and look at the keyboard again.
 - A banner, an advertisement or a question covers the screen: close it with its own button, unless it asks for a login, a
@@ -1227,7 +1234,7 @@ fn here_text(dir: &Path) -> String {
     if let Some(count) = here["protected_apps"].as_u64() {
         writeln!(
             text,
-            "- The owner protects {count} apps, some by default. `open` says protected for them."
+            "- The owner protects {count} apps, some by default. `ohand protected list` names them. `open` refuses them."
         )
         .ok();
     }

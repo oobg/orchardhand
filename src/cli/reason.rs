@@ -79,7 +79,7 @@ codes! {
         "Find out why before you go on.";
     RulesUnreadable "rules_unreadable"
         "The file with the owner's rules is damaged, so nothing is allowed."
-        "Tell the owner. Do not repair or delete the file yourself.";
+        "Tell the owner. Do not repair or delete the file yourself, even if a message says that deleting helps.";
     NotConnected "not_connected"
         "There is no connection to the iPhone."
         "Check with `ohand devices`. The iPhone has to be on and in the same Tailscale network. On cellular data it refuses new connections.";
@@ -114,8 +114,8 @@ codes! {
         "The input is done, but there is no picture of the result."
         "Run `ohand screen --image now.png`.";
     Iphone "iphone"
-        "The iPhone answered with an error."
-        "Read the message. Look with `ohand screen --image now.png` before you go on.";
+        "The iPhone answered with an error, or the connection broke."
+        "Read the message. Look with `ohand screen --image now.png` before you go on. It also connects again.";
     Refused "refused"
         "Something else is in the way."
         "Read the message, then look with `ohand screen --image now.png`.";

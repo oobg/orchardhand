@@ -728,6 +728,7 @@ impl Session {
             (Outcome::Sent, Change::Same) => Some(Noticed::NoChange),
             _ => None,
         };
+        let was_named = report.front.is_some();
         let front = report.front.filter(|front| self.allowed(front).is_ok());
         answer.app = front.as_ref().and_then(name_of);
         if report.outcome == Outcome::NotSent || !show {
@@ -735,10 +736,11 @@ impl Session {
         }
         let picture = async {
             let front = front.ok_or_else(|| {
-                Why::new(
-                    Code::NoPicture,
-                    "the app in front is protected or not known",
-                )
+                let why = match was_named {
+                    true => "the owner protects the app in front, or it cannot be told",
+                    false => "it is not known which app is in front now",
+                };
+                Why::new(Code::NoPicture, why)
             })?;
             let shot = match report.capture {
                 Some(shot) => shot,

@@ -206,17 +206,28 @@ async fn another_iphone_is_refused_while_one_is_connected() {
     assert!(text(&apps.stderr).contains("another iPhone"));
 }
 
+/// Ends with a test that fails, which would wait for it forever otherwise.
+struct Listener(std::process::Child);
+
+impl Drop for Listener {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn events_show_every_tap_and_do_not_keep_the_connection() {
     use std::io::{BufRead, BufReader};
     let (phone, folder) = (Fake::new(), Folder::new());
     let keeping = keep(&folder, &phone, Duration::from_secs(4)).await;
-    let mut listener = ohand(&folder)
-        .args(["events", "--json"])
-        .stdout(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut lines = BufReader::new(listener.stdout.take().unwrap()).lines();
+    let mut listener = Listener(
+        ohand(&folder)
+            .args(["events", "--json"])
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let mut lines = BufReader::new(listener.0.stdout.take().unwrap()).lines();
     let (first_line, mut heard) = tokio::sync::oneshot::channel();
     let events = spawn_blocking(move || {
         let read = |l: std::io::Result<String>| serde_json::from_str(&l.unwrap()).unwrap();
@@ -252,7 +263,7 @@ async fn events_show_every_tap_and_do_not_keep_the_connection() {
         .unwrap()
         .unwrap();
     let events = events.await.unwrap();
-    assert!(listener.wait().unwrap().success());
+    assert!(listener.0.wait().unwrap().success());
     let states = |input: &serde_json::Value| -> Vec<&str> {
         let of_input = events.iter().filter(|e| e["input"] == *input);
         of_input.map(|e| e["state"].as_str().unwrap()).collect()
