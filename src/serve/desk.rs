@@ -94,6 +94,7 @@ impl Desk {
         let guard = stopped.clone().drop_guard();
         std::thread::Builder::new()
             .name("iphone".into())
+            .stack_size(crate::STACK_SIZE)
             .spawn(move || {
                 let _guard = guard; // also reports a panic
                 runtime.block_on(async {

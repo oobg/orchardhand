@@ -2,6 +2,7 @@ use std::{net::IpAddr, path::PathBuf, process::ExitCode};
 
 use clap::{Args, Parser, Subcommand};
 use orchardhand::{
+    STACK_SIZE,
     fake::Fake,
     launch,
     native::{Native, NativeAt, REMOTE_PAIRING_PORT},
@@ -96,9 +97,19 @@ enum Command {
     },
 }
 
-#[tokio::main]
-async fn main() -> ExitCode {
-    match run(Cli::parse()).await {
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    // Windows gives the main thread 1 MiB of stack, which is too little here.
+    let result = std::thread::Builder::new()
+        .stack_size(STACK_SIZE)
+        .spawn(|| tokio::runtime::Runtime::new()?.block_on(async { Ok(run(cli).await) }))
+        .and_then(|thread| {
+            thread
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+        })
+        .unwrap_or_else(|e: std::io::Error| Err(Error::Invalid(format!("cannot start: {e}"))));
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("error: {e}");

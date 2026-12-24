@@ -56,7 +56,12 @@ case "$(uname -s)" in
     ;;
   *)
     file="$HOME/.config/systemd/user/orchardhand.service"
-    registered() { systemctl --user show orchardhand -p ExecStart > "$tmp/service" && systemctl --user is-enabled --quiet orchardhand; }
+    # The arguments of the running program: "systemctl show" prints them escaped.
+    registered() {
+      systemctl --user is-enabled --quiet orchardhand 2>/dev/null || return 1
+      sleep 1
+      tr '\0' '\n' < "/proc/$(systemctl --user show orchardhand -p MainPID --value)/cmdline" > "$tmp/service"
+    }
     ;;
 esac
 [ ! -e "$file" ] || fail "an autostart is already installed for this user"
