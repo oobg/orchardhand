@@ -1,6 +1,6 @@
 # Connect an iPhone
 
-Start with the cable. Pair once, and the iPhone also works over Tailscale.
+Start with the cable, or skip step 2 and pair over Wi-Fi. Pair once, and the iPhone also works over Tailscale.
 
 ## 1. Turn on Developer Mode
 
@@ -29,10 +29,19 @@ we found no evidence that Apple allows it. Keep the iPhone unlocked meanwhile.
 ohand pair ~/iphone.plist
 ```
 
-Allow the request if the iPhone shows one. **Anyone with this file can control the iPhone**, so keep it private. `pair`
+1. Connect the iPhone to the same Wi-Fi as the computer. Only this step needs it.
+2. Run the command. It waits for 5 minutes.
+3. On the iPhone, open Settings > Privacy & Security > Developer Mode > Remote Device Pairing and choose `orchardhand`.
+4. Type the 6-digit code that the command prints. After a wrong code, choose `orchardhand` again to get a new one. Three
+   wrong codes end it.
+
+This worked with one iPhone (iOS 27.2.1) and a Mac. To pair over the cable instead, add `--cable` and allow the request if the
+iPhone shows one.
+
+**Anyone with this file can control the iPhone**, so keep it private. `pair`
 never overwrites a file.
 
-Unplug the cable, turn on Tailscale on both devices and use the iPhone's Tailscale address:
+Turn on Tailscale on both devices and use the iPhone's Tailscale address:
 
 ```sh
 ohand --pairing-file ~/iphone.plist --host <iPhone Tailscale IP> status
@@ -53,6 +62,7 @@ ohand status
 | `usbmuxd is not running` | Install the Apple Devices app on Windows, or `usbmuxd` on Linux |
 | `no iPhone is connected by cable` | Connect it, or give `--host` and `--pairing-file` |
 | `connect only one iPhone by cable` | Unplug the others |
+| `orchardhand` is not in the list on the iPhone | Check that both are on the same Wi-Fi. Guest networks often keep devices apart. Otherwise use `--cable` |
 | `turn on Developer Mode ...` | See step 1 |
 | `The iPhone is locked. Unlock it to continue.` | Unlock it. `ohand` waits up to 10 minutes |
 | The connection over Tailscale is refused | Put the iPhone on Wi-Fi. iOS refuses new connections on cellular data, even when Tailscale works |
