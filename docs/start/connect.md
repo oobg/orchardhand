@@ -35,7 +35,7 @@ ohand pair ~/iphone.plist
 4. Type the 6-digit code that the command prints. After a wrong code, choose `orchardhand` again to get a new one. Three
    wrong codes end it.
 
-This has not been tried on a real iPhone yet. To pair over the cable instead, add `--cable` and allow the request if the
+This worked with one iPhone (iOS 27.2.1) and a Mac. To pair over the cable instead, add `--cable` and allow the request if the
 iPhone shows one.
 
 **Anyone with this file can control the iPhone**, so keep it private. `pair`
