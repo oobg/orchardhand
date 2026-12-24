@@ -60,9 +60,13 @@ const STARTING: Duration = Duration::from_secs(10);
 /// Longer than the background process takes to say that the iPhone is silent: the
 /// wait for its turn, the question itself and the battery.
 const DESCRIBING: Duration = Duration::from_secs(25);
-/// From taking the lock to listening.
-const ANSWERING: Duration = Duration::from_secs(1);
+/// From taking the lock to listening. The server does more in between.
+const ANSWERING: Duration = Duration::from_secs(5);
 const STOPPING: Duration = Duration::from_secs(15);
+/// How long the server lets a request of the background process run on.
+const HANDING_OVER: Duration = Duration::from_secs(15);
+/// From the end of the background process until the server listens.
+const SERVER_STARTS: Duration = Duration::from_secs(5);
 /// A request is there as soon as someone connects.
 pub(crate) const HEARING: Duration = Duration::from_secs(5);
 const POLL: Duration = Duration::from_millis(20);
@@ -146,6 +150,8 @@ pub async fn keep<C: Connect>(
         holder: Uuid::new_v4(),
         watching: AtomicUsize::new(0),
         noted: AtomicU32::new(0),
+        working: AtomicUsize::new(0),
+        leaving: CancellationToken::new(),
         stop: Notify::new(),
     });
     // Nothing has run yet.
@@ -162,6 +168,7 @@ pub async fn keep<C: Connect>(
     let mut clients = JoinSet::new();
     let mut last_used = Instant::now();
     let mut told_to_end = std::pin::pin!(asked_to_end());
+    let mut handed_over = std::pin::pin!(keeper.handed_over());
     loop {
         // Without a client, nobody else holds the session.
         let limit = if keeper.is_offline() {
@@ -193,6 +200,7 @@ pub async fn keep<C: Connect>(
                 }
             }
             () = keeper.stop.notified() => break,
+            () = &mut handed_over => break,
             () = &mut told_to_end => break,
             () = &mut follow_owner => {}
             () = &mut follow_link => {}
@@ -231,7 +239,27 @@ struct Keeper {
     watching: AtomicUsize,
     /// The failure in a row that was remembered last.
     noted: AtomicU32,
+    /// How many clients wait for the answer to a request.
+    working: AtomicUsize,
+    /// Cancelled when the server wants the iPhone. Then no request begins any more.
+    leaving: CancellationToken,
     stop: Notify,
+}
+
+/// Counts while it is there.
+struct Counted<'a>(&'a AtomicUsize);
+
+impl<'a> Counted<'a> {
+    fn new(count: &'a AtomicUsize) -> Self {
+        count.fetch_add(1, Ordering::SeqCst);
+        Self(count)
+    }
+}
+
+impl Drop for Counted<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 impl Keeper {
@@ -241,6 +269,14 @@ impl Keeper {
 
     fn is_idle(&self, clients: usize) -> bool {
         clients <= self.watching.load(Ordering::SeqCst)
+    }
+
+    /// Ends when the server may have the iPhone: the request that ran has its answer.
+    async fn handed_over(&self) {
+        self.leaving.cancelled().await;
+        while self.working.load(Ordering::SeqCst) > 0 {
+            sleep(POLL).await;
+        }
     }
 
     fn stopped_for(&self) -> Option<u64> {
@@ -358,6 +394,7 @@ impl Keeper {
             | ToKeeper::Watch { version, .. }
             | ToKeeper::Net { version, .. }
             | ToKeeper::Check { version, .. }
+            | ToKeeper::HandOver { version }
                 if version != wire::VERSION =>
             {
                 FromKeeper::OtherVersion
@@ -371,7 +408,14 @@ impl Keeper {
                 FromKeeper::OtherIphone
             }
             ToKeeper::Check { .. } => FromKeeper::Described(self.describe().await),
-            ToKeeper::Work { request, .. } => return self.work(client, &request).await,
+            ToKeeper::Work { request, asked, .. } => {
+                let _working = Counted::new(&self.working);
+                return self.work(client, &request, asked).await;
+            }
+            ToKeeper::HandOver { .. } => {
+                self.leaving.cancel();
+                FromKeeper::HandingOver(None)
+            }
             ToKeeper::Net { ask, .. } => return self.net(client, &ask).await,
             // Only means something after another message.
             ToKeeper::Enough => return,
@@ -425,13 +469,13 @@ impl Keeper {
         let _ = wire::send(&mut to, &FromKeeper::Net(why), &result).await;
     }
 
-    async fn work(&self, client: Server, request: &Request) {
+    async fn work(&self, client: Server, request: &Request, before: Option<u64>) {
         let (mut from, mut to) = tokio::io::split(client);
         let (say, mut said) = tokio::sync::mpsc::unbounded_channel();
         // Before waiting for the turn, so that going on again allows nothing that
         // came while the owner had control.
         let asked = match self.rules.arrive() {
-            Ok(asked) => asked,
+            Ok(asked) => before.unwrap_or(asked),
             Err(_) if request.only_locks() => {
                 let _ = timeout(BEFORE_LOCK, self.owner_was_noticed()).await;
                 0
@@ -445,10 +489,22 @@ impl Keeper {
             }
         };
         let work = async {
-            let mut session = self.session.lock().await;
-            let _input = match request.only_locks() {
-                true => None,
-                false => Some(self.inputs.lock().await),
+            let turn = async {
+                let session = self.session.lock().await;
+                let input = match request.only_locks() {
+                    true => None,
+                    false => Some(self.inputs.lock().await),
+                };
+                (session, input)
+            };
+            let (mut session, _input) = tokio::select! {
+                biased;
+                () = self.leaving.cancelled() => {
+                    let moved = FromKeeper::HandingOver(Some(asked));
+                    let _ = wire::send(&mut to, &moved, &[]).await;
+                    return None;
+                }
+                turn = turn => turn,
             };
             // Also for the case that this process is killed meanwhile.
             let dir = self.rules.folder();
@@ -592,22 +648,67 @@ pub async fn ask(
     say: &(dyn Fn(&str) + Sync),
     began: &(dyn Fn() + Sync),
 ) -> Result<Answer> {
-    let message = ToKeeper::Work {
+    let message = |asked| ToKeeper::Work {
         version: wire::VERSION.into(),
         address: address.clone(),
         request: request.clone(),
+        asked,
     };
+    // Whoever answers may only be there after the owner took control and returned it.
+    let mut asked = match Rules::in_folder(dir.to_owned()).arrive() {
+        Ok(asked) => Some(asked),
+        Err(_) if request.only_locks() => None,
+        Err(why) => return Ok(Answer::refused(request, why)),
+    };
+    let (mut is_told, mut server) = (false, None);
+    let mut tries = 0;
     // A process may be about to end, or be from an older version.
-    for _ in 0..3 {
-        let mut keeper = reach(dir, address).await?;
-        match converse(&mut keeper, &message, request, say, began).await? {
-            Some(answer) => return Ok(answer),
-            None => {
+    while tries < 3 {
+        let mut keeper = match server.take() {
+            Some(server) => server,
+            None => reach(dir, address).await?,
+        };
+        match converse(&mut keeper, &message(asked), request, say, began).await? {
+            Heard::Answer(answer) => return Ok(*answer),
+            Heard::HandingOver(before) => {
+                if !std::mem::replace(&mut is_told, true) {
+                    say("`ohand serve` is starting. This waits for it.");
+                }
+                asked = asked.or(before);
+                drop(keeper);
+                server = the_next(dir).await;
+                // Only as long as the process that leaves is still there.
+                tries += u32::from(server.is_none());
+            }
+            Heard::Nothing => {
                 stop(dir).await?;
+                tries += 1;
             }
         }
     }
     Err(keeps_ending())
+}
+
+/// Whoever answers next, while the server takes over. `None` when nobody does, and then
+/// the server has not started after all.
+async fn the_next(dir: &Path) -> Option<Client> {
+    let until = Instant::now() + SERVER_STARTS;
+    while Instant::now() < until {
+        sleep(WATCH).await;
+        if let Ok(next) = wire::connect(dir).await {
+            return Some(next);
+        }
+    }
+    None
+}
+
+/// What became of a request.
+enum Heard {
+    Answer(Box<Answer>),
+    /// Nothing was begun. See [`FromKeeper::HandingOver`].
+    HandingOver(Option<u64>),
+    /// Nothing was begun, and another try is safe.
+    Nothing,
 }
 
 /// Hands every event to `each`, until the connection is closed or `each` fails.
@@ -707,16 +808,15 @@ fn keeps_ending() -> Error {
     Error::Connect("the background process keeps ending; try again".into())
 }
 
-/// `None` when nothing was begun and another try is safe.
 async fn converse(
     keeper: &mut Client,
     message: &ToKeeper,
     request: &Request,
     say: &(dyn Fn(&str) + Sync),
     began: &(dyn Fn() + Sync),
-) -> Result<Option<Answer>> {
+) -> Result<Heard> {
     if wire::send(keeper, message, &[]).await.is_err() {
-        return Ok(None);
+        return Ok(Heard::Nothing);
     }
     let mut started = false;
     loop {
@@ -732,15 +832,16 @@ async fn converse(
                 } else if !attachment.is_empty() {
                     answer.png = Some(attachment);
                 }
-                return Ok(Some(*answer));
+                return Ok(Heard::Answer(answer));
             }
+            Ok((FromKeeper::HandingOver(asked), _)) => return Ok(Heard::HandingOver(asked)),
             Ok((FromKeeper::OtherIphone, _)) => return Err(other_iphone()),
             Ok((FromKeeper::Refused(why), _)) => return Err(Error::Invalid(why)),
-            Ok(_) => return Ok(None),
-            Err(_) if !started => return Ok(None),
+            Ok(_) => return Ok(Heard::Nothing),
+            Err(_) if !started => return Ok(Heard::Nothing),
             Err(_) => {
                 let why = Why::new(Code::Stopped, "the background process ended meanwhile");
-                return Ok(Some(interrupted(request, why)));
+                return Ok(Heard::Answer(interrupted(request, why).into()));
             }
         }
     }
@@ -841,13 +942,42 @@ pub async fn stop_unless_served(dir: &Path) -> Result<Stopped> {
 
 /// For `ohand serve`: ends the background process of the commands, and keeps new
 /// ones away from the iPhone until the claim is dropped.
+///
+/// A command that runs may end first. Those that wait move to the server.
 pub async fn take_over(dir: &Path) -> Result<Claim> {
+    let failed = |e: io::Error| Error::Invalid(format!("cannot claim the iPhone: {e}"));
+    if is_handing_over(dir).await {
+        let until = Instant::now() + HANDING_OVER;
+        while Instant::now() < until {
+            if let Some(claim) = claim(dir).map_err(failed)? {
+                return Ok(claim);
+            }
+            sleep(POLL).await;
+        }
+    }
     stop(dir).await?;
-    claim(dir)
-        .map_err(|e| Error::Invalid(format!("cannot claim the iPhone: {e}")))?
-        .ok_or_else(|| {
-            Error::Invalid("another ohand uses the iPhone already; stop that one first".into())
-        })
+    claim(dir).map_err(failed)?.ok_or_else(|| {
+        Error::Invalid("another ohand uses the iPhone already; stop that one first".into())
+    })
+}
+
+/// Asks the background process to leave. `false` when there is none, or when it is from
+/// another version.
+async fn is_handing_over(dir: &Path) -> bool {
+    let Ok(mut keeper) = wire::connect(dir).await else {
+        return false;
+    };
+    let message = ToKeeper::HandOver {
+        version: wire::VERSION.into(),
+    };
+    let asked = async {
+        wire::send(&mut keeper, &message, &[]).await?;
+        wire::receive(&mut keeper).await
+    };
+    matches!(
+        timeout(HEARING, asked).await,
+        Ok(Ok((FromKeeper::HandingOver(_), _)))
+    )
 }
 
 async fn reach(dir: &Path, address: &Address) -> Result<Client> {
@@ -868,11 +998,19 @@ async fn reach(dir: &Path, address: &Address) -> Result<Client> {
             // If someone else has the iPhone, there may never be an answer.
             until = until.min(Instant::now() + ANSWERING);
         }
-        if ended && claim(dir).map_err(failed)?.is_some() || Instant::now() >= until {
+        let is_free = ended && claim(dir).map_err(failed)?.is_some();
+        if is_free || Instant::now() >= until {
             let log = std::fs::read_to_string(dir.join(LOG)).unwrap_or_default();
+            let why = match log.trim() {
+                _ if ended && !is_free => {
+                    "another ohand has the iPhone and does not answer. If `ohand serve` is still \
+                     starting, try again in a moment. If not, stop that one first"
+                }
+                "" => "it gave no reason. Try again",
+                log => log,
+            };
             return Err(Error::Invalid(format!(
-                "cannot start in the background. {}",
-                log.trim()
+                "cannot start in the background: {why}"
             )));
         }
         sleep(POLL).await;

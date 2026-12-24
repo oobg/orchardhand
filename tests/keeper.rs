@@ -347,6 +347,41 @@ async fn the_server_takes_the_iphone_from_the_commands() {
     timeout(Duration::from_secs(5), free).await.unwrap();
 }
 
+/// The background process is killed while a server waits for it, and then the server
+/// goes away too.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_processes_that_die_during_a_handover_leave_nothing_locked() {
+    let folder = Folder::new();
+    let address = save(&folder);
+    let mut background = ohand(&folder)
+        .arg(keeper::COMMAND)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let input = background.stdin.take().unwrap();
+    serde_json::to_writer(input, &address).unwrap();
+    while keeper::describe(&folder.0).await.is_none() {
+        assert!(background.try_wait().unwrap().is_none());
+        sleep(Duration::from_millis(5)).await;
+    }
+    let dir = folder.0.clone();
+    let server = tokio::spawn(async move { keeper::take_over(&dir).await });
+    background.kill().unwrap();
+    background.wait().unwrap();
+    server.abort();
+    let _ = server.await;
+    let began = Instant::now();
+    let taken = run(&folder, &["take"]).await;
+    assert!(taken.status.success(), "{}", text(&taken.stderr));
+    assert!(began.elapsed() < Duration::from_secs(3));
+    run(&folder, &["give"]).await;
+    // The old socket is still a file, and in nobody's way.
+    let phone = Fake::new();
+    let keeping = keep(&folder, &phone, LONG).await;
+    assert!(run(&folder, &["home"]).await.status.success());
+    keeping.abort();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_old_picture_is_not_left_as_the_result() {
     for (old, is_left) in [(PNG, false), (&b"my own notes"[..], true)] {
@@ -1161,4 +1196,73 @@ async fn steps_that_end_in_the_middle_leave_no_doubt() {
     let answer: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(answer["outcome"], "partial", "{answer}");
     assert!(!handover::may_be_held(&folder.0));
+}
+
+/// Such a process has the iPhone and answers nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn taking_control_does_not_wait_for_a_process_that_is_suspended() {
+    let folder = Folder::new();
+    let lock = std::fs::File::create(folder.0.join("phone.lock")).unwrap();
+    lock.lock().unwrap();
+    // A program that was just built starts slowly the first time.
+    run(&folder, &["--version"]).await;
+    let began = std::time::Instant::now();
+    let mut take = ohand(&folder)
+        .arg("take")
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut said = std::io::BufReader::new(take.stdout.take().unwrap());
+    let mut line = String::new();
+    std::io::BufRead::read_line(&mut said, &mut line).unwrap();
+    let took = began.elapsed();
+    assert!(line.starts_with("You have control."), "{line}");
+    let rules = orchardhand::cli::rules::Rules::in_folder(folder.0.clone());
+    assert_eq!(rules.permit().unwrap_err().code, "taken_over");
+    assert!(took < Duration::from_secs(1), "{took:?}");
+    assert!(
+        take.try_wait().unwrap().is_none(),
+        "it still asks the process"
+    );
+    take.kill().unwrap();
+    take.wait().unwrap();
+}
+
+/// Nobody answers yet when a command comes, for example because the server is starting.
+/// Its own background process has ended by then, as its log shows.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_command_that_nobody_answers_yet_is_older_than_a_take_after_it() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    save(&folder);
+    let store = Store::open(&folder.0).unwrap();
+    let starting = keeper::claim(&folder.0).unwrap().unwrap();
+    let began = Instant::now();
+    let refused = run(&folder, &["home"]).await;
+    let why = text(&refused.stderr);
+    assert!(
+        why.contains("does not answer") && why.contains("try again"),
+        "{why}"
+    );
+    assert!(began.elapsed() < Duration::from_secs(20));
+
+    let log = folder.0.join("keeper.log");
+    std::fs::remove_file(&log).unwrap();
+    let command = async {
+        let told = run(&folder, &["home", "--json"]).await;
+        assert!(text(&told.stdout).contains("taken_over"), "{told:?}");
+    };
+    let owner = async {
+        while !log.exists() {
+            sleep(Duration::from_millis(5)).await;
+        }
+        handover::take(&store).unwrap();
+        handover::give(&store).unwrap();
+        drop(starting);
+        let _keeping = keep(&folder, &phone, LONG).await;
+    };
+    tokio::join!(command, owner);
+    assert!(phone.at().buttons.is_empty());
+    // What is asked for from now on is sent.
+    let sent = run(&folder, &["home"]).await;
+    assert!(sent.status.success(), "{}", text(&sent.stderr));
 }
