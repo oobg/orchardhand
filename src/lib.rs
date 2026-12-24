@@ -13,6 +13,7 @@ mod image_restore;
 pub mod launch;
 mod media;
 pub mod native;
+pub mod pair;
 pub mod phone;
 pub mod proxy;
 pub mod runner;
