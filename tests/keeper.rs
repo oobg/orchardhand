@@ -451,7 +451,7 @@ fn the_background_process_ignores_the_environment() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn what_waited_during_a_pause_is_dropped() {
+async fn what_waited_while_the_owner_took_control_is_dropped() {
     let (phone, folder) = (Fake::new(), Folder::new());
     let _keeping = keep(&folder, &phone, LONG).await;
     let picture = folder.0.join("now.png");
@@ -471,16 +471,22 @@ async fn what_waited_during_a_pause_is_dropped() {
         .spawn()
         .unwrap();
     sleep(Duration::from_millis(700)).await;
-    for command in ["pause", "resume"] {
-        assert!(run(&folder, &[command]).await.status.success());
-    }
+    // The background process does not say whether everything stopped.
+    let taken = run(&folder, &["take"]).await;
+    assert!(text(&taken.stderr).contains("ohand stop"));
+    let refused = run(&folder, &["home"]).await;
+    assert!(
+        text(&refused.stdout).contains("Run `ohand give` to hand it back"),
+        "{refused:?}"
+    );
+    assert!(run(&folder, &["give"]).await.status.success());
     assert!(!held.wait().unwrap().success(), "the tap went on");
     let waited = spawn_blocking(|| waiting.wait_with_output().unwrap()).await;
     let waited = waited.unwrap();
     assert_eq!(waited.status.code(), Some(3), "{}", text(&waited.stdout));
-    assert!(text(&waited.stdout).contains("paused"));
+    assert!(text(&waited.stdout).contains("taken_over"));
     assert!(phone.at().buttons.is_empty(), "it went home");
-    // What was seen before the pause does not count, and new requests work.
+    // What was seen before that does not count, and new requests work.
     let tap = run(&folder, &["tap", "0.5", "0.5"]).await;
     assert_eq!(tap.status.code(), Some(3), "{}", text(&tap.stdout));
     assert!(run(&folder, &screen).await.status.success());

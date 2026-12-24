@@ -197,22 +197,22 @@ async fn a_locked_iphone_gets_no_input() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn pausing_refuses_new_requests_and_stops_a_running_one() {
+async fn taking_control_refuses_new_requests_and_stops_a_running_one() {
     let (phone, folder) = (Fake::new(), Folder::new());
     let mut session = start(&phone, &folder);
     ask(&mut session, Request::Screen).await;
-    let pause = async {
+    let take = async {
         while phone.taps() == 0 {
             sleep(Duration::from_millis(10)).await;
         }
         folder.rules(true);
     };
-    let (answer, ()) = tokio::join!(ask(&mut session, pressing(Press::Seconds(5.0))), pause);
+    let (answer, ()) = tokio::join!(ask(&mut session, pressing(Press::Seconds(5.0))), take);
     assert_eq!(answer.outcome, Ending::Unknown);
-    assert_eq!(answer.reason.unwrap().code, "paused");
+    assert_eq!(answer.reason.unwrap().code, "taken_over");
     assert!(!phone.is_held());
     for request in [tap(), open(APP)] {
-        assert_refused(&ask(&mut session, request).await, "paused");
+        assert_refused(&ask(&mut session, request).await, "taken_over");
     }
     let screen = ask(&mut session, Request::Screen).await;
     assert_eq!((screen.outcome, screen.png), (Ending::Failed, None));
@@ -357,7 +357,7 @@ async fn home_works_from_a_protected_app_and_without_a_picture() {
     phone.at().front = Front::Locked;
     assert_refused(&ask(&mut session, key(Key::Home)).await, "locked");
     folder.rules(true);
-    assert_refused(&ask(&mut session, key(Key::Home)).await, "paused");
+    assert_refused(&ask(&mut session, key(Key::Home)).await, "taken_over");
     assert_eq!(phone.at().buttons.len(), 2);
 }
 
@@ -515,16 +515,16 @@ async fn pausing_stops_the_remaining_steps() {
     let mut session = start(&phone, &folder);
     ask(&mut session, Request::Screen).await;
     let steps = vec![tap_step(), Move::Wait { seconds: 30.0 }, tap_step()];
-    let pause = async {
+    let take = async {
         while phone.taps() == 0 {
             sleep(Duration::from_millis(10)).await;
         }
         sleep(Duration::from_secs(5)).await;
         folder.rules(true);
     };
-    let (answer, ()) = tokio::join!(ask(&mut session, batch(steps)), pause);
+    let (answer, ()) = tokio::join!(ask(&mut session, batch(steps)), take);
     assert_eq!((answer.outcome, answer.done), (Ending::Partial, Some(1)));
-    assert_eq!(answer.reason.unwrap().code, "paused");
+    assert_eq!(answer.reason.unwrap().code, "taken_over");
     assert_eq!(phone.taps(), 1);
 }
 
@@ -571,14 +571,14 @@ fn an_address_from_the_environment_works_with_a_pairing_file_after_the_command()
 }
 
 #[test]
-fn a_paused_runner_gets_nothing() {
+fn a_runner_gets_nothing_while_the_owner_has_control() {
     let folder = Folder::new();
     folder.rules(true);
     // Nothing listens on that port either, so another error would show up.
     let url = "http://127.0.0.1:1";
     let out = run(&folder, &["--runner", url, "tap", "0.5", "0.5"]);
     let error = String::from_utf8(out.stderr).unwrap();
-    assert!(error.contains("paused"), "{error}");
+    assert!(error.contains("the owner has control"), "{error}");
 }
 
 #[tokio::test(start_paused = true)]

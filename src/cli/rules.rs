@@ -1,7 +1,7 @@
-//! The owner's rules: pausing, protected apps, and what to do when the iPhone
+//! The owner's rules: who has control, protected apps, and what to do when the iPhone
 //! does not say which app is in front.
 //!
-//! They are in the file that `ohand serve` and its commands use, so one `pause`
+//! They are in the file that `ohand serve` and its commands use, so one `ohand take`
 //! stops both. This only reads it. When it cannot be read, nothing is allowed.
 
 use std::{collections::BTreeSet, io::ErrorKind, path::PathBuf};
@@ -93,12 +93,15 @@ impl Rules {
     pub fn permit(&self) -> Result<Policy, Why> {
         let policy = self.read()?;
         if policy.paused {
-            return Err(Why::new("paused", "the owner paused control"));
+            return Err(Why::new(
+                "taken_over",
+                "the owner has control. Run `ohand give` to hand it back",
+            ));
         }
         if self.asked.is_some_and(|asked| asked != policy.pauses) {
             return Err(Why::new(
-                "paused",
-                "the owner paused control after this was asked for. Look again before you go on",
+                "taken_over",
+                "the owner took control after this was asked for. Look again before you go on",
             ));
         }
         Ok(policy)
@@ -134,9 +137,9 @@ mod tests {
         write(&good);
         let policy = rules.permit().unwrap();
         assert!(policy.protects("com.example.bank") && !policy.protects("com.apple.Passbook"));
-        state.pause();
+        state.take();
         write(&serde_json::to_string(&state).unwrap());
-        assert_eq!(rules.permit().unwrap_err().code, "paused");
+        assert_eq!(rules.permit().unwrap_err().code, "taken_over");
         for bad in [
             "",
             "{}",
