@@ -130,11 +130,22 @@ pub async fn keep<C: Connect>(
     connect: C,
     idle: Duration,
 ) -> io::Result<()> {
-    let Some(_claim) = claim(dir)? else {
+    let Some(claim) = claim(dir)? else {
         return Err(io::Error::other(
             "another ohand uses the iPhone, for example `ohand serve`; stop that one first",
         ));
     };
+    keep_claimed(claim, dir, address, connect, idle).await
+}
+
+/// The same for whoever has the right already.
+pub async fn keep_claimed<C: Connect>(
+    _claim: Claim,
+    dir: &Path,
+    address: Address,
+    connect: C,
+    idle: Duration,
+) -> io::Result<()> {
     let mut listener = Listener::open(dir)?;
     let rules = Rules::in_folder(dir.to_owned());
     let services = connect.services();

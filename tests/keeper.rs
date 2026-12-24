@@ -372,7 +372,7 @@ async fn two_processes_that_die_during_a_handover_leave_nothing_locked() {
     let _ = server.await;
     let began = Instant::now();
     let taken = run(&folder, &["take"]).await;
-    assert!(taken.status.success(), "{}", text(&taken.stderr));
+    assert!(taken.status.success(), "{taken:?}");
     assert!(began.elapsed() < Duration::from_secs(3));
     run(&folder, &["give"]).await;
     // The old socket is still a file, and in nobody's way.
@@ -419,7 +419,7 @@ async fn a_saved_proxy_is_always_used() {
     let used = ["use", "100.64.0.0", "--pairing-file", pairing, "--proxy"];
     for proxy in ["127.0.0.1:1", "http://127.0.0.1:1"] {
         let used = run(&folder, &[&used[..], &[proxy]].concat()).await;
-        assert!(used.status.success(), "{}", text(&used.stderr));
+        assert!(used.status.success(), "{used:?}");
         for args in [
             &["devices"][..],
             &["status"],
@@ -535,7 +535,7 @@ async fn what_waited_while_the_owner_took_control_is_dropped() {
     sleep(Duration::from_millis(700)).await;
     let taken = run(&folder, &["take"]).await;
     assert!(!phone.is_held());
-    assert!(taken.status.success(), "{}", text(&taken.stderr));
+    assert!(taken.status.success(), "{taken:?}");
     assert!(text(&taken.stdout).contains("nothing is held down"));
     let refused = run(&folder, &["home"]).await;
     assert!(
@@ -616,7 +616,7 @@ async fn status_and_lock_with_an_address_use_the_open_connection() {
     };
     for command in ["status", "lock"] {
         let out = run(&folder, &to(command, "100.64.0.0")).await;
-        assert!(out.status.success(), "{}", text(&out.stderr));
+        assert!(out.status.success(), "{out:?}");
         let other = run(&folder, &to(command, "100.64.0.1")).await;
         assert!(!other.status.success());
         assert!(text(&other.stderr).contains("another iPhone"));
@@ -771,7 +771,7 @@ async fn taking_control_is_confirmed_without_a_server() {
     // While nothing runs, twice in a row, and after control was returned.
     for command in ["take", "take", "give", "take", "give"] {
         let out = run(&folder, &[command]).await;
-        assert!(out.status.success(), "{}", text(&out.stderr));
+        assert!(out.status.success(), "{out:?}");
         let confirmed = text(&out.stdout).contains("nothing is held down");
         assert_eq!(confirmed, command == "take");
     }
@@ -799,7 +799,7 @@ async fn taking_control_is_confirmed_without_a_server() {
         sleep(Duration::from_millis(10)).await;
     }
     let taken = run(&folder, &["take"]).await;
-    assert!(taken.status.success(), "{}", text(&taken.stderr));
+    assert!(taken.status.success(), "{taken:?}");
     run(&folder, &["stop"]).await;
     keeping.await.unwrap().unwrap();
     let taken = run(&folder, &["take"]).await;
@@ -843,7 +843,7 @@ async fn stays_unconfirmed(folder: &Folder) {
     }
     fails().await;
     let checked = run(folder, &["take", "--checked"]).await;
-    assert!(checked.status.success(), "{}", text(&checked.stderr));
+    assert!(checked.status.success(), "{checked:?}");
     let log = text(&run(folder, &["activity"]).await.stdout);
     assert!(log.contains("control.checked"), "{log}");
     assert!(run(folder, &["take"]).await.status.success());
@@ -926,7 +926,7 @@ async fn a_command_that_only_looks_has_nothing_to_stop() {
     let looking = keeper::claim_to_look(&folder.0).unwrap().unwrap();
     assert!(keeper::claim(&folder.0).unwrap().is_none());
     let taken = run(&folder, &["take"]).await;
-    assert!(taken.status.success(), "{}", text(&taken.stderr));
+    assert!(taken.status.success(), "{taken:?}");
     assert!(text(&taken.stdout).contains("nothing had to stop"));
     assert!(begin.elapsed() < Duration::from_secs(20));
     drop(looking);
@@ -997,7 +997,7 @@ async fn a_picture_ends_when_the_owner_takes_control() {
         run(&folder, &["take"]).await
     };
     let (screen, taken) = tokio::join!(run(&folder, &screen), taking);
-    assert!(taken.status.success(), "{}", text(&taken.stderr));
+    assert!(taken.status.success(), "{taken:?}");
     assert_eq!(code(&screen), "taken_over");
     assert!(!picture.exists());
 }
@@ -1086,7 +1086,7 @@ async fn a_slow_hook_does_not_delay_the_owner() {
     for _ in 0..2 {
         let began = std::time::Instant::now();
         let take = run(&folder, &["take"]).await;
-        assert!(take.status.success(), "{}", text(&take.stderr));
+        assert!(take.status.success(), "{take:?}");
         assert!(!phone.is_held());
         // A hook may take 10 seconds.
         assert!(began.elapsed() < Duration::from_secs(5));
@@ -1252,17 +1252,17 @@ async fn a_command_that_nobody_answers_yet_is_older_than_a_take_after_it() {
         assert!(text(&told.stdout).contains("taken_over"), "{told:?}");
     };
     let owner = async {
-        while !log.exists() {
+        // Empty until that process says why it ends.
+        while std::fs::read(&log).unwrap_or_default().is_empty() {
             sleep(Duration::from_millis(5)).await;
         }
         handover::take(&store).unwrap();
         handover::give(&store).unwrap();
-        drop(starting);
-        let _keeping = keep(&folder, &phone, LONG).await;
+        let _keeping = common::keep_claimed(starting, &folder, &phone, LONG).await;
     };
     tokio::join!(command, owner);
     assert!(phone.at().buttons.is_empty());
     // What is asked for from now on is sent.
     let sent = run(&folder, &["home"]).await;
-    assert!(sent.status.success(), "{}", text(&sent.stderr));
+    assert!(sent.status.success(), "{sent:?}");
 }
