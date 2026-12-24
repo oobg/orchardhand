@@ -261,7 +261,7 @@ pub struct Limits {
     pub settle: Duration,
     /// Everything a single request does, except letting go and checking.
     pub action: Duration,
-    /// The same for a whole batch.
+    /// The same for a whole batch that does not say its own [`Batch::time`].
     pub batch: Duration,
     pub batch_steps: usize,
     pub tap_hold: Duration,
@@ -985,6 +985,9 @@ pub struct Batch {
     /// Read or capture the screen at the end, which takes a few seconds. Without
     /// it, [`BatchReport::change`] says if the screen changed.
     pub show: bool,
+    /// How long the batch may take, instead of [`Limits::batch`]. Other requests
+    /// wait meanwhile.
+    pub time: Option<Duration>,
     pub steps: Vec<Step>,
 }
 

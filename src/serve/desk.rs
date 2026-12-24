@@ -51,7 +51,7 @@ use crate::{
         keys::Layout,
         tree::{Read, Tree, Unread},
     },
-    elements::{self, Given, Named},
+    elements::{self, Given, Named, NoSection, Part},
     phone::Point,
 };
 
@@ -87,6 +87,7 @@ pub enum Order {
     Read {
         /// Wait for the identifiers, which some apps never send.
         ids: bool,
+        part: Part,
     },
     Tap {
         at: Point,
@@ -1319,13 +1320,7 @@ impl Hands<'_> {
         let result = match run.order {
             Order::Status => Ok(Answer::Status(self.status(run).await)),
             Order::Screenshot => self.screenshot(run).await.map(Answer::View),
-            Order::Read { ids } => self.tree(run, *ids).await.map(|(_, tree)| {
-                self.give(run, &tree);
-                Answer::Text {
-                    text: elements::text(&tree),
-                    is_complete: tree.has_all_elements(),
-                }
-            }),
+            Order::Read { ids, part } => self.read(run, *ids, part).await,
             Order::Batch {
                 steps,
                 capture,
@@ -1398,9 +1393,31 @@ impl Hands<'_> {
         }
     }
 
+    async fn read(&mut self, run: &Run<'_>, ids: bool, part: &Part) -> Result<Answer, String> {
+        let (_, tree) = self.tree(run, ids, *part != Part::All).await?;
+        let text = elements::part(&tree, part).map_err(|none| match none {
+            NoSection::Unknown => "no section has this name now. Ask for the outline",
+            NoSection::Incomplete => {
+                "a part of the screen did not arrive, and what did has no section with this name. \
+                 Read it again"
+            }
+        })?;
+        self.give(run, &tree);
+        Ok(Answer::Text {
+            text,
+            // A dialog may be in another section.
+            is_complete: *part == Part::All && tree.has_all_elements(),
+        })
+    }
+
     /// What is on the screen, and the app that was in front all the time. The same
     /// rules as for a picture.
-    async fn tree(&mut self, run: &Run<'_>, ids: bool) -> Result<(Front, Tree), String> {
+    async fn tree(
+        &mut self,
+        run: &Run<'_>,
+        ids: bool,
+        is_part: bool,
+    ) -> Result<(Front, Tree), String> {
         let before = self.front(run).await?;
         if self.switcher.memory.watch.is_leaving() {
             self.wait_for_switcher(&before).await;
@@ -1413,6 +1430,7 @@ impl Hands<'_> {
         let how = Read {
             keep_out,
             quick: !ids,
+            is_part,
         };
         let tree = self.phone.read_tree(how).await;
         // A protected app could have come to the front.
@@ -1666,6 +1684,7 @@ impl Hands<'_> {
                     how: Read {
                         keep_out: run.keep_out.borrow().clone().unwrap_or_default(),
                         quick: true,
+                        ..Read::default()
                     },
                     seen: named.screen.clone(),
                     expect,
@@ -2124,7 +2143,10 @@ mod tests {
         let (reply, answer) = oneshot::channel();
         let job = Job {
             caller: caller(),
-            order: Order::Read { ids: false },
+            order: Order::Read {
+                ids: false,
+                part: Part::All,
+            },
             reply,
             takes: 0,
             came: Instant::now(),

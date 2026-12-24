@@ -168,12 +168,15 @@ pub const MORE: &[More] = &[
             "Without --image it lists the texts and buttons instead, one per line. That is no picture, so a tap at a point still needs one, but `ohand tap --name` does not. @195,120 is a place in points: divide it by the size in the second line to get the two numbers for tap.",
             "value=withheld may be a password, and name=withheld has one in it. Do not try to find it out. Without --ids, what is in the fields of web pages is withheld too.",
             "Calculator has the number on its display only with --ids.",
+            "On a long screen, --outline lists the sections, and --section reads one of them. A section begins at a heading. A dialog is not marked.",
             "Reading the texts was tried with a pretend iPhone only.",
         ],
         examples: &[
             "ohand screen",
             "ohand screen --image now.png",
             "ohand screen --image now.png --json",
+            "ohand screen --outline",
+            "ohand screen --section keyboard",
         ],
         ..NONE
     },
@@ -497,7 +500,7 @@ pub const MORE: &[More] = &[
         notes: &[
             "Use it when you know every step and need not look in between.",
             "All lines are read before the first step goes out.",
-            "It has 2 minutes, or 45 seconds while `ohand serve` runs. Waits and text that alone take longer are refused then before the first step.",
+            "It has 2 minutes. While `ohand serve` runs, waits and text that alone take longer are refused before the first step.",
             "It needs no picture when it begins with open, home, back or recents and has no tap or swipe.",
             "type has to be the first step in this version.",
             "Keep a step that sends, pays or deletes out of it.",
