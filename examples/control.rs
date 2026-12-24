@@ -32,6 +32,7 @@ tap APP|home X Y [sent|seen] tap a point, in fractions of the screen; with the l
 taps APP|home X,Y... [show]  tap points in one batch and tell if the screen changed;
                              with the last word, also capture it at the end
 twice APP|home X Y           tap a point twice
+hand-over                    let go of the iPhone, as when its owner takes it
 go home|back|recents         leave the app in front, whichever it is
 scroll APP|home up|down      scroll one step
 swipe APP|home X,Y X,Y MS    drag a finger from one point to the other
@@ -133,6 +134,11 @@ async fn run(control: &Control, words: &[&str], line: &str, last: &mut Seen) {
     let report = match *words {
         ["link"] => return println!("{:?}", control.link()),
         ["front"] => return println!("{:?}", control.front().await),
+        ["hand-over"] => {
+            let handed = control.hand_over("taken_over").await;
+            control.hand_back();
+            return println!("{handed:?}");
+        }
         ["apps"] => return println!("{:?}", control.apps().await),
         ["capture", file] => {
             return match control.capture().await {

@@ -438,7 +438,9 @@ pub enum Reason {
     #[error("the button went out, but the iPhone is still somewhere else")]
     NotMoved,
     /// For [`Go::Back`].
-    #[error("no earlier app has been seen in front; open the app by its name, or choose it in the app switcher (recents)")]
+    #[error(
+        "no earlier app has been seen in front; open the app by its name, or choose it in the app switcher (recents)"
+    )]
     NoEarlierApp,
     #[error("the owner paused control")]
     Halted,
@@ -1116,6 +1118,20 @@ impl Drop for Leave {
     }
 }
 
+/// How far [`Control::hand_over`] got.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HandOver {
+    /// The iPhone confirmed that no finger or key is held down.
+    pub lifted: bool,
+    /// The screen stream and the keyboard of this connection are closed. While
+    /// they are open, the iPhone may not show its own keyboard. If false, closing
+    /// them goes on in the background.
+    pub at_rest: bool,
+}
+
+/// How long [`Control::hand_over`] waits for [`HandOver::at_rest`].
+const REST: Duration = Duration::from_secs(3);
+
 #[derive(Clone)]
 pub struct Control {
     jobs: mpsc::Sender<Job>,
@@ -1125,6 +1141,8 @@ pub struct Control {
     stops: Arc<Stops>,
     closing: Arc<watch::Sender<bool>>,
     released: Arc<Mutex<bool>>,
+    /// Not part of `jobs`, which may be full, and whose callers may leave.
+    rests: mpsc::UnboundedSender<oneshot::Sender<bool>>,
     hub: Arc<Hub>,
 }
 
@@ -1151,7 +1169,8 @@ impl Control {
         let released = Arc::new(Mutex::new(true));
         let worker =
             worker::Worker::new(connect, limits, hidden, link_tx, closing, released.clone());
-        tokio::spawn(worker.run(waiting));
+        let (rests, resting) = mpsc::unbounded_channel();
+        tokio::spawn(worker.run(waiting, resting));
         Self {
             jobs,
             link,
@@ -1160,6 +1179,7 @@ impl Control {
             stops: Arc::default(),
             closing: Arc::new(closing_tx),
             released,
+            rests,
             hub: Arc::new(Hub::new()),
         }
     }
@@ -1198,6 +1218,29 @@ impl Control {
     async fn stop_for(&self, why: Option<String>) -> bool {
         self.stops.add(why);
         *self.released.lock().await
+    }
+
+    /// Give the iPhone to its owner: like [`Control::stop_because`], and then stop
+    /// being ready for input at once instead of after [`Limits::idle`]. Tells
+    /// `control.taken`. What was read or captured before does not count afterwards.
+    ///
+    /// Whoever calls this has to hold back later requests, because they run as
+    /// usual. Once this was polled, it takes effect even if it is dropped.
+    pub async fn hand_over(&self, why: impl Into<String>) -> HandOver {
+        let why = why.into();
+        self.hub.tell(EventKind::Taken, Some(why.clone()));
+        self.stops.add(Some(why));
+        let (tx, rest) = oneshot::channel();
+        // Asked for before waiting, so that no later request comes first.
+        let _ = self.rests.send(tx);
+        let lifted = *self.released.lock().await;
+        let at_rest = matches!(tokio::time::timeout(REST, rest).await, Ok(Ok(true)));
+        HandOver { lifted, at_rest }
+    }
+
+    /// Tells `control.returned`, after [`Control::hand_over`].
+    pub fn hand_back(&self) {
+        self.hub.tell(EventKind::Returned, None);
     }
 
     /// Like [`Control::stop`], and then close the screen stream and the
@@ -1242,12 +1285,37 @@ impl Control {
         self.input(|tx| Ask::Open(app, tx)).await
     }
 
-    pub async fn tap(&self, tap: Tap) -> Report {
+    /// Tells the events of a tap that its interface dropped before it came here,
+    /// and gives the report that [`Control::tap`] would have given. Nothing is sent.
+    pub fn refuse_tap(&self, tap: &Tap, why: impl Into<String>) -> Report {
+        let track = self.queue_tap(tap);
+        let mut report = failed(false, Reason::StoppedBecause(why.into()));
+        report.input = Some(track.input);
+        track.ended(&report);
+        report
+    }
+
+    /// Like [`Control::refuse_tap`], for a batch and all its taps.
+    pub fn refuse_batch(&self, batch: &Batch, why: impl Into<String>) -> BatchReport {
+        let tracks = self.queue_batch(batch);
+        let input = tracks.batch.as_ref().map(|track| track.input);
+        let report = failed(false, Reason::StoppedBecause(why.into()));
+        for track in tracks.batch.iter().chain(tracks.steps.iter().flatten()) {
+            track.ended(&report);
+        }
+        batch_failed(input, report)
+    }
+
+    fn queue_tap(&self, tap: &Tap) -> Arc<Track> {
         let point = match tap.target {
             Target::Point(point) => Some(point),
             Target::Element(_) => None,
         };
-        let track = Track::queue(&self.hub, EventKind::Tap, tap.expect.as_ref(), point);
+        Track::queue(&self.hub, EventKind::Tap, tap.expect.as_ref(), point)
+    }
+
+    pub async fn tap(&self, tap: Tap) -> Report {
+        let track = self.queue_tap(&tap);
         let mut report = self.input(|tx| Ask::Tap(tap, track.clone(), tx)).await;
         report.input = Some(track.input);
         track.ended(&report);
@@ -1281,13 +1349,11 @@ impl Control {
         self.input(|tx| Ask::Type(text, tx)).await
     }
 
-    /// Several steps without coming back to the caller in between.
-    pub async fn batch(&self, batch: Batch) -> BatchReport {
+    fn queue_batch(&self, batch: &Batch) -> Tracks {
         let whole = batch.steps.iter().any(Step::is_input);
         let whole =
             whole.then(|| Track::queue(&self.hub, EventKind::Batch, batch.expect.as_ref(), None));
-        let input = whole.as_ref().map(|track| track.input);
-        let tracks = batch.steps.iter().map(|step| match step {
+        let steps = batch.steps.iter().map(|step| match step {
             Step::Tap { target, .. } => {
                 let point = match target {
                     Target::Point(point) => Some(*point),
@@ -1297,25 +1363,19 @@ impl Control {
             }
             _ => None,
         });
-        let tracks = Tracks {
+        Tracks {
             batch: whole,
-            steps: tracks.collect(),
-        };
+            steps: steps.collect(),
+        }
+    }
+
+    /// Several steps without coming back to the caller in between.
+    pub async fn batch(&self, batch: Batch) -> BatchReport {
+        let tracks = self.queue_batch(&batch);
+        let input = tracks.batch.as_ref().map(|track| track.input);
         self.ask(|tx| Ask::Batch(batch, tracks, tx))
             .await
-            .unwrap_or_else(|(started, reason)| BatchReport {
-                input,
-                done: Vec::new(),
-                stopped: Some(Stopped {
-                    step: 0,
-                    more_sent: 0,
-                    report: failed(started, reason),
-                }),
-                change: Change::NotCompared,
-                front: None,
-                screen: None,
-                capture: None,
-            })
+            .unwrap_or_else(|(started, reason)| batch_failed(input, failed(started, reason)))
     }
 
     async fn input(&self, make: impl FnOnce(oneshot::Sender<Report>) -> Ask) -> Report {
@@ -1364,6 +1424,22 @@ impl Control {
             Turn::WAITING => (false, Reason::Busy),
             _ => (true, Reason::Stopped),
         })
+    }
+}
+
+fn batch_failed(input: Option<u64>, report: Report) -> BatchReport {
+    BatchReport {
+        input,
+        done: Vec::new(),
+        stopped: Some(Stopped {
+            step: 0,
+            more_sent: 0,
+            report,
+        }),
+        change: Change::NotCompared,
+        front: None,
+        screen: None,
+        capture: None,
     }
 }
 

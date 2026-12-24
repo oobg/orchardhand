@@ -9,9 +9,10 @@ use std::{
 use orchardhand::{
     control::{
         App, Asking, Basis, Batch, BatchReport, Button, Change, Changes, Condition, Connect,
-        Control, Device, Direction, Expect, Fault, Field, Front, Gate, Go, Halt, HiddenApp, Input,
-        Key, KeyPress, Launch, Limits, Link, Look, Method, Next, Outcome, Press, Reading, Reason,
-        Report, Say, Scene, Scroll, ShotId, Step, Swipe, Tap, Target, Touch, Type, Wait,
+        Control, Device, Direction, Expect, Fault, Field, Front, Gate, Go, Halt, HandOver,
+        HiddenApp, Input, Key, KeyPress, Launch, Limits, Link, Look, Method, Next, Outcome, Press,
+        Reading, Reason, Report, Say, Scene, Scroll, ShotId, Step, Swipe, Tap, Target, Touch, Type,
+        Wait,
         event::{Event as Told, Events, Evidence, Kind as EventKind, State},
         keys::{Layout, Verdict},
         screen::{Element, Frame, Kind, RawScreen, Selector},
@@ -80,6 +81,9 @@ struct Phone {
     times: Vec<Instant>,
     armed: bool,
     times_armed: usize,
+    /// How many events had come by the time of each release.
+    released_after: Vec<usize>,
+    release_delay: Duration,
     /// Getting ready takes this long.
     arm_delay: Duration,
     /// Tells when the screen changes, this long after a finger lifts.
@@ -284,6 +288,13 @@ impl Device for Line {
     }
 
     async fn release(&mut self) {
+        let delay = {
+            let mut p = self.0.lock().unwrap();
+            let events = p.events.len();
+            p.released_after.push(events);
+            p.release_delay
+        };
+        sleep(delay).await;
         self.0.lock().unwrap().armed = false;
     }
 
@@ -369,6 +380,8 @@ fn phone() -> Shared {
         times: Vec::new(),
         armed: false,
         times_armed: 0,
+        released_after: Vec::new(),
+        release_delay: Duration::ZERO,
         arm_delay: Duration::ZERO,
         stream: Some(Arc::new(watch::Sender::new(STILL))),
         change_delay: None,
@@ -2685,6 +2698,170 @@ async fn quick_taps_end_at_once_when_paused_or_without_an_answer() {
                 assert!(stopped.more_sent < 3, "{}", stopped.more_sent);
             }
         }
+    }
+}
+
+// --- Handing over ---
+
+const DONE: HandOver = HandOver {
+    lifted: true,
+    at_rest: true,
+};
+
+#[tokio::test(start_paused = true)]
+async fn handing_over_lifts_the_finger_and_then_ends_being_ready_at_once() {
+    let phone = phone();
+    let control = start(&phone);
+    let first = running(&control, long_press()).await;
+    let mut waiting = Vec::new();
+    for _ in 0..5 {
+        waiting.push(running(&control, middle()).await);
+    }
+    let began = Instant::now();
+    assert_eq!(control.hand_over("taken_over").await, DONE);
+    assert!(began.elapsed() < Duration::from_millis(200));
+    assert!(!at(&phone).armed);
+    assert_eq!(at(&phone).released_after, [2], "before the finger was up");
+    let why = Some(Reason::StoppedBecause("taken_over".into()));
+    assert_eq!(first.await.unwrap().reason, why);
+    for task in waiting {
+        let report = task.await.unwrap();
+        assert_eq!(
+            (report.outcome, report.reason),
+            (Outcome::NotSent, why.clone())
+        );
+    }
+    sleep(Duration::from_secs(90)).await;
+    assert_eq!(at(&phone).events, [Event::Down, Event::Up]);
+    assert_eq!(at(&phone).times_armed, 1, "ready again without a request");
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_idle_phone_is_handed_over_at_once_but_a_plain_stop_keeps_it_ready() {
+    let phone = phone();
+    let control = start(&phone);
+    // Never ready yet.
+    assert_eq!(control.hand_over("taken_over").await, DONE);
+    control.tap(middle()).await;
+    assert!(control.stop().await);
+    assert!(at(&phone).armed);
+    assert_eq!(control.hand_over("taken_over").await, DONE);
+    assert!(!at(&phone).armed);
+    // And it can be used again.
+    assert_eq!(control.tap(middle()).await.outcome, Outcome::Sent);
+    assert!(at(&phone).armed);
+}
+
+#[tokio::test(start_paused = true)]
+async fn handing_over_goes_on_when_nobody_waits_for_it() {
+    let phone = phone();
+    let control = start(&phone);
+    let task = running(&control, long_press()).await;
+    at(&phone).release_delay = Duration::from_secs(1);
+    let short = Duration::from_millis(500);
+    let handing = tokio::time::timeout(short, control.hand_over("taken_over"));
+    assert!(handing.await.is_err());
+    task.await.unwrap();
+    sleep(Duration::from_secs(1)).await;
+    assert!(!at(&phone).armed);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_finger_lifted_late_does_not_leave_the_phone_ready() {
+    let phone = phone();
+    let control = start(&phone);
+    let task = running(&control, long_press()).await;
+    at(&phone).deaf = true;
+    assert!(!control.hand_over("taken_over").await.lifted);
+    task.await.unwrap();
+    at(&phone).deaf = false;
+    sleep(Duration::from_secs(5)).await;
+    assert_eq!(at(&phone).events.last(), Some(&Event::Up));
+    assert!(!at(&phone).armed);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_slow_end_of_being_ready_is_told_and_does_not_hide_that_the_finger_is_up() {
+    let phone = phone();
+    at(&phone).release_delay = Duration::from_secs(5);
+    let control = start(&phone);
+    let task = running(&control, long_press()).await;
+    let handed = control.hand_over("taken_over").await;
+    assert_eq!((handed.lifted, handed.at_rest), (true, false));
+    task.await.unwrap();
+    sleep(Duration::from_secs(3)).await;
+    assert!(!at(&phone).armed);
+}
+
+#[tokio::test(start_paused = true)]
+async fn handing_over_does_not_wait_for_a_connection() {
+    let phone = phone();
+    at(&phone).unlock_wait = Some(Duration::from_secs(600));
+    let control = start(&phone);
+    sleep(Duration::from_secs(1)).await;
+    let began = Instant::now();
+    assert_eq!(control.hand_over("taken_over").await, DONE);
+    assert!(began.elapsed() < Duration::from_millis(100));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_capture_from_before_the_owner_had_the_phone_does_not_count() {
+    let phone = phone();
+    at(&phone).readable = false;
+    let control = start(&phone);
+    let shot = control.capture().await.unwrap().id;
+    assert_eq!(control.hand_over("taken_over").await, DONE);
+    control.hand_back();
+    let tap = Tap {
+        seen: Some(shot),
+        ..middle()
+    };
+    assert_eq!(control.tap(tap).await.outcome, Outcome::NotSent);
+    assert!(at(&phone).events.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn handing_over_and_dropped_inputs_are_told_in_the_same_order_as_the_rest() {
+    let phone = phone();
+    let control = start(&phone);
+    let mut events = control.events();
+    let task = running(&control, long_press()).await;
+    control.hand_over("taken_over").await;
+    let running = task.await.unwrap();
+    let tap = control.refuse_tap(&middle(), "taken_over");
+    let batch = control.refuse_batch(&steps([point()]), "taken_over");
+    control.hand_back();
+
+    let why = Some(Reason::StoppedBecause("taken_over".into()));
+    assert_eq!((tap.outcome, tap.reason), (Outcome::NotSent, why.clone()));
+    let stopped = batch.stopped.unwrap().report;
+    assert_eq!((stopped.outcome, stopped.reason), (Outcome::NotSent, why));
+    assert_eq!(at(&phone).events, [Event::Down, Event::Up]);
+
+    let told = told(&mut events).await;
+    let kinds: Vec<_> = told
+        .iter()
+        .map(|e| serde_json::to_value(e.kind).unwrap())
+        .collect();
+    assert_eq!(kinds[0], "input.tap");
+    assert_eq!(kinds[1], "control.taken");
+    assert_eq!(kinds.last().unwrap(), "control.returned");
+    let taken = &told[1];
+    assert_eq!((taken.input, taken.state), (None, None));
+    assert_eq!(taken.reason.as_deref(), Some("taken_over"));
+    assert_eq!(
+        states(&told, running.input),
+        [State::Queued, State::Unknown]
+    );
+    let ends = told.iter().filter(|e| e.state == Some(State::NotSent));
+    assert!(
+        ends.clone()
+            .all(|e| e.reason.as_deref() == Some("taken_over"))
+    );
+    // The tap, the batch, and the tap in it.
+    assert_eq!(ends.count(), 3);
+    for input in [tap.input, batch.input] {
+        assert_eq!(states(&told, input), [State::Queued, State::NotSent]);
     }
 }
 
