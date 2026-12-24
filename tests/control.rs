@@ -4872,7 +4872,9 @@ fn tree_of(phone: &mut Phone) -> &mut RawTree {
 fn add(phone: &mut Phone, name: &str, frame: [f64; 4]) {
     let new = RawElement {
         name: Some(name.into()),
+        value: Some("하나".into()),
         frame: Some(frame),
+        traits: Some(1 << 6),
         ..RawElement::default()
     };
     tree_of(phone).elements.push(new);
@@ -4934,10 +4936,7 @@ async fn a_screen_nobody_watched_is_read_again_before_the_tap() {
             |p| tree_of(p).elements[1].value = Some("모두".into()),
             Reason::Moved,
         ),
-        (
-            |p| tree_of(p).elements[1].traits = Some(1 << 6 | 1 << 8),
-            Reason::Moved,
-        ),
+        (|p| tree_of(p).elements[1].traits = Some(1), Reason::Moved),
         (|p| add(p, "알림", [0.0, 0.0, 400.0, 800.0]), Reason::Moved),
     ];
     for (i, (change, reason)) in changes.into_iter().enumerate() {
