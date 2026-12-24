@@ -18,6 +18,7 @@ fn serving(server: &Server, trust: Trust) -> std::fs::File {
         trust,
         "one",
         Err("none".into()),
+        Err("none".into()),
     )
     .unwrap();
     serving
@@ -38,6 +39,7 @@ async fn nobody_is_invited_to_the_address_of_an_earlier_server() {
         std::slice::from_ref(&server.site),
         Trust::Nothing,
         "one",
+        Err("none".into()),
         Err("none".into()),
     )
     .unwrap();
@@ -258,7 +260,15 @@ async fn the_setup_invites_to_a_server_that_runs_already() {
 
     let sites = std::slice::from_ref(&server.site);
     let place = Err("none".into());
-    note(store, sites, Trust::Nothing, &pairing.iphone(), place).unwrap();
+    note(
+        store,
+        sites,
+        Trust::Nothing,
+        &pairing.iphone(),
+        place,
+        Err("none".into()),
+    )
+    .unwrap();
     let texts = set_up().await.unwrap();
     assert_eq!(texts.len(), 1);
     assert!(texts[0].contains(&server.url("/mcp")), "{}", texts[0]);
@@ -348,7 +358,15 @@ fn a_new_certificate_keeps_the_names_of_the_running_server() {
     )
     .unwrap();
     let running = handover::serve(&store).unwrap();
-    note(&store, &sites, Trust::Own).unwrap();
+    note(
+        &store,
+        &sites,
+        Trust::Own,
+        "one",
+        Err("none".into()),
+        Err("none".into()),
+    )
+    .unwrap();
     let before = certificate::public(&store).unwrap().pem;
     let refused = certificate::replace(&store, vec!["other.example.com".into()]).unwrap_err();
     assert!(refused.to_string().contains(own), "{refused}");

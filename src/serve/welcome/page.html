@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="{lang}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="format-detection" content="telephone=no">
+<title>{title}</title>
+<style>{style}</style>
+</head>
+<body>
+<main>
+<noscript><p>{no_script}</p></noscript>
+<section id="waiting">
+  <h1 tabindex="-1">{title}</h1>
+  <p>{rights}</p>
+  <form id="ask" autocomplete="off">
+    <p id="digits"><label for="code">{code}</label>
+    <input id="code" inputmode="numeric" autocomplete="off" maxlength="12" required></p>
+    <p id="wrong" class="warn" role="alert"></p>
+    <button>{title}</button>
+  </form>
+</section>
+<section id="invited" hidden>
+  <h1 id="to-copy" tabindex="-1">{to_copy}</h1>
+  <h1 id="to-paste" tabindex="-1" hidden>{to_paste}</h1>
+  <p id="then" hidden>{then}</p>
+  <p id="by-hand" class="warn" role="alert"></p>
+  <button id="copy" type="button">{copy}</button>
+  <p><label for="text">{text}</label>
+  <textarea id="text" rows="7" readonly autocomplete="off" autocapitalize="off" spellcheck="false"></textarea></p>
+</section>
+<section id="elsewhere" hidden>
+  <h1 tabindex="-1">{elsewhere}</h1>
+  <p>{then}</p>
+</section>
+<section id="connected" hidden>
+  <h1 tabindex="-1">{connected}</h1>
+  <p>{try_it}</p>
+</section>
+<section id="over" hidden>
+  <h1 tabindex="-1">{over}</h1>
+  <p>{again}</p>
+</section>
+<p id="lost" class="warn" role="alert"></p>
+<div id="more">
+<p class="quiet">{encrypted}</p>
+<details><summary>{more}</summary>
+<p>{details}</p>
+</details>
+</div>
+<p id="say" class="spoken" role="status"></p>
+</main>
+<script>{script}</script>
+<template id="words" data-wrong="{wrong}" data-by-hand="{by_hand}" data-lost="{lost}" data-again="{copy_again}"></template>
+</body>
+</html>
