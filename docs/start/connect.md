@@ -69,9 +69,14 @@ ohand status
 | `turn on Developer Mode ...` | See step 1 |
 | `The iPhone is locked. Unlock it to continue.` | Unlock it. `ohand` waits up to 10 minutes |
 | `this pairing file was made before ...` | Pair again to a new file |
-| `whatever answered is not the iPhone that was paired ...` | Check the address. If you erased the iPhone or removed the pairing there, pair again. Otherwise something else answers in its place |
-| The connection over Tailscale is refused | Put the iPhone on Wi-Fi. iOS refuses new connections on cellular data, even when Tailscale works |
+| `whatever answered is not the iPhone that was paired ...` | Check the address. Only if you erased the iPhone yourself, pair again. Otherwise something else answers in its place |
+| `... before it proved that it is your iPhone` | Check the address and what is on the way to the iPhone. Do not pair again because of this |
+| The **first** connection over Tailscale is refused | Put the iPhone on Wi-Fi. iOS refuses new connections on cellular data, even when Tailscale works |
+| `the first connection worked, but ...` or `the proxy closed the tunnel connection ...` | Not the iPhone's Wi-Fi. A proxy or a firewall on the way stops the **second** connection, which goes to another port and is encrypted. See [proxies](../guides/proxy.md) |
 | No connection after a restart | Unlock the iPhone once. Tailscale seems to come back only after that |
+
+To tell these two apart, run `ohand status --verbose`. It fails at `connecting to port 49152` in the first case, and at a
+later step with `the tunnel` in its name in the second.
 
 Restoring the image after a restart has worked once on a real iPhone. The iPhone 18 family needs another image format,
 which `ohand` does not support.

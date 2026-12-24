@@ -34,8 +34,16 @@ const WIRE_VERSION: u8 = 19;
 
 const TOO_OLD: &str = "this pairing file was made before ohand could check that it talks to your \
     iPhone. Pair again with `ohand pair` to a new file. Nothing was sent";
+/// These two must not ask for a new pairing, because anyone on the way can cause
+/// them.
 const SOMEONE_ELSE: &str = "whatever answered is not the iPhone that was paired, so nothing was \
-    sent to it. If you erased the iPhone or removed the pairing there, pair again with `ohand pair`";
+    sent to it";
+const UNPROVEN: &str = "whatever answered refused the connection before it proved that it is your \
+    iPhone";
+
+/// The iPhone has proved itself by then, but this answer is not signed.
+const FORGOTTEN: &str = "this pairing was refused. Only if you removed it on the iPhone, pair \
+    again with `ohand pair`";
 
 /// The parts of a pairing message, by their numbers.
 mod part {
@@ -51,7 +59,7 @@ mod part {
 /// one. Everyone who has it can control the iPhone.
 #[derive(Clone)]
 pub struct Pairing {
-    ours: RpPairingFile,
+    pub(crate) ours: RpPairingFile,
     iphone: VerifyingKey,
 }
 
@@ -212,7 +220,7 @@ impl<S: ReadWrite> Proved<S> {
             true,
         )
         .await?;
-        let answer = this.receive_parts().await?;
+        let answer = this.receive_parts(UNPROVEN).await?;
         let theirs: [u8; 32] = collect(&answer, part::PUBLIC_KEY)
             .try_into()
             .map_err(|_| Error::Invalid(SOMEONE_ELSE.into()))?;
@@ -234,7 +242,7 @@ impl<S: ReadWrite> Proved<S> {
         let sealed = seal(&cipher, *b"\0\0\0\0PV-Msg03", &proof)?;
         this.send_parts(&[(part::STATE, &[3]), (part::ENCRYPTED, &sealed)], false)
             .await?;
-        this.receive_parts().await?;
+        this.receive_parts(FORGOTTEN).await?;
         Ok(this)
     }
 
@@ -302,18 +310,13 @@ impl<S: ReadWrite> Proved<S> {
         self.socket.recv_plain().await.map_err(lost)
     }
 
-    async fn receive_parts(&mut self) -> Result<Vec<u8>> {
+    async fn receive_parts(&mut self, refused: &str) -> Result<Vec<u8>> {
         let message = self.receive().await?;
         pairing_data(&message)
             .cloned()
             .and_then(RpPairingSocket::<S>::deserialize_bytes)
             .filter(|data| collect(data, part::ERROR).is_empty())
-            .ok_or_else(|| {
-                Error::Invalid(
-                    "the iPhone does not accept this pairing any more. Pair again with `ohand pair`"
-                        .into(),
-                )
-            })
+            .ok_or_else(|| Error::Invalid(refused.into()))
     }
 }
 
@@ -396,7 +399,7 @@ pub(crate) mod tests {
 
     use super::*;
 
-    const PORT: u16 = 50_000;
+    pub(crate) const PORT: u16 = 50_123;
 
     fn key(seed: u8) -> SigningKey {
         SigningKey::from_bytes(&[seed; 32])
@@ -411,8 +414,10 @@ pub(crate) mod tests {
 
     /// What the other side does wrong.
     #[derive(Debug, Clone, Copy, PartialEq)]
-    enum Trick {
+    pub(crate) enum Trick {
         None,
+        /// An error instead of a proof.
+        Refuses,
         OtherKey,
         NoProof,
         /// A real signature, but from another connection.
@@ -424,7 +429,7 @@ pub(crate) mod tests {
 
     /// The iPhone's side of a connection. Returns whether it got anything after
     /// its own proof.
-    async fn answer(stream: DuplexStream, ours: RpPairingFile, trick: Trick) -> bool {
+    pub(crate) async fn answer(stream: DuplexStream, ours: RpPairingFile, trick: Trick) -> bool {
         let mut socket = RpPairingSocket::new_device(stream);
         let mut sent = 0;
         let hello = socket.recv_plain().await.unwrap();
@@ -479,6 +484,9 @@ pub(crate) mod tests {
         if trick != Trick::NoProof {
             reply.push((part::ENCRYPTED, &sealed));
         }
+        if trick == Trick::Refuses {
+            reply = vec![(part::STATE, &[2]), (part::ERROR, &[2])];
+        }
         send(&mut socket, &reply).await;
         if !matches!(trick, Trick::None | Trick::Forgot) {
             return socket.inner.read(&mut [0; 1]).await.unwrap() > 0;
@@ -511,6 +519,8 @@ pub(crate) mod tests {
         let to = super::cipher(&shared, "", "ServerEncrypt-main");
         let sealed = seal(&to, [0; 12], answer.to_string().as_bytes()).unwrap();
         socket.send_encrypted(sealed, 9).await.unwrap();
+        // Keeps the connection open, as an iPhone does.
+        let _ = socket.recv_plain().await;
         true
     }
 
@@ -549,7 +559,10 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn says_when_the_iphone_forgot_this_computer() {
         let error = connect(Trick::Forgot).await.0.unwrap_err().to_string();
-        assert!(error.contains("does not accept this pairing"), "{error}");
+        assert!(
+            error.contains("Only if you removed it on the iPhone"),
+            "{error}"
+        );
     }
 
     #[test]
