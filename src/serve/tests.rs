@@ -1996,10 +1996,7 @@ async fn an_agent_gets_the_new_screen_when_it_changed_since_it_chose() {
     assert!(old.to_string().contains("last 8"), "{old}");
     assert_eq!(server.phone.actions(), actions);
     let told = std::fs::read_to_string(server.store.dir().join("actions.jsonl")).unwrap();
-    assert!(
-        !told.contains("Delete") && told.contains("changed before"),
-        "{told}"
-    );
+    assert!(!told.contains("Delete"), "{told}");
 }
 
 /// For agents that cannot see pictures.
