@@ -9,7 +9,7 @@
 | `input tap` | `ohand tap 0.5 0.25` |
 | `input swipe` | `ohand swipe up`, or `ohand swipe 0.9 0.5 0.1 0.5` |
 | `input text` | `ohand type "hello" --keyboard english` |
-| `input keyevent HOME` | `ohand home` |
+| `input keyevent HOME`, `BACK`, `APP_SWITCH` | `ohand home`, `ohand back`, `ohand recents` |
 | `input keyevent` | `ohand key return` |
 | `exec-out screencap -p` | `ohand screen --image -` |
 | `am start` | `ohand open com.apple.calculator` |
@@ -17,8 +17,10 @@
 | `adb shell` | `ohand shell`, for the commands here only |
 | `adb kill-server` | `ohand stop` |
 
-> **Tried once on a real iPhone**, over Tailscale: `devices`, `apps`, `open`, `screen`, `tap`, `swipe up`, `type`, `run`,
-> `events` and `stop`. `home`, `key` and swipes between two points were only tried with a pretend one.
+> **Tried on one real iPhone**, over Tailscale: `devices`, `apps`, `open`, `home`, `back`, `recents`, `screen`, `tap`,
+> `swipe up`, `type`, `run`, `events` and `stop`. `key` and swipes between two points were only tried with a pretend one.
+> **Safari does not work yet:** with it in front, the iPhone does not clearly say which app that is, so only `home`,
+> `back`, `recents` and `open` are possible.
 
 ## Set up
 
@@ -48,7 +50,10 @@ someone else may have taken a picture in between.
 `swipe up` moves the finger up, so it shows what is further down. `swipe X1 Y1 X2 Y2` drags from one point to another in
 half a second, or in `--time SECONDS`.
 
-`home` goes to the Home Screen. `open` works from any app and reports success only once the new app is in front. Neither needs a picture, and neither unlocks the iPhone.
+`home` goes to the Home Screen, `back` to the app that was in front before, and `recents` to the app switcher. `back` only
+knows apps that this connection has seen in front. `open` works from any app and reports success only once the new app is
+in front. If another app stays in front, `ohand` goes home and opens it once more. None of these needs a picture, and none
+unlocks the iPhone. App names have to be exact, and some iPhones list them in English.
 
 `key` presses one key: `return`, `backspace`, `tab`, `up`, `down`, `left` or `right`. It also presses the buttons `home`,
 `lock`, `volume-up` and `volume-down`, which need no picture. `key lock` turns the screen off, and only you can unlock it.
@@ -86,10 +91,11 @@ wait 0.5
 swipe up
 ```
 
-- The steps are `tap`, `swipe up` or `swipe down`, `type`, `open` and `wait SECONDS`, at most 20 in 2 minutes.
+- The steps are `tap`, `swipe up` or `swipe down`, `type`, `open`, `home`, `back`, `recents` and `wait SECONDS`, at most 20 in 2 minutes.
 - All lines are read before the first step goes out.
 - It stops at the first step that fails, or when another app comes to the front.
-- Unless the first step is `open`, it needs a picture from just before, like a single input.
+- To tap or swipe, it needs a picture from just before, like a single input. That also counts for taps after an `open`.
+  Without taps and swipes, it can begin with `open`, `home`, `back` or `recents` and no picture.
 - For now, `type` has to be the first step, because the screen cannot be read as text yet.
 - Put anything that is hard to undo, such as sending or paying, in a command of its own.
 
@@ -150,7 +156,6 @@ With `--runner`, only pausing is respected, because a runner does not say which 
 ## Missing for now
 
 - `logs` and `tree`.
-- `back`, `recents`, and `home` as a step of `run`. `open` does not go home and try again yet.
 - `key` and swipes between two points in `run`.
 - Commands over the cable: `tap`, `type`, `open` and `screen` now reach the iPhone over Tailscale only. The old way over
   the cable could not check the app in front and replaced the clipboard.

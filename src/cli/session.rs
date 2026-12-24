@@ -10,8 +10,8 @@ use tokio::time::sleep;
 
 use super::{
     answer::{
-        Answer, Ending, Installed, Key, Keyboard, Move, Noticed, Path, Press, Request, Step, Wait,
-        Way, Why,
+        Answer, Ending, Go, Installed, Key, Keyboard, Move, Noticed, Path, Press, Request, Step,
+        Wait, Way, Why,
     },
     calls::{Calls, Measured},
     devices::Found,
@@ -60,6 +60,8 @@ pub struct Session {
     /// How long a picture counts.
     fresh: Duration,
     trusting: bool,
+    /// This connection has said which app is in front.
+    names_apps: bool,
     /// Whether there has been a connection.
     was_up: bool,
 }
@@ -111,6 +113,7 @@ impl Session {
             seen: None,
             fresh,
             trusting: false,
+            names_apps: false,
             was_up: false,
         }
     }
@@ -186,7 +189,8 @@ impl Session {
                 key: Key::Home,
                 show,
                 ..
-            } => self.home(*show, timer).await,
+            } => self.go(Go::Home, *show, timer).await,
+            Request::Go { to, show } => self.go(*to, *show, timer).await,
             Request::Key { key, show, .. } if key.is_button() => {
                 self.button(*key, *show, timer).await
             }
@@ -232,6 +236,8 @@ impl Session {
                     // A connection that worked is tried again in a moment, so
                     // wait for that one try.
                     let before = *failures_before.get_or_insert(failures);
+                    // Developer Mode may be off after a restart.
+                    self.names_apps = false;
                     if !self.was_up || failures > before || retry_in > SOON {
                         return Err(Why::new("not_connected", error));
                     }
@@ -286,13 +292,21 @@ impl Session {
         why
     }
 
-    /// Going to another app is fine from a protected one, because nothing in it is
-    /// used or shown.
-    async fn may_leave(&self) -> Result<(), Why> {
-        let front = self.control.front().await.map_err(|r| Why::from(&r))?;
-        match front {
-            Front::App(_) => Ok(()),
-            other => self.allowed(&other),
+    /// Going to another app is fine from any, also from a protected one, because
+    /// nothing in it is used or shown. Only an iPhone that never names the app in
+    /// front needs the owner's permission, and one that did so once keeps doing it.
+    /// The control module checks the lock itself.
+    async fn may_leave(&mut self) -> Result<(), Why> {
+        if self.names_apps {
+            return Ok(());
+        }
+        match self.control.front().await.map_err(|r| Why::from(&r))? {
+            Front::Hidden => self.allowed(&Front::Hidden),
+            Front::App(_) | Front::Home => {
+                self.names_apps = true;
+                Ok(())
+            }
+            Front::Locked | Front::Unclear(_) => Ok(()),
         }
     }
 
@@ -500,21 +514,17 @@ impl Session {
     }
 
     /// Works from any app and without a picture, but not on a locked iPhone.
-    async fn home(&mut self, show: bool, timer: &mut Timer) -> Result<Answer, Why> {
+    async fn go(&mut self, to: Go, show: bool, timer: &mut Timer) -> Result<Answer, Why> {
+        if to == Go::Back {
+            // It is known which app is next, but not whether it is protected.
+            return self.batch(&[Move::Go { to }], None, show, timer).await;
+        }
         let control = self.control.clone();
         self.seen = None;
         let report = timer
-            .time("input", self.watched(control.press_key(home_key())))
+            .time("input", self.watched(control.go(to.into())))
             .await;
-        let elsewhere = report.0.outcome == Outcome::Sent && report.0.front_changed == Some(true);
-        let mut answer = self.conclude(report, show, timer).await;
-        if elsewhere && answer.reason.is_none() {
-            answer.reason = Some(Why::new(
-                "not_in_front",
-                "the Home Screen did not come to the front",
-            ));
-        }
-        Ok(answer)
+        Ok(self.conclude(report, show, timer).await)
     }
 
     /// Works without a picture, but like everything else not in a protected app.
@@ -608,7 +618,7 @@ impl Session {
     ) -> Result<Answer, Why> {
         let steps = moves.iter().map(step_of).collect::<Result<Vec<_>, _>>()?;
         // Opening an app needs no picture, and later steps then expect that app.
-        let opens = matches!(moves.first(), Some(Move::Open { .. }));
+        let opens = matches!(moves.first(), Some(Move::Open { .. } | Move::Go { .. }));
         let seen = match self.last_picture(capture) {
             Err(_) if opens && capture.is_none() => None,
             seen => Some(seen?),
@@ -705,7 +715,7 @@ impl Session {
             // Opening twice does no harm, and from the Home Screen nothing is in
             // the way.
             let home = timer
-                .time("home", self.watched(control.press_key(home_key())))
+                .time("home", self.watched(control.go(control::Go::Home)))
                 .await;
             if home.0.outcome == Outcome::Sent && home.1.is_none() {
                 tries = "the app was opened twice, the second time from the Home Screen,";
@@ -798,19 +808,10 @@ impl Session {
     }
 }
 
-fn home_key() -> KeyPress {
-    KeyPress {
-        key: Key::Home.into(),
-        expect: None,
-        seen: None,
-    }
-}
-
 /// Whether an app was opened and something else is in front.
 fn is_behind((report, stopped): &(Report, Option<Why>)) -> bool {
-    let behind =
-        matches!(&report.reason, Some(Reason::NotInFront(front)) if *front != Front::Locked);
-    behind && stopped.is_none()
+    let elsewhere = |front: &Front| matches!(front, Front::App(_) | Front::Home);
+    stopped.is_none() && matches!(&report.reason, Some(Reason::NotInFront(f)) if elsewhere(f))
 }
 
 /// `None` when it is locked.
@@ -854,6 +855,7 @@ fn step_of(step: &Move) -> Result<control::Step, Why> {
             app: app.clone(),
             ..Launch::default()
         }),
+        Move::Go { to } => control::Step::Go((*to).into()),
         Move::Wait { seconds } => control::Step::Pause(seconds_of(*seconds)?),
     })
 }

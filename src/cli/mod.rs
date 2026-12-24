@@ -24,7 +24,7 @@ use std::{
 use clap::{Args, Subcommand};
 
 use crate::phone::{Error, Phone, Point, Result};
-use answer::{Answer, Ending, Key, Keyboard, Noticed, Press, Request, Wait, Way, Why};
+use answer::{Answer, Ending, Go, Key, Keyboard, Noticed, Press, Request, Wait, Way, Why};
 use rules::Rules;
 use saved::Address;
 
@@ -126,6 +126,22 @@ pub enum Command {
         #[command(flatten)]
         out: Out,
     },
+    /// Go back to the app that was in front before this one
+    Back {
+        /// Save a picture of the result, or use - for standard output
+        #[arg(long, value_name = "FILE")]
+        image: Option<PathBuf>,
+        #[command(flatten)]
+        out: Out,
+    },
+    /// Open the app switcher. A picture of it can show what is in other apps
+    Recents {
+        /// Save a picture of the result, or use - for standard output
+        #[arg(long, value_name = "FILE")]
+        image: Option<PathBuf>,
+        #[command(flatten)]
+        out: Out,
+    },
     /// List installed apps. iOS leaves some of its own out
     Apps {
         #[command(flatten)]
@@ -133,8 +149,8 @@ pub enum Command {
     },
     /// Type commands one after another. This is not a shell on the iPhone
     Shell,
-    /// Run steps from a file without a pause in between: tap, swipe, type, open
-    /// and wait SECONDS, one per line. Stops at the first surprise
+    /// Run steps from a file without a pause in between: tap, swipe, type, open,
+    /// home, back, recents and wait SECONDS, one per line. Stops at the first surprise
     Run {
         /// Use - to read the steps from standard input
         file: PathBuf,
@@ -497,9 +513,22 @@ fn request(command: Command) -> Result<Asked> {
             (Request::Open { app, show }, image, out)
         }
         Command::Home { image, out } => {
-            let request = Request::Key {
-                key: Key::Home,
-                capture: None,
+            let request = Request::Go {
+                to: Go::Home,
+                show: image.is_some(),
+            };
+            (request, image, out)
+        }
+        Command::Back { image, out } => {
+            let request = Request::Go {
+                to: Go::Back,
+                show: image.is_some(),
+            };
+            (request, image, out)
+        }
+        Command::Recents { image, out } => {
+            let request = Request::Go {
+                to: Go::Recents,
                 show: image.is_some(),
             };
             (request, image, out)

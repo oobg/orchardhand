@@ -6,7 +6,7 @@ use clap::{Parser, Subcommand};
 
 use super::{
     Command,
-    answer::{Keyboard, Move, Press, Way},
+    answer::{Go, Keyboard, Move, Press, Way},
 };
 use crate::phone::{Error, Result};
 
@@ -96,6 +96,9 @@ enum StepCommand {
     Open {
         app: String,
     },
+    Home,
+    Back,
+    Recents,
     /// Wait for this many seconds
     Wait {
         seconds: f64,
@@ -122,6 +125,9 @@ pub fn steps(text: &str) -> Result<Vec<(usize, Move)>> {
             StepCommand::Swipe { way } => Move::Swipe { way },
             StepCommand::Type { text, keyboard } => Move::Type { text, keyboard },
             StepCommand::Open { app } => Move::Open { app },
+            StepCommand::Home => Move::Go { to: Go::Home },
+            StepCommand::Back => Move::Go { to: Go::Back },
+            StepCommand::Recents => Move::Go { to: Go::Recents },
             StepCommand::Wait { seconds } => {
                 if Duration::try_from_secs_f64(seconds).is_err() {
                     return Err(Error::Invalid(format!(
