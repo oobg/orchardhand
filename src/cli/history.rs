@@ -84,8 +84,8 @@ impl Entry {
 pub fn kind(request: &Request) -> &'static str {
     match request {
         Request::Apps => "apps",
-        Request::Screen => "screen",
-        Request::Tap { .. } => "tap",
+        Request::Screen | Request::Read { .. } => "screen",
+        Request::Tap { .. } | Request::TapNamed { .. } => "tap",
         Request::Swipe { .. } => "swipe",
         Request::Key { .. } => "key",
         Request::Type { .. } => "type",
