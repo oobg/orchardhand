@@ -272,7 +272,7 @@ async fn run(control: &Control, words: &[&str], line: &str, last: &mut Seen) {
                 "back" => Go::Back,
                 _ => Go::Recents,
             };
-            control.go(go).await
+            control.go(go, Vec::new()).await
         }
         ["scroll", app, way @ ("up" | "down")] => {
             let direction = if way == "up" {
