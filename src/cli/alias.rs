@@ -60,7 +60,7 @@ fn built_in(name: &str) -> Option<&'static (&'static str, &'static str)> {
 
 /// Small and half-width letters, because people take the others for the same name.
 /// Some keyboards for Asian languages type `ｔａｋｅ`.
-fn plain(name: &str) -> String {
+pub(super) fn plain(name: &str) -> String {
     let half = |c: char| match c {
         '\u{ff01}'..='\u{ff5e}' => char::from_u32(u32::from(c) - 0xfee0).unwrap_or(c),
         _ => c,

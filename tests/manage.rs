@@ -1,7 +1,7 @@
 //! The commands for the owner, run as separate programs on one state folder.
 
 use std::{
-    io::Write,
+    io::{BufRead, BufReader, Write},
     net::IpAddr,
     path::PathBuf,
     process::{Command, Stdio},
@@ -143,15 +143,15 @@ fn taking_control_says_what_the_server_did() {
     let wait = || handover::wait(&store, &take, std::time::Duration::from_millis(200));
     assert_eq!(wait(), handover::LetGo::NoAnswerFromCommands);
     // It ends without one.
-    let mut take = owner.command("take");
-    take.stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut take = take.spawn().unwrap();
-    // It says this before it looks who has the iPhone, which takes 0.1 seconds.
-    let mut said = String::new();
-    let mut lines = std::io::BufReader::new(take.stdout.take().unwrap());
-    std::io::BufRead::read_line(&mut lines, &mut said).unwrap();
-    assert!(said.contains("You have control"), "{said}");
-    std::thread::sleep(std::time::Duration::from_secs(2));
+    let mut take = owner
+        .command("take")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // It says so once it has seen that the commands are used.
+    let mut said = BufReader::new(take.stdout.take().unwrap()).lines();
+    assert!(said.any(|line| line.unwrap().starts_with("Waiting")));
     commands.unlock().unwrap();
     let output = take.wait_with_output().unwrap();
     let text = String::from_utf8(output.stderr).unwrap();

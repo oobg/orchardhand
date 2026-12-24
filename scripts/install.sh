@@ -2,6 +2,7 @@
 # Install or remove ohand on macOS or Linux, for the current user only.
 #
 #   scripts/install.sh                        build from this checkout and install
+#   scripts/install.sh --download             install the newest release instead
 #   scripts/install.sh --from FILE            install an ohand that is already built
 #   scripts/install.sh --autostart [-- ARGS]  also run "ohand serve ARGS" at login
 #   scripts/install.sh --no-autostart         install, and stop running it at login
@@ -11,7 +12,16 @@
 # updates ohand and keeps the autostart as it was. OHAND_INSTALL_DIR changes
 # where it goes (default: ~/.local/bin). A file in ~/.config/orchardhand records
 # what was installed, and nothing else is replaced or removed.
+#
+# Without a checkout around it, it downloads too:
+#   curl -fsSL https://raw.githubusercontent.com/oobg/orchardhand/main/scripts/install.sh | bash
+# OHAND_DOWNLOADS can name a folder that already has the files of a release.
+# shellcheck disable=SC2329 # some functions are called as "${OS}_…"
+{ # Bash reads up to the last line before it begins, so half a download does nothing.
 set -euo pipefail
+
+SCRIPT=${BASH_SOURCE[0]:-}
+DOWNLOADS=${OHAND_DOWNLOADS:-https://github.com/oobg/orchardhand/releases/latest/download}
 
 CONFIG=${XDG_CONFIG_HOME:-}
 [[ "$CONFIG" == /* ]] || CONFIG="$HOME/.config"
@@ -23,7 +33,14 @@ UNIT=orchardhand.service
 UNIT_FILE="$CONFIG/systemd/user/$UNIT"
 
 die() { echo "error: $*" >&2; exit 1; }
-usage() { sed -n '4,8p' "$0" | cut -c3-; exit 2; }
+usage() {
+  if [ -f "$SCRIPT" ]; then
+    sed -n '4,9p' "$SCRIPT" | cut -c3-
+  else
+    echo "options: --download, --from FILE, --autostart [-- ARGS], --no-autostart, --uninstall"
+  fi
+  exit 2
+}
 
 is_ohand() { [[ "$("$1" --version 2>/dev/null)" == "ohand "* ]]; }
 
@@ -51,6 +68,49 @@ record() {
     rm -f "$new" "$RECORD"
     rmdir "$(dirname "$RECORD")" 2>/dev/null || true
   fi
+}
+
+# --- Downloading ------------------------------------------------------------
+
+target() {
+  local cpu
+  cpu=$(uname -m)
+  # A shell for Intel says x86_64 on an Apple computer too.
+  if [ "$OS" = macos ] && [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ]; then cpu=arm64; fi
+  case "$cpu" in
+    arm64 | aarch64) cpu=aarch64 ;;
+    x86_64 | amd64) cpu=x86_64 ;;
+    *) die "there is no download for $cpu. Build it from a checkout" ;;
+  esac
+  if [ "$OS" = macos ]; then echo "$cpu-apple-darwin"; else echo "$cpu-unknown-linux-gnu"; fi
+}
+
+# fetch NAME: into the folder $work.
+fetch() {
+  if [[ "$DOWNLOADS" == /* ]]; then
+    cp "$DOWNLOADS/$1" "$work/$1" || die "there is no $1 in $DOWNLOADS"
+  else
+    curl -fsSL --proto '=https' --tlsv1.2 --retry 2 -o "$work/$1" "$DOWNLOADS/$1" ||
+      die "could not download $DOWNLOADS/$1. There may be no release yet"
+  fi
+}
+
+sha256() {
+  if command -v sha256sum >/dev/null; then sha256sum < "$1"; else shasum -a 256 < "$1"; fi | cut -d' ' -f1
+}
+
+# Leaves the checked program in $work/ohand.
+download() {
+  local file
+  [[ "$DOWNLOADS" == /* || "$DOWNLOADS" == https://* ]] ||
+    die "OHAND_DOWNLOADS must be a full path or begin with https://"
+  file="ohand-$(target).tar.gz"
+  echo "Getting $file"
+  fetch SHA256SUMS
+  fetch "$file"
+  grep -qxF "$(sha256 "$work/$file")  $file" "$work/SHA256SUMS" ||
+    die "$file does not have the checksum of the release, so it was not used"
+  tar -xzf "$work/$file" -C "$work" ohand
 }
 
 # --- Autostart on macOS: a launchd agent ------------------------------------
@@ -160,11 +220,12 @@ case "$(uname -s)" in
 esac
 [ -z "${SUDO_USER:-}" ] || die "run this without sudo: it installs for the current user only"
 
-action=install from='' autostart=keep
+action=install from='' autostart=keep download=no
 serve_args=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --from) [ $# -ge 2 ] || usage; from=$2; shift ;;
+    --download) download=yes ;;
     --autostart) autostart=on ;;
     --no-autostart) autostart=off ;;
     --uninstall) action=uninstall ;;
@@ -173,6 +234,7 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
+[ "$download" = no ] || [ -z "$from" ] || usage
 [ ${#serve_args[@]} -eq 0 ] || [ "$autostart" = on ] || usage
 for arg in ${serve_args[@]+"${serve_args[@]}"}; do
   [[ "$arg" != *$'\n'* ]] || die "an argument contains a line break"
@@ -223,10 +285,18 @@ if [ "$autostart" = on ]; then
     die "$AUTOSTART was not made by this script, or was changed since. Move it away first"
   "${OS}_check"
 fi
-if [ -z "$from" ]; then
-  repo=$(cd "$(dirname "$0")/.." && pwd)
+new='' work=''
+trap 'rm -rf "$new" "$work"' EXIT
+repo=''
+if [ -f "$SCRIPT" ]; then repo=$(cd "$(dirname "$SCRIPT")/.." && pwd); fi
+grep -qsxF 'name = "orchardhand"' "$repo/Cargo.toml" || download=yes
+if [ -z "$from" ] && [ "$download" = yes ]; then
+  work=$(mktemp -d)
+  download
+  from="$work/ohand"
+elif [ -z "$from" ]; then
   command -v cargo >/dev/null ||
-    die "building needs Rust (https://rustup.rs). To install a built ohand use --from FILE"
+    die "building needs Rust (https://rustup.rs). To install a built ohand use --download"
   cargo build --release --locked --manifest-path "$repo/Cargo.toml" --target-dir "$repo/target"
   from="$repo/target/release/ohand"
 fi
@@ -236,10 +306,9 @@ fi
 # failure leaves the old version in place.
 mkdir -p "$BIN_DIR"
 new=$(mktemp "$BIN_DIR/.ohand.XXXXXX")
-trap 'rm -f "$new"' EXIT
 cp "$from" "$new"
 chmod 755 "$new"
-is_ohand "$new" || die "$from does not run on this computer"
+is_ohand "$new" || die "$(basename "$from") does not run on this computer. Build it from a checkout instead"
 if [ "$autostart" = on ]; then
   # Finds mistakes now instead of in a log at the next login.
   "$new" serve ${serve_args[@]+"${serve_args[@]}"} --help >/dev/null ||
@@ -266,3 +335,5 @@ case ":$PATH:" in
   *":$BIN_DIR:"*) ;;
   *) echo "To run it by name, add $BIN_DIR to your PATH." ;;
 esac
+exit
+}

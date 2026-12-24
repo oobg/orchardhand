@@ -36,7 +36,7 @@ use super::{
 };
 use crate::{
     cli::{
-        saved,
+        runs, saved,
         switcher::{Watch, Watched},
     },
     control::{
@@ -255,6 +255,8 @@ struct Job {
     came: Instant,
     /// Its number among the events, unless it only looks.
     input: Option<u64>,
+    /// A batch with a name keeps others with that name away.
+    run: Option<mpsc::UnboundedSender<runs::State>>,
     _place: Place,
 }
 
@@ -263,6 +265,9 @@ impl Job {
     /// its turn.
     fn finish(self, live: &Live, answer: Answer, times: Option<Times>) -> Result<(), Answer> {
         live.ended(self.input, &answer);
+        if let Some(run) = &self.run {
+            let _ = run.send(run_state(&answer));
+        }
         let waited = || Clock::default().stop(self.came, Instant::now());
         let times = times.unwrap_or_else(waited);
         self.reply
@@ -475,20 +480,32 @@ impl Desk {
     }
 
     pub async fn submit(&self, caller: Caller, order: Order) -> Answer {
-        self.submit_timed(caller, order).await.0
+        self.submit_timed(caller, order, None).await.0
     }
 
-    /// Also says where the time went until the answer was ready.
-    pub async fn submit_timed(&self, caller: Caller, order: Order) -> (Answer, Times) {
+    /// Also says where the time went until the answer was ready. The name of `run`
+    /// stays taken until the request has ended, also when the agent has left before.
+    pub async fn submit_timed(
+        &self,
+        caller: Caller,
+        order: Order,
+        run: Option<runs::Kept>,
+    ) -> (Answer, Times) {
         let input = self.live.queued(&caller, &order);
         let lost = order.failed(true, "the server stopped while working on this");
-        match self.enter(caller, order, input) {
+        let (run, written) = run.map(|run| (run.news, run.written)).unzip();
+        let done = match self.enter(caller, order, input, run) {
             Ok(answer) => answer.await.unwrap_or_else(|_| (lost, Times::default())),
             Err(refused) => {
                 self.live.ended(input, &refused);
                 (refused, Times::default())
             }
+        };
+        // Then the agent can use the name again at once.
+        if let Some(written) = written {
+            let _ = written.await;
         }
+        done
     }
 
     /// Puts a request into the queue, or says why not.
@@ -497,6 +514,7 @@ impl Desk {
         caller: Caller,
         order: Order,
         input: Option<u64>,
+        run: Option<mpsc::UnboundedSender<runs::State>>,
     ) -> Result<oneshot::Receiver<(Answer, Times)>, Answer> {
         let takes = match self.access.takes() {
             Ok((takes, false)) => takes,
@@ -515,6 +533,7 @@ impl Desk {
             takes,
             came: Instant::now(),
             input,
+            run,
             _place: place,
         };
         match self.jobs.try_send(job) {
@@ -691,6 +710,18 @@ fn refuse(access: &dyn Access, caller: &Caller, order: &Order, why: &str, taken:
     answer
 }
 
+fn run_state(answer: &Answer) -> runs::State {
+    match answer {
+        Answer::Batch(batch) => match batch.outcome {
+            Outcome::Sent if batch.stopped.is_none() => runs::State::Sent,
+            Outcome::Sent => runs::State::Partial,
+            Outcome::NotSent => runs::State::NotSent,
+            Outcome::Unknown => runs::State::Unknown,
+        },
+        _ => runs::State::Unknown,
+    }
+}
+
 fn mark_taken(answer: &mut Answer, result: &mut String) {
     match answer {
         Answer::Acted(acted) => acted.taken_over = true,
@@ -842,6 +873,9 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
             let answer = refuse(&*access, caller, order, &why, taken);
             let _ = job.finish(&self.live, answer, None);
             return;
+        }
+        if let Some(run) = &job.run {
+            let _ = run.send(runs::State::Running);
         }
         let began = Instant::now();
         self.live.work(Some(Working {
@@ -1664,6 +1698,7 @@ mod tests {
             takes: 0,
             came: Instant::now(),
             input: None,
+            run: None,
             _place: Places::default().take("test").unwrap(),
         };
         let close = CancellationToken::new();
@@ -1691,6 +1726,7 @@ mod tests {
             takes: 0,
             came: Instant::now(),
             input: None,
+            run: None,
             _place: Places::default().take("test").unwrap(),
         };
         worker.handle(job, &CancellationToken::new()).await;

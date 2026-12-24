@@ -13,6 +13,12 @@ scripts\install.ps1
 Build from this checkout and install.
 
 .EXAMPLE
+scripts\install.ps1 -Download
+Install the newest release instead. Without a checkout around it, it always does that:
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/oobg/orchardhand/main/scripts/install.ps1)))
+$env:OHAND_DOWNLOADS can name a folder that already has the files of a release.
+
+.EXAMPLE
 scripts\install.ps1 -From ohand.exe -Autostart -ServeArgs '--port','7718'
 Install an ohand that is already built, and run "ohand serve --port 7718" at sign-in.
 
@@ -23,6 +29,8 @@ scripts\install.ps1 -Uninstall
 param(
     # An ohand.exe that is already built.
     [Parameter(ParameterSetName = 'Install')] [string] $From,
+    # Install the newest release.
+    [Parameter(ParameterSetName = 'Install')] [switch] $Download,
     # Run "ohand serve" when you sign in.
     [Parameter(ParameterSetName = 'Install')] [switch] $Autostart,
     # What to add to "ohand serve".
@@ -60,6 +68,35 @@ if ($Installed -and $Installed.Program -ne $Bin -and (Test-Path -LiteralPath $In
 
 function Test-Ohand([string] $File) {
     try { return "$(& $File --version)" -like 'ohand *' } catch { return $false }
+}
+
+# Puts the checked program of the newest release into the folder, and returns it.
+function Get-Release([string] $Folder) {
+    $from = $env:OHAND_DOWNLOADS
+    if (-not $from) { $from = 'https://github.com/oobg/orchardhand/releases/latest/download' }
+    $isWeb = $from -like 'https://*'
+    if (-not $isWeb -and $from -notmatch '^([A-Za-z]:[\\/]|\\\\)') {
+        throw 'OHAND_DOWNLOADS must be a full path or begin with https://.'
+    }
+    if (-not [Environment]::Is64BitOperatingSystem) { throw 'There is no download for 32-bit Windows.' }
+    $name = 'ohand-x86_64-pc-windows-msvc.zip'
+    Write-Host "Getting $name"
+    $ProgressPreference = 'SilentlyContinue' # Showing it makes a download much slower.
+    foreach ($file in 'SHA256SUMS', $name) {
+        $to = Join-Path $Folder $file
+        if (-not $isWeb) { Copy-Item -LiteralPath (Join-Path $from $file) -Destination $to; continue }
+        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+        try { Invoke-WebRequest -UseBasicParsing -Uri "$from/$file" -OutFile $to }
+        catch { throw "Could not download $from/$file. There may be no release yet. $_" }
+    }
+    $zip = Join-Path $Folder $name
+    $line = "$((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant())  $name"
+    if (@(Get-Content -LiteralPath (Join-Path $Folder 'SHA256SUMS')) -cnotcontains $line) {
+        throw "$name does not have the checksum of the release, so it was not used."
+    }
+    $all = Join-Path $Folder 'all'
+    Expand-Archive -LiteralPath $zip -DestinationPath $all
+    return Join-Path $all 'ohand.exe'
 }
 
 function Get-Task { Get-ScheduledTask -TaskName $TaskName -TaskPath '\' -ErrorAction SilentlyContinue }
@@ -125,6 +162,7 @@ function Register-Autostart {
 }
 
 if ($Autostart -and $NoAutostart) { throw 'Use either -Autostart or -NoAutostart.' }
+if ($Download -and $From) { throw 'Use either -Download or -From.' }
 if ($ServeArgs.Count -and -not $Autostart) { throw '-ServeArgs needs -Autostart.' }
 
 # Never run, replace or remove something else that happens to have this name.
@@ -154,22 +192,31 @@ if ($Uninstall) {
     return
 }
 
-if (-not $From) {
-    $repo = Split-Path -Parent $PSScriptRoot
-    if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
-        throw 'Building needs Rust (https://rustup.rs). To install a built ohand use -From FILE.'
-    }
-    & cargo build --release --locked --manifest-path "$repo\Cargo.toml" --target-dir "$repo\target"
-    if ($LASTEXITCODE -ne 0) { throw 'The build failed.' }
-    $From = "$repo\target\release\ohand.exe"
-}
-if (-not (Test-Path -LiteralPath $From -PathType Leaf)) { throw "There is no file $From" }
-
-# Copy and check first, so that a failure leaves the old version in place.
-New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
-$replaced = Test-Path -LiteralPath $Bin
-$new = Join-Path $InstallDir "ohand-$([Guid]::NewGuid().ToString('N')).exe"
+# Copying and checking comes before replacing, so that a failure leaves the old
+# version in place.
+$work = $null
+$new = $null
 try {
+    $repo = if ($PSScriptRoot) { Split-Path -Parent $PSScriptRoot }
+    $isCheckout = $repo -and (Test-Path -LiteralPath "$repo\Cargo.toml") -and
+        (Get-Content -LiteralPath "$repo\Cargo.toml") -ccontains 'name = "orchardhand"'
+    if (-not $From -and ($Download -or -not $isCheckout)) {
+        $work = Join-Path ([IO.Path]::GetTempPath()) "ohand-$([Guid]::NewGuid().ToString('N'))"
+        New-Item -ItemType Directory -Path $work | Out-Null
+        $From = Get-Release $work
+    } elseif (-not $From) {
+        if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
+            throw 'Building needs Rust (https://rustup.rs). To install a built ohand use -Download.'
+        }
+        & cargo build --release --locked --manifest-path "$repo\Cargo.toml" --target-dir "$repo\target"
+        if ($LASTEXITCODE -ne 0) { throw 'The build failed.' }
+        $From = "$repo\target\release\ohand.exe"
+    }
+    if (-not (Test-Path -LiteralPath $From -PathType Leaf)) { throw "There is no file $From" }
+
+    New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
+    $replaced = Test-Path -LiteralPath $Bin
+    $new = Join-Path $InstallDir "ohand-$([Guid]::NewGuid().ToString('N')).exe"
     Copy-Item -LiteralPath $From -Destination $new
     if (-not (Test-Ohand $new)) { throw "$From does not run on this computer." }
     # Finds mistakes now instead of at the next sign-in.
@@ -187,7 +234,8 @@ try {
     New-Item -ItemType Directory -Force -Path $Programs | Out-Null
     $Installed | ConvertTo-Json | Set-Content -LiteralPath $Record -Encoding UTF8
 } finally {
-    if (Test-Path -LiteralPath $new) { Remove-Item -LiteralPath $new -Force }
+    if ($new -and (Test-Path -LiteralPath $new)) { Remove-Item -LiteralPath $new -Force }
+    if ($work) { Remove-Item -LiteralPath $work -Recurse -Force }
 }
 if ($replaced) {
     # Fails while the old version still runs. The next install removes it.

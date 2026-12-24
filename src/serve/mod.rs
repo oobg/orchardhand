@@ -120,6 +120,11 @@ pub async fn run<C: Connect>(
         batch: LONGEST_BATCH,
         ..Limits::default()
     };
+    // What a pretend iPhone did says nothing about the real one.
+    let runs = match &options.switcher {
+        Some(folder) => folder.clone(),
+        None => store.dir().join("pretend"),
+    };
     let desk = Desk::open(phone, Arc::new(store.clone()), limits, options.switcher)
         .map_err(|e| failed("cannot start the iPhone thread", e))?;
 
@@ -155,7 +160,7 @@ pub async fn run<C: Connect>(
     let feed = Feed::new(store.dir(), stop.clone());
     hooks.spawn(hooks::run(store.dir().to_owned(), feed.listen()));
     hooks.spawn(feed.clone().follow());
-    let app = app(sites, desk.clone(), store.clone(), feed);
+    let app = app(sites, desk.clone(), store.clone(), feed, runs);
     let mut server = std::pin::pin!(connections::serve(listener, tls, app, stop.clone()));
     let result = tokio::select! {
         () = &mut server => return close(&desk, &store, Ok(())).await,
@@ -223,7 +228,7 @@ fn sites(address: SocketAddr, names: &[String], tls: bool) -> Result<Vec<Site>> 
         .collect())
 }
 
-fn app(sites: Vec<Site>, desk: Desk, store: Store, feed: Feed) -> Router {
+fn app(sites: Vec<Site>, desk: Desk, store: Store, feed: Feed, runs: PathBuf) -> Router {
     let origins: Vec<String> = sites.iter().map(|site| site.0.clone()).collect();
     let hosts = origins
         .iter()
@@ -236,7 +241,7 @@ fn app(sites: Vec<Site>, desk: Desk, store: Store, feed: Feed) -> Router {
         .with_allowed_hosts(hosts)
         .with_allowed_origins(origins.clone())
         .enforce_origin_validation();
-    let tools = Tools::new(desk, store.clone(), feed);
+    let tools = Tools::new(desk, store.clone(), feed, runs);
     let mcp = StreamableHttpService::new(
         move || Ok(tools.clone()),
         Arc::new(NeverSessionManager::default()),
