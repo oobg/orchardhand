@@ -36,6 +36,8 @@ pub enum Trouble {
     AfterAction,
     /// An action is sent and no answer ever comes.
     Silence,
+    /// The same, but only from the second action on.
+    LaterSilence,
     /// An action takes a while before it is done.
     Slow,
     /// Getting ready for an input takes a while.
@@ -139,7 +141,10 @@ impl Fake {
         let trouble = {
             let mut state = self.state();
             state.actions.push(action);
-            state.trouble
+            match state.trouble {
+                Trouble::LaterSilence if state.actions.len() > 1 => Trouble::Silence,
+                trouble => trouble,
+            }
         };
         match trouble {
             Trouble::Slow => tokio::time::sleep(SLOW).await,
