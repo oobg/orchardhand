@@ -408,6 +408,7 @@ async fn the_app_switcher_is_not_forgotten_while_no_app_is_protected() {
         ask(&mut session, recents()).await;
         phone.at().front = Front::App(APP.into());
         phone.at().covers_after = covers.map(Duration::from_millis);
+        phone.at().covered = None;
         let began = tokio::time::Instant::now();
         let request = Request::Open {
             app: APP.into(),
@@ -452,7 +453,8 @@ async fn a_banner_does_not_show_that_the_app_switcher_is_gone() {
         let mut phone = phone.at();
         phone.front = Front::App(APP.into());
         phone.banner_after = Some(Duration::from_millis(500));
-        phone.covers_after = Some(Duration::from_millis(2300));
+        phone.covers_after = Some(Duration::from_millis(2450));
+        phone.covered = None;
     }
     ask(&mut session, open(APP)).await;
     let screen = ask(&mut session, Request::Screen).await;
