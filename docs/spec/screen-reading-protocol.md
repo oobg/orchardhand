@@ -1,212 +1,212 @@
-# 아이폰 화면 요소 읽기: 통신 규격
+# Reading the elements on an iPhone's screen: protocol
 
-**화면 읽기는 화면 전체를 한 번에 보내는 Apple 서비스 `remoteAXService`로 만든다.** 실기기의 계산기와 설정 첫 화면에서 글자, 종류, 위치를 요청한 뒤 2초 안에 읽었다. **개발자 모드는 켜야 하지만 개발자 이미지는 없어도 됐다.**
+**Reading the screen is built on `remoteAXService`, an Apple service that sends the whole screen at once.** On a real iPhone we read texts, kinds and positions of Calculator and the first screen of Settings within 2 seconds of asking. **Developer Mode has to be on, but the developer image was not needed.**
 
-구현할 때는 1절을 따르고, 메시지의 바이트 형식은 4절을 본다.
+To implement it, follow section 1, and see section 4 for the byte format of the messages.
 
-1. RSD 목록에 이 서비스가 없으면 개발자 모드를 켜라고 알린다. 이 기능은 개발자 모드를 켠 사람만 쓰는 추가 기능이다.
-2. 지원 기능 알림을 먼저 보낸 뒤 화면을 요청한다(1.1절).
-3. **끝낼 때 반드시 끄기를 보내고, 답이나 연결 종료를 기다린다**(1.5절).
-4. 확인하지 못한 값은 `알 수 없음`으로 돌려준다. 거짓이나 빈 사각형으로 채우지 않는다.
-5. 누르기는 이 규격으로 만들지 않는다. Apple 접근성 서비스로 요소를 누르는 방법은 이미지 없이 다섯 번, 이미지를 올리고 한 번 시도해 모두 동작하지 않았다. 결과를 읽지 못한 한 번은 뺐다(9.2절).
+1. If this service is not in the RSD list, tell the user to turn on Developer Mode. This is an extra feature for people who have Developer Mode on.
+2. Send the notice of supported capabilities first, then ask for the screen (section 1.1).
+3. **Always send "off" when finishing, and wait for an answer or for the connection to close** (section 1.5).
+4. Return values that could not be confirmed as `unknown`. Do not fill in false or an empty rectangle.
+5. Do not build tapping on this protocol. Pressing elements through Apple's accessibility service was tried five times without the image and once with it, and never worked. One attempt whose result could not be read is not counted (section 9.2).
 
-| 항목 | 상태 |
+| Item | State |
 | --- | --- |
-| 글자, 버튼, 키보드 키, 제목 | 확인함 |
-| 위치 | 읽음. 화면 크기, 버튼 배열과 맞았다. 그 자리를 눌러 확인하지는 않았다. |
-| 꺼진 스위치 | 확인함. 비행기 모드 하나 |
-| 켜진 스위치 | **확인 안 함** |
-| 검색칸 | 확인함. 설정의 검색칸 하나 |
-| 일반 입력칸 | **확인 안 함** |
-| 읽는 동안의 초록 테두리 | 계산기를 읽을 때 한 번 확인했고 보이지 않았다. 설정을 읽을 때는 **확인 안 함** |
-| 가로 화면, 아이패드, 잠긴 화면, USB | **확인 안 함** |
+| Text, buttons, keyboard keys, headings | Confirmed |
+| Position | Read. It matched the screen size and the layout of the buttons. We did not press there to check. |
+| Switch that is off | Confirmed. One, Airplane Mode |
+| Switch that is on | **Not checked** |
+| Search field | Confirmed. One, in Settings |
+| Ordinary input field | **Not checked** |
+| Green border while reading | Checked once while reading Calculator, and not seen. While reading Settings, **not checked** |
+| Landscape, iPad, locked screen, USB | **Not checked** |
 
-조사와 시험은 2026-12-24에 했다. 아이폰 한 대로 시험했고 iOS 버전은 조회하지 않았다. 시험 조건은 9절에 있다.
+Research and tests were done on 2026-12-24. They used one iPhone, and the iOS version was not queried. The test conditions are in section 9.
 
-## 1. 화면 전체 읽기
+## 1. Reading the whole screen
 
-서비스 이름은 `com.apple.accessibility.axAuditDaemon.remoteAXService`다. 앞에 열린 화면의 요소를 한 덩어리로 보낸다.
+The service is named `com.apple.accessibility.axAuditDaemon.remoteAXService`. It sends the elements of the screen in front as one block.
 
-`[D3]`은 우리 실기기에서 확인한 것이다. 나머지 표시는 공개 글의 보고이며 2절에 출처가 있다. 비슷한 도구는 README, 이슈, PR 설명 글만 읽었고 소스는 보지 않았다.
+`[D3]` was confirmed on our own iPhone. The other marks are reports from public posts, with the sources in section 2. For similar tools we read only READMEs, issues and pull request descriptions, not the source.
 
-### 1.1 연결하고 읽는 순서
+### 1.1 Order of connecting and reading
 
-| 순서 | 할 일 |
+| Step | What to do |
 | --- | --- |
-| 1 | 이미 짝지은 기기와 신뢰된 터널을 열고 RSD 목록을 받는다. RSD 인사는 터널마다 한 번만 한다(3.2절). |
-| 2 | 목록에서 이 서비스의 포트를 찾아 연결한다. 이름에 `.shim.remote`가 없다. `RSDCheckin`, lockdown, TLS 없이 바로 DTX 메시지를 쓴다. |
-| 3 | `_notifyOfPublishedCapabilities:`를 보낸다. 인자는 `com.apple.private.DTXConnection`이 1인 사전이다. |
-| 4 | `clientNeedsAccessibility:`에 참을 넣어 보낸다. |
-| 5 | `processDataFromRemoteDevice:`가 올 때마다 자료를 푼다(1.2절). 식별자가 필요 없으면 첫 화면 자료에서, 필요하면 식별자가 든 자료에서 멈춘다. 제한 시간 안에 식별자가 든 자료가 오지 않으면 6번으로 정리하고 **읽기만 다시 한다**(1.6절). |
-| 6 | `clientNeedsAccessibility:`에 거짓을 넣어 보내고 기다린다(1.5절). |
-| 7 | 다시 읽을 때는 같은 터널에서 2번부터 반복한다. |
+| 1 | Open a trusted tunnel to a paired device and get the RSD list. Do the RSD handshake only once per tunnel (section 3.2). |
+| 2 | Find the port of this service in the list and connect. The name has no `.shim.remote`. Use DTX messages right away, without `RSDCheckin`, lockdown or TLS. |
+| 3 | Send `_notifyOfPublishedCapabilities:`. The argument is a dictionary in which `com.apple.private.DTXConnection` is 1. |
+| 4 | Send `clientNeedsAccessibility:` with true. |
+| 5 | Decode the data every time `processDataFromRemoteDevice:` arrives (section 1.2). Stop at the first screen data if identifiers are not needed, or at the data with identifiers if they are. If the data with identifiers does not arrive in time, clean up with step 6 and **only read again** (section 1.6). |
+| 6 | Send `clientNeedsAccessibility:` with false and wait (section 1.5). |
+| 7 | To read again, repeat from step 2 in the same tunnel. |
 
-이 순서로 읽혔다. [D3] 3번과 4번은 응답 필요 0, 6번은 응답 필요 1로 보냈다. 모두 0번 채널이고, 인자는 4.3절의 포장 없이 보관 객체로만 만든다.
+Reading worked in this order. [D3] Steps 3 and 4 were sent with "reply needed" 0, step 6 with 1. All use channel 0, and the arguments are made as archived objects only, without the wrapping of section 4.3.
 
-**3번을 빼지 않는다.** 3번 없이 한 번 시도했을 때는 8초 동안 자료가 오지 않았고, 보낸 뒤에는 모두 읽혔다. [D3] 재부팅 직후의 첫 시도라서 실패했을 가능성은 남아 있다. 다른 도구의 설명은 엇갈린다.
+**Do not leave out step 3.** In one attempt without step 3, no data came for 8 seconds, and after sending it every reading worked. [D3] It is still possible that this failed because it was the first attempt right after a restart. The descriptions of other tools disagree.
 
-| 출처 | 설명 |
+| Source | Description |
 | --- | --- |
-| agent-iphone [M1] | 지원 기능을 알리는 인사를 하면 멈추므로 건너뛴다. |
-| quern [Q1] | 인사를 하는 일반 DTX 라이브러리로 연결해 읽었다. |
-| iphone-control [R1] | 연결할 때 `deviceAPIVersion`을 묻는다. |
-| turnover [T1] | 연결할 때 API 버전을 주고받았고 26이었다. 어느 접근성 서비스인지는 적지 않았다. |
+| agent-iphone [M1] | Skips the greeting that announces capabilities, because it makes the service stop. |
+| quern [Q1] | Read by connecting with an ordinary DTX library that does the greeting. |
+| iphone-control [R1] | Asks for `deviceAPIVersion` when connecting. |
+| turnover [T1] | Exchanged API versions when connecting, and it was 26. It does not say which accessibility service. |
 
-기기는 연결마다 인자 없는 `hostAPIVersion`을 한 번 보냈다. 반환값을 보내지 않아도 읽혔다. [D3] 응답이 필요한 메시지에는 4.2절의 확인 응답을 보낸다.
+The device sent `hostAPIVersion` without arguments once per connection. Reading worked without returning a value. [D3] Messages that need a reply get the acknowledgment of section 4.2.
 
-### 1.2 화면 자료 풀기
+### 1.2 Decoding the screen data
 
-`processDataFromRemoteDevice:`의 인자는 바이트열 하나다. `NSKeyedArchiver` 바이너리 plist로 풀고, **나온 값이 다시 바이트열이면 한 번 더 푼다.** [Q1] [D3]
+The argument of `processDataFromRemoteDevice:` is one byte string. Decode it as an `NSKeyedArchiver` binary plist, and **if the result is again a byte string, decode it once more.** [Q1] [D3]
 
-풀면 다음 구조가 나온다. [D3]
+This gives the following structure. [D3]
 
 ```text
 AXPTranslatorResponse
-└─ resultData: 사전
-   ├─ treeDumpType: 문자열
-   └─ treeDump: AXPTranslatorResponse 목록
-      └─ resultData: 속성 번호를 키로 쓰는 사전, 또는 다른 객체
+└─ resultData: dictionary
+   ├─ treeDumpType: string
+   └─ treeDump: list of AXPTranslatorResponse
+      └─ resultData: dictionary keyed by attribute number, or another object
 ```
 
-- `treeDump`의 항목 가운데 `resultData`가 **정수 키만 가진 사전**인 것이 화면 요소다. 계산기에서는 170개 중 24개였다. 나머지는 건너뛴다.
-- 첫 요소는 앱 자체다. 이름이 앱 이름이고 위치가 화면 전체다. 두 화면에서 모두 그랬다.
-- `treeDump`가 없는 자료는 화면이 바뀌고 있다는 알림일 수 있다. [Q1] 오류로 처리하지 않고 다음 자료를 기다린다.
+- An entry of `treeDump` whose `resultData` is a **dictionary with only integer keys** is an element on screen. In Calculator that was 24 of 170. Skip the rest.
+- The first element is the app itself. Its name is the app name and its position is the whole screen. This held on both screens.
+- Data without `treeDump` may be a notice that the screen is changing. [Q1] Do not treat it as an error but wait for the next data.
 
-화면 자료는 두 번 왔다. [D3]
+The screen data came twice. [D3]
 
-| 자료 | 내용 | 크기 |
+| Data | Contents | Size |
 | --- | --- | --- |
-| 첫 자료 | 이름, 값, 위치, 특성 | 23~33KB |
-| 추가 자료 | 첫 자료의 내용과 식별자 | 73~126KB |
+| First data | Name, value, position, traits | 23 to 33KB |
+| Further data | The contents of the first data and identifiers | 73 to 126KB |
 
-홈 화면은 아이콘 그림 때문에 약 500KB라고 보고됐다. [Q1] 큰 메시지와 조각난 메시지를 받을 수 있어야 한다.
+The Home Screen is reported to be about 500KB because of the icon pictures. [Q1] Large and fragmented messages have to be accepted.
 
-### 1.3 요소의 값
+### 1.3 Values of an element
 
-| 번호 | 뜻 | 형식 |
+| Number | Meaning | Format |
 | --- | --- | --- |
-| 3 (33) | 이름 | 문자열. 꾸밈이 있는 문자열 객체로 올 수도 있다. [Q1] |
-| 53 (64) | 값 | 문자열. 값이 없는 요소에는 이 번호가 없다. |
-| 77 | 특성 | 비트를 합친 64비트 정수 |
-| 21 (43, 48) | 위치 | `NSValue` 객체. `NS.rectval`에 `{{x, y}, {너비, 높이}}` 문자열이 있다. |
-| 25 | 식별자 | 문자열. 추가 자료에만 있고, 없는 요소도 있다. |
-| 1 (112) | 누를 지점 [Q1] | `NSValue` 객체. `NS.pointval` |
-| 60 | 요소 번호 | 사전. `ElementData`가 20바이트다. |
-| 8, 9 | 하위 요소 [Q1] | 빠진 것이 있다고 보고됐다. 전체 목록 대신 쓰지 않는다. |
-| 62 | 그림 [Q1] | 버린다. |
+| 3 (33) | Name | String. It may also come as an attributed string object. [Q1] |
+| 53 (64) | Value | String. Elements without a value do not have this number. |
+| 77 | Traits | 64-bit integer of combined bits |
+| 21 (43, 48) | Position | `NSValue` object. `NS.rectval` holds the string `{{x, y}, {width, height}}`. |
+| 25 | Identifier | String. Only in the further data, and some elements have none. |
+| 1 (112) | Point to press [Q1] | `NSValue` object. `NS.pointval` |
+| 60 | Element number | Dictionary. `ElementData` is 20 bytes. |
+| 8, 9 | Child elements [Q1] | Reported to have gaps. Do not use them instead of the full list. |
+| 62 | Picture [Q1] | Discard. |
 
-괄호 안은 같은 뜻으로 보고된 번호다. [Q1] 3, 21, 25, 53, 60, 77번은 실기기에서도 확인했다. [D3] [D4] 다른 iOS 버전에서는 번호가 달라질 수 있다고 한다. [H1] 모르는 번호는 무시한다.
+Numbers in parentheses are reported to have the same meaning. [Q1] Numbers 3, 21, 25, 53, 60 and 77 were also confirmed on a real iPhone. [D3] [D4] The numbers are said to be able to differ in other iOS versions. [H1] Ignore unknown numbers.
 
-**위치**의 단위는 포인트이고 원점은 화면 왼쪽 위다. 시험한 아이폰의 화면 전체는 `420x912`로 왔다. [D3] 홈 화면 위젯 안의 요소는 위젯을 기준으로 올 수 있다. [S1] 가로 화면의 기준은 모른다.
+**Positions** are in points, with the origin at the top left of the screen. The whole screen of the tested iPhone came as `420x912`. [D3] Elements inside a Home Screen widget may be relative to the widget. [S1] We do not know what landscape refers to.
 
-**종류**는 77번의 비트로 판단한다. 기기 언어와 무관하다.
+The **kind** is judged from the bits of number 77. It does not depend on the language of the device.
 
-| 비트 값 | 뜻 | 확실한 정도 |
+| Bit value | Meaning | How certain |
 | --- | --- | --- |
-| 1 | 버튼 | 관찰 [D3] |
-| 32 | 키보드 키. 계산기의 숫자와 연산자 | 관찰 [D3] |
-| 64 | 글자 | 관찰 [D3] |
-| 1024 | 검색칸 | 관찰 [D3] |
-| 65536 | 제목 | 관찰 [D3] |
-| 2의 53제곱 | 스위치. Apple 문서에 없는 비트다. | 관찰 [D3]. 비행기 모드에만 있었다. |
-| 2 | 링크 | 보고 [Q1] |
-| 256 | 사용할 수 없음 | 보고 [Q1] |
-| 2의 33제곱 | 뜻 모름. 앱 자체를 뺀 모든 요소에 있었다. | 관찰 [D3] |
+| 1 | Button | Observed [D3] |
+| 32 | Keyboard key. The digits and operators of Calculator | Observed [D3] |
+| 64 | Text | Observed [D3] |
+| 1024 | Search field | Observed [D3] |
+| 65536 | Heading | Observed [D3] |
+| 2 to the power of 53 | Switch. This bit is not in Apple's documentation. | Observed [D3]. Only on Airplane Mode. |
+| 2 | Link | Reported [Q1] |
+| 256 | Not usable | Reported [Q1] |
+| 2 to the power of 33 | Meaning unknown. It was on every element except the app itself. | Observed [D3] |
 
-한 요소에 여러 비트가 함께 온다. 비행기 모드 줄은 버튼, 글자, 스위치였다. 하나로 줄여 보여 준다면 스위치와 검색칸을 버튼과 글자보다 먼저 확인한다.
+One element can have several bits. The Airplane Mode row was a button, text and a switch. To show just one, check for a switch and a search field before button and text.
 
-**켜짐·꺼짐**은 스위치 비트가 있는 요소의 53번 값으로 본다.
+**On or off** is read from value 53 of elements with the switch bit.
 
-| 값 | 돌려줄 결과 | 확실한 정도 |
+| Value | Result to return | How certain |
 | --- | --- | --- |
-| 문자열 `0` | 꺼짐 | 관찰 [D3] |
-| 문자열 `1` | 켜짐 | 추정. 켜진 스위치는 읽지 않았다. |
-| 그 밖의 값이나 값 없음 | `알 수 없음` | |
+| String `0` | Off | Observed [D3] |
+| String `1` | On | Assumed. No switch that is on was read. |
+| Another value or none | `unknown` | |
 
-**검색칸**은 이름이 비어 있고 값에 안내 문구가 들어 있었다. [D3] 설정에서는 값이 `검색`이었다. 이 값을 사용자가 입력한 글자로 보지 않는다. 입력한 뒤 값이 어떻게 바뀌는지는 모른다.
+A **search field** had an empty name and a hint in its value. [D3] In Settings the value was `검색` (Search). Do not take this value for text the user entered. We do not know how the value changes after input.
 
-**일반 입력칸**을 구분하는 비트는 찾지 못했다. 입력칸이 아니라고 단정하지 말고 `알 수 없음`으로 돌려준다.
+We found no bit that marks an **ordinary input field**. Do not conclude that it is not an input field, but return `unknown`.
 
-계산기의 표시창은 이름과 값이 비어 있고, 식별자의 `value:` 뒤에 표시된 값 `0`이 있었다. 0이 아닌 값은 읽어 보지 않았다. [D4] 앱마다 다를 수 있으므로 일반 규칙으로 쓰지 않는다.
+The display of Calculator had an empty name and value, and the displayed value `0` came after `value:` in the identifier. We did not read a value other than 0. [D4] Other apps may differ, so do not use this as a general rule.
 
-화면에 보이고 VoiceOver가 닿는 요소만 온다고 보고됐다. [Q1]
+Only elements that are visible on screen and reachable by VoiceOver are reported to come. [Q1]
 
-### 1.4 걸리는 시간
+### 1.4 Time
 
-터널 하나를 유지하고 약 5초 간격으로 여섯 번씩 읽은 결과다. [D3]
+Results of reading six times each, about 5 seconds apart, with one tunnel kept open. [D3]
 
-| 구간 | 계산기 | 설정 첫 화면 |
+| Part | Calculator | First screen of Settings |
 | --- | --- | --- |
-| 첫 회의 터널과 서비스 연결 | 1.5초 | 1.7초 |
-| 둘째 회부터 서비스 다시 열기 | 0.10~0.19초 | 0.11~0.75초 |
-| 요청한 뒤 첫 자료까지 | 1.31~1.35초 | 1.10~1.92초 |
-| 요청한 뒤 식별자가 든 자료까지 | 1.84~2.14초 | 1.39~2.89초 |
+| Tunnel and service connection of the first round | 1.5 s | 1.7 s |
+| Opening the service again from the second round | 0.10 to 0.19 s | 0.11 to 0.75 s |
+| From the request to the first data | 1.31 to 1.35 s | 1.10 to 1.92 s |
+| From the request to the data with identifiers | 1.84 to 2.14 s | 1.39 to 2.89 s |
 
-재부팅 직후 처음 읽을 때는 첫 자료까지 2.0초, 식별자까지 3.4초 걸렸다. 자료를 푸는 데는 최대 14밀리초였다.
+The first reading right after a restart took 2.0 seconds to the first data and 3.4 seconds to the identifiers. Decoding took at most 14 milliseconds.
 
-시험에서는 첫 자료를 8초까지 기다렸다. 이 값은 우리가 정한 것이며 규격이 아니다.
+The tests waited up to 8 seconds for the first data. We chose this value. It is not part of the protocol.
 
-### 1.5 끝낼 때 지킬 것
+### 1.5 What to do when finishing
 
-**거짓을 보내지 않고 연결을 끊으면 아이폰이 느려진다고 보고됐다.** 기기가 약 0.9초마다 화면을 다시 읽고, 홈 화면 프로세스의 CPU 사용률이 90~100%까지 올랐다. 나중에 연결한 다른 프로그램은 이 상태를 풀지 못한다. [P1]
+**Closing the connection without sending false is reported to make the iPhone slow.** The device reads the screen again about every 0.9 seconds, and the CPU use of the Home Screen process rose to 90 to 100%. Another program that connects later cannot end this state. [P1]
 
-1. 성공, 실패, 시간 초과, 중단 가운데 무엇으로 끝나도 거짓을 보낸다.
-2. 응답이 오거나 기기가 연결을 닫을 때까지 기다린다. pinky는 최대 1초 기다린다. [P1]
-3. 그다음 서비스 연결을 닫는다. 터널은 계속 써도 된다.
-4. 확인하지 못했으면 새로 읽지 말고 사용자에게 알린다.
+1. Send false however it ends: success, failure, timeout or interruption.
+2. Wait until a reply comes or the device closes the connection. pinky waits at most 1 second. [P1]
+3. Then close the service connection. The tunnel can stay in use.
+4. If this could not be confirmed, do not read again and tell the user.
 
-거짓을 보내면 기기가 서비스 연결을 닫는다. 같은 서비스 연결로는 다시 읽을 수 없었고, 서비스만 새로 열면 됐다. [D3]
+After false is sent, the device closes the service connection. The same service connection could not be used to read again, but opening only the service again worked. [D3]
 
-### 1.6 오류와 한계
+### 1.6 Errors and limits
 
-| 상황 | 나타나는 모습 | 확실한 정도 |
+| Situation | What it looks like | How certain |
 | --- | --- | --- |
-| 개발자 모드가 꺼짐 | RSD 목록에서 서비스가 사라짐. 이미지가 올라와 있어도 같다. | 관찰 [D2] |
-| 자료가 하나만 옴 | 요소는 있지만 식별자가 없음. 계산기 표시창처럼 값이 식별자에 든 요소는 읽지 못한다. 14:41과 15:00에 한 번씩 나타났다. | 관찰 [D4]. 원인은 모름 |
-| 앞에 열린 앱이 바쁨 | 읽기가 멈추고, 새 연결의 첫 요청도 함께 막힘 | 보고 [R1] |
-| `더 보기` 목록으로 들어간 탭을 읽음 | **그 앱이 종료될 수 있음.** iOS 27.0.1과 27.2.1에서 UIKit 앱에 나타났다. 설정, Safari, 홈 화면은 괜찮았다. | 보고 [Q2] |
-| 큰 웹 화면 | 요소 하나에 2~3.5초 걸릴 수 있음 | 보고 [P2] |
-| 한 터널에서 RSD 연결을 두 번째로 맺음 | 인사는 되지만 서비스 연결이 거절됨. 첫 RSD 연결 안에서는 여러 번 읽을 수 있음. iOS 27.2.1에서 나타났다. | 보고 [Q1] |
-| 기기의 접근성 상태가 꼬임 | 앱 요소 하나만 오고 내용이 비어 있음. iOS 27.0.1에서 한 번 나타났다. | 보고 [Q1] |
+| Developer Mode is off | The service is gone from the RSD list, even with the image mounted. | Observed [D2] |
+| Only one block of data came | There are elements but no identifiers. Elements whose value is in the identifier, like the display of Calculator, cannot be read. It happened once at 14:41 and once at 15:00. | Observed [D4]. Cause unknown |
+| The app in front is busy | The reading stalls, and the first request of a new connection is blocked too | Reported [R1] |
+| Reading a tab reached through the `More` list | **The app may quit.** Seen in a UIKit app on iOS 27.0.1 and 27.2.1. Settings, Safari and the Home Screen were fine. | Reported [Q2] |
+| Large web page | One element may take 2 to 3.5 seconds | Reported [P2] |
+| A second RSD connection in one tunnel | The handshake works but the service connection is refused. Within the first RSD connection, reading several times works. Seen on iOS 27.2.1. | Reported [Q1] |
+| The accessibility state of the device is confused | Only the app element comes and its contents are empty. Seen once on iOS 27.0.1. | Reported [Q1] |
 
-**자료가 다 왔는지 확인한 뒤 쓴다.** 식별자가 필요한데 첫 자료만 왔다면 연결을 정리하고 다시 읽는다. 누르기 같은 조작은 다시 보내지 않는다. 자료가 하나만 온 두 번은 모두 기기의 시스템 기록을 함께 받던 때였다. 기록을 받지 않을 때도 생기는지는 모른다.
+**Use the data only after checking that all of it arrived.** If identifiers are needed and only the first data came, clean up the connection and read again. Do not send actions such as presses again. Both times that only one block came, the system log of the device was being received as well. We do not know whether it also happens without the log.
 
-`processDataFromHost:`로 요소나 속성을 따로 물을 수 있다고 한다. 요청의 바이트 형식은 글에 없어 쓰지 않았다. [Q1]
+`processDataFromHost:` is said to allow asking for single elements or attributes. The posts do not give the byte format of the request, so it is not described here. [Q1]
 
-### 1.7 개발자 모드 없이 읽는 공식 방법
+### 1.7 Official ways to read without Developer Mode
 
-**찾지 못했다.** 없다고 증명한 것은 아니다. 우회 취약점과 탈옥은 조사하지 않았다.
+**We found none.** This does not prove that there is none. We did not research vulnerabilities or jailbreaks.
 
-| 후보 | 결과 | 확실한 정도 |
+| Candidate | Result | How certain |
 | --- | --- | --- |
-| 이 서비스 | 개발자 모드를 끄면 목록에서 사라짐 | 관찰 [D2] |
-| 하나씩 옮기며 읽는 서비스 | 목록에는 남지만 DTX 인사 중에 닫힘 | 관찰 [D2] |
-| 맥의 iPhone 미러링 창을 맥 접근성 기능으로 읽기 | macOS 27.2에서 아이폰 화면 자리가 비어 있었음 | 보고 [T1] |
-| Xcode의 UI 시험 기능으로 읽기 | Xcode에서 아이폰에 앱을 실행하려면 개발자 모드가 필요함. 시험용 앱도 같다고 봄 | 앞부분은 문서 [A5], 뒷부분은 추정 |
+| This service | Gone from the list when Developer Mode is off | Observed [D2] |
+| The service that reads one element at a time | Stays in the list but closes during the DTX greeting | Observed [D2] |
+| Reading the iPhone Mirroring window with the accessibility features of the Mac | On macOS 27.2 the area of the iPhone screen was empty | Reported [T1] |
+| Reading with Xcode's UI testing | Running an app on an iPhone from Xcode needs Developer Mode. We take it that test apps are the same | First part documented [A5], second part assumed |
 
-## 2. 출처와 확실한 정도
+## 2. Sources and certainty
 
-본문의 대괄호 표시는 아래 출처를 가리킨다. go-ios와 idevice의 코드와 기록은 아래 두 커밋에서 읽었다. Q1부터 T1까지는 1절에서만 쓰며, 공개된 설명 글만 읽었다. 커밋 설명을 인용한 G7~G9는 표에 SHA를 따로 적었다.
+Marks in brackets refer to the sources below. The code and recordings of go-ios and idevice were read at the two commits below. Q1 to T1 are used only in section 1, and only public descriptions were read. G7 to G9, which cite commit messages, have their SHA in the table.
 
 - go-ios: `danielpaulus/go-ios`, MIT, `abba4dfcc5a0d8235ada81a720b586ede981cc70`
 - idevice: `jkcoxson/idevice`, MIT, `49e95846aede47a819177fcd51fcfbf92f1087a1`
 
-| 표시 | 레포 또는 발행처 | 파일 또는 주소 |
+| Mark | Repository or publisher | File or address |
 | --- | --- | --- |
 | G1 | go-ios | `ios/accessibility/accessibility_control.go`, `ios/accessibility/accessibility.go` |
 | G2 | go-ios | `ios/accessibility/ax_audit.go` |
 | G3 | go-ios | `ios/connect.go`, `ios/startservice.go` |
 | G4 | go-ios | `ios/rsd.go`, `ios/rsd_test.go` |
-| G5 | go-ios | `ios/dtx_codec/`의 `dtxmessage.go`, `encoder.go`, `decoder.go`, `fragmentdecoder.go`, `dtxprimitivedictionary.go`, `channel.go`, `lz4decompress.go` |
+| G5 | go-ios | In `ios/dtx_codec/`: `dtxmessage.go`, `encoder.go`, `decoder.go`, `fragmentdecoder.go`, `dtxprimitivedictionary.go`, `channel.go`, `lz4decompress.go` |
 | G6 | go-ios | `test/e2e/tunnel/accessibility_test.go`, `test/e2e/tunnel/helpers_test.go`, `test/e2e/preios17/main_test.go`, `test/e2e/harness/harness.go` |
-| G7 | go-ios | 커밋 `adbbd660e85b5fb442812cf52ebe6c1ab56d24b2`의 설명 (`ios/accessibility/accessibility_control.go`) |
-| G8 | go-ios | 커밋 `fe75af0a56e8c866f70a29e2a468b84b986f6d64`의 설명 (`ios/accessibility/accessibility_control.go`) |
-| G9 | go-ios | 커밋 `4e3a9281808797a1fd4b6b061b0a5f7fcb34670f`의 설명 (`ios/accessibility/ax_audit.go`) |
+| G7 | go-ios | Description of commit `adbbd660e85b5fb442812cf52ebe6c1ab56d24b2` (`ios/accessibility/accessibility_control.go`) |
+| G8 | go-ios | Description of commit `fe75af0a56e8c866f70a29e2a468b84b986f6d64` (`ios/accessibility/accessibility_control.go`) |
+| G9 | go-ios | Description of commit `4e3a9281808797a1fd4b6b061b0a5f7fcb34670f` (`ios/accessibility/ax_audit.go`) |
 | G10 | go-ios | `main.go` |
-| C1 | go-ios | 통신 기록 `ios/dtx_codec/fixtures/accesibility-inspector-dump-to-device-1.bin`, `accesibility-inspector-dump-from-device-1.bin` |
-| C2 | go-ios | 응답 기록 `ios/dtx_codec/fixtures/broken-message-from-ax-1.bin` |
-| C3 | go-ios | 보관 객체 기록 `ios/nskeyedarchiver/fixtures/nsvalue.bin` |
-| C4 | go-ios | 응답 기록 `ios/dtx_codec/fixtures/nsnull.bin` |
+| C1 | go-ios | Recording `ios/dtx_codec/fixtures/accesibility-inspector-dump-to-device-1.bin`, `accesibility-inspector-dump-from-device-1.bin` |
+| C2 | go-ios | Recording of a reply `ios/dtx_codec/fixtures/broken-message-from-ax-1.bin` |
+| C3 | go-ios | Recording of an archived object `ios/nskeyedarchiver/fixtures/nsvalue.bin` |
+| C4 | go-ios | Recording of a reply `ios/dtx_codec/fixtures/nsnull.bin` |
 | I1 | idevice | `idevice/src/services/dvt/message.rs` |
 | I2 | idevice | `idevice/src/xpc/mod.rs`, `idevice/src/services/rsd.rs` |
 | I3 | idevice | `idevice/src/lib.rs` |
@@ -217,311 +217,311 @@ AXPTranslatorResponse
 | R1 | Derrors/iphone-control, MIT | <https://github.com/Derrors/iphone-control/issues/416>, <https://github.com/Derrors/iphone-control/issues/152> |
 | S1 | mrgnhnt96/slate, MIT | <https://github.com/mrgnhnt96/slate/pull/72> |
 | H1 | HyunSeob/iphone-cli, MIT | <https://github.com/HyunSeob/iphone-cli> README |
-| M1 | minpeter/agent-iphone, AGPL-3.0, 사실만 확인 | <https://github.com/minpeter/agent-iphone> README, <https://docs.rs/agent_iphone_protocol> 설명 글 |
-| T1 | TurnOver-For-Mac/turnover, GPL-3.0, 사실만 확인 | <https://github.com/TurnOver-For-Mac/turnover/issues/191> |
+| M1 | minpeter/agent-iphone, AGPL-3.0, facts only | <https://github.com/minpeter/agent-iphone> README, <https://docs.rs/agent_iphone_protocol> description |
+| T1 | TurnOver-For-Mac/turnover, GPL-3.0, facts only | <https://github.com/TurnOver-For-Mac/turnover/issues/191> |
 | A1 | Apple | <https://developer.apple.com/documentation/accessibility/performing-accessibility-audits-for-your-app> |
 | A2 | Apple | <https://developer.apple.com/documentation/accessibility/inspecting-the-accessibility-of-screens> |
 | A3 | Apple | <https://developer.apple.com/documentation/uikit/uiaccessibilitytraits> |
 | A4 | Apple | <https://developer.apple.com/documentation/uikit/uiaccessibilitytraits/togglebutton> |
 | A5 | Apple | <https://developer.apple.com/documentation/xcode/enabling-developer-mode-on-a-device> |
 
-`[D1]`부터 `[D4]`까지는 우리 실기기 시험이며 9절에 기록이 있다.
+`[D1]` to `[D4]` are our own tests on a real iPhone, recorded in section 9.
 
-확실한 정도는 이렇게 나눈다.
+The levels of certainty are:
 
-- **관찰**: `[D]` 표시는 우리 실기기에서 직접 확인했다. `[C]` 표시는 Accessibility Inspector와 기기가 주고받은 기록을 직접 해독해 확인했다. C1은 2020년 8월, 접근성 API 버전 20의 기록이다. 오래된 자료라 지금도 같다고 볼 수 없다.
-- **보고**: 라이브러리의 코드나 설명, 공개된 글에 있다. 직접 재현하지 않았다.
-- **문서**: Apple 공식 문서에 있다.
-- **추정**: 이름이나 값에서 미루어 본 것이다. 구현의 전제로 삼지 않는다.
-- **모름**: 근거가 없다.
+- **Observed**: marked `[D]` when we confirmed it directly on our iPhone, and `[C]` when we decoded recordings of what Accessibility Inspector and a device exchanged. C1 is a recording from August 2020 with accessibility API version 20. It is old, so it may not hold today.
+- **Reported**: in the code or description of a library, or in a public post. We did not reproduce it.
+- **Documented**: in Apple's official documentation.
+- **Assumed**: inferred from names or values. Do not build on it.
+- **Unknown**: no evidence.
 
-**별도 표시가 없으면 모든 항목은 iOS 27에서 미확인이다.** go-ios와 idevice에서 iOS 27을 직접 언급한 사실은 두 가지뿐이다. 1절의 iOS 버전은 그 절에 따로 적었다.
+**Without a separate mark, nothing here is confirmed on iOS 27.** go-ios and idevice mention iOS 27 directly for only two facts. The iOS versions in section 1 are given there.
 
-1. 선택 모드가 켜져 있으면 터치가 앱에 전달되지 않는다(5.2절). [G1] [G7]
-2. iOS 27.2부터 RSD 연결 인사를 여러 번 할 때의 동작이 달라졌다(3.2절). [G4] [I2]
+1. When selection mode is on, touches do not reach the app (section 5.2). [G1] [G7]
+2. From iOS 27.2, doing the RSD handshake several times behaves differently (section 3.2). [G4] [I2]
 
-idevice에는 이 접근성 서비스를 다루는 코드가 없다. 메시지 틀과 연결 과정을 대조하는 데만 썼다.
+idevice has no code for this accessibility service. It was used only to compare the message framing and the connection steps.
 
-## 3. 하나씩 옮기며 읽는 서비스에 연결하기
+## 3. Connecting to the service that reads one element at a time
 
-화면 읽기에는 1절의 서비스를 쓴다. 이 절에서는 3.2절의 RSD 인사 주의점만 함께 적용된다.
+Use the service of section 1 to read the screen. Of this section, only the note on the RSD handshake in 3.2 applies there too.
 
-서비스 이름은 `com.apple.accessibility.axAuditDaemon.remoteserver`다. (보고) [G1]
+The service is named `com.apple.accessibility.axAuditDaemon.remoteserver`. (Reported) [G1]
 
-### 3.1 lockdown 경로
+### 3.1 Through lockdown
 
-go-ios는 iOS 17 이후에도 이 경로로 접근성 서비스에 붙으며, 개발자가 iOS 18.4.1에서 감사 기능을 검증했다고 적었다. (보고) [G3] [G6] [G9]
+go-ios also connects to the accessibility service this way on iOS 17 and later, and its developer wrote that the audit feature was verified on iOS 18.4.1. (Reported) [G3] [G6] [G9]
 
-1. 이미 페어링된 기기와 lockdown 세션을 연다.
-2. lockdown에 `Request`가 `StartService`, `Service`가 위 서비스 이름인 요청을 plist로 보낸다. `Label`에는 클라이언트 이름을 넣는다.
-3. 응답에서 `Port`와 `EnableServiceSSL`을 읽는다. 실패하면 `Error`에 이유 문자열이 온다.
-4. 받은 포트로 새 연결을 연다.
-5. `EnableServiceSSL`이 참이면 페어링 인증서로 TLS 핸드셰이크를 한다. 이 서비스는 **핸드셰이크만 TLS로 하고, 그 뒤 데이터는 같은 연결에서 암호화하지 않은 채 주고받는다.** (보고) [G3]
-6. 바로 4절의 DTX 메시지를 시작한다.
+1. Open a lockdown session with a paired device.
+2. Send lockdown a plist request with `Request` set to `StartService` and `Service` to the service name above. `Label` holds the client name.
+3. Read `Port` and `EnableServiceSSL` from the reply. On failure, `Error` holds a string with the reason.
+4. Open a new connection to that port.
+5. If `EnableServiceSSL` is true, do a TLS handshake with the pairing certificate. This service **uses TLS only for the handshake and then exchanges data unencrypted on the same connection.** (Reported) [G3]
+6. Start the DTX messages of section 4 right away.
 
-iOS 27에서도 핸드셰이크 뒤에 평문으로 돌아가는지는 미확인이다.
+Whether it also returns to plain text after the handshake on iOS 27 is not confirmed.
 
-### 3.2 RSD 경로
+### 3.2 Through RSD
 
-iOS 17.0.3 기기의 서비스 목록 예시에 `com.apple.accessibility.axAuditDaemon.remoteserver.shim.remote`가 있다. 요구 권한은 `com.apple.mobile.lockdown.remote.trusted`다. 포트는 고정값이 아니므로 매번 목록에서 읽는다. (보고) [G4]
+An example list of services from a device with iOS 17.0.3 has `com.apple.accessibility.axAuditDaemon.remoteserver.shim.remote`. The entitlement it asks for is `com.apple.mobile.lockdown.remote.trusted`. The port is not fixed, so read it from the list every time. (Reported) [G4]
 
-이름이 `.shim.remote`로 끝나는 서비스에 붙는 일반 절차는 다음과 같다. (보고) [G3] [G4] [I3]
+The general steps for a service whose name ends in `.shim.remote` are these. (Reported) [G3] [G4] [I3]
 
-1. 신뢰된 터널을 열고 RSD 서비스 목록에서 포트를 찾는다.
-2. 그 포트에 TCP로 연결한다.
-3. `Request`는 `RSDCheckin`, `ProtocolVersion`은 문자열 `2`, `Label`은 클라이언트 이름인 plist를 보낸다.
-4. plist 두 개를 차례로 받는다. 첫째의 `Request`는 `RSDCheckin`, 둘째의 `Request`는 `StartService`다. 둘째에는 답하지 않는다.
-5. 이후 서비스 고유 통신을 시작한다.
+1. Open a trusted tunnel and find the port in the RSD service list.
+2. Connect to that port over TCP.
+3. Send a plist with `Request` set to `RSDCheckin`, `ProtocolVersion` to the string `2` and `Label` to the client name.
+4. Receive two plists in order. `Request` is `RSDCheckin` in the first and `StartService` in the second. Do not answer the second.
+5. Then start the service's own communication.
 
-실기기에서는 체크인 뒤 TLS 없이 곧바로 DTX로 통신했다. [D1]
+On a real iPhone it spoke DTX right after the check-in, without TLS. [D1]
 
-iOS 27.2의 RSD 변화는 두 라이브러리의 설명이 다르다.
+The two libraries describe the RSD change in iOS 27.2 differently.
 
-| 출처 | 관찰한 문제 | 대응 |
+| Source | Problem seen | Response |
 | --- | --- | --- |
-| go-ios [G4] | 호스트 쪽 인사를 추가로 보낼 때마다 서비스가 새 포트로 옮겨 가고, 그 RSD 연결이 닫히면 포트도 닫힌다. | 터널마다 호스트 인사를 한 번만 보낸다. 이후에는 목록만 받는다. |
-| idevice [I2] | 앞선 연결과 다른 UUID로 인사하면 광고된 서비스가 모두 닫힌다. | 같은 터널의 모든 연결이 같은 UUID를 쓴다. |
+| go-ios [G4] | Every additional handshake from the host moves the services to new ports, and when that RSD connection closes, the ports close too. | Send the host handshake only once per tunnel. After that, only receive the list. |
+| idevice [I2] | A handshake with a UUID other than that of the earlier connection closes all advertised services. | All connections of one tunnel use the same UUID. |
 
-어느 설명이 맞는지는 미확인이다. 호스트 인사를 한 번만 보내고 UUID도 고정하면 두 조건을 모두 지킬 수 있다.
+Which description is right is not confirmed. Sending the host handshake only once and also keeping the UUID fixed satisfies both.
 
-### 3.3 개발자 이미지와 개발자 모드
+### 3.3 Developer image and Developer Mode
 
-- go-ios는 `StartService` 실패 메시지에 개발자 이미지를 올렸는지 묻는 문구를 붙인다. 모든 서비스에 공통으로 붙으므로 이 서비스에 이미지가 필요하다는 증거는 아니다. [G3]
-- go-ios의 접근성 실기기 시험은 iOS 17 전후 모두 시작할 때 이미지를 올리려고 시도한다. 이미지 없이 되는지는 보여 주지 않는다. [G6]
-- 3.2절의 서비스 목록만으로도 이 서비스가 iOS에 들어 있는지, 이미지가 제공하는지 구분할 수 없다. [G4]
+- go-ios adds a line asking whether the developer image is mounted to the message for a failed `StartService`. It is added for every service, so it does not prove that this service needs the image. [G3]
+- The device tests for accessibility in go-ios try to mount the image at the start, both before and after iOS 17. They do not show whether it works without the image. [G6]
+- The list of services in 3.2 alone does not tell whether this service is part of iOS or provided by the image. [G4]
 
-실기기에서는 이미지 없이 연결하고 이름을 조회했다. [D4] 순회에 이미지가 필요한지는 **모름**이다. 누르기는 이미지를 올려도 동작하지 않았다. [D4] 개발자 모드는 이미지와 별개의 설정이며, 필요한 것으로 **추정**한다. [D2]
+On a real iPhone we connected and queried names without the image. [D4] Whether moving through elements needs the image is **unknown**. Pressing did not work even with the image mounted. [D4] Developer Mode is a setting separate from the image, and we **assume** that it is needed. [D2]
 
-## 4. DTX 메시지
+## 4. DTX messages
 
-두 접근성 서비스는 모두 DTX 메시지로 원격 메서드를 부른다. 별도 채널을 요청하지 않고 처음부터 있는 **0번 채널**만 쓴다. (관찰, 보고) [C1] [G1]
+Both accessibility services call remote methods with DTX messages. They ask for no separate channel and use only **channel 0**, which is there from the start. (Observed, reported) [C1] [G1]
 
-### 4.1 바이트 배치
+### 4.1 Byte layout
 
-메시지는 메시지 헤더, 본문 헤더, 인자 영역, 본문 순서로 이어진다. 인자가 없으면 인자 영역을 생략한다. 아래 정수는 모두 리틀 엔디언이다. (관찰, 보고) [C1] [G5] [I1]
+A message consists of the message header, the payload header, the argument area and the payload, in this order. Without arguments, the argument area is left out. All integers below are little-endian. (Observed, reported) [C1] [G5] [I1]
 
-**메시지 헤더, 32바이트**
+**Message header, 32 bytes**
 
-| 위치 | 크기 | 뜻 |
+| Offset | Size | Meaning |
 | --- | --- | --- |
-| 0 | 4 | 시작 표시. 전송되는 바이트 순서로 `79 5B 3D 1F` |
-| 4 | 4 | 헤더 길이. 32 |
-| 8 | 2 | 조각 번호. 0부터 시작 |
-| 10 | 2 | 전체 조각 수. 나누지 않았으면 1 |
-| 12 | 4 | 이 헤더 뒤에 오는 길이 |
-| 16 | 4 | 메시지 번호 |
-| 20 | 4 | 대화 순번. 요청은 0, 그 응답은 1 |
-| 24 | 4 | 채널 번호. 이 서비스는 0 |
-| 28 | 4 | 응답이 필요하면 1, 아니면 0 |
+| 0 | 4 | Start mark. In the order of the bytes sent, `79 5B 3D 1F` |
+| 4 | 4 | Length of the header. 32 |
+| 8 | 2 | Fragment number, starting at 0 |
+| 10 | 2 | Total number of fragments. 1 if not split |
+| 12 | 4 | Length of what follows this header |
+| 16 | 4 | Message number |
+| 20 | 4 | Conversation index. 0 for a request, 1 for its reply |
+| 24 | 4 | Channel number. 0 for this service |
+| 28 | 4 | 1 if a reply is needed, otherwise 0 |
 
-**본문 헤더, 16바이트**
+**Payload header, 16 bytes**
 
-| 위치 | 크기 | 뜻 |
+| Offset | Size | Meaning |
 | --- | --- | --- |
-| 0 | 4 | 메시지 종류. 4.2절 참고 |
-| 4 | 4 | 인자 영역 길이. 인자 헤더 16바이트를 포함. 없으면 0 |
-| 8 | 4 | 인자 영역과 본문을 더한 길이 |
-| 12 | 4 | 플래그. C1에서는 모두 0 |
+| 0 | 4 | Message type. See section 4.2 |
+| 4 | 4 | Length of the argument area, including the 16-byte argument header. 0 if there is none |
+| 8 | 4 | Length of the argument area plus the payload |
+| 12 | 4 | Flags. All 0 in C1 |
 
-idevice는 본문 헤더의 첫 4바이트를 종류 1바이트와 나머지 3바이트로 나눠 읽는다. 종류가 255 이하이고 나머지가 0이면 두 해석의 결과가 같다. [I1]
+idevice reads the first 4 bytes of the payload header as 1 byte of type and 3 more bytes. When the type is 255 or less and the rest is 0, both readings give the same result. [I1]
 
-**인자 헤더, 16바이트**
+**Argument header, 16 bytes**
 
-| 위치 | 크기 | 뜻 |
+| Offset | Size | Meaning |
 | --- | --- | --- |
-| 0 | 4 | 가장 낮은 바이트가 `F0`인 값. C1에는 496, 1008, 2032 등이 나온다. 두 라이브러리는 보낼 때 496을 쓴다. |
-| 4 | 4 | C1에서는 모두 0 |
-| 8 | 8 | 이어지는 인자 항목 전체의 길이 |
+| 0 | 4 | A value whose lowest byte is `F0`. C1 has 496, 1008, 2032 and others. Both libraries send 496. |
+| 4 | 4 | All 0 in C1 |
+| 8 | 8 | Total length of the argument entries that follow |
 
-받을 때 첫 값을 496으로 고정해 검사하면 안 된다. go-ios는 위치 8의 길이를 4바이트 길이와 0으로 채운 4바이트로 읽는다. 관찰된 크기에서는 결과가 같다.
+Do not check the first value against a fixed 496 when receiving. go-ios reads the length at offset 8 as a 4-byte length and 4 bytes filled with 0. For the sizes observed, the result is the same.
 
-**인자 항목**은 키와 값이 번갈아 나온다. 키는 항상 빈 값이고, 값의 순서가 메서드 인자의 순서다. 각 항목은 4바이트 형식 번호로 시작한다.
+**Argument entries** alternate between key and value. The key is always the empty value, and the order of the values is the order of the method's arguments. Each entry starts with a 4-byte type number.
 
-| 형식 번호 | 뒤에 오는 값 |
+| Type number | Value that follows |
 | --- | --- |
-| `0x0A` | 없음. 키 자리에 쓴다. |
-| `0x01` | 4바이트 길이와 문자열 |
-| `0x02` | 4바이트 길이와 바이트열 |
-| `0x03` | 4바이트 정수 |
-| `0x06` | 8바이트 정수 |
-| `0x09` | 8바이트 실수. idevice에만 나온다. [I1] |
+| `0x0A` | None. Used in the place of the key. |
+| `0x01` | 4-byte length and a string |
+| `0x02` | 4-byte length and a byte string |
+| `0x03` | 4-byte integer |
+| `0x06` | 8-byte integer |
+| `0x09` | 8-byte floating point number. Only in idevice. [I1] |
 
-접근성 서비스의 인자는 하나하나를 `NSKeyedArchiver` 바이너리 plist로 만든 뒤 `0x02` 항목에 넣는다. 정수와 참·거짓도 같은 방식으로 넣는다. 메서드 이름도 문자열을 보관 객체로 만들어 본문에 넣는다. (관찰) [C1]
+Each argument of the accessibility service is made into an `NSKeyedArchiver` binary plist and put into a `0x02` entry. Integers and booleans are put in the same way. The method name is also an archived string object, in the payload. (Observed) [C1]
 
-### 4.2 메시지 종류와 응답
+### 4.2 Message types and replies
 
-| 종류 | 뜻 | 확실한 정도 |
+| Type | Meaning | How certain |
 | --- | --- | --- |
-| `0x0` | 본문이 없는 확인 응답. 속성에 값이 없을 때도 온다. | 관찰 [C1] |
-| `0x2` | 메서드 호출. 기기가 보내는 알림도 이 형식이다. | 관찰 [C1] |
-| `0x3` | 본문에 반환값이 있는 응답 | 관찰 [C1] |
-| `0x4` | 오류 응답. 본문에 오류 객체가 올 수 있다. | 보고 [G5] |
-| `0x0707` | LZ4로 압축한 메시지 | 보고. 접근성 기록에는 없다. [G5] |
+| `0x0` | Acknowledgment without a payload. Also comes when an attribute has no value. | Observed [C1] |
+| `0x2` | Method call. Notifications from the device use this form too. | Observed [C1] |
+| `0x3` | Reply with a return value in the payload | Observed [C1] |
+| `0x4` | Error reply. The payload may hold an error object. | Reported [G5] |
+| `0x0707` | Message compressed with LZ4 | Reported. Not in the accessibility recordings. [G5] |
 
-- **응답은 메시지 번호가 같고 대화 순번이 1 이상인 메시지다.** 대화 순번이 0이면 번호가 같아도 기기가 새로 보낸 호출이다. 양쪽이 번호를 따로 매기므로 실제로 겹친다. C1에서는 호스트의 16번 요청에 대한 응답과 기기가 보낸 16번 알림이 함께 나온다. (관찰) [C1]
-- 응답 사이에 알림이 끼어들 수 있으므로 도착 순서로 짝을 맞추지 않는다. (관찰) [C1]
-- 기기가 보낸 메시지의 응답 필요 값이 1이면 `0x0` 종류로 답한다. 메시지 번호와 채널은 그대로 두고 대화 순번만 1 늘린다. (보고) [G5] C1의 접근성 알림은 모두 응답이 필요 없었다.
-- 조각으로 나뉜 메시지의 첫 조각은 32바이트 헤더뿐이고, 그 길이 칸이 합친 뒤의 길이를 뜻한다. 이후 조각은 각자의 헤더와 데이터 일부를 담는다. 마지막 조각까지 이어 붙인 뒤 4.1절대로 해석한다. (보고) [G5] C1에는 나뉜 메시지가 없다.
+- **A reply is a message with the same message number and a conversation index of 1 or more.** If the conversation index is 0, it is a new call from the device even if the number is the same. Both sides count on their own, so numbers really do collide. In C1, the reply to the host's request 16 and a notification 16 sent by the device both appear. (Observed) [C1]
+- Notifications can come between replies, so do not match by order of arrival. (Observed) [C1]
+- If "reply needed" is 1 in a message from the device, answer with type `0x0`. Keep the message number and channel and raise only the conversation index by 1. (Reported) [G5] None of the accessibility notifications in C1 needed a reply.
+- The first fragment of a split message is only the 32-byte header, and its length field gives the length after joining. Each later fragment has its own header and part of the data. Join them up to the last fragment, then read them as in section 4.1. (Reported) [G5] C1 has no split messages.
 
-### 4.3 값의 포장
+### 4.3 Wrapping of values
 
-**포장 여부는 메시지마다 다르다.** 5절과 6절의 표에서 `그대로`인 값은 포장하지 않고 보관 객체로만 만든다. `포장`인 값은 `ObjectType`과 `Value` 두 키를 가진 사전으로 감싼다. (관찰) [C1]
+**Whether a value is wrapped differs by message.** In the tables of sections 5 and 6, a value marked `as is` is not wrapped but only made into an archived object. A value marked `wrapped` is put into a dictionary with the two keys `ObjectType` and `Value`. (Observed) [C1]
 
-- `ObjectType`이 `passthrough`이면 `Value`가 실제 값이다.
-- `ObjectType`이 `AXAudit`으로 시작하고 `_v1`로 끝나면 이름이 붙은 객체다. 이때 `Value`는 다시 `passthrough` 포장이고, 그 안의 사전에 필드가 있다.
-- 필드 값도 각각 포장된다. 목록 안의 항목도 마찬가지다.
+- If `ObjectType` is `passthrough`, `Value` is the actual value.
+- If `ObjectType` starts with `AXAudit` and ends with `_v1`, it is a named object. `Value` is then again a `passthrough` wrapping, and the dictionary in it holds the fields.
+- Field values are each wrapped too, and so are entries in lists.
 
-이름 붙은 객체 하나를 보내려면 다음처럼 세 겹이 된다.
+So sending one named object takes three layers.
 
 ```text
-이름 붙은 객체 포장
-└─ passthrough 포장
-   └─ 필드 사전
-      └─ 필드마다 passthrough 포장 또는 다른 이름 붙은 객체
+wrapping of the named object
+└─ passthrough wrapping
+   └─ dictionary of fields
+      └─ for each field, a passthrough wrapping or another named object
 ```
 
-객체의 필드를 적은 표에서는 필드마다 붙는 포장을 생략한다. 모르는 `ObjectType`과 필드는 오류로 처리하지 말고 보존하는 편이 안전하다.
+Tables that list the fields of an object leave out the wrapping of each field. It is safer to keep an unknown `ObjectType` or field than to treat it as an error.
 
-## 5. 하나씩 옮기며 읽기
+## 5. Reading one element at a time
 
-### 5.1 시작과 기능 확인
+### 5.1 Start and checking capabilities
 
-2~5번은 응답 필요로 보낸다. (관찰) [C1]
+Steps 2 to 5 are sent with "reply needed". (Observed) [C1]
 
-| 순서 | 메서드 | 인자 | 반환값 | 뜻 |
+| Step | Method | Argument | Return value | Meaning |
 | --- | --- | --- | --- | --- |
-| 1 | `_notifyOfPublishedCapabilities:` | 사전, 그대로 | 기다리지 않음 | 양쪽이 각자 지원 기능을 알린다. |
-| 2 | `deviceCapabilities` | 없음 | 문자열 목록, 그대로 | 기기가 지원하는 메서드 이름 |
-| 3 | `deviceApiVersion` | 없음 | 정수, 그대로 | 접근성 API 버전. C1은 20 |
-| 4 | `deviceInspectorCanNavWhileMonitoringEvents` | 없음 | 참·거짓, 그대로 | 이벤트 감시 중 순회할 수 있는지. C1은 거짓 |
-| 5 | `deviceInspectorSupportedEventTypes` | 없음 | 정수, 그대로 | 지원하는 감시 종류. C1은 2 |
+| 1 | `_notifyOfPublishedCapabilities:` | dictionary, as is | Do not wait | Each side announces its capabilities. |
+| 2 | `deviceCapabilities` | none | list of strings, as is | Names of the methods the device supports |
+| 3 | `deviceApiVersion` | none | integer, as is | Accessibility API version. 20 in C1 |
+| 4 | `deviceInspectorCanNavWhileMonitoringEvents` | none | boolean, as is | Whether it can move through elements while monitoring events. False in C1 |
+| 5 | `deviceInspectorSupportedEventTypes` | none | integer, as is | Supported kinds of monitoring. 2 in C1 |
 
-1번 사전의 키는 기능 이름, 값은 정수다. 양쪽 모두 `com.apple.private.DTXConnection`을 1, `com.apple.private.DTXBlockCompression`을 2로 알렸다. 기기는 `com.apple.accessibility.axAuditDaemon.protocolVersion`도 157로 알렸다. 이 값은 3번의 API 버전과 다른 값이다.
+The keys of the dictionary in step 1 are capability names and the values are integers. Both sides announced `com.apple.private.DTXConnection` as 1 and `com.apple.private.DTXBlockCompression` as 2. The device also announced `com.apple.accessibility.axAuditDaemon.protocolVersion` as 157. This is not the same value as the API version in step 3.
 
-go-ios는 API 버전 21이 iOS 15에 해당한다고 적었다. iOS 27의 버전은 미확인이다. (보고) [G2]
+go-ios says that API version 21 corresponds to iOS 15. The version of iOS 27 is not confirmed. (Reported) [G2]
 
-읽기에 쓰려는 메서드가 2번 응답에 있는지 먼저 확인한다. C1의 목록에는 이 문서가 다루는 순회, 속성 조회, 표시 제어 메서드가 모두 있었다.
+First check that the methods you want to read with are in the reply to step 2. The list in C1 had all methods this document covers for moving, querying attributes and controlling the display.
 
-### 5.2 화면 상태를 바꾸는 메시지
+### 5.2 Messages that change the state of the screen
 
-아래 메시지는 모두 응답을 요구하지 않는다. (관찰) [C1]
+None of the messages below asks for a reply. (Observed) [C1]
 
-| 메서드 | 인자 | 뜻 |
+| Method | Argument | Meaning |
 | --- | --- | --- |
-| `deviceSetAuditTargetPid:` | 정수, 그대로 | 검사할 프로세스. Inspector가 기기를 고른 뒤 0을 보냈다. 0이 맨 앞의 앱을 뜻한다는 것은 추정이다. |
-| `deviceInspectorShowIgnoredElements:` | 참·거짓, 그대로 | 접근성에서 제외된 요소를 보일지. Inspector는 거짓을 보냈다. |
-| `deviceInspectorSetMonitoredEventType:` | 정수, 그대로 | 0은 감시 끔, 2는 손가락으로 요소를 고르는 선택 모드 |
-| `deviceInspectorShowVisuals:` | 참·거짓, 그대로 | 기기 화면의 강조 표시를 켜거나 끔. 거짓을 보내도 순회 중에는 테두리가 보였다. [D1] |
-| `deviceInspectorFocusOnElement:` | `NSNull`은 그대로, 요소는 포장 | `NSNull`은 초점을 비운다. 포장한 요소를 넣으면 초점이 그 요소로 옮겨진다. [D4] |
-| `deviceInspectorPreviewOnElement:` | `NSNull`은 그대로, 요소는 포장 | 요소를 미리 강조하거나 해제하는 것으로 추정 |
-| `deviceHighlightIssue:` | 빈 사전, 그대로 | 감사 문제의 강조를 해제하는 것으로 추정 |
-| `deviceSetAppMonitoringEnabled:` | 참·거짓, 그대로 | 앱 상태와 접근성 변경 알림을 켜거나 끔 |
+| `deviceSetAuditTargetPid:` | integer, as is | The process to inspect. Inspector sent 0 after choosing the device. That 0 means the app in front is an assumption. |
+| `deviceInspectorShowIgnoredElements:` | boolean, as is | Whether to show elements excluded from accessibility. Inspector sent false. |
+| `deviceInspectorSetMonitoredEventType:` | integer, as is | 0 is monitoring off, 2 is the selection mode in which a finger picks an element |
+| `deviceInspectorShowVisuals:` | boolean, as is | Turns the highlight on the device's screen on or off. Even after sending false, the border was visible while moving. [D1] |
+| `deviceInspectorFocusOnElement:` | `NSNull` as is, element wrapped | `NSNull` clears the focus. A wrapped element moves the focus to that element. [D4] |
+| `deviceInspectorPreviewOnElement:` | `NSNull` as is, element wrapped | Assumed to highlight an element in advance or to remove that |
+| `deviceHighlightIssue:` | empty dictionary, as is | Assumed to remove the highlight of an audit issue |
+| `deviceSetAppMonitoringEnabled:` | boolean, as is | Turns notifications about the app state and accessibility changes on or off |
 
-지켜야 할 점이 두 가지 있다.
+Two things have to be observed.
 
-- **iOS 27에서 선택 모드가 켜져 있으면 터치는 검사 초점을 옮기는 데 쓰이고 앱에 전달되지 않는다.** 터치를 보내기 전에 감시 종류를 0으로 바꾼다. (보고) [G1] [G7]
-- 앱 감시를 켠 채 두면 기기가 연결되어 있는 동안 알림이 계속 온다. 읽기에 꼭 필요하다는 근거는 없다. 켰다면 끝낼 때 거짓을 보낸다. (보고) [G8]
+- **On iOS 27, while selection mode is on, touches move the inspection focus and do not reach the app.** Set the kind of monitoring to 0 before sending touches. (Reported) [G1] [G7]
+- If app monitoring is left on, notifications keep coming while the device is connected. There is no evidence that reading needs it. If you turned it on, send false when finishing. (Reported) [G8]
 
-### 5.3 요소 하나씩 옮기기
+### 5.3 Moving one element at a time
 
-`deviceInspectorMoveWithOptions:`를 응답 없이 보내고, 결과는 `hostInspectorCurrentElementChanged:` 알림으로 받는다. (보고) [G1] C1의 기능 목록에 메서드 이름은 있지만 실제 호출은 기록되지 않았다. 아래 인자로 실기기에서 동작했다. [D1]
+Send `deviceInspectorMoveWithOptions:` without a reply, and get the result as a `hostInspectorCurrentElementChanged:` notification. (Reported) [G1] The method name is in the capability list of C1, but no actual call was recorded. It worked on a real iPhone with the arguments below. [D1]
 
-인자는 `passthrough`로 포장한 사전 하나다. 사전의 필드도 각각 `passthrough`로 포장한다.
+The argument is one dictionary wrapped as `passthrough`. Each field of the dictionary is wrapped as `passthrough` too.
 
-| 필드 | 형식 | go-ios가 쓰는 값 | 뜻 |
+| Field | Format | Value used by go-ios | Meaning |
 | --- | --- | --- | --- |
-| `direction` | 32비트 정수 | 아래 표 | 옮길 방향 |
-| `allowNonAX` | 참·거짓 | 거짓 | 접근성 요소가 아닌 것을 허용할지로 추정 |
-| `includeContainers` | 참·거짓 | 참 | 묶음 요소를 포함할지로 추정 |
+| `direction` | 32-bit integer | See the table below | Direction to move |
+| `allowNonAX` | boolean | false | Assumed: whether to allow what is not an accessibility element |
+| `includeContainers` | boolean | true | Assumed: whether to include container elements |
 
-| `direction` | 이동 |
+| `direction` | Move |
 | --- | --- |
-| 3 | 이전 |
-| 4 | 다음 |
-| 5 | 처음 |
-| 6 | 마지막 |
+| 3 | Previous |
+| 4 | Next |
+| 5 | First |
+| 6 | Last |
 
-다른 방향 값의 뜻은 모른다.
+We do not know the meaning of other values.
 
-Apple 문서는 Inspector의 순회가 VoiceOver 같은 기능이 쓰는 순서를 따른다고 설명한다. 자동 재생은 현재 요소에서 화면 끝까지 반복해 이동한다. (문서) [A2] 실기기의 계산기에서는 마지막 요소 다음에 이미 읽은 요소가 왔다. [D1] 다른 화면에서도 같은지는 모르므로, 무응답과 같은 요소의 반복도 끝으로 처리한다. 화면 밖으로 스크롤된 요소까지 나오는지, 초점이 옮겨지면서 앱이 스크롤되는지도 모른다.
+Apple's documentation explains that Inspector moves in the order used by features such as VoiceOver. Auto-play moves repeatedly from the current element to the end of the screen. (Documented) [A2] In Calculator on a real iPhone, an element that had already been read came after the last one. [D1] We do not know whether other screens do the same, so treat both no answer and a repeated element as the end. We also do not know whether elements scrolled off screen come up, or whether the app scrolls as the focus moves.
 
-감시와 순회를 함께 쓸 수 있는지는 자료가 엇갈린다. C1의 기기는 불가능하다고 답했지만, go-ios의 예제는 감시 종류 2를 켠 뒤 `다음`을 보낸다. (보고) [G10] 실기기에서는 감시 종류 0으로 순회할 수 있었다. [D1]
+The evidence on using monitoring and moving together disagrees. The device in C1 answered that it is not possible, but the example of go-ios turns on monitoring 2 and then sends `Next`. (Reported) [G10] On a real iPhone, moving worked with monitoring 0. [D1]
 
-**`hostInspectorCurrentElementChanged:` 알림**의 인자는 포장된 `AXAuditInspectorFocus_v1` 하나다. (관찰) [C1]
+The argument of the **`hostInspectorCurrentElementChanged:` notification** is one wrapped `AXAuditInspectorFocus_v1`. (Observed) [C1]
 
-| 필드 | 뜻 |
+| Field | Meaning |
 | --- | --- |
-| `ElementValue_v1` | 현재 요소인 `AXAuditElement_v1`. **초점이 비어 있으면 이 필드 자체가 없다.** |
-| `SpokenDescriptionValue_v1` | 음성 안내 문장. 초점이 비면 빈 문자열 |
-| `CaptionTextValue_v1` | 자막용 문장. C1에서는 음성 안내 문장과 같았다. |
-| `InspectorSectionsValue_v1` | 조회할 수 있는 속성을 구역별로 담은 `AXAuditInspectorSection_v1` 목록 |
+| `ElementValue_v1` | The current element, an `AXAuditElement_v1`. **If the focus is empty, the field itself is missing.** |
+| `SpokenDescriptionValue_v1` | The spoken sentence. An empty string if the focus is empty |
+| `CaptionTextValue_v1` | The sentence for captions. In C1 it was the same as the spoken sentence. |
+| `InspectorSectionsValue_v1` | List of `AXAuditInspectorSection_v1` with the attributes that can be queried, by section |
 
-`AXAuditElement_v1`의 필드는 다음과 같다.
+The fields of `AXAuditElement_v1` are:
 
-| 필드 | 뜻 |
+| Field | Meaning |
 | --- | --- |
-| `PlatformElementValue_v1` | 요소를 가리키는 바이트열. C1에서는 20바이트였다. 내용을 해석하거나 길이를 고정하지 않는다. |
-| `AccessibilityIdentifier_v1` | 앱이 지정한 식별자. 고유하다는 보장은 없다. |
+| `PlatformElementValue_v1` | Byte string that points at the element. 20 bytes in C1. Do not interpret it or assume a fixed length. |
+| `AccessibilityIdentifier_v1` | Identifier set by the app. Not guaranteed to be unique. |
 
-`PlatformElementValue_v1`을 연결이 끊긴 뒤에도 쓸 수 있는지는 모른다. go-ios는 같은 세션 안에서 쓰는 것으로 설명한다. (보고) [G2]
+We do not know whether `PlatformElementValue_v1` can be used after the connection has dropped. go-ios describes it as used within the same session. (Reported) [G2]
 
-`AXAuditInspectorSection_v1`은 `IdentifierValue_v1`, `TitleValue_v1`, `ElementAttributesValue_v1`을 담는다. 마지막 필드는 5.4절의 속성 설명 목록이다. C1의 구역은 다음과 같았다.
+`AXAuditInspectorSection_v1` holds `IdentifierValue_v1`, `TitleValue_v1` and `ElementAttributesValue_v1`. The last field is the list of attribute descriptions of section 5.4. The sections in C1 were:
 
-| 구역 식별자 | 들어 있는 속성 |
+| Section identifier | Attributes in it |
 | --- | --- |
 | `iOS_Basic_v1` | `Label`, `Value`, `TraitsHumanReadable`, `Identifier` |
-| `iOS_Actions_v1` | 요소가 지원하는 동작. 읽기에는 필요 없다. |
+| `iOS_Actions_v1` | Actions the element supports. Not needed for reading. |
 | `iOS_Element_v1` | `ElementClassName`, `ElementMemoryAddress`, `ElementViewControllerClassName` |
 | `iOS_Hierarchy_v1` | `_AXHierarchyElementsAttribute` |
 
-음성 안내 문장은 글자, 값, 특성이 한 문장으로 합쳐진 형태였다. 나눠서 해석하지 말고 필드별로 따로 조회한다.
+The spoken sentence joined text, value and traits into one sentence. Do not take it apart but query each field separately.
 
-### 5.4 속성 읽기
+### 5.4 Reading attributes
 
-`deviceElement:valueForAttribute:`를 응답 필요로 보낸다. 첫 인자는 알림에서 받은 `AXAuditElement_v1`, 둘째 인자는 `AXAuditElementAttribute_v1`이다. 두 인자와 반환값은 모두 포장한다. (관찰) [C1]
+Send `deviceElement:valueForAttribute:` with "reply needed". The first argument is the `AXAuditElement_v1` from the notification, the second an `AXAuditElementAttribute_v1`. Both arguments and the return value are wrapped. (Observed) [C1]
 
-| `AXAuditElementAttribute_v1` 필드 | 형식 | 뜻 |
+| Field of `AXAuditElementAttribute_v1` | Format | Meaning |
 | --- | --- | --- |
-| `AttributeNameValue_v1` | 문자열 | 조회할 속성 이름 |
-| `HumanReadableNameValue_v1` | 문자열 | 화면에 보일 이름 |
-| `ValueTypeValue_v1` | 정수 | 값의 종류. C1에서는 일반 속성 2, 동작 1, 개발용 속성 256 |
-| `PerformsActionValue_v1` | 참·거짓 | 동작인지 |
-| `SettableValue_v1` | 참·거짓 | 바꿀 수 있는지 |
-| `DisplayAsTree_v1` | 참·거짓 | 나무 구조로 보일지. 계층 속성만 참이었다. |
-| `DisplayInlineValue_v1` | 참·거짓 | 한 줄로 보일지. 특성만 참이었다. |
+| `AttributeNameValue_v1` | string | Name of the attribute to query |
+| `HumanReadableNameValue_v1` | string | Name to show on screen |
+| `ValueTypeValue_v1` | integer | Kind of value. In C1, 2 for ordinary attributes, 1 for actions, 256 for development attributes |
+| `PerformsActionValue_v1` | boolean | Whether it is an action |
+| `SettableValue_v1` | boolean | Whether it can be changed |
+| `DisplayAsTree_v1` | boolean | Whether to show it as a tree. True only for the hierarchy attribute. |
+| `DisplayInlineValue_v1` | boolean | Whether to show it on one line. True only for traits. |
 
-Inspector는 알림에 온 속성 설명을 모두 채워 돌려보냈다. go-ios는 `AttributeNameValue_v1` 하나만 보내 `Label`과 `Identifier`를 조회한다. [C1] [G1] iOS 27에서는 알림에 온 설명을 그대로 돌려보내는 방식부터 시험한다.
+Inspector sent back the full attribute description from the notification. go-ios sends only `AttributeNameValue_v1` and queries `Label` and `Identifier`. [C1] [G1] On iOS 27, first try sending back the description from the notification as it is.
 
-C1의 응답은 다음과 같았다. 기록이 중간에 끝나 답을 확인하지 못한 요청이 많다. **짝이 되는 응답이 없는 것을 `값 없음`으로 읽으면 안 된다.**
+The replies in C1 were as follows. The recording ends midway, so the answers to many requests are not confirmed. **Do not read a missing reply as `no value`.**
 
-| 속성 | 응답 형식 |
+| Attribute | Format of the reply |
 | --- | --- |
-| `Label` | 문자열 |
-| `Value` | 문자열 |
-| `TraitsHumanReadable` | 문자열 목록. 항목도 각각 포장된다. |
-| `Identifier` | 문자열 |
-| `ElementClassName`, `ElementMemoryAddress`, `ElementViewControllerClassName` | 본문 없는 `0x0` 응답 |
-| `_AXHierarchyElementsAttribute` | `AXAuditNode_v1`. 하위 노드는 `ChildrenValue_v1`에 목록으로 담긴다. [D1] |
-| `Traits` | 정수. C1에는 없고 실기기에서 확인했다. [D1] |
+| `Label` | string |
+| `Value` | string |
+| `TraitsHumanReadable` | list of strings. Each entry is wrapped too. |
+| `Identifier` | string |
+| `ElementClassName`, `ElementMemoryAddress`, `ElementViewControllerClassName` | `0x0` reply without a payload |
+| `_AXHierarchyElementsAttribute` | `AXAuditNode_v1`. Child nodes are a list in `ChildrenValue_v1`. [D1] |
+| `Traits` | integer. Not in C1 but confirmed on a real iPhone. [D1] |
 
-다른 기록에는 `passthrough` 안에 `NSNull`이 든 응답도 있다. 값이 없는 응답으로 `0x0`과 `NSNull`을 모두 받아들여야 한다. (관찰) [C1] [C4] 단, C4가 어떤 요청의 응답인지는 알 수 없다.
+Another recording has a reply with `NSNull` inside `passthrough`. Accept both `0x0` and `NSNull` as replies without a value. (Observed) [C1] [C4] However, we cannot tell which request C4 answers.
 
-위 기록에서 조회한 요소는 하나뿐이다. 스위치나 입력칸에서 같은 형식이 오는지는 미확인이다.
+Only one element was queried in this recording. Whether switches and input fields come in the same format is not confirmed.
 
-### 5.5 한꺼번에 읽을 가능성
+### 5.5 Whether everything can be read at once
 
-C2에는 `AXAuditNode_v1` 하나가 담긴 응답이 있다. (관찰) [C2]
+C2 has a reply with one `AXAuditNode_v1`. (Observed) [C2]
 
-| 필드 | 뜻 |
+| Field | Meaning |
 | --- | --- |
-| `AuditElementValue_v1` | 요소인 `AXAuditElement_v1` |
-| `HumanReadableDescriptionValue_v1` | 요소 설명 |
-| `HumanReadableRoleDescriptionValue_v1` | 특성 또는 역할의 설명. 기기 언어를 따르는 것으로 추정 |
-| `IsIgnoredValue_v1` | 접근성에서 제외됐는지 |
+| `AuditElementValue_v1` | The element, an `AXAuditElement_v1` |
+| `HumanReadableDescriptionValue_v1` | Description of the element |
+| `HumanReadableRoleDescriptionValue_v1` | Description of the trait or role. Assumed to follow the language of the device |
+| `IsIgnoredValue_v1` | Whether it is excluded from accessibility |
 
-실기기에서 `_AXHierarchyElementsAttribute`를 묻자 같은 형식이 왔다. 하위 요소는 `ChildrenValue_v1`에 담겼고 위치 필드는 없었다. [D1] **전체 화면을 한 번에 읽는 방법으로 확인된 것은 아니다.**
+Asking for `_AXHierarchyElementsAttribute` on a real iPhone returned the same format. Child elements were in `ChildrenValue_v1`, and there was no position field. [D1] **This is not confirmed as a way to read the whole screen at once.**
 
-C1의 기능 목록에는 있지만 뜻과 인자를 모르는 메서드도 있다. 이름만 보고 호출하지 않는다.
+The capability list of C1 also has methods whose meaning and arguments we do not know. Do not call them going by the name alone.
 
 - `deviceElement:valueForParameterizedAttribute:withObject:`
 - `deviceFetchSpecialElement:`
@@ -532,211 +532,211 @@ C1의 기능 목록에는 있지만 뜻과 인자를 모르는 메서드도 있�
 - `deviceRunningApplications`
 - `devicePerformFinalCleanup`
 
-### 5.6 위치
+### 5.6 Position
 
-- go-ios는 iPhone 13, iOS 18.4.1에서 `AXFrame`, `AXBounds`, `AXPosition`, `AXSize`를 속성 이름으로 조회했으나 값을 받지 못했다고 적었다. (보고) [G2]
-- 좌표로 요소를 찾는 `deviceFetchElementAtNormalizedDeviceCoordinate:`는 실기기에서 빈 응답이 왔다. 서비스가 알리는 `deviceFetchResolvesElementsOnSimulator`를 근거로, go-ios는 시뮬레이터 전용이라고 판단했다. (보고) [G2]
-- 앞의 속성 네 개와 `Frame`은 우리 실기기에서도 값을 주지 않았다. [D1] 좌표로 찾는 메서드는 시험하지 않았다.
+- go-ios says that on an iPhone 13 with iOS 18.4.1, querying the attribute names `AXFrame`, `AXBounds`, `AXPosition` and `AXSize` returned no value. (Reported) [G2]
+- `deviceFetchElementAtNormalizedDeviceCoordinate:`, which finds an element by coordinates, returned an empty reply on a real device. From `deviceFetchResolvesElementsOnSimulator`, which the service announces, go-ios concluded that it is for the simulator only. (Reported) [G2]
+- These four attributes and `Frame` gave no value on our iPhone either. [D1] We did not test the method that finds by coordinates.
 
-### 5.7 감사 결과에 든 위치
+### 5.7 Positions in audit results
 
-감사는 화면 하나를 검사해 접근성 문제를 찾는 기능이다. (문서) [A1] 결과에 요소의 사각형이 들어 있다.
+An audit checks one screen for accessibility problems. (Documented) [A1] Its result includes the rectangle of the element.
 
-| 단계 | API 버전 21 이상 | API 버전 20 이하 |
+| Step | API version 21 or later | API version 20 or earlier |
 | --- | --- | --- |
-| 감사 종류 받기. 반환값은 목록 | `deviceAllSupportedAuditTypes` | `deviceAllAuditCaseIDs` |
-| 감사 시작. 인자는 감사 종류 목록 | `deviceBeginAuditTypes:` | `deviceBeginAuditCaseIDs:` |
-| 완료 알림 | `hostDeviceDidCompleteAuditCategoriesWithAuditIssues:` | 같음 |
+| Get the audit types. Returns a list | `deviceAllSupportedAuditTypes` | `deviceAllAuditCaseIDs` |
+| Start the audit. The argument is the list of types | `deviceBeginAuditTypes:` | `deviceBeginAuditCaseIDs:` |
+| Completion notification | `hostDeviceDidCompleteAuditCategoriesWithAuditIssues:` | Same |
 
-(보고) [G2] go-ios는 버전 21 이상의 감사 종류가 정수라고 설명하지만, 같은 라이브러리의 초기화 코드는 이 목록이 문자열이라고 전제한다. [G1] [G2] 항목의 형식은 미확인이다. 받은 목록을 해석하지 않고 그대로 돌려보낸다. 버전 20의 기록에서는 감사 종류 목록과 시작 인자를 모두 포장하지 않았다. (관찰) [C1] 21 이상은 미확인이다.
+(Reported) [G2] go-ios says that audit types are integers from version 21, but initialization code of the same library takes the list to be strings. [G1] [G2] The format of the entries is not confirmed. Send the received list back as it is without interpreting it. In the recording of version 20, neither the list of audit types nor the start argument was wrapped. (Observed) [C1] For 21 and later this is not confirmed.
 
-완료 알림에는 `AXAuditIssue_v1` 목록이 온다. C3의 목록은 `passthrough`로 포장돼 있고 항목도 각각 포장돼 있다. 위치 읽기와 관련된 필드는 다음과 같다. (관찰, 보고) [C1] [C3] [G2]
+The completion notification brings a list of `AXAuditIssue_v1`. In C3 the list is wrapped as `passthrough` and each entry is wrapped too. The fields that matter for reading positions are these. (Observed, reported) [C1] [C3] [G2]
 
-| 필드 | 뜻 |
+| Field | Meaning |
 | --- | --- |
-| `AuditElementValue_v1` | 문제가 발견된 `AXAuditElement_v1` |
-| `ElementRectValue_v1` | 사각형. `NSValue` 객체이며 `NS.special`은 3, `NS.rectval`은 `{{x, y}, {너비, 높이}}` 형식의 문자열 |
-| `IssueClassificationValue_v1` | 문제 종류를 나타내는 정수 |
-| `auditTestTypeValue_v1` | 문제 종류 이름. iOS 15 이상에서 온다고 보고됐다. |
+| `AuditElementValue_v1` | The `AXAuditElement_v1` with the problem |
+| `ElementRectValue_v1` | Rectangle. An `NSValue` object in which `NS.special` is 3 and `NS.rectval` is a string of the form `{{x, y}, {width, height}}` |
+| `IssueClassificationValue_v1` | Integer for the kind of problem |
+| `auditTestTypeValue_v1` | Name of the kind of problem. Reported to come on iOS 15 and later. |
 
-사각형 단위는 포인트로 추정한다. 가로 화면일 때의 기준점은 모른다.
+We assume that the rectangle is in points. We do not know the reference point in landscape.
 
-감사로 전체 요소의 위치를 대신할 수 없다. 문제가 없는 요소는 나오지 않고, 요소가 없는 것과 문제가 없는 것을 구분할 수도 없다. 감사 중 화면이 바뀌는지도 모른다.
+An audit cannot stand in for the positions of all elements. Elements without problems do not appear, and "no element" cannot be told from "no problem". We also do not know whether the screen changes during an audit.
 
-## 6. 기기가 먼저 보내는 알림
+## 6. Notifications sent by the device
 
-알림은 요청과 무관하게 언제든 온다. 읽는 쪽이 특정 알림을 기다리느라 멈추면 다른 응답까지 막히므로, 모르는 알림도 계속 받아 처리해야 한다. (보고) [G7]
+Notifications come at any time, regardless of requests. If the reader stops to wait for one of them, other replies are blocked too, so keep receiving and handling unknown notifications as well. (Reported) [G7]
 
-| 메서드 | 인자 | 뜻 |
+| Method | Argument | Meaning |
 | --- | --- | --- |
-| `hostInspectorCurrentElementChanged:` | `AXAuditInspectorFocus_v1`, 포장 | 현재 요소가 바뀜. 초점을 비워도 온다. |
-| `hostInspectorMonitoredEventTypeChanged:` | 정수, 그대로 | 감시 종류가 바뀜. iOS 27에서는 자동화 도구로 터치할 때도 온다고 보고됐다. [G7] |
-| `hostInspectorNotificationReceived:` | 문자열, 포장 | 앱의 접근성 변경 알림. C1에는 `UIAccessibilityLayoutChangedNotification`이 있다. |
-| `hostAppStateChanged:` | 사전, 그대로 | 앱 상태 변화. `state`, `state_description`, `displayID`, `execName`, `pid` 등을 담는다. |
+| `hostInspectorCurrentElementChanged:` | `AXAuditInspectorFocus_v1`, wrapped | The current element changed. Also comes when the focus is cleared. |
+| `hostInspectorMonitoredEventTypeChanged:` | integer, as is | The kind of monitoring changed. On iOS 27 it is reported to come also when an automation tool touches the screen. [G7] |
+| `hostInspectorNotificationReceived:` | string, wrapped | The app's notification of an accessibility change. C1 has `UIAccessibilityLayoutChangedNotification`. |
+| `hostAppStateChanged:` | dictionary, as is | The state of an app changed. Holds `state`, `state_description`, `displayID`, `execName`, `pid` and others. |
 
-위 네 알림은 모두 C1에서 관찰했다. 현재 요소 알림에는 어떤 이동 요청의 결과인지 알려 주는 번호가 없다. 이동 요청은 한 번에 하나만 보내고, 결과를 받거나 시간이 초과된 뒤 다음 요청을 보내야 짝을 맞추기 쉽다. 사용자가 화면을 만지거나 앱이 바뀌어 온 알림과 구분하는 방법은 모른다.
+All four were observed in C1. The notification about the current element has no number that says which move it results from. Send only one move at a time, and send the next after a result or a timeout, to make matching easier. We do not know how to tell them from notifications caused by the user touching the screen or the app changing.
 
-## 7. 오류와 비정상 상황
+## 7. Errors and unusual situations
 
-접근성 서비스가 실제로 보낸 오류 본문은 허용된 기록에 없다. 오류 코드나 문구를 가정하지 않는다.
+The allowed recordings contain no error payload actually sent by the accessibility service. Do not assume error codes or texts.
 
-| 상황 | 나타나는 모습 | 확실한 정도 |
+| Situation | What it looks like | How certain |
 | --- | --- | --- |
-| 서비스 시작 실패 | lockdown 응답의 `Error` 문자열 | 보고 [G3] |
-| 개발자 모드가 꺼짐 | RSD 목록에 서비스가 있고 `RSDCheckin`도 되지만, DTX 인사 중에 연결이 닫힘 | 관찰 [D2]. 원인은 추정 |
-| RSD 목록에 서비스 없음 | 포트를 찾을 수 없음. 이미지 때문인지는 이것만으로 알 수 없다. | 보고 [G3] |
-| 메서드 호출 오류 | DTX 종류 `0x4` | 보고 [G5] |
-| 속성에 값 없음 | DTX 종류 `0x0`이고 본문 없음 | 관찰 [C1] |
-| 초점 없음 | 현재 요소 알림에 `ElementValue_v1` 없음 | 관찰 [C1] |
-| 응답이나 알림이 오지 않음 | 시간 초과. 순회의 끝, 화면 잠금, 연결 끊김 중 무엇인지 구분되지 않는다. | 모름 |
-| DTX 시작 표시가 다름 | 메시지 경계를 잃은 상태. TLS 처리 방식이 맞지 않는 경우도 의심한다. | 앞부분은 보고 [G5], 뒷부분은 추정 |
-| 화면이 바뀌어 요소가 사라짐 | 오래된 요소를 조회했을 때의 응답 | 모름 |
-| 기기가 잠김 | 서비스 시작과 읽기의 동작 | 모름 |
+| The service did not start | `Error` string in the lockdown reply | Reported [G3] |
+| Developer Mode is off | The service is in the RSD list and `RSDCheckin` works, but the connection closes during the DTX greeting | Observed [D2]. Cause assumed |
+| The service is not in the RSD list | The port cannot be found. This alone does not tell whether it is because of the image. | Reported [G3] |
+| Error in a method call | DTX type `0x4` | Reported [G5] |
+| An attribute has no value | DTX type `0x0` without a payload | Observed [C1] |
+| No focus | No `ElementValue_v1` in the notification about the current element | Observed [C1] |
+| No reply or notification comes | Timeout. The end of the elements, a locked screen and a lost connection cannot be told apart. | Unknown |
+| The DTX start mark is different | Message boundaries were lost. Also suspect a mismatch in how TLS is handled. | First part reported [G5], second part assumed |
+| The screen changed and an element is gone | What a query for an old element returns | Unknown |
+| The device is locked | How starting the service and reading behave | Unknown |
 
-응답 제한 시간은 규격에서 찾지 못했다. go-ios가 쓰는 기본값 5초는 라이브러리의 선택이다. [G5]
+We found no time limit for replies in the protocol. The default of 5 seconds in go-ios is the library's choice. [G5]
 
-## 8. 하나씩 옮기며 읽는 서비스의 한계
+## 8. Limits of the service that reads one element at a time
 
-3절과 5~7절의 `remoteserver`는 화면 읽기에 쓰지 않는다. 위치를 주지 않고, 계산기 한 화면에 24.4초가 걸리며, 초록 테두리가 보인다. 아래는 이 서비스만으로 얻을 수 있는 정보다.
+The `remoteserver` of sections 3 and 5 to 7 is not used to read the screen. It gives no positions, takes 24.4 seconds for one screen of Calculator, and shows a green border. This is what can be learned from that service alone.
 
-| 필요한 정보 | 판정 | 근거와 한계 |
+| Needed | Verdict | Evidence and limits |
 | --- | --- | --- |
-| 글자 | 가능 | `Label` 속성과 음성 안내 문장으로 온다. [D1] [C1] [G1] |
-| 값 | 가능 (iOS 27 미확인) | `Value` 속성으로 온다. [C1] |
-| 종류 | 가능 | `TraitsHumanReadable`이 사람이 읽는 특성 이름의 목록을 준다. 기록에서는 영어가 아닌 언어로 왔으므로 문자열을 고정값과 비교하면 안 된다. `Traits` 속성은 정수를 주기도 한다. 언어와 무관한 판정에 쓸 수 있을 것으로 추정하지만 각 비트의 뜻은 확인하지 않았다. [D1] [C1] |
-| 위치 | 일반적인 방법 없음 | 실기기에서 위치 후보 속성 다섯 개가 모두 값을 주지 않았다. [D1] iOS 18.4.1에서도 그중 네 개가 같았다고 보고됐다. 감사 결과에는 사각형이 있지만 문제가 발견된 요소만 나온다. [G2] |
-| 켜짐·꺼짐 | 모름 | 스위치를 읽은 기록이 없다. Apple의 공개 특성에는 `selected`, `notEnabled`와 iOS 17부터 쓰는 `toggleButton`이 있지만, 이 서비스의 응답에 나타나는지는 모른다. [A3] [A4] |
-| 입력칸 여부 | 모름 | 입력칸을 읽은 기록이 없다. Apple이 공개한 특성 목록에도 일반 입력칸을 뜻하는 항목이 없다. 검색칸 특성만 있다. [A3] |
+| Text | Possible | Comes as the `Label` attribute and the spoken sentence. [D1] [C1] [G1] |
+| Value | Possible (not confirmed on iOS 27) | Comes as the `Value` attribute. [C1] |
+| Kind | Possible | `TraitsHumanReadable` gives a list of trait names for people. In the recording they came in a language other than English, so do not compare them with fixed strings. The `Traits` attribute sometimes gives an integer. We assume that it can be used to judge independently of the language, but did not confirm the meaning of each bit. [D1] [C1] |
+| Position | No general way | On a real iPhone, all five candidate attributes gave no value. [D1] Four of them were reported to be the same on iOS 18.4.1. Audit results have rectangles, but only for elements with problems. [G2] |
+| On or off | Unknown | There is no record of reading a switch. Apple's public traits include `selected`, `notEnabled` and, from iOS 17, `toggleButton`, but we do not know whether they appear in replies of this service. [A3] [A4] |
+| Whether it is an input field | Unknown | There is no record of reading an input field. The list of traits published by Apple has none for an ordinary input field either, only for a search field. [A3] |
 
-### 질문별 답
+### Answers by question
 
-| 질문 | 답 |
+| Question | Answer |
 | --- | --- |
-| 하나씩 옮겨 가며 읽는 방식뿐인가? | 이 서비스에서는 그렇다. 화면 전체를 보내는 별도 서비스가 있다(1절). 계층 속성은 물어본 요소와 그 하위 요소를 줬다. 화면 전체를 주는 요소가 있는지는 모른다. [D1] 뜻을 모르는 메서드도 남아 있다(5.5절). |
-| 위치와 종류를 한꺼번에 받을 수 있나? | 이 서비스에서는 찾지 못했다. 1절의 서비스는 함께 보낸다. [D3] 감사는 여러 요소의 위치를 한 번에 주지만 문제가 있는 요소만 담고, 종류는 담지 않는다. |
-| 읽는 동안 아이폰에 표시가 나타나나? | 표시 기능을 켜면 나타난다. Apple 문서는 선택한 요소가 iOS 앱에서 초록색으로 강조된다고 설명한다. [A2] **표시를 끄는 메시지를 먼저 보내고 순회해도 초록 테두리가 보였다.** [D1] 숨기는 방법은 모른다. |
-| 개발자 모드가 필요한가? | 필요한 것으로 추정한다. 끈 상태에서는 이미지가 올라와 있어도 DTX 인사 중에 연결이 닫혔다. [D2] |
-| 개발자 이미지가 필요한가? | 연결과 이름 조회에는 필요 없었다. [D4] 순회에 필요한지는 모른다. 1절의 서비스는 이미지 없이 됐다. [D3] 허용된 자료의 시험은 이미지를 먼저 올린 환경에서 돌거나, 이미지 유무를 적지 않았다. |
+| Is moving one element at a time the only way to read? | With this service, yes. There is another service that sends the whole screen (section 1). The hierarchy attribute gave the queried element and its children. We do not know whether an element gives the whole screen. [D1] There are also methods whose meaning we do not know (section 5.5). |
+| Can positions and kinds be received at once? | We found no way with this service. The service of section 1 sends them together. [D3] An audit gives the positions of several elements at once, but only of elements with problems, and without their kinds. |
+| Does the iPhone show a sign while it is read? | With the display turned on, yes. Apple's documentation explains that the selected element is highlighted in green in an iOS app. [A2] **The green border was visible even when the message to turn the display off was sent before moving.** [D1] We do not know how to hide it. |
+| Is Developer Mode needed? | We assume so. With it off, the connection closed during the DTX greeting even with the image mounted. [D2] |
+| Is the developer image needed? | Not for connecting and querying names. [D4] Whether moving needs it is not known. The service of section 1 worked without the image. [D3] The tests in the allowed material either ran with the image mounted first or do not say whether there was one. |
 
-## 9. 실기기 시험 기록
+## 9. Record of the tests on a real iPhone
 
-오너의 아이폰 한 대에서 시험했다. 본문에서는 시험을 이렇게 표시한다.
+Tested on one iPhone of the owner. The text marks the tests like this.
 
-| 표시 | 서비스 | 개발자 모드 | 개발자 이미지 |
+| Mark | Service | Developer Mode | Developer image |
 | --- | --- | --- | --- |
-| `[D1]` | 하나씩 옮기며 읽기 | 켜짐 | 올라가 있다고 전달받음 |
-| `[D2]` | 하나씩 옮기며 읽기 | 꺼짐 | 1개 |
-| `[D3]` | 화면 전체 읽기 | 켜짐 | 0개 |
-| `[D4]` | 화면 전체 읽기와 하나씩 옮기는 서비스의 누르기 | 켜짐 | 0개. 마지막 누르기 시험에서만 올림 |
+| `[D1]` | Reading one element at a time | On | We were told it was mounted |
+| `[D2]` | Reading one element at a time | Off | 1 |
+| `[D3]` | Reading the whole screen | On | 0 |
+| `[D4]` | Reading the whole screen, and pressing with the service that moves one element at a time | On | 0. Mounted only for the last press test |
 
-### 9.1 화면 전체 읽기 [D3]
+### 9.1 Reading the whole screen [D3]
 
-개발자 모드를 켜고 재부팅한 뒤 케이블 없이 시험했다. 누르기와 이동은 보내지 않았다.
+Tested without a cable after turning Developer Mode on and restarting. No press and no move was sent.
 
-| 항목 | 계산기 | 설정 첫 화면 |
+| Item | Calculator | First screen of Settings |
 | --- | --- | --- |
-| 요소 | 24개. 읽은 9번 모두 같음 | 15개. 읽은 6번 모두 같음 |
-| 위치 | 24개 모두 화면 안에 있고, 버튼이 4열로 고르게 놓임 | 15개 모두 화면 안에 있음 |
-| 종류 | 숫자와 연산자는 키보드 키, 위쪽 두 개는 버튼 | 제목, 버튼, 스위치, 검색칸 |
-| 스위치 | 없음 | 비행기 모드 값 `0`. 여섯 번 모두 같음 |
-| 정리 | 9번 모두 기기의 답이나 연결 종료를 확인함 | 6번 모두 확인함 |
+| Elements | 24. The same in all 9 readings | 15. The same in all 6 readings |
+| Position | All 24 on screen, with the buttons evenly in 4 columns | All 15 on screen |
+| Kind | Digits and operators are keyboard keys, the two at the top are buttons | Heading, buttons, switch, search field |
+| Switch | None | Airplane Mode with the value `0`. The same all six times |
+| Cleanup | All 9 times confirmed by an answer from the device or the connection closing | Confirmed all 6 times |
 
-초록 테두리는 오너가 계산기를 여섯 번 읽는 도중에 화면을 보고 없다고 말했다. 그 뒤에 이어진 계산기 읽기는 확인받지 않았다. 설정을 읽을 때는 오너가 화면을 보지 않아 **확인 안 함**이다.
+About the green border: the owner looked at the screen in the middle of six readings of Calculator and said there was none. The Calculator readings after that were not confirmed by the owner. While Settings was read, the owner was not looking at the screen, so it is **not checked**.
 
-### 9.2 요소 누르기 [D4]
+### 9.2 Pressing elements [D4]
 
-**읽기만 됐고, 누르기는 이미지가 있든 없든 동작하지 않았다.** 먼저 이미지 없이 시험했다. [D3]과 같은 상태에서 설정의 `일반` 줄을 두 번, 계산기의 `5`를 세 번 눌렀다. 앱이나 방법을 바꿔 가며 시험했지만, 기기는 매번 확인 응답만 보냈다.
+**Only reading worked. Pressing did not work with or without the image.** We first tested without the image. In the same state as [D3], we pressed the `일반` (General) row in Settings twice and the `5` in Calculator three times. We varied the app and the method, but each time the device sent only an acknowledgment.
 
-설정 첫 화면의 `일반` 줄에서는 이렇게 시험했다.
+This is how the `일반` row on the first screen of Settings was tested.
 
-| 항목 | 포커스를 옮기지 않고 누름 | 포커스를 옮긴 뒤 누름 |
+| Item | Press without moving the focus | Press after moving the focus |
 | --- | --- | --- |
-| 대상 확인 | 60번 속성의 `ElementData`로 이름을 묻자 같은 `일반`이 왔다. | `deviceInspectorFocusOnElement:`에 요소를 넣자 그 요소로 포커스가 옮겨졌다. |
-| 지원 동작 | 조회하지 않음 | 기기가 `AXAction-2010`, `AXAction-2007`, `AXAction-2006`을 알렸다. |
-| 보낸 요청 | `AXAction-2010`. 요소 식별자는 넣지 않음 | 기기가 알려 준 요소와 `AXAction-2010` 설명을 그대로 돌려보냄 |
-| 응답 | 235밀리초 뒤 본문 없는 확인 응답 | 234밀리초 뒤 본문 없는 확인 응답 |
-| 화면 | 바뀌지 않음. 오너도 확인함 | 다시 두 번 읽었을 때 바뀌지 않음. 오너도 확인함 |
-| 초록 테두리 | **확인 안 함** | 한 번 깜빡임. 오너가 봄 |
+| Checking the target | Asking for the name with `ElementData` of attribute 60 returned the same `일반`. | Giving the element to `deviceInspectorFocusOnElement:` moved the focus to it. |
+| Supported actions | Not queried | The device announced `AXAction-2010`, `AXAction-2007` and `AXAction-2006`. |
+| Request sent | `AXAction-2010`, without an element identifier | The element the device gave and the description of `AXAction-2010`, sent back as they were |
+| Reply | Acknowledgment without a payload after 235 milliseconds | Acknowledgment without a payload after 234 milliseconds |
+| Screen | Did not change. The owner confirmed it too | Did not change in two more readings. The owner confirmed it too |
+| Green border | **Not checked** | Flashed once. The owner saw it |
 
-계산기에서는 결과를 읽을 때까지 포커스를 비우지 않았다.
+In Calculator, the focus was not cleared until the result had been read.
 
-| 방법 | 근거 | 응답 | 표시창 |
+| Method | Basis | Reply | Display |
 | --- | --- | --- | --- |
-| 표시와 감시를 끄고 포커스를 바로 지정한 뒤, 기기가 알려 준 동작을 돌려보냄 | 요청 형식 [C1] | 233밀리초, 본문 없는 확인 응답 | `0` 그대로 |
-| 앱 감시, 선택 모드, 표시를 켜고 같은 요청을 보냄 | Inspector가 누를 때의 상태 [C1] | 230밀리초, 본문 없는 확인 응답 | `0` 그대로 |
-| 하나씩 옮겨 포커스를 맞추고, 값 자리에 빈 사전을 넣어 보냄 | go-ios의 요청 형식 [G1] | 233밀리초, 본문 없는 확인 응답 | `0` 그대로 |
+| Turn off the display and monitoring, set the focus directly, then send back the action the device gave | Request format [C1] | 233 milliseconds, acknowledgment without a payload | Still `0` |
+| Turn on app monitoring, selection mode and the display, then send the same request | The state when Inspector presses [C1] | 230 milliseconds, acknowledgment without a payload | Still `0` |
+| Move one element at a time to set the focus, and send with an empty dictionary in the place of the value | Request format of go-ios [G1] | 233 milliseconds, acknowledgment without a payload | Still `0` |
 
-표시창은 매번 약 1초 뒤와 4초 뒤에 화면 전체 읽기로 확인했다. 값은 표시창 요소의 식별자 끝에 들어 있었다. 오너도 숫자가 눌리지 않았다고 확인했다. 시험 뒤에 테두리가 남았는지와 손가락 터치가 되는지는 **확인 안 함**이다. 켰던 표시와 선택 모드를 끄라는 요청에는 기기가 응답했다.
+The display was checked by reading the whole screen about 1 second and 4 seconds after each press. The value was at the end of the identifier of the display element. The owner also confirmed that no digit was pressed. Whether the border remained after the test and whether finger touches worked was **not checked**. The device answered the requests to turn off the display and selection mode that had been turned on.
 
-**본문 없는 확인 응답은 눌렸다는 뜻이 아니다.** 누른 뒤에는 화면을 다시 읽어 확인한다.
+**An acknowledgment without a payload does not mean that it was pressed.** Read the screen again after pressing to check.
 
-#### 손가락 누르기와 기기 기록 비교
+#### Finger presses compared with the device log
 
-이미지 없이 계산기의 `5`를 한 번은 손가락으로 여러 번, 한 번은 요소 누르기로 한 번 눌러 기기 기록을 비교했다.
+Without the image, we pressed the `5` in Calculator several times with a finger in one run, and once by pressing the element in another, and compared the device logs.
 
-| 기록 | 손가락 | 요소 누르기 |
+| Log | Finger | Pressing the element |
 | --- | --- | --- |
-| 터치 입력을 처리하는 `backboardd` | 닿음과 뗌을 처리해 계산기로 보냄 | 터치 기록 없음 |
-| `Calculator` | 화면 이벤트를 받고 버튼이 눌렸다고 남김 | 누른 뒤 5초 동안 기록 없음 |
-| 접근성 서비스 | 누르기와 관련된 기록 없음 | 누르기를 처리하거나 거절했다는 기록 없음 |
-| 표시창 | `5`가 9개 들어감 | **읽지 못함** |
+| `backboardd`, which handles touch input | Handled the touch and lift and sent them to Calculator | No touch entry |
+| `Calculator` | Received screen events and logged that a button was pressed | No entry for 5 seconds after the press |
+| Accessibility service | No entry about a press | No entry about handling or refusing the press |
+| Display | `5` went in 9 times | **Could not be read** |
 
-**요소 누르기가 계산기까지 닿은 흔적은 없었다.** 다만 기록에는 빠진 것이 있다. 손가락으로 `5`가 9개 들어갔지만 버튼이 눌렸다는 기록은 5개만 왔다. 그래서 기록이 없다는 것만으로 닿지 않았다고 확정할 수 없다. 받은 프로세스도 계산기, 접근성, `backboardd`, `SpringBoard`로 한정했다.
+**There was no trace of the element press reaching Calculator.** However, the log has gaps. The finger entered `5` 9 times, but only 5 entries of a pressed button came. So a missing entry alone does not prove that it did not arrive. The log was also limited to the processes of Calculator, accessibility, `backboardd` and `SpringBoard`.
 
-포커스를 옮길 때 접근성 서비스가 `allowDeveloperAttributes: NO`를 한 번 남겼다. 누르기 요청에 대한 기록은 아니며, 누르기가 안 된 것과 관련이 있는지는 모른다.
+When the focus was moved, the accessibility service logged `allowDeveloperAttributes: NO` once. This was not an entry about the press request, and we do not know whether it has to do with the press not working.
 
-#### 이미지를 올리고 한 번 더 누르기
+#### One more press with the image mounted
 
-이미지를 올린 뒤 계산기의 `5`에 같은 요소 누르기를 한 번 보냈다. RSD 목록의 서비스는 이미지가 없을 때 64개였고 이번에는 85개였다.
+After mounting the image, we sent the same element press to the `5` in Calculator once. The RSD list had 64 services without the image and 85 this time.
 
-- 표시창은 `0` 그대로였고, 오너도 `5`가 찍히지 않았다고 확인했다. 초록 테두리는 보였다. 응답은 455밀리초 뒤에 온 본문 없는 확인 응답이었다.
-- 누른 뒤 5초 동안 계산기 기록과 터치 기록이 없었다. 거절이나 오류 기록도 없었다.
-- `allowDeveloperAttributes`는 이미지를 올려도 `NO`였다.
-- 화면 전체 읽기는 이미지를 올린 상태에서도 됐다. 다섯 번 중 한 번은 식별자가 든 자료가 오지 않았다(1.6절).
-- 14:59에 시작한 첫 시도는 이 자료가 빠져 표시창을 읽지 못했다. 그래서 누르기를 보내기 전에 멈췄다. 위 결과는 15:02에 보낸 누르기의 것이다.
+- The display was still `0`, and the owner also confirmed that no `5` appeared. The green border was visible. The reply was an acknowledgment without a payload after 455 milliseconds.
+- For 5 seconds after the press there was no Calculator entry and no touch entry, and no refusal or error either.
+- `allowDeveloperAttributes` was `NO` even with the image mounted.
+- Reading the whole screen also worked with the image mounted. In one of five readings, the data with identifiers did not come (section 1.6).
+- The first attempt, started at 14:59, lacked this data, so the display could not be read. We therefore stopped before sending a press. The results above are from the press sent at 15:02.
 
-**이 한 번의 결과로 보면, 이미지가 없는 것만으로는 누르기가 안 된 이유를 설명할 수 없다.** Apple 개발자 포럼에는 이 기능이 직접 개발하는 앱에서만 된다는 답변이 있다. 가장 그럴듯한 이유지만 실기기에서 확인하지는 않았다([조사](tap-without-image.md)).
+**Going by this one result, the missing image alone cannot explain why pressing did not work.** The Apple developer forum has an answer that this feature works only in apps you develop yourself. This is the most likely reason, but we did not confirm it on a real iPhone ([research](tap-without-image.md)).
 
-### 9.3 하나씩 옮기며 읽기, 개발자 모드 켬 [D1]
+### 9.3 Reading one element at a time, Developer Mode on [D1]
 
-한 번 시험했다. 개발자 모드가 켜져 있었고, 케이블 없이 네트워크 터널의 RSD로 연결했다. 이미지는 올라가 있다고 전달받았으며 시험에서 따로 조회하지 않았다. iOS 버전도 조회하지 않았다.
+Tested once. Developer Mode was on, and we connected without a cable through the RSD of the network tunnel. We were told that the image was mounted and did not query it in the test. The iOS version was not queried either.
 
-| 항목 | 결과 |
+| Item | Result |
 | --- | --- |
-| 연결 | RSD 목록에 `.shim.remote` 서비스가 있었고 `RSDCheckin` 뒤 DTX로 통신했다. |
-| 순회 | 표시 끔, 감시 0으로 `처음`과 `다음`이 동작했다. 요소 23개를 읽은 뒤 이미 읽은 요소가 다시 왔다. |
-| 글자 | 숫자 0~9와 연산자의 이름을 `Label`로 읽었다. |
-| 종류 | 숫자와 연산자는 `키보드 키`, 다른 두 요소는 `버튼`으로 왔다. `Traits` 속성은 세 요소 중 둘에서 정수를 줬고, 하나는 본문 없는 응답이었다. |
-| 위치 | `AXFrame`, `AXBounds`, `AXPosition`, `AXSize`, `Frame`은 세 요소에서 모두 본문 없는 응답이었다. |
-| 시간 | 이동과 속성 세 개를 차례로 기다리며 읽어 24.4초 걸렸다. 이동만 8.0초였다. |
-| 계층 | 첫 요소의 `_AXHierarchyElementsAttribute`는 노드 2개를 줬다. 화면 전체는 아니었다. |
-| 초록 테두리 | **표시를 끄라고 먼저 보냈는데도 보였다.** 오너가 화면에서 직접 봤다. |
+| Connection | The `.shim.remote` service was in the RSD list, and it spoke DTX after `RSDCheckin`. |
+| Moving | With the display off and monitoring 0, `First` and `Next` worked. After 23 elements, one that had already been read came again. |
+| Text | The names of the digits 0 to 9 and the operators were read as `Label`. |
+| Kind | Digits and operators came as `키보드 키` (keyboard key), two other elements as `버튼` (button). The `Traits` attribute gave an integer for two of three elements and a reply without a payload for one. |
+| Position | `AXFrame`, `AXBounds`, `AXPosition`, `AXSize` and `Frame` all gave a reply without a payload for three elements. |
+| Time | 24.4 seconds, waiting for the move and three attributes one after another. The moves alone took 8.0 seconds. |
+| Hierarchy | `_AXHierarchyElementsAttribute` of the first element gave 2 nodes. This was not the whole screen. |
+| Green border | **It was visible although we had first sent the request to turn the display off.** The owner saw it on the screen. |
 
-테두리를 본 시험에서 보낸 순서는 감시 0, 표시 거짓, 제외 요소 거짓, 대상 프로세스 0, 초점 비움, 이동이다. 표시를 켜는 요청은 한 번도 보내지 않았다. 포커스를 옮길 때 테두리가 나타난다고 추정한다. 포커스를 한 번 옮긴 [D4]에서는 한 번 깜빡였고, 옮기지 않은 [D3]에서는 보이지 않았다. 끝난 뒤 사라지는지는 모른다.
+In the test where the border was seen, the order sent was monitoring 0, display false, ignored elements false, target process 0, clearing the focus, moving. No request to turn the display on was ever sent. We assume that the border appears when the focus moves. In [D4], where the focus moved once, it flashed once, and in [D3], where it did not move, it was not seen. We do not know whether it goes away afterwards.
 
-### 9.4 하나씩 옮기며 읽기, 개발자 모드 끔 [D2]
+### 9.4 Reading one element at a time, Developer Mode off [D2]
 
-끄고 재부팅한 뒤 같은 경로로 두 번 시험했고 결과가 같았다.
+After turning it off and restarting, we tested twice in the same way, with the same result.
 
-| 단계 | 결과 |
+| Step | Result |
 | --- | --- |
-| 기기 상태 | 개발자 모드는 거짓이었다. 개발자 이미지는 1개 올라와 있었다. |
-| 짝짓기와 터널 | 끄기 전에 만든 짝짓기로 연결됐다. |
-| RSD 목록 | `.shim.remote` 접근성 서비스가 남아 있었다. |
-| 서비스 연결 | 포트 연결과 `RSDCheckin`까지 됐다. |
-| DTX 인사 | **기기가 한 바이트도 보내지 않고 연결을 닫았다.** |
+| State of the device | Developer Mode was false. 1 developer image was mounted. |
+| Pairing and tunnel | Connected with the pairing made before turning it off. |
+| RSD list | The `.shim.remote` accessibility service was still there. |
+| Service connection | Worked up to the port connection and `RSDCheckin`. |
+| DTX greeting | **The device closed the connection without sending a single byte.** |
 
-[D1]과 비교해 RSD 목록에서 `com.apple.accessibility.axAuditDaemon.remoteAXService`와 `com.apple.instruments.dtservicehub`가 빠졌다.
+Compared with [D1], `com.apple.accessibility.axAuditDaemon.remoteAXService` and `com.apple.instruments.dtservicehub` were gone from the RSD list.
 
-이미지가 올라와 있어도 막혔으므로 이미지가 없는 것이 원인은 아니다. 개발자 모드가 필요하다고 추정한다. 다시 켜자 `remoteAXService`가 목록에 돌아왔고 이미지 없이도 읽혔다. [D3] 하나씩 옮기며 읽는 서비스도 다시 켠 뒤 이미지 없이 연결됐다. [D4] USB 경로는 시험하지 않았다.
+It was blocked even with the image mounted, so a missing image is not the cause. We assume that Developer Mode is needed. After turning it on again, `remoteAXService` was back in the list and could be read without the image. [D3] The service that reads one element at a time also connected without the image after turning it on again. [D4] USB was not tested.
 
-### 9.5 남은 시험
+### 9.5 Remaining tests
 
-| 확인할 것 | 통과 기준 |
+| To check | Passes when |
 | --- | --- |
-| 위치 | 받은 위치를 좌표로 누르면 그 버튼이 눌림 |
-| 켜진 스위치 | 값이 `1`로 옴 |
-| 일반 입력칸 | 버튼이나 글자와 구분됨 |
-| 글자를 넣은 검색칸 | 안내 문구와 입력한 글자가 구분됨 |
-| 가로 화면 | 위치가 돌아간 화면과 맞음 |
-| 설정을 읽는 동안의 화면 표시 | 초록 테두리가 없음 |
+| Position | Pressing at the received position presses that button |
+| Switch that is on | The value comes as `1` |
+| Ordinary input field | It can be told from buttons and text |
+| Search field with text in it | The hint and the entered text can be told apart |
+| Landscape | Positions match the turned screen |
+| Signs on screen while reading Settings | There is no green border |

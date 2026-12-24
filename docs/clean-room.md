@@ -1,30 +1,30 @@
-# 직접 구현 규칙과 출처
+# Clean-room rules and sources
 
-## 규칙
+## Rules
 
-- 비슷한 도구의 소스, 테스트, 커밋, 변경 내용을 읽지 않고 구현한다. 복사하거나 번역하지 않고, 의존성으로도 넣지 않는다.
-- 참고할 수 있는 것은 공개 사용 문서로 확인한 기능과 동작, Apple 공식 문서, 표준 규격, 우리 아이폰에서 직접 본 [관찰 기록](observations.md)이다.
-- 이미 소스를 본 사람은 무엇을 봤는지 밝히고, 관련 부분은 보지 않은 사람이 명세만 받아 구현한다.
-- 라이선스를 지키며 쓰는 라이브러리는 대상이 아니다. idevice(MIT)와 WebDriverAgent(BSD-3)가 그렇다.
+- Implement without reading the source, tests, commits or diffs of similar tools. Do not copy or translate them, and do not add them as dependencies.
+- You may use features and behavior confirmed in public user documentation, Apple's official documentation, public standards, and the [observations](observations.md) we made ourselves on our iPhone.
+- Anyone who has already seen such source says what they saw. The related part is then written by someone who has not seen it and who gets only the specification.
+- Libraries used under their license are not covered by this. That applies to idevice (MIT) and WebDriverAgent (BSD-3).
 
-## 소스를 본 기록
+## Record of source that was read
 
-2026-12-24에 첫 작업자가 아래 파일의 일부를 읽었다.
+On 2026-12-24 the first worker read parts of the files below.
 
-| 파일 | 영향 |
+| File | Effect |
 | --- | --- |
-| mh-mobile/RoamRun `Rust/RoamRunDevice/src/lib.rs` | 연결을 유지하는 명령을 만들기 전에 읽었다. 커밋하지 않았다 |
-| quern-dev/quern `server/device/ios/coredevice_input.py` | 입력 전 대기 시간, 화면 영상을 열지 않는 결정, 보조 키를 누르는 순서에 영향을 줬다. 커밋하지 않았다 |
-| cameroncooke/AXe `DeviceServiceDirectory.swift`, sfumato-ai/agent-phone `src/ios-hid.ts` | 캡처 형식 값만 봤다. 바뀐 코드는 없다 |
-| danielpaulus/go-ios, nab138/isideload 일부 | 문서의 근거로만 썼다 |
+| mh-mobile/RoamRun `Rust/RoamRunDevice/src/lib.rs` | Read before making a command that keeps a connection open. Not committed |
+| quern-dev/quern `server/device/ios/coredevice_input.py` | Influenced the wait before input, the decision not to open the screen video, and the order of pressing modifier keys. Not committed |
+| cameroncooke/AXe `DeviceServiceDirectory.swift`, sfumato-ai/agent-phone `src/ios-hid.ts` | Only looked at the value of the capture format. No code changed |
+| Parts of danielpaulus/go-ios and nab138/isideload | Used only as evidence in documents |
 
-영향을 받은 누르기, 잠금, 글자 입력, 한글 변환, 연결 유지 명령은 **저장소에 넣지 않았다.** 이 소스를 보지 않은 작업자가 관찰 기록만 받아 다시 만든다. `84289b0`까지의 코드는 RoamRun, quern, AXe, agent-phone의 소스를 열기 전에 작성했다.
+The affected tapping, locking, text input, Korean conversion and keep-connected commands were **not put in the repository.** A worker who has not seen this source makes them again from the observations alone. The code up to `84289b0` was written before the source of RoamRun, quern, AXe and agent-phone was opened.
 
-DroidPod는 README와 `docs/tools.md`, `docs/security.md`만 읽었다.
+For DroidPod, only the README, `docs/tools.md` and `docs/security.md` were read.
 
-## 다른 도구가 적은 내용
+## What other tools say
 
-우리가 확인한 것이 아니다. 관찰 기록과 섞지 않는다.
+We have not confirmed any of this. Keep it apart from the observations.
 
-- RoamRun의 변경 설명: Wi-Fi에서 연 연결이 5G에서 1시간 20분 유지됐고, 셀룰러에서 끊기면 Wi-Fi로 돌아와야 다시 열 수 있다.
-- quern의 주석: 가상 키보드로 붙여 넣으면 허용 창이 뜨지 않는다. **우리 아이폰에서는 떴다.**
+- RoamRun's change notes: a connection opened on Wi-Fi lasted 1 hour 20 minutes on 5G. If it drops on cellular, it can only be opened again after returning to Wi-Fi.
+- A comment in quern: pasting with a virtual keyboard does not show the permission prompt. **On our iPhone it did.**
