@@ -128,6 +128,7 @@ pub const MORE: &[More] = &[
         group: "Connect",
         notes: &[
             "The next command connects again. Without it, the connection closes 30 minutes after the last command.",
+            "It does not end `ohand serve`. While that runs, the commands use its connection.",
         ],
         examples: &["ohand stop"],
         ..NONE
@@ -274,6 +275,58 @@ pub const MORE: &[More] = &[
         ],
     },
     More {
+        command: "grid",
+        group: "Touch and type",
+        notes: &[
+            "A second choice, for screens whose buttons nothing can name, such as a game. Only tried with a pretend iPhone.",
+        ],
+        examples: &["ohand grid screen --image now.png"],
+        ..NONE
+    },
+    More {
+        command: "grid screen",
+        time: "2 to 4 s",
+        fields: &["app", "capture", "grid", "reason", "next"],
+        notes: &[
+            "Letters name the columns and numbers the rows, so H12 is in the eighth column. There are as many rows as keep the cells about square.",
+            "The lines are only in your file. Cells count until the next picture.",
+        ],
+        examples: &[
+            "ohand grid screen --image now.png",
+            "ohand grid screen --image now.png --size 8",
+        ],
+        ..NONE
+    },
+    More {
+        command: "grid tap",
+        picture: true,
+        time: "like `ohand tap`",
+        fields: &["state", "app", "capture", "grid", "input", "reason", "next"],
+        notes: &[
+            "The picture has to come from `ohand grid screen`, or from --image on another `ohand grid` command, which draws the same grid again.",
+            "Everything that refuses `ohand tap` refuses this too.",
+            "When several use the iPhone, give --capture with the name of your picture. Otherwise the cell counts in the last grid, which another command may have drawn in another size.",
+        ],
+        examples: &[
+            "ohand grid tap H12 --image now.png",
+            "ohand grid tap H12.3",
+            "ohand grid tap H12 --size 16 --hold 1",
+        ],
+        ..NONE
+    },
+    More {
+        command: "grid swipe",
+        picture: true,
+        time: "like `ohand swipe`",
+        fields: &["app", "capture", "grid", "input", "reason", "next"],
+        notes: &["The picture has to show the grid, as for `ohand grid tap`."],
+        examples: &[
+            "ohand grid swipe H28 H8 --image now.png",
+            "ohand grid swipe N12 B12 --time 1",
+        ],
+        ..NONE
+    },
+    More {
         command: "type",
         group: "Touch and type",
         picture: true,
@@ -385,6 +438,7 @@ pub const MORE: &[More] = &[
         notes: &[
             "Use it when you know every step and need not look in between.",
             "All lines are read before the first step goes out.",
+            "It has 2 minutes, or 45 seconds while `ohand serve` runs. Waits and text that alone take longer are refused then before the first step.",
             "It needs no picture when it begins with open, home, back or recents and has no tap or swipe.",
             "type has to be the first step in this version.",
             "Keep a step that sends, pays or deletes out of it.",
@@ -544,7 +598,7 @@ pub const MORE: &[More] = &[
         group: "For the owner: agents that use the MCP server",
         time: "until you stop it",
         notes: &[
-            "It takes the iPhone for itself: the commands that need the iPhone fail until it ends.",
+            "It keeps the only connection to the iPhone. Your commands use it too, and wait in one queue with the agents.",
             "It uses the iPhone from `ohand use`, or the one from --host and --pairing-file. --fake tries it with a pretend one.",
             "It makes its own certificate for HTTPS the first time. `ohand invite` gives that to an agent, together with the address and an invitation.",
         ],
@@ -732,6 +786,11 @@ pub const FIELDS: &[(&str, &str, &str)] = &[
         "capture",
         "string or null",
         "Name of the new picture, for --capture",
+    ),
+    (
+        "grid",
+        "object",
+        "For `ohand grid`: `columns` and `rows` of the grid that names the cells",
     ),
     (
         "state",
@@ -1266,7 +1325,12 @@ fn extra(command: &str) -> String {
     };
     let mut text = String::new();
     if more.picture {
-        text += "Needs a picture from just before it: `ohand screen --image now.png`, or --image on the input before.\n";
+        let grid = if command.starts_with("grid ") {
+            "grid "
+        } else {
+            ""
+        };
+        writeln!(text, "Needs a picture from just before it: `ohand {grid}screen --image now.png`, or --image on the input before.").ok();
     }
     for note in more.notes {
         writeln!(text, "- {note}").ok();

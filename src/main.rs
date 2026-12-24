@@ -446,9 +446,8 @@ async fn run(target: Target, command: Command) -> Result<()> {
                     address,
                     names: allow_host,
                     security,
-                    switcher: (!fake).then(|| store.dir().to_owned()),
+                    commands: None,
                     store,
-                    pairing: None,
                     screen,
                 })
             };
@@ -551,8 +550,8 @@ async fn status_of(address: Address, dir: &Path, tell: Tell<'_>) -> Result<Statu
     let (found, way) = status::with_side(keeper::check(dir, &address), way).await;
     if let Some(found) = found? {
         tell(
-            "The background process has a connection already. To see the steps of a new one, run \
-             `ohand stop` first.",
+            "ohand has a connection already. To see the steps of a new one, run `ohand stop` \
+             first, or stop `ohand serve`.",
         );
         return Ok(Status::of(found, way.unwrap_or_default()));
     }

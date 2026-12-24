@@ -31,7 +31,8 @@ hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 if-addrs = "0.16"
 mdns-sd = { version = "0.23", default-features = false, features = ["async"] }
-plist = "1.8"
+# From this version on, a list with lists far inside each other is an error.
+plist = "1.11"
 png = "0.18.1"
 regex = { version = "1", default-features = false, features = ["std", "perf", "unicode"] }
 rcgen = { version = "0.14", default-features = false, features = ["pem", "ring"] }

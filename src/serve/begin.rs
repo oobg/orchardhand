@@ -93,9 +93,8 @@ async fn here(
         address: None,
         names: Vec::new(),
         security: Security::Own,
-        switcher: Some(store.dir().to_owned()),
         store: store.clone(),
-        pairing: None,
+        commands: None,
         screen: None,
     };
     let server = with_iphone(options, iphone);
@@ -119,7 +118,7 @@ async fn here(
 /// Serves an iPhone on Tailscale until Ctrl-C, and keeps the commands away from it.
 pub async fn with_iphone(options: Options, iphone: Address) -> Result<()> {
     let options = Options {
-        pairing: Some(iphone.pairing_file.clone()),
+        commands: Some(iphone.clone()),
         ..options
     };
     // The commands and the server would both send inputs to the iPhone.

@@ -9,6 +9,7 @@ use std::{
 
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use serde::Deserialize;
+use unicode_normalization::UnicodeNormalization;
 use url::Url;
 
 /// The largest document the draft recommends to accept.
@@ -321,9 +322,23 @@ pub fn clean_name(name: &str) -> String {
     let name = name.trim();
     if name.is_empty() {
         "Unnamed app".into()
+    } else if is_like_commands(name) {
+        format!("Agent {name}")
     } else {
         name.into()
     }
+}
+
+/// The activity log calls the commands of the owner `commands`.
+fn is_like_commands(name: &str) -> bool {
+    let letters: String = name
+        .to_lowercase()
+        .chars()
+        .nfd()
+        .filter(char::is_ascii_alphanumeric)
+        .collect();
+    let letters = letters.replace('0', "o").replace("rn", "m");
+    matches!(letters.as_str(), "command" | "commands")
 }
 
 #[cfg(test)]
@@ -500,6 +515,17 @@ mod tests {
         for name in ["Claude Code (v2)", "Café", "과수원 앱", "リンゴ", "苹果"] {
             assert_eq!(clean_name(name), name);
         }
+        for name in [
+            "commands",
+            "Commands ",
+            "c0mmand",
+            "com-mands",
+            "cömmands",
+            "cornmands",
+        ] {
+            assert_eq!(clean_name(name), format!("Agent {}", name.trim()));
+        }
+        assert_eq!(clean_name("Command Center"), "Command Center");
         // Cyrillic а, Greek ο, a full-width letter and an unusual space.
         assert_eq!(clean_name("Cl\u{430}ude"), "Cl\u{fffd}ude");
         assert_eq!(clean_name("C\u{3bf}de"), "C\u{fffd}de");

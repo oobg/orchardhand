@@ -13,6 +13,7 @@ pub mod access;
 pub mod begin;
 pub mod certificate;
 mod clients;
+mod commands;
 mod connections;
 pub mod desk;
 pub mod handover;
@@ -65,6 +66,7 @@ use self::{
     tools::Tools,
 };
 use crate::{
+    cli::{saved::Address, wire::Listener},
     control::{Connect, Limits},
     ending::asked_to_end,
     hooks,
@@ -83,6 +85,8 @@ const MAX_BODY: usize = 256 * 1024;
 const MAX_LOGIN_BODY: usize = 16 * 1024;
 /// How long running requests get to finish when the server stops.
 const GOODBYE: Duration = Duration::from_secs(10);
+/// How long the last commands get to hear their answers.
+const TELLING: Duration = Duration::from_secs(1);
 
 pub struct Options {
     pub port: u16,
@@ -91,13 +95,11 @@ pub struct Options {
     pub names: Vec<String>,
     pub security: Security,
     pub store: Store,
-    /// The pairing file of the iPhone. `None` for a pretend one.
-    pub pairing: Option<PathBuf>,
     /// Where the owner's page gets its picture from.
     pub screen: Option<Arc<dyn view::Screen>>,
-    /// Where the commands note that they left the app switcher open. `None` for a
-    /// pretend iPhone, which it is not about.
-    pub switcher: Option<PathBuf>,
+    /// The iPhone, for commands that ask for the same one. `None` for a pretend one,
+    /// which they do not use. Otherwise the caller holds the claim to the iPhone.
+    pub commands: Option<Address>,
 }
 
 /// How agents reach the server.
@@ -132,8 +134,8 @@ pub async fn run<C: Connect>(
     let ip = tailnet::choose(&look()?, options.address)?;
     let address = SocketAddr::new(ip, options.port);
     let trust = options.security.trust();
-    let iphone = match &options.pairing {
-        Some(file) => Pairing::read(file)?.iphone(),
+    let iphone = match &options.commands {
+        Some(iphone) => Pairing::read(&iphone.pairing_file)?.iphone(),
         None => PRETEND.to_owned(),
     };
     let sites = sites(address, &options.names, trust)?;
@@ -167,12 +169,13 @@ pub async fn run<C: Connect>(
         batch: LONGEST_BATCH,
         ..Limits::default()
     };
+    let folder = options.commands.is_some().then(|| store.dir().to_owned());
     // What a pretend iPhone did says nothing about the real one.
-    let runs = match &options.switcher {
+    let runs = match &folder {
         Some(folder) => folder.clone(),
         None => store.dir().join("pretend"),
     };
-    let desk = Desk::open(phone, Arc::new(store.clone()), limits, options.switcher)
+    let desk = Desk::open(phone, Arc::new(store.clone()), limits, folder)
         .map_err(|e| failed("cannot start the iPhone thread", e))?;
 
     // Their pages ended with the last server.
@@ -212,10 +215,26 @@ pub async fn run<C: Connect>(
     let feed = Feed::new(store.dir(), stop.clone());
     hooks.spawn(hooks::run(store.dir().to_owned(), feed.listen()));
     hooks.spawn(feed.clone().follow());
+    let mut commands = JoinSet::new();
+    if let Some(address) = options.commands {
+        match Listener::open(store.dir()) {
+            Ok(listener) => {
+                let (desk, dir, stop) = (desk.clone(), store.dir().to_owned(), stop.clone());
+                commands.spawn(async move {
+                    commands::serve(listener, desk, &dir, address, stop).await;
+                });
+            }
+            Err(e) => eprintln!("warning: commands do not work while the server runs: {e}"),
+        }
+    }
     let app = app(sites, desk.clone(), store.clone(), feed, runs);
     let mut server = std::pin::pin!(connections::serve(listener, tls, app, stop.clone()));
+    let mut has_ended = false;
     let result = tokio::select! {
-        () = &mut server => return close(&desk, &store, Ok(())).await,
+        () = &mut server => {
+            has_ended = true;
+            Ok(())
+        }
         () = asked_to_end() => Ok(()),
         () = desk.stopped() => Err(Error::Invalid("stopped: the iPhone thread failed".into())),
         () = address_lost(ip) => Err(Error::Invalid(
@@ -224,8 +243,13 @@ pub async fn run<C: Connect>(
         )),
     };
     stop.cancel();
-    let _ = tokio::time::timeout(GOODBYE, server).await;
-    close(&desk, &store, result).await
+    if !has_ended {
+        let _ = tokio::time::timeout(GOODBYE, server).await;
+    }
+    let result = close(&desk, &store, result).await;
+    // They have their answers now, and only have to hear them.
+    let _ = tokio::time::timeout(TELLING, commands.join_next()).await;
+    result
 }
 
 async fn close(desk: &Desk, store: &Store, result: Result<()>) -> Result<()> {
