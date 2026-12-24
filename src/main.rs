@@ -263,12 +263,14 @@ async fn run(target: Target, command: Command) -> Result<()> {
             insecure_http,
         } => {
             let options = || {
+                let store = Store::open_default()?;
                 Ok(serve::Options {
                     port,
                     address,
                     names: allow_host,
                     tls: tls_cert.clone().zip(tls_key),
-                    store: Store::open_default()?,
+                    switcher: (!fake).then(|| store.dir().to_owned()),
+                    store,
                 })
             };
             if fake {

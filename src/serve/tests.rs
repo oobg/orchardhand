@@ -83,7 +83,7 @@ async fn start_with(phone: Fake, allow: fn(IpAddr, IpAddr) -> bool) -> Server {
 
 fn desk_for(phone: &Fake, access: impl Access) -> Desk {
     let phone = phone.clone();
-    Desk::open(move || phone.clone(), Arc::new(access), quick()).unwrap()
+    Desk::open(move || phone.clone(), Arc::new(access), quick(), None).unwrap()
 }
 
 fn connect(store: &Store, rights: Rights, resource: &str) -> (String, Tokens) {
@@ -1975,4 +1975,118 @@ async fn serves_https_with_a_certificate() {
     let request = client.post(site.resource()).bearer_auth("secret").send();
     assert!(request.await.is_err());
     assert!(!got.load(Ordering::SeqCst));
+}
+
+/// A command opens the app switcher, and then the server starts at once.
+async fn after_recents(phone: &Fake, store: &Store) -> Desk {
+    use crate::cli::{answer, rules::Rules, session::Session};
+    let rules = Rules::in_folder(store.dir().to_owned());
+    let mut session = Session::start(phone.clone(), quick(), rules);
+    let recents = answer::Request::Go {
+        to: answer::Go::Recents,
+        show: false,
+    };
+    let answer = session.handle(&recents, &|_| {}).await;
+    assert_eq!(answer.outcome, answer::Ending::Sent, "{:?}", answer.reason);
+    session.close().await;
+    // An iPhone goes on naming the app from before.
+    phone.show(Front::App("com.example.before".into()));
+    serve_from(phone, store)
+}
+
+fn serve_from(phone: &Fake, store: &Store) -> Desk {
+    let (phone, folder) = (phone.clone(), Some(store.dir().to_owned()));
+    let access = Arc::new(store.clone());
+    Desk::open(move || phone.clone(), access, quick(), folder).unwrap()
+}
+
+#[tokio::test]
+async fn the_app_switcher_that_a_command_left_open_is_not_shown() {
+    use super::desk::Move;
+    let refused = |answer: &Answer| match answer {
+        Answer::Failed(why) => assert!(why.contains("app switcher"), "{why}"),
+        Answer::Batch(batch) => {
+            assert_eq!((batch.outcome, batch.pictures.len()), (Outcome::NotSent, 0));
+            let why = &batch.stopped.as_ref().unwrap().why;
+            assert!(
+                batch.view.is_none() && why.contains("app switcher"),
+                "{why}"
+            );
+        }
+        other => panic!("{other:?}"),
+    };
+    let batch = |steps: Vec<Move>| Order::Batch {
+        steps,
+        capture: None,
+        show: true,
+    };
+    let is_view = |answer: &Answer| matches!(answer, Answer::View(_));
+
+    for leave in [Move::Open("com.example.other".into()), Move::Home] {
+        let (phone, store) = (Fake::default(), temporary());
+        let (id, _) = connect(&store, Rights::ALL, "test");
+        let me = || Caller {
+            connection: id.clone(),
+            app: "Test".into(),
+        };
+        let desk = after_recents(&phone, &store).await;
+        let sent = phone.actions().len();
+        refused(&desk.submit(me(), Order::Screenshot).await);
+        refused(
+            &desk
+                .submit(me(), batch(vec![Move::Picture, leave.clone()]))
+                .await,
+        );
+        assert_eq!(phone.actions().len(), sent);
+        // A server that starts again does not forget it.
+        desk.close().await;
+        let desk = serve_from(&phone, &store);
+        refused(&desk.submit(me(), Order::Screenshot).await);
+
+        let answer = desk
+            .submit(
+                me(),
+                batch(vec![
+                    leave,
+                    Move::Picture,
+                    Move::Pause(Duration::from_millis(1)),
+                ]),
+            )
+            .await;
+        let Answer::Batch(done) = answer else {
+            panic!("{answer:?}")
+        };
+        assert_eq!((done.done, done.pictures.len()), (3, 1), "{done:?}");
+        assert!(done.view.is_some());
+        assert!(is_view(&desk.submit(me(), Order::Screenshot).await));
+        desk.close().await;
+        let desk = serve_from(&phone, &store);
+        assert!(is_view(&desk.submit(me(), Order::Screenshot).await));
+    }
+
+    // Opening one app brings a picture, and so does going home by hand.
+    let (phone, store) = (Fake::default(), temporary());
+    let (id, _) = connect(&store, Rights::ALL, "test");
+    let me = || Caller {
+        connection: id.clone(),
+        app: "Test".into(),
+    };
+    let desk = after_recents(&phone, &store).await;
+    match desk.submit(me(), open("com.example.other")).await {
+        Answer::Acted(acted) => assert!(acted.view.is_some(), "{acted:?}"),
+        other => panic!("{other:?}"),
+    }
+    desk.close().await;
+    let desk = after_recents(&phone, &store).await;
+    refused(&desk.submit(me(), Order::Screenshot).await);
+    phone.show(Front::Home);
+    let home = desk.submit(me(), Order::Screenshot).await;
+    assert!(is_view(&home), "{home:?}");
+    desk.close().await;
+
+    // Without protected apps there is nothing to hide.
+    let desk = after_recents(&phone, &store).await;
+    store.update(|s| s.protected.clear()).unwrap();
+    let last = desk.submit(me(), Order::Screenshot).await;
+    assert!(is_view(&last), "{last:?}");
 }

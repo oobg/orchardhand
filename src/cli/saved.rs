@@ -88,6 +88,25 @@ fn write(options: &mut fs::OpenOptions, file: &Path, data: &[u8]) -> io::Result<
     file.write_all(data)
 }
 
+/// Is there while the app switcher may be open, because no service says so and the
+/// next process cannot find out.
+const SWITCHER: &str = "app-switcher";
+
+/// Whether an earlier process may have left the app switcher open. When nobody can
+/// tell, it may.
+pub fn in_switcher(dir: &Path) -> bool {
+    !matches!(fs::symlink_metadata(dir.join(SWITCHER)), Err(e) if e.kind() == io::ErrorKind::NotFound)
+}
+
+pub fn opens_switcher(dir: &Path) -> io::Result<()> {
+    write_private(&dir.join(SWITCHER), b"")
+}
+
+pub fn left_switcher(dir: &Path) {
+    // If it stays, the next process only refuses until something is opened.
+    let _ = fs::remove_file(dir.join(SWITCHER));
+}
+
 /// The pairing file is like a password.
 fn check_private(file: &Path) -> Result<()> {
     let about = fs::metadata(file)
@@ -205,6 +224,21 @@ pub fn only_tailscale(host: IpAddr, port: u16) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_app_switcher_counts_as_open_when_nobody_can_tell() {
+        let dir = std::env::temp_dir().join(format!("ohand-saved-{}", uuid::Uuid::new_v4()));
+        secure(&dir).unwrap();
+        assert!(!in_switcher(&dir));
+        opens_switcher(&dir).unwrap();
+        assert!(in_switcher(&dir));
+        // A file in place of the folder, so asking fails.
+        #[cfg(unix)]
+        assert!(in_switcher(&dir.join(SWITCHER)));
+        left_switcher(&dir);
+        assert!(!in_switcher(&dir));
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn what_was_saved_comes_back_and_stays_private() {

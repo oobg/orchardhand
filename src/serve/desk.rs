@@ -9,6 +9,7 @@
 use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
+    path::PathBuf,
     sync::{
         Arc, Mutex, MutexGuard,
         atomic::{AtomicBool, Ordering},
@@ -27,6 +28,7 @@ use super::{
     state::is_bundle_id,
 };
 use crate::{
+    cli::saved,
     control::{
         Connect, Control, Direction, Expect, Fault, Field, Front, Launch, Limits, Link, Method,
         Outcome, Press, Reason, Report, Scroll, Shot, ShotId, Tap, Target, Type, Wait,
@@ -240,6 +242,7 @@ impl Desk {
         phone: impl FnOnce() -> C + Send + 'static,
         access: Arc<dyn Access>,
         limits: Limits,
+        switcher: Option<PathBuf>,
     ) -> std::io::Result<Self> {
         let (jobs, mut queue) = mpsc::channel::<Job>(QUEUE);
         // Asking for permission reads a file. The control module times presses,
@@ -272,6 +275,7 @@ impl Desk {
                         numbers: 0,
                         latest: None,
                         dead: false,
+                        switcher: Switcher::new(switcher),
                     };
                     if worker.access.pauses().is_ok_and(|(_, paused)| !paused) {
                         worker.control();
@@ -368,6 +372,45 @@ struct Worker<F> {
     latest: Option<ShotId>,
     /// The control module broke down. Only a restart helps.
     dead: bool,
+    switcher: Switcher,
+}
+
+/// Whether a command left the app switcher open before the server started. It
+/// shows other apps, also protected ones, while the app from before still counts as
+/// in front.
+struct Switcher {
+    folder: Option<PathBuf>,
+    is_open: bool,
+    /// What counted as in front at first.
+    under: Option<Front>,
+}
+
+impl Switcher {
+    fn new(folder: Option<PathBuf>) -> Self {
+        Self {
+            is_open: folder.as_deref().is_some_and(saved::in_switcher),
+            folder,
+            under: None,
+        }
+    }
+
+    /// Something else in front means that the owner left it.
+    fn saw(&mut self, front: &Front) {
+        if !self.is_open || !matches!(front, Front::App(_) | Front::Home) {
+            return;
+        }
+        if self.under.get_or_insert_with(|| front.clone()) != front {
+            self.left();
+        }
+    }
+
+    fn left(&mut self) {
+        if std::mem::take(&mut self.is_open)
+            && let Some(folder) = &self.folder
+        {
+            saved::left_switcher(folder);
+        }
+    }
 }
 
 /// About the request that is running.
@@ -451,6 +494,7 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
             numbers: &mut self.numbers,
             latest: &mut self.latest,
             dead: &mut self.dead,
+            switcher: &mut self.switcher,
         };
         let answer = tokio::select! {
             biased;
@@ -545,6 +589,7 @@ struct Hands<'a> {
     numbers: &'a mut u64,
     latest: &'a mut Option<ShotId>,
     dead: &'a mut bool,
+    switcher: &'a mut Switcher,
 }
 
 impl Hands<'_> {
@@ -588,6 +633,7 @@ impl Hands<'_> {
             *self.dead = reason == Reason::Stopped;
             explain(&reason)
         })?;
+        self.switcher.saw(&front);
         run.apps.borrow_mut().clear();
         match &front {
             Front::App(id) => {
@@ -627,7 +673,15 @@ impl Hands<'_> {
         })
     }
 
+    /// Whether the screen could show an app that the user protects.
+    fn may_be_in_switcher(&self) -> bool {
+        self.switcher.is_open && !self.access.protected().is_ok_and(|apps| apps.is_empty())
+    }
+
     async fn capture(&mut self) -> Result<Shot, Reason> {
+        if self.may_be_in_switcher() {
+            return Err(Reason::AppSwitcher);
+        }
         let shot = self.phone.capture().await?;
         *self.latest = Some(shot.id);
         Ok(shot)
@@ -643,6 +697,9 @@ impl Hands<'_> {
         at: Instant,
     ) -> Result<View, String> {
         self.captures.remove(&run.caller.connection);
+        if self.may_be_in_switcher() {
+            return Err(explain(&Reason::AppSwitcher));
+        }
         let (pauses, _) = self.access.pauses()?;
         let after = self.front(run).await?;
         if after != before {
@@ -813,6 +870,9 @@ impl Hands<'_> {
         // They show the screen as it was before this.
         self.captures.clear();
         let opened = matches!(run.order, Order::Open { .. }) && report.outcome == Outcome::Sent;
+        if opened && report.reason.is_none() {
+            self.switcher.left();
+        }
         let may_look = self.access.permit(run.caller, Need::Look).is_ok();
         let at = Instant::now();
         let shot = match report.capture {

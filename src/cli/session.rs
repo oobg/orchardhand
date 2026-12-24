@@ -71,10 +71,6 @@ pub struct Session {
     policy: Option<Policy>,
 }
 
-/// Is there while the app switcher may be open, because the next process cannot
-/// find out.
-const SWITCHER: &str = "app-switcher";
-
 /// Whether an input ended because of [`Control::stop`].
 trait Interrupted {
     fn was_interrupted(&self) -> bool;
@@ -114,7 +110,7 @@ impl Session {
         let id = uuid::Uuid::new_v4().simple().to_string();
         let calls = Calls::default();
         let fresh = limits.seen;
-        let in_switcher = rules.beside(SWITCHER).exists();
+        let in_switcher = saved::in_switcher(rules.folder());
         Self {
             control: Control::start(Measured::new(connect, calls.clone()), limits),
             calls,
@@ -312,7 +308,7 @@ impl Session {
         let recents = |step: &Move| matches!(step, Move::Go { to: Go::Recents });
         if moves.iter().any(recents) {
             self.in_switcher = true;
-            saved::write_private(&self.rules.beside(SWITCHER), b"").map_err(|e| {
+            saved::opens_switcher(self.rules.folder()).map_err(|e| {
                 Why::new(
                     "refused",
                     format!("cannot remember that the app switcher is open: {e}"),
@@ -334,8 +330,7 @@ impl Session {
 
     fn left_switcher(&mut self) {
         self.in_switcher = false;
-        // If it stays, the next process only refuses until something is opened.
-        let _ = std::fs::remove_file(self.rules.beside(SWITCHER));
+        saved::left_switcher(self.rules.folder());
     }
 
     /// The rules, unless the owner made them stricter since the request began.

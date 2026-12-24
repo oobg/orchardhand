@@ -4,7 +4,11 @@
 //! They are in the file that `ohand serve` and its commands use, so one `pause`
 //! stops both. This only reads it. When it cannot be read, nothing is allowed.
 
-use std::{collections::BTreeSet, io::ErrorKind, path::PathBuf};
+use std::{
+    collections::BTreeSet,
+    io::ErrorKind,
+    path::{Path, PathBuf},
+};
 
 use serde::Deserialize;
 
@@ -83,9 +87,9 @@ impl Rules {
         self.asked = Some(pauses);
     }
 
-    /// A file next to the rules.
-    pub fn beside(&self, name: &str) -> PathBuf {
-        self.file.with_file_name(name)
+    /// The folder that the rules are in.
+    pub fn folder(&self) -> &Path {
+        self.file.parent().unwrap_or(Path::new(""))
     }
 
     pub fn read(&self) -> Result<Policy, Why> {
