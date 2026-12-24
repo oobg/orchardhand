@@ -38,6 +38,8 @@ fn seven_taps(capture: u64, show: bool) -> Value {
 #[tokio::test]
 #[ignore = "takes a minute and checks nothing"]
 async fn how_long_requests_take() {
+    // Drawing the first picture takes seconds in a debug build.
+    crate::fake::full_size();
     // Most of it is waiting, so they do not slow each other down.
     let tables = tokio::join!(
         table("slow link", SLOW_LINK, false),
@@ -178,7 +180,7 @@ async fn asks_what_is_in_front_only_as_often_as_needed() {
     );
     let open = json!({ "app": APP, "show": false });
     let done = result(server.call("iphone_open_app", open)).await;
-    assert_eq!((images(&done), since()), (0, 3), "{done}");
+    assert_eq!((images(&done), since()), (0, 2), "{done}");
     // Nobody has seen the screen since.
     let tap = json!({ "x": 0.5, "y": 0.5, "capture": capture + 1 });
     assert_eq!(server.outcome("iphone_tap", tap).await.0, "not_sent");
