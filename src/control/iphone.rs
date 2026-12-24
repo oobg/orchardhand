@@ -40,7 +40,7 @@ use tokio::{
 use motion::Motion;
 
 use super::{
-    App, Asking, Changes, Connect, Device, Fault, Front, Input, Launch, Reading, Say, Touch,
+    App, Asking, Changes, Connect, Device, Fault, Front, Input, Launch, Reading, Say, Scene, Touch,
 };
 use crate::{
     media,
@@ -616,7 +616,7 @@ impl Device for IPhone {
 struct LiveStream {
     stop: oneshot::Sender<()>,
     last_packet: Arc<watch::Sender<Instant>>,
-    changes: Arc<watch::Sender<Option<Instant>>>,
+    changes: Arc<watch::Sender<Scene>>,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -625,7 +625,7 @@ impl LiveStream {
         let (stop, mut stopped) = oneshot::channel();
         let last_packet = Arc::new(watch::Sender::new(Instant::now()));
         let seen = last_packet.clone();
-        let changes = Arc::new(watch::Sender::new(None));
+        let changes = Arc::new(watch::Sender::new(Scene::default()));
         let changed = changes.clone();
         let task = tokio::spawn(async move {
             let mut motion = Motion::default();
@@ -638,9 +638,9 @@ impl LiveStream {
                         let now = Instant::now();
                         seen.send_replace(now);
                         if let media::Packet::Video(data) = packet
-                            && motion.is_change(&data, now)
+                            && let Some(scene) = motion.take(&data, now)
                         {
-                            changed.send_replace(Some(now));
+                            changed.send_replace(scene);
                         }
                     }
                 }

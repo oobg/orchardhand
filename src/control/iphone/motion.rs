@@ -1,91 +1,91 @@
 //! Notices that the screen changed from the size of the video frames alone.
 //!
-//! The iPhone sends HEVC over RTP without encryption. A frame that repeats the one
-//! before it is small and a frame with something new in it is larger, so nothing
-//! has to be decoded. This says that something changed, never what.
-
-use std::{collections::VecDeque, time::Duration};
+//! The iPhone sends HEVC over RTP without encryption, about 60 frames a second
+//! even when nothing moves. On a phone, frames of a still screen were within a few
+//! bytes of each other, and the first ones after a tap were several times larger.
+//! So nothing has to be decoded. This says that something changed, never what.
 
 use idevice::core_device::{RtpPacket, is_rtcp};
 use tokio::time::Instant;
 
+use crate::control::Scene;
+
 /// The type of the video packets.
 const VIDEO: u8 = 100;
-/// The frames of this time show what is normal at the moment.
-const RECENT: Duration = Duration::from_secs(1);
-/// With fewer frames than this, the screen was still, and so there is no usual size.
-const ENOUGH: usize = 10;
-/// A changed frame is at least this large. Not measured on a phone yet.
-const LEAST_BYTES: usize = 1000;
-/// A changed frame has this many times the usual size. Not measured yet either.
-const TIMES_USUAL: usize = 4;
+/// This many frames of the same size in a row are a still screen.
+const STILL_FRAMES: u32 = 5;
+/// Sizes this close are the same. Seen on a still screen: 646 to 657 bytes.
+const SAME: usize = 16;
 
 #[derive(Default)]
 pub struct Motion {
     frame: Option<Frame>,
-    /// When the frames before began, and their sizes, without key frames.
-    recent: VecDeque<(Instant, usize)>,
+    /// The size of the last frame, and how many before it had the same.
+    size: usize,
+    same: u32,
+    scene: Scene,
 }
 
 struct Frame {
-    began: Instant,
     timestamp: u32,
     bytes: usize,
     /// Complete in itself, so it is large even when nothing has changed.
     is_key: bool,
-    told: bool,
 }
 
 impl Motion {
-    /// Take a video packet. True once for each frame that shows a change.
-    pub fn is_change(&mut self, datagram: &[u8], now: Instant) -> bool {
+    /// Take a video packet. Gives the scene when it is another one now.
+    pub fn take(&mut self, datagram: &[u8], now: Instant) -> Option<Scene> {
         if is_rtcp(datagram) {
-            return false;
+            return None;
         }
-        let Some(packet) = RtpPacket::parse(datagram).filter(|p| p.payload_type == VIDEO) else {
-            return false;
-        };
-        let Some(kind) = unit_kind(packet.payload) else {
-            return false;
-        };
+        let packet = RtpPacket::parse(datagram).filter(|p| p.payload_type == VIDEO)?;
+        let kind = unit_kind(packet.payload)?;
+        let before = self.scene;
         if self
             .frame
             .as_ref()
             .is_none_or(|f| f.timestamp != packet.timestamp)
         {
             let new = Frame {
-                began: now,
                 timestamp: packet.timestamp,
                 bytes: 0,
                 is_key: false,
-                told: false,
             };
             if let Some(old) = self.frame.replace(new)
                 && !old.is_key
             {
-                self.recent.push_back((old.began, old.bytes));
+                self.finish(old.bytes);
             }
-            self.recent.retain(|(began, _)| now - *began <= RECENT);
         }
-        let limit = self.limit();
-        let Some(frame) = &mut self.frame else {
-            return false;
-        };
+        let frame = self.frame.as_mut()?;
         frame.bytes += packet.payload.len();
         frame.is_key |= matches!(kind, 16..=23 | 32..=34);
-        let is_change = !frame.is_key && !frame.told && frame.bytes >= limit;
-        frame.told |= is_change;
-        is_change
+        // It counts as soon as enough of it is there.
+        if self.scene.is_still && !frame.is_key && frame.bytes > self.size + self.size / 2 + SAME {
+            self.scene = Scene {
+                is_still: false,
+                changed: Some(now),
+            };
+            self.same = 0;
+        }
+        (self.scene != before).then_some(self.scene)
     }
 
-    fn limit(&self) -> usize {
-        let mut sizes: Vec<usize> = self.recent.iter().map(|(_, bytes)| *bytes).collect();
-        if sizes.len() < ENOUGH {
-            return LEAST_BYTES;
+    fn finish(&mut self, bytes: usize) {
+        if bytes.abs_diff(self.size) <= SAME {
+            self.same += 1;
+        } else {
+            self.same = 0;
         }
-        sizes.sort_unstable();
-        let usual = sizes.get(sizes.len() / 2).copied().unwrap_or_default();
-        LEAST_BYTES.max(usual * TIMES_USUAL)
+        // A frame that is a little larger now and then changes nothing. What is
+        // normal stays as it was until there is something new to compare with.
+        if self.same >= STILL_FRAMES {
+            self.scene.is_still = true;
+        }
+        if !self.scene.is_still || self.same > 0 {
+            self.size = bytes;
+        }
     }
 }
 
@@ -115,94 +115,78 @@ mod tests {
         packet
     }
 
-    /// Feeds packets of a stream with 60 frames a second.
-    struct Feed(Motion, Instant);
-
-    impl Feed {
-        fn new() -> Self {
-            Self(Motion::default(), Instant::now())
-        }
-
-        fn is_change(&mut self, packet: &[u8]) -> bool {
-            self.1 += Duration::from_millis(16);
-            self.0.is_change(packet, self.1)
-        }
-    }
-
     const PLAIN: [u8; 2] = [1 << 1, 1];
 
-    fn still(motion: &mut Feed, bytes: usize) {
-        for t in 0..80 {
-            assert!(!motion.is_change(&packet(t, &PLAIN, bytes)), "{t}");
+    /// Counts the changes in frames of these sizes, and says if it ends still.
+    fn count(motion: &mut Motion, sizes: &[usize]) -> (usize, bool) {
+        let from = motion.frame.as_ref().map_or(0, |f| f.timestamp + 1);
+        let mut changes = 0;
+        for (t, size) in (from..).zip(sizes) {
+            let scene = motion.take(&packet(t, &PLAIN, *size), Instant::now());
+            changes += usize::from(scene.is_some_and(|s| !s.is_still));
         }
+        (changes, motion.scene.is_still)
+    }
+
+    /// Sizes from a phone: a still calculator, and the start of a tap on it.
+    const STILL: [usize; 10] = [647, 647, 646, 646, 647, 657, 656, 650, 649, 649];
+    const TAP: [usize; 9] = [743, 1427, 3465, 4006, 2781, 3530, 2910, 1485, 2284];
+
+    #[test]
+    fn a_tap_on_a_still_screen_is_one_change() {
+        let mut motion = Motion::default();
+        assert_eq!(count(&mut motion, &STILL), (0, true));
+        assert_eq!(count(&mut motion, &TAP), (1, false));
+        assert_eq!(count(&mut motion, &STILL), (0, true));
+        assert_eq!(count(&mut motion, &TAP), (1, false));
     }
 
     #[test]
-    fn a_large_frame_after_small_ones_is_a_change_and_is_told_once() {
-        let mut motion = Feed::new();
-        still(&mut motion, 80);
-        // It counts as soon as enough of it is there.
-        assert!(!motion.is_change(&packet(100, &PLAIN, 900)));
-        assert!(motion.is_change(&packet(100, &PLAIN, 900)));
-        assert!(!motion.is_change(&packet(100, &PLAIN, 900)));
-        assert!(motion.is_change(&packet(101, &PLAIN, 1100)));
+    fn frames_that_are_only_a_little_larger_are_no_change() {
+        let mut motion = Motion::default();
+        count(&mut motion, &STILL);
+        let sizes = [717, 669, 648, 743, 648, 726, 717, 649];
+        assert_eq!(count(&mut motion, &sizes), (0, true));
+        assert_eq!(count(&mut motion, &TAP), (1, false));
+    }
+
+    #[test]
+    fn a_stream_that_just_started_or_never_rests_shows_no_change() {
+        let mut motion = Motion::default();
+        let start = [297, 285, 379, 511, 666, 751, 1027, 1478, 2226, 2490, 3302];
+        assert_eq!(count(&mut motion, &start), (0, false));
+        for _ in 0..5 {
+            assert_eq!(count(&mut motion, &TAP), (0, false));
+        }
     }
 
     #[test]
     fn a_key_frame_is_no_change() {
-        let mut motion = Feed::new();
-        still(&mut motion, 80);
         // Alone, as a piece, and behind parameter sets.
         let sets = [48 << 1, 1, 0, 2, 32 << 1, 1];
-        for (t, header) in [
-            (100, &[19 << 1, 1][..]),
-            (101, &[49 << 1, 1, 0x80 | 19]),
-            (102, &sets),
-        ] {
-            assert!(!motion.is_change(&packet(t, header, 1400)));
-            assert!(!motion.is_change(&packet(t, &PLAIN, 1400)));
-        }
-        assert!(motion.is_change(&packet(103, &PLAIN, 1400)));
-    }
-
-    #[test]
-    fn a_screen_that_always_moves_shows_no_change() {
-        let mut motion = Feed::new();
-        for t in 0..80 {
-            motion.is_change(&packet(t, &PLAIN, 1300));
-        }
-        assert!(!motion.is_change(&packet(100, &PLAIN, 1300)));
-        assert!(!motion.is_change(&packet(100, &PLAIN, 1300)));
-    }
-
-    #[test]
-    fn frames_that_only_come_with_changes_all_count() {
-        let mut motion = Feed::new();
-        for t in 0..20 {
-            motion.1 += Duration::from_millis(300);
-            assert!(motion.is_change(&packet(t, &PLAIN, 1300)), "{t}");
+        for header in [&[19 << 1, 1][..], &[49 << 1, 1, 0x80 | 19], &sets] {
+            let mut motion = Motion::default();
+            count(&mut motion, &STILL);
+            let now = Instant::now();
+            assert_eq!(motion.take(&packet(100, header, 1400), now), None);
+            assert_eq!(motion.take(&packet(100, &PLAIN, 1400), now), None);
+            assert_eq!(count(&mut motion, &TAP), (1, false));
         }
     }
 
     #[test]
-    fn a_report_between_two_packets_does_not_split_the_frame() {
-        let mut motion = Feed::new();
-        still(&mut motion, 80);
-        assert!(!motion.is_change(&packet(100, &PLAIN, 900)));
-        let mut report = packet(7, &PLAIN, 60);
-        report[1] = 200;
-        assert!(!motion.is_change(&report));
-        let mut other = packet(8, &PLAIN, 1400);
-        other[1] = 101;
-        assert!(!motion.is_change(&other));
-        assert!(motion.is_change(&packet(100, &PLAIN, 900)));
-    }
-
-    #[test]
-    fn anything_that_is_not_video_is_left_out() {
-        let mut motion = Feed::new();
-        assert!(!motion.is_change(&[]));
-        assert!(!motion.is_change(&packet(1, &[], 0)));
-        assert!(!motion.is_change(&[0; 2000]));
+    fn other_packets_do_not_split_a_frame() {
+        let mut motion = Motion::default();
+        count(&mut motion, &STILL);
+        let now = Instant::now();
+        assert_eq!(motion.take(&packet(100, &PLAIN, 600), now), None);
+        for kind in [200, 72, 101] {
+            let mut other = packet(7, &PLAIN, 1400);
+            other[1] = kind;
+            assert_eq!(motion.take(&other, now), None);
+        }
+        assert_eq!(motion.take(&[], now), None);
+        assert_eq!(motion.take(&[0; 2000], now), None);
+        assert!(motion.take(&packet(100, &PLAIN, 600), now).is_some());
     }
 }

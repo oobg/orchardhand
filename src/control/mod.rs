@@ -20,7 +20,7 @@ use std::{
     future::Future,
     pin::Pin,
     sync::{
-        Arc,
+        Arc, PoisonError,
         atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
     },
     time::Duration,
@@ -35,7 +35,7 @@ use tokio::{
 /// unlock the phone.
 pub use crate::image_restore::Say;
 use crate::phone::Point;
-use event::{Events, Hub, Track};
+use event::{Events, Hub, Kind as EventKind, Track};
 use keys::{Layout, Verdict};
 use screen::{Element, Frame, Kind, RawScreen, Screen, Selector};
 
@@ -164,8 +164,16 @@ pub trait Device: Send + 'static {
 }
 
 pub type Asking = Pin<Box<dyn Future<Output = Result<Front, Fault>> + Send>>;
-/// When the screen last changed.
-pub type Changes = watch::Receiver<Option<Instant>>;
+/// What the screen is doing, without saying what is on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Scene {
+    /// Nothing moves. False until that is known.
+    pub is_still: bool,
+    /// When a still screen last began to change.
+    pub changed: Option<Instant>,
+}
+
+pub type Changes = watch::Receiver<Scene>;
 pub type Reading = Pin<Box<dyn Future<Output = Result<RawScreen, Fault>> + Send>>;
 
 /// Opens connections. Called again whenever the last one is gone.
@@ -326,6 +334,9 @@ pub enum Reason {
     Stopped,
     #[error("the request was stopped")]
     Interrupted,
+    /// By [`Control::stop_because`], with its reason.
+    #[error("{0}")]
+    StoppedBecause(String),
     #[error("an earlier input may or may not have arrived; read or capture the screen first")]
     LookFirst,
     #[error("say which app this is for, or read its screen first")]
@@ -797,6 +808,9 @@ pub struct Batch {
     pub halt: Halt,
     /// Not asked when the batch is refused as a whole before its first step.
     pub gate: Option<Arc<dyn Gate>>,
+    /// Read or capture the screen at the end, which takes a few seconds. Without
+    /// it, [`BatchReport::change`] says if the screen changed.
+    pub show: bool,
     pub steps: Vec<Step>,
 }
 
@@ -808,14 +822,19 @@ impl Batch {
 /// How a batch ended.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BatchReport {
+    /// Names the batch in the [`Control::events`]. Each tap has its own number.
+    pub input: Option<u64>,
     /// The steps that were done, in order.
     pub done: Vec<Report>,
     /// `None` when every step was done.
     pub stopped: Option<Stopped>,
+    /// Whether the screen stream showed a change since the first tap of the batch.
+    /// [`Change::NotCompared`] when nobody could tell.
+    pub change: Change,
     /// What is in front now, when the phone said so.
     pub front: Option<Front>,
-    /// The screen now. Only one of `screen` and `capture` is given, and neither
-    /// when the batch never started, the phone is locked or an app to leave alone
+    /// The screen now, for [`Batch::show`]. Only one of `screen` and `capture` is
+    /// given, and neither when the batch never started, the phone is locked or an app to leave alone
     /// is in front.
     pub screen: Option<Screen>,
     /// The next request can name this one, after a look at it.
@@ -885,8 +904,13 @@ enum Ask {
     Batch(Batch, Tracks, oneshot::Sender<BatchReport>),
 }
 
-/// One for each step of a batch that is a tap.
-type Tracks = Vec<Option<Arc<Track>>>;
+#[derive(Default)]
+struct Tracks {
+    /// The batch itself, unless it only looks.
+    batch: Option<Arc<Track>>,
+    /// One for each step that is a tap.
+    steps: Vec<Option<Arc<Track>>>,
+}
 
 struct Job {
     ask: Ask,
@@ -896,10 +920,25 @@ struct Job {
 /// Settles who acts first: the worker starting a request, or its caller leaving.
 struct Turn {
     state: AtomicU8,
-    /// Counts calls of [`Control::stop`]. More than `stopped` means that this
-    /// request was there before one of them.
-    stops: Arc<AtomicU64>,
+    stops: Arc<Stops>,
     stopped: u64,
+}
+
+#[derive(Default)]
+struct Stops {
+    /// Counts calls of [`Control::stop`]. More than [`Turn::stopped`] means that a
+    /// request was there before one of them.
+    count: AtomicU64,
+    /// Why the last one came, if it said so.
+    why: std::sync::Mutex<Option<String>>,
+}
+
+impl Stops {
+    fn add(&self, why: Option<String>) {
+        let mut last = self.why.lock().unwrap_or_else(PoisonError::into_inner);
+        *last = why;
+        self.count.fetch_add(1, Ordering::AcqRel);
+    }
 }
 
 impl Turn {
@@ -907,10 +946,10 @@ impl Turn {
     const STARTED: u8 = 1;
     const LEFT: u8 = 2;
 
-    fn new(stops: Arc<AtomicU64>) -> Self {
+    fn new(stops: Arc<Stops>) -> Self {
         Self {
             state: AtomicU8::new(Self::WAITING),
-            stopped: stops.load(Ordering::Acquire),
+            stopped: stops.count.load(Ordering::Acquire),
             stops,
         }
     }
@@ -931,7 +970,20 @@ impl Turn {
 
     /// Nobody waits for it any more, or it was stopped.
     fn is_over(&self) -> bool {
-        self.has_left() || self.stops.load(Ordering::Acquire) != self.stopped
+        self.has_left() || self.stops.count.load(Ordering::Acquire) != self.stopped
+    }
+
+    fn why_stopped(&self) -> Reason {
+        if self.stops.count.load(Ordering::Acquire) == self.stopped {
+            return Reason::Interrupted;
+        }
+        let why = self
+            .stops
+            .why
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        why.clone()
+            .map_or(Reason::Interrupted, Reason::StoppedBecause)
     }
 }
 
@@ -950,7 +1002,7 @@ pub struct Control {
     link: watch::Receiver<Link>,
     queue: Duration,
     hidden: Arc<watch::Sender<HiddenApp>>,
-    stops: Arc<AtomicU64>,
+    stops: Arc<Stops>,
     closing: Arc<watch::Sender<bool>>,
     released: Arc<Mutex<bool>>,
     hub: Arc<Hub>,
@@ -1015,7 +1067,16 @@ impl Control {
     /// False when the phone never confirmed the last release, so a finger or key
     /// may still be down.
     pub async fn stop(&self) -> bool {
-        self.stops.fetch_add(1, Ordering::AcqRel);
+        self.stop_for(None).await
+    }
+
+    /// Like [`Control::stop`]. Every request and event that it ends has this reason.
+    pub async fn stop_because(&self, why: impl Into<String>) -> bool {
+        self.stop_for(Some(why.into())).await
+    }
+
+    async fn stop_for(&self, why: Option<String>) -> bool {
+        self.stops.add(why);
         *self.released.lock().await
     }
 
@@ -1066,7 +1127,7 @@ impl Control {
             Target::Point(point) => Some(point),
             Target::Element(_) => None,
         };
-        let track = Track::queue(&self.hub, tap.expect.as_ref(), point);
+        let track = Track::queue(&self.hub, EventKind::Tap, tap.expect.as_ref(), point);
         let mut report = self.input(|tx| Ask::Tap(tap, track.clone(), tx)).await;
         report.input = Some(track.input);
         track.ended(&report);
@@ -1083,26 +1144,41 @@ impl Control {
 
     /// Several steps without coming back to the caller in between.
     pub async fn batch(&self, batch: Batch) -> BatchReport {
+        let sends = |step: &Step| {
+            matches!(
+                step,
+                Step::Tap { .. } | Step::Type { .. } | Step::Scroll { .. } | Step::Open(_)
+            )
+        };
+        let whole = batch.steps.iter().any(sends);
+        let whole =
+            whole.then(|| Track::queue(&self.hub, EventKind::Batch, batch.expect.as_ref(), None));
+        let input = whole.as_ref().map(|track| track.input);
         let tracks = batch.steps.iter().map(|step| match step {
             Step::Tap { target, .. } => {
                 let point = match target {
                     Target::Point(point) => Some(*point),
                     Target::Element(_) => None,
                 };
-                Some(Track::queue(&self.hub, None, point))
+                Some(Track::queue(&self.hub, EventKind::Tap, None, point))
             }
             _ => None,
         });
-        let tracks = tracks.collect();
+        let tracks = Tracks {
+            batch: whole,
+            steps: tracks.collect(),
+        };
         self.ask(|tx| Ask::Batch(batch, tracks, tx))
             .await
             .unwrap_or_else(|(started, reason)| BatchReport {
+                input,
                 done: Vec::new(),
                 stopped: Some(Stopped {
                     step: 0,
                     more_sent: 0,
                     report: failed(started, reason),
                 }),
+                change: Change::NotCompared,
                 front: None,
                 screen: None,
                 capture: None,
@@ -1147,7 +1223,7 @@ impl Control {
         };
         answer.map_err(|_| match turn.state.load(Ordering::Acquire) {
             Turn::WAITING if *self.closing.borrow() => (false, Reason::Stopped),
-            Turn::WAITING if turn.is_over() => (false, Reason::Interrupted),
+            Turn::WAITING if turn.is_over() => (false, turn.why_stopped()),
             Turn::WAITING => (false, Reason::Busy),
             _ => (true, Reason::Stopped),
         })
