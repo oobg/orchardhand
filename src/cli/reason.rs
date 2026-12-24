@@ -167,6 +167,21 @@ codes! {
     NotConfirmed "not_confirmed"
         "The keys went out, but nobody checked what the field holds now."
         "Look at a picture before you send or save the text.";
+    OtherText "other_text"
+        "Letters went out, but the field holds something else than the text. The app or a person may have changed it."
+        "Look at a picture and correct the text. Do not type all of it again.";
+    SpacesMissing "spaces_missing"
+        "The text is in the field, but without some of its spaces."
+        "Look at a picture and add the spaces. Do not type all of it again.";
+    Restyled "restyled"
+        "All of the text is there, but the iPhone or the app changed quotes, dots, dashes or capitals."
+        "Nothing, if that is fine for this text.";
+    FieldChanged "field_changed"
+        "The keyboard went to another field while ohand typed, so it stopped."
+        "Look at a picture and see where the letters went.";
+    CapsHeld "caps_held"
+        "Caps Lock went up late, so the capitals may be locked. Typing stopped there."
+        "Look at a picture. The next text may come out in capitals until the owner turns Caps Lock off.";
     AppNotChecked "app_not_checked"
         "The input went out, but nobody could check which app was in front."
         "Look with `ohand screen --image now.png` before you go on.";
