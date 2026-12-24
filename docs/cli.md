@@ -139,7 +139,8 @@ output, and the result goes to standard error.
 The commands follow the same file as `ohand serve`.
 
 - After `ohand take`, every command that uses the iPhone is refused until `ohand give`, also your own, because an agent may
-  use the command line too. A running input stops. What was asked for or seen before does not count after `ohand give`.
+  use the command line too. A running input stops, and `ohand take` says whether the iPhone confirmed that nothing is held
+  down. It works without `ohand serve`. What was asked for or seen before does not count after `ohand give`.
 - While a protected app is in front, there is no picture and no input. `home` and `open` still work, so that you can leave
   it. `open` refuses to open a protected app.
 - A locked iPhone gets no input.

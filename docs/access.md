@@ -59,7 +59,7 @@ reached the iPhone, and `unknown` if something may have.
 1. New requests are refused.
 2. Everything that waits is dropped. The agents get `not_sent` with the reason `taken_over`.
 3. The running input stops, and its finger or key is lifted. Part of it may have arrived.
-4. The server closes its keyboard, because the iPhone may not show its own while that is connected.
+4. `ohand` closes its keyboard, because the iPhone may not show its own while that is connected.
 
 The command then says whether the iPhone confirmed the lift. If it did not, look at the screen: something may still be
 pressed. You keep control after a restart, until `ohand give`.

@@ -1,6 +1,7 @@
-//! How `ohand take` learns what the server did about it.
+//! How `ohand take` learns what became of the input that was running.
 //!
-//! The command changes the state, which the server notices. The server then
+//! The command changes the state. Whoever uses the iPhone notices that, which is
+//! the server or the background process of the command line, and never both. It then
 //! answers in a file of its own, once nothing from before is running any more.
 
 use std::{
@@ -46,15 +47,14 @@ pub struct Take {
 pub enum LetGo {
     /// Nothing that uses the iPhone runs, so there was nothing to stop.
     NoServer,
-    /// No server runs, but the background process of the command line does. It
-    /// follows the same settings but gives no answer.
-    OnlyCommands,
     /// Everything stopped, and nothing is held down.
     Released,
     /// Everything stopped, but a finger or key may still be down.
     NotConfirmed,
-    /// The server did not answer in time.
+    /// The server did not answer in time, or it ended without an answer.
     NoAnswer,
+    /// The same for the background process of the command line.
+    NoAnswerFromCommands,
 }
 
 /// Shows that a server runs, until it is dropped. Two servers would answer for
@@ -149,10 +149,21 @@ pub fn take(store: &Store) -> Result<Take> {
     })
 }
 
-/// Waits until the server has stopped everything from before this take.
+/// Waits until everything from before this take has stopped.
 pub fn wait(store: &Store, take: &Take, longest: Duration) -> LetGo {
     let begin = Instant::now();
+    let mut silent = None;
     loop {
+        // Looked at before the answer, which is there before they end.
+        let is_running = if is_served(store) {
+            silent = Some(LetGo::NoAnswer);
+            true
+        } else if is_used_by_commands(store) {
+            silent = Some(LetGo::NoAnswerFromCommands);
+            true
+        } else {
+            false
+        };
         match read(store) {
             Some(answer) if answer.take >= take.count && Some(answer.id) != take.earlier => {
                 return if answer.released {
@@ -161,14 +172,9 @@ pub fn wait(store: &Store, take: &Take, longest: Duration) -> LetGo {
                     LetGo::NotConfirmed
                 };
             }
-            _ if !is_served(store) => {
-                return if is_used_by_commands(store) {
-                    LetGo::OnlyCommands
-                } else {
-                    LetGo::NoServer
-                };
+            _ if !is_running || begin.elapsed() > longest => {
+                return silent.unwrap_or(LetGo::NoServer);
             }
-            _ if begin.elapsed() > longest => return LetGo::NoAnswer,
             _ => sleep(POLL),
         }
     }

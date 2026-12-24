@@ -141,7 +141,7 @@ pub fn run(command: Manage) -> Result<()> {
     Ok(())
 }
 
-/// Stopping can take the server up to 35 seconds when the iPhone does not answer.
+/// Stopping can take up to 35 seconds when the iPhone does not answer.
 const STOPPING: Duration = Duration::from_secs(40);
 
 fn take(store: &Store) -> Result<()> {
@@ -151,18 +151,17 @@ fn take(store: &Store) -> Result<()> {
     }
     println!("You have control. Agents can do nothing until `ohand give`.");
     match handover::wait(store, &take, STOPPING) {
-        LetGo::NoServer => println!("`ohand serve` is not running, so nothing had to stop."),
+        LetGo::NoServer => println!("Nothing was using the iPhone, so nothing had to stop."),
         LetGo::Released => {
             println!(
                 "Everything that waited is cancelled, and nothing is held down. An input that was \
                  running may have arrived."
             );
         }
-        LetGo::OnlyCommands => {
+        LetGo::NoAnswerFromCommands => {
             return Err(Error::Invalid(
-                "`ohand serve` is not running, but the background process of the command line is. \
-                 It is not known whether something still runs or is held down. Run `ohand stop` \
-                 and check the iPhone's screen"
+                "the background process of the commands did not say that everything stopped. \
+                 Check the iPhone's screen, and run `ohand stop` if needed"
                     .into(),
             ));
         }

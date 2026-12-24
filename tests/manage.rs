@@ -63,7 +63,7 @@ impl Owner {
 fn the_owner_keeps_control_until_giving_it_back() {
     let owner = Owner::new();
     assert!(owner.ok("give").contains("already"));
-    assert!(owner.ok("take").contains("not running"));
+    assert!(owner.ok("take").contains("nothing had to stop"));
     owner.ok("take");
     assert!(owner.ok("connections").contains("You have control"));
     let given = owner.ok("give");
@@ -131,15 +131,26 @@ fn taking_control_says_what_the_server_did() {
     }
     drop(serving);
     assert!(handover::serve(&store).is_ok());
-    // The background process of the command line gives no answer.
+    // The background process of the commands gives no answer.
     let commands = std::fs::File::create(owner.0.join("phone.lock")).unwrap();
     commands.lock().unwrap();
-    let (ok, text) = owner.run("take");
+    let take = handover::take(&store).unwrap();
+    let wait = || handover::wait(&store, &take, std::time::Duration::from_millis(200));
+    assert_eq!(wait(), handover::LetGo::NoAnswerFromCommands);
+    // It ends without one.
+    let takes = store.read().unwrap().takes();
+    let take = owner.command("take").stderr(Stdio::piped()).spawn();
+    while store.read().unwrap().takes() == takes {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    commands.unlock().unwrap();
+    let output = take.unwrap().wait_with_output().unwrap();
+    let text = String::from_utf8(output.stderr).unwrap();
     assert!(
-        !ok && text.contains("not known") && text.contains("ohand stop"),
+        !output.status.success() && text.contains("did not say") && text.contains("ohand stop"),
         "{text}"
     );
-    commands.unlock().unwrap();
     assert!(owner.ok("take").contains("nothing had to stop"));
 }
 
