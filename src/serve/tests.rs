@@ -749,6 +749,7 @@ async fn pausing_lets_go_of_what_is_held_down() {
         let access = Switch::default();
         let desk = desk_for(&phone, access.clone());
         let order = long_input(&desk, typing).await;
+        let again = order.clone();
         let (running, waiting, ()) = tokio::join!(
             desk.submit(caller(), order),
             desk.submit(caller(), open(APP)),
@@ -764,13 +765,14 @@ async fn pausing_lets_go_of_what_is_held_down() {
         let actions = phone.actions();
         sleep(Duration::from_millis(500)).await;
         assert_eq!(phone.actions(), actions, "nothing comes later");
-        // The next input needs a new look, by the control module's rule too.
+        // What was seen before does not count any more. Opening an app does no harm
+        // when it is done again, so it needs no look.
         access.paused.store(false, Ordering::SeqCst);
-        let blind = desk.submit(caller(), open(APP)).await;
+        let blind = desk.submit(caller(), again).await;
         assert_eq!(outcome(&blind), Outcome::NotSent, "{blind:?}");
-        look(&desk).await;
-        let seen = desk.submit(caller(), open(APP)).await;
-        assert_eq!(outcome(&seen), Outcome::Sent, "{seen:?}");
+        assert_eq!(phone.actions(), actions);
+        let opened = desk.submit(caller(), open(APP)).await;
+        assert_eq!(outcome(&opened), Outcome::Sent, "{opened:?}");
     };
     tokio::join!(pause(false), pause(true));
 }
