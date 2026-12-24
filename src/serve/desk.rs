@@ -4,7 +4,12 @@
 //! already started must not be dropped with it, or a key could stay pressed. Only
 //! the owner, by pausing or disconnecting, stops started work.
 
-use std::{cell::Cell, sync::Arc, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    sync::{Arc, Mutex, MutexGuard},
+    time::Duration,
+};
 
 use tokio::{
     sync::{mpsc, oneshot},
@@ -12,10 +17,15 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-use super::access::{Access, Caller, Need};
+use super::{
+    access::{Access, Caller, Need},
+    state::is_bundle_id,
+};
 use crate::phone::{Error, Node, Phone, Point, Reach, Result};
 
-const QUEUE: usize = 8;
+/// Requests that wait or run, of all agents and of one connection.
+const QUEUE: usize = 32;
+const QUEUE_OF_ONE: usize = 4;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Order {
@@ -87,11 +97,54 @@ struct Job {
     caller: Caller,
     order: Order,
     reply: oneshot::Sender<Result<Answer>>,
+    _place: Place,
+}
+
+/// How many requests each connection has here.
+#[derive(Clone, Default)]
+struct Places(Arc<Mutex<HashMap<String, usize>>>);
+
+/// One of them, until it is dropped.
+struct Place {
+    connection: String,
+    all: Places,
+}
+
+impl Places {
+    fn counts(&self) -> MutexGuard<'_, HashMap<String, usize>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn take(&self, connection: &str) -> Option<Place> {
+        let mut counts = self.counts();
+        let count = counts.entry(connection.to_owned()).or_default();
+        if *count >= QUEUE_OF_ONE {
+            return None;
+        }
+        *count += 1;
+        Some(Place {
+            connection: connection.to_owned(),
+            all: self.clone(),
+        })
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        let mut counts = self.all.counts();
+        if let Some(count) = counts.get_mut(&self.connection) {
+            *count -= 1;
+            if *count == 0 {
+                counts.remove(&self.connection);
+            }
+        }
+    }
 }
 
 #[derive(Clone)]
 pub struct Desk {
     jobs: mpsc::Sender<Job>,
+    places: Places,
     stopped: CancellationToken,
 }
 
@@ -121,7 +174,11 @@ impl Desk {
                     }
                 });
             })?;
-        Ok(Self { jobs, stopped })
+        Ok(Self {
+            jobs,
+            places: Places::default(),
+            stopped,
+        })
     }
 
     /// Ends when no more requests can be handled.
@@ -130,12 +187,23 @@ impl Desk {
     }
 
     pub async fn submit(&self, caller: Caller, order: Order) -> Result<Answer> {
+        if let Order::Open(bundle_id) = &order
+            && !is_bundle_id(bundle_id)
+        {
+            let why = "this is not a bundle ID, such as com.apple.calculator";
+            return Err(Error::Invalid(why.into()));
+        }
+        let place = self.places.take(&caller.connection).ok_or_else(|| {
+            let why = "too many of your requests are waiting. Send one after the other";
+            Error::Invalid(why.into())
+        })?;
         let (reply, answer) = oneshot::channel();
         let lost = order.lost("the server stopped while working on this");
         let job = Job {
             caller,
             order,
             reply,
+            _place: place,
         };
         self.jobs.try_send(job).map_err(|e| match e {
             mpsc::error::TrySendError::Full(_) => {
@@ -169,9 +237,13 @@ async fn carry_out<R: Reach>(
         caller,
         order,
         reply,
+        ..
     }: &Job,
 ) -> Option<Result<Answer>> {
     let permitted = || access.permit(caller, order.need()).map_err(Error::Invalid);
+    // The apps that this is about. The user can protect one at any time.
+    let apps = RefCell::new(Vec::new());
+    let unprotected = || check_protected(access, &apps.borrow());
     // Whether the iPhone may have received something.
     let given = Cell::new(false);
     let interrupted = |why: &str| {
@@ -191,19 +263,24 @@ async fn carry_out<R: Reach>(
             Err(_) => return Some(Err(Error::Connect("timed out".into()))),
         };
         let work = async {
-            check_apps(&mut phone, access, order).await?;
+            *apps.borrow_mut() = find_apps(&mut phone, order).await?;
+            unprotected()?;
             // Connecting can take a while.
             if reply.is_closed() {
                 return Ok(None);
             }
             permitted()?;
             given.set(true);
-            let answer = give(&mut phone, order).await?;
-            if order.need() == Need::Look {
+            let answer = give(&mut phone, order).await;
+            if order.need() == Need::Look && *order != Order::Status {
                 // Another app could have come to the front before the picture.
-                check_apps(&mut phone, access, order).await?;
+                check_protected(access, &find_apps(&mut phone, order).await?)?;
+                // The reason could quote the screen.
+                return answer
+                    .map(Some)
+                    .map_err(|_| Error::Device("it did not show its screen. Try again".into()));
             }
-            Ok(Some(answer))
+            answer.map(Some)
         };
         timeout(patience.order, work)
             .await
@@ -212,7 +289,7 @@ async fn carry_out<R: Reach>(
     };
     let refused = async {
         loop {
-            if let Err(e) = permitted() {
+            if let Err(e) = permitted().and_then(|()| unprotected()) {
                 break e;
             }
             sleep(WATCH).await;
@@ -225,10 +302,10 @@ async fn carry_out<R: Reach>(
     }
 }
 
-/// Refuses while a protected app is, or could be, on the screen.
-async fn check_apps(phone: &mut impl Phone, access: &dyn Access, order: &Order) -> Result<()> {
+/// The app in front and the one to open.
+async fn find_apps(phone: &mut impl Phone, order: &Order) -> Result<Vec<String>> {
     if *order == Order::Status {
-        return Ok(()); // says nothing about the screen
+        return Ok(Vec::new()); // says nothing about the screen
     }
     let front = phone.front_app().await.map_err(|_| {
         Error::Invalid(
@@ -237,11 +314,15 @@ async fn check_apps(phone: &mut impl Phone, access: &dyn Access, order: &Order) 
                 .into(),
         )
     })?;
-    let opened = match order {
-        Order::Open(bundle_id) => Some(bundle_id.as_str()),
-        _ => None,
-    };
-    for app in [Some(front.as_str()), opened].into_iter().flatten() {
+    let mut apps = vec![front];
+    if let Order::Open(bundle_id) = order {
+        apps.push(bundle_id.clone());
+    }
+    Ok(apps)
+}
+
+fn check_protected(access: &dyn Access, apps: &[String]) -> Result<()> {
+    for app in apps {
         if access.is_protected(app).map_err(Error::Invalid)? {
             return Err(Error::Invalid(
                 "blocked: the user protects this app. Ask the user to do this step".into(),

@@ -8,12 +8,18 @@
 
 ```sh
 ohand serve --fake                          # 가짜 아이폰으로 시험
-ohand serve --insecure-http                 # 케이블로 연결한 아이폰
-ohand --pairing-file ~/iphone.plist --host <아이폰 Tailscale IP> serve --insecure-http
 ohand serve --fake --allow-host my-mac.example.ts.net   # MagicDNS 이름으로도 접속
+
+# 케이블로 연결한 아이폰
+ohand serve --allow-host my-mac.example.ts.net --tls-cert my-mac.crt --tls-key my-mac.key
+# 네트워크로 연결한 아이폰
+ohand --pairing-file ~/iphone.plist --host <아이폰 Tailscale IP> serve \
+  --allow-host my-mac.example.ts.net --tls-cert my-mac.crt --tls-key my-mac.key
 ```
 
-시작하면 `http://<Tailscale IP>:7717/mcp` 주소를 출력한다. 이 주소를 에이전트의 MCP 설정에 Streamable HTTP로 넣고, 승인 화면이 열리면 `ohand connect`가 보여 주는 코드를 넣는다. 아이폰에는 에이전트가 처음 요청할 때 접속한다.
+A real iPhone needs a certificate. Making one publishes the computer's name, so read [HTTPS](access.md#https) first.
+
+The server prints its address, such as `https://my-mac.example.ts.net:7717/mcp`. Add it to the agent's MCP settings as Streamable HTTP. The agent opens a page with a number, and you run `ohand approve <number>`. 아이폰에는 에이전트가 처음 요청할 때 접속한다.
 
 클라우드 서버에서는 케이블을 쓸 수 없으므로 `--host`와 `--pairing-file`을 준다. Windows에서는 방화벽이 들어오는 연결을 막을 수 있다. 허용하려면 관리자 권한이 필요하다.
 
@@ -34,7 +40,7 @@ within 15, is closed too.
 
 인터페이스가 없는 userspace networking 모드(주로 컨테이너)는 지원하지 않는다. 원래 주소를 그대로 넘기는 subnet router 뒤의 기기도 2번에서 끊긴다.
 
-HTTP 자체는 암호화하지 않는다. 기기 사이 구간은 Tailscale이 암호화한다. 인증서를 주면 [HTTPS](access.md#https)로 연다.
+Each agent can have 4 requests waiting or running, and all agents together 32.
 
 ## 도구
 

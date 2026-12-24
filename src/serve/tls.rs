@@ -7,6 +7,7 @@ use rustls::{
     pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject},
 };
 
+use super::private;
 use crate::phone::{Error, Result};
 
 pub fn load(cert: &Path, key: &Path) -> Result<Arc<ServerConfig>> {
@@ -16,6 +17,7 @@ pub fn load(cert: &Path, key: &Path) -> Result<Arc<ServerConfig>> {
     let certs = CertificateDer::pem_file_iter(cert)
         .and_then(Iterator::collect::<std::result::Result<Vec<_>, _>>)
         .map_err(|e| bad("certificate", &e))?;
+    private::check_file(key).map_err(|e| bad("certificate's key", &e))?;
     let key = PrivateKeyDer::from_pem_file(key).map_err(|e| bad("certificate's key", &e))?;
     // The alternative needs a C toolchain with CMake on Windows.
     #[allow(deprecated)]

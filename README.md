@@ -47,14 +47,15 @@ ohand --runner http://<iphone>:8100 screen   # visible text, through a runner
 
 ```sh
 ohand serve --fake               # try it with a pretend iPhone
-ohand connect                    # in another terminal: the code that lets an agent in
+ohand approve <number>           # in another terminal: let in the agent whose page shows this number
 ```
 
-Add the printed address to your agent as a Streamable HTTP MCP server. It opens a page where you check the app, choose
-what it may do and enter the code. Agents cannot see or use protected apps, and `ohand pause` stops all of them. See
-[login and access control](docs/access.md).
+Add the printed address to your agent as a Streamable HTTP MCP server. It opens a page with a number.
+You approve that number in the terminal, after checking the app and what it may do. Agents cannot see or use protected
+apps, and `ohand pause` stops all of them. See [login and access control](docs/access.md).
 
-It listens on Tailscale only and does not start without it. See [the server guide](docs/serve.md) (Korean).
+A real iPhone needs [HTTPS](docs/access.md#https). The server listens on Tailscale only and does not start without it.
+See [the server guide](docs/serve.md) (Korean).
 
 The runner has no authentication. Read [access and authentication](docs/security.md) (Korean) before you expose it to a network.
 

@@ -48,6 +48,7 @@ use self::{
     access::Caller,
     connections::{Standing, read_body},
     desk::{Desk, Patience},
+    journal::Kind,
     login::Site,
     state::{Rights, Store},
     tailnet::TailnetOnly,
@@ -96,8 +97,12 @@ pub async fn run<R: Reach + Send + 'static>(options: Options, phone: R) -> Resul
     let desk = Desk::open(phone, Arc::new(store.clone()), Patience::default())
         .map_err(|e| failed("cannot start the iPhone thread", e))?;
 
+    // Their pages ended with the last server.
+    store.update(state::State::forget_asking)?;
     println!("Serving MCP on Tailscale only: {}", sites[0].resource());
-    println!("To let an agent in, add this address to it and run `ohand connect` here.");
+    println!(
+        "Add this address to an agent. Its page shows a number: run `ohand approve <number>`."
+    );
     if store.read()?.paused {
         println!("Agents are paused. `ohand resume` lets them continue.");
     }
@@ -118,6 +123,13 @@ pub async fn run<R: Reach + Send + 'static>(options: Options, phone: R) -> Resul
     stop.cancel();
     let _ = tokio::time::timeout(GOODBYE, server).await;
     result
+}
+
+/// What the owner should know before approving this app.
+pub fn approval_warnings(asking: &state::Asking) -> Vec<String> {
+    url::Url::parse(&asking.returns_to)
+        .map(|redirect| clients::warnings(&asking.client_id, &redirect))
+        .unwrap_or_default()
 }
 
 /// Every address and name of this server. A certificate is for names only.
@@ -245,7 +257,8 @@ async fn check_token(State(store): State<Store>, request: Request, next: Next) -
     if let Some((action, needed)) = tools::called(&body)
         && !needed.within(connection.rights)
     {
-        journal::write(&store, id, &connection.name, &action, "no_permission");
+        let (kind, app) = (Kind::Other, &connection.name);
+        journal::write(&store, kind, id, app, &action, "no_permission");
         return refuse(StatusCode::FORBIDDEN, Some("insufficient_scope"), needed);
     }
     // Nothing behind this needs the token.

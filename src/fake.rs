@@ -30,6 +30,8 @@ pub enum Trouble {
     Silence,
     /// An action takes a while before it is done.
     Slow,
+    /// A look fails with an error that quotes the screen.
+    Look,
 }
 
 #[derive(Default)]
@@ -82,11 +84,15 @@ impl Fake {
         self.state().next_front = Some(bundle_id.into());
     }
 
-    fn look(&self) {
+    fn look(&self) -> Result<()> {
         let mut state = self.state();
         if let Some(next) = state.next_front.take() {
             state.front = Some(next);
         }
+        if state.trouble == Trouble::Look {
+            return Err(Error::Device("cannot read \"Pick an apple\"".into()));
+        }
+        Ok(())
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -137,7 +143,7 @@ impl Phone for Fake {
     }
 
     async fn read(&mut self) -> Result<Vec<Node>> {
-        self.look();
+        self.look()?;
         Ok(vec![Node {
             kind: "Button".into(),
             label: "Pick an apple".into(),
@@ -146,7 +152,7 @@ impl Phone for Fake {
     }
 
     async fn screenshot(&mut self) -> Result<Vec<u8>> {
-        self.look();
+        self.look()?;
         BASE64_STANDARD
             .decode(ONE_PIXEL)
             .map_err(|e| Error::Device(e.to_string()))

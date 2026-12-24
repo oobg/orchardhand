@@ -1,20 +1,24 @@
 //! The OAuth 2.1 authorization server for this one MCP server.
 //!
-//! `/authorize` shows the owner who is asking. The owner approves with a code
-//! from `ohand connect`, which only a user of this computer can run.
+//! `/authorize` shows who is asking, and a number. The owner approves that number
+//! with `ohand approve`, which only a user of this computer can run. The number
+//! is no secret: the login continues only on the page that showed it.
 
 use std::{
     collections::HashMap,
+    net::IpAddr,
     sync::{Mutex, MutexGuard},
+    time::Duration,
 };
 
 use axum::{
     Extension, Form, Json, Router,
     extract::{
-        Query, State,
+        Query, Request, State,
         rejection::{FormRejection, JsonRejection, QueryRejection},
     },
     http::{HeaderMap, HeaderValue, StatusCode, header},
+    middleware::{Next, from_fn},
     response::{Html, IntoResponse, Redirect, Response},
     routing::{get, post},
 };
@@ -22,26 +26,31 @@ use base64::{Engine, prelude::BASE64_STANDARD};
 use serde::Deserialize;
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use tokio::sync::Semaphore;
+use tokio::time::timeout;
 use url::Url;
 
 use super::{
     PATH,
     clients::{self, Client, Metadata, RegistrationError},
-    journal,
+    connections::Peer,
+    journal::{self, Kind},
     state::{
-        ACCESS_TOKEN_LIFE, CodeError, RefreshError, Registered, Rights, Store, Tokens, hash, same,
-        secret,
+        ACCESS_TOKEN_LIFE, APPROVAL_LIFE, Asking, RefreshError, Registered, Rights, Store, Tokens,
+        TooMany, hash, same, secret,
     },
 };
 
-/// How long the approval page stays usable.
-const PAGE_LIFE: u64 = 10 * 60;
 /// How long an app has to pick up its tokens.
 const CODE_LIFE: u64 = 60;
 /// How long a used code is remembered, to notice that it was stolen.
 const MEMORY: u64 = 10 * 60;
-const MAX_PAGES: usize = 100;
+/// How long one request may take, with its body and the app's document.
+const REQUEST: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 20 });
+/// Documents that are being read, for one device and for all of them.
+const READING_FOR_ONE_DEVICE: usize = 2;
+const READING: usize = 8;
+/// Seconds until the page looks again whether the owner answered.
+const LOOK_AGAIN: u8 = 3;
 
 /// This server as one agent addresses it, such as `http://100.64.0.1:7717`.
 /// Always one of the configured names, never just what a request said.
@@ -70,6 +79,8 @@ const RESOURCE_METADATA: &str = "/.well-known/oauth-protected-resource";
 /// What the owner is asked to approve.
 #[derive(Clone)]
 struct Page {
+    /// What the owner gives to `ohand approve`.
+    number: String,
     client: Client,
     redirect: Url,
     redirect_uri: String,
@@ -83,6 +94,8 @@ struct Page {
 /// An authorization code, by its hash.
 struct Issued {
     page: Page,
+    /// See [`State::generation`](super::state::State).
+    generation: u64,
     until: u64,
     /// The connection it was exchanged for.
     used: Option<String>,
@@ -98,7 +111,7 @@ pub struct Login {
     store: Store,
     /// Lost on restart, which only means to start the login again.
     open: Mutex<Open>,
-    fetches: Semaphore,
+    reading: Mutex<Vec<IpAddr>>,
 }
 
 type Shared = std::sync::Arc<Login>;
@@ -107,7 +120,7 @@ pub fn routes(store: Store) -> Router {
     let login = Login {
         store,
         open: Mutex::default(),
-        fetches: Semaphore::new(4),
+        reading: Mutex::default(),
     };
     Router::new()
         .route(RESOURCE_METADATA, get(resource_metadata))
@@ -120,9 +133,18 @@ pub fn routes(store: Store) -> Router {
             get(server_metadata),
         )
         .route("/register", post(register))
-        .route("/authorize", get(authorize).post(decide))
+        .route("/authorize", get(authorize).post(cancel))
+        .route("/authorize/wait", get(wait))
         .route("/token", post(token))
+        .route_layer(from_fn(in_time))
         .with_state(std::sync::Arc::new(login))
+}
+
+/// Nobody has logged in here, so nobody may keep a request open for long.
+async fn in_time(request: Request, next: Next) -> Response {
+    timeout(REQUEST, next.run(request))
+        .await
+        .unwrap_or_else(|_| StatusCode::REQUEST_TIMEOUT.into_response())
 }
 
 async fn resource_metadata(Extension(site): Extension<Site>) -> impl IntoResponse {
@@ -157,6 +179,7 @@ async fn server_metadata(Extension(site): Extension<Site>) -> impl IntoResponse 
 
 async fn register(
     State(login): State<Shared>,
+    Extension(Peer(device)): Extension<Peer>,
     metadata: Result<Json<Metadata>, JsonRejection>,
 ) -> Response {
     let Ok(Json(metadata)) = metadata else {
@@ -173,10 +196,18 @@ async fn register(
         name,
         redirect_uris,
         created: login.store.now(),
+        device,
     };
-    let saved = login.store.update(|s| (s.register(client.clone()), client));
-    let Ok((id, client)) = saved else {
-        return unavailable();
+    let saved = login
+        .store
+        .update(|s| s.register(client.created, client.clone()));
+    let id = match saved {
+        Ok(Ok(id)) => id,
+        Ok(Err(TooMany)) => {
+            let body = json!({ "error": "temporarily_unavailable", "error_description": BUSY });
+            return no_store((StatusCode::TOO_MANY_REQUESTS, Json(body)));
+        }
+        Err(_) => return unavailable(),
     };
     let body = json!({
         "client_id": id,
@@ -205,11 +236,31 @@ struct Ask {
     resource: Option<String>,
 }
 
+const BUSY: &str = "Too many apps are connecting. Wait 10 minutes and try again.";
+
+/// Only a page that someone sees may ask, not an image or a frame in another
+/// page. Browsers leave these headers out over HTTP, except to this computer.
+fn is_page_visit(headers: &HeaderMap) -> bool {
+    let is = |name: &str, wanted: &[u8]| headers.get(name).is_none_or(|v| v.as_bytes() == wanted);
+    is("Sec-Fetch-Mode", b"navigate") && is("Sec-Fetch-Dest", b"document")
+}
+
 async fn authorize(
     State(login): State<Shared>,
     Extension(site): Extension<Site>,
+    Extension(Peer(device)): Extension<Peer>,
+    headers: HeaderMap,
     ask: Result<Query<Ask>, QueryRejection>,
 ) -> Response {
+    if !is_page_visit(&headers) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let now = login.store.now();
+    match login.store.read().map(|s| s.may_ask(now, device)) {
+        Ok(Ok(())) => {}
+        Ok(Err(TooMany)) => return busy(),
+        Err(_) => return unavailable(),
+    }
     let Ok(Query(ask)) = ask else {
         return problem("The app sent a request that cannot be read.");
     };
@@ -217,7 +268,7 @@ async fn authorize(
     let Some(client_id) = &ask.client_id else {
         return problem("The app did not say who it is.");
     };
-    let client = match login.client(client_id).await {
+    let client = match login.client(client_id, device).await {
         Ok(client) => client,
         Err(why) => return problem(&format!("The app is not accepted: {why}.")),
     };
@@ -238,7 +289,25 @@ async fn authorize(
             };
         }
     };
+    let (id, now) = (secret(), login.store.now());
+    let until = now + APPROVAL_LIFE;
+    let asking = Asking {
+        page: hash(&id),
+        name: client.name.clone(),
+        client_id: client.id.clone(),
+        returns_to: requested.to_owned(),
+        rights,
+        device,
+        until,
+        given: None,
+    };
+    let number = match login.store.update(|s| s.ask(now, asking)) {
+        Ok(Ok(number)) => number,
+        Ok(Err(TooMany)) => return busy(),
+        Err(_) => return unavailable(),
+    };
     let page = Page {
+        number,
         client,
         redirect_uri: requested.to_owned(),
         redirect,
@@ -246,11 +315,12 @@ async fn authorize(
         challenge,
         rights,
         site,
-        until: login.store.now() + PAGE_LIFE,
+        until,
     };
-    let id = secret();
-    let shown = show(&page, &id, page.rights, None);
-    login.open().add_page(id, page, login.store.now());
+    let shown = show(&page, &id);
+    let mut open = login.open();
+    open.pages.retain(|_, p| p.until > now);
+    open.pages.insert(id, page);
     shown
 }
 
@@ -293,86 +363,91 @@ fn check_resource(resource: Option<&str>, site: &Site) -> Result<(), Refusal> {
     }
 }
 
+const GONE: &str = "This page is no longer valid. Go back to the app and connect again.";
+
 #[derive(Deserialize)]
-struct Decision {
+struct Shown {
     page: String,
-    action: String,
-    #[serde(default)]
-    code: String,
-    read: Option<String>,
-    control: Option<String>,
 }
 
-async fn decide(
+/// The page looks here again and again until the owner has answered.
+async fn wait(
     State(login): State<Shared>,
-    decision: Result<Form<Decision>, FormRejection>,
+    shown: Result<Query<Shown>, QueryRejection>,
 ) -> Response {
-    const GONE: &str = "This page is no longer valid. Go back to the app and connect again.";
-    let Ok(Form(decision)) = decision else {
+    let Ok(Query(Shown { page: id })) = shown else {
         return problem(GONE);
     };
     let now = login.store.now();
-    let id = decision.page.as_str();
     let mut open = login.open();
-    let Some(page) = open.pages.get(id).filter(|p| p.until > now).cloned() else {
+    let Some(page) = open.pages.get(&id).filter(|p| p.until > now).cloned() else {
         return problem(GONE);
     };
-    if decision.action != "allow" {
-        open.pages.remove(id);
-        let denied = [("error", "access_denied")];
-        return see_other(&answer(
-            &page.redirect_uri,
-            &page.site,
-            &page.state,
-            &denied,
-        ));
-    }
-    let chosen = Rights {
-        read: decision.read.is_some(),
-        control: decision.control.is_some(),
-    };
-    let rights = chosen.and(page.rights);
-    if rights == Rights::default() {
-        return show(
-            &page,
-            id,
-            page.rights,
-            Some("Choose at least one permission."),
-        );
-    }
-    let given: String = decision.code.split_whitespace().collect();
-    // The attempt is counted on disk before anyone learns whether it was right.
-    let why = match login.store.update(|s| s.use_code(now, &given)) {
-        Ok(Ok(())) => {
-            open.pages.remove(id);
-            let code = secret();
-            let page = Page { rights, ..page };
-            let answer = answer(
-                &page.redirect_uri,
-                &page.site,
-                &page.state,
-                &[("code", &code)],
-            );
-            let issued = Issued {
-                page,
-                until: now + CODE_LIFE,
-                used: None,
-            };
-            open.codes.retain(|_, c| c.until + MEMORY > now);
-            open.codes.insert(hash(&code), issued);
-            return see_other(&answer);
-        }
-        Ok(Err(CodeError::Wrong)) => "That code is wrong.".to_owned(),
-        Ok(Err(CodeError::None)) => {
-            "There is no valid code. Run “ohand connect” to get a new one.".to_owned()
-        }
-        Ok(Err(CodeError::Blocked(seconds))) => format!(
-            "Too many wrong codes. Try again in {} minutes.",
-            seconds.div_ceil(60)
-        ),
+    let own = hash(&id);
+    let answered = match login.store.read() {
+        Ok(state) => state
+            .asking(now, &page.number)
+            .filter(|asking| asking.page == own)
+            .map(|asking| asking.given.is_some()),
         Err(_) => return unavailable(),
     };
-    show(&page, id, rights, Some(&why))
+    if answered == Some(false) {
+        return show(&page, &id);
+    }
+    let given = login.store.update(|s| s.collect(now, &page.number, &own));
+    let Ok(given) = given else {
+        return unavailable();
+    };
+    open.pages.remove(&id);
+    let Some((rights, generation)) = given else {
+        return problem(GONE); // everyone was disconnected in the meantime
+    };
+    if rights == Rights::default() {
+        return denied(&page);
+    }
+    let code = secret();
+    let answer = answer(
+        &page.redirect_uri,
+        &page.site,
+        &page.state,
+        &[("code", &code)],
+    );
+    let issued = Issued {
+        page: Page { rights, ..page },
+        generation,
+        until: now + CODE_LIFE,
+        used: None,
+    };
+    open.codes.retain(|_, c| c.until + MEMORY > now);
+    open.codes.insert(hash(&code), issued);
+    see_other(&answer)
+}
+
+async fn cancel(
+    State(login): State<Shared>,
+    shown: Result<Form<Shown>, FormRejection>,
+) -> Response {
+    let Ok(Form(Shown { page: id })) = shown else {
+        return problem(GONE);
+    };
+    let now = login.store.now();
+    let page = login.open().pages.remove(&id);
+    let Some(page) = page.filter(|p| p.until > now) else {
+        return problem(GONE);
+    };
+    let ended = login
+        .store
+        .update(|s| s.collect(now, &page.number, &hash(&id)));
+    if ended.is_err() {
+        return unavailable();
+    }
+    denied(&page)
+}
+
+fn denied(page: &Page) -> Response {
+    let denied = [("error", "access_denied")];
+    let answer = answer(&page.redirect_uri, &page.site, &page.state, &denied);
+    see_other(&answer)
 }
 
 // --- Tokens ------------------------------------------------------------------
@@ -438,12 +513,11 @@ impl Login {
         self.open.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    async fn client(&self, id: &str) -> Result<Client, String> {
+    async fn client(&self, id: &str, device: IpAddr) -> Result<Client, String> {
         if clients::is_document_url(id) {
-            let _permit = self
-                .fetches
-                .try_acquire()
-                .map_err(|_| "too many apps are connecting, try again")?;
+            let _reading = self
+                .start_reading(device)
+                .ok_or("too many apps are connecting, try again")?;
             return clients::fetch(id).await;
         }
         let state = self.store.read().map_err(|_| "ohand has a problem")?;
@@ -452,6 +526,19 @@ impl Login {
             id: id.into(),
             name: client.name.clone(),
             redirect_uris: client.redirect_uris.clone(),
+        })
+    }
+
+    fn start_reading(&self, device: IpAddr) -> Option<Reading<'_>> {
+        let mut reading = self.reading.lock().unwrap_or_else(|e| e.into_inner());
+        let own = reading.iter().filter(|d| **d == device).count();
+        if own >= READING_FOR_ONE_DEVICE || reading.len() >= READING {
+            return None;
+        }
+        reading.push(device);
+        Some(Reading {
+            all: &self.reading,
+            device,
         })
     }
 
@@ -482,6 +569,7 @@ impl Login {
             if let Ok(Some(ended)) = ended {
                 journal::write(
                     &self.store,
+                    Kind::Login,
                     connection,
                     &ended.name,
                     "code_reused",
@@ -495,19 +583,17 @@ impl Login {
         }
         let page = page.clone();
         let name = page.client.name.clone();
+        let generation = issued.generation;
         let connected = self.store.update(|s| {
-            s.connect(
-                now,
-                page.client.name,
-                page.client.id,
-                page.rights,
-                site.resource(),
-            )
+            let client = (page.client.name, page.client.id);
+            s.connect_approved(generation, now, client, page.rights, site.resource())
         });
-        let Ok((id, tokens)) = connected else {
-            return Err(Box::new(unavailable()));
+        let (id, tokens) = match connected {
+            Ok(Some(connected)) => connected,
+            Ok(None) => return invalid(),
+            Err(_) => return Err(Box::new(unavailable())),
         };
-        journal::write(&self.store, &id, &name, "connect", "connected");
+        journal::write(&self.store, Kind::Login, &id, &name, "connect", "connected");
         issued.used = Some(id);
         Ok(tokens)
     }
@@ -539,7 +625,14 @@ impl Login {
             Ok(Some(Ok(tokens))) => Ok(tokens),
             Ok(Some(Err(reason))) => {
                 if let RefreshError::Reused { id, name } = reason {
-                    journal::write(&self.store, &id, &name, "token_reused", "disconnected");
+                    journal::write(
+                        &self.store,
+                        Kind::Login,
+                        &id,
+                        &name,
+                        "token_reused",
+                        "disconnected",
+                    );
                 }
                 Err(Box::new(oauth_error("invalid_grant", why)))
             }
@@ -552,16 +645,18 @@ impl Login {
     }
 }
 
-impl Open {
-    fn add_page(&mut self, id: String, page: Page, now: u64) {
-        self.pages.retain(|_, p| p.until > now);
-        if self.pages.len() >= MAX_PAGES
-            && let Some(oldest) = self.pages.iter().min_by_key(|(_, p)| p.until)
-        {
-            let oldest = oldest.0.clone();
-            self.pages.remove(&oldest);
+/// One document that is being read, until it is dropped.
+struct Reading<'a> {
+    all: &'a Mutex<Vec<IpAddr>>,
+    device: IpAddr,
+}
+
+impl Drop for Reading<'_> {
+    fn drop(&mut self) {
+        let mut all = self.all.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(own) = all.iter().position(|d| *d == self.device) {
+            all.swap_remove(own);
         }
-        self.pages.insert(id, page);
     }
 }
 
@@ -620,11 +715,9 @@ fn no_store(response: impl IntoResponse) -> Response {
 const STYLE: &str = "body{font:16px/1.5 system-ui,sans-serif;max-width:32rem;margin:3rem auto;\
 padding:0 1rem;color:#1c1c1e;background:#fff}h1{font-size:1.4rem}dt{color:#5b5b60;font-size:.9rem}\
 dd{margin:0 0 .8rem;overflow-wrap:anywhere}.note{background:#fff4d6;padding:.6rem .8rem}\
-.error{background:#fde2e0;padding:.6rem .8rem}label{display:block;margin:.5rem 0}\
-input[name=code]{font:1.5rem ui-monospace,monospace;letter-spacing:.2em;width:9rem}\
-button{font:inherit;padding:.5rem 1.2rem;margin:1rem .5rem 0 0}\
+.run{font-size:1.3rem}code{font-family:ui-monospace,monospace}button{font:inherit;padding:.5rem 1.2rem;margin:1rem .5rem 0 0}\
 @media(prefers-color-scheme:dark){body{color:#f2f2f7;background:#1c1c1e}dt{color:#aeaeb2}\
-.note{background:#4a3b10}.error{background:#5a1d1a}}";
+.note{background:#4a3b10}}";
 
 fn escape(text: &str) -> String {
     let mut safe = String::with_capacity(text.len());
@@ -641,10 +734,11 @@ fn escape(text: &str) -> String {
     safe
 }
 
-/// `form_action` is where the form may lead: here, and from here to the app.
-fn html(status: StatusCode, body: &str, form_action: &str) -> Response {
+/// `head` goes into the head of the page. `form_action` is where the form may
+/// lead: here, and from here to the app.
+fn html(status: StatusCode, head: &str, body: &str, form_action: &str) -> Response {
     let page = format!(
-        "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\">\
+        "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\">{head}\
          <meta name=\"viewport\" content=\"width=device-width\">\
          <title>Connect to iPhone</title><style>{STYLE}</style>{body}</html>"
     );
@@ -665,61 +759,48 @@ fn html(status: StatusCode, body: &str, form_action: &str) -> Response {
 }
 
 fn problem(what: &str) -> Response {
-    let body = format!("<h1>Cannot connect</h1><p>{}</p>", escape(what));
-    html(StatusCode::BAD_REQUEST, &body, "'none'")
+    refusal(StatusCode::BAD_REQUEST, what)
 }
 
-/// `chosen` keeps what the owner ticked when the page is shown again.
-fn show(page: &Page, id: &str, chosen: Rights, error: Option<&str>) -> Response {
+fn busy() -> Response {
+    refusal(StatusCode::TOO_MANY_REQUESTS, BUSY)
+}
+
+fn refusal(status: StatusCode, what: &str) -> Response {
+    let body = format!("<h1>Cannot connect</h1><p>{}</p>", escape(what));
+    html(status, "", &body, "'none'")
+}
+
+/// `id` is the secret name of the page.
+fn show(page: &Page, id: &str) -> Response {
     let host = page.redirect.host_str().unwrap_or_default();
-    let source = Url::parse(&page.client.id).ok();
-    let source = source.as_ref().and_then(Url::host_str).map_or_else(
-        || {
-            "<p class=\"note\">Nobody has checked this name. Any app can call itself this.</p>"
-                .into()
-        },
-        |host| format!("<dt>Published by</dt><dd>{}</dd>", escape(host)),
-    );
-    let warning = if clients::is_loopback(&page.redirect) {
-        "<p class=\"note\">This sends access to a program on the device you are using now. \
-         Continue only if you just started connecting there.</p>"
-    } else {
-        ""
-    };
-    let option = |offered: bool, chosen: bool, name: &str, text: &str| {
-        if offered {
-            let checked = if chosen { " checked" } else { "" };
-            format!("<label><input type=\"checkbox\" name=\"{name}\"{checked}> {text}</label>")
-        } else {
-            String::new()
-        }
-    };
-    let error = error.map_or(String::new(), |e| {
-        format!("<p class=\"error\" role=\"alert\">{}</p>", escape(e))
-    });
+    let warnings: String = clients::warnings(&page.client.id, &page.redirect)
+        .iter()
+        .map(|warning| format!("<p class=\"note\">{}</p>", escape(warning)))
+        .collect();
+    let id = escape(id);
     let body = format!(
-        "<h1>Let “{name}” use your iPhone?</h1>{error}\
-         <dl><dt>App</dt><dd>{name}</dd>{source}\
-         <dt>Returns to</dt><dd><strong>{host}</strong><br>{uri}</dd></dl>{warning}\
+        "<h1>Let “{name}” use your iPhone?</h1>\
+         <p>To allow or refuse it, run this on the computer that runs ohand:</p>\
+         <p class=\"run\"><code>ohand approve {number}</code></p>\
+         <p>Then this page continues by itself. The number is valid for {minutes} minutes.</p>\
+         {warnings}\
+         <dl><dt>App</dt><dd>{name}</dd><dt>App ID</dt><dd>{client}</dd>\
+         <dt>Returns to</dt><dd><strong>{host}</strong><br>{uri}</dd>\
+         <dt>Asks to</dt><dd>{rights}</dd></dl>\
          <form method=\"post\" action=\"/authorize\">\
-         <input type=\"hidden\" name=\"page\" value=\"{id}\">\
-         <p>It may:</p>{read}{control}\
-         <label>Code from <code>ohand connect</code> on the computer that runs ohand:<br>\
-         <input name=\"code\" inputmode=\"numeric\" autocomplete=\"off\" maxlength=\"9\" autofocus>\
-         </label>\
-         <button name=\"action\" value=\"allow\">Allow</button>\
-         <button name=\"action\" value=\"deny\">Deny</button></form>",
+         <input type=\"hidden\" name=\"page\" value=\"{id}\"><button>Cancel</button></form>\
+         <p><a href=\"/authorize/wait?page={id}\">Continue now</a></p>",
         name = escape(&page.client.name),
+        number = page.number,
+        minutes = APPROVAL_LIFE / 60,
+        client = escape(&page.client.id),
         host = escape(host),
         uri = escape(&page.redirect_uri),
-        id = escape(id),
-        read = option(page.rights.read, chosen.read, "read", "See the screen"),
-        control = option(
-            page.rights.control,
-            chosen.control,
-            "control",
-            "Control it: tap, type, open apps, lock"
-        ),
+        rights = page.rights,
+    );
+    let again = format!(
+        "<meta http-equiv=\"refresh\" content=\"{LOOK_AGAIN};url=/authorize/wait?page={id}\">"
     );
     // Browsers apply the policy to the redirect that follows too. An IPv6
     // address cannot be written in a policy.
@@ -728,7 +809,7 @@ fn show(page: &Page, id: &str, chosen: Rights, error: Option<&str>) -> Response 
     } else {
         page.redirect.origin().ascii_serialization()
     };
-    html(StatusCode::OK, &body, &format!("'self' {app}"))
+    html(StatusCode::OK, &again, &body, &format!("'self' {app}"))
 }
 
 #[cfg(test)]
@@ -745,6 +826,44 @@ mod tests {
             assert!(!verify(wrong, challenge));
         }
         assert!(!verify(Some(verifier), verifier), "plain");
+    }
+
+    #[test]
+    fn only_a_visible_page_may_ask() {
+        let visit = |headers: &[(&'static str, &'static str)]| {
+            let headers = headers.iter().map(|(name, value)| {
+                let name = header::HeaderName::from_bytes(name.as_bytes()).unwrap();
+                (name, HeaderValue::from_static(value))
+            });
+            is_page_visit(&headers.collect())
+        };
+        let (mode, dest) = ("Sec-Fetch-Mode", "Sec-Fetch-Dest");
+        assert!(visit(&[]));
+        assert!(visit(&[
+            (mode, "navigate"),
+            (dest, "document"),
+            ("Sec-Fetch-Site", "cross-site")
+        ]));
+        assert!(!visit(&[(mode, "no-cors"), (dest, "image")]));
+        assert!(!visit(&[(mode, "navigate"), (dest, "iframe")]));
+        assert!(!visit(&[(mode, "cors"), (dest, "empty")]));
+    }
+
+    #[test]
+    fn one_device_cannot_use_up_reading_documents() {
+        let login = Login {
+            store: crate::serve::state::temporary(),
+            open: Mutex::default(),
+            reading: Mutex::default(),
+        };
+        let start = |n: u8| login.start_reading(IpAddr::from([100, 64, 0, n]));
+        let (first, second) = (start(1), start(1));
+        assert!(first.is_some() && second.is_some() && start(1).is_none());
+        assert!(start(2).is_some());
+        drop(first);
+        assert!(start(1).is_some());
+        let all: Vec<_> = (2..20).filter_map(start).collect();
+        assert_eq!(all.len(), READING - 1);
     }
 
     #[test]

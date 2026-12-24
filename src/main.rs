@@ -85,7 +85,7 @@ enum Command {
     #[command(flatten)]
     Manage(manage::Manage),
     /// Let AI agents on your tailnet control the iPhone over MCP. Each agent
-    /// needs your approval, see `ohand connect`
+    /// needs your approval, see `ohand approve`
     Serve {
         #[arg(long, default_value_t = serve::DEFAULT_PORT, value_parser = clap::value_parser!(u16).range(1024..))]
         port: u16,
@@ -99,21 +99,34 @@ enum Command {
         #[arg(long, conflicts_with_all = ["runner", "host"])]
         fake: bool,
         /// Serve HTTPS with this certificate (PEM), e.g. from `tailscale cert`.
-        /// Needs --allow-host with the certificate's name
+        /// Needs --allow-host with the certificate's name. A real iPhone needs
+        /// this or --insecure-http
         #[arg(long, value_name = "FILE", requires_all = ["tls_key", "allow_host"])]
         tls_cert: Option<PathBuf>,
+        /// The certificate's key. Only your user may be able to read it
         #[arg(long, value_name = "FILE", requires = "tls_cert")]
         tls_key: Option<PathBuf>,
         /// Serve a real iPhone over plain HTTP. Agents cannot tell then whether
         /// they talk to this server or to another program on its address
-        #[arg(long)]
+        #[arg(long, conflicts_with = "tls_cert")]
         insecure_http: bool,
     },
 }
 
-const NEEDS_HTTPS: &str = "not started: over plain HTTP, agents cannot tell whether they talk to \
-this server or to another program on its address, and this version has no HTTPS. Try it with \
---fake, or accept this risk for a real iPhone with --insecure-http";
+const NEEDS_HTTPS: &str = "not started: a real iPhone needs HTTPS. Over plain HTTP, agents cannot \
+tell whether they talk to this server or to another program on its address.
+
+`tailscale cert` makes the certificate. It puts the name of this computer and of your tailnet in \
+public logs, and they stay there. If the name should not be public, rename the computer in \
+Tailscale first. Then run:
+
+  tailscale cert <computer>.<tailnet>.ts.net
+  ohand serve --allow-host <computer>.<tailnet>.ts.net \\
+    --tls-cert <computer>.<tailnet>.ts.net.crt --tls-key <computer>.<tailnet>.ts.net.key
+
+To accept the risk of plain HTTP instead, add --insecure-http";
+const INSECURE: &str = "warning: this is plain HTTP. Another program that takes this address could \
+get the agents' access to your iPhone.";
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
@@ -159,8 +172,11 @@ async fn run(Cli { target, command }: Cli) -> Result<()> {
             tls_key,
             insecure_http,
         } => {
-            if !fake && !insecure_http {
-                return Err(Error::Invalid(NEEDS_HTTPS.into()));
+            if !fake && tls_cert.is_none() {
+                if !insecure_http {
+                    return Err(Error::Invalid(NEEDS_HTTPS.into()));
+                }
+                eprintln!("{INSECURE}");
             }
             let options = serve::Options {
                 port,

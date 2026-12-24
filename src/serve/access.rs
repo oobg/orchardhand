@@ -1,6 +1,9 @@
 //! Who may do what, checked for every request and again while it runs.
 
-use super::{journal, state::Store};
+use super::{
+    journal::{self, Kind},
+    state::Store,
+};
 
 /// The connection a request belongs to.
 #[derive(Debug, Clone, PartialEq)]
@@ -64,7 +67,11 @@ impl Access for Store {
     }
 
     fn record(&self, caller: &Caller, action: &str, result: &str) {
-        journal::write(self, &caller.connection, &caller.app, action, result);
+        let kind = match result {
+            "sent" | "unknown" => Kind::Action,
+            _ => Kind::Other,
+        };
+        journal::write(self, kind, &caller.connection, &caller.app, action, result);
     }
 }
 

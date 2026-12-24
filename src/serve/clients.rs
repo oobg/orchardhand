@@ -16,6 +16,8 @@ const MAX_DOCUMENT: usize = 5 * 1024;
 const MAX_NAME: usize = 60;
 const MAX_REDIRECTS: usize = 10;
 const MAX_URI: usize = 1024;
+/// For all redirect URIs of a registration together, because they are kept.
+const MAX_REGISTRATION: usize = 2048;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Client {
@@ -53,6 +55,10 @@ impl Metadata {
     /// Every client is registered as a public one, whatever it asked for.
     pub fn into_registration(self) -> Result<(String, Vec<String>), RegistrationError> {
         check_redirects(&self.redirect_uris).map_err(RegistrationError::Redirect)?;
+        if self.redirect_uris.iter().map(String::len).sum::<usize>() > MAX_REGISTRATION {
+            let why = "the redirect URIs are too long";
+            return Err(RegistrationError::Redirect(why.into()));
+        }
         self.check_grants().map_err(RegistrationError::Metadata)?;
         Ok((
             clean_name(self.client_name.as_deref().unwrap_or_default()),
@@ -269,16 +275,47 @@ impl Client {
     }
 }
 
-/// Names are shown to the owner on a page and in a terminal, so nothing that
-/// moves the cursor or turns text around may stay.
+/// What the owner should know before approving an app.
+pub fn warnings(client_id: &str, redirect: &Url) -> Vec<String> {
+    let mut warnings =
+        vec!["Nobody has checked the app's name. Any app can call itself this.".to_owned()];
+    let returns_to = redirect.host_str().unwrap_or_default();
+    if is_loopback(redirect) {
+        warnings.push(
+            "This gives access to a program on the device that opened the page. Continue only if \
+             you just started connecting there."
+                .into(),
+        );
+    } else {
+        let described_at = Url::parse(client_id).ok();
+        let described_at = described_at.as_ref().and_then(Url::host_str);
+        if described_at.is_some_and(|host| host != returns_to) {
+            warnings.push(format!(
+                "The app's ID is on another website than {returns_to}, which gets the access."
+            ));
+        }
+    }
+    warnings
+}
+
+/// Names are shown to the owner on a page and in a terminal. So nothing may stay
+/// that moves the cursor or turns text around, and letters of scripts that look
+/// like Latin ones become visible.
 pub fn clean_name(name: &str) -> String {
     let invisible = |c: char| {
         c.is_control()
-            || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{ad}')
+            || matches!(c, '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
+    };
+    let known = |c: char| {
+        matches!(c, ' '..='~')
+            || matches!(c, '\u{c0}'..='\u{ff}') && c.is_alphabetic()
+            || matches!(c, '\u{3041}'..='\u{3096}' | '\u{30a1}'..='\u{30fc}') // kana
+            || matches!(c, '\u{4e00}'..='\u{9fff}' | '\u{ac00}'..='\u{d7a3}') // Han, Hangul
     };
     let name: String = name
         .chars()
         .filter(|c| !invisible(*c))
+        .map(|c| if known(c) { c } else { '\u{fffd}' })
         .take(MAX_NAME)
         .collect();
     let name = name.trim();
@@ -460,5 +497,40 @@ mod tests {
         assert_eq!(clean_name("\u{1b}[2JGood\u{202e}\n app"), "[2JGood app");
         assert_eq!(clean_name("\u{200b} "), "Unnamed app");
         assert_eq!(clean_name(&"x".repeat(500)).len(), MAX_NAME);
+        for name in ["Claude Code (v2)", "Café", "과수원 앱", "リンゴ", "苹果"] {
+            assert_eq!(clean_name(name), name);
+        }
+        // Cyrillic а, Greek ο, a full-width letter and an unusual space.
+        assert_eq!(clean_name("Cl\u{430}ude"), "Cl\u{fffd}ude");
+        assert_eq!(clean_name("C\u{3bf}de"), "C\u{fffd}de");
+        assert_eq!(clean_name("\u{ff21}pp\u{3000}x"), "\u{fffd}pp\u{fffd}x");
+    }
+
+    #[test]
+    fn the_owner_is_warned_about_names_and_other_websites() {
+        let warnings = |id: &str, to: &str| warnings(id, &Url::parse(to).unwrap());
+        let id = "https://app.example/client.json";
+        assert_eq!(warnings(id, "https://app.example/back").len(), 1);
+        assert_eq!(
+            warnings("ohand-0123", "https://other.example/back").len(),
+            1
+        );
+        let other = warnings(id, "https://other.example/back");
+        assert!(other[0].contains("Nobody") && other[1].contains("another website"));
+        let here = warnings(id, "http://127.0.0.1:50000/back");
+        assert!(here[0].contains("Nobody") && here[1].contains("that opened the page"));
+    }
+
+    #[test]
+    fn a_registration_has_a_size_limit() {
+        let register = |count: usize| {
+            let uri = format!("https://app.example/{}", "x".repeat(900));
+            let json = serde_json::json!({ "redirect_uris": vec![uri; count] });
+            serde_json::from_value::<Metadata>(json)
+                .unwrap()
+                .into_registration()
+        };
+        assert!(register(2).is_ok());
+        assert!(register(3).is_err());
     }
 }
