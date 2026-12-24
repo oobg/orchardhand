@@ -9,14 +9,15 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 use super::{
-    answer::{Answer, Request},
+    answer::{Answer, Request, Why},
     devices::Found,
+    net::Ask,
     saved::Address,
 };
 
 /// Changes with these messages, so that an updated `ohand` replaces an old
 /// process instead of misunderstanding it.
-pub const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "-6");
+pub const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "-7");
 
 const LONGEST_TEXT: usize = 4 * 1024 * 1024;
 const LONGEST_ATTACHMENT: usize = 64 * 1024 * 1024;
@@ -34,6 +35,14 @@ pub enum ToKeeper {
         version: String,
         address: Address,
     },
+    /// Reads what a Safari tab sends and receives.
+    Net {
+        version: String,
+        address: Address,
+        ask: Ask,
+    },
+    /// After `Net`: the person has heard enough and waits for the result.
+    Enough,
     Describe,
     /// The same as `Describe`, but only for this iPhone.
     Check {
@@ -55,6 +64,8 @@ pub enum FromKeeper {
     Done(Box<Answer>),
     /// As the control module made it, so that new kinds pass through.
     Event(serde_json::Value),
+    /// The attachment is the result, unless there is a reason why not.
+    Net(Option<Why>),
     OtherVersion,
     OtherIphone,
     Described(Found),

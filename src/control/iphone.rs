@@ -13,7 +13,7 @@ use std::{
     net::{IpAddr, Ipv4Addr, UdpSocket},
     path::PathBuf,
     sync::{
-        Arc,
+        Arc, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -45,12 +45,12 @@ use motion::Motion;
 
 use super::{
     App, Asking, Button, Changes, Connect, Device, Fault, Front, Input, Launch, Reading, Say,
-    Scene, Touch, TreeReading,
+    Scene, Services, Touch, TreeReading,
     tree::{Orientation, RawTree, Unread},
 };
 use crate::{
     media,
-    native::{Native, REMOTE_PAIRING_PORT},
+    native::{self, Native, REMOTE_PAIRING_PORT},
     phone::Point,
     proxy::LocalProxy,
 };
@@ -89,8 +89,12 @@ pub struct Tailscale {
     pairing_file: PathBuf,
     proxy: Option<LocalProxy>,
     system_screens: Vec<String>,
+    latest: Latest,
     turns: tree::Turns,
 }
+
+/// The newest connection, for [`Connect::services`].
+type Latest = Arc<std::sync::Mutex<Option<(AdapterHandle, RsdHandshake)>>>;
 
 impl Tailscale {
     /// `pairing_file` is made once over the cable with `ohand pair`.
@@ -101,6 +105,7 @@ impl Tailscale {
             pairing_file,
             proxy: None,
             system_screens: SYSTEM_SCREENS.map(String::from).to_vec(),
+            latest: Latest::default(),
             turns: tree::Turns::default(),
         }
     }
@@ -146,6 +151,8 @@ impl Tailscale {
             .prepare_and_say(say)
             .await
             .map_err(|e| Fault::Failed(e.to_string()))?;
+        *self.latest.lock().unwrap_or_else(PoisonError::into_inner) =
+            Some((native.adapter.clone(), native.rsd.clone()));
         Ok(IPhone::new(
             native.adapter,
             native.rsd,
@@ -160,6 +167,19 @@ impl Connect for Tailscale {
 
     async fn connect(&mut self, say: Say<'_>) -> Result<IPhone, Fault> {
         self.open(say).await
+    }
+
+    fn services(&self) -> Option<Services> {
+        let latest = self.latest.clone();
+        Some(Arc::new(move |service| {
+            let latest = latest.lock().unwrap_or_else(PoisonError::into_inner);
+            let latest = latest.clone();
+            Box::pin(async move {
+                let (mut adapter, rsd) = latest
+                    .ok_or_else(|| crate::phone::Error::Connect("there is no connection".into()))?;
+                native::stream(&mut adapter, &rsd, service).await
+            })
+        }))
     }
 }
 

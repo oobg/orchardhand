@@ -2,37 +2,57 @@
 
 Lists the tabs that are open in Safari on the iPhone, and what one of them sends and receives. It only listens: it never loads, changes or pauses a page.
 
-> **Not a command yet, and not tried on a real iPhone.** It is the library module `orchardhand::network` with an example, made from the [protocol description](spec/web-inspector-protocol.md).
+> **Not tried on a real iPhone.** It was made from the [protocol description](spec/web-inspector-protocol.md) and tested with a pretend iPhone.
 
 ## Before you start
 
 - On the iPhone, its owner turns on Settings > Apps > Safari > Advanced > Web Inspector. `ohand` never does that.
 - Open Safari on the iPhone, and close Safari's inspector on a Mac. Only one inspector can read a tab. A page can also forbid inspection, and then it stays silent too.
+- Save the iPhone once with [`ohand use`](cli.md#set-up).
 
 ## Use
 
 ```sh
-export OHAND_HOST=<Tailscale address> OHAND_PAIRING_FILE=<file>
-cargo run --example network
-cargo run --example network -- 3 --seconds 30 --cookies --body /api/cart
+ohand net tabs          # which tabs are open, with their numbers
+ohand net listen 3      # listen to tab 3 for 20 seconds
+ohand net show 2        # all about request 2
 ```
 
-The first run lists the tabs, the second one listens to tab 3. **Load the page on the iPhone while it listens.** What came before is not reported.
+**Load the page on the iPhone when `listen` says so.** What came before is not reported. Other commands work meanwhile, so an agent can tap while it listens. Ctrl-C ends it early and still shows the result.
+
+| Option of `listen` | Meaning |
+| --- | --- |
+| `--seconds <N>` | How long, up to 600. Default 20 |
+| `--body <TEXT>` | Also read the bodies of requests whose address contains this, such as `/api/cart`. Can be repeated |
+| `--cookies` | Also list the cookies of the page |
+| `--keep <MINUTES>` | How long `show` can show it again. Default 60, and 0 keeps nothing |
+
+`tabs`, `listen` and `show` print JSON with `--json` (`ohand.net`, version 1).
 
 ## Output
 
-The plain text has one thing per line: a summary, what failed, what was slow (1 second or more), then every request in order.
+One request is one line. First a summary, then what failed, then what was slow (1 second or more), then the others. Each request comes once, and its number tells the order.
 
 ```text
-Tab "Shop", 30 seconds. 2 requests: 1 failed, 0 slow, 0 not finished.
+Tab "Shop", 20 seconds. 3 requests: 1 failed, 1 more slow, 0 not finished. The slowest took 1.4 seconds.
 Failed:
-2. POST https://shop.example/api/cart?id=[hidden 1, 1 to 15 characters]: 500 server error, 210 milliseconds, under 1 KB.
-All, in order:
-1. GET https://shop.example/: 200 OK, 480 milliseconds, 12.4 KB.
-2. POST https://shop.example/api/cart?id=[hidden 1, 1 to 15 characters]: 500 server error, 210 milliseconds, under 1 KB.
+3. POST shop.example/api/cart: 500 server error, 210 milliseconds, under 1 KB.
+Slow, 1 second or more:
+2. GET shop.example/api/items: 200 OK, 1.4 seconds, 48.1 KB.
+The others, in order:
+1. GET shop.example/: 200 OK, 480 milliseconds, 12.4 KB.
 ```
 
-`--json` (`ohand.net`, version 1) has the same and the headers.
+The lines leave out `https://` and what comes after the path. `ohand net show 3` has the whole address, the headers and the bodies:
+
+```text
+Request 3 of 3.
+Method: POST
+Address: https://shop.example/api/cart?id=[hidden 1, 1 to 15 characters]
+Result: 500 server error
+Time: 210 milliseconds
+Received: under 1 KB
+```
 
 - **"No network events received" does not mean that there were no requests.** Load the page again while it listens.
 - When a tab moves to another process of Safari, often on the way to another site, its first requests can be missing. A note says so.
@@ -41,12 +61,13 @@ All, in order:
 
 ## Private data
 
-- **Values are hidden as soon as they arrive, and there is no option to show them.** Equal values get the same number within one run, so a session that changed can be noticed. This holds only for what pages of one site send to one server. The same value elsewhere gets another number. Of the length only a range is shown, such as 16 to 31 characters.
-- Addresses keep the server, the path and the names in the query. Parts of the path that look like a token, a number of a person or an email address are hidden, and so is everything after a part such as `reset` or `token`. The same goes for addresses in titles.
+- **Values are hidden as soon as they arrive, and there is no option to show them.** Equal values get the same number within one run, so a session that changed can be noticed. This holds only for what one page sends to one server, until the page is opened again. The same value elsewhere gets another number. Of the length only a range is shown, such as 16 to 31 characters.
+- Addresses keep the server, the path and the names in the query. Parts of the path that look like a token, a number of a person or an email address are hidden, and so is what comes after a word such as `reset`, `login` or `token`, in the same part or the next ones. A few common words, such as `list` or `status`, are still shown there. The same goes for addresses in titles. Titles also lose numbers of four or more digits, except in a whole date, and what looks like a token.
 - **A random token in a path can still be shown,** in full or in part, also a long one, when nothing before it says what it is.
 - The size of an answer is shown from 1 KB on. Smaller ones are only "under 1 KB", since a short answer can be a single token. The size of a sent body is never shown.
 - Headers and cookies keep their names, unless a name looks like an email address or a token. Only harmless headers, such as `Content-Type`, keep their value, and `Date` and `Expires` only when it is a date.
 - Cookies are listed with `--cookies`: name, server, path, expiry, `Secure`, `HttpOnly` and `SameSite`.
 - `--body` shows the names in a JSON or form body and the kinds of the values, for up to 20 bodies of at most 1 MB. Other bodies are not shown.
 - **Titles, paths and names can still say something private,** such as a person's name used as a path. Read a report before you share it.
-- When the owner protects Safari (`com.apple.mobilesafari`) or has taken control, nothing is read. **The example checks this only once, when it starts.** What the owner changes later does not stop it. Press Ctrl-C.
+- **When the owner protects Safari (`com.apple.mobilesafari`) or takes control, listening ends at once,** and nothing that was heard is shown or kept. `ohand` looks 10 times a second. `show` is refused then too.
+- The last recording is a file in the `ohand` folder that only your user can read. It holds no hidden values. The next `ohand net` after its time deletes it, or the process in the background if it runs. A new recording replaces it, and protecting Safari removes it at the next `ohand net`.
