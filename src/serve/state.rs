@@ -229,7 +229,11 @@ pub enum Uninvited {
     /// It never existed, or its time is over.
     Unknown,
     /// The one with this name was used before. Whoever used it is disconnected now.
-    Used(String),
+    Used {
+        name: String,
+        /// It had not come back before.
+        is_news: bool,
+    },
     /// It came from another device than the one that opened the page.
     Elsewhere,
     /// It gives nothing of what the app asks for, and is still good.
@@ -480,15 +484,20 @@ impl State {
             if let Some(invitation) = self.invitations.get_mut(&key) {
                 invitation.ended = true;
             }
-            return Err(Uninvited::Used(name));
+            return Err(Uninvited::Used {
+                name,
+                is_news: true,
+            });
         }
         let invitation = self.invitations.get_mut(&key);
         let Some(invitation) = invitation.filter(|i| i.until > now) else {
             return Err(Uninvited::Unknown);
         };
         if invitation.used {
-            invitation.ended = true;
-            return Err(Uninvited::Used(invitation.name.clone()));
+            return Err(Uninvited::Used {
+                is_news: !std::mem::replace(&mut invitation.ended, true),
+                name: invitation.name.clone(),
+            });
         }
         let given = invitation.rights.and(wanted);
         if given == Rights::default() {

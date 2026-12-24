@@ -199,7 +199,9 @@ impl Live {
                 steps: Some(steps.len()),
                 ..event("input.batch")
             },
-            Request::Apps | Request::Screen | Request::Read { .. } => event("input.other"),
+            Request::Apps | Request::Screen | Request::Read { .. } | Request::Check { .. } => {
+                event("input.other")
+            }
         };
         let is_command = true;
         Some(self.queue(
