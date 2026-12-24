@@ -8,10 +8,14 @@
 
 ```sh
 ohand serve --fake                          # 가짜 아이폰으로 시험
-ohand serve                                 # 케이블로 연결한 아이폰
-ohand --pairing-file ~/iphone.plist --host <아이폰 Tailscale IP> serve
-ohand serve --allow-host my-mac.example.ts.net   # MagicDNS 이름으로도 접속
+ohand serve --insecure-http                 # 케이블로 연결한 아이폰
+ohand --pairing-file ~/iphone.plist --host <아이폰 Tailscale IP> serve --insecure-http
+ohand serve --fake --allow-host my-mac.example.ts.net   # MagicDNS 이름으로도 접속
 ```
+
+> **A real iPhone needs `--insecure-http` in this version.** Over plain HTTP an agent cannot tell whether it talks to
+> this server or to another program on its address. Tailscale encrypts the traffic between devices but does not check
+> that.
 
 시작하면 `http://<Tailscale IP>:7717/mcp` 주소를 출력한다. 이 주소를 에이전트의 MCP 설정에 Streamable HTTP로 넣는다. 아이폰에는 에이전트가 처음 요청할 때 접속한다.
 
@@ -24,6 +28,10 @@ ohand serve --allow-host my-mac.example.ts.net   # MagicDNS 이름으로도 접�
 1. **듣는 주소.** 이 컴퓨터의 Tailscale 주소 하나에서만 듣는다. `0.0.0.0`, `::`, LAN, `127.0.0.1`은 `--address`로 지정해도 거절한다. Tailscale이 꺼져 있으면 이유를 알리고 시작하지 않는다. 실행 중에 주소가 15초쯤 사라지면 끝낸다.
 2. **접속한 쪽의 주소.** Tailscale 범위나 이 컴퓨터가 아니면 HTTP를 읽기 전에 끊는다. 운영체제에 따라 LAN의 컴퓨터가 Tailscale 주소로 패킷을 보낼 수 있기 때문이다. 여기서는 주소 범위만 본다. 같은 100.64.0.0/10을 쓰는 다른 네트워크에서 온 연결은 이 단계에서 걸러지지 않는다.
 3. **Host와 Origin.** Host는 듣는 주소와 `--allow-host`로 준 이름만 받고 포트까지 맞아야 한다. Origin이 있으면 같은 주소여야 한다. 악성 웹 페이지가 브라우저를 거쳐 접속하는 것을 막는다.
+
+The server keeps at most 24 connections from one device and 96 in total. At the limit, the oldest connection without an
+accepted request is closed. A connection that sends no complete request header within 30 seconds, or no complete body
+within 15, is closed too.
 
 100.64.0.0/10은 통신사와 다른 VPN도 쓴다. 그래서 들을 주소를 고를 때는 인터페이스도 확인한다. Linux와 Windows는 이름이 `tailscale`로 시작해야 한다. macOS는 VPN 이름이 모두 `utun`이라 Tailscale 전용 IPv6 주소(`fd7a:115c:a1e0::/48`)가 함께 있어야 한다. 인터페이스 이름을 바꿨거나 macOS에서 Tailscale IPv6를 껐으면 시작하지 않는다.
 
@@ -83,6 +91,13 @@ scripts\install.ps1 -Uninstall
 - 현재 사용자 폴더에만 설치한다. macOS와 Linux는 `~/.local/bin`, Windows는 `%LOCALAPPDATA%\Programs\orchardhand`다. 관리자 권한은 필요 없고 PATH는 바꾸지 않는다.
 - 자동 시작은 고른 경우에만 등록한다. macOS는 launchd, Linux는 systemd 사용자 서비스, Windows는 작업 스케줄러를 쓴다.
 - 다시 실행하면 업데이트하고 자동 시작 설정은 유지한다. 실패하면 이전 버전이 남는다.
+- The scripts record what they installed, in `~/.config/orchardhand/installed` or
+  `%LOCALAPPDATA%\Programs\orchardhand.install.json`. They never run, replace or remove a program, service or task with
+  the same name that they did not install, or that was changed since.
+- `OHAND_INSTALL_DIR` and `-InstallDir` must be full paths.
+- The scripts download nothing. `--from` only checks that the file runs, so use a file you built or got from this
+  repository's CI. The first release needs checksums or signatures.
+- `scripts/install-runner-macos.sh` fetches WebDriverAgent by tag, not by commit, and a tag can be moved.
 - Tailscale이 꺼져 있으면 macOS와 Linux는 30초, Windows는 5분 간격으로 다시 시도한다.
 - 자동 시작에는 `OHAND_HOST` 같은 환경 변수가 전달되지 않는다. 필요한 값은 인자로 준다.
 - Linux 서버에서 로그아웃한 뒤에도 실행하려면 `loginctl enable-linger`가 필요하다. 스크립트가 대신 하지는 않는다.

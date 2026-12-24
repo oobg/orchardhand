@@ -1,12 +1,14 @@
 //! `ohand serve`: a long-running MCP server (Streamable HTTP) for one iPhone.
 //!
 //! A request passes these checks, in this order:
-//! 1. [`tailnet`]: it arrived on a Tailscale address, from a Tailscale address.
+//! 1. [`tailnet`]: it arrived on a Tailscale address, from a Tailscale address,
+//!    and [`connections`] has room for it.
 //! 2. [`access::Access::identify`]: who sent it.
 //! 3. rmcp: the `Host` and `Origin` headers, against DNS rebinding.
 //! 4. [`access::Access::permit`]: whether they may do this now.
 
 pub mod access;
+mod connections;
 pub mod desk;
 pub mod tailnet;
 #[cfg(test)]
@@ -21,6 +23,7 @@ use std::{
 
 use axum::{
     Router,
+    body::Body,
     extract::{Request, State},
     http::StatusCode,
     middleware::{Next, from_fn_with_state},
@@ -34,6 +37,7 @@ use tokio_util::sync::CancellationToken;
 
 use self::{
     access::{Access, EveryoneOnTheTailnet},
+    connections::{Standing, read_body},
     desk::{Desk, Patience},
     tailnet::TailnetOnly,
     tools::Tools,
@@ -82,9 +86,10 @@ pub async fn run<R: Reach + Send + 'static>(options: Options, phone: R) -> Resul
 
     let stop = CancellationToken::new();
     let _stop_on_return = stop.clone().drop_guard();
-    let mut server = std::pin::pin!(serve(listener, &hosts, desk.clone(), access, stop.clone()));
+    let app = app(&hosts, desk.clone(), access);
+    let mut server = std::pin::pin!(connections::serve(listener, app, stop.clone()));
     let result = tokio::select! {
-        result = &mut server => return result,
+        () = &mut server => return Ok(()),
         () = stop_signal() => Ok(()),
         () = desk.stopped() => Err(Error::Invalid("stopped: the iPhone thread failed".into())),
         () = address_lost(ip) => Err(Error::Invalid(
@@ -113,14 +118,7 @@ fn hosts(address: SocketAddr, names: &[String]) -> Result<Vec<String>> {
     Ok(hosts)
 }
 
-/// Runs until `stop` is cancelled and the open requests are finished.
-async fn serve(
-    listener: TailnetOnly,
-    hosts: &[String],
-    desk: Desk,
-    access: Arc<dyn Access>,
-    stop: CancellationToken,
-) -> Result<()> {
+fn app(hosts: &[String], desk: Desk, access: Arc<dyn Access>) -> Router {
     let config = StreamableHttpServerConfig::default()
         // Sessions are gone from MCP 2026-07-28, and older clients work without
         // them. Without sessions there is also nothing to steal or to revoke.
@@ -134,23 +132,25 @@ async fn serve(
         Arc::new(NeverSessionManager::default()),
         config,
     );
-    let app = Router::new()
+    Router::new()
         .route_service(PATH, mcp)
-        .layer(from_fn_with_state(access, identify));
-    axum::serve(listener, app)
-        .with_graceful_shutdown(stop.cancelled_owned())
-        .await
-        .map_err(|e| Error::Invalid(format!("stopped: {e}")))
+        .layer(from_fn_with_state(access, identify))
 }
 
 async fn identify(
     State(access): State<Arc<dyn Access>>,
-    mut request: Request,
+    request: Request,
     next: Next,
 ) -> std::result::Result<Response, StatusCode> {
-    let caller = access.identify(request.headers())?;
-    request.extensions_mut().insert(caller);
-    Ok(next.run(request).await)
+    let (mut parts, body) = request.into_parts();
+    let caller = access.identify(&parts.headers)?;
+    let body = read_body(body, MAX_BODY).await?;
+    let standing = parts.extensions.get::<Standing>();
+    if standing.is_some_and(|standing| !standing.accept()) {
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    parts.extensions.insert(caller);
+    Ok(next.run(Request::from_parts(parts, Body::from(body))).await)
 }
 
 /// Ends when the address is gone for a while, not for a moment. Someone else

@@ -45,7 +45,7 @@ ohand --runner http://<iphone>:8100 screen   # visible text, through a runner
 
 ```sh
 ohand serve --fake               # try it with a pretend iPhone
-ohand serve                      # MCP (Streamable HTTP) on this computer's Tailscale address
+ohand serve --insecure-http      # MCP (Streamable HTTP) on this computer's Tailscale address
 ```
 
 It listens on Tailscale only and does not start without it. **There is no login yet**: anything your tailnet lets
