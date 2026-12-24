@@ -248,9 +248,13 @@ pub async fn run<C: Connect>(
     }
     let app = app(sites, desk.clone(), store.clone(), feed, runs);
     let owner = async {
-        if let Ok(door) = door {
-            door.serve(store.clone(), stop.clone()).await;
-        }
+        let door = async {
+            if let Ok(door) = door {
+                door.serve(store.clone(), stop.clone()).await;
+            }
+        };
+        let ending = stop.run_until_cancelled(welcome::end_in_time(&store));
+        tokio::join!(door, ending)
     };
     let server = connections::serve(listener, tls, app, stop.clone());
     let mut server = std::pin::pin!(async { tokio::join!(server, owner) });
