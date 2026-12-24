@@ -1,0 +1,29 @@
+[package]
+name = "orchardhand"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "Give your AI agent a real iPhone. Let it see, tap, and type."
+license = "MIT"
+repository = "https://github.com/oobg/orchardhand"
+
+[[bin]]
+name = "ohand"
+path = "src/main.rs"
+
+[dependencies]
+base64 = "0.22"
+clap = { version = "4", features = ["derive", "env"] }
+plist = "1.8"
+reqwest = { version = "0.12", default-features = false, features = ["json"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "time"] }
+uuid = { version = "1", features = ["v4"] }
+
+# Pinned past v0.1.68 for tunnel fixes that are not in a release yet.
+[dependencies.idevice]
+git = "https://github.com/jkcoxson/idevice"
+rev = "49e95846aede47a819177fcd51fcfbf92f1087a1"
+default-features = false
+features = ["ring", "usbmuxd", "tcp", "rsd", "core_device", "core_device_proxy", "display_stream", "remote_pairing", "tunnel_tcp_stack", "xctest"]

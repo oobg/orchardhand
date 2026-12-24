@@ -1,0 +1,163 @@
+//! Control through a WebDriverAgent runner that is already serving HTTP.
+
+use std::time::Duration;
+
+use base64::{Engine, prelude::BASE64_STANDARD};
+use reqwest::{Client, Method};
+use serde_json::{Value, json};
+
+use crate::phone::{Error, Node, Phone, Point, Result};
+
+pub struct Runner {
+    base: String,
+    http: Client,
+    session: Option<String>,
+}
+
+impl Runner {
+    pub fn new(url: &str) -> Result<Self> {
+        let http = Client::builder()
+            .connect_timeout(Duration::from_secs(5))
+            .timeout(Duration::from_secs(60))
+            // The address is a phone on a private network. Never hand it to a proxy.
+            .no_proxy()
+            .build()
+            .map_err(|e| Error::Connect(e.to_string()))?;
+        Ok(Self {
+            base: url.trim_end_matches('/').to_owned(),
+            http,
+            session: None,
+        })
+    }
+
+    async fn call(&self, method: Method, path: &str, body: Option<Value>) -> Result<Value> {
+        let mut request = self.http.request(method, format!("{}{path}", self.base));
+        if let Some(body) = body {
+            request = request.json(&body);
+        }
+        // `without_url`: the address must not end up in logs people paste.
+        let response = request
+            .send()
+            .await
+            .map_err(|e| Error::Connect(e.without_url().to_string()))?;
+        let ok = response.status().is_success();
+        let mut reply: Value = response
+            .json()
+            .await
+            .map_err(|e| Error::Device(e.without_url().to_string()))?;
+        let value = reply["value"].take();
+        if ok && value.get("error").is_none_or(Value::is_null) {
+            return Ok(value);
+        }
+        let message = value["message"].as_str().unwrap_or("unknown error");
+        Err(Error::Device(message.to_owned()))
+    }
+
+    /// Input needs a session. It is made without an app, so no app is launched.
+    async fn session(&mut self) -> Result<String> {
+        if let Some(id) = &self.session {
+            return Ok(id.clone());
+        }
+        let body = json!({ "capabilities": { "alwaysMatch": {} } });
+        let value = self.call(Method::POST, "/session", Some(body)).await?;
+        let id = value["sessionId"]
+            .as_str()
+            .ok_or_else(|| Error::Device("the runner did not return a session".into()))?;
+        self.session = Some(id.to_owned());
+        Ok(id.to_owned())
+    }
+
+    async fn screen_size(&self) -> Result<(f64, f64)> {
+        let value = self.call(Method::GET, "/wda/screen", None).await?;
+        let size = &value["screenSize"];
+        match (size["width"].as_f64(), size["height"].as_f64()) {
+            (Some(w), Some(h)) if w > 0.0 && h > 0.0 => Ok((w, h)),
+            _ => Err(Error::Device(
+                "the runner did not report a screen size".into(),
+            )),
+        }
+    }
+}
+
+impl Phone for Runner {
+    async fn status(&mut self) -> Result<String> {
+        let value = self.call(Method::GET, "/status", None).await?;
+        if value["ready"].as_bool() != Some(true) {
+            return Err(Error::Device("the runner is up but not ready".into()));
+        }
+        let ios = value["os"]["version"].as_str().unwrap_or("unknown");
+        Ok(format!("ready (runner, iOS {ios})"))
+    }
+
+    async fn read(&mut self) -> Result<Vec<Node>> {
+        let size = self.screen_size().await?;
+        let tree = self.call(Method::GET, "/source?format=json", None).await?;
+        let mut nodes = Vec::new();
+        collect(&tree, size, &mut nodes);
+        Ok(nodes)
+    }
+
+    async fn screenshot(&mut self) -> Result<Vec<u8>> {
+        let value = self.call(Method::GET, "/screenshot", None).await?;
+        BASE64_STANDARD
+            .decode(value.as_str().unwrap_or_default())
+            .ok()
+            .filter(|png| !png.is_empty())
+            .ok_or_else(|| Error::Device("the runner returned no image".into()))
+    }
+
+    async fn tap(&mut self, at: Point) -> Result<()> {
+        let (w, h) = self.screen_size().await?;
+        let session = self.session().await?;
+        let body = json!({ "x": at.x() * w, "y": at.y() * h });
+        self.call(
+            Method::POST,
+            &format!("/session/{session}/wda/tap"),
+            Some(body),
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn type_text(&mut self, text: &str) -> Result<()> {
+        let session = self.session().await?;
+        let body = json!({ "value": [text] });
+        self.call(
+            Method::POST,
+            &format!("/session/{session}/wda/keys"),
+            Some(body),
+        )
+        .await?;
+        Ok(())
+    }
+}
+
+fn is_true(value: &Value) -> bool {
+    value.as_bool() == Some(true) || matches!(value.as_str(), Some("1" | "true"))
+}
+
+/// Keep visible, labelled elements whose center is on screen.
+fn collect(tree: &Value, (w, h): (f64, f64), out: &mut Vec<Node>) {
+    let label = ["label", "value", "name"]
+        .iter()
+        .find_map(|key| tree[key].as_str().filter(|s| !s.trim().is_empty()));
+    let rect = &tree["rect"];
+    let center = |origin: &str, length: &str, full: f64| {
+        Some((rect[origin].as_f64()? + rect[length].as_f64()? / 2.0) / full)
+    };
+    if let (Some(label), Some(x), Some(y)) =
+        (label, center("x", "width", w), center("y", "height", h))
+        && is_true(&tree["isVisible"])
+        && let Ok(center) = Point::new(x, y)
+    {
+        let kind = tree["type"].as_str().unwrap_or("Other").to_owned();
+        out.push(Node {
+            kind,
+            label: label.to_owned(),
+            center,
+        });
+    }
+    for child in tree["children"].as_array().into_iter().flatten() {
+        collect(child, (w, h), out);
+    }
+}

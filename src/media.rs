@@ -1,0 +1,100 @@
+//! Opens the CoreDevice screen stream that iOS 27 requires before it accepts
+//! touches and keys from a computer. The video itself is thrown away.
+//!
+//! Adapted from `tools/src/coredevice_stream.rs` in jkcoxson/idevice.
+//! MIT License, see LICENSES/idevice.txt.
+
+use idevice::{
+    ReadWrite, RsdService,
+    core_device::{
+        CallInfoBlob, DisplayServiceClient, build_screen_audio_offer, build_screen_video_offer,
+        build_start_audio_parameters, build_start_video_parameters,
+    },
+    rsd::RsdHandshake,
+    tcp::handle::{AdapterHandle, UdpSocketHandle},
+};
+use uuid::Uuid;
+
+use crate::phone::{Error, Result};
+
+/// What Apple's own client sends. A larger mask makes the device reject the video.
+const CLIENT_SUPPORTED_FEATURES: u64 = 140;
+const MAIN_DISPLAY: i64 = 1;
+
+pub struct Stream {
+    client: DisplayServiceClient<Box<dyn ReadWrite>>,
+    /// Closing these ports ends the stream.
+    _sockets: [UdpSocketHandle; 2],
+}
+
+impl Stream {
+    pub async fn stop(mut self) {
+        // The input was already delivered, so a failed stop is not a failed input.
+        let _ = self.client.stop_media_stream().await;
+    }
+}
+
+pub async fn start(adapter: &mut AdapterHandle, rsd: &mut RsdHandshake) -> Result<Stream> {
+    let refused = |step: &str, e: &dyn std::fmt::Debug| {
+        Error::Device(format!("could not open the screen stream ({step}): {e:?}"))
+    };
+    let mut client = DisplayServiceClient::connect_rsd(adapter, rsd)
+        .await
+        .map_err(|e| refused("display service", &e))?;
+    let audio = adapter
+        .bind_udp(0)
+        .await
+        .map_err(|e| refused("audio port", &e))?;
+    let video = adapter
+        .bind_udp(0)
+        .await
+        .map_err(|e| refused("video port", &e))?;
+    let host = adapter.host_ip().to_string();
+    let device = adapter.peer_ip().to_string();
+    let call_info = CallInfoBlob {
+        call_id: 0,
+        client_version: 1,
+        device_type: "Mac17,7".into(),
+        framework_version: "2205.3.1".into(),
+        os_version: "25F71".into(),
+        device_name: None,
+        audio_device_uid: None,
+    };
+    let new_id = || Uuid::new_v4().to_string().to_uppercase();
+    let session = Uuid::new_v4();
+
+    // Audio comes first: it creates the session that the video then joins.
+    let offer =
+        build_screen_audio_offer(&new_id(), &call_info).map_err(|e| refused("audio offer", &e))?;
+    client
+        .start_media_stream(build_start_audio_parameters(
+            &host,
+            audio.local_port(),
+            &device,
+            50000,
+            offer,
+            CLIENT_SUPPORTED_FEATURES,
+            session,
+        ))
+        .await
+        .map_err(|e| refused("audio", &e))?;
+    let offer = build_screen_video_offer(&new_id(), &call_info, Uuid::new_v4().as_u128() as u32)
+        .map_err(|e| refused("video offer", &e))?;
+    client
+        .start_media_stream(build_start_video_parameters(
+            &host,
+            video.local_port(),
+            &device,
+            50001,
+            offer,
+            CLIENT_SUPPORTED_FEATURES,
+            MAIN_DISPLAY,
+            session,
+        ))
+        .await
+        .map_err(|e| refused("video", &e))?;
+    Ok(Stream {
+        client,
+        _sockets: [audio, video],
+    })
+}
