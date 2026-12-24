@@ -17,7 +17,7 @@ const FILE: &str = "aliases.json";
 /// The last two are what take and give were called before.
 const SAFETY: [&str; 6] = ["take", "give", "stop", "lock", "pause", "resume"];
 /// Commands of the program that are not in this module.
-const OTHER_COMMANDS: [&str; 17] = [
+const OTHER_COMMANDS: [&str; 18] = [
     "help",
     "lock",
     "pair",
@@ -32,6 +32,7 @@ const OTHER_COMMANDS: [&str; 17] = [
     "pause",
     "resume",
     "protected",
+    "hook",
     "shortcut",
     "view",
     "activity",
@@ -59,7 +60,7 @@ fn built_in(name: &str) -> Option<&'static (&'static str, &'static str)> {
 
 /// Small and half-width letters, because people take the others for the same name.
 /// Some keyboards for Asian languages type `ｔａｋｅ`.
-fn plain(name: &str) -> String {
+pub(super) fn plain(name: &str) -> String {
     let half = |c: char| match c {
         '\u{ff01}'..='\u{ff5e}' => char::from_u32(u32::from(c) - 0xfee0).unwrap_or(c),
         _ => c,

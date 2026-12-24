@@ -1,7 +1,15 @@
-use std::time::Duration;
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    task::{Context, Poll},
+    time::Duration,
+};
 
+use idevice::tcp::adapter::Adapter;
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt, DuplexStream, duplex},
+    io::{AsyncReadExt, AsyncWriteExt, DuplexStream, ReadBuf, duplex},
     time::sleep,
 };
 
@@ -11,6 +19,7 @@ const SECRET: [u8; 32] = [0xA7; 32];
 const ONE_MIB: usize = 1 << 20;
 
 fn server(secret: [u8; 32], suites: &str) -> Ssl {
+    start().unwrap();
     let mut context = SslContext::builder(SslMethod::tls_server()).unwrap();
     context
         .set_max_proto_version(Some(SslVersion::TLS1_2))
@@ -117,6 +126,119 @@ async fn a_write_that_was_given_up_and_repeated_arrives_once() {
     ours.flush().await.unwrap();
     reading.await.unwrap();
     assert!(gave_up > 50, "{gave_up}");
+}
+
+/// Never takes a write at once. What comes after one that had to wait has to be the
+/// same, because OpenSSL has already encrypted it.
+#[derive(Debug)]
+struct Hesitant {
+    waiting: Option<Vec<u8>>,
+    polls: usize,
+    repeated: Arc<AtomicUsize>,
+    /// How often something else came.
+    changed: Arc<AtomicUsize>,
+}
+
+impl AsyncWrite for Hesitant {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        data: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        if let Some(waiting) = &self.waiting {
+            let count = if waiting == data {
+                &self.repeated
+            } else {
+                &self.changed
+            };
+            count.fetch_add(1, Ordering::SeqCst);
+        }
+        self.polls += 1;
+        if self.polls.is_multiple_of(40) {
+            self.waiting = None;
+            // Not all of it, so that the rest is a write of its own.
+            return Poll::Ready(Ok(data.len().div_ceil(2)));
+        }
+        self.waiting = Some(data.to_vec());
+        let waker = cx.waker().clone();
+        tokio::spawn(async move {
+            sleep(Duration::from_millis(5)).await;
+            waker.wake();
+        });
+        Poll::Pending
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+}
+
+impl AsyncRead for Hesitant {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        _: &mut Context<'_>,
+        _: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Poll::Pending
+    }
+}
+
+/// `a_write_that_was_given_up_and_repeated_arrives_once` relies on this.
+#[tokio::test(start_paused = true)]
+async fn the_adapter_repeats_a_write_that_it_gave_up() {
+    let (repeated, changed) = <(Arc<AtomicUsize>, Arc<AtomicUsize>)>::default();
+    let peer = Hesitant {
+        waiting: None,
+        polls: 0,
+        repeated: repeated.clone(),
+        changed: changed.clone(),
+    };
+    let [ours, theirs] = ["fd00::1", "fd00::2"].map(|ip| ip.parse().unwrap());
+    let mut adapter = Adapter::new(Box::new(peer), ours, theirs).to_async_handle();
+    // Each one queues more, and is given up while something waits.
+    for port in 1000..1050 {
+        let connecting = adapter.connect(port);
+        let _ = tokio::time::timeout(Duration::from_millis(12), connecting).await;
+    }
+    let count = |of: Arc<AtomicUsize>| of.load(Ordering::SeqCst);
+    assert_eq!(count(changed), 0);
+    assert!(count(repeated) > 50);
+}
+
+/// Run by the next test in a process of its own.
+#[tokio::test]
+#[ignore = "needs a bad OPENSSL_CONF"]
+async fn connects_whatever_the_settings_file_says() {
+    let (ours, theirs) = duplex(ONE_MIB);
+    let ours = connect(ours, &SECRET);
+    let theirs = async { accept(theirs, server(SECRET, SUITES)).await };
+    let (ours, theirs) = tokio::join!(ours, theirs);
+    ours.unwrap();
+    theirs.unwrap();
+}
+
+#[test]
+fn a_settings_file_for_other_programs_changes_nothing() {
+    let file = std::env::temp_dir().join(format!("oh-{}.cnf", uuid::Uuid::new_v4()));
+    // Allows only newer versions, for every program that reads it.
+    let text = "openssl_conf = all\n[all]\nssl_conf = ssl\n[ssl]\nsystem_default = tls\n\
+                [tls]\nMinProtocol = TLSv1.3\nCipherString = ECDHE\n";
+    std::fs::write(&file, text).unwrap();
+    let tests = std::env::current_exe().unwrap();
+    let name = "tunnel_tls::tests::connects_whatever_the_settings_file_says";
+    let run = std::process::Command::new(tests)
+        .args(["--exact", name, "--ignored"])
+        .env("OPENSSL_CONF", &file)
+        .output()
+        .unwrap();
+    std::fs::remove_file(file).unwrap();
+    let said = String::from_utf8_lossy(&run.stdout);
+    assert!(run.status.success(), "{said}");
+    assert!(said.contains("1 passed"), "{said}");
 }
 
 #[tokio::test]

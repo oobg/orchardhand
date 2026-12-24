@@ -4,6 +4,8 @@
 use std::{
     io::{self, ErrorKind},
     pin::Pin,
+    ptr,
+    sync::LazyLock,
 };
 
 use openssl::{
@@ -20,11 +22,35 @@ const CLOSED: i32 = 294;
 /// `SSL_OP_LEGACY_SERVER_CONNECT`, which it does not name either.
 const LEGACY_SERVER: SslOptions = SslOptions::from_bits_retain(4);
 
+/// `OPENSSL_INIT_NO_LOAD_CONFIG`, which `openssl_sys` does not name.
+const NO_LOAD_CONFIG: u64 = 0x80;
+
+/// OpenSSL reads a settings file when it is first used, from `OPENSSL_CONF` or its
+/// usual place. That file is for other programs, and could break the tunnel.
+/// So this has to run before anything else of OpenSSL.
+fn start() -> io::Result<()> {
+    static STARTED: LazyLock<bool> = LazyLock::new(|| {
+        // The rest is what `openssl_sys::init` asks for.
+        let options = NO_LOAD_CONFIG
+            | openssl_sys::OPENSSL_INIT_LOAD_SSL_STRINGS
+            | openssl_sys::OPENSSL_INIT_NO_ATEXIT;
+        // SAFETY: OpenSSL allows this call at any time and from any thread. Without
+        // settings, it only takes the options.
+        unsafe { openssl_sys::OPENSSL_init_ssl(options, ptr::null()) == 1 }
+    });
+    if *STARTED {
+        Ok(())
+    } else {
+        Err(io::Error::other("OpenSSL does not start"))
+    }
+}
+
 /// Fails when the other side does not prove that it has `secret` too.
 pub(crate) async fn connect<S>(stream: S, secret: &[u8]) -> io::Result<SslStream<S>>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
+    start()?;
     let ssl = client(secret)?;
     let mut stream = SslStream::new(ssl, stream)?;
     Pin::new(&mut stream).connect().await.map_err(failure)?;

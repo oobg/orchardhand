@@ -35,6 +35,7 @@ struct WillBeSent {
     request_id: String,
     #[serde(rename = "documentURL")]
     page: Option<String>,
+    loader_id: Option<String>,
     request: Sent,
     timestamp: Option<f64>,
     r#type: Option<String>,
@@ -109,6 +110,7 @@ struct FromMemory {
     request_id: String,
     #[serde(rename = "documentURL")]
     page: Option<String>,
+    loader_id: Option<String>,
     resource: Resource,
 }
 
@@ -145,6 +147,24 @@ struct RawCookie {
     http_only: Option<bool>,
     secure: Option<bool>,
     same_site: Option<String>,
+}
+
+/// Which page a request belongs to.
+struct Page {
+    address: Option<String>,
+    /// Another one each time a page is opened.
+    load: Option<String>,
+}
+
+impl Page {
+    /// Without a name for the page, nothing is compared with another request.
+    fn site(&self, address: &str, number: usize) -> String {
+        let page = self.address.as_deref().unwrap_or_default();
+        match self.load.as_deref() {
+            Some(load) if !load.is_empty() => site(load, page, address),
+            _ => site(&format!("request {number}"), page, address),
+        }
+    }
 }
 
 /// The first headers. The rest is never kept, not even for a moment.
@@ -230,7 +250,10 @@ impl Log {
                 }
                 let began = event.timestamp;
                 if let Some(at) = self.add(event.r#type.as_deref()) {
-                    let page = event.page.unwrap_or_default();
+                    let page = Page {
+                        address: event.page,
+                        load: event.loader_id,
+                    };
                     self.requests[at].sent(&page, event.request, hider);
                     let (encoded, decoded) = (0.0, 0.0);
                     self.going.insert(
@@ -304,7 +327,11 @@ impl Log {
                 if let Some(at) = self.add(event.resource.r#type.as_deref()) {
                     let request = &mut self.requests[at];
                     let url = event.resource.url.unwrap_or_default();
-                    request.site = site(&event.page.unwrap_or_default(), &url);
+                    let page = Page {
+                        address: event.page,
+                        load: event.loader_id,
+                    };
+                    request.site = page.site(&url, request.number);
                     hider.site.clone_from(&request.site);
                     request.address = hider.address(&url);
                     request.state = State::Finished;
@@ -377,8 +404,8 @@ impl Headers {
 }
 
 impl Request {
-    fn sent(&mut self, page: &str, sent: Sent, hider: &mut Hider) {
-        self.site = site(page, &sent.url);
+    fn sent(&mut self, page: &Page, sent: Sent, hider: &mut Hider) {
+        self.site = page.site(&sent.url, self.number);
         hider.site.clone_from(&self.site);
         self.method = sent.method.as_deref().and_then(word);
         self.address = hider.address(&sent.url);
@@ -462,7 +489,7 @@ impl Cookies {
         let shown = |cookie: RawCookie| {
             let server = cookie.domain.as_deref().unwrap_or_default();
             let server = format!("https://{}/", server.trim_start_matches('.'));
-            hider.site = site(&server, &server);
+            hider.site = site("cookies", &server, &server);
             Cookie {
                 name: hider.name(&cookie.name),
                 value: hider.hide(&cookie.value),
