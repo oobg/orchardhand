@@ -38,6 +38,12 @@ impl Stroke {
     pub const SELECT_ALL: Self = Self::with(LEFT_COMMAND, KEY_A);
     pub const PASTE: Self = Self::with(LEFT_COMMAND, KEY_V);
 
+    /// Writes a character or changes the keyboard, and nothing else.
+    pub fn is_text(self) -> bool {
+        let is_key = self.key == KEY_SPACE || english_char(self.key, false).is_some();
+        is_key && self.modifier.is_none_or(|m| m == LEFT_SHIFT) || self == Self::SWITCH
+    }
+
     const fn plain(key: u8) -> Self {
         Self {
             modifier: None,

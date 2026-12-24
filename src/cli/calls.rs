@@ -175,6 +175,11 @@ impl<D: Device> Device for Measured<D> {
         self.inner.key(usage, down).await
     }
 
+    async fn keys(&mut self, down: &[u8]) -> Result<(), Fault> {
+        let _running = self.calls.begin("key");
+        self.inner.keys(down).await
+    }
+
     async fn button(&mut self, button: Button, down: bool) -> Result<(), Fault> {
         let _running = self.calls.begin("button");
         self.inner.button(button, down).await

@@ -151,6 +151,8 @@ pub trait Device: Send + 'static {
     fn changes(&mut self) -> Option<Changes>;
     fn touch(&mut self, touch: Touch) -> impl Future<Output = Result<(), Fault>> + Send;
     fn key(&mut self, usage: u8, down: bool) -> impl Future<Output = Result<(), Fault>> + Send;
+    /// Hold down exactly these keys, and let go of all others in the same moment.
+    fn keys(&mut self, down: &[u8]) -> impl Future<Output = Result<(), Fault>> + Send;
     fn button(
         &mut self,
         button: Button,
@@ -239,7 +241,8 @@ pub struct Limits {
     /// From a change of keyboard to the next space. On a phone, spaces within
     /// about a second went missing, while letters did not.
     pub switch_to_space: Duration,
-    /// While typing, check the app in front again after this long.
+    /// Where the phone does not tell what is in front on its own, ask again after
+    /// this long while typing. The keys go on meanwhile.
     pub recheck: Duration,
 }
 
@@ -986,8 +989,8 @@ enum Ask {
     Scroll(Scroll, oneshot::Sender<Report>),
     Swipe(Swipe, oneshot::Sender<Report>),
     Go(Go, Vec<String>, oneshot::Sender<Report>),
-    Key(KeyPress, oneshot::Sender<Report>),
-    Type(Type, oneshot::Sender<Report>),
+    Key(KeyPress, Wait, oneshot::Sender<Report>),
+    Type(Type, Wait, oneshot::Sender<Report>),
     Batch(Batch, Tracks, oneshot::Sender<BatchReport>),
 }
 
@@ -1303,11 +1306,25 @@ impl Control {
     /// Press one key or button. A key takes some seconds, because the iPhone has
     /// to notice a keyboard first and gets its own back afterwards.
     pub async fn press_key(&self, key: KeyPress) -> Report {
-        self.input(|tx| Ask::Key(key, tx)).await
+        self.press_key_and(key, Wait::Settled).await
+    }
+
+    /// Like [`Control::type_text_and`].
+    pub async fn press_key_and(&self, key: KeyPress, wait: Wait) -> Report {
+        self.input(|tx| Ask::Key(key, wait, tx)).await
     }
 
     pub async fn type_text(&self, text: Type) -> Report {
-        self.input(|tx| Ask::Type(text, tx)).await
+        self.type_text_and(text, Wait::Settled).await
+    }
+
+    /// With anything but [`Wait::Settled`], come back after a check of the app in
+    /// front and without a look at the screen, unless the text needs one. The
+    /// keyboard stays connected for a while, so that the next text goes out at once.
+    /// Until then the one on screen is hidden, and when it comes back, captures from
+    /// before are no longer accepted.
+    pub async fn type_text_and(&self, text: Type, wait: Wait) -> Report {
+        self.input(|tx| Ask::Type(text, wait, tx)).await
     }
 
     fn queue_batch(&self, batch: &Batch) -> Tracks {

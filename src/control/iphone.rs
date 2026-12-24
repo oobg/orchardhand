@@ -189,6 +189,9 @@ pub struct IPhone {
 struct Keyboard {
     client: UniversalHidServiceClient<Socket>,
     service: MainKeyboardService,
+    /// What was connected right after this keyboard, which the library does not
+    /// tell apart.
+    listed: Vec<u64>,
     held: Vec<u8>,
 }
 
@@ -291,17 +294,28 @@ impl IPhone {
                 }
             }
             Input::Buttons => self.buttons = Some(self.connect().await?),
-            // Nothing can be asked here, so start with a new one.
             Input::Keys => {
+                // Being asked and still listed shows that the keyboard works.
+                if let Some(k) = &mut self.keyboard
+                    && k.held.is_empty()
+                    && let Ok(now) = k.client.list_connected_services().await
+                    && k.listed
+                        .iter()
+                        .all(|s| now.iter().any(|n| n.service_id == *s))
+                {
+                    return Ok(());
+                }
                 self.unplug().await;
                 let mut client: UniversalHidServiceClient<Socket> = self.connect().await?;
                 let service = client
                     .create_main_keyboard()
                     .await
                     .map_err(keyboard_error)?;
+                let listed = client.list_connected_services().await?;
                 self.keyboard = Some(Keyboard {
                     client,
                     service,
+                    listed: listed.iter().map(|s| s.service_id).collect(),
                     held: Vec::new(),
                 });
                 sleep(KEYBOARD_READY).await;
@@ -355,6 +369,13 @@ impl IPhone {
         if down {
             k.held.push(usage);
         }
+        self.report_keys().await
+    }
+
+    async fn report_keys(&mut self) -> Result<(), IdeviceError> {
+        let Some(k) = self.keyboard.as_mut() else {
+            return Err(IdeviceError::UnexpectedResponse("no keyboard".into()));
+        };
         // Every report names all keys that are down, so letting go also works
         // for a key whose own report was cut off.
         let held: Vec<KeyboardUsage> = k
@@ -637,6 +658,16 @@ impl Device for IPhone {
 
     async fn key(&mut self, usage: u8, down: bool) -> Result<(), Fault> {
         match self.try_key(usage, down).await {
+            Ok(()) => Ok(()),
+            Err(e) => Err(fault(&self.adapter, e).await),
+        }
+    }
+
+    async fn keys(&mut self, down: &[u8]) -> Result<(), Fault> {
+        if let Some(k) = self.keyboard.as_mut() {
+            k.held = down.to_vec();
+        }
+        match self.report_keys().await {
             Ok(()) => Ok(()),
             Err(e) => Err(fault(&self.adapter, e).await),
         }

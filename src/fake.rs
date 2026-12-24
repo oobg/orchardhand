@@ -255,6 +255,19 @@ impl Device for Fake {
         }
     }
 
+    async fn keys(&mut self, down: &[u8]) -> Result<(), Fault> {
+        let new: Vec<u8> = {
+            let mut state = self.state();
+            state.keys.retain(|key| down.contains(key));
+            let is_new = |key: &&u8| !state.keys.contains(key);
+            down.iter().filter(is_new).copied().collect()
+        };
+        for key in new {
+            self.key(key, true).await?;
+        }
+        Ok(())
+    }
+
     async fn set_clipboard(&mut self, _: &str) -> Result<(), Fault> {
         Err(Fault::Unsupported)
     }

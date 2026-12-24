@@ -425,6 +425,11 @@ impl Session {
         let control = self.control.clone();
         // Until it is clear how this ends, also when it is dropped halfway.
         self.seen = None;
+        let wait = if show {
+            control::Wait::Settled
+        } else {
+            control::Wait::Checked
+        };
         let report = match request {
             Request::Tap {
                 x, y, press, wait, ..
@@ -479,7 +484,7 @@ impl Session {
                     seen: shot,
                 };
                 timer
-                    .time("input", self.watched(control.press_key(press)))
+                    .time("input", self.watched(control.press_key_and(press, wait)))
                     .await
             }
             Request::Type { text, keyboard, .. } => {
@@ -493,7 +498,7 @@ impl Session {
                     submit: false,
                 };
                 timer
-                    .time("input", self.watched(control.type_text(text)))
+                    .time("input", self.watched(control.type_text_and(text, wait)))
                     .await
             }
             _ => return Err(Why::new("invalid", "this is not an input")),
