@@ -2389,6 +2389,15 @@ async fn refused_requests_push_nothing_out_of_the_list() {
         window.desk.submit(caller(), tap()).await;
     }
     window.store.update(|s| s.take()).unwrap();
+    // It is written down a moment later, and must not come between the refusals.
+    let noticed = async {
+        while !(window.desk.live().events().iter()).any(|e| e.kind == "control.taken") {
+            sleep(Duration::from_millis(5)).await;
+        }
+    };
+    timeout(Duration::from_secs(5), noticed)
+        .await
+        .expect("nobody noticed the take");
     for _ in 0..70 {
         window.desk.submit(caller(), open(APP)).await;
     }
