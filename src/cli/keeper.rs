@@ -14,7 +14,7 @@ use std::{
     process::{Child, Command, Stdio},
     sync::{
         Arc, Mutex as StdMutex, PoisonError,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -29,6 +29,7 @@ use uuid::Uuid;
 use super::{
     answer::{Answer, Ending, Request, Why},
     devices::Found,
+    net::{self, Ask},
     reason::Code,
     rules::Rules,
     saved::{self, Address},
@@ -36,7 +37,7 @@ use super::{
     wire::{self, Client, FromKeeper, Listener, Server, ToKeeper},
 };
 use crate::{
-    control::{Connect, Control, Limits, Link, iphone::Tailscale},
+    control::{Connect, Control, Limits, Link, Services, iphone::Tailscale},
     phone::{Error, Result},
     serve::{desk, handover, state::Store},
 };
@@ -124,10 +125,12 @@ pub async fn keep<C: Connect>(
     };
     let mut listener = Listener::open(dir)?;
     let rules = Rules::in_folder(dir.to_owned());
+    let services = connect.services();
     let session = Session::start(connect, Limits::default(), rules.clone());
     let keeper = Arc::new(Keeper {
         address,
         control: session.control(),
+        services,
         rules,
         session: Mutex::new(session),
         inputs: Mutex::new(()),
@@ -151,6 +154,7 @@ pub async fn keep<C: Connect>(
         } else {
             idle
         };
+        net::forget_old(dir);
         // Now and then, look whether the connection is still there.
         let wake = (last_used + limit).min(Instant::now() + IDLE_OFFLINE / 2);
         tokio::select! {
@@ -206,6 +210,8 @@ async fn told_to_end() {
 struct Keeper {
     address: Address,
     control: Control,
+    /// For what the control module does not cover.
+    services: Option<Services>,
     rules: Rules,
     session: Mutex<Session>,
     /// Held by a request that the owner can end by taking control. Turning the
@@ -322,6 +328,7 @@ impl Keeper {
             }
             ToKeeper::Work { version, .. }
             | ToKeeper::Watch { version, .. }
+            | ToKeeper::Net { version, .. }
             | ToKeeper::Check { version, .. }
                 if version != wire::VERSION =>
             {
@@ -329,6 +336,7 @@ impl Keeper {
             }
             ToKeeper::Work { address, .. }
             | ToKeeper::Watch { address, .. }
+            | ToKeeper::Net { address, .. }
             | ToKeeper::Check { address, .. }
                 if address != self.address =>
             {
@@ -336,6 +344,9 @@ impl Keeper {
             }
             ToKeeper::Check { .. } => FromKeeper::Described(self.describe().await),
             ToKeeper::Work { request, .. } => return self.work(client, &request).await,
+            ToKeeper::Net { ask, .. } => return self.net(client, &ask).await,
+            // Only means something after another message.
+            ToKeeper::Enough => return,
             ToKeeper::Watch { .. } => {
                 self.watching.fetch_add(1, Ordering::SeqCst);
                 self.watch(client).await;
@@ -370,6 +381,37 @@ impl Keeper {
             _ = pass_on => {}
             _ = wire::receive::<ToKeeper>(&mut from) => {}
         }
+    }
+
+    /// Does not wait for its turn, so that inputs work meanwhile.
+    async fn net(&self, client: Server, ask: &Ask) {
+        let (mut from, mut to) = tokio::io::split(client);
+        let (say, mut said) = tokio::sync::mpsc::unbounded_channel();
+        let tell = |message: &str| {
+            let _ = say.send(message.to_owned());
+        };
+        // `Enough`, or the client is gone.
+        let left = async {
+            let _ = wire::receive::<ToKeeper>(&mut from).await;
+        };
+        let services = self.services.as_ref();
+        let work = net::answer(ask, &self.rules, &self.control, services, tell, left);
+        let mut work = std::pin::pin!(work);
+        let done = loop {
+            tokio::select! {
+                biased;
+                Some(message) = said.recv() => {
+                    // When the client is gone, the tab still has to be let go.
+                    let _ = wire::send(&mut to, &FromKeeper::Say(message), &[]).await;
+                }
+                done = &mut work => break done,
+            }
+        };
+        let (why, result) = match done {
+            Ok(result) => (None, result),
+            Err(why) => (Some(why), Vec::new()),
+        };
+        let _ = wire::send(&mut to, &FromKeeper::Net(why), &result).await;
     }
 
     async fn work(&self, client: Server, request: &Request) {
@@ -499,6 +541,60 @@ pub async fn watch(
                     _ if started => return Ok(()),
                     _ => break,
                 }
+            }
+        }
+        stop(dir).await?;
+    }
+    Err(keeps_ending())
+}
+
+/// The result of `ask`, or why there is none. Ctrl-C ends it early and still waits
+/// for the result, and a second one does not.
+pub async fn net(
+    dir: &Path,
+    address: &Address,
+    ask: &Ask,
+) -> Result<std::result::Result<Vec<u8>, Why>> {
+    let message = ToKeeper::Net {
+        version: wire::VERSION.into(),
+        address: address.clone(),
+        ask: ask.clone(),
+    };
+    for _ in 0..3 {
+        let (mut from, mut to) = tokio::io::split(reach(dir, address).await?);
+        let sent = wire::send(&mut to, &message, &[]).await;
+        let started = AtomicBool::new(false);
+        let mut reading = std::pin::pin!(async {
+            sent?;
+            loop {
+                let (message, result) = wire::receive(&mut from).await?;
+                started.store(true, Ordering::Relaxed);
+                match message {
+                    FromKeeper::Say(message) => eprintln!("{message}"),
+                    message => return io::Result::Ok((message, result)),
+                }
+            }
+        });
+        let done = tokio::select! {
+            done = &mut reading => done,
+            _ = tokio::signal::ctrl_c() => {
+                let _ = wire::send(&mut to, &ToKeeper::Enough, &[]).await;
+                tokio::select! {
+                    done = timeout(STARTING, &mut reading) => done.map_err(|_| net::stopped())?,
+                    _ = tokio::signal::ctrl_c() => return Err(net::stopped()),
+                }
+            }
+        };
+        match done {
+            Ok((FromKeeper::Net(None), result)) => return Ok(Ok(result)),
+            Ok((FromKeeper::Net(Some(why)), _)) => return Ok(Err(why)),
+            Ok((FromKeeper::OtherIphone, _)) => return Err(other_iphone()),
+            // It is from another version or was about to end.
+            Ok(_) => {}
+            Err(_) if !started.load(Ordering::Relaxed) => {}
+            Err(_) => {
+                let why = "the background process ended meanwhile";
+                return Ok(Err(Why::new(Code::Stopped, why)));
             }
         }
         stop(dir).await?;
