@@ -42,7 +42,7 @@ const UNPROVEN: &str = "whatever answered refused the connection before it prove
     iPhone";
 
 /// The iPhone has proved itself by then, but this answer is not signed.
-const FORGOTTEN: &str = "this pairing was refused. Only if you removed it on the iPhone, pair \
+pub(crate) const FORGOTTEN: &str = "this pairing was refused. Only if you removed it on the iPhone, pair \
     again with `ohand pair`";
 
 /// The parts of a pairing message, by their numbers.

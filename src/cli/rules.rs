@@ -13,7 +13,7 @@ use std::{
 use serde::Deserialize;
 
 use super::{answer::Why, reason::Code};
-use crate::serve::state::State;
+use crate::serve::state::{Marks, State};
 
 const VERSION: u32 = 1;
 
@@ -24,6 +24,8 @@ pub struct Policy {
     /// How often the owner took control.
     #[serde(default)]
     pauses: u64,
+    #[serde(default)]
+    counted: BTreeSet<String>,
     protected: BTreeSet<String>,
 }
 
@@ -33,6 +35,7 @@ impl Default for Policy {
             version: VERSION,
             paused: false,
             pauses: 0,
+            counted: BTreeSet::new(),
             protected: State::default().protected,
         }
     }
@@ -98,6 +101,15 @@ impl Rules {
     }
 
     pub fn read(&self) -> Result<Policy, Why> {
+        // Before the file, see there.
+        let marks = Marks::read(self.folder()).map_err(|e| broken(&e.to_string()))?;
+        let mut policy = self.read_file()?;
+        policy.paused |= marks.are_there();
+        policy.pauses += marks.uncounted(&policy.counted);
+        Ok(policy)
+    }
+
+    fn read_file(&self) -> Result<Policy, Why> {
         let data = match std::fs::read(&self.file) {
             Ok(data) => data,
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Policy::default()),

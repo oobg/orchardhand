@@ -53,7 +53,9 @@ This rule does not help when another rule allows more. Tailscale encrypts the wa
 
 Whoever has a file made by `ohand pair` can connect to the iPhone and control it. Treat it like a password. On macOS and Linux it is saved so that only the current user can read it. On Windows the permissions of the folder count. Do not put it in a repository.
 
-Only while pairing without a cable, this computer announces itself as `orchardhand` on the same Wi-Fi and accepts connections. It does not announce the computer's name. It accepts one iPhone at a time, and the 6-digit number has to be typed on the iPhone. It closes after a success, a cancel on the iPhone, three wrong numbers or 5 minutes. When pairing fails, no file is made.
+Only while pairing without a cable, this computer announces itself as `orchardhand` on the same Wi-Fi and accepts connections. It does not announce the computer's name. It accepts one iPhone at a time, and the 6-digit number has to be typed on the iPhone. `ohand pair` closes after a success, a cancel on the iPhone, three wrong numbers or 5 minutes. When pairing fails, no file is made.
+
+`ohand setup` in a terminal keeps this open until an iPhone is paired or you stop it. After three wrong numbers it pauses for 30 seconds. Without a terminal it closes after 5 minutes.
 
 ## Downloading the developer image (A)
 

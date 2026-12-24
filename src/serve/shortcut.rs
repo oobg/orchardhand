@@ -195,10 +195,10 @@ async fn take(
             "You have control, but a finger or key may still be held down. Check the screen."
                 .into_response()
         }
-        Ok(Ok(LetGo::NoAnswer | LetGo::NoServer | LetGo::NoAnswerFromCommands)) => {
-            "You have control, but the last action may not have stopped yet. Check the screen."
-                .into_response()
-        }
+        Ok(Ok(
+            LetGo::NoAnswer | LetGo::NoServer | LetGo::NoAnswerFromCommands | LetGo::Unknown,
+        )) => "You have control, but the last action may not have stopped yet. Check the screen."
+            .into_response(),
         Ok(Err(_)) | Err(_) => {
             let why = if handover::is_blocked(&dir) {
                 "You do NOT have control yet, but agents can send no input now: ohand cannot read \
