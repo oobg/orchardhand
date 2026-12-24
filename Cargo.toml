@@ -20,6 +20,7 @@ getrandom = "0.4"
 hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 if-addrs = "0.16"
+mdns-sd = { version = "0.23", default-features = false, features = ["async"] }
 plist = "1.8"
 png = "0.18.1"
 regex = { version = "1", default-features = false, features = ["std", "perf", "unicode"] }
@@ -45,6 +46,10 @@ uuid = { version = "1", features = ["v4"] }
 windows-sys = { version = "0.61", features = ["Win32_Foundation"] }
 
 [dev-dependencies]
+# The fake iPhone in src/pair.rs speaks the iPhone's side with these.
+chacha20poly1305 = "0.10"
+hkdf = "0.12"
+idevice-srp = "0.6"
 rcgen = { version = "0.14", default-features = false, features = ["pem", "ring"] }
 tokio = { version = "1", features = ["test-util"] }
 

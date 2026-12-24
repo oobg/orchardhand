@@ -180,6 +180,7 @@ impl<C: Connect> Worker<C> {
             return Err((0, Reason::Invalid(why)));
         }
         let mut sent = false;
+        let mut in_switcher = false;
         for (i, step) in steps.iter().enumerate() {
             // A look during the batch does not count, because the caller has not
             // seen it. Leaving an app needs none.
@@ -190,6 +191,11 @@ impl<C: Connect> Worker<C> {
             if self.look_after.is_some() && !is_harmless {
                 return Err((i, Reason::LookFirst));
             }
+            let leaves = matches!(step, Step::Open(_) | Step::Go(_));
+            if in_switcher && !leaves {
+                return Err((i, Reason::AppSwitcher));
+            }
+            in_switcher = matches!(step, Step::Go(Go::Recents));
             self.check_step(step, sent).map_err(|reason| (i, reason))?;
             sent |= step.is_input();
         }
@@ -281,10 +287,19 @@ impl<C: Connect> Worker<C> {
             Step::Go(Go::Home) => Some(Expect::Home),
             _ => run.expect.clone(),
         };
+        let opens = match step {
+            Step::Open(_) | Step::Go(Go::Home) => target.clone(),
+            Step::Go(Go::Back) => {
+                self.agreed = self.before_this().await?;
+                self.agreed.clone().map(Expect::App)
+            }
+            _ => None,
+        };
         let mut answer = gate.before(Next {
             step: i,
             action: step,
             app: target.as_ref(),
+            opens: opens.as_ref(),
         });
         loop {
             tokio::select! {
@@ -356,6 +371,10 @@ impl<C: Connect> Worker<C> {
                 Ok(report)
             }
             Step::Go(go) => {
+                if go == Go::Recents {
+                    // Nobody has looked at what it shows.
+                    self.named = None;
+                }
                 let report = self.go(go).await?;
                 run.expect = match (go, &report.front) {
                     (Go::Home, _) => Some(Expect::Home),
@@ -592,6 +611,10 @@ impl<C: Connect> Worker<C> {
             report.capture = last.capture.take();
             last.front.clone()
         });
+        if self.may_show().is_err() {
+            report.front = shown;
+            return;
+        }
         if report.screen.is_none() && report.capture.is_none() {
             let Ok(front) = ask!(self, self.limits.call, ask_front()) else {
                 return;
