@@ -27,6 +27,9 @@ const FILE: &str = "handover.json";
 const HELD: &str = "may-be-held";
 /// Held by the background process of the command line while it runs.
 const COMMANDS_LOCK: &str = "phone.lock";
+/// Held as well by a command that only looks, such as `ohand status`. It sends no
+/// input, so it has nothing to stop.
+pub(crate) const LOOKING_LOCK: &str = "looking.lock";
 const POLL: Duration = Duration::from_millis(50);
 
 #[derive(Serialize, Deserialize)]
@@ -112,10 +115,26 @@ fn is_served(store: &Store) -> bool {
 }
 
 fn is_used_by_commands(store: &Store) -> bool {
-    match fs::File::open(store.dir().join(COMMANDS_LOCK)) {
-        Ok(file) => file.try_lock_shared().is_err(),
-        Err(e) => e.kind() != io::ErrorKind::NotFound,
-    }
+    let is_used = || {
+        let is_locked = match fs::File::open(store.dir().join(COMMANDS_LOCK)) {
+            Ok(file) => file.try_lock_shared().is_err(),
+            Err(e) => e.kind() != io::ErrorKind::NotFound,
+        };
+        is_locked && !is_only_looked(store)
+    };
+    // A command that only looks takes the second lock a moment after the first, so
+    // one look is not enough.
+    (0..5).all(|i| {
+        if i > 0 {
+            sleep(POLL / 2);
+        }
+        is_used()
+    })
+}
+
+fn is_only_looked(store: &Store) -> bool {
+    fs::File::open(store.dir().join(LOOKING_LOCK))
+        .is_ok_and(|file| matches!(file.try_lock_shared(), Err(fs::TryLockError::WouldBlock)))
 }
 
 /// Whether something may still be pressed, whoever left it. Also when nobody can

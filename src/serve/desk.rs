@@ -516,6 +516,8 @@ struct Run<'a> {
     takes: u64,
     /// Whether the control module has the input.
     given: &'a Cell<bool>,
+    /// Whether [`Access::input_ended`] has to follow.
+    marked: &'a Cell<bool>,
     /// How the input ended.
     ended: &'a Cell<Option<Outcome>>,
     /// Only that is still of interest.
@@ -678,6 +680,7 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
             return;
         }
         let (given, held) = (Cell::new(false), Cell::new(false));
+        let marked = Cell::new(false);
         let (ended, stopping) = (Cell::new(None), Cell::new(false));
         let apps = RefCell::new(Vec::new());
         let (keep_out, progress) = (RefCell::new(None), Progress::default());
@@ -686,6 +689,7 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
             order,
             takes,
             given: &given,
+            marked: &marked,
             ended: &ended,
             stopping: &stopping,
             held: &held,
@@ -767,6 +771,11 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
             }
         };
         drop(work);
+        // Otherwise the next take or the end of the server tells.
+        let is_known = stopping.get() || answer.outcome() != Some(Outcome::Unknown);
+        if marked.get() && is_known && !held.get() {
+            access.input_ended();
+        }
         if answer.shows_anything()
             && let Err(why) = check_allowed(&*access, caller, Need::Look, takes)
                 .and_then(|()| check_protected(&*access, &apps.borrow()))
@@ -836,6 +845,14 @@ fn check_kept_out(access: &dyn Access, kept_out: Option<&[String]>) -> Result<()
         return Ok(());
     }
     Err("the user protected another app meanwhile".into())
+}
+
+impl Run<'_> {
+    /// Right before the control module gets the input.
+    fn give(&self, access: &dyn Access) {
+        self.marked.set(access.input_begins());
+        self.given.set(true);
+    }
 }
 
 /// Carries out one request.
@@ -1055,7 +1072,7 @@ impl Hands<'_> {
         }
         check_allowed(&**self.access, run.caller, Need::Act, run.takes)?;
         let control = self.phone;
-        run.given.set(true);
+        run.give(&**self.access);
         let report = match run.order.clone() {
             Order::Tap {
                 at, press, show, ..
