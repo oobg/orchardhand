@@ -51,6 +51,9 @@ const SOONEST: Duration = Duration::from_millis(100);
 const POLL: Duration = Duration::from_millis(300);
 /// Without a readable screen, the most to wait until it shows what an input did.
 const BEFORE_CAPTURE: Duration = Duration::from_secs(1);
+/// How long the screen has to stay still before that, because a button may light up
+/// before what it opens appears. A first guess, to be measured on a phone.
+const DRAWN: Duration = Duration::from_millis(300);
 /// With apps to keep out of: how often to try for a picture of a still screen, how
 /// long to wait for it to be still, and how long it has to stay so afterwards,
 /// because news of a change comes later than the change.
@@ -260,7 +263,7 @@ pub(super) struct Worker<C: Connect> {
     /// What the last caller who asked was told is in front, and when it was asked.
     /// `None` once the owner or an input could have changed it.
     told: Option<(Front, Instant)>,
-    /// When the last touch, button or launch began. `None` after keys, because the
+    /// When the last touch or button ended, or a launch began. `None` after keys, because the
     /// phone may still be writing them when the screen is still for a moment.
     input_at: Option<Instant>,
     /// The last good answer about the app in front, and when it was asked for.
@@ -1549,22 +1552,57 @@ impl<C: Connect> Worker<C> {
         Ok(front)
     }
 
-    /// Wait until the screen has changed because of the last input and is still
-    /// again. Not every input changes it, so not longer than `latest`.
+    fn scene(&mut self) -> Option<Scene> {
+        let changes = self.device.as_mut().and_then(Device::changes)?;
+        let scene = *changes.borrow();
+        Some(scene)
+    }
+
+    /// Wait until the screen has changed because of the last input and stays
+    /// still. Not every input changes it, so not longer than `latest`.
     async fn until_drawn(&mut self, latest: Instant) -> Result<(), Reason> {
         let first = self.input_at.map(|at| at + self.soonest());
+        let mut still: Option<(Scene, Instant)> = None;
         loop {
-            let changes = self.device.as_mut().and_then(Device::changes);
-            let is_drawn = changes.is_some_and(|changes| {
-                let scene = *changes.borrow();
+            let now = Instant::now();
+            let drawn = self.scene().filter(|scene| {
                 scene.is_still && first.is_some_and(|first| scene.changed >= Some(first))
             });
-            let left = latest.saturating_duration_since(Instant::now());
-            if is_drawn || left.is_zero() {
+            still = drawn.map(|scene| match still {
+                Some((before, since)) if before == scene => (scene, since),
+                _ => (scene, now),
+            });
+            let left = latest.saturating_duration_since(now);
+            if left.is_zero() || still.is_some_and(|(_, since)| now - since >= DRAWN) {
                 return Ok(());
             }
             self.hold(left.min(NOTICE)).await?;
         }
+    }
+
+    /// A picture of what the last input did. It is taken early, but the screen is
+    /// watched until `latest`. When it changes again by then, another picture is
+    /// taken, once.
+    async fn picture_of_result(
+        &mut self,
+        latest: Instant,
+        front: Front,
+    ) -> Result<(Shot, Option<Front>), Reason> {
+        let unseen = self.look_after;
+        let _ = self.until_drawn(latest).await;
+        let first = self.picture(self.limits.read, Some(front)).await?;
+        let _ = self
+            .hold(latest.saturating_duration_since(Instant::now()))
+            .await;
+        let taken = self.shot.map(|(_, asked)| asked);
+        let changed = self.scene().and_then(|scene| scene.changed);
+        if changed < taken || changed.is_none_or(|at| at > latest) {
+            return Ok(first);
+        }
+        // The first one shows an old screen, so it is not given out either way.
+        self.unsee(unseen);
+        self.until_drawn(Instant::now() + BEFORE_CAPTURE).await?;
+        self.picture(self.limits.read, None).await
     }
 
     async fn aftermath(
@@ -1597,9 +1635,9 @@ impl<C: Connect> Worker<C> {
             report.screen = Some(screen);
         }
         if settle && report.checked.is_none() {
-            let _ = self.until_drawn(sent + BEFORE_CAPTURE).await;
+            let latest = sent + BEFORE_CAPTURE;
             // It only informs, so without it the input still counts as sent.
-            if let Ok((shot, front)) = self.picture(self.limits.read, Some(front.clone())).await {
+            if let Ok((shot, front)) = self.picture_of_result(latest, front.clone()).await {
                 report.capture = Some(shot);
                 report.checked = Some(Basis::Capture);
                 pictured = front;
@@ -1684,6 +1722,8 @@ impl<C: Connect> Worker<C> {
                 self.lift_at = Instant::now() + self.limits.retry_first;
             }
         }
+        // What changed while it was held is not yet what it did.
+        self.input_at = self.input_at.map(|_| Instant::now());
         result
     }
 
@@ -2263,9 +2303,15 @@ impl<C: Connect> Worker<C> {
         // iOS leaves some of its own apps out of the list, so an ID is used as it is.
         app.app = self.resolve(app.app).await?;
         let expect = Expect::App(app.app.clone());
-        // Whoever asked for it has often just asked this too.
+        // Whoever asked for it has often just asked this too. Where the screen is
+        // watched, it must not have moved since, as it does when the phone locks.
+        // Otherwise a lock in that short time is not noticed here, and the phone is
+        // asked to open the app.
+        let scene = self.scene();
         let told = self.told.take().filter(|(front, asked)| {
-            matches!(front, Front::App(_) | Front::Home) && asked.elapsed() <= WHILE_OPENING
+            matches!(front, Front::App(_) | Front::Home)
+                && asked.elapsed() <= WHILE_OPENING
+                && scene.is_none_or(|scene| scene.is_still && scene.changed < Some(*asked))
         });
         let front = match told {
             Some((front, asked)) => {

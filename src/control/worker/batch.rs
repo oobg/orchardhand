@@ -633,10 +633,13 @@ impl<C: Connect> Worker<C> {
                     report.screen = Some(screen);
                 }
                 None => {
-                    if sent {
-                        let _ = self.until_drawn(Instant::now() + BEFORE_CAPTURE).await;
-                    }
-                    match self.picture(self.limits.read, Some(front)).await {
+                    let picture = if sent {
+                        self.picture_of_result(Instant::now() + BEFORE_CAPTURE, front)
+                            .await
+                    } else {
+                        self.picture(self.limits.read, Some(front)).await
+                    };
+                    match picture {
                         Ok((shot, front)) => {
                             report.capture = Some(shot);
                             report.front = front.or(report.front.take());
