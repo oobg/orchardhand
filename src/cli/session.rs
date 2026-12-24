@@ -168,9 +168,10 @@ impl Session {
         found
     }
 
-    /// Lets go of the iPhone and closes the connection.
-    pub async fn close(&self) {
-        self.control.close().await;
+    /// Lets go of the iPhone and closes the connection. `false` when the iPhone did
+    /// not confirm that nothing is held down.
+    pub async fn close(&self) -> bool {
+        self.control.close().await
     }
 
     /// When this is dropped halfway, the control module stops the input and lets
@@ -205,6 +206,12 @@ impl Session {
             Ok(answer) => answer,
             Err(why) => Answer::refused(request, why),
         };
+        // The control module only knows that something stopped it.
+        if answer.reason.as_ref().is_some_and(|r| r.code == "stopped")
+            && let Err(why) = self.rules.permit()
+        {
+            answer.reason = Some(why);
+        }
         answer.timing = timer.0;
         answer.calls = self.calls.since(start);
         answer
@@ -546,6 +553,11 @@ impl Session {
         let control = self.control.clone();
         // Until it is clear how this ends, also when it is dropped halfway.
         self.seen = None;
+        let wait = if show {
+            control::Wait::Settled
+        } else {
+            control::Wait::Checked
+        };
         let report = match request {
             Request::Tap {
                 x, y, press, wait, ..
@@ -600,7 +612,7 @@ impl Session {
                     seen: shot,
                 };
                 timer
-                    .time("input", self.watched(control.press_key(press)))
+                    .time("input", self.watched(control.press_key_and(press, wait)))
                     .await
             }
             Request::Type { text, keyboard, .. } => {
@@ -614,7 +626,7 @@ impl Session {
                     submit: false,
                 };
                 timer
-                    .time("input", self.watched(control.type_text(text)))
+                    .time("input", self.watched(control.type_text_and(text, wait)))
                     .await
             }
             _ => return Err(Why::new("invalid", "this is not an input")),
@@ -938,6 +950,16 @@ impl Session {
         timer: &mut Timer,
     ) -> Answer {
         let why = stopped.or_else(|| report.reason.as_ref().map(Why::from));
+        let why = why.map(|why| match report.letters_follow {
+            true => Why::new(
+                &why.code,
+                format!(
+                    "{}. Letters that were already sent may still appear for a moment",
+                    why.message
+                ),
+            ),
+            false => why,
+        });
         let mut answer = Answer::new(report.outcome.into(), why);
         answer.input = report.input;
         answer.state = match (report.outcome, report.change) {

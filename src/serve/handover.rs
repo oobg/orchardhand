@@ -1,11 +1,17 @@
-//! How `ohand take` learns what the server did about it.
+//! How `ohand take` learns what became of the input that was running.
 //!
-//! The command changes the state, which the server notices. The server then
+//! The command changes the state. Whoever uses the iPhone notices that, which is
+//! the server or the background process of the command line, and never both. It then
 //! answers in a file of its own, once nothing from before is running any more.
+//!
+//! Whoever may have left a finger or key down leaves a mark, because nobody else
+//! knows. It goes away once the same process hears from the iPhone that it was
+//! lifted, or when the owner has looked at the screen.
 
 use std::{
     fs, io,
     io::Write,
+    path::Path,
     thread::sleep,
     time::{Duration, Instant},
 };
@@ -13,10 +19,12 @@ use std::{
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::{private, state::Store};
+use super::{journal, private, state::Store};
 use crate::phone::{Error, Result};
 
 const FILE: &str = "handover.json";
+/// The mark. It holds the random ID of who left it.
+const HELD: &str = "may-be-held";
 /// Held by the background process of the command line while it runs.
 const COMMANDS_LOCK: &str = "phone.lock";
 const POLL: Duration = Duration::from_millis(50);
@@ -35,8 +43,6 @@ struct Answer {
 pub struct Take {
     /// How often that has happened.
     pub count: u64,
-    /// Agents had control until now.
-    pub is_new: bool,
     /// The answer that was there before.
     earlier: Option<Uuid>,
 }
@@ -44,17 +50,17 @@ pub struct Take {
 /// What became of the input that was running.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum LetGo {
-    /// Nothing that uses the iPhone runs, so there was nothing to stop.
+    /// Neither the server nor the background process of the command line runs, so
+    /// there was nothing to stop.
     NoServer,
-    /// No server runs, but the background process of the command line does. It
-    /// follows the same settings but gives no answer.
-    OnlyCommands,
     /// Everything stopped, and nothing is held down.
     Released,
     /// Everything stopped, but a finger or key may still be down.
     NotConfirmed,
-    /// The server did not answer in time.
+    /// The server did not answer in time, or it ended without an answer.
     NoAnswer,
+    /// The same for the background process of the command line.
+    NoAnswerFromCommands,
 }
 
 /// Shows that a server runs, until it is dropped. Two servers would answer for
@@ -98,7 +104,7 @@ fn open(store: &Store) -> io::Result<fs::File> {
         .open(store.dir().join("serve.lock"))
 }
 
-fn is_served(store: &Store) -> bool {
+pub fn is_served(store: &Store) -> bool {
     // When in doubt, wait for an answer.
     !open(store).is_ok_and(|file| file.try_lock_shared().is_ok())
 }
@@ -110,7 +116,58 @@ fn is_used_by_commands(store: &Store) -> bool {
     }
 }
 
+/// Whether something may still be pressed, whoever left it. Also when nobody can
+/// tell.
+pub fn may_be_held(dir: &Path) -> bool {
+    !matches!(fs::symlink_metadata(dir.join(HELD)), Err(e) if e.kind() == io::ErrorKind::NotFound)
+}
+
+/// From now on something may be down. A mark that is there already stays.
+pub(crate) fn mark_held(dir: &Path, holder: Uuid) {
+    let mark = private::options()
+        .write(true)
+        .create_new(true)
+        .open(dir.join(HELD))
+        .and_then(|mut file| file.write_all(holder.to_string().as_bytes()));
+    match mark {
+        Err(e) if e.kind() != io::ErrorKind::AlreadyExists => {
+            eprintln!("warning: cannot remember that a finger may be down: {e}");
+        }
+        _ => {}
+    }
+}
+
+/// Nothing is down any more, as far as `holder` knows.
+pub(crate) fn unmark_held(dir: &Path, holder: Uuid) {
+    let file = dir.join(HELD);
+    if fs::read_to_string(&file).is_ok_and(|mark| mark == holder.to_string()) {
+        let _ = fs::remove_file(file);
+    }
+}
+
+/// What `holder` learned about its own inputs.
+pub(crate) fn note_released(dir: &Path, holder: Uuid, released: bool) {
+    if released {
+        unmark_held(dir, holder);
+    } else {
+        mark_held(dir, holder);
+    }
+}
+
+/// The owner has looked at the screen, and nothing is pressed.
+pub fn checked(store: &Store) -> Result<()> {
+    match fs::remove_file(store.dir().join(HELD)) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => {
+            Err(Error::Invalid(format!("cannot delete {HELD}: {e}")))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// `released`: nothing from this process is held down.
 pub fn answer(store: &Store, take: u64, released: bool) {
+    note_released(store.dir(), store.holder, released);
+    let released = released && !may_be_held(store.dir());
     let answer = Answer {
         take,
         released,
@@ -118,15 +175,7 @@ pub fn answer(store: &Store, take: u64, released: bool) {
     };
     let save = || {
         let _lock = store.lock(true).map_err(io::Error::other)?;
-        let new = store.dir().join("handover.new");
-        let mut file = private::options()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(&new)?;
-        file.write_all(&serde_json::to_vec(&answer)?)?;
-        drop(file);
-        fs::rename(new, store.dir().join(FILE))
+        store.replace(FILE, &serde_json::to_vec(&answer)?)
     };
     if let Err(e) = save() {
         eprintln!("warning: cannot tell `ohand take` that everything stopped: {e}");
@@ -139,20 +188,53 @@ fn read(store: &Store) -> Option<Answer> {
     serde_json::from_slice(&data).ok()
 }
 
+/// Whether the iPhone confirmed that nothing is held down after this take, which
+/// is the latest one. `None` until everything has stopped.
+pub fn released(store: &Store, take: u64) -> Option<bool> {
+    read(store)
+        .filter(|answer| answer.take == take)
+        .map(|answer| answer.released)
+}
+
+/// Gives control to the owner.
 pub fn take(store: &Store) -> Result<Take> {
     let earlier = read(store).map(|answer| answer.id);
     let (count, is_new) = store.update(|s| s.take())?;
-    Ok(Take {
-        count,
-        is_new,
-        earlier,
-    })
+    if is_new {
+        owner_did(store, "control.taken", "ok");
+    }
+    Ok(Take { count, earlier })
 }
 
-/// Waits until the server has stopped everything from before this take.
+/// Returns control to the agents. `false` when they had it already.
+pub fn give(store: &Store) -> Result<bool> {
+    let given = store.update(|s| s.give())?;
+    if given {
+        owner_did(store, "control.returned", "ok");
+    }
+    Ok(given)
+}
+
+/// Notes in the activity log what the owner changed.
+pub fn owner_did(store: &Store, what: &str, result: &str) {
+    journal::write(store, journal::Kind::Login, "-", "owner", what, result);
+}
+
+/// Waits until everything from before this take has stopped.
 pub fn wait(store: &Store, take: &Take, longest: Duration) -> LetGo {
     let begin = Instant::now();
+    let mut silent = None;
     loop {
+        // Looked at before the answer, which is there before they end.
+        let is_running = if is_served(store) {
+            silent = Some(LetGo::NoAnswer);
+            true
+        } else if is_used_by_commands(store) {
+            silent = Some(LetGo::NoAnswerFromCommands);
+            true
+        } else {
+            false
+        };
         match read(store) {
             Some(answer) if answer.take >= take.count && Some(answer.id) != take.earlier => {
                 return if answer.released {
@@ -161,14 +243,13 @@ pub fn wait(store: &Store, take: &Take, longest: Duration) -> LetGo {
                     LetGo::NotConfirmed
                 };
             }
-            _ if !is_served(store) => {
-                return if is_used_by_commands(store) {
-                    LetGo::OnlyCommands
-                } else {
-                    LetGo::NoServer
+            _ if !is_running || begin.elapsed() > longest => {
+                return match silent {
+                    Some(silent) => silent,
+                    None if may_be_held(store.dir()) => LetGo::NotConfirmed,
+                    None => LetGo::NoServer,
                 };
             }
-            _ if begin.elapsed() > longest => return LetGo::NoAnswer,
             _ => sleep(POLL),
         }
     }

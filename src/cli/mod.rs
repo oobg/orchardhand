@@ -8,6 +8,7 @@ pub mod answer;
 pub mod calls;
 pub mod devices;
 pub mod keeper;
+pub mod labs;
 pub mod net;
 mod picture;
 mod preset;
@@ -198,10 +199,21 @@ pub enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// List features to try before they are finished, or turn one on or off
+    Labs {
+        #[command(subcommand)]
+        action: Option<LabsAction>,
+    },
     /// Close the connection that is kept open between commands
     Stop,
     #[command(name = keeper::COMMAND, hide = true)]
     Keep,
+}
+
+#[derive(Subcommand)]
+pub enum LabsAction {
+    On { name: String },
+    Off { name: String },
 }
 
 #[derive(Subcommand)]
@@ -269,6 +281,7 @@ impl Command {
             Self::Devices { .. }
                 | Self::Use { .. }
                 | Self::Shell
+                | Self::Labs { .. }
                 | Self::Stop
                 | Self::Keep
                 | Self::Alias { .. }
@@ -277,7 +290,10 @@ impl Command {
 
     /// Whether options that name an iPhone mean nothing to it.
     pub fn needs_no_iphone(&self) -> bool {
-        matches!(self, Self::Stop | Self::Keep | Self::Alias { .. })
+        matches!(
+            self,
+            Self::Stop | Self::Keep | Self::Alias { .. } | Self::Labs { .. }
+        )
     }
 
     /// `ohand key lock`.
@@ -385,6 +401,19 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
                 "No connection was open."
             };
             println!("{text}");
+            return Ok(ExitCode::SUCCESS);
+        }
+        Command::Labs { action } => {
+            let (name, on) = match action {
+                Some(LabsAction::On { name }) => (name, true),
+                Some(LabsAction::Off { name }) => (name, false),
+                None => {
+                    println!("{}", labs::describe(&dir, labs::ALL)?);
+                    return Ok(ExitCode::SUCCESS);
+                }
+            };
+            labs::switch(&dir, labs::ALL, &name, on)?;
+            println!("{name} is {}.", if on { "on" } else { "off" });
             return Ok(ExitCode::SUCCESS);
         }
         Command::Keep => {
@@ -899,6 +928,7 @@ fn request(command: Command) -> Result<Asked> {
         | Command::Shell
         | Command::Events { .. }
         | Command::Net { .. }
+        | Command::Labs { .. }
         | Command::Alias { .. }
         | Command::Do { .. }
         | Command::Preset { .. }

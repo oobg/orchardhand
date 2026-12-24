@@ -66,6 +66,6 @@ Research and rules:
 | Planned | Issue |
 | --- | --- |
 | Code mode in the MCP server | [#19](https://github.com/oobg/orchardhand/issues/19) |
-| Watch the iPhone in a browser | [#27](https://github.com/oobg/orchardhand/issues/27) |
+| Watch a real iPhone in a browser. The page shows only a pretend one so far | [#27](https://github.com/oobg/orchardhand/issues/27) |
 | Read the screen as text without a runner | [#15](https://github.com/oobg/orchardhand/issues/15) |
 | Guided first setup | [#16](https://github.com/oobg/orchardhand/issues/16) |

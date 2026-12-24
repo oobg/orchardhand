@@ -14,6 +14,7 @@ use orchardhand::{
         handover::{self, LetGo},
         journal,
         state::{Rights, Store, is_bundle_id},
+        view,
     },
 };
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
@@ -42,10 +43,23 @@ pub enum Manage {
     /// Take control: stop the running input, drop everything that waits, and
     /// keep agents out until `ohand give`
     #[command(alias = "pause")]
-    Take,
+    Take {
+        /// Only for the person who has the iPhone: you looked at it, and nothing is
+        /// pressed. If you cannot see the screen, restart the iPhone first. Agents:
+        /// do not use this, ask the owner
+        #[arg(long)]
+        checked: bool,
+    },
     /// Return control to the agents. Nothing that was dropped is sent
     #[command(alias = "resume")]
     Give,
+    /// Show the iPhone in a browser on this computer, with a button to take
+    /// control. Prints an address that works once
+    View {
+        /// Close every page that is open, and forget the addresses
+        #[arg(long)]
+        close: bool,
+    },
     /// Apps that agents can neither see nor use
     #[command(subcommand)]
     Protected(Protected),
@@ -108,15 +122,34 @@ pub fn run(command: Manage) -> Result<()> {
             }
             println!("Disconnected: {gone}");
         }
-        Manage::Take => take(&store)?,
+        Manage::Take { checked } => {
+            if checked {
+                handover::checked(&store)?;
+                handover::owner_did(&store, "control.checked", "ok");
+            }
+            take(&store)?;
+        }
         Manage::Give => {
-            if store.update(|s| s.give())? {
-                owner_did(&store, "control.returned", "ok");
+            if handover::give(&store)? {
                 println!("Agents have control. They have to look at the screen again first.");
                 println!("An agent that may not see the screen can open apps right away.");
             } else {
                 println!("Agents already have control.");
             }
+        }
+        Manage::View { close: true } => {
+            if view::close(&store)? {
+                println!("Every page closes now. `ohand view` prints a new address.");
+            } else {
+                println!("`ohand serve` is not running, so no page is open.");
+            }
+        }
+        Manage::View { close: false } => {
+            println!("{}", view::address(&store)?);
+            eprintln!(
+                "Open it in a browser on this computer within 2 minutes. It works once. Whoever \
+                 has that page can see the iPhone and return control to the agents."
+            );
         }
         Manage::Protected(command) => protected(&store, command)?,
         Manage::Activity { limit } => {
@@ -141,35 +174,37 @@ pub fn run(command: Manage) -> Result<()> {
     Ok(())
 }
 
-/// Stopping can take the server up to 35 seconds when the iPhone does not answer.
+/// Stopping can take up to 35 seconds when the iPhone does not answer.
 const STOPPING: Duration = Duration::from_secs(40);
 
 fn take(store: &Store) -> Result<()> {
     let take = handover::take(store)?;
-    if take.is_new {
-        owner_did(store, "control.taken", "ok");
-    }
     println!("You have control. Agents can do nothing until `ohand give`.");
     match handover::wait(store, &take, STOPPING) {
-        LetGo::NoServer => println!("`ohand serve` is not running, so nothing had to stop."),
+        LetGo::NoServer => println!(
+            "No server and no background process was running, so nothing had to stop. A command \
+             with `--runner` that is running goes on until it ends."
+        ),
         LetGo::Released => {
             println!(
                 "Everything that waited is cancelled, and nothing is held down. An input that was \
                  running may have arrived."
             );
         }
-        LetGo::OnlyCommands => {
+        LetGo::NoAnswerFromCommands => {
             return Err(Error::Invalid(
-                "`ohand serve` is not running, but the background process of the command line is. \
-                 It is not known whether something still runs or is held down. Run `ohand stop` \
-                 and check the iPhone's screen"
+                "the background process of the commands did not say that everything stopped. \
+                 Check the iPhone's screen, and run `ohand stop` if needed"
                     .into(),
             ));
         }
         LetGo::NotConfirmed => {
             return Err(Error::Invalid(
                 "agents are stopped, but the iPhone did not confirm that the last finger or \
-                 key was lifted. Check its screen"
+                 key was lifted. Only the person who has the iPhone can clear this. Agents: do \
+                 not clear it, ask the owner. Owner: look at the iPhone itself, and once nothing \
+                 is pressed, run `ohand take --checked`. If you cannot see the screen, restart \
+                 the iPhone first"
                     .into(),
             ));
         }
@@ -182,10 +217,6 @@ fn take(store: &Store) -> Result<()> {
         }
     }
     Ok(())
-}
-
-fn owner_did(store: &Store, what: &str, result: &str) {
-    journal::write(store, journal::Kind::Login, "-", "owner", what, result);
 }
 
 fn approve(store: &Store, number: &str, only: Option<Only>) -> Result<()> {
