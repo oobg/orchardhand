@@ -292,10 +292,8 @@ async fn with_powershell(
     Ok(said(&ended?))
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
-    use std::os::unix::fs::PermissionsExt;
-
     use super::*;
     use crate::serve::state::temporary;
 
@@ -326,6 +324,7 @@ mod tests {
         assert!(same.connect(&|_| {}).await.is_ok());
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_script_that_ends_early_is_not_an_error_of_its_own() {
         let mut long = b"exit 3\n".to_vec();
@@ -335,13 +334,18 @@ mod tests {
         assert!(done.unwrap().is_err());
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn installs_itself_without_a_checkout() {
         let folder = temporary();
         let folder = folder.dir();
         let program = folder.join("a new ohand");
         std::fs::write(&program, "#!/bin/sh\necho 'ohand 1'\n").unwrap();
-        std::fs::set_permissions(&program, PermissionsExt::from_mode(0o700)).unwrap();
+        std::fs::set_permissions(
+            &program,
+            std::os::unix::fs::PermissionsExt::from_mode(0o700),
+        )
+        .unwrap();
         let bin = folder.join("home/bin");
         let mut command = bash(&program, AtLogin::Off);
         command
