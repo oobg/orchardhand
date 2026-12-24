@@ -12,7 +12,7 @@ use tokio::{
 };
 
 use super::{
-    Ask, Basis, Candidate, Change, Connect, Device, Direction, Expect, Fault, Field, Front,
+    Ask, Basis, Candidate, Change, Connect, Device, Direction, Expect, Fault, Field, Front, Halt,
     HiddenApp, Input, Job, Launch, Limits, Link, Look, Method, Outcome, Press, Reason, Report,
     Scroll, Scrolled, Shot, ShotId, Tap, Target, Ticket, Touch, Turn, Type, Typed,
     keys::{self, Layout, Stroke, Verdict},
@@ -34,6 +34,15 @@ const SWIPE_FRAMES: u32 = 24;
 const SWIPE_FRAME: Duration = Duration::from_millis(16);
 const SWIPE_REST: Duration = Duration::from_millis(150);
 
+/// How closely to look at the screen after an input.
+#[derive(Clone, Copy, PartialEq)]
+enum After {
+    /// Only at the app in front. The next step of a batch looks for itself.
+    Front,
+    Once,
+    Settled,
+}
+
 /// Runs one call with a time limit and keeps track of the connection's health.
 macro_rules! call {
     ($self:ident, $limit:expr, $method:ident($($arg:expr),*)) => {{
@@ -48,6 +57,9 @@ macro_rules! call {
         result
     }};
 }
+
+// After the macro, because it is used there too.
+mod batch;
 
 /// A reading that goes on while the worker does other things.
 struct Pending {
@@ -104,6 +116,11 @@ pub(super) struct Worker<C: Connect> {
     named: Option<(ShotId, Instant)>,
     /// The input relied on that capture alone.
     unchecked: bool,
+    /// Earlier steps of a batch used up the named capture for a hidden app.
+    spent: bool,
+    /// Apps that are left alone whatever a batch expects.
+    keep_out: Vec<String>,
+    halt: Halt,
 }
 
 impl<C: Connect> Worker<C> {
@@ -135,6 +152,9 @@ impl<C: Connect> Worker<C> {
             basis: None,
             named: None,
             unchecked: false,
+            spent: false,
+            keep_out: Vec::new(),
+            halt: Halt::default(),
         }
     }
 
@@ -298,10 +318,11 @@ impl<C: Connect> Worker<C> {
     async fn work(&mut self, job: Job) {
         self.turn = Some(job.turn);
         self.deadline = Instant::now() + self.limits.action;
-        self.touched = false;
-        self.basis = None;
         self.named = None;
-        self.unchecked = false;
+        self.spent = false;
+        self.keep_out.clear();
+        self.halt = Halt::default();
+        self.start_input();
         match job.ask {
             Ask::Front(tx) => {
                 let front = call!(self, self.limits.call, front()).map_err(Reason::Phone);
@@ -324,20 +345,29 @@ impl<C: Connect> Worker<C> {
                 self.finish(result, tx);
             }
             Ask::Tap(tap, tx) => {
-                let result = self.tap(tap).await;
+                self.name(tap.seen);
+                let after = if tap.settle {
+                    After::Settled
+                } else {
+                    After::Once
+                };
+                let result = self.tap(tap, after).await;
                 self.finish(result, tx);
             }
             Ask::Scroll(scroll, tx) => {
-                let result = self.scroll(scroll).await;
+                self.name(scroll.seen);
+                let result = self.scroll(scroll, After::Settled).await;
                 self.finish(result, tx);
             }
             Ask::Type(text, tx) => {
+                self.name(text.seen);
                 let result = self.type_text(text).await;
                 // The on-screen keyboard is hidden until then, and whoever looks
                 // next would see everything in another place.
                 self.release().await;
                 self.finish(result, tx);
             }
+            Ask::Batch(batch, tx) => self.batch(batch, tx).await,
         }
         self.turn = None;
         if self.armed_at.is_some() {
@@ -345,9 +375,29 @@ impl<C: Connect> Worker<C> {
         }
     }
 
+    /// Forget what the input before this one did.
+    fn start_input(&mut self) {
+        self.touched = false;
+        self.basis = None;
+        self.unchecked = false;
+    }
+
+    /// Only the newest capture can still show what is on screen.
+    fn name(&mut self, seen: Option<ShotId>) {
+        self.named = self.shot.filter(|(id, _)| Some(*id) == seen);
+    }
+
+    fn finish(&mut self, result: Result<Report, Reason>, tx: oneshot::Sender<Report>) {
+        let report = self.conclude(result);
+        // A caller who never got the answer does not know what happened.
+        if tx.send(report).is_err() && self.touched {
+            self.distrust();
+        }
+    }
+
     /// An error before anything went out is safe to retry. After that, nobody
     /// knows, and the next input has to wait until someone has looked.
-    fn finish(&mut self, result: Result<Report, Reason>, tx: oneshot::Sender<Report>) {
+    fn conclude(&mut self, result: Result<Report, Reason>) -> Report {
         let mut report = result.unwrap_or_else(|reason| {
             let outcome = if self.touched {
                 Outcome::Unknown
@@ -360,17 +410,19 @@ impl<C: Connect> Worker<C> {
             report.basis = self.basis;
             if self.unchecked {
                 report.reason.get_or_insert(Reason::AppNotChecked);
-                // Good for one input. A newer one taken since then stays.
+                // Good for one request. A newer one taken since then stays.
                 self.shot = self.shot.filter(|shot| Some(*shot) != self.named);
             }
         }
-        let unknown = report.outcome == Outcome::Unknown;
-        let undelivered = tx.send(report).is_err();
-        // A caller who never got the answer does not know either.
-        if unknown || (undelivered && self.touched) {
-            self.look_after = Some(self.readings);
-            self.shot = None;
+        if report.outcome == Outcome::Unknown {
+            self.distrust();
         }
+        report
+    }
+
+    fn distrust(&mut self) {
+        self.look_after = Some(self.readings);
+        self.shot = None;
     }
 
     /// Stop between two steps when the caller left or time ran out.
@@ -560,8 +612,7 @@ impl<C: Connect> Worker<C> {
 
     /// The app in front does not change when Control Center opens over it, so
     /// something else has to show that nothing covers the app.
-    fn uncovered(&mut self, screen: Option<&Screen>, seen: Option<ShotId>) -> Result<(), Reason> {
-        self.named = self.shot.filter(|(id, _)| Some(*id) == seen);
+    fn uncovered(&mut self, screen: Option<&Screen>) -> Result<(), Reason> {
         let shown = self
             .named
             .filter(|(_, asked)| asked.elapsed() <= self.limits.seen);
@@ -588,6 +639,7 @@ impl<C: Connect> Worker<C> {
             if front == Front::Hidden {
                 return self.trust_capture();
             }
+            self.allowed(&front)?;
             if !is_expected(&front, expect) {
                 return Err(Reason::WrongApp {
                     expected: expect.clone(),
@@ -601,15 +653,22 @@ impl<C: Connect> Worker<C> {
         Err(Reason::TooSlow)
     }
 
+    fn allowed(&self, front: &Front) -> Result<(), Reason> {
+        match front {
+            Front::App(app) if self.keep_out.contains(app) => Err(Reason::KeptOut(app.clone())),
+            _ => Ok(()),
+        }
+    }
+
     /// Nothing but the caller's look at a capture says that the right app is in
-    /// front, so it has to be recent and is never used for a second input.
+    /// front, so it has to be recent and is never used for a second request.
     fn trust_capture(&mut self) -> Result<(), Reason> {
         if self.hidden == HiddenApp::Refuse {
             return Err(Reason::AppHidden);
         }
         // Between two keys of one text there is nothing new to look at.
         let recent = |(_, asked): (ShotId, Instant)| asked.elapsed() <= self.limits.seen_hidden;
-        if !self.touched && !self.named.is_some_and(recent) {
+        if !self.touched && (self.spent || !self.named.is_some_and(recent)) {
             return Err(Reason::NeedsNewCapture);
         }
         self.unchecked = true;
@@ -642,11 +701,16 @@ impl<C: Connect> Worker<C> {
         &mut self,
         expect: &Expect,
         before: Option<&Screen>,
-        settle: bool,
+        after: After,
     ) -> Result<Report, Reason> {
+        let settle = after == After::Settled;
         let front = self.confirm().await?;
         let mut report = Report::new(Outcome::Sent, None);
-        if let Some((screen, settled)) = self.read_settled(settle).await {
+        let look = match after {
+            After::Front => None,
+            _ => self.read_settled(settle).await,
+        };
+        if let Some((screen, settled)) = look {
             report.change = match before {
                 // A screen that never rests changes on its own.
                 Some(_) if settled == Some(false) => Change::NotCompared,
@@ -741,16 +805,9 @@ impl<C: Connect> Worker<C> {
         result
     }
 
-    async fn tap(&mut self, tap: Tap) -> Result<Report, Reason> {
+    async fn tap(&mut self, tap: Tap, after: After) -> Result<Report, Reason> {
         let expect = self.expected(tap.expect)?;
-        if let Press::Long(time) = tap.press
-            && time > MAX_LONG_PRESS
-        {
-            return Err(Reason::Invalid(format!(
-                "a press can last at most {} seconds",
-                MAX_LONG_PRESS.as_secs()
-            )));
-        }
+        check_press(tap.press)?;
         let (point, before) = match &tap.target {
             Target::Element(selector) => {
                 let (screen, mark) = self.locate(selector).await?;
@@ -761,7 +818,7 @@ impl<C: Connect> Worker<C> {
         if before.as_ref().is_some_and(Screen::is_landscape) {
             return Err(Reason::Landscape);
         }
-        self.uncovered(before.as_ref(), tap.seen)?;
+        self.uncovered(before.as_ref())?;
         self.arm(&expect, Input::Touch).await?;
         self.check_front(&expect).await?;
         match tap.press {
@@ -773,7 +830,7 @@ impl<C: Connect> Worker<C> {
                 self.gesture(&[(point, self.limits.tap_hold)]).await?;
             }
         }
-        self.aftermath(&expect, before.as_ref(), tap.settle).await
+        self.aftermath(&expect, before.as_ref(), after).await
     }
 
     /// Find one element on a screen read just now.
@@ -803,20 +860,10 @@ impl<C: Connect> Worker<C> {
         }
     }
 
-    async fn scroll(&mut self, scroll: Scroll) -> Result<Report, Reason> {
+    async fn scroll(&mut self, scroll: Scroll, after: After) -> Result<Report, Reason> {
         let expect = self.expected(scroll.expect)?;
-        if !(1..=MAX_STEPS).contains(&scroll.max_steps) {
-            return Err(Reason::Invalid(format!(
-                "scroll between 1 and {MAX_STEPS} steps"
-            )));
-        }
-        let max_steps = match &scroll.until {
-            Some(s) if s.is_blank() => return Err(Reason::BlankSelector),
-            Some(s) if s.mark.is_some() => {
-                return Err(Reason::Invalid(
-                    "marks do not outlive a scroll; look for a name instead".into(),
-                ));
-            }
+        check_scroll(scroll.until.as_ref(), scroll.max_steps)?;
+        let max_steps = match scroll.until {
             Some(_) => scroll.max_steps,
             None => 1,
         };
@@ -845,7 +892,7 @@ impl<C: Connect> Worker<C> {
         let mut unmoved = 0;
         loop {
             let swiped = self
-                .swipe(&expect, scroll.direction, before.as_ref(), scroll.seen)
+                .swipe(&expect, scroll.direction, before.as_ref(), after)
                 .await;
             let mut report = match swiped {
                 Ok(report) => report,
@@ -876,11 +923,15 @@ impl<C: Connect> Worker<C> {
                 0
             };
             // Without the app in front, every further swipe needs its own capture.
-            let left = report.front_changed == Some(true) || self.unchecked;
+            let left = report.front_changed == Some(true) || self.unchecked || self.halt.is_set();
             if scrolled.found.is_some() || steps == max_steps || unmoved == 2 || left {
                 if scrolled.found.is_none() {
-                    report.reason = Some(Reason::NotFound {
-                        on_screen: candidates(screen),
+                    report.reason = Some(if self.halt.is_set() {
+                        Reason::Halted
+                    } else {
+                        Reason::NotFound {
+                            on_screen: candidates(screen),
+                        }
                     });
                 }
                 report.scrolled = Some(scrolled);
@@ -895,9 +946,9 @@ impl<C: Connect> Worker<C> {
         expect: &Expect,
         direction: Direction,
         before: Option<&Screen>,
-        seen: Option<ShotId>,
+        after: After,
     ) -> Result<Report, Reason> {
-        self.uncovered(before, seen)?;
+        self.uncovered(before)?;
         self.arm(expect, Input::Touch).await?;
         self.check_front(expect).await?;
         let (from, to) = match direction {
@@ -917,30 +968,19 @@ impl<C: Connect> Worker<C> {
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| Reason::Invalid(e.to_string()))?;
         self.gesture(&path).await?;
-        self.aftermath(expect, before, true).await
+        self.aftermath(expect, before, after).await
     }
 
     // --- Typing ---
 
     async fn type_text(&mut self, request: Type) -> Result<Report, Reason> {
         let expect = self.expected(request.expect.clone())?;
-        if request.text.is_empty() && !request.clear {
-            return Err(Reason::Invalid("there is no text to type".into()));
-        }
+        check_text(&request)?;
         let vouched = matches!(request.field, Field::Vouched(_));
-        if vouched && (request.clear || request.submit) {
-            return Err(Reason::Invalid(
-                "emptying a field and pressing Return need the screen to be read".into(),
-            ));
-        }
-        // Text without keys is refused before the phone is bothered at all.
-        if request.method == Method::Keys {
-            keys::plan(&request.text, Some(Layout::English)).map_err(Reason::CannotType)?;
-        }
         let (mut before, layout) = match request.field {
             Field::Vouched(layout) => {
                 let screen = self.read_screen().await.ok();
-                self.uncovered(screen.as_ref(), request.seen)?;
+                self.uncovered(screen.as_ref())?;
                 (None, Some(layout))
             }
             Field::Read => {
@@ -954,7 +994,7 @@ impl<C: Connect> Worker<C> {
                 if field.secure {
                     return Err(Reason::SecureField);
                 }
-                self.uncovered(Some(&screen), request.seen)?;
+                self.uncovered(Some(&screen))?;
                 (field.value.clone(), screen.keyboard())
             }
         };
@@ -968,7 +1008,9 @@ impl<C: Connect> Worker<C> {
                 (plan.strokes, plan.layout)
             }
         };
-        if self.time_for(&strokes) * 2 > self.limits.action {
+        let time = self.time_for(&strokes);
+        let left = self.deadline.saturating_duration_since(Instant::now());
+        if time * 2 > self.limits.action || time > left {
             return Err(Reason::Invalid(
                 "the text is too long to type at once; split it".into(),
             ));
@@ -978,7 +1020,7 @@ impl<C: Connect> Worker<C> {
         if request.clear && before.as_deref() != Some("") {
             self.press_all(&expect, &[Stroke::SELECT_ALL, Stroke::BACKSPACE])
                 .await?;
-            let mut report = self.aftermath(&expect, None, true).await?;
+            let mut report = self.aftermath(&expect, None, After::Settled).await?;
             let now = field_value(&report);
             if now.as_deref() != Some("") {
                 report.outcome = Outcome::Unknown;
@@ -996,7 +1038,7 @@ impl<C: Connect> Worker<C> {
         }
 
         let mut report = if request.text.is_empty() {
-            self.aftermath(&expect, None, false).await?
+            self.aftermath(&expect, None, After::Once).await?
         } else {
             if request.method == Method::Paste {
                 self.check_front(&expect).await?;
@@ -1009,7 +1051,7 @@ impl<C: Connect> Worker<C> {
             if !request.submit {
                 self.release().await;
             }
-            self.aftermath(&expect, None, true).await?
+            self.aftermath(&expect, None, After::Settled).await?
         };
         let after = if vouched { None } else { field_value(&report) };
         let verdict = keys::judge(before.as_deref(), after.as_deref(), &request.text);
@@ -1035,7 +1077,7 @@ impl<C: Connect> Worker<C> {
                 self.press_all(&expect, &[Stroke::RETURN]).await?;
                 self.release().await;
                 report = self
-                    .aftermath(&expect, report.screen.as_ref(), true)
+                    .aftermath(&expect, report.screen.as_ref(), After::Settled)
                     .await?;
                 typed.returned = true;
             }
@@ -1127,6 +1169,7 @@ impl<C: Connect> Worker<C> {
                 _ => return Err(Reason::AppChoice(apps)),
             }
         }
+        self.allowed(&Front::App(app.app.clone()))?;
         self.still_wanted()?;
         let launched = call!(self, self.limits.open, launch(&app));
         // A refusal means that nothing happened. Without an answer, it may have.
@@ -1139,6 +1182,8 @@ impl<C: Connect> Worker<C> {
             let front = self.confirm().await?;
             if front == Front::Hidden {
                 // The phone did accept it, and only a capture can show the result.
+                // One from before shows another app, even if this one fails.
+                self.shot = None;
                 sleep(BEFORE_CAPTURE).await;
                 let mut report = Report::new(Outcome::Sent, Some(Reason::AppNotChecked));
                 report.capture = self.capture(self.limits.read).await.ok();
@@ -1175,6 +1220,47 @@ fn admit(waiting: &mut VecDeque<Job>, length: usize, job: Job) {
 enum Event {
     Touch(Touch),
     Key(u8),
+}
+
+fn check_press(press: Press) -> Result<(), Reason> {
+    match press {
+        Press::Long(time) if time > MAX_LONG_PRESS => Err(Reason::Invalid(format!(
+            "a press can last at most {} seconds",
+            MAX_LONG_PRESS.as_secs()
+        ))),
+        _ => Ok(()),
+    }
+}
+
+fn check_scroll(until: Option<&Selector>, max_steps: u32) -> Result<(), Reason> {
+    if !(1..=MAX_STEPS).contains(&max_steps) {
+        return Err(Reason::Invalid(format!(
+            "scroll between 1 and {MAX_STEPS} steps"
+        )));
+    }
+    match until {
+        Some(s) if s.is_blank() => Err(Reason::BlankSelector),
+        Some(s) if s.mark.is_some() => Err(Reason::Invalid(
+            "marks do not outlive a scroll; look for a name instead".into(),
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// Text without keys is refused before the phone is bothered at all.
+fn check_text(request: &Type) -> Result<(), Reason> {
+    if request.text.is_empty() && !request.clear {
+        return Err(Reason::Invalid("there is no text to type".into()));
+    }
+    if matches!(request.field, Field::Vouched(_)) && (request.clear || request.submit) {
+        return Err(Reason::Invalid(
+            "emptying a field and pressing Return need the screen to be read".into(),
+        ));
+    }
+    if request.method == Method::Keys {
+        keys::plan(&request.text, Some(Layout::English)).map_err(Reason::CannotType)?;
+    }
+    Ok(())
 }
 
 fn is_expected(front: &Front, expect: &Expect) -> bool {
