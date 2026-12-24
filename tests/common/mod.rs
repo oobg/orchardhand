@@ -40,6 +40,8 @@ pub struct Phone {
     pub power: Power,
     /// How long it takes to say that.
     pub power_time: Duration,
+    /// How long it takes to say what is in front.
+    pub front_time: Duration,
     /// How long each touch takes.
     pub touch_time: Duration,
     /// The connection breaks at the next touch.
@@ -57,6 +59,8 @@ pub struct Phone {
     /// Those that were pressed and those that were let go.
     pub buttons: Vec<(Button, bool)>,
     pub launched: Vec<String>,
+    /// Names of more apps that are installed.
+    pub others: Vec<String>,
     /// Opening an app does nothing until the Home button is pressed.
     pub stuck: bool,
     /// The Home button does nothing.
@@ -104,6 +108,7 @@ impl Fake {
             reachable: true,
             power: Power::default(),
             power_time: Duration::ZERO,
+            front_time: Duration::ZERO,
             touch_time: Duration::ZERO,
             breaks: false,
             keeps_finger: false,
@@ -116,6 +121,7 @@ impl Fake {
             keys: 0,
             buttons: Vec::new(),
             launched: Vec::new(),
+            others: Vec::new(),
             stuck: false,
             ignores_home: false,
             covers_after: Some(Duration::ZERO),
@@ -207,8 +213,14 @@ impl Connect for Fake {
 
 impl Device for Fake {
     fn ask_front(&mut self) -> Asking {
-        let front = self.at().front.clone();
-        Box::pin(async { Ok(front) })
+        let (front, time) = {
+            let phone = self.at();
+            (phone.front.clone(), phone.front_time)
+        };
+        Box::pin(async move {
+            sleep(time).await;
+            Ok(front)
+        })
     }
 
     fn ask_power(&mut self) -> Powering {
@@ -252,11 +264,16 @@ impl Device for Fake {
             name: name.into(),
             bundle_id: id.into(),
         };
-        Ok(vec![
+        let others = self.at().others.clone();
+        let mut apps: Vec<App> = (others.iter().zip(1..))
+            .map(|(name, n)| app(name, &format!("com.example.other{n}")))
+            .collect();
+        apps.extend([
             app("Notes", APP),
             app("Bank", BANK),
             app(ODD, "com.example.odd"),
-        ])
+        ]);
+        Ok(apps)
     }
 
     async fn launch(&mut self, app: &Launch) -> Result<(), Fault> {

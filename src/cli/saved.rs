@@ -203,6 +203,12 @@ fn check_private(file: &Path) -> Result<()> {
 }
 
 impl Address {
+    /// Whether this is the iPhone from `ohand use`, through whatever proxy.
+    pub fn is_saved_in(&self, dir: &Path) -> bool {
+        let saved = Self::load(dir).ok().flatten();
+        saved.is_some_and(|saved| saved.host == self.host)
+    }
+
     /// Tailscale hands out addresses from 100.64.0.0/10.
     pub fn new(host: IpAddr, port: u16, pairing_file: &Path) -> Result<Self> {
         let tailscale = match host {

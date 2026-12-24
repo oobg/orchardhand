@@ -192,9 +192,16 @@ impl LastFailure {
         let _ = saved::replace(&dir.join(FILE), &Self { code, at });
     }
 
+    /// For another iPhone it would be wrong.
+    pub fn forget(dir: &Path) {
+        let _ = fs::remove_file(dir.join(FILE));
+    }
+
     pub fn age(self) -> Duration {
-        let then = UNIX_EPOCH + Duration::from_secs(self.at);
-        SystemTime::now().duration_since(then).unwrap_or_default()
+        // Anything can be in the file.
+        let then = UNIX_EPOCH.checked_add(Duration::from_secs(self.at));
+        then.and_then(|then| SystemTime::now().duration_since(then).ok())
+            .unwrap_or_default()
     }
 }
 
@@ -244,6 +251,15 @@ mod tests {
         ] {
             assert_eq!(Cause::of(said), cause, "{said}");
         }
+    }
+
+    #[test]
+    fn a_time_that_cannot_be_does_no_harm() {
+        let code = Cause::Lost;
+        for at in [u64::MAX, i64::MAX as u64, 0] {
+            LastFailure { code, at }.age();
+        }
+        assert_eq!(LastFailure { code, at: u64::MAX }.age(), Duration::ZERO);
     }
 
     #[test]

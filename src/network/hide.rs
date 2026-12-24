@@ -20,9 +20,9 @@ const MOST_LINES: usize = 200;
 const FIRST: usize = 3;
 const DEEPEST: usize = 8;
 
-/// Everything in a path after a part with one of these is a secret, however short.
-const BEFORE_SECRETS: [&str; 15] = [
-    "token",
+/// What comes in a path after a part with one of these is a secret, however short,
+/// unless it is one of [`COMMON`].
+const BEFORE_SECRETS: [&str; 13] = [
     "reset",
     "verif",
     "confirm",
@@ -30,17 +30,154 @@ const BEFORE_SECRETS: [&str; 15] = [
     "password",
     "passwd",
     "passcode",
-    "secret",
-    "session",
-    "magic",
     "activat",
-    "recover",
     "credential",
     "unsubscrib",
+    "인증",
+    "비밀번호",
+    "초대",
 ];
 /// The same, but only as words of their own: `apiKey`, not `monkey`.
-const SHORT_BEFORE_SECRETS: [&str; 9] = [
-    "key", "keys", "otp", "otps", "code", "codes", "pin", "pins", "pwd",
+const WORDS_BEFORE_SECRETS: [&str; 51] = [
+    "accesskey",
+    "accesskeys",
+    "apikey",
+    "apikeys",
+    "auth",
+    "authcode",
+    "autologin",
+    "bearer",
+    "code",
+    "jwt",
+    "jwts",
+    "key",
+    "keys",
+    "login",
+    "magic",
+    "magiclink",
+    "magiclinks",
+    "mfa",
+    "otp",
+    "otps",
+    "passkey",
+    "passkeys",
+    "pin",
+    "pins",
+    "pw",
+    "pwd",
+    "recover",
+    "recovery",
+    "secret",
+    "secrets",
+    "sessid",
+    "session",
+    "sessionid",
+    "sessionkey",
+    "sessions",
+    "share",
+    "shared",
+    "shares",
+    "sid",
+    "sig",
+    "signature",
+    "signatures",
+    "signin",
+    "sigs",
+    "sso",
+    "ticket",
+    "tickets",
+    "token",
+    "tokens",
+    "webhook",
+    "webhooks",
+];
+/// Parts of a path that are shown also after those. Only exactly these.
+const COMMON: [&str; 58] = [
+    "account",
+    "accounts",
+    "add",
+    "api",
+    "apple",
+    "authorize",
+    "callback",
+    "cancel",
+    "check",
+    "complete",
+    "config",
+    "count",
+    "create",
+    "current",
+    "delete",
+    "done",
+    "edit",
+    "email",
+    "error",
+    "extend",
+    "facebook",
+    "google",
+    "history",
+    "info",
+    "init",
+    "items",
+    "kakao",
+    "list",
+    "logout",
+    "me",
+    "naver",
+    "new",
+    "oauth",
+    "oauth2",
+    "order",
+    "orders",
+    "phone",
+    "profile",
+    "refresh",
+    "register",
+    "remove",
+    "renew",
+    "request",
+    "resend",
+    "revoke",
+    "search",
+    "send",
+    "settings",
+    "start",
+    "status",
+    "success",
+    "update",
+    "user",
+    "users",
+    "v1",
+    "v2",
+    "v3",
+    "validate",
+];
+
+/// Also shown behind a word like those within one part, as in `password-reset`.
+const ALSO_COMMON: [&str; 18] = [
+    "activate",
+    "activation",
+    "confirm",
+    "confirmation",
+    "credential",
+    "credentials",
+    "invitation",
+    "invite",
+    "link",
+    "passcode",
+    "password",
+    "reset",
+    "unsubscribe",
+    "verification",
+    "verify",
+    "인증",
+    "비밀번호",
+    "초대",
+];
+/// The same, at the end and behind a dot.
+const FILES: [&str; 14] = [
+    "asp", "aspx", "css", "do", "gif", "htm", "html", "jpg", "js", "json", "jsp", "php", "png",
+    "svg",
 ];
 
 /// Headers whose values are shown. They say how something is sent, not who sent
@@ -80,9 +217,9 @@ const ADDRESSES: [&str; 5] = [
     "referer",
 ];
 
-/// Gives equal values of one site the same number, so that a changed one can be
-/// noticed. Another site must not find out a value by sending guesses, so its
-/// equal values get other numbers.
+/// Gives equal values of one page the same number, so that a changed one can be
+/// noticed. Another page must not find out a value by sending guesses, so its
+/// equal values get other numbers, also when the same page is opened again.
 pub(super) struct Hider {
     /// Whose values come next, from [`site`].
     pub site: String,
@@ -132,8 +269,19 @@ impl Hider {
 
     /// A name that the page chose. Some pages use secrets as names.
     pub fn name(&mut self, name: &str) -> String {
+        // The number of a website in Google Analytics, which everyone may know.
+        let analytics = |id: &str| {
+            id.len() <= 12
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+        };
+        if name.strip_prefix("_ga_").is_some_and(analytics) {
+            return name.into();
+        }
         let plain = fully_decoded(name);
-        if looks_secret(name) || looks_secret(&plain) || plain.contains(['=', '%']) {
+        let is_secret = |text| secret_unless(text, is_many_words);
+        if is_secret(name) || is_secret(&plain) || plain.contains(['=', '%']) {
             self.hide(name)
         } else {
             clean(name, 100)
@@ -184,6 +332,8 @@ impl Hider {
             out.push('/');
             let before_secret = is_before_secret(&part);
             if part.is_empty() {
+            } else if after_secret && COMMON.contains(&part.as_str()) {
+                out.push_str(&part);
             } else if after_secret || part.contains('%') {
                 out.push_str(&self.hide(&part));
             } else {
@@ -193,7 +343,11 @@ impl Hider {
                 if looks_secret(name) {
                     out.push_str(&self.hide(name));
                 } else {
-                    out.push_str(name);
+                    let (shown, value) = name.split_at(end_of_shown(name));
+                    out.push_str(shown);
+                    if !value.is_empty() {
+                        out.push_str(&self.hide(value));
+                    }
                 }
                 let mut value = rest.chars();
                 out.extend(value.next());
@@ -258,22 +412,28 @@ impl Hider {
 
     /// Text such as a harmless header, without addresses and secrets.
     pub fn sentence(&mut self, text: &str) -> String {
-        self.words(text, looks_secret, false)
+        self.words(text, looks_secret, None)
     }
 
     /// Why something failed. Unlike in a header, `name=value` is not usual here.
     pub fn reason(&mut self, text: &str) -> String {
-        self.words(text, looks_secret, true)
+        self.words(text, looks_secret, Some(looks_secret))
     }
 
-    /// The title of a tab. The owner has to recognize it, so only what is
-    /// clearly private is taken out.
+    /// The title of a tab. The owner has to recognize it, so its words are shown.
+    /// Addresses, codes and tokens in it are not.
     pub fn title(&mut self, text: &str) -> String {
-        self.words(text, |word| word.contains('@'), true)
+        self.words(text, |word| word.contains('@'), Some(may_be_code))
     }
 
-    /// `short_addresses` also looks for addresses without `https://`.
-    fn words(&mut self, text: &str, is_secret: fn(&str) -> bool, short_addresses: bool) -> String {
+    /// With `other`, it also looks for addresses without `https://`. `other` tells
+    /// whether a word that is none is a secret.
+    fn words(
+        &mut self,
+        text: &str,
+        is_secret: fn(&str) -> bool,
+        other: Option<fn(&str) -> bool>,
+    ) -> String {
         let mut out = Vec::new();
         let text: String = text.chars().take(LONGEST).collect();
         for word in text.split_whitespace() {
@@ -284,8 +444,8 @@ impl Hider {
                 self.address(word[start..].trim_end_matches(['.', ',', ')', '"', '\'', '>', ';']))
             } else if is_secret(&word) || is_secret(&plain) {
                 self.hide(&word)
-            } else if short_addresses {
-                self.short_address(word, &plain)
+            } else if let Some(other) = other {
+                self.short_address(word, &plain, other)
             } else {
                 word
             });
@@ -295,7 +455,7 @@ impl Hider {
 
     /// A word that may be an address without `https://`. `plain` is the same word
     /// without `%20` and the like.
-    fn short_address(&mut self, word: String, plain: &str) -> String {
+    fn short_address(&mut self, word: String, plain: &str, is_secret: fn(&str) -> bool) -> String {
         let trimmed = |text: &str| {
             let end = |c: char| c.is_ascii_punctuation() && !"/=&#".contains(c);
             text.trim_end_matches(end).len()
@@ -309,8 +469,22 @@ impl Hider {
                 return clean(&format!("{server}{}", self.path(&url)), LONGEST);
             }
         }
+        // Such as `[::1]/reset/…`.
+        let parts: Vec<_> = plain.split('/').collect();
+        if let [_, before @ .., _] = &parts[..]
+            && before.iter().any(|part| is_before_secret(part))
+        {
+            return match Url::parse(&format!("https://here.invalid/{word}")) {
+                Ok(url) => clean(self.path(&url).trim_start_matches('/'), LONGEST),
+                Err(_) => self.hide(&word),
+            };
+        }
         let has_value = plain[..trimmed(plain)].contains(['?', '=']);
-        if has_value || (plain != word && plain.contains('%')) {
+        if has_value
+            || (plain != word && plain.contains('%'))
+            || is_secret(&word)
+            || is_secret(plain)
+        {
             self.hide(&word)
         } else {
             word
@@ -371,63 +545,150 @@ impl Hider {
     }
 }
 
-/// Values are compared only when the same site's page sent them to the same server.
-pub(super) fn site(page: &str, address: &str) -> String {
+/// Values are compared only when the same page sent them to the same server. `load`
+/// is another one each time a page is opened.
+pub(super) fn site(load: &str, page: &str, address: &str) -> String {
     let server = |text| {
         let url = Url::parse(text).ok();
         let server = url.as_ref().and_then(Url::host_str);
         server.unwrap_or_default().to_owned()
     };
-    format!("{} {}", server(page), server(address))
+    format!("{} {} {load}", server(page), server(address))
 }
 
 /// Whether this can be a server, such as `shop.example:8443`.
 fn is_server(text: &str) -> bool {
     let (name, port) = text.split_once(':').unwrap_or((text, ""));
     let last = name.rsplit_once('.').map_or("", |(_, last)| last);
-    port.bytes().all(|b| b.is_ascii_digit())
-        && name
-            .chars()
-            .all(|c| c.is_alphanumeric() || "-.".contains(c))
+    let is_name = name
+        .chars()
+        .all(|c| c.is_alphanumeric() || "-.".contains(c))
         && !last.is_empty()
-        && last.chars().all(char::is_alphabetic)
+        && last.chars().all(char::is_alphabetic);
+    let is_known = name == "localhost" || name.parse::<std::net::Ipv4Addr>().is_ok();
+    port.bytes().all(|b| b.is_ascii_digit()) && (is_name || is_known)
+}
+
+/// The words in a name such as `accessToken` or `access-token`, in small letters.
+fn words(text: &str) -> Vec<String> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut words = vec![String::new()];
+    for (n, c) in chars.iter().enumerate() {
+        let before = n.checked_sub(1).map(|n| chars[n]);
+        let next_is_small = chars.get(n + 1).is_some_and(|c| c.is_lowercase());
+        let begins = before.is_some_and(|before| {
+            before.is_numeric() != c.is_numeric()
+                || c.is_uppercase() && (before.is_lowercase() || next_is_small)
+        });
+        if begins || !c.is_alphanumeric() {
+            words.push(String::new());
+        }
+        if let (true, Some(word)) = (c.is_alphanumeric(), words.last_mut()) {
+            word.extend(c.to_lowercase());
+        }
+    }
+    words.retain(|word| !word.is_empty());
+    words
 }
 
 /// Whether what follows this part of a path is a secret.
 fn is_before_secret(part: &str) -> bool {
-    let small = part.to_ascii_lowercase();
-    let is_word = |at: usize, length: usize| {
-        let bytes = part.as_bytes();
-        let starts =
-            at == 0 || !bytes[at - 1].is_ascii_alphabetic() || bytes[at].is_ascii_uppercase();
-        starts
-            && bytes
-                .get(at + length)
-                .is_none_or(|next| !next.is_ascii_lowercase())
+    let small = part.to_lowercase();
+    // Such as `web-hook` and `webHook`.
+    let joined: String = small.chars().filter(|c| c.is_alphanumeric()).collect();
+    let mut pieces = small.split(|c: char| !c.is_alphanumeric());
+    let is_one = |word: &String| {
+        // Such as `accesstoken`, but not `tokenizer`.
+        let ends = |end: &str| word.ends_with(end);
+        WORDS_BEFORE_SECRETS.contains(&word.as_str()) || ends("token") || ends("tokens")
     };
     BEFORE_SECRETS.iter().any(|word| small.contains(word))
-        || SHORT_BEFORE_SECRETS.iter().any(|word| {
-            small
-                .match_indices(word)
-                .any(|(at, _)| is_word(at, word.len()))
+        || small == "codes"
+        || WORDS_BEFORE_SECRETS.contains(&joined.as_str())
+        || pieces.any(|word| {
+            word.starts_with("2fa") || word.ends_with("2fa") || WORDS_BEFORE_SECRETS.contains(&word)
         })
+        || words(part).iter().any(is_one)
+}
+
+/// How much of one part of a path is shown. Behind a word that comes before a
+/// secret, only common words are, and nothing after the first other one.
+fn end_of_shown(part: &str) -> usize {
+    let is_end = |c| "-._~".contains(c);
+    let mut after_secret = false;
+    let mut from = 0;
+    for piece in part.split_inclusive(is_end) {
+        let word = piece.trim_end_matches(is_end);
+        let is_file = from + piece.len() == part.len()
+            && part[..from].ends_with('.')
+            && FILES.contains(&word.to_lowercase().as_str());
+        let is_common = word.is_empty()
+            || COMMON.contains(&word)
+            || ALSO_COMMON.contains(&word)
+            || WORDS_BEFORE_SECRETS.contains(&word);
+        if after_secret && !is_common && !is_file {
+            return from;
+        }
+        from += piece.len();
+        after_secret = after_secret || is_before_secret(&part[..from]);
+    }
+    part.len()
+}
+
+/// Whether a word in a title could be a code or a token. A whole date is none, and
+/// neither is the port of a server.
+fn may_be_code(word: &str) -> bool {
+    let word = word.trim_matches(|c: char| !c.is_alphanumeric());
+    let word = match word.split_once(':') {
+        Some((name, _)) if is_server(word) => name,
+        _ => word,
+    };
+    let mut numbers = word.split(|c: char| !c.is_numeric());
+    !is_date(word) && (looks_secret(word) || numbers.any(|n| n.chars().count() >= 4))
+}
+
+/// Such as `2026-12-24` or `24/12/2026`.
+fn is_date(text: &str) -> bool {
+    let parts: Vec<_> = text.split(['-', '/', '.']).collect();
+    let is = |text: &str,
+              length: std::ops::RangeInclusive<usize>,
+              value: std::ops::RangeInclusive<u16>| {
+        length.contains(&text.len())
+            && text.bytes().all(|b| b.is_ascii_digit())
+            && text.parse().is_ok_and(|n| value.contains(&n))
+    };
+    let year = |text| is(text, 4..=4, 1900..=2100);
+    let short = |text| is(text, 1..=2, 1..=31);
+    matches!(parts[..], [a, b, c] if short(b) && (year(a) && short(c) || short(a) && year(c)))
 }
 
 /// Whether something that is usually a plain word could be a password, a number
 /// that belongs to a person, or a token. Hides too much rather than too little.
 fn looks_secret(text: &str) -> bool {
+    secret_unless(text, |_| false)
+}
+
+/// `may_be_long`: a part without digits that is no token, although it is long.
+fn secret_unless(text: &str, may_be_long: fn(&str) -> bool) -> bool {
     let digits = text.chars().filter(|c| c.is_numeric()).count();
     let long = |part: &str| {
         let length = part.chars().count();
         let ascii = part.chars().all(|c| c.is_ascii_alphanumeric());
         let mixed = part.contains(|c: char| c.is_ascii_digit())
             && part.contains(|c: char| c.is_ascii_alphabetic());
-        ascii && (length >= 20 || (length >= 10 && mixed))
+        ascii && ((length >= 20 && !may_be_long(part)) || (length >= 10 && mixed))
     };
     text.contains('@')
         || digits >= 6
         || text.chars().count() > 40
         || text.split(|c: char| !c.is_alphanumeric()).any(long)
+}
+
+/// Such as `accessTokenExpiresInSeconds`, for a name. In a random text the words
+/// are mostly short, but not always, so this is not for values.
+fn is_many_words(text: &str) -> bool {
+    let words = words(text);
+    words.iter().all(|word| (2..=14).contains(&word.len())) && text.len() >= words.len() * 4
 }
 
 /// Text on one line, without characters that cannot be seen or that change what
@@ -533,7 +794,7 @@ mod tests {
         for (path, shown) in [
             ("/resetPassword/ab1", "/resetPassword/#"),
             ("/reset/kim/ab1", "/reset/#/#"),
-            ("/token=ab1/list", "/token=#/#"),
+            ("/token=ab1/ab2", "/token=#/#"),
             ("/a%2Freset%2Fab1", "/a/reset/#"),
             ("/a%252Freset%252Fab1", "/a/reset/#"),
             ("/me%2540mail.example/x", "/#/x"),
@@ -546,6 +807,59 @@ mod tests {
                 "/monkey/barcode/keyboard/pinned/red",
             ),
             ("/wiki/Special:Search", "/wiki/Special:Search"),
+            ("/api/keys/list", "/api/keys/list"),
+            ("/api/session/refresh", "/api/session/refresh"),
+            ("/confirm/order/status", "/confirm/order/status"),
+            ("/reset/status/ab1", "/reset/status/#"),
+            ("/reset/Status", "/reset/#"),
+            ("/tokenizer/js/main.js", "/tokenizer/js/main.js"),
+            ("/obsession/song", "/obsession/song"),
+            ("/secretary/jobs", "/secretary/jobs"),
+            ("/country-codes/kr/regions", "/country-codes/kr/regions"),
+            ("/codes/ab1", "/codes/#"),
+            ("/accesstoken/ab1", "/accesstoken/#"),
+            ("/myToken2/ab1", "/myToken2/#"),
+            ("/OTPCode/ab1", "/OTPCode/#"),
+            ("/auth/ab1", "/auth/#"),
+            ("/login/ab1", "/login/#"),
+            ("/signin/ab1", "/signin/#"),
+            ("/sign-in/ab1", "/sign-in/#"),
+            ("/ticket/ab1", "/ticket/#"),
+            ("/share/ab1", "/share/#"),
+            ("/pw/ab1", "/pw/#"),
+            ("/authors/kim", "/authors/kim"),
+            ("/magiclink/ab1", "/magiclink/#"),
+            ("/magic-link/ab1", "/magic-link/#"),
+            ("/autologin/ab1", "/autologin/#"),
+            ("/accesskey/ab1", "/accesskey/#"),
+            ("/jwt/ab1", "/jwt/#"),
+            ("/bearer/ab1", "/bearer/#"),
+            ("/sid/ab1", "/sid/#"),
+            ("/sig/ab1", "/sig/#"),
+            ("/signature/ab1", "/signature/#"),
+            ("/passkey/ab1", "/passkey/#"),
+            ("/2fa/ab1", "/2fa/#"),
+            ("/enable2FA/ab1", "/enable2FA/#"),
+            ("/mfa/ab1", "/mfa/#"),
+            ("/webhook/ab1", "/webhook/#"),
+            ("/webHooks/ab1", "/webHooks/#"),
+            ("/인증/ab1", "/인증/#"),
+            ("/비밀번호-찾기/ab1", "/비밀번호-#/#"),
+            ("/초대/ab1", "/초대/#"),
+            ("/signal/inside/design", "/signal/inside/design"),
+            ("/abcdefghijKlmnopqrstuv", "/#"),
+            ("/accessTokenExpiresInSeconds", "/#"),
+            ("/reset-ab1", "/reset-#"),
+            ("/token.ab1.ab2", "/token.#"),
+            ("/list/share_ab1/x", "/list/share_#/#"),
+            ("/my~key~ab1", "/my~key~#"),
+            ("/sign-in-ab1", "/sign-in-#"),
+            ("/password-reset-ab1:x", "/password-reset-#:#"),
+            ("/reset--ab1", "/reset--#"),
+            ("/token-myreset9", "/token-#"),
+            ("/login.html", "/login.html"),
+            ("/verify-email.php", "/verify-email.php"),
+            ("/red-shoes_big.v2", "/red-shoes_big.v2"),
         ] {
             let address = Hider::new().address(&format!("https://a.example{path}"));
             assert_eq!(
@@ -578,7 +892,26 @@ mod tests {
             ("shop.example/#ab1", "shop.example/##"),
             ("shop.example/cb%3Fcode%3Dab1", "shop.example/cb?#"),
             ("Shop code=ab1", "Shop #"),
+            ("localhost/reset/ab1", "localhost/reset/#"),
+            ("localhost:3000/reset/ab1", "localhost:3000/reset/#"),
+            ("10.0.0.1/reset/ab1", "10.0.0.1/reset/#"),
+            ("[::1]/reset/ab1", "[::1]/reset/#"),
+            (
+                "Login/Register/Help 24/12/2026",
+                "Login/Register/Help 24/12/2026",
+            ),
             ("Shop ?ab1", "Shop #"),
+            ("Your code is 1234.", "Your code is #"),
+            ("[123456] Shop", "# Shop"),
+            ("Shop 12345678", "Shop #"),
+            ("Code:4821", "#"),
+            ("Shop 123 (7)", "Shop 123 (7)"),
+            ("Order abcdefghijklmnopqrstuv", "Order #"),
+            ("Order ab12cd34ef", "Order #"),
+            ("Order/ab12cd34ef", "#"),
+            ("localhost:3000", "localhost:3000"),
+            ("News 2026.12.24", "News 2026.12.24"),
+            ("Shop 2026-99-24", "Shop #"),
             ("Shop code%3Dab1", "Shop #"),
             ("me%2540mail.example", "#"),
             (
@@ -605,6 +938,10 @@ mod tests {
             ("kim%2540mail.example", "#"),
             ("a=ab1", "#"),
             ("abcdefghijklmnopqrstuvwxyz", "#"),
+            ("aBcDeFgHiJkLmNoPqRsTuVwX", "#"),
+            ("accessTokenExpiresInSeconds", "accessTokenExpiresInSeconds"),
+            ("_ga_AB12CD34EF", "_ga_AB12CD34EF"),
+            ("_ga_ab12cd34ef", "#"),
         ] {
             assert_eq!(without_labels(&Hider::new().name(name)), shown);
         }
@@ -614,15 +951,16 @@ mod tests {
     fn numbers_are_not_shared_between_sites() {
         let mut hider = Hider::new();
         let (shop, other) = ("https://shop.example/a", "https://other.example/b");
-        let mut of = |page, address| {
-            hider.site = site(page, address);
+        let mut of = |load, page, address| {
+            hider.site = site(load, page, address);
             hider.hide("1234")
         };
-        let own = of(shop, shop);
-        assert_eq!(own, of(shop, "https://shop.example/c?d"));
+        let own = of("1", shop, shop);
+        assert_eq!(own, of("1", shop, "https://shop.example/c?d"));
         for (page, address) in [(other, other), (other, shop), (shop, other), ("", shop)] {
-            assert_ne!(own, of(page, address));
+            assert_ne!(own, of("1", page, address));
         }
+        assert_ne!(own, of("2", shop, shop), "opened again");
     }
 
     #[test]

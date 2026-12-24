@@ -13,7 +13,7 @@ use super::{
     way::{Kind, Peer, Way},
 };
 use crate::{
-    control::{Device, Front, Power, Powering, iphone::IPhone},
+    control::{Device, Fault, Front, Power, Powering, Reason, iphone::IPhone},
     native::Native,
     phone::Error,
 };
@@ -22,7 +22,8 @@ use crate::{
 /// later stays unknown this time.
 const GRACE: Duration = Duration::from_millis(150);
 
-/// For the question whether it is locked, over a new connection.
+/// For the question what is in front. An iPhone that does not even answer this
+/// cannot be controlled.
 const LOOK: Duration = Duration::from_secs(3);
 
 /// `None` means that nobody could tell.
@@ -84,12 +85,28 @@ impl Health {
     }
 }
 
+/// What came of the question what is in front. `Err` when the iPhone is silent or
+/// gone, which a connection alone does not show.
+pub async fn answered<T>(
+    front: impl Future<Output = Result<T, Reason>>,
+) -> Result<Option<T>, String> {
+    match timeout(LOOK, front).await {
+        Ok(Ok(front)) => Ok(Some(front)),
+        Ok(Err(Reason::Phone(fault @ (Fault::Slow | Fault::Lost(_))))) => Err(fault.to_string()),
+        Ok(Err(Reason::NotConnected(why))) => Err(why),
+        // It answered, only not that.
+        Ok(Err(_)) => Ok(None),
+        Err(_) => Err(Fault::Slow.to_string()),
+    }
+}
+
 /// Over a connection that was made for this.
-pub async fn look(native: Native) -> Health {
+pub async fn look(native: Native) -> Result<Health, Error> {
     let mut iphone = IPhone::over(native);
     let power = iphone.ask_power();
-    let front = timeout(LOOK, iphone.ask_front()).await;
-    Health::from(front.ok().and_then(Result::ok), power).await
+    let asked = iphone.ask_front();
+    let front = answered(async { asked.await.map_err(Reason::Phone) }).await;
+    Ok(Health::from(front.map_err(Error::Connect)?, power).await)
 }
 
 impl Status {
@@ -160,9 +177,22 @@ impl Status {
         self
     }
 
-    /// Remembers a failure, or tells of the last one when all is well now.
-    pub fn with_last(mut self, dir: &Path) -> Self {
+    /// What came of [`look`].
+    pub fn looked(health: Result<Health, Error>, paired: Option<bool>, way: Way) -> Self {
+        match health {
+            Ok(health) => Self::connected(health, paired).reached(way),
+            Err(e) => Self {
+                paired,
+                ..Self::failed(&e.to_string(), way)
+            },
+        }
+    }
+
+    /// Remembers a failure, or tells of the last one when all is well now. Only for
+    /// the saved iPhone, because the file does not say which one it was.
+    pub fn with_last(mut self, dir: &Path, is_saved: bool) -> Self {
         match &self.reason {
+            _ if !is_saved => {}
             Some(why) if !self.connected => {
                 let known = Cause::ALL.iter().find(|cause| cause.as_str() == why.code);
                 // Waiting is no failure.

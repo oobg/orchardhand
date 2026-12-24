@@ -11,7 +11,9 @@ pub mod devices;
 pub mod help;
 pub mod keeper;
 pub mod labs;
-mod picture;
+mod names;
+pub mod net;
+pub(crate) mod picture;
 mod preset;
 pub mod reason;
 pub mod rules;
@@ -127,7 +129,7 @@ pub enum Command {
     },
     /// Bring an app to the front
     Open {
-        /// A bundle ID like com.apple.calculator, or the app's exact name
+        /// A bundle ID like com.apple.calculator, or the app's name. It may be written as it sounds in Korean: 노션
         app: String,
         /// Save a picture of the result, or use - for standard output
         #[arg(long, value_name = "FILE")]
@@ -197,6 +199,11 @@ pub enum Command {
     Preset {
         #[command(subcommand)]
         action: PresetAction,
+    },
+    /// What a Safari tab sends and receives, for listening. Shows no values
+    Net {
+        #[command(subcommand)]
+        action: net::NetAction,
     },
     /// Show what happens to every tap, as it happens. Ends with Ctrl-C
     Events {
@@ -292,7 +299,7 @@ fn place(text: &str) -> std::result::Result<(String, (f64, f64)), String> {
 impl Command {
     /// Whether it uses the saved iPhone and not a runner.
     pub fn needs_no_runner(&self) -> bool {
-        matches!(self, Self::Shell | Self::Use { .. })
+        matches!(self, Self::Shell | Self::Use { .. } | Self::Net { .. })
     }
 
     /// Whether it is about this computer and not about a runner.
@@ -389,6 +396,9 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
             let address = given.ok_or_else(|| Error::Invalid("give --pairing-file".into()))?;
             // It may be connected to the iPhone that was saved before.
             keeper::stop(&dir).await?;
+            if !address.is_saved_in(&dir) {
+                cause::LastFailure::forget(&dir);
+            }
             address.save(&dir)?;
             println!("Saved. Commands without options now use this iPhone.");
             if let Some(proxy) = address.proxy {
@@ -460,6 +470,9 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
                 _ = tokio::signal::ctrl_c() => {}
             }
             return Ok(ExitCode::SUCCESS);
+        }
+        Command::Net { action } => {
+            return net::run(&dir, action, || saved_or(find(given)?)).await;
         }
         Command::Alias { action } => return change_aliases(&dir, action),
         Command::Preset { action } => return use_preset(&dir, action, || find(given)).await,
@@ -954,6 +967,7 @@ fn request(command: Command) -> Result<Asked> {
         | Command::Use { .. }
         | Command::Shell
         | Command::Events { .. }
+        | Command::Net { .. }
         | Command::Labs { .. }
         | Command::Alias { .. }
         | Command::Do { .. }
@@ -1100,6 +1114,9 @@ fn describe(answer: &Answer) -> String {
     }
     if let Some(why) = &answer.reason {
         text += &format!("  {}: {}", why.code, why.message);
+    }
+    if let Some(name) = &answer.found_by_sound {
+        text += &format!("  found by sound: {name}");
     }
     if !answer.unchecked.is_empty() {
         text += &format!("  not checked: {}", answer.unchecked.join(", "));

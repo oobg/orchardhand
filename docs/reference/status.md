@@ -16,7 +16,9 @@ Last failure: 2 hours ago. The iPhone did not answer in time. It may be asleep, 
 What nobody could tell is `unknown`, and `null` in JSON. The answer does not wait for less important facts: the battery
 and the way get 0.15 seconds after the rest is there, and then stay unknown.
 
-When there is no connection, the exit code is 1 and the text goes to standard error. `--json` always prints one object
+An iPhone that does not say within 3 seconds what is in front counts as `no_answer`, even with a connection.
+
+When there is no connection or no answer, the exit code is 1 and the text goes to standard error. `--json` always prints one object
 to standard output.
 
 **How it was tested:** only with a pretend iPhone and a stand-in for the `tailscale` command. Whether a real iPhone tells
@@ -36,7 +38,7 @@ its battery this way is not checked yet.
 | `paired` | boolean or null | Whether the iPhone accepted the pairing |
 | `reason` | object or null | `code` from the list below, and a `message` for people |
 | `next` | string or null | One thing to do |
-| `last_failure` | object or null | With a connection: the `code` of the last failure of the commands, and `at` in seconds since 1970. Failures of `ohand serve` are not in there |
+| `last_failure` | object or null | With a connection: the `code` of the last failure of the commands, and `at` in seconds since 1970. Only for the iPhone saved with `ohand use`. Failures of `ohand serve` are not in there |
 
 `way` and `online` come from the `tailscale` command on this computer. Without it they are `null`.
 

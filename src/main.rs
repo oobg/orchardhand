@@ -367,6 +367,12 @@ impl Target {
         }
     }
 
+    /// Whether it is the iPhone from `ohand use`, also when its address was given.
+    fn is_saved(&self, dir: &Path) -> bool {
+        let address = self.over_network().ok().flatten();
+        address.is_some_and(|address| address.is_saved_in(dir))
+    }
+
     /// The iPhone from `ohand use`. A proxy given now replaces the saved one.
     fn saved(&self) -> Result<Option<Address>> {
         let saved = Address::load(&saved::folder()?)?;
@@ -500,7 +506,7 @@ async fn status(target: &Target, verbose: bool, json: bool) -> ExitCode {
             let found = Box::pin(find_status(target, &dir, &tell)).await;
             found
                 .unwrap_or_else(|e| Status::failed(&e.to_string(), Way::default()))
-                .with_last(&dir)
+                .with_last(&dir, target.is_saved(&dir))
         }
         (None, Err(e)) => return fail(&e),
     };
@@ -538,7 +544,7 @@ async fn find_status(target: &Target, dir: &Path, tell: Tell<'_>) -> Result<Stat
         ..Way::default()
     };
     // Nobody asked over the cable whether the pairing for the network works.
-    Ok(Status::connected(status::look(phone).await, None).reached(way))
+    Ok(Status::looked(status::look(phone).await, None, way))
 }
 
 /// Only one `ohand` may connect to the iPhone, so the background process answers
@@ -585,7 +591,7 @@ async fn status_of(address: Address, dir: &Path, tell: Tell<'_>) -> Result<Statu
     Ok(match reached {
         Ok(phone) => {
             let (health, way) = status::with_side(status::look(phone), again).await;
-            Status::connected(health, Some(true)).reached(way.unwrap_or_default())
+            Status::looked(health, Some(true), way.unwrap_or_default())
         }
         Err(e) => Status::failed(&e.to_string(), again.await),
     })
@@ -683,11 +689,10 @@ mod tests {
                 "{} is gone",
                 more.command
             );
-            for field in more
-                .fields
-                .iter()
-                .filter(|_| !["devices", "events", "status"].contains(&more.command))
-            {
+            for field in more.fields.iter().filter(|_| {
+                !["devices", "events", "status"].contains(&more.command)
+                    && !more.command.starts_with("net")
+            }) {
                 assert!(
                     help::FIELDS.iter().any(|(name, ..)| name == field),
                     "{field}"

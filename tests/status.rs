@@ -156,6 +156,59 @@ async fn says_why_and_remembers_it() {
     assert_eq!(now["last_failure"]["code"], "unknown");
 }
 
+/// A connection alone is not enough.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn an_iphone_that_stays_silent_is_a_failure() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let _keeping = keep(&folder, &phone, LONG).await;
+    tailscale(&folder, &says(iphone(true, "")));
+    phone.at().front_time = LONG;
+    let out = status(&folder, &["--json"]).await;
+    assert_eq!(out.status.code(), Some(1));
+    let now: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        (&now["connected"], &now["reason"]["code"]),
+        (&Value::Bool(false), &"no_answer".into())
+    );
+    assert_eq!(now["next"], Cause::NoAnswer.next());
+    assert_eq!(LastFailure::load(&folder.0).unwrap().code, Cause::NoAnswer);
+}
+
+/// The file does not say which iPhone it was.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failure_of_another_iphone_is_not_remembered() {
+    let folder = Folder::new();
+    common::save(&folder);
+    let file = folder.0.join("other.plist");
+    common::pair(&file);
+    let file = file.to_str().unwrap();
+    let ask = async |host: &str| {
+        let options = [
+            "--host",
+            host,
+            "--pairing-file",
+            file,
+            "--proxy",
+            "127.0.0.1:1",
+        ];
+        status(&folder, &options).await
+    };
+    assert_eq!(ask("100.64.0.9").await.status.code(), Some(1));
+    assert_eq!(LastFailure::load(&folder.0), None);
+    // The saved one counts however it was named.
+    assert_eq!(ask("100.64.0.0").await.status.code(), Some(1));
+    assert_eq!(LastFailure::load(&folder.0).unwrap().code, Cause::Proxy);
+
+    let save = async |host: &str| {
+        let args = ["use", host, "--pairing-file", file];
+        assert!(common::run(&folder, &args).await.status.success());
+        LastFailure::load(&folder.0).is_some()
+    };
+    assert!(save("100.64.0.0").await);
+    assert!(!save("100.64.0.9").await);
+}
+
 /// Without the background process, up to the proxy that is not there.
 #[tokio::test(flavor = "multi_thread")]
 async fn names_the_proxy_without_its_address() {
