@@ -273,10 +273,10 @@ impl Job {
 
 /// How many requests each connection has here.
 #[derive(Clone, Default)]
-struct Places(Arc<Mutex<HashMap<String, usize>>>);
+pub(super) struct Places(Arc<Mutex<HashMap<String, usize>>>);
 
 /// One of them, until it is dropped.
-struct Place {
+pub(super) struct Place {
     connection: String,
     all: Places,
 }
@@ -290,7 +290,7 @@ impl Places {
         self.counts().values().sum()
     }
 
-    fn take(&self, connection: &str) -> Option<Place> {
+    pub(super) fn take(&self, connection: &str) -> Option<Place> {
         let mut counts = self.counts();
         let count = counts.entry(connection.to_owned()).or_default();
         if *count >= QUEUE_OF_ONE {
@@ -1493,7 +1493,7 @@ const NO_SUCH_APP: &str = "no single installed app has this name. Give its bundl
 com.apple.calculator";
 const PROTECTED_TO_OPEN: &str = "blocked: the user protects this app. Ask the user to do this";
 const NO_EARLIER_APP: &str = "no earlier app is known. Open the one you mean instead";
-const TOO_MANY: &str = "too many of your requests are waiting. Send one after the other";
+pub(super) const TOO_MANY: &str = "too many of your requests are waiting. Send one after the other";
 
 /// Reasons that tell the agent what to do, and what the owner reads instead.
 const FOR_OWNER: [(&str, &str); 17] = [

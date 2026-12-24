@@ -1673,6 +1673,7 @@ dependencies = [
  "idevice",
  "idevice-srp",
  "if-addrs 0.16.0",
+ "libc",
  "mdns-sd",
  "plist",
  "png",

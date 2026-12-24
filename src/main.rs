@@ -606,7 +606,8 @@ mod tests {
                 more.command
             );
             for field in more.fields.iter().filter(|_| {
-                !["devices", "events"].contains(&more.command) && !more.command.starts_with("net")
+                !["devices", "events", "wait"].contains(&more.command)
+                    && !more.command.starts_with("net")
             }) {
                 assert!(
                     help::FIELDS.iter().any(|(name, ..)| name == field),
