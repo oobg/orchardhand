@@ -177,6 +177,20 @@ impl Command {
             Self::Devices { .. } | Self::Use { .. } | Self::Shell | Self::Stop | Self::Keep
         )
     }
+
+    /// Whether options that name an iPhone mean nothing to it.
+    pub fn needs_no_iphone(&self) -> bool {
+        matches!(self, Self::Stop | Self::Keep)
+    }
+
+    /// `ohand key lock`.
+    pub fn lock() -> Self {
+        Self::Key {
+            key: Key::Lock,
+            look: Look::default(),
+            out: Out::default(),
+        }
+    }
 }
 
 impl Command {
@@ -191,7 +205,7 @@ impl Command {
     }
 }
 
-#[derive(Args)]
+#[derive(Args, Default)]
 pub struct Look {
     /// The picture this input is based on, if it must not be a newer one
     #[arg(long, value_name = "NAME")]

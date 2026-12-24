@@ -56,6 +56,8 @@ pub struct Batched {
     pub pictures: Vec<(usize, Vec<u8>)>,
     /// The screen at the end.
     pub view: Option<View>,
+    /// It was stopped or refused because the owner has taken control.
+    pub taken_over: bool,
 }
 
 /// The step after the ones that were done.
@@ -86,6 +88,7 @@ impl Batched {
             detail: None,
             pictures: Vec::new(),
             view: None,
+            taken_over: false,
         }
     }
 
@@ -151,6 +154,8 @@ impl Progress {
 struct Guard {
     access: Arc<dyn Access>,
     caller: Caller,
+    /// How often the owner had taken control when the batch was asked for.
+    takes: u64,
     progress: Progress,
 }
 
@@ -162,7 +167,7 @@ impl std::fmt::Debug for Guard {
 
 impl Guard {
     fn check(&self, next: &Next<'_>) -> Result<(), String> {
-        self.access.permit(&self.caller, Need::Act)?;
+        check_allowed(&*self.access, &self.caller, Need::Act, self.takes)?;
         if matches!(next.action, Step::Capture) {
             self.access.permit(&self.caller, Need::Look)?;
         }
@@ -242,12 +247,15 @@ impl Hands<'_> {
         }
         let seen = match capture {
             Some(number) => Some(self.seen(run, number, &front).await?),
-            None => None,
+            None => {
+                self.check_looked(run)?;
+                None
+            }
         };
         if reply.is_closed() {
             return Err("the agent left".into());
         }
-        self.access.permit(run.caller, Need::Act)?;
+        check_allowed(&**self.access, run.caller, Need::Act, run.takes)?;
         let halt = Halt::default();
         let batch = Batch {
             expect: Some(expect),
@@ -257,6 +265,7 @@ impl Hands<'_> {
             gate: Some(Arc::new(Guard {
                 access: self.access.clone(),
                 caller: run.caller.clone(),
+                takes: run.takes,
                 progress: run.progress.clone(),
             })),
             show,
@@ -279,9 +288,13 @@ impl Hands<'_> {
             }
         };
         let stopped = report.stopped.as_ref();
+        let last = stopped.map_or(Outcome::Sent, |s| s.report.outcome);
+        run.ended.set(Some(last));
+        if run.stopping.get() {
+            return Err("it was stopped".into());
+        }
         // The report of a quick tap does not say if its finger was lifted.
-        if stopped.is_some_and(|s| s.report.outcome == Outcome::Unknown)
-            && timeout(LET_GO, self.phone.stop()).await != Ok(true)
+        if stopped.is_some_and(|s| s.report.outcome == Outcome::Unknown) && !stop(self.phone).await
         {
             run.held.set(true);
         }
@@ -303,6 +316,7 @@ impl Hands<'_> {
             detail: run.held.get().then(|| HELD.to_owned()),
             pictures: Vec::new(),
             view: None,
+            taken_over: false,
         };
         if batched.outcome != Outcome::NotSent {
             self.captures.clear();

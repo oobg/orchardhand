@@ -6,8 +6,12 @@
 
 mod english;
 
-use std::{collections::BTreeMap, fmt::Write};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    fmt::Write,
+};
 
+use aho_corasick::AhoCorasick;
 use serde::{Deserialize, Serialize};
 
 use crate::serve::state::is_bundle_id;
@@ -20,11 +24,15 @@ pub const MINIMUM: f64 = 28.0;
 pub const RECOMMENDED: f64 = 44.0;
 /// Characters of a name that the plain text shows.
 const LONGEST_NAME: usize = 200;
+/// From this many characters on, a possible password is also looked for inside
+/// other names. A shorter one would hide too many of them.
+const FOUND_INSIDE: usize = 4;
 
 /// Checks a screen.
 ///
 /// `protected` are the bundle IDs of the apps that the owner protects. Upper and
-/// lower case count as the same. The caller has to fill in `app.bundle_id`:
+/// lower case count as the same, and spaces around an ID do not count. An entry
+/// that is no bundle ID could never match, so it is refused. The caller has to fill in `app.bundle_id`:
 /// without it the app could be a protected one, so nothing is checked.
 pub fn check<I>(tree: &str, protected: I) -> Result<Report, Refusal>
 where
@@ -42,11 +50,16 @@ where
         .and_then(|app| app.bundle_id)
         .filter(|id| is_bundle_id(id))
         .ok_or(Refusal::AppUnknown)?;
-    if protected
-        .into_iter()
-        .any(|p| p.as_ref().eq_ignore_ascii_case(&id))
-    {
-        return Err(Refusal::Protected);
+    let mut usable = true;
+    for entry in protected {
+        let entry = entry.as_ref().trim();
+        if entry.eq_ignore_ascii_case(&id) {
+            return Err(Refusal::Protected);
+        }
+        usable &= is_bundle_id(entry);
+    }
+    if !usable {
+        return Err(Refusal::BadProtectedList);
     }
     let tree: Tree = serde_json::from_str(tree).map_err(|_| Refusal::BadTree)?;
     if !tree.elements.iter().all(|e| is_ref(&e.id)) {
@@ -61,6 +74,8 @@ where
 pub enum Refusal {
     /// The owner protects the app.
     Protected,
+    /// An entry in the list of protected apps is not a bundle ID.
+    BadProtectedList,
     /// The tree does not say which app it shows, or not with a usable bundle ID.
     AppUnknown,
     /// The screen could not be read. Holds the code from the tree.
@@ -75,6 +90,7 @@ impl Refusal {
     pub fn code(&self) -> &str {
         match self {
             Self::Protected => "protected",
+            Self::BadProtectedList => "bad_protected_list",
             Self::AppUnknown => "app_unknown",
             Self::NotRead(code) => code,
             Self::UnknownFormat => "unknown_format",
@@ -166,8 +182,8 @@ pub struct Found {
     pub id: String,
     #[serde(rename = "type")]
     pub kind: Kind,
-    /// Left out for a field that may hold a password, and for every element that
-    /// shares its name with one.
+    /// Left out for a field that may hold a password, and for every element whose
+    /// name contains the name of one.
     pub name: Option<String>,
     /// In points, to one decimal.
     pub size: Option<Size>,
@@ -302,7 +318,8 @@ impl Report {
 fn judge(elements: &[Element]) -> (Vec<Finding>, Vec<NotJudged>) {
     let mut findings = Vec::new();
     let mut open: BTreeMap<Why, Vec<String>> = BTreeMap::new();
-    let mut names: Vec<(&str, Vec<&Element>)> = Vec::new();
+    let mut names: Vec<Vec<&Element>> = Vec::new();
+    let mut known: HashMap<&str, usize> = HashMap::new();
 
     for element in elements {
         let mut skip = |why| open.entry(why).or_default().push(element.id.clone());
@@ -315,12 +332,20 @@ fn judge(elements: &[Element]) -> (Vec<Finding>, Vec<NotJudged>) {
 
         match element.name.as_deref().map(str::trim) {
             None => skip(Why::NameUnknown),
-            Some("") if element.kind.is_field() => skip(Why::NameUnknown),
-            Some("") => findings.push(Finding::one(Level::Problem, Rule::NoName, element)),
-            Some(name) => match names.iter_mut().find(|(known, _)| *known == name) {
-                Some((_, same)) => same.push(element),
-                None => names.push((name, vec![element])),
-            },
+            Some(name) if is_blank(name) => {
+                if element.kind.is_field() {
+                    skip(Why::NameUnknown);
+                } else {
+                    findings.push(Finding::one(Level::Problem, Rule::NoName, element));
+                }
+            }
+            Some(name) => {
+                let at = *known.entry(name).or_insert(names.len());
+                if at == names.len() {
+                    names.push(Vec::new());
+                }
+                names[at].push(element);
+            }
         }
 
         match element.size() {
@@ -345,25 +370,19 @@ fn judge(elements: &[Element]) -> (Vec<Finding>, Vec<NotJudged>) {
     findings.extend(
         names
             .into_iter()
-            .filter(|(_, same)| same.len() > 1)
-            .map(|(_, same)| Finding {
+            .filter(|same| same.len() > 1)
+            .map(|same| Finding {
                 level: Level::Confirm,
                 rule: Rule::SameName,
                 elements: same.into_iter().map(Element::found).collect(),
             }),
     );
-    // An app can put what was typed into the name of a password field.
-    let secret: Vec<_> = elements
-        .iter()
-        .filter(|e| e.may_be_password())
-        .filter_map(|e| e.name.as_deref().map(str::trim))
-        .filter(|name| !name.is_empty())
-        .collect();
+    let secrets = Secrets::of(elements);
     for found in findings.iter_mut().flat_map(|f| &mut f.elements) {
         found.name = found
             .name
             .take()
-            .filter(|name| found.kind != Kind::PasswordField && !secret.contains(&name.trim()));
+            .filter(|name| found.kind != Kind::PasswordField && !secrets.are_in(name));
     }
     findings.sort_by_key(|f| f.level);
     let open = open
@@ -371,6 +390,46 @@ fn judge(elements: &[Element]) -> (Vec<Finding>, Vec<NotJudged>) {
         .map(|(why, elements)| NotJudged { why, elements })
         .collect();
     (findings, open)
+}
+
+/// The names of the elements that may hold a password. An app can put what was
+/// typed into the name, and repeat it in the name of another element.
+struct Secrets {
+    whole: HashSet<String>,
+    /// `None` if they cannot be searched for. Then every name counts as one.
+    inside: Option<AhoCorasick>,
+}
+
+impl Secrets {
+    fn of(elements: &[Element]) -> Self {
+        let whole: HashSet<_> = elements
+            .iter()
+            .filter(|e| e.may_be_password())
+            .filter_map(|e| e.name.as_deref().map(comparable))
+            .filter(|name| !name.is_empty())
+            .collect();
+        let long = whole
+            .iter()
+            .filter(|name| name.chars().count() >= FOUND_INSIDE);
+        let inside = AhoCorasick::new(long).ok();
+        Self { whole, inside }
+    }
+
+    fn are_in(&self, name: &str) -> bool {
+        let name = comparable(name);
+        self.whole.contains(&name) || self.inside.as_ref().is_none_or(|i| i.is_match(&name))
+    }
+}
+
+/// A name without what a reader would not notice: upper case, characters that
+/// cannot be seen, and spaces around it.
+fn comparable(name: &str) -> String {
+    let seen: String = name
+        .chars()
+        .filter(|c| !is_hidden(*c))
+        .flat_map(char::to_lowercase)
+        .collect();
+    seen.trim().to_owned()
 }
 
 impl Finding {
@@ -428,9 +487,15 @@ struct Frame {
 }
 
 impl Element {
-    /// The tree withholds a value that may be a password, whatever the type.
+    /// The tree withholds a value that may be a password, whatever the type. A
+    /// field that does not clearly say what happened to its value counts too.
     fn may_be_password(&self) -> bool {
-        self.kind == Kind::PasswordField || self.value_status.as_deref() == Some("withheld")
+        match self.value_status.as_deref() {
+            _ if self.kind == Kind::PasswordField => true,
+            Some("withheld") => true,
+            Some("read" | "absent" | "maybe_placeholder") => false,
+            _ => self.kind.is_field(),
+        }
     }
 
     fn size(&self) -> Option<Size> {
@@ -464,16 +529,26 @@ fn is_hidden(c: char) -> bool {
     c.is_control()
         || matches!(
             c,
-            // Zero-width space and byte order mark.
-            '\u{200b}' | '\u{feff}'
-            // Reading direction.
-            | '\u{61c}' | '\u{200e}' | '\u{200f}'
-            | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
-            // Line separators.
-            | '\u{2028}' | '\u{2029}'
-            // Tags.
-            | '\u{e0000}'..='\u{e007f}'
+            // What Unicode calls "default ignorable": without a shape of its own.
+            // Soft hyphens, fillers, joiners, reading direction, variations, tags.
+            '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}'
+            | '\u{17b4}' | '\u{17b5}' | '\u{180b}'..='\u{180f}'
+            | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}'
+            | '\u{feff}' | '\u{ffa0}' | '\u{fff0}'..='\u{fff8}'
+            | '\u{1bca0}'..='\u{1bca3}' | '\u{1d173}'..='\u{1d17a}'
+            | '\u{e0000}'..='\u{e0fff}'
+            // Line separators and the empty braille pattern.
+            | '\u{2028}' | '\u{2029}' | '\u{2800}'
         )
+}
+
+/// Whether nothing in a name can be seen. Joiners and the emoji variation are
+/// part of normal text, so they are shown but never judged.
+fn is_blank(name: &str) -> bool {
+    name.chars().all(|c| {
+        c.is_whitespace() || (is_hidden(c) && !matches!(c, '\u{200c}' | '\u{200d}' | '\u{fe0f}'))
+    })
 }
 
 /// JSON on one line, with hidden characters as `\u` escapes. They only occur

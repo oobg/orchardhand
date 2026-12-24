@@ -31,7 +31,7 @@ ohand devices
 
 `use` saves the address and where the pairing file is, not its contents. Only your user can read what it saves, and
 `ohand` refuses a pairing file that other users can open. `devices` changes nothing on the iPhone and never shows a
-whole identifier or an address.
+whole identifier or the iPhone's address.
 
 ## Look, then act
 
@@ -135,8 +135,8 @@ output, and the result goes to standard error.
 
 The commands follow the same file as `ohand serve`.
 
-- While control is paused, every command that uses the iPhone is refused, and a running input stops. What was asked for
-  or seen before a pause does not count after `ohand resume`.
+- After `ohand take`, every command that uses the iPhone is refused until `ohand give`, also your own, because an agent may
+  use the command line too. A running input stops. What was asked for or seen before does not count after `ohand give`.
 - While a protected app is in front, there is no picture and no input. `home` and `open` still work, so that you can leave
   it. `open` refuses to open a protected app.
 - A locked iPhone gets no input.
@@ -147,7 +147,7 @@ The commands follow the same file as `ohand serve`.
 login of `ohand serve`, change the rules file, or read the pairing file. Run agents that you do not trust as another
 user or on another computer.
 
-With `--runner`, only pausing is respected, because a runner does not say which app is in front.
+With `--runner`, only `ohand take` is respected, because a runner does not say which app is in front.
 
 ## What cannot work
 

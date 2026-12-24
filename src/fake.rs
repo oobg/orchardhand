@@ -38,6 +38,8 @@ pub enum Trouble {
     Silence,
     /// An action takes a while before it is done.
     Slow,
+    /// Getting ready for an input takes a while.
+    SlowStart,
     /// Lifting a finger is never confirmed.
     Lift,
     /// A picture fails, with an error that quotes the screen.
@@ -50,6 +52,8 @@ struct State {
     next_front: Option<Front>,
     actions: Vec<String>,
     connections: usize,
+    looks: usize,
+    ready: bool,
     finger: bool,
     keys: BTreeSet<u8>,
     /// A screen on which nothing ever moves.
@@ -68,6 +72,8 @@ impl Default for Fake {
             next_front: None,
             actions: Vec::new(),
             connections: 0,
+            looks: 0,
+            ready: false,
             finger: false,
             keys: BTreeSet::new(),
             screen: watch::Sender::new(Scene {
@@ -88,6 +94,16 @@ impl Fake {
     /// From now on.
     pub fn trouble(&self, trouble: Trouble) {
         self.state().trouble = trouble;
+    }
+
+    /// How many pictures it was asked for.
+    pub fn looks(&self) -> usize {
+        self.state().looks
+    }
+
+    /// Whether it was made ready for touches or keys and not released since.
+    pub fn is_ready(&self) -> bool {
+        self.state().ready
     }
 
     /// Every action that arrived, in order. A key counts when it goes down.
@@ -173,6 +189,7 @@ impl Device for Fake {
 
     async fn capture(&mut self) -> Result<Vec<u8>, Fault> {
         let mut state = self.state();
+        state.looks += 1;
         if let Some(next) = state.next_front.take() {
             state.front = next;
         }
@@ -206,10 +223,17 @@ impl Device for Fake {
     }
 
     async fn arm(&mut self, _: Input) -> Result<(), Fault> {
-        self.before_action()
+        if self.state().trouble == Trouble::SlowStart {
+            tokio::time::sleep(SLOW).await;
+        }
+        self.before_action()?;
+        self.state().ready = true;
+        Ok(())
     }
 
-    async fn release(&mut self) {}
+    async fn release(&mut self) {
+        self.state().ready = false;
+    }
 
     fn changes(&mut self) -> Option<Changes> {
         Some(self.state().screen.subscribe())
