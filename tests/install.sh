@@ -23,7 +23,7 @@ bin="$OHAND_INSTALL_DIR/ohand"
 "$install" --from "$ohand"                  # again
 cmp "$ohand" "$bin"
 [ "$(ls -A "$OHAND_INSTALL_DIR")" = ohand ] || fail "left something behind"
-[ "$(ls -A "$HOME")" = bin ] || fail "changed the home folder"
+[ "$(cd "$HOME" && echo .[!.]* *)" = '.config bin' ] || fail "changed the home folder"
 
 echo 'not a program' > "$tmp/bad"
 refused "$install" --from "$tmp/bad"
@@ -31,17 +31,49 @@ refused "$install" --from "$tmp/missing"
 refused "$install" --autostart --from "$ohand" -- --no-such-option
 refused "$install" --from "$ohand" -- --fake # arguments without --autostart
 refused env SUDO_USER=someone "$install" --from "$ohand"
+for action in --uninstall "--from $ohand"; do
+  # shellcheck disable=SC2086 # two words
+  refused env OHAND_INSTALL_DIR="$tmp/other" "$install" $action
+done
 cmp "$ohand" "$bin"                         # the old version survived
 [ "$(ls -A "$OHAND_INSTALL_DIR")" = ohand ] || fail "left something behind"
 
-"$install" --uninstall
+(unset OHAND_INSTALL_DIR && "$install" --uninstall) # it knows where
 "$install" --uninstall                      # again
 [ ! -e "$bin" ] || fail "did not remove $bin"
-echo 'someone else' > "$bin"
+[ -z "$(find "$HOME" -type f)" ] || fail "left something behind"
+for dir in bin ./bin ''; do
+  (cd "$tmp" && refused env OHAND_INSTALL_DIR="${dir:-..}" "$install" --from "$ohand")
+done
+
+# Another program and another autostart with the same names.
+printf '#!/bin/sh\ntouch "%s/ran"\necho "ohand 9"\n' "$tmp" > "$bin"
+chmod +x "$bin"
+cp "$bin" "$tmp/theirs"
 refused "$install" --from "$ohand"
 refused "$install" --uninstall
-[ "$(cat "$bin")" = 'someone else' ] || fail "touched a file it does not own"
+cmp "$bin" "$tmp/theirs"
+[ ! -e "$tmp/ran" ] || fail "ran a program it does not own"
 rm "$bin"
+for file in "$HOME/Library/LaunchAgents/io.github.oobg.orchardhand.plist" \
+  "$HOME/.config/systemd/user/orchardhand.service"; do
+  mkdir -p "$(dirname "$file")"
+  echo 'someone else' > "$file"
+done
+refused "$install" --from "$ohand" --autostart -- --fake
+[ ! -e "$bin" ] || fail "installed only a part"
+"$install" --from "$ohand"
+"$install" --from "$ohand" --no-autostart
+"$install" --uninstall
+for file in "$HOME/Library/LaunchAgents/io.github.oobg.orchardhand.plist" \
+  "$HOME/.config/systemd/user/orchardhand.service"; do
+  [ "$(cat "$file")" = 'someone else' ] || fail "touched $file"
+done
+unset OHAND_INSTALL_DIR
+"$install" --from "$ohand"
+[ -e "$HOME/.local/bin/ohand" ] || fail "did not use the default folder"
+"$install" --uninstall
+export OHAND_INSTALL_DIR="$tmp/home dir/bin"
 echo "ok: install, update, refuse, remove"
 
 [ "${2:-}" = --autostart ] || exit 0

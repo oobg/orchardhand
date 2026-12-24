@@ -4,7 +4,9 @@ Install or remove ohand on Windows, for the current user only.
 
 .DESCRIPTION
 Needs no administrator rights and does not change PATH. Running it again
-updates ohand and keeps the autostart as it was.
+updates ohand and keeps the autostart as it was. orchardhand.install.json, in
+%LOCALAPPDATA%\Programs, records what was installed, and nothing else is replaced
+or removed.
 
 .EXAMPLE
 scripts\install.ps1
@@ -28,21 +30,45 @@ param(
     # Stop running it at sign-in.
     [Parameter(ParameterSetName = 'Install')] [switch] $NoAutostart,
     [Parameter(ParameterSetName = 'Uninstall', Mandatory)] [switch] $Uninstall,
-    [string] $InstallDir = (Join-Path $env:LOCALAPPDATA 'Programs\orchardhand')
+    # Default: where it is installed, or %LOCALAPPDATA%\Programs\orchardhand.
+    [string] $InstallDir
 )
 Set-StrictMode -Version 2
 $ErrorActionPreference = 'Stop'
 
+$TaskName = 'orchardhand'
+$TaskAbout = 'orchardhand: lets AI agents control an iPhone'
+$Programs = Join-Path $env:LOCALAPPDATA 'Programs'
+$Record = Join-Path $Programs 'orchardhand.install.json'
+
+# The program that this script installed last, and its hash.
+$Installed = $null
+if (Test-Path -LiteralPath $Record) {
+    $Installed = Get-Content -LiteralPath $Record -Raw -Encoding UTF8 | ConvertFrom-Json
+}
+if (-not $InstallDir) {
+    $InstallDir = if ($Installed) { Split-Path -Parent $Installed.Program } else { Join-Path $Programs 'orchardhand' }
+}
+if ($InstallDir -notmatch '^([A-Za-z]:[\\/]|\\\\)') {
+    throw '-InstallDir must be a full path, such as C:\Tools\orchardhand.'
+}
 $Bin = Join-Path $InstallDir 'ohand.exe'
 $Old = "$Bin.old"
-$TaskName = 'orchardhand'
+if ($Installed -and $Installed.Program -ne $Bin -and (Test-Path -LiteralPath $Installed.Program)) {
+    throw "ohand is installed as $($Installed.Program). Leave -InstallDir out to use that one."
+}
 
 function Test-Ohand([string] $File) {
     try { return "$(& $File --version)" -like 'ohand *' } catch { return $false }
 }
 
+function Get-Task { Get-ScheduledTask -TaskName $TaskName -TaskPath '\' -ErrorAction SilentlyContinue }
+
+# The task, if this script made it for the installed program.
 function Get-Autostart {
-    Get-ScheduledTask -TaskName $TaskName -TaskPath '\' -ErrorAction SilentlyContinue
+    $task = Get-Task
+    if ($task -and $Installed -and $task.Description -eq $TaskAbout -and
+        @($task.Actions).Count -eq 1 -and $task.Actions[0].Execute -eq $Installed.Program) { $task }
 }
 
 function Stop-Autostart {
@@ -54,7 +80,10 @@ function Stop-Autostart {
 }
 
 function Remove-Autostart {
-    if (-not (Get-Autostart)) { return }
+    if (-not (Get-Autostart)) {
+        if (Get-Task) { Write-Output "Left the task $TaskName alone: this script did not make it, or it was changed since." }
+        return
+    }
     Stop-Autostart
     Unregister-ScheduledTask -TaskName $TaskName -TaskPath '\' -Confirm:$false
 }
@@ -92,20 +121,30 @@ function Register-Autostart {
     $principal = New-ScheduledTaskPrincipal -UserId $me -LogonType Interactive -RunLevel Limited
     Register-ScheduledTask -TaskName $TaskName -TaskPath '\' -Action $action -Trigger $triggers `
         -Settings $settings -Principal $principal -Force `
-        -Description 'orchardhand: lets AI agents control an iPhone' | Out-Null
+        -Description $TaskAbout | Out-Null
 }
 
 if ($Autostart -and $NoAutostart) { throw 'Use either -Autostart or -NoAutostart.' }
 if ($ServeArgs.Count -and -not $Autostart) { throw '-ServeArgs needs -Autostart.' }
 
-# Never touch something else that happens to have this name.
-if ((Test-Path -LiteralPath $Bin) -and -not (Test-Ohand $Bin)) {
-    throw "$Bin exists but is not an ohand that this script installed."
+# Never run, replace or remove something else that happens to have this name.
+if (Test-Path -LiteralPath $Bin) {
+    if (-not $Installed -or $Installed.Program -ne $Bin -or
+        $Installed.Hash -ne (Get-FileHash -LiteralPath $Bin).Hash) {
+        throw "$Bin was not installed by this script, or was changed since. Move it away first."
+    }
+}
+if ($Autostart -and (Get-Task) -and -not (Get-Autostart)) {
+    throw "The task $TaskName was not made by this script, or was changed since. Rename it first."
 }
 
 if ($Uninstall) {
     Remove-Autostart
-    foreach ($file in $Bin, $Old) {
+    if (-not $Installed) {
+        Write-Output "There is no ohand in $InstallDir."
+        return
+    }
+    foreach ($file in $Bin, $Old, $Record) {
         if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file -Force }
     }
     if ((Test-Path -LiteralPath $InstallDir) -and -not (Get-ChildItem -LiteralPath $InstallDir -Force)) {
@@ -128,6 +167,7 @@ if (-not (Test-Path -LiteralPath $From -PathType Leaf)) { throw "There is no fil
 
 # Copy and check first, so that a failure leaves the old version in place.
 New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
+$replaced = Test-Path -LiteralPath $Bin
 $new = Join-Path $InstallDir "ohand-$([Guid]::NewGuid().ToString('N')).exe"
 try {
     Copy-Item -LiteralPath $From -Destination $new
@@ -138,14 +178,21 @@ try {
     }
     Stop-Autostart
     # A running program cannot be replaced, but it can be renamed.
-    if (Test-Path -LiteralPath $Old) { Remove-Item -LiteralPath $Old -Force }
-    if (Test-Path -LiteralPath $Bin) { Move-Item -LiteralPath $Bin -Destination $Old }
+    if (Test-Path -LiteralPath $Bin) {
+        if (Test-Path -LiteralPath $Old) { Remove-Item -LiteralPath $Old -Force }
+        Move-Item -LiteralPath $Bin -Destination $Old
+    }
     Move-Item -LiteralPath $new -Destination $Bin
+    $Installed = [pscustomobject]@{ Program = $Bin; Hash = (Get-FileHash -LiteralPath $Bin).Hash }
+    New-Item -ItemType Directory -Force -Path $Programs | Out-Null
+    $Installed | ConvertTo-Json | Set-Content -LiteralPath $Record -Encoding UTF8
 } finally {
     if (Test-Path -LiteralPath $new) { Remove-Item -LiteralPath $new -Force }
 }
-# Fails while the old version still runs. The next install removes it.
-Remove-Item -LiteralPath $Old -Force -ErrorAction SilentlyContinue
+if ($replaced) {
+    # Fails while the old version still runs. The next install removes it.
+    Remove-Item -LiteralPath $Old -Force -ErrorAction SilentlyContinue
+}
 Write-Output "Installed $(& $Bin --version) as $Bin"
 
 if ($Autostart) { Register-Autostart }
