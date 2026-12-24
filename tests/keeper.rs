@@ -709,6 +709,9 @@ async fn text_follows_the_same_rules_as_a_picture() {
     folder.protect(true, &[common::BANK]);
     refused("taken_over").await;
     folder.protect(false, &[common::BANK]);
+    std::fs::write(folder.0.join("state.json"), "{}").unwrap();
+    refused("rules_unreadable").await;
+    folder.protect(false, &[common::BANK]);
     assert_eq!(phone.at().trees, 0, "nothing was read until now");
 
     phone.at().no_tree = Some(Unread::ServiceMissing);
