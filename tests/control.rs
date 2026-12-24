@@ -5329,13 +5329,18 @@ async fn after_a_caller_left_no_earlier_reading_counts() {
         ..reading()
     };
     let task = tokio::spawn({
-        let (control, old) = (control.clone(), old.clone());
-        async move { control.tap_read(old, first).await }
+        let control = control.clone();
+        let tap = TapRead {
+            wait: Wait::Settled,
+            ..old.clone()
+        };
+        async move { control.tap_read(tap, first).await }
     });
     while at(&phone).events.last() != Some(&Event::Up) {
         sleep(Duration::from_millis(1)).await;
     }
     task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
     sleep(Duration::from_secs(5)).await;
     control.read_tree(Read::default()).await.unwrap();
     let report = control.tap_read(old, first).await;
