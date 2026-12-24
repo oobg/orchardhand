@@ -31,7 +31,7 @@ They work before or after the command. Without any, `ohand` uses the iPhone on t
 | `pair <FILE>` | Makes a pairing file over the cable. Refuses an existing file | Real iPhone | |
 | `start <BUNDLE_ID>` | Starts an installed runner and stays connected until Ctrl-C | | Not tried |
 | `serve` | Runs the [MCP server](../access.md) for agents until Ctrl-C. A real iPhone needs `--host` and `--pairing-file` | Pretend iPhone | Not tried |
-| `approve`, `connections`, `disconnect`, `pause`, `resume`, `protected`, `activity` | [Manage the agents](../access.md#commands) of the server on this computer | No iPhone needed | |
+| `approve`, `connections`, `disconnect`, `take`, `give`, `protected`, `activity` | [Manage the agents](../access.md#commands) of the server on this computer | No iPhone needed | |
 
 `start` has two more options: `--bind <IP>`, the iPhone address on which the runner listens (default `127.0.0.1`), and
 `--port <PORT>` (default `8100`).

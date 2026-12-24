@@ -13,7 +13,7 @@ New here? Read the pages under Start in order.
 1. [Keep one connection open](guides/open-connection.md) with the Rust module
 2. [Send several steps at once](guides/batches.md)
 3. [Use a runner](guides/runner.md) to read the screen as text
-4. [Login and access control](access.md): connect an AI agent to the MCP server, pause it and protect apps
+4. [Login and access control](access.md): connect an AI agent to the MCP server, take control back and protect apps
 5. [MCP server and install scripts](serve.md)
 
 ## Reference
@@ -60,7 +60,6 @@ Research and rules:
 | --- | --- |
 | More commands, over one connection that stays open | [#12](https://github.com/oobg/orchardhand/issues/12) |
 | Batches and code mode in the MCP server | [#19](https://github.com/oobg/orchardhand/issues/19) |
-| Take control back from an agent | [#26](https://github.com/oobg/orchardhand/issues/26) |
 | Watch the iPhone in a browser | [#27](https://github.com/oobg/orchardhand/issues/27) |
 | Aliases and presets | [#35](https://github.com/oobg/orchardhand/issues/35) |
 | Commands to go home, go back and switch apps. The [Rust module](guides/open-connection.md#move-between-apps) can | [#29](https://github.com/oobg/orchardhand/issues/29) |
