@@ -7,7 +7,10 @@ use std::{
     process::{Command, Stdio},
 };
 
-use orchardhand::serve::state::{Asking, Rights, State, Store};
+use orchardhand::serve::{
+    handover,
+    state::{Asking, Rights, State, Store},
+};
 
 struct Owner(PathBuf);
 
@@ -57,12 +60,102 @@ impl Owner {
 }
 
 #[test]
-fn pausing_lasts_until_resuming() {
+fn the_owner_keeps_control_until_giving_it_back() {
     let owner = Owner::new();
+    assert!(owner.ok("give").contains("already"));
+    assert!(owner.ok("take").contains("nothing had to stop"));
+    owner.ok("take");
+    assert!(owner.ok("connections").contains("You have control"));
+    let given = owner.ok("give");
+    assert!(
+        given.contains("may not see the screen can open apps"),
+        "{given}"
+    );
+    assert!(!owner.ok("connections").contains("You have control"));
+    let log = owner.ok("activity");
+    // Taking it twice changes nothing.
+    assert_eq!(log.matches("control.taken").count(), 1, "{log}");
+    assert_eq!(log.matches("control.returned").count(), 1, "{log}");
+    // Their names in an earlier version.
     owner.ok("pause");
-    assert!(owner.ok("connections").contains("Paused"));
+    assert!(owner.ok("connections").contains("You have control"));
     owner.ok("resume");
-    assert!(!owner.ok("connections").contains("Paused"));
+    assert!(!owner.ok("connections").contains("You have control"));
+}
+
+/// The count starts over when the owner deletes a damaged file.
+#[test]
+fn an_old_answer_says_nothing_about_a_new_take() {
+    let owner = Owner::new();
+    let store = Store::open(&owner.0).unwrap();
+    let longest = std::time::Duration::from_millis(200);
+    let serving = handover::serve(&store).unwrap();
+    handover::answer(&store, 5, true);
+    let take = handover::take(&store).unwrap();
+    assert_eq!(take.count, 1);
+    let wait = || handover::wait(&store, &take, longest);
+    assert_eq!(wait(), handover::LetGo::NoAnswer, "from before");
+    handover::answer(&store, 1, false);
+    assert_eq!(wait(), handover::LetGo::NotConfirmed);
+    // A new server does not keep the answers of the last one.
+    drop(serving);
+    let _serving = handover::serve(&store).unwrap();
+    assert_eq!(wait(), handover::LetGo::NoAnswer);
+}
+
+/// Answers like the server, and holds its lock.
+#[test]
+fn taking_control_says_what_the_server_did() {
+    let owner = Owner::new();
+    let store = Store::open(&owner.0).unwrap();
+    let serving = handover::serve(&store).unwrap();
+    assert!(handover::serve(&store).is_err(), "only one server");
+    for (released, words) in [(true, "nothing is held down"), (false, "did not confirm")] {
+        let takes = store.read().unwrap().takes();
+        let take = owner
+            .command("take")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn();
+        while store.read().unwrap().takes() == takes {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        handover::answer(&store, takes + 1, released);
+        let output = take.unwrap().wait_with_output().unwrap();
+        assert_eq!(output.status.success(), released);
+        let text = String::from_utf8([output.stdout, output.stderr].concat()).unwrap();
+        assert!(
+            text.contains("You have control") && text.contains(words),
+            "{text}"
+        );
+    }
+    drop(serving);
+    assert!(handover::serve(&store).is_ok());
+    // Nobody runs any more who could know it.
+    let (ok, text) = owner.run("take");
+    assert!(!ok && text.contains("take --checked"), "{text}");
+    handover::checked(&store).unwrap();
+    // The background process of the commands gives no answer.
+    let commands = std::fs::File::create(owner.0.join("phone.lock")).unwrap();
+    commands.lock().unwrap();
+    let take = handover::take(&store).unwrap();
+    let wait = || handover::wait(&store, &take, std::time::Duration::from_millis(200));
+    assert_eq!(wait(), handover::LetGo::NoAnswerFromCommands);
+    // It ends without one.
+    let takes = store.read().unwrap().takes();
+    let take = owner.command("take").stderr(Stdio::piped()).spawn();
+    while store.read().unwrap().takes() == takes {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    commands.unlock().unwrap();
+    let output = take.unwrap().wait_with_output().unwrap();
+    let text = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        !output.status.success() && text.contains("did not say") && text.contains("ohand stop"),
+        "{text}"
+    );
+    assert!(owner.ok("take").contains("nothing had to stop"));
 }
 
 #[test]

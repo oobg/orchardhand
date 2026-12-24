@@ -8,15 +8,20 @@ New here? Read the pages under Start in order.
 2. [Connect an iPhone](start/connect.md)
 3. [First commands](start/first-commands.md)
 
+With VoiceOver: [Set up without looking at the screen](start/without-looking.md)
+
 ## Guides
 
-1. [Keep one connection open](guides/open-connection.md) with the Rust module
-2. [Send several steps at once](guides/batches.md)
-3. [Use a runner](guides/runner.md) to read the screen as text
-4. [Connect through a local proxy](guides/proxy.md), when Tailscale runs without root
-5. [Accessibility check](check.md) of one screen, not a command yet
-6. [Login and access control](access.md): connect an AI agent to the MCP server, pause it and protect apps
-7. [MCP server and install scripts](serve.md)
+1. [Command line](cli.md): control the iPhone from a terminal, like adb
+2. [Keep one connection open](guides/open-connection.md) with the Rust module
+3. [Send several steps at once](guides/batches.md)
+4. [Use a runner](guides/runner.md) to read the screen as text
+5. [Connect through a local proxy](guides/proxy.md), when Tailscale runs without root
+6. [Accessibility check](check.md) of one screen, not a command yet
+7. [Network activity](network.md) of a Safari tab, not a command yet
+8. [Login and access control](access.md): connect an AI agent to the MCP server, take control back and protect apps
+9. [MCP server and install scripts](serve.md)
+10. [Use a cloud agent](guides/cloud-agent.md) with its own Linux computer, and how it works fast
 
 ## Reference
 
@@ -47,6 +52,7 @@ Specifications. **They describe goals, not what `ohand` does today:**
 1. [Device control](spec/device-control.md) and [its sources](spec/sources.md)
 2. [Screen reading protocol](spec/screen-reading-protocol.md)
 3. [Screen tree format](spec/screen-tree-format.md) and its [JSON Schema](spec/screen-tree.schema.json)
+4. [Web Inspector protocol](spec/web-inspector-protocol.md): reading Safari's network activity
 
 Research and rules:
 
@@ -59,11 +65,7 @@ Research and rules:
 
 | Planned | Issue |
 | --- | --- |
-| More commands, over one connection that stays open | [#12](https://github.com/oobg/orchardhand/issues/12) |
 | Code mode in the MCP server | [#19](https://github.com/oobg/orchardhand/issues/19) |
-| Take control back from an agent | [#26](https://github.com/oobg/orchardhand/issues/26) |
 | Watch the iPhone in a browser | [#27](https://github.com/oobg/orchardhand/issues/27) |
-| Aliases and presets | [#35](https://github.com/oobg/orchardhand/issues/35) |
-| Commands to go home, go back and switch apps. The [Rust module](guides/open-connection.md#move-between-apps) can | [#29](https://github.com/oobg/orchardhand/issues/29) |
 | Read the screen as text without a runner | [#15](https://github.com/oobg/orchardhand/issues/15) |
 | Guided first setup | [#16](https://github.com/oobg/orchardhand/issues/16) |

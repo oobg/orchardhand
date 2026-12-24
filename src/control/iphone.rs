@@ -16,7 +16,10 @@ use std::{
     collections::HashMap,
     net::{IpAddr, Ipv4Addr, UdpSocket},
     path::PathBuf,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -46,7 +49,7 @@ use motion::Motion;
 
 use super::{
     App, Asking, Button, Changes, Connect, Device, Fault, Front, Fronts, Input, Launch, Reading,
-    Say, Scene, Touch,
+    Say, Scene, Touch, TreeReading, tree::Unread,
 };
 use crate::{
     media,
@@ -54,6 +57,8 @@ use crate::{
     phone::Point,
     proxy::LocalProxy,
 };
+
+mod tree;
 
 type Socket = Box<dyn ReadWrite>;
 
@@ -66,11 +71,13 @@ const DEVICE_INFO: &str = "com.apple.instruments.server.services.deviceinfo";
 /// The library numbers channels from 1, and this connection only opens one.
 const DEVICE_INFO_CHANNEL: i32 = 1;
 const HOME_SCREEN: &str = "SpringBoard";
-const WIDGETS: &str = "com.apple.chrono.WidgetRenderer";
 /// Seen on a phone as in front whatever the owner was looking at.
 const SYSTEM_SCREENS: [&str; 2] = ["AccessibilityUIServer", "InputUI"];
+const WIDGETS: &str = "com.apple.chrono.WidgetRenderer";
+/// Part of the emoji keyboard, seen as in front while that is on screen.
+const EMOJI_KEYBOARD: &str = "StickerPickerService";
 /// iOS needs a moment to notice a keyboard that was just plugged in.
-const KEYBOARD_READY: Duration = Duration::from_millis(1500);
+const KEYBOARD_READY: Duration = Duration::from_millis(300);
 /// Without video for this long, the stream that input depends on may have ended.
 const STREAM_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -81,6 +88,7 @@ pub struct Tailscale {
     pairing_file: PathBuf,
     proxy: Option<LocalProxy>,
     system_screens: Vec<String>,
+    turns: tree::Turns,
 }
 
 impl Tailscale {
@@ -92,6 +100,7 @@ impl Tailscale {
             pairing_file,
             proxy: None,
             system_screens: SYSTEM_SCREENS.map(String::from).to_vec(),
+            turns: tree::Turns::default(),
         }
     }
 
@@ -127,6 +136,8 @@ impl Tailscale {
         };
         let mut native = match timeout(CONNECT, connecting).await {
             Ok(Ok(native)) => native,
+            // Neither a restart nor Wi-Fi explains these.
+            Ok(Err(crate::phone::Error::Invalid(why))) => return Err(Fault::Failed(why)),
             Ok(Err(e)) => return Err(failed(e.to_string())),
             Err(_) => return Err(failed("the iPhone did not answer".into())),
         };
@@ -138,6 +149,7 @@ impl Tailscale {
             native.adapter,
             native.rsd,
             self.system_screens.clone(),
+            self.turns.clone(),
         ))
     }
 }
@@ -181,6 +193,7 @@ pub struct IPhone {
     rsd: RsdHandshake,
     system_screens: Vec<String>,
     questions: Arc<Mutex<Questions>>,
+    turns: tree::Turns,
     // Services stay open between calls. Each is taken out while in use, so one
     // that was interrupted halfway is never used again.
     apps: Option<AppServiceClient<Socket>>,
@@ -190,6 +203,7 @@ pub struct IPhone {
     keyboard: Option<Keyboard>,
     stream: Option<LiveStream>,
     listener: Option<Listener>,
+    has_emoji_keyboard: Arc<AtomicBool>,
 }
 
 /// A keyboard that iOS believes is plugged in. Keys sent without one ignore the
@@ -197,6 +211,9 @@ pub struct IPhone {
 struct Keyboard {
     client: UniversalHidServiceClient<Socket>,
     service: MainKeyboardService,
+    /// What was connected right after this keyboard, which the library does not
+    /// tell apart.
+    listed: Vec<u64>,
     held: Vec<u8>,
 }
 
@@ -226,19 +243,27 @@ pub struct ProcessReport {
 }
 
 impl IPhone {
-    fn new(adapter: AdapterHandle, rsd: RsdHandshake, system_screens: Vec<String>) -> Self {
+    fn new(
+        adapter: AdapterHandle,
+        rsd: RsdHandshake,
+        system_screens: Vec<String>,
+        turns: tree::Turns,
+    ) -> Self {
         let questions = Questions {
             adapter: adapter.clone(),
             rsd: rsd.clone(),
             system_screens: system_screens.clone(),
             processes: None,
             settings: None,
+            has_emoji_keyboard: Arc::default(),
         };
         Self {
+            has_emoji_keyboard: questions.has_emoji_keyboard.clone(),
             adapter,
             rsd,
             system_screens,
             questions: Arc::new(Mutex::new(questions)),
+            turns,
             apps: None,
             images: None,
             touches: None,
@@ -267,6 +292,7 @@ impl IPhone {
                 rsd: self.rsd.clone(),
                 system_screens: self.system_screens.clone(),
                 settings: Mutex::default(),
+                has_emoji_keyboard: self.has_emoji_keyboard.clone(),
             },
         ));
     }
@@ -324,17 +350,28 @@ impl IPhone {
                 }
             }
             Input::Buttons => self.buttons = Some(self.connect().await?),
-            // Nothing can be asked here, so start with a new one.
             Input::Keys => {
+                // Being asked and still listed shows that the keyboard works.
+                if let Some(k) = &mut self.keyboard
+                    && k.held.is_empty()
+                    && let Ok(now) = k.client.list_connected_services().await
+                    && k.listed
+                        .iter()
+                        .all(|s| now.iter().any(|n| n.service_id == *s))
+                {
+                    return Ok(());
+                }
                 self.unplug().await;
                 let mut client: UniversalHidServiceClient<Socket> = self.connect().await?;
                 let service = client
                     .create_main_keyboard()
                     .await
                     .map_err(keyboard_error)?;
+                let listed = client.list_connected_services().await?;
                 self.keyboard = Some(Keyboard {
                     client,
                     service,
+                    listed: listed.iter().map(|s| s.service_id).collect(),
                     held: Vec::new(),
                 });
                 sleep(KEYBOARD_READY).await;
@@ -388,6 +425,13 @@ impl IPhone {
         if down {
             k.held.push(usage);
         }
+        self.report_keys().await
+    }
+
+    async fn report_keys(&mut self) -> Result<(), IdeviceError> {
+        let Some(k) = self.keyboard.as_mut() else {
+            return Err(IdeviceError::UnexpectedResponse("no keyboard".into()));
+        };
         // Every report names all keys that are down, so letting go also works
         // for a key whose own report was cut off.
         let held: Vec<KeyboardUsage> = k
@@ -487,6 +531,8 @@ struct Questions {
     system_screens: Vec<String>,
     processes: Option<RemoteServerClient<Socket>>,
     settings: Option<LockdownClient>,
+    /// As of the last answer.
+    has_emoji_keyboard: Arc<AtomicBool>,
 }
 
 impl Questions {
@@ -513,6 +559,9 @@ impl Questions {
         let Some(list) = list else {
             return Ok(front_without_list(locked));
         };
+        let has_emoji = processes_in_front(&list)
+            .is_some_and(|shown| shown.iter().any(Shown::is_emoji_keyboard));
+        self.has_emoji_keyboard.store(has_emoji, Ordering::Relaxed);
         Ok(front_of(&list, locked, &self.system_screens))
     }
 
@@ -529,6 +578,7 @@ struct Sidelines {
     rsd: RsdHandshake,
     system_screens: Vec<String>,
     settings: Mutex<Option<LockdownClient>>,
+    has_emoji_keyboard: Arc<AtomicBool>,
 }
 
 impl listen::Ask for Sidelines {
@@ -549,6 +599,8 @@ impl listen::Ask for Sidelines {
     }
 
     fn front(&self, shown: &HashMap<i64, Shown>) -> Front {
+        let has_emoji = shown.values().any(Shown::is_emoji_keyboard);
+        self.has_emoji_keyboard.store(has_emoji, Ordering::Relaxed);
         front_among(shown.values(), &self.system_screens)
     }
 }
@@ -616,7 +668,24 @@ impl Device for IPhone {
         Box::pin(async move { questions.lock().await.front().await })
     }
 
-    /// Not possible yet: no service we may build on returns the screen as text.
+    fn has_emoji_keyboard(&self) -> bool {
+        self.has_emoji_keyboard.load(Ordering::Relaxed)
+    }
+
+    fn read_tree(&mut self, quick: bool) -> TreeReading {
+        match self.rsd.services.get(tree::SERVICE) {
+            Some(service) => tree::read(&self.adapter, service.port, &self.turns, quick),
+            // Seen with Developer Mode off.
+            None => Box::pin(async { Err(Unread::ServiceMissing) }),
+        }
+    }
+
+    async fn finish(&mut self) {
+        self.turns.close().await;
+    }
+
+    /// Inputs do not use the elements of a real screen yet. [`Device::read_tree`]
+    /// gives them to a caller.
     fn read(&mut self) -> Reading {
         Box::pin(async { Err(Fault::Unsupported) })
     }
@@ -718,6 +787,16 @@ impl Device for IPhone {
 
     async fn key(&mut self, usage: u8, down: bool) -> Result<(), Fault> {
         match self.try_key(usage, down).await {
+            Ok(()) => Ok(()),
+            Err(e) => Err(fault(&self.adapter, e).await),
+        }
+    }
+
+    async fn keys(&mut self, down: &[u8]) -> Result<(), Fault> {
+        if let Some(k) = self.keyboard.as_mut() {
+            k.held = down.to_vec();
+        }
+        match self.report_keys().await {
             Ok(()) => Ok(()),
             Err(e) => Err(fault(&self.adapter, e).await),
         }
@@ -846,7 +925,9 @@ fn front_among<'a>(
         return Front::Unclear("the Home Screen is not running".into());
     }
     let (pages, mut apps): (Vec<_>, Vec<_>) = others.into_iter().partition(|p| p.is_page);
-    apps.retain(|p| !system_screens.contains(&p.name) && !draws_widgets(p));
+    apps.retain(|p| {
+        !system_screens.contains(&p.name) && !p.is_emoji_keyboard() && !draws_widgets(p)
+    });
     match apps.as_slice() {
         // Some app shows that page, and the iPhone did not say which.
         [] if !pages.is_empty() => Front::Unclear("a web page without its app".into()),
@@ -873,6 +954,13 @@ fn shows_web_pages(p: &Dictionary) -> bool {
         && text("realAppName").is_some_and(|path| path.starts_with(SYSTEM_EXTENSIONS))
         && text("bundleIdentifier").is_none_or(str::is_empty)
         && p.get("isApplication").and_then(Value::as_boolean) == Some(false)
+}
+
+impl Shown {
+    /// An app could have the same name, but it has a bundle ID too.
+    fn is_emoji_keyboard(&self) -> bool {
+        self.name == EMOJI_KEYBOARD && self.bundle_id.is_none()
+    }
 }
 
 /// Processes marked as in front, or `None` when no process carries the mark.
@@ -965,16 +1053,25 @@ mod tests {
         assert_eq!(front(&home(), Some(false)), Front::Home);
         let calculator = with("Calculator", app);
         assert_eq!(front(&calculator, Some(false)), Front::App(app.into()));
-        // What a phone with a widget on its Home Screen answered.
-        let widget = process(
-            "WidgetRenderer_Default",
-            "com.apple.chrono.WidgetRenderer-Default",
-            Some(true),
-        );
-        let with_widget = |list: Vec<Dictionary>| [list, vec![widget.clone()]].concat();
-        assert_eq!(front(&with_widget(home()), Some(false)), Front::Home);
-        let under = with_widget(calculator.clone());
-        assert_eq!(front(&under, Some(false)), Front::App(app.into()));
+        // What a phone answered with a widget on its Home Screen, and with the
+        // emoji keyboard open.
+        for (name, id) in [
+            (
+                "WidgetRenderer_Default",
+                "com.apple.chrono.WidgetRenderer-Default",
+            ),
+            (EMOJI_KEYBOARD, ""),
+        ] {
+            let with_it =
+                |list: Vec<Dictionary>| [list, vec![process(name, id, Some(true))]].concat();
+            assert_eq!(front(&with_it(home()), Some(false)), Front::Home);
+            let over = with_it(calculator.clone());
+            assert_eq!(front(&over, Some(false)), Front::App(app.into()));
+        }
+        // An app that only has the name of the emoji keyboard.
+        let same_name = vec![process(EMOJI_KEYBOARD, "com.example.bank", Some(true))];
+        let bank = Front::App("com.example.bank".into());
+        assert_eq!(front(&[home(), same_name].concat(), Some(false)), bank);
         // What a phone answered while locked.
         assert_eq!(front(&home(), Some(true)), Front::Locked);
         assert_eq!(front(&calculator, Some(true)), Front::Locked);

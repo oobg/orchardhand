@@ -257,6 +257,195 @@ fn never_shows_the_name_of_an_element_with_a_withheld_value() {
 }
 
 #[test]
+fn never_shows_a_password_inside_another_name() {
+    let names = [
+        "HUNTER2",
+        "Wrong password: Hunter2!",
+        "hunter2\u{200b}",
+        "h\u{ad}unter\u{3164}2",
+    ];
+    for kind in ["password_field", "text_field"] {
+        let mut field = element("e1", kind, json!("hunt\u{2060}er2 "), 50.0, 50.0);
+        field["value_status"] = json!("withheld");
+        let mut elements = vec![field, element("e2", "button", json!("hun"), 20.0, 20.0)];
+        elements.extend(
+            (3..)
+                .zip(names)
+                .map(|(i, name)| element(&format!("e{i}"), "button", json!(name), 20.0, 20.0)),
+        );
+        let report = run(&tree(elements));
+        let shown: Vec<_> = report
+            .findings
+            .iter()
+            .flat_map(|f| &f.elements)
+            .filter_map(|e| e.name.as_deref())
+            .collect();
+        assert_eq!(shown, ["hun"]);
+    }
+}
+
+/// The names of the findings that are shown, with one field that may hold a
+/// password.
+fn shown(field: &str, names: &[&str]) -> Vec<String> {
+    let mut elements = vec![element("e1", "password_field", json!(field), 50.0, 50.0)];
+    elements.extend(
+        (2..)
+            .zip(names)
+            .map(|(i, name)| element(&format!("e{i}"), "button", json!(name), 20.0, 20.0)),
+    );
+    let report = run(&tree(elements));
+    let elements = report.findings.iter().flat_map(|f| &f.elements);
+    elements.filter_map(|e| e.name.clone()).collect()
+}
+
+#[test]
+fn never_shows_a_part_of_a_password_field() {
+    let names = ["hunter2", "Word, HUNT", "ter", "hunter3", "hunter2 again"];
+    assert_eq!(
+        shown("Password, hunter2", &names),
+        ["ter", "hunter3", "hunter2 again"]
+    );
+}
+
+#[test]
+fn finds_a_password_that_is_written_another_way() {
+    for (field, other) in [
+        // One character, or a letter and its accent.
+        ("caf\u{e9}s", "cafe\u{301}s"),
+        // Whole syllables, or their parts.
+        (
+            "비밀번호",
+            "\u{1107}\u{1175}\u{1106}\u{1175}\u{11af}\u{1107}\u{1165}\u{11ab}\u{1112}\u{1169}",
+        ),
+        ("hunter2", "ｈｕｎｔｅｒ２"),
+        ("my dog 7", "my\u{a0}\n  dog\u{3000}7"),
+        ("hunter2", "hun\u{2028}ter2"),
+        ("hunter2", "h u n\tt e r 2"),
+        ("caf\u{e9}s", "cafe \u{301}s"),
+        ("straße", "STRASSE"),
+        ("STRA\u{1e9e}E", "strasse"),
+    ] {
+        assert_eq!(shown(field, &[other]), [""; 0], "{field} {other}");
+        assert_eq!(shown(other, &[field]), [""; 0], "{other} {field}");
+    }
+}
+
+/// Used to take more than 7 minutes.
+#[test]
+fn a_huge_name_does_not_take_long() {
+    let huge = "hunter2 ".repeat(10 * 1024 * 1024 / 8);
+    let start = std::time::Instant::now();
+    assert_eq!(shown("hunter2", &[&huge, "Pay"]), ["Pay"]);
+    // It cannot be compared, so nothing is known to be safe.
+    assert_eq!(shown(&huge, &["Pay"]), [""; 0]);
+    // One of these turns into 18 characters.
+    let grows = "\u{fdfa}".repeat(1000);
+    assert_eq!(shown("hunter2", &[&grows, "Pay"]), ["Pay"]);
+    assert_eq!(shown(&grows, &["Pay"]), [""; 0]);
+    let took = start.elapsed();
+    println!("{took:?}");
+    assert!(took.as_secs() < 60, "{took:?}");
+}
+
+#[test]
+fn a_short_password_hides_only_the_same_name() {
+    let report = run(&tree(vec![
+        element("e1", "password_field", json!("Abc"), 50.0, 50.0),
+        element("e2", "button", json!("aBC"), 20.0, 20.0),
+        element("e3", "button", json!("abcd"), 20.0, 20.0),
+        element("e4", "password_field", json!("\u{200b}"), 50.0, 50.0),
+    ]));
+    let names: Vec<_> = report
+        .findings
+        .iter()
+        .map(|f| f.elements[0].name.as_deref())
+        .collect();
+    assert_eq!(names, [None, Some("abcd")]);
+}
+
+#[test]
+fn a_field_with_an_unclear_value_may_hold_a_password() {
+    for (status, shown) in [
+        (Some("read"), true),
+        (Some("absent"), true),
+        (Some("maybe_placeholder"), true),
+        (Some("withheld"), false),
+        (Some("from_the_future"), false),
+        (None, false),
+    ] {
+        for kind in ["text_field", "search_field"] {
+            let mut field = element("e1", kind, json!("hunter2"), 20.0, 20.0);
+            match status {
+                Some(status) => field["value_status"] = json!(status),
+                None => drop(field.as_object_mut().unwrap().remove("value_status")),
+            }
+            let json = run(&tree(vec![field])).json();
+            assert_eq!(json.contains("hunter2"), shown, "{kind} {status:?}");
+        }
+    }
+}
+
+#[test]
+fn a_name_that_cannot_be_seen_is_no_name() {
+    let report = run(&tree(vec![
+        element("e1", "button", json!("\u{3164}"), 50.0, 50.0),
+        element("e2", "button", json!(" \u{200b}\u{2800}"), 50.0, 50.0),
+        element("e3", "text_field", json!("\u{3164}"), 50.0, 50.0),
+        element("e4", "button", json!("\u{200d}"), 50.0, 50.0),
+        element("e5", "button", json!("❤\u{fe0f}"), 50.0, 50.0),
+    ]));
+    assert_eq!(
+        found(&report),
+        [
+            (Level::Problem, Rule::NoName, vec!["e1"]),
+            (Level::Problem, Rule::NoName, vec!["e2"]),
+        ]
+    );
+    assert_eq!(open(&report), [(Why::NameUnknown, vec!["e3"])]);
+    let text = report.plain(Language::English);
+    assert!(text.contains("Button without a name, e1."), "{text}");
+}
+
+#[test]
+fn a_protected_entry_works_or_is_refused() {
+    let screen = tree(vec![]).to_string();
+    let padded = [" com.example.shop\n"];
+    assert_eq!(check(&screen, padded), Err(Refusal::Protected));
+    for bad in ["com.example.shop\u{200b}", "", "shop"] {
+        assert_eq!(check(&screen, [bad]), Err(Refusal::BadProtectedList));
+        assert_eq!(check(&screen, [bad, APP]), Err(Refusal::Protected));
+    }
+}
+
+/// Used to take 11 seconds, because every name was compared with every other.
+#[test]
+fn many_names_do_not_take_long() {
+    let elements = (1..=40_000)
+        .map(|i| {
+            let kind = if i % 2 == 0 {
+                "button"
+            } else {
+                "password_field"
+            };
+            element(
+                &format!("e{i}"),
+                kind,
+                json!(format!("name {i}")),
+                20.0,
+                20.0,
+            )
+        })
+        .collect();
+    let screen = tree(elements).to_string();
+    let start = std::time::Instant::now();
+    let report = check(&screen, NONE).unwrap();
+    let took = start.elapsed();
+    assert_eq!(report.findings.len(), 40_000);
+    assert!(took.as_secs() < 8, "{took:?}");
+    println!("{took:?}");
+}
+
+#[test]
 fn shows_characters_that_cannot_be_seen() {
     let hidden = [
         '\u{7f}',
@@ -274,6 +463,14 @@ fn shows_characters_that_cannot_be_seen() {
         '\u{feff}',
         '\u{e0001}',
         '\u{e007f}',
+        '\u{ad}',
+        '\u{200c}',
+        '\u{200d}',
+        '\u{2060}',
+        '\u{2800}',
+        '\u{3164}',
+        '\u{fe0f}',
+        '\u{e0100}',
     ];
     for c in hidden {
         let name = format!("a{c}b\\");
@@ -357,11 +554,11 @@ fn reads_the_examples_of_the_format() {
         assert_eq!(check(&tree.to_string(), NONE), Err(Refusal::AppUnknown));
         tree["app"]["bundle_id"] = json!(APP);
         let report = run(&tree);
-        assert_eq!(report.complete, tree["complete"] == json!(true));
+        assert!(report.complete);
         // The search field on the second page is 40 points high.
-        let expected = match report.complete {
-            true => vec![(Level::Advice, Rule::SmallTarget, vec!["e2"])],
-            false => vec![],
+        let expected = match read {
+            0 => vec![],
+            _ => vec![(Level::Advice, Rule::SmallTarget, vec!["e2"])],
         };
         assert_eq!(found(&report), expected);
         read += 1;

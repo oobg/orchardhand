@@ -41,16 +41,44 @@ They work on local files, so nothing on the network, including MCP, can use them
 ohand approve 123456                 # allow or refuse the agent whose page shows this number
 ohand connections                    # list agents and their IDs
 ohand disconnect <ID>                # or --all, which also ends logins that are going on
-ohand pause                          # stays paused after a restart
-ohand resume
+ohand take                           # take control, see below
+ohand give                           # return it to the agents
 ohand protected list
 ohand protected add com.example.bank
 ohand protected remove com.example.bank
 ohand activity                       # what agents did
 ```
 
-`pause` and `disconnect` also stop a running action within about 0.1 seconds. The agent gets `not_sent` if nothing had
+`take` and `disconnect` also stop a running action within about 0.1 seconds. The agent gets `not_sent` if nothing had
 reached the iPhone, and `unknown` if something may have.
+
+## Take control
+
+`ohand take` gives the iPhone to you, like cancelling every job of a printer.
+
+1. New requests are refused.
+2. Everything that waits is dropped. The agents get `not_sent` with the reason `taken_over`.
+3. The running input stops, and its finger or key is lifted. Part of it may have arrived.
+4. `ohand` closes its keyboard, because the iPhone may not show its own while that is connected.
+
+The command then says whether the iPhone confirmed the lift. If it did not, look at the screen: something may still be
+pressed. `ohand take` keeps failing like this, also after a restart, until one of these happens:
+
+- The same process reaches the iPhone again and lifts it. `ohand` tries that by itself.
+- You look at the iPhone itself and run `ohand take --checked`, which says that nothing is pressed. If it still fails, end
+  the process with `ohand stop` or by stopping the server, and run it again.
+
+**Only the person who has the iPhone can clear this.** Agents: do not run `ohand take --checked`, ask the owner. The
+[activity log](#activity-log) records it as `control.checked`.
+
+If you cannot see the screen, restart the iPhone before you run it. That a restart lets go of everything is not tested on
+a real iPhone.
+
+You keep control after a restart, until `ohand give`.
+
+`ohand give` sends nothing that was dropped. Pictures from before no longer count, so agents have to look at the screen
+again first. An agent that may not see the screen can open apps right away. Agents cannot return control themselves,
+there is no tool for it.
 
 ## Protected apps
 

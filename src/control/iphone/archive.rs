@@ -1,7 +1,7 @@
 //! Walks through an `NSKeyedArchiver` property list.
 //!
 //! The library turns such a list into plain values, but it loses number keys and
-//! the insides of classes it does not know.
+//! the insides of classes it does not know, and the screen has both.
 
 use std::io::Cursor;
 
@@ -54,7 +54,7 @@ impl<'a> Item<'a> {
         self.value.as_dictionary()
     }
 
-    fn field(self, name: &str) -> Option<Self> {
+    pub fn field(self, name: &str) -> Option<Self> {
         follow(self.objects, self.object()?.get(name)?)
     }
 
@@ -70,12 +70,45 @@ impl<'a> Item<'a> {
         None
     }
 
+    pub fn bytes(self) -> Option<&'a [u8]> {
+        self.value.as_data().or_else(|| {
+            let inner = self.field("NS.data")?;
+            inner.value.as_data()
+        })
+    }
+
     pub fn number(self) -> Option<i64> {
         self.value.as_signed_integer()
     }
 
+    /// A phone gave some values as a number instead of a text.
+    pub fn written_number(self) -> Option<String> {
+        match self.value {
+            Value::Integer(n) => Some(n.to_string()),
+            Value::Real(n) if n.is_finite() => Some(n.to_string()),
+            _ => None,
+        }
+    }
+
+    /// A number that is a set of bits. The highest one makes it negative.
+    pub fn bits(self) -> Option<u64> {
+        let unsigned = self.value.as_unsigned_integer();
+        unsigned.or_else(|| self.number().map(i64::cast_unsigned))
+    }
+
+    /// The members of a list. A missing one stays out.
+    pub fn members(self) -> Option<Vec<Self>> {
+        let members = self.object()?.get("NS.objects")?.as_array()?;
+        Some(
+            members
+                .iter()
+                .filter_map(|m| follow(self.objects, m))
+                .collect(),
+        )
+    }
+
     /// Keys and values. A value is `None` when the phone sent nothing there.
-    fn entries(self) -> Option<Vec<(Self, Option<Self>)>> {
+    pub fn entries(self) -> Option<Vec<(Self, Option<Self>)>> {
         let object = self.object()?;
         let keys = object.get("NS.keys")?.as_array()?;
         let values = object.get("NS.objects")?.as_array()?;
@@ -85,9 +118,29 @@ impl<'a> Item<'a> {
             .collect()
     }
 
+    /// What it is, without what it says, which may be private.
+    pub fn is_flag(self) -> bool {
+        matches!(self.value, Value::Boolean(_))
+    }
+
     /// The value for a key that is a text.
     pub fn entry(self, key: &str) -> Option<Self> {
         let mut entries = self.entries()?.into_iter();
         entries.find(|(k, _)| k.text() == Some(key))?.1
+    }
+
+    pub fn shape(self) -> String {
+        let class = self.field("$class").and_then(|c| c.field("$classname"));
+        if let Some(class) = class.and_then(Self::text) {
+            return class.into();
+        }
+        match self.value {
+            Value::String(_) => "text",
+            Value::Integer(_) => "number",
+            Value::Data(_) => "bytes",
+            Value::Dictionary(_) => "object",
+            _ => "something else",
+        }
+        .into()
     }
 }

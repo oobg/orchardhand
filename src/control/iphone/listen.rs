@@ -39,6 +39,9 @@ const BEAT: Duration = Duration::from_millis(250);
 const SILENT: Duration = Duration::from_secs(3);
 /// How often to compare with the list, in case the phone kept something to itself.
 const COMPARE: Duration = Duration::from_secs(5);
+/// Without news for this long, a change is over. On a phone, there were up to 0.8
+/// seconds between two of the messages about one change.
+const OVER: Duration = Duration::from_millis(1500);
 /// The list may be behind for a moment after a change.
 const AFTER_CHANGE: Duration = Duration::from_secs(2);
 
@@ -97,6 +100,7 @@ impl Listener {
                 locked: false,
                 asked: Instant::now(),
                 last_change: Instant::now(),
+                moving_since: None,
                 changes: 0,
                 id: 0,
             };
@@ -152,6 +156,8 @@ struct Session<'a, A> {
     /// The last sign of life was asked for at this time.
     asked: Instant,
     last_change: Instant,
+    /// The first message of a change that is not over.
+    moving_since: Option<Instant>,
     changes: u64,
     /// Of the last message to the phone.
     id: u32,
@@ -240,6 +246,10 @@ impl<A: Ask> Session<'_, A> {
             if let Some(b) = beat.take_if(|b| b.answered && b.locked.is_some()) {
                 self.locked = b.locked == Some(true);
                 self.asked = b.asked;
+                // Only what was asked after that long can say so.
+                if self.last_change + OVER <= b.asked {
+                    self.moving_since = None;
+                }
                 self.tell();
                 // The phone has switched the notifications on by now, so nothing
                 // is missed between the list and the first of them.
@@ -278,6 +288,7 @@ impl<A: Ask> Session<'_, A> {
         }
         self.changes += 1;
         self.last_change = Instant::now();
+        self.moving_since.get_or_insert(self.last_change);
         match message.arguments.first().and_then(|a| change_from(a)) {
             Some(change) => {
                 let Some(shown) = &mut self.shown else {
@@ -308,6 +319,7 @@ impl<A: Ask> Session<'_, A> {
                 front,
                 since: since.unwrap_or_else(Instant::now),
                 asked: self.asked,
+                moving_since: self.moving_since,
             });
             true
         });
@@ -608,6 +620,29 @@ mod tests {
         assert_eq!(s.listener.front().await, Some(app(NOTES)));
         s.listener.stop().await;
         assert_eq!(s.switched.recv().await, Some(false));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_change_lasts_from_its_first_message_until_there_are_no_more() {
+        let s = setup().await;
+        let moving = || {
+            let heard = s.listener.heard().unwrap();
+            let heard = heard.borrow();
+            heard.as_ref().unwrap().moving_since
+        };
+        assert_eq!(moving(), None);
+        // On the way Home, a widget comes first and the app leaves last.
+        let began = Instant::now();
+        let widget = "com.apple.chrono.WidgetRenderer-Default";
+        assert_eq!(s.hear(change(7, widget, 8)).await, app(NOTES));
+        assert_eq!(moving(), Some(began));
+        sleep(Duration::from_millis(760)).await;
+        assert_eq!(moving(), Some(began));
+        assert_eq!(s.hear(change(3, NOTES, 4)).await, Front::Home);
+        sleep(OVER - BEAT).await;
+        assert_eq!(moving(), Some(began));
+        sleep(BEAT * 3).await;
+        assert_eq!(moving(), None);
     }
 
     #[tokio::test(start_paused = true)]

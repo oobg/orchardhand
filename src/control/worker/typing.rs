@@ -1,0 +1,458 @@
+//! Keys in quick succession. The phone is asked what is in front before, while and
+//! after they go out, but no key waits for an answer.
+
+use super::*;
+
+/// Before Return or a shortcut, the right app was in front this recently.
+const FOR_SHORTCUTS: Duration = Duration::from_millis(1500);
+/// After an input that was stopped, the keyboard goes away this soon, even if the
+/// phone is still writing.
+const STOPPED: Duration = Duration::from_millis(300);
+
+/// All keys that are down from a moment on. One of these is one report to the phone,
+/// so the next key can go down in the same report that lets go of the last one.
+#[derive(Debug, PartialEq)]
+pub(super) struct Frame {
+    /// The time since the frame before.
+    wait: Duration,
+    down: Vec<u8>,
+    /// With the first frame of a stroke, how many keys go down in all of it.
+    starts: usize,
+    /// How long the phone may be busy from this frame on.
+    behind: Duration,
+}
+
+/// What goes to the phone for some strokes. It ends with nothing down.
+#[derive(Debug, Default)]
+pub(super) struct Schedule {
+    pub(super) frames: Vec<Frame>,
+    /// How long the phone may still be busy with keys it already has.
+    behind: Duration,
+    /// Since the last change of keyboard.
+    since_switch: Option<Duration>,
+}
+
+impl Schedule {
+    pub(super) fn of(strokes: &[Stroke], limits: &Limits) -> Self {
+        let mut plan = Self::default();
+        let mut wait = Duration::ZERO;
+        // The key that is still down, if the next one may replace it.
+        let mut down = None;
+        for &s in strokes {
+            let gap = match s {
+                Stroke::SWITCH => limits.switch_gap,
+                Stroke::SPACE => limits.space_gap,
+                _ => Duration::ZERO,
+            };
+            let mut before = gap;
+            if s == Stroke::SPACE
+                && let Some(since) = plan.since_switch
+            {
+                before = before.max(limits.switch_to_space.saturating_sub(since));
+            }
+            let is_apart = !before.is_zero() || s.modifier.is_some();
+            // The same key again, or a key that has to stand alone.
+            if down.is_some_and(|key| is_apart || key == s.key) {
+                plan.push(wait, vec![]);
+                wait = limits.key_gap;
+            }
+            if s == Stroke::SWITCH {
+                // Letters that the phone has not written yet would change too.
+                before += plan.behind;
+            }
+            // The phone cannot take back what it has, so it never has much.
+            let ahead = limits.key_lag * limits.keys_ahead.saturating_sub(1);
+            wait = wait.max(before).max(plan.behind.saturating_sub(ahead));
+            let first = plan.frames.len();
+            if let Some(modifier) = s.modifier {
+                plan.push(wait, vec![modifier]);
+                plan.push(Duration::ZERO, vec![modifier, s.key]);
+                plan.behind += limits.key_lag;
+                plan.push(limits.key_hold, vec![modifier]);
+                plan.push(Duration::ZERO, vec![]);
+                plan.frames[first].starts = 2;
+                plan.frames[first + 1].behind = plan.frames[first + 1].behind.max(plan.behind);
+            } else {
+                plan.push(wait, vec![s.key]);
+                plan.behind += limits.key_lag;
+                plan.frames[first].starts = 1;
+                plan.frames[first].behind = plan.behind;
+                if !is_apart {
+                    down = Some(s.key);
+                    wait = limits.key_hold + limits.key_gap;
+                    continue;
+                }
+                plan.push(limits.key_hold, vec![]);
+            }
+            if s == Stroke::SWITCH {
+                plan.since_switch = Some(Duration::ZERO);
+            }
+            down = None;
+            wait = gap.max(limits.key_gap);
+        }
+        if down.is_some() {
+            plan.push(limits.key_hold, vec![]);
+        }
+        plan
+    }
+
+    fn push(&mut self, wait: Duration, down: Vec<u8>) {
+        self.behind = self.behind.saturating_sub(wait);
+        if let Some(since) = &mut self.since_switch {
+            *since += wait;
+        }
+        self.frames.push(Frame {
+            wait,
+            down,
+            starts: 0,
+            behind: self.behind,
+        });
+    }
+
+    /// Until the phone has written everything.
+    pub(super) fn time(&self) -> Duration {
+        self.frames.iter().map(|f| f.wait).sum::<Duration>() + self.behind
+    }
+}
+
+impl<C: Connect> Worker<C> {
+    /// Get ready for keys. Gives a time at which the right app was in front.
+    pub(super) async fn arm_keys(&mut self, expect: &Expect) -> Result<Instant, Reason> {
+        self.checking = None;
+        let was_there = self.front.as_ref().is_some_and(|(front, asked)| {
+            is_expected(front, expect) && asked.elapsed() <= self.limits.seen
+        });
+        if !was_there {
+            // A locked phone or another app must not even notice the keyboard.
+            let asked = Instant::now();
+            self.check_front(expect).await?;
+            self.plug_in().await?;
+            return Ok(asked);
+        }
+        self.still_wanted()?;
+        // Both at once, because each waits for the phone.
+        let (asked, mut question) = (Instant::now(), self.question()?);
+        self.plug_in().await?;
+        match self.answer(&mut question, self.limits.call).await? {
+            Some(Ok(front)) => {
+                if let Err(reason) = self.judge(front, expect) {
+                    self.front = None;
+                    self.release().await;
+                    return Err(reason);
+                }
+                self.saw(expected_front(expect), asked);
+                Ok(asked)
+            }
+            None | Some(Err(Fault::Slow)) => Err(Reason::TooSlow),
+            Some(Err(fault)) => Err(Reason::Phone(fault)),
+        }
+    }
+
+    async fn plug_in(&mut self) -> Result<(), Reason> {
+        self.armed_at = Some(Instant::now());
+        self.has_keyboard = true;
+        ask!(self, self.limits.open, arm(Input::Keys)).map_err(Reason::Phone)
+    }
+
+    /// `known` is when the right app was in front.
+    pub(super) async fn press_all(
+        &mut self,
+        expect: &Expect,
+        strokes: &[Stroke],
+        known: Option<Instant>,
+    ) -> Result<(), Reason> {
+        // Return or a shortcut can do more harm than a letter.
+        let is_text = strokes.iter().all(|s| s.is_text());
+        let fresh = if is_text {
+            self.limits.fresh
+        } else {
+            FOR_SHORTCUTS
+        };
+        let known = match known.filter(|known| known.elapsed() <= fresh) {
+            Some(known) => known,
+            None => {
+                let asked = Instant::now();
+                self.check_front(expect).await?;
+                asked
+            }
+        };
+        // From here on, news about another app stops the keys at once.
+        self.stay_in(expect);
+        let plan = Schedule::of(strokes, &self.limits);
+        let mut down = Vec::new();
+        let mut behind = Duration::ZERO;
+        let mut result = self
+            .send_keys(expect, &plan.frames, known, &mut down, &mut behind)
+            .await;
+        let written = Instant::now() + behind;
+        self.keys_until = Some(written + self.limits.key_rest);
+        if !down.is_empty() {
+            let released = self.let_go(|i| Event::Key(down[i]), down.len()).await;
+            result = result.and(released);
+        } else if result.is_ok() {
+            // Whatever comes next must not overtake the letters.
+            let left = written.saturating_duration_since(Instant::now());
+            result = self.hold(left).await;
+        }
+        if result.is_err() && !behind.is_zero() {
+            self.keys_until = Some(written.min(Instant::now() + STOPPED));
+            self.letters_follow = is_text;
+        }
+        result
+    }
+
+    /// Stops at the first news about another app, and at the first wrong answer. Only
+    /// [`Limits::unproven_keys`] go out after the last moment at which the right app was
+    /// certainly in front. News may be late, so it is only certain some time later, and
+    /// where that does not keep up, the phone is asked too. `down` holds every key that may be down, and `behind` how long the phone
+    /// may still be writing, also when this fails.
+    async fn send_keys(
+        &mut self,
+        expect: &Expect,
+        frames: &[Frame],
+        known: Instant,
+        down: &mut Vec<u8>,
+        behind: &mut Duration,
+    ) -> Result<(), Reason> {
+        let mut proof = Proof {
+            sent: 0,
+            proven: 0,
+            went: VecDeque::new(),
+            question: None,
+            next_question: known + self.limits.recheck,
+            cleared: None,
+        };
+        let mut last = Instant::now();
+        for frame in frames {
+            // From when the last one went out, so nothing has to catch up.
+            self.hold((last + frame.wait).saturating_duration_since(Instant::now()))
+                .await?;
+            self.learn(&mut proof);
+            let keeps_up =
+                self.is_guarded() && proof.sent <= proof.proven + self.limits.unproven_keys / 2;
+            if proof.question.is_none() && !keeps_up && Instant::now() >= proof.next_question {
+                self.ask_about(&mut proof)?;
+            }
+            if proof.is_answered() {
+                self.take_answer(&mut proof, expect).await?;
+            }
+            if frame.starts > 0 && self.has_doubt(&proof, frame.starts) {
+                // A key that stays down would repeat.
+                self.set_keys(&[], down).await?;
+                self.make_sure(&mut proof, expect, frame.starts).await?;
+            }
+            proof.sent += frame.starts;
+            // The phone may have caught up during a wait, which only makes this less.
+            *behind = frame.behind;
+            last = Instant::now();
+            if frame.starts > 0 {
+                proof.went.push_back((last, proof.sent));
+            }
+            self.begin_input();
+            self.set_keys(&frame.down, down).await?;
+        }
+        Ok(())
+    }
+
+    /// Whether more keys have to wait until it is known what is in front.
+    fn has_doubt(&self, proof: &Proof, more: usize) -> bool {
+        // Something came to the front or is on its way, and nobody knows yet what.
+        let is_unclear = self
+            .unclear_since()
+            .is_some_and(|since| proof.cleared != Some(since));
+        is_unclear || proof.sent + more > proof.proven + self.limits.unproven_keys
+    }
+
+    /// Wait for news or an answer, whichever comes first.
+    async fn make_sure(
+        &mut self,
+        proof: &mut Proof,
+        expect: &Expect,
+        more: usize,
+    ) -> Result<(), Reason> {
+        // The first answer may be slow only because its service had to be opened.
+        let mut tries = 0;
+        while tries < 2 {
+            if proof.question.is_none() {
+                self.ask_about(proof)?;
+            }
+            while !proof.is_answered() && self.has_doubt(proof, more) {
+                self.hold(NOTICE).await?;
+                self.learn(proof);
+            }
+            if proof.is_answered() {
+                // One from before the news says nothing about it.
+                let asked = proof.question.as_ref().map(|q| q.at);
+                if self.unclear_since() <= asked {
+                    tries += 1;
+                }
+                self.take_answer(proof, expect).await?;
+            }
+            if !self.has_doubt(proof, more) {
+                proof.next_question = Instant::now();
+                return Ok(());
+            }
+        }
+        Err(Reason::TooSlow)
+    }
+
+    /// Takes in what the phone told by itself.
+    fn learn(&self, proof: &mut Proof) {
+        let Some(until) = self.sure_until() else {
+            return;
+        };
+        while let Some(&(at, sent)) = proof.went.front()
+            && at <= until
+        {
+            proof.went.pop_front();
+            proof.proven = proof.proven.max(sent);
+        }
+    }
+
+    fn ask_about(&mut self, proof: &mut Proof) -> Result<(), Reason> {
+        let at = Instant::now();
+        proof.next_question = at + self.limits.recheck;
+        proof.question = Some(Asked {
+            at,
+            sent: proof.sent,
+            answer: self.question()?,
+        });
+        Ok(())
+    }
+
+    /// Takes in the answer. One that came too late proves nothing.
+    async fn take_answer(&mut self, proof: &mut Proof, expect: &Expect) -> Result<(), Reason> {
+        let Some(mut asked) = proof.question.take() else {
+            return Ok(());
+        };
+        match self.answer(&mut asked.answer, self.limits.call).await? {
+            Some(Ok(front)) => self.judge(front, expect)?,
+            None | Some(Err(Fault::Slow)) => return Err(Reason::TooSlow),
+            Some(Err(fault)) => return Err(Reason::Phone(fault)),
+        }
+        if asked.at.elapsed() <= self.limits.fresh {
+            proof.proven = proof.proven.max(asked.sent);
+            proof.cleared = self.unclear_since().filter(|since| *since <= asked.at);
+        }
+        Ok(())
+    }
+
+    async fn set_keys(&mut self, keys: &[u8], down: &mut Vec<u8>) -> Result<(), Reason> {
+        // Until the phone has it, both the old and the new ones may be down.
+        let new = keys.iter().filter(|k| !down.contains(k));
+        let new: Vec<u8> = new.copied().collect();
+        down.splice(0..0, new.into_iter().rev());
+        ask!(self, self.limits.event, keys(keys)).map_err(Reason::Phone)?;
+        down.retain(|k| keys.contains(k));
+        Ok(())
+    }
+}
+
+/// Which keys certainly went to the right app.
+struct Proof {
+    /// Keys so far, and those from before the right app was last known to be in front.
+    sent: usize,
+    proven: usize,
+    /// When keys went out, and how many there were by then.
+    went: VecDeque<(Instant, usize)>,
+    question: Option<Asked>,
+    next_question: Instant,
+    /// Something unclear came at this time, and the right app was still in front.
+    cleared: Option<Instant>,
+}
+
+impl Proof {
+    fn is_answered(&self) -> bool {
+        self.question
+            .as_ref()
+            .is_some_and(|q| q.answer.is_finished())
+    }
+}
+
+/// A question about the app in front, and how many keys had gone out before it.
+struct Asked {
+    at: Instant,
+    sent: usize,
+    answer: Question,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const A: Stroke = Stroke {
+        modifier: None,
+        key: 4,
+    };
+    const B: Stroke = Stroke {
+        modifier: None,
+        key: 5,
+    };
+
+    fn sent(strokes: &[Stroke], limits: &Limits) -> Vec<Vec<u8>> {
+        let frames = Schedule::of(strokes, limits).frames.into_iter();
+        frames.map(|f| f.down).collect()
+    }
+
+    #[test]
+    fn another_key_replaces_the_last_one_and_the_same_key_is_let_go_first() {
+        let limits = Limits::default();
+        assert_eq!(sent(&[A, B], &limits), [vec![4], vec![5], vec![]]);
+        assert_eq!(sent(&[A, A], &limits), [vec![4], vec![], vec![4], vec![]]);
+        let shifted = Stroke {
+            modifier: Some(0xE1),
+            ..B
+        };
+        assert_eq!(
+            sent(&[A, shifted, A], &limits),
+            [
+                vec![4],
+                vec![],
+                vec![0xE1],
+                vec![0xE1, 5],
+                vec![0xE1],
+                vec![],
+                vec![4],
+                vec![]
+            ]
+        );
+    }
+
+    #[test]
+    fn a_space_only_stands_alone_when_it_has_to() {
+        let mut limits = Limits::default();
+        let text = [A, Stroke::SPACE, B];
+        let space = Stroke::SPACE.key;
+        let alone = [vec![4], vec![], vec![space], vec![], vec![5], vec![]];
+        assert_eq!(sent(&text, &limits), alone);
+        limits.space_gap = Duration::ZERO;
+        assert_eq!(
+            sent(&text, &limits),
+            [vec![4], vec![space], vec![5], vec![]]
+        );
+        // Soon after a change of keyboard, it still waits.
+        let changed = [Stroke::SWITCH, A, Stroke::SPACE];
+        let frames = Schedule::of(&changed, &limits).frames;
+        let at = frames.iter().position(|f| f.down == [space]).unwrap();
+        let switched = frames.iter().position(|f| f.down.is_empty()).unwrap();
+        let waited: Duration = frames[switched + 1..=at].iter().map(|f| f.wait).sum();
+        assert!(waited >= limits.switch_to_space, "{waited:?}");
+    }
+
+    #[test]
+    fn a_change_of_keyboard_waits_until_the_phone_wrote_what_came_before() {
+        let limits = Limits::default();
+        let mut strokes = [A, B].repeat(20);
+        strokes.extend([Stroke::SWITCH, A]);
+        let plan = Schedule::of(&strokes, &limits);
+        let control = Stroke::SWITCH.modifier.unwrap();
+        let at = plan.frames.iter().position(|f| f.down == [control]);
+        let until: Duration = plan.frames[..=at.unwrap()].iter().map(|f| f.wait).sum();
+        assert!(until >= limits.key_lag * 40, "{until:?}");
+        // The phone never has more than it writes in a moment.
+        let most = plan.frames.iter().map(|f| f.behind).max().unwrap();
+        assert!(most <= limits.key_lag * 8, "{most:?}");
+        // And the whole takes at least as long as the phone needs for it.
+        assert!(plan.time() >= limits.key_lag * 42);
+    }
+}

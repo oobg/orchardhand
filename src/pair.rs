@@ -21,7 +21,10 @@ use tokio::{
 };
 use uuid::Uuid;
 
-use crate::phone::{Error, Result};
+use crate::{
+    identity::{Overheard, Paired, Pairing},
+    phone::{Error, Result},
+};
 
 /// What the iPhone calls this computer. Everyone on the Wi-Fi can see it, so it
 /// is not the computer's own name.
@@ -51,7 +54,7 @@ const LIMITS: Limits = Limits {
 /// Let one iPhone on the same Wi-Fi pair with this computer. This computer only
 /// listens until this returns. `say` gets the instructions and the code, as plain
 /// lines of text.
-pub async fn over_wifi(say: &dyn Fn(&str)) -> Result<RpPairingFile> {
+pub async fn over_wifi(say: &dyn Fn(&str)) -> Result<Pairing> {
     // A name of its own for every pairing. iOS may replace a pairing that has the
     // same name, and that could be the one of another computer.
     let pairing = RpPairingFile::generate(&Uuid::new_v4().to_string());
@@ -138,7 +141,7 @@ async fn accept(
     mut pairing: RpPairingFile,
     say: &dyn Fn(&str),
     limits: &Limits,
-) -> Result<RpPairingFile> {
+) -> Result<Pairing> {
     let work = async {
         let mut wrong = 0;
         loop {
@@ -148,7 +151,7 @@ async fn accept(
             }
             let shown = Cell::new(false);
             let one = async {
-                let socket = RpPairingSocket::new_device(stream);
+                let (socket, heard) = Overheard::new(RpPairingSocket::new_device(stream));
                 let mut host = PairableHost::new(socket, host.clone());
                 let show = async |code: String| {
                     shown.set(true);
@@ -156,19 +159,17 @@ async fn accept(
                     let digits: Vec<String> = code.chars().map(String::from).collect();
                     say(&format!("Code: {}", digits.join(" ")));
                 };
-                let done = host.accept(&mut pairing, show).await;
-                if done.is_ok() {
-                    // The last message is still on its way.
-                    sleep(Duration::from_millis(500)).await;
-                }
-                done
+                host.accept(&mut pairing, show).await?;
+                // The last message is still on its way.
+                sleep(Duration::from_millis(500)).await;
+                Ok(heard.finish(Paired::WasAsked, pairing.clone(), host.encryption_key()))
             };
             let done = tokio::select! {
                 done = timeout(limits.one, one) => done,
                 _ = turn_away(listener) => unreachable!("never ends"),
             };
             match done {
-                Ok(Ok(_)) => return Ok(pairing),
+                Ok(Ok(paired)) => return paired,
                 Ok(Err(IdeviceError::RemotePairing(RemotePairingError::SrpAuthFailed))) => {
                     wrong += 1;
                     if wrong == limits.wrong_codes {
@@ -266,13 +267,23 @@ mod tests {
     struct FakeIPhone {
         socket: RpPairingSocket<TcpStream>,
         sent: usize,
+        /// Its public key, as it sends it.
+        key: Vec<u8>,
     }
+
+    /// The first key in RFC 8032.
+    const KEY: &str = "11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=";
 
     impl FakeIPhone {
         async fn choose_computer(port: u16) -> Self {
             let stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
             let socket = RpPairingSocket::new(stream);
-            let mut phone = Self { socket, sent: 0 };
+            let key = B64.decode(KEY).unwrap();
+            let mut phone = Self {
+                socket,
+                sent: 0,
+                key,
+            };
             phone
                 .send(json!({"request": {"_0": {"handshake": {"_0": {
                 "hostOptions": {"attemptPairVerify": false}, "wireProtocolVersion": 26}}}}}))
@@ -357,7 +368,10 @@ mod tests {
             info.extend_from_slice(b"\x46altIRK\x80");
             info.extend_from_slice(&[9; 16]);
             let identity = cipher
-                .encrypt(b"\0\0\0\0PS-Msg05".into(), &join(&[(17, &info)])[..])
+                .encrypt(
+                    b"\0\0\0\0PS-Msg05".into(),
+                    &join(&[(3, &self.key), (17, &info)])[..],
+                )
                 .unwrap();
             self.send_parts(&[(5, &identity), (STATE, &[5])]).await;
             let answer = self.receive().await;
@@ -384,7 +398,7 @@ mod tests {
     async fn with<F: Future<Output = ()>>(
         limits: Limits,
         phone: impl FnOnce(u16, mpsc::UnboundedReceiver<String>) -> F,
-    ) -> (Result<RpPairingFile>, Vec<String>) {
+    ) -> (Result<Pairing>, Vec<String>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let (codes, shown) = mpsc::unbounded_channel();
@@ -428,10 +442,26 @@ mod tests {
             assert!(phone.type_code(&second).await);
         })
         .await;
-        assert_eq!(result.unwrap().alt_irk, Some(vec![9; 16]));
+        let saved: plist::Dictionary = plist::from_bytes(&result.unwrap().to_bytes()).unwrap();
+        assert_eq!(saved["alt_irk"].as_data(), Some(&[9; 16][..]));
+        let key = B64.encode(saved["iphone_public_key"].as_data().unwrap());
+        assert_eq!(key, KEY);
         let code = lines[0].strip_prefix("Code: ").unwrap();
         assert_eq!(code.split(' ').count(), 6, "{code}");
         assert!(code.split(' ').all(|digit| digit.len() == 1), "{code}");
+    }
+
+    #[tokio::test]
+    async fn an_iphone_that_sends_no_key_is_not_saved() {
+        let (result, _) = with(QUICK, |port, mut codes| async move {
+            let mut phone = FakeIPhone::choose_computer(port).await;
+            phone.key.clear();
+            let code = codes.recv().await.unwrap();
+            assert!(phone.type_code(&code).await);
+        })
+        .await;
+        let error = result.err().unwrap().to_string();
+        assert!(error.contains("nothing was saved"), "{error}");
     }
 
     #[tokio::test]
@@ -444,7 +474,7 @@ mod tests {
             }
         })
         .await;
-        assert!(result.unwrap_err().to_string().contains("3 wrong codes"));
+        assert!(result.err().unwrap().to_string().contains("3 wrong codes"));
     }
 
     #[tokio::test]
@@ -455,7 +485,7 @@ mod tests {
             drop(phone);
         })
         .await;
-        assert!(result.unwrap_err().to_string().contains("ended"));
+        assert!(result.err().unwrap().to_string().contains("ended"));
     }
 
     #[tokio::test]
@@ -468,14 +498,14 @@ mod tests {
             sleep(Duration::from_secs(4)).await;
         })
         .await;
-        assert!(result.unwrap_err().to_string().contains("nobody typed"));
+        assert!(result.err().unwrap().to_string().contains("nobody typed"));
     }
 
     #[tokio::test]
     async fn nobody_comes() {
         let total = Duration::from_millis(300);
         let (result, lines) = with(Limits { total, ..QUICK }, |_, _| async {}).await;
-        assert!(result.unwrap_err().to_string().contains("same Wi-Fi"));
+        assert!(result.err().unwrap().to_string().contains("same Wi-Fi"));
         assert!(lines.is_empty());
     }
 

@@ -342,7 +342,7 @@ impl<C: Connect> Worker<C> {
                     self.wait_for_keyboard(&expect).await?;
                 }
                 let request = typing(&step, Some(expect)).ok_or(Reason::NoField)?;
-                let result = self.type_text(request).await;
+                let result = self.type_text(request, After::Settled).await;
                 let result = self.explain(result).await;
                 self.release().await;
                 result

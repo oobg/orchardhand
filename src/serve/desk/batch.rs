@@ -36,6 +36,17 @@ impl Move {
         !matches!(self, Self::WaitFor { .. } | Self::Pause(_) | Self::Picture)
     }
 
+    /// Whether it surely leaves the app switcher when it is done. iOS confirms that
+    /// it opened an app, but not that it noticed the Home button. That only shows
+    /// when an app was in front before.
+    fn leaves(&self, before: &Front) -> bool {
+        match self {
+            Self::Open(_) | Self::Back => true,
+            Self::Home => matches!(before, Front::App(_)),
+            _ => false,
+        }
+    }
+
     /// Whether the agent has to have seen where it goes.
     fn needs_look(&self) -> bool {
         matches!(self, Self::Tap { .. } | Self::Scroll(_))
@@ -56,6 +67,8 @@ pub struct Batched {
     pub pictures: Vec<(usize, Vec<u8>)>,
     /// The screen at the end.
     pub view: Option<View>,
+    /// It was stopped or refused because the owner has taken control.
+    pub taken_over: bool,
 }
 
 /// The step after the ones that were done.
@@ -86,6 +99,7 @@ impl Batched {
             detail: None,
             pictures: Vec::new(),
             view: None,
+            taken_over: false,
         }
     }
 
@@ -151,6 +165,8 @@ impl Progress {
 struct Guard {
     access: Arc<dyn Access>,
     caller: Caller,
+    /// How often the owner had taken control when the batch was asked for.
+    takes: u64,
     progress: Progress,
 }
 
@@ -162,7 +178,7 @@ impl std::fmt::Debug for Guard {
 
 impl Guard {
     fn check(&self, next: &Next<'_>) -> Result<(), String> {
-        self.access.permit(&self.caller, Need::Act)?;
+        check_allowed(&*self.access, &self.caller, Need::Act, self.takes)?;
         if matches!(next.action, Step::Capture) {
             self.access.permit(&self.caller, Need::Look)?;
         }
@@ -230,7 +246,14 @@ impl Hands<'_> {
         // From here on, protecting another app ends the batch.
         let keep_out = self.access.protected()?;
         *run.keep_out.borrow_mut() = Some(keep_out.clone());
+        let looks = |s: &Move| s.needs_look() || *s == Move::Picture;
         let front = self.front(run).await?;
+        // The control module does not know that it may be open, and its cards stay on
+        // the screen for a moment after an app was opened.
+        let in_switcher = self.may_be_in_switcher();
+        if in_switcher && steps.iter().any(looks) {
+            return Err(SWITCHER.into());
+        }
         let expect = match &front {
             Front::Locked => return Err(LOCKED.into()),
             Front::App(id) => Expect::App(id.clone()),
@@ -242,12 +265,17 @@ impl Hands<'_> {
         }
         let seen = match capture {
             Some(number) => Some(self.seen(run, number, &front).await?),
-            None => None,
+            // Nobody can look before something was opened.
+            None if in_switcher => None,
+            None => {
+                self.check_looked(run)?;
+                None
+            }
         };
         if reply.is_closed() {
             return Err("the agent left".into());
         }
-        self.access.permit(run.caller, Need::Act)?;
+        check_allowed(&**self.access, run.caller, Need::Act, run.takes)?;
         let halt = Halt::default();
         let batch = Batch {
             expect: Some(expect),
@@ -257,12 +285,16 @@ impl Hands<'_> {
             gate: Some(Arc::new(Guard {
                 access: self.access.clone(),
                 caller: run.caller.clone(),
+                takes: run.takes,
                 progress: run.progress.clone(),
             })),
-            show,
+            show: show && !in_switcher,
             steps: plan,
         };
         run.given.set(true);
+        if self.switcher.is_open {
+            self.switcher.begins();
+        }
         let mut report = {
             let mut running = std::pin::pin!(self.phone.batch(batch));
             let mut left = false;
@@ -279,9 +311,13 @@ impl Hands<'_> {
             }
         };
         let stopped = report.stopped.as_ref();
+        let last = stopped.map_or(Outcome::Sent, |s| s.report.outcome);
+        run.ended.set(Some(last));
+        if run.stopping.get() {
+            return Err("it was stopped".into());
+        }
         // The report of a quick tap does not say if its finger was lifted.
-        if stopped.is_some_and(|s| s.report.outcome == Outcome::Unknown)
-            && timeout(LET_GO, self.phone.stop()).await != Ok(true)
+        if stopped.is_some_and(|s| s.report.outcome == Outcome::Unknown) && !stop(self.phone).await
         {
             run.held.set(true);
         }
@@ -303,9 +339,17 @@ impl Hands<'_> {
             detail: run.held.get().then(|| HELD.to_owned()),
             pictures: Vec::new(),
             view: None,
+            taken_over: false,
         };
         if batched.outcome != Outcome::NotSent {
             self.captures.clear();
+        }
+        let left = |(step, report): (&Move, &Report)| {
+            step.leaves(&front) && report.outcome == Outcome::Sent && report.reason.is_none()
+        };
+        if steps.iter().zip(&report.done).any(left) {
+            let named = report.done.iter().rev().find_map(|r| r.front.as_ref());
+            self.leave_switcher(report.front.as_ref().or(named)).await;
         }
         let may_look = self.access.permit(run.caller, Need::Look).is_ok();
         for (i, step) in report.done.iter_mut().enumerate() {

@@ -1,4 +1,4 @@
-//! DTX messages, as far as listening to the iPhone needs them.
+//! DTX messages, as far as reading the screen and hearing from it need them.
 //!
 //! Sending uses the library. Receiving is done here, because the library hides
 //! the numbers that match an answer to its question, and because giving up on a
@@ -12,7 +12,7 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 
 const HEADER: usize = 32;
 const START: u32 = 0x1F3D_5B79;
-/// More than any message is said to take.
+/// The Home Screen is said to take about half a megabyte.
 const LARGEST: usize = 32 << 20;
 const FAILED: u32 = 4;
 

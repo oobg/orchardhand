@@ -1,0 +1,1193 @@
+//! The commands' own rules, against a pretend iPhone.
+
+mod common;
+
+use std::time::Duration;
+
+use common::{APP, BANK, Fake, Folder, PNG};
+use orchardhand::{
+    cli::{
+        answer::{
+            Answer, Ending, Go, Key, Keyboard, Move, Noticed, Path, Press, Request, Wait, Way,
+        },
+        rules::Rules,
+        session::Session,
+    },
+    control::{Button, Front, Limits, Touch},
+};
+use tokio::time::sleep;
+
+fn start(phone: &Fake, folder: &Folder) -> Session {
+    let rules = Rules::in_folder(folder.0.clone());
+    Session::start(phone.clone(), Limits::default(), rules)
+}
+
+async fn ask(session: &mut Session, request: Request) -> Answer {
+    session.handle(&request, &|_| {}).await
+}
+
+fn tap() -> Request {
+    pressing(Press::Once)
+}
+
+fn pressing(press: Press) -> Request {
+    Request::Tap {
+        x: 0.5,
+        y: 0.5,
+        press,
+        wait: Wait::Seen,
+        capture: None,
+        show: false,
+    }
+}
+
+fn typing(text: &str) -> Request {
+    Request::Type {
+        text: text.into(),
+        keyboard: Some(Keyboard::English),
+        capture: None,
+        show: false,
+    }
+}
+
+fn open(app: &str) -> Request {
+    Request::Open {
+        app: app.into(),
+        show: false,
+    }
+}
+
+#[track_caller]
+fn assert_refused(answer: &Answer, code: &str) {
+    let got = answer.reason.as_ref().map(|w| w.code.as_str());
+    assert_eq!((answer.outcome, got), (Ending::NotSent, Some(code)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_input_relies_on_the_last_picture() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let mut session = start(&phone, &folder);
+    assert_refused(&ask(&mut session, tap()).await, "no_capture");
+
+    let screen = ask(&mut session, Request::Screen).await;
+    assert_eq!(screen.outcome, Ending::Ok);
+    assert_eq!(screen.png.as_deref(), Some(PNG));
+    assert_eq!(screen.app.as_deref(), Some(APP));
+    // For more taps, `ohand` looks by itself if the screen is still the same.
+    for n in 1..=3 {
+        let answer = ask(&mut session, tap()).await;
+        assert_eq!((answer.outcome, answer.png), (Ending::Sent, None));
+        assert_eq!((phone.taps(), phone.at().captures), (n, n));
+    }
+
+    sleep(Duration::from_secs(61)).await;
+    assert_refused(&ask(&mut session, tap()).await, "old_capture");
+    ask(&mut session, Request::Screen).await;
+    phone.at().front = Front::App("com.example.other".into());
+    assert_refused(&ask(&mut session, tap()).await, "wrong_app");
+    assert_eq!(phone.taps(), 3);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_second_tap_on_another_screen_is_refused() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let mut session = start(&phone, &folder);
+    ask(&mut session, Request::Screen).await;
+    assert_eq!(ask(&mut session, tap()).await.outcome, Ending::Sent);
+    phone.at().picture = [&PNG[..8], b"x", &PNG[8..]].concat();
+    assert_refused(&ask(&mut session, tap()).await, "screen_changed");
+    assert_eq!(phone.taps(), 1);
+    // Once it was looked at, it is fine.
+    ask(&mut session, Request::Screen).await;
+    assert_eq!(ask(&mut session, tap()).await.outcome, Ending::Sent);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_named_picture_has_to_be_the_last_one() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let mut session = start(&phone, &folder);
+    let first = ask(&mut session, Request::Screen).await.capture;
+    let second = ask(&mut session, Request::Screen).await.capture;
+    assert_ne!(first, second);
+    let with = |capture| Request::Swipe {
+        path: Path::Way(Way::Up),
+        capture,
+        show: true,
+    };
+    assert_refused(&ask(&mut session, with(first)).await, "old_capture");
+    let answer = ask(&mut session, with(second)).await;
+    assert_eq!(answer.outcome, Ending::Sent);
+    // The picture of the result counts for the next input.
+    assert!(answer.png.is_some() && answer.capture.is_some());
+    assert_eq!(ask(&mut session, tap()).await.outcome, Ending::Sent);
+    // Moving a finger up shows what is further down.
+    let touches = &phone.at().touches;
+    let y = |t: &orchardhand::control::Touch| match t {
+        orchardhand::control::Touch::Down(at)
+        | orchardhand::control::Touch::Move(at)
+        | orchardhand::control::Touch::Up(at) => at.y(),
+    };
+    assert!(y(&touches[0]) > y(&touches[5]));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_picture_from_before_a_change_that_nobody_saw_is_used_up() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let mut session = start(&phone, &folder);
+    ask(&mut session, Request::Screen).await;
+    assert_eq!(ask(&mut session, typing("hi")).await.outcome, Ending::Sent);
+    assert_eq!(phone.at().keys, 2);
+    assert_refused(&ask(&mut session, tap()).await, "no_capture");
+}
+
+#[tokio::test(start_paused = true)]
+async fn protected_apps_are_neither_shown_nor_opened() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let mut session = start(&phone, &folder);
+    for app in [BANK, "Bank"] {
+        assert_refused(&ask(&mut session, open(app)).await, "protected");
+    }
+    assert!(phone.at().launched.is_empty());
+    assert_eq!(ask(&mut session, open("Notes")).await.outcome, Ending::Sent);
+
+    phone.at().front = Front::App(BANK.into());
+    let answer = ask(&mut session, Request::Screen).await;
+    assert_eq!((answer.outcome, answer.png), (Ending::Failed, None));
+    assert_eq!(phone.at().captures, 0);
+    // Leaving it is fine.
+    let answer = ask(&mut session, open(APP)).await;
+    assert_eq!(
+        (answer.outcome, answer.app.as_deref()),
+        (Ending::Sent, Some(APP))
+    );
+
+    // It came to the front while the picture was taken.
+    phone.at().front = Front::App(APP.into());
+    phone.at().front_after_capture = Some(Front::App(BANK.into()));
+    let answer = ask(&mut session, Request::Screen).await;
+    assert_eq!((answer.png, answer.app), (None, None));
+    assert!(!answer.reason.unwrap().message.contains(BANK));
+    assert_refused(&ask(&mut session, tap()).await, "no_capture");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_name_that_is_not_exact_gets_suggestions_and_opens_nothing() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let mut session = start(&phone, &folder);
+    for (name, found) in [("note", true), ("no tes", true), ("mail", false)] {
+        let answer = ask(&mut session, open(name)).await;
+        assert_refused(&answer, "app_not_found");
+        let message = answer.reason.unwrap().message;
+        assert_eq!(message.contains(APP), found, "{message}");
+    }
+    assert!(phone.at().launched.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_locked_iphone_gets_no_input() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let mut session = start(&phone, &folder);
+    ask(&mut session, Request::Screen).await;
+    phone.at().front = Front::Locked;
+    assert_refused(&ask(&mut session, tap()).await, "locked");
+    ask(&mut session, Request::Screen).await;
+    assert_refused(&ask(&mut session, tap()).await, "locked");
+    assert_refused(&ask(&mut session, open(APP)).await, "locked");
+    assert_eq!(phone.taps(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn taking_control_refuses_new_requests_and_stops_a_running_one() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let mut session = start(&phone, &folder);
+    ask(&mut session, Request::Screen).await;
+    let take = async {
+        while phone.taps() == 0 {
+            sleep(Duration::from_millis(10)).await;
+        }
+        folder.rules(true);
+    };
+    let (answer, ()) = tokio::join!(ask(&mut session, pressing(Press::Seconds(5.0))), take);
+    assert_eq!(answer.outcome, Ending::Unknown);
+    assert_eq!(answer.reason.unwrap().code, "taken_over");
+    assert!(!phone.is_held());
+    for request in [tap(), open(APP)] {
+        assert_refused(&ask(&mut session, request).await, "taken_over");
+    }
+    let screen = ask(&mut session, Request::Screen).await;
+    assert_eq!((screen.outcome, screen.png), (Ending::Failed, None));
+    assert_eq!(phone.taps(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn protecting_the_app_in_front_stops_a_running_input() {
+    let taps = batch(vec![Move::Wait { seconds: 1.0 }, tap_step(), tap_step()]);
+    for request in [
+        pressing(Press::Seconds(5.0)),
+        typing(&"a".repeat(400)),
+        taps,
+    ] {
+        let (phone, folder) = (Fake::new(), Folder::new());
+        let mut session = start(&phone, &folder);
+        ask(&mut session, Request::Screen).await;
+        let protect = async {
+            sleep(Duration::from_millis(500)).await;
+            folder.protect(false, &[BANK, APP]);
+        };
+        let (answer, ()) = tokio::join!(ask(&mut session, request), protect);
+        assert_eq!(answer.reason.unwrap().code, "protected");
+        assert_eq!(answer.app, None);
+        let keys = phone.at().keys;
+        let taps = phone.taps();
+        assert!(!phone.is_held() && keys < 400 && taps < 2, "{keys} {taps}");
+        let screen = ask(&mut session, Request::Screen).await;
+        assert_eq!(screen.reason.unwrap().code, "protected");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn protecting_fewer_apps_stops_nothing() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let mut session = start(&phone, &folder);
+    ask(&mut session, Request::Screen).await;
+    let relax = async {
+        sleep(Duration::from_millis(500)).await;
+        folder.protect(false, &[]);
+    };
+    let hold = pressing(Press::Seconds(2.0));
+    let (answer, ()) = tokio::join!(ask(&mut session, hold), relax);
+    assert_eq!(answer.outcome, Ending::Sent);
+}
+
+#[tokio::test(start_paused = true)]
+async fn another_process_knows_that_the_app_switcher_is_open() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let go = |to| Request::Go { to, show: false };
+    ask(&mut start(&phone, &folder), go(Go::Recents)).await;
+    let screen = ask(&mut start(&phone, &folder), Request::Screen).await;
+    assert_eq!(screen.reason.unwrap().code, "app_switcher");
+    assert_eq!(phone.at().captures, 0);
+    // An iPhone goes on naming the app from before.
+    phone.at().front = Front::App(APP.into());
+    ask(&mut start(&phone, &folder), go(Go::Home)).await;
+    let screen = ask(&mut start(&phone, &folder), Request::Screen).await;
+    assert!(screen.png.is_some());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_home_button_that_may_not_have_worked_leaves_the_app_switcher_open() {
+    let step = |to| Move::Go { to };
+    let go = |to| Request::Go { to, show: true };
+    for home in [go(Go::Home), batch(vec![step(Go::Home)])] {
+        let (phone, folder) = (Fake::new(), Folder::new());
+        phone.at().front = Front::Home;
+        ask(&mut start(&phone, &folder), go(Go::Recents)).await;
+        phone.at().ignores_home = true;
+        let mut session = start(&phone, &folder);
+        let answer = ask(&mut session, home).await;
+        assert_eq!((answer.outcome, answer.png), (Ending::Sent, None));
+        for session in [&mut session, &mut start(&phone, &folder)] {
+            let why = ask(session, Request::Screen).await.reason.unwrap();
+            assert_eq!(why.code, "app_switcher");
+            assert!(why.message.contains("open an app"), "{}", why.message);
+        }
+        assert_eq!(ask(&mut session, open(APP)).await.outcome, Ending::Sent);
+        let screen = ask(&mut start(&phone, &folder), Request::Screen).await;
+        assert!(screen.png.is_some());
+    }
+}
+
+/// Seen on an iPhone: the app from before was opened again and at once counted as in
+/// front, but a picture still showed the app switcher.
+#[tokio::test(start_paused = true)]
+async fn the_app_switcher_needs_time_to_go_away() {
+    let recents = || Request::Go {
+        to: Go::Recents,
+        show: false,
+    };
+    let open = |show| Request::Open {
+        app: APP.into(),
+        show,
+    };
+    let opens = || Move::Open { app: APP.into() };
+    let steps = |steps, show| Request::Batch {
+        steps,
+        capture: None,
+        show,
+    };
+    let home = |show| Request::Go { to: Go::Home, show };
+    let at_once = |show| steps(vec![Move::Go { to: Go::Recents }, opens()], show);
+    for late in [0, 300, 1500, 2500].map(Duration::from_millis) {
+        for show in [true, false] {
+            for request in [
+                open(show),
+                steps(vec![opens()], show),
+                steps(vec![opens(), Move::Wait { seconds: 0.1 }], show),
+                home(show),
+                at_once(show),
+            ] {
+                let (phone, folder) = (Fake::new(), Folder::new());
+                let mut session = start(&phone, &folder);
+                ask(&mut session, recents()).await;
+                {
+                    let mut phone = phone.at();
+                    phone.front = Front::App(APP.into());
+                    (phone.covers_after, phone.covered) = (Some(late), None);
+                }
+                let asked = tokio::time::Instant::now();
+                let mut answer = ask(&mut session, request).await;
+                assert_eq!(answer.outcome, Ending::Sent, "{:?}", answer.reason);
+                if !show {
+                    answer = ask(&mut session, Request::Screen).await;
+                }
+                assert!(answer.png.is_some(), "{late:?} {:?}", answer.reason);
+                let covered = phone.at().covered;
+                let captured = phone.at().captured;
+                assert!(captured > covered && covered.is_some(), "{late:?}");
+                assert!(captured.unwrap() - asked >= Duration::from_secs(2));
+            }
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_process_that_ends_too_early_leaves_the_app_switcher_open() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let recents = Request::Go {
+        to: Go::Recents,
+        show: false,
+    };
+    ask(&mut start(&phone, &folder), recents).await;
+    phone.at().front = Front::App(APP.into());
+    phone.at().covers_after = Some(Duration::from_millis(300));
+    let mut first = start(&phone, &folder);
+    let opening = tokio::time::timeout(Duration::from_millis(1500), ask(&mut first, open(APP)));
+    assert!(opening.await.is_err());
+    drop(first);
+    assert_eq!(phone.at().launched.len(), 1);
+    let screen = ask(&mut start(&phone, &folder), Request::Screen).await;
+    assert_eq!(screen.reason.unwrap().code, "app_switcher");
+    assert_eq!(phone.at().captures, 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_screen_that_kept_moving_after_the_app_switcher_is_shown_once_it_is_still() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let mut session = start(&phone, &folder);
+    let recents = Request::Go {
+        to: Go::Recents,
+        show: false,
+    };
+    ask(&mut session, recents).await;
+    phone.at().front = Front::App(APP.into());
+    phone.at().plays = true;
+    let answer = ask(&mut session, open(APP)).await;
+    assert_eq!((answer.outcome, answer.png), (Ending::Sent, None));
+    for _ in 0..2 {
+        let screen = ask(&mut session, Request::Screen).await;
+        assert_eq!(screen.reason.unwrap().code, "app_switcher");
+    }
+    assert_eq!(phone.at().captures, 0);
+    phone.at().stops_moving();
+    let screen = ask(&mut session, Request::Screen).await;
+    assert!(screen.png.is_some(), "{:?}", screen.reason);
+    assert_eq!(ask(&mut session, tap()).await.outcome, Ending::Sent);
+}
+
+/// The owner can protect an app right after someone left the app switcher.
+#[tokio::test(start_paused = true)]
+async fn the_app_switcher_is_not_forgotten_while_no_app_is_protected() {
+    let recents = || Request::Go {
+        to: Go::Recents,
+        show: false,
+    };
+    for covers in [Some(1500), None] {
+        let (phone, folder) = (Fake::new(), Folder::new());
+        folder.protect(false, &[]);
+        let mut session = start(&phone, &folder);
+        ask(&mut session, recents()).await;
+        phone.at().front = Front::App(APP.into());
+        phone.at().covers_after = covers.map(Duration::from_millis);
+        phone.at().covered = None;
+        let began = tokio::time::Instant::now();
+        let request = Request::Open {
+            app: APP.into(),
+            show: false,
+        };
+        assert_eq!(ask(&mut session, request).await.outcome, Ending::Sent);
+        assert!(began.elapsed() < Duration::from_secs(1), "nobody waits");
+        folder.rules(false);
+        // Another process only knows that it was open.
+        let screen = ask(&mut start(&phone, &folder), Request::Screen).await;
+        assert_eq!(screen.reason.unwrap().code, "app_switcher");
+        let screen = ask(&mut session, Request::Screen).await;
+        assert_eq!(screen.png.is_some(), covers.is_some());
+        let covered = phone.at().covered;
+        let captured = phone.at().captured;
+        if covers.is_some() {
+            assert!(captured > covered && covered.is_some());
+            assert!(captured.unwrap() - began >= Duration::from_secs(2));
+            let screen = ask(&mut start(&phone, &folder), Request::Screen).await;
+            assert!(screen.png.is_some());
+        } else {
+            assert_eq!(captured, None);
+        }
+        // Opening the app switcher again starts over.
+        ask(&mut session, recents()).await;
+        phone.at().front = Front::App(APP.into());
+        let screen = ask(&mut session, Request::Screen).await;
+        assert_eq!(screen.reason.unwrap().code, "app_switcher");
+    }
+}
+
+/// A clock that moves much later is no sign.
+#[tokio::test(start_paused = true)]
+async fn only_a_change_soon_after_leaving_the_app_switcher_counts() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    folder.protect(false, &[]);
+    let mut session = start(&phone, &folder);
+    let recents = Request::Go {
+        to: Go::Recents,
+        show: false,
+    };
+    ask(&mut session, recents).await;
+    phone.at().front = Front::App(APP.into());
+    phone.at().covers_after = None;
+    ask(&mut session, open(APP)).await;
+    sleep(Duration::from_secs(40)).await;
+    phone.at().stops_moving();
+    folder.rules(false);
+    let screen = ask(&mut session, Request::Screen).await;
+    assert_eq!(screen.reason.unwrap().code, "app_switcher");
+    assert_eq!(phone.at().captures, 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_banner_does_not_show_that_the_app_switcher_is_gone() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let mut session = start(&phone, &folder);
+    let recents = Request::Go {
+        to: Go::Recents,
+        show: false,
+    };
+    ask(&mut session, recents).await;
+    {
+        let mut phone = phone.at();
+        phone.front = Front::App(APP.into());
+        phone.banner_after = Some(Duration::from_millis(500));
+        phone.covers_after = Some(Duration::from_millis(2450));
+        phone.covered = None;
+    }
+    ask(&mut session, open(APP)).await;
+    let screen = ask(&mut session, Request::Screen).await;
+    assert!(screen.png.is_some(), "{:?}", screen.reason);
+    let covered = phone.at().covered;
+    let captured = phone.at().captured;
+    assert!(captured > covered && covered.is_some());
+}
+
+#[tokio::test(start_paused = true)]
+async fn without_a_sign_that_the_app_switcher_is_gone_it_counts_as_open() {
+    let open = |app: &str| Request::Open {
+        app: app.into(),
+        show: true,
+    };
+    for moves in [false, true] {
+        let (phone, folder) = (Fake::new(), Folder::new());
+        let mut session = start(&phone, &folder);
+        ask(&mut session, Request::Screen).await;
+        let recents = Request::Go {
+            to: Go::Recents,
+            show: false,
+        };
+        ask(&mut session, recents).await;
+        phone.at().front = Front::App(APP.into());
+        let captures = phone.at().captures;
+        // A touch could still hit a card.
+        let steps = vec![Move::Open { app: APP.into() }, tap_step()];
+        assert_refused(&ask(&mut session, batch(steps)).await, "app_switcher");
+        assert!(phone.at().launched.is_empty());
+        match moves {
+            true => phone.at().moves(),
+            false => phone.at().covers_after = None,
+        }
+        let answer = ask(&mut session, open(APP)).await;
+        assert_eq!((answer.outcome, answer.png), (Ending::Sent, None));
+        for session in [&mut session, &mut start(&phone, &folder)] {
+            let screen = ask(session, Request::Screen).await;
+            assert_eq!(screen.reason.unwrap().code, "app_switcher");
+            assert_refused(&ask(session, tap()).await, "no_capture");
+        }
+        assert_eq!(phone.at().captures, captures);
+        let lock = ask(&mut session, key(Key::Lock)).await;
+        assert_eq!(lock.outcome, Ending::Sent);
+        phone.at().front = Front::App(APP.into());
+        phone.at().stops_moving();
+        phone.at().covers_after = Some(Duration::ZERO);
+        let other = ask(&mut session, open("com.example.other")).await;
+        assert!(other.png.is_some(), "{:?}", other.reason);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_name_of_an_app_cannot_write_lines_of_its_own() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let mut session = start(&phone, &folder);
+    let apps = ask(&mut session, Request::Apps).await.apps.unwrap();
+    assert!(apps.iter().any(|app| app.name.starts_with("Odd ok")));
+    let near = ask(&mut session, open("odd")).await.reason.unwrap().message;
+    assert!(near.contains("com.example.odd"), "{near}");
+    let odd = |c: char| c.is_control() || c == '\u{202e}';
+    assert!(!near.contains(odd) && !apps.iter().any(|app| app.name.contains(odd)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unknown_result_needs_a_new_picture_and_is_never_repeated() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let mut session = start(&phone, &folder);
+    ask(&mut session, Request::Screen).await;
+    phone.at().breaks = true;
+    assert_eq!(ask(&mut session, tap()).await.outcome, Ending::Unknown);
+    sleep(Duration::from_secs(120)).await;
+    assert_eq!(phone.taps(), 0);
+    assert_refused(&ask(&mut session, tap()).await, "no_capture");
+    // Going elsewhere is safe, but it does not show what the tap did.
+    assert_eq!(ask(&mut session, open(APP)).await.outcome, Ending::Sent);
+    assert_refused(&ask(&mut session, tap()).await, "no_capture");
+    ask(&mut session, Request::Screen).await;
+    assert_eq!(ask(&mut session, tap()).await.outcome, Ending::Sent);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_hidden_app_is_never_shown_or_used() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let mut session = start(&phone, &folder);
+    ask(&mut session, Request::Screen).await;
+    phone.at().front = Front::Hidden;
+    assert_refused(&ask(&mut session, tap()).await, "app_hidden");
+    let screen = ask(&mut session, Request::Screen).await;
+    assert_eq!((screen.outcome, screen.png), (Ending::Failed, None));
+    assert_eq!(screen.reason.unwrap().code, "app_hidden");
+    assert_eq!(phone.taps(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_connection_is_reported_at_once() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    phone.at().reachable = false;
+    let mut session = start(&phone, &folder);
+    let answer = ask(&mut session, open(APP)).await;
+    assert_refused(&answer, "not_connected");
+    assert_eq!(answer.timing[0].step, "connect");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_lost_connection_is_opened_again_for_the_next_request() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let mut session = start(&phone, &folder);
+    ask(&mut session, Request::Screen).await;
+    phone.at().breaks = true;
+    ask(&mut session, tap()).await;
+    let screen = ask(&mut session, Request::Screen).await;
+    assert_eq!(screen.outcome, Ending::Ok);
+    assert_eq!(phone.at().connections, 2);
+
+    phone.at().breaks = true;
+    phone.at().reachable = false;
+    ask(&mut session, tap()).await;
+    let screen = ask(&mut session, Request::Screen).await;
+    assert_eq!(screen.reason.unwrap().code, "not_connected");
+}
+
+fn key(key: Key) -> Request {
+    Request::Key {
+        key,
+        capture: None,
+        show: false,
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_swipe_goes_from_one_point_to_the_other() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let mut session = start(&phone, &folder);
+    let swipe = |to| Request::Swipe {
+        path: Path::Points {
+            from: (0.9, 0.5),
+            to,
+            seconds: 0.5,
+        },
+        capture: None,
+        show: false,
+    };
+    assert_refused(&ask(&mut session, swipe((0.1, 0.5))).await, "no_capture");
+    ask(&mut session, Request::Screen).await;
+    assert_refused(&ask(&mut session, swipe((1.1, 0.5))).await, "invalid");
+    assert_eq!(
+        ask(&mut session, swipe((0.1, 0.5))).await.outcome,
+        Ending::Sent
+    );
+    let x = |touch: Option<&Touch>| match touch {
+        Some(Touch::Down(at) | Touch::Up(at)) => at.x(),
+        other => panic!("{other:?}"),
+    };
+    let touches = phone.at().touches.clone();
+    assert!((x(touches.first()) - 0.9).abs() < 1e-9);
+    assert!((x(touches.last()) - 0.1).abs() < 1e-9);
+    // Nobody has seen what is on the screen now.
+    assert_refused(&ask(&mut session, tap()).await, "no_capture");
+}
+
+#[tokio::test(start_paused = true)]
+async fn keys_need_a_picture_and_buttons_do_not() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let mut session = start(&phone, &folder);
+    assert_refused(&ask(&mut session, key(Key::Return)).await, "no_capture");
+    ask(&mut session, Request::Screen).await;
+    assert_eq!(
+        ask(&mut session, key(Key::Return)).await.outcome,
+        Ending::Sent
+    );
+    assert_eq!(phone.at().keys, 1);
+
+    for button in [Key::VolumeUp, Key::Home] {
+        let answer = ask(&mut session, key(button)).await;
+        assert_eq!(answer.outcome, Ending::Sent, "{:?}", answer.reason);
+    }
+    phone.at().front = Front::App(BANK.into());
+    assert_refused(&ask(&mut session, key(Key::VolumeUp)).await, "protected");
+    phone.at().front = Front::App(APP.into());
+    let answer = ask(&mut session, key(Key::Lock)).await;
+    assert_eq!(answer.app.as_deref(), Some("locked"));
+    // It would wake the iPhone.
+    assert_refused(&ask(&mut session, key(Key::Home)).await, "locked");
+    let pressed = [Button::VolumeUp, Button::Home, Button::Lock];
+    let both = pressed.map(|button| [(button, true), (button, false)]);
+    assert_eq!(phone.at().buttons, both.concat());
+}
+
+#[tokio::test(start_paused = true)]
+async fn home_works_from_a_protected_app_and_without_a_picture() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let mut session = start(&phone, &folder);
+    phone.at().front = Front::App(BANK.into());
+    let answer = ask(&mut session, key(Key::Home)).await;
+    assert_eq!(
+        (answer.outcome, answer.app.as_deref()),
+        (Ending::Sent, Some("home"))
+    );
+    phone.at().front = Front::Locked;
+    assert_refused(&ask(&mut session, key(Key::Home)).await, "locked");
+    folder.rules(true);
+    assert_refused(&ask(&mut session, key(Key::Home)).await, "taken_over");
+    assert_eq!(phone.at().buttons.len(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_screen_can_be_turned_off_whatever_the_rules_say() {
+    let lock = || Request::Key {
+        key: Key::Lock,
+        capture: None,
+        show: true,
+    };
+    for case in ["taken", "damaged", "protected", "app switcher", "hidden"] {
+        let (phone, folder) = (Fake::new(), Folder::new());
+        let mut session = start(&phone, &folder);
+        ask(&mut session, Request::Screen).await;
+        match case {
+            "taken" => folder.rules(true),
+            "damaged" => std::fs::write(folder.0.join("state.json"), "{").unwrap(),
+            "protected" => phone.at().front = Front::App(BANK.into()),
+            "hidden" => phone.at().front = Front::Hidden,
+            _ => {
+                let recents = Request::Go {
+                    to: Go::Recents,
+                    show: false,
+                };
+                assert_eq!(ask(&mut session, recents).await.outcome, Ending::Sent);
+            }
+        }
+        phone.at().buttons.clear();
+        let answer = ask(&mut session, lock()).await;
+        assert_eq!(answer.outcome, Ending::Sent, "{case}: {:?}", answer.reason);
+        let pressed = [(Button::Lock, true), (Button::Lock, false)];
+        assert_eq!(phone.at().buttons, pressed, "{case}");
+        if matches!(case, "taken" | "damaged" | "app switcher") {
+            assert_eq!((answer.png, answer.app), (None, None), "{case}");
+        }
+        // Another press would turn it on.
+        assert_refused(&ask(&mut session, lock()).await, "locked");
+        assert_eq!(phone.at().buttons.len(), 2, "{case}");
+    }
+
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let mut session = start(&phone, &folder);
+    folder.rules(true);
+    assert_refused(&ask(&mut session, key(Key::VolumeUp)).await, "taken_over");
+    assert!(phone.at().buttons.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_app_that_stays_behind_is_opened_once_more_from_the_home_screen() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let mut session = start(&phone, &folder);
+    phone.at().front = Front::App(BANK.into());
+    phone.at().stuck = true;
+    let answer = ask(&mut session, open(APP)).await;
+    assert_eq!(
+        (answer.outcome, answer.app.as_deref()),
+        (Ending::Sent, Some(APP))
+    );
+    assert_eq!(phone.at().launched, [APP, APP]);
+    assert_eq!(phone.at().buttons.len(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_app_that_the_iphone_does_not_name_can_be_left() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let mut session = start(&phone, &folder);
+    let unclear = || Front::Unclear("two at once".into());
+    phone.at().front = unclear();
+    phone.at().stuck = true;
+    let answer = ask(&mut session, open(APP)).await;
+    assert_eq!(answer.reason.unwrap().code, "app_unclear");
+    assert_eq!(phone.at().launched.len(), 1, "a second try cannot help");
+    let answer = ask(&mut session, Request::Screen).await;
+    assert_eq!((answer.outcome, answer.png), (Ending::Failed, None));
+    assert_eq!(
+        ask(&mut session, key(Key::Home)).await.app.as_deref(),
+        Some("home")
+    );
+    phone.at().front = unclear();
+    assert_eq!(ask(&mut session, open(APP)).await.outcome, Ending::Sent);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_answer_says_how_long_each_call_took_and_nothing_else() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let mut session = start(&phone, &folder);
+    ask(&mut session, Request::Screen).await;
+    phone.at().touch_time = Duration::from_millis(40);
+    let answer = ask(&mut session, tap()).await;
+    let touch = answer.calls.iter().find(|c| c.call == "touch").unwrap();
+    // Down, 50 ms and up.
+    assert!((130..200).contains(&touch.ms), "{touch:?}");
+    assert!(answer.calls.iter().any(|c| c.call == "app in front"));
+    assert!(answer.calls.iter().any(|c| c.call == "get ready"));
+    assert!(answer.calls.iter().all(|c| c.call != "capture"));
+    let calls = serde_json::to_string(&answer.calls).unwrap();
+    assert!(!calls.contains(APP), "{calls}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_tap_that_nobody_can_judge_comes_back_as_sent() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let mut session = start(&phone, &folder);
+    ask(&mut session, Request::Screen).await;
+    phone.at().moves();
+    let began = tokio::time::Instant::now();
+    let answer = ask(&mut session, tap()).await;
+    assert_eq!((answer.outcome, answer.state), (Ending::Sent, None));
+    assert!(began.elapsed() < Duration::from_secs(5));
+}
+
+fn batch(steps: Vec<Move>) -> Request {
+    Request::Batch {
+        steps,
+        capture: None,
+        show: false,
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn one_request_goes_from_app_to_app() {
+    const OTHER: &str = "com.example.other";
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let mut session = start(&phone, &folder);
+    let go = |to| Request::Go { to, show: false };
+    let answer = ask(&mut session, go(Go::Back)).await;
+    assert_refused(&answer, "no_earlier_app");
+    ask(&mut session, Request::Screen).await;
+    let steps = vec![
+        open_step(OTHER),
+        tap_step(),
+        Move::Go { to: Go::Home },
+        open_step(APP),
+        tap_step(),
+    ];
+    let answer = ask(&mut session, batch(steps)).await;
+    assert_eq!((answer.outcome, answer.done), (Ending::Sent, Some(5)));
+    assert_eq!((answer.app.as_deref(), phone.taps()), (Some(APP), 2));
+    let answer = ask(&mut session, go(Go::Back)).await;
+    assert_eq!(answer.app.as_deref(), Some(OTHER), "{:?}", answer.reason);
+
+    // A protected app is not the way back.
+    phone.at().front = Front::App(BANK.into());
+    ask(&mut session, open(APP)).await;
+    let launched = phone.at().launched.len();
+    let answer = ask(&mut session, go(Go::Back)).await;
+    assert_refused(&answer, "protected");
+    assert_eq!(phone.at().launched.len(), launched);
+}
+
+fn tap_step() -> Move {
+    Move::Tap {
+        x: 0.5,
+        y: 0.5,
+        press: Press::Once,
+    }
+}
+
+fn open_step(app: &str) -> Move {
+    Move::Open { app: app.into() }
+}
+
+#[tokio::test(start_paused = true)]
+async fn several_steps_go_out_in_one_request() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let mut session = start(&phone, &folder);
+    let steps = || batch(vec![tap_step(), Move::Wait { seconds: 0.5 }, tap_step()]);
+    assert_refused(&ask(&mut session, steps()).await, "no_capture");
+    ask(&mut session, Request::Screen).await;
+    let answer = ask(&mut session, steps()).await;
+    assert_eq!((answer.outcome, answer.done), (Ending::Sent, Some(3)));
+    assert_eq!(phone.taps(), 2);
+    assert_eq!(answer.state, Some(Noticed::Seen));
+    assert!(answer.input.is_some());
+    assert_eq!(phone.at().captures, 1, "nobody asked for a new picture");
+    // Nobody has seen what the steps did.
+    assert_refused(&ask(&mut session, tap()).await, "no_capture");
+}
+
+#[tokio::test(start_paused = true)]
+async fn steps_stop_at_a_protected_app_and_say_that_some_went_out() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let mut session = start(&phone, &folder);
+    // Refused as a whole, because this is known before anything is sent.
+    let steps = vec![open_step(APP), open_step(BANK)];
+    let answer = ask(&mut session, batch(steps)).await;
+    assert_eq!((answer.outcome, answer.done), (Ending::NotSent, Some(0)));
+    assert!(phone.at().launched.is_empty());
+    // By name, it is only known when it is about to be opened.
+    let steps = vec![open_step(APP), open_step("Bank")];
+    let answer = ask(&mut session, batch(steps)).await;
+    assert_eq!((answer.outcome, answer.done), (Ending::Partial, Some(1)));
+    assert_eq!(phone.at().launched, [APP]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn pausing_stops_the_remaining_steps() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let mut session = start(&phone, &folder);
+    ask(&mut session, Request::Screen).await;
+    let steps = vec![tap_step(), Move::Wait { seconds: 30.0 }, tap_step()];
+    let take = async {
+        while phone.taps() == 0 {
+            sleep(Duration::from_millis(10)).await;
+        }
+        sleep(Duration::from_secs(5)).await;
+        folder.rules(true);
+    };
+    let (answer, ()) = tokio::join!(ask(&mut session, batch(steps)), take);
+    assert_eq!((answer.outcome, answer.done), (Ending::Partial, Some(1)));
+    assert_eq!(answer.reason.unwrap().code, "taken_over");
+    assert_eq!(phone.taps(), 1);
+}
+
+// --- The program itself ---
+
+fn run(folder: &Folder, args: &[&str]) -> std::process::Output {
+    common::ohand(folder).args(args).output().unwrap()
+}
+
+#[test]
+fn without_an_iphone_the_commands_say_what_to_do() {
+    let folder = Folder::new();
+    let out = run(&folder, &["tap", "0.5", "0.5"]);
+    assert_eq!(out.status.code(), Some(1));
+    let error = String::from_utf8(out.stderr).unwrap();
+    assert!(error.contains("ohand use"), "{error}");
+    let out = run(&folder, &["devices", "--json"]);
+    assert_eq!(String::from_utf8(out.stdout).unwrap().trim(), "[]");
+    let out = run(&folder, &["use", "100.64.0.0"]);
+    assert_eq!(out.status.code(), Some(1));
+}
+
+#[test]
+fn an_address_from_the_environment_works_with_a_pairing_file_after_the_command() {
+    let folder = Folder::new();
+    let file = folder.0.join("pairing.plist");
+    std::fs::write(&file, "x").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let with_host = |args: &[&str]| {
+        let mut command = common::ohand(&folder);
+        command.env("OHAND_HOST", "100.64.0.1").args(args).output()
+    };
+    let out = with_host(&["tap", "0.5", "0.5"]).unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let error = String::from_utf8(out.stderr).unwrap();
+    assert!(error.contains("--pairing-file"), "{error}");
+    let file = file.to_str().unwrap();
+    let out = with_host(&["use", "100.64.0.2", "--pairing-file", file]).unwrap();
+    assert!(out.status.success(), "{out:?}");
+}
+
+#[test]
+fn a_runner_gets_nothing_while_the_owner_has_control() {
+    let folder = Folder::new();
+    folder.rules(true);
+    // Nothing listens on that port either, so another error would show up.
+    let url = "http://127.0.0.1:1";
+    let out = run(&folder, &["--runner", url, "tap", "0.5", "0.5"]);
+    let error = String::from_utf8(out.stderr).unwrap();
+    assert!(error.contains("the owner has control"), "{error}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_app_switcher_is_opened_but_never_shown() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let mut session = start(&phone, &folder);
+    let recents = || Request::Go {
+        to: Go::Recents,
+        show: true,
+    };
+    let steps = vec![Move::Go { to: Go::Home }, Move::Go { to: Go::Recents }];
+    for request in [recents(), batch(steps)] {
+        let answer = ask(&mut session, request).await;
+        assert_eq!(answer.outcome, Ending::Sent);
+        assert!(answer.png.is_none());
+        let screen = ask(&mut session, Request::Screen).await;
+        assert!(screen.png.is_none());
+        assert_eq!(screen.reason.unwrap().code, "app_switcher");
+        assert_eq!(phone.at().captures, 0);
+    }
+
+    assert_eq!(ask(&mut session, open(APP)).await.outcome, Ending::Sent);
+    assert!(ask(&mut session, Request::Screen).await.png.is_some());
+    ask(&mut session, recents()).await;
+    phone.at().front = Front::App(APP.into());
+    let home = Request::Go {
+        to: Go::Home,
+        show: true,
+    };
+    assert!(ask(&mut session, home).await.png.is_some());
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_app_switcher_stays_hidden_until_something_else_is_in_front() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let mut session = start(&phone, &folder);
+    let recents = Request::Go {
+        to: Go::Recents,
+        show: false,
+    };
+    ask(&mut session, recents).await;
+    phone.at().front = Front::App("com.example.other".into());
+    (phone.at().stuck, phone.at().ignores_home) = (true, true);
+    let answer = ask(&mut session, open(APP)).await;
+    assert_eq!(answer.reason.unwrap().code, "not_in_front");
+    let screen = ask(&mut session, Request::Screen).await;
+    assert_eq!(screen.reason.unwrap().code, "app_switcher");
+    assert_eq!(phone.at().captures, 0);
+    phone.at().ignores_home = false;
+    assert_eq!(ask(&mut session, open(APP)).await.outcome, Ending::Sent);
+    assert!(ask(&mut session, Request::Screen).await.png.is_some());
+}
+
+#[test]
+fn a_runner_is_never_mixed_with_the_saved_iphone() {
+    let folder = Folder::new();
+    let url = "http://127.0.0.1:1";
+    let refused = |args: &[&str], what: &str| {
+        let out = run(&folder, args);
+        let error = String::from_utf8(out.stderr).unwrap();
+        assert!(
+            !out.status.success() && error.contains(what),
+            "{args:?}: {error}"
+        );
+    };
+    refused(&["--runner", url, "shell"], "does not work with a runner");
+    refused(
+        &["--runner", url, "status", "--proxy", "127.0.0.1:1"],
+        "a proxy",
+    );
+    refused(
+        &["--host", "100.64.0.0", "status", "--runner", url],
+        "--host",
+    );
+    let out = common::ohand(&folder)
+        .env("OHAND_RUNNER", url)
+        .arg("shell")
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+}
+
+#[test]
+fn stopping_works_whatever_is_in_the_environment() {
+    let folder = Folder::new();
+    for environment in [
+        &[("OHAND_PROXY", "bad")][..],
+        &[("OHAND_HOST", "bad"), ("OHAND_PAIRING_FILE", "")],
+        &[
+            ("OHAND_HOST", "100.64.0.0"),
+            ("OHAND_RUNNER", "http://127.0.0.1:1"),
+        ],
+    ] {
+        for command in [
+            &["take"][..],
+            &["give"],
+            &["pause"],
+            &["stop"],
+            &["disconnect", "--all"],
+        ] {
+            let mut ohand = common::ohand(&folder);
+            let out = ohand.envs(environment.to_vec()).args(command).output();
+            let out = out.unwrap();
+            let error = String::from_utf8_lossy(&out.stderr).into_owned();
+            assert!(out.status.success(), "{environment:?} {command:?}: {error}");
+        }
+        let mut status = common::ohand(&folder);
+        let out = status.envs(environment.to_vec()).arg("status").output();
+        assert!(!out.unwrap().status.success(), "{environment:?}");
+    }
+}
+
+/// Where Tailscale runs, these would really connect, so there this only counts for
+/// computers without it, such as the ones that check pull requests.
+#[test]
+fn no_command_goes_around_tailscale() {
+    let way = std::net::UdpSocket::bind("0.0.0.0:0").and_then(|socket| {
+        socket.connect("100.64.0.0:1")?;
+        socket.local_addr()
+    });
+    if way.is_ok_and(|ours| orchardhand::serve::tailnet::in_range(ours.ip())) {
+        eprintln!("skipped, because Tailscale runs here");
+        return;
+    }
+    let folder = Folder::new();
+    let file = folder.0.join("pairing.plist");
+    common::pair(&file);
+    let steps = folder.0.join("steps.txt");
+    std::fs::write(&steps, "home").unwrap();
+    let options = ["--host-port", "1", "--pairing-file", file.to_str().unwrap()];
+    assert!(
+        run(&folder, &[&["use", "100.64.0.0"], &options[..]].concat())
+            .status
+            .success()
+    );
+    let named = [&["--host", "100.64.0.0"], &options[..]].concat();
+    for command in [
+        &["status"][..],
+        &["status", "-v"],
+        &["lock"],
+        &["devices"],
+        &["apps"],
+        &["screen", "--image", "-"],
+        &["tap", "0.5", "0.5"],
+        &["swipe", "up"],
+        &["type", "a", "--keyboard", "english"],
+        &["key", "lock"],
+        &["open", "com.example.notes"],
+        &["home"],
+        &["back"],
+        &["recents"],
+        &["run", steps.to_str().unwrap()],
+    ] {
+        for options in [&[][..], &named[..]] {
+            let out = run(&folder, &[options, command].concat());
+            let said = [out.stdout, out.stderr].concat();
+            let said = String::from_utf8_lossy(&said);
+            assert!(
+                said.contains("Tailscale is not running here"),
+                "{command:?} {options:?}: {said}"
+            );
+        }
+    }
+    run(&folder, &["stop"]);
+}
+
+#[test]
+fn a_saved_proxy_counts_for_the_same_address_until_it_is_forgotten() {
+    let folder = Folder::new();
+    let file = folder.0.join("pairing.plist");
+    // Broken, so that nothing gets further than the proxy.
+    orchardhand::cli::saved::write_new(&file, b"x").unwrap();
+    let file = file.to_str().unwrap();
+    let use_it = ["use", "100.64.0.0", "--pairing-file", file];
+    let saved = || std::fs::read_to_string(folder.0.join("iphone.json")).unwrap();
+    let with = |more: &[&str]| run(&folder, &[&use_it[..], more].concat());
+    assert!(with(&["--proxy", "127.0.0.1:1"]).status.success());
+    let out = with(&[]);
+    assert!(
+        String::from_utf8(out.stdout)
+            .unwrap()
+            .contains("127.0.0.1:1")
+    );
+    assert!(saved().contains("127.0.0.1:1"));
+    assert!(
+        !with(&["--direct", "--proxy", "127.0.0.1:1"])
+            .status
+            .success()
+    );
+    assert!(with(&["--direct"]).status.success());
+    assert!(!saved().contains("127.0.0.1:1"));
+
+    // One on another computer has to be typed, and is then kept with its kind.
+    let near = "http://192.168.0.1:1";
+    assert!(!with(&["--proxy", near]).status.success());
+    let from_outside = |more: &[&str]| {
+        let mut command = common::ohand(&folder);
+        command.env("OHAND_PROXY", near).args(use_it).args(more);
+        command.output().unwrap().status.success()
+    };
+    assert!(!from_outside(&[]) && !from_outside(&["--proxy-trusted"]));
+    assert!(!saved().contains(near));
+    let trust = ["--proxy", near, "--proxy-trusted"];
+    assert!(with(&trust).status.success());
+    let out = String::from_utf8(with(&[]).stdout).unwrap();
+    assert!(out.contains("http://192.168.0.1:1 (trusted)"), "{out}");
+    assert!(!with(&[&["--direct"], &trust[..]].concat()).status.success());
+    assert!(with(&["--direct"]).status.success());
+    assert!(!saved().contains(near));
+}
+
+#[test]
+fn status_and_lock_do_not_connect_beside_another_ohand() {
+    let folder = Folder::new();
+    let _claim = orchardhand::cli::keeper::claim(&folder.0).unwrap().unwrap();
+    let file = folder.0.join("pairing.plist");
+    orchardhand::cli::saved::write_new(&file, b"x").unwrap();
+    let file = file.to_str().unwrap();
+    let to = ["--pairing-file", file, "--proxy", "127.0.0.1:1"];
+    for command in ["status", "lock"] {
+        let out = run(
+            &folder,
+            &[&["--host", "100.64.0.0", command], &to[..]].concat(),
+        );
+        let error = String::from_utf8(out.stderr).unwrap();
+        assert!(error.contains("another ohand"), "{error}");
+    }
+}
+
+#[test]
+fn no_alias_hides_a_command() {
+    let folder = Folder::new();
+    let help = String::from_utf8(run(&folder, &["--help"]).stdout).unwrap();
+    let commands = help.split_once("Commands:").unwrap().1;
+    let names = commands
+        .lines()
+        .take_while(|line| !line.starts_with("Options:"))
+        .filter(|line| line.starts_with("  ") && !line.starts_with("   "))
+        .filter_map(|line| line.split_whitespace().next());
+    let names: Vec<_> = names.chain(["pause", "resume"]).collect();
+    assert!(names.contains(&"take") && names.contains(&"lock"), "{help}");
+    for name in names {
+        let out = run(&folder, &["alias", "add", name, "--command", "home"]);
+        assert!(!out.status.success(), "{name}");
+    }
+}

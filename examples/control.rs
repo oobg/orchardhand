@@ -4,7 +4,7 @@
 //! OHAND_HOST=<Tailscale address> OHAND_PAIRING_FILE=<file> cargo run --example control
 //! ```
 //!
-//! `probe` and `capture` only read. Everything else touches the iPhone.
+//! `probe`, `tree` and `capture` only read. Everything else touches the iPhone.
 
 use std::{io::BufRead, net::IpAddr, time::Duration};
 
@@ -12,7 +12,7 @@ use orchardhand::{
     control::{
         Batch, Button, Connect, Control, Direction, Expect, Field, Go, Key, KeyPress, Launch,
         Limits, Method, Press, Scroll, Shot, ShotId, Step, Swipe, Tap, Target, Type, Wait,
-        iphone::Tailscale, keys::Layout,
+        iphone::Tailscale, keys::Layout, tree::Read,
     },
     phone::Point,
 };
@@ -21,8 +21,12 @@ use tokio::{sync::mpsc, time::Instant};
 const HELP: &str = "\
 probe                        list process fields and what is in front
 system NAME...               name the screens iOS always reports as in front
+pace HOLD GAP SPACE SWITCH SWITCH-TO-SPACE
+                             milliseconds for typing from the next `connect` on
 connect                      open the connection that the rest uses
 link | front | apps          show the connection, the app in front, the apps
+tree [quick|json]            print the elements on screen; `quick` does not wait for
+                             identifiers
 capture FILE                 save the screen as a PNG; look at it before the next input,
                              which counts as saying that nothing covers the app
                              and is good for one command
@@ -72,6 +76,7 @@ async fn commands() {
         }
     });
     let mut system = Vec::new();
+    let mut limits = Limits::default();
     let mut control: Option<Control> = None;
     let mut seen = None;
     while let Some(line) = lines.recv().await {
@@ -87,8 +92,27 @@ async fn commands() {
             (["system", names @ ..], _) => {
                 system = names.iter().map(ToString::to_string).collect();
             }
+            (["pace", times @ ..], _) => {
+                let times = times.iter().map(|t| t.parse().map(Duration::from_millis));
+                let times: Result<Vec<_>, _> = times.collect();
+                let Ok([hold, gap, space, switch, switch_to_space]) = times.as_deref() else {
+                    println!("{HELP}");
+                    continue;
+                };
+                limits = Limits {
+                    key_hold: *hold,
+                    key_gap: *gap,
+                    space_gap: *space,
+                    switch_gap: *switch,
+                    switch_to_space: *switch_to_space,
+                    ..Limits::default()
+                };
+            }
             (["connect"], _) => {
-                control = Some(Control::start(phone(), Limits::default()));
+                if let Some(old) = control.take() {
+                    old.close().await;
+                }
+                control = Some(Control::start(phone(), limits.clone()));
                 if let Some(mut events) = control.as_ref().map(Control::events) {
                     tokio::spawn(async move {
                         while let Some(event) = events.next().await {
@@ -138,6 +162,17 @@ async fn run(control: &Control, words: &[&str], line: &str, last: &mut Seen) {
             return println!("{handed:?}");
         }
         ["apps"] => return println!("{:?}", control.apps().await),
+        ["tree", ref how @ ..] => {
+            let read = Read {
+                quick: how == ["quick"],
+                ..Read::default()
+            };
+            return match control.read_tree(read).await {
+                Ok(tree) if how == ["json"] => println!("{}", tree.json()),
+                Ok(tree) => println!("{}read in {} ms", tree.short(), tree.took_ms),
+                Err(why) => println!("{why}"),
+            };
+        }
         ["capture", file] => {
             return match control.capture().await {
                 Ok(shot) => save(shot, file.into(), last),

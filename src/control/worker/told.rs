@@ -24,12 +24,11 @@ impl Guard {
         is_other.then(|| front.clone())
     }
 
-    /// The last sign that the phone would tell of anything else, if it still does.
-    pub fn heard_at(&self) -> Option<Instant> {
+    /// What the phone told last, if it still does and the right app is in front.
+    fn heard(&self) -> Option<Heard> {
         self.fronts.has_changed().ok()?;
-        let heard = self.fronts.borrow();
-        let heard = heard.as_ref()?;
-        is_expected(&heard.front, &self.expect).then_some(heard.asked)
+        let heard = self.fronts.borrow().clone()?;
+        is_expected(&heard.front, &self.expect).then_some(heard)
     }
 }
 
@@ -47,34 +46,32 @@ impl<C: Connect> Worker<C> {
             });
     }
 
-    /// Whether the phone still tells of other apps during this input.
+    /// Whether the phone would tell of another app during this input. While anything
+    /// is coming or going, that is not certain enough.
     pub(super) fn is_guarded(&self) -> bool {
-        let at = self.guard.as_ref().and_then(Guard::heard_at);
-        at.is_some_and(|at| at.elapsed() <= self.limits.unseen)
+        let heard = self.guard.as_ref().and_then(Guard::heard);
+        heard.is_some_and(|heard| {
+            heard.moving_since.is_none() && heard.asked.elapsed() <= self.limits.unseen
+        })
     }
 
     /// Everything until then went to the right app, as far as the phone told.
     pub(super) fn sure_until(&self) -> Option<Instant> {
-        self.guard
-            .as_ref()?
-            .heard_at()?
-            .checked_sub(self.limits.news)
+        let heard = self.guard.as_ref()?.heard()?;
+        let calm = heard
+            .moving_since
+            .map_or(heard.asked, |at| at.min(heard.asked));
+        calm.checked_sub(self.limits.news)
     }
 
-    /// Whether to ask again before more keys.
-    pub(super) fn is_due(&self, checked: Instant) -> bool {
-        let is_old = checked.elapsed() >= self.limits.recheck;
-        let Some(guard) = &self.guard else {
-            return is_old;
-        };
-        if self.is_guarded() {
-            let is_sure = |at: Instant| at.elapsed() <= self.limits.unseen;
-            return is_old && !self.sure_until().is_some_and(is_sure);
-        }
-        // Nobody listens any more, or something unclear is in front.
-        let is_live = guard.fronts.has_changed().is_ok();
-        let since = guard.fronts.borrow().as_ref().map(|heard| heard.since);
-        is_old || !is_live || since.is_none_or(|since| since > checked)
+    /// Since when something unclear is in front, like two apps at once. That is how a
+    /// change of app starts, but another keyboard looks the same.
+    pub(super) fn unclear_since(&self) -> Option<Instant> {
+        let fronts = &self.guard.as_ref()?.fronts;
+        fronts.has_changed().ok()?;
+        let heard = fronts.borrow();
+        let heard = heard.as_ref()?;
+        matches!(heard.front, Front::Unclear(_)).then_some(heard.since)
     }
 
     /// The last news, if the phone still tells and it was clear.
@@ -115,7 +112,8 @@ impl<C: Connect> Worker<C> {
         let (Some(since), Some(heard)) = (still_since, heard) else {
             return false;
         };
-        since.max(self.last_input.unwrap_or(since)) + self.limits.news <= heard.asked
+        heard.moving_since.is_none()
+            && since.max(self.last_input.unwrap_or(since)) + self.limits.news <= heard.asked
     }
 
     /// What is in front after the last input, and whether the phone told it by itself.
@@ -125,6 +123,10 @@ impl<C: Connect> Worker<C> {
             let is_after = self
                 .last_input
                 .is_none_or(|at| heard.since >= at || heard.asked >= at + self.limits.news);
+            // Then it may still become another app, and an answer takes no longer.
+            if heard.moving_since.is_some() && !matches!(heard.front, Front::Locked) {
+                break;
+            }
             if is_after {
                 return Ok((heard.front, true));
             }

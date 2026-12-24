@@ -12,13 +12,15 @@ use tokio::sync::watch;
 
 use crate::{
     control::{
-        App, Asking, Button, Changes, Connect, Device, Fault, Front, Input, Launch, Reading, Say,
-        Scene, Touch,
+        App, Asking, Button, Changes, Connect, Device, Fault, Front, Fronts, Input, Launch,
+        Reading, Say, Scene, Touch, TreeReading, tree::Unread,
     },
     phone::Point,
 };
 
 const ONE_PIXEL: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+/// Left Control. The keys from here on are Control, Shift and the like.
+const FIRST_MODIFIER: u8 = 0xE0;
 
 /// How long an action takes with [`Trouble::Slow`].
 pub const SLOW: Duration = Duration::from_millis(600);
@@ -36,12 +38,20 @@ pub enum Trouble {
     AfterAction,
     /// An action is sent and no answer ever comes.
     Silence,
+    /// The same, but only from the second action on.
+    LaterSilence,
     /// An action takes a while before it is done.
     Slow,
+    /// Getting ready for an input takes a while.
+    SlowStart,
     /// Lifting a finger is never confirmed.
     Lift,
     /// A picture fails, with an error that quotes the screen.
     Look,
+    /// Nothing on the screen ever changes.
+    Frozen,
+    /// What is opened keeps moving, like a film.
+    Playing,
 }
 
 struct State {
@@ -50,10 +60,23 @@ struct State {
     next_front: Option<Front>,
     actions: Vec<String>,
     connections: usize,
+    looks: usize,
+    ready: bool,
     finger: bool,
     keys: BTreeSet<u8>,
-    /// A screen on which nothing ever moves.
+    /// It only changes at once, when something is opened.
     screen: watch::Sender<Scene>,
+}
+
+impl State {
+    fn screen_changes(&self) {
+        if self.trouble != Trouble::Frozen {
+            self.screen.send_replace(Scene {
+                is_still: self.trouble != Trouble::Playing,
+                changed: Some(tokio::time::Instant::now()),
+            });
+        }
+    }
 }
 
 /// Clones are the same iPhone.
@@ -68,6 +91,8 @@ impl Default for Fake {
             next_front: None,
             actions: Vec::new(),
             connections: 0,
+            looks: 0,
+            ready: false,
             finger: false,
             keys: BTreeSet::new(),
             screen: watch::Sender::new(Scene {
@@ -90,6 +115,16 @@ impl Fake {
         self.state().trouble = trouble;
     }
 
+    /// How many pictures it was asked for.
+    pub fn looks(&self) -> usize {
+        self.state().looks
+    }
+
+    /// Whether it was made ready for touches or keys and not released since.
+    pub fn is_ready(&self) -> bool {
+        self.state().ready
+    }
+
     /// Every action that arrived, in order. A key counts when it goes down.
     pub fn actions(&self) -> Vec<String> {
         self.state().actions.clone()
@@ -110,6 +145,11 @@ impl Fake {
         self.state().front = front;
     }
 
+    #[cfg(test)]
+    pub fn stops_moving(&self) {
+        self.state().screen_changes();
+    }
+
     /// Changes what is in front as soon as the next picture is taken.
     pub fn show_during_look(&self, front: Front) {
         self.state().next_front = Some(front);
@@ -123,7 +163,10 @@ impl Fake {
         let trouble = {
             let mut state = self.state();
             state.actions.push(action);
-            state.trouble
+            match state.trouble {
+                Trouble::LaterSilence if state.actions.len() > 1 => Trouble::Silence,
+                trouble => trouble,
+            }
         };
         match trouble {
             Trouble::Slow => tokio::time::sleep(SLOW).await,
@@ -171,8 +214,15 @@ impl Device for Fake {
         Box::pin(async { Err(Fault::Unsupported) })
     }
 
+    fn read_tree(&mut self, _: bool) -> TreeReading {
+        Box::pin(async { Err(Unread::ServiceMissing) })
+    }
+
+    async fn finish(&mut self) {}
+
     async fn capture(&mut self) -> Result<Vec<u8>, Fault> {
         let mut state = self.state();
+        state.looks += 1;
         if let Some(next) = state.next_front.take() {
             state.front = next;
         }
@@ -202,17 +252,33 @@ impl Device for Fake {
         if state.front != Front::Hidden {
             state.front = Front::App(app.app.clone());
         }
+        state.screen_changes();
         Ok(())
     }
 
     async fn arm(&mut self, _: Input) -> Result<(), Fault> {
-        self.before_action()
+        if self.state().trouble == Trouble::SlowStart {
+            tokio::time::sleep(SLOW).await;
+        }
+        self.before_action()?;
+        self.state().ready = true;
+        Ok(())
     }
 
-    async fn release(&mut self) {}
+    async fn release(&mut self) {
+        self.state().ready = false;
+    }
 
     fn changes(&mut self) -> Option<Changes> {
         Some(self.state().screen.subscribe())
+    }
+
+    fn fronts(&mut self) -> Option<Fronts> {
+        None
+    }
+
+    fn has_emoji_keyboard(&self) -> bool {
+        false
     }
 
     async fn button(&mut self, button: Button, down: bool) -> Result<(), Fault> {
@@ -221,7 +287,9 @@ impl Device for Fake {
         }
         if down {
             self.act("home".into()).await?;
-            self.state().front = Front::Home;
+            let mut state = self.state();
+            state.front = Front::Home;
+            state.screen_changes();
         }
         Ok(())
     }
@@ -248,11 +316,28 @@ impl Device for Fake {
     async fn key(&mut self, usage: u8, down: bool) -> Result<(), Fault> {
         if down {
             self.state().keys.insert(usage);
+            if usage >= FIRST_MODIFIER {
+                // It writes nothing on its own.
+                return Ok(());
+            }
             self.act(format!("key {usage}")).await
         } else {
             self.state().keys.remove(&usage);
             Ok(())
         }
+    }
+
+    async fn keys(&mut self, down: &[u8]) -> Result<(), Fault> {
+        let new: Vec<u8> = {
+            let mut state = self.state();
+            state.keys.retain(|key| down.contains(key));
+            let is_new = |key: &&u8| !state.keys.contains(key);
+            down.iter().filter(is_new).copied().collect()
+        };
+        for key in new {
+            self.key(key, true).await?;
+        }
+        Ok(())
     }
 
     async fn set_clipboard(&mut self, _: &str) -> Result<(), Fault> {

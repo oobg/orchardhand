@@ -1,0 +1,204 @@
+//! How a command talks to the process that keeps the connection: a Unix socket,
+//! or a named pipe on Windows. Nothing here can be reached over a network.
+//!
+//! Every message is JSON and an attachment, each after its length.
+
+use std::{io, path::Path};
+
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+
+use super::{
+    answer::{Answer, Request},
+    devices::Found,
+    saved::Address,
+};
+
+/// Changes with these messages, so that an updated `ohand` replaces an old
+/// process instead of misunderstanding it.
+pub const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "-5");
+
+const LONGEST_TEXT: usize = 4 * 1024 * 1024;
+const LONGEST_ATTACHMENT: usize = 64 * 1024 * 1024;
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToKeeper {
+    Work {
+        version: String,
+        address: Address,
+        request: Request,
+    },
+    /// Asks for everything that happens to inputs from now on.
+    Watch {
+        version: String,
+        address: Address,
+    },
+    Describe,
+    /// The same as `Describe`, but only for this iPhone.
+    Check {
+        version: String,
+        address: Address,
+    },
+    /// Must stay the same in every version.
+    Stop,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FromKeeper {
+    /// From here on, the request may have an effect.
+    Started,
+    /// For the person at the terminal.
+    Say(String),
+    /// The attachment is the picture.
+    Done(Answer),
+    /// As the control module made it, so that new kinds pass through.
+    Event(serde_json::Value),
+    OtherVersion,
+    OtherIphone,
+    Described(Found),
+    Stopping,
+}
+
+pub async fn send(
+    to: &mut (impl AsyncWrite + Unpin),
+    message: &impl Serialize,
+    attachment: &[u8],
+) -> io::Result<()> {
+    let text = serde_json::to_vec(message)?;
+    for part in [&text, attachment] {
+        let length = u32::try_from(part.len()).map_err(|_| io::ErrorKind::InvalidData)?;
+        to.write_all(&length.to_le_bytes()).await?;
+        to.write_all(part).await?;
+    }
+    to.flush().await
+}
+
+pub async fn receive<T: DeserializeOwned>(
+    from: &mut (impl AsyncRead + Unpin),
+) -> io::Result<(T, Vec<u8>)> {
+    let text = part(from, LONGEST_TEXT).await?;
+    let attachment = part(from, LONGEST_ATTACHMENT).await?;
+    Ok((serde_json::from_slice(&text)?, attachment))
+}
+
+async fn part(from: &mut (impl AsyncRead + Unpin), longest: usize) -> io::Result<Vec<u8>> {
+    let mut length = [0; 4];
+    from.read_exact(&mut length).await?;
+    let length = u32::from_le_bytes(length) as usize;
+    if length > longest {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let mut data = vec![0; length];
+    from.read_exact(&mut data).await?;
+    Ok(data)
+}
+
+#[cfg(unix)]
+mod local {
+    use std::os::unix::fs::PermissionsExt;
+
+    use tokio::net::{UnixListener, UnixStream};
+
+    use super::*;
+
+    const SOCKET: &str = "phone.sock";
+
+    pub type Client = UnixStream;
+    pub type Server = UnixStream;
+
+    pub async fn connect(dir: &Path) -> io::Result<Client> {
+        UnixStream::connect(dir.join(SOCKET)).await
+    }
+
+    pub struct Listener(UnixListener);
+
+    impl Listener {
+        /// Only for the owner of the lock, because it replaces an old socket.
+        /// The folder is closed to other users already.
+        pub fn open(dir: &Path) -> io::Result<Self> {
+            let socket = dir.join(SOCKET);
+            match std::fs::remove_file(&socket) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+                _ => {}
+            }
+            let listener = UnixListener::bind(&socket)?;
+            std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))?;
+            Ok(Self(listener))
+        }
+
+        pub async fn accept(&mut self) -> io::Result<Server> {
+            Ok(self.0.accept().await?.0)
+        }
+    }
+}
+
+/// Other users can list the names of pipes, and by default they may open one for
+/// reading only. They cannot ask for anything that way, and nothing is sent to
+/// someone who did not ask.
+#[cfg(windows)]
+mod local {
+    use tokio::net::windows::named_pipe::{
+        ClientOptions, NamedPipeClient, NamedPipeServer, ServerOptions,
+    };
+
+    use super::*;
+    use crate::cli::saved::write_private;
+
+    /// Holds the name of the pipe. Because only this user can write the file,
+    /// nobody else can pretend to be the other end.
+    const NAME: &str = "phone.pipe";
+    /// ERROR_PIPE_BUSY: between two clients, there is no free end for a moment.
+    const BUSY: i32 = 231;
+
+    pub type Client = NamedPipeClient;
+    pub type Server = NamedPipeServer;
+
+    pub async fn connect(dir: &Path) -> io::Result<Client> {
+        let name = std::fs::read_to_string(dir.join(NAME))?;
+        for _ in 0..100 {
+            match ClientOptions::new().open(&name) {
+                Err(e) if e.raw_os_error() == Some(BUSY) => {
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+                other => return other,
+            }
+        }
+        Err(io::ErrorKind::TimedOut.into())
+    }
+
+    pub struct Listener {
+        name: String,
+        next: NamedPipeServer,
+    }
+
+    impl Listener {
+        pub fn open(dir: &Path) -> io::Result<Self> {
+            let name = format!(r"\\.\pipe\ohand-{}", uuid::Uuid::new_v4().simple());
+            // Clients on other computers are refused by default.
+            let next = ServerOptions::new()
+                .first_pipe_instance(true)
+                .create(&name)?;
+            let new = dir.join("phone.pipe.new");
+            write_private(&new, name.as_bytes())?;
+            std::fs::rename(new, dir.join(NAME))?;
+            Ok(Self { name, next })
+        }
+
+        /// Nothing is lost when this is dropped while it waits.
+        pub async fn accept(&mut self) -> io::Result<Server> {
+            loop {
+                // Fails for a client that left again at once.
+                let connected = self.next.connect().await;
+                let next = ServerOptions::new().create(&self.name)?;
+                let client = std::mem::replace(&mut self.next, next);
+                if connected.is_ok() {
+                    return Ok(client);
+                }
+            }
+        }
+    }
+}
+
+pub use local::{Client, Listener, Server, connect};

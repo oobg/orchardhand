@@ -3,7 +3,7 @@
 `ohand serve` is a long-running MCP server that lets AI agents control the iPhone. It runs on macOS, Linux and Windows.
 
 > Every agent needs your approval. See [Login and access control](access.md) for connecting, permissions, protected
-> apps and pausing.
+> apps and taking control.
 
 ## Start
 
@@ -21,8 +21,8 @@ HTTP server. The agent opens a page with a number, and you run `ohand approve <n
 
 - `--allow-host my-mac.example.ts.net` also accepts this computer's MagicDNS name.
 - The server reaches the iPhone over Tailscale only. The cable and the runner work with the other commands, not here.
-- **Starting the server connects to the iPhone at once and restores its developer image if it is missing.** While all
-  agents are paused, it waits until you resume and an agent asks for something.
+- **Starting the server connects to the iPhone at once and restores its developer image if it is missing.** While you
+  have [control](access.md#take-control), it waits until you return it and an agent asks for something.
 - It keeps the connection open and reconnects by itself. After the iPhone restarts, unlock it once.
 - On Windows the firewall can block incoming connections. Allowing them needs administrator rights.
 
@@ -66,9 +66,17 @@ not supported.
 | `iphone_batch` | does [several steps](#several-steps-at-once) in one request |
 
 Tap, scroll and text name the capture the agent decided on. It must be the agent's newest one, less than 60 seconds old,
-and the same app must still be in front. Each capture is good for one input. Any input, also from another agent, and a
-pause make earlier captures invalid. A screenshot by another agent does not. Most actions answer with a new capture.
-`iphone_tap` with `"show": false` skips it.
+and the same app must still be in front. Each capture is good for one input. Any input, also from another agent, and
+`ohand take` make earlier captures invalid. A screenshot by another agent does not. Most actions answer with a new
+capture. `iphone_tap` with `"show": false` skips it.
+
+If `ohand recents` left the [app switcher](cli.md) open before the server started, there is no picture and no input on
+one until an agent opens an app. The first picture then comes after 2 seconds or more, once the screen has changed and
+is still. If it never changes, open another app.
+
+If you open another app from it on the iPhone yourself, the next request for a picture notices that, and gives one after
+2 to 5 seconds. **If you go to the Home Screen or back to the same app,** the server cannot tell. Open one more app on
+the iPhone, or let an agent do it.
 
 An agent whose connection ends before it gets the answer to an action has to take a new screenshot before the next one.
 If it may not see the screen, disconnect it and connect it again.
@@ -79,10 +87,12 @@ An action reports its `outcome`.
 | --- | --- | --- |
 | `sent` | handed to the iPhone, which does not confirm the effect. Look at the screen | - |
 | `not_sent` | nothing happened on the iPhone | yes |
-| `unknown` | it may have happened, for example because the connection was lost or you paused | look first |
+| `unknown` | it may have happened, for example because the connection was lost or you took control | look first |
+
+If you took control, the answer also has `"reason": "taken_over"`.
 
 The server never repeats an action by itself and runs one request at a time. If the agent leaves, a waiting request is
-dropped and a started one is finished. If you pause, disconnect the agent or stop the server, a started action stops and
+dropped and a started one is finished. If you take control, disconnect the agent or stop the server, a started action stops and
 the finger or key is lifted. If the iPhone does not confirm that, the answer, the activity log and the server's output
 say that it may still be pressed.
 
@@ -118,7 +128,8 @@ The answer has a picture of the end, unless `show` is false. Only that one count
 - **It ends at the first step that fails**, and also at the lock screen or an app that is not expected. `done` counts the
   finished steps, and `stopped` names the next one with its outcome and the reason. Nothing is repeated or taken back.
 - `outcome` can also be `partly_sent`: the first steps were done, and nothing after them reached the iPhone.
-- Permissions, pausing and protected apps are checked before every step. Protecting any app ends a running batch.
+- Permissions, your [control](access.md#take-control) and protected apps are checked before every step. Taking control
+  or protecting any app ends a running batch.
 - Taps that follow each other go out before the iPhone confirms the app in front. **Up to 3 can still reach an app that
   suddenly comes to the front**, also a protected one.
 - If the agent leaves, no further step starts, and it has to take a new screenshot.

@@ -15,6 +15,10 @@ ohand screen --image now.png
 ohand tap 0.5 0.25               # fractions of the screen, from the top left
 ```
 
+- **Are you an agent with your own cloud computer, or do you use one?** Follow [Use a cloud
+  agent](docs/guides/cloud-agent.md).
+- **You use VoiceOver?** Start with [Set up without looking at the screen](docs/start/without-looking.md).
+
 > **Early experiment.** It was tried on one iPhone (iOS 27.2.1) from a Mac. Windows and Linux builds pass their tests,
 > but no iPhone was connected to them.
 
@@ -23,18 +27,18 @@ ohand tap 0.5 0.25               # fractions of the screen, from the top left
 | | Tried on |
 | --- | --- |
 | Take a screenshot, tap, open an app, lock the screen | a real iPhone |
-| Type by pasting. Someone has to allow each paste on the iPhone | a real iPhone |
+| Type Korean and English with keys, like a keyboard | a real iPhone |
 | Put Apple's developer image back after a restart | a real iPhone, once |
 | [Rust module](docs/guides/open-connection.md) that keeps one connection open, checks the app in front and types Korean and English with keys | a real iPhone, in part |
 | [MCP server](docs/access.md) for AI agents. You approve each agent and can pause them all | a pretend iPhone only. **It can control a real one, but nobody has tried that yet** |
 | Read the screen as text, through a [runner app](docs/guides/runner.md) that you sign | a pretend runner only |
 
-Some taps are lost, so look at the screen after each one. Every `ohand` command makes a new connection, which iOS
-refuses on cellular data. The MCP server keeps one open.
+Some taps are lost, so look at the screen after each one. The first `ohand` command opens a connection, which iOS
+refuses on cellular data, and the next ones use it again.
 
 ## Install
 
-There are no downloads yet. Build it with [Rust](https://rustup.rs) 1.88 or later:
+There are no downloads yet. Build it with [Rust](https://rustup.rs) 1.89 or later:
 
 ```sh
 git clone https://github.com/oobg/orchardhand
@@ -64,8 +68,9 @@ to your agent, then [approve the agent](docs/access.md#connect-an-agent).
 
 ## Safety
 
-- `ohand` does what it is told in any app, including banking and payment apps. Only the MCP server asks for
-  approval and blocks [protected apps](docs/access.md#protected-apps).
+- `ohand` and the MCP server refuse to act in the apps on your [protected list](docs/access.md#protected-apps), which
+  starts with many banking and payment apps. That list does not count through a runner. Only the MCP server asks for
+  approval.
 - Run your agent on another computer or as another user than `ohand serve`. Otherwise it can approve itself.
 - Anyone with the pairing file can control the iPhone. Keep it like a password.
 - A runner has no login either. Never open it to a network you do not control.

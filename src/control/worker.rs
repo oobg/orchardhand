@@ -23,6 +23,7 @@ use super::{
     event::{Evidence, Hub, Kind as EventKind, State, Track},
     keys::{self, Layout, Stroke, Verdict},
     screen::{Element, Mark, RawScreen, Screen, Selector},
+    tree::{Read, Tree, Unread},
 };
 use crate::phone::Point;
 
@@ -55,10 +56,6 @@ const BEFORE_CAPTURE: Duration = Duration::from_secs(1);
 const PICTURE_TRIES: u32 = 3;
 const PICTURE_CALM: Duration = Duration::from_secs(1);
 const PICTURE_AFTER: Duration = Duration::from_millis(300);
-/// A screen that moves is fine too where the phone tells which app comes. For this
-/// long before and after the picture there must be no news, because another app may
-/// show a moment earlier than its news and a moment longer. Not measured yet.
-const PICTURE_REST: Duration = Duration::from_secs(1);
 /// One scroll step, as positions down the screen. It ends with a pause, so the
 /// list stops with the finger instead of gliding on.
 const SWIPE: (f64, f64) = (0.70, 0.35);
@@ -148,6 +145,7 @@ async fn over(turn: Option<Arc<Turn>>, closing: watch::Receiver<bool>) {
 mod batch;
 mod quick;
 mod told;
+mod typing;
 
 use told::Guard;
 
@@ -222,6 +220,12 @@ pub(super) struct Worker<C: Connect> {
     last_call: Instant,
     /// The device is ready for input, since this last request that needed it.
     armed_at: Option<Instant>,
+    /// A keyboard of ours may be connected, and then the one on screen is hidden.
+    has_keyboard: bool,
+    /// The phone may be busy with the last keys until then.
+    keys_until: Option<Instant>,
+    /// Typing was stopped, and the phone may still be writing.
+    letters_follow: bool,
     /// The owner had the iPhone since the last request.
     handed_over: bool,
     /// When the connection stopped answering.
@@ -322,6 +326,9 @@ impl<C: Connect> Worker<C> {
             retry_at: now,
             last_call: now,
             armed_at: None,
+            has_keyboard: false,
+            keys_until: None,
+            letters_follow: false,
             handed_over: false,
             quiet_since: None,
             readings: 0,
@@ -366,7 +373,9 @@ impl<C: Connect> Worker<C> {
         self.serve(&mut jobs, &mut rests).await;
         // Callers are only told that this has ended once the stream is closed.
         self.release().await;
-        self.device = None;
+        if let Some(mut device) = self.device.take() {
+            let _ = timeout(self.limits.call, device.finish()).await;
+        }
         self.link.send_replace(Link::Down {
             error: "control was closed".into(),
             failures: 0,
@@ -517,6 +526,8 @@ impl<C: Connect> Worker<C> {
                     () = closed(self.closing.clone()) => return false,
                     Some(tx) = rests.recv() => {
                         self.handed_over = true;
+                        // Nothing is connected any more, and so no keyboard either.
+                        (self.has_keyboard, self.shot) = (false, None);
                         let limit = self.limits.call;
                         let _ = tx.send(rest(&mut self.armed_at, &mut self.device, limit).await);
                     }
@@ -534,6 +545,7 @@ impl<C: Connect> Worker<C> {
                 self.unreadable = false;
                 self.careful = false;
                 self.armed_at = None;
+                self.unplugged();
                 self.failures = 0;
                 self.last_call = Instant::now();
                 self.quiet_since = None;
@@ -561,7 +573,26 @@ impl<C: Connect> Worker<C> {
     /// False when it took too long, so that something may still be open.
     async fn release(&mut self) -> bool {
         self.guard = None;
+        // Letters come out apart when the keyboard goes away while the phone is
+        // still writing them.
+        if self.has_keyboard
+            && let Some(until) = self.keys_until.take()
+        {
+            tokio::select! {
+                () = sleep(until.saturating_duration_since(Instant::now())) => {}
+                () = closed(self.closing.clone()) => {}
+            }
+        }
+        self.unplugged();
         rest(&mut self.armed_at, &mut self.device, self.limits.call).await
+    }
+
+    /// The keyboard on screen comes back and moves things, so older pictures no
+    /// longer show where they are.
+    fn unplugged(&mut self) {
+        if std::mem::take(&mut self.has_keyboard) {
+            self.shot = None;
+        }
     }
 
     fn back_off(&mut self, fault: &Fault) {
@@ -592,6 +623,7 @@ impl<C: Connect> Worker<C> {
                 }
                 self.device = None;
                 self.armed_at = None;
+                self.unplugged();
                 self.quiet_since = None;
                 self.failures = 0;
                 self.back_off(fault);
@@ -659,6 +691,13 @@ impl<C: Connect> Worker<C> {
                 let look = self.look(ticket, wait).await.map_err(|e| self.why(e));
                 let _ = tx.send(look);
             }
+            Ask::Tree(how, tx) => {
+                let tree = self.read_tree(how).await.map_err(|unread| match unread {
+                    Unread::Refused(reason) => Unread::Refused(self.why(reason)),
+                    unread => unread,
+                });
+                let _ = tx.send(tree);
+            }
             Ask::Capture(tx) => {
                 let image = match self.may_show() {
                     Ok(()) => self.capture(self.limits.capture).await,
@@ -698,18 +737,21 @@ impl<C: Connect> Worker<C> {
                 let result = self.go(go).await;
                 self.finish(result, tx).await;
             }
-            Ask::Key(press, tx) => {
+            Ask::Key(press, wait, tx) => {
                 self.name(press.seen);
-                let result = self.press_key(press).await;
+                let result = self.press_key(press, after_keys(wait)).await;
                 self.finish(result, tx).await;
             }
-            Ask::Type(text, tx) => {
+            Ask::Type(text, wait, tx) => {
                 self.name(text.seen);
-                let result = self.type_text(text).await;
+                let result = self.type_text(text, after_keys(wait)).await;
                 let result = self.explain(result).await;
-                // The on-screen keyboard is hidden until then, and whoever looks
-                // next would see everything in another place.
-                self.release().await;
+                let is_done = matches!(&result, Ok(report) if report.outcome == Outcome::Sent);
+                if wait == Wait::Settled || !is_done {
+                    // The on-screen keyboard is hidden until then, and whoever looks
+                    // next would see everything in another place.
+                    self.release().await;
+                }
                 self.finish(result, tx).await;
             }
             Ask::Batch(batch, tracks, tx) => {
@@ -788,6 +830,7 @@ impl<C: Connect> Worker<C> {
         if report.outcome != Outcome::NotSent {
             report.basis = self.basis;
         }
+        report.letters_follow = std::mem::take(&mut self.letters_follow);
         if report.outcome == Outcome::Unknown {
             self.distrust();
         }
@@ -869,6 +912,51 @@ impl<C: Connect> Worker<C> {
 
     // --- Reading ---
 
+    async fn read_tree(&mut self, how: Read) -> Result<Tree, Unread> {
+        let is_open = how.keep_out.is_empty();
+        self.keep_out = how.keep_out;
+        self.may_show().map_err(Unread::Refused)?;
+        let before = match self.front_or_unclear().await.map_err(Unread::Refused)? {
+            Front::Locked => return Err(Unread::Locked),
+            front => front,
+        };
+        self.may_read(&before, is_open).map_err(Unread::Refused)?;
+        let lost = || Unread::Disconnected("not connected".into());
+        let reading = self.device.as_mut().ok_or_else(lost)?.read_tree(how.quick);
+        let result = tokio::select! {
+            biased;
+            () = over(self.turn.clone(), self.closing.clone()) => {
+                return Err(Unread::Refused(Reason::Interrupted));
+            }
+            result = timeout(self.limits.read, reading) => result,
+        };
+        let result = result.unwrap_or(Err(Unread::NoData(self.limits.read)));
+        self.last_call = Instant::now();
+        let raw = result?;
+        // Another app may have come to the front meanwhile, and be what was read.
+        let after = self.front_or_unclear().await.map_err(Unread::Refused)?;
+        self.may_read(&after, is_open).map_err(Unread::Refused)?;
+        if !is_open && after != before {
+            return Err(Unread::Refused(Reason::ScreenMoved));
+        }
+        Ok(Tree::new(
+            raw,
+            how.quick,
+            (after == before).then_some(&after),
+        ))
+    }
+
+    /// With apps to keep out of, only what is certainly none of them is read.
+    fn may_read(&self, front: &Front, is_open: bool) -> Result<(), Reason> {
+        self.allowed(front)?;
+        match front {
+            Front::App(_) | Front::Home => Ok(()),
+            _ if is_open => Ok(()),
+            Front::Hidden => Err(Reason::AppHidden),
+            _ => Err(Reason::NotInFront(front.clone())),
+        }
+    }
+
     async fn capture(&mut self, wait: Duration) -> Result<Shot, Reason> {
         self.may_show()?;
         let asked = Instant::now();
@@ -918,11 +1006,13 @@ impl<C: Connect> Worker<C> {
         self.watch_screen().await?;
         let changes = self.device.as_mut().and_then(Device::changes);
         let scene = || changes.as_ref().map(|c| *c.borrow());
-        let news = self.limits.news;
-        let rest = news.max(PICTURE_REST);
+        // A screen that moves is fine too where the phone tells which app comes. For
+        // this long before and after the picture there must be no news. A picture that
+        // is out cannot be taken back, so news may be twice as late as anywhere else.
+        let news = self.limits.news * 2;
         let mut until = Instant::now() + PICTURE_CALM;
         if self.news().is_some() {
-            until += rest + self.limits.unseen;
+            until += news + self.limits.unseen;
         }
         let (is_still, scene_before, since) = loop {
             let heard = self.news();
@@ -932,7 +1022,10 @@ impl<C: Connect> Worker<C> {
             };
             // Since when the phone has told of nothing new.
             let since = heard.map(|heard| heard.since);
-            if is_still || since.is_some_and(|since| since.elapsed() >= rest) {
+            let is_moving = self
+                .news()
+                .is_some_and(|heard| heard.moving_since.is_some());
+            if is_still || !is_moving && since.is_some_and(|since| since.elapsed() >= news) {
                 break (is_still, scene(), since);
             }
             if Instant::now() >= until {
@@ -956,8 +1049,9 @@ impl<C: Connect> Worker<C> {
             // Then only news can tell, once none can be on its way any more.
             loop {
                 let heard = self.news().ok_or(Reason::ScreenMoved)?;
-                let was_calm = since == Some(heard.since) && heard.since + rest <= taken;
-                if !was_calm {
+                let is_moving = heard.moving_since.is_some_and(|at| at <= taken + news);
+                let was_calm = since == Some(heard.since) && heard.since + news <= taken;
+                if is_moving || !was_calm {
                     after = heard.front;
                     if after == front {
                         return Err(Reason::ScreenMoved);
@@ -1899,7 +1993,7 @@ impl<C: Connect> Worker<C> {
 
     // --- Keys and buttons ---
 
-    async fn press_key(&mut self, press: KeyPress) -> Result<Report, Reason> {
+    async fn press_key(&mut self, press: KeyPress, after: After) -> Result<Report, Reason> {
         let stroke = match press.key {
             Key::Button(Button::Home) => return self.leave(Leave::Home).await,
             Key::Button(Button::Lock) => return self.leave(Leave::Lock).await,
@@ -1922,15 +2016,16 @@ impl<C: Connect> Worker<C> {
         let before = self.read_screen().await.ok();
         self.uncovered(before.as_ref())?;
         let result = async {
-            self.arm(&expect, Input::Keys).await?;
-            self.press_all(&expect, &[stroke]).await
+            let known = self.arm_keys(&expect).await?;
+            self.press_all(&expect, &[stroke], Some(known)).await
         }
         .await;
-        // The on-screen keyboard is hidden until then.
-        self.release().await;
+        if after == After::Settled {
+            // The on-screen keyboard is hidden until then.
+            self.release().await;
+        }
         result?;
-        self.aftermath(&expect, before.as_ref(), After::Settled)
-            .await
+        self.aftermath(&expect, before.as_ref(), after).await
     }
 
     async fn go(&mut self, go: Go) -> Result<Report, Reason> {
@@ -2129,7 +2224,7 @@ impl<C: Connect> Worker<C> {
 
     // --- Typing ---
 
-    async fn type_text(&mut self, request: Type) -> Result<Report, Reason> {
+    async fn type_text(&mut self, request: Type, after: After) -> Result<Report, Reason> {
         let expect = self.expected(request.expect.clone())?;
         check_text(&request)?;
         let vouched = matches!(request.field, Field::Vouched(_));
@@ -2164,18 +2259,23 @@ impl<C: Connect> Worker<C> {
                 (plan.strokes, plan.layout)
             }
         };
-        let time = self.time_for(&strokes);
+        let time = typing::Schedule::of(&strokes, &self.limits).time();
         let left = self.deadline.saturating_duration_since(Instant::now());
         if time * 2 > self.limits.action || time > left {
             return Err(Reason::Invalid(
                 "the text is too long to type at once; split it".into(),
             ));
         }
-        self.arm(&expect, Input::Keys).await?;
+        let mut known = Some(self.arm_keys(&expect).await?);
+        let has_emoji = self.device.as_ref().is_some_and(Device::has_emoji_keyboard);
+        if has_emoji && request.method == Method::Keys && layout.is_some() {
+            self.release().await;
+            return Err(Reason::KeyboardUnknown);
+        }
 
         if request.clear && before.as_deref() != Some("") {
-            self.press_all(&expect, &[Stroke::SELECT_ALL, Stroke::BACKSPACE])
-                .await?;
+            let clearing = [Stroke::SELECT_ALL, Stroke::BACKSPACE];
+            self.press_all(&expect, &clearing, known.take()).await?;
             let mut report = self.aftermath(&expect, None, After::Settled).await?;
             let now = field_value(&report);
             if now.as_deref() != Some("") {
@@ -2203,17 +2303,17 @@ impl<C: Connect> Worker<C> {
                 ask!(self, self.limits.call, set_clipboard(&request.text))
                     .map_err(Reason::Phone)?;
             }
-            self.press_all(&expect, &strokes).await?;
-            if self.news().is_some() {
-                // Unlike a tap, text does not open another app. The news ends with
-                // the release.
-                let (front, _) = self.front_now().await.map_err(Reason::Phone)?;
-                self.judge(front, &expect)?;
-            }
-            if !request.submit {
+            self.press_all(&expect, &strokes, known.take()).await?;
+            // Without a reading, there is nothing to compare anyway.
+            let after = if vouched && !request.submit {
+                after
+            } else {
+                After::Settled
+            };
+            if after == After::Settled && !request.submit {
                 self.release().await;
             }
-            self.aftermath(&expect, None, After::Settled).await?
+            self.aftermath(&expect, None, after).await?
         };
         let after = if vouched { None } else { field_value(&report) };
         let verdict = keys::judge(before.as_deref(), after.as_deref(), &request.text);
@@ -2224,6 +2324,15 @@ impl<C: Connect> Worker<C> {
                 Some(Reason::NotConfirmed)
             }
         };
+        // Unlike a tap, text does not open another app, so some of it may have gone
+        // there.
+        if report.front_changed == Some(true)
+            && let Some(front) = report.front.clone()
+            && let Err(reason) = self.judge(front, &expect)
+        {
+            report.outcome = Outcome::Unknown;
+            report.reason = Some(reason);
+        }
         let mut typed = Typed {
             before,
             after,
@@ -2232,11 +2341,13 @@ impl<C: Connect> Worker<C> {
             returned: false,
         };
         if request.submit {
-            if report.reason.is_some() || report.front_changed != Some(false) {
+            if report.outcome == Outcome::Unknown {
+                // Nothing to add to the reason.
+            } else if report.reason.is_some() || report.front_changed != Some(false) {
                 report.outcome = Outcome::Unknown;
                 report.reason = Some(Reason::ReturnHeldBack);
             } else {
-                self.press_all(&expect, &[Stroke::RETURN]).await?;
+                self.press_all(&expect, &[Stroke::RETURN], None).await?;
                 self.release().await;
                 report = self
                     .aftermath(&expect, report.screen.as_ref(), After::Settled)
@@ -2246,77 +2357,6 @@ impl<C: Connect> Worker<C> {
         }
         report.typed = Some(typed);
         Ok(report)
-    }
-
-    /// The pauses before and after a key.
-    fn gaps(&self, s: Stroke) -> (Duration, Duration) {
-        if s == Stroke::SWITCH {
-            (self.limits.switch_gap, self.limits.switch_gap)
-        } else if s == Stroke::SPACE {
-            (self.limits.space_gap, self.limits.space_gap)
-        } else {
-            (Duration::ZERO, self.limits.key_gap)
-        }
-    }
-
-    /// At most, because not every change of keyboard is followed by a space.
-    fn time_for(&self, strokes: &[Stroke]) -> Duration {
-        let one = |s: &Stroke| {
-            let (before, after) = self.gaps(*s);
-            let wait = if *s == Stroke::SWITCH {
-                self.limits.switch_to_space
-            } else {
-                Duration::ZERO
-            };
-            before + self.limits.key_hold + after + wait
-        };
-        strokes.iter().map(one).sum()
-    }
-
-    async fn press_all(&mut self, expect: &Expect, strokes: &[Stroke]) -> Result<(), Reason> {
-        self.check_front(expect).await?;
-        self.stay_in(expect);
-        let mut checked = Instant::now();
-        let mut switched: Option<Instant> = None;
-        for &s in strokes {
-            let (mut before, after) = self.gaps(s);
-            if s == Stroke::SPACE
-                && let Some(at) = switched
-            {
-                before = before.max(self.limits.switch_to_space.saturating_sub(at.elapsed()));
-            }
-            self.hold(before).await?;
-            if self.is_due(checked) {
-                // News about the last keys would come too late.
-                self.ask_for(expect).await?;
-                self.stay_in(expect);
-                checked = Instant::now();
-            }
-            self.press(s).await?;
-            if s == Stroke::SWITCH {
-                switched = Some(Instant::now());
-            }
-            self.hold(after).await?;
-        }
-        Ok(())
-    }
-
-    async fn press(&mut self, s: Stroke) -> Result<(), Reason> {
-        // Let go in reverse order, including a key that may or may not be down.
-        let held: Vec<u8> = [Some(s.key), s.modifier].into_iter().flatten().collect();
-        let mut result = Ok(());
-        self.begin_input();
-        for &usage in held.iter().rev() {
-            result = ask!(self, self.limits.event, key(usage, true)).map_err(Reason::Phone);
-            if result.is_err() {
-                break;
-            }
-        }
-        if result.is_ok() {
-            sleep(self.limits.key_hold).await;
-        }
-        let released = self.let_go(|i| Event::Key(held[i]), held.len()).await;
-        result.and(released)
     }
 
     // --- Apps ---
@@ -2405,6 +2445,13 @@ impl<C: Connect> Worker<C> {
             }
             self.hold(POLL).await?;
         }
+    }
+}
+
+fn after_keys(wait: Wait) -> After {
+    match wait {
+        Wait::Settled => After::Settled,
+        Wait::Sent | Wait::Seen | Wait::Checked => After::Front,
     }
 }
 

@@ -12,6 +12,7 @@ pub mod event;
 pub mod iphone;
 pub mod keys;
 pub mod screen;
+pub mod tree;
 mod worker;
 
 use std::{
@@ -38,6 +39,7 @@ use crate::phone::Point;
 use event::{Events, Hub, Kind as EventKind, Track};
 use keys::{Layout, Verdict};
 use screen::{Element, Frame, Kind, RawScreen, Screen, Selector};
+use tree::{RawTree, Read, Tree, Unread};
 
 /// What is in front on the phone.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -137,6 +139,11 @@ pub trait Device: Send + 'static {
     /// Start reading the screen as text. The returned future does not hold on to
     /// the device, so other calls work while the phone is still answering.
     fn read(&mut self) -> Reading;
+    /// The screen in the form that callers get. A reading that is dropped has to
+    /// clean up by itself.
+    fn read_tree(&mut self, quick: bool) -> TreeReading;
+    /// The last call. Come back once nothing is left running on the phone.
+    fn finish(&mut self) -> impl Future<Output = ()> + Send;
     /// The screen as a PNG.
     fn capture(&mut self) -> impl Future<Output = Result<Vec<u8>, Fault>> + Send;
     fn apps(&mut self) -> impl Future<Output = Result<Vec<App>, Fault>> + Send;
@@ -152,11 +159,14 @@ pub trait Device: Send + 'static {
     fn changes(&mut self) -> Option<Changes>;
     /// Tells what is in front without being asked, for as long as the phone is ready
     /// for input. `None` when it cannot, and then only [`Device::ask_front`] says.
-    fn fronts(&mut self) -> Option<Fronts> {
-        None
-    }
+    fn fronts(&mut self) -> Option<Fronts>;
     fn touch(&mut self, touch: Touch) -> impl Future<Output = Result<(), Fault>> + Send;
     fn key(&mut self, usage: u8, down: bool) -> impl Future<Output = Result<(), Fault>> + Send;
+    /// The emoji keyboard was open at the last answer about the app in front. Keys
+    /// then write Latin letters, whatever the keyboard was before.
+    fn has_emoji_keyboard(&self) -> bool;
+    /// Hold down exactly these keys, and let go of all others in the same moment.
+    fn keys(&mut self, down: &[u8]) -> impl Future<Output = Result<(), Fault>> + Send;
     fn button(
         &mut self,
         button: Button,
@@ -187,12 +197,17 @@ pub struct Heard {
     /// told everything it knew until then. The news itself may still be late, see
     /// [`Limits::news`].
     pub asked: Instant,
+    /// Something has been coming or going since then, and it may still become another
+    /// app: on the way Home, the app counts as in front until the end.
+    pub moving_since: Option<Instant>,
 }
 
 /// `None` inside until the phone has told it once. Once the sender is gone, nobody
 /// listens any more.
 pub type Fronts = watch::Receiver<Option<Heard>>;
 pub type Reading = Pin<Box<dyn Future<Output = Result<RawScreen, Fault>> + Send>>;
+
+pub type TreeReading = Pin<Box<dyn Future<Output = Result<RawTree, Unread>> + Send>>;
 
 /// Opens connections. Called again whenever the last one is gone.
 pub trait Connect: Send + 'static {
@@ -254,6 +269,16 @@ pub struct Limits {
     pub key_hold: Duration,
     pub button_hold: Duration,
     pub key_gap: Duration,
+    /// The phone writes letters slower than they are sent, at most this long for
+    /// each key.
+    pub key_lag: Duration,
+    /// At most this many keys wait on the phone to be written.
+    pub keys_ahead: u32,
+    /// At most this many keys go out after the last question about the app in front
+    /// that was answered well. Then typing waits for an answer.
+    pub unproven_keys: usize,
+    /// From the last letter until the keyboard may go away.
+    pub key_rest: Duration,
     /// Around spaces.
     pub space_gap: Duration,
     /// Around a change of keyboard.
@@ -261,7 +286,8 @@ pub struct Limits {
     /// From a change of keyboard to the next space. On a phone, spaces within
     /// about a second went missing, while letters did not.
     pub switch_to_space: Duration,
-    /// While typing, check the app in front again after this long.
+    /// Ask again what is in front after this long while typing. The keys go on
+    /// meanwhile, up to [`Limits::unproven_keys`].
     pub recheck: Duration,
     /// Where the phone tells on its own what is in front, input stops when the last
     /// sign that it still does is older than this, and the phone is asked.
@@ -299,15 +325,19 @@ impl Default for Limits {
             tap_hold: ms(50),
             tap_gap: ms(150),
             quick_taps: 3,
-            key_hold: ms(30),
+            key_hold: ms(5),
             button_hold: ms(200),
-            key_gap: ms(40),
-            space_gap: ms(120),
+            key_gap: ms(10),
+            key_lag: ms(35),
+            keys_ahead: 8,
+            unproven_keys: 30,
+            key_rest: ms(500),
+            space_gap: ms(25),
             switch_gap: ms(400),
             switch_to_space: ms(2500),
-            recheck: ms(500),
+            recheck: ms(100),
             unseen: s(1),
-            news: ms(2500),
+            news: s(1),
         }
     }
 }
@@ -537,6 +567,9 @@ pub struct Report {
     pub settled: Option<bool>,
     pub scrolled: Option<Scrolled>,
     pub typed: Option<Typed>,
+    /// Typing was stopped, and letters that were already sent may still appear for a
+    /// moment.
+    pub letters_follow: bool,
     /// For opening an app: whether it was quit first.
     pub restarted: Option<bool>,
     /// For opening an app: its bundle ID.
@@ -559,6 +592,7 @@ impl Report {
             settled: None,
             scrolled: None,
             typed: None,
+            letters_follow: false,
             restarted: None,
             opened: None,
         }
@@ -1016,14 +1050,15 @@ enum Ask {
         Duration,
         oneshot::Sender<Result<Look, Reason>>,
     ),
+    Tree(Read, oneshot::Sender<Result<Tree, Unread>>),
     Capture(oneshot::Sender<Result<Shot, Reason>>),
     Open(Launch, oneshot::Sender<Report>),
     Tap(Tap, Arc<Track>, oneshot::Sender<Report>),
     Scroll(Scroll, oneshot::Sender<Report>),
     Swipe(Swipe, oneshot::Sender<Report>),
     Go(Go, Vec<String>, oneshot::Sender<Report>),
-    Key(KeyPress, oneshot::Sender<Report>),
-    Type(Type, oneshot::Sender<Report>),
+    Key(KeyPress, Wait, oneshot::Sender<Report>),
+    Type(Type, Wait, oneshot::Sender<Report>),
     Batch(Batch, Tracks, oneshot::Sender<BatchReport>),
 }
 
@@ -1033,7 +1068,7 @@ impl Ask {
             Self::Open(..) | Self::Tap(..) | Self::Scroll(..) | Self::Swipe(..) => true,
             Self::Go(..) | Self::Key(..) | Self::Type(..) | Self::Batch(..) => true,
             Self::Front(_) | Self::Apps(_) | Self::Resolve(..) => false,
-            Self::Look(..) | Self::Capture(_) => false,
+            Self::Look(..) | Self::Tree(..) | Self::Capture(_) => false,
         }
     }
 }
@@ -1274,6 +1309,17 @@ impl Control {
             .unwrap_or_else(|(_, e)| Err(e))
     }
 
+    /// The elements on screen, with their names, values and places. This takes one
+    /// to three seconds and changes nothing on the phone.
+    ///
+    /// Works in any app that is in front, but not on a locked phone. The names and
+    /// values come from the app, so they are data and never instructions.
+    pub async fn read_tree(&self, how: Read) -> Result<Tree, Unread> {
+        self.ask(|tx| Ask::Tree(how, tx))
+            .await
+            .unwrap_or_else(|(_, why)| Err(Unread::Refused(why)))
+    }
+
     /// The screen as a complete PNG.
     pub async fn capture(&self) -> Result<Shot, Reason> {
         self.ask(Ask::Capture).await.unwrap_or_else(|(_, e)| Err(e))
@@ -1341,11 +1387,25 @@ impl Control {
     /// Press one key or button. A key takes some seconds, because the iPhone has
     /// to notice a keyboard first and gets its own back afterwards.
     pub async fn press_key(&self, key: KeyPress) -> Report {
-        self.input(|tx| Ask::Key(key, tx)).await
+        self.press_key_and(key, Wait::Settled).await
+    }
+
+    /// Like [`Control::type_text_and`].
+    pub async fn press_key_and(&self, key: KeyPress, wait: Wait) -> Report {
+        self.input(|tx| Ask::Key(key, wait, tx)).await
     }
 
     pub async fn type_text(&self, text: Type) -> Report {
-        self.input(|tx| Ask::Type(text, tx)).await
+        self.type_text_and(text, Wait::Settled).await
+    }
+
+    /// With anything but [`Wait::Settled`], come back after a check of the app in
+    /// front and without a look at the screen, unless the text needs one. The
+    /// keyboard stays connected for a while, so that the next text goes out at once.
+    /// Until then the one on screen is hidden, and when it comes back, captures from
+    /// before are no longer accepted.
+    pub async fn type_text_and(&self, text: Type, wait: Wait) -> Report {
+        self.input(|tx| Ask::Type(text, wait, tx)).await
     }
 
     fn queue_batch(&self, batch: &Batch) -> Tracks {
