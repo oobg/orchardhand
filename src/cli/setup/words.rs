@@ -1,0 +1,404 @@
+//! Every sentence of `ohand setup`, in each language, side by side.
+//!
+//! They are meant to be heard: whole sentences, one or two at a time, and never an
+//! address, the name of a device or a key.
+
+/// Follows the settings of this computer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Language {
+    English,
+    Korean,
+}
+
+/// The way through the menus of the iPhone: the place in a sentence, the English name,
+/// and the Korean one. The Korean names were read on an iPhone with iOS 27.2.1.
+const MENUS: &[(&str, &str, &str)] = &[
+    ("{settings}", "Settings", "설정"),
+    ("{privacy}", "Privacy & Security", "개인정보 보호 및 보안"),
+    ("{developer_mode}", "Developer Mode", "개발자 모드"),
+];
+
+macro_rules! lines {
+    ($($name:ident $english:literal $korean:literal;)*) => {
+        /// What setup can say. `{detail}` is filled in later.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum Line { $($name,)* }
+
+        impl Line {
+            pub const ALL: &[Self] = &[$(Self::$name,)*];
+
+            fn text(self, language: Language) -> &'static str {
+                match (self, language) {
+                    $((Self::$name, Language::English) => $english,
+                    (Self::$name, Language::Korean) => $korean,)*
+                }
+            }
+        }
+    };
+}
+
+lines! {
+    Hello
+        "Let's connect your iPhone. You can stop at any time with Control-C."
+        "아이폰을 연결하겠습니다. 언제든 Control-C로 멈출 수 있습니다.";
+    Noticing
+        "I will notice when that is done."
+        "다 되면 제가 알아차립니다.";
+    RunAgain
+        "Then run `ohand setup` again. It goes on from here."
+        "그다음 `ohand setup` 명령을 다시 실행하세요. 여기서부터 이어집니다.";
+    Stopped
+        "Stopped. Run `ohand setup` to go on from here."
+        "멈췄습니다. `ohand setup` 명령을 실행하면 여기서부터 이어집니다.";
+
+    // Tailscale.
+    TailscaleMissing
+        "Tailscale is not on this computer. Get it from tailscale.com and log in."
+        "이 컴퓨터에 Tailscale이 없습니다. tailscale.com에서 받아 로그인하세요.";
+    TailscaleOff
+        "Tailscale is off on this computer. Turn it on, and log in if it asks."
+        "이 컴퓨터의 Tailscale이 꺼져 있습니다. 켜고, 로그인하라고 하면 로그인하세요.";
+    NoIphone
+        "Your iPhone is not in Tailscale yet. Get Tailscale from the App Store, and log in with the same account as on this computer."
+        "아이폰이 아직 Tailscale에 없습니다. 아이폰의 App Store에서 Tailscale을 받아, 이 컴퓨터와 같은 계정으로 로그인하세요.";
+    Offline
+        "On the iPhone, open the Tailscale app and turn it on."
+        "아이폰에서 Tailscale 앱을 열고 켜세요.";
+    StillWaiting
+        "Still waiting for the iPhone. Check that Tailscale on it uses the same account as this computer."
+        "아직 아이폰을 기다리고 있습니다. 아이폰의 Tailscale이 이 컴퓨터와 같은 계정인지 확인하세요.";
+    InTailscale
+        "Your iPhone is in Tailscale."
+        "아이폰이 Tailscale에 들어왔습니다.";
+    NewAddress
+        "Your iPhone may have a new address. I am looking for it."
+        "아이폰의 주소가 바뀌었을 수 있어 찾고 있습니다.";
+
+    // Pairing.
+    SameWifi
+        "Now pair the iPhone, only this once. Put it on the same Wi-Fi as this computer."
+        "이제 아이폰을 페어링합니다. 한 번만 하면 됩니다. 아이폰을 이 컴퓨터와 같은 와이파이에 연결하세요.";
+    Choose
+        "On the iPhone, open {settings}, then {privacy}, then {developer_mode}. Choose orchardhand in the list of devices there."
+        "아이폰에서 {settings}, {privacy}, {developer_mode} 순서로 여세요. 그 화면의 기기 목록에서 orchardhand를 고르세요.";
+    Digits
+        "Type these six digits on the iPhone: {detail}. To hear them again, press Return here."
+        "아이폰에 이 숫자 여섯 개를 넣으세요. {detail}. 다시 들으려면 여기서 Return을 누르세요.";
+    DigitsAlone
+        "Type these six digits on the iPhone: {detail}."
+        "아이폰에 이 숫자 여섯 개를 넣으세요. {detail}.";
+    DigitsAgain
+        "The digits are {detail}."
+        "숫자는 {detail}.";
+    DigitsChanged
+        "The digits from before no longer work. The new ones are {detail}."
+        "앞의 숫자는 이제 쓸 수 없습니다. 새 숫자는 {detail}.";
+    WrongDigits
+        "Those digits did not match. Choose orchardhand on the iPhone again. New digits appear here."
+        "숫자가 맞지 않았습니다. 아이폰에서 orchardhand를 다시 고르세요. 여기에 새 숫자가 나옵니다.";
+    ThreeWrong
+        "The digits did not match three times, so I wait half a minute. Then choose orchardhand on the iPhone again."
+        "숫자가 세 번 맞지 않아 30초 동안 기다립니다. 그다음 아이폰에서 orchardhand를 다시 고르세요.";
+    DigitsTooOld
+        "Those digits are too old now. Choose orchardhand on the iPhone again for new ones."
+        "그 숫자는 시간이 지나 쓸 수 없습니다. 아이폰에서 orchardhand를 다시 고르면 새 숫자가 나옵니다.";
+    Cancelled
+        "The iPhone stopped the pairing. Choose orchardhand there again."
+        "아이폰에서 페어링이 멈췄습니다. 아이폰에서 orchardhand를 다시 고르세요.";
+    NotStarted
+        "An iPhone came, but the pairing did not start. Choose orchardhand there again."
+        "아이폰이 왔지만 페어링이 시작되지 않았습니다. 아이폰에서 orchardhand를 다시 고르세요.";
+    OtherWifi
+        "Is orchardhand not in the list? Then the iPhone is on another Wi-Fi. Guest networks also keep devices apart."
+        "목록에 orchardhand가 없나요? 그러면 아이폰이 다른 와이파이에 있습니다. 손님용 와이파이에서도 서로 보이지 않습니다.";
+    DeveloperModeFirst
+        "If there is no list of devices, turn on Developer Mode on the same page. The iPhone restarts. Unlock it, and go back to that page. I keep waiting."
+        "기기 목록이 없으면 같은 화면에서 개발자 모드 스위치를 켜세요. 아이폰이 다시 시작됩니다. 잠금을 풀고 그 화면으로 돌아가세요. 저는 계속 기다립니다.";
+    DeveloperModeMissing
+        "If Developer Mode is not there, connect the iPhone by cable. I will ask it to show Developer Mode."
+        "개발자 모드 메뉴가 없으면 아이폰을 케이블로 연결하세요. 메뉴를 보여 달라고 제가 아이폰에 요청하겠습니다.";
+    Trust
+        "Unlock the iPhone. If it asks whether to trust this computer, choose Trust."
+        "아이폰의 잠금을 푸세요. 이 컴퓨터를 신뢰할지 물으면 신뢰를 고르세요.";
+    Shown
+        "I asked the iPhone to show Developer Mode. Close Settings and open it again. It is near the end of Privacy & Security."
+        "개발자 모드 메뉴를 보여 달라고 아이폰에 요청했습니다. 설정 앱을 닫았다가 다시 여세요. 개인정보 보호 및 보안 화면의 끝 가까이에 있습니다.";
+    CableAgain
+        "The iPhone could not be asked over the cable. Unplug the cable and plug it in again."
+        "케이블로 아이폰에 요청하지 못했습니다. 케이블을 뽑았다가 다시 꽂으세요.";
+    NobodyCame
+        "No iPhone was paired in five minutes, so I stopped waiting."
+        "5분 동안 페어링한 아이폰이 없어 기다리기를 멈췄습니다.";
+    PairingFailed
+        "The pairing did not work: {detail}"
+        "페어링이 되지 않았습니다. 이유는 영어로 이렇습니다. {detail}";
+    NotSaved
+        "The pairing could not be saved: {detail} The iPhone now lists a pairing that this computer lost. Remove it there."
+        "페어링을 저장하지 못했습니다. 이유는 영어로 이렇습니다. {detail} 아이폰의 목록에 남은 페어링은 쓸 수 없으니 지우세요.";
+    Paired
+        "Paired. You will not need digits again."
+        "페어링했습니다. 숫자는 다시 넣지 않아도 됩니다.";
+    AlreadyPaired
+        "Your iPhone is already paired."
+        "아이폰은 이미 페어링되어 있습니다.";
+    PairNew
+        "The iPhone no longer accepts the pairing from before, so I make a new one."
+        "아이폰이 예전 페어링을 받아 주지 않아 새로 페어링합니다.";
+    PairingRefused
+        "The iPhone refused this pairing. Only if you removed the pairing on the iPhone or erased it, run `ohand setup --pair-again`."
+        "아이폰이 이 페어링을 거절했습니다. 아이폰에서 페어링을 지웠거나 아이폰을 초기화했을 때만 `ohand setup --pair-again` 명령을 실행하세요.";
+    PairingFile
+        "The saved pairing cannot be used. {detail} To pair again, run `ohand setup --pair-again`."
+        "저장된 페어링을 쓸 수 없습니다. 이유는 영어로 이렇습니다. {detail} 새로 페어링하려면 `ohand setup --pair-again` 명령을 실행하세요.";
+    OtherIphone
+        "The iPhone that you paired is not in Tailscale yet. Open the Tailscale app on that one and turn it on."
+        "페어링한 아이폰이 아직 Tailscale에 없습니다. 그 아이폰에서 Tailscale 앱을 열고 켜세요.";
+    OtherDevice
+        "Something else answered in place of your iPhone, so I stopped. Only if you erased the iPhone, run `ohand setup --pair-again`."
+        "아이폰이 아닌 다른 기기가 대신 답해서 멈췄습니다. 아이폰을 초기화했을 때만 `ohand setup --pair-again` 명령을 실행하세요.";
+
+    // Connecting.
+    Connecting
+        "Connecting to your iPhone. Keep it unlocked. This can take a minute."
+        "아이폰에 연결하고 있습니다. 잠기지 않게 두세요. 1분쯤 걸릴 수 있습니다.";
+    Preparing
+        "The iPhone is getting ready, as after every restart. Keep it unlocked."
+        "아이폰이 준비하고 있습니다. 다시 시작한 뒤에는 늘 이렇습니다. 잠기지 않게 두세요.";
+    Connected
+        "Connected to your iPhone."
+        "아이폰에 연결했습니다.";
+    ConnectedUnseen
+        "Connected to your iPhone. An app that you protect may be open, so I did not look at the screen."
+        "아이폰에 연결했습니다. 보호한 앱이 열려 있을 수 있어 화면은 보지 않았습니다.";
+    Locked
+        "The iPhone is locked. Unlock it."
+        "아이폰이 잠겨 있습니다. 잠금을 푸세요.";
+    DeveloperModeOff
+        "Developer Mode is off. On the iPhone, open {settings}, then {privacy}, then {developer_mode}, and turn it on. The iPhone restarts. Then unlock it."
+        "개발자 모드가 꺼져 있습니다. 아이폰에서 {settings}, {privacy}, {developer_mode} 순서로 열어 켜세요. 아이폰이 다시 시작되면 잠금을 푸세요.";
+    Restarting
+        "The iPhone is restarting."
+        "아이폰이 다시 시작되고 있습니다.";
+    Back
+        "The iPhone is back. Unlock it."
+        "아이폰이 돌아왔습니다. 잠금을 푸세요.";
+    NotOnWifi
+        "The iPhone does not take connections now. Turn on Wi-Fi on it, and unlock it. Any Wi-Fi is fine."
+        "아이폰이 지금 연결을 받지 않습니다. 아이폰의 와이파이를 켜고 잠금을 푸세요. 어떤 와이파이든 됩니다.";
+    NoAnswer
+        "The iPhone does not answer. Wake it and unlock it."
+        "아이폰이 답하지 않습니다. 화면을 켜고 잠금을 푸세요.";
+    NotReady
+        "The iPhone did not get ready. Keep it unlocked. If this stays so, restart the iPhone."
+        "아이폰이 준비를 마치지 못했습니다. 잠기지 않게 두세요. 계속 이러면 아이폰을 다시 시작하세요.";
+    InUse
+        "Another ohand uses the iPhone now. I go on when it is done."
+        "다른 ohand가 지금 아이폰을 쓰고 있습니다. 끝나면 이어 가겠습니다.";
+    Proxy
+        "The proxy did not connect to the iPhone. Check that it runs and allows connections to the iPhone."
+        "프록시가 아이폰에 연결하지 못했습니다. 프록시가 켜져 있고 아이폰으로 가는 연결을 허용하는지 확인하세요.";
+    Tunnel
+        "Only the first of two connections worked. Often a firewall is on the way. Allow the connection there."
+        "연결 두 개 중 첫 번째만 됐습니다. 방화벽이 막는 일이 많습니다. 방화벽에서 이 연결을 허용하세요.";
+    Unknown
+        "That did not work yet. {detail} Keep the iPhone unlocked and on Wi-Fi."
+        "아직 되지 않았습니다. 이유는 영어로 이렇습니다. {detail} 아이폰을 와이파이에 연결하고 잠기지 않게 두세요.";
+    Failed
+        "Setup cannot go on. {detail}"
+        "더 이어 갈 수 없습니다. 이유는 영어로 이렇습니다. {detail}";
+    Taken
+        "You have control of the iPhone. To go on, run `ohand give` in another window."
+        "지금 아이폰의 제어권은 사용자에게 있습니다. 이어 가려면 다른 창에서 `ohand give` 명령을 실행하세요.";
+    Served
+        "A running `ohand serve` uses the iPhone. Stop `ohand serve` first. Nothing was changed."
+        "실행 중인 `ohand serve`가 아이폰을 쓰고 있습니다. 먼저 `ohand serve`를 멈추세요. 바뀐 것은 없습니다.";
+    AlreadyServed
+        "ohand is already running for this iPhone, so nothing was checked."
+        "이 아이폰을 위한 ohand가 이미 실행 중이어서 따로 확인하지 않았습니다.";
+
+    // A damaged file.
+    ProxyUnknown
+        "The file with the saved iPhone is damaged, so I cannot tell if you had set up a proxy. I connect without a proxy. If you need one, press Control-C, and use `ohand use` with --proxy instead."
+        "저장된 아이폰 파일이 망가져 프록시를 쓰셨는지 알 수 없습니다. 프록시 없이 연결합니다. 필요하면 Control-C를 누르고, 대신 `ohand use` 명령에 --proxy를 붙여 쓰세요.";
+    NeedAProxy
+        "The file with the saved iPhone is damaged, so I cannot tell if you had set up a proxy. If you need one, press Control-C, and use `ohand use` with --proxy instead. To go on without a proxy, press Return."
+        "저장된 아이폰 파일이 망가져 프록시를 쓰셨는지 알 수 없습니다. 필요하면 Control-C를 누르고, 대신 `ohand use` 명령에 --proxy를 붙여 쓰세요. 프록시 없이 이어 가려면 Return을 누르세요.";
+    NotAnswered
+        "Nobody answered, so I did not connect. Run `ohand setup` again in a terminal to go on."
+        "답이 없어 연결하지 않았습니다. 이어 가려면 터미널에서 `ohand setup` 명령을 다시 실행하세요.";
+
+    // The end, until setup can start the server and invite an agent (#111).
+    TryIt
+        "To try it, run `ohand open com.apple.calculator`."
+        "시험해 보려면 `ohand open com.apple.calculator` 명령을 실행하세요.";
+    LetAgentsIn
+        "To let an agent on another computer use it, read `ohand help serve`."
+        "다른 컴퓨터의 에이전트가 쓰게 하려면 `ohand help serve` 명령으로 도움말을 읽으세요.";
+}
+
+/// One line, ready to be said in any language.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Words {
+    pub line: Line,
+    detail: Option<String>,
+}
+
+impl From<Line> for Words {
+    fn from(line: Line) -> Self {
+        Self { line, detail: None }
+    }
+}
+
+impl Words {
+    /// For what is only known as an English text, or for digits.
+    pub fn with(line: Line, detail: impl Into<String>) -> Self {
+        let detail = Some(detail.into());
+        Self { line, detail }
+    }
+
+    pub fn told_in(&self, language: Language) -> String {
+        let mut text = self.line.text(language).to_owned();
+        for (place, english, korean) in MENUS {
+            let name = match language {
+                Language::English => (*english).to_owned(),
+                // Also in English, for an iPhone that speaks it.
+                Language::Korean => format!("{korean}({english})"),
+            };
+            text = text.replace(place, &name);
+        }
+        // Last, so that nothing in it is taken for a place.
+        text.replace("{detail}", self.detail.as_deref().unwrap_or_default())
+    }
+}
+
+impl Language {
+    pub fn of_this_computer() -> Self {
+        Self::from(|name| std::env::var(name).ok(), of_the_system)
+    }
+
+    /// The usual variables in their usual order, and without them the system.
+    fn from(variable: impl Fn(&str) -> Option<String>, system: impl FnOnce() -> String) -> Self {
+        let set = ["LC_ALL", "LC_MESSAGES", "LANG"]
+            .into_iter()
+            .find_map(|name| variable(name).filter(|value| !value.is_empty()));
+        let name = set.unwrap_or_else(system).to_lowercase();
+        match name.split(['-', '_', '.', '@']).next() {
+            Some("ko") => Self::Korean,
+            _ => Self::English,
+        }
+    }
+}
+
+/// Like `ko-KR`, or nothing.
+#[cfg(target_os = "macos")]
+fn of_the_system() -> String {
+    let said = std::process::Command::new("/usr/bin/defaults")
+        .args(["read", "-g", "AppleLanguages"])
+        .stdin(std::process::Stdio::null())
+        .output();
+    let said = said.map(|said| said.stdout).unwrap_or_default();
+    // A list in brackets, and the first one is the language of the menus.
+    let said = String::from_utf8_lossy(&said).into_owned();
+    said.split('"').nth(1).unwrap_or_default().into()
+}
+
+#[cfg(windows)]
+fn of_the_system() -> String {
+    /// The part of the number that names the language and not the country.
+    const PRIMARY: u16 = 0x3ff;
+    const KOREAN: u16 = 0x12;
+    // SAFETY: It takes nothing and only returns a number.
+    let language = unsafe { windows_sys::Win32::Globalization::GetUserDefaultUILanguage() };
+    let is_korean = language & PRIMARY == KOREAN;
+    if is_korean { "ko" } else { "" }.into()
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
+fn of_the_system() -> String {
+    String::new()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn is_korean(c: char) -> bool {
+        ('가'..='힣').contains(&c)
+    }
+
+    /// The places in it, in any order.
+    fn places(text: &str) -> Vec<&str> {
+        let mut all: Vec<_> = text
+            .split('{')
+            .skip(1)
+            .map(|rest| rest.split('}').next().unwrap())
+            .collect();
+        all.sort_unstable();
+        all.dedup();
+        all
+    }
+
+    #[test]
+    fn every_line_is_there_in_every_language() {
+        for line in Line::ALL {
+            let english = line.text(Language::English);
+            let korean = line.text(Language::Korean);
+            assert!(
+                !english.is_empty() && !english.contains(is_korean),
+                "{line:?}"
+            );
+            assert!(korean.contains(is_korean), "{line:?} has no Korean");
+            assert_eq!(places(english), places(korean), "{line:?}");
+        }
+    }
+
+    #[test]
+    fn every_line_is_for_the_ear() {
+        for language in [Language::English, Language::Korean] {
+            for line in Line::ALL {
+                let said = Words::with(*line, "Why.").told_in(language);
+                assert!(said.ends_with(['.', '?']), "{said}");
+                for odd in ["{", "}", "|", ">", "\n", "  ", "(", "—", ";"] {
+                    // Only the English name of a menu is in brackets.
+                    let is_menu = odd == "(" && language == Language::Korean;
+                    assert!(is_menu || !said.contains(odd), "{said}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_detail_stays_as_it_is() {
+        let words = Words::with(Line::Failed, "Read {settings}.");
+        assert!(
+            words
+                .told_in(Language::English)
+                .ends_with("Read {settings}.")
+        );
+    }
+
+    #[test]
+    fn follows_the_language_of_the_computer() {
+        for (variables, system, korean) in [
+            (&[("LANG", "ko_KR.UTF-8")][..], "en-US", true),
+            (&[("LANG", "en_US.UTF-8")], "ko-KR", false),
+            (&[("LC_ALL", "ko"), ("LANG", "en_US")], "", true),
+            (&[("LC_ALL", ""), ("LC_MESSAGES", "ko_KR")], "", true),
+            (&[("LANG", "C.UTF-8")], "ko-KR", false),
+            (&[], "ko-KR", true),
+            (&[], "kok-IN", false),
+            (&[], "", false),
+        ] {
+            let variable = |name: &str| {
+                let found = variables.iter().find(|(known, _)| *known == name);
+                found.map(|(_, value)| value.to_string())
+            };
+            let language = Language::from(variable, || system.into());
+            assert_eq!(
+                language == Language::Korean,
+                korean,
+                "{variables:?} {system}"
+            );
+        }
+    }
+}

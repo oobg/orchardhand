@@ -23,7 +23,7 @@ use serde_json::Value;
 use tokio::{
     sync::{Mutex, MutexGuard, Notify},
     task::JoinSet,
-    time::{Instant, sleep, sleep_until, timeout},
+    time::{Instant, sleep, sleep_until, timeout, timeout_at},
 };
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -65,6 +65,8 @@ const DESCRIBING: Duration = Duration::from_secs(25);
 /// From taking the lock to listening. The server does more in between.
 const ANSWERING: Duration = Duration::from_secs(5);
 const STOPPING: Duration = Duration::from_secs(15);
+/// The same for whoever only looks. After it, the iPhone counts as in use.
+const ENDING: Duration = Duration::from_secs(5);
 /// How long the server lets a request of the background process run on.
 const HANDING_OVER: Duration = Duration::from_secs(15);
 /// From the end of the background process until the server listens.
@@ -338,13 +340,9 @@ impl Keeper {
         if takes == 0 {
             return;
         }
-        match Store::open(self.rules.folder()) {
-            Ok(mut store) => {
-                store.holder = self.holder;
-                handover::answer(&store, takes, released);
-            }
-            Err(e) => complain!("warning: cannot tell `ohand take` that everything stopped: {e}"),
-        }
+        let mut store = Store::unchecked(self.rules.folder());
+        store.holder = self.holder;
+        handover::answer(&store, takes, released);
     }
 
     /// Stops everything when the owner takes control, and says so. Requests see the
@@ -958,15 +956,30 @@ pub fn interrupted(request: &Request, why: Why) -> Answer {
 /// What the background process says about its iPhone. `None` when there is no
 /// such process.
 pub async fn describe(dir: &Path) -> Option<Found> {
-    let mut keeper = wire::connect(dir).await.ok()?;
-    let asked = async {
-        wire::send(&mut keeper, &ToKeeper::Describe, &[]).await?;
-        wire::receive(&mut keeper).await
-    };
-    match timeout(DESCRIBING, asked).await {
-        Ok(Ok((FromKeeper::Described(found), _))) => Some(found),
-        _ => Some(Found::busy()),
+    let mut until = Instant::now() + DESCRIBING;
+    let mut is_ending = false;
+    while Instant::now() < until {
+        if let Ok(mut keeper) = wire::connect(dir).await {
+            let asked = async {
+                wire::send(&mut keeper, &ToKeeper::Describe, &[]).await?;
+                wire::receive(&mut keeper).await
+            };
+            match timeout_at(until, asked).await {
+                Ok(Ok((FromKeeper::Described(found), _))) => return Some(found),
+                // The command before this one was its last. Another one may start next.
+                Ok(Err(_)) if !is_ending => {
+                    is_ending = true;
+                    until = until.min(Instant::now() + ENDING);
+                }
+                Ok(Err(_)) => {}
+                _ => break,
+            }
+        } else if !is_ending || matches!(claim(dir), Ok(Some(_))) {
+            return None;
+        }
+        sleep(POLL).await;
     }
+    Some(Found::busy())
 }
 
 /// The same, but only for this iPhone through this proxy. `None` also after a
