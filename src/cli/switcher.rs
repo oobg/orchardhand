@@ -16,7 +16,7 @@ use tokio::{
 
 use crate::control::{
     App, Asking, Batch, Button, Changes, Connect, Control, Device, Expect, Fault, Front, Input,
-    Launch, Reading, Reason, Say, Scene, Shot, Step, Touch,
+    Launch, Reading, Reason, Say, Scene, Shot, Step, Touch, TreeReading,
 };
 
 /// How long the app switcher may stay on the screen after something else counts as
@@ -271,6 +271,14 @@ impl<D: Device> Device for Watched<D> {
 
     fn read(&mut self) -> Reading {
         self.inner.read()
+    }
+
+    fn read_tree(&mut self, quick: bool) -> TreeReading {
+        self.inner.read_tree(quick)
+    }
+
+    async fn finish(&mut self) {
+        self.inner.finish().await;
     }
 
     async fn capture(&mut self) -> Result<Vec<u8>, Fault> {
