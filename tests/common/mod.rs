@@ -4,7 +4,7 @@
 
 use std::{
     path::PathBuf,
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{Arc, Mutex, MutexGuard, TryLockError},
     time::Duration,
 };
 
@@ -32,6 +32,7 @@ pub struct Phone {
     pub breaks: bool,
     pub connections: usize,
     pub captures: usize,
+    pub captured: Option<Instant>,
     pub picture: Vec<u8>,
     pub touches: Vec<Touch>,
     pub keys: usize,
@@ -42,6 +43,11 @@ pub struct Phone {
     pub stuck: bool,
     /// The Home button does nothing.
     pub ignores_home: bool,
+    /// How long after it was asked for another app covers the screen. `None` when
+    /// the screen never changes.
+    pub covers_after: Option<Duration>,
+    /// When the last one did.
+    pub covered: Option<Instant>,
     /// Whether the screen changes when a finger lifts.
     pub reacts: bool,
     changes: watch::Sender<Scene>,
@@ -54,6 +60,13 @@ impl Phone {
         self.changes.send_replace(Scene {
             is_still: false,
             changed: None,
+        });
+    }
+
+    pub fn stops_moving(&mut self) {
+        self.changes.send_replace(Scene {
+            is_still: true,
+            changed: Some(Instant::now()),
         });
     }
 }
@@ -71,6 +84,7 @@ impl Fake {
             breaks: false,
             connections: 0,
             captures: 0,
+            captured: None,
             picture: PNG.to_vec(),
             touches: Vec::new(),
             keys: 0,
@@ -78,6 +92,8 @@ impl Fake {
             launched: Vec::new(),
             stuck: false,
             ignores_home: false,
+            covers_after: Some(Duration::ZERO),
+            covered: None,
             reacts: true,
             changes: watch::Sender::new(Scene {
                 is_still: true,
@@ -86,8 +102,39 @@ impl Fake {
         })))
     }
 
+    /// Fails instead of waiting forever, for example when one statement calls it
+    /// twice.
     pub fn at(&self) -> MutexGuard<'_, Phone> {
-        self.0.lock().unwrap()
+        for _ in 0..5000 {
+            match self.0.try_lock() {
+                Ok(phone) => return phone,
+                Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(1)),
+                Err(e) => panic!("{e}"),
+            }
+        }
+        panic!("someone keeps the pretend iPhone locked");
+    }
+
+    /// Something else covers the screen soon.
+    fn cover(&self) {
+        let Some(after) = self.at().covers_after else {
+            return;
+        };
+        let phone = self.clone();
+        let cover = move || {
+            let mut phone = phone.at();
+            phone.covered = Some(Instant::now());
+            if phone.changes.borrow().is_still {
+                phone.stops_moving();
+            }
+        };
+        if after.is_zero() {
+            return cover();
+        }
+        tokio::spawn(async move {
+            tokio::time::sleep(after).await;
+            cover();
+        });
     }
 
     pub fn taps(&self) -> usize {
@@ -131,6 +178,7 @@ impl Device for Fake {
     async fn capture(&mut self) -> Result<Vec<u8>, Fault> {
         let mut phone = self.at();
         phone.captures += 1;
+        phone.captured = Some(Instant::now());
         if let Some(front) = phone.front_after_capture.take() {
             phone.front = front;
         }
@@ -154,6 +202,8 @@ impl Device for Fake {
         phone.launched.push(app.app.clone());
         if !phone.stuck {
             phone.front = Front::App(app.app.clone());
+            drop(phone);
+            self.cover();
         }
         Ok(())
     }
@@ -210,6 +260,8 @@ impl Device for Fake {
             Button::Home if down && !phone.ignores_home => {
                 phone.front = Front::Home;
                 phone.stuck = false;
+                drop(phone);
+                self.cover();
             }
             Button::Lock if down => phone.front = Front::Locked,
             _ => {}
