@@ -385,6 +385,10 @@ pub struct Answer {
     pub state: Option<Noticed>,
     /// The app in front, when the iPhone says it and the owner does not protect it.
     pub app: Option<String>,
+    /// The name of the app that was opened, when only its sound fits what was
+    /// asked for. It can be the wrong one.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub found_by_sound: Option<String>,
     /// Names the picture in `png` for the next input.
     pub capture: Option<String>,
     /// For several steps: how many were done.
@@ -419,6 +423,7 @@ impl Answer {
             timing: Vec::new(),
             calls: Vec::new(),
             unchecked: Vec::new(),
+            found_by_sound: None,
             png: None,
         }
     }

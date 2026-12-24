@@ -70,6 +70,22 @@ pub struct Session {
     pauses: Option<u64>,
 }
 
+/// An app that was looked up by name.
+struct Located {
+    bundle_id: String,
+    /// Its name, when only the sound fits.
+    by_sound: Option<String>,
+}
+
+impl Located {
+    fn sure(bundle_id: &str) -> Self {
+        Self {
+            bundle_id: bundle_id.into(),
+            by_sound: None,
+        }
+    }
+}
+
 /// Whether an input ended because of [`Control::stop`].
 trait Interrupted {
     fn was_interrupted(&self) -> bool;
@@ -279,19 +295,24 @@ impl Session {
     /// The bundle ID for each name. When it is not clear which app is meant, this
     /// only names those that are near, because the nearest could be the wrong one.
     /// `by_sound` also takes an app that only sounds like the name.
-    async fn locate(&self, wanted: &[&str], by_sound: bool) -> Result<Vec<String>, Why> {
+    async fn locate(&self, wanted: &[&str], by_sound: bool) -> Result<Vec<Located>, Why> {
         const MOST: usize = 5;
         if wanted.iter().all(|name| is_bundle_id(name)) {
-            return Ok(wanted.iter().map(|id| (*id).to_owned()).collect());
+            return Ok(wanted.iter().map(|id| Located::sure(id)).collect());
         }
         let apps = self.control.apps().await.map_err(|r| Why::from(&r))?;
         let find = |name: &&str| {
             if is_bundle_id(name) {
-                return Ok((*name).to_owned());
+                return Ok(Located::sure(name));
             }
             let near = match names::find(&apps, name) {
-                names::Found::One(app) => return Ok(app.bundle_id.clone()),
-                names::Found::Heard(app) if by_sound => return Ok(app.bundle_id.clone()),
+                names::Found::One(app) => return Ok(Located::sure(&app.bundle_id)),
+                names::Found::Heard(app) if by_sound => {
+                    return Ok(Located {
+                        bundle_id: app.bundle_id.clone(),
+                        by_sound: Some(app.name.clone()),
+                    });
+                }
                 names::Found::Heard(app) => vec![app],
                 names::Found::Several(near) => near,
             };
@@ -646,7 +667,7 @@ impl Session {
             .iter()
             .map(|step| match step {
                 Move::Open { .. } => Move::Open {
-                    app: found.next().unwrap_or_default(),
+                    app: found.next().map(|app| app.bundle_id).unwrap_or_default(),
                 },
                 step => step.clone(),
             })
@@ -725,7 +746,10 @@ impl Session {
 
     async fn open(&mut self, app: &str, show: bool, timer: &mut Timer) -> Result<Answer, Why> {
         let mut found = timer.time("find app", self.locate(&[app], true)).await?;
-        let bundle_id = found.remove(0);
+        let Located {
+            bundle_id,
+            by_sound,
+        } = found.remove(0);
         if self.rules.permit()?.protects(&bundle_id) {
             return Err(Why::new(Code::Protected, "the owner protects this app"));
         }
@@ -766,6 +790,7 @@ impl Session {
                 ),
             ));
         }
+        answer.found_by_sound = by_sound;
         Ok(answer)
     }
 

@@ -521,6 +521,11 @@ pub const FIELDS: &[(&str, &str, &str)] = &[
         "string",
         "After a tap: `seen` when the screen changed, `no_change` when it did not. Neither proves what the tap did",
     ),
+    (
+        "found_by_sound",
+        "string",
+        "The name of the app that `open` chose by its sound. If it is not the one you meant, use its bundle ID",
+    ),
     ("done", "integer", "How many steps were done"),
     ("apps", "array", "Objects with `name` and `bundle_id`"),
     (

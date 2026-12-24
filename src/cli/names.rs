@@ -20,6 +20,9 @@ trait Language: Sync {
     fn is_written_in(&self, name: &str) -> bool;
     /// Whether `name` could be `latin`, written as it sounds.
     fn sounds_like(&self, name: &str, latin: &str) -> bool;
+    /// What Apple calls its own app of that name in English, because some iPhones
+    /// list only that.
+    fn apple_app(&self, name: &str) -> Option<&'static str>;
     /// Whether that is sure enough to open `latin`. If not, it is only shown.
     fn is_sure(&self, name: &str, latin: &str) -> bool;
 }
@@ -38,6 +41,17 @@ pub fn find<'a>(apps: &'a [App], wanted: &str) -> Found<'a> {
         return Found::Several(Vec::new());
     }
     let all = |fits: &dyn Fn(&App) -> bool| apps.iter().filter(|a| fits(a)).collect::<Vec<_>>();
+    // A plain word such as 메모 always means Apple's app first.
+    let apple = LANGUAGES.iter().find_map(|l| l.apple_app(&word));
+    if let Some(name) = apple {
+        let own = all(&|app| {
+            app.bundle_id.starts_with("com.apple.")
+                && (app.name == name || plain(&app.name) == word)
+        });
+        if let [one] = own[..] {
+            return Found::One(one);
+        }
+    }
     // The first way that finds something decides.
     for same in [
         all(&|app| app.name == wanted),
@@ -63,7 +77,8 @@ pub fn find<'a>(apps: &'a [App], wanted: &str) -> Found<'a> {
         })
     };
     let near = all(&|app| sounds(app).is_some());
-    if let [one] = near[..]
+    if apple.is_none()
+        && let [one] = near[..]
         && let Some(language) = sounds(one)
         && if language.is_written_in(wanted) {
             language.is_sure(&word, &one.name)
@@ -217,6 +232,47 @@ impl Language for Korean {
             c => vowel(c) == open,
         });
         first_fits && Self::fits(&english(latin), &sounds) || spelled(latin) == name
+    }
+
+    fn apple_app(&self, name: &str) -> Option<&'static str> {
+        const APPS: &[(&str, &str)] = &[
+            ("건강", "Health"),
+            ("게임", "Games"),
+            ("계산기", "Calculator"),
+            ("나의찾기", "Find My"),
+            ("나침반", "Compass"),
+            ("날씨", "Weather"),
+            ("뉴스", "News"),
+            ("단축어", "Shortcuts"),
+            ("도서", "Books"),
+            ("메모", "Notes"),
+            ("메시지", "Messages"),
+            ("메일", "Mail"),
+            ("미리알림", "Reminders"),
+            ("번역", "Translate"),
+            ("사진", "Photos"),
+            ("설정", "Settings"),
+            ("시계", "Clock"),
+            ("암호", "Passwords"),
+            ("연락처", "Contacts"),
+            ("음성메모", "Voice Memos"),
+            ("음악", "Music"),
+            ("일기", "Journal"),
+            ("전화", "Phone"),
+            ("주식", "Stocks"),
+            ("지갑", "Wallet"),
+            ("지도", "Maps"),
+            ("측정", "Measure"),
+            ("카메라", "Camera"),
+            ("캘린더", "Calendar"),
+            ("파일", "Files"),
+            ("팁", "Tips"),
+            ("피트니스", "Fitness"),
+            ("홈", "Home"),
+            ("확대기", "Magnifier"),
+        ];
+        let app = APPS.iter().find(|(korean, _)| *korean == name);
+        app.map(|(_, english)| *english)
     }
 
     fn is_sure(&self, name: &str, latin: &str) -> bool {
@@ -496,6 +552,32 @@ mod tests {
             };
             assert_eq!(found, name, "{korean}");
         }
+    }
+
+    #[test]
+    fn a_plain_word_means_the_app_of_apple() {
+        let mut apps = ["Momo", "Season", "사진", "Jade", "Notes"]
+            .map(app)
+            .to_vec();
+        for (name, id) in [
+            ("Notes", "com.apple.mobilenotes"),
+            ("Photos", "com.apple.mobileslideshow"),
+        ] {
+            apps.push(App {
+                name: name.into(),
+                bundle_id: id.into(),
+            });
+        }
+        assert_eq!(find(&apps, "메모"), Found::One(&apps[5]));
+        assert_eq!(find(&apps, "사진"), Found::One(&apps[6]));
+        // Without the app of Apple, nothing is guessed in its place.
+        assert_eq!(
+            find(&[app("Camry")], "카메라"),
+            Found::Several(vec![&app("Camry")])
+        );
+        assert_eq!(find(&apps, "지도"), Found::Several(vec![&apps[3]]));
+        // Someone else's app of the same name is no app of Apple.
+        assert_eq!(find(&apps[..5], "사진"), Found::One(&apps[2]));
     }
 
     #[test]

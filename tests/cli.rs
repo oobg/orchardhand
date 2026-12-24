@@ -185,6 +185,8 @@ async fn a_name_that_is_not_clear_gets_suggestions_and_opens_nothing() {
     for name in ["NOTES", "no tes", "노츠"] {
         let answer = ask(&mut session, open(name)).await;
         assert_eq!(answer.app.as_deref(), Some(APP), "{name}");
+        let heard = (name == "노츠").then_some("Notes");
+        assert_eq!(answer.found_by_sound.as_deref(), heard, "{name}");
     }
     let answer = ask(&mut session, batch(vec![open_step("notes")])).await;
     assert_eq!(answer.outcome, Ending::Sent);

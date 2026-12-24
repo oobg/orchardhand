@@ -1100,6 +1100,9 @@ fn describe(answer: &Answer) -> String {
     if let Some(why) = &answer.reason {
         text += &format!("  {}: {}", why.code, why.message);
     }
+    if let Some(name) = &answer.found_by_sound {
+        text += &format!("  found by sound: {name}");
+    }
     if !answer.unchecked.is_empty() {
         text += &format!("  not checked: {}", answer.unchecked.join(", "));
     }
