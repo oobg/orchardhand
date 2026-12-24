@@ -16,13 +16,13 @@ use super::{
     calls::{Calls, Measured},
     devices::Found,
     picture,
-    rules::{Policy, Rules},
+    rules::Rules,
 };
 use crate::{
     control::{
         self, Batch, BatchReport, Change, Connect, Control, Direction, Expect, Field, Front,
-        HiddenApp, KeyPress, Launch, Limits, Link, Method, Outcome, Reason, Report, Say, Scroll,
-        Shot, ShotId, Swipe, Tap, Target, keys::Layout,
+        KeyPress, Launch, Limits, Link, Method, Outcome, Reason, Report, Say, Scroll, Shot, ShotId,
+        Swipe, Tap, Target, keys::Layout,
     },
     phone::Point,
 };
@@ -59,9 +59,6 @@ pub struct Session {
     seen: Option<Seen>,
     /// How long a picture counts.
     fresh: Duration,
-    trusting: bool,
-    /// This connection has said which app is in front.
-    names_apps: bool,
     /// Whether there has been a connection.
     was_up: bool,
 }
@@ -112,8 +109,6 @@ impl Session {
             id: id[..8].to_owned(),
             seen: None,
             fresh,
-            trusting: false,
-            names_apps: false,
             was_up: false,
         }
     }
@@ -174,7 +169,7 @@ impl Session {
         say: Say<'_>,
         timer: &mut Timer,
     ) -> Result<Answer, Why> {
-        self.permit(say)?;
+        self.rules.permit()?;
         timer.time("connect", self.connected(say)).await?;
         match request {
             Request::Apps => self.apps(timer).await,
@@ -203,21 +198,6 @@ impl Session {
         }
     }
 
-    /// The owner's rules right now, or why nothing may happen.
-    fn permit(&mut self, say: Say<'_>) -> Result<Policy, Why> {
-        let policy = self.rules.permit()?;
-        if policy.trust_captures != self.trusting {
-            self.trusting = policy.trust_captures;
-            let hidden = if self.trusting {
-                HiddenApp::TrustCapture
-            } else {
-                HiddenApp::Refuse
-            };
-            self.control.set_hidden(hidden, say);
-        }
-        Ok(policy)
-    }
-
     async fn connected(&mut self, say: Say<'_>) -> Result<(), Why> {
         let began = tokio::time::Instant::now();
         let mut said = String::new();
@@ -236,8 +216,6 @@ impl Session {
                     // A connection that worked is tried again in a moment, so
                     // wait for that one try.
                     let before = *failures_before.get_or_insert(failures);
-                    // Developer Mode may be off after a restart.
-                    self.names_apps = false;
                     if !self.was_up || failures > before || retry_in > SOON {
                         return Err(Why::new("not_connected", error));
                     }
@@ -292,24 +270,6 @@ impl Session {
         why
     }
 
-    /// Going to another app is fine from any, also from a protected one, because
-    /// nothing in it is used or shown. Only an iPhone that never names the app in
-    /// front needs the owner's permission, and one that did so once keeps doing it.
-    /// The control module checks the lock itself.
-    async fn may_leave(&mut self) -> Result<(), Why> {
-        if self.names_apps {
-            return Ok(());
-        }
-        match self.control.front().await.map_err(|r| Why::from(&r))? {
-            Front::Hidden => self.allowed(&Front::Hidden),
-            Front::App(_) | Front::Home => {
-                self.names_apps = true;
-                Ok(())
-            }
-            Front::Locked | Front::Unclear(_) => Ok(()),
-        }
-    }
-
     fn allowed(&self, front: &Front) -> Result<(), Why> {
         let policy = self.rules.permit()?;
         match front {
@@ -317,7 +277,6 @@ impl Session {
                 Err(Why::new("protected", "the owner protects the app in front"))
             }
             Front::App(_) | Front::Home | Front::Locked => Ok(()),
-            Front::Hidden if policy.trust_captures => Ok(()),
             Front::Hidden => Err(Why::new(
                 "app_hidden",
                 "this iPhone does not say which app is in front, so it could be a protected one. \
@@ -503,8 +462,7 @@ impl Session {
             || (matches!(request, Request::Tap { .. })
                 && report.0.outcome == Outcome::Sent
                 && report.0.capture.is_none()
-                && report.0.front.as_ref().is_none_or(|f| *f == seen.front)
-                && seen.front != Front::Hidden);
+                && report.0.front.as_ref().is_none_or(|f| *f == seen.front));
         let answer = self.conclude(report, show, timer).await;
         if reusable && self.seen.is_none() {
             seen.is_used |= answer.outcome == Ending::Sent;
@@ -636,9 +594,6 @@ impl Session {
             Some(seen) if !opens => Some(self.app_in(seen)?),
             _ => None,
         };
-        if opens {
-            timer.time("front", self.may_leave()).await?;
-        }
         let batch = Batch {
             expect,
             seen: seen.map(|seen| seen.shot),
@@ -700,7 +655,6 @@ impl Session {
         if self.rules.permit()?.protects(&bundle_id) {
             return Err(Why::new("protected", "the owner protects this app"));
         }
-        timer.time("front", self.may_leave()).await?;
         let launch = Launch {
             app: bundle_id,
             ..Launch::default()
@@ -746,10 +700,8 @@ impl Session {
                 biased;
                 report = &mut input => return (report, None),
                 () = sleep(WATCH) => {
-                    let why = match self.rules.permit() {
-                        Ok(policy) if policy.trust_captures == self.trusting => continue,
-                        Ok(_) => Why::new("stopped", "the owner changed the rules"),
-                        Err(why) => why,
+                    let Err(why) = self.rules.permit() else {
+                        continue;
                     };
                     // The report still says whether anything was sent.
                     let (_, report) = tokio::join!(self.control.stop(), input);

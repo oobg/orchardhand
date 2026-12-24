@@ -277,7 +277,7 @@ impl From<&Reason> for Why {
                     format!("an earlier input may or may not have arrived; {LOOK}"),
                 );
             }
-            Reason::MayBeCovered | Reason::NeedsNewCapture => {
+            Reason::MayBeCovered => {
                 return Self::new(
                     "old_capture",
                     format!("the last picture is too old or was already used; {LOOK}"),
