@@ -24,7 +24,7 @@ Over plain HTTP, `ohand` cannot tell whether a browser really shows a page, so h
 
 | Permission | Allows |
 | --- | --- |
-| See the screen (`iphone.read`) | status, screenshot |
+| See the screen (`iphone.read`) | status, screenshot, reading the screen as text |
 | Control (`iphone.control`) | tap, scroll, type, open apps |
 
 Tapping, scrolling and typing need a screenshot first, so an agent with only the control permission can only open apps.

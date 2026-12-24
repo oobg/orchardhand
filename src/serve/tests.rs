@@ -208,10 +208,11 @@ async fn result(request: reqwest::RequestBuilder) -> Value {
     message["result"].take()
 }
 
-const TOOLS: [&str; 7] = [
+const TOOLS: [&str; 8] = [
     "iphone_batch",
     "iphone_enter_text",
     "iphone_open_app",
+    "iphone_read_screen",
     "iphone_screenshot",
     "iphone_scroll",
     "iphone_status",
@@ -1518,7 +1519,7 @@ async fn refuses_missing_wrong_expired_and_foreign_tokens() {
 #[tokio::test]
 async fn seeing_and_controlling_are_separate_permissions() {
     let server = start(Fake::default()).await;
-    let looks = ["iphone_status", "iphone_screenshot"];
+    let looks = ["iphone_status", "iphone_screenshot", "iphone_read_screen"];
     let acts = [
         "iphone_tap",
         "iphone_scroll",
@@ -1648,11 +1649,13 @@ async fn a_disconnected_agent_is_refused_at_once() {
 /// Tries every tool with a capture that would be right.
 async fn assert_blocked(server: &Server, capture: u64) {
     let before = server.phone.actions();
-    let look = result(server.call("iphone_screenshot", json!({}))).await;
-    assert_eq!(look["isError"], true);
-    assert_eq!(look["content"].as_array().unwrap().len(), 1);
-    let text = look["content"][0]["text"].as_str().unwrap();
-    assert!(text.contains("blocked"), "{text}");
+    for tool in ["iphone_screenshot", "iphone_read_screen"] {
+        let look = result(server.call(tool, json!({}))).await;
+        assert_eq!(look["isError"], true);
+        assert_eq!(look["content"].as_array().unwrap().len(), 1);
+        let text = look["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("blocked"), "{tool}: {text}");
+    }
     for (tool, mut arguments) in [
         ("iphone_tap", json!({ "x": 0.5, "y": 0.5 })),
         ("iphone_scroll", json!({ "direction": "up" })),
@@ -1708,6 +1711,68 @@ async fn protected_apps_can_be_neither_seen_nor_used() {
     let look = result(server.call("iphone_screenshot", json!({}))).await;
     assert_eq!(look["isError"], true);
     assert_eq!(look["content"][0]["type"], "text");
+}
+
+#[tokio::test]
+async fn the_screen_is_read_as_text_and_that_is_no_look() {
+    let server = start(Fake::default()).await;
+    let read = result(server.call("iphone_read_screen", json!({}))).await;
+    assert_ne!(read["isError"], true, "{read}");
+    let text = read["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("[e1] button \"Pick\" @195,120"), "{text}");
+    assert!(text.contains("\"Password\" value=withheld"), "{text}");
+    assert!(!read.to_string().contains("hunter2"));
+    assert_eq!(server.phone.looks(), 0);
+    let open = server.outcome("iphone_open_app", open_app()).await;
+    assert_eq!(open.0, "sent");
+    let tap = json!({ "x": 0.5, "y": 0.5, "capture": 1 });
+    let fresh = start(Fake::default()).await;
+    result(fresh.call("iphone_read_screen", json!({}))).await;
+    assert_eq!(fresh.outcome("iphone_tap", tap).await.0, "not_sent");
+    fresh.assert_untouched();
+
+    server.phone.trouble(Trouble::NoText);
+    let read = result(server.call("iphone_read_screen", json!({}))).await;
+    assert_eq!(read["isError"], true);
+    let entries = journal::read(&server.store, 100).unwrap();
+    let got: Vec<_> = entries.iter().map(|e| (&*e.action, &*e.result)).collect();
+    assert!(got.contains(&("iphone_read_screen", "ok")), "{got:?}");
+    assert!(got.contains(&("iphone_read_screen", "failed")), "{got:?}");
+}
+
+#[tokio::test]
+async fn text_that_was_read_while_something_changed_is_not_shown() {
+    // Another app came to the front meanwhile, protected or not.
+    for app in [VAULT, "com.example.other"] {
+        let server = start(Fake::default()).await;
+        server.phone.show_during_look(app_in_front(app));
+        let read = result(server.call("iphone_read_screen", json!({}))).await;
+        assert_eq!(read["isError"], true);
+        assert!(!read.to_string().contains("Pick"), "{read}");
+    }
+    let changes: [fn(&mut state::State); 3] = [
+        |s| {
+            s.take();
+        },
+        |s| s.connections.clear(),
+        |s| {
+            s.protected.insert(APP.into());
+        },
+    ];
+    for change in changes {
+        let server = start(Fake::with(Trouble::Slow)).await;
+        let later = async {
+            while server.phone.connections() == 0 {
+                sleep(Duration::from_millis(5)).await;
+            }
+            sleep(Duration::from_millis(200)).await;
+            server.store.update(change).unwrap();
+        };
+        let call = result(server.call("iphone_read_screen", json!({})));
+        let (read, ()) = tokio::join!(call, later);
+        assert_eq!(read["isError"], true, "{read}");
+        assert!(!read.to_string().contains("Pick"), "{read}");
+    }
 }
 
 #[tokio::test]

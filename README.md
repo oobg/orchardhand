@@ -31,7 +31,7 @@ ohand tap 0.5 0.25               # fractions of the screen, from the top left
 | Put Apple's developer image back after a restart | a real iPhone, once |
 | [Rust module](docs/guides/open-connection.md) that keeps one connection open, checks the app in front and types Korean and English with keys | a real iPhone, in part |
 | [MCP server](docs/access.md) for AI agents. You approve each agent and can pause them all | a pretend iPhone only. **It can control a real one, but nobody has tried that yet** |
-| Read the screen as text, through a [runner app](docs/guides/runner.md) that you sign | a pretend runner only |
+| [Read the screen as text](docs/cli.md#read-the-screen), or through a [runner app](docs/guides/runner.md) that you sign | a pretend iPhone and runner only |
 
 Some taps are lost, so look at the screen after each one. The first `ohand` command opens a connection, which iOS
 refuses on cellular data, and the next ones use it again.

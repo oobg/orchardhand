@@ -13,7 +13,8 @@ use tokio::sync::watch;
 use crate::{
     control::{
         App, Asking, Button, Changes, Connect, Device, Fault, Front, Input, Launch, Reading, Say,
-        Scene, Touch, TreeReading, tree::Unread,
+        Scene, Touch, TreeReading,
+        tree::{RawElement, RawTree, Unread},
     },
     phone::Point,
 };
@@ -48,6 +49,8 @@ pub enum Trouble {
     Look,
     /// Nothing on the screen ever changes.
     Frozen,
+    /// The screen can be seen, but not read as text.
+    NoText,
 }
 
 struct State {
@@ -182,6 +185,28 @@ fn place(what: &str, at: Point) -> String {
     format!("{what} {} {}", short(at.x()), short(at.y()))
 }
 
+/// A button, and a password field with something in it.
+fn elements() -> RawTree {
+    let element = |name: &str, value: Option<&str>, y, traits| RawElement {
+        name: Some(name.into()),
+        value: value.map(Into::into),
+        frame: Some([20.0, y, 350.0, 40.0]),
+        traits: Some(traits),
+        ..RawElement::default()
+    };
+    RawTree {
+        size: Some((390.0, 844.0)),
+        app_name: Some("Orchard".into()),
+        elements: vec![
+            element("Pick", None, 100.0, 1),
+            element("Password", Some("hunter2"), 200.0, 1 << 24),
+        ],
+        has_ids: true,
+        has_ended: true,
+        ..RawTree::default()
+    }
+}
+
 impl Connect for Fake {
     type Device = Self;
 
@@ -206,7 +231,19 @@ impl Device for Fake {
     }
 
     fn read_tree(&mut self, _: bool) -> TreeReading {
-        Box::pin(async { Err(Unread::ServiceMissing) })
+        let mut state = self.state();
+        if let Some(next) = state.next_front.take() {
+            state.front = next;
+        }
+        let trouble = state.trouble;
+        Box::pin(async move {
+            match trouble {
+                Trouble::NoText => return Err(Unread::ServiceMissing),
+                Trouble::Slow => tokio::time::sleep(SLOW).await,
+                _ => {}
+            }
+            Ok(elements())
+        })
     }
 
     async fn finish(&mut self) {}

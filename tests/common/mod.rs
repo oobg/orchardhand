@@ -4,16 +4,28 @@
 
 use std::{
     path::PathBuf,
+    process::Output,
     sync::{Arc, Mutex, MutexGuard, TryLockError},
     time::Duration,
 };
 
-use orchardhand::control::{
-    App, Asking, Button, Changes, Connect, Device, Fault, Front, Input, Launch, Reading, Say,
-    Scene, Touch, TreeReading, tree::Unread,
+use orchardhand::{
+    cli::{
+        keeper,
+        saved::{Address, write_private},
+    },
+    control::{
+        App, Asking, Button, Changes, Connect, Device, Fault, Front, Input, Launch, Reading, Say,
+        Scene, Touch, TreeReading,
+        tree::{RawElement, RawTree, Unread},
+    },
 };
 
-use tokio::{sync::watch, time::Instant};
+use tokio::{
+    sync::watch,
+    task::{JoinHandle, spawn_blocking},
+    time::{Instant, sleep, timeout},
+};
 
 pub const APP: &str = "com.example.notes";
 pub const BANK: &str = "com.example.bank";
@@ -32,6 +44,11 @@ pub struct Phone {
     pub breaks: bool,
     pub connections: usize,
     pub captures: usize,
+    /// How often its screen was read as text.
+    pub trees: usize,
+    /// How long that takes.
+    pub tree_time: Duration,
+    pub no_tree: Option<Unread>,
     pub captured: Option<Instant>,
     pub picture: Vec<u8>,
     pub touches: Vec<Touch>,
@@ -84,6 +101,9 @@ impl Fake {
             breaks: false,
             connections: 0,
             captures: 0,
+            trees: 0,
+            tree_time: Duration::ZERO,
+            no_tree: None,
             captured: None,
             picture: PNG.to_vec(),
             touches: Vec::new(),
@@ -151,6 +171,28 @@ impl Fake {
     }
 }
 
+/// A button, and a password field with something in it.
+fn elements() -> RawTree {
+    let element = |name: &str, value: Option<&str>, y, traits| RawElement {
+        name: Some(name.into()),
+        value: value.map(Into::into),
+        frame: Some([20.0, y, 350.0, 40.0]),
+        traits: Some(traits),
+        ..RawElement::default()
+    };
+    RawTree {
+        size: Some((390.0, 844.0)),
+        app_name: Some("Notes".into()),
+        elements: vec![
+            element("Save", None, 100.0, 1),
+            element("Password", Some("hunter2"), 200.0, 1 << 24),
+        ],
+        has_ids: true,
+        has_ended: true,
+        ..RawTree::default()
+    }
+}
+
 impl Connect for Fake {
     type Device = Self;
 
@@ -176,7 +218,19 @@ impl Device for Fake {
     }
 
     fn read_tree(&mut self, _: bool) -> TreeReading {
-        Box::pin(async { Err(Unread::ServiceMissing) })
+        let phone = self.clone();
+        Box::pin(async move {
+            let time = {
+                let mut phone = phone.at();
+                phone.trees += 1;
+                phone.tree_time
+            };
+            sleep(time).await;
+            match phone.at().no_tree.clone() {
+                Some(unread) => Err(unread),
+                None => Ok(elements()),
+            }
+        })
     }
 
     async fn finish(&mut self) {}
@@ -341,4 +395,42 @@ impl Drop for Folder {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
+}
+
+/// Saved like `ohand use` does it. The address is nobody's, and the pairing file
+/// is not one, so a real connection can never begin.
+pub fn save(folder: &Folder) -> Address {
+    let pairing = folder.0.join("pairing.plist");
+    write_private(&pairing, b"not a pairing").unwrap();
+    let address = Address::new("100.64.0.0".parse().unwrap(), 1, &pairing).unwrap();
+    address.save(&folder.0).unwrap();
+    address
+}
+
+pub async fn keep(
+    folder: &Folder,
+    phone: &Fake,
+    idle: Duration,
+) -> JoinHandle<std::io::Result<()>> {
+    let (dir, address, phone) = (folder.0.clone(), save(folder), phone.clone());
+    let keeping = tokio::spawn(async move { keeper::keep(&dir, address, phone, idle).await });
+    while keeper::describe(&folder.0).await.is_none() {
+        assert!(!keeping.is_finished());
+        sleep(Duration::from_millis(5)).await;
+    }
+    keeping
+}
+
+pub async fn run(folder: &Folder, args: &[&str]) -> Output {
+    let mut command = ohand(folder);
+    command.args(args);
+    let output = spawn_blocking(move || command.output().unwrap());
+    timeout(Duration::from_secs(30), output)
+        .await
+        .expect("the command hangs")
+        .unwrap()
+}
+
+pub fn text(output: &[u8]) -> String {
+    String::from_utf8_lossy(output).into_owned()
 }

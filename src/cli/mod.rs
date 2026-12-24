@@ -3,11 +3,13 @@
 //! Each command becomes a [`Request`] for a [`Session`], and its [`Answer`] is
 //! printed. Results go to standard output, everything else to standard error.
 
+mod alias;
 pub mod answer;
 pub mod calls;
 pub mod devices;
 pub mod keeper;
 mod picture;
+mod preset;
 pub mod rules;
 pub mod saved;
 mod script;
@@ -25,7 +27,9 @@ use std::{
 use clap::{Args, Subcommand};
 
 use crate::phone::{Error, Phone, Point, Result};
+use alias::{Alias, Aliases};
 use answer::{Answer, Ending, Go, Key, Keyboard, Noticed, Press, Request, Wait, Way, Why};
+use preset::{Measured, Preset};
 use rules::Rules;
 use saved::Address;
 
@@ -162,6 +166,27 @@ pub enum Command {
         #[command(flatten)]
         out: Out,
     },
+    /// Short names for apps and commands
+    Alias {
+        #[command(subcommand)]
+        action: AliasAction,
+    },
+    /// Run a preset, such as: do calc "12+3"
+    Do {
+        name: String,
+        /// One for each blank of the preset
+        values: Vec<String>,
+        /// Save a picture of the result, or use - for standard output
+        #[arg(long, value_name = "FILE")]
+        image: Option<PathBuf>,
+        #[command(flatten)]
+        out: Out,
+    },
+    /// Presses in one app, for `ohand do`
+    Preset {
+        #[command(subcommand)]
+        action: PresetAction,
+    },
     /// Show what happens to every tap, as it happens. Ends with Ctrl-C
     Events {
         /// Print one JSON object per line
@@ -174,6 +199,58 @@ pub enum Command {
     Keep,
 }
 
+#[derive(Subcommand)]
+pub enum AliasAction {
+    /// Add or replace one, such as: add calc com.apple.calculator
+    Add {
+        name: String,
+        /// A bundle ID, or with --command a line such as "swipe up"
+        target: String,
+        /// It stands for a command of ohand, never for a shell
+        #[arg(long)]
+        command: bool,
+    },
+    List,
+    Remove {
+        name: String,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum PresetAction {
+    List,
+    /// Show what it does
+    Show {
+        name: String,
+    },
+    /// Find out where its places are on this iPhone. Opens the app, presses nothing
+    Measure {
+        name: String,
+        /// Save a picture with a cross on every place that would be pressed
+        #[arg(long, value_name = "FILE", required_unless_present = "accept")]
+        image: Option<PathBuf>,
+        /// Move a cross, such as 7=0.15,0.56
+        #[arg(long = "at", value_name = "PLACE=X,Y", value_parser = place, allow_hyphen_values = true)]
+        moved: Vec<(String, (f64, f64))>,
+        /// You have looked at the picture with this number, and every cross is where it should be
+        #[arg(long, value_name = "NUMBER", conflicts_with_all = ["image", "moved"])]
+        accept: Option<String>,
+    },
+    /// Compare the screen that is in front now. Presses and opens nothing
+    Check {
+        name: String,
+    },
+}
+
+fn place(text: &str) -> std::result::Result<(String, (f64, f64)), String> {
+    // A place can be named = itself.
+    let parsed = text.rsplit_once('=').and_then(|(name, at)| {
+        let (x, y) = at.split_once(',')?;
+        Some((name.to_owned(), (x.parse().ok()?, y.parse().ok()?)))
+    });
+    parsed.ok_or_else(|| "write it like 7=0.15,0.56".into())
+}
+
 impl Command {
     /// Whether it uses the saved iPhone and not a runner.
     pub fn needs_no_runner(&self) -> bool {
@@ -184,13 +261,18 @@ impl Command {
     pub fn is_local(&self) -> bool {
         matches!(
             self,
-            Self::Devices { .. } | Self::Use { .. } | Self::Shell | Self::Stop | Self::Keep
+            Self::Devices { .. }
+                | Self::Use { .. }
+                | Self::Shell
+                | Self::Stop
+                | Self::Keep
+                | Self::Alias { .. }
         )
     }
 
     /// Whether options that name an iPhone mean nothing to it.
     pub fn needs_no_iphone(&self) -> bool {
-        matches!(self, Self::Stop | Self::Keep)
+        matches!(self, Self::Stop | Self::Keep | Self::Alias { .. })
     }
 
     /// `ohand key lock`.
@@ -324,25 +406,260 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
             }
             return Ok(ExitCode::SUCCESS);
         }
-        command => request(command)?,
+        Command::Alias { action } => return change_aliases(&dir, action),
+        Command::Preset { action } => return use_preset(&dir, action, || find(given)).await,
+        Command::Do {
+            name,
+            values,
+            image,
+            out,
+        } => {
+            refuse_terminal(image.as_deref())?;
+            let address = saved_or(find(given)?)?;
+            let began = Instant::now();
+            let answer = run_preset(&dir, &address, &name, &values, image.is_some()).await?;
+            return present(&answer, image.as_deref(), out, began);
+        }
+        command => {
+            let mut asked = request(command)?;
+            use_aliases(&dir, &mut asked.0)?;
+            asked
+        }
     };
     // Before anything is sent.
-    if image.as_deref() == Some(Path::new("-")) && std::io::stdout().is_terminal() {
+    refuse_terminal(image.as_deref())?;
+    let address = saved_or(find(given)?)?;
+    let began = Instant::now();
+    let answer = ask(&dir, &address, &request).await?;
+    present(&answer, image.as_deref(), out, began)
+}
+
+async fn ask(dir: &Path, address: &Address, request: &Request) -> Result<Answer> {
+    let say = |message: &str| eprintln!("{message}");
+    tokio::select! {
+        answer = keeper::ask(dir, address, request, &say) => answer,
+        // Leaving is enough to stop the request.
+        _ = tokio::signal::ctrl_c() => {
+            Ok(keeper::interrupted(request, Why::new("stopped", "you stopped it")))
+        }
+    }
+}
+
+fn refuse_terminal(image: Option<&Path>) -> Result<()> {
+    if image == Some(Path::new("-")) && std::io::stdout().is_terminal() {
         return Err(Error::Invalid(
             "a PNG would fill the terminal; send it to a file or a program".into(),
         ));
     }
-    let address = saved_or(find(given)?)?;
-    let began = Instant::now();
-    let say = |message: &str| eprintln!("{message}");
-    let answer = tokio::select! {
-        answer = keeper::ask(&dir, &address, &request, &say) => answer?,
-        // Leaving is enough to stop the request.
-        _ = tokio::signal::ctrl_c() => {
-            keeper::interrupted(&request, Why::new("stopped", "you stopped it"))
+    Ok(())
+}
+
+/// The command that a name stands for, with what came after the name.
+pub fn aliased(words: &[String]) -> Result<Command> {
+    let (name, rest) = words
+        .split_first()
+        .ok_or_else(|| Error::Invalid("give a command".into()))?;
+    let aliases = Aliases::load(&saved::folder()?)?;
+    let line = aliases.command(name).ok_or_else(|| {
+        Error::Invalid(format!(
+            "there is no command or alias {name}; see `ohand help`"
+        ))
+    })?;
+    script::command_with(line, rest)
+}
+
+/// Nothing else reads the file, so a damaged one stops no other command. Bundle
+/// IDs have a dot, and names never do.
+fn use_aliases(dir: &Path, request: &mut Request) -> Result<()> {
+    let mut apps: Vec<&mut String> = match request {
+        Request::Open { app, .. } => vec![app],
+        Request::Batch { steps, .. } => {
+            let each = steps.iter_mut().filter_map(|step| match step {
+                answer::Move::Open { app } => Some(app),
+                _ => None,
+            });
+            each.collect()
         }
+        _ => return Ok(()),
     };
-    present(&answer, image.as_deref(), out, began)
+    apps.retain(|app| !app.contains('.'));
+    if !apps.is_empty() {
+        let aliases = Aliases::load(dir)?;
+        for app in apps {
+            *app = aliases.app(app);
+        }
+    }
+    Ok(())
+}
+
+fn change_aliases(dir: &Path, action: AliasAction) -> Result<ExitCode> {
+    match action {
+        AliasAction::Add {
+            name,
+            target,
+            command,
+        } => {
+            let alias = if command {
+                Alias::Command(target)
+            } else {
+                Alias::App(target)
+            };
+            Aliases::change(dir, |aliases| aliases.add(&name, alias))?;
+            println!("Saved.");
+        }
+        AliasAction::List => {
+            for (name, alias, built_in) in Aliases::load(dir)?.list() {
+                let what = match alias {
+                    Alias::App(app) => format!("app  {app}"),
+                    Alias::Command(line) => format!("command  {line}"),
+                };
+                let note = if built_in { "  (built in)" } else { "" };
+                println!("{name}  {what}{note}");
+            }
+        }
+        AliasAction::Remove { name } => {
+            Aliases::change(dir, |aliases| match aliases.remove(&name) {
+                true => Ok(()),
+                false => Err(Error::Invalid("you have no alias with that name".into())),
+            })?;
+            println!("Removed.");
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+async fn use_preset(
+    dir: &Path,
+    action: PresetAction,
+    find: impl FnOnce() -> Result<Option<Address>>,
+) -> Result<ExitCode> {
+    match action {
+        PresetAction::List => {
+            for (name, about) in preset::list()? {
+                println!("{name}  {about}");
+            }
+        }
+        PresetAction::Show { name } => println!("{}", preset::load(&name)?.describe()),
+        PresetAction::Measure {
+            name,
+            accept: Some(number),
+            ..
+        } => {
+            let preset = preset::load(&name)?;
+            Measured::accept(dir, &name, &preset, &saved_or(find()?)?, &number)?;
+            println!("`ohand do {name}` can be used now.");
+        }
+        PresetAction::Measure {
+            name, image, moved, ..
+        } => {
+            let began = Instant::now();
+            refuse_terminal(image.as_deref())?;
+            let preset = preset::load(&name)?;
+            let address = saved_or(find()?)?;
+            let screen = opened(dir, &address, &preset).await?;
+            let Some(png) = &screen.png else {
+                return present(&screen, None, Out::default(), began);
+            };
+            let (measured, marked) = Measured::new(&preset, &address, png, &moved)?;
+            if let Some(file) = image {
+                saved::write_private(&file, &marked)
+                    .map_err(|e| Error::Invalid(format!("cannot save the picture: {e}")))?;
+            }
+            measured.save(dir, &name)?;
+            println!(
+                "Look at the picture. Its number is {number}. If every cross is on its button, run: \
+                 ohand preset measure {name} --accept {number}",
+                number = measured.number()
+            );
+        }
+        PresetAction::Check { name } => {
+            let began = Instant::now();
+            let preset = preset::load(&name)?;
+            let address = saved_or(find()?)?;
+            let measured = Measured::load(dir, &name, &preset, &address)?;
+            let mut screen = ask(dir, &address, &Request::Screen).await?;
+            compare(&preset, &measured, &mut screen, Ending::Failed);
+            return present(&screen, None, Out::default(), began);
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Opens the app of a preset and takes a picture.
+async fn opened(dir: &Path, address: &Address, preset: &Preset) -> Result<Answer> {
+    let open = Request::Open {
+        app: preset.app.clone(),
+        show: false,
+    };
+    let opened = ask(dir, address, &open).await?;
+    if opened.outcome != Ending::Sent || opened.reason.is_some() {
+        return Ok(opened);
+    }
+    let mut screen = ask(dir, address, &Request::Screen).await?;
+    screen.timing.splice(0..0, opened.timing);
+    Ok(screen)
+}
+
+/// Turns the answer into a refusal, unless the screen is the one that was
+/// measured.
+fn compare(preset: &Preset, measured: &Measured, screen: &mut Answer, refused: Ending) -> bool {
+    let Some(png) = &screen.png else {
+        return false;
+    };
+    let why = if screen.app.as_ref() != Some(&preset.app) {
+        Some("another app is in front".into())
+    } else {
+        measured.differs(png)
+    };
+    screen.unchecked = preset::UNCHECKED.map(String::from).to_vec();
+    if let Some(why) = why {
+        screen.outcome = refused;
+        screen.reason = Some(Why::new(
+            "screen_differs",
+            format!("nothing was pressed: {why}. If the app is right, measure the preset again"),
+        ));
+        return false;
+    }
+    true
+}
+
+/// Every part is a request of its own with the usual checks, and the presses
+/// name the picture that was compared.
+async fn run_preset(
+    dir: &Path,
+    address: &Address,
+    name: &str,
+    values: &[String],
+    show: bool,
+) -> Result<Answer> {
+    let preset = preset::load(name)?;
+    let measured = Measured::load(dir, name, &preset, address)?;
+    // Before anything is sent.
+    let steps = preset.moves(values, &measured)?;
+    let mut screen = opened(dir, address, &preset).await?;
+    let began = Instant::now();
+    if !compare(&preset, &measured, &mut screen, Ending::NotSent) {
+        if screen.outcome == Ending::Failed {
+            screen.outcome = Ending::NotSent;
+        }
+        // It was only for the comparison.
+        screen.png = None;
+        return Ok(screen);
+    }
+    let compared = answer::Step {
+        step: "compare".into(),
+        ms: u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX),
+    };
+    let presses = Request::Batch {
+        steps,
+        capture: screen.capture,
+        show,
+    };
+    let mut answer = ask(dir, address, &presses).await?;
+    let before = screen.timing.into_iter().chain([compared]);
+    answer.timing.splice(0..0, before);
+    answer.unchecked = screen.unchecked;
+    Ok(answer)
 }
 
 /// Reads commands until the end of the input. It ends like the last command.
@@ -556,12 +873,7 @@ fn request(command: Command) -> Result<Asked> {
             (request, image, out)
         }
         Command::Run { file, look, out } => {
-            let text = if file == Path::new("-") {
-                read_text()?
-            } else {
-                std::fs::read_to_string(&file)
-                    .map_err(|e| Error::Invalid(format!("cannot read {}: {e}", file.display())))?
-            };
+            let text = read_file(&file)?;
             let steps = script::steps(&text)?.into_iter().map(|(_, step)| step);
             let request = Request::Batch {
                 steps: steps.collect(),
@@ -574,6 +886,9 @@ fn request(command: Command) -> Result<Asked> {
         | Command::Use { .. }
         | Command::Shell
         | Command::Events { .. }
+        | Command::Alias { .. }
+        | Command::Do { .. }
+        | Command::Preset { .. }
         | Command::Stop
         | Command::Keep => {
             return Err(Error::Invalid("this command does not work here".into()));
@@ -600,6 +915,14 @@ fn swipe_path(words: &[String], seconds: Option<f64>) -> Result<answer::Path> {
         to: (x2, y2),
         seconds: seconds.unwrap_or(SWIPE_SECONDS),
     })
+}
+
+fn read_file(file: &Path) -> Result<String> {
+    if file == Path::new("-") {
+        return read_text();
+    }
+    std::fs::read_to_string(file)
+        .map_err(|e| Error::Invalid(format!("cannot read {}: {e}", file.display())))
 }
 
 /// Without the line break that `echo` and most editors add at the end.
@@ -702,6 +1025,9 @@ fn describe(answer: &Answer) -> String {
     }
     if let Some(why) = &answer.reason {
         text += &format!("  {}: {}", why.code, why.message);
+    }
+    if !answer.unchecked.is_empty() {
+        text += &format!("  not checked: {}", answer.unchecked.join(", "));
     }
     text
 }

@@ -486,7 +486,12 @@ impl Session {
         if let Some(why) = stopped {
             return Err(why);
         }
-        let tree = tree.map_err(|unread| Why::from(&unread))?;
+        // When it was refused, what is in front now says more.
+        if let Err(unread) = &tree
+            && !matches!(unread, Unread::Refused(_))
+        {
+            return Err(Why::from(unread));
+        }
         self.still_permitted()?;
         let after = timer.time("check", self.front()).await?;
         if after != before {
@@ -495,6 +500,7 @@ impl Session {
                 "the app in front changed while the screen was read",
             ));
         }
+        let tree = tree.map_err(|unread| Why::from(&unread))?;
         let mut answer = Answer::new(Ending::Ok, None);
         answer.app = name_of(&after);
         answer.text = Some(if json { tree.json() } else { tree.short() });

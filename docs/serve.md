@@ -59,6 +59,7 @@ not supported.
 | --- | --- |
 | `iphone_status` | says whether the iPhone can be controlled |
 | `iphone_screenshot` | takes a picture and gives it a number, the capture |
+| `iphone_read_screen` | lists the [texts and buttons](cli.md#read-the-screen) on the screen. It is no capture |
 | `iphone_tap` | taps, double-taps or presses for one second |
 | `iphone_scroll` | scrolls up or down by about a third of the screen |
 | `iphone_open_app` | opens an app by its bundle ID or exact name |
@@ -94,7 +95,7 @@ say that it may still be pressed.
 
 Each agent can have 4 requests waiting or running, and all agents together 32.
 
-Reading the screen as text and turning the screen off are not available here yet.
+Turning the screen off is not available here yet.
 
 ## Several steps at once
 
@@ -129,7 +130,7 @@ The answer has a picture of the end, unless `show` is false. Only that one count
 - Taps that follow each other go out before the iPhone confirms the app in front. **Up to 3 can still reach an app that
   suddenly comes to the front**, also a protected one.
 - If the agent leaves, no further step starts, and it has to take a new screenshot.
-- Typing and finding elements are not possible in a batch yet, because the server cannot read the screen as text.
+- Typing and finding elements are not possible in a batch yet.
 - The activity log has one entry for each batch, with the number of steps that were done.
 
 ## Install
