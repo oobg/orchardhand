@@ -51,5 +51,5 @@ As JSON, one event looks like this. The values are made up.
 - Swipes, scrolling, typing and single keys have no events yet.
 
 An earlier version of `seen` ran on a real iPhone and was sometimes wrong. With the current rule, single
-taps in Calculator and Settings showed `seen` 86 to 231 ms after the lift, and none was wrong. In one other app, one tap
-stayed at `sent`. Other iPhones were not tried.
+taps in Calculator and Settings showed `seen` 86 to 231 ms after the lift, and none showed it wrongly right at the lift.
+In another app with a list, one tap stayed at `sent` and one was `seen` after 308 ms. Other iPhones were not tried.
