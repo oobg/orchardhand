@@ -407,8 +407,12 @@ async fn does_not_answer_on_other_addresses_of_this_computer() {
 #[tokio::test]
 async fn says_whether_an_action_was_sent_and_never_repeats_it() {
     let taps = async |trouble, outcome: &str, touched: bool| {
-        let server = start(Fake::with(trouble)).await;
-        assert_eq!(server.tap().await, (outcome.to_owned(), true));
+        let server = start(Fake::default()).await;
+        let capture = server.look().await;
+        server.phone.trouble(trouble);
+        let tap = json!({ "x": 0.5, "y": 0.25, "capture": capture, "show": false });
+        let got = server.outcome("iphone_tap", tap).await;
+        assert_eq!(got, (outcome.to_owned(), true));
         // Time for a retry that must not come.
         sleep(Duration::from_millis(200)).await;
         let downs = |a: &String| a.starts_with("down");
@@ -2943,4 +2947,49 @@ async fn the_app_switcher_can_be_left_by_hand_or_without_protected_apps() {
     phone.stops_moving();
     let last = desk.submit(me(), Order::Screenshot).await;
     assert!(is_view(&last), "{last:?}");
+}
+
+/// The app in front is the same before and after the picture. Only the screen shows
+/// that something else was there in between.
+#[tokio::test]
+async fn every_picture_is_taken_again_when_something_else_showed_for_a_moment() {
+    let server = start(Fake::default()).await;
+    let tools = [
+        ("iphone_screenshot", json!({})),
+        ("iphone_tap", json!({ "x": 0.5, "y": 0.5 })),
+        ("iphone_scroll", json!({ "direction": "down" })),
+        (
+            "iphone_enter_text",
+            json!({ "text": "x", "keyboard": "english" }),
+        ),
+        ("iphone_open_app", open_app()),
+        (
+            "iphone_batch",
+            json!({ "steps": [{ "action": "tap", "x": 0.5, "y": 0.5 }] }),
+        ),
+    ];
+    // Each answer has the capture for the next one.
+    for (capture, (tool, mut arguments)) in tools.into_iter().enumerate() {
+        if capture > 0 {
+            arguments["capture"] = capture.into();
+        }
+        let looks = server.phone.looks();
+        server.phone.flash_during_look();
+        let answer = result(server.call(tool, arguments)).await;
+        assert_eq!(images(&answer), 1, "{tool}: {answer}");
+        assert_eq!(server.phone.looks() - looks, 2, "{tool}");
+    }
+}
+
+#[tokio::test]
+async fn an_answer_says_why_it_has_no_picture() {
+    let server = start(Fake::with(Trouble::Playing)).await;
+    let open = result(server.call("iphone_open_app", open_app())).await;
+    assert_eq!(open["structuredContent"]["outcome"], "sent");
+    assert_eq!(images(&open), 0);
+    let why = open["structuredContent"]["detail"].as_str().unwrap();
+    assert!(
+        why.contains("No picture: the screen did not stay still"),
+        "{why}"
+    );
 }

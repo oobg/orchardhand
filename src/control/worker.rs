@@ -625,7 +625,7 @@ impl<C: Connect> Worker<C> {
         self.turn = Some(job.turn);
         self.deadline = Instant::now() + self.limits.action;
         self.named = None;
-        self.keep_out.clear();
+        self.keep_out = job.keep_out;
         self.agreed = None;
         self.halt = Halt::default();
         self.track = None;
@@ -667,8 +667,11 @@ impl<C: Connect> Worker<C> {
                 let look = self.look(ticket, wait).await.map_err(|e| self.why(e));
                 let _ = tx.send(look);
             }
-            Ask::Capture(tx) => {
-                let image = self.capture(self.limits.capture).await;
+            Ask::Capture(front, tx) => {
+                let image = match front {
+                    Some(front) => self.picture_of(&front).await,
+                    None => self.capture(self.limits.capture).await,
+                };
                 let image = image.map_err(|e| self.why(e));
                 let _ = tx.send(image);
             }
@@ -875,6 +878,23 @@ impl<C: Connect> Worker<C> {
             }
         }
         Err(Reason::ScreenMoved)
+    }
+
+    /// A picture for the caller, if `front` was in front before it and still is.
+    async fn picture_of(&mut self, front: &Front) -> Result<Shot, Reason> {
+        let unseen = self.look_after;
+        let picture = self.picture(self.limits.capture, Some(front.clone()));
+        let (shot, pictured) = picture.await?;
+        let shows = match pictured {
+            None => self.still_shows(front).await,
+            Some(pictured) if pictured == *front => Ok(()),
+            Some(other) => Err(Reason::OutdatedPicture(other)),
+        };
+        if let Err(reason) = shows {
+            self.unsee(unseen);
+            return Err(reason);
+        }
+        Ok(shot)
     }
 
     /// The answers about the app in front are from moments before and after the
