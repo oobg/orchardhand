@@ -102,7 +102,8 @@ pub enum Command {
         #[arg(long, value_name = "N", requires = "name", conflicts_with_all = ["x", "y"], value_parser = clap::value_parser!(u16).range(1..))]
         number: Option<u16>,
         /// The number after "screen" in what `ohand screen` printed. Taps only if the
-        /// screen still says the same
+        /// screen still says the same. Without it, the same name in another dialog that
+        /// opened since is tapped
         #[arg(long, value_name = "SCREEN", requires = "name", conflicts_with_all = ["x", "y"])]
         screen: Option<String>,
         /// Tap twice

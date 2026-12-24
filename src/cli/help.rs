@@ -256,7 +256,7 @@ pub const MORE: &[More] = &[
         notes: &[
             "--name needs no picture. It reads the screen right before the tap, and taps only when exactly one thing there has this name, letter for letter. Take the name from `ohand screen`.",
             "Several have the name? Then nothing is tapped and the answer lists them. Choose with --type or --number.",
-            "Add --screen with the number of the screen you chose from. Then an OK of another dialog is not tapped by mistake. After `screen_changed` the answer has the new screen, so choose again from that.",
+            "Add --screen with the number of the screen you chose from. Without it, an OK of another dialog that opened since you looked is tapped. After `screen_changed` the answer has the new screen, so choose again from that.",
             "It works with the iPhone upright, and does not notice a dialog for a permission that covers the app.",
             "Aim at the middle of a button.",
             "--hold takes up to 10 seconds.",

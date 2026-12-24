@@ -137,7 +137,8 @@ for people who cannot.
   keeps moving, nothing is tapped (`screen_changed`), and the answer has the new screen. Only a clock, a timer or a
   percentage may go on.
 - **Say which screen you chose from:** `ohand tap --name OK --screen 7f3a9c21-12`. The number is in the first line of
-  `ohand screen`. Then an `OK` of another dialog, which came since, is not tapped. The last 8 screens are known
+  `ohand screen`. Then an `OK` of another dialog, which came since, is not tapped. **Without `--screen`, it is tapped**, because `ohand` only knows the screen from
+  right before the tap. The last 8 screens are known
   (`old_screen`).
 - The iPhone does not say which of two things is on top. When something else is in the same place, nothing is tapped
   (`overlapped`).

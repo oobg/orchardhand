@@ -47,7 +47,7 @@ nothing like Control Center may cover it. Most actions answer with a new capture
 reports an outcome. \"sent\": it was handed to the iPhone, which does not confirm the effect, so \
 look. \"not_sent\": nothing happened. \"unknown\": it may have happened, so take a screenshot before \
 deciding, and never simply repeat it. iphone_read_screen lists the texts and \
-buttons. It is no capture, but iphone_tap can tap one of them by its name without one. When you know the screens, send several steps at once with \
+buttons. It is no capture, but iphone_tap can tap one of them by its name and the number of that screen, without one. When you know the screens, send several steps at once with \
 iphone_batch. The user can take control at any time: the reason is then \"taken_over\", nothing \
 that waited is sent later, and only the user can return control. Wait for that with \
 iphone_wait_event instead of asking again and again. The user can also protect apps. Do \
@@ -119,8 +119,9 @@ struct Tap {
     /// Which one, when several have this name. 1 is the first in the list.
     #[serde(default)]
     number: Option<usize>,
-    /// The number after "screen" in what iphone_read_screen gave, when you took the
-    /// name from there. It taps only if the screen still says the same.
+    /// Needed with `name`: the number after "screen" in what iphone_read_screen gave, or
+    /// in the last answer that had a new screen. It taps only if the screen still says
+    /// the same.
     #[serde(default)]
     screen: Option<String>,
     #[serde(default)]
@@ -131,9 +132,15 @@ struct Tap {
     show: bool,
 }
 
+const READ_FIRST: &str = "nothing was tapped, because the screen that you chose the name from is missing. Read it \
+with iphone_read_screen, and give the number after \"screen\" as `screen`";
+
 impl Tap {
     fn order(self) -> Result<Order, String> {
         let press = self.press.into();
+        if self.name.is_some() && self.screen.is_none() {
+            return Err(READ_FIRST.into());
+        }
         match (self.name, self.x, self.y, self.capture) {
             (Some(name), None, None, None) => Ok(Order::TapNamed {
                 named: Named {
@@ -156,7 +163,7 @@ impl Tap {
                 })
             }
             _ => Err(
-                "give either x, y and capture, or name, which can have type, number and screen"
+                "give either x, y and capture, or name, which needs screen and can have type and number"
                     .into(),
             ),
         }
@@ -475,9 +482,11 @@ impl Tools {
     }
 
     #[tool(
-        description = "Tap one point of the iPhone's screen, or something by its name. For a name the \
-                       screen is read right before the tap, and nothing is tapped unless exactly \
-                       one thing has it. The answer then lists those that have it, so that you can \
+        description = "Tap one point of the iPhone's screen, or something by its name. Take the \
+                       name and the number of the screen from iphone_read_screen. The screen is \
+                       read again right before the tap. If it says something else by then, nothing is \
+                       tapped and the answer has the new screen. Nothing is tapped either unless \
+                       exactly one thing has the name. The answer then lists those that have it, so that you can \
                        choose one by its number. This also needs the permission to see the screen.",
         annotations(title = "Tap", read_only_hint = false, idempotent_hint = false),
         output_schema = rmcp::handler::server::tool::schema_for_type::<Report>()

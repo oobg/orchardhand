@@ -83,8 +83,10 @@ do not depend on that.
 
 ### Tap by name
 
-`{ "name": "7", "type": "key" }` instead of a point and a capture taps the one thing with exactly this name, by the
-[rules of `ohand tap --name`](cli.md#tap-by-name). `type` is optional. If several have the name, nothing is tapped, the
+`{ "name": "7", "type": "key", "screen": "7f3a9c21-12" }` instead of a point and a capture taps the one thing with
+exactly this name, by the [rules of `ohand tap --name`](cli.md#tap-by-name). `type` is optional. `screen` is not: it is
+the number of the screen that `iphone_read_screen` gave. If the screen says something else by the time of the tap,
+nothing is tapped, and the answer has the new screen with its number. If several have the name, nothing is tapped, the
 answer lists them, and `number` chooses one.
 
 The agent needs both permissions, because the answer says what is on the screen. The activity log and the owner's page

@@ -1771,6 +1771,14 @@ async fn the_screen_is_read_as_text_and_that_is_no_look() {
     assert!(got.contains(&("iphone_read_screen", "failed")), "{got:?}");
 }
 
+/// The number of the screen that the agent reads now.
+async fn read_now(server: &Server) -> String {
+    let read = result(server.call("iphone_read_screen", json!({}))).await;
+    let text = read["content"][0]["text"].as_str().unwrap();
+    let screen = text.split("screen ").nth(1).unwrap();
+    screen.split(' ').next().unwrap().into()
+}
+
 /// Two things are called "7", a button and a text below it.
 fn keypad() -> Fake {
     let phone = Fake::default();
@@ -1803,10 +1811,11 @@ fn keypad_tree() -> RawTree {
 async fn an_agent_taps_something_by_its_name_without_a_picture() {
     let server = start(keypad()).await;
     let (_, other) = connect(&server.store, Rights::ALL, &server.site.resource());
+    let screen = &read_now(&server).await;
     for tap in [
-        json!({ "name": "Secret plan", "show": false }),
-        json!({ "name": "7", "type": "button", "show": false }),
-        json!({ "name": "7", "number": 2, "show": false }),
+        json!({ "name": "Secret plan", "screen": screen, "show": false }),
+        json!({ "name": "7", "type": "button", "screen": screen, "show": false }),
+        json!({ "name": "7", "number": 2, "screen": screen, "show": false }),
     ] {
         assert_eq!(server.outcome("iphone_tap", tap).await.0, "sent");
     }
@@ -1816,7 +1825,7 @@ async fn an_agent_taps_something_by_its_name_without_a_picture() {
     assert_eq!(server.phone.looks(), 0);
 
     // It chooses when there are several, and nobody else learns what is there.
-    let several = result(server.call("iphone_tap", json!({ "name": "7" }))).await;
+    let several = result(server.call("iphone_tap", json!({ "name": "7", "screen": screen }))).await;
     assert_eq!(several["structuredContent"]["outcome"], "not_sent");
     let why = several["structuredContent"]["detail"].as_str().unwrap();
     assert!(
@@ -1830,11 +1839,13 @@ async fn an_agent_taps_something_by_its_name_without_a_picture() {
     });
     let covered = start(Fake::default()).await;
     covered.phone.shows(both);
-    let tap = result(covered.call("iphone_tap", json!({ "name": "Secret plan" }))).await;
+    let tap = json!({ "name": "Secret plan", "screen": read_now(&covered).await });
+    let tap = result(covered.call("iphone_tap", tap)).await;
     assert_eq!(tap["structuredContent"]["outcome"], "not_sent");
     assert!(tap.to_string().contains("in the same place"), "{tap}");
     covered.assert_untouched();
-    let none = result(server.call("iphone_tap", json!({ "name": "Nowhere" }))).await;
+    let none =
+        result(server.call("iphone_tap", json!({ "name": "Nowhere", "screen": screen }))).await;
     assert!(none.to_string().contains("nothing on the screen"), "{none}");
     assert_eq!(server.phone.actions(), actions);
     let mut told = std::fs::read_to_string(server.store.dir().join("actions.jsonl")).unwrap();
@@ -1876,7 +1887,7 @@ async fn a_tap_by_name_needs_both_permissions() {
     };
     let (_, tokens) = connect(&server.store, control, &server.site.resource());
     for name in ["Secret plan", "7", "Nowhere"] {
-        let tap = json!({ "name": name });
+        let tap = json!({ "name": name, "screen": "1-1" });
         let tap = result(server.call_as(Some(&tokens.access), "iphone_tap", tap)).await;
         assert_eq!(tap["structuredContent"]["outcome"], "not_sent");
         assert_eq!(tap["structuredContent"]["detail"], access::NO_PERMISSION);
@@ -1902,8 +1913,9 @@ async fn nothing_on_the_home_screen_is_tapped_by_name() {
     });
     phone.show(Front::Home);
     let server = start(phone).await;
-    let tap = json!({ "name": "Airplane Mode" });
-    assert_eq!(server.outcome("iphone_tap", tap).await.0, "not_sent");
+    let tap = json!({ "name": "Airplane Mode", "screen": read_now(&server).await });
+    let tap = result(server.call("iphone_tap", tap)).await;
+    assert!(tap.to_string().contains("Home Screen"), "{tap}");
     server.assert_untouched();
 }
 
@@ -1911,15 +1923,23 @@ async fn nothing_on_the_home_screen_is_tapped_by_name() {
 async fn a_tap_names_either_a_point_or_a_thing() {
     let server = start(keypad()).await;
     let capture = server.look().await;
+    let screen = &read_now(&server).await;
+    let without = result(server.call("iphone_tap", json!({ "name": "Secret plan" }))).await;
+    assert_eq!(without["structuredContent"]["outcome"], "not_sent");
+    assert!(
+        without.to_string().contains("iphone_read_screen"),
+        "{without}"
+    );
     for tap in [
         json!({}),
         json!({ "x": 0.5, "y": 0.5 }),
         json!({ "x": 0.5, "capture": capture }),
-        json!({ "name": "7", "number": 1, "x": 0.5, "y": 0.5, "capture": capture }),
-        json!({ "name": "7", "number": 1, "capture": capture }),
+        json!({ "name": "7", "number": 1, "screen": screen, "x": 0.5, "y": 0.5, "capture": capture }),
+        json!({ "name": "7", "number": 1, "screen": screen, "capture": capture }),
         json!({ "x": 0.5, "y": 0.5, "capture": capture, "number": 1 }),
-        json!({ "name": " " }),
-        json!({ "name": "7", "number": 0 }),
+        json!({ "x": 0.5, "y": 0.5, "capture": capture, "screen": screen }),
+        json!({ "name": " ", "screen": screen }),
+        json!({ "name": "7", "number": 0, "screen": screen }),
     ] {
         assert_eq!(server.outcome("iphone_tap", tap).await.0, "not_sent");
     }
@@ -1929,11 +1949,12 @@ async fn a_tap_names_either_a_point_or_a_thing() {
 #[tokio::test]
 async fn a_tap_by_name_stops_when_something_changed_while_reading() {
     for name in ["Secret plan", "7"] {
-        let tap = || json!({ "name": name });
+        let tap = |screen: String| json!({ "name": name, "screen": screen });
         for app in [VAULT, "com.example.other"] {
             let server = start(keypad()).await;
+            let screen = read_now(&server).await;
             server.phone.show_during_look(app_in_front(app));
-            let tap = result(server.call("iphone_tap", tap())).await;
+            let tap = result(server.call("iphone_tap", tap(screen))).await;
             assert_eq!(tap["structuredContent"]["outcome"], "not_sent");
             assert!(!tap.to_string().contains("195"), "{tap}");
             assert!(!tap.to_string().contains(app), "{tap}");
@@ -1955,16 +1976,14 @@ async fn a_tap_by_name_stops_when_something_changed_while_reading() {
         ];
         for change in changes {
             let phone = keypad();
-            phone.trouble(Trouble::Slow);
             let server = start(phone).await;
+            let screen = read_now(&server).await;
+            server.phone.trouble(Trouble::Slow);
             let later = async {
-                while server.phone.connections() == 0 {
-                    sleep(Duration::from_millis(5)).await;
-                }
                 sleep(Duration::from_millis(200)).await;
                 server.store.update(change).unwrap();
             };
-            let (tap, ()) = tokio::join!(result(server.call("iphone_tap", tap())), later);
+            let (tap, ()) = tokio::join!(result(server.call("iphone_tap", tap(screen))), later);
             assert_eq!(tap["structuredContent"]["outcome"], "not_sent", "{tap}");
             assert!(!tap.to_string().contains("195"), "{tap}");
             server.assert_untouched();
@@ -1975,10 +1994,7 @@ async fn a_tap_by_name_stops_when_something_changed_while_reading() {
 #[tokio::test]
 async fn an_agent_gets_the_new_screen_when_it_changed_since_it_chose() {
     let server = start(keypad()).await;
-    let read = result(server.call("iphone_read_screen", json!({}))).await;
-    let text = read["content"][0]["text"].as_str().unwrap();
-    let screen = text.split("screen ").nth(1).unwrap();
-    let screen = screen.split(' ').next().unwrap();
+    let screen = &read_now(&server).await;
     let tap = |screen: &str| json!({ "name": "Secret plan", "screen": screen, "show": false });
     assert_eq!(server.outcome("iphone_tap", tap(screen)).await.0, "sent");
     let actions = server.phone.actions();
@@ -2003,7 +2019,8 @@ async fn an_agent_gets_the_new_screen_when_it_changed_since_it_chose() {
 #[tokio::test]
 async fn reading_the_whole_screen_counts_as_looking_for_a_tap_by_name() {
     let server = start(keypad()).await;
-    let tap = json!({ "name": "Secret plan", "show": false });
+    let screen = read_now(&server).await;
+    let tap = json!({ "name": "Secret plan", "screen": screen, "show": false });
     abandon(&server, "iphone_tap", tap.clone()).await;
     let before = server.phone.actions();
     assert_eq!(
