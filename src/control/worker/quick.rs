@@ -228,11 +228,7 @@ impl<C: Connect> Worker<C> {
         if left == 0 {
             return Ok(());
         }
-        let is_told = self
-            .guard
-            .as_ref()
-            .is_some_and(|g| g.sure_until().is_some());
-        if !is_told && watch.question.is_none() && self.is_worth_asking(watch, left) {
+        if !self.is_guarded() && watch.question.is_none() && self.is_worth_asking(watch, left) {
             // On a fast connection the answer is there before the next tap.
             watch.question = Some((Instant::now(), self.question()?));
         }
@@ -260,11 +256,11 @@ impl<C: Connect> Worker<C> {
         let give_up = Instant::now() + self.limits.call;
         loop {
             self.go_on()?;
-            let sure = self.guard.as_ref().and_then(Guard::sure_until);
-            if let Some(sure) = sure.filter(|sure| sure.elapsed() <= self.limits.unseen) {
-                // The phone tells every change, so no question is needed.
+            if self.is_guarded() {
+                // The phone tells every change, so no question is needed. It may
+                // take a while, so taps only count as certain after that.
                 watch.question = None;
-                if sure > watch.known {
+                if let Some(sure) = self.sure_until().filter(|sure| *sure > watch.known) {
                     watch.known = sure;
                     self.settle_open(batch, watch, report);
                 }

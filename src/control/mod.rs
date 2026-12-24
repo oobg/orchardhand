@@ -130,7 +130,8 @@ pub struct App {
 /// What a phone must be able to do. Every call may be dropped halfway when it
 /// takes too long, and the next call must still work.
 pub trait Device: Send + 'static {
-    /// Ask what is in front. Like a reading, the returned future does not hold on
+    /// Ask what is in front, and never answer from [`Device::fronts`], which may be
+    /// late. Like a reading, the returned future does not hold on
     /// to the device, so that touches can go out meanwhile.
     fn ask_front(&mut self) -> Asking;
     /// Start reading the screen as text. The returned future does not hold on to
@@ -183,8 +184,8 @@ pub struct Heard {
     /// When `front` became this.
     pub since: Instant,
     /// The phone was asked for a sign of life at this time and answered, so it had
-    /// nothing else to tell until then. Silence alone never means that nothing
-    /// changed.
+    /// told everything it knew until then. The news itself may still be late, see
+    /// [`Limits::news`].
     pub asked: Instant,
 }
 
@@ -265,6 +266,10 @@ pub struct Limits {
     /// Where the phone tells on its own what is in front, input stops when the last
     /// sign that it still does is older than this, and the phone is asked.
     pub unseen: Duration,
+    /// How late the phone may tell that another app came to the front. Until then,
+    /// no news does not mean that the app is the same. Too short a time lets input
+    /// and pictures reach another app unnoticed.
+    pub news: Duration,
 }
 
 impl Default for Limits {
@@ -302,6 +307,7 @@ impl Default for Limits {
             switch_to_space: ms(2500),
             recheck: ms(500),
             unseen: s(1),
+            news: ms(2500),
         }
     }
 }

@@ -4,12 +4,12 @@
 //! about changes, so the list of processes says where things start. It never says
 //! that the phone was locked, so that is asked along with every sign of life.
 
-use std::{collections::HashMap, io, pin::Pin, sync::Arc, time::Duration};
+use std::{collections::HashMap, io, pin::Pin, time::Duration};
 
 use plist::Dictionary;
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
-    sync::{Notify, oneshot, watch},
+    sync::{oneshot, watch},
     task::JoinHandle,
     time::{Instant, sleep_until, timeout},
 };
@@ -62,7 +62,6 @@ pub trait Ask: Send + 'static {
 
 pub struct Listener {
     heard: Fronts,
-    hurry: Arc<Notify>,
     stop: oneshot::Sender<()>,
     task: JoinHandle<()>,
 }
@@ -77,8 +76,6 @@ impl Listener {
     {
         let (tx, heard) = watch::channel(None);
         let (stop, mut stopped) = oneshot::channel();
-        let hurry = Arc::new(Notify::new());
-        let soon = hurry.clone();
         let task = tokio::spawn(async move {
             let opened = async {
                 let mut stream = open.await?;
@@ -103,9 +100,7 @@ impl Listener {
                 changes: 0,
                 id: 0,
             };
-            let ended = session
-                .run(&mut stream, &mut inbox, &soon, &mut stopped)
-                .await;
+            let ended = session.run(&mut stream, &mut inbox, &mut stopped).await;
             let id = session.id;
             // From here on, nobody may take silence for no change.
             drop(session);
@@ -113,12 +108,7 @@ impl Listener {
                 let _ = timeout(END, switch_off(&mut stream, &mut inbox, id)).await;
             }
         });
-        Self {
-            heard,
-            hurry,
-            stop,
-            task,
-        }
+        Self { heard, stop, task }
     }
 
     pub fn is_live(&self) -> bool {
@@ -131,12 +121,12 @@ impl Listener {
         Some(self.heard.clone())
     }
 
-    /// What is in front from now on. `None` when this cannot tell.
+    /// What is in front, as told after this call. `None` when this cannot tell.
+    #[cfg(test)]
     pub fn front(&self) -> impl Future<Output = Option<Front>> + Send + 'static {
         let asked = Instant::now();
         let is_ready = self.heard.borrow().is_some();
         let mut heard = self.heard.clone();
-        self.hurry.notify_one();
         async move {
             if !is_ready {
                 return None;
@@ -193,7 +183,6 @@ impl<A: Ask> Session<'_, A> {
         &mut self,
         stream: &mut (impl AsyncRead + AsyncWrite + Unpin),
         inbox: &mut Inbox,
-        hurry: &Notify,
         stopped: &mut oneshot::Receiver<()>,
     ) -> io::Result<()> {
         let mut capabilities = Dictionary::new();
@@ -243,7 +232,6 @@ impl<A: Ask> Session<'_, A> {
                         compare_at = Instant::now() + COMPARE;
                     }
                 }
-                () = hurry.notified(), if !is_beating => beat_at = Instant::now(),
                 () = sleep_until(beat_at), if !is_beating => {}
                 () = sleep_until(silent_at), if is_beating => {
                     return Err(io::ErrorKind::TimedOut.into());
@@ -438,7 +426,7 @@ async fn send(stream: &mut (impl AsyncWrite + Unpin), bytes: &[u8]) -> io::Resul
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Mutex;
+    use std::sync::{Arc, Mutex};
 
     use plist::Value;
     use tokio::{

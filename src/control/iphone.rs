@@ -612,16 +612,8 @@ async fn fault(adapter: &AdapterHandle, error: IdeviceError) -> Fault {
 
 impl Device for IPhone {
     fn ask_front(&mut self) -> Asking {
-        let heard = self.listener.as_ref().map(Listener::front);
         let questions = self.questions.clone();
-        Box::pin(async move {
-            if let Some(heard) = heard
-                && let Some(front) = heard.await
-            {
-                return Ok(front);
-            }
-            questions.lock().await.front().await
-        })
+        Box::pin(async move { questions.lock().await.front().await })
     }
 
     /// Not possible yet: no service we may build on returns the screen as text.
