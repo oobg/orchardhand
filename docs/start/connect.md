@@ -65,8 +65,12 @@ ohand status
 | `orchardhand` is not in the list on the iPhone | Check that both are on the same Wi-Fi. Guest networks often keep devices apart. Otherwise use `--cable` |
 | `turn on Developer Mode ...` | See step 1 |
 | `The iPhone is locked. Unlock it to continue.` | Unlock it. `ohand` waits up to 10 minutes |
-| The connection over Tailscale is refused | Put the iPhone on Wi-Fi. iOS refuses new connections on cellular data, even when Tailscale works |
+| The **first** connection over Tailscale is refused | Put the iPhone on Wi-Fi. iOS refuses new connections on cellular data, even when Tailscale works |
+| `the first connection worked, but ...` or `the proxy closed the tunnel connection ...` | Not the iPhone's Wi-Fi. A proxy or a firewall on the way stops the **second** connection, which goes to another port and is encrypted. See [proxies](../guides/proxy.md) |
 | No connection after a restart | Unlock the iPhone once. Tailscale seems to come back only after that |
+
+To tell these two apart, run `ohand status --verbose`. It fails at `connecting to port 49152` in the first case, and at a
+later step with `the tunnel` in its name in the second.
 
 Restoring the image after a restart has worked once on a real iPhone. The iPhone 18 family needs another image format,
 which `ohand` does not support.

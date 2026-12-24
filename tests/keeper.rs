@@ -358,11 +358,17 @@ async fn a_saved_proxy_is_always_used() {
     for proxy in ["127.0.0.1:1", "http://127.0.0.1:1"] {
         let used = run(&folder, &[&used[..], &[proxy]].concat()).await;
         assert!(used.status.success(), "{}", text(&used.stderr));
-        for args in [&["devices"][..], &["status"], &["apps"], &["lock"]] {
+        for args in [
+            &["devices"][..],
+            &["status"],
+            &["status", "-v"],
+            &["apps"],
+            &["lock"],
+        ] {
             let out = run(&folder, args).await;
             let said = text(&out.stdout) + &text(&out.stderr);
             assert!(
-                said.contains("the proxy at 127.0.0.1:1"),
+                said.contains("the proxy did not connect to port 49152"),
                 "{args:?}: {said}"
             );
             assert!(!said.contains("usbmuxd"), "{args:?}: {said}");

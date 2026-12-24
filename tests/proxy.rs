@@ -102,7 +102,8 @@ fn says_that_the_proxy_failed() {
     let address = listener.local_addr().unwrap();
     drop(listener);
     let error = status("100.64.0.1", &address.to_string());
-    assert!(error.contains("the proxy at 127.0.0.1"), "{error}");
+    assert!(error.contains("the proxy did not connect"), "{error}");
+    assert!(!error.contains("127.0.0.1"), "{error}");
 }
 
 #[test]
