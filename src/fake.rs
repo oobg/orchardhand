@@ -36,6 +36,8 @@ pub enum Trouble {
     AfterAction,
     /// An action is sent and no answer ever comes.
     Silence,
+    /// The same, but only from the second action on.
+    LaterSilence,
     /// An action takes a while before it is done.
     Slow,
     /// Getting ready for an input takes a while.
@@ -46,6 +48,8 @@ pub enum Trouble {
     Look,
     /// Nothing on the screen ever changes.
     Frozen,
+    /// What is opened keeps moving, like a film.
+    Playing,
 }
 
 struct State {
@@ -66,7 +70,7 @@ impl State {
     fn screen_changes(&self) {
         if self.trouble != Trouble::Frozen {
             self.screen.send_replace(Scene {
-                is_still: true,
+                is_still: self.trouble != Trouble::Playing,
                 changed: Some(tokio::time::Instant::now()),
             });
         }
@@ -139,6 +143,11 @@ impl Fake {
         self.state().front = front;
     }
 
+    #[cfg(test)]
+    pub fn stops_moving(&self) {
+        self.state().screen_changes();
+    }
+
     /// Changes what is in front as soon as the next picture is taken.
     pub fn show_during_look(&self, front: Front) {
         self.state().next_front = Some(front);
@@ -152,7 +161,10 @@ impl Fake {
         let trouble = {
             let mut state = self.state();
             state.actions.push(action);
-            state.trouble
+            match state.trouble {
+                Trouble::LaterSilence if state.actions.len() > 1 => Trouble::Silence,
+                trouble => trouble,
+            }
         };
         match trouble {
             Trouble::Slow => tokio::time::sleep(SLOW).await,

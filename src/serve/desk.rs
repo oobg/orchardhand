@@ -463,6 +463,8 @@ struct Switcher {
     folder: Option<PathBuf>,
     is_open: bool,
     watch: Watch,
+    /// What counted as in front at first, or after the last input.
+    under: Option<Front>,
 }
 
 impl Switcher {
@@ -471,6 +473,30 @@ impl Switcher {
             is_open: folder.as_deref().is_some_and(saved::in_switcher),
             folder,
             watch: Watch::default(),
+            under: None,
+        }
+    }
+
+    /// Before an input.
+    fn begins(&mut self) {
+        self.under = None;
+        self.watch.begin();
+    }
+
+    /// Another app in front means that the owner opened it. The Home Screen does
+    /// not, because it can be named while the app switcher is still there.
+    fn saw(&mut self, front: &Front) {
+        if !self.is_open {
+            return;
+        }
+        if self.under.is_none() && matches!(front, Front::App(_) | Front::Home) {
+            self.under = Some(front.clone());
+        }
+        let is_new = self.under.as_ref().is_some_and(|under| under != front);
+        if is_new && matches!(front, Front::App(_)) {
+            self.watch.was_left_by_hand();
+        } else {
+            self.watch.may_be_back();
         }
     }
 
@@ -867,6 +893,7 @@ impl Hands<'_> {
             *self.dead = reason == Reason::Stopped;
             explain(&reason)
         })?;
+        self.switcher.saw(&front);
         run.apps.borrow_mut().clear();
         match &front {
             Front::App(id) => {
@@ -884,6 +911,10 @@ impl Hands<'_> {
 
     async fn screenshot(&mut self, run: &Run<'_>) -> Result<View, String> {
         let before = self.front(run).await?;
+        // The screen may have kept moving when an app was opened.
+        if self.switcher.watch.is_leaving() {
+            self.wait_for_switcher(&before).await;
+        }
         let at = Instant::now();
         let shot = self.picture(run).await?;
         self.view(run, before, shot, at).await
@@ -914,18 +945,26 @@ impl Hands<'_> {
     /// Right after something that left the app switcher, whoever asked for it.
     /// Forgets it once it is surely gone from the screen.
     async fn leave_switcher(&mut self, front: Option<&Front>) {
-        let (Some(front), true) = (front, self.switcher.is_open) else {
-            return;
-        };
-        let Ok(keep_out) = self.access.protected() else {
-            return;
-        };
-        if !keep_out.is_empty() {
-            let gone = self.switcher.watch.gone(self.phone, front, keep_out).await;
-            let Ok(shot) = gone else { return };
-            *self.latest = shot.map(|shot| shot.id);
+        self.switcher.watch.has_left();
+        // Not by hand.
+        self.switcher.under = front.cloned();
+        if let Some(front) = front {
+            self.wait_for_switcher(front).await;
         }
-        self.switcher.is_gone();
+    }
+
+    /// Without protected apps nobody waits, but it is not forgotten either, because
+    /// the user could protect one at any time.
+    async fn wait_for_switcher(&mut self, front: &Front) {
+        let keep_out = match self.access.protected() {
+            Ok(apps) if self.switcher.is_open && !apps.is_empty() => apps,
+            _ => return,
+        };
+        let gone = self.switcher.watch.gone(self.phone, front, keep_out).await;
+        if let Ok(shot) = gone {
+            *self.latest = shot.map(|shot| shot.id);
+            self.switcher.is_gone();
+        }
     }
 
     async fn capture(&mut self) -> Result<Shot, Reason> {
@@ -1058,7 +1097,7 @@ impl Hands<'_> {
                     ..Launch::default()
                 };
                 if self.switcher.is_open {
-                    self.switcher.watch.begin();
+                    self.switcher.begins();
                 }
                 control.open(app).await
             }
