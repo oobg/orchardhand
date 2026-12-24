@@ -397,7 +397,7 @@ async fn lists_tabs_without_opening_any() {
             assert_eq!(shown, [(3, "Shop [2J"), (12, "Second")]);
             assert_eq!(
                 tabs[0].address,
-                "https://shop.example/[hidden 1, 9 to 32 characters]?t=[hidden 2, 1 to 8 characters]"
+                "https://shop.example/[hidden 1, 1 to 15 characters]?t=[hidden 2, 1 to 15 characters]"
             );
             assert!(!tabs[0].taken);
             let heard = heard.lock().unwrap();
@@ -447,24 +447,24 @@ async fn puts_events_together_and_hides_values() {
         let expected = "\
 Tab \"Shop [2J\", 20 seconds. 4 requests: 2 failed, 2 slow, 1 not finished.
 Failed:
-2. GET https://shop.example/home?s=[hidden 2, 1 to 8 characters]: 500 server error, 2.2 seconds, 1.5 kB.
-3. POST https://shop.example/cart?id=[hidden 2, 1 to 8 characters]: failed, Could not connect to https://shop.example/cart?id=[hidden 2, 1 to 8 characters], 1.0 seconds.
+2. GET https://shop.example/home?s=[hidden 2, 1 to 15 characters]: 500 server error, 2.2 seconds, 1.5 kB.
+3. POST https://shop.example/cart?id=[hidden 2, 1 to 15 characters]: failed, Could not connect to https://shop.example/cart?id=[hidden 2, 1 to 15 characters], 1.0 seconds.
 Slow, 1 second or more:
-2. GET https://shop.example/home?s=[hidden 2, 1 to 8 characters]: 500 server error, 2.2 seconds, 1.5 kB.
-3. POST https://shop.example/cart?id=[hidden 2, 1 to 8 characters]: failed, Could not connect to https://shop.example/cart?id=[hidden 2, 1 to 8 characters], 1.0 seconds.
+2. GET https://shop.example/home?s=[hidden 2, 1 to 15 characters]: 500 server error, 2.2 seconds, 1.5 kB.
+3. POST https://shop.example/cart?id=[hidden 2, 1 to 15 characters]: failed, Could not connect to https://shop.example/cart?id=[hidden 2, 1 to 15 characters], 1.0 seconds.
 All, in order:
-1. GET https://shop.example/?s=[hidden 2, 1 to 8 characters]: 302 moved for now, sent on to another address, 500 milliseconds.
-2. GET https://shop.example/home?s=[hidden 2, 1 to 8 characters]: 500 server error, 2.2 seconds, 1.5 kB.
-3. POST https://shop.example/cart?id=[hidden 2, 1 to 8 characters]: failed, Could not connect to https://shop.example/cart?id=[hidden 2, 1 to 8 characters], 1.0 seconds.
+1. GET https://shop.example/?s=[hidden 2, 1 to 15 characters]: 302 moved for now, sent on to another address, 500 milliseconds.
+2. GET https://shop.example/home?s=[hidden 2, 1 to 15 characters]: 500 server error, 2.2 seconds, 1.5 kB.
+3. POST https://shop.example/cart?id=[hidden 2, 1 to 15 characters]: failed, Could not connect to https://shop.example/cart?id=[hidden 2, 1 to 15 characters], 1.0 seconds.
 4. PUT https://shop.example/slow: not finished yet.
 Sent with request 2:
-pin: text [hidden 2, 1 to 8 characters]
+pin: text [hidden 2, 1 to 15 characters]
 Answer to request 2:
-name: text [hidden 2, 1 to 8 characters]
+name: text [hidden 2, 1 to 15 characters]
 Sent with request 3:
-pin: text [hidden 2, 1 to 8 characters]
+pin: text [hidden 2, 1 to 15 characters]
 Cookies: 1.
-session: [hidden 2, 1 to 8 characters], for shop.example/, not Secure, HttpOnly, SameSite Lax, expires 2026-12-24T09:00:00Z.
+session: [hidden 2, 1 to 15 characters], for shop.example/, not Secure, HttpOnly, SameSite Lax, expires 2026-12-24T09:00:00Z.
 Note: 1 answers belong to requests that are not in this list.
 Note: 1 WebSocket messages were not read.
 ";

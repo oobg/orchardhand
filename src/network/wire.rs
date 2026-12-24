@@ -1,5 +1,6 @@
 //! The messages of the inspector service, as in
-//! `docs/spec/web-inspector-protocol.md`, sections 2 to 4.
+//! `docs/spec/web-inspector-protocol.md`, sections 2 to 4. Only the check-in was
+//! seen on our own iPhone. The rest is reported by others or a guess.
 
 use std::{
     collections::{BTreeMap, BTreeSet},

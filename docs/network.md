@@ -26,10 +26,10 @@ The plain text has one thing per line: a summary, what failed, what was slow (1 
 ```text
 Tab "Shop", 30 seconds. 2 requests: 1 failed, 0 slow, 0 not finished.
 Failed:
-2. POST https://shop.example/api/cart?id=[hidden 1, 1 to 8 characters]: 500 server error, 210 milliseconds, 340 bytes.
+2. POST https://shop.example/api/cart?id=[hidden 1, 1 to 15 characters]: 500 server error, 210 milliseconds, 340 bytes.
 All, in order:
 1. GET https://shop.example/: 200 OK, 480 milliseconds, 12.4 kB.
-2. POST https://shop.example/api/cart?id=[hidden 1, 1 to 8 characters]: 500 server error, 210 milliseconds, 340 bytes.
+2. POST https://shop.example/api/cart?id=[hidden 1, 1 to 15 characters]: 500 server error, 210 milliseconds, 340 bytes.
 ```
 
 `--json` (`ohand.net`, version 1) has the same and the headers.
@@ -37,11 +37,11 @@ All, in order:
 - **"No network events received" does not mean that there were no requests.** Load the page again while it listens.
 - When a tab moves to another process of Safari, often on the way to another site, its first requests can be missing. A note says so.
 - 2,000 requests are kept, with 100 headers each way. Messages over 16 MB are dropped. Notes say what is missing.
-- Some names in the messages of the iPhone are not certain yet. Names that are not known are listed at the end, without their contents, and stop nothing.
+- The messages between the computer and the iPhone are partly a guess, and what others reported about them counts as not confirmed. Names that are not known are listed at the end, without their contents, and stop nothing.
 
 ## Private data
 
-- **Values are hidden as soon as they arrive, and there is no option to show them.** Equal values get the same number within one run, so a session that changed can be noticed. Of the length only a range is shown: 1 to 8, 9 to 32, or 33 or more characters.
+- **Values are hidden as soon as they arrive, and there is no option to show them.** Equal values get the same number within one run, so a session that changed can be noticed. Of the length only a range is shown, such as 16 to 31 characters.
 - Addresses keep the server, the path and the names in the query. Parts of the path that look like a token, a number of a person or an email address are hidden.
 - The exact size of an answer is shown, and the one of a sent body is not.
 - Headers keep their names. Only harmless ones, such as `Content-Type`, keep their value.
