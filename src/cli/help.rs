@@ -790,7 +790,8 @@ After unknown
 const PROBLEMS: &str = "\
 - A tap did nothing (`no_change`, or the picture is the same): you may have missed the button. Measure the point again in
   the newest picture. Some buttons only react after the page has finished loading, so take another picture first.
-- `app_not_found`: names have to be exact, and some are in English. Look in `ohand apps` and use the bundle ID.
+- `app_not_found`: the iPhone lists some apps in English. 노션 finds Notion by its sound, but a name that means the same
+  in another language does not. Look in `ohand apps`, use the bundle ID, and add a short name for the next time.
 - `app_unclear`: the iPhone names several apps at once, so ohand gives no picture. Leave with `ohand home`.
 - Digits and spaces: both keyboards type them, so name the one that you see.
 - The wrong letters came out: --keyboard did not name the keyboard on the screen. Remove them with `ohand key backspace`,

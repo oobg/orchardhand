@@ -10,6 +10,7 @@ pub mod devices;
 pub mod help;
 pub mod keeper;
 pub mod labs;
+mod names;
 mod picture;
 mod preset;
 pub mod reason;
@@ -120,7 +121,7 @@ pub enum Command {
     },
     /// Bring an app to the front
     Open {
-        /// A bundle ID like com.apple.calculator, or the app's exact name
+        /// A bundle ID like com.apple.calculator, or the app's name. It may be written as it sounds in Korean: 노션
         app: String,
         /// Save a picture of the result, or use - for standard output
         #[arg(long, value_name = "FILE")]

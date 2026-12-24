@@ -37,7 +37,7 @@ pub enum Request {
         capture: Option<String>,
         show: bool,
     },
-    /// A bundle ID, or the exact name of an app.
+    /// A bundle ID, or the name of an app.
     Open {
         app: String,
         show: bool,
@@ -299,7 +299,7 @@ impl From<&Reason> for Why {
             Reason::AppChoice(_) => {
                 return Self::new(
                     Code::AppNotFound,
-                    "not exactly one app has that name; use a bundle ID from `ohand apps`",
+                    "it is not clear which app that is; use a bundle ID from `ohand apps`",
                 );
             }
             Reason::NotInFront(Front::Unclear(_)) => {

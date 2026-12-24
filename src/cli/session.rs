@@ -15,7 +15,7 @@ use super::{
     },
     calls::{Calls, Measured},
     devices::Found,
-    picture,
+    names, picture,
     reason::Code,
     rules::Rules,
 };
@@ -26,6 +26,7 @@ use crate::{
         Swipe, Tap, Target, keys::Layout,
     },
     phone::Point,
+    serve::state::is_bundle_id,
 };
 
 /// How often a running input looks whether the owner paused control.
@@ -271,26 +272,34 @@ impl Session {
         Ok(front)
     }
 
-    /// For a name that fits no app or several. Opening the nearest one could be
-    /// the wrong one, so this only names them.
-    async fn suggest(&self, wanted: &str) -> Why {
+    /// The bundle ID for each name. When it is not clear which app is meant, this
+    /// only names those that are near, because the nearest could be the wrong one.
+    async fn locate(&self, wanted: &[&str]) -> Result<Vec<String>, Why> {
         const MOST: usize = 5;
-        let plain = |name: &str| -> String {
-            let letters = name.chars().filter(|c| !c.is_whitespace());
-            letters.flat_map(char::to_lowercase).collect()
-        };
-        let wanted = plain(wanted);
-        let apps = self.control.apps().await.unwrap_or_default();
-        let near = apps.iter().filter(|app| plain(&app.name).contains(&wanted));
-        let near: Vec<_> = near
-            .take(MOST)
-            .map(|app| format!("{} ({})", app.name, app.bundle_id))
-            .collect();
-        let mut why = Why::from(&Reason::AppChoice(Vec::new()));
-        if !near.is_empty() {
-            why.message += &format!(". Similar names: {}", near.join(", "));
+        if wanted.iter().all(|name| is_bundle_id(name)) {
+            return Ok(wanted.iter().map(|id| (*id).to_owned()).collect());
         }
-        why
+        let apps = self.control.apps().await.map_err(|r| Why::from(&r))?;
+        let find = |name: &&str| {
+            if is_bundle_id(name) {
+                return Ok((*name).to_owned());
+            }
+            let near = match names::find(&apps, name) {
+                names::Found::One(app) => return Ok(app.bundle_id.clone()),
+                names::Found::Several(near) => near,
+            };
+            let near: Vec<_> = near
+                .iter()
+                .take(MOST)
+                .map(|app| format!("{} ({})", app.name, app.bundle_id))
+                .collect();
+            let mut why = Why::from(&Reason::AppChoice(Vec::new()));
+            if !near.is_empty() {
+                why.message += &format!(". Similar names: {}", near.join(", "));
+            }
+            Err(why)
+        };
+        wanted.iter().map(find).collect()
     }
 
     fn allowed(&self, front: &Front) -> Result<(), Why> {
@@ -598,6 +607,26 @@ impl Session {
         show: bool,
         timer: &mut Timer,
     ) -> Result<Answer, Why> {
+        // Before the first step goes out.
+        let named = moves.iter().filter_map(|step| match step {
+            Move::Open { app } => Some(app.as_str()),
+            _ => None,
+        });
+        let named: Vec<_> = named.collect();
+        let mut found = match named[..] {
+            [] => Vec::new(),
+            _ => timer.time("find app", self.locate(&named)).await?,
+        }
+        .into_iter();
+        let moves: Vec<Move> = moves
+            .iter()
+            .map(|step| match step {
+                Move::Open { .. } => Move::Open {
+                    app: found.next().unwrap_or_default(),
+                },
+                step => step.clone(),
+            })
+            .collect();
         let steps = moves.iter().map(step_of).collect::<Result<Vec<_>, _>>()?;
         // Opening an app needs no picture, and later steps then expect that app.
         let opens = matches!(moves.first(), Some(Move::Open { .. } | Move::Go { .. }));
@@ -670,12 +699,8 @@ impl Session {
     }
 
     async fn open(&mut self, app: &str, show: bool, timer: &mut Timer) -> Result<Answer, Why> {
-        let resolved = timer.time("find app", self.control.resolve(app)).await;
-        let bundle_id = match resolved {
-            Ok(id) => id,
-            Err(Reason::AppChoice(_)) => return Err(self.suggest(app).await),
-            Err(reason) => return Err(Why::from(&reason)),
-        };
+        let mut found = timer.time("find app", self.locate(&[app])).await?;
+        let bundle_id = found.remove(0);
         if self.rules.permit()?.protects(&bundle_id) {
             return Err(Why::new(Code::Protected, "the owner protects this app"));
         }

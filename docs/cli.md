@@ -56,7 +56,12 @@ half a second, or in `--time SECONDS`.
 `home` goes to the Home Screen, `back` to the app that was in front before, and `recents` to the app switcher. `back` only
 knows apps that this connection has seen in front. `open` works from any app and reports success only once the new app is
 in front. If another app stays in front, `ohand` goes home and opens it once more. None of these needs a picture, and none
-unlocks the iPhone. App names have to be exact, and some iPhones list them in English.
+unlocks the iPhone.
+
+Some iPhones list app names in English. Case, spaces and marks in a name do not matter, and a name can be written as it
+sounds in Korean: `ohand open 노션` opens Notion. If several apps fit, or too little of the name is there to be sure, none
+is opened and the answer lists them. A translated name, such as 당근 for Karrot, needs an [alias](#short-names). The bundle ID
+decides whether an app is protected, whatever name was used.
 
 `key` presses one key: `return`, `backspace`, `tab`, `up`, `down`, `left` or `right`. It also presses the buttons `home`,
 `lock`, `volume-up` and `volume-down`, which need no picture. `key lock` turns the screen off, and only you can unlock it.
