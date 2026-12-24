@@ -6,13 +6,14 @@
 //! 2. [`check_site`]: the `Host` and `Origin` headers, against DNS rebinding.
 //! 3. [`check_token`]: which connection sent it, and whether the user gave that
 //!    connection the permission the tool needs.
-//! 4. [`desk`]: not paused, still connected, and no protected app in front.
+//! 4. [`desk`]: the owner has not taken control, still connected, and no protected app in front.
 //!    These are checked again while the request runs.
 
 pub mod access;
 mod clients;
 mod connections;
 pub mod desk;
+pub mod handover;
 pub mod journal;
 mod login;
 mod private;
@@ -77,7 +78,7 @@ pub struct Options {
 }
 
 /// Serve until Ctrl-C or a stop signal. The connection that `phone` makes is
-/// opened at once, unless agents are paused, and stays open.
+/// opened at once, unless the owner has control, and stays open.
 pub async fn run<C: Connect>(
     options: Options,
     phone: impl FnOnce() -> C + Send + 'static,
@@ -100,6 +101,7 @@ pub async fn run<C: Connect>(
         allow: tailnet::allow,
     };
     let store = options.store;
+    let _serving = handover::serve(&store)?;
     let desk = Desk::open(phone, Arc::new(store.clone()), Limits::default())
         .map_err(|e| failed("cannot start the iPhone thread", e))?;
 
@@ -110,10 +112,10 @@ pub async fn run<C: Connect>(
         "Add this address to an agent. Its page shows a number: run `ohand approve <number>`."
     );
     let state = store.read()?;
-    if state.is_paused() {
+    if state.is_taken() {
         println!(
-            "Agents are paused, so ohand does not connect to the iPhone yet. `ohand resume` lets \
-             them continue."
+            "You have control, so ohand does not connect to the iPhone yet. `ohand give` returns \
+             control to the agents."
         );
     }
 

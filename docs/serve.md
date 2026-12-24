@@ -3,7 +3,7 @@
 `ohand serve` is a long-running MCP server that lets AI agents control the iPhone. It runs on macOS, Linux and Windows.
 
 > Every agent needs your approval. See [Login and access control](access.md) for connecting, permissions, protected
-> apps and pausing.
+> apps and taking control.
 
 ## Start
 
@@ -21,8 +21,8 @@ HTTP server. The agent opens a page with a number, and you run `ohand approve <n
 
 - `--allow-host my-mac.example.ts.net` also accepts this computer's MagicDNS name.
 - The server reaches the iPhone over Tailscale only. The cable and the runner work with the other commands, not here.
-- **Starting the server connects to the iPhone at once and restores its developer image if it is missing.** While all
-  agents are paused, it waits until you resume and an agent asks for something.
+- **Starting the server connects to the iPhone at once and restores its developer image if it is missing.** While you
+  have [control](access.md#take-control), it waits until you return it and an agent asks for something.
 - It keeps the connection open and reconnects by itself. After the iPhone restarts, unlock it once.
 - On Windows the firewall can block incoming connections. Allowing them needs administrator rights.
 
@@ -61,7 +61,7 @@ not supported.
 
 Tap, scroll and text name the capture the agent decided on. It must be the agent's newest one, less than 60 seconds old,
 and the same app must still be in front. Most actions answer with a new capture. `iphone_tap` with `"show": false` skips
-it, and the old capture stays valid for the next tap. An input from another agent or a pause makes a capture invalid. A
+it, and the old capture stays valid for the next tap. An input from another agent or `ohand take` makes a capture invalid. A
 screenshot by another agent does not.
 
 An action reports its `outcome`.
@@ -70,10 +70,12 @@ An action reports its `outcome`.
 | --- | --- | --- |
 | `sent` | handed to the iPhone, which does not confirm the effect. Look at the screen | - |
 | `not_sent` | nothing happened on the iPhone | yes |
-| `unknown` | it may have happened, for example because the connection was lost or you paused | look first |
+| `unknown` | it may have happened, for example because the connection was lost or you took control | look first |
+
+If you took control, the answer also has `"reason": "taken_over"`.
 
 The server never repeats an action by itself and runs one request at a time. If the agent leaves, a waiting request is
-dropped and a started one is finished. If you pause, disconnect the agent or stop the server, a started action stops and
+dropped and a started one is finished. If you take control, disconnect the agent or stop the server, a started action stops and
 the finger or key is lifted. If the iPhone does not confirm that, the answer, the activity log and the server's output
 say that it may still be pressed.
 

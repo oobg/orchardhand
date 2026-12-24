@@ -2,7 +2,7 @@
 //!
 //! The commands talk to [`phone::Phone`]. The MCP server in [`serve`] talks to
 //! [`control`], which keeps one connection open. Policy that must hold for every
-//! agent (login, protected apps, pause) belongs in [`serve`].
+//! agent (login, protected apps, who has control) belongs in [`serve`].
 
 pub mod control;
 pub mod developer_image;

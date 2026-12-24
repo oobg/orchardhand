@@ -1,5 +1,5 @@
 //! What the server and the owner's commands share: connections, apps that wait
-//! for approval, pausing and protected apps.
+//! for approval, who has control and protected apps.
 //!
 //! The server and the local commands share one file, so a command takes effect
 //! at the server's next look. Being able to write the file is what makes someone
@@ -233,9 +233,13 @@ pub struct Tokens {
 #[serde(deny_unknown_fields)]
 pub struct State {
     version: u32,
-    paused: bool,
-    /// How often the owner paused. What an agent saw before no longer counts.
-    pub pauses: u64,
+    /// The owner has control, so agents can do nothing.
+    #[serde(rename = "paused")]
+    taken: bool,
+    /// How often the owner took control. What an agent saw or asked for before
+    /// no longer counts.
+    #[serde(rename = "pauses")]
+    takes: u64,
     /// See [`crate::control::HiddenApp::TrustCapture`].
     #[serde(default)]
     pub trust_captures: bool,
@@ -253,8 +257,8 @@ impl Default for State {
     fn default() -> Self {
         Self {
             version: 1,
-            paused: false,
-            pauses: 0,
+            taken: false,
+            takes: 0,
             trust_captures: false,
             protected: RECOMMENDED.iter().map(|id| (*id).to_owned()).collect(),
             generation: 0,
@@ -266,17 +270,25 @@ impl Default for State {
 }
 
 impl State {
-    pub fn is_paused(&self) -> bool {
-        self.paused
+    /// Whether the owner has control.
+    pub fn is_taken(&self) -> bool {
+        self.taken
     }
 
-    pub fn pause(&mut self) {
-        self.paused = true;
-        self.pauses += 1;
+    pub fn takes(&self) -> u64 {
+        self.takes
     }
 
-    pub fn resume(&mut self) {
-        self.paused = false;
+    /// Gives control to the owner. Returns how often that has happened, and
+    /// whether agents had control until now.
+    pub fn take(&mut self) -> (u64, bool) {
+        self.takes += 1;
+        (self.takes, !std::mem::replace(&mut self.taken, true))
+    }
+
+    /// Returns control to the agents. `false` when they had it already.
+    pub fn give(&mut self) -> bool {
+        std::mem::take(&mut self.taken)
     }
 
     /// Whether this device may open another approval page.
@@ -630,7 +642,7 @@ impl Store {
     fn load(&self) -> Result<State> {
         let data = fs::read(self.file()).map_err(|e| broken("read the state", &e))?;
         serde_json::from_slice(&data).map_err(|_| {
-            // Starting over would unpause.
+            // Starting over would return control to the agents.
             Error::Invalid(format!(
                 "{} is damaged. Everything is refused until you delete it, which disconnects \
                  every agent",
@@ -880,10 +892,10 @@ mod tests {
     #[test]
     fn a_damaged_or_missing_file_refuses_instead_of_starting_over() {
         let store = temporary();
-        store.update(|s| s.paused = true).unwrap();
+        store.update(|s| s.taken = true).unwrap();
         fs::write(store.file(), "{").unwrap();
         assert!(store.read().is_err());
-        assert!(store.update(|s| s.paused = false).is_err());
+        assert!(store.update(|s| s.taken = false).is_err());
         assert!(Store::open(store.dir()).is_err());
         fs::remove_file(store.file()).unwrap();
         assert!(store.read().is_err());

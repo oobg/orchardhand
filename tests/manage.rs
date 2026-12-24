@@ -7,7 +7,10 @@ use std::{
     process::{Command, Stdio},
 };
 
-use orchardhand::serve::state::{Asking, Rights, State, Store};
+use orchardhand::serve::{
+    handover,
+    state::{Asking, Rights, State, Store},
+};
 
 struct Owner(PathBuf);
 
@@ -57,12 +60,48 @@ impl Owner {
 }
 
 #[test]
-fn pausing_lasts_until_resuming() {
+fn the_owner_keeps_control_until_giving_it_back() {
     let owner = Owner::new();
-    owner.ok("pause");
-    assert!(owner.ok("connections").contains("Paused"));
-    owner.ok("resume");
-    assert!(!owner.ok("connections").contains("Paused"));
+    assert!(owner.ok("give").contains("already"));
+    assert!(owner.ok("take").contains("not running"));
+    owner.ok("take");
+    assert!(owner.ok("connections").contains("You have control"));
+    owner.ok("give");
+    assert!(!owner.ok("connections").contains("You have control"));
+    let log = owner.ok("activity");
+    // Taking it twice changes nothing.
+    assert_eq!(log.matches("control.taken").count(), 1, "{log}");
+    assert_eq!(log.matches("control.returned").count(), 1, "{log}");
+}
+
+/// Answers like the server, and holds its lock.
+#[test]
+fn taking_control_says_what_the_server_did() {
+    let owner = Owner::new();
+    let store = Store::open(&owner.0).unwrap();
+    let serving = handover::serve(&store).unwrap();
+    assert!(handover::serve(&store).is_err(), "only one server");
+    for (released, words) in [(true, "nothing is held down"), (false, "did not confirm")] {
+        let take = owner
+            .command("take")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn();
+        let takes = store.read().unwrap().takes();
+        while store.read().unwrap().takes() == takes {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        handover::answer(&store, takes + 1, released);
+        let output = take.unwrap().wait_with_output().unwrap();
+        assert_eq!(output.status.success(), released);
+        let text = String::from_utf8([output.stdout, output.stderr].concat()).unwrap();
+        assert!(
+            text.contains("You have control") && text.contains(words),
+            "{text}"
+        );
+    }
+    drop(serving);
+    assert!(handover::serve(&store).is_ok());
 }
 
 #[test]

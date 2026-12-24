@@ -3,12 +3,16 @@
 //!
 //! An agent that disconnects drops its HTTP request at any moment. Work that
 //! already started goes on, so that its result is in the activity log. Only the
-//! owner, by pausing, disconnecting or protecting the app, stops started work. The
-//! control module then lifts the finger or key that is still down.
+//! owner, by taking control, disconnecting or protecting the app, stops started
+//! work. The control module then lifts the finger or key that is still down.
+//!
+//! Taking control also ends everything that waits. Each request belongs to the
+//! time between two takes and never runs after it, even when control was returned
+//! before anyone here noticed.
 
 use std::{
     cell::{Cell, RefCell},
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     sync::{
         Arc, Mutex, MutexGuard,
         atomic::{AtomicBool, Ordering},
@@ -23,7 +27,7 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    access::{Access, Caller, Need},
+    access::{Access, Caller, Need, TAKEN},
     state::is_bundle_id,
 };
 use crate::{
@@ -109,6 +113,7 @@ impl Order {
                 },
                 detail: Some(why.into()),
                 view: None,
+                taken_over: false,
             }),
         }
     }
@@ -137,12 +142,16 @@ pub struct Acted {
     pub outcome: Outcome,
     pub detail: Option<String>,
     pub view: Option<View>,
+    /// It was stopped or refused because the owner has taken control.
+    pub taken_over: bool,
 }
 
 struct Job {
     caller: Caller,
     order: Order,
     reply: oneshot::Sender<Answer>,
+    /// How often the owner had taken control when it was asked for.
+    takes: u64,
     _place: Place,
 }
 
@@ -190,6 +199,7 @@ impl Drop for Place {
 #[derive(Clone)]
 pub struct Desk {
     jobs: mpsc::Sender<Job>,
+    access: Arc<dyn Access>,
     places: Places,
     closing: CancellationToken,
     /// Whether nothing is held down any more, once it is closed.
@@ -199,13 +209,13 @@ pub struct Desk {
 
 impl Desk {
     /// The connection that `phone` makes is opened at once and stays open. While
-    /// all agents are paused, that waits until one may ask for something.
+    /// the owner has control, that waits until an agent may ask for something.
     pub fn open<C: Connect>(
         phone: impl FnOnce() -> C + Send + 'static,
         access: Arc<dyn Access>,
         limits: Limits,
     ) -> std::io::Result<Self> {
-        let (jobs, mut queue) = mpsc::channel::<Job>(QUEUE);
+        let (jobs, queue) = mpsc::channel::<Job>(QUEUE);
         // Asking for permission reads a file. The control module times presses,
         // so it runs on other threads than that.
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -220,6 +230,7 @@ impl Desk {
         let close = closing.clone();
         let released = Arc::new(AtomicBool::new(false));
         let let_go = released.clone();
+        let asked = access.clone();
         std::thread::Builder::new()
             .name("desk".into())
             .stack_size(crate::STACK_SIZE)
@@ -228,7 +239,11 @@ impl Desk {
                 runtime.block_on(async {
                     let mut worker = Worker {
                         phone: Some(phone),
+                        queue,
+                        waiting: VecDeque::new(),
                         access,
+                        stopped_for: None,
+                        looked: HashMap::new(),
                         limits,
                         control: None,
                         trust: Cell::new(false),
@@ -237,20 +252,25 @@ impl Desk {
                         latest: None,
                         dead: false,
                     };
-                    if worker.access.pauses().is_ok_and(|(_, paused)| !paused) {
+                    if worker.access.takes().is_ok_and(|(_, taken)| !taken) {
                         worker.control();
                     }
-                    while !worker.dead {
+                    while !worker.dead && !close.is_cancelled() {
+                        worker.notice_take().await;
                         let job = tokio::select! {
                             biased;
                             () = close.cancelled() => break,
-                            job = queue.recv() => job,
+                            job = worker.next() => job,
+                            () = sleep(WATCH) => continue,
                         };
                         let Some(job) = job else { break };
                         worker.handle(job, &close).await;
                     }
-                    queue.close();
-                    while let Ok(job) = queue.try_recv() {
+                    worker.queue.close();
+                    while let Ok(job) = worker.queue.try_recv() {
+                        worker.waiting.push_back(job);
+                    }
+                    for job in worker.waiting.drain(..) {
                         let answer = job.order.failed(false, "the server is stopping");
                         let _ = job.reply.send(answer);
                     }
@@ -259,6 +279,7 @@ impl Desk {
             })?;
         Ok(Self {
             jobs,
+            access: asked,
             places: Places::default(),
             closing,
             released,
@@ -281,6 +302,12 @@ impl Desk {
     }
 
     pub async fn submit(&self, caller: Caller, order: Order) -> Answer {
+        let takes = match self.access.takes() {
+            Ok((takes, false)) => takes,
+            // Not even into the queue, which may be busy letting go.
+            Ok((_, true)) => return refuse(&*self.access, &caller, &order, TAKEN, true),
+            Err(why) => return refuse(&*self.access, &caller, &order, &why, false),
+        };
         let Some(place) = self.places.take(&caller.connection) else {
             let why = "too many of your requests are waiting. Send one after the other";
             return order.failed(false, why);
@@ -291,6 +318,7 @@ impl Desk {
             caller,
             order,
             reply,
+            takes,
             _place: place,
         };
         if let Err(e) = self.jobs.try_send(job) {
@@ -313,14 +341,21 @@ struct Capture {
     shot: ShotId,
     front: Front,
     at: Instant,
-    /// How often the owner had paused by then.
-    pauses: u64,
+    /// How often the owner had taken control by then.
+    takes: u64,
 }
 
 struct Worker<F> {
     /// Until it is used.
     phone: Option<F>,
+    queue: mpsc::Receiver<Job>,
+    /// Taken out of the queue already. They come first.
+    waiting: VecDeque<Job>,
     access: Arc<dyn Access>,
+    /// The take that everything before was stopped for.
+    stopped_for: Option<u64>,
+    /// After which take each connection last saw the screen.
+    looked: HashMap<String, u64>,
     limits: Limits,
     control: Option<Control>,
     /// The owner's choice for hidden apps, as the control module knows it.
@@ -338,8 +373,13 @@ struct Worker<F> {
 struct Run<'a> {
     caller: &'a Caller,
     order: &'a Order,
-    /// Whether the iPhone may have received something.
+    takes: u64,
+    /// Whether the control module has the input.
     given: &'a Cell<bool>,
+    /// How the input ended.
+    ended: &'a Cell<Option<Outcome>>,
+    /// Only that is still of interest.
+    stopping: &'a Cell<bool>,
     /// Nobody knows which app is in front, and the owner accepts that.
     unchecked: &'a Cell<bool>,
     /// The apps that this is about. The owner can protect one at any time.
@@ -354,39 +394,129 @@ const HELD: &str = "The iPhone did not confirm that the finger or key was lifted
 const CHANGED: &str =
     "the app in front is no longer the one in that capture. Take a new screenshot";
 
+/// Answers a request that never got its turn.
+fn refuse(access: &dyn Access, caller: &Caller, order: &Order, why: &str, taken: bool) -> Answer {
+    let mut answer = order.failed(false, why);
+    let mut result = result_name(&answer).to_owned();
+    if taken {
+        mark_taken(&mut answer, &mut result);
+    }
+    access.record(caller, order.name(), &result);
+    answer
+}
+
+fn mark_taken(answer: &mut Answer, result: &mut String) {
+    if let Answer::Acted(acted) = answer {
+        acted.taken_over = true;
+    }
+    result.push_str(" (taken over)");
+}
+
+/// Whether the owner has taken control since this was asked for.
+fn is_taken_over(access: &dyn Access, takes: u64) -> bool {
+    access
+        .takes()
+        .is_ok_and(|(now, taken)| taken || now != takes)
+}
+
+fn check_allowed(
+    access: &dyn Access,
+    caller: &Caller,
+    need: Need,
+    takes: u64,
+) -> Result<(), String> {
+    access.permit(caller, need)?;
+    if is_taken_over(access, takes) {
+        return Err(TAKEN.into());
+    }
+    Ok(())
+}
+
+/// Answers everything that was asked for before the owner took control.
+fn drop_waiting(access: &dyn Access, queue: &mut mpsc::Receiver<Job>, waiting: &mut VecDeque<Job>) {
+    while let Ok(job) = queue.try_recv() {
+        waiting.push_back(job);
+    }
+    for job in std::mem::take(waiting) {
+        if is_taken_over(access, job.takes) {
+            let answer = refuse(access, &job.caller, &job.order, TAKEN, true);
+            let _ = job.reply.send(answer);
+        } else {
+            waiting.push_back(job);
+        }
+    }
+}
+
+/// Stops everything that the control module still does. `false` when the iPhone
+/// did not confirm that nothing is held down.
+async fn stop(control: &Control) -> bool {
+    timeout(LET_GO, control.stop()).await == Ok(true)
+}
+
 impl<C: Connect, F: FnOnce() -> C> Worker<F> {
+    async fn next(&mut self) -> Option<Job> {
+        match self.waiting.pop_front() {
+            Some(job) => Some(job),
+            None => self.queue.recv().await,
+        }
+    }
+
+    /// Stops whatever is left when the owner has taken control, and says so.
+    async fn notice_take(&mut self) {
+        let Ok((takes, _)) = self.access.takes() else {
+            return;
+        };
+        if self.stopped_for == Some(takes) {
+            return;
+        }
+        drop_waiting(&*self.access, &mut self.queue, &mut self.waiting);
+        self.captures.clear();
+        // Without a connection nothing can be held down.
+        let released = match &self.control {
+            Some(control) => stop(control).await,
+            None => true,
+        };
+        self.stopped_for = Some(takes);
+        self.access.let_go(takes, released);
+    }
+
     async fn handle(&mut self, job: Job, close: &CancellationToken) {
         let Job {
             caller,
             order,
             reply,
+            takes,
             ..
         } = &job;
-        let access = self.access.clone();
+        let (access, takes) = (self.access.clone(), *takes);
         let early = if reply.is_closed() {
             Err("the agent left".into())
         } else {
-            access.permit(caller, order.need())
+            check_allowed(&*access, caller, order.need(), takes)
         };
         if let Err(why) = early {
-            let answer = order.failed(false, why);
-            access.record(caller, order.name(), result_name(&answer));
+            let taken = is_taken_over(&*access, takes);
+            let answer = refuse(&*access, caller, order, &why, taken);
             let _ = job.reply.send(answer);
             return;
         }
         let (given, unchecked) = (Cell::new(false), Cell::new(false));
+        let (ended, stopping) = (Cell::new(None), Cell::new(false));
         let apps = RefCell::new(Vec::new());
         let run = Run {
             caller,
             order,
+            takes,
             given: &given,
+            ended: &ended,
+            stopping: &stopping,
             unchecked: &unchecked,
             apps: &apps,
         };
         let control = self.control();
         let refused = async {
             loop {
-                if let Err(why) = access.permit(caller, order.need()) {
+                if let Err(why) = check_allowed(&*access, caller, order.need(), takes) {
                     break why;
                 }
                 if let Err(why) = check_protected(&*access, &apps.borrow()) {
@@ -403,33 +533,54 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
             access: &*access,
             limits: &self.limits,
             captures: &mut self.captures,
+            looked: &mut self.looked,
             numbers: &mut self.numbers,
             latest: &mut self.latest,
             dead: &mut self.dead,
         };
+        let mut work = Box::pin(hands.work(&run, reply));
         let answer = tokio::select! {
             biased;
             why = refused => Err(why),
             () = close.cancelled() => Err("the server is stopping".into()),
             () = sleep(LONGEST) => Err("the iPhone did not answer in time".into()),
-            answer = hands.work(&run, reply) => Ok(answer),
+            answer = &mut work => Ok(answer),
         };
         let mut held = false;
-        let answer = match answer {
+        let mut answer = match answer {
             Ok(answer) => answer,
             Err(mut why) => {
+                // Before letting go, which can take a while.
+                drop_waiting(&*access, &mut self.queue, &mut self.waiting);
                 if given.get() {
-                    self.captures.clear();
-                    let released = timeout(LET_GO, control.stop()).await;
-                    held = released != Ok(true);
+                    stopping.set(true);
+                    let released = if ended.get().is_some() {
+                        stop(&control).await
+                    } else {
+                        // Its own report says best whether anything went out.
+                        tokio::join!(stop(&control), timeout(LET_GO, &mut work)).0
+                    };
+                    held = !released;
                     if held {
                         why = format!("{why}. {HELD}");
                     }
                 }
-                order.failed(given.get(), why)
+                let mut answer = order.failed(given.get(), why);
+                if let (Answer::Acted(acted), Some(outcome)) = (&mut answer, ended.get()) {
+                    acted.outcome = outcome;
+                }
+                answer
             }
         };
+        drop(work);
+        if stopping.get() {
+            self.captures.clear();
+        }
         let mut result = result_name(&answer).to_owned();
+        let stopped = !matches!(result.as_str(), "ok" | "sent");
+        if stopped && is_taken_over(&*access, takes) {
+            mark_taken(&mut answer, &mut result);
+        }
         if unchecked.get() {
             result.push_str(" (app not checked)");
         }
@@ -499,6 +650,7 @@ struct Hands<'a> {
     access: &'a dyn Access,
     limits: &'a Limits,
     captures: &'a mut HashMap<String, Capture>,
+    looked: &'a mut HashMap<String, u64>,
     numbers: &'a mut u64,
     latest: &'a mut Option<ShotId>,
     dead: &'a mut bool,
@@ -611,7 +763,6 @@ impl Hands<'_> {
         at: Instant,
     ) -> Result<View, String> {
         self.captures.remove(&run.caller.connection);
-        let (pauses, _) = self.access.pauses()?;
         let after = self.front(run).await?;
         if after != before {
             return Err("the app in front changed while the picture was taken. Try again".into());
@@ -628,11 +779,12 @@ impl Hands<'_> {
             shot: shot.id,
             front: after,
             at,
-            pauses,
+            takes: run.takes,
         };
         self.captures
             .retain(|_, c| c.at.elapsed() < self.limits.seen);
         self.captures.insert(run.caller.connection.clone(), capture);
+        self.looked.insert(run.caller.connection.clone(), run.takes);
         Ok(View {
             png: shot.png,
             capture: *self.numbers,
@@ -662,7 +814,10 @@ impl Hands<'_> {
                     "this iPhone does not say which app is in front, so name a new capture".into(),
                 );
             }
-            None => None,
+            None => {
+                self.check_looked(run)?;
+                None
+            }
             Some(number) => Some(self.seen(run, number, &front).await?),
         };
         let opened = match run.order {
@@ -679,7 +834,7 @@ impl Hands<'_> {
         if reply.is_closed() {
             return Err("the agent left".into());
         }
-        self.access.permit(run.caller, Need::Act)?;
+        check_allowed(self.access, run.caller, Need::Act, run.takes)?;
         let control = self.phone;
         run.given.set(true);
         let report = match run.order.clone() {
@@ -726,17 +881,30 @@ impl Hands<'_> {
             }
             Order::Status | Order::Screenshot => return Err("this is not an action".into()),
         };
+        run.ended.set(Some(report.outcome));
+        if run.stopping.get() {
+            return Err("it was stopped".into());
+        }
         Ok(self.outcome(run, &front, report).await)
+    }
+
+    /// Once the owner had control, the iPhone may look different, so an agent has to
+    /// look before it does anything. One that may not look cannot do that.
+    fn check_looked(&self, run: &Run<'_>) -> Result<(), String> {
+        let looked = run.takes == 0 || self.looked.get(&run.caller.connection) == Some(&run.takes);
+        if looked || self.access.permit(run.caller, Need::Look).is_err() {
+            return Ok(());
+        }
+        Err("the user had control of the iPhone. Take a new screenshot first".into())
     }
 
     /// Checks the picture that the agent decided on, and returns the one to name
     /// to the control module.
     async fn seen(&mut self, run: &Run<'_>, number: u64, front: &Front) -> Result<ShotId, String> {
-        let (pauses, _) = self.access.pauses()?;
         let capture = self
             .captures
             .get(&run.caller.connection)
-            .filter(|c| c.number == number && c.pauses == pauses)
+            .filter(|c| c.number == number && c.takes == run.takes)
             .ok_or("that is not your newest capture. Take a new screenshot")?;
         if capture.front != *front {
             return Err(CHANGED.into());
@@ -782,6 +950,7 @@ impl Hands<'_> {
             outcome: report.outcome,
             detail: report.reason.as_ref().map(explain),
             view: None,
+            taken_over: false,
         };
         if report.outcome == Outcome::NotSent {
             return acted;

@@ -40,8 +40,8 @@ They work on local files, so nothing on the network, including MCP, can use them
 ohand approve 123456                 # allow or refuse the agent whose page shows this number
 ohand connections                    # list agents and their IDs
 ohand disconnect <ID>                # or --all, which also ends logins that are going on
-ohand pause                          # stays paused after a restart
-ohand resume
+ohand take                           # take control, see below
+ohand give                           # return it to the agents
 ohand protected list
 ohand protected add com.example.bank
 ohand protected remove com.example.bank
@@ -49,8 +49,23 @@ ohand trust-captures on              # see "When the front app is unknown"; off 
 ohand activity                       # what agents did
 ```
 
-`pause` and `disconnect` also stop a running action within about 0.1 seconds. The agent gets `not_sent` if nothing had
+`take` and `disconnect` also stop a running action within about 0.1 seconds. The agent gets `not_sent` if nothing had
 reached the iPhone, and `unknown` if something may have.
+
+## Take control
+
+`ohand take` gives the iPhone to you, like cancelling every job of a printer.
+
+1. New requests are refused.
+2. Everything that waits is dropped. The agents get `not_sent` with the reason `taken_over`.
+3. The running input stops, and its finger or key is lifted. Part of it may have arrived.
+
+The command then says whether the iPhone confirmed the lift. If it did not, look at the screen: something may still be
+pressed. You keep control after a restart, until `ohand give`.
+
+`ohand give` sends nothing that was dropped. Pictures from before no longer count, so agents have to look at the screen
+again first. An agent that may not see the screen can open apps right away. Agents cannot return control themselves,
+there is no tool for it.
 
 ## Protected apps
 

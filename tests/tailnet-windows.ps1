@@ -34,9 +34,9 @@ try {
     $text = if ($good.Content -is [byte[]]) { [Text.Encoding]::UTF8.GetString($good.Content) } else { $good.Content }
     if ($text -notmatch '"outcome":"sent"') { throw "a tailnet request did not work: $($good.StatusCode) $text" }
     if ((Invoke-WebRequest $url -Method Post -SkipHttpErrorCheck -NoProxy).StatusCode -ne 401) { throw 'let someone in without a login' }
-    & $Ohand pause
-    if ((Call).Content -notmatch 'not_sent' -and [Text.Encoding]::UTF8.GetString((Call).Content) -notmatch 'not_sent') { throw 'worked while paused' }
-    & $Ohand resume
+    if ("$(& $Ohand take)" -notmatch 'nothing is held down') { throw 'taking control was not confirmed' }
+    if ((Call).Content -notmatch 'not_sent' -and [Text.Encoding]::UTF8.GetString((Call).Content) -notmatch 'not_sent') { throw 'worked while the owner had control' }
+    & $Ohand give
     if ((Call @{ Host = 'evil.example' }).StatusCode -ne 403) { throw 'accepted a wrong Host' }
     if ((Call @{ Origin = 'http://evil.example' }).StatusCode -ne 403) { throw 'accepted a wrong Origin' }
     & $Ohand disconnect --all

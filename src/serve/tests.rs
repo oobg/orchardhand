@@ -1,7 +1,10 @@
 //! The whole server on a loopback address, which only tests can use, with a
 //! fake iPhone behind it.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{
+    Mutex,
+    atomic::{AtomicBool, AtomicU64, Ordering},
+};
 
 use serde_json::{Value, json};
 use tokio::{
@@ -481,16 +484,43 @@ async fn rejects_huge_requests() {
     server.assert_untouched();
 }
 
-/// No accounts, only a switch.
+/// No accounts, only who has control.
 #[derive(Clone, Default)]
 struct Switch {
-    paused: Arc<AtomicBool>,
+    taken: Arc<AtomicBool>,
+    takes: Arc<AtomicU64>,
+    /// What the desk said after each take.
+    let_go: Arc<Mutex<Vec<(u64, bool)>>>,
+}
+
+impl Switch {
+    fn take(&self) {
+        self.taken.store(true, Ordering::SeqCst);
+        self.takes.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn give(&self) {
+        self.taken.store(false, Ordering::SeqCst);
+    }
+
+    /// Waits until the desk has stopped everything from before this take.
+    async fn answer(&self, take: u64) -> bool {
+        loop {
+            let last = self.let_go.lock().unwrap().last().copied();
+            if let Some((of, released)) = last
+                && of >= take
+            {
+                return released;
+            }
+            sleep(Duration::from_millis(5)).await;
+        }
+    }
 }
 
 impl Access for Switch {
     fn permit(&self, _: &Caller, _: Need) -> std::result::Result<(), String> {
-        if self.paused.load(Ordering::SeqCst) {
-            return Err("paused".into());
+        if self.taken.load(Ordering::SeqCst) {
+            return Err("taken".into());
         }
         Ok(())
     }
@@ -503,8 +533,13 @@ impl Access for Switch {
         Ok(false)
     }
 
-    fn pauses(&self) -> std::result::Result<(u64, bool), String> {
-        Ok((0, self.paused.load(Ordering::SeqCst)))
+    fn takes(&self) -> std::result::Result<(u64, bool), String> {
+        let taken = self.taken.load(Ordering::SeqCst);
+        Ok((self.takes.load(Ordering::SeqCst), taken))
+    }
+
+    fn let_go(&self, take: u64, released: bool) {
+        self.let_go.lock().unwrap().push((take, released));
     }
 
     fn record(&self, _: &Caller, _: &str, _: &str) {}
@@ -709,8 +744,8 @@ async fn long_input(desk: &Desk, typing: bool) -> Order {
 }
 
 #[tokio::test]
-async fn pausing_lets_go_of_what_is_held_down() {
-    let pause = async |typing: bool| {
+async fn taking_control_lets_go_of_what_is_held_down() {
+    let take = async |typing: bool| {
         let phone = Fake::default();
         let access = Switch::default();
         let desk = desk_for(&phone, access.clone());
@@ -720,7 +755,9 @@ async fn pausing_lets_go_of_what_is_held_down() {
             desk.submit(caller(), open(APP)),
             async {
                 in_use(&phone).await;
-                access.paused.store(true, Ordering::SeqCst);
+                access.take();
+                assert!(access.answer(1).await);
+                assert!(!phone.is_held(), "typing: {typing}");
             }
         );
         assert_eq!(outcome(&running), Outcome::Unknown);
@@ -731,14 +768,14 @@ async fn pausing_lets_go_of_what_is_held_down() {
         sleep(Duration::from_millis(500)).await;
         assert_eq!(phone.actions(), actions, "nothing comes later");
         // The next input needs a new look, by the control module's rule too.
-        access.paused.store(false, Ordering::SeqCst);
+        access.give();
         let blind = desk.submit(caller(), open(APP)).await;
         assert_eq!(outcome(&blind), Outcome::NotSent, "{blind:?}");
         look(&desk).await;
         let seen = desk.submit(caller(), open(APP)).await;
         assert_eq!(outcome(&seen), Outcome::Sent, "{seen:?}");
     };
-    tokio::join!(pause(false), pause(true));
+    tokio::join!(take(false), take(true));
 }
 
 #[tokio::test]
@@ -789,6 +826,92 @@ async fn an_app_needs_its_id_or_the_exact_name_of_an_installed_one() {
     let answer = desk.submit(caller(), open("Orchard")).await;
     assert_eq!(outcome(&answer), Outcome::Sent);
     assert_eq!(phone.actions(), [format!("open {APP}")]);
+}
+
+/// Asks for all of them, in this order.
+fn submit_all(desk: &Desk, orders: Vec<Order>) -> Vec<tokio::task::JoinHandle<Answer>> {
+    let submit = |order| {
+        let desk = desk.clone();
+        tokio::spawn(async move { desk.submit(caller(), order).await })
+    };
+    orders.into_iter().map(submit).collect()
+}
+
+fn acted(answer: Answer) -> (Outcome, bool) {
+    match answer {
+        Answer::Acted(acted) => (acted.outcome, acted.taken_over),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn what_waited_never_runs_even_if_control_returns_at_once() {
+    let phone = Fake::with(Trouble::Slow);
+    let access = Switch::default();
+    let desk = desk_for(&phone, access.clone());
+    let orders = ["first", "second", "third"].map(|n| open(&format!("com.example.{n}")));
+    let mut all = submit_all(&desk, orders.into()).into_iter();
+    in_use(&phone).await;
+    access.take();
+    access.give();
+    let running = acted(all.next().unwrap().await.unwrap());
+    assert_eq!(running, (Outcome::Unknown, true));
+    for waiting in all {
+        assert_eq!(acted(waiting.await.unwrap()), (Outcome::NotSent, true));
+    }
+    sleep(2 * SLOW).await;
+    assert_eq!(phone.actions(), ["open com.example.first"]);
+    // The agent has to look before it goes on.
+    let blind = desk.submit(caller(), open(APP)).await;
+    assert_eq!(acted(blind), (Outcome::NotSent, false));
+    look(&desk).await;
+    let seen = desk.submit(caller(), open(APP)).await;
+    assert_eq!(acted(seen), (Outcome::Sent, false));
+}
+
+#[tokio::test]
+async fn what_waits_is_dropped_before_the_finger_is_lifted() {
+    let phone = Fake::with(Trouble::Lift);
+    let access = Switch::default();
+    let desk = desk_for(&phone, access.clone());
+    let mut all = submit_all(&desk, vec![long_input(&desk, false).await]);
+    in_use(&phone).await;
+    all.extend(submit_all(&desk, vec![open(APP)]));
+    sleep(Duration::from_millis(50)).await;
+    access.take();
+    let waiting = acted(all.pop().unwrap().await.unwrap());
+    assert_eq!(waiting, (Outcome::NotSent, true));
+    let late = desk.submit(caller(), open(APP)).await;
+    assert_eq!(acted(late), (Outcome::NotSent, true));
+    let running = &all[0];
+    assert!(!running.is_finished(), "the iPhone does not answer");
+    assert!(!access.answer(1).await, "it never confirmed that");
+    let running = acted(all.pop().unwrap().await.unwrap());
+    assert_eq!(running, (Outcome::Unknown, true));
+}
+
+#[tokio::test]
+async fn an_input_that_had_not_begun_is_reported_as_not_sent() {
+    let phone = Fake::with(Trouble::SlowStart);
+    let access = Switch::default();
+    let desk = desk_for(&phone, access.clone());
+    let mut all = submit_all(&desk, vec![long_input(&desk, false).await]);
+    sleep(SLOW / 2).await;
+    access.take();
+    let running = acted(all.pop().unwrap().await.unwrap());
+    assert_eq!(running, (Outcome::NotSent, true));
+    assert!(access.answer(1).await);
+    assert!(phone.actions().is_empty());
+}
+
+#[tokio::test]
+async fn taking_control_is_answered_while_nothing_runs() {
+    let access = Switch::default();
+    let _desk = desk_for(&Fake::default(), access.clone());
+    for take in 1..=2 {
+        access.take();
+        assert!(access.answer(take).await);
+    }
 }
 
 // --- Login -------------------------------------------------------------------
@@ -1277,7 +1400,7 @@ async fn every_address_checks_host_and_origin() {
     }
 }
 
-// --- Tokens, permissions, pausing, protected apps ----------------------------
+// --- Tokens, permissions, control, protected apps ----------------------------
 
 #[tokio::test]
 async fn refuses_missing_wrong_expired_and_foreign_tokens() {
@@ -1368,12 +1491,12 @@ async fn seeing_and_controlling_are_separate_permissions() {
 }
 
 #[tokio::test]
-async fn pausing_refuses_everything_even_after_a_restart() {
+async fn while_the_owner_has_control_everything_is_refused_even_after_a_restart() {
     let server = start(Fake::default()).await;
     let tap = json!({ "x": 0.5, "y": 0.5, "capture": server.look().await });
-    server.store.update(|s| s.pause()).unwrap();
-    let paused = ("not_sent".to_owned(), true);
-    assert_eq!(server.outcome("iphone_tap", tap).await, paused);
+    server.store.update(|s| s.take()).unwrap();
+    let refused = ("not_sent".to_owned(), true);
+    assert_eq!(server.outcome("iphone_tap", tap).await, refused);
     let look = result(server.call("iphone_screenshot", json!({}))).await;
     assert_eq!(look["isError"], true);
     assert!(
@@ -1381,18 +1504,18 @@ async fn pausing_refuses_everything_even_after_a_restart() {
             .unwrap()
             .read()
             .unwrap()
-            .is_paused()
+            .is_taken()
     );
     server.assert_untouched();
-    server.store.update(|s| s.resume()).unwrap();
-    assert_eq!(
-        server.outcome("iphone_open_app", open_app()).await.0,
-        "sent"
-    );
+    server.store.update(|s| s.give()).unwrap();
+    let open = async || server.outcome("iphone_open_app", open_app()).await.0;
+    assert_eq!(open().await, "not_sent", "it has to look first");
+    server.look().await;
+    assert_eq!(open().await, "sent");
 }
 
 #[tokio::test]
-async fn pausing_or_disconnecting_stops_a_running_action() {
+async fn taking_control_or_disconnecting_stops_a_running_action() {
     for disconnect in [false, true] {
         let server = start(Fake::with(Trouble::Silence)).await;
         let stop = async {
@@ -1403,7 +1526,7 @@ async fn pausing_or_disconnecting_stops_a_running_action() {
                 if disconnect {
                     s.connections.clear();
                 } else {
-                    s.pause();
+                    s.take();
                 }
             };
             server.store.update(change).unwrap();
@@ -1412,8 +1535,14 @@ async fn pausing_or_disconnecting_stops_a_running_action() {
         let (result, ()) = tokio::join!(call, stop);
         assert_eq!(result["structuredContent"]["outcome"], "unknown");
         let detail = result["structuredContent"]["detail"].as_str().unwrap();
-        let why = if disconnect { "disconnected" } else { "paused" };
+        let why = if disconnect {
+            "disconnected"
+        } else {
+            "took control"
+        };
         assert!(detail.contains(why), "{detail}");
+        let reason = &result["structuredContent"]["reason"];
+        assert_eq!(reason == "taken_over", !disconnect, "{reason}");
         assert_eq!(server.phone.actions(), [format!("open {APP}")]);
     }
 }
@@ -1631,11 +1760,11 @@ async fn others_may_look_but_not_act_between_a_capture_and_its_input() {
 }
 
 #[tokio::test]
-async fn a_capture_from_before_a_pause_is_refused() {
+async fn a_capture_from_before_a_take_is_refused() {
     let server = start(Fake::default()).await;
     let capture = server.look().await;
-    server.store.update(|s| s.pause()).unwrap();
-    server.store.update(|s| s.resume()).unwrap();
+    server.store.update(|s| s.take()).unwrap();
+    server.store.update(|s| s.give()).unwrap();
     let tap = json!({ "x": 0.5, "y": 0.5, "capture": capture });
     assert_eq!(server.outcome("iphone_tap", tap).await.0, "not_sent");
     server.assert_untouched();
@@ -1643,16 +1772,18 @@ async fn a_capture_from_before_a_pause_is_refused() {
 }
 
 #[tokio::test]
-async fn does_not_connect_while_paused() {
+async fn does_not_connect_while_the_owner_has_control() {
     let phone = Fake::default();
     let access = Switch::default();
-    access.paused.store(true, Ordering::SeqCst);
+    access.take();
     let desk = desk_for(&phone, access.clone());
     let refused = desk.submit(caller(), open(APP)).await;
     assert_eq!(outcome(&refused), Outcome::NotSent);
     sleep(Duration::from_millis(200)).await;
     assert_eq!(phone.connections(), 0);
-    access.paused.store(false, Ordering::SeqCst);
+    assert!(access.answer(1).await, "nothing can be held down");
+    access.give();
+    look(&desk).await;
     let opened = desk.submit(caller(), open(APP)).await;
     assert_eq!(outcome(&opened), Outcome::Sent);
 }
@@ -1663,13 +1794,16 @@ async fn says_when_a_finger_may_still_be_down() {
     let tap = json!({ "x": 0.5, "y": 0.5, "capture": server.look().await });
     let (tapped, ()) = tokio::join!(result(server.call("iphone_tap", tap)), async {
         in_use(&server.phone).await;
-        server.store.update(|s| s.pause()).unwrap();
+        server.store.update(|s| s.take()).unwrap();
     });
     assert_eq!(tapped["structuredContent"]["outcome"], "unknown");
     let why = tapped["structuredContent"]["detail"].as_str().unwrap();
     assert!(why.contains("did not confirm"), "{why}");
     let entries = journal::read(&server.store, 1).unwrap();
-    assert_eq!(entries[0].result, "unknown (may still be pressed)");
+    assert_eq!(
+        entries[0].result,
+        "unknown (taken over) (may still be pressed)"
+    );
 }
 
 #[tokio::test]

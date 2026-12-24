@@ -51,9 +51,9 @@ for other in 127.0.0.1 10.77.0.1; do
   if curl -s -m 5 -o /dev/null "http://$other:$port/mcp"; then fail "answers on $other"; fi
 done
 
-"$ohand" pause
-call | grep -q '"outcome":"not_sent"' || fail "worked while paused"
-"$ohand" resume
+"$ohand" take | grep -q "nothing is held down" || fail "taking control was not confirmed"
+call | grep -q '"outcome":"not_sent","reason":"taken_over"' || fail "worked while the owner had control"
+"$ohand" give
 "$ohand" disconnect --all
 [ "$(code)" = 401 ] || fail "worked after disconnecting"
 "$ohand" activity | grep -q 'iphone_open_app  sent' || fail "the activity log is wrong"

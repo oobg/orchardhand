@@ -34,6 +34,8 @@ pub enum Trouble {
     Silence,
     /// An action takes a while before it is done.
     Slow,
+    /// Getting ready for an input takes a while.
+    SlowStart,
     /// Lifting a finger is never confirmed.
     Lift,
     /// A picture fails, with an error that quotes the screen.
@@ -196,6 +198,9 @@ impl Device for Fake {
     }
 
     async fn arm(&mut self, _: Input) -> Result<(), Fault> {
+        if self.state().trouble == Trouble::SlowStart {
+            tokio::time::sleep(SLOW).await;
+        }
         self.before_action()
     }
 
