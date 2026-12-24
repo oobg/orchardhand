@@ -59,7 +59,7 @@ impl LocalProxy {
 
     /// Like [`LocalProxy::from_str`], but also accepts a private address of
     /// another computer. Only for a proxy that the user said to trust: whoever
-    /// runs it could pretend to be the iPhone.
+    /// runs it sees when and how much is sent, and can end the connection.
     pub fn trusted(text: &str) -> Result<Self> {
         Self {
             trusted: true,
@@ -90,8 +90,8 @@ impl LocalProxy {
             Ok(self)
         } else if is_private(ip) {
             Err(Error::Invalid(
-                "the proxy is not on this computer. Whoever runs it could pretend to be the \
-                 iPhone. If you trust them, add --proxy-trusted"
+                "the proxy is not on this computer. Whoever runs it sees when and how \
+                 much is sent, and can end the connection. If you trust them, add --proxy-trusted"
                     .into(),
             ))
         } else {
@@ -114,12 +114,9 @@ impl LocalProxy {
     }
 
     async fn ask(self, host: Ipv4Addr, port: u16, limit: Duration) -> Result<TcpStream> {
-        let failed = |why: &str| {
-            Error::Connect(format!(
-                "the proxy at {}, for port {port}: {why}",
-                self.address
-            ))
-        };
+        // Without the address of the proxy, because people paste errors in public.
+        let failed =
+            |why: &str| Error::Connect(format!("the proxy did not connect to port {port}: {why}"));
         let asking = async {
             let mut stream = TcpStream::connect(self.address).await?;
             // See `dial` in native.rs.

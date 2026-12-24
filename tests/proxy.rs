@@ -1,6 +1,8 @@
 //! `ohand` with a pretend SOCKS5 proxy, as on a computer where Tailscale runs
 //! without root. CI also runs this where there is no `usbmuxd`.
 
+mod common;
+
 use std::{
     io::{Read, Write},
     net::TcpListener,
@@ -9,15 +11,13 @@ use std::{
     thread,
 };
 
-use idevice::remote_pairing::RpPairingFile;
-
 struct PairingFile(PathBuf);
 
 impl PairingFile {
     fn new() -> Self {
         let name = format!("ohand-proxy-{}.plist", uuid::Uuid::new_v4());
         let file = std::env::temp_dir().join(name);
-        std::fs::write(&file, RpPairingFile::generate("test").to_bytes()).unwrap();
+        common::pair(&file);
         Self(file)
     }
 }
@@ -36,14 +36,17 @@ fn nothing_saved() -> PathBuf {
 /// Returns what `ohand status` says when it fails.
 fn status(host: &str, proxy: &str) -> String {
     let pairing = PairingFile::new();
+    let state = nothing_saved();
     let output = Command::new(env!("CARGO_BIN_EXE_ohand"))
         .args(["--host", host, "--proxy", proxy])
         .arg("--pairing-file")
         .arg(&pairing.0)
         .arg("status")
+        .env("OHAND_STATE_DIR", &state)
         .env_remove("OHAND_RUNNER")
         .output()
         .unwrap();
+    let _ = std::fs::remove_dir_all(state);
     assert!(!output.status.success());
     String::from_utf8(output.stderr).unwrap()
 }
@@ -102,7 +105,8 @@ fn says_that_the_proxy_failed() {
     let address = listener.local_addr().unwrap();
     drop(listener);
     let error = status("100.64.0.1", &address.to_string());
-    assert!(error.contains("the proxy at 127.0.0.1"), "{error}");
+    assert!(error.contains("the proxy did not connect"), "{error}");
+    assert!(!error.contains("127.0.0.1"), "{error}");
 }
 
 #[test]
@@ -150,6 +154,23 @@ fn refuses_other_networks() {
     assert!(error.contains("Tailscale IPv4 address"), "{error}");
     let error = status("100.64.0.1", "192.0.2.1:1055");
     assert!(error.contains("on this computer"), "{error}");
+}
+
+#[test]
+fn without_a_proxy_only_tailscale_is_used_too() {
+    let state = nothing_saved();
+    let pairing = PairingFile::new();
+    let output = Command::new(env!("CARGO_BIN_EXE_ohand"))
+        .args(["--host", "192.0.2.1", "status", "--pairing-file"])
+        .arg(&pairing.0)
+        .env("OHAND_STATE_DIR", &state)
+        .env_remove("OHAND_RUNNER")
+        .env_remove("OHAND_PROXY")
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(state);
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(error.contains("Tailscale IPv4 address"), "{error}");
 }
 
 #[test]
