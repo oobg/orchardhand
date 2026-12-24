@@ -1,8 +1,8 @@
 //! Control a real iPhone from Windows, Linux or macOS.
 //!
-//! Everything above this layer talks to [`phone::Phone`], never to a backend.
-//! Policy that must hold for every agent (authentication, protected apps,
-//! pause) belongs above that trait, so it applies to both backends.
+//! The commands talk to [`phone::Phone`]. The MCP server in [`serve`] talks to
+//! [`control`], which keeps one connection open. Policy that must hold for every
+//! agent (login, protected apps, pause) belongs in [`serve`].
 
 pub mod check;
 pub mod control;

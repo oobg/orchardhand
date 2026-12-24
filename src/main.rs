@@ -5,6 +5,7 @@ use std::{net::IpAddr, path::PathBuf, process::ExitCode};
 use clap::{Args, Parser, Subcommand};
 use orchardhand::{
     STACK_SIZE,
+    control::iphone::Tailscale,
     fake::Fake,
     launch,
     native::{Native, NativeAt, REMOTE_PAIRING_PORT},
@@ -184,32 +185,45 @@ async fn run(Cli { target, command }: Cli) -> Result<()> {
             tls_key,
             insecure_http,
         } => {
-            if !fake && tls_cert.is_none() {
+            let options = || {
+                Ok(serve::Options {
+                    port,
+                    address,
+                    names: allow_host,
+                    tls: tls_cert.clone().zip(tls_key),
+                    store: Store::open_default()?,
+                })
+            };
+            if fake {
+                return serve::run(options()?, Fake::default).await;
+            }
+            let (Some(host), Some(pairing_file), None) =
+                (target.host, target.pairing_file, target.runner)
+            else {
+                return Err(Error::Invalid(
+                    "ohand serve reaches the iPhone over Tailscale only. Give --host and \
+                     --pairing-file, or --fake to try it"
+                        .into(),
+                ));
+            };
+            if tls_cert.is_none() {
                 if !insecure_http {
                     return Err(Error::Invalid(NEEDS_HTTPS.into()));
                 }
                 eprintln!("{INSECURE}");
             }
-            let options = serve::Options {
-                port,
-                address,
-                names: allow_host,
-                tls: tls_cert.zip(tls_key),
-                store: Store::open_default()?,
-            };
-            return match (fake, target.runner) {
-                (true, _) => serve::run(options, Fake::default()).await,
-                (_, Some(url)) => serve::run(options, RunnerAt(url)).await,
-                _ => {
-                    let phone = native_at(
-                        target.host,
-                        target.host_port,
-                        target.pairing_file,
-                        target.proxy,
-                    );
-                    serve::run(options, phone).await
+            let (port, proxy) = (target.host_port, target.proxy);
+            let phone = move || {
+                println!(
+                    "Connecting to the iPhone now. If its developer image is missing, it is restored."
+                );
+                let phone = Tailscale::new(host, pairing_file).port(port);
+                match proxy {
+                    Some(proxy) => phone.proxy(proxy),
+                    None => phone,
                 }
             };
+            return serve::run(options()?, phone).await;
         }
         _ => {}
     }

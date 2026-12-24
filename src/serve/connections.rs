@@ -6,6 +6,9 @@
 //! one that its agent has too many of makes room, then the oldest that has not
 //! shown what it is for, and then the oldest idle one. One with a running accepted
 //! request is never closed for another.
+//!
+//! One that is closed may first send the rest of its answer. Only a few can do
+//! that at a time.
 
 use std::{
     collections::HashMap,
@@ -69,6 +72,12 @@ const IDLE: u8 = 2;
 const SPARE: u8 = 3;
 /// How long an idle connection may take to send what is left of an answer.
 const REST: Duration = Duration::from_secs(1);
+/// How many may do that at a time, beyond the limits above. For one more, the
+/// first of them ends at once.
+const CLOSING: usize = 8;
+
+const TOO_MANY: &str = "too many requests of this agent at once";
+const NO_ROOM: &str = "this connection was closed to make room for others. Connect again";
 
 /// What a connection is doing.
 #[derive(Clone, Default)]
@@ -99,13 +108,13 @@ pub struct Claim {
 }
 
 impl Claim {
-    /// `false` when the connection is already being closed, or when `agent` uses
-    /// too many others.
-    pub fn accept(&self, agent: &str) -> bool {
+    /// Fails with the reason when the connection is already being closed, or when
+    /// `agent` uses too many others.
+    pub fn accept(&self, agent: &str) -> Result<(), &'static str> {
         let mut table = self.all.table();
         let own = |entry: &Entry| entry.id == self.id;
         if !table.entries.iter().any(own) {
-            return false;
+            return Err(NO_ROOM);
         }
         let others: Vec<_> = table
             .entries
@@ -116,11 +125,11 @@ impl Claim {
         let full = others.len() >= FROM_ONE_AGENT
             && !others.iter().any(|e| e.standing.change(IDLE, SPARE));
         let Some(entry) = table.entries.iter_mut().find(|e| own(e)) else {
-            return false;
+            return Err(NO_ROOM);
         };
         entry.agent = Some(agent.to_owned());
         entry.standing.set(if full { SPARE } else { BUSY });
-        !full
+        if full { Err(TOO_MANY) } else { Ok(()) }
     }
 }
 
@@ -166,6 +175,8 @@ struct Entry {
     leave: CancellationToken,
     /// Set when it has had a request, whose answer may still be on its way.
     finish: Arc<AtomicBool>,
+    /// Ends it even if it is still sending an answer.
+    end: CancellationToken,
 }
 
 /// The open connections, oldest first.
@@ -173,6 +184,8 @@ struct Entry {
 struct Table {
     next: u64,
     entries: Vec<Entry>,
+    /// Those that had to leave and are still sending an answer.
+    closing: Vec<Entry>,
 }
 
 #[derive(Clone, Default)]
@@ -185,6 +198,7 @@ struct Seat {
     standing: Standing,
     leave: CancellationToken,
     finish: Arc<AtomicBool>,
+    end: CancellationToken,
     all: Connections,
 }
 
@@ -218,6 +232,7 @@ impl Connections {
             standing: Standing::default(),
             leave: CancellationToken::new(),
             finish: Arc::default(),
+            end: CancellationToken::new(),
         };
         let seat = Seat {
             id: entry.id,
@@ -225,6 +240,7 @@ impl Connections {
             standing: entry.standing.clone(),
             leave: entry.leave.clone(),
             finish: entry.finish.clone(),
+            end: entry.end.clone(),
             all: self.clone(),
         };
         table.entries.push(entry);
@@ -243,13 +259,23 @@ impl Table {
         let entry = self.entries.remove(oldest);
         entry.finish.store(was != NEW, Ordering::SeqCst);
         entry.leave.cancel();
+        if was != NEW {
+            if self.closing.len() >= CLOSING {
+                // Rather one of the device that closes so many.
+                let same = self.closing.iter().position(|e| e.device == entry.device);
+                self.closing.remove(same.unwrap_or(0)).end.cancel();
+            }
+            self.closing.push(entry);
+        }
         Some(())
     }
 }
 
 impl Drop for Seat {
     fn drop(&mut self) {
-        self.all.table().entries.retain(|entry| entry.id != self.id);
+        let mut table = self.all.table();
+        table.entries.retain(|entry| entry.id != self.id);
+        table.closing.retain(|entry| entry.id != self.id);
     }
 }
 
@@ -321,7 +347,10 @@ where
             () = seat.leave.cancelled() => {
                 if seat.finish.load(Ordering::SeqCst) {
                     connection.as_mut().graceful_shutdown();
-                    let _ = timeout(REST, connection.as_mut()).await;
+                    tokio::select! {
+                        _ = timeout(REST, connection.as_mut()) => {}
+                        () = seat.end.cancelled() => {}
+                    }
                 }
                 return;
             }
@@ -352,7 +381,9 @@ mod tests {
     impl Seat {
         fn accept(&self, agent: usize) -> bool {
             let all = self.all.clone();
-            Claim { id: self.id, all }.accept(&agent.to_string())
+            Claim { id: self.id, all }
+                .accept(&agent.to_string())
+                .is_ok()
         }
 
         fn answered(&self) {
@@ -452,6 +483,73 @@ mod tests {
         assert!(last.accept(1));
         assert!(!seats[3].accept(1));
         assert!(!seats.iter().any(|s| s.leave.is_cancelled()));
+    }
+
+    #[test]
+    fn only_a_few_may_finish_their_answer_while_they_close() {
+        let all = Connections::default();
+        let other = all.admit(device(2)).unwrap();
+        assert!(other.accept(0));
+        other.answered();
+        let mut table = all.table();
+        table.make_room(|e| e.device == device(2)).unwrap();
+        drop(table);
+        let seats: Vec<_> = (0..4 * FROM_ONE_DEVICE)
+            .map(|n| {
+                let seat = all.admit(device(1)).unwrap();
+                assert!(seat.accept(n));
+                seat.answered();
+                seat
+            })
+            .collect();
+        let open = seats.iter().filter(|s| !s.end.is_cancelled()).count();
+        assert_eq!(open, FROM_ONE_DEVICE + CLOSING - 1);
+        assert!(!other.end.is_cancelled(), "it is not of that device");
+        assert_eq!(all.table().closing.len(), CLOSING);
+        drop((seats, other));
+        assert!(all.table().closing.is_empty());
+    }
+
+    #[tokio::test]
+    async fn one_that_has_to_end_does_not_wait_for_the_rest() {
+        let all = Connections::default();
+        let seat = all.admit(device(1)).unwrap();
+        let (end, leave) = (seat.end.clone(), seat.leave.clone());
+        seat.finish.store(true, Ordering::SeqCst);
+        let (mut agent, server) = tokio::io::duplex(1024);
+        // Half a request, so that it does not end by itself.
+        let half = b"POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 9\r\n\r\n{";
+        tokio::io::AsyncWriteExt::write_all(&mut agent, half)
+            .await
+            .unwrap();
+        let app = Router::new().fallback(|body: Body| async { read_body(body, 9).await });
+        let run = tokio::spawn(answer(server, seat, app, CancellationToken::new()));
+        tokio::time::sleep(REST / 10).await;
+        leave.cancel();
+        tokio::time::sleep(REST / 10).await;
+        assert!(!run.is_finished(), "it may finish first");
+        end.cancel();
+        timeout(REST / 2, run).await.unwrap().unwrap();
+    }
+
+    #[test]
+    fn says_why_a_request_is_refused() {
+        let all = Connections::default();
+        let seats: Vec<_> = (0..=FROM_ONE_AGENT)
+            .map(|_| all.admit(device(1)).unwrap())
+            .collect();
+        let accept = |n: usize| {
+            let all = all.clone();
+            Claim {
+                id: seats[n].id,
+                all,
+            }
+            .accept("agent")
+        };
+        assert!((0..FROM_ONE_AGENT).all(|n| accept(n).is_ok()));
+        assert_eq!(accept(FROM_ONE_AGENT), Err(TOO_MANY));
+        all.table().make_room(|_| true).unwrap();
+        assert_eq!(accept(FROM_ONE_AGENT), Err(NO_ROOM));
     }
 
     #[test]
