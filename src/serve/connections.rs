@@ -3,16 +3,20 @@
 //!
 //! A connection costs a file, and some systems give a program only 256. So there
 //! is a limit for each device and for all of them together. When one is reached,
-//! the oldest connection that has not shown what it is for makes room. One with
-//! an accepted request is never closed for another.
+//! the oldest connection that has not shown what it is for makes room, and then the
+//! oldest idle one. One with a running accepted request is never closed for
+//! another.
 
 use std::{
     collections::HashMap,
+    convert::Infallible,
     net::IpAddr,
+    pin::Pin,
     sync::{
         Arc, Mutex, MutexGuard,
-        atomic::{AtomicU8, Ordering},
+        atomic::{AtomicBool, AtomicU8, Ordering},
     },
+    task::{Context, Poll},
     time::Duration,
 };
 
@@ -21,7 +25,11 @@ use axum::{
     body::{Body, Bytes, to_bytes},
     http::{Request, StatusCode},
 };
-use hyper::{body::Incoming, server::conn::http1, service::service_fn};
+use hyper::{
+    body::{Frame, Incoming, SizeHint},
+    server::conn::http1,
+    service::service_fn,
+};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use rustls::ServerConfig;
 use tokio::{
@@ -49,27 +57,61 @@ const BODY: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 15 });
 pub struct Peer(pub IpAddr);
 
 const NEW: u8 = 0;
-const ACCEPTED: u8 = 1;
-const CLOSED: u8 = 2;
+/// An accepted request is being answered.
+const BUSY: u8 = 1;
+/// Between accepted requests.
+const IDLE: u8 = 2;
+const CLOSED: u8 = 3;
+/// How long an idle connection may take to send what is left of an answer.
+const REST: Duration = Duration::from_secs(1);
 
-/// Lets a request protect its connection from making room for others.
+/// Lets a request protect its connection from making room for others, until it
+/// is answered.
 #[derive(Clone, Default)]
 pub struct Standing(Arc<AtomicU8>);
 
 impl Standing {
     /// `false` when the connection is already being closed.
     pub fn accept(&self) -> bool {
-        self.change(ACCEPTED) || self.0.load(Ordering::SeqCst) == ACCEPTED
+        self.change(NEW, BUSY) || self.change(IDLE, BUSY) || self.0.load(Ordering::SeqCst) == BUSY
     }
 
-    fn close(&self) -> bool {
-        self.change(CLOSED)
-    }
-
-    fn change(&self, to: u8) -> bool {
+    fn change(&self, from: u8, to: u8) -> bool {
         self.0
-            .compare_exchange(NEW, to, Ordering::SeqCst, Ordering::SeqCst)
+            .compare_exchange(from, to, Ordering::SeqCst, Ordering::SeqCst)
             .is_ok()
+    }
+}
+
+/// An answer. When all of it is sent, or it is given up, its request is over.
+struct Answer {
+    body: Body,
+    standing: Standing,
+}
+
+impl Drop for Answer {
+    fn drop(&mut self) {
+        self.standing.change(BUSY, IDLE);
+    }
+}
+
+impl hyper::body::Body for Answer {
+    type Data = Bytes;
+    type Error = axum::Error;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, axum::Error>>> {
+        Pin::new(&mut self.body).poll_frame(cx)
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.body.is_end_stream()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        self.body.size_hint()
     }
 }
 
@@ -77,7 +119,10 @@ struct Entry {
     id: u64,
     device: IpAddr,
     standing: Standing,
+    /// Asks it to end. Whether it may finish an answer is up to `idle`.
     leave: CancellationToken,
+    /// Set when it was idle and not new.
+    idle: Arc<AtomicBool>,
 }
 
 /// The open connections, oldest first.
@@ -96,6 +141,7 @@ struct Seat {
     device: IpAddr,
     standing: Standing,
     leave: CancellationToken,
+    idle: Arc<AtomicBool>,
     all: Connections,
 }
 
@@ -127,12 +173,14 @@ impl Connections {
             device,
             standing: Standing::default(),
             leave: CancellationToken::new(),
+            idle: Arc::default(),
         };
         let seat = Seat {
             id: entry.id,
             device,
             standing: entry.standing.clone(),
             leave: entry.leave.clone(),
+            idle: entry.idle.clone(),
             all: self.clone(),
         };
         table.entries.push(entry);
@@ -142,11 +190,14 @@ impl Connections {
 
 impl Table {
     fn make_room(&mut self, from: impl Fn(&Entry) -> bool) -> Option<()> {
-        let oldest = self
-            .entries
-            .iter()
-            .position(|entry| from(entry) && entry.standing.close())?;
-        self.entries.remove(oldest).leave.cancel();
+        // First those that never had an accepted request.
+        let (oldest, was) = [NEW, IDLE].into_iter().find_map(|was| {
+            let closes = |entry: &Entry| from(entry) && entry.standing.change(was, CLOSED);
+            Some((self.entries.iter().position(closes)?, was))
+        })?;
+        let entry = self.entries.remove(oldest);
+        entry.idle.store(was == IDLE, Ordering::SeqCst);
+        entry.leave.cancel();
         Some(())
     }
 }
@@ -203,7 +254,12 @@ where
     let service = service_fn(|mut request: Request<Incoming>| {
         request.extensions_mut().insert(Peer(seat.device));
         request.extensions_mut().insert(seat.standing.clone());
-        app.clone().call(request.map(Body::new))
+        let standing = seat.standing.clone();
+        let answer = app.clone().call(request.map(Body::new));
+        async move {
+            let answer = answer.await?;
+            Ok::<_, Infallible>(answer.map(|body| Answer { body, standing }))
+        }
     });
     let connection = http1::Builder::new()
         .timer(TokioTimer::new())
@@ -214,7 +270,13 @@ where
     loop {
         tokio::select! {
             _ = connection.as_mut() => return,
-            () = seat.leave.cancelled() => return,
+            () = seat.leave.cancelled() => {
+                if seat.idle.load(Ordering::SeqCst) {
+                    connection.as_mut().graceful_shutdown();
+                    let _ = timeout(REST, connection.as_mut()).await;
+                }
+                return;
+            }
             () = stop.cancelled(), if !stopping => {
                 stopping = true;
                 connection.as_mut().graceful_shutdown();
@@ -268,6 +330,38 @@ mod tests {
         assert!(all.admit(device(2)).is_some());
         drop(last);
         assert!(all.admit(device(1)).is_some());
+    }
+
+    #[test]
+    fn an_idle_connection_makes_room_after_the_new_ones() {
+        let all = Connections::default();
+        let seats: Vec<_> = (0..FROM_ONE_DEVICE)
+            .map(|_| all.admit(device(1)).unwrap())
+            .collect();
+        assert!(
+            seats[..FROM_ONE_DEVICE - 1]
+                .iter()
+                .all(|s| s.standing.accept())
+        );
+        for seat in &seats[2..4] {
+            drop(Answer {
+                body: Body::empty(),
+                standing: seat.standing.clone(),
+            });
+        }
+        let closed = || -> Vec<usize> {
+            let closed = |n: &usize| seats[*n].leave.is_cancelled();
+            (0..seats.len()).filter(closed).collect()
+        };
+        let mut later = Vec::new();
+        for expected in [vec![23], vec![2, 23], vec![2, 3, 23]] {
+            let seat = all.admit(device(1)).unwrap();
+            assert!(seat.standing.accept());
+            later.push(seat);
+            assert_eq!(closed(), expected);
+        }
+        assert!(!seats[2].standing.accept());
+        assert!(all.admit(device(1)).is_none());
     }
 
     #[test]

@@ -32,9 +32,9 @@ The server prints its address, such as `https://my-mac.example.ts.net:7717/mcp`.
 3. **Host와 Origin.** Host는 듣는 주소와 `--allow-host`로 준 이름만 받고 포트까지 맞아야 한다. Origin이 있으면 같은 주소여야 한다. 악성 웹 페이지가 브라우저를 거쳐 접속하는 것을 막는다.
 4. **로그인과 권한.** 승인한 연결의 토큰이 있어야 하고, 도구에 맞는 권한이 있어야 한다. 일시 정지와 보호할 앱은 아이폰을 쓰기 직전과 쓰는 동안에도 확인한다.
 
-The server keeps at most 24 connections from one device and 96 in total. At the limit, the oldest connection without an
-accepted request is closed. A connection that sends no complete request header within 30 seconds, or no complete body
-within 15, is closed too.
+The server keeps at most 24 connections from one device and 96 in total. At the limit, it closes the oldest connection
+that never had an accepted request, then the oldest idle one. A connection that sends no complete request header within
+30 seconds, or no complete body within 15, is closed too.
 
 100.64.0.0/10은 통신사와 다른 VPN도 쓴다. 그래서 들을 주소를 고를 때는 인터페이스도 확인한다. Linux와 Windows는 이름이 `tailscale`로 시작해야 한다. macOS는 VPN 이름이 모두 `utun`이라 Tailscale 전용 IPv6 주소(`fd7a:115c:a1e0::/48`)가 함께 있어야 한다. 인터페이스 이름을 바꿨거나 macOS에서 Tailscale IPv6를 껐으면 시작하지 않는다.
 
