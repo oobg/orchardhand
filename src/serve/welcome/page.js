@@ -4,7 +4,7 @@ const $ = (id) => document.getElementById(id);
 // address. They are gone from it before anything else happens.
 let code = location.hash.slice(1).replace(/\D/g, "");
 history.replaceState(null, "", location.pathname);
-let text = "", step = "waiting", busy = false, copied = false, timer;
+let text = "", step = "waiting", asking = false, pressed = false, copied = false, timer;
 
 const digits = () => $("code").value.replace(/\D/g, "");
 if (code) $("digits").className = "known";
@@ -44,25 +44,32 @@ function news(said) {
     if (text) $("text").value = document.hidden ? "" : text;
     else show("elsewhere", true);
   } else if (said.step !== "waiting") {
-    clearTimeout(timer);
     show(said.step, true);
   }
 }
 
+function later() {
+  clearTimeout(timer);
+  if (step !== "connected" && step !== "over") timer = setTimeout(look, 1000);
+}
+
+// What it hears while the button works is old, and the button hears more.
 async function look() {
   clearTimeout(timer);
-  if (busy || document.hidden || !(code || digits().length === 6 && step !== "waiting")) return;
-  busy = true;
+  if (asking || pressed || document.hidden || !(code || digits().length === 6 && step !== "waiting")) return;
+  asking = true;
   try {
     const { ok, status, said } = await send("/step");
-    $("lost").textContent = "";
-    if (ok) news(said);
-    else if (status === 403) refused();
+    if (!pressed) {
+      $("lost").textContent = "";
+      if (ok) news(said);
+      else if (status === 403) refused();
+    }
   } catch {
     $("lost").textContent = words().lost;
   }
-  busy = false;
-  if (step !== "connected" && step !== "over") timer = setTimeout(look, 1000);
+  asking = false;
+  later();
 }
 
 // A wrong code in the address is asked for again.
@@ -78,9 +85,8 @@ function refused() {
 
 $("ask").addEventListener("submit", async (event) => {
   event.preventDefault();
-  if (busy) return;
-  clearTimeout(timer);
-  busy = true;
+  if (pressed) return;
+  pressed = true;
   $("wrong").textContent = "";
   const button = event.target.querySelector("button");
   button.setAttribute("aria-disabled", "true");
@@ -99,8 +105,8 @@ $("ask").addEventListener("submit", async (event) => {
     $("lost").textContent = words().lost;
   }
   button.removeAttribute("aria-disabled");
-  busy = false;
-  timer = setTimeout(look, 1000);
+  pressed = false;
+  later();
 });
 
 async function put(what) {
