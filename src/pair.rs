@@ -423,7 +423,16 @@ mod tests {
             )
         };
         let (result, ()) = timeout(Duration::from_secs(60), both).await.unwrap();
-        assert!(TcpStream::connect(("127.0.0.1", port)).await.is_err());
+        // A program that another test starts has our open files for a moment, and with
+        // them this port.
+        let closed = async {
+            while TcpStream::connect(("127.0.0.1", port)).await.is_ok() {
+                sleep(Duration::from_millis(5)).await;
+            }
+        };
+        timeout(Duration::from_secs(5), closed)
+            .await
+            .expect("it still listens");
         (result, lines.into_inner())
     }
 

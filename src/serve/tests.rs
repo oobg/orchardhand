@@ -782,7 +782,15 @@ async fn finishes_open_requests_before_it_stops() {
     let body = open.await.unwrap().unwrap().text().await.unwrap();
     assert!(body.contains(r#""outcome":"sent""#), "{body}");
     server.done.await.unwrap();
-    assert!(TcpStream::connect(server.address).await.is_err());
+    // A program that another test starts has our open files for a moment.
+    let closed = async {
+        while TcpStream::connect(server.address).await.is_ok() {
+            sleep(Duration::from_millis(5)).await;
+        }
+    };
+    timeout(Duration::from_secs(5), closed)
+        .await
+        .expect("it still listens");
 }
 
 /// The two ways to hold something down for long.
