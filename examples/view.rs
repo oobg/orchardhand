@@ -37,7 +37,7 @@ async fn show() -> Result<(), Box<dyn std::error::Error>> {
     let phone = Fake::with(Trouble::Slow);
     let desk = {
         let phone = phone.clone();
-        Desk::open(|| phone, Arc::new(store.clone()), Limits::default())?
+        Desk::open(|| phone, Arc::new(store.clone()), Limits::default(), None)?
     };
     let _view = view::open(store.clone(), desk.clone(), Some(Arc::new(phone))).await?;
     println!("{}", view::address(&store)?);

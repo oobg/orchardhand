@@ -42,6 +42,9 @@ pub enum Command {
     Use {
         /// The iPhone's Tailscale IP address
         address: std::net::IpAddr,
+        /// Forget the proxy that was saved for this iPhone
+        #[arg(long)]
+        direct: bool,
     },
     /// Take a picture of the screen. Inputs rely on the last one you took
     Screen {
@@ -170,6 +173,11 @@ pub enum Command {
 }
 
 impl Command {
+    /// Whether it uses the saved iPhone and not a runner.
+    pub fn needs_no_runner(&self) -> bool {
+        matches!(self, Self::Shell | Self::Use { .. })
+    }
+
     /// Whether it is about this computer and not about a runner.
     pub fn is_local(&self) -> bool {
         matches!(
@@ -257,6 +265,10 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
             keeper::stop(&dir).await?;
             address.save(&dir)?;
             println!("Saved. Commands without options now use this iPhone.");
+            if let Some(proxy) = address.proxy {
+                let word = if proxy.is_trusted() { " (trusted)" } else { "" };
+                println!("They reach it through the proxy at {proxy}{word}.");
+            }
             return Ok(ExitCode::SUCCESS);
         }
         Command::Devices { out } => {

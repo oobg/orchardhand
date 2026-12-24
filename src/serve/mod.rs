@@ -17,7 +17,7 @@ pub mod handover;
 pub mod journal;
 pub mod live;
 mod login;
-mod private;
+pub(crate) mod private;
 pub mod state;
 pub mod tailnet;
 #[cfg(test)]
@@ -81,6 +81,9 @@ pub struct Options {
     pub store: Store,
     /// Where the owner's page gets its picture from.
     pub screen: Option<Arc<dyn view::Screen>>,
+    /// Where the commands note that they left the app switcher open. `None` for a
+    /// pretend iPhone, which it is not about.
+    pub switcher: Option<PathBuf>,
 }
 
 /// Serve until Ctrl-C or a stop signal. The connection that `phone` makes is
@@ -112,7 +115,7 @@ pub async fn run<C: Connect>(
         batch: LONGEST_BATCH,
         ..Limits::default()
     };
-    let desk = Desk::open(phone, Arc::new(store.clone()), limits)
+    let desk = Desk::open(phone, Arc::new(store.clone()), limits, options.switcher)
         .map_err(|e| failed("cannot start the iPhone thread", e))?;
 
     // Their pages ended with the last server.

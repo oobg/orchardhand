@@ -13,13 +13,15 @@
 use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet, VecDeque},
+    path::PathBuf,
     sync::{
-        Arc, Mutex, MutexGuard,
+        Arc, Mutex, MutexGuard, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
 };
 
+use serde::Serialize;
 use tokio::{
     sync::{mpsc, oneshot},
     time::{Instant, sleep, timeout},
@@ -32,6 +34,7 @@ use super::{
     state::is_bundle_id,
 };
 use crate::{
+    cli::saved,
     control::{
         Connect, Control, Direction, Expect, Fault, Field, Front, Launch, Limits, Link, Method,
         Outcome, Press, Reason, Report, Scroll, Shot, ShotId, Tap, Target, Type, Wait,
@@ -290,6 +293,9 @@ pub struct Desk {
     access: Arc<dyn Access>,
     live: Live,
     places: Places,
+    /// The control module, once it is started.
+    started: Arc<OnceLock<Control>>,
+    switcher: Switcher,
     closing: CancellationToken,
     /// Whether nothing is held down any more, once it is closed.
     released: Arc<AtomicBool>,
@@ -303,6 +309,7 @@ impl Desk {
         phone: impl FnOnce() -> C + Send + 'static,
         access: Arc<dyn Access>,
         limits: Limits,
+        switcher: Option<PathBuf>,
     ) -> std::io::Result<Self> {
         let (jobs, queue) = mpsc::channel::<Job>(QUEUE);
         // Asking for permission reads a file. The control module times presses,
@@ -322,6 +329,10 @@ impl Desk {
         let asked = access.clone();
         let live = Live::default();
         let shown = live.clone();
+        let started = Arc::<OnceLock<_>>::default();
+        let start = started.clone();
+        let switcher = Switcher::new(switcher);
+        let in_switcher = switcher.clone();
         std::thread::Builder::new()
             .name("desk".into())
             .stack_size(crate::STACK_SIZE)
@@ -344,6 +355,8 @@ impl Desk {
                         numbers: 0,
                         latest: None,
                         dead: false,
+                        started: start,
+                        switcher: in_switcher,
                     };
                     if worker.access.takes().is_ok_and(|(_, taken)| !taken) {
                         worker.control();
@@ -377,6 +390,8 @@ impl Desk {
             access: asked,
             live: shown,
             places: Places::default(),
+            started,
+            switcher,
             closing,
             released,
             stopped,
@@ -386,6 +401,26 @@ impl Desk {
     /// What happens right now.
     pub fn live(&self) -> &Live {
         &self.live
+    }
+
+    /// Whether the screen may be shown right now. It waits for its turn behind an
+    /// input that is running.
+    pub async fn may_show(&self) -> Result<(), Hidden> {
+        let control = self.started.get().ok_or(Hidden::NotConnected)?;
+        let front = control.front().await.map_err(|_| Hidden::NoAnswer)?;
+        self.switcher.saw(&front);
+        if self.switcher.may_show_protected(&*self.access) {
+            return Err(Hidden::Switcher);
+        }
+        match front {
+            Front::App(id) => match self.access.is_protected(&id) {
+                Ok(false) => Ok(()),
+                Ok(true) => Err(Hidden::Protected),
+                Err(_) => Err(Hidden::Unclear),
+            },
+            Front::Home | Front::Locked => Ok(()),
+            Front::Hidden | Front::Unclear(_) => Err(Hidden::Unclear),
+        }
     }
 
     /// How many requests wait for their turn.
@@ -493,6 +528,82 @@ struct Worker<F> {
     latest: Option<ShotId>,
     /// The control module broke down. Only a restart helps.
     dead: bool,
+    started: Arc<OnceLock<Control>>,
+    switcher: Switcher,
+}
+
+/// Whether a command left the app switcher open before the server started. It
+/// shows other apps, also protected ones, while the app from before still counts as
+/// in front.
+#[derive(Clone)]
+struct Switcher(Arc<Mutex<InSwitcher>>);
+
+struct InSwitcher {
+    folder: Option<PathBuf>,
+    is_open: bool,
+    /// What counted as in front at first.
+    under: Option<Front>,
+}
+
+impl Switcher {
+    fn new(folder: Option<PathBuf>) -> Self {
+        Self(Arc::new(Mutex::new(InSwitcher {
+            is_open: folder.as_deref().is_some_and(saved::in_switcher),
+            folder,
+            under: None,
+        })))
+    }
+
+    fn state(&self) -> MutexGuard<'_, InSwitcher> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Something else in front means that the owner left it.
+    fn saw(&self, front: &Front) {
+        let mut state = self.state();
+        if !state.is_open || !matches!(front, Front::App(_) | Front::Home) {
+            return;
+        }
+        if state.under.get_or_insert_with(|| front.clone()) != front {
+            state.left();
+        }
+    }
+
+    fn left(&self) {
+        self.state().left();
+    }
+
+    /// Whether the screen could show an app that the user protects.
+    fn may_show_protected(&self, access: &dyn Access) -> bool {
+        self.state().is_open && !access.protected().is_ok_and(|apps| apps.is_empty())
+    }
+}
+
+impl InSwitcher {
+    fn left(&mut self) {
+        if std::mem::take(&mut self.is_open)
+            && let Some(folder) = &self.folder
+        {
+            saved::left_switcher(folder);
+        }
+    }
+}
+
+/// Why the owner's page may not show the screen. Agents on the same computer could
+/// see that page, so it keeps to the same rules as their pictures.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Hidden {
+    /// The owner protects the app in front.
+    Protected,
+    /// The app switcher may be open.
+    Switcher,
+    /// It is not clear which app is in front.
+    Unclear,
+    /// Nobody asked the iPhone anything yet.
+    NotConnected,
+    /// The iPhone gave no answer now.
+    NoAnswer,
 }
 
 /// About the request that is running.
@@ -737,6 +848,7 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
             numbers: &mut self.numbers,
             latest: &mut self.latest,
             dead: &mut self.dead,
+            switcher: &self.switcher,
         };
         let mut work = Box::pin(hands.work(&run, reply));
         let answer = tokio::select! {
@@ -824,6 +936,7 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
     fn control(&mut self) -> Control {
         if let Some(phone) = self.phone.take() {
             let control = Control::start(phone(), self.limits.clone());
+            let _ = self.started.set(control.clone());
             self.control = Some(control);
         }
         self.control.clone().expect("it was started just now")
@@ -874,6 +987,7 @@ struct Hands<'a> {
     numbers: &'a mut u64,
     latest: &'a mut Option<ShotId>,
     dead: &'a mut bool,
+    switcher: &'a Switcher,
 }
 
 impl Hands<'_> {
@@ -917,6 +1031,7 @@ impl Hands<'_> {
             *self.dead = reason == Reason::Stopped;
             explain(&reason)
         })?;
+        self.switcher.saw(&front);
         run.apps.borrow_mut().clear();
         match &front {
             Front::App(id) => {
@@ -956,7 +1071,14 @@ impl Hands<'_> {
         })
     }
 
+    fn may_be_in_switcher(&self) -> bool {
+        self.switcher.may_show_protected(&**self.access)
+    }
+
     async fn capture(&mut self) -> Result<Shot, Reason> {
+        if self.may_be_in_switcher() {
+            return Err(Reason::AppSwitcher);
+        }
         let shot = self.phone.capture().await?;
         *self.latest = Some(shot.id);
         Ok(shot)
@@ -972,6 +1094,9 @@ impl Hands<'_> {
         at: Instant,
     ) -> Result<View, String> {
         self.captures.remove(&run.caller.connection);
+        if self.may_be_in_switcher() {
+            return Err(SWITCHER.into());
+        }
         let after = self.front(run).await?;
         if after != before {
             return Err("the app in front changed while the picture was taken. Try again".into());
@@ -1159,6 +1284,9 @@ impl Hands<'_> {
         // They show the screen as it was before this.
         self.captures.clear();
         let opened = matches!(run.order, Order::Open { .. }) && report.outcome == Outcome::Sent;
+        if opened && report.reason.is_none() {
+            self.switcher.left();
+        }
         let may_look = self.access.permit(run.caller, Need::Look).is_ok();
         let at = Instant::now();
         let shot = match report.capture {
@@ -1188,6 +1316,8 @@ impl Hands<'_> {
     }
 }
 
+const SWITCHER: &str = "the app switcher may be open. Open an app first. Going home is only enough \
+                        when an app was in front before";
 const LOCKED: &str = "the iPhone is locked. Ask the user to unlock it";
 const OLD: &str = "that capture is too old or was already used. Take a new screenshot";
 const NOT_NEWEST: &str = "that is not your newest capture. Take a new screenshot";
@@ -1272,6 +1402,7 @@ fn explain(reason: &Reason) -> String {
         Reason::MayBeCovered => OLD.into(),
         Reason::AppHidden => HIDDEN.into(),
         Reason::KeptOut(_) => PROTECTED.into(),
+        Reason::AppSwitcher => SWITCHER.into(),
         Reason::NoEarlierApp => NO_EARLIER_APP.into(),
         Reason::LookFirst => LOOK_FIRST.into(),
         reason => reason.to_string(),
@@ -1301,6 +1432,8 @@ mod tests {
             waiting: VecDeque::new(),
             access: Arc::new(access.clone()),
             live: Live::default(),
+            started: Arc::default(),
+            switcher: Switcher::new(None),
             stopped_for: None,
             handed_over: false,
             looked: HashMap::new(),

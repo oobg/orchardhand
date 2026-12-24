@@ -16,7 +16,7 @@ use url::Url;
 
 use super::{
     access::{Access, Caller, Need},
-    desk::{Answer, Move, Order},
+    desk::{Answer, Hidden, Move, Order},
     live::Live,
     state::{ACCESS_TOKEN_LIFE, APPROVAL_LIFE, Tokens, temporary},
     *,
@@ -87,7 +87,7 @@ async fn start_with(phone: Fake, allow: fn(IpAddr, IpAddr) -> bool) -> Server {
 
 fn desk_for(phone: &Fake, access: impl Access) -> Desk {
     let phone = phone.clone();
-    Desk::open(move || phone.clone(), Arc::new(access), quick()).unwrap()
+    Desk::open(move || phone.clone(), Arc::new(access), quick(), None).unwrap()
 }
 
 fn connect(store: &Store, rights: Rights, resource: &str) -> (String, Tokens) {
@@ -2364,10 +2364,170 @@ async fn the_page_does_not_tell_the_owner_what_the_agent_should_do() {
         panic!("not an action");
     };
     assert!(told.detail.unwrap().contains("Take a new screenshot"));
-    let ended = |now: &Value| now["events"][1]["state"] == "not_sent";
+    let ended = |now: &Value| now["events"][0]["state"] == "not_sent";
     let now = window.until(ended).await;
     let said = "The agent's picture of the screen was out of date.";
-    assert_eq!(now["events"][1]["reason"], said);
+    assert_eq!(now["events"][0]["reason"], said);
+}
+
+#[tokio::test]
+async fn refused_requests_push_nothing_out_of_the_list() {
+    let window = window().await;
+    let (id, _) = connect(&window.store, Rights::ALL, "http://100.64.0.1/mcp");
+    let caller = || Caller {
+        connection: id.clone(),
+        app: "Test".into(),
+    };
+    acted(window.desk.submit(caller(), open(APP)).await);
+    let tap = || Order::Tap {
+        at: Point::new(0.5, 0.5).unwrap(),
+        press: Press::Once,
+        capture: 99,
+        show: false,
+    };
+    for _ in 0..70 {
+        window.desk.submit(caller(), tap()).await;
+    }
+    window.store.update(|s| s.take()).unwrap();
+    for _ in 0..70 {
+        window.desk.submit(caller(), open(APP)).await;
+    }
+    let events = window.desk.live().events();
+    let short: Vec<_> = events
+        .iter()
+        .map(|e| (e.kind, e.state, e.times))
+        .filter(|(kind, ..)| *kind != "control.taken")
+        .collect();
+    assert_eq!(
+        short,
+        [
+            ("input.open", Some("sent"), 1),
+            ("input.tap", Some("not_sent"), 70),
+            ("input.open", Some("not_sent"), 70),
+        ]
+    );
+    // What waited when the owner took control is told apart from what came later.
+    assert!(events.iter().all(|e| e.began <= Some(e.seq)));
+}
+
+/// Until the server ends the answer.
+async fn ends(mut answer: reqwest::Response) {
+    let read = async { while let Ok(Some(_)) = answer.chunk().await {} };
+    timeout(Duration::from_secs(5), read)
+        .await
+        .expect("it goes on");
+}
+
+#[tokio::test]
+async fn the_owner_can_close_every_page() {
+    let window = window().await;
+    let code = |address: String| address.split_once("/#").unwrap().1.to_owned();
+    let unused = code(view::address(&window.store).unwrap());
+    let live = window.get("/live").send().await.unwrap();
+    let video = window.get("/video").send().await.unwrap();
+    assert_eq!(
+        (live.status(), video.status()),
+        (StatusCode::OK, StatusCode::OK)
+    );
+    assert!(view::close(&window.store).unwrap());
+    tokio::join!(ends(live), ends(video));
+    for path in ["/live", "/video", "/still"] {
+        assert_eq!(window.get(path).send().await.unwrap().status(), 401);
+    }
+    let give = window.post("/give").header("Origin", &window.origin);
+    assert_eq!(give.send().await.unwrap().status(), 401);
+    assert_eq!(window.trade(&unused).await.status(), 403);
+    // A new one works.
+    let new = code(view::address(&window.store).unwrap());
+    assert_eq!(window.trade(&new).await.status(), 200);
+}
+
+#[tokio::test]
+async fn an_open_page_ends_after_twelve_hours() {
+    let window = window().await;
+    window.store.wait(12 * 60 * 60 - 60);
+    let live = window.get("/live").send().await.unwrap();
+    assert_eq!(live.status(), 200);
+    window.store.wait(60);
+    ends(live).await;
+    assert_eq!(window.get("/still").send().await.unwrap().status(), 401);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_wrong_code_writes_nothing() {
+    let window = window().await;
+    let file = window.store.dir().join("view.json");
+    // Writing it again would lose the space at the end.
+    let mut text = std::fs::read_to_string(&file).unwrap();
+    text.push(' ');
+    std::fs::write(&file, &text).unwrap();
+    // It does not even wait for the lock.
+    let lock = window.store.lock(true).unwrap();
+    let trade = timeout(Duration::from_secs(5), window.trade("guess"));
+    assert_eq!(trade.await.unwrap().status(), 403);
+    drop(lock);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+}
+
+/// The first frame that the page gets, if there is one soon.
+async fn frame(window: &Window) -> Option<u8> {
+    let mut video = window.get("/video").send().await.unwrap();
+    let first = timeout(Duration::from_millis(1500), video.chunk());
+    Some(first.await.ok()?.unwrap().unwrap()[0])
+}
+
+#[tokio::test]
+async fn protected_apps_are_not_on_the_page() {
+    let bank = || "com.example.bank".to_owned();
+    let window = window().await;
+    window
+        .store
+        .update(|s| s.protected = [bank()].into())
+        .unwrap();
+    let still = async || window.get("/still").send().await.unwrap().status();
+    assert_eq!(
+        (still().await.as_u16(), frame(&window).await),
+        (200, Some(1))
+    );
+    for front in [Front::App(bank()), Front::Hidden] {
+        let why = match front {
+            Front::Hidden => "unclear",
+            _ => "protected",
+        };
+        window.phone.show(front);
+        assert_eq!((still().await.as_u16(), frame(&window).await), (404, None));
+        let (now, _) = tokio::join!(window.until(|now| now["hidden"] == why), frame(&window));
+        assert_eq!(now["has_picture"], true);
+    }
+    window.phone.show(Front::Home);
+    assert_eq!(
+        (still().await.as_u16(), frame(&window).await),
+        (200, Some(1))
+    );
+
+    // It comes to the front while someone watches.
+    let mut video = window.get("/video").send().await.unwrap();
+    video.chunk().await.unwrap().unwrap();
+    window.phone.show(Front::App(bank()));
+    window.until(|now| now["hidden"] == "protected").await;
+    // What was sent before that may still be on its way.
+    let on_its_way = async { while video.chunk().await.unwrap().is_some() {} };
+    let _ = timeout(Duration::from_millis(300), on_its_way).await;
+    let more = timeout(Duration::from_secs(1), video.chunk()).await;
+    assert!(more.is_err(), "it goes on");
+}
+
+#[tokio::test]
+async fn the_page_does_not_show_an_app_switcher_that_was_left_open() {
+    let (phone, store) = (Fake::default(), temporary());
+    let desk = after_recents(&phone, &store).await;
+    while desk.may_show().await == Err(Hidden::NotConnected) {
+        sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(desk.may_show().await, Err(Hidden::Switcher));
+    // The owner leaves it on the iPhone.
+    phone.show(Front::Home);
+    assert_eq!(desk.may_show().await, Ok(()));
 }
 
 #[test]
@@ -2406,7 +2566,9 @@ async fn the_page_says_when_something_may_still_be_held_down() {
     });
     assert_eq!(outcome(&tapped), Outcome::Unknown);
     let point = json!({ "x": 0.25, "y": 0.5, "unit": "fraction" });
-    assert_eq!(now["events"][0]["point"], point);
+    let events = now["events"].as_array().unwrap();
+    let tap = events.iter().find(|e| e["type"] == "input.tap").unwrap();
+    assert_eq!(tap["point"], point);
 }
 
 #[tokio::test]
@@ -2465,4 +2627,151 @@ async fn the_page_shows_a_batch_as_one_action() {
         let why = last["reason"].as_str().unwrap_or_default();
         assert!(!why.contains("newest screenshot"), "{why}");
     }
+}
+
+/// A command opens the app switcher, and then the server starts at once.
+async fn after_recents(phone: &Fake, store: &Store) -> Desk {
+    use crate::cli::{answer, rules::Rules, session::Session};
+    let rules = Rules::in_folder(store.dir().to_owned());
+    let mut session = Session::start(phone.clone(), quick(), rules);
+    let recents = answer::Request::Go {
+        to: answer::Go::Recents,
+        show: false,
+    };
+    let answer = session.handle(&recents, &|_| {}).await;
+    assert_eq!(answer.outcome, answer::Ending::Sent, "{:?}", answer.reason);
+    session.close().await;
+    // An iPhone goes on naming the app from before.
+    phone.show(Front::App("com.example.before".into()));
+    serve_from(phone, store)
+}
+
+fn serve_from(phone: &Fake, store: &Store) -> Desk {
+    let (phone, folder) = (phone.clone(), Some(store.dir().to_owned()));
+    let access = Arc::new(store.clone());
+    Desk::open(move || phone.clone(), access, quick(), folder).unwrap()
+}
+
+#[tokio::test]
+async fn the_app_switcher_that_a_command_left_open_is_not_shown() {
+    use super::desk::Move;
+    let refused = |answer: &Answer| match answer {
+        Answer::Failed(why) => assert!(why.contains("app switcher"), "{why}"),
+        Answer::Batch(batch) => {
+            assert_eq!((batch.outcome, batch.pictures.len()), (Outcome::NotSent, 0));
+            let why = &batch.stopped.as_ref().unwrap().why;
+            assert!(
+                batch.view.is_none() && why.contains("app switcher"),
+                "{why}"
+            );
+        }
+        other => panic!("{other:?}"),
+    };
+    let batch = |steps: Vec<Move>| Order::Batch {
+        steps,
+        capture: None,
+        show: true,
+    };
+    let is_view = |answer: &Answer| matches!(answer, Answer::View(_));
+
+    for leave in [Move::Open("com.example.other".into()), Move::Home] {
+        let (phone, store) = (Fake::default(), temporary());
+        let (id, _) = connect(&store, Rights::ALL, "test");
+        let me = || Caller {
+            connection: id.clone(),
+            app: "Test".into(),
+        };
+        let desk = after_recents(&phone, &store).await;
+        let sent = phone.actions().len();
+        refused(&desk.submit(me(), Order::Screenshot).await);
+        refused(
+            &desk
+                .submit(me(), batch(vec![Move::Picture, leave.clone()]))
+                .await,
+        );
+        assert_eq!(phone.actions().len(), sent);
+        // A server that starts again does not forget it.
+        desk.close().await;
+        let desk = serve_from(&phone, &store);
+        refused(&desk.submit(me(), Order::Screenshot).await);
+
+        let answer = desk
+            .submit(
+                me(),
+                batch(vec![
+                    leave,
+                    Move::Picture,
+                    Move::Pause(Duration::from_millis(1)),
+                ]),
+            )
+            .await;
+        let Answer::Batch(done) = answer else {
+            panic!("{answer:?}")
+        };
+        assert_eq!((done.done, done.pictures.len()), (3, 1), "{done:?}");
+        assert!(done.view.is_some());
+        assert!(is_view(&desk.submit(me(), Order::Screenshot).await));
+        desk.close().await;
+        let desk = serve_from(&phone, &store);
+        assert!(is_view(&desk.submit(me(), Order::Screenshot).await));
+    }
+
+    // Nothing shows that the Home button worked when it was the Home Screen before.
+    let (phone, store) = (Fake::default(), temporary());
+    let (id, _) = connect(&store, Rights::ALL, "test");
+    let me = || Caller {
+        connection: id.clone(),
+        app: "Test".into(),
+    };
+    let desk = after_recents(&phone, &store).await;
+    phone.show(Front::Home);
+    refused(
+        &desk
+            .submit(me(), batch(vec![Move::Home, Move::Picture]))
+            .await,
+    );
+    let Answer::Batch(home) = desk.submit(me(), batch(vec![Move::Home])).await else {
+        panic!()
+    };
+    assert_eq!((home.outcome, home.done), (Outcome::Sent, 1), "{home:?}");
+    assert!(home.view.is_none());
+    refused(&desk.submit(me(), Order::Screenshot).await);
+    let open_first = vec![
+        Move::Home,
+        Move::Open("com.example.other".into()),
+        Move::Picture,
+    ];
+    let Answer::Batch(opened) = desk.submit(me(), batch(open_first)).await else {
+        panic!()
+    };
+    // A picture at the end is the one of the whole batch.
+    assert_eq!((opened.done, opened.view.is_some()), (3, true));
+    assert!(is_view(&desk.submit(me(), Order::Screenshot).await));
+    desk.close().await;
+
+    // Opening one app brings a picture, and so does going home by hand.
+    let (phone, store) = (Fake::default(), temporary());
+    let (id, _) = connect(&store, Rights::ALL, "test");
+    let me = || Caller {
+        connection: id.clone(),
+        app: "Test".into(),
+    };
+    let desk = after_recents(&phone, &store).await;
+    match desk.submit(me(), open("com.example.other")).await {
+        Answer::Acted(acted) => assert!(acted.view.is_some(), "{acted:?}"),
+        other => panic!("{other:?}"),
+    }
+    desk.close().await;
+    let desk = after_recents(&phone, &store).await;
+    refused(&desk.submit(me(), Order::Screenshot).await);
+    phone.show(Front::Home);
+    let home = desk.submit(me(), Order::Screenshot).await;
+    assert!(is_view(&home), "{home:?}");
+    desk.close().await;
+
+    // Without protected apps there is nothing to hide.
+    let desk = after_recents(&phone, &store).await;
+    store.update(|s| s.protected.clear()).unwrap();
+    let last = desk.submit(me(), Order::Screenshot).await;
+    assert!(is_view(&last), "{last:?}");
 }

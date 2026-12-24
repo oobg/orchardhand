@@ -17,7 +17,10 @@
     <p id="detail"></p>
   </div>
   <p id="waiting" hidden></p>
-  <button id="control" type="button" disabled>Take control</button>
+  <div class="control">
+    <button id="take" type="button" aria-disabled="true">Take control</button>
+    <button id="give" type="button" aria-disabled="true">Give control back</button>
+  </div>
 </header>
 <p id="error" role="alert" hidden></p>
 <main>
@@ -55,6 +58,10 @@
     <h2 id="log-title">Latest actions</h2>
     <p id="empty">Nothing yet.</p>
     <ol id="events"></ol>
+    <div id="not-sent" hidden>
+      <h2>Not sent</h2>
+      <ol id="refused"></ol>
+    </div>
     <p id="note" hidden></p>
   </section>
   </div>

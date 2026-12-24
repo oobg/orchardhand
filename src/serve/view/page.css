@@ -59,16 +59,18 @@ button {
   background: var(--apple);
   cursor: pointer;
 }
-button:hover { background: var(--apple-dark); }
+button:not([aria-disabled="true"]):hover { background: var(--apple-dark); }
 button:focus-visible { outline: 3px solid var(--ink); outline-offset: 3px; }
-/* Giving control away is the quieter choice. */
-[data-state="owner"] #control {
+/* Both stay where they are, so that a click never means the other one. Giving
+   control away is the quieter choice. */
+.control { display: flex; gap: 12px; }
+#give {
   color: var(--ink);
   background: transparent;
   box-shadow: inset 0 0 0 2px var(--leaf);
 }
-[data-state="owner"] #control:hover { background: light-dark(#dfe8d6, #212c20); }
-button:disabled { opacity: .5; cursor: default; }
+#give:not([aria-disabled="true"]):hover { background: light-dark(#dfe8d6, #212c20); }
+button:is(:disabled, [aria-disabled="true"]) { opacity: .5; cursor: default; }
 
 #error {
   padding: 10px clamp(16px, 4vw, 40px);
@@ -174,6 +176,7 @@ canvas, #still { display: block; width: 100%; height: 100%; object-fit: contain;
   padding: 28px;
   text-align: center;
   color: #d9d6cb;
+  background: #17110e;
 }
 
 #marks { position: absolute; inset: 0; }
@@ -212,6 +215,7 @@ h2 { font-size: 16px; font-weight: 650; padding-bottom: 10px; }
 #note { padding-top: 14px; font-size: 14px; }
 ol { list-style: none; padding: 0; }
 #now { padding-bottom: 28px; }
+#not-sent { padding-top: 28px; }
 li {
   display: grid;
   grid-template-columns: 1fr auto;
@@ -233,7 +237,8 @@ li.owner { color: var(--leaf); font-weight: 600; }
 
 @media (max-width: 760px) {
   header { flex-wrap: wrap; }
-  header button { flex: 1 0 100%; }
+  .control { flex: 1 0 100%; }
+  .control button { flex: 1; padding: 0 8px; }
   main { flex-direction: column; align-items: center; }
   .side { display: contents; }
   #question, .log { width: 100%; }

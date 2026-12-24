@@ -12,7 +12,6 @@ let now = null;
 let isOpen = false;
 let isOver = false;
 let lastWork = -Infinity;
-let holdUntil = 0;
 let canPlay = null;
 
 const wait = (ms) => new Promise((done) => setTimeout(done, ms));
@@ -116,8 +115,7 @@ function words() {
 /** What became of the actions that were there when the owner took control. */
 function whatStopped() {
   const from = now.events.findLast((event) => event.type === "control.taken")?.seq ?? 0;
-  const before = new Set(now.events.filter((event) => event.seq < from).map((event) => event.input));
-  const ended = now.events.filter((event) => event.seq > from && before.has(event.input));
+  const ended = now.events.filter((event) => event.input !== null && event.began < from && event.seq > from);
   const said = [];
   if (ended.some((event) => event.state === "unknown")) said.push("The action that was running may have arrived.");
   if (ended.some((event) => event.state === "partly_sent")) said.push("Only the first of the running steps were sent.");
@@ -136,10 +134,9 @@ function show() {
   const waiting = isOpen && now ? now.waiting : 0;
   $("waiting").hidden = waiting === 0;
   setText("waiting", `${waiting} waiting`);
-  const button = $("control");
-  setText("control", isTaken() ? "Give control back" : "Take control");
-  // A double click must not give control back at once.
-  button.disabled = !isOpen || isOver || performance.now() < holdUntil;
+  // Not `disabled`, which would lose the place of someone who uses the keyboard.
+  $("take").ariaDisabled = String(!isOpen || isOver || isTaken());
+  $("give").ariaDisabled = String(!isOpen || isOver || !isTaken());
   if (now) {
     showQuestion();
     showEvents();
@@ -153,19 +150,20 @@ function setText(id, text) {
   if ($(id).textContent !== text) $(id).textContent = text;
 }
 
-$("control").addEventListener("click", async () => {
-  const path = isTaken() ? "/give" : "/take";
-  holdUntil = performance.now() + 1200;
-  show();
-  let ok = false;
-  try {
-    ok = (await ask(path, { method: "POST" })).ok;
-  } catch {
-    // Said below.
-  }
-  $("error").hidden = ok;
-  setText("error", ok ? "" : `That did not work. Run ohand${path.replace("/", " ")} in a terminal.`);
-});
+/** Each button only ever does what it says, whatever has changed meanwhile. */
+for (const what of ["take", "give"]) {
+  $(what).addEventListener("click", async () => {
+    if ($(what).ariaDisabled === "true") return;
+    let ok = false;
+    try {
+      ok = (await ask(`/${what}`, { method: "POST" })).ok;
+    } catch {
+      // Said below.
+    }
+    $("error").hidden = ok;
+    setText("error", ok ? "" : `That did not work. Run ohand ${what} in a terminal.`);
+  });
+}
 
 // --- A question to the owner ---
 //
@@ -258,11 +256,16 @@ function showEvents() {
   const isOpen = (event) => event.state === "queued";
   // The one that is running, and then the others in their order.
   const open = all.filter(isOpen).sort((a, b) => (b.input === running) - (a.input === running));
-  const ended = all.filter((event) => !isOpen(event)).slice(-8).reverse();
+  const latest = (events, most) => events.filter((event) => !isOpen(event)).slice(-most).reverse();
+  // Apart, so that refused requests cannot push out what was carried out.
+  const ended = latest(all.filter((event) => event.state !== "not_sent"), 8);
+  const refused = latest(all.filter((event) => event.state === "not_sent"), 4);
   $("now").hidden = open.length === 0;
   $("running").replaceChildren(...open.map((event) => row(event, running)));
   $("empty").hidden = ended.length > 0;
   $("events").replaceChildren(...ended.map((event) => row(event, running)));
+  $("not-sent").hidden = refused.length === 0;
+  $("refused").replaceChildren(...refused.map((event) => row(event, running)));
 }
 
 function row(event, running) {
@@ -279,7 +282,8 @@ function row(event, running) {
     add("small", time);
     return item;
   }
-  add("span", event.state === "queued" && event.input === running ? "Sending" : STATES[event.state] ?? "");
+  const state = event.state === "queued" && event.input === running ? "Sending" : STATES[event.state] ?? "";
+  add("span", event.times > 1 ? `${state}, ${event.times} times` : state);
   const name = now.names[event.app];
   const app = name ? `${name} (${event.app})` : event.app;
   add("small", [app, event.agent].filter(Boolean).join(", "));
@@ -317,8 +321,19 @@ function showMarks() {
 
 // --- The picture ---
 
+const HIDDEN = {
+  protected: "You protect the app that is in front, so it is not shown here.",
+  switcher: "The app switcher may be open. It can show protected apps, so it is not shown here. Open an app.",
+  unclear: "ohand cannot tell which app is in front. It could be a protected one, so it is not shown here.",
+  not_connected: "ohand connects to the iPhone once you give control back.",
+};
+
 function showPicture() {
-  const none = now.has_picture ? "" : "ohand cannot show the screen of a real iPhone yet. Everything else here works.";
+  const none = isOver
+    ? "The page is closed."
+    : now.has_picture
+      ? HIDDEN[now.hidden] ?? ""
+      : "ohand cannot show the screen of a real iPhone yet. Everything else here works.";
   $("nothing").hidden = !none;
   setText("nothing", none);
   $("note").hidden = canPlay !== false || !now.has_picture;

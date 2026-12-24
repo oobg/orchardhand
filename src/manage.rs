@@ -49,7 +49,11 @@ pub enum Manage {
     Give,
     /// Show the iPhone in a browser on this computer, with a button to take
     /// control. Prints an address that works once
-    View,
+    View {
+        /// Close every page that is open, and forget the addresses
+        #[arg(long)]
+        close: bool,
+    },
     /// Apps that agents can neither see nor use
     #[command(subcommand)]
     Protected(Protected),
@@ -121,7 +125,14 @@ pub fn run(command: Manage) -> Result<()> {
                 println!("Agents already have control.");
             }
         }
-        Manage::View => {
+        Manage::View { close: true } => {
+            if view::close(&store)? {
+                println!("Every page closes now. `ohand view` prints a new address.");
+            } else {
+                println!("`ohand serve` is not running, so no page is open.");
+            }
+        }
+        Manage::View { close: false } => {
             println!("{}", view::address(&store)?);
             eprintln!(
                 "Open it in a browser on this computer within 2 minutes. It works once. Whoever \

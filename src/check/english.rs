@@ -1,12 +1,16 @@
 //! Every English word of the plain text.
 
 use super::{
-    Finding, Kind, Level, MINIMUM, RECOMMENDED, Refusal, Report, Rule, Unchecked, Why, quoted,
+    Finding, Kind, Level, MINIMUM, RECOMMENDED, Refusal, Report, Rule, Unchecked, Why, is_blank,
+    quoted,
 };
 
 pub(super) fn refusal(refusal: &Refusal) -> String {
     match refusal {
         Refusal::Protected => "Not checked. The owner protects this app.".into(),
+        Refusal::BadProtectedList => {
+            "Not checked. The list of protected apps has an entry that is not a bundle ID.".into()
+        }
         Refusal::AppUnknown => {
             "Not checked. It is not known which app this is, so it could be a protected one.".into()
         }
@@ -95,7 +99,7 @@ fn finding(finding: &Finding) -> String {
     let Some(first) = finding.elements.first() else {
         return level.into();
     };
-    let named = first.name.as_deref().filter(|n| !n.trim().is_empty());
+    let named = first.name.as_deref().filter(|n| !is_blank(n));
     let what = match named {
         Some(name) => format!("{} {}", kind(first.kind), quoted(name)),
         None if finding.rule == Rule::NoName => format!("{} without a name", kind(first.kind)),
