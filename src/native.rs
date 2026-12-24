@@ -285,18 +285,6 @@ impl Native {
         (self.adapter, self.rsd)
     }
 
-    /// A new stream to one of the services in the tunnel. Nothing was sent yet.
-    pub(crate) async fn stream(&mut self, service: &str) -> Result<Box<dyn ReadWrite>> {
-        let service = self.rsd.services.get(service);
-        let port = service
-            .ok_or_else(|| Error::Device("it does not offer this service".into()))?
-            .port;
-        let stream = self.adapter.connect(port).await;
-        Ok(Box::new(
-            stream.map_err(|e| Error::Connect(e.kind().to_string()))?,
-        ))
-    }
-
     /// Create the pairing that [`Native::over_network`] needs. Works over the
     /// cable, and the iPhone may ask its owner to allow it.
     pub async fn pair(&mut self, name: &str) -> Result<Pairing> {
@@ -363,6 +351,22 @@ impl Native {
         .iter()
         .all(|service| self.rsd.services.contains_key(&**service))
     }
+}
+
+/// A new stream to one of the services in the tunnel. Nothing was sent yet.
+pub(crate) async fn stream(
+    adapter: &mut AdapterHandle,
+    rsd: &RsdHandshake,
+    service: &str,
+) -> Result<Box<dyn ReadWrite>> {
+    let service = rsd.services.get(service);
+    let port = service
+        .ok_or_else(|| Error::Device("it does not offer this service".into()))?
+        .port;
+    let stream = adapter.connect(port).await;
+    Ok(Box::new(
+        stream.map_err(|e| Error::Connect(e.kind().to_string()))?,
+    ))
 }
 
 async fn discover(adapter: &mut AdapterHandle, port: u16) -> Result<RsdHandshake> {
