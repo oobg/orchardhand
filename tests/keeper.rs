@@ -111,6 +111,34 @@ async fn commands_share_one_connection_and_the_last_picture() {
     assert!(text(&again.stdout).contains("No connection"));
 }
 
+/// Several commands of another build can come at once. One of them starts the next
+/// process while the others still wait for the end of the old one.
+#[tokio::test(flavor = "multi_thread")]
+async fn stopping_does_not_wait_for_a_process_that_started_since() {
+    for _ in 0..3 {
+        let (phone, folder) = (Fake::new(), Folder::new());
+        let old = keep(&folder, &phone, LONG).await;
+        let (dir, address, other) = (folder.0.clone(), save(&folder), phone.clone());
+        let next = tokio::spawn(async move {
+            loop {
+                if let Some(claim) = keeper::claim(&dir).unwrap() {
+                    return keeper::keep_claimed(claim, &dir, address, other, LONG).await;
+                }
+                sleep(Duration::from_millis(1)).await;
+            }
+        });
+        let stopping = timeout(Duration::from_secs(5), keeper::stop(&folder.0));
+        assert!(stopping.await.expect("it waits for the next one").unwrap());
+        timeout(Duration::from_secs(1), old)
+            .await
+            .expect("the old one still runs")
+            .unwrap()
+            .unwrap();
+        assert!(!next.is_finished());
+        next.abort();
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_command_that_is_killed_leaves_no_finger_down() {
     let (phone, folder) = (Fake::new(), Folder::new());
