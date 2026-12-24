@@ -61,6 +61,8 @@ use crate::{
 
 pub const DEFAULT_PORT: u16 = 7717;
 const PATH: &str = "/mcp";
+/// Many agents give up on an answer after a minute.
+const LONGEST_BATCH: Duration = Duration::from_secs(45);
 const MAX_BODY: usize = 256 * 1024;
 const MAX_LOGIN_BODY: usize = 16 * 1024;
 /// How long running requests get to finish when the server stops.
@@ -100,7 +102,11 @@ pub async fn run<C: Connect>(
         allow: tailnet::allow,
     };
     let store = options.store;
-    let desk = Desk::open(phone, Arc::new(store.clone()), Limits::default())
+    let limits = Limits {
+        batch: LONGEST_BATCH,
+        ..Limits::default()
+    };
+    let desk = Desk::open(phone, Arc::new(store.clone()), limits)
         .map_err(|e| failed("cannot start the iPhone thread", e))?;
 
     // Their pages ended with the last server.
