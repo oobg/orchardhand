@@ -1,7 +1,7 @@
 //! Runs the steps of a [`Batch`] with the same rules as single requests.
 
 use super::*;
-use crate::control::{Batch, BatchReport, Condition, Step, Stopped};
+use crate::control::{Batch, BatchReport, Condition, Gate, Next, Step, Stopped};
 
 /// What earlier steps leave for later ones.
 struct Run {
@@ -57,7 +57,7 @@ impl<C: Connect> Worker<C> {
             return;
         }
         let count = batch.steps.len();
-        for (i, step) in batch.steps.into_iter().enumerate() {
+        for (i, mut step) in batch.steps.into_iter().enumerate() {
             run.last = i + 1 == count;
             self.start_input();
             let short_tap = matches!(
@@ -71,8 +71,17 @@ impl<C: Connect> Worker<C> {
             // good for a few taps on the screen it shows.
             self.spent |= run.inputs >= self.limits.hidden_taps || (run.sent && !short_tap);
             // Boxed, because the futures of all steps together are large.
-            let result = Box::pin(self.step(step, &mut run)).await;
+            let result = Box::pin(async {
+                if let Some(gate) = &batch.gate {
+                    self.pass(gate.as_ref(), i, &mut step, &run).await?;
+                }
+                self.step(step, &mut run).await
+            })
+            .await;
             let step = self.conclude(result);
+            if let Some(gate) = &batch.gate {
+                gate.after(i, &step);
+            }
             run.sent |= self.touched;
             run.inputs += usize::from(self.touched);
             self.spent |= self.touched && !short_tap;
@@ -173,6 +182,39 @@ impl<C: Connect> Worker<C> {
                 } else {
                     Ok(())
                 }
+            }
+        }
+    }
+
+    /// Ask the gate about one step.
+    async fn pass(
+        &mut self,
+        gate: &dyn Gate,
+        i: usize,
+        step: &mut Step,
+        run: &Run,
+    ) -> Result<(), Reason> {
+        self.go_on()?;
+        let target = match step {
+            Step::Open(app) => {
+                app.app = self.resolve(std::mem::take(&mut app.app)).await?;
+                Some(Expect::App(app.app.clone()))
+            }
+            Step::Wait(Condition::Front(wanted), _) | Step::Check(Condition::Front(wanted)) => {
+                Some(wanted.clone())
+            }
+            _ => run.expect.clone(),
+        };
+        let mut answer = gate.before(Next {
+            step: i,
+            action: step,
+            app: target.as_ref(),
+        });
+        loop {
+            tokio::select! {
+                biased;
+                answer = &mut answer => return answer.map_err(Reason::Refused),
+                () = sleep(NOTICE) => self.go_on()?,
             }
         }
     }
@@ -280,7 +322,7 @@ impl<C: Connect> Worker<C> {
         expect: Option<&Expect>,
         fallback: &Expect,
     ) -> Result<Front, Reason> {
-        let front = call!(self, self.limits.call, front()).map_err(Reason::Phone)?;
+        let front = ask!(self, self.limits.call, front()).map_err(Reason::Phone)?;
         self.belongs(&front, expect, fallback)?;
         Ok(front)
     }
@@ -387,7 +429,7 @@ impl<C: Connect> Worker<C> {
             self.go_on()?;
             let missing = match condition {
                 Condition::Front(wanted) => {
-                    let front = call!(self, self.limits.call, front()).map_err(Reason::Phone)?;
+                    let front = ask!(self, self.limits.call, front()).map_err(Reason::Phone)?;
                     self.allowed(&front)?;
                     if front == Front::Hidden {
                         return Err(Reason::NeedsNewCapture);
@@ -442,7 +484,7 @@ impl<C: Connect> Worker<C> {
 
     /// Show the caller where the batch ended. The last step has often done that.
     async fn show_now(&mut self, report: &mut BatchReport, sent: bool) {
-        if self.turn.as_ref().is_some_and(|turn| turn.has_left()) {
+        if self.unwanted().is_some() {
             return;
         }
         let last = match &mut report.stopped {
@@ -455,7 +497,7 @@ impl<C: Connect> Worker<C> {
             last.front.clone()
         });
         if report.screen.is_none() && report.capture.is_none() {
-            let Ok(front) = call!(self, self.limits.call, front()) else {
+            let Ok(front) = ask!(self, self.limits.call, front()) else {
                 return;
             };
             report.front = Some(front.clone());
@@ -472,7 +514,7 @@ impl<C: Connect> Worker<C> {
                 }
                 None => {
                     if sent {
-                        sleep(BEFORE_CAPTURE).await;
+                        let _ = self.hold(BEFORE_CAPTURE).await;
                     }
                     report.capture = self.capture(self.limits.read).await.ok();
                 }
