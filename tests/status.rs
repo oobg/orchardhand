@@ -9,7 +9,9 @@ use common::{Fake, Folder, keep, ohand, text};
 use orchardhand::cli::cause::{Cause, LastFailure};
 #[cfg(unix)]
 use orchardhand::control::{Front, Power};
-use serde_json::{Value, json};
+use serde_json::Value;
+#[cfg(unix)]
+use serde_json::json;
 
 const LONG: Duration = Duration::from_secs(600);
 
