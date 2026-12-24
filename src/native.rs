@@ -15,9 +15,7 @@ use idevice::{
     },
     core_device_proxy::CoreDeviceProxy,
     provider::IdeviceProvider,
-    remote_pairing::{
-        RemotePairingClient, RpPairingFile, RpPairingSocket, connect_tls_psk_tunnel_native,
-    },
+    remote_pairing::{RemotePairingClient, RpPairingFile, connect_tls_psk_tunnel_native},
     rsd::RsdHandshake,
     tcp::{adapter::Adapter, handle::AdapterHandle},
     usbmuxd::{Connection, UsbmuxdAddr, UsbmuxdConnection},
@@ -25,6 +23,7 @@ use idevice::{
 use tokio::{net::TcpStream, time::timeout};
 
 use crate::{
+    identity::{Overheard, Paired, Pairing, Proved},
     image_restore::{self, Say},
     media,
     phone::{Error, Node, Phone, Point, Reach, Result},
@@ -123,38 +122,21 @@ impl Native {
     }
 
     /// Connect without a cable, using a pairing file made by [`Native::pair`].
-    /// With a proxy, every connection goes through it.
+    /// With a proxy, every connection goes through it. Whoever answers has to
+    /// prove that it is the iPhone that was paired.
     pub async fn over_network(
         host: IpAddr,
         port: u16,
         pairing_file: &Path,
         proxy: Option<LocalProxy>,
     ) -> Result<Self> {
-        let mut pairing = RpPairingFile::read_from_file(pairing_file)
-            .await
-            .map_err(|e| Error::Invalid(format!("cannot read the pairing file: {e}")))?;
-        let mut pairing_client =
-            RemotePairingClient::new(RpPairingSocket::new(dial(host, port, proxy).await?), LABEL);
-        // Only prove the existing pairing. Falling back to a new one would put
-        // a surprise prompt on the phone.
-        pairing_client
-            .attempt_pair_verify()
+        let pairing = Pairing::read(pairing_file)?;
+        let mut iphone = Proved::new(dial(host, port, proxy).await?, &pairing).await?;
+        let port = iphone.tunnel_port().await?;
+        // Only the iPhone that proved itself knows this secret.
+        let tunnel = connect_tls_psk_tunnel_native(dial(host, port, proxy).await?, iphone.secret())
             .await
             .map_err(connect_error)?;
-        pairing_client
-            .validate_pairing(&mut pairing)
-            .await
-            .map_err(connect_error)?;
-        let port = pairing_client
-            .create_tcp_listener()
-            .await
-            .map_err(connect_error)?;
-        let tunnel = connect_tls_psk_tunnel_native(
-            dial(host, port, proxy).await?,
-            pairing_client.encryption_key(),
-        )
-        .await
-        .map_err(connect_error)?;
         let bad = |_| Error::Connect("the iPhone sent a bad tunnel address".into());
         let ours: IpAddr = tunnel.info.client_address.parse().map_err(bad)?;
         let theirs: IpAddr = tunnel.info.server_address.parse().map_err(bad)?;
@@ -175,7 +157,7 @@ impl Native {
 
     /// Create the pairing that [`Native::over_network`] needs. Works over the
     /// cable, and the iPhone may ask its owner to allow it.
-    pub async fn pair(&mut self, name: &str) -> Result<RpPairingFile> {
+    pub async fn pair(&mut self, name: &str) -> Result<Pairing> {
         let port = self
             .rsd
             .services
@@ -191,11 +173,13 @@ impl Native {
         xpc.do_handshake().await.map_err(connect_error)?;
         xpc.recv_root().await.map_err(connect_error)?;
         let mut pairing = RpPairingFile::generate(name);
-        RemotePairingClient::new(xpc, name)
+        let (xpc, heard) = Overheard::new(xpc);
+        let mut client = RemotePairingClient::new(xpc, name);
+        client
             .connect(&mut pairing, async || "000000".to_string())
             .await
             .map_err(device_error)?;
-        Ok(pairing)
+        heard.finish(Paired::Asked, pairing, client.encryption_key())
     }
 
     /// Make sure the iPhone can be controlled. The developer services come from

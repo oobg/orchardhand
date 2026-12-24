@@ -11,6 +11,8 @@ no approval step and no list of blocked apps. The MCP server has all three.
 | Through `ohand serve`, the MCP server | [Agents that you approved](access.md) |
 | Through a [runner](guides/runner.md) | **Everyone who can reach the address it listens on** |
 
+- `ohand` checks at every connection over the network that the iPhone is the one you paired. This was only tried with a
+  pretend iPhone.
 - Treat the pairing file like a password. Do not put it in a repository or a shared folder.
 - Run an agent on another computer or as another user than `ohand serve`. Otherwise it can approve itself.
 - Bind a runner only to the iPhone's Tailscale address, and let only your computer reach its ports. Tailscale encrypts the
