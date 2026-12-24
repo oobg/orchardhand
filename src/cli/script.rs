@@ -43,7 +43,10 @@ fn words(line: &str) -> Result<Vec<String>> {
 }
 
 fn parse<T: Parser>(line: &str) -> Result<Option<T>> {
-    let words = words(line)?;
+    parse_words(words(line)?)
+}
+
+fn parse_words<T: Parser>(words: Vec<String>) -> Result<Option<T>> {
     if words.is_empty() {
         return Ok(None);
     }
@@ -62,6 +65,15 @@ struct Line {
 /// One line of `ohand shell`. `None` for an empty one.
 pub fn command(line: &str) -> Result<Option<Command>> {
     Ok(parse::<Line>(line)?.map(|line| line.command))
+}
+
+/// A line with more words after it, which are taken as they are.
+pub fn command_with(line: &str, rest: &[String]) -> Result<Command> {
+    let mut words = words(line)?;
+    words.extend_from_slice(rest);
+    parse_words::<Line>(words)?
+        .map(|line| line.command)
+        .ok_or_else(|| Error::Invalid("this alias is empty".into()))
 }
 
 #[derive(Parser)]

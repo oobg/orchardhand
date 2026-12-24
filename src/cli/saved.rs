@@ -58,6 +58,17 @@ pub fn write_private(file: &Path, data: &[u8]) -> io::Result<()> {
     file.write_all(data)
 }
 
+/// Like [`write_private`], but a reader sees either the old file or the new one.
+pub fn replace(file: &Path, value: &impl Serialize) -> Result<()> {
+    let save = || {
+        file.parent().map(secure).transpose()?;
+        let new = file.with_extension("new");
+        write_private(&new, &serde_json::to_vec_pretty(value)?)?;
+        fs::rename(new, file)
+    };
+    save().map_err(|e: io::Error| Error::Invalid(format!("cannot save: {e}")))
+}
+
 /// The pairing file is like a password.
 fn check_private(file: &Path) -> Result<()> {
     let about = fs::metadata(file)

@@ -2,6 +2,8 @@
 
 use std::io::Cursor;
 
+use serde::{Deserialize, Serialize};
+
 use crate::phone::Point;
 
 /// Pixels on each side of a square that is compared as a whole.
@@ -90,6 +92,106 @@ fn difference(a: &Picture, b: &Picture, left: usize, top: usize) -> u32 {
         }
     }
     sum / count.max(1)
+}
+
+// --- Places that a preset presses ---
+
+/// Squares on each side of a [`Look`].
+const GRID: usize = 12;
+/// How far a look reaches from its point, as a part of the width: inside of a
+/// button.
+const REACH: f64 = 0.08;
+/// The mean and the largest difference that still counts as the same.
+const SAME_MEAN: u32 = 6;
+const SAME_MOST: u8 = 48;
+
+/// The brightness around a point, coarse enough to survive compression.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Look(Vec<u8>);
+
+impl Look {
+    pub fn is_like(&self, other: &Self) -> bool {
+        if self.0.len() != GRID * GRID || other.0.len() != self.0.len() {
+            return false;
+        }
+        let differences = self.0.iter().zip(&other.0).map(|(a, b)| a.abs_diff(*b));
+        let sum: u32 = differences.clone().map(u32::from).sum();
+        sum <= SAME_MEAN * (GRID * GRID) as u32 && differences.max() <= Some(SAME_MOST)
+    }
+}
+
+/// The size in pixels, and how each point looks.
+pub fn looks(png: &[u8], points: &[Point]) -> Option<((u32, u32), Vec<Look>)> {
+    let picture = decode(png)?;
+    let size = (
+        u32::try_from(picture.width).ok()?,
+        u32::try_from(picture.height).ok()?,
+    );
+    Some((size, points.iter().map(|p| look(&picture, *p)).collect()))
+}
+
+fn look(picture: &Picture, point: Point) -> Look {
+    let (width, height) = (picture.width as f64, picture.height as f64);
+    let square = 2.0 * REACH * width / GRID as f64;
+    let mut cells = Vec::with_capacity(GRID * GRID);
+    for row in 0..GRID {
+        for column in 0..GRID {
+            let left = (point.x() - REACH) * width + column as f64 * square;
+            let top = point.y() * height - REACH * width + row as f64 * square;
+            let range = |from: f64, limit: usize| {
+                // A negative number becomes 0.
+                (from as usize).min(limit)..((from + square) as usize).min(limit)
+            };
+            let (mut sum, mut count) = (0_u64, 0_u64);
+            for y in range(top, picture.height) {
+                for x in range(left, picture.width) {
+                    let at = y * picture.line + x * picture.pixel;
+                    for value in &picture.data[at..at + picture.pixel.min(3)] {
+                        sum += u64::from(*value);
+                        count += 1;
+                    }
+                }
+            }
+            cells.push((sum / count.max(1)) as u8);
+        }
+    }
+    Look(cells)
+}
+
+/// The same picture with a bright cross on every point.
+pub fn mark(png: &[u8], points: &[Point]) -> Option<Vec<u8>> {
+    const ARM: usize = 24;
+    const THICK: usize = 3;
+    let mut picture = decode(png)?;
+    for point in points {
+        let x = (point.x() * picture.width as f64) as usize;
+        let y = (point.y() * picture.height as f64) as usize;
+        for (across, down) in [(ARM, THICK), (THICK, ARM)] {
+            for y in y.saturating_sub(down)..(y + down).min(picture.height) {
+                for x in x.saturating_sub(across)..(x + across).min(picture.width) {
+                    let at = y * picture.line + x * picture.pixel;
+                    for (i, value) in picture.data[at..at + picture.pixel].iter_mut().enumerate() {
+                        // Magenta, and opaque where there is an alpha channel.
+                        *value = if i == 1 { 0 } else { 255 };
+                    }
+                }
+            }
+        }
+    }
+    let color = match picture.pixel {
+        1 => png::ColorType::Grayscale,
+        2 => png::ColorType::GrayscaleAlpha,
+        3 => png::ColorType::Rgb,
+        _ => png::ColorType::Rgba,
+    };
+    let mut out = Vec::new();
+    let (width, height) = (picture.width as u32, picture.height as u32);
+    let mut encoder = png::Encoder::new(&mut out, width, height);
+    encoder.set_color(color);
+    let mut writer = encoder.write_header().ok()?;
+    writer.write_image_data(&picture.data).ok()?;
+    writer.finish().ok()?;
+    Some(out)
 }
 
 #[cfg(test)]

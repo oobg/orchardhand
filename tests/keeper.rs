@@ -3,53 +3,16 @@
 
 mod common;
 
-use std::{path::PathBuf, process::Output, time::Duration};
+use std::{path::PathBuf, time::Duration};
 
-use common::{Fake, Folder, PNG, ohand};
-use orchardhand::cli::{
-    keeper,
-    saved::{Address, write_private},
-};
+use common::{Fake, Folder, PNG, keep, ohand, run, save, text};
+use orchardhand::cli::keeper;
 use tokio::{
-    task::{JoinHandle, spawn_blocking},
+    task::spawn_blocking,
     time::{sleep, timeout},
 };
 
 const LONG: Duration = Duration::from_secs(600);
-
-/// Saved like `ohand use` does it. The address is nobody's, and the pairing file
-/// is not one, so a real connection can never begin.
-fn save(folder: &Folder) -> Address {
-    let pairing = folder.0.join("pairing.plist");
-    write_private(&pairing, b"not a pairing").unwrap();
-    let address = Address::new("100.64.0.0".parse().unwrap(), 1, &pairing).unwrap();
-    address.save(&folder.0).unwrap();
-    address
-}
-
-async fn keep(folder: &Folder, phone: &Fake, idle: Duration) -> JoinHandle<std::io::Result<()>> {
-    let (dir, address, phone) = (folder.0.clone(), save(folder), phone.clone());
-    let keeping = tokio::spawn(async move { keeper::keep(&dir, address, phone, idle).await });
-    while keeper::describe(&folder.0).await.is_none() {
-        assert!(!keeping.is_finished());
-        sleep(Duration::from_millis(5)).await;
-    }
-    keeping
-}
-
-async fn run(folder: &Folder, args: &[&str]) -> Output {
-    let mut command = ohand(folder);
-    command.args(args);
-    let output = spawn_blocking(move || command.output().unwrap());
-    timeout(Duration::from_secs(30), output)
-        .await
-        .expect("the command hangs")
-        .unwrap()
-}
-
-fn text(output: &[u8]) -> String {
-    String::from_utf8_lossy(output).into_owned()
-}
 
 #[tokio::test(flavor = "multi_thread")]
 async fn commands_share_one_connection_and_the_last_picture() {
