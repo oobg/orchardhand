@@ -56,6 +56,8 @@ pub struct Phone {
     /// How long that takes.
     pub tree_time: Duration,
     pub no_tree: Option<Unread>,
+    /// What comes instead of [`elements`].
+    pub tree: Option<RawTree>,
     /// How long each picture takes.
     pub capture_time: Duration,
     pub captured: Option<Instant>,
@@ -131,6 +133,7 @@ impl Fake {
             trees: 0,
             tree_time: Duration::ZERO,
             no_tree: None,
+            tree: None,
             capture_time: Duration::ZERO,
             captured: None,
             picture: PNG.to_vec(),
@@ -291,9 +294,10 @@ impl Device for Fake {
                 phone.tree_time
             };
             sleep(time).await;
-            match phone.at().no_tree.clone() {
-                Some(unread) => Err(unread),
-                None => Ok(elements(quick)),
+            let phone = phone.at();
+            match (phone.no_tree.clone(), phone.tree.clone()) {
+                (Some(unread), _) => Err(unread),
+                (None, tree) => Ok(tree.unwrap_or_else(|| elements(quick))),
             }
         })
     }

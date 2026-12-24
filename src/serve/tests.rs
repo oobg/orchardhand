@@ -22,7 +22,11 @@ use super::{
     *,
 };
 use crate::{
-    control::{Direction, Front, Outcome, Press, keys::Layout},
+    control::{
+        Direction, Front, Outcome, Press,
+        keys::Layout,
+        tree::{RawElement, RawTree},
+    },
     elements::Part,
     fake::{Fake, SLOW, Trouble},
     phone::Point,
@@ -1747,6 +1751,15 @@ async fn the_screen_is_read_as_text_and_that_is_no_look() {
     assert!(section.contains("Pick"), "{section}");
     let none = read(json!({ "section": "Other" })).await;
     assert_eq!(none["isError"], true);
+    let partly = start(Fake::default()).await;
+    partly.phone.shows(RawTree {
+        elements: vec![RawElement::default()],
+        has_gaps: true,
+        ..RawTree::default()
+    });
+    let none = partly.call("iphone_read_screen", json!({ "section": "Other" }));
+    let none = result(none).await;
+    assert!(none.to_string().contains("Read it again"), "{none}");
     let with_ids = result(server.call("iphone_read_screen", json!({ "ids": true }))).await;
     assert!(with_ids.to_string().contains("value:56"), "{with_ids}");
     assert_eq!(server.phone.looks(), 0);

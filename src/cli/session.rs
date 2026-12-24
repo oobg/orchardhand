@@ -30,7 +30,7 @@ use crate::{
         keys::Layout,
         tree::{Read, Tree, Unread},
     },
-    elements::{self, Part},
+    elements::{self, NoSection, Part},
     phone::Point,
     serve::state::is_bundle_id,
 };
@@ -593,11 +593,16 @@ impl Session {
         answer.text = Some(if json {
             elements::json(&tree)
         } else {
-            elements::part(&tree, part).ok_or_else(|| {
-                Why::new(
+            elements::part(&tree, part).map_err(|none| match none {
+                NoSection::Unknown => Why::new(
                     Code::Invalid,
                     "no section has this name now; see them with `ohand screen --outline`",
-                )
+                ),
+                NoSection::Incomplete => Why::new(
+                    Code::NoData,
+                    "a part of the screen did not arrive, and what did has no section with this \
+                     name; repeat the command",
+                ),
             })?
         });
         Ok(answer)

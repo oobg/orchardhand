@@ -45,7 +45,7 @@ use crate::{
         keys::Layout,
         tree::{Read, Unread},
     },
-    elements::{self, Part},
+    elements::{self, NoSection, Part},
     phone::Point,
 };
 
@@ -1211,8 +1211,12 @@ impl Hands<'_> {
         if after != before {
             return Err("the app in front changed while the screen was read. Try again".into());
         }
-        elements::part(&tree, part)
-            .ok_or_else(|| "no section has this name now. Ask for the outline".into())
+        elements::part(&tree, part).map_err(|none| match none {
+            NoSection::Unknown => "no section has this name now. Ask for the outline".into(),
+            NoSection::Incomplete => "a part of the screen did not arrive, and what did has no \
+                                      section with this name. Read it again"
+                .into(),
+        })
     }
 
     async fn screenshot(&mut self, run: &Run<'_>) -> Result<View, String> {

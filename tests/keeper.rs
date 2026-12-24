@@ -15,7 +15,10 @@ use orchardhand::cli::{
     saved::{Address, write_private},
 };
 use orchardhand::{
-    control::{Front, tree::Unread},
+    control::{
+        Front,
+        tree::{RawElement, RawTree, Unread},
+    },
     serve::{
         handover::{self, LetGo},
         state::Store,
@@ -633,6 +636,18 @@ async fn the_screen_is_read_as_text() {
     let none = run(&folder, &["screen", "--section", "Start"]).await;
     assert_eq!(none.status.code(), Some(1));
     assert!(text(&none.stdout).contains("no section has this name"));
+    phone.at().tree = Some(RawTree {
+        elements: vec![RawElement::default()],
+        has_gaps: true,
+        ..RawTree::default()
+    });
+    let none = run(&folder, &["screen", "--section", "Start"]).await;
+    let said = text(&none.stdout);
+    assert!(
+        said.contains("did not arrive") && said.contains("repeat"),
+        "{said}"
+    );
+    phone.at().tree = None;
     let screen = run(&folder, &["screen", "--ids"]).await;
     let said = text(&screen.stdout);
     assert!(said.contains("| complete |"), "{said}");

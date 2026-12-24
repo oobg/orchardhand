@@ -36,8 +36,16 @@ struct Section<'a> {
     elements: Range<usize>,
 }
 
-/// `None` when no section has the wanted name.
-pub fn part(tree: &Tree, part: &Part) -> Option<String> {
+/// Why there is no such section.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoSection {
+    /// The whole screen arrived, and no section has the name.
+    Unknown,
+    /// A part of the screen did not arrive, so it may be there.
+    Incomplete,
+}
+
+pub fn part(tree: &Tree, part: &Part) -> Result<String, NoSection> {
     let short = tree.short();
     let mut above: Vec<&str> = short.lines().collect();
     // Every element is one line, whatever its name.
@@ -45,7 +53,7 @@ pub fn part(tree: &Tree, part: &Part) -> Option<String> {
     let sections = sections(&tree.elements);
     let mut out = above.join("\n") + "\n";
     match part {
-        Part::All => return Some(super::text(tree)),
+        Part::All => return Ok(super::text(tree)),
         Part::Outline => {
             let _ = writeln!(out, "sections: {}", sections.len());
             for section in &sections {
@@ -54,7 +62,13 @@ pub fn part(tree: &Tree, part: &Part) -> Option<String> {
         }
         Part::Section(name) => {
             let mut found = sections.iter().filter(|s| s.is_called(name)).peekable();
-            found.peek()?;
+            if found.peek().is_none() {
+                return Err(if tree.missing.contains(&"elements") {
+                    NoSection::Incomplete
+                } else {
+                    NoSection::Unknown
+                });
+            }
             for section in found {
                 let _ = writeln!(out, "section {}", section.line(tree));
                 for line in &elements[section.elements.clone()] {
@@ -64,7 +78,7 @@ pub fn part(tree: &Tree, part: &Part) -> Option<String> {
             }
         }
     }
-    Some(format!("{NOTE}\n{}", visible(&out)))
+    Ok(format!("{NOTE}\n{}", visible(&out)))
 }
 
 /// Together they hold every element once, in the same order.
@@ -249,7 +263,11 @@ mod tests {
             assert_eq!(lines(&part(&tree, &section(name)).unwrap()).len(), 2);
         }
         for name in ["wi-fi", "keyboard", ""] {
-            assert_eq!(part(&tree, &section(name)), None, "{name}");
+            assert_eq!(
+                part(&tree, &section(name)),
+                Err(NoSection::Unknown),
+                "{name}"
+            );
         }
         let empty = self::tree(&[]).await;
         assert_eq!(
@@ -262,7 +280,7 @@ mod tests {
     async fn only_what_is_surely_a_keyboard_is_called_one() {
         let has_one = async |screen: &[(&str, u64)]| {
             let tree = tree(screen).await;
-            part(&tree, &section(KEYBOARD)).is_some()
+            part(&tree, &section(KEYBOARD)).is_ok()
         };
         let chat = [
             &[("Chat", HEADING), ("Text", FIELD | FOCUSED)][..],
