@@ -1320,7 +1320,9 @@ async fn wait(dir: &Path, kind: Kind, seconds: u32, as_json: bool) -> Result<Exi
     }
     let (name, why) = (kind.name(), told.reason.unwrap_or_default());
     let (line, code) = match (told.outcome, &told.event) {
-        (notices::Outcome::Came, event) => (event_line(&serde_json::json!(event)), 0),
+        (notices::Outcome::Came, Some(event)) => (event_line(&serde_json::json!(event)), 0),
+        // Nobody saw when.
+        (notices::Outcome::Came, None) => (name.to_owned(), 0),
         (notices::Outcome::Already, _) => (format!("{name}  (already)"), 0),
         (notices::Outcome::TimedOut, _) => (
             format!("timed_out: no {name} was noticed in {seconds} s"),
