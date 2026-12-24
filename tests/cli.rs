@@ -71,12 +71,12 @@ async fn an_input_relies_on_the_last_picture() {
     assert_eq!(screen.outcome, Ending::Ok);
     assert_eq!(screen.png.as_deref(), Some(PNG));
     assert_eq!(screen.app.as_deref(), Some(APP));
-    // The same picture is good for several quick taps.
+    // For more taps, `ohand` looks by itself if the screen is still the same.
     for n in 1..=3 {
-        assert_eq!(ask(&mut session, tap()).await.outcome, Ending::Sent);
-        assert_eq!(phone.taps(), n);
+        let answer = ask(&mut session, tap()).await;
+        assert_eq!((answer.outcome, answer.png), (Ending::Sent, None));
+        assert_eq!((phone.taps(), phone.at().captures), (n, n));
     }
-    assert_eq!(phone.at().captures, 1, "nobody asked for a new picture");
 
     sleep(Duration::from_secs(61)).await;
     assert_refused(&ask(&mut session, tap()).await, "old_capture");
@@ -84,6 +84,20 @@ async fn an_input_relies_on_the_last_picture() {
     phone.at().front = Front::App("com.example.other".into());
     assert_refused(&ask(&mut session, tap()).await, "wrong_app");
     assert_eq!(phone.taps(), 3);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_second_tap_on_another_screen_is_refused() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let mut session = start(&phone, &folder);
+    ask(&mut session, Request::Screen).await;
+    assert_eq!(ask(&mut session, tap()).await.outcome, Ending::Sent);
+    phone.at().picture = [&PNG[..8], b"x", &PNG[8..]].concat();
+    assert_refused(&ask(&mut session, tap()).await, "screen_changed");
+    assert_eq!(phone.taps(), 1);
+    // Once it was looked at, it is fine.
+    ask(&mut session, Request::Screen).await;
+    assert_eq!(ask(&mut session, tap()).await.outcome, Ending::Sent);
 }
 
 #[tokio::test(start_paused = true)]
@@ -152,6 +166,19 @@ async fn protected_apps_are_neither_shown_nor_opened() {
     assert_eq!((answer.png, answer.app), (None, None));
     assert!(!answer.reason.unwrap().message.contains(BANK));
     assert_refused(&ask(&mut session, tap()).await, "no_capture");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_name_that_is_not_exact_gets_suggestions_and_opens_nothing() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let mut session = start(&phone, &folder);
+    for (name, found) in [("note", true), ("no tes", true), ("mail", false)] {
+        let answer = ask(&mut session, open(name)).await;
+        assert_refused(&answer, "app_not_found");
+        let message = answer.reason.unwrap().message;
+        assert_eq!(message.contains(APP), found, "{message}");
+    }
+    assert!(phone.at().launched.is_empty());
 }
 
 #[tokio::test(start_paused = true)]

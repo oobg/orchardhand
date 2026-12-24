@@ -7,6 +7,7 @@ pub mod answer;
 pub mod calls;
 pub mod devices;
 pub mod keeper;
+mod picture;
 pub mod rules;
 pub mod saved;
 mod script;

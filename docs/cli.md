@@ -36,10 +36,13 @@ whole identifier or an address.
 
 1. `ohand screen --image now.png` takes a picture.
 2. The next input relies on that picture. It is refused when the picture is more than 60 seconds old, or when another
-   app has come to the front. `ohand` never takes a new picture by itself to get around this.
+   app has come to the front.
 3. `--image after.png` on an input saves a picture of the result, and the next input can rely on that one.
 
-Several taps can rely on one picture. After `swipe`, `key`, `type` or `open`, a new one is needed. Use `--capture <NAME>` when
+One picture is good for one input. When you tap again without a new one, `ohand` compares the screen with your picture
+by itself, which takes as long as another picture. If the place you tap or much of the screen looks different, nothing is
+sent and the reason is `screen_changed`. To tap several times quickly, use `run`, which compares only once. After `swipe`,
+`key`, `type` or `open`, a new picture is needed. Use `--capture <NAME>` when
 someone else may have taken a picture in between.
 
 `swipe up` moves the finger up, so it shows what is further down. `swipe X1 Y1 X2 Y2` drags from one point to another in

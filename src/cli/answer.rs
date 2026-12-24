@@ -279,6 +279,21 @@ impl From<&Reason> for Why {
             }
             Reason::NotInFront(_) => "not_in_front",
             Reason::NotConfirmed => "not_confirmed",
+            Reason::SecondTapUnsafe => {
+                return Self::new(
+                    "second_tap_unsafe",
+                    "the iPhone did not answer in time to be sure that the second tap goes to the \
+                     same screen, so it was held back. With not_sent, nothing went out. With \
+                     unknown, only the first tap did, so look before you try again",
+                );
+            }
+            Reason::StillDown => {
+                return Self::new(
+                    "still_down",
+                    "the iPhone has not confirmed that the last finger or key was lifted, so \
+                     nothing new is sent. `ohand` keeps trying to lift it; try again in a moment",
+                );
+            }
             Reason::OutOfTime | Reason::TooSlow => "timeout",
             Reason::Interrupted | Reason::Halted => "stopped",
             Reason::Phone(_) => "iphone",

@@ -16,6 +16,7 @@ base64 = "0.22"
 clap = { version = "4", features = ["derive", "env"] }
 dirs = "6"
 plist = "1.8"
+png = "0.18.1"
 regex = { version = "1", default-features = false, features = ["std", "perf", "unicode"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-native-roots"] }
 serde = { version = "1", features = ["derive"] }

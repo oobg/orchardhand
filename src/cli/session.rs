@@ -15,6 +15,7 @@ use super::{
     },
     calls::{Calls, Measured},
     devices::Found,
+    picture,
     rules::{Policy, Rules},
 };
 use crate::{
@@ -42,6 +43,11 @@ struct Seen {
     name: String,
     shot: ShotId,
     front: Front,
+    png: Vec<u8>,
+    at: tokio::time::Instant,
+    /// An input has relied on it, so the next one has to compare it with the
+    /// screen first.
+    is_used: bool,
 }
 
 pub struct Session {
@@ -51,6 +57,8 @@ pub struct Session {
     /// Part of every capture name, so that names from another process never fit.
     id: String,
     seen: Option<Seen>,
+    /// How long a picture counts.
+    fresh: Duration,
     trusting: bool,
     /// Whether there has been a connection.
     was_up: bool,
@@ -94,12 +102,14 @@ impl Session {
     pub fn start(connect: impl Connect, limits: Limits, rules: Rules) -> Self {
         let id = uuid::Uuid::new_v4().simple().to_string();
         let calls = Calls::default();
+        let fresh = limits.seen;
         Self {
             control: Control::start(Measured::new(connect, calls.clone()), limits),
             calls,
             rules,
             id: id[..8].to_owned(),
             seen: None,
+            fresh,
             trusting: false,
             was_up: false,
         }
@@ -254,6 +264,28 @@ impl Session {
         Ok(front)
     }
 
+    /// For a name that fits no app or several. Opening the nearest one could be
+    /// the wrong one, so this only names them.
+    async fn suggest(&self, wanted: &str) -> Why {
+        const MOST: usize = 5;
+        let plain = |name: &str| -> String {
+            let letters = name.chars().filter(|c| !c.is_whitespace());
+            letters.flat_map(char::to_lowercase).collect()
+        };
+        let wanted = plain(wanted);
+        let apps = self.control.apps().await.unwrap_or_default();
+        let near = apps.iter().filter(|app| plain(&app.name).contains(&wanted));
+        let near: Vec<_> = near
+            .take(MOST)
+            .map(|app| format!("{} ({})", app.name, app.bundle_id))
+            .collect();
+        let mut why = Why::from(&Reason::AppChoice(Vec::new()));
+        if !near.is_empty() {
+            why.message += &format!(". Similar names: {}", near.join(", "));
+        }
+        why
+    }
+
     /// Going to another app is fine from a protected one, because nothing in it is
     /// used or shown.
     async fn may_leave(&self) -> Result<(), Why> {
@@ -331,11 +363,14 @@ impl Session {
         let name = format!("{}-{}", self.id, shot.id.0);
         answer.app = name_of(&after);
         answer.capture = Some(name.clone());
-        answer.png = Some(shot.png);
+        answer.png = Some(shot.png.clone());
         self.seen = Some(Seen {
             name,
             shot: shot.id,
             front: after,
+            png: shot.png,
+            at: tokio::time::Instant::now(),
+            is_used: false,
         });
         Ok(())
     }
@@ -347,7 +382,7 @@ impl Session {
         show: bool,
         timer: &mut Timer,
     ) -> Result<Answer, Why> {
-        let seen = self.last_picture(capture)?;
+        let mut seen = self.last_picture(capture)?;
         match request {
             Request::Tap { x, y, press, .. } => {
                 point(*x, *y)?;
@@ -364,6 +399,15 @@ impl Session {
             _ => {}
         }
         let expect = Some(self.app_in(&seen)?);
+        let points = match request {
+            Request::Tap { x, y, .. } => vec![point(*x, *y)?],
+            Request::Swipe {
+                path: Path::Points { from, .. },
+                ..
+            } => vec![point(from.0, from.1)?],
+            _ => Vec::new(),
+        };
+        self.compare(&mut seen, points, timer).await?;
         let shot = Some(seen.shot);
         let control = self.control.clone();
         // Until it is clear how this ends, also when it is dropped halfway.
@@ -449,6 +493,7 @@ impl Session {
                 && seen.front != Front::Hidden);
         let answer = self.conclude(report, show, timer).await;
         if reusable && self.seen.is_none() {
+            seen.is_used |= answer.outcome == Ending::Sent;
             self.seen = Some(seen);
         }
         Ok(answer)
@@ -507,6 +552,44 @@ impl Session {
         Ok(seen)
     }
 
+    /// One picture is good for one input. For the next one, `ohand` takes another
+    /// by itself, but only goes on if it looks like the one that the caller knows.
+    /// Nobody gets to see it.
+    async fn compare(
+        &self,
+        seen: &mut Seen,
+        points: Vec<Point>,
+        timer: &mut Timer,
+    ) -> Result<(), Why> {
+        if !seen.is_used {
+            return Ok(());
+        }
+        if seen.at.elapsed() > self.fresh {
+            return Err(Why::from(&Reason::MayBeCovered));
+        }
+        let before = std::mem::take(&mut seen.png);
+        let compared = async {
+            let shot = self.control.capture().await.map_err(|r| Why::from(&r))?;
+            tokio::task::spawn_blocking(move || {
+                let alike = picture::is_alike(&before, &shot.png, &points);
+                (alike, before, shot.id)
+            })
+            .await
+            .map_err(|e| Why::new("refused", format!("the pictures were not compared: {e}")))
+        };
+        let (alike, before, shot) = timer.time("compare screen", compared).await?;
+        seen.png = before;
+        if !alike {
+            return Err(Why::new(
+                "screen_changed",
+                "the screen does not look like your last picture any more, so nothing was sent; \
+                 take a new one with `ohand screen --image`, look at it, and try again",
+            ));
+        }
+        seen.shot = shot;
+        Ok(())
+    }
+
     /// The control module compares this with the app in front right before every
     /// input, so asking the iPhone here as well would only take time.
     fn app_in(&self, seen: &Seen) -> Result<Expect, Why> {
@@ -530,6 +613,15 @@ impl Session {
             Err(_) if opens && capture.is_none() => None,
             seen => Some(seen?),
         };
+        let mut seen = seen;
+        if let Some(seen) = &mut seen {
+            let points = moves.iter().map_while(|step| match step {
+                Move::Tap { x, y, .. } => Some(point(*x, *y)),
+                _ => None,
+            });
+            let points = points.collect::<Result<Vec<_>, _>>()?;
+            self.compare(seen, points, timer).await?;
+        }
         let expect = match &seen {
             Some(seen) if !opens => Some(self.app_in(seen)?),
             _ => None,
@@ -590,7 +682,11 @@ impl Session {
 
     async fn open(&mut self, app: &str, show: bool, timer: &mut Timer) -> Result<Answer, Why> {
         let resolved = timer.time("find app", self.control.resolve(app)).await;
-        let bundle_id = resolved.map_err(|r| Why::from(&r))?;
+        let bundle_id = match resolved {
+            Ok(id) => id,
+            Err(Reason::AppChoice(_)) => return Err(self.suggest(app).await),
+            Err(reason) => return Err(Why::from(&reason)),
+        };
         if self.rules.permit()?.protects(&bundle_id) {
             return Err(Why::new("protected", "the owner protects this app"));
         }

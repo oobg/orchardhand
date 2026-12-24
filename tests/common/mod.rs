@@ -30,6 +30,7 @@ pub struct Phone {
     pub breaks: bool,
     pub connections: usize,
     pub captures: usize,
+    pub picture: Vec<u8>,
     pub touches: Vec<Touch>,
     pub keys: usize,
     /// Those that were pressed and those that were let go.
@@ -66,6 +67,7 @@ impl Fake {
             breaks: false,
             connections: 0,
             captures: 0,
+            picture: PNG.to_vec(),
             touches: Vec::new(),
             keys: 0,
             buttons: Vec::new(),
@@ -127,7 +129,7 @@ impl Device for Fake {
         if let Some(front) = phone.front_after_capture.take() {
             phone.front = front;
         }
-        Ok(PNG.to_vec())
+        Ok(phone.picture.clone())
     }
 
     async fn apps(&mut self) -> Result<Vec<App>, Fault> {
