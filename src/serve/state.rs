@@ -700,8 +700,22 @@ impl Store {
     }
 
     pub fn read(&self) -> Result<State> {
-        let _lock = self.lock(false)?;
         self.load()
+    }
+
+    /// Reads a file that is only ever changed with [`Store::replace`]. That does not
+    /// need the lock. Every request reads one, and many at once would keep whoever
+    /// wants to change something waiting, such as the owner who takes control.
+    pub fn whole(&self, name: &str) -> io::Result<Vec<u8>> {
+        let file = self.dir.join(name);
+        fs::read(&file).or_else(|e| {
+            if e.kind() == io::ErrorKind::NotFound {
+                return Err(e);
+            }
+            // Perhaps it was being replaced just now.
+            let _lock = self.lock(false).map_err(io::Error::other)?;
+            fs::read(&file)
+        })
     }
 
     /// Change the state. Nothing else can change it in between, and it is on
@@ -741,7 +755,9 @@ impl Store {
     }
 
     fn load(&self) -> Result<State> {
-        let data = fs::read(self.file()).map_err(|e| broken("read the state", &e))?;
+        let data = self
+            .whole("state.json")
+            .map_err(|e| broken("read the state", &e))?;
         serde_json::from_slice(&data).map_err(|_| {
             // Starting over would return control to the agents.
             Error::Invalid(format!(
@@ -810,6 +826,35 @@ mod tests {
             until: APPROVAL_LIFE,
             given: None,
         }
+    }
+
+    #[test]
+    fn reading_does_not_wait_for_a_change_and_never_sees_half_of_one() {
+        let store = temporary();
+        let lock = store.lock(true).unwrap();
+        let (done, read) = std::sync::mpsc::channel();
+        let reader = store.clone();
+        std::thread::spawn(move || done.send(reader.read().is_ok()));
+        assert_eq!(read.recv_timeout(Duration::from_secs(5)), Ok(true));
+        drop(lock);
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|all| {
+            for _ in 0..4 {
+                all.spawn(|| {
+                    let mut last = 0;
+                    while !stop.load(Ordering::SeqCst) {
+                        let takes = store.read().unwrap().takes();
+                        assert!(takes >= last);
+                        last = takes;
+                    }
+                });
+            }
+            for n in 1..=200 {
+                assert_eq!(store.update(|s| s.take().0).unwrap(), n);
+                assert_eq!(store.read().unwrap().takes(), n);
+            }
+            stop.store(true, Ordering::SeqCst);
+        });
     }
 
     #[test]
