@@ -769,7 +769,7 @@ impl Tools {
             Ok(Ok(Err(why))) => Err(why.message),
             // It can name files of this computer, which is nothing for an agent.
             Ok(Err(e)) => {
-                eprintln!("warning: a batch with a name was refused: {e}");
+                complain!("warning: a batch with a name was refused: {e}");
                 Err(NO_LIST.into())
             }
             Err(_) => Err(NO_LIST.into()),

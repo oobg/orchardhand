@@ -29,6 +29,7 @@ use sha2::{Digest, Sha256};
 use time::OffsetDateTime;
 
 use super::{
+    invite::{self, Trust},
     private,
     state::{DAY, Store, random},
     tls,
@@ -107,6 +108,7 @@ impl Authority {
     ///
     /// Whoever got the key could not use it for other names. Addresses are not
     /// limited, because the Python that comes with macOS then refuses all of them.
+    /// Nor are directory names, because the curl of macOS would refuse the server.
     fn params(key: &KeyPair, made: u64, names: &[String]) -> Result<CertificateParams> {
         let name = hex(&Sha256::digest(key.public_key_raw())[..4], "");
         let mut params = params(made, LIFE)?;
@@ -264,18 +266,37 @@ pub fn public(store: &Store) -> Result<Public> {
 /// key could have read what they sent. A running server changes at once. Returns
 /// how many there were. Without `names`, it is good for the same ones as before.
 pub fn replace(store: &Store, names: Vec<String>) -> Result<usize> {
+    let served = served(store);
     let names = if names.is_empty() {
         let kept = fs::read(store.dir().join(FILE)).ok();
         let kept = kept.and_then(|data| serde_json::from_slice::<Kept>(&data).ok());
-        kept.map(|kept| kept.names).unwrap_or_default()
+        // When the file is damaged, the server that runs still knows them.
+        kept.map_or_else(|| served.clone(), |kept| kept.names)
     } else {
         let names = names.into_iter().map(|name| name.to_ascii_lowercase());
         names.filter(|name| !is_within(name, &[])).collect()
     };
+    if let Some(name) = served.iter().find(|name| !is_within(name, &names)) {
+        return Err(Error::Invalid(format!(
+            "nothing was changed. `ohand serve` runs for {name}, and no agent could connect with a \
+             certificate without that name. Add --allow-host {name}, or stop the server first"
+        )));
+    }
     store.update(|state| {
         let gone = state.disconnect_all();
         save(store, names).map(|()| gone)
     })?
+}
+
+/// The names that the server that runs now needs in our certificate.
+fn served(store: &Store) -> Vec<String> {
+    let serving = invite::serving(store).filter(|serving| serving.trust == Trust::Own);
+    let addresses = serving.map(|serving| serving.addresses).unwrap_or_default();
+    let names = addresses.iter().filter_map(|address| {
+        let url = url::Url::parse(address).ok()?;
+        url.domain().map(str::to_owned)
+    });
+    names.filter(|name| !is_within(name, &[])).collect()
 }
 
 /// Has a valid certificate for every new connection.
@@ -342,7 +363,7 @@ impl ResolvesServerCert for Current {
     /// Without a certificate, the connection is refused.
     fn resolve(&self, _: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
         self.get()
-            .inspect_err(|e| eprintln!("warning: no agent can connect: {e}"))
+            .inspect_err(|e| complain!("warning: no agent can connect: {e}"))
             .ok()
     }
 }

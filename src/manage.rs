@@ -167,11 +167,13 @@ pub enum Hook {
 }
 
 pub fn run(command: Manage) -> Result<()> {
-    let is_take = matches!(command, Manage::Take { .. });
-    let store = match Store::open_default() {
-        Err(why) if is_take => return Err(handover::not_taken(&Store::default_dir()?, &why)),
-        store => store?,
-    };
+    if let Manage::Take { checked } = command {
+        return take(checked);
+    }
+    if let Manage::Give = command {
+        return give();
+    }
+    let store = Store::open_default()?;
     let now = store.now();
     match command {
         Manage::Approve { number, only } => approve(&store, &number, only)?,
@@ -210,21 +212,8 @@ pub fn run(command: Manage) -> Result<()> {
             }
             println!("Disconnected: {gone}");
         }
-        Manage::Take { checked } => {
-            if checked {
-                handover::checked(&store)?;
-                handover::owner_did(&store, "control.checked", "ok");
-            }
-            take(&store)?;
-        }
-        Manage::Give => {
-            if handover::give(&store)? {
-                println!("Agents have control. They have to look at the screen again first.");
-                println!("An agent that may not see the screen can open apps right away.");
-            } else {
-                println!("Agents already have control.");
-            }
-        }
+        Manage::Take { checked } => take(checked)?,
+        Manage::Give => give()?,
         Manage::Shortcut { setting } => {
             if setting == Setting::On {
                 let key = shortcut::turn_on(&store)?;
@@ -292,12 +281,33 @@ pub fn run(command: Manage) -> Result<()> {
     Ok(())
 }
 
+fn give() -> Result<()> {
+    if handover::give_in(&Store::default_dir()?)? {
+        println!("Agents have control. They have to look at the screen again first.");
+        println!("An agent that may not see the screen can open apps right away.");
+    } else {
+        println!("Agents already have control.");
+    }
+    Ok(())
+}
+
 /// Stopping can take up to 35 seconds when the iPhone does not answer.
 const STOPPING: Duration = Duration::from_secs(40);
 
-fn take(store: &Store) -> Result<()> {
-    let take = handover::take(store).map_err(|why| handover::not_taken(store.dir(), &why))?;
+fn take(checked: bool) -> Result<()> {
+    let dir = Store::default_dir()?;
+    if checked {
+        handover::checked(&dir)?;
+    }
+    let (store, take) = handover::take_in(&dir)?;
+    let store = &store;
     println!("You have control. Agents can do nothing until `ohand give`.");
+    if let Some(why) = &take.trouble {
+        eprintln!("warning: before `ohand give` works again, solve this: {why}");
+    }
+    if checked {
+        handover::owner_did(store, "control.checked", "ok");
+    }
     let waits = || println!("Waiting until everything has stopped.");
     match handover::wait_and_tell(store, &take, STOPPING, waits) {
         LetGo::NoServer => println!(
@@ -324,6 +334,13 @@ fn take(store: &Store) -> Result<()> {
                  not clear it, ask the owner. Owner: look at the iPhone itself, and once nothing \
                  is pressed, run `ohand take --checked`. If you cannot see the screen, restart \
                  the iPhone first"
+                    .into(),
+            ));
+        }
+        LetGo::Unknown => {
+            return Err(Error::Invalid(
+                "you have control, but the settings cannot be read, so this cannot tell whether \
+                 everything has stopped. Look at the iPhone itself"
                     .into(),
             ));
         }

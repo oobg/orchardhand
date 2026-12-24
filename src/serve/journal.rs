@@ -76,7 +76,7 @@ pub fn write(store: &Store, kind: Kind, connection: &str, app: &str, action: &st
         times: 1,
     };
     if let Err(e) = add(store, kind, entry, MAX_SIZE) {
-        eprintln!("warning: cannot write the activity log: {e}");
+        complain!("warning: cannot write the activity log: {e}");
     }
 }
 
