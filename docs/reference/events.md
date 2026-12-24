@@ -31,7 +31,7 @@ ohand hook remove 1
 | `came` | It happened while you waited | 0 |
 | `already` | It was so before you asked. Only for the first two events | 0 |
 | `timed_out` | Nothing was noticed in this time | 6 |
-| `unknown` | Nobody can tell, for example because `ohand` does not notice this event yet. It comes at once | 4 |
+| `unknown` | Nobody can tell. It comes at once when `ohand` does not notice this event yet, and at the end when the owner took control again in between, maybe after returning it for a moment | 4 |
 
 What happens between two calls can be missed. Look at the screen before you rely on it.
 
@@ -43,8 +43,16 @@ A hook gets the event as one line of JSON on its standard input:
 
 - It never holds typed text or the name of an app.
 - Only the owner adds hooks, on this computer. MCP has no tool for it. A program that runs as your user can add one too.
+- **A hook can run late**, for example 20 seconds after the event when others are slow. Look at `at`, or check how things
+  are now.
+- A return that lasts less than 0.2 seconds can run no hook.
 - No shell reads the command. The program starts in your home folder, and what it prints is thrown away.
+- It gets no other environment variables of `ohand`, because they may hold keys and passwords. It only gets `PATH`, `HOME`,
+  `TMPDIR`, `LANG` and `LC_*`, and on Windows `Path` and the usual system and user folders.
 - At most 4 hooks run at the same time, and each is ended after 10 seconds. There can be 20.
+- When a hook ends, everything that it started is ended too. The same happens when `ohand serve` stops or its terminal is
+  closed. On macOS and Linux, a program that leaves the process group of the hook goes on. When `ohand` is killed with
+  `SIGKILL` there, running hooks go on too.
 - Hooks run apart from everything that stops an input, so a slow one does not delay `ohand take`. When too many events
   come at once, some are left out with a warning.
 - **Hooks only run while `ohand serve` or the connection of the commands is open.** With neither, `ohand take` runs no hook.

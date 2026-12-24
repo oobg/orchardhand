@@ -9,6 +9,7 @@ pub mod check;
 pub mod cli;
 pub mod control;
 pub mod developer_image;
+mod ending;
 pub mod fake;
 pub mod hooks;
 pub mod identity;

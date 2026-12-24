@@ -809,7 +809,6 @@ fn saved_or(address: Option<Address>) -> Result<Address> {
     })
 }
 
-/// For people. A kind that this version does not know still gets a line.
 /// Hands every notice to `each`, also without a connection to the iPhone. Never ends
 /// by itself.
 async fn follow(dir: &Path, mut each: impl FnMut(&serde_json::Value) -> Result<()>) -> Result<()> {
@@ -851,6 +850,7 @@ async fn wait(dir: &Path, kind: Kind, seconds: u32, as_json: bool) -> Result<Exi
     Ok(ExitCode::from(code))
 }
 
+/// For people. A kind that this version does not know still gets a line.
 fn event_line(event: &serde_json::Value) -> String {
     let text = |key: &str| match &event[key] {
         serde_json::Value::String(text) => Some(text.clone()),

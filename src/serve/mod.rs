@@ -61,6 +61,7 @@ use self::{
 };
 use crate::{
     control::{Connect, Limits},
+    ending::asked_to_end,
     hooks,
     notices::Feed,
     phone::{Error, Result},
@@ -158,7 +159,7 @@ pub async fn run<C: Connect>(
     let mut server = std::pin::pin!(connections::serve(listener, tls, app, stop.clone()));
     let result = tokio::select! {
         () = &mut server => return close(&desk, &store, Ok(())).await,
-        () = stop_signal() => Ok(()),
+        () = asked_to_end() => Ok(()),
         () = desk.stopped() => Err(Error::Invalid("stopped: the iPhone thread failed".into())),
         () = address_lost(ip) => Err(Error::Invalid(
             "stopped: this computer lost its Tailscale address. Turn Tailscale on and start again"
@@ -343,19 +344,4 @@ async fn address_lost(ip: IpAddr) {
             tailnet::local_addresses().is_ok_and(|all| tailnet::choose(&all, Some(ip)).is_ok());
         misses = if there { 0 } else { misses + 1 };
     }
-}
-
-async fn stop_signal() {
-    #[cfg(unix)]
-    {
-        use tokio::signal::unix::{SignalKind, signal};
-        if let Ok(mut terminate) = signal(SignalKind::terminate()) {
-            tokio::select! {
-                _ = terminate.recv() => {}
-                _ = tokio::signal::ctrl_c() => {}
-            }
-            return;
-        }
-    }
-    let _ = tokio::signal::ctrl_c().await;
 }

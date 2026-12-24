@@ -144,6 +144,8 @@ impl From<Waited> for Told {
 
 const NOT_YET: &str = "ohand cannot notice this yet";
 const MISSED: &str = "some events were missed";
+/// The owner can also take control twice, without returning it in between.
+const TOO_QUICK: &str = "control may have changed hands for a moment";
 const UNREADABLE: &str = "ohand cannot read who has control";
 const STOPPING: &str = "ohand is stopping";
 
@@ -222,17 +224,18 @@ impl Feed {
         }
     }
 
-    /// `None` for what is no lasting state.
-    fn is_so(&self, kind: Kind) -> Result<Option<bool>, Waited> {
-        let taken = || match self.rules.takes() {
-            Ok((_, taken)) => Ok(taken),
-            Err(_) => Err(Waited::Unknown(UNREADABLE)),
+    /// Whether it is so now, and how often the owner took control. `None` for what is
+    /// no lasting state.
+    fn is_so(&self, kind: Kind) -> Result<Option<(bool, u64)>, Waited> {
+        let awaited = match kind {
+            Kind::Taken => true,
+            Kind::Returned => false,
+            Kind::AppChanged | Kind::Lost => return Ok(None),
         };
-        Ok(match kind {
-            Kind::Taken => Some(taken()?),
-            Kind::Returned => Some(!taken()?),
-            Kind::AppChanged | Kind::Lost => None,
-        })
+        match self.rules.takes() {
+            Ok((takes, taken)) => Ok(Some((taken == awaited, takes))),
+            Err(_) => Err(Waited::Unknown(UNREADABLE)),
+        }
     }
 
     pub async fn wait(&self, kind: Kind, at_most: Duration) -> Waited {
@@ -241,11 +244,11 @@ impl Feed {
         }
         // Before looking, so that nothing gets lost in between.
         let mut notices = self.listen();
-        match self.is_so(kind) {
-            Ok(Some(true)) => return Waited::Already,
+        let before = match self.is_so(kind) {
+            Ok(Some((true, _))) => return Waited::Already,
             Err(unknown) => return unknown,
-            _ => {}
-        }
+            Ok(before) => before,
+        };
         let come = async {
             loop {
                 match notices.recv().await {
@@ -259,7 +262,7 @@ impl Feed {
         let is_so = async {
             loop {
                 sleep(LOOK_AGAIN).await;
-                if let Ok(Some(true)) = self.is_so(kind) {
+                if let Ok(Some((true, _))) = self.is_so(kind) {
                     return Waited::Already;
                 }
             }
@@ -269,9 +272,10 @@ impl Feed {
             already = is_so => already,
             come = timeout(at_most, come) => come.unwrap_or_else(|_| match self.is_so(kind) {
                 // It came at the last moment.
-                Ok(Some(true)) => Waited::Already,
+                Ok(Some((true, _))) => Waited::Already,
                 Err(unknown) => unknown,
-                _ => Waited::TimedOut,
+                Ok(now) if now != before => Waited::Unknown(TOO_QUICK),
+                Ok(_) => Waited::TimedOut,
             }),
         }
     }
@@ -341,6 +345,27 @@ mod tests {
         };
         assert_eq!((notice.kind, notice.seq), (Kind::Taken, 1));
         assert_eq!(feed.wait(Kind::Taken, LONG).await, Waited::Already);
+        assert_eq!(feed.wait(Kind::Returned, SHORT).await, Waited::TimedOut);
+    }
+
+    #[tokio::test]
+    async fn does_not_deny_a_return_that_was_too_short_to_see() {
+        let store = temporary();
+        store.update(|s| s.take()).unwrap();
+        let feed = feed(&store);
+        let _following =
+            tokio_util::task::AbortOnDropHandle::new(tokio::spawn(feed.clone().follow()));
+        let (returned, ()) = tokio::join!(feed.wait(Kind::Returned, 10 * SHORT), async {
+            sleep(SHORT).await;
+            store
+                .update(|s| {
+                    s.give();
+                    s.take();
+                })
+                .unwrap();
+        });
+        assert_eq!(returned, Waited::Unknown(TOO_QUICK));
+        // That was before this one.
         assert_eq!(feed.wait(Kind::Returned, SHORT).await, Waited::TimedOut);
     }
 

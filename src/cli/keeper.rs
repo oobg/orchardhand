@@ -38,6 +38,7 @@ use super::{
 };
 use crate::{
     control::{Connect, Control, Limits, Link, iphone::Tailscale},
+    ending::asked_to_end,
     hooks,
     notices::Feed,
     phone::{Error, Result},
@@ -151,7 +152,7 @@ pub async fn keep<C: Connect>(
     let mut follow_owner = std::pin::pin!(keeper.follow_owner());
     let mut clients = JoinSet::new();
     let mut last_used = Instant::now();
-    let mut told_to_end = std::pin::pin!(told_to_end());
+    let mut told_to_end = std::pin::pin!(asked_to_end());
     loop {
         // Without a client, nobody else holds the session.
         let limit = if keeper.is_offline() {
@@ -197,18 +198,6 @@ pub async fn keep<C: Connect>(
         keeper.has_stopped(takes, released);
     }
     Ok(())
-}
-
-async fn told_to_end() {
-    #[cfg(unix)]
-    {
-        use tokio::signal::unix::{SignalKind, signal};
-        if let Ok(mut signal) = signal(SignalKind::terminate()) {
-            signal.recv().await;
-            return;
-        }
-    }
-    let _ = tokio::signal::ctrl_c().await;
 }
 
 struct Keeper {

@@ -162,6 +162,7 @@ pub const MORE: &[More] = &[
             "`timed_out` and `unknown` do not mean that nothing changed. Look at the screen before you rely on it.",
             "Use `ohand wait control.returned` after a command said that the owner has control, instead of trying again.",
             "So far ohand only notices `control.taken` and `control.returned`. The others end with `unknown` at once.",
+            "`unknown` at the end means that the owner took control again in between, maybe after returning it for a moment.",
         ],
         examples: &[
             "ohand wait control.returned",

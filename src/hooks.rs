@@ -5,7 +5,9 @@
 //! an input. What they print is thrown away.
 
 use std::{
-    env, fs, io,
+    env,
+    ffi::OsStr,
+    fs, io,
     path::{Path, PathBuf},
     process::Stdio,
     sync::Arc,
@@ -15,7 +17,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use tokio::{
     io::AsyncWriteExt,
-    process::Command,
+    process::{Child, Command},
     sync::{
         Semaphore,
         broadcast::{Receiver, error::RecvError},
@@ -198,6 +200,8 @@ async fn carry_out(hook: &Hook, line: &str, longest: Duration) -> io::Result<()>
     let mut command = Command::new(program);
     command
         .args(arguments)
+        .env_clear()
+        .envs(env::vars_os().filter(|(name, _)| is_passed(name)))
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -214,7 +218,8 @@ async fn carry_out(hook: &Hook, line: &str, longest: Duration) -> io::Result<()>
         command.creation_flags(NO_WINDOW);
     }
     let mut child = command.spawn()?;
-    let mut family = Family(child.id());
+    // Dropped before the child, however this ends.
+    let _family = Family::of(&child)?;
     let work = async {
         if let Some(mut input) = child.stdin.take() {
             // It does not have to read it.
@@ -223,55 +228,116 @@ async fn carry_out(hook: &Hook, line: &str, longest: Duration) -> io::Result<()>
         child.wait().await
     };
     let Ok(ended) = timeout(longest, work).await else {
-        family.end().await;
         return Err(io::Error::other(format!(
             "ended, because it took more than {} seconds",
             longest.as_secs()
         )));
     };
-    family.0 = None;
     match ended? {
         status if status.success() => Ok(()),
         status => Err(io::Error::other(format!("it failed with {status}"))),
     }
 }
 
-/// A program and what it started, unless that left its group. Ends them all when it
-/// is dropped, if the program has not ended by itself.
-struct Family(Option<u32>);
+/// What a program needs to run. The rest may hold keys and passwords, which are not
+/// for hooks.
+#[cfg(unix)]
+const PASSED: &[&str] = &["PATH", "HOME", "LANG", "TMPDIR"];
+#[cfg(windows)]
+const PASSED: &[&str] = &[
+    "PATH",
+    "PATHEXT",
+    "SYSTEMROOT",
+    "SYSTEMDRIVE",
+    "WINDIR",
+    "COMSPEC",
+    "USERPROFILE",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "PROGRAMDATA",
+    "PROGRAMFILES",
+    "TEMP",
+    "TMP",
+];
 
-impl Family {
-    fn killer(&mut self) -> Option<std::process::Command> {
-        let id = self.0.take()?;
-        #[cfg(unix)]
-        let (program, arguments) = ("/bin/kill", ["-KILL".into(), "--".into(), format!("-{id}")]);
-        #[cfg(windows)]
-        let (program, arguments) = (
-            "taskkill",
-            ["/F".into(), "/T".into(), "/PID".into(), id.to_string()],
-        );
-        let mut killer = std::process::Command::new(program);
-        killer
-            .args::<_, String>(arguments)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        Some(killer)
-    }
-
-    /// Without holding up the thread, which may have an input to stop.
-    async fn end(&mut self) {
-        if let Some(killer) = self.killer() {
-            let _ = Command::from(killer).status().await;
-        }
+fn is_passed(name: &OsStr) -> bool {
+    let Some(name) = name.to_str() else {
+        return false;
+    };
+    if cfg!(windows) {
+        PASSED.iter().any(|known| known.eq_ignore_ascii_case(name))
+    } else {
+        PASSED.contains(&name) || name.starts_with("LC_")
     }
 }
 
-/// Only when `ohand` itself ends.
+/// A program and everything it started, unless that left its group. Dropping this ends
+/// them all, also when the program itself has ended already.
+#[cfg(unix)]
+struct Family(libc::pid_t);
+
+#[cfg(unix)]
+impl Family {
+    fn of(child: &Child) -> io::Result<Self> {
+        child
+            .id()
+            .and_then(|id| id.try_into().ok())
+            // These would mean other processes.
+            .filter(|id| *id > 1)
+            .map(Self)
+            .ok_or_else(|| io::ErrorKind::NotFound.into())
+    }
+}
+
+#[cfg(unix)]
 impl Drop for Family {
     fn drop(&mut self) {
-        if let Some(mut killer) = self.killer() {
-            let _ = killer.status();
+        // The number stays taken while anyone is in the group. An empty one is an
+        // error that means nothing.
+        // SAFETY: this only sends a signal.
+        unsafe { libc::killpg(self.0, libc::SIGKILL) };
+    }
+}
+
+/// The same with a job, which Windows also ends when `ohand` is killed.
+#[cfg(windows)]
+struct Family(#[allow(dead_code)] std::os::windows::io::OwnedHandle);
+
+#[cfg(windows)]
+impl Family {
+    /// What the program starts belongs to the job too, if it starts it after this.
+    fn of(child: &Child) -> io::Result<Self> {
+        use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+        use windows_sys::Win32::System::JobObjects::{
+            AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+            SetInformationJobObject,
+        };
+        let program = child.raw_handle().ok_or(io::ErrorKind::NotFound)?;
+        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        // SAFETY: nobody else has the new handle, and it is checked before it is used.
+        let job = unsafe {
+            let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            if job.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            OwnedHandle::from_raw_handle(job)
+        };
+        // SAFETY: both handles are open, and the size is that of `limits`.
+        let is_done = unsafe {
+            SetInformationJobObject(
+                job.as_raw_handle(),
+                JobObjectExtendedLimitInformation,
+                (&raw const limits).cast(),
+                size_of_val(&limits) as u32,
+            ) != 0
+                && AssignProcessToJobObject(job.as_raw_handle(), program) != 0
+        };
+        if is_done {
+            Ok(Self(job))
+        } else {
+            Err(io::Error::last_os_error())
         }
     }
 }
@@ -324,6 +390,24 @@ mod tests {
                     .spawn()
                     .unwrap();
                 child.wait().unwrap();
+            }
+            // It ends at once, and leaves something behind.
+            #[expect(clippy::zombie_processes, reason = "nobody waits for it on purpose")]
+            "leave" => {
+                let command = hook("tick", &file);
+                std::process::Command::new(&command[0])
+                    .args(&command[1..])
+                    .spawn()
+                    .unwrap();
+                while !fs::read(&file).is_ok_and(|ticks| !ticks.is_empty()) {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+            "names" => {
+                let names: Vec<_> = env::vars_os()
+                    .map(|(name, _)| name.into_string().unwrap())
+                    .collect();
+                fs::write(file, names.join("\n") + "\n").unwrap();
             }
             "tick" => loop {
                 let mut ticks = fs::read(&file).unwrap_or_default();
@@ -418,10 +502,59 @@ mod tests {
         let running = run_for(dir.clone(), feed.listen(), longest);
         let _running = AbortOnDropHandle::new(tokio::spawn(running));
         feed.tell(Kind::Lost);
-        let size = || fs::read(&ticks).map_or(0, |ticks| ticks.len());
+        until_started_and_ended(&ticks).await;
+    }
+
+    #[tokio::test]
+    async fn a_hook_leaves_nothing_behind_when_it_ends() {
+        let store = temporary();
+        let dir = store.dir().to_owned();
+        let ticks = dir.join("ticks");
+        add(&dir, Kind::Lost, hook("leave", &ticks)).unwrap();
+        let feed = Feed::new(&dir, CancellationToken::new());
+        // Longer than this test, so that only its own end can count.
+        let running = run_for(dir.clone(), feed.listen(), Duration::from_secs(600));
+        let _running = AbortOnDropHandle::new(tokio::spawn(running));
+        feed.tell(Kind::Lost);
+        until_started_and_ended(&ticks).await;
+    }
+
+    #[tokio::test]
+    async fn a_hook_gets_no_other_variables() {
+        for name in [
+            "OHAND_PROXY",
+            "OHAND_STATE_DIR",
+            "SOME_API_KEY",
+            "LCX",
+            "Path_",
+        ] {
+            assert!(!is_passed(OsStr::new(name)), "{name}");
+        }
+        let store = temporary();
+        let dir = store.dir().to_owned();
+        let file = dir.join("names");
+        add(&dir, Kind::Lost, hook("names", &file)).unwrap();
+        let feed = Feed::new(&dir, CancellationToken::new());
+        let _running = AbortOnDropHandle::new(tokio::spawn(run(dir.clone(), feed.listen())));
+        feed.tell(Kind::Lost);
+        let names = || {
+            fs::read_to_string(&file)
+                .ok()
+                .filter(|all| all.ends_with('\n'))
+        };
+        let names = until(names).await;
+        assert!(names.lines().any(|name| name.eq_ignore_ascii_case("path")));
+        // macOS adds this one by itself.
+        let mut others = names
+            .lines()
+            .filter(|name| *name != "__CF_USER_TEXT_ENCODING");
+        assert_eq!(others.find(|name| !is_passed(OsStr::new(name))), None);
+    }
+
+    /// It would go on forever if nobody ended it.
+    async fn until_started_and_ended(ticks: &Path) {
+        let size = || fs::read(ticks).map_or(0, |ticks| ticks.len());
         until(|| (size() > 0).then_some(())).await;
-        sleep(longest).await;
-        // Windows can take more than a second to end them.
         let ended = async {
             loop {
                 let before = size();
