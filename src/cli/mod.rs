@@ -15,6 +15,7 @@ pub mod keeper;
 pub mod labs;
 mod names;
 pub mod net;
+pub mod own;
 pub(crate) mod picture;
 pub(crate) mod preset;
 pub mod reason;
@@ -451,6 +452,21 @@ pub enum PresetAction {
         /// From `ohand preset list`
         name: String,
     },
+    /// Make one of your own, from steps that name buttons. Only the owner does this
+    Save {
+        /// The new name
+        name: String,
+        /// One step per line, such as: tap --type button --name New
+        file: PathBuf,
+        /// The bundle ID of the app, from `ohand apps`
+        #[arg(long, value_name = "BUNDLE_ID")]
+        app: String,
+    },
+    /// Remove one of your own. Only the owner does this
+    Remove {
+        /// From `ohand preset list`
+        name: String,
+    },
     /// Find out where its places are on this iPhone. Opens the app, presses nothing
     Measure {
         /// From `ohand preset list`
@@ -545,6 +561,14 @@ impl Command {
     fn reads_input(&self) -> bool {
         match self {
             Self::Shell | Self::Keep => true,
+            // They may ask a person.
+            Self::Do { name, .. } => !preset::is_built_in(name),
+            Self::Preset { action } => {
+                matches!(
+                    action,
+                    PresetAction::Save { .. } | PresetAction::Remove { .. }
+                )
+            }
             Self::Type { text, .. } => text == "-",
             Self::Run { file, .. } => file == Path::new("-"),
             _ => false,
@@ -1083,8 +1107,29 @@ async fn use_preset(
             for (name, about) in preset::list()? {
                 println!("{name}  {about}");
             }
+            for (name, about) in own::list(dir) {
+                println!("{name}  {about}");
+            }
+        }
+        PresetAction::Show { name } if !preset::is_built_in(&name) => {
+            println!("{}", own::Own::load(dir, &name)?.describe());
         }
         PresetAction::Show { name } => println!("{}", preset::load(&name)?.describe()),
+        PresetAction::Save { name, file, app } => {
+            let made = own::Own::read(&app, &read_file(&file)?)?;
+            if own::save(dir, &name, made, own::person().as_deref()).await? {
+                println!("Saved. `ohand do {name}` runs it.");
+            } else {
+                println!("Nothing was saved.");
+            }
+        }
+        PresetAction::Remove { name } => {
+            if own::remove(dir, &name, own::person().as_deref()).await? {
+                println!("Removed.");
+            } else {
+                println!("Nothing was removed.");
+            }
+        }
         PresetAction::Measure {
             name,
             accept: Some(number),
@@ -1181,6 +1226,10 @@ async fn run_preset(
     values: &[String],
     show: bool,
 ) -> Result<Answer> {
+    if !preset::is_built_in(name) {
+        let own = own::Own::load(dir, name)?;
+        return own::run(dir, address, &own, values, show, own::person().as_deref()).await;
+    }
     let preset = preset::load(name)?;
     let measured = Measured::load(dir, name, &preset, address)?;
     // Before anything is sent.
@@ -1303,7 +1352,9 @@ async fn wait(dir: &Path, kind: Kind, seconds: u32, as_json: bool) -> Result<Exi
     }
     let (name, why) = (kind.name(), told.reason.unwrap_or_default());
     let (line, code) = match (told.outcome, &told.event) {
-        (notices::Outcome::Came, event) => (event_line(&serde_json::json!(event)), 0),
+        (notices::Outcome::Came, Some(event)) => (event_line(&serde_json::json!(event)), 0),
+        // Nobody saw when.
+        (notices::Outcome::Came, None) => (name.to_owned(), 0),
         (notices::Outcome::Already, _) => (format!("{name}  (already)"), 0),
         (notices::Outcome::TimedOut, _) => (
             format!("timed_out: no {name} was noticed in {seconds} s"),

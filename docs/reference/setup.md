@@ -7,6 +7,8 @@ missing.
 ohand setup
 ```
 
+After the first [installation](../start/install.md#install) in a terminal it begins by itself.
+
 It goes through these steps:
 
 1. Tailscale is on, on this computer.
