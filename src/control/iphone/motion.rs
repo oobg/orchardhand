@@ -4,12 +4,17 @@
 //! before it is small and a frame with something new in it is larger, so nothing
 //! has to be decoded. This says that something changed, never what.
 
-use std::collections::VecDeque;
+use std::{collections::VecDeque, time::Duration};
 
-use idevice::core_device::RtpPacket;
+use idevice::core_device::{RtpPacket, is_rtcp};
+use tokio::time::Instant;
 
-/// How many frames show what is normal at the moment.
-const RECENT: usize = 30;
+/// The type of the video packets.
+const VIDEO: u8 = 100;
+/// The frames of this time show what is normal at the moment.
+const RECENT: Duration = Duration::from_secs(1);
+/// With fewer frames than this, the screen was still, and so there is no usual size.
+const ENOUGH: usize = 10;
 /// A changed frame is at least this large. Not measured on a phone yet.
 const LEAST_BYTES: usize = 1000;
 /// A changed frame has this many times the usual size. Not measured yet either.
@@ -18,11 +23,12 @@ const TIMES_USUAL: usize = 4;
 #[derive(Default)]
 pub struct Motion {
     frame: Option<Frame>,
-    /// Sizes of the frames before, without key frames.
-    recent: VecDeque<usize>,
+    /// When the frames before began, and their sizes, without key frames.
+    recent: VecDeque<(Instant, usize)>,
 }
 
 struct Frame {
+    began: Instant,
     timestamp: u32,
     bytes: usize,
     /// Complete in itself, so it is large even when nothing has changed.
@@ -32,8 +38,11 @@ struct Frame {
 
 impl Motion {
     /// Take a video packet. True once for each frame that shows a change.
-    pub fn is_change(&mut self, datagram: &[u8]) -> bool {
-        let Some(packet) = RtpPacket::parse(datagram) else {
+    pub fn is_change(&mut self, datagram: &[u8], now: Instant) -> bool {
+        if is_rtcp(datagram) {
+            return false;
+        }
+        let Some(packet) = RtpPacket::parse(datagram).filter(|p| p.payload_type == VIDEO) else {
             return false;
         };
         let Some(kind) = unit_kind(packet.payload) else {
@@ -45,6 +54,7 @@ impl Motion {
             .is_none_or(|f| f.timestamp != packet.timestamp)
         {
             let new = Frame {
+                began: now,
                 timestamp: packet.timestamp,
                 bytes: 0,
                 is_key: false,
@@ -53,11 +63,9 @@ impl Motion {
             if let Some(old) = self.frame.replace(new)
                 && !old.is_key
             {
-                if self.recent.len() == RECENT {
-                    self.recent.pop_front();
-                }
-                self.recent.push_back(old.bytes);
+                self.recent.push_back((old.began, old.bytes));
             }
+            self.recent.retain(|(began, _)| now - *began <= RECENT);
         }
         let limit = self.limit();
         let Some(frame) = &mut self.frame else {
@@ -71,7 +79,10 @@ impl Motion {
     }
 
     fn limit(&self) -> usize {
-        let mut sizes: Vec<usize> = self.recent.iter().copied().collect();
+        let mut sizes: Vec<usize> = self.recent.iter().map(|(_, bytes)| *bytes).collect();
+        if sizes.len() < ENOUGH {
+            return LEAST_BYTES;
+        }
         sizes.sort_unstable();
         let usual = sizes.get(sizes.len() / 2).copied().unwrap_or_default();
         LEAST_BYTES.max(usual * TIMES_USUAL)
@@ -104,17 +115,31 @@ mod tests {
         packet
     }
 
+    /// Feeds packets of a stream with 60 frames a second.
+    struct Feed(Motion, Instant);
+
+    impl Feed {
+        fn new() -> Self {
+            Self(Motion::default(), Instant::now())
+        }
+
+        fn is_change(&mut self, packet: &[u8]) -> bool {
+            self.1 += Duration::from_millis(16);
+            self.0.is_change(packet, self.1)
+        }
+    }
+
     const PLAIN: [u8; 2] = [1 << 1, 1];
 
-    fn still(motion: &mut Motion, bytes: usize) {
-        for t in 0..40 {
+    fn still(motion: &mut Feed, bytes: usize) {
+        for t in 0..80 {
             assert!(!motion.is_change(&packet(t, &PLAIN, bytes)), "{t}");
         }
     }
 
     #[test]
     fn a_large_frame_after_small_ones_is_a_change_and_is_told_once() {
-        let mut motion = Motion::default();
+        let mut motion = Feed::new();
         still(&mut motion, 80);
         // It counts as soon as enough of it is there.
         assert!(!motion.is_change(&packet(100, &PLAIN, 900)));
@@ -125,7 +150,7 @@ mod tests {
 
     #[test]
     fn a_key_frame_is_no_change() {
-        let mut motion = Motion::default();
+        let mut motion = Feed::new();
         still(&mut motion, 80);
         // Alone, as a piece, and behind parameter sets.
         let sets = [48 << 1, 1, 0, 2, 32 << 1, 1];
@@ -142,8 +167,8 @@ mod tests {
 
     #[test]
     fn a_screen_that_always_moves_shows_no_change() {
-        let mut motion = Motion::default();
-        for t in 0..40 {
+        let mut motion = Feed::new();
+        for t in 0..80 {
             motion.is_change(&packet(t, &PLAIN, 1300));
         }
         assert!(!motion.is_change(&packet(100, &PLAIN, 1300)));
@@ -151,8 +176,31 @@ mod tests {
     }
 
     #[test]
+    fn frames_that_only_come_with_changes_all_count() {
+        let mut motion = Feed::new();
+        for t in 0..20 {
+            motion.1 += Duration::from_millis(300);
+            assert!(motion.is_change(&packet(t, &PLAIN, 1300)), "{t}");
+        }
+    }
+
+    #[test]
+    fn a_report_between_two_packets_does_not_split_the_frame() {
+        let mut motion = Feed::new();
+        still(&mut motion, 80);
+        assert!(!motion.is_change(&packet(100, &PLAIN, 900)));
+        let mut report = packet(7, &PLAIN, 60);
+        report[1] = 200;
+        assert!(!motion.is_change(&report));
+        let mut other = packet(8, &PLAIN, 1400);
+        other[1] = 101;
+        assert!(!motion.is_change(&other));
+        assert!(motion.is_change(&packet(100, &PLAIN, 900)));
+    }
+
+    #[test]
     fn anything_that_is_not_video_is_left_out() {
-        let mut motion = Motion::default();
+        let mut motion = Feed::new();
         assert!(!motion.is_change(&[]));
         assert!(!motion.is_change(&packet(1, &[], 0)));
         assert!(!motion.is_change(&[0; 2000]));

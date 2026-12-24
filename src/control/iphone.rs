@@ -638,7 +638,7 @@ impl LiveStream {
                         let now = Instant::now();
                         seen.send_replace(now);
                         if let media::Packet::Video(data) = packet
-                            && motion.is_change(&data)
+                            && motion.is_change(&data, now)
                         {
                             changed.send_replace(Some(now));
                         }
