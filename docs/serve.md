@@ -67,6 +67,7 @@ not supported.
 | `iphone_scroll` | scrolls up or down by about a third of the screen |
 | `iphone_open_app` | opens an app by its bundle ID or exact name |
 | `iphone_enter_text` | types Korean, English, digits and symbols with a keyboard |
+| `iphone_batch` | does [several steps](#several-steps-at-once) in one request |
 
 Tap, scroll and text name the capture the agent decided on. It must be the agent's newest one, less than 60 seconds old,
 and the same app must still be in front. Each capture is good for one input. Any input, also from another agent, and
@@ -94,6 +95,42 @@ say that it may still be pressed.
 Each agent can have 4 requests waiting or running, and all agents together 32.
 
 Reading the screen as text and turning the screen off are not available here yet.
+
+## Several steps at once
+
+`iphone_batch` takes 1 to 20 steps and at most 45 seconds. Use it for keypads and other screens the agent knows.
+
+```json
+{
+  "capture": 12,
+  "steps": [
+    { "action": "tap", "x": 0.15, "y": 0.7 },
+    { "action": "tap", "x": 0.85, "y": 0.7 },
+    { "action": "home" }
+  ]
+}
+```
+
+| Step | What it does |
+| --- | --- |
+| `tap`, `scroll` | the same as the single tools. The batch then needs `capture` |
+| `open_app`, `home`, `back` | goes to an app, the Home Screen or the app before this one |
+| `wait_for_app` | goes on as soon as this app is in front, and stops if it is not in time |
+| `pause` | waits up to 10 seconds, for example until an app has drawn itself |
+| `picture` | takes a picture to look at afterwards, at most 3 |
+
+The answer has a picture of the end, unless `show` is false. Only that one counts as a look for the next input.
+
+- **It ends at the first step that fails**, and also at the lock screen or an app that is not expected. `done` counts the
+  finished steps, and `stopped` names the next one with its outcome and the reason. Nothing is repeated or taken back.
+- `outcome` can also be `partly_sent`: the first steps were done, and nothing after them reached the iPhone.
+- Permissions, your [control](access.md#take-control) and protected apps are checked before every step. Taking control
+  or protecting any app ends a running batch.
+- Taps that follow each other go out before the iPhone confirms the app in front. **Up to 3 can still reach an app that
+  suddenly comes to the front**, also a protected one.
+- If the agent leaves, no further step starts, and it has to take a new screenshot.
+- Typing and finding elements are not possible in a batch yet, because the server cannot read the screen as text.
+- The activity log has one entry for each batch, with the number of steps that were done.
 
 ## Install
 

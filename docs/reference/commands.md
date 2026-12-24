@@ -14,7 +14,7 @@ They work before or after the command. Without any, `ohand` uses the iPhone on t
 | `--proxy <IP:PORT>` | `OHAND_PROXY` | Reach the iPhone through this [SOCKS5 proxy](../guides/proxy.md) on this computer. Needs `--host` |
 | `--runner <URL>` | `OHAND_RUNNER` | Use a [runner](../guides/runner.md), like `http://<iPhone>:8100`. Not together with `--host` |
 
-`pair` and `start` always use the cable.
+`pair` uses the Wi-Fi, or the cable with `--cable`. `start` always uses the cable.
 
 ## Commands
 
@@ -29,7 +29,7 @@ They work before or after the command. Without any, `ohand` uses the iPhone on t
 | `open <BUNDLE_ID>` | Brings an app to the front, like `com.apple.calculator` | Real iPhone | Not tried |
 | `type <TEXT>` | Puts text into the focused field. Without a runner it replaces the clipboard and pastes | Real iPhone | Pretend |
 | `lock` | Turns the screen off. Only you can unlock it | Real iPhone | Not supported |
-| `pair <FILE>` | Makes a pairing file over the cable. Refuses an existing file | Real iPhone | |
+| `pair <FILE> [--cable]` | Makes a pairing file over Wi-Fi with a 6-digit code, or over the cable. Refuses an existing file | Real iPhone | |
 | `start <BUNDLE_ID>` | Starts an installed runner and stays connected until Ctrl-C | | Not tried |
 | `serve` | Runs the [MCP server](../access.md) for agents until Ctrl-C. A real iPhone needs `--host` and `--pairing-file` | Pretend iPhone | Not tried |
 | `approve`, `connections`, `disconnect`, `take`, `give`, `shortcut`, `protected`, `activity` | [Manage the agents](../access.md#commands) of the server on this computer | No iPhone needed | |

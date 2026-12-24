@@ -60,7 +60,7 @@ Research and rules:
 | Planned | Issue |
 | --- | --- |
 | More commands, over one connection that stays open | [#12](https://github.com/oobg/orchardhand/issues/12) |
-| Batches and code mode in the MCP server | [#19](https://github.com/oobg/orchardhand/issues/19) |
+| Code mode in the MCP server | [#19](https://github.com/oobg/orchardhand/issues/19) |
 | Watch the iPhone in a browser | [#27](https://github.com/oobg/orchardhand/issues/27) |
 | Aliases and presets | [#35](https://github.com/oobg/orchardhand/issues/35) |
 | Commands to go home, go back and switch apps. The [Rust module](guides/open-connection.md#move-between-apps) can | [#29](https://github.com/oobg/orchardhand/issues/29) |
