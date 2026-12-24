@@ -1,7 +1,7 @@
 //! Every sentence of `ohand setup`, in each language, side by side.
 //!
-//! They are meant to be heard: whole sentences, one or two at a time, and never an
-//! address, the name of a device or a key.
+//! They are meant to be heard: whole sentences, one or two at a time, and never a key.
+//! Only the question which iPhone it is names devices, as Tailscale does.
 
 /// Follows the settings of this computer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -11,17 +11,14 @@ pub enum Language {
 }
 
 /// The way through the menus of the iPhone: the place in a sentence, the English name,
-/// and the Korean one. The Korean names were read on an iPhone with iOS 27.2.1. The
-/// English names of the lists and of the button to confirm were not checked.
+/// and the Korean one. The Korean names were read on an iPhone with iOS 27.2.1.
 ///
-/// "Pair with orchardhand" was in English there too.
+/// "Pair with orchardhand" was in English there too. The English names of the lists and
+/// of the button to confirm are not known, so the English sentences do not name them.
 const MENUS: &[(&str, &str, &str)] = &[
     ("{settings}", "Settings", "설정"),
     ("{privacy}", "Privacy & Security", "개인정보 보호 및 보안"),
     ("{developer_mode}", "Developer Mode", "개발자 모드"),
-    ("{others}", "Other Devices", "다른 기기"),
-    ("{paired}", "Paired Devices", "페어링된 기기"),
-    ("{confirm}", "Pair", "페어링"),
 ];
 
 macro_rules! lines {
@@ -85,17 +82,17 @@ lines! {
         "Now pair the iPhone, only this once. Put it on the same Wi-Fi as this computer."
         "이제 아이폰을 페어링합니다. 한 번만 하면 됩니다. 아이폰을 이 컴퓨터와 같은 와이파이에 연결하세요.";
     Choose
-        "On the iPhone, open {settings}, then {privacy}, then {developer_mode}. In the list {others} there, choose \"Pair with orchardhand\", and confirm with {confirm}."
-        "아이폰에서 {settings}, {privacy}, {developer_mode} 순서로 여세요. 그 화면의 {others} 목록에서 영어로 된 \"Pair with orchardhand\" 단추를 누르고, {confirm} 단추로 확인하세요.";
+        "On the iPhone, open {settings}, then {privacy}, then {developer_mode}. In the list of other devices there, choose \"Pair with orchardhand\", and confirm."
+        "아이폰에서 {settings}, {privacy}, {developer_mode} 순서로 여세요. 그 화면의 \"다른 기기\" 목록에서 영어로 된 \"Pair with orchardhand\" 단추를 누르고, 이어서 \"페어링\" 단추를 누르세요.";
     PasscodeOnIphone
         "If the iPhone asks for its passcode, type it on the iPhone, never on this computer. Then six digits appear here."
-        "아이폰이 암호를 물으면 아이폰에만 넣으세요. 이 컴퓨터에는 넣지 않습니다. 그다음 여기에 숫자 여섯 개가 나옵니다.";
+        "아이폰이 암호를 물으면 이 컴퓨터가 아니라 아이폰에만 넣으세요. 그다음 여기에 숫자 여섯 개가 나옵니다.";
     PairedBefore
-        "The list {paired} may show an orchardhand from before. Leave that one alone."
-        "{paired} 목록에 전에 페어링한 orchardhand가 있을 수 있습니다. 그것은 그대로 두세요.";
+        "The list of paired devices may show an orchardhand from before. Leave that one alone."
+        "\"페어링된 기기\" 목록에 전에 페어링한 orchardhand가 있을 수 있습니다. 그것은 그대로 두세요.";
     Came
-        "The iPhone is here. I wait until you have typed its passcode on the iPhone. Then the digits come."
-        "아이폰이 왔습니다. 아이폰에 암호를 넣을 때까지 기다립니다. 그다음 숫자가 나옵니다.";
+        "The iPhone is here, and the digits are not ready yet. If it asks for its passcode, type it on the iPhone. I keep waiting."
+        "아이폰이 왔고, 숫자는 아직 나오지 않았습니다. 아이폰이 암호를 물으면 아이폰에 넣으세요. 저는 계속 기다립니다.";
     Digits
         "Type these six digits on the iPhone: {detail}. To hear them again, press Return here."
         "아이폰에 이 숫자 여섯 개를 넣으세요. {detail}. 다시 들으려면 여기서 Return을 누르세요.";
@@ -186,6 +183,9 @@ lines! {
     NotThatOne
         "That is not the iPhone that you paired."
         "페어링한 아이폰이 아닙니다.";
+    ChooseAnother
+        "To choose another iPhone, type 0 and press Return."
+        "다른 아이폰을 고르려면 0을 넣고 Return을 누르세요.";
     ManyAlone
         "Several of your iPhones are in Tailscale, and I do not try them all. Run `ohand setup` in a terminal to choose one."
         "Tailscale에 아이폰이 여러 대 있어서 모두 접속해 보지는 않습니다. 터미널에서 `ohand setup` 명령을 실행해 하나를 고르세요.";

@@ -640,6 +640,15 @@ async fn gives_hints_while_no_iphone_comes() {
         assert!(!world.heard("I asked the iPhone"));
     }
 
+    // Its owner types the passcode for a long time.
+    let folder = Folder::new();
+    let events = [(10, Event::Came), (280, code())];
+    let world = Pretend::ready().there().during_the_pairing(events);
+    world.cable.replace([true].into());
+    assert!(world.run(&folder).await);
+    assert_eq!(hints.map(|line| world.count(line)), [0, 0, 0]);
+    assert_eq!(world.cable.borrow().len(), 1, "it was not asked");
+
     // Then the cable, which only works the second time.
     let folder = Folder::new();
     let world = Pretend::ready().there().during_the_pairing([(600, code())]);
@@ -891,6 +900,19 @@ async fn asks_which_iphone_it_is_when_there_are_several() {
     assert!(world.run(&folder).await);
     assert_eq!(world.count(Line::NotThatOne), 1);
     assert_eq!(world.count(Line::ManyIphones), 1);
+    assert_eq!(*world.proofs.borrow(), [FIRST, SECOND]);
+
+    // The wrong one does not answer at all, so nobody knows that it is another one.
+    let folder = Folder::new();
+    let world = Pretend {
+        others: "timed out",
+        ..at(Pretend::new(several(2)).there())
+    };
+    world.presses.replace([seconds(1); 3].into());
+    world.types.replace(["1", "0", "2"].into());
+    assert!(world.run(&folder).await);
+    assert_eq!(world.count(Line::ChooseAnother), 1);
+    assert_eq!(world.count(Line::ManyIphones), 2);
     assert_eq!(*world.proofs.borrow(), [FIRST, SECOND]);
 
     // It comes while the question waits.

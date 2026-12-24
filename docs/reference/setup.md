@@ -15,7 +15,7 @@ It goes through these steps:
    6 digits from the computer. Both have to be on the same Wi-Fi for this.
 4. The iPhone that was paired is found in Tailscale and saved, as with `ohand use`. If several of your iPhones or iPads
    are online, setup shows their names and asks which one it is, and does not connect to the others. The one you choose has
-   to prove that it is the paired one. The same check finds a saved iPhone that came back with a new address.
+   to prove that it is the paired one. Without a terminal, setup ends there. The same check finds a saved iPhone that came back with a new address.
 5. Developer Mode is on and Apple's developer image is there.
 6. It looks at the screen once. The picture is not kept.
 
@@ -75,4 +75,5 @@ It needs no administrator rights, changes no settings, and starts nothing with t
 
 **How it was tested:** only with a pretend iPhone, a pretend pairing and a stand-in for the `tailscale` command. Not yet
 to the end with a real iPhone, or with a screen reader. The way to the passcode was followed on one iPhone in Korean (iOS
-27.2.1). The English names "Other Devices", "Paired Devices" and "Pair" were not checked.
+27.2.1). What follows the passcode was not seen, and neither were the English names
+of the two lists and of the button to confirm.

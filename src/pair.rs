@@ -42,8 +42,6 @@ struct Limits {
     start: Duration,
     /// When it is worth to say that the code is not there yet.
     slow: Duration,
-    /// Until another iPhone can take the place of one that has no code.
-    alone: Duration,
     /// For one iPhone, from its code to a finished pairing.
     one: Duration,
     /// For a new connection to show that it is an iPhone.
@@ -59,13 +57,11 @@ struct Limits {
 }
 
 impl Limits {
-    /// Whether another connection takes the place of the one that came so long ago, and
-    /// got its code so long ago.
+    /// Whether another connection takes the place of the one that came, or got its code,
+    /// so long ago. Not one from elsewhere: some devices come and go all the time, and
+    /// the owner may be typing the passcode.
     fn makes_room(&self, is_same: bool, came: Duration, code: Option<Duration>) -> bool {
-        match code {
-            Some(shown) => is_same && shown >= self.settled,
-            None => came >= if is_same { self.settled } else { self.alone },
-        }
+        is_same && code.unwrap_or(came) >= self.settled
     }
 }
 
@@ -78,7 +74,6 @@ const LIMITS: Limits = Limits {
     total: Some(Duration::from_secs(5 * 60)),
     start: Duration::from_secs(5 * 60),
     slow: Duration::from_secs(2),
-    alone: Duration::from_secs(30),
     one: Duration::from_secs(2 * 60),
     first_word: Duration::from_secs(5),
     settled: Duration::from_secs(3),
@@ -323,7 +318,7 @@ async fn accept(
                 biased;
                 done = one => Some(done),
                 () = too_long => None,
-                connection = again_or_another(listener, &may_begin_anew, limits) => {
+                connection = same_again(listener, &may_begin_anew, limits) => {
                     again = Some(connection);
                     if shown.get().is_some() {
                         tell(Event::Again);
@@ -387,9 +382,9 @@ async fn next(listener: &TcpListener) -> (TcpStream, SocketAddr) {
 }
 
 /// Only one iPhone at a time. The others are turned away, so that nobody else can end
-/// a pairing that has a code. But the same one may have lost its first connection
+/// a pairing. But the same one may have lost its first connection
 /// without a word, and its owner chose this computer again.
-async fn again_or_another(
+async fn same_again(
     listener: &TcpListener,
     may_begin_anew: &dyn Fn(IpAddr) -> bool,
     limits: &Limits,
@@ -444,7 +439,6 @@ mod tests {
         total: Some(Duration::from_secs(20)),
         start: Duration::from_secs(10),
         slow: Duration::from_secs(9),
-        alone: Duration::from_secs(5),
         one: Duration::from_secs(10),
         first_word: Duration::from_secs(1),
         settled: Duration::ZERO,
@@ -825,9 +819,9 @@ mod tests {
         );
     }
 
-    /// Something that never asks for a code does not keep the owner's iPhone out.
+    /// The first connection was lost before there was a code.
     #[tokio::test]
-    async fn an_iphone_without_a_code_makes_room() {
+    async fn an_iphone_without_a_code_can_begin_anew() {
         let (result, events) = with(PATIENT, |port, mut codes| async move {
             let _silent = FakeIPhone::connect(port).await;
             let mut phone = FakeIPhone::choose_computer(port).await;
@@ -842,11 +836,9 @@ mod tests {
         for (is_same, since, code, makes_room) in [
             (true, 1, None, false),
             (true, 4, None, true),
-            (false, 29, None, false),
-            (false, 31, None, true),
+            (false, 200, None, false),
             (true, 60, Some(1), false),
             (true, 60, Some(4), true),
-            // Nobody else ends a pairing with a code.
             (false, 200, Some(100), false),
         ] {
             let room = super::PATIENT.makes_room(is_same, seconds(since), code.map(seconds));

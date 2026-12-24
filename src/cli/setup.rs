@@ -288,8 +288,12 @@ impl<W: World> Flow<'_, W> {
             tokio::select! {
                 biased;
                 typed = self.world.typed() => {
-                    if typed.is_none() {
+                    let Some(typed) = typed else {
                         return false;
+                    };
+                    if typed.trim() == "0" && self.chosen.take().is_some() {
+                        self.now.take();
+                        return true;
                     }
                     self.repeat();
                     // They may have done it just now.
@@ -435,7 +439,13 @@ impl<W: World> Flow<'_, W> {
             Err(why) if known.is_some() && !why.as_deref().is_some_and(is_ours) => {
                 return self.offline();
             }
-            Err(Some(why)) => return Err(explain(&why, None)),
+            Err(Some(why)) => {
+                // It may be asleep, or the wrong one.
+                if self.chosen.get().is_some() && !is_ours(&why) {
+                    self.once(Line::ChooseAnother);
+                }
+                return Err(explain(&why, None));
+            }
             Err(None) => {
                 if self.chosen.take().is_some() {
                     self.now.take();
@@ -576,7 +586,7 @@ impl<W: World> Flow<'_, W> {
         let is_there = self.world.is_there();
         let has_pairings = last_number(self.dir) > 0 || Address::file(self.dir).exists();
         let was_shown = Cell::new(false);
-        let has_come = Cell::new(false);
+        let is_here = Cell::new(false);
         // Since somebody typed digits. Some devices come and go all the time.
         let unused = Cell::new(0);
         let stopped = RefCell::new(Vec::new());
@@ -625,7 +635,7 @@ impl<W: World> Flow<'_, W> {
                     .replace(vec![Words::with(Line::DigitsAgain, digits)]);
             }
             Event::Came => {
-                has_come.set(true);
+                is_here.set(true);
                 stop(Line::Came);
             }
             // The next digits say so.
@@ -643,13 +653,13 @@ impl<W: World> Flow<'_, W> {
             Event::TooOld => self.ask(Line::DigitsTooOld.into()),
             Event::Ended => stop(Line::Cancelled),
             // An iPhone may only have a look at first, and then nothing went wrong.
-            Event::NotStarted | Event::CannotStart(_) if !has_come.replace(false) => {}
+            Event::NotStarted | Event::CannotStart(_) if !is_here.replace(false) => {}
             Event::NotStarted | Event::CannotStart(_) => stop(Line::NotStarted),
         };
         let total = (!is_there).then_some(ALONE);
         let paired = tokio::select! {
             paired = self.during(self.world.pair(total, &tell)) => paired,
-            () = self.give_hints(&was_shown) => unreachable!("never ends"),
+            () = self.give_hints(&was_shown, &is_here) => unreachable!("never ends"),
         };
         // The digits are of no use anymore.
         self.now.take();
@@ -681,9 +691,13 @@ impl<W: World> Flow<'_, W> {
     }
 
     /// While no iPhone came that got a code. Never ends.
-    async fn give_hints(&self, was_shown: &Cell<bool>) {
+    async fn give_hints(&self, was_shown: &Cell<bool>, is_here: &Cell<bool>) {
         for (after, line) in HINTS {
             sleep(after).await;
+            // Its owner may be typing its passcode.
+            while is_here.get() {
+                sleep(TICK).await;
+            }
             // Whoever got a code has found the way.
             if was_shown.get() {
                 pending::<()>().await;
@@ -692,6 +706,10 @@ impl<W: World> Flow<'_, W> {
         }
         let trust = || self.once(Line::Trust);
         while !was_shown.get() {
+            if is_here.get() {
+                sleep(TICK).await;
+                continue;
+            }
             match self.world.show_developer_mode(&trust).await {
                 Some(Ok(())) => {
                     self.once(Line::Shown);
