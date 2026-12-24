@@ -16,8 +16,9 @@ use super::{
 };
 
 /// Changes with these messages, so that an updated `ohand` replaces an old
-/// process instead of misunderstanding it.
-pub const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "-7");
+/// process instead of misunderstanding it. Also when that process learns to do more
+/// by itself.
+pub const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "-8");
 
 const LONGEST_TEXT: usize = 4 * 1024 * 1024;
 const LONGEST_ATTACHMENT: usize = 64 * 1024 * 1024;
