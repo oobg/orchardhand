@@ -12,6 +12,7 @@ use crate::serve::{
 /// What `ohand serve` leaves for the commands.
 fn serving(server: &Server, trust: Trust) -> handover::Running {
     let serving = handover::serve(&server.store).unwrap();
+    server.store.update(|s| s.serves("one")).unwrap();
     note(
         &server.store,
         std::slice::from_ref(&server.site),
@@ -34,6 +35,13 @@ async fn an_invitation_is_for_the_iphone_that_the_owner_meant() {
     };
     assert!(invite("two").unwrap_err().contains("another iPhone"));
     assert_eq!(invite("one"), Ok(()));
+    // Another server noted its iPhone after this one was read.
+    server.store.update(|s| s.serves("two")).unwrap();
+    let before = server.store.read().unwrap();
+    assert!(invite("one").unwrap_err().contains("another iPhone"));
+    let begun = handover::take_to_invite(&server.store, "one", "Cloud".into(), Rights::ALL);
+    assert!(begun.is_err());
+    assert!(server.store.read().unwrap() == before, "nothing changed");
 }
 
 #[tokio::test]
@@ -302,6 +310,7 @@ async fn the_setup_invites_to_a_server_that_runs_already() {
 
     let sites = std::slice::from_ref(&server.site);
     let place = Err("none".into());
+    store.update(|s| s.serves(&pairing.iphone())).unwrap();
     note(
         store,
         sites,

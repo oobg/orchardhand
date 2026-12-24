@@ -37,11 +37,11 @@ use sha2::{Digest, Sha256};
 use tokio::time::{Instant, sleep};
 
 use super::{
-    handover::{self, LetGo, Take},
+    handover::{self, Inviting, LetGo, Take},
     invite::{self, Serving, look},
     login::Site,
     only,
-    state::{Rights, Step, Store, Welcome},
+    state::{Keys, Rights, Step, Store, Welcome},
 };
 use crate::{
     cli::{saved::Address, way},
@@ -279,7 +279,9 @@ async fn make(State(store): State<Store>, Extension(_): Extension<Site>, code: S
         return StatusCode::FORBIDDEN.into_response();
     };
     match write(&store, rights) {
-        Ok(text) => Json(json!({ "step": Step::Invited, "text": text })).into_response(),
+        Ok(Some(text)) => Json(json!({ "step": Step::Invited, "text": text })).into_response(),
+        // Someone else was first, or it is over.
+        Ok(None) => step(State(store), code).await,
         Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
     }
 }
@@ -300,8 +302,15 @@ pub(super) async fn end_in_time(store: &Store) {
     loop {
         sleep(Duration::from_secs(1)).await;
         let now = store.now();
-        if store.read().is_ok_and(|state| state.is_lapsed(now)) {
+        let Ok(state) = store.read() else { continue };
+        if state.is_lapsed(now) {
             let _ = store.update(|s| s.lapse(now));
+        } else if let Some(welcome) = state.welcomed().filter(|w| w.is_going_on()) {
+            // The owner may take control without the settings, which hold this.
+            let is_owners = state.takes() != welcome.take();
+            if is_owners || !handover::is_inviting(store) {
+                let _ = store.update(|s| s.end_welcome_of(welcome.take()));
+            }
         }
     }
 }
@@ -345,21 +354,13 @@ pub async fn let_in(store: &Store, invite: Invite) -> Result<bool> {
 /// Ends it and returns control to the agents, however this command ends.
 struct Going<'a> {
     store: &'a Store,
-    take: Take,
+    inviting: Inviting,
 }
 
 impl Drop for Going<'_> {
     fn drop(&mut self) {
-        let end = self.store.update(|s| {
-            // Otherwise the owner took control meanwhile, which ended it as well.
-            if s.takes() == self.take.count {
-                s.end_welcome(Step::Over);
-                if self.take.is_new {
-                    s.give();
-                }
-            }
-        });
-        if end.is_err() {
+        let take = self.inviting.take.count;
+        if self.store.update(|s| s.end_welcome_of(take)).is_err() {
             complain!("warning: agents may still be kept out. `ohand give` lets them in again");
         }
     }
@@ -367,29 +368,27 @@ impl Drop for Going<'_> {
 
 pub(super) async fn let_in_with(store: &Store, invite: Invite, owner: &impl Owner) -> Result<bool> {
     let serving = look(store).map_err(|why| Error::Invalid(why.into()))?;
+    let (iphone, name) = (&serving.iphone, invite.name.clone());
     let going = Going {
         store,
-        take: handover::take(store)?,
+        inviting: handover::take_to_invite(store, iphone, name, invite.rights)?,
     };
-    if !stopped(store, &going.take).await {
-        std::mem::forget(going);
+    let Inviting { take, keys, .. } = &going.inviting;
+    if !stopped(store, take).await {
+        store.update(|s| s.keep_from_welcome(take.count))?;
         return Err(Error::Invalid(
             "nobody was invited, because the agent that used the iPhone did not surely stop. You \
              have control now. Look at the iPhone, then run `ohand give` and try again"
                 .into(),
         ));
     }
-    let take = &going.take;
-    let whom = (invite.name.clone(), invite.rights);
-    let code = store.update(|s| s.welcome(store.now(), whom, (take.count, take.is_new)))?;
-    let code = code.ok_or_else(|| {
-        Error::Invalid("nobody was invited, because control of the iPhone changed hands".into())
-    })?;
-    introduce(owner, &invite, &serving, &code);
+    introduce(owner, &invite, &serving, keys);
     let page = serving.page.as_ref().ok();
-    let url = page.map(|page| format!("{}/#{code}", page[0]));
-    let connected = follow(store, owner, url.as_deref()).await?;
-    if !take.is_new {
+    let url = page.map(|page| format!("{}/#{}", page[0], keys.link));
+    let connected = follow(store, owner, take.count, url.as_deref()).await?;
+    // This returns control, unless it was the owner's before or is by now.
+    drop(going);
+    if store.read()?.is_taken() {
         owner.say("You still have control. `ohand give` returns it to the agents.");
     }
     Ok(connected)
@@ -413,7 +412,7 @@ const ONCE: &str = "The invitation is made already, and ohand gives its text onl
                     again, press Control-C here and run the command again.";
 
 /// The ways, in words first.
-fn introduce(owner: &impl Owner, invite: &Invite, serving: &Serving, code: &str) {
+fn introduce(owner: &impl Owner, invite: &Invite, serving: &Serving, keys: &Keys) {
     owner.say(&format!("Invite an agent. It may {}.", invite.rights));
     owner.say("Until it is connected, no other agent can use the iPhone.\n");
     let page = match &serving.page {
@@ -428,13 +427,13 @@ fn introduce(owner: &impl Owner, invite: &Invite, serving: &Serving, code: &str)
     owner.say(COPY);
     let shortest = page.last().unwrap_or(&page[0]);
     // With spaces, screen readers say one digit at a time.
-    let digits: Vec<String> = code.chars().map(String::from).collect();
+    let digits: Vec<String> = keys.code.chars().map(String::from).collect();
     owner.say(&format!(
         "On the iPhone, open {shortest} in Safari and enter the code {}.",
         digits.join(" ")
     ));
     if invite.qr
-        && let Some(lines) = qr::lines(&format!("{}/#{code}", page[0]))
+        && let Some(lines) = qr::lines(&format!("{}/#{}", page[0], keys.link))
     {
         owner.say("Point the camera of the iPhone at this:\n");
         lines.iter().for_each(|line| owner.say(line));
@@ -445,7 +444,7 @@ fn introduce(owner: &impl Owner, invite: &Invite, serving: &Serving, code: &str)
 type Opening<'a> = Pin<Box<dyn Future<Output = Result<()>> + 'a>>;
 
 /// Until an agent is connected or it is over.
-async fn follow(store: &Store, owner: &impl Owner, url: Option<&str>) -> Result<bool> {
+async fn follow(store: &Store, owner: &impl Owner, take: u64, url: Option<&str>) -> Result<bool> {
     let mut opening: Option<Opening> = None;
     // Safari was told, but the page did not say anything yet.
     let mut until: Option<Instant> = None;
@@ -465,9 +464,15 @@ async fn follow(store: &Store, owner: &impl Owner, url: Option<&str>) -> Result<
             () = sleep(POLL) => None,
         };
         let state = store.read()?;
-        let Some(welcome) = state.welcomed() else {
-            return Ok(over(owner));
+        // There may be a newer one, which another terminal began.
+        let Some(welcome) = state.welcomed().filter(|w| w.take() == take) else {
+            return Ok(over(owner, false));
         };
+        if welcome.is_going_on() && !handover::is_served(store) {
+            owner
+                .say("`ohand serve` ended, so the invitation is over. Start it, and invite again.");
+            return Ok(false);
+        }
         // Whether it is open only matters until the button is pressed.
         let is_open = welcome.is_open && welcome.step == Step::Waiting;
         let now = (welcome.step, is_open);
@@ -485,7 +490,7 @@ async fn follow(store: &Store, owner: &impl Owner, url: Option<&str>) -> Result<
                     owner.say(&connected(&state, welcome).await);
                     return Ok(true);
                 }
-                (Step::Over, _) => return Ok(over(owner)),
+                (Step::Over, _) => return Ok(over(owner, welcome.is_guessed_out())),
             }
             before = now;
         }
@@ -523,8 +528,13 @@ fn not_open(why: &str) -> String {
     format!("The page did not open: {why}. Press Return to try again. Or: {COPY}")
 }
 
-fn over(owner: &impl Owner) -> bool {
-    owner.say("The invitation is over, and nobody used it. Run `ohand invite` for a new one.");
+fn over(owner: &impl Owner, is_guessed_out: bool) -> bool {
+    owner.say(if is_guessed_out {
+        "The invitation is over, because a wrong code was entered on the iPhone five times. Run \
+         `ohand invite` for a new one."
+    } else {
+        "The invitation is over, and nobody used it. Run `ohand invite` for a new one."
+    });
     false
 }
 

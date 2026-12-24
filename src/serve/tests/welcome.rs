@@ -10,7 +10,7 @@ use crate::{
         login::{INVITATION, INVITED},
         shortcut::Door,
         state::{INVITATION_LIFE, Step, WELCOME_LIFE},
-        welcome::{Invite, Owner, let_in_with},
+        welcome::{Invite, Owner, end_in_time, let_in_with},
     },
 };
 
@@ -18,7 +18,9 @@ use crate::{
 struct Home {
     server: Server,
     page: String,
-    _serving: handover::Running,
+    serving: Option<handover::Running>,
+    /// What the command that invites holds.
+    command: std::sync::Mutex<Option<handover::Inviting>>,
 }
 
 async fn home() -> Home {
@@ -31,12 +33,16 @@ async fn home() -> Home {
     let sites = std::slice::from_ref(&server.site);
     let (page, none) = (door.pages(), Err("none".into()));
     let address = page[0].clone();
+    server.store.update(|s| s.serves("one")).unwrap();
     note(&server.store, sites, Trust::Nothing, "one", none, Ok(page)).unwrap();
     tokio::spawn(door.serve(server.store.clone(), server.stop.clone()));
+    let store = server.store.clone();
+    tokio::spawn(async move { end_in_time(&store).await });
     Home {
         server,
         page: address,
-        _serving: serving,
+        serving: Some(serving),
+        command: Default::default(),
     }
 }
 
@@ -52,11 +58,26 @@ impl Home {
 
     /// As when the owner has begun, and what an agent would have to know.
     fn begin(&self) -> String {
-        let take = handover::take(&self.server.store).unwrap();
-        let now = self.server.store.now();
-        let whom = ("Cloud".to_owned(), Rights::ALL);
-        let update = |s: &mut state::State| s.welcome(now, whom, (take.count, take.is_new));
-        self.server.store.update(update).unwrap().unwrap()
+        let store = &self.server.store;
+        let inviting = handover::take_to_invite(store, "one", "Cloud".into(), Rights::ALL).unwrap();
+        let code = inviting.keys.code.clone();
+        *self.command.lock().unwrap() = Some(inviting);
+        code
+    }
+
+    /// The system lets go of what the command held.
+    fn command_dies(&self) {
+        drop(self.command.lock().unwrap().take().unwrap());
+    }
+
+    async fn is_over(&self) {
+        let ends = async {
+            while self.step() != Step::Over {
+                sleep(Duration::from_millis(50)).await;
+            }
+        };
+        let ends = tokio::time::timeout(Duration::from_secs(10), ends).await;
+        assert!(ends.is_ok(), "it goes on");
     }
 
     fn step(&self) -> Step {
@@ -229,6 +250,28 @@ async fn a_code_cannot_be_guessed_and_ends_after_a_while() {
     assert_eq!(home.step(), Step::Over);
     assert!(!home.is_taken(), "agents go on");
 
+    // What comes with an address is no guess, because any page could open that.
+    let code = home.begin();
+    let link = |home: &Home| {
+        let command = home.command.lock().unwrap();
+        command.as_ref().unwrap().keys.link.clone()
+    };
+    for _ in 0..9 {
+        let wrong = "A".repeat(link(&home).len());
+        assert_eq!(home.send("/step", &wrong).await.0, 403);
+    }
+    assert_eq!(home.send("/step", &code).await.0, 200);
+    // Wrong digits after the button do not end what the owner made.
+    let link = link(&home);
+    let text = home.send("/invite", &link).await.1["text"].to_string();
+    for _ in 0..9 {
+        assert_eq!(home.send("/step", wrong).await.0, 403);
+    }
+    for right in [&code, &link] {
+        assert_eq!(home.send("/step", right).await.1["step"], "invited");
+    }
+    assert_eq!(home.log_in(&text.replace("\\n", "\n")).await.0, 200);
+
     let code = home.begin();
     home.server.store.wait(WELCOME_LIFE);
     assert_eq!(home.send("/invite", &code).await.0, 403);
@@ -287,6 +330,90 @@ async fn whatever_the_owner_does_with_control_counts() {
     store.update(state::State::disconnect_all).unwrap();
     assert_eq!((home.step(), home.is_taken()), (Step::Over, false));
     assert_eq!(home.log_in(&text).await.0, 400);
+}
+
+#[tokio::test]
+async fn an_invitation_ends_with_its_command() {
+    let home = home().await;
+    let store = &home.server.store;
+    // Whether the text was made already does not matter.
+    for is_made in [false, true] {
+        let code = home.begin();
+        let made = async || home.send("/invite", &code).await.1["text"].to_string();
+        let text = if is_made { Some(made().await) } else { None };
+        // It goes on for as long as the command does.
+        sleep(Duration::from_millis(1500)).await;
+        assert!(home.step() != Step::Over && home.is_taken());
+        home.command_dies();
+        home.is_over().await;
+        assert!(!home.is_taken(), "agents go on");
+        let late = home.send("/invite", &code).await.1;
+        assert_eq!(
+            (&late["step"], &late["text"]),
+            (&json!("over"), &Value::Null)
+        );
+        if let Some(text) = text {
+            let status = home.log_in(&text.replace("\\n", "\n")).await.0;
+            assert_eq!(status, 400);
+        }
+    }
+
+    // The owner had control before.
+    handover::take(store).unwrap();
+    home.begin();
+    home.command_dies();
+    home.is_over().await;
+    assert!(home.is_taken());
+    handover::give(store).unwrap();
+}
+
+#[tokio::test]
+async fn a_take_during_an_invitation_stays() {
+    let home = home().await;
+    let store = &home.server.store;
+    for is_locked in [false, true] {
+        for dies in [false, true] {
+            let code = home.begin();
+            let text = home.send("/invite", &code).await.1["text"].to_string();
+            {
+                let _held = is_locked.then(|| store.lock(true).unwrap());
+                let take = handover::take(store).unwrap();
+                assert_eq!(take.trouble.is_some(), is_locked);
+            }
+            if dies {
+                home.command_dies();
+            }
+            home.is_over().await;
+            assert!(home.is_taken(), "locked: {is_locked}, dies: {dies}");
+            let status = home.log_in(&text.replace("\\n", "\n")).await.0;
+            assert_eq!(status, 400);
+            assert!(home.is_taken());
+            assert!(handover::give(store).unwrap());
+            assert!(!home.is_taken());
+        }
+        // The agent came before the server saw the take.
+        if is_locked {
+            let code = home.begin();
+            let text = home.send("/invite", &code).await.1["text"].to_string();
+            let held = store.lock(true).unwrap();
+            handover::take(store).unwrap();
+            drop(held);
+            home.log_in(&text.replace("\\n", "\n")).await;
+            assert!(home.is_taken());
+            handover::give(store).unwrap();
+            // Control that the owner has by a mark is not given back either.
+            let held = store.lock(true).unwrap();
+            handover::take(store).unwrap();
+            drop(held);
+            home.begin();
+            sleep(Duration::from_millis(1500)).await;
+            assert_eq!(home.step(), Step::Waiting);
+            home.command_dies();
+            home.is_over().await;
+            assert!(home.is_taken());
+            handover::give(store).unwrap();
+        }
+    }
 }
 
 #[tokio::test]
@@ -383,9 +510,10 @@ impl Owner for Someone<'_> {
     }
 
     async fn open(&self, url: &str) -> Result<()> {
-        assert_eq!(url, format!("{}/#{}", self.home.page, self.code()));
+        let key = url.strip_prefix(&format!("{}/#", self.home.page)).unwrap();
+        assert_ne!(key, self.code());
         if self.opens.is_ok() {
-            self.home.send("/step", &self.code()).await;
+            assert_eq!(self.home.send("/step", key).await.0, 200);
         }
         self.opens.map_err(|why| Error::Invalid(why.into()))
     }
@@ -489,6 +617,39 @@ impl Owner for Silent<'_> {
     fn copy(&self, text: &str) -> bool {
         self.0.copy(text)
     }
+}
+
+#[tokio::test]
+async fn the_terminal_says_why_it_is_over() {
+    let mut home = home().await;
+    {
+        let (someone, _types) = Someone::new(&home);
+        let guesses = async {
+            someone.hears("press Return here").await;
+            let wrong = if someone.code() == "123456" {
+                "654321"
+            } else {
+                "123456"
+            };
+            for _ in 0..5 {
+                home.send("/step", wrong).await;
+            }
+        };
+        assert!(!tokio::join!(someone.is_invited(), guesses).0.unwrap());
+        assert!(someone.said().contains("wrong code"), "{}", someone.said());
+    }
+    // The server ends meanwhile.
+    let serving = home.serving.take();
+    let (someone, _types) = Someone::new(&home);
+    let ends = async {
+        someone.hears("press Return here").await;
+        drop(serving);
+    };
+    assert!(!tokio::join!(someone.is_invited(), ends).0.unwrap());
+    let said = someone.said();
+    assert!(said.contains("`ohand serve` ended"), "{said}");
+    assert!(!said.contains("You still have control"), "{said}");
+    assert_eq!(home.step(), Step::Over);
 }
 
 /// As with Ctrl-C.

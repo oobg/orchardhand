@@ -117,9 +117,26 @@ pub fn invite_to(
         used: false,
         ended: false,
     };
-    store.update(|s| s.invite(now, code, invitation))?;
+    // Another server may have started since this one was read.
+    let is_made = store.update(|s| {
+        let is_same = s.is_for(&serving.iphone);
+        if is_same {
+            s.invite(now, code, invitation);
+        }
+        is_same
+    })?;
+    if !is_made {
+        return Err(another_server());
+    }
     handover::owner_did(store, "invitation", "made");
     Ok(message)
+}
+
+pub(super) fn another_server() -> Error {
+    Error::Invalid(
+        "nobody was invited, because `ohand serve` just started for another iPhone. Try again"
+            .into(),
+    )
 }
 
 pub(super) fn another_iphone() -> Error {
