@@ -108,8 +108,10 @@ swipe up
 `ohand alias add notes com.apple.mobilenotes` gives an app a name for `open`, also in `run`. Apple's calculator, clock,
 maps, Safari, settings and weather have one already, in English and Korean. Those names always stand for the same app.
 
-A name close to `take`, `give`, `stop` or `lock`, such as `Take` or `tkae`, is refused, so that a slip never runs
-something else. If `aliases.json` is damaged, only commands that need a name stop. The message says where the file is.
+A name close to `take`, `give`, `stop` or `lock`, such as `Take`, `tkae` or `ｔａｋｅ`, is refused, so that a slip never runs
+something else. So is one close to their old names `pause` and `resume`, and one like `Safari` that only differs from a
+built-in name in its letters. If `aliases.json` is damaged, only commands that need a name stop. The message says where
+the file is.
 
 `ohand alias add down "swipe up" --command` makes `ohand down`. It can only stand for a command of `ohand`, never for a
 shell command or another alias.

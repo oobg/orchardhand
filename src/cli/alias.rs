@@ -10,7 +10,8 @@ use crate::phone::{Error, Result};
 const FILE: &str = "aliases.json";
 /// Names close to these are refused. Otherwise a slip of the finger would run
 /// something else just when the iPhone has to stop.
-const SAFETY: [&str; 4] = ["take", "give", "stop", "lock"];
+/// The last two are what take and give were called before.
+const SAFETY: [&str; 6] = ["take", "give", "stop", "lock", "pause", "resume"];
 /// Commands of the program that are not in this module.
 const OTHER_COMMANDS: [&str; 15] = [
     "help",
@@ -50,6 +51,24 @@ fn built_in(name: &str) -> Option<&'static (&'static str, &'static str)> {
     BUILT_IN.iter().find(|(known, _)| *known == name)
 }
 
+/// Small and half-width letters, because people take the others for the same name.
+/// Some keyboards for Asian languages type `ｔａｋｅ`.
+fn plain(name: &str) -> String {
+    let half = |c: char| match c {
+        '\u{ff01}'..='\u{ff5e}' => char::from_u32(u32::from(c) - 0xfee0).unwrap_or(c),
+        _ => c,
+    };
+    name.chars()
+        .map(half)
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// `Safari` would be another app than `safari`.
+fn looks_built_in(name: &str) -> Option<&'static (&'static str, &'static str)> {
+    built_in(&plain(name))
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Alias {
@@ -81,7 +100,7 @@ pub fn check_name(name: &str) -> Result<()> {
 
 /// Also when only the case is another one, or one letter is wrong.
 fn is_near_safety(name: &str) -> bool {
-    let name: Vec<char> = name.to_lowercase().chars().collect();
+    let name: Vec<char> = plain(name).chars().collect();
     let near = |command: &&str| is_one_slip(&name, &command.chars().collect::<Vec<_>>());
     SAFETY.iter().any(near)
 }
@@ -108,21 +127,15 @@ fn is_one_slip(a: &[char], b: &[char]) -> bool {
 impl Aliases {
     /// Nobody else can change the names in between.
     pub fn change(dir: &Path, change: impl FnOnce(&mut Self) -> Result<()>) -> Result<()> {
-        let _lock = saved::lock(dir, FILE, true)?;
-        let mut aliases = Self::read(dir)?;
+        let _lock = saved::lock(dir, FILE)?;
+        saved::sweep(&dir.join(FILE));
+        let mut aliases = Self::load(dir)?;
         change(&mut aliases)?;
         saved::replace(&dir.join(FILE), &aliases)
     }
 
+    /// Without a lock, so that no other process can hold up a command.
     pub fn load(dir: &Path) -> Result<Self> {
-        if !dir.join(FILE).exists() {
-            return Ok(Self::default());
-        }
-        let _lock = saved::lock(dir, FILE, false)?;
-        Self::read(dir)
-    }
-
-    fn read(dir: &Path) -> Result<Self> {
         match fs::read(dir.join(FILE)) {
             Ok(data) => serde_json::from_slice(&data).map_err(|e| {
                 Error::Invalid(format!(
@@ -140,13 +153,14 @@ impl Aliases {
         check_name(name)?;
         if is_near_safety(name) {
             return Err(Error::Invalid(format!(
-                "{name} is too close to take, give, stop or lock"
+                "{name} is too close to take, give, stop or lock, or to their old names pause and \
+                 resume"
             )));
         }
-        if let Some((_, app)) = built_in(name)
-            && alias != Alias::App((*app).into())
+        if let Some((known, app)) = looks_built_in(name)
+            && (name != *known || alias != Alias::App((*app).into()))
         {
-            return Err(Error::Invalid(format!("{name} always stands for {app}")));
+            return Err(Error::Invalid(format!("{known} always stands for {app}")));
         }
         if let Alias::Command(line) = &alias {
             if OTHER_COMMANDS.contains(&name) || script::is_command(name) {
@@ -167,7 +181,7 @@ impl Aliases {
     /// The app that a name stands for, or the name itself.
     pub fn app(&self, name: &str) -> String {
         match self.0.get(name) {
-            Some(Alias::App(app)) if built_in(name).is_none() => app.clone(),
+            Some(Alias::App(app)) if looks_built_in(name).is_none() => app.clone(),
             _ => built_in(name).map_or(name, |(_, app)| app).into(),
         }
     }
@@ -182,7 +196,10 @@ impl Aliases {
 
     /// Name, what it stands for, and whether it is built in.
     pub fn list(&self) -> Vec<(String, Alias, bool)> {
-        let own = self.0.iter().filter(|(name, _)| built_in(name).is_none());
+        let own = self
+            .0
+            .iter()
+            .filter(|(name, _)| looks_built_in(name).is_none());
         let own = own.map(|(n, a)| (n.clone(), a.clone(), false));
         let built_in = BUILT_IN
             .iter()
@@ -200,7 +217,13 @@ mod tests {
         let mut aliases = Aliases::default();
         assert_eq!(aliases.app("계산기"), "com.apple.calculator");
         assert_eq!(aliases.app("Notes"), "Notes");
-        for (name, app) in [("계산기", "com.example.mine"), ("maps", "Maps")] {
+        for (name, app) in [
+            ("계산기", "com.example.mine"),
+            ("maps", "Maps"),
+            ("Safari", "com.example.mine"),
+            ("Safari", "com.apple.mobilesafari"),
+            ("ｓafari", "com.example.mine"),
+        ] {
             assert!(aliases.add(name, Alias::App(app.into())).is_err());
         }
         aliases
@@ -208,8 +231,29 @@ mod tests {
             .unwrap();
         assert_eq!(aliases.app("mine"), "com.example.mine");
         for name in [
-            "Take", "tkae", "tak", "takes", "steal", "STOP", "sotp", "stopp", "Lock", "loc",
-            "blok", "gvie", "give", "iGive", "ake",
+            "Take",
+            "tkae",
+            "tak",
+            "takes",
+            "steal",
+            "STOP",
+            "sotp",
+            "stopp",
+            "Lock",
+            "loc",
+            "blok",
+            "gvie",
+            "give",
+            "iGive",
+            "ake",
+            "ｔａｋｅ",
+            "Ｔake",
+            "ｓｔｏ",
+            "pause",
+            "puase",
+            "Pause",
+            "resum",
+            "Resume",
         ] {
             let is_near = !["steal", "blok"].contains(&name);
             let line = Alias::Command("swipe up".into());
