@@ -22,8 +22,8 @@ use idevice::{
         AppServiceClient, CoreDeviceError, CoreDeviceServiceClient, ImageFormat,
         PasteboardServiceClient, ScreenCaptureServiceClient,
         hid::{
-            KeyboardUsage, MainKeyboardError, MainKeyboardService, TOUCHSCREEN_STATE_CONTACT,
-            TOUCHSCREEN_STATE_RELEASE, UniversalHidServiceClient,
+            ButtonState, IndigoHidClient, KeyboardUsage, MainKeyboardError, MainKeyboardService,
+            TOUCHSCREEN_STATE_CONTACT, TOUCHSCREEN_STATE_RELEASE, UniversalHidServiceClient,
         },
     },
     dvt::remote_server::RemoteServerClient,
@@ -40,7 +40,8 @@ use tokio::{
 use motion::Motion;
 
 use super::{
-    App, Asking, Changes, Connect, Device, Fault, Front, Input, Launch, Reading, Say, Touch,
+    App, Asking, Button, Changes, Connect, Device, Fault, Front, Input, Launch, Reading, Say,
+    Scene, Touch,
 };
 use crate::{
     media,
@@ -51,6 +52,7 @@ use crate::{
 type Socket = Box<dyn ReadWrite>;
 
 const CONNECT: Duration = Duration::from_secs(30);
+const CONSUMER_PAGE: u64 = 0x0C;
 const CLIPBOARD: &str = "general";
 const DEVICE_INFO: &str = "com.apple.instruments.server.services.deviceinfo";
 /// The library numbers channels from 1, and this connection only opens one.
@@ -162,6 +164,7 @@ pub struct IPhone {
     apps: Option<AppServiceClient<Socket>>,
     images: Option<ScreenCaptureServiceClient<Socket>>,
     touches: Option<UniversalHidServiceClient<Socket>>,
+    buttons: Option<IndigoHidClient<Socket>>,
     keyboard: Option<Keyboard>,
     stream: Option<LiveStream>,
 }
@@ -215,6 +218,7 @@ impl IPhone {
             apps: None,
             images: None,
             touches: None,
+            buttons: None,
             keyboard: None,
             stream: None,
         }
@@ -271,6 +275,7 @@ impl IPhone {
                     self.touches = Some(self.connect().await?);
                 }
             }
+            Input::Buttons => self.buttons = Some(self.connect().await?),
             // Nothing can be asked here, so start with a new one.
             Input::Keys => {
                 self.unplug().await;
@@ -302,6 +307,28 @@ impl IPhone {
         };
         client.send_touchscreen(state, x, y, None).await?;
         self.touches = Some(client);
+        Ok(())
+    }
+
+    async fn try_button(&mut self, button: Button, down: bool) -> Result<(), IdeviceError> {
+        // From the consumer page of the USB HID usage tables.
+        let usage = match button {
+            Button::Lock => 0x30,
+            Button::Home => 0x40,
+            Button::VolumeUp => 0xE9,
+            Button::VolumeDown => 0xEA,
+        };
+        let state = if down {
+            ButtonState::Down
+        } else {
+            ButtonState::Up
+        };
+        let mut client: IndigoHidClient<Socket> = match self.buttons.take() {
+            Some(client) => client,
+            None => self.connect().await?,
+        };
+        client.send_button(CONSUMER_PAGE, usage, state).await?;
+        self.buttons = Some(client);
         Ok(())
     }
 
@@ -575,6 +602,7 @@ impl Device for IPhone {
 
     async fn release(&mut self) {
         self.touches = None;
+        self.buttons = None;
         self.unplug().await;
         if let Some(stream) = self.stream.take() {
             stream.stop().await;
@@ -599,6 +627,13 @@ impl Device for IPhone {
         }
     }
 
+    async fn button(&mut self, button: Button, down: bool) -> Result<(), Fault> {
+        match self.try_button(button, down).await {
+            Ok(()) => Ok(()),
+            Err(e) => Err(fault(&self.adapter, e).await),
+        }
+    }
+
     async fn set_clipboard(&mut self, text: &str) -> Result<(), Fault> {
         let set = async {
             let mut client: PasteboardServiceClient<Socket> = self.connect().await?;
@@ -616,7 +651,7 @@ impl Device for IPhone {
 struct LiveStream {
     stop: oneshot::Sender<()>,
     last_packet: Arc<watch::Sender<Instant>>,
-    changes: Arc<watch::Sender<Option<Instant>>>,
+    changes: Arc<watch::Sender<Scene>>,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -625,7 +660,7 @@ impl LiveStream {
         let (stop, mut stopped) = oneshot::channel();
         let last_packet = Arc::new(watch::Sender::new(Instant::now()));
         let seen = last_packet.clone();
-        let changes = Arc::new(watch::Sender::new(None));
+        let changes = Arc::new(watch::Sender::new(Scene::default()));
         let changed = changes.clone();
         let task = tokio::spawn(async move {
             let mut motion = Motion::default();
@@ -638,9 +673,9 @@ impl LiveStream {
                         let now = Instant::now();
                         seen.send_replace(now);
                         if let media::Packet::Video(data) = packet
-                            && motion.is_change(&data, now)
+                            && let Some(scene) = motion.take(&data, now)
                         {
-                            changed.send_replace(Some(now));
+                            changed.send_replace(scene);
                         }
                     }
                 }

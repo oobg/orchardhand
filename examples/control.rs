@@ -10,9 +10,9 @@ use std::{io::BufRead, net::IpAddr, time::Duration};
 
 use orchardhand::{
     control::{
-        Batch, Connect, Control, Direction, Expect, Field, HiddenApp, Launch, Limits, Method,
-        Press, Scroll, Shot, ShotId, Step, Tap, Target, Type, Wait, iphone::Tailscale,
-        keys::Layout,
+        Batch, Button, Connect, Control, Direction, Expect, Field, HiddenApp, Key, KeyPress,
+        Launch, Limits, Method, Press, Scroll, Shot, ShotId, Step, Swipe, Tap, Target, Type, Wait,
+        iphone::Tailscale, keys::Layout,
     },
     phone::Point,
 };
@@ -28,8 +28,12 @@ capture FILE                 save the screen as a PNG; look at it before the nex
 open APP                     bring an app to the front
 tap APP|home X Y [sent|seen] tap a point, in fractions of the screen; with the last
                              word, come back once it went out or the screen changed
-taps APP|home X,Y X,Y...     tap points in one batch, with one capture at the end
+taps APP|home X,Y... [show]  tap points in one batch and tell if the screen changed;
+                             with the last word, also capture it at the end
 scroll APP|home up|down      scroll one step
+swipe APP|home X,Y X,Y MS    drag a finger from one point to the other
+key APP|home NAME            return, backspace, tab, up, down, left, right, volume-up,
+                             volume-down, home or lock
 type APP korean|english TEXT type into the focused field, never a password
 wait SECONDS";
 
@@ -164,6 +168,10 @@ async fn run(control: &Control, words: &[&str], line: &str, last: &mut Seen) {
             control.tap(tap).await
         }
         ["taps", app, ref points @ ..] => {
+            let (points, show) = match points {
+                [points @ .., "show"] => (points, true),
+                points => (points, false),
+            };
             let point = |p: &str| {
                 let (x, y) = p.split_once(',')?;
                 Point::new(x.parse().ok()?, y.parse().ok()?).ok()
@@ -178,11 +186,17 @@ async fn run(control: &Control, words: &[&str], line: &str, last: &mut Seen) {
             let batch = Batch {
                 expect: expect(app),
                 seen,
+                show,
                 steps: points.into_iter().map(tap).collect(),
                 ..Batch::default()
             };
             let report = control.batch(batch).await;
-            println!("{} done, in front: {:?}", report.done.len(), report.front);
+            println!(
+                "{} done, screen: {:?}, in front: {:?}",
+                report.done.len(),
+                report.change,
+                report.front
+            );
             if let Some(stopped) = report.stopped {
                 let (outcome, reason) = (stopped.report.outcome, stopped.report.reason);
                 println!("stopped at step {}: {outcome:?}, {reason:?}", stopped.step);
@@ -191,6 +205,45 @@ async fn run(control: &Control, words: &[&str], line: &str, last: &mut Seen) {
                 save(shot, file, last);
             }
             return;
+        }
+        ["swipe", app, from, to, ms] => {
+            let point = |p: &str| {
+                let (x, y) = p.split_once(',')?;
+                Point::new(x.parse().ok()?, y.parse().ok()?).ok()
+            };
+            let (Some(from), Some(to), Ok(ms)) = (point(from), point(to), ms.parse()) else {
+                return println!("{HELP}");
+            };
+            let swipe = Swipe {
+                expect: expect(app),
+                seen,
+                from,
+                to,
+                time: Duration::from_millis(ms),
+            };
+            control.swipe(swipe).await
+        }
+        ["key", app, name] => {
+            let key = match name {
+                "return" => Key::Return,
+                "backspace" => Key::Backspace,
+                "tab" => Key::Tab,
+                "up" => Key::Up,
+                "down" => Key::Down,
+                "left" => Key::Left,
+                "right" => Key::Right,
+                "volume-up" => Key::Button(Button::VolumeUp),
+                "volume-down" => Key::Button(Button::VolumeDown),
+                "home" => Key::Button(Button::Home),
+                "lock" => Key::Button(Button::Lock),
+                _ => return println!("{HELP}"),
+            };
+            let press = KeyPress {
+                key,
+                expect: expect(app),
+                seen,
+            };
+            control.press_key(press).await
         }
         ["scroll", app, way @ ("up" | "down")] => {
             let direction = if way == "up" {
