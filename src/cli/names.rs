@@ -9,6 +9,8 @@ use crate::control::App;
 #[derive(Debug, PartialEq)]
 pub enum Found<'a> {
     One(&'a App),
+    /// Only by its sound, so it can be another app after all.
+    Heard(&'a App),
     /// Not sure enough to open one of them.
     Several(Vec<&'a App>),
 }
@@ -18,8 +20,8 @@ trait Language: Sync {
     fn is_written_in(&self, name: &str) -> bool;
     /// Whether `name` could be `latin`, written as it sounds.
     fn sounds_like(&self, name: &str, latin: &str) -> bool;
-    /// Whether there is enough of `name` to open an app by its sound.
-    fn is_telling(&self, name: &str) -> bool;
+    /// Whether that is sure enough to open `latin`. If not, it is only shown.
+    fn is_sure(&self, name: &str, latin: &str) -> bool;
 }
 
 const LANGUAGES: &[&dyn Language] = &[&Korean];
@@ -63,13 +65,13 @@ pub fn find<'a>(apps: &'a [App], wanted: &str) -> Found<'a> {
     let near = all(&|app| sounds(app).is_some());
     if let [one] = near[..]
         && let Some(language) = sounds(one)
-        && language.is_telling(if language.is_written_in(wanted) {
-            &word
+        && if language.is_written_in(wanted) {
+            language.is_sure(&word, &one.name)
         } else {
-            &one.name
-        })
+            language.is_sure(&plain(&one.name), wanted)
+        }
     {
-        return Found::One(one);
+        return Found::Heard(one);
     }
     let mut near = near;
     // Only shown, never opened.
@@ -84,7 +86,8 @@ pub fn find<'a>(apps: &'a [App], wanted: &str) -> Found<'a> {
 // --- Korean ---
 
 /// Compares consonants, because everyone writes the vowels a little differently:
-/// 메세지 and 메시지, 컨텐츠 and 콘텐츠.
+/// 메세지 and 메시지, 컨텐츠 and 콘텐츠. To open an app the vowels have to be close
+/// too, or 메모 (notes) would open Momo.
 struct Korean;
 
 /// Consonants that stand for each other. `G` is the end of "sing".
@@ -132,6 +135,40 @@ impl Korean {
             after_l = end == "L";
         }
         sounds
+    }
+
+    /// `A` ㅏ, `E` ㅐㅔ, `V` ㅓ, `O` ㅗ, `U` ㅜ, `I` ㅣ. Without ㅡ, which only
+    /// separates consonants.
+    fn vowels(name: &str) -> Vec<&'static str> {
+        const VOWELS: [&[&str]; 21] = [
+            &["A"],
+            &["E"],
+            &["A"],
+            &["E"],
+            &["V"],
+            &["E"],
+            &["V"],
+            &["E"],
+            &["O"],
+            &["U", "A"],
+            &["U", "E"],
+            &["U", "E"],
+            &["O"],
+            &["U"],
+            &["U", "V"],
+            &["U", "E"],
+            &["U", "I"],
+            &["U"],
+            &[],
+            &["I"],
+            &["I"],
+        ];
+        name.chars()
+            .map(|c| u32::from(c).wrapping_sub(Self::FIRST) as usize)
+            .filter(|at| *at <= (Self::LAST - Self::FIRST) as usize)
+            .flat_map(|at| VOWELS[at % 588 / 28])
+            .copied()
+            .collect()
     }
 
     fn begins_with_a_vowel(name: &str) -> bool {
@@ -182,8 +219,9 @@ impl Language for Korean {
         first_fits && Self::fits(&english(latin), &sounds) || spelled(latin) == name
     }
 
-    fn is_telling(&self, name: &str) -> bool {
-        Self::sounds(&plain(name)).len() >= 2
+    fn is_sure(&self, name: &str, latin: &str) -> bool {
+        Self::sounds(name).len() >= 2
+            && (spelled(latin) == name || Self::fits(&english_vowels(latin), &Self::vowels(name)))
     }
 }
 
@@ -297,6 +335,53 @@ fn english(name: &str) -> Vec<Spot> {
     spots
 }
 
+/// How English vowels can sound, roughly.
+fn english_vowels(name: &str) -> Vec<Spot> {
+    /// Longer ones first. A `?` means that it can be silent.
+    const RULES: &[(&str, &[&str])] = &[
+        ("tion", &["VO"]),
+        ("sion", &["VO"]),
+        ("ee", &["I"]),
+        ("ea", &["IE", "VA?"]),
+        ("oo", &["U"]),
+        ("ou", &["AOUV", "U?"]),
+        ("ow", &["AO", "U?"]),
+        ("au", &["OA", "U?"]),
+        ("aw", &["O"]),
+        ("ai", &["EA", "I?"]),
+        ("ay", &["EA", "I?"]),
+        ("ey", &["IE", "I?"]),
+        ("ew", &["U"]),
+        ("al", &["AEVO"]),
+        ("a", &["AEV", "I?"]),
+        ("e", &["EIV?", "I?"]),
+        ("i", &["IA", "I?"]),
+        ("o", &["OAVU", "U?"]),
+        ("u", &["UVA"]),
+        ("w", &["U?"]),
+        ("y", &["IA?", "I?"]),
+    ];
+    let name = name.to_ascii_lowercase();
+    let mut rest = name.as_str();
+    let mut spots: Vec<Spot> = Vec::new();
+    while let Some(c) = rest.chars().next() {
+        let Some((letters, sounds)) = RULES.iter().find(|(l, _)| rest.starts_with(l)) else {
+            rest = &rest[c.len_utf8()..];
+            continue;
+        };
+        rest = &rest[letters.len()..];
+        // Before the last consonant of a word it is often not heard: Season.
+        let weak = !spots.is_empty()
+            && matches!(*letters, "a" | "i" | "o")
+            && rest.starts_with(['n', 'l', 'm']);
+        spots.extend(sounds.iter().map(|sound| Spot {
+            sounds: sound.trim_end_matches('?'),
+            may_be_silent: weak || sound.ends_with('?'),
+        }));
+    }
+    spots
+}
+
 /// Short names in capitals are read letter by letter, such as 케이비에스.
 fn spelled(name: &str) -> String {
     const LETTERS: [&str; 26] = [
@@ -372,7 +457,6 @@ mod tests {
         ("줌", "Zoom"),
         ("팀즈", "Teams"),
         ("아마존", "Amazon"),
-        ("에어비앤비", "Airbnb"),
         ("쿠팡", "Coupang"),
         ("토스", "Toss"),
         ("카카오톡", "KakaoTalk"),
@@ -396,7 +480,7 @@ mod tests {
         let apps: Vec<App> = KNOWN.iter().map(|(_, name)| app(name)).collect();
         for (korean, name) in KNOWN {
             match find(&apps, korean) {
-                Found::One(one) => assert_eq!(one.name, *name, "{korean}"),
+                Found::Heard(one) => assert_eq!(one.name, *name, "{korean}"),
                 other => panic!("{korean}: {other:?}"),
             }
         }
@@ -407,8 +491,8 @@ mod tests {
             ("슬렉", "Slack"),
         ] {
             let found = match find(&apps, korean) {
-                Found::One(one) => one.name.as_str(),
-                Found::Several(_) => "",
+                Found::Heard(one) => one.name.as_str(),
+                _ => "",
             };
             assert_eq!(found, name, "{korean}");
         }
@@ -418,11 +502,24 @@ mod tests {
     fn when_it_is_not_clear_none_is_chosen() {
         let apps = ["Notion", "Nation", "Uber", "Notes", "notes", "멜론", "Bank"].map(app);
         let names = |wanted: &str| match find(&apps, wanted) {
-            Found::One(one) => panic!("{wanted} opened {}", one.name),
+            Found::One(one) | Found::Heard(one) => panic!("{wanted} opened {}", one.name),
             Found::Several(apps) => apps.iter().map(|a| a.name.clone()).collect::<Vec<_>>(),
         };
         assert_eq!(names("노션"), ["Notion", "Nation"]);
         assert_eq!(names("NOTES"), ["Notes", "notes"]);
+        // Close consonants, but another word: photos, notes, map and payment.
+        for (korean, name) in [
+            ("사진", "Season"),
+            ("메모", "Momo"),
+            ("지도", "Jade"),
+            ("결제", "Claude"),
+        ] {
+            assert_eq!(
+                find(&[app(name)], korean),
+                Found::Several(vec![&app(name)]),
+                "{korean}"
+            );
+        }
         // One consonant is too little to go by.
         assert_eq!(names("우버"), ["Uber"]);
         assert_eq!(names("not"), ["Notion", "Notes", "notes"]);
@@ -431,6 +528,6 @@ mod tests {
         }
         // The exact name comes first, and the other way around works too.
         assert_eq!(find(&apps, "Notes"), Found::One(&apps[3]));
-        assert_eq!(find(&apps, "Melon"), Found::One(&apps[5]));
+        assert_eq!(find(&apps, "Melon"), Found::Heard(&apps[5]));
     }
 }

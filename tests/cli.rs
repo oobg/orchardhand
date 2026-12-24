@@ -186,28 +186,18 @@ async fn a_name_that_is_not_clear_gets_suggestions_and_opens_nothing() {
         let answer = ask(&mut session, open(name)).await;
         assert_eq!(answer.app.as_deref(), Some(APP), "{name}");
     }
-    let steps = vec![Move::Open {
-        app: "노츠".into()
-    }];
-    let batch = Request::Batch {
-        steps,
-        capture: None,
-        show: false,
-    };
-    assert_eq!(ask(&mut session, batch).await.outcome, Ending::Sent);
+    let answer = ask(&mut session, batch(vec![open_step("notes")])).await;
+    assert_eq!(answer.outcome, Ending::Sent);
+    // The step after it would press something in an app that was only guessed.
+    let answer = ask(&mut session, batch(vec![open_step("노츠")])).await;
+    assert_refused(&answer, "app_not_found");
+    assert!(answer.reason.unwrap().message.contains(APP));
     assert_eq!(phone.at().launched, [APP; 4]);
 
     // However it is written, a protected app stays closed.
     assert_refused(&ask(&mut session, open("뱅크")).await, "protected");
-    let steps = vec![Move::Open {
-        app: "뱅크".into()
-    }];
-    let batch = Request::Batch {
-        steps,
-        capture: None,
-        show: false,
-    };
-    assert_refused(&ask(&mut session, batch).await, "protected");
+    let answer = ask(&mut session, batch(vec![open_step("bank")])).await;
+    assert_refused(&answer, "protected");
     assert_eq!(phone.at().launched.len(), 4);
 }
 
@@ -527,7 +517,7 @@ async fn steps_with_a_protected_app_do_not_start() {
     let mut session = start(&phone, &folder);
     // Refused as a whole, also by name, because this is known before anything is
     // sent.
-    for bank in [BANK, "Bank", "뱅크"] {
+    for bank in [BANK, "Bank"] {
         let steps = vec![open_step(APP), open_step(bank)];
         let answer = ask(&mut session, batch(steps)).await;
         assert_eq!((answer.outcome, answer.done), (Ending::NotSent, Some(0)));

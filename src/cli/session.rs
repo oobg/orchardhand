@@ -278,7 +278,8 @@ impl Session {
 
     /// The bundle ID for each name. When it is not clear which app is meant, this
     /// only names those that are near, because the nearest could be the wrong one.
-    async fn locate(&self, wanted: &[&str]) -> Result<Vec<String>, Why> {
+    /// `by_sound` also takes an app that only sounds like the name.
+    async fn locate(&self, wanted: &[&str], by_sound: bool) -> Result<Vec<String>, Why> {
         const MOST: usize = 5;
         if wanted.iter().all(|name| is_bundle_id(name)) {
             return Ok(wanted.iter().map(|id| (*id).to_owned()).collect());
@@ -290,6 +291,8 @@ impl Session {
             }
             let near = match names::find(&apps, name) {
                 names::Found::One(app) => return Ok(app.bundle_id.clone()),
+                names::Found::Heard(app) if by_sound => return Ok(app.bundle_id.clone()),
+                names::Found::Heard(app) => vec![app],
                 names::Found::Several(near) => near,
             };
             let near: Vec<_> = near
@@ -635,7 +638,8 @@ impl Session {
         let named: Vec<_> = named.collect();
         let mut found = match named[..] {
             [] => Vec::new(),
-            _ => timer.time("find app", self.locate(&named)).await?,
+            // The next step would already press something in the wrong app.
+            _ => timer.time("find app", self.locate(&named, false)).await?,
         }
         .into_iter();
         let moves: Vec<Move> = moves
@@ -720,7 +724,7 @@ impl Session {
     }
 
     async fn open(&mut self, app: &str, show: bool, timer: &mut Timer) -> Result<Answer, Why> {
-        let mut found = timer.time("find app", self.locate(&[app])).await?;
+        let mut found = timer.time("find app", self.locate(&[app], true)).await?;
         let bundle_id = found.remove(0);
         if self.rules.permit()?.protects(&bundle_id) {
             return Err(Why::new(Code::Protected, "the owner protects this app"));
