@@ -57,7 +57,7 @@ iOS 26.5 시뮬레이터에서 확인한 결과다. 실기기와 셀룰러 주�
 
 아이폰에 개발자 이미지가 없으면 `ohand`가 묻지 않고 받아서 올린다. 이때 밖으로 나가는 것은 두 가지다.
 
-- GitHub의 공개 미러에서 이미지를 받는다. 받은 파일은 `ohand`에 적힌 SHA-256과 다르면 쓰지 않는다.
+- GitHub의 공개 미러 [doronz88/DeveloperDiskImage](https://github.com/doronz88/DeveloperDiskImage)에서 이미지를 받는다. 받은 파일은 `ohand`에 적힌 SHA-256과 다르면 쓰지 않는다.
 - 아이폰에 서명이 남아 있지 않으면 칩 식별자를 Apple에 보내 서명을 받는다. idevice는 이 요청을 **암호화하지 않은 HTTP로** 보낸다. 같은 네트워크에서 식별자를 볼 수 있다. 응답을 바꿔도 아이폰이 Apple 서명을 확인한다.
 
 ## 다음 단계

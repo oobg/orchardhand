@@ -4,10 +4,10 @@
 //! Adapted from `tools/src/coredevice_stream.rs` in jkcoxson/idevice.
 //! MIT License, see LICENSES/idevice.txt.
 
-use std::time::Duration;
+use std::{pin::Pin, time::Duration};
 
 use idevice::{
-    ReadWrite, RsdService,
+    IdeviceError, ReadWrite, RsdService,
     core_device::{
         CallInfoBlob, DisplayServiceClient, build_screen_audio_offer, build_screen_video_offer,
         build_start_audio_parameters, build_start_video_parameters,
@@ -18,7 +18,7 @@ use idevice::{
 use tokio::time::{sleep, timeout};
 use uuid::Uuid;
 
-use crate::phone::{Error, Result};
+use crate::phone::Error;
 
 /// What Apple's own client sends. A larger mask makes the device reject the video.
 const CLIENT_SUPPORTED_FEATURES: u64 = 140;
@@ -27,7 +27,7 @@ const MAIN_DISPLAY: i64 = 1;
 pub struct Stream {
     client: DisplayServiceClient<Box<dyn ReadWrite>>,
     /// Closing these ports ends the stream.
-    _audio: UdpSocketHandle,
+    audio: UdpSocketHandle,
     video: UdpSocketHandle,
 }
 
@@ -39,6 +39,15 @@ impl Stream {
         sleep(Duration::from_millis(300)).await;
     }
 
+    /// Take the next packet and throw it away. A stream that stays open needs
+    /// this, because unread packets pile up in memory. False once it is closed.
+    pub async fn discard_one(&self) -> bool {
+        tokio::select! {
+            packet = self.video.recv() => packet.is_ok(),
+            packet = self.audio.recv() => packet.is_ok(),
+        }
+    }
+
     pub async fn stop(mut self) {
         // Input is not acknowledged. Closing at once can overtake it on a slow
         // connection, and iOS then drops it.
@@ -48,11 +57,31 @@ impl Stream {
     }
 }
 
-pub async fn start(adapter: &mut AdapterHandle, rsd: &mut RsdHandshake) -> Result<Stream> {
+/// Open a service so that the wait can move between threads, which the library's
+/// own `connect_rsd` does not promise.
+pub fn open_service<'a, S: RsdService + Send + 'static>(
+    adapter: &'a mut AdapterHandle,
+    rsd: &'a RsdHandshake,
+) -> Pin<Box<dyn Future<Output = Result<S, IdeviceError>> + Send + 'a>> {
+    Box::pin(async move {
+        let port = rsd
+            .services
+            .get(&*S::rsd_service_name())
+            .ok_or(IdeviceError::ServiceNotFound)?
+            .port;
+        let stream = adapter.connect(port).await?;
+        S::from_stream(Box::new(stream)).await
+    })
+}
+
+pub async fn start(
+    adapter: &mut AdapterHandle,
+    rsd: &RsdHandshake,
+) -> crate::phone::Result<Stream> {
     let refused = |step: &str, e: &dyn std::fmt::Debug| {
         Error::Device(format!("could not open the screen stream ({step}): {e:?}"))
     };
-    let mut client = DisplayServiceClient::connect_rsd(adapter, rsd)
+    let mut client: DisplayServiceClient<Box<dyn ReadWrite>> = open_service(adapter, rsd)
         .await
         .map_err(|e| refused("display service", &e))?;
     let audio = adapter
@@ -109,7 +138,7 @@ pub async fn start(adapter: &mut AdapterHandle, rsd: &mut RsdHandshake) -> Resul
         .map_err(|e| refused("video", &e))?;
     Ok(Stream {
         client,
-        _audio: audio,
+        audio,
         video,
     })
 }
