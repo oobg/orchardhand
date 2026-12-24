@@ -52,6 +52,7 @@ impl<C: Connect> Worker<C> {
             front: None,
             screen: None,
             capture: None,
+            not_shown: None,
         };
         if let Err((step, reason)) = self.check_steps(&batch.steps) {
             report.stopped = Some(Stopped {
@@ -103,7 +104,11 @@ impl<C: Connect> Worker<C> {
         }
         self.end_tracks(&mut report, run.sent).await;
         if batch.show {
-            self.show_now(&mut report, run.sent).await;
+            if let Err(reason) = self.show_now(&mut report, run.sent).await {
+                report.screen = None;
+                report.capture = None;
+                report.not_shown = Some(self.why(reason));
+            }
         } else {
             let last = match &report.stopped {
                 Some(stopped) => Some(&stopped.report),
@@ -598,9 +603,10 @@ impl<C: Connect> Worker<C> {
     }
 
     /// Show the caller where the batch ended. The last step has often done that.
-    async fn show_now(&mut self, report: &mut BatchReport, sent: bool) {
-        if self.unwanted().is_some() {
-            return;
+    /// An error says why nothing may be shown.
+    async fn show_now(&mut self, report: &mut BatchReport, sent: bool) -> Result<(), Reason> {
+        if let Some(reason) = self.unwanted() {
+            return Err(reason);
         }
         let unseen = self.look_after;
         let last = match &mut report.stopped {
@@ -612,18 +618,18 @@ impl<C: Connect> Worker<C> {
             report.capture = last.capture.take();
             last.front.clone()
         });
-        if self.may_show().is_err() {
+        if let Err(reason) = self.may_show() {
             report.front = shown;
-            return;
+            return Err(reason);
         }
         if report.screen.is_none() && report.capture.is_none() {
-            let Ok(front) = ask!(self, self.limits.call, ask_front()) else {
-                return;
-            };
+            let asked = Instant::now();
+            let front = ask!(self, self.limits.call, ask_front()).map_err(Reason::Phone)?;
             report.front = Some(front.clone());
-            if front == Front::Locked || self.allowed(&front).is_err() {
-                return;
+            if front == Front::Locked {
+                return Err(Reason::OutdatedPicture(front));
             }
+            self.allowed(&front)?;
             // Whatever ended the batch, there is time for one look.
             self.halt = Halt::default();
             self.deadline = Instant::now() + self.limits.settle;
@@ -633,6 +639,14 @@ impl<C: Connect> Worker<C> {
                     report.screen = Some(screen);
                 }
                 None => {
+                    // A phone that answers slowly has to answer several times.
+                    self.deadline = Instant::now() + self.limits.settle * 3;
+                    let is_clear = matches!(front, Front::App(_) | Front::Home);
+                    if !self.keep_out.is_empty() && is_clear && asked.elapsed() <= self.limits.fresh
+                    {
+                        // It starts the screen stream, without asking all over again.
+                        self.watch_screen().await?;
+                    }
                     if sent {
                         let _ = self.hold(BEFORE_CAPTURE).await;
                     }
@@ -646,6 +660,7 @@ impl<C: Connect> Worker<C> {
                             if let Some(front) = reason.front() {
                                 report.front = Some(front.clone());
                             }
+                            return Err(reason);
                         }
                     }
                 }
@@ -662,18 +677,13 @@ impl<C: Connect> Worker<C> {
                 ))),
             };
             if let Err(reason) = shows {
-                report.capture = None;
                 report.front = reason.front().cloned();
                 self.unsee(unseen);
+                return Err(reason);
             }
         }
-        if report
-            .front
-            .as_ref()
-            .is_some_and(|f| self.allowed(f).is_err())
-        {
-            report.screen = None;
-            report.capture = None;
+        if let Some(front) = &report.front {
+            self.allowed(front)?;
         }
         if let Some(screen) = &report.screen {
             // As good as a look by the caller.
@@ -683,6 +693,7 @@ impl<C: Connect> Worker<C> {
                 _ => None,
             };
         }
+        Ok(())
     }
 }
 

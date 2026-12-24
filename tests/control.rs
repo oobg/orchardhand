@@ -60,6 +60,7 @@ struct Phone {
 
     front: Front,
     front_delay: Duration,
+    picture_delay: Duration,
     /// How often somebody asked what is in front.
     asked_front: usize,
     /// The phone tells on its own what is in front.
@@ -267,6 +268,8 @@ impl Device for Line {
     }
 
     async fn capture(&mut self) -> Result<Vec<u8>, Fault> {
+        let delay = self.0.lock().unwrap().picture_delay;
+        sleep(delay).await;
         let mut p = self.0.lock().unwrap();
         p.captures += 1;
         if let Some(change) = p.before_picture.take() {
@@ -381,6 +384,7 @@ fn phone() -> Shared {
         unlock_wait: None,
         front: Front::App(APP.into()),
         front_delay: Duration::from_millis(50),
+        picture_delay: Duration::ZERO,
         asked_front: 0,
         heard: None,
         front_after_touch: None,
@@ -4373,5 +4377,60 @@ async fn a_moving_screen_is_shown_when_the_phone_tells_of_every_app() {
         let is_back = then.is_some() && is_shown;
         assert_eq!(at(&phone).captures, if is_back { 2 } else { 1 });
         assert!(started.elapsed() >= Duration::from_secs(1) || !is_shown);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_slow_phone_still_shows_where_the_batch_ended() {
+    for step in [Step::Open(launch(APP)), Step::Go(Go::Home)] {
+        for tells in [false, true] {
+            for delay in [50, 500, 1000, 1500, 2300] {
+                let phone = phone();
+                at(&phone).readable = false;
+                at(&phone).stream = Some(Arc::new(watch::Sender::new(STILL)));
+                at(&phone).front_delay = Duration::from_millis(delay);
+                at(&phone).picture_delay = Duration::from_millis(800);
+                if tells {
+                    telling(&phone);
+                }
+                let batch = Batch {
+                    keep_out: vec!["com.example.bank".into()],
+                    ..steps([step.clone()])
+                };
+                let started = Instant::now();
+                let report = start(&phone).batch(batch).await;
+                assert_eq!(report.stopped, None, "{step:?} {delay}");
+                assert_eq!(report.not_shown, None, "{step:?} {delay}");
+                assert!(report.capture.is_some(), "{step:?} {delay}");
+                assert!(started.elapsed() < Duration::from_secs(30));
+            }
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_batch_says_why_nothing_is_shown() {
+    let bank = || Front::App("com.example.bank".into());
+    let moving = Scene {
+        is_still: false,
+        changed: None,
+    };
+    let to_bank: Then = |p| p.front = Front::App("com.example.bank".into());
+    for (scene, then, reason) in [
+        (moving, None, Reason::ScreenMoved),
+        (STILL, Some(to_bank), Reason::KeptOut(bank())),
+    ] {
+        let phone = phone();
+        at(&phone).readable = false;
+        at(&phone).stream = Some(Arc::new(watch::Sender::new(scene)));
+        at(&phone).before_picture = then;
+        let batch = Batch {
+            keep_out: vec!["com.example.bank".into()],
+            ..steps([Step::Pause(Duration::from_millis(1))])
+        };
+        let report = start(&phone).batch(batch).await;
+        assert_eq!(report.stopped, None);
+        assert!(report.capture.is_none() && report.screen.is_none());
+        assert_eq!(report.not_shown, Some(reason));
     }
 }

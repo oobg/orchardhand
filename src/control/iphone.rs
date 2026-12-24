@@ -66,6 +66,7 @@ const DEVICE_INFO: &str = "com.apple.instruments.server.services.deviceinfo";
 /// The library numbers channels from 1, and this connection only opens one.
 const DEVICE_INFO_CHANNEL: i32 = 1;
 const HOME_SCREEN: &str = "SpringBoard";
+const WIDGETS: &str = "com.apple.chrono.WidgetRenderer";
 /// Seen on a phone as in front whatever the owner was looking at.
 const SYSTEM_SCREENS: [&str; 2] = ["AccessibilityUIServer", "InputUI"];
 /// iOS needs a moment to notice a keyboard that was just plugged in.
@@ -853,7 +854,7 @@ fn front_among<'a>(
         return Front::Unclear("the Home Screen is not running".into());
     }
     let (pages, mut apps): (Vec<_>, Vec<_>) = others.into_iter().partition(|p| p.is_page);
-    apps.retain(|p| !system_screens.contains(&p.name));
+    apps.retain(|p| !system_screens.contains(&p.name) && !draws_widgets(p));
     match apps.as_slice() {
         // Some app shows that page, and the iPhone did not say which.
         [] if !pages.is_empty() => Front::Unclear("a web page without its app".into()),
@@ -864,6 +865,12 @@ fn front_among<'a>(
         },
         several => Front::Unclear(format!("{} processes at once", several.len())),
     }
+}
+
+/// Seen as in front on a Home Screen with a widget, along with what is really there.
+fn draws_widgets(p: &Shown) -> bool {
+    let id = p.bundle_id.as_deref();
+    id.is_some_and(|id| id.starts_with(WIDGETS))
 }
 
 /// iOS draws web pages in processes of its own, which it marks along with the app
@@ -966,6 +973,16 @@ mod tests {
         assert_eq!(front(&home(), Some(false)), Front::Home);
         let calculator = with("Calculator", app);
         assert_eq!(front(&calculator, Some(false)), Front::App(app.into()));
+        // What a phone with a widget on its Home Screen answered.
+        let widget = process(
+            "WidgetRenderer_Default",
+            "com.apple.chrono.WidgetRenderer-Default",
+            Some(true),
+        );
+        let with_widget = |list: Vec<Dictionary>| [list, vec![widget.clone()]].concat();
+        assert_eq!(front(&with_widget(home()), Some(false)), Front::Home);
+        let under = with_widget(calculator.clone());
+        assert_eq!(front(&under, Some(false)), Front::App(app.into()));
         // What a phone answered while locked.
         assert_eq!(front(&home(), Some(true)), Front::Locked);
         assert_eq!(front(&calculator, Some(true)), Front::Locked);

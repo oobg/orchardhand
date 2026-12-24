@@ -23,7 +23,7 @@ idevice의 주석에는 다른 도구의 이름과 동작을 언급한 곳이 �
 
 | 시험 | 결과 |
 |---|---|
-| `runningProcesses` 응답 | `foregroundRunning`과 `bundleIdentifier`가 있음. 홈 화면에서도 `SpringBoard`, `AccessibilityUIServer`, `InputUI`가 앞에 있다고 나옴 |
+| `runningProcesses` 응답 | `foregroundRunning`과 `bundleIdentifier`가 있음. 홈 화면에서도 `SpringBoard`, `AccessibilityUIServer`, `InputUI`가 앞에 있다고 나옴. 위젯이 있는 홈 화면에서는 `WidgetRenderer_Default`(`com.apple.chrono.WidgetRenderer-Default`)도 나옴(iPhone 13 Pro Max에서 확인) |
 | `IndigoHidClient`로 보낸 키 | 화면이 한글 자판이어도 영문이 들어감. 키 간격을 늘리거나 지구본 키로 자판을 바꿔도 같음 |
 | `create_main_keyboard`로 만든 가상 키보드 | 고른 자판대로 들어감. 붙어 있는 동안 화면 자판이 사라져 입력칸 위치가 바뀜 |
 | Control-공백 뒤 약 1초 안에 누른 공백 | 여러 번 빠짐. 글자는 빠지지 않음. 2.5초 뒤에 누른 공백은 빠지지 않음 |

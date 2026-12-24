@@ -226,18 +226,16 @@ impl<A: Ask> Session<'_, A> {
                         _ => self.take(&message),
                     }
                 }
-                locked = answer(&mut locking) =>
-                {
-                                        let Some(locked) = locked else {
+                locked = answer(&mut locking) => {
+                    let Some(locked) = locked else {
                         return Err(io::ErrorKind::InvalidData.into());
                     };
                     if let Some(beat) = &mut beat {
                         beat.locked = Some(locked);
                     }
                 }
-                list = answer(&mut listing) =>
-                {
-                                        let list = list.ok_or(io::ErrorKind::InvalidData)?;
+                list = answer(&mut listing) => {
+                    let list = list.ok_or(io::ErrorKind::InvalidData)?;
                     // Otherwise nobody knows which of the two is newer.
                     if self.changes == changes_before {
                         self.shown = Some(list);

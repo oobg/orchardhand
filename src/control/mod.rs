@@ -950,6 +950,9 @@ pub struct BatchReport {
     pub screen: Option<Screen>,
     /// The next request can name this one, after a look at it.
     pub capture: Option<Shot>,
+    /// Why there is neither `screen` nor `capture`, although [`Batch::show`] asked
+    /// for one. The steps may still have worked.
+    pub not_shown: Option<Reason>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1430,6 +1433,7 @@ fn batch_failed(input: Option<u64>, report: Report) -> BatchReport {
         front: None,
         screen: None,
         capture: None,
+        not_shown: None,
     }
 }
 
