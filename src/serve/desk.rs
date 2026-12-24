@@ -483,13 +483,20 @@ impl Switcher {
         self.watch.begin();
     }
 
-    /// Something else in front means that the owner left it.
+    /// Another app in front means that the owner opened it. The Home Screen does
+    /// not, because it can be named while the app switcher is still there.
     fn saw(&mut self, front: &Front) {
-        if self.is_open
-            && matches!(front, Front::App(_) | Front::Home)
-            && self.under.get_or_insert_with(|| front.clone()) != front
-        {
+        if !self.is_open {
+            return;
+        }
+        if self.under.is_none() && matches!(front, Front::App(_) | Front::Home) {
+            self.under = Some(front.clone());
+        }
+        let is_new = self.under.as_ref().is_some_and(|under| under != front);
+        if is_new && matches!(front, Front::App(_)) {
             self.watch.was_left_by_hand();
+        } else {
+            self.watch.may_be_back();
         }
     }
 

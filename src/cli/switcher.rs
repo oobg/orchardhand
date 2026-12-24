@@ -9,7 +9,10 @@ use std::{
     time::Duration,
 };
 
-use tokio::time::{Instant, sleep_until, timeout_at};
+use tokio::{
+    sync::watch,
+    time::{Instant, sleep, timeout_at},
+};
 
 use crate::control::{
     App, Asking, Batch, Button, Changes, Connect, Control, Device, Expect, Fault, Front, Input,
@@ -24,6 +27,8 @@ const CHANGE: Duration = Duration::from_millis(if cfg!(test) { 1500 } else { 500
 /// Something small can move before the app covers the screen, such as a banner. So
 /// the time begins again with every change, but not longer than this.
 const LONGEST: Duration = Duration::from_millis(if cfg!(test) { 3000 } else { 5000 });
+/// How often to look for another change meanwhile.
+const NOTICE: Duration = Duration::from_millis(100);
 /// How long the app switcher may take to open. Only a still screen shows when it
 /// changes.
 const OPENS: Duration = Duration::from_secs(1);
@@ -45,14 +50,46 @@ struct Seen {
 struct Left {
     at: Instant,
     changes: Option<Changes>,
-    /// Whether the screen has changed since.
-    changed: bool,
+    /// Whether the screen changed soon after. `None` until that is known.
+    sign: Sign,
+    /// The owner opened another app, and nobody saw how the screen changed.
+    by_hand: bool,
 }
 
+type Sign = watch::Receiver<Option<bool>>;
+
 impl Left {
-    fn has_changed(&self) -> bool {
-        let since = |scene: &Scene| scene.changed.is_some_and(|at| at >= self.at);
-        self.changed || self.changes.as_ref().is_some_and(|c| since(&c.borrow()))
+    fn new(changes: Option<Changes>) -> Self {
+        let at = Instant::now();
+        let (tell, sign) = watch::channel(None);
+        let mut heard = changes.clone();
+        // Also when nobody asks. A change that comes much later could be anything,
+        // such as a clock.
+        tokio::spawn(async move {
+            let new = |scene: &Scene| scene.changed.is_some_and(|changed| changed >= at);
+            let has_changed = match &mut heard {
+                Some(changes) => timeout_at(at + CHANGE, changes.wait_for(new)).await,
+                None => return tell.send_replace(Some(false)),
+            };
+            let has_changed = has_changed.is_ok_and(|scene| scene.is_ok());
+            tell.send_replace(Some(has_changed))
+        });
+        Self {
+            at,
+            changes,
+            sign,
+            by_hand: false,
+        }
+    }
+
+    /// The end of the wait, as far as it is known now.
+    fn until(&self) -> Instant {
+        let last = self.changes.as_ref().and_then(|c| c.borrow().changed);
+        match last.filter(|last| *last >= self.at) {
+            Some(last) => (last + LEAVING).min(self.at + LONGEST),
+            None if self.by_hand => self.at + LONGEST,
+            None => self.at + LEAVING,
+        }
     }
 }
 
@@ -71,7 +108,8 @@ impl Watch {
         let mut seen = self.seen();
         seen.last = None;
         // Once something covers it, whatever comes next says nothing new.
-        seen.is_on = !seen.left.as_ref().is_some_and(Left::has_changed);
+        let covered = |left: &Left| *left.sign.borrow() == Some(true);
+        seen.is_on = !seen.left.as_ref().is_some_and(covered);
     }
 
     /// After an input that left it, as far as the iPhone says.
@@ -88,11 +126,17 @@ impl Watch {
         let mut seen = self.seen();
         if seen.left.is_none() {
             seen.left = Some(Left {
-                at: Instant::now(),
-                changes: None,
-                changed: true,
+                by_hand: true,
+                ..Left::new(None)
             });
         }
+    }
+
+    /// The app from before is named again. Its owner may be back in it, or in the
+    /// app switcher.
+    pub fn may_be_back(&self) {
+        let mut seen = self.seen();
+        seen.left = seen.left.take().filter(|left| !left.by_hand);
     }
 
     /// The screen can be watched from now on.
@@ -119,11 +163,7 @@ impl Watch {
     }
 
     fn leaves(&self, changes: Option<Changes>) {
-        self.seen().last = Some(Left {
-            at: Instant::now(),
-            changes,
-            changed: false,
-        });
+        self.seen().last = Some(Left::new(changes));
     }
 
     /// Waits until the app switcher is surely gone: the screen has changed since it
@@ -137,8 +177,7 @@ impl Watch {
         front: &Front,
         keep_out: Vec<String>,
     ) -> Result<Option<Shot>, Reason> {
-        let left = self.seen().left.clone().ok_or(Reason::AppSwitcher)?;
-        let since = left.at;
+        let mut left = self.seen().left.clone().ok_or(Reason::AppSwitcher)?;
         let expect = match front {
             Front::App(id) => Expect::App(id.clone()),
             _ => Expect::Home,
@@ -151,35 +190,22 @@ impl Watch {
             steps: vec![Step::Capture],
             ..Batch::default()
         };
-        let mut changes = left.changes;
-        if left.changed && changes.is_none() {
-            // Taking one is also what starts to watch the screen.
-            picture(control, batch.clone()).await?;
-            changes = self.seen().left.as_ref().and_then(|l| l.changes.clone());
-        }
-        if !left.changed {
-            let has_changed = match &mut changes {
-                Some(changes) => {
-                    let new = |scene: &Scene| scene.changed.is_some_and(|at| at >= since);
-                    let changed = timeout_at(since + CHANGE, changes.wait_for(new)).await;
-                    changed.is_ok_and(|scene| scene.is_ok())
-                }
-                None => false,
-            };
-            // Without the sign, a later change could be anything.
-            let mut seen = self.seen();
-            seen.left = seen.left.take().filter(|_| has_changed);
-            let left = seen.left.as_mut().ok_or(Reason::AppSwitcher)?;
-            left.changed = true;
-        }
-        loop {
-            let last = changes.as_ref().and_then(|c| c.borrow().changed);
-            let last = last.map_or(since, |at| at.max(since));
-            let until = (last + LEAVING).min(since + LONGEST);
-            if until <= Instant::now() {
-                break;
+        if left.by_hand {
+            if left.changes.is_none() {
+                // Taking one is also what starts to watch the screen.
+                picture(control, batch.clone()).await?;
+                left = self.seen().left.clone().ok_or(Reason::AppSwitcher)?;
             }
-            sleep_until(until).await;
+        } else {
+            let sign = left.sign.wait_for(Option::is_some).await;
+            if !sign.is_ok_and(|sign| *sign == Some(true)) {
+                self.seen().left = None;
+                return Err(Reason::AppSwitcher);
+            }
+        }
+        // It can become later meanwhile.
+        while left.until() > Instant::now() {
+            sleep((left.until() - Instant::now()).min(NOTICE)).await;
         }
         picture(control, batch).await
     }

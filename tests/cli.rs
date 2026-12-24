@@ -440,6 +440,28 @@ async fn the_app_switcher_is_not_forgotten_while_no_app_is_protected() {
     }
 }
 
+/// A clock that moves much later is no sign.
+#[tokio::test(start_paused = true)]
+async fn only_a_change_soon_after_leaving_the_app_switcher_counts() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    folder.protect(false, &[]);
+    let mut session = start(&phone, &folder);
+    let recents = Request::Go {
+        to: Go::Recents,
+        show: false,
+    };
+    ask(&mut session, recents).await;
+    phone.at().front = Front::App(APP.into());
+    phone.at().covers_after = None;
+    ask(&mut session, open(APP)).await;
+    sleep(Duration::from_secs(40)).await;
+    phone.at().stops_moving();
+    folder.rules(false);
+    let screen = ask(&mut session, Request::Screen).await;
+    assert_eq!(screen.reason.unwrap().code, "app_switcher");
+    assert_eq!(phone.at().captures, 0);
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_banner_does_not_show_that_the_app_switcher_is_gone() {
     let (phone, folder) = (Fake::new(), Folder::new());

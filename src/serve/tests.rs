@@ -2338,19 +2338,46 @@ async fn the_app_switcher_can_be_left_by_hand_or_without_protected_apps() {
         connection: looker.clone(),
         app: "Looker".into(),
     };
-    for (app, is_seen) in [("com.example.other", true), ("com.example.before", false)] {
+    let (before, other) = ("com.example.before", "com.example.other");
+    // Where the owner goes, when the screen changes after that, and when it may be
+    // seen at the earliest.
+    for (fronts, change, earliest) in [
+        (vec![Front::App(other.into())], None, Some(3000)),
+        (vec![Front::App(other.into())], Some(200), Some(1700)),
+        (vec![Front::App(other.into())], Some(2000), Some(3000)),
+        (vec![Front::App(before.into())], None, None),
+        (vec![Front::Home], None, None),
+        // For a moment, in which somebody asked.
+        (
+            vec![Front::App(other.into()), Front::App(before.into())],
+            None,
+            None,
+        ),
+    ] {
         let desk = after_recents(&phone, &store).await;
         hides_switcher(&desk.submit(looker(), Order::Screenshot).await);
-        phone.show(Front::App(app.into()));
+        let (last, first) = fronts.split_last().unwrap();
+        for front in first {
+            phone.show(front.clone());
+            desk.submit(looker(), Order::Status).await;
+        }
+        phone.show(last.clone());
         let began = std::time::Instant::now();
-        let looks = phone.looks();
-        let seen = desk.submit(looker(), Order::Screenshot).await;
-        if is_seen {
-            assert!(is_view(&seen), "{seen:?}");
-            assert!(began.elapsed() >= Duration::from_millis(1500));
-        } else {
-            hides_switcher(&seen);
-            assert_eq!(phone.looks(), looks);
+        let changing = async {
+            if let Some(after) = change {
+                sleep(Duration::from_millis(after)).await;
+                phone.stops_moving();
+            }
+        };
+        let looking = desk.submit(looker(), Order::Screenshot);
+        let (seen, ()) = tokio::join!(looking, changing);
+        match earliest {
+            Some(earliest) => {
+                assert!(is_view(&seen), "{fronts:?} {seen:?}");
+                let took = began.elapsed();
+                assert!(took >= Duration::from_millis(earliest), "{took:?}");
+            }
+            None => hides_switcher(&seen),
         }
         desk.close().await;
     }
