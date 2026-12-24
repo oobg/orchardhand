@@ -70,6 +70,13 @@ on the screen now, because the screen cannot be read as text yet. By naming it y
 password. While it runs, other users of this computer can see `type "text"` in the list of processes, and your shell
 keeps it in its history. For anything private, use `type -`, which reads the text from standard input.
 
+The iPhone writes letters more slowly than they can be sent, so `type` stays only a few letters ahead of it. That takes about
+35 ms for each key press, and most Korean syllables need two or three. Each change between Korean and English adds about 3 seconds. While
+the emoji keyboard is open, `type` sends nothing and ends with `screen_unreadable`. Close that keyboard first.
+
+At most 30 keys go out before the iPhone has confirmed again that the right app is in front. If it does not answer, typing
+stops and ends as `unknown`. After a stop, letters that were already sent may still appear for a moment.
+
 ## Fast taps
 
 `ohand tap` comes back once the screen changed, or after about a second without a change. It says which. When the
