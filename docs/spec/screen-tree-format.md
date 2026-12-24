@@ -42,16 +42,16 @@ A reader ignores keys it does not know. Adding keys or new kinds of `type` keeps
 | `name` | string or `null` | Attribute 3. `""` when an empty string came, `null` when the attribute is missing |
 | `value` | string or `null` | Attribute 53. Read it together with `value_status`. |
 | `value_status` | string | How to take `value` (section 4) |
-| `on` | true/false or `null` | On or off. False when a switch has the value `0`. Otherwise `null` |
-| `enabled` | true/false or `null` | False when trait bit 8 is set. `null` when it is not |
+| `on` | true/false or `null` | On or off. False when a switch has the value `0`, true when it has `1`. Otherwise `null` |
+| `enabled` | true/false or `null` | False when trait bit 8 is set. True for a `button` without it. Otherwise `null` |
+| `focused` | true/false or `null` | For `text_field`, `password_field` and `search_field`: whether typed text goes there (trait bit 21). `null` for every other kind. May be missing in trees made before it was added. |
 | `frame` | object or `null` | Attribute 21. `x`, `y`, `width`, `height` |
 | `tap` | object or `null` | Where to press. `x`, `y` and its basis `source` |
 | `parent` | string or `null` | The `ref` of the parent. Only confirmed relations. |
 | `identifier` | string or `null` | Attribute 25. A name set by the app |
 | `raw.bits` | list of integers | Positions of the bits that are set in attribute 77, smallest first |
 
-- **A switch that is on is still `null`.** That the value `1` means on is an assumption, and we have never read a switch that is on. Once confirmed on a real iPhone, `1` becomes true. The format stays the same. Until then the `"1"` in `value` is visible as it is.
-- **`enabled` being `null` does not mean that it can be used.** The meaning of bit 8 comes from a public post, and we have not confirmed what it means when the bit is not set.
+- **`on` and `enabled` were compared with the picture on an iPhone 13 Pro Max with iOS 27.2.1**: one switch that was on and one that was off in Settings, a checked checkbox on a web page, and a disabled and an enabled button in Safari and on a web page.
 - **`parent` is always `null` for now.** The attributes for child elements are reported to have gaps. The reading order is the order of `elements`.
 - **Traits are not given as one number.** Integers above 2 to the power of 53 change in some languages that read JSON. So they are given as bit positions.
 - If an element cannot be decoded, only that element is left out and `elements` is put in `missing`.
@@ -62,8 +62,10 @@ Check from the top and use the first that matches.
 
 | `type` | Condition | How certain |
 | --- | --- | --- |
-| `switch` | bit 53 | Seen once on a real iPhone |
-| `search_field` | bit 10 | Seen once on a real iPhone |
+| `password_field` | bit 24 | Seen on a web page on a real iPhone. Not yet seen in an app. |
+| `switch` | bit 53 | Seen on a real iPhone, also for a checkbox on a web page |
+| `search_field` | bit 10 | Seen on a real iPhone |
+| `text_field` | bit 18 | Seen on a real iPhone. The address field of Safari and web pages. |
 | `link` | bit 1 | Reported |
 | `key` | bit 5 | Seen on a real iPhone. The digits of Calculator are included too. |
 | `button` | bit 0 | Seen on a real iPhone |
@@ -71,18 +73,18 @@ Check from the top and use the first that matches.
 | `text` | bit 6 | Seen on a real iPhone |
 | `unknown` | everything else | |
 
-`text_field`, `password_field`, `image`, `slider` and `tab` are only reserved names. **They are not used and stay `unknown` until we have confirmed how to tell them apart.** A reader treats a kind that is not in the list like `unknown`.
+`image`, `slider` and `tab` are only reserved names. **They are not used and stay `unknown` until we have confirmed how to tell them apart.** A reader treats a kind that is not in the list like `unknown`.
 
 ### Where to press
 
-1. If attribute 1 came, use that point and set `source` to `"device"`.
+1. If attribute 1 came and lies inside `frame`, use that point and set `source` to `"device"`.
 2. If not, use the middle of the part of `frame` that is visible on screen and set `source` to `"center"`.
 3. If no point can be found, the point is off screen or the visible area is 0, `tap` is `null`.
 4. If `orientation` is `"landscape"`, `tap` is `null`. We do not know what positions refer to in landscape.
 
 The origin is the top left of the screen. A control module that needs coordinates from 0 to 1 divides `x` by `screen.width` and `y` by `screen.height`.
 
-**We have never pressed a position that was read to see whether it is right.** Elements inside a Home Screen widget are reported to come with positions relative to the widget.
+Taps on positions that were read hit the right keys in Calculator and the right controls in Safari. For the focused address field of Safari, attribute 1 was `{0, 0}`, far outside of the field, which is why it has to lie inside `frame`. Elements inside a Home Screen widget are reported to come with positions relative to the widget.
 
 ## 3. Screen numbers and element numbers
 
@@ -150,13 +152,11 @@ A confirmed orientation is fetched once per connection and reused. It is dropped
 | `maybe_placeholder` | string | We do not know whether it is a hint or text that was entered. Used for search fields. |
 | `withheld` | `null` | A value came but was left out because it may be a password |
 
-**We do not know yet how to recognize a password field.** So the rules stay on the safe side.
+**A password field was recognized only on a web page so far.** So the rules stay on the safe side.
 
 - If `type` is `unknown` or `password_field` and a value came, it is `withheld`.
 - Whatever the kind, a value made only of `•`, `●` or `*` is `withheld`.
 - A hidden value is not written to logs, error messages or `warnings` either. Its length is not given.
-
-Because of this rule, text in ordinary input fields is not visible for now either. Once ordinary input fields and password fields can be told apart on a real iPhone, the value of `text_field` becomes `read`.
 
 `name` and `identifier` are set by the app and are passed on as they are. We cannot prevent an app from putting an entered value there. Calculator puts the displayed number after `value:` in `identifier`.
 
@@ -244,14 +244,14 @@ Only the first data arrived. The number on the display is in the identifier, so 
   "elements": [
     {
       "ref": "e1", "type": "unknown", "name": "", "value": null, "value_status": "absent",
-      "on": null, "enabled": null,
+      "on": null, "enabled": null, "focused": null,
       "frame": { "x": 20, "y": 250, "width": 350, "height": 90 },
       "tap": { "x": 195, "y": 295, "source": "center" },
       "parent": null, "identifier": null, "raw": { "bits": [33, 42] }
     },
     {
       "ref": "e2", "type": "key", "name": "5", "value": null, "value_status": "absent",
-      "on": null, "enabled": null,
+      "on": null, "enabled": null, "focused": null,
       "frame": { "x": 110, "y": 540, "width": 80, "height": 80 },
       "tap": { "x": 150, "y": 580, "source": "center" },
       "parent": null, "identifier": null, "raw": { "bits": [5, 33] }
@@ -284,35 +284,35 @@ The same screen as the short text in section 6.
   "elements": [
     {
       "ref": "e1", "type": "heading", "name": "설정", "value": null, "value_status": "absent",
-      "on": null, "enabled": null,
+      "on": null, "enabled": null, "focused": null,
       "frame": { "x": 20, "y": 98, "width": 100, "height": 40 },
       "tap": { "x": 70, "y": 118, "source": "center" },
       "parent": null, "identifier": null, "raw": { "bits": [16, 33] }
     },
     {
       "ref": "e2", "type": "search_field", "name": "", "value": "검색", "value_status": "maybe_placeholder",
-      "on": null, "enabled": null,
+      "on": null, "enabled": null, "focused": false,
       "frame": { "x": 20, "y": 150, "width": 350, "height": 40 },
       "tap": { "x": 195, "y": 170, "source": "center" },
       "parent": null, "identifier": "example.search", "raw": { "bits": [10, 33] }
     },
     {
       "ref": "e3", "type": "switch", "name": "비행기 모드", "value": "0", "value_status": "read",
-      "on": false, "enabled": null,
+      "on": false, "enabled": null, "focused": null,
       "frame": { "x": 20, "y": 214, "width": 350, "height": 52 },
       "tap": { "x": 195, "y": 240, "source": "center" },
       "parent": null, "identifier": "example.airplane", "raw": { "bits": [0, 6, 33, 53] }
     },
     {
       "ref": "e4", "type": "button", "name": "Wi-Fi", "value": "우리집", "value_status": "read",
-      "on": null, "enabled": null,
+      "on": null, "enabled": true, "focused": null,
       "frame": { "x": 20, "y": 266, "width": 350, "height": 52 },
       "tap": { "x": 195, "y": 292, "source": "center" },
       "parent": null, "identifier": "example.wifi", "raw": { "bits": [0, 33] }
     },
     {
       "ref": "e5", "type": "unknown", "name": "", "value": null, "value_status": "withheld",
-      "on": null, "enabled": null,
+      "on": null, "enabled": null, "focused": null,
       "frame": { "x": 20, "y": 318, "width": 350, "height": 52 },
       "tap": { "x": 195, "y": 344, "source": "center" },
       "parent": null, "identifier": null, "raw": { "bits": [33] }
@@ -325,11 +325,7 @@ The same screen as the short text in section 6.
 
 | To confirm | Change if it holds |
 | --- | --- |
-| A switch that is on | If the value is `1`, set `on` to true. |
-| Disabled and enabled buttons | If bit 8 matches whether it is enabled, set `enabled` to true for buttons without the bit. |
-| Ordinary input fields and password fields | Use `text_field` and `password_field`, and show the value of ordinary input fields. |
-| Tapping a position that was read | Remove the caution in section 2. |
+| A password field in an app | If it has bit 24 too, remove the caution in section 4. |
 | Landscape | Give `tap` in `landscape` too. |
 | Asking for the orientation | If it is right in portrait and landscape and quick, ask with every reading. |
 | How long pressing at once is fine | Replace 3 seconds with the measured value. |
-| Attribute 1 | Check that it is right as the point to press. |

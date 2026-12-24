@@ -81,6 +81,15 @@ impl<'a> Item<'a> {
         self.value.as_signed_integer()
     }
 
+    /// A phone gave some values as a number instead of a text.
+    pub fn written_number(self) -> Option<String> {
+        match self.value {
+            Value::Integer(n) => Some(n.to_string()),
+            Value::Real(n) if n.is_finite() => Some(n.to_string()),
+            _ => None,
+        }
+    }
+
     /// A number that is a set of bits. The highest one makes it negative.
     pub fn bits(self) -> Option<u64> {
         let unsigned = self.value.as_unsigned_integer();
@@ -110,6 +119,10 @@ impl<'a> Item<'a> {
     }
 
     /// What it is, without what it says, which may be private.
+    pub fn is_flag(self) -> bool {
+        matches!(self.value, Value::Boolean(_))
+    }
+
     pub fn shape(self) -> String {
         let class = self.field("$class").and_then(|c| c.field("$classname"));
         if let Some(class) = class.and_then(Self::text) {

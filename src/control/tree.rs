@@ -168,6 +168,8 @@ pub struct Element {
     pub value_status: ValueStatus,
     pub on: Option<bool>,
     pub enabled: Option<bool>,
+    /// Whether typed text goes there. Only fields say so.
+    pub focused: Option<bool>,
     pub frame: Option<Frame>,
     pub tap: Option<Place>,
     pub parent: Option<String>,
@@ -179,13 +181,14 @@ pub struct Element {
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
     Switch,
+    PasswordField,
     SearchField,
+    TextField,
     Link,
     Key,
     Button,
     Heading,
     Text,
-    /// Also text fields and password fields, which nobody can tell apart yet.
     Unknown,
 }
 
@@ -345,13 +348,18 @@ impl Element {
             kind,
             name: raw.name,
             on: match value.as_deref() {
-                // Nobody has read a switch that is on yet.
                 Some("0") if kind == Kind::Switch => Some(false),
+                Some("1") if kind == Kind::Switch => Some(true),
                 _ => None,
             },
             value,
             value_status,
-            enabled: (traits & DISABLED != 0).then_some(false),
+            enabled: match kind {
+                _ if traits & DISABLED != 0 => Some(false),
+                Kind::Button => Some(true),
+                _ => None,
+            },
+            focused: kind.is_field().then_some(traits & FOCUSED != 0),
             frame: raw.frame.map(|[x, y, width, height]| Frame {
                 x,
                 y,
@@ -387,6 +395,9 @@ impl Element {
         if self.enabled == Some(false) {
             line += " disabled";
         }
+        if self.focused == Some(true) {
+            line += " focused";
+        }
         match (&self.value, self.value_status) {
             (_, ValueStatus::Withheld) => line += " value=withheld",
             (Some(_), _) if self.on.is_some() => {}
@@ -420,13 +431,24 @@ fn quoted(text: &str) -> String {
 }
 
 const DISABLED: u64 = 1 << 8;
+const FOCUSED: u64 = 1 << 21;
 
 impl Kind {
-    /// Several bits can be set at once, like for a switch, which is a button too.
+    fn is_field(self) -> bool {
+        matches!(
+            self,
+            Self::PasswordField | Self::SearchField | Self::TextField
+        )
+    }
+
+    /// Several bits can be set at once, like for a switch, which is a button too, or
+    /// a password field, which is a text field too.
     fn of(traits: u64) -> Self {
         [
+            (24, Self::PasswordField),
             (53, Self::Switch),
             (10, Self::SearchField),
+            (18, Self::TextField),
             (1, Self::Link),
             (5, Self::Key),
             (0, Self::Button),
@@ -445,7 +467,7 @@ fn shown(kind: Kind, value: Option<String>) -> (Option<String>, ValueStatus) {
         return (None, ValueStatus::Absent);
     };
     let is_dots = |text: &str| !text.is_empty() && text.chars().all(|c| "•●*".contains(c));
-    if kind == Kind::Unknown || is_dots(value.trim()) {
+    if matches!(kind, Kind::Unknown | Kind::PasswordField) || is_dots(value.trim()) {
         return (None, ValueStatus::Withheld);
     }
     let status = if kind == Kind::SearchField {
@@ -462,7 +484,11 @@ fn place(
     size: Option<(f64, f64)>,
 ) -> Option<Place> {
     let (width, height) = size?;
-    if let Some([x, y]) = point {
+    // For the address field of Safari, a phone gave a point far outside of it.
+    let is_in_frame = |[px, py]: &[f64; 2]| {
+        frame.is_none_or(|[x, y, w, h]| (x..=x + w).contains(px) && (y..=y + h).contains(py))
+    };
+    if let Some([x, y]) = point.filter(is_in_frame) {
         let is_on_screen = (0.0..=width).contains(&x) && (0.0..=height).contains(&y);
         return is_on_screen.then_some(Place {
             x,
@@ -619,7 +645,10 @@ mod tests {
         let [switch, button, nothing] = &tree.elements[..] else {
             panic!()
         };
-        assert_eq!((switch.on, switch.value.as_deref()), (None, Some("1")));
+        assert_eq!(
+            (switch.on, switch.value.as_deref()),
+            (Some(true), Some("1"))
+        );
         assert_eq!(switch.name, None);
         assert_eq!(button.name.as_deref(), Some(""));
         assert_eq!((switch.enabled, button.enabled), (None, Some(false)));
@@ -632,10 +661,39 @@ mod tests {
             rest,
             "app=? | size=? | orientation=? | INCOMPLETE missing=identifier | 3 elements\n\
              warning: cleanup_unconfirmed\n\
-             [e1] switch \"\" on=? value=\"1\" @none\n\
+             [e1] switch \"\" on @none\n\
              [e2] button \"\" disabled @none\n\
              [e3] unknown \"\" @none\n"
         );
+    }
+
+    #[test]
+    fn fields_are_told_apart_as_a_phone_marks_them() {
+        let tree = tree(vec![
+            element(&[17, 18, 21, 33, 37], None, Some("abc")),
+            element(&[17, 18, 24, 33, 37], None, Some("xyz")),
+            element(&[10, 17, 18, 33, 37], None, Some("find")),
+            element(&[17, 18, 33, 37], None, Some("•••")),
+        ]);
+        let seen = |e: &Element| (e.kind, e.value_status, e.focused);
+        assert_eq!(
+            tree.elements.iter().map(seen).collect::<Vec<_>>(),
+            [
+                (Kind::TextField, ValueStatus::Read, Some(true)),
+                (Kind::PasswordField, ValueStatus::Withheld, Some(false)),
+                (
+                    Kind::SearchField,
+                    ValueStatus::MaybePlaceholder,
+                    Some(false)
+                ),
+                (Kind::TextField, ValueStatus::Withheld, Some(false)),
+            ]
+        );
+        assert!(
+            tree.short()
+                .contains("text_field \"\" focused value=\"abc\"")
+        );
+        assert!(!tree.json().contains("xyz"));
     }
 
     #[test]
@@ -658,8 +716,11 @@ mod tests {
         assert_eq!(center([0.0, 800.0, 100.0, 50.0]), None);
         assert_eq!(center([0.0, 10.0, 0.0, 50.0]), None);
         assert_eq!(center([f64::NAN, 10.0, 10.0, 50.0]), None);
-        let device = place(Some([5.0, 6.0]), Some([10.0, 10.0, 20.0, 40.0]), size).unwrap();
-        assert_eq!((device.x, device.source), (5.0, Source::Device));
+        let device = place(Some([15.0, 16.0]), Some([10.0, 10.0, 20.0, 40.0]), size).unwrap();
+        assert_eq!((device.x, device.source), (15.0, Source::Device));
+        // As seen for the address field of Safari.
+        let far = place(Some([0.0, 0.0]), Some([10.0, 10.0, 20.0, 40.0]), size).unwrap();
+        assert_eq!((far.x, far.source), (20.0, Source::Center));
         assert_eq!(place(Some([5.0, 900.0]), None, size), None);
     }
 

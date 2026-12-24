@@ -317,7 +317,10 @@ impl<'a> Found<'a> {
             .into_iter()
             .filter_map(|(key, value)| Some((key, value?)))
             .collect();
-        (!values.is_empty()).then_some(Self(values))
+        // Next to every element, a phone sent a list that only says yes or no to such
+        // numbers.
+        let is_element = !values.iter().all(|(_, value)| value.is_flag());
+        is_element.then_some(Self(values))
     }
 
     fn find<T>(&self, keys: &[i64], read: impl Fn(Item<'a>) -> Option<T>) -> Option<T> {
@@ -354,7 +357,9 @@ impl<'a> Found<'a> {
     fn element(&self) -> RawElement {
         RawElement {
             name: self.text(&NAME),
-            value: self.text(&VALUE),
+            value: self
+                .text(&VALUE)
+                .or_else(|| self.find(&VALUE, Item::written_number)),
             identifier: self.text(&ID),
             frame: self.numbers(&FRAME, "NS.rectval"),
             point: self.numbers(&POINT, "NS.pointval"),
@@ -450,11 +455,15 @@ mod tests {
             more.push((25, m.add("five")));
         }
         let five = m.element("5", "{{20, 680}, {100, 80}}", more);
-        // Not an element: its keys are not numbers.
+        // Not an element, because it only says yes or no.
+        let key = m.add(21);
+        let table = m.table(vec![(key, Value::Boolean(true))]);
+        let flags = m.object(vec![("resultData", table)]);
+        // Not one either: its keys are not numbers.
         let (key, value) = (m.add("a"), m.add("b"));
         let table = m.table(vec![(key, value)]);
         let other = m.object(vec![("resultData", table)]);
-        m.dump(vec![app, five, other])
+        m.dump(vec![app, flags, five, other])
     }
 
     /// What the phone does once it is asked for its screen.

@@ -64,6 +64,7 @@
         "value_status": { "enum": ["read", "absent", "maybe_placeholder", "withheld"] },
         "on": { "$ref": "#/$defs/flag" },
         "enabled": { "$ref": "#/$defs/flag" },
+        "focused": { "$ref": "#/$defs/flag" },
         "frame": {
           "type": ["object", "null"],
           "required": ["x", "y", "width", "height"],
