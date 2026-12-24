@@ -18,8 +18,8 @@ opens the approval page, run `ohand connect` and enter the code.
 
 - `--allow-host my-mac.example.ts.net` also accepts this computer's MagicDNS name.
 - The server reaches the iPhone over Tailscale only. The cable and the runner work with the other commands, not here.
-- It connects at once, keeps the connection open and reconnects by itself. After the iPhone restarts it restores the
-  developer image, for which you have to unlock the iPhone once.
+- **Starting the server connects to the iPhone at once and restores its developer image if it is missing.**
+- It keeps the connection open and reconnects by itself. After the iPhone restarts, unlock it once.
 - On Windows the firewall can block incoming connections. Allowing them needs administrator rights.
 
 ## Who can connect

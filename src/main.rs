@@ -172,7 +172,12 @@ async fn run(Cli { target, command }: Cli) -> Result<()> {
                 ));
             };
             let port = target.host_port;
-            let phone = move || Tailscale::new(host, pairing_file.clone()).port(port);
+            let phone = move || {
+                println!(
+                    "Connecting to the iPhone now. If its developer image is missing, it is restored."
+                );
+                Tailscale::new(host, pairing_file.clone()).port(port)
+            };
             return serve::run(options, phone).await;
         }
         Command::Status => manage::notice(),
