@@ -1963,6 +1963,8 @@ async fn a_tap_by_name_stops_when_something_changed_while_reading() {
             assert_eq!(tap["structuredContent"]["outcome"], "not_sent");
             assert!(!tap.to_string().contains("195"), "{tap}");
             assert!(!tap.to_string().contains(app), "{tap}");
+            // There never was one.
+            assert!(!tap.to_string().contains("picture"), "{tap}");
             server.assert_untouched();
         }
         let changes: [fn(&mut state::State); 4] = [
@@ -2064,6 +2066,7 @@ async fn text_that_was_read_while_something_changed_is_not_shown() {
         let read = result(server.call("iphone_read_screen", json!({}))).await;
         assert_eq!(read["isError"], true);
         assert!(!read.to_string().contains("Pick"), "{read}");
+        assert!(!read.to_string().contains("picture"), "{read}");
         // Also when no app is protected.
         server.store.update(|s| s.protected.clear()).unwrap();
         server.phone.show(app_in_front(APP));
