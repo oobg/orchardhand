@@ -351,7 +351,7 @@ impl<C: Connect> Worker<C> {
                 } else {
                     After::Once
                 };
-                let result = self.tap(tap, after).await;
+                let result = self.tap(tap, after, None).await;
                 self.finish(result, tx);
             }
             Ask::Scroll(scroll, tx) => {
@@ -434,6 +434,14 @@ impl<C: Connect> Worker<C> {
         } else {
             Ok(())
         }
+    }
+
+    /// Whether to go on, asked only while nothing is held down.
+    fn go_on(&self) -> Result<(), Reason> {
+        if self.halt.is_set() {
+            return Err(Reason::Halted);
+        }
+        self.still_wanted()
     }
 
     // --- Reading ---
@@ -569,12 +577,22 @@ impl<C: Connect> Worker<C> {
             return Err(Reason::NoScreen(Fault::Unsupported));
         }
         let mut pending = self.begin_reading().await?;
-        let screen = self
-            .finish_reading(&mut pending, self.limits.read)
-            .await?
-            .ok_or(Reason::NoScreen(Fault::Slow))?;
-        self.remember(&screen);
-        Ok(screen)
+        let until = Instant::now() + self.limits.read;
+        loop {
+            let left = until.saturating_duration_since(Instant::now());
+            let wait = left.min(Duration::from_millis(100));
+            if let Some(screen) = self.finish_reading(&mut pending, wait).await? {
+                self.remember(&screen);
+                return Ok(screen);
+            }
+            if left.is_zero() {
+                return Err(Reason::NoScreen(Fault::Slow));
+            }
+            // After an input, the reading shows what it did, so finish it.
+            if !self.touched {
+                self.go_on()?;
+            }
+        }
     }
 
     /// Read until two readings in a row look the same. The flag tells whether
@@ -805,12 +823,21 @@ impl<C: Connect> Worker<C> {
         result
     }
 
-    async fn tap(&mut self, tap: Tap, after: After) -> Result<Report, Reason> {
+    /// `found` is where the target is on a screen read just now.
+    async fn tap(
+        &mut self,
+        tap: Tap,
+        after: After,
+        found: Option<(Screen, Mark)>,
+    ) -> Result<Report, Reason> {
         let expect = self.expected(tap.expect)?;
         check_press(tap.press)?;
         let (point, before) = match &tap.target {
             Target::Element(selector) => {
-                let (screen, mark) = self.locate(selector).await?;
+                let (screen, mark) = match found {
+                    Some(found) => found,
+                    None => self.locate(selector).await?,
+                };
                 (target_point(&screen, mark)?, Some(screen))
             }
             Target::Point(point) => (*point, self.read_screen().await.ok()),

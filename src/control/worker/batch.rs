@@ -182,9 +182,12 @@ impl<C: Connect> Worker<C> {
         match step {
             Step::Tap { target, press } => {
                 let expect = run.expect()?;
-                if let (true, Target::Element(selector)) = (run.sent, &target) {
-                    self.wait_until_ready(selector, &expect).await?;
-                }
+                let found = match &target {
+                    Target::Element(selector) if run.sent => {
+                        Some(self.wait_until_ready(selector, &expect).await?)
+                    }
+                    _ => None,
+                };
                 let tap = Tap {
                     expect: Some(expect),
                     seen: None,
@@ -192,7 +195,7 @@ impl<C: Connect> Worker<C> {
                     press,
                     settle: run.last,
                 };
-                self.tap(tap, run.after()).await
+                self.tap(tap, run.after(), found).await
             }
             Step::Type { field, .. } => {
                 let expect = run.expect()?;
@@ -255,14 +258,6 @@ impl<C: Connect> Worker<C> {
                 Ok(report)
             }
         }
-    }
-
-    /// Whether the batch may go on, asked only while nothing is held down.
-    fn go_on(&self) -> Result<(), Reason> {
-        if self.halt.is_set() {
-            return Err(Reason::Halted);
-        }
-        self.still_wanted()
     }
 
     /// Wait, but hear a pause at once.
@@ -330,7 +325,7 @@ impl<C: Connect> Worker<C> {
         &mut self,
         selector: &Selector,
         expect: &Expect,
-    ) -> Result<(), Reason> {
+    ) -> Result<(Screen, Mark), Reason> {
         let until = Instant::now() + self.limits.settle;
         // On a keypad nothing moves, so the screen from before the last input
         // already counts as the first of the two.
@@ -349,7 +344,7 @@ impl<C: Connect> Worker<C> {
                                 .is_some_and(|b| b.visible().any(|(_, old)| is_same(old, e)))
                         });
                         if still {
-                            return Ok(());
+                            return Ok((screen, mark));
                         }
                     }
                     Err(reason) => missing = reason,
@@ -468,6 +463,7 @@ impl<C: Connect> Worker<C> {
                 return;
             }
             // Whatever ended the batch, there is time for one look.
+            self.halt = Halt::default();
             self.deadline = Instant::now() + self.limits.settle;
             match self.read_settled(true).await {
                 Some((screen, _)) => {

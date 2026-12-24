@@ -59,6 +59,7 @@ struct Phone {
     readable: bool,
     covered: Option<bool>,
     read_delay: Duration,
+    reads: usize,
     /// Rows move up by this much with each swipe.
     swipe_moves: f64,
     restless: bool,
@@ -172,6 +173,7 @@ impl Device for Line {
             let delay = phone.lock().unwrap().read_delay;
             sleep(delay).await;
             let mut p = phone.lock().unwrap();
+            p.reads += 1;
             // A phone hides its keyboard while a computer sends the keys.
             let armed = p.armed;
             if !p.readable {
@@ -290,6 +292,7 @@ fn phone() -> Shared {
         readable: true,
         covered: Some(false),
         read_delay: Duration::from_millis(100),
+        reads: 0,
         swipe_moves: 0.0,
         restless: false,
         field_after_keys: None,
@@ -2104,4 +2107,40 @@ async fn a_batch_taps_a_field_and_types_once_its_keyboard_is_up() {
 fn a_batch_keeps_text_out_of_debug_output() {
     let step = enter("비밀 글", Field::Read);
     assert!(!format!("{:?}", steps([step])).contains("비밀"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn elements_that_stay_in_place_cost_one_reading_each() {
+    let phone = phone();
+    let control = start(&phone);
+    let report = control.batch(steps(vec![on("확인"); 8])).await;
+    assert_eq!(report.stopped, None);
+    assert_eq!(taps(&phone), 8);
+    // Two more at the end show that the screen has settled.
+    assert_eq!(at(&phone).reads, 10);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_pause_is_heard_during_a_slow_reading() {
+    let phone = phone();
+    at(&phone).after_touches = Some((1, |p| p.read_delay = Duration::from_secs(15)));
+    let control = start(&phone);
+    let halt = Halt::default();
+    let batch = Batch {
+        halt: halt.clone(),
+        ..steps([on("확인"), on("확인")])
+    };
+    let running = tokio::spawn({
+        let control = control.clone();
+        async move { control.batch(batch).await }
+    });
+    sleep(Duration::from_secs(3)).await;
+    at(&phone).read_delay = Duration::from_millis(100);
+    let stopped = Instant::now();
+    halt.stop();
+    let report = running.await.unwrap();
+    assert_eq!(stop(&report), (1, Outcome::NotSent, Reason::Halted));
+    assert!(stopped.elapsed() < Duration::from_secs(2));
+    assert!(report.screen.is_some());
+    assert_eq!(taps(&phone), 1);
 }
