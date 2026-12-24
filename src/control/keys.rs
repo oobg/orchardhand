@@ -1,0 +1,608 @@
+//! Turns text into key presses for a phone with exactly two keyboards enabled:
+//! Korean 2-set (두벌식) and English (US).
+//!
+//! The presses are played back through a model of the 2-set composer before any
+//! of them may be sent. Text that the model would turn into something else, such
+//! as the separate letters "ㄱㅏ" that would join into "가", is refused as a whole.
+
+use std::fmt;
+
+/// USB HID usages on the keyboard page. Apple lists them in `UIKeyboardHIDUsage`.
+const KEY_A: u8 = 0x04;
+const KEY_V: u8 = 0x19;
+const KEY_RETURN: u8 = 0x28;
+const KEY_BACKSPACE: u8 = 0x2A;
+const KEY_SPACE: u8 = 0x2C;
+pub const LEFT_CONTROL: u8 = 0xE0;
+pub const LEFT_SHIFT: u8 = 0xE1;
+pub const LEFT_COMMAND: u8 = 0xE3;
+
+/// One key, pressed and let go while at most one modifier is held.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Stroke {
+    pub modifier: Option<u8>,
+    pub key: u8,
+}
+
+impl Stroke {
+    pub const SPACE: Self = Self::plain(KEY_SPACE);
+    pub const RETURN: Self = Self::plain(KEY_RETURN);
+    pub const BACKSPACE: Self = Self::plain(KEY_BACKSPACE);
+    /// Control-Space moves to the other keyboard.
+    pub const SWITCH: Self = Self::with(LEFT_CONTROL, KEY_SPACE);
+    pub const SELECT_ALL: Self = Self::with(LEFT_COMMAND, KEY_A);
+    pub const PASTE: Self = Self::with(LEFT_COMMAND, KEY_V);
+
+    const fn plain(key: u8) -> Self {
+        Self {
+            modifier: None,
+            key,
+        }
+    }
+
+    const fn with(modifier: u8, key: u8) -> Self {
+        Self {
+            modifier: Some(modifier),
+            key,
+        }
+    }
+}
+
+/// Which of the two keyboards the phone is using.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Layout {
+    Korean,
+    English,
+}
+
+impl Layout {
+    fn other(self) -> Self {
+        match self {
+            Self::Korean => Self::English,
+            Self::English => Self::Korean,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Plan {
+    pub strokes: Vec<Stroke>,
+    /// The keyboard the phone is left on, when it is known.
+    pub layout: Option<Layout>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refused {
+    /// These cannot be made with keys, for example emoji and 漢字.
+    Characters(Vec<char>),
+    /// The keys exist, but the letters would join into this text instead.
+    WouldBecome(String),
+    /// The text has letters and the current keyboard is not known.
+    LayoutUnknown,
+}
+
+impl fmt::Display for Refused {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Characters(chars) => {
+                let shown: Vec<String> = chars.iter().map(|c| format!("{c:?}")).collect();
+                write!(f, "no key makes {}", shown.join(", "))
+            }
+            Self::WouldBecome(text) => write!(f, "the keys would make {text:?} instead"),
+            Self::LayoutUnknown => write!(f, "the phone's current keyboard is not known"),
+        }
+    }
+}
+
+/// Plan the key presses for `text`, starting on the keyboard `start`.
+pub fn plan(text: &str, start: Option<Layout>) -> Result<Plan, Refused> {
+    let text = compose(text);
+    let mut strokes = Vec::new();
+    let mut refused = Vec::new();
+    let mut layout = start;
+    let mut unknown = false;
+    for c in text.chars() {
+        let Some((needs, keys)) = keys_for(c) else {
+            if !refused.contains(&c) {
+                refused.push(c);
+            }
+            continue;
+        };
+        if let Some(needs) = needs {
+            match layout {
+                None => unknown = true,
+                Some(now) if now != needs => {
+                    strokes.push(Stroke::SWITCH);
+                    layout = Some(needs);
+                }
+                Some(_) => {}
+            }
+        }
+        strokes.extend(keys);
+    }
+    if !refused.is_empty() {
+        return Err(Refused::Characters(refused));
+    }
+    if unknown {
+        return Err(Refused::LayoutUnknown);
+    }
+    // Without letters both keyboards give the same text, so either will do.
+    let result = play(&strokes, start.unwrap_or(Layout::English));
+    if result != text {
+        return Err(Refused::WouldBecome(result));
+    }
+    Ok(Plan { strokes, layout })
+}
+
+/// The keys for one character and the keyboard they need, if it matters.
+fn keys_for(c: char) -> Option<(Option<Layout>, Vec<Stroke>)> {
+    if let Some(letters) = split_syllable(c) {
+        let keys = letters.into_iter().map(korean_key).collect::<Option<_>>()?;
+        return Some((Some(Layout::Korean), keys));
+    }
+    if ('ㅏ'..='ㅣ').contains(&c)
+        && let Some((a, b)) = split_vowel(c)
+    {
+        return Some((Some(Layout::Korean), vec![korean_key(a)?, korean_key(b)?]));
+    }
+    if let Some(key) = korean_key(c) {
+        return Some((Some(Layout::Korean), vec![key]));
+    }
+    let (key, shift) = english_key(c)?;
+    // Letters depend on the keyboard. So do these four: Korean keyboards put ₩ there.
+    let needs = (c.is_ascii_alphabetic() || "`~\\|".contains(c)).then_some(Layout::English);
+    Some((needs, vec![stroke(key, shift)]))
+}
+
+fn stroke(key: u8, shift: bool) -> Stroke {
+    Stroke {
+        modifier: shift.then_some(LEFT_SHIFT),
+        key,
+    }
+}
+
+const DIGITS_SHIFTED: &str = "!@#$%^&*()";
+const DIGITS: &str = "1234567890";
+/// Usages 0x2D onward, plain and with Shift. 0x32 is not on a US keyboard.
+const MARKS: [(u8, char, char); 11] = [
+    (0x2D, '-', '_'),
+    (0x2E, '=', '+'),
+    (0x2F, '[', '{'),
+    (0x30, ']', '}'),
+    (0x31, '\\', '|'),
+    (0x33, ';', ':'),
+    (0x34, '\'', '"'),
+    (0x35, '`', '~'),
+    (0x36, ',', '<'),
+    (0x37, '.', '>'),
+    (0x38, '/', '?'),
+];
+
+fn english_key(c: char) -> Option<(u8, bool)> {
+    match c {
+        ' ' => return Some((KEY_SPACE, false)),
+        'a'..='z' => return Some((KEY_A + (c as u8 - b'a'), false)),
+        'A'..='Z' => return Some((KEY_A + (c as u8 - b'A'), true)),
+        _ => {}
+    }
+    for (row, shift) in [(DIGITS, false), (DIGITS_SHIFTED, true)] {
+        if let Some(i) = row.find(c) {
+            return Some((0x1E + i as u8, shift));
+        }
+    }
+    MARKS.iter().find_map(|&(key, plain, shifted)| {
+        (c == plain || c == shifted).then_some((key, c == shifted))
+    })
+}
+
+fn english_char(key: u8, shift: bool) -> Option<char> {
+    (' '..='~').find(|&c| english_key(c) == Some((key, shift)))
+}
+
+/// 2-set letters on the keys a to z.
+const KOREAN: [char; 26] = [
+    'ㅁ', 'ㅠ', 'ㅊ', 'ㅇ', 'ㄷ', 'ㄹ', 'ㅎ', 'ㅗ', 'ㅑ', 'ㅓ', 'ㅏ', 'ㅣ', 'ㅡ', 'ㅜ', 'ㅐ', 'ㅔ',
+    'ㅂ', 'ㄱ', 'ㄴ', 'ㅅ', 'ㅕ', 'ㅍ', 'ㅈ', 'ㅌ', 'ㅛ', 'ㅋ',
+];
+/// The keys whose letter changes with Shift.
+const KOREAN_SHIFTED: [(char, char); 7] = [
+    ('ㅂ', 'ㅃ'),
+    ('ㅈ', 'ㅉ'),
+    ('ㄷ', 'ㄸ'),
+    ('ㄱ', 'ㄲ'),
+    ('ㅅ', 'ㅆ'),
+    ('ㅐ', 'ㅒ'),
+    ('ㅔ', 'ㅖ'),
+];
+
+fn korean_key(letter: char) -> Option<Stroke> {
+    let shifted = KOREAN_SHIFTED.iter().find(|(_, s)| *s == letter);
+    let base = shifted.map_or(letter, |(b, _)| *b);
+    let i = KOREAN.iter().position(|&k| k == base)?;
+    Some(stroke(KEY_A + i as u8, shifted.is_some()))
+}
+
+fn korean_letter(key: u8, shift: bool) -> Option<char> {
+    let base = *KOREAN.get(usize::from(key.checked_sub(KEY_A)?))?;
+    let shifted = KOREAN_SHIFTED.iter().find(|(b, _)| *b == base);
+    Some(match shifted {
+        Some((_, s)) if shift => *s,
+        _ => base,
+    })
+}
+
+const INITIALS: [char; 19] = [
+    'ㄱ', 'ㄲ', 'ㄴ', 'ㄷ', 'ㄸ', 'ㄹ', 'ㅁ', 'ㅂ', 'ㅃ', 'ㅅ', 'ㅆ', 'ㅇ', 'ㅈ', 'ㅉ', 'ㅊ', 'ㅋ',
+    'ㅌ', 'ㅍ', 'ㅎ',
+];
+/// Index 0 means no final consonant.
+const FINALS: [char; 28] = [
+    '\0', 'ㄱ', 'ㄲ', 'ㄳ', 'ㄴ', 'ㄵ', 'ㄶ', 'ㄷ', 'ㄹ', 'ㄺ', 'ㄻ', 'ㄼ', 'ㄽ', 'ㄾ', 'ㄿ', 'ㅀ',
+    'ㅁ', 'ㅂ', 'ㅄ', 'ㅅ', 'ㅆ', 'ㅇ', 'ㅈ', 'ㅊ', 'ㅋ', 'ㅌ', 'ㅍ', 'ㅎ',
+];
+const VOWEL_PAIRS: [(char, char, char); 7] = [
+    ('ㅗ', 'ㅏ', 'ㅘ'),
+    ('ㅗ', 'ㅐ', 'ㅙ'),
+    ('ㅗ', 'ㅣ', 'ㅚ'),
+    ('ㅜ', 'ㅓ', 'ㅝ'),
+    ('ㅜ', 'ㅔ', 'ㅞ'),
+    ('ㅜ', 'ㅣ', 'ㅟ'),
+    ('ㅡ', 'ㅣ', 'ㅢ'),
+];
+const FINAL_PAIRS: [(char, char, char); 11] = [
+    ('ㄱ', 'ㅅ', 'ㄳ'),
+    ('ㄴ', 'ㅈ', 'ㄵ'),
+    ('ㄴ', 'ㅎ', 'ㄶ'),
+    ('ㄹ', 'ㄱ', 'ㄺ'),
+    ('ㄹ', 'ㅁ', 'ㄻ'),
+    ('ㄹ', 'ㅂ', 'ㄼ'),
+    ('ㄹ', 'ㅅ', 'ㄽ'),
+    ('ㄹ', 'ㅌ', 'ㄾ'),
+    ('ㄹ', 'ㅍ', 'ㄿ'),
+    ('ㄹ', 'ㅎ', 'ㅀ'),
+    ('ㅂ', 'ㅅ', 'ㅄ'),
+];
+/// Hangul syllables are laid out as initial × vowel × final from here (Unicode 3.12).
+const FIRST_SYLLABLE: u32 = 0xAC00;
+const FIRST_VOWEL: u32 = 'ㅏ' as u32;
+
+fn split(pairs: &[(char, char, char)], c: char) -> Option<(char, char)> {
+    pairs
+        .iter()
+        .find(|(_, _, joined)| *joined == c)
+        .map(|&(a, b, _)| (a, b))
+}
+
+fn join(pairs: &[(char, char, char)], a: char, b: char) -> Option<char> {
+    pairs
+        .iter()
+        .find(|p| p.0 == a && p.1 == b)
+        .map(|&(_, _, joined)| joined)
+}
+
+fn split_vowel(c: char) -> Option<(char, char)> {
+    split(&VOWEL_PAIRS, c)
+}
+
+/// The letters of a syllable in the order they are typed.
+fn split_syllable(c: char) -> Option<Vec<char>> {
+    if !('가'..='힣').contains(&c) {
+        return None;
+    }
+    let n = c as u32 - FIRST_SYLLABLE;
+    let vowel = char::from_u32(FIRST_VOWEL + n / 28 % 21)?;
+    let mut letters = vec![INITIALS[(n / 28 / 21) as usize]];
+    match split_vowel(vowel) {
+        Some((a, b)) => letters.extend([a, b]),
+        None => letters.push(vowel),
+    }
+    let last = FINALS[(n % 28) as usize];
+    match split(&FINAL_PAIRS, last) {
+        Some((a, b)) => letters.extend([a, b]),
+        None if last != '\0' => letters.push(last),
+        None => {}
+    }
+    Some(letters)
+}
+
+fn syllable(initial: char, vowel: char, last: Option<char>) -> Option<char> {
+    let i = INITIALS.iter().position(|&c| c == initial)? as u32;
+    let v = (vowel as u32)
+        .checked_sub(FIRST_VOWEL)
+        .filter(|v| *v < 21)?;
+    let f = match last {
+        Some(last) => FINALS.iter().position(|&c| c == last)? as u32,
+        None => 0,
+    };
+    char::from_u32(FIRST_SYLLABLE + (i * 21 + v) * 28 + f)
+}
+
+/// Join decomposed Hangul, which macOS file names use, into whole syllables.
+pub fn compose(text: &str) -> String {
+    let mut out = String::new();
+    for c in text.chars() {
+        let code = c as u32;
+        let joined = match (out.chars().last(), code) {
+            (Some(l @ '\u{1100}'..='\u{1112}'), 0x1161..=0x1175) => {
+                char::from_u32(FIRST_SYLLABLE + ((l as u32 - 0x1100) * 21 + code - 0x1161) * 28)
+            }
+            (Some(s @ '가'..='힣'), 0x11A8..=0x11C2)
+                if (s as u32 - FIRST_SYLLABLE).is_multiple_of(28) =>
+            {
+                char::from_u32(s as u32 + code - 0x11A7)
+            }
+            _ => None,
+        };
+        if let Some(joined) = joined {
+            out.pop();
+            out.push(joined);
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// What the presses should produce, according to our model of the 2-set
+/// composer. iOS may differ, so typed text is still read back afterwards.
+fn play(strokes: &[Stroke], start: Layout) -> String {
+    let mut layout = start;
+    let mut out = String::new();
+    let mut now = Composing::default();
+    for s in strokes {
+        if *s == Stroke::SWITCH {
+            now.finish(&mut out);
+            layout = layout.other();
+            continue;
+        }
+        let shift = s.modifier == Some(LEFT_SHIFT);
+        match (layout, korean_letter(s.key, shift)) {
+            (Layout::Korean, Some(letter)) => now.press(letter, &mut out),
+            _ => {
+                now.finish(&mut out);
+                out.extend(english_char(s.key, shift));
+            }
+        }
+    }
+    now.finish(&mut out);
+    out
+}
+
+#[derive(Default)]
+struct Composing {
+    initial: Option<char>,
+    vowel: Option<char>,
+    last: Option<char>,
+}
+
+impl Composing {
+    fn finish(&mut self, out: &mut String) {
+        let Self {
+            initial,
+            vowel,
+            last,
+        } = std::mem::take(self);
+        match (initial, vowel) {
+            (Some(i), Some(v)) => out.extend(syllable(i, v, last)),
+            (i, v) => out.extend(i.or(v)),
+        }
+    }
+
+    fn press(&mut self, letter: char, out: &mut String) {
+        if INITIALS.contains(&letter) {
+            self.consonant(letter, out);
+        } else {
+            self.vowel(letter, out);
+        }
+    }
+
+    fn consonant(&mut self, c: char, out: &mut String) {
+        if self.initial.is_some() && self.vowel.is_some() {
+            let last = match self.last {
+                None => FINALS.contains(&c).then_some(c),
+                Some(last) => join(&FINAL_PAIRS, last, c),
+            };
+            if last.is_some() {
+                self.last = last;
+                return;
+            }
+        }
+        self.finish(out);
+        self.initial = Some(c);
+    }
+
+    fn vowel(&mut self, v: char, out: &mut String) {
+        if let Some(last) = self.last {
+            // The last consonant moves on to start the next syllable.
+            let (stays, moves) = match split(&FINAL_PAIRS, last) {
+                Some((a, b)) => (Some(a), b),
+                None => (None, last),
+            };
+            self.last = stays;
+            self.finish(out);
+            self.initial = Some(moves);
+            self.vowel = Some(v);
+        } else if let Some(vowel) = self.vowel {
+            if let Some(joined) = join(&VOWEL_PAIRS, vowel, v) {
+                self.vowel = Some(joined);
+            } else {
+                self.finish(out);
+                self.vowel = Some(v);
+            }
+        } else {
+            self.vowel = Some(v);
+        }
+    }
+}
+
+/// How the field compares with what was typed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Verdict {
+    /// The field holds exactly the text, next to whatever it held before.
+    Exact,
+    /// Only spaces are missing. Positions count characters of the typed text from 0.
+    MissingSpaces(Vec<usize>),
+    /// The field changed, but to something else. Apps may format or hide text.
+    Different,
+    Unchanged,
+    Empty,
+    /// The field could not be read before or after.
+    NotCompared,
+}
+
+/// Compare a field before and after typing `text` somewhere into it.
+pub fn judge(before: Option<&str>, after: Option<&str>, text: &str) -> Verdict {
+    let (Some(before), Some(after)) = (before, after) else {
+        return Verdict::NotCompared;
+    };
+    let (before, after, text) = (compose(before), compose(after), compose(text));
+    if after == before && !text.is_empty() {
+        return if after.is_empty() {
+            Verdict::Empty
+        } else {
+            Verdict::Unchanged
+        };
+    }
+    if after.is_empty() && !text.is_empty() {
+        return Verdict::Empty;
+    }
+    let mut missing = None;
+    for at in before.char_indices().map(|(i, _)| i).chain([before.len()]) {
+        let added = after
+            .strip_prefix(&before[..at])
+            .and_then(|rest| rest.strip_suffix(&before[at..]));
+        let Some(added) = added else { continue };
+        if added == text {
+            return Verdict::Exact;
+        }
+        missing = missing.or_else(|| missing_spaces(added, &text));
+    }
+    missing.map_or(Verdict::Different, Verdict::MissingSpaces)
+}
+
+fn missing_spaces(got: &str, wanted: &str) -> Option<Vec<usize>> {
+    let mut got = got.chars().peekable();
+    let mut missing = Vec::new();
+    for (i, c) in wanted.chars().enumerate() {
+        if got.peek() == Some(&c) {
+            got.next();
+        } else if c == ' ' {
+            missing.push(i);
+        } else {
+            return None;
+        }
+    }
+    (got.next().is_none() && !missing.is_empty()).then_some(missing)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Presses written as US key names. Capitals hold Shift, `^` switches.
+    fn typed(text: &str, start: Layout) -> String {
+        plan(text, Some(start))
+            .unwrap()
+            .strokes
+            .iter()
+            .map(|s| match *s {
+                Stroke::SWITCH => '^',
+                s => english_char(s.key, s.modifier == Some(LEFT_SHIFT)).unwrap(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn matches_the_presses_seen_working_on_a_phone() {
+        assert_eq!(typed("안녕 wifi", Layout::Korean), "dkssud ^wifi");
+        let wrong = plan("wifi", Some(Layout::English)).unwrap().strokes;
+        assert_eq!(play(&wrong, Layout::Korean), "쟈랴");
+    }
+
+    #[test]
+    fn double_letters_clusters_and_joined_vowels() {
+        for (text, keys) in [
+            ("까치", "Rkcl"),
+            ("닭값", "ekfrrkqt"),
+            ("앉아", "dkswdk"),
+            ("읽었다", "dlfrdjTek"),
+            ("의외", "dmldhl"),
+            ("얘기", "dOrl"),
+            ("ㅋㅋㅋ", "zzz"),
+            ("ㅠㅠ", "bb"),
+        ] {
+            assert_eq!(typed(text, Layout::Korean), keys, "{text}");
+        }
+    }
+
+    #[test]
+    fn separate_letters_that_would_join_are_refused() {
+        for (text, joined) in [("ㅋㅋㅠㅠ", "ㅋ큐ㅠ"), ("ㄲㅘ", "꽈"), ("가ㄱ", "각")]
+        {
+            assert_eq!(
+                plan(text, Some(Layout::Korean)),
+                Err(Refused::WouldBecome(joined.into()))
+            );
+        }
+    }
+
+    #[test]
+    fn every_syllable_survives_the_model_next_to_a_vowel_and_a_consonant() {
+        for c in '가'..='힣' {
+            for text in [format!("{c}아"), format!("{c}가"), format!("{c} {c}")] {
+                assert!(plan(&text, Some(Layout::Korean)).is_ok(), "{text}");
+            }
+        }
+    }
+
+    #[test]
+    fn switches_only_when_letters_need_it() {
+        assert_eq!(typed("1 더하기 2는?", Layout::English), "1 ^ejgkrl 2sms?");
+        assert_eq!(typed("a1, b2! 가", Layout::English), "a1, b2! ^rk");
+        assert_eq!(typed("가`나", Layout::Korean), "rk^`^sk");
+        let every: String = (' '..='~').collect();
+        assert!(plan(&every, Some(Layout::Korean)).is_ok());
+    }
+
+    #[test]
+    fn numbers_and_marks_need_no_known_keyboard() {
+        let p = plan("010-1234", None).unwrap();
+        assert_eq!((p.strokes.len(), p.layout), (8, None));
+        assert_eq!(plan("a", None), Err(Refused::LayoutUnknown));
+    }
+
+    #[test]
+    fn refuses_the_whole_text_when_one_character_has_no_key() {
+        assert_eq!(
+            plan("좋아요 👍 漢字\n", Some(Layout::Korean)),
+            Err(Refused::Characters(vec!['👍', '漢', '字', '\n']))
+        );
+        // A cluster on its own has no single key, and typing its parts is ambiguous.
+        assert!(plan("ㄳ", Some(Layout::Korean)).is_err());
+    }
+
+    #[test]
+    fn decomposed_text_is_typed_like_composed_text() {
+        let decomposed = "\u{1112}\u{1161}\u{11AB}\u{1100}\u{1173}\u{11AF}";
+        assert_eq!(compose(decomposed), "한글");
+        assert_eq!(typed(decomposed, Layout::Korean), "gksrmf");
+    }
+
+    #[test]
+    fn finds_the_spaces_that_went_missing() {
+        let text = "1 더하기 2는?";
+        assert_eq!(judge(Some(""), Some(text), text), Verdict::Exact);
+        assert_eq!(
+            judge(Some(""), Some("1 더하기2는?"), text),
+            Verdict::MissingSpaces(vec![5])
+        );
+        assert_eq!(judge(Some("앞뒤"), Some("앞 가뒤"), " 가"), Verdict::Exact);
+        assert_eq!(
+            judge(Some(""), Some("1 더하기 3"), text),
+            Verdict::Different
+        );
+        assert_eq!(judge(Some(""), Some(""), text), Verdict::Empty);
+        assert_eq!(judge(Some("a"), Some("a"), text), Verdict::Unchanged);
+        assert_eq!(judge(None, Some(text), text), Verdict::NotCompared);
+    }
+}

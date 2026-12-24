@@ -1,0 +1,181 @@
+//! Try the control module on a real iPhone, one command per line.
+//!
+//! ```sh
+//! OHAND_HOST=<Tailscale address> OHAND_PAIRING_FILE=<file> cargo run --example control
+//! ```
+//!
+//! `probe` and `capture` only read. Everything else touches the iPhone.
+
+use std::{io::BufRead, net::IpAddr, time::Duration};
+
+use orchardhand::{
+    control::{
+        Connect, Control, Direction, Expect, Field, Launch, Limits, Method, Press, Scroll, Shot,
+        ShotId, Tap, Target, Type, iphone::Tailscale, keys::Layout,
+    },
+    phone::Point,
+};
+use tokio::{sync::mpsc, time::Instant};
+
+const HELP: &str = "\
+probe                        list process fields and what is in front
+system NAME...               name the screens iOS always reports as in front
+connect                      open the connection that the rest uses
+link | front | apps          show the connection, the app in front, the apps
+capture FILE                 save the screen as a PNG; look at it before the next input,
+                             which counts as saying that nothing covers the app
+open APP                     bring an app to the front
+tap APP|home X Y             tap a point, in fractions of the screen
+scroll APP|home up|down      scroll one step
+type APP korean|english TEXT type into the focused field, never a password
+wait SECONDS";
+
+#[tokio::main]
+async fn main() {
+    let (Ok(host), Ok(pairing)) = (
+        std::env::var("OHAND_HOST"),
+        std::env::var("OHAND_PAIRING_FILE"),
+    ) else {
+        eprintln!("Set OHAND_HOST and OHAND_PAIRING_FILE.\n\n{HELP}");
+        return;
+    };
+    let Ok(host) = host.parse::<IpAddr>() else {
+        eprintln!("OHAND_HOST is not an IP address");
+        return;
+    };
+    let (tx, mut lines) = mpsc::unbounded_channel();
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lock().lines().map_while(Result::ok) {
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let mut system = Vec::new();
+    let mut control: Option<Control> = None;
+    let mut seen = None;
+    while let Some(line) = lines.recv().await {
+        let began = Instant::now();
+        let words: Vec<&str> = line.split_whitespace().collect();
+        let phone = || Tailscale::new(host, pairing.clone().into()).system_screens(system.clone());
+        match (words.as_slice(), &control) {
+            ([], _) => continue,
+            (["probe"], _) => match phone().connect(&|message| println!("{message}")).await {
+                Ok(mut p) => println!("{:?}", p.describe_processes().await),
+                Err(e) => println!("{e}"),
+            },
+            (["system", names @ ..], _) => {
+                system = names.iter().map(ToString::to_string).collect();
+            }
+            (["connect"], _) => control = Some(Control::start(phone(), Limits::default())),
+            (["wait", seconds], _) => {
+                let seconds = seconds.parse().unwrap_or(1);
+                tokio::time::sleep(Duration::from_secs(seconds)).await;
+            }
+            (words, Some(control)) => run(control, words, &line, &mut seen).await,
+            _ => println!("{HELP}"),
+        }
+        println!("  {:.1}s", began.elapsed().as_secs_f64());
+    }
+}
+
+fn expect(app: &str) -> Option<Expect> {
+    Some(if app == "home" {
+        Expect::Home
+    } else {
+        Expect::App(app.into())
+    })
+}
+
+/// Where the last capture went, so that newer ones replace it, and its name.
+type Seen = Option<(String, ShotId)>;
+
+fn save(shot: Shot, file: String, seen: &mut Seen) {
+    let saved = std::fs::write(&file, &shot.png);
+    println!("{shot:?} to {file}: {saved:?}");
+    *seen = saved.is_ok().then_some((file, shot.id));
+}
+
+async fn run(control: &Control, words: &[&str], line: &str, last: &mut Seen) {
+    let seen = last.as_ref().map(|(_, id)| *id);
+    let report = match *words {
+        ["link"] => return println!("{:?}", control.link()),
+        ["front"] => return println!("{:?}", control.front().await),
+        ["apps"] => return println!("{:?}", control.apps().await),
+        ["capture", file] => {
+            return match control.capture().await {
+                Ok(shot) => save(shot, file.into(), last),
+                Err(e) => println!("{e}"),
+            };
+        }
+        ["open", app] => {
+            let app = Launch {
+                app: app.into(),
+                ..Launch::default()
+            };
+            control.open(app).await
+        }
+        ["tap", app, x, y] => {
+            let point = match (x.parse(), y.parse()) {
+                (Ok(x), Ok(y)) => Point::new(x, y),
+                _ => return println!("{HELP}"),
+            };
+            let Ok(point) = point else {
+                return println!("the point is off screen");
+            };
+            let tap = Tap {
+                expect: expect(app),
+                seen,
+                target: Target::Point(point),
+                press: Press::Once,
+                settle: true,
+            };
+            control.tap(tap).await
+        }
+        ["scroll", app, way @ ("up" | "down")] => {
+            let direction = if way == "up" {
+                Direction::Up
+            } else {
+                Direction::Down
+            };
+            let scroll = Scroll {
+                expect: expect(app),
+                seen,
+                direction,
+                until: None,
+                max_steps: 1,
+            };
+            control.scroll(scroll).await
+        }
+        ["type", app, layout @ ("korean" | "english"), _, ..] => {
+            let layout = if layout == "korean" {
+                Layout::Korean
+            } else {
+                Layout::English
+            };
+            // Everything after the third word, with its spaces.
+            let text = line.trim_start().splitn(4, ' ').nth(3).unwrap_or_default();
+            let text = Type {
+                expect: expect(app),
+                seen,
+                text: text.into(),
+                field: Field::Vouched(layout),
+                method: Method::Keys,
+                clear: false,
+                submit: false,
+            };
+            control.type_text(text).await
+        }
+        _ => return println!("{HELP}"),
+    };
+    println!(
+        "{:?}, in front: {:?}, known from {:?}, checked by {:?}",
+        report.outcome, report.front, report.basis, report.checked
+    );
+    if let (Some(shot), Some((file, _))) = (report.capture, last.clone()) {
+        save(shot, file, last);
+    }
+    if let Some(reason) = report.reason {
+        println!("{reason}");
+    }
+}
