@@ -169,7 +169,7 @@ impl<C: Connect> Worker<C> {
         let Some((mut changes, first, was_still)) = self.batch_watch.take() else {
             return Change::NotCompared;
         };
-        let first = first + self.trip.unwrap_or_default();
+        let first = first + self.soonest();
         let last = self.last_down.borrow().unwrap_or(first);
         let left = (last + self.limits.change).saturating_duration_since(Instant::now());
         let over = over(self.turn.clone(), self.closing.clone());
