@@ -33,7 +33,7 @@ pub struct Event {
     /// The same for all events of one input, and [`Report::input`] names it.
     pub input: Option<u64>,
     pub state: Option<State>,
-    /// The bundle ID of the app the input is for, or `home`.
+    /// The bundle ID of the first app the input is for, or `home`.
     pub app: Option<String>,
     /// `None` until it is known where the element is.
     pub point: Option<Place>,
@@ -49,6 +49,10 @@ pub struct Event {
 pub enum Kind {
     #[serde(rename = "input.tap")]
     Tap,
+    /// All steps of a batch together. A tap in it only gets as far as `sent`,
+    /// because a change cannot be told apart from that of the tap before.
+    #[serde(rename = "input.batch")]
+    Batch,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -60,9 +64,11 @@ pub enum State {
     /// Touching and lifting went out. This does not mean that the app took it,
     /// because an iPhone never confirms an input.
     Sent,
-    /// The screen changed after the touch. Something else may have changed it.
+    /// A still screen changed after the touch, too late for an earlier tap and too
+    /// early for a later one. Something other than a tap may have changed it.
     Seen,
-    /// No change was noticed in time. The tap may still have worked.
+    /// The screen was still, was watched, and did not change in time. The tap may
+    /// still have worked. An input nobody could judge stays at `sent`.
     NoChange,
     /// Nothing went out, so trying again is safe.
     NotSent,
@@ -199,10 +205,11 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Follows one tap and reports every state once, in order. Dropping it reports
-/// how the tap ended if nobody has.
+/// Follows one input and reports every state once, in order. Dropping it reports
+/// how it ended if nobody has.
 pub(super) struct Track {
     hub: Arc<Hub>,
+    kind: Kind,
     pub input: u64,
     now: Mutex<Now>,
 }
@@ -217,9 +224,15 @@ struct Now {
 }
 
 impl Track {
-    pub fn queue(hub: &Arc<Hub>, expect: Option<&Expect>, point: Option<Point>) -> Arc<Self> {
+    pub fn queue(
+        hub: &Arc<Hub>,
+        kind: Kind,
+        expect: Option<&Expect>,
+        point: Option<Point>,
+    ) -> Arc<Self> {
         let track = Self {
             hub: hub.clone(),
+            kind,
             input: hub.next_input(),
             now: Mutex::new(Now {
                 state: State::Queued,
@@ -234,24 +247,25 @@ impl Track {
     }
 
     /// The touch is about to go out, there and for this app.
-    pub fn begin(&self, expect: &Expect, point: Point) {
+    pub fn begin(&self, expect: Option<&Expect>, point: Option<Point>) {
         let mut now = lock(&self.now);
         now.begun = true;
-        now.app = Some(name_of(expect));
-        now.point = Some(point.into());
+        now.app = expect.map(name_of).or(now.app.take());
+        now.point = point.map(Place::from);
     }
 
-    pub fn sent(&self) {
-        lock(&self.now).sent = Some(Instant::now());
-        self.change(State::Sent, None, None);
+    /// The finger was lifted at `up`. The reason is for a batch that ended early.
+    pub fn sent(&self, up: Instant, reason: Option<String>) {
+        lock(&self.now).sent = Some(up);
+        self.change(State::Sent, None, reason);
     }
 
     pub fn seen(&self, evidence: Evidence) {
         self.change(State::Seen, Some(evidence), None);
     }
 
-    pub fn no_change(&self, reason: Option<String>) {
-        self.change(State::NoChange, None, reason);
+    pub fn no_change(&self) {
+        self.change(State::NoChange, None, None);
     }
 
     pub fn unknown(&self, reason: Option<String>) {
@@ -294,7 +308,7 @@ impl Track {
             v: VERSION,
             seq: 0,
             at: UNIX_EPOCH,
-            kind: Kind::Tap,
+            kind: self.kind,
             input: Some(self.input),
             state: Some(now.state),
             app: now.app.clone(),

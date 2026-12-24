@@ -28,7 +28,8 @@ capture FILE                 save the screen as a PNG; look at it before the nex
 open APP                     bring an app to the front
 tap APP|home X Y [sent|seen] tap a point, in fractions of the screen; with the last
                              word, come back once it went out or the screen changed
-taps APP|home X,Y X,Y...     tap points in one batch, with one capture at the end
+taps APP|home X,Y... [show]  tap points in one batch and tell if the screen changed;
+                             with the last word, also capture it at the end
 scroll APP|home up|down      scroll one step
 swipe APP|home X,Y X,Y MS    drag a finger from one point to the other
 key APP|home NAME            return, backspace, tab, up, down, left, right, volume-up,
@@ -167,6 +168,10 @@ async fn run(control: &Control, words: &[&str], line: &str, last: &mut Seen) {
             control.tap(tap).await
         }
         ["taps", app, ref points @ ..] => {
+            let (points, show) = match points {
+                [points @ .., "show"] => (points, true),
+                points => (points, false),
+            };
             let point = |p: &str| {
                 let (x, y) = p.split_once(',')?;
                 Point::new(x.parse().ok()?, y.parse().ok()?).ok()
@@ -181,11 +186,17 @@ async fn run(control: &Control, words: &[&str], line: &str, last: &mut Seen) {
             let batch = Batch {
                 expect: expect(app),
                 seen,
+                show,
                 steps: points.into_iter().map(tap).collect(),
                 ..Batch::default()
             };
             let report = control.batch(batch).await;
-            println!("{} done, in front: {:?}", report.done.len(), report.front);
+            println!(
+                "{} done, screen: {:?}, in front: {:?}",
+                report.done.len(),
+                report.change,
+                report.front
+            );
             if let Some(stopped) = report.stopped {
                 let (outcome, reason) = (stopped.report.outcome, stopped.report.reason);
                 println!("stopped at step {}: {outcome:?}, {reason:?}", stopped.step);

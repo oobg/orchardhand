@@ -11,8 +11,8 @@ use orchardhand::{
         App, Asking, Basis, Batch, BatchReport, Button, Change, Changes, Condition, Connect,
         Control, Device, Direction, Expect, Fault, Field, Front, Gate, Halt, HiddenApp, Input, Key,
         KeyPress, Launch, Limits, Link, Look, Method, Next, Outcome, Press, Reading, Reason,
-        Report, Say, Scroll, ShotId, Step, Swipe, Tap, Target, Touch, Type, Wait,
-        event::{Events, Evidence, State},
+        Report, Say, Scene, Scroll, ShotId, Step, Swipe, Tap, Target, Touch, Type, Wait,
+        event::{Event as Told, Events, Evidence, Kind as EventKind, State},
         keys::{Layout, Verdict},
         screen::{Element, Frame, Kind, RawScreen, Selector},
     },
@@ -23,6 +23,10 @@ use tokio::{
     time::{Instant, sleep},
 };
 
+const STILL: Scene = Scene {
+    is_still: true,
+    changed: None,
+};
 const APP: &str = "com.example.notes";
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n....IEND\xAE\x42\x60\x82";
 
@@ -79,7 +83,7 @@ struct Phone {
     /// Getting ready takes this long.
     arm_delay: Duration,
     /// Tells when the screen changes, this long after a finger lifts.
-    stream: Option<Arc<watch::Sender<Option<Instant>>>>,
+    stream: Option<Arc<watch::Sender<Scene>>>,
     change_delay: Option<Duration>,
     /// What to do instead of taking the event with this number.
     broken: Option<(usize, Break)>,
@@ -149,7 +153,15 @@ impl Phone {
                 if let (Some(stream), Some(delay)) = (self.stream.clone(), self.change_delay) {
                     tokio::spawn(async move {
                         sleep(delay).await;
-                        stream.send_replace(Some(Instant::now()));
+                        // An animation of half a second, unless one is on already.
+                        if stream.borrow().is_still {
+                            stream.send_replace(Scene {
+                                is_still: false,
+                                changed: Some(Instant::now()),
+                            });
+                            sleep(Duration::from_millis(500)).await;
+                            stream.send_modify(|scene| scene.is_still = true);
+                        }
                     });
                 }
                 if self.events.iter().rev().nth(1) == Some(&Event::Move) {
@@ -340,7 +352,7 @@ fn phone() -> Shared {
         armed: false,
         times_armed: 0,
         arm_delay: Duration::ZERO,
-        stream: Some(Arc::new(watch::Sender::new(None))),
+        stream: Some(Arc::new(watch::Sender::new(STILL))),
         change_delay: None,
         broken: None,
         deaf: false,
@@ -1614,6 +1626,7 @@ fn one_swipe() -> Step {
 fn steps(steps: impl Into<Vec<Step>>) -> Batch {
     Batch {
         expect: here(),
+        show: true,
         steps: steps.into(),
         ..Batch::default()
     }
@@ -2661,29 +2674,35 @@ async fn quick_taps_end_at_once_when_paused_or_without_an_answer() {
 
 // --- Events ---
 
-/// What has been told so far: the input, its state and the reason.
-async fn told(events: &mut Events) -> Vec<(u64, State, Option<String>)> {
-    let mut all = Vec::new();
+/// What has been told so far.
+async fn told(events: &mut Events) -> Vec<Told> {
+    let mut all: Vec<Told> = Vec::new();
     while let Ok(Some(e)) = tokio::time::timeout(Duration::from_millis(1), events.next()).await {
-        assert_eq!(
-            e.evidence,
-            (e.state == Some(State::Seen)).then_some(Evidence::Stream)
-        );
-        all.push((e.seq, e.input.unwrap(), e.state.unwrap(), e.reason));
+        let seen = e.state == Some(State::Seen);
+        assert_eq!(e.evidence, seen.then_some(Evidence::Stream));
+        if let Some(last) = all.last() {
+            assert_eq!(e.seq, last.seq + 1, "a gap");
+        }
+        all.push(e);
     }
-    for pair in all.windows(2) {
-        assert_eq!(pair[1].0, pair[0].0 + 1, "a gap");
-    }
-    all.into_iter().map(|(_, i, s, r)| (i, s, r)).collect()
+    all
 }
 
-fn states(told: &[(u64, State, Option<String>)], input: u64) -> Vec<State> {
-    let mine = told.iter().filter(|(i, ..)| *i == input);
-    mine.map(|(_, state, _)| *state).collect()
+fn states(told: &[Told], input: Option<u64>) -> Vec<State> {
+    assert!(input.is_some());
+    let mine = told.iter().filter(|e| e.input == input);
+    mine.map(|e| e.state.unwrap()).collect()
 }
 
 fn waiting(wait: Wait) -> Tap {
     Tap { wait, ..middle() }
+}
+
+/// A phone whose screen changes this long after a touch.
+fn changing(after_ms: u64) -> Shared {
+    let phone = phone();
+    at(&phone).change_delay = Some(Duration::from_millis(after_ms));
+    phone
 }
 
 #[tokio::test(start_paused = true)]
@@ -2698,7 +2717,6 @@ async fn a_tap_comes_back_as_soon_as_asked_and_its_events_go_on() {
             let report = control.tap(waiting(wait)).await;
             let lifted = *at(&phone).times.last().unwrap();
             assert_eq!((report.outcome, report.reason), (Outcome::Sent, None));
-            let input = report.input.unwrap();
             match wait {
                 Wait::Sent => {
                     assert!(lifted.elapsed() < Duration::from_millis(5));
@@ -2719,7 +2737,7 @@ async fn a_tap_comes_back_as_soon_as_asked_and_its_events_go_on() {
             sleep(Duration::from_secs(3)).await;
             let told = told(&mut events).await;
             assert_eq!(
-                states(&told, input),
+                states(&told, report.input),
                 [State::Queued, State::Sent, end],
                 "{wait:?}"
             );
@@ -2730,24 +2748,65 @@ async fn a_tap_comes_back_as_soon_as_asked_and_its_events_go_on() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_change_from_before_the_touch_does_not_count() {
-    let phone = phone();
-    let stream = at(&phone).stream.clone().unwrap();
-    stream.send_replace(Some(Instant::now()));
-    let control = start(&phone);
-    assert_eq!(control.tap(waiting(Wait::Seen)).await.change, Change::Same);
+async fn what_cannot_be_judged_is_never_called_seen_or_unchanged() {
+    let moving = Scene {
+        is_still: false,
+        changed: None,
+    };
+    // A screen that moves already, one that nobody watches, and a change that comes
+    // sooner than the phone can answer.
+    for how in 0..3 {
+        let phone = changing(if how == 2 { 30 } else { 200 });
+        let control = start(&phone);
+        control.tap(waiting(Wait::Checked)).await;
+        sleep(Duration::from_secs(2)).await;
+        match how {
+            0 => {
+                at(&phone).stream.as_ref().unwrap().send_replace(moving);
+            }
+            1 => at(&phone).stream = None,
+            _ => at(&phone).arm_delay = Duration::from_millis(200),
+        }
+        if how == 2 {
+            // The first tap knew no better. This one gives the time of an answer.
+            at(&phone).change_delay = None;
+            let control = start(&phone);
+            for ms in [None, Some(30)] {
+                at(&phone).change_delay = ms.map(Duration::from_millis);
+                let mut events = control.events();
+                control.tap(waiting(Wait::Checked)).await;
+                sleep(Duration::from_secs(2)).await;
+                if ms.is_some() {
+                    let told = told(&mut events).await;
+                    assert_eq!(told.last().unwrap().state, Some(State::Sent));
+                }
+            }
+            continue;
+        }
+        let mut events = control.events();
+        let report = control.tap(waiting(Wait::Seen)).await;
+        assert_eq!(report.outcome, Outcome::Sent, "{how}");
+        assert_eq!(
+            (report.change, report.checked),
+            (Change::NotCompared, None),
+            "{how}"
+        );
+        sleep(Duration::from_secs(3)).await;
+        let told = told(&mut events).await;
+        assert_eq!(states(&told, report.input), [State::Queued, State::Sent]);
+    }
 }
 
 #[tokio::test(start_paused = true)]
-async fn an_unwatched_screen_says_so() {
+async fn a_change_from_before_the_touch_does_not_count() {
     let phone = phone();
-    at(&phone).stream = None;
+    let stream = at(&phone).stream.clone().unwrap();
+    stream.send_replace(Scene {
+        is_still: true,
+        changed: Some(Instant::now()),
+    });
     let control = start(&phone);
-    let mut events = control.events();
-    control.tap(waiting(Wait::Seen)).await;
-    let told = told(&mut events).await;
-    assert_eq!(told.last().unwrap().1, State::NoChange);
-    assert!(told.last().unwrap().2.is_some());
+    assert_eq!(control.tap(waiting(Wait::Seen)).await.change, Change::Same);
 }
 
 #[tokio::test(start_paused = true)]
@@ -2767,7 +2826,7 @@ async fn a_tap_that_may_be_lost_becomes_unknown_later_and_blocks_the_next() {
         sleep(Duration::from_secs(3)).await;
         let told = told(&mut events).await;
         assert_eq!(
-            states(&told, report.input.unwrap()),
+            states(&told, report.input),
             [State::Queued, State::Sent, State::Unknown]
         );
         let next = control.tap(waiting(wait)).await;
@@ -2787,11 +2846,13 @@ async fn a_tap_that_never_went_out_says_so() {
     let report = control.tap(waiting(Wait::Sent)).await;
     assert_not_sent(&report, &phone);
     let refused = told(&mut events).await;
-    let input = report.input.unwrap();
-    assert_eq!(states(&refused, input), [State::Queued, State::NotSent]);
+    assert_eq!(
+        states(&refused, report.input),
+        [State::Queued, State::NotSent]
+    );
     // The reason never names the app in front.
     assert_eq!(
-        refused[1].2.as_deref(),
+        refused[1].reason.as_deref(),
         Some("the expected app is not in front")
     );
 
@@ -2807,7 +2868,8 @@ async fn a_tap_that_never_went_out_says_so() {
     busy.await.unwrap().unwrap();
     sleep(Duration::from_secs(1)).await;
     let told = told(&mut events).await;
-    assert_eq!(states(&told, input + 1), [State::Queued, State::NotSent]);
+    let next = report.input.map(|i| i + 1);
+    assert_eq!(states(&told, next), [State::Queued, State::NotSent]);
 }
 
 #[tokio::test(start_paused = true)]
@@ -2820,11 +2882,144 @@ async fn a_broken_tap_is_unknown_to_everyone() {
         let report = control.tap(waiting(Wait::Sent)).await;
         assert_eq!(report.outcome, Outcome::Unknown);
         let told = told(&mut events).await;
-        assert_eq!(
-            states(&told, report.input.unwrap()),
-            [State::Queued, State::Unknown]
-        );
+        assert_eq!(states(&told, report.input), [State::Queued, State::Unknown]);
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn everything_that_a_stop_ends_has_its_reason() {
+    let phone = phone();
+    let control = start(&phone);
+    let mut events = control.events();
+    let long = Tap {
+        press: Press::Long(Duration::from_secs(5)),
+        ..middle()
+    };
+    let spawn = |tap: Tap| {
+        let control = control.clone();
+        tokio::spawn(async move { control.tap(tap).await })
+    };
+    let running = spawn(long);
+    sleep(Duration::from_secs(1)).await;
+    let queued = spawn(middle());
+    sleep(Duration::from_millis(100)).await;
+    assert!(control.stop_because("taken_over").await);
+    let why = Some(Reason::StoppedBecause("taken_over".into()));
+    let (running, queued) = (running.await.unwrap(), queued.await.unwrap());
+    // A finger that was down may have done something.
+    assert_eq!((running.outcome, &running.reason), (Outcome::Unknown, &why));
+    assert_eq!((queued.outcome, &queued.reason), (Outcome::NotSent, &why));
+    assert_eq!(at(&phone).events, [Event::Down, Event::Up]);
+    let told = told(&mut events).await;
+    for (report, end) in [(running, State::Unknown), (queued, State::NotSent)] {
+        assert_eq!(states(&told, report.input), [State::Queued, end]);
+        let last = told.iter().rfind(|e| e.input == report.input).unwrap();
+        assert_eq!(last.reason.as_deref(), Some("taken_over"));
+    }
+    // It is not left over for a stop without one.
+    control.capture().await.unwrap();
+    let running = spawn(waiting(Wait::Settled));
+    sleep(Duration::from_millis(10)).await;
+    assert!(control.stop().await);
+    assert_eq!(running.await.unwrap().reason, Some(Reason::Interrupted));
+}
+
+#[tokio::test(start_paused = true)]
+async fn quick_single_taps_wait_for_one_answer_each() {
+    for wait in [Wait::Sent, Wait::Seen] {
+        let phone = changing(150);
+        at(&phone).readable = false;
+        at(&phone).front_delay = Duration::from_millis(700);
+        at(&phone).arm_delay = Duration::from_millis(80);
+        let control = start(&phone);
+        let seen = Some(control.capture().await.unwrap().id);
+        for _ in 0..6 {
+            let tap = Tap {
+                seen,
+                ..waiting(wait)
+            };
+            assert_eq!(control.tap(tap).await.outcome, Outcome::Sent);
+        }
+        let p = at(&phone);
+        for i in 1..6 {
+            let time = p.times[2 * i] - p.times[2 * i - 1];
+            assert!(time < Duration::from_millis(800), "{wait:?}: {time:?}");
+        }
+    }
+    // The app may still change in between, for one more tap at most.
+    for lifted in 1..4 {
+        let phone = phone();
+        at(&phone).front_delay = Duration::from_millis(700);
+        at(&phone).after_touches = Some((lifted, |p| {
+            p.front = Front::App("com.example.web".into());
+        }));
+        let control = start(&phone);
+        while control.tap(waiting(Wait::Sent)).await.outcome == Outcome::Sent {}
+        assert!(taps(&phone) <= lifted + 1);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_batch_tells_as_a_whole_if_the_screen_changed() {
+    for (change, end) in [(Some(150), Change::Changed), (None, Change::Same)] {
+        for show in [false, true] {
+            let phone = phone();
+            at(&phone).front_delay = Duration::from_millis(700);
+            at(&phone).change_delay = change.map(Duration::from_millis);
+            let control = start(&phone);
+            let batch = Batch {
+                show,
+                ..many_points(&phone, &control, 6).await
+            };
+            at(&phone).readable = false;
+            let captures = at(&phone).captures;
+            let mut events = control.events();
+            let report = control.batch(batch).await;
+            assert_eq!((report.done.len(), report.change), (6, end));
+            assert_eq!(report.front, Some(Front::App(APP.into())));
+            assert_eq!(at(&phone).captures - captures, usize::from(show));
+            assert_eq!(report.capture.is_some(), show);
+            if change.is_some() && !show {
+                let last = *at(&phone).times.last().unwrap();
+                let time = last.elapsed();
+                assert!(time < Duration::from_millis(710), "{time:?}");
+            }
+            sleep(Duration::from_secs(2)).await;
+            let told = told(&mut events).await;
+            let whole = if change.is_some() {
+                State::Seen
+            } else {
+                State::NoChange
+            };
+            assert_eq!(
+                states(&told, report.input),
+                [State::Queued, State::Sent, whole]
+            );
+            for e in told.iter().filter(|e| e.input == report.input) {
+                assert_eq!(e.kind, EventKind::Batch);
+            }
+            // Nobody can say which tap did it.
+            for tap in &report.done {
+                assert_eq!(states(&told, tap.input), [State::Queued, State::Sent]);
+            }
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_batch_on_a_moving_screen_does_not_claim_that_nothing_changed() {
+    let phone = phone();
+    at(&phone)
+        .stream
+        .as_ref()
+        .unwrap()
+        .send_replace(Scene::default());
+    let control = start(&phone);
+    let mut events = control.events();
+    let report = control.batch(steps(vec![point(); 3])).await;
+    assert_eq!((report.done.len(), report.change), (3, Change::NotCompared));
+    let told = told(&mut events).await;
+    assert_eq!(states(&told, report.input), [State::Queued, State::Sent]);
 }
 
 #[tokio::test(start_paused = true)]
@@ -2832,9 +3027,8 @@ async fn every_tap_of_a_batch_has_events_that_match_its_report() {
     // Pauses in between make the taps go one by one.
     for one_by_one in [false, true] {
         for lifted in 1..=6 {
-            let phone = phone();
+            let phone = changing(100);
             at(&phone).front_delay = Duration::from_millis(700);
-            at(&phone).change_delay = Some(Duration::from_millis(100));
             at(&phone).after_touches = Some((lifted, |p| {
                 p.front = Front::App("com.example.web".into());
             }));
@@ -2844,35 +3038,36 @@ async fn every_tap_of_a_batch_has_events_that_match_its_report() {
                 let pause = Step::Pause(Duration::from_millis(1));
                 batch.steps = (0..8).flat_map(|_| [point(), pause.clone()]).collect();
             }
-            let is_tap: Vec<bool> = batch
-                .steps
-                .iter()
-                .map(|s| matches!(s, Step::Tap { .. }))
-                .collect();
+            let is_tap = |s: &Step| matches!(s, Step::Tap { .. });
+            let is_tap: Vec<bool> = batch.steps.iter().map(is_tap).collect();
             let mut events = control.events();
             let report = control.batch(batch).await;
             sleep(Duration::from_secs(3)).await;
             let told = told(&mut events).await;
             let stopped = report.stopped.unwrap();
-            let mut input = 0;
-            for (step, is_tap) in is_tap.into_iter().enumerate() {
-                if !is_tap {
-                    continue;
-                }
-                input += 1;
+            let whole = states(&told, report.input);
+            if stopped.report.outcome == Outcome::Unknown {
+                assert_eq!(whole, [State::Queued, State::Unknown]);
+            } else {
+                assert_eq!(whole, [State::Queued, State::Sent, State::Seen]);
+            }
+            // The numbers after that of the batch are those of its taps.
+            let mut input = report.input;
+            let mut count = 0;
+            for (step, _) in is_tap.iter().enumerate().filter(|(_, is_tap)| **is_tap) {
+                input = input.map(|i| i + 1);
+                count += 1;
                 let states = states(&told, input);
-                assert_eq!(states[0], State::Queued);
-                let last = *states.last().unwrap();
                 if let Some(done) = report.done.get(step) {
-                    assert_eq!((done.input, last), (Some(input), State::Seen));
-                } else if input as usize <= taps(&phone) {
+                    assert_eq!(done.input, input);
+                    assert_eq!(states, [State::Queued, State::Sent]);
+                } else if count <= taps(&phone) {
                     // Sent, and perhaps to the wrong app.
-                    assert!(states.contains(&State::Sent), "{states:?}");
+                    assert_eq!(states[..2], [State::Queued, State::Sent]);
                 } else {
                     assert_eq!(states, [State::Queued, State::NotSent], "{lifted} {step}");
                 }
             }
-            assert!(stopped.step < 16);
         }
     }
 }
