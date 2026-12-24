@@ -46,7 +46,7 @@ use tokio_util::sync::CancellationToken;
 
 use self::{
     access::Caller,
-    connections::{Standing, read_body},
+    connections::{Claim, read_body},
     desk::{Desk, Patience},
     journal::Kind,
     login::Site,
@@ -249,9 +249,10 @@ async fn check_token(State(store): State<Store>, request: Request, next: Next) -
         Ok(body) => body,
         Err(status) => return status.into_response(),
     };
-    let standing = parts.extensions.get::<Standing>();
-    if standing.is_some_and(|standing| !standing.accept()) {
-        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    let claim = parts.extensions.get::<Claim>();
+    if claim.is_some_and(|claim| !claim.accept(id)) {
+        let why = "too many requests of this agent at once";
+        return (StatusCode::SERVICE_UNAVAILABLE, why).into_response();
     }
     // Tells the agent how to ask for more. The desk decides again on its own.
     if let Some((action, needed)) = tools::called(&body)
