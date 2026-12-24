@@ -487,13 +487,17 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
         Command::Use { .. } => {
             let address = given.ok_or_else(|| Error::Invalid("give --pairing-file".into()))?;
             // It may be connected to the iPhone that was saved before.
-            keeper::stop(&dir).await?;
+            let stopped = keeper::stop_unless_served(&dir).await?;
+            let is_served = matches!(stopped, keeper::Stopped::Refused(_));
             if !address.is_saved_in(&dir) {
                 cause::LastFailure::forget(&dir);
                 times::forget(&dir)?;
             }
             address.save(&dir)?;
             println!("Saved. Commands without options now use this iPhone.");
+            if is_served {
+                println!("`ohand serve` goes on with the iPhone that it was started with.");
+            }
             if let Some(proxy) = address.proxy {
                 let word = if proxy.is_trusted() { " (trusted)" } else { "" };
                 println!("They reach it through the proxy at {proxy}{word}.");
