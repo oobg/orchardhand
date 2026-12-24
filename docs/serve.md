@@ -64,7 +64,7 @@ not supported.
 | --- | --- |
 | `iphone_status` | says whether the iPhone can be controlled |
 | `iphone_screenshot` | takes a picture and gives it a number, the capture |
-| `iphone_read_screen` | lists the [texts and buttons](cli.md#read-the-screen) on the screen. It is no capture. `"ids": true` works like `--ids` |
+| `iphone_read_screen` | lists the [texts and buttons](cli.md#read-the-screen) on the screen. It is no capture. `"ids": true` works like `--ids`, and `outline` and `section` [like there](cli.md#section-by-section) |
 | `iphone_tap` | taps, double-taps or presses for one second |
 | `iphone_scroll` | scrolls up or down by about a third of the screen |
 | `iphone_open_app` | opens an app by its bundle ID or exact name |

@@ -619,6 +619,20 @@ async fn the_screen_is_read_as_text() {
             "[e3] unknown \"\" @195,320",
         ]
     );
+    let outline = run(&folder, &["screen", "--outline"]).await;
+    let said = text(&outline.stdout);
+    let sections: Vec<_> = said.lines().skip(2).collect();
+    let start = "start: 3 of 3 elements (1 button, 1 password_field, 1 unknown), from e1 to e3";
+    assert_eq!(sections, ["sections: 1", start]);
+    let section = run(&folder, &["screen", "--section", "start"]).await;
+    let said = text(&section.stdout);
+    assert!(
+        said.contains("[e1] button \"Save\"") && said.contains("value=withheld"),
+        "{said}"
+    );
+    let none = run(&folder, &["screen", "--section", "Start"]).await;
+    assert_eq!(none.status.code(), Some(1));
+    assert!(text(&none.stdout).contains("no section has this name"));
     let screen = run(&folder, &["screen", "--ids"]).await;
     let said = text(&screen.stdout);
     assert!(said.contains("| complete |"), "{said}");

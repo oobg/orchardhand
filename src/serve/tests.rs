@@ -23,6 +23,7 @@ use super::{
 };
 use crate::{
     control::{Direction, Front, Outcome, Press, keys::Layout},
+    elements::Part,
     fake::{Fake, SLOW, Trouble},
     phone::Point,
 };
@@ -1734,6 +1735,14 @@ async fn the_screen_is_read_as_text_and_that_is_no_look() {
     assert!(text.contains("\"Password\" value=withheld"), "{text}");
     assert!(!read.to_string().contains("hunter2"));
     assert!(!text.contains("value:56"), "{text}");
+    let read = |part| result(server.call("iphone_read_screen", part));
+    let outline = read(json!({ "outline": true })).await.to_string();
+    assert!(outline.contains("start: 3 of 3 elements"), "{outline}");
+    assert!(!outline.contains("Pick"), "{outline}");
+    let section = read(json!({ "section": "start" })).await.to_string();
+    assert!(section.contains("Pick"), "{section}");
+    let none = read(json!({ "section": "Other" })).await;
+    assert_eq!(none["isError"], true);
     let with_ids = result(server.call("iphone_read_screen", json!({ "ids": true }))).await;
     assert!(with_ids.to_string().contains("value:56"), "{with_ids}");
     assert_eq!(server.phone.looks(), 0);
@@ -3037,7 +3046,10 @@ async fn the_app_switcher_can_be_left_by_hand_or_without_protected_apps() {
         other => panic!("{other:?}"),
     }
     hides_switcher(&desk.submit(me(), Order::Screenshot).await);
-    let read = || Order::Read { ids: false };
+    let read = || Order::Read {
+        ids: false,
+        part: Part::All,
+    };
     hides_switcher(&desk.submit(me(), read()).await);
     phone.trouble(Trouble::None);
     phone.stops_moving();

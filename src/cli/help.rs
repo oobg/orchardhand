@@ -135,12 +135,15 @@ pub const MORE: &[More] = &[
             "Without --image it lists the texts and buttons instead, one per line. That is no picture, so a tap still needs one. @195,120 is a place in points: divide it by the size in the second line to get the two numbers for tap.",
             "value=withheld may be a password. Do not try to find it out.",
             "Calculator has the number on its display only with --ids.",
+            "On a long screen, --outline lists the sections, and --section reads one of them. A section begins at a heading. A dialog is not marked.",
             "Reading the texts was tried with a pretend iPhone only.",
         ],
         examples: &[
             "ohand screen",
             "ohand screen --image now.png",
             "ohand screen --image now.png --json",
+            "ohand screen --outline",
+            "ohand screen --section keyboard",
         ],
         ..NONE
     },

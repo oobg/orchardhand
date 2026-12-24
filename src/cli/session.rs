@@ -29,7 +29,7 @@ use crate::{
         keys::Layout,
         tree::{Read, Tree, Unread},
     },
-    elements,
+    elements::{self, Part},
     phone::Point,
     serve::state::is_bundle_id,
 };
@@ -263,7 +263,7 @@ impl Session {
             } => self.lock(*show, timer).await,
             Request::Apps => self.apps(timer).await,
             Request::Screen => self.screen(timer).await,
-            Request::Read { json, ids } => self.read(*json, *ids, timer).await,
+            Request::Read { json, ids, part } => self.read(*json, *ids, part, timer).await,
             Request::Open { app, show } => self.open(app, *show, timer).await,
             Request::Batch {
                 steps,
@@ -542,7 +542,13 @@ impl Session {
 
     /// The same rules as for a picture. It does not count as one, so an input still
     /// needs a picture.
-    async fn read(&mut self, json: bool, ids: bool, timer: &mut Timer) -> Result<Answer, Why> {
+    async fn read(
+        &mut self,
+        json: bool,
+        ids: bool,
+        part: &Part,
+        timer: &mut Timer,
+    ) -> Result<Answer, Why> {
         self.recheck_switcher(timer).await;
         let before = timer.time("front", self.front()).await?;
         let how = Read {
@@ -575,7 +581,12 @@ impl Session {
         answer.text = Some(if json {
             elements::json(&tree)
         } else {
-            elements::text(&tree)
+            elements::part(&tree, part).ok_or_else(|| {
+                Why::new(
+                    Code::Invalid,
+                    "no section has this name now; see them with `ohand screen --outline`",
+                )
+            })?
         });
         Ok(answer)
     }

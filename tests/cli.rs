@@ -14,6 +14,7 @@ use orchardhand::{
         session::Session,
     },
     control::{Button, Front, Limits, Touch},
+    elements::Part,
 };
 use tokio::time::sleep;
 
@@ -847,6 +848,7 @@ async fn a_tap_that_nobody_can_judge_comes_back_as_sent() {
 const READ: Request = Request::Read {
     json: false,
     ids: false,
+    part: Part::All,
 };
 
 fn batch(steps: Vec<Move>) -> Request {
@@ -1135,7 +1137,13 @@ fn a_runner_is_never_mixed_with_the_saved_iphone() {
             "{args:?}: {error}"
         );
     };
-    refused(&["--runner", url, "shell"], "does not work with a runner");
+    for args in [
+        &["--runner", url, "shell"][..],
+        &["--runner", url, "screen", "--outline"],
+        &["--runner", url, "screen", "--section", "start"],
+    ] {
+        refused(args, "does not work with a runner");
+    }
     refused(
         &["--runner", url, "status", "--proxy", "127.0.0.1:1"],
         "a proxy",

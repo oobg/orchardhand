@@ -4,7 +4,10 @@
 use serde::{Deserialize, Serialize};
 
 use super::{calls::Call, reason::Code};
-use crate::control::{self, Front, Outcome, Reason, tree::Unread};
+use crate::{
+    control::{self, Front, Outcome, Reason, tree::Unread},
+    elements::Part,
+};
 
 /// `capture` names the picture the caller has just looked at. Without it, the
 /// last picture that was handed out counts.
@@ -18,6 +21,8 @@ pub enum Request {
         json: bool,
         /// Wait for the identifiers, which some apps never send.
         ids: bool,
+        /// Only as text.
+        part: Part,
     },
     Tap {
         x: f64,

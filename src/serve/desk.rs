@@ -45,7 +45,7 @@ use crate::{
         keys::Layout,
         tree::{Read, Unread},
     },
-    elements,
+    elements::{self, Part},
     phone::Point,
 };
 
@@ -79,6 +79,7 @@ pub enum Order {
     Read {
         /// Wait for the identifiers, which some apps never send.
         ids: bool,
+        part: Part,
     },
     Tap {
         at: Point,
@@ -1077,7 +1078,7 @@ impl Hands<'_> {
         let result = match run.order {
             Order::Status => Ok(Answer::Status(self.status(run).await)),
             Order::Screenshot => self.screenshot(run).await.map(Answer::View),
-            Order::Read { ids } => self.read(run, *ids).await.map(Answer::Text),
+            Order::Read { ids, part } => self.read(run, *ids, part).await.map(Answer::Text),
             Order::Batch {
                 steps,
                 capture,
@@ -1151,7 +1152,7 @@ impl Hands<'_> {
     }
 
     /// The same rules as for a picture.
-    async fn read(&mut self, run: &Run<'_>, ids: bool) -> Result<String, String> {
+    async fn read(&mut self, run: &Run<'_>, ids: bool, part: &Part) -> Result<String, String> {
         let before = self.front(run).await?;
         if self.switcher.watch.is_leaving() {
             self.wait_for_switcher(&before).await;
@@ -1176,7 +1177,8 @@ impl Hands<'_> {
         if after != before {
             return Err("the app in front changed while the screen was read. Try again".into());
         }
-        Ok(elements::text(&tree))
+        elements::part(&tree, part)
+            .ok_or_else(|| "no section has this name now. Ask for the outline".into())
     }
 
     async fn screenshot(&mut self, run: &Run<'_>) -> Result<View, String> {
@@ -1729,7 +1731,10 @@ mod tests {
         let (reply, answer) = oneshot::channel();
         let job = Job {
             caller: caller(),
-            order: Order::Read { ids: false },
+            order: Order::Read {
+                ids: false,
+                part: Part::All,
+            },
             reply,
             takes: 0,
             came: Instant::now(),
