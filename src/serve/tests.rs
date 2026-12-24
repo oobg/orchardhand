@@ -36,6 +36,7 @@ mod batch;
 mod commands;
 mod invite;
 mod speed;
+mod times;
 
 const NAME: &str = "orchard.example.ts.net";
 const APP: &str = "com.example.orchard";
@@ -3104,9 +3105,10 @@ async fn after_recents(phone: &Fake, store: &Store) -> Desk {
 }
 
 fn serve_from(phone: &Fake, store: &Store) -> Desk {
-    let (phone, folder) = (phone.clone(), Some(store.dir().to_owned()));
+    let home = (store.dir().to_owned(), commands::address(store.dir()));
+    let phone = phone.clone();
     let access = Arc::new(store.clone());
-    Desk::open(move || phone.clone(), access, quick(), folder).unwrap()
+    Desk::open(move || phone.clone(), access, quick(), Some(home)).unwrap()
 }
 
 /// Not shown, because the app switcher may be open.

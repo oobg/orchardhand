@@ -28,6 +28,7 @@ They work before or after the command. Without any, `ohand` uses the iPhone save
 | `devices`, `use`, `screen`, `tap`, `swipe`, `key`, `type`, `home`, `back`, `recents`, `open`, `apps`, `events`, [`wait`](events.md#wait-and-hooks), `shell`, `run`, `runs`, `alias`, `preset`, `do`, `stop` | [Control the iPhone from a terminal](../cli.md). Over Tailscale only, not over the cable | Real iPhone, [in part](../cli.md) | `screen`, `tap` and `type` with a pretend one |
 | [`grid screen`, `grid tap <CELL>`, `grid swipe <FROM> <TO>`](../cli.md#a-grid-over-the-picture) | Tap and swipe by the cells of a grid, on screens that only a picture shows | Pretend iPhone | Not supported |
 | [`history [clear\|off\|on]`](../cli.md#history) | Shows how the last commands ended and how long they took. `--limit` and `--json` change what it prints | No iPhone needed | Not noted |
+| [`stats [off\|on]`, `forget`](learned-times.md) | Shows how long each app usually takes on the saved iPhone, or deletes that | No iPhone needed | Not measured |
 | `net tabs`, `net listen <TAB>`, `net show [REQUEST]` | [What a Safari tab sends and receives](../network.md), without values. Over Tailscale only | Pretend iPhone | Not supported |
 | `labs [on\|off <NAME>]` | Lists [features to try](../cli.md#labs) before they are finished. The list is empty for now | No iPhone needed | |
 | `lock` | Turns the screen off. Only you can unlock it | Real iPhone | Not supported |
