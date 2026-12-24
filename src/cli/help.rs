@@ -658,7 +658,7 @@ pub const MORE: &[More] = &[
         time: "until you stop it",
         notes: &[
             "It keeps the only connection to the iPhone. Your commands use it too, and wait in one queue with the agents.",
-            "A real iPhone needs --host and --pairing-file. --fake tries it with a pretend one.",
+            "It uses the iPhone from `ohand use`, or the one from --host and --pairing-file. --fake tries it with a pretend one.",
             "It makes its own certificate for HTTPS the first time. `ohand invite` gives that to an agent, together with the address and an invitation.",
         ],
         examples: &["ohand serve --fake"],
