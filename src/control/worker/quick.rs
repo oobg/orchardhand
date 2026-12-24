@@ -53,7 +53,6 @@ impl<C: Connect> Worker<C> {
                 .await;
             if self.touched {
                 run.sent = true;
-                run.inputs += 1;
             }
             step += 1;
             if result.is_err() || self.careful {
@@ -189,8 +188,6 @@ impl<C: Connect> Worker<C> {
                 // A screen that can tell is worth reading before every tap.
                 self.careful = before.as_ref().is_some_and(|s| s.covered.is_some());
                 let known = self.arm_touch(&expect).await?;
-                // Where the app stays unknown, every tap relies on the capture.
-                self.careful |= self.unchecked;
                 if self.careful {
                     return Ok(());
                 }
@@ -373,7 +370,6 @@ impl<C: Connect> Worker<C> {
         }
         .await;
         run.sent |= self.touched;
-        run.inputs += usize::from(self.touched);
         let last = self.conclude(result);
         self.end_step(batch, step, last, report);
     }
