@@ -27,10 +27,9 @@ To save it for the [commands](../cli.md), add `--proxy` to `ohand use`. `ohand d
 
 If it fails, `ohand status --verbose` shows how far it got.
 
-**Some proxies allow the first port and then close the tunnel.** One cloud agent's proxy accepted the second connection and closed it as soon as encrypted data came. `ohand` then says that the proxy closed the tunnel connection. It does not try to get around that, because it is up to whoever runs the proxy. You can:
+**Behind some HTTP proxies the second connection ends when its encryption starts.** In one cloud computer, the proxy opened it, and then nothing that `ohand` sent arrived. Usual HTTPS to the same port did. Why is not known. `ohand` then says that the second connection was closed, and does not try to get around it.
 
-- ask them to allow it, or
-- run [`ohand serve`](../access.md) on another computer in your tailnet and connect the agent to that.
+In that case, run [`ohand serve`](../access.md) on a computer in your tailnet that is always on, and connect the agent to that.
 
 ## A proxy on another computer
 
@@ -55,4 +54,4 @@ This comes from reading the code, not from a test.
 
 The pairing file is a key to the iPhone. Whoever runs the cloud computer could copy it.
 
-Not tried yet up to the end with a real iPhone. Through one cloud proxy, the first connection reached it and the second was closed.
+Not tried yet up to the end with a real iPhone. Through one cloud proxy, the first connection reached it and the second one ended before anything arrived.
