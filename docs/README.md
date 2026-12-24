@@ -8,6 +8,8 @@ New here? Read the pages under Start in order.
 2. [Connect an iPhone](start/connect.md)
 3. [First commands](start/first-commands.md)
 
+With VoiceOver: [Set up without looking at the screen](start/without-looking.md)
+
 ## Guides
 
 1. [Command line](cli.md): control the iPhone from a terminal, like adb
@@ -18,6 +20,7 @@ New here? Read the pages under Start in order.
 6. [Accessibility check](check.md) of one screen, not a command yet
 7. [Login and access control](access.md): connect an AI agent to the MCP server, take control back and protect apps
 8. [MCP server and install scripts](serve.md)
+9. [Use a cloud agent](guides/cloud-agent.md) with its own Linux computer, and how it works fast
 
 ## Reference
 
