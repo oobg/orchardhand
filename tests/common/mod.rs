@@ -222,7 +222,10 @@ impl Folder {
     }
 
     pub fn rules(&self, paused: bool) {
-        let text = format!(r#"{{"version":1,"paused":{paused},"protected":["{BANK}"]}}"#);
+        let mut state = orchardhand::serve::state::State::default();
+        state.paused = paused;
+        state.protected = [BANK.to_owned()].into();
+        let text = serde_json::to_vec(&state).unwrap();
         // Renamed into place, as `ohand` does it.
         let new = self.0.join("state.new");
         std::fs::write(&new, text).unwrap();

@@ -65,6 +65,9 @@ impl Rules {
         if policy.version != VERSION {
             return Err(broken("it is from another version of ohand"));
         }
+        // What stops the server has to stop the commands too, also when the
+        // damage is in a part that only the server needs.
+        serde_json::from_slice::<State>(&data).map_err(|_| broken("it is damaged"))?;
         Ok(policy)
     }
 
@@ -101,13 +104,22 @@ mod tests {
         assert!(!policy.protects("com.apple.calculator"));
 
         let write = |text: &str| std::fs::write(dir.join("state.json"), text).unwrap();
-        // What the server writes, with parts that do not matter here.
-        write(r#"{"version":1,"paused":false,"protected":["com.example.bank"],"clients":{}}"#);
+        let mut state = State::default();
+        state.protected = ["com.example.bank".into()].into();
+        let good = serde_json::to_string(&state).unwrap();
+        write(&good);
         let policy = rules.permit().unwrap();
         assert!(policy.protects("com.example.bank") && !policy.protects("com.apple.Passbook"));
-        write(r#"{"version":1,"paused":true,"protected":[]}"#);
+        state.paused = true;
+        write(&serde_json::to_string(&state).unwrap());
         assert_eq!(rules.permit().unwrap_err().code, "paused");
-        for bad in ["", "{}", r#"{"version":2,"paused":false,"protected":[]}"#] {
+        for bad in [
+            "",
+            "{}",
+            // Without the parts for the server.
+            r#"{"version":1,"paused":false,"protected":[]}"#,
+            &good.replace("\"version\":1", "\"version\":2"),
+        ] {
             write(bad);
             assert_eq!(rules.permit().unwrap_err().code, "rules_unreadable");
         }
