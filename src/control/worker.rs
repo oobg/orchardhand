@@ -2614,7 +2614,8 @@ impl<C: Connect> Worker<C> {
         let until = Instant::now() + self.limits.settle;
         let mut early = app.ready && self.armed_at.is_none();
         loop {
-            let front = if std::mem::take(&mut early) {
+            let was_early = std::mem::take(&mut early);
+            let front = if was_early {
                 self.confirm_and_arm().await?
             } else {
                 self.confirm().await?
@@ -2632,6 +2633,10 @@ impl<C: Connect> Worker<C> {
                 return Ok(report);
             }
             let arrived = is_expected(&front, &expect);
+            // Getting ready can take longer than the app, and this was asked before.
+            if was_early && !arrived {
+                continue;
+            }
             if arrived || Instant::now() >= until {
                 let mut report = if arrived {
                     self.switcher = None;

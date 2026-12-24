@@ -202,6 +202,23 @@ async fn gets_ready_while_an_app_opens() {
     }
 }
 
+/// Getting ready shows on the iPhone, so it only happens for something.
+#[tokio::test]
+async fn an_app_at_the_end_of_a_batch_is_opened_without_getting_ready() {
+    for (show, more) in [(false, false), (true, false), (false, true)] {
+        let server = start(Fake::default()).await;
+        server.store.update(|s| s.protected.clear()).unwrap();
+        let mut steps = vec![json!({ "action": "open_app", "app": APP })];
+        if more {
+            steps.push(json!({ "action": "pause", "seconds": 0.1 }));
+        }
+        let batch = json!({ "steps": steps, "show": show });
+        let done = result(server.call("iphone_batch", batch)).await;
+        assert_eq!(done["structuredContent"]["outcome"], "sent", "{done}");
+        assert_eq!(server.phone.is_ready(), show || more, "{show} {more}");
+    }
+}
+
 /// Each of these takes about a second on a real iPhone.
 #[tokio::test]
 async fn asks_what_is_in_front_only_as_often_as_needed() {
