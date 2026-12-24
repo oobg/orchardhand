@@ -402,6 +402,9 @@ pub enum Reason {
     /// The text leaves out what is in front now. [`Reason::front`] has it.
     #[error("something else came to the front while the picture was taken")]
     OutdatedPicture(Front),
+    /// Only with apps to leave alone. Another app may have shown for a moment.
+    #[error("the screen did not stay still, so the picture may show an app to leave alone")]
+    ScreenMoved,
     /// The app from before still counts as in front then.
     #[error("the app switcher may be open; open an app or go home first")]
     AppSwitcher,
