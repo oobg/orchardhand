@@ -242,7 +242,8 @@ const STOPPING: Duration = Duration::from_secs(40);
 fn take(store: &Store) -> Result<()> {
     let take = handover::take(store)?;
     println!("You have control. Agents can do nothing until `ohand give`.");
-    match handover::wait(store, &take, STOPPING) {
+    let waits = || println!("Waiting until everything has stopped.");
+    match handover::wait_and_tell(store, &take, STOPPING, waits) {
         LetGo::NoServer => println!(
             "No server and no background process was running, so nothing had to stop. A command \
              with `--runner` that is running goes on until it ends."
