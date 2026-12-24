@@ -1,0 +1,446 @@
+//! Carries out requests on one iPhone, within the owner's rules.
+//!
+//! Everything goes through [`Control`], which checks the app in front and the
+//! lock right before each input. A session adds what the control module does not
+//! know: pausing, protected apps, and which picture the caller has seen.
+
+use std::time::{Duration, Instant};
+
+use tokio::time::sleep;
+
+use super::{
+    answer::{Answer, Ending, Installed, Keyboard, Press, Request, Step, Way, Why},
+    rules::{Policy, Rules},
+};
+use crate::{
+    control::{
+        self, Connect, Control, Direction, Expect, Field, Front, HiddenApp, Launch, Limits, Link,
+        Method, Outcome, Reason, Report, Say, Scroll, Shot, ShotId, Tap, Target, keys::Layout,
+    },
+    phone::Point,
+};
+
+/// How often a running input looks whether the owner paused control.
+const WATCH: Duration = Duration::from_millis(100);
+const POLL: Duration = Duration::from_millis(20);
+const CONNECTING: Duration = Duration::from_secs(45);
+/// Restoring the developer image can wait for the owner to unlock the iPhone.
+const PREPARING: Duration = Duration::from_secs(20 * 60);
+/// An app needs a moment to draw itself.
+const OPENING: Duration = Duration::from_secs(1);
+
+/// The last picture that was handed out.
+#[derive(Clone)]
+struct Seen {
+    name: String,
+    shot: ShotId,
+    front: Front,
+}
+
+pub struct Session {
+    control: Control,
+    rules: Rules,
+    /// Part of every capture name, so that names from another process never fit.
+    id: String,
+    seen: Option<Seen>,
+    trusting: bool,
+}
+
+#[derive(Default)]
+struct Timer(Vec<Step>);
+
+impl Timer {
+    async fn time<T>(&mut self, step: &str, work: impl Future<Output = T>) -> T {
+        let began = Instant::now();
+        let result = work.await;
+        self.0.push(Step {
+            step: step.into(),
+            ms: u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX),
+        });
+        result
+    }
+}
+
+impl Session {
+    /// Starts connecting at once.
+    pub fn start(connect: impl Connect, limits: Limits, rules: Rules) -> Self {
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        Self {
+            control: Control::start(connect, limits),
+            rules,
+            id: id[..8].to_owned(),
+            seen: None,
+            trusting: false,
+        }
+    }
+
+    pub fn link(&self) -> Link {
+        self.control.link()
+    }
+
+    /// Lets go of the iPhone and closes the connection.
+    pub async fn close(&self) {
+        self.control.close().await;
+    }
+
+    /// When this is dropped halfway, the control module stops the input and lets
+    /// go of whatever is held down.
+    pub async fn handle(&mut self, request: &Request, say: Say<'_>) -> Answer {
+        let mut timer = Timer::default();
+        let mut answer = match self.work(request, say, &mut timer).await {
+            Ok(answer) => answer,
+            Err(why) => Answer::refused(request, why),
+        };
+        answer.timing = timer.0;
+        answer
+    }
+
+    async fn work(
+        &mut self,
+        request: &Request,
+        say: Say<'_>,
+        timer: &mut Timer,
+    ) -> Result<Answer, Why> {
+        self.permit(say)?;
+        timer.time("connect", self.connected(say)).await?;
+        match request {
+            Request::Apps => self.apps(timer).await,
+            Request::Screen => self.screen(timer).await,
+            Request::Open { app, show } => self.open(app, *show, timer).await,
+            Request::Tap { capture, show, .. }
+            | Request::Swipe { capture, show, .. }
+            | Request::Type { capture, show, .. } => {
+                self.input(request, capture.as_deref(), *show, timer).await
+            }
+        }
+    }
+
+    /// The owner's rules right now, or why nothing may happen.
+    fn permit(&mut self, say: Say<'_>) -> Result<Policy, Why> {
+        let policy = self.rules.permit()?;
+        if policy.trust_captures != self.trusting {
+            self.trusting = policy.trust_captures;
+            let hidden = if self.trusting {
+                HiddenApp::TrustCapture
+            } else {
+                HiddenApp::Refuse
+            };
+            self.control.set_hidden(hidden, say);
+        }
+        Ok(policy)
+    }
+
+    async fn connected(&self, say: Say<'_>) -> Result<(), Why> {
+        let began = tokio::time::Instant::now();
+        let mut said = String::new();
+        loop {
+            let limit = match self.control.link() {
+                Link::Up | Link::Quiet => return Ok(()),
+                Link::Down { error, .. } => return Err(Why::new("not_connected", error)),
+                Link::Connecting => CONNECTING,
+                Link::Preparing(what) => {
+                    if what != said {
+                        say(&what);
+                        said = what;
+                    }
+                    PREPARING
+                }
+            };
+            if began.elapsed() > limit {
+                return Err(Why::new(
+                    "not_connected",
+                    "the iPhone did not answer in time",
+                ));
+            }
+            self.rules.permit()?;
+            sleep(POLL).await;
+        }
+    }
+
+    /// What is in front, unless the owner protects it or it could be protected.
+    async fn front(&self) -> Result<Front, Why> {
+        let front = self.control.front().await.map_err(|r| Why::from(&r))?;
+        self.allowed(&front)?;
+        Ok(front)
+    }
+
+    fn allowed(&self, front: &Front) -> Result<(), Why> {
+        let policy = self.rules.permit()?;
+        match front {
+            Front::App(id) if policy.protects(id) => {
+                Err(Why::new("protected", "the owner protects the app in front"))
+            }
+            Front::App(_) | Front::Home | Front::Locked => Ok(()),
+            Front::Hidden if policy.trust_captures => Ok(()),
+            Front::Hidden => Err(Why::new(
+                "app_hidden",
+                "this iPhone does not say which app is in front, so it could be a protected one. \
+                 This happens when Developer Mode is off",
+            )),
+            Front::Unclear(_) => Err(Why::new(
+                "app_unclear",
+                "it is not clear which app is in front, so it could be a protected one",
+            )),
+        }
+    }
+
+    async fn apps(&self, timer: &mut Timer) -> Result<Answer, Why> {
+        let apps = timer.time("apps", self.control.apps()).await;
+        let mut apps: Vec<Installed> = apps
+            .map_err(|r| Why::from(&r))?
+            .into_iter()
+            .map(|a| Installed {
+                name: a.name,
+                bundle_id: a.bundle_id,
+            })
+            .collect();
+        apps.sort_by_cached_key(|a| a.name.to_lowercase());
+        let mut answer = Answer::new(Ending::Ok, None);
+        answer.apps = Some(apps);
+        Ok(answer)
+    }
+
+    async fn screen(&mut self, timer: &mut Timer) -> Result<Answer, Why> {
+        let before = timer.time("front", self.front()).await?;
+        self.seen = None;
+        let shot = timer.time("capture", self.control.capture()).await;
+        let shot = shot.map_err(|r| Why::from(&r))?;
+        let mut answer = Answer::new(Ending::Ok, None);
+        timer
+            .time("check", self.hand_out(before, shot, &mut answer))
+            .await?;
+        Ok(answer)
+    }
+
+    /// Puts a picture into the answer, if the same allowed app was in front
+    /// before and after it was taken.
+    async fn hand_out(
+        &mut self,
+        before: Front,
+        shot: Shot,
+        answer: &mut Answer,
+    ) -> Result<(), Why> {
+        self.allowed(&before)?;
+        let after = self.front().await?;
+        if after != before {
+            return Err(Why::new(
+                "app_changed",
+                "the app in front changed while the picture was taken",
+            ));
+        }
+        let name = format!("{}-{}", self.id, shot.id.0);
+        answer.app = name_of(&after);
+        answer.capture = Some(name.clone());
+        answer.png = Some(shot.png);
+        self.seen = Some(Seen {
+            name,
+            shot: shot.id,
+            front: after,
+        });
+        Ok(())
+    }
+
+    async fn input(
+        &mut self,
+        request: &Request,
+        capture: Option<&str>,
+        show: bool,
+        timer: &mut Timer,
+    ) -> Result<Answer, Why> {
+        const LOOK: &str = "take one with `ohand screen --image`, look at it, and try again";
+        let Some(seen) = self.seen.clone() else {
+            return Err(Why::new(
+                "no_capture",
+                format!("an input needs a picture of the screen from just before it; {LOOK}"),
+            ));
+        };
+        if capture.is_some_and(|name| name != seen.name) {
+            return Err(Why::new(
+                "old_capture",
+                format!("that is not the last picture; {LOOK}"),
+            ));
+        }
+        if let Request::Tap { x, y, press, .. } = request {
+            point(*x, *y)?;
+            press_of(*press)?;
+        }
+        // The control module compares the app with the one in front right before
+        // every input, so asking here as well would only take time.
+        self.allowed(&seen.front)?;
+        let expect = Some(match &seen.front {
+            Front::App(id) => Expect::App(id.clone()),
+            Front::Home => Expect::Home,
+            Front::Locked => {
+                return Err(Why::new("locked", "the iPhone was locked in that picture"));
+            }
+            // No app has this ID, so it stops when the iPhone does name one.
+            _ => Expect::App("hidden".into()),
+        });
+        let shot = Some(seen.shot);
+        let control = self.control.clone();
+        // Until it is clear how this ends, also when it is dropped halfway.
+        self.seen = None;
+        let report = match request {
+            Request::Tap { x, y, press, .. } => {
+                let tap = Tap {
+                    expect,
+                    seen: shot,
+                    target: Target::Point(point(*x, *y)?),
+                    press: press_of(*press)?,
+                    settle: show,
+                };
+                timer.time("input", self.watched(control.tap(tap))).await
+            }
+            Request::Swipe { way, .. } => {
+                let scroll = Scroll {
+                    expect,
+                    seen: shot,
+                    direction: match way {
+                        Way::Up => Direction::Down,
+                        Way::Down => Direction::Up,
+                    },
+                    until: None,
+                    max_steps: 1,
+                };
+                timer
+                    .time("input", self.watched(control.scroll(scroll)))
+                    .await
+            }
+            Request::Type { text, keyboard, .. } => {
+                let text = control::Type {
+                    expect,
+                    seen: shot,
+                    text: text.clone(),
+                    field: match keyboard {
+                        Some(Keyboard::Korean) => Field::Vouched(Layout::Korean),
+                        Some(Keyboard::English) => Field::Vouched(Layout::English),
+                        None => Field::Read,
+                    },
+                    method: Method::Keys,
+                    clear: false,
+                    submit: false,
+                };
+                timer
+                    .time("input", self.watched(control.type_text(text)))
+                    .await
+            }
+            _ => return Err(Why::new("invalid", "this is not an input")),
+        };
+        let reusable = report.0.outcome == Outcome::NotSent
+            || (report.0.outcome == Outcome::Sent
+                && report.0.capture.is_none()
+                && report.0.front.as_ref() == Some(&seen.front)
+                && seen.front != Front::Hidden);
+        let answer = self.conclude(report, show, timer).await;
+        if reusable && self.seen.is_none() {
+            self.seen = Some(seen);
+        }
+        Ok(answer)
+    }
+
+    async fn open(&mut self, app: &str, show: bool, timer: &mut Timer) -> Result<Answer, Why> {
+        let resolved = timer.time("find app", self.control.resolve(app)).await;
+        let bundle_id = resolved.map_err(|r| Why::from(&r))?;
+        if self.rules.permit()?.protects(&bundle_id) {
+            return Err(Why::new("protected", "the owner protects this app"));
+        }
+        timer.time("front", self.front()).await?;
+        let launch = Launch {
+            app: bundle_id,
+            ..Launch::default()
+        };
+        let control = self.control.clone();
+        self.seen = None;
+        let report = timer
+            .time("input", self.watched(control.open(launch)))
+            .await;
+        Ok(self.conclude(report, show, timer).await)
+    }
+
+    /// Runs an input, and stops it when the owner changes the rules meanwhile.
+    async fn watched(&self, input: impl Future<Output = Report>) -> (Report, Option<Why>) {
+        tokio::pin!(input);
+        loop {
+            tokio::select! {
+                biased;
+                report = &mut input => return (report, None),
+                () = sleep(WATCH) => {
+                    let why = match self.rules.permit() {
+                        Ok(policy) if policy.trust_captures == self.trusting => continue,
+                        Ok(_) => Why::new("stopped", "the owner changed the rules"),
+                        Err(why) => why,
+                    };
+                    // The report still says whether anything was sent.
+                    let (_, report) = tokio::join!(self.control.stop(), input);
+                    let finished = report.reason != Some(Reason::Interrupted);
+                    return (report, (!finished).then_some(why));
+                }
+            }
+        }
+    }
+
+    async fn conclude(
+        &mut self,
+        (report, stopped): (Report, Option<Why>),
+        show: bool,
+        timer: &mut Timer,
+    ) -> Answer {
+        let why = stopped.or_else(|| report.reason.as_ref().map(Why::from));
+        let mut answer = Answer::new(report.outcome.into(), why);
+        let front = report.front.filter(|front| self.allowed(front).is_ok());
+        answer.app = front.as_ref().and_then(name_of);
+        if report.outcome == Outcome::NotSent || !show {
+            return answer;
+        }
+        let picture = async {
+            let front = front.ok_or_else(|| {
+                Why::new("no_picture", "the app in front is protected or not known")
+            })?;
+            let shot = match report.capture {
+                Some(shot) => shot,
+                None => {
+                    sleep(OPENING).await;
+                    self.control.capture().await.map_err(|r| Why::from(&r))?
+                }
+            };
+            self.hand_out(front, shot, &mut answer).await
+        };
+        if let Err(why) = timer.time("picture", picture).await {
+            // It only informs, so the outcome of the input stays the same.
+            let first = answer.reason.take();
+            let code = first.as_ref().map_or("no_picture", |w| w.code.as_str());
+            let before = first
+                .as_ref()
+                .map_or(String::new(), |w| format!("{}. ", w.message));
+            answer.reason = Some(Why::new(
+                code,
+                format!("{before}There is no picture: {}", why.message),
+            ));
+        }
+        answer
+    }
+}
+
+fn name_of(front: &Front) -> Option<String> {
+    match front {
+        Front::App(id) => Some(id.clone()),
+        Front::Home => Some("home".into()),
+        Front::Locked => Some("locked".into()),
+        Front::Hidden | Front::Unclear(_) => None,
+    }
+}
+
+fn point(x: f64, y: f64) -> Result<Point, Why> {
+    Point::new(x, y).map_err(|e| Why::new("invalid", e.to_string()))
+}
+
+fn press_of(press: Press) -> Result<control::Press, Why> {
+    Ok(match press {
+        Press::Once => control::Press::Once,
+        Press::Twice => control::Press::Twice,
+        Press::Seconds(s) => control::Press::Long(
+            Duration::try_from_secs_f64(s)
+                .map_err(|_| Why::new("invalid", "give the seconds to hold as a number above 0"))?,
+        ),
+    })
+}

@@ -7,8 +7,9 @@
 <p align="center">Give your AI agent a real iPhone. Let it see, tap, and type.</p>
 
 > **Status:** early experiment, tried on one iPhone (iOS 27.2.1) from a Mac. Without a cable, `ohand` can
-> take screenshots, tap and open apps over Tailscale. Known problems: some taps are lost, `type` needs someone
-> to allow each paste on the phone, and every command makes a new connection, which iOS **refuses on cellular**.
+> take screenshots, tap and open apps over Tailscale. The commands were rewritten since and have not been tried on an
+> iPhone. **`tap`, `swipe` and `type` do not work there yet**, because every command makes a new connection, which iOS
+> also refuses on cellular.
 > After the iPhone restarts, `ohand` restores the developer image, which has worked once. The runner has not been tried
 > on a real iPhone.
 > There is no MCP server and no authentication. See [what is and is not verified](docs/feasibility.md) (Korean).
@@ -31,16 +32,16 @@ Both need Developer Mode. They also need Apple's developer disk image, which is 
 [a public mirror on GitHub](https://github.com/doronz88/DeveloperDiskImage), and `ohand` checks its SHA-256.
 
 ```sh
-ohand status                     # iPhone on the USB cable, native
+ohand pair ~/iphone.plist                                      # once, over the cable
+ohand use <iPhone Tailscale IP> --pairing-file ~/iphone.plist  # once
+ohand open com.apple.calculator
 ohand screen --image screen.png
 ohand tap 0.5 0.25               # fractions of the screen, from the top left
-ohand type "hello"
-
-ohand pair ~/iphone.plist        # once, over the cable
-ohand --pairing-file ~/iphone.plist --host <iphone Tailscale IP> tap 0.5 0.25
 
 ohand --runner http://<iphone>:8100 screen   # visible text, through a runner
 ```
+
+See [Command line](docs/cli.md) for all commands and exit codes. `ohand screen`, `tap`, `type` and `open` no longer work over the cable.
 
 The runner has no authentication. Read [access and authentication](docs/security.md) (Korean) before you expose it to a network.
 
@@ -53,6 +54,8 @@ cargo build --release
 Windows also needs Apple's Apple Devices app, and Linux needs `usbmuxd`.
 
 ## Documentation
+
+- [Command line](docs/cli.md)
 
 These documents are in Korean.
 

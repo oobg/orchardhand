@@ -1,0 +1,177 @@
+//! A pretend iPhone for the commands. Like the real one today, it cannot read
+//! its screen as text, so every input has to rely on a picture.
+
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex, MutexGuard},
+    time::Duration,
+};
+
+use orchardhand::control::{
+    App, Asking, Connect, Device, Fault, Front, Input, Launch, Reading, Say, Touch,
+};
+
+pub const APP: &str = "com.example.notes";
+pub const BANK: &str = "com.example.bank";
+pub const PNG: &[u8] = b"\x89PNG\r\n\x1a\n....IEND\xAE\x42\x60\x82";
+
+pub struct Phone {
+    pub front: Front,
+    /// What is in front once a picture was taken.
+    pub front_after_capture: Option<Front>,
+    pub reachable: bool,
+    /// How long each touch takes.
+    pub touch_time: Duration,
+    /// The connection breaks at the next touch.
+    pub breaks: bool,
+    pub connections: usize,
+    pub captures: usize,
+    pub touches: Vec<Touch>,
+    pub keys: usize,
+    pub launched: Vec<String>,
+}
+
+#[derive(Clone)]
+pub struct Fake(Arc<Mutex<Phone>>);
+
+impl Fake {
+    pub fn new() -> Self {
+        Self(Arc::new(Mutex::new(Phone {
+            front: Front::App(APP.into()),
+            front_after_capture: None,
+            reachable: true,
+            touch_time: Duration::ZERO,
+            breaks: false,
+            connections: 0,
+            captures: 0,
+            touches: Vec::new(),
+            keys: 0,
+            launched: Vec::new(),
+        })))
+    }
+
+    pub fn at(&self) -> MutexGuard<'_, Phone> {
+        self.0.lock().unwrap()
+    }
+
+    pub fn taps(&self) -> usize {
+        let touches = &self.at().touches;
+        touches
+            .iter()
+            .filter(|t| matches!(t, Touch::Down(_)))
+            .count()
+    }
+
+    /// Whether a finger is still down.
+    pub fn is_held(&self) -> bool {
+        !matches!(self.at().touches.last(), None | Some(Touch::Up(_)))
+    }
+}
+
+impl Connect for Fake {
+    type Device = Self;
+
+    async fn connect(&mut self, _: Say<'_>) -> Result<Self, Fault> {
+        let mut phone = self.at();
+        phone.connections += 1;
+        if !phone.reachable {
+            return Err(Fault::Failed("there is no iPhone".into()));
+        }
+        drop(phone);
+        Ok(self.clone())
+    }
+}
+
+impl Device for Fake {
+    fn ask_front(&mut self) -> Asking {
+        let front = self.at().front.clone();
+        Box::pin(async { Ok(front) })
+    }
+
+    fn read(&mut self) -> Reading {
+        Box::pin(async { Err(Fault::Unsupported) })
+    }
+
+    async fn capture(&mut self) -> Result<Vec<u8>, Fault> {
+        let mut phone = self.at();
+        phone.captures += 1;
+        if let Some(front) = phone.front_after_capture.take() {
+            phone.front = front;
+        }
+        Ok(PNG.to_vec())
+    }
+
+    async fn apps(&mut self) -> Result<Vec<App>, Fault> {
+        let app = |name: &str, id: &str| App {
+            name: name.into(),
+            bundle_id: id.into(),
+        };
+        Ok(vec![app("Notes", APP), app("Bank", BANK)])
+    }
+
+    async fn launch(&mut self, app: &Launch) -> Result<(), Fault> {
+        let mut phone = self.at();
+        phone.launched.push(app.app.clone());
+        phone.front = Front::App(app.app.clone());
+        Ok(())
+    }
+
+    async fn arm(&mut self, _: Input) -> Result<(), Fault> {
+        Ok(())
+    }
+
+    async fn release(&mut self) {}
+
+    async fn touch(&mut self, touch: Touch) -> Result<(), Fault> {
+        let time = {
+            let mut phone = self.at();
+            if std::mem::take(&mut phone.breaks) {
+                return Err(Fault::Lost("cut".into()));
+            }
+            phone.touches.push(touch);
+            phone.touch_time
+        };
+        tokio::time::sleep(time).await;
+        Ok(())
+    }
+
+    async fn key(&mut self, _: u8, down: bool) -> Result<(), Fault> {
+        self.at().keys += usize::from(down);
+        Ok(())
+    }
+
+    async fn set_clipboard(&mut self, _: &str) -> Result<(), Fault> {
+        panic!("the commands must leave the clipboard alone");
+    }
+}
+
+/// A folder with the owner's rules, removed at the end.
+pub struct Folder(pub PathBuf);
+
+impl Folder {
+    pub fn new() -> Self {
+        // Short, because the path of a Unix socket has a limit.
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        let dir = std::env::temp_dir().join(format!("oh-{}", &id[..8]));
+        std::fs::create_dir(&dir).unwrap();
+        let folder = Self(dir);
+        folder.rules(false, false);
+        folder
+    }
+
+    pub fn rules(&self, paused: bool, trust: bool) {
+        let text = format!(
+            r#"{{"version":1,"paused":{paused},"trust_captures":{trust},"protected":["{BANK}"]}}"#
+        );
+        // Renamed into place, as `ohand` does it.
+        let new = self.0.join("state.new");
+        std::fs::write(&new, text).unwrap();
+        std::fs::rename(new, self.0.join("state.json")).unwrap();
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}

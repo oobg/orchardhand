@@ -1,0 +1,88 @@
+# Command line
+
+`ohand` controls one iPhone from a terminal, with one line per action. If you know adb, start with this table.
+
+| adb | ohand |
+| --- | --- |
+| `adb devices` | `ohand devices` |
+| `adb connect` | `ohand use <Tailscale IP> --pairing-file <FILE>`, once |
+| `input tap` | `ohand tap 0.5 0.25` |
+| `input swipe` | `ohand swipe up` |
+| `input text` | `ohand type "hello" --keyboard english` |
+| `exec-out screencap -p` | `ohand screen --image -` |
+| `am start` | `ohand open com.apple.calculator` |
+| `pm list packages` | `ohand apps` |
+
+> **Not tried on a real iPhone yet.** Each command still makes its own connection. An input needs a picture taken over
+> the same connection, so on a real iPhone `tap`, `swipe` and `type` answer `not_sent` until the connection stays open
+> between commands. That is the next step.
+
+## Set up
+
+```sh
+ohand pair ~/iphone.plist                                  # once, over the cable
+ohand use <iPhone Tailscale IP> --pairing-file ~/iphone.plist
+ohand devices
+```
+
+`use` saves the address and where the pairing file is, not its contents. Only your user can read what it saves, and
+`ohand` refuses a pairing file that other users can open. `devices` changes nothing on the iPhone and never shows a
+whole identifier or an address.
+
+## Look, then act
+
+1. `ohand screen --image now.png` takes a picture.
+2. The next input relies on that picture. It is refused when the picture is more than 60 seconds old, or when another
+   app has come to the front. `ohand` never takes a new picture by itself to get around this.
+3. `--image after.png` on an input saves a picture of the result, and the next input can rely on that one.
+
+Several taps can rely on one picture. After `swipe`, `type` or `open`, a new one is needed. Use `--capture <NAME>` when
+someone else may have taken a picture in between.
+
+`swipe up` moves the finger up, so it shows what is further down. `type` presses keys and never uses the clipboard. It
+needs `--keyboard korean` or `--keyboard english`, the one that is on the screen now, because the screen cannot be read
+as text yet. By naming it you also say that the field is not a password. `type -` reads the text from standard input,
+which keeps it out of your shell history.
+
+## Results
+
+| Result | Exit code | Meaning |
+| --- | --- | --- |
+| `sent` | 0 | It left this computer. **This does not mean that the app reacted.** |
+| `ok` | 0 | For commands that only look |
+| `failed` | 1 | Looking did not work, or the command could not start |
+| | 2 | Wrong arguments |
+| `not_sent` | 3 | Nothing reached the iPhone. Trying again is safe |
+| `unknown` | 4 | It may have arrived. Look before you do anything else. `ohand` never repeats it |
+
+`--json` prints one JSON object. Use `reason.code` in programs, because the text of `reason.message` may change.
+`--timing` shows how long each part took, on standard error. With `--image -` the picture is the only thing on standard
+output, and the result goes to standard error.
+
+## The owner's rules
+
+The commands follow the same file as `ohand serve`.
+
+- While control is paused, every command that uses the iPhone is refused, and a running input stops.
+- While a protected app is in front, there is no picture and no input. `open` refuses to open one.
+- A locked iPhone gets no input.
+- If the iPhone does not say which app is in front, everything is refused, unless the owner allowed relying on pictures.
+- If the file is damaged, everything is refused.
+
+**These rules do not stop a program that runs as your user.** An agent with a terminal can use every command without the
+login of `ohand serve`, change the rules file, or read the pairing file. Run agents that you do not trust as another
+user or on another computer.
+
+With `--runner`, only pausing is respected, because a runner does not say which app is in front.
+
+## What cannot work
+
+- A real shell inside iOS
+- Reading the data of other apps
+- Installing apps that are not signed
+
+## Missing for now
+
+- `key`, and swipes between two points: the control module has no call for them yet.
+- Commands over the cable: `tap`, `type`, `open` and `screen` now reach the iPhone over Tailscale only. The old way over
+  the cable could not check the app in front and replaced the clipboard.

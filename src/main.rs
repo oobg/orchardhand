@@ -2,9 +2,13 @@ use std::{net::IpAddr, path::PathBuf, process::ExitCode};
 
 use clap::{Args, Parser, Subcommand};
 use orchardhand::{
+    cli::{
+        self,
+        saved::{Address, write_private},
+    },
     launch,
     native::{Native, REMOTE_PAIRING_PORT},
-    phone::{Error, Phone, Point, Result},
+    phone::{Error, Phone, Result},
     runner::Runner,
 };
 
@@ -51,20 +55,10 @@ struct Target {
 enum Command {
     /// Check that the iPhone can be controlled
     Status,
-    /// Print what is on screen, or save it as a PNG
-    Screen {
-        #[arg(long, value_name = "FILE")]
-        image: Option<PathBuf>,
-    },
-    /// Tap a point, given as fractions of the screen (0.5 0.5 is the center)
-    Tap { x: f64, y: f64 },
-    /// Bring an app to the front, e.g. com.apple.calculator
-    Open { bundle_id: String },
+    #[command(flatten)]
+    Phone(cli::Command),
     /// Turn the screen off. Only you can unlock it again
     Lock,
-    /// Put text into the focused field. Without a runner this pastes, which
-    /// replaces the iPhone's clipboard
-    Type { text: String },
     /// Pair over the cable so --host works later
     Pair { file: PathBuf },
     /// Start a runner that is already installed
@@ -79,18 +73,43 @@ enum Command {
     },
 }
 
-#[tokio::main]
-async fn main() -> ExitCode {
-    match run(Cli::parse()).await {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(e) => {
-            eprintln!("error: {e}");
-            ExitCode::FAILURE
+fn main() -> ExitCode {
+    let Cli { target, command } = Cli::parse();
+    match command {
+        Command::Phone(command) if target.runner.is_none() || command.is_local() => {
+            match target.address(&command) {
+                Ok(address) => cli::run(command, address),
+                Err(e) => fail(&e),
+            }
+        }
+        command => match run(target, command) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => fail(&e),
+        },
+    }
+}
+
+fn fail(e: &Error) -> ExitCode {
+    eprintln!("error: {e}");
+    ExitCode::FAILURE
+}
+
+impl Target {
+    /// The iPhone that the command line names.
+    fn address(&self, command: &cli::Command) -> Result<Option<Address>> {
+        let host = match command {
+            cli::Command::Use { address } => Some(*address),
+            _ => self.host,
+        };
+        match (host, &self.pairing_file) {
+            (Some(host), Some(file)) => Address::new(host, self.host_port, file).map(Some),
+            _ => Ok(None),
         }
     }
 }
 
-async fn run(Cli { target, command }: Cli) -> Result<()> {
+#[tokio::main]
+async fn run(target: Target, command: Command) -> Result<()> {
     match command {
         Command::Pair { file } => return pair(file).await,
         Command::Start {
@@ -119,19 +138,8 @@ async fn run(Cli { target, command }: Cli) -> Result<()> {
 async fn control(mut phone: impl Phone, command: Command) -> Result<()> {
     match command {
         Command::Status => println!("{}", phone.status().await?),
-        Command::Screen { image: None } => {
-            for node in phone.read().await? {
-                println!("{node}");
-            }
-        }
-        Command::Screen { image: Some(file) } => {
-            let png = phone.screenshot().await?;
-            write_private(&file, &png)?;
-        }
-        Command::Tap { x, y } => phone.tap(Point::new(x, y)?).await?,
-        Command::Open { bundle_id } => phone.open(&bundle_id).await?,
+        Command::Phone(command) => cli::run_on(phone, command).await?,
         Command::Lock => phone.lock().await?,
-        Command::Type { text } => phone.type_text(&text).await?,
         Command::Pair { .. } | Command::Start { .. } => unreachable!("handled in run"),
     }
     Ok(())
@@ -143,20 +151,8 @@ async fn pair(file: PathBuf) -> Result<()> {
     }
     println!("Unlock the iPhone and allow the request if it shows one.");
     let pairing = Native::over_usb().await?.pair("orchardhand").await?;
-    write_private(&file, &pairing.to_bytes())?;
+    write_private(&file, &pairing.to_bytes())
+        .map_err(|e| Error::Invalid(format!("cannot write {}: {e}", file.display())))?;
     println!("Saved. Anyone with this file can control the iPhone, so keep it private.");
     Ok(())
-}
-
-/// Screenshots and pairing files are only for the current user.
-fn write_private(file: &PathBuf, data: &[u8]) -> Result<()> {
-    use std::io::Write;
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    options
-        .open(file)
-        .and_then(|mut f| f.write_all(data))
-        .map_err(|e| Error::Invalid(format!("cannot write {}: {e}", file.display())))
 }
