@@ -8,11 +8,13 @@ use std::{
 
 use clap::{Subcommand, ValueEnum};
 use orchardhand::{
+    hooks,
+    notices::Kind,
     phone::{Error, Result},
     serve::{
         approval_warnings,
         handover::{self, LetGo},
-        journal,
+        journal, shortcut,
         state::{Rights, Store, is_bundle_id},
         view,
     },
@@ -54,6 +56,12 @@ pub enum Manage {
     /// Return control to the agents. Nothing that was dropped is sent
     #[command(alias = "resume")]
     Give,
+    /// Let a shortcut on the iPhone take control. `on` prints a new key for it,
+    /// and `off` removes the key
+    Shortcut {
+        /// Whether it may
+        setting: Setting,
+    },
     /// Show the iPhone in a browser on this computer, with a button to take
     /// control. Prints an address that works once
     View {
@@ -64,6 +72,9 @@ pub enum Manage {
     /// Apps that agents can neither see nor use
     #[command(subcommand)]
     Protected(Protected),
+    /// Programs that run when something happens
+    #[command(subcommand)]
+    Hook(Hook),
     /// Show what agents did
     Activity {
         /// How many entries, the latest last
@@ -76,6 +87,12 @@ pub enum Manage {
 pub enum Only {
     See,
     Control,
+}
+
+#[derive(Clone, Copy, PartialEq, ValueEnum)]
+pub enum Setting {
+    On,
+    Off,
 }
 
 #[derive(Subcommand)]
@@ -91,6 +108,26 @@ pub enum Protected {
     Remove {
         /// From `ohand protected list`
         bundle_id: String,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum Hook {
+    /// List the hooks and their numbers
+    List,
+    /// Run a program every time something happens. It gets the event as one line of
+    /// JSON on its standard input
+    Add {
+        /// When to run it
+        event: Kind,
+        /// The program and what it is given, after `--`. No shell reads it
+        #[arg(last = true, required = true)]
+        command: Vec<String>,
+    },
+    /// Remove a hook
+    Remove {
+        /// From `ohand hook list`
+        number: u64,
     },
 }
 
@@ -142,6 +179,25 @@ pub fn run(command: Manage) -> Result<()> {
                 println!("Agents already have control.");
             }
         }
+        Manage::Shortcut { setting } => {
+            if setting == Setting::On {
+                let key = shortcut::turn_on(&store)?;
+                handover::owner_did(&store, "shortcut", "on");
+                println!("{key}");
+                eprintln!(
+                    "\nThis key can only take control. It is shown once, and any key from before \
+                     no longer works.\nThe shortcut sends a POST to the address of `ohand serve`, \
+                     with {} in place of /mcp, and the header\n  Authorization: Bearer <key>\n\
+                     Do not share the shortcut, because the key is in it.",
+                    shortcut::PATH
+                );
+            } else if shortcut::turn_off(&store)? {
+                handover::owner_did(&store, "shortcut", "off");
+                println!("The shortcut no longer works.");
+            } else {
+                println!("There was no key.");
+            }
+        }
         Manage::View { close: true } => {
             if view::close(&store)? {
                 println!("Every page closes now. `ohand view` prints a new address.");
@@ -157,6 +213,7 @@ pub fn run(command: Manage) -> Result<()> {
             );
         }
         Manage::Protected(command) => protected(&store, command)?,
+        Manage::Hook(command) => hook(&store, command)?,
         Manage::Activity { limit } => {
             let entries = journal::read(&store, limit)
                 .map_err(|e| Error::Invalid(format!("cannot read the activity log: {e}")))?;
@@ -290,14 +347,56 @@ fn protected(store: &Store, command: Protected) -> Result<()> {
         }
         Protected::Remove { bundle_id } => {
             let removed = store.update(|s| {
+                if bundle_id.eq_ignore_ascii_case(shortcut::APP) && shortcut::is_on(store) {
+                    return Err(Error::Invalid(
+                        "agents could change the shortcut that takes control. Turn it off first: \
+                         ohand shortcut off"
+                            .into(),
+                    ));
+                }
                 let before = s.protected.len();
                 s.protected
                     .retain(|id| !id.eq_ignore_ascii_case(&bundle_id));
-                before != s.protected.len()
-            })?;
+                Ok(before != s.protected.len())
+            })??;
             if !removed {
                 return Err(Error::Invalid("this app is not protected".into()));
             }
+        }
+    }
+    Ok(())
+}
+
+fn hook(store: &Store, command: Hook) -> Result<()> {
+    match command {
+        Hook::List => {
+            let hooks = hooks::list(store.dir())?;
+            for hook in &hooks {
+                println!("{}  {}  {:?}", hook.id, hook.on.name(), hook.command);
+            }
+            if hooks.is_empty() {
+                println!("There is no hook.");
+            }
+        }
+        Hook::Add { event, command } => {
+            let hook = hooks::add(store.dir(), event, command)?;
+            handover::owner_did(store, "hook.added", event.name());
+            println!(
+                "Hook {} runs {:?} at every {}, while `ohand serve` or the connection of the \
+                 commands is open.",
+                hook.id,
+                hook.command,
+                event.name()
+            );
+            if !event.is_known() {
+                eprintln!("warning: ohand cannot notice {} yet.", event.name());
+            }
+        }
+        Hook::Remove { number } => {
+            if !hooks::remove(store.dir(), number)? {
+                return Err(Error::Invalid("there is no hook with this number".into()));
+            }
+            handover::owner_did(store, "hook.removed", "ok");
         }
     }
     Ok(())

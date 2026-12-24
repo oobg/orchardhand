@@ -19,6 +19,7 @@ pub mod live;
 mod login;
 mod names;
 pub(crate) mod private;
+pub mod shortcut;
 pub mod state;
 pub mod tailnet;
 #[cfg(test)]
@@ -46,7 +47,7 @@ use axum::{
 use rmcp::transport::streamable_http_server::{
     StreamableHttpServerConfig, StreamableHttpService, session::never::NeverSessionManager,
 };
-use tokio::{net::TcpListener, time::sleep};
+use tokio::{net::TcpListener, task::JoinSet, time::sleep};
 use tokio_util::sync::CancellationToken;
 
 use self::{
@@ -61,6 +62,9 @@ use self::{
 };
 use crate::{
     control::{Connect, Limits},
+    ending::asked_to_end,
+    hooks,
+    notices::Feed,
     phone::{Error, Result},
 };
 
@@ -147,11 +151,16 @@ pub async fn run<C: Connect>(
 
     let stop = CancellationToken::new();
     let _stop_on_return = stop.clone().drop_guard();
-    let app = app(sites, desk.clone(), store.clone());
+    // Apart from what stops an input. Ends when this returns.
+    let mut hooks = JoinSet::new();
+    let feed = Feed::new(store.dir(), stop.clone());
+    hooks.spawn(hooks::run(store.dir().to_owned(), feed.listen()));
+    hooks.spawn(feed.clone().follow());
+    let app = app(sites, desk.clone(), store.clone(), feed);
     let mut server = std::pin::pin!(connections::serve(listener, tls, app, stop.clone()));
     let result = tokio::select! {
         () = &mut server => return close(&desk, &store, Ok(())).await,
-        () = stop_signal() => Ok(()),
+        () = asked_to_end() => Ok(()),
         () = desk.stopped() => Err(Error::Invalid("stopped: the iPhone thread failed".into())),
         () = address_lost(ip) => Err(Error::Invalid(
             "stopped: this computer lost its Tailscale address. Turn Tailscale on and start again"
@@ -215,8 +224,7 @@ fn sites(address: SocketAddr, names: &[String], tls: bool) -> Result<Vec<Site>> 
         .collect())
 }
 
-fn app(sites: Vec<Site>, desk: Desk, store: Store) -> Router {
-    let names = store.clone();
+fn app(sites: Vec<Site>, desk: Desk, store: Store, feed: Feed) -> Router {
     let origins: Vec<String> = sites.iter().map(|site| site.0.clone()).collect();
     let hosts = origins
         .iter()
@@ -229,20 +237,17 @@ fn app(sites: Vec<Site>, desk: Desk, store: Store) -> Router {
         .with_allowed_hosts(hosts)
         .with_allowed_origins(origins.clone())
         .enforce_origin_validation();
+    let tools = Tools::new(desk, store.clone(), feed);
     let mcp = StreamableHttpService::new(
-        move || {
-            Ok(Tools {
-                desk: desk.clone(),
-                store: names.clone(),
-            })
-        },
+        move || Ok(tools.clone()),
         Arc::new(NeverSessionManager::default()),
         config,
     );
     Router::new()
         .route_service(PATH, mcp)
         .route_layer(from_fn_with_state(store.clone(), check_token))
-        .merge(login::routes(store))
+        .merge(login::routes(store.clone()))
+        .merge(shortcut::routes(store))
         .layer(axum::extract::DefaultBodyLimit::max(MAX_LOGIN_BODY))
         .layer(from_fn_with_state(Arc::<[Site]>::from(sites), check_site))
 }
@@ -340,19 +345,4 @@ async fn address_lost(ip: IpAddr) {
             tailnet::local_addresses().is_ok_and(|all| tailnet::choose(&all, Some(ip)).is_ok());
         misses = if there { 0 } else { misses + 1 };
     }
-}
-
-async fn stop_signal() {
-    #[cfg(unix)]
-    {
-        use tokio::signal::unix::{SignalKind, signal};
-        if let Ok(mut terminate) = signal(SignalKind::terminate()) {
-            tokio::select! {
-                _ = terminate.recv() => {}
-                _ = tokio::signal::ctrl_c() => {}
-            }
-            return;
-        }
-    }
-    let _ = tokio::signal::ctrl_c().await;
 }

@@ -221,12 +221,24 @@ pub fn is_in_doubt(store: &Store, take: u64) -> bool {
     released(store, take) == Some(false) && may_be_held(store.dir())
 }
 
-/// Gives control to the owner.
+/// Gives control to the owner, who asks for it on this computer.
 pub fn take(store: &Store) -> Result<Take> {
+    take_from(store, "owner")
+}
+
+/// The same. The activity log shows what it came `from`.
+pub fn take_from(store: &Store, from: &str) -> Result<Take> {
     let earlier = read(store).map(|answer| answer.id);
     let (count, is_new) = store.update(|s| s.take())?;
     if is_new {
-        owner_did(store, "control.taken", "ok");
+        journal::write(
+            store,
+            journal::Kind::Login,
+            "-",
+            from,
+            "control.taken",
+            "ok",
+        );
     }
     Ok(Take { count, earlier })
 }

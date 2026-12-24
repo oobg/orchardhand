@@ -51,6 +51,7 @@ struct Server {
     address: SocketAddr,
     phone: Fake,
     store: Store,
+    feed: Feed,
     /// A connection with all permissions.
     id: String,
     tokens: Tokens,
@@ -70,8 +71,9 @@ async fn start_with(phone: Fake, allow: fn(IpAddr, IpAddr) -> bool) -> Server {
     let store = temporary();
     let (id, tokens) = connect(&store, Rights::ALL, &site.resource());
     let desk = desk_for(&phone, store.clone());
-    let app = app(sites, desk, store.clone());
     let stop = CancellationToken::new();
+    let feed = Feed::new(store.dir(), stop.clone()).that_knows_all();
+    let app = app(sites, desk, store.clone(), feed.clone());
     let listener = TailnetOnly { listener, allow };
     let done = tokio::spawn(connections::serve(listener, None, app, stop.clone()));
     Server {
@@ -79,6 +81,7 @@ async fn start_with(phone: Fake, allow: fn(IpAddr, IpAddr) -> bool) -> Server {
         address,
         phone,
         store,
+        feed,
         id,
         tokens,
         stop,
@@ -210,7 +213,7 @@ async fn result(request: reqwest::RequestBuilder) -> Value {
     message["result"].take()
 }
 
-const TOOLS: [&str; 8] = [
+const TOOLS: [&str; 9] = [
     "iphone_batch",
     "iphone_enter_text",
     "iphone_names",
@@ -219,6 +222,7 @@ const TOOLS: [&str; 8] = [
     "iphone_scroll",
     "iphone_status",
     "iphone_tap",
+    "iphone_wait_event",
 ];
 
 fn images(answer: &Value) -> usize {
@@ -2084,7 +2088,8 @@ async fn serves_https_with_a_certificate() {
     let allow = tailnet::allow;
     let stop = CancellationToken::new();
     let listener = TailnetOnly { listener, allow };
-    let app = app(sites, desk, store);
+    let feed = Feed::new(store.dir(), stop.clone());
+    let app = app(sites, desk, store, feed);
     let done = tokio::spawn(connections::serve(
         listener,
         Some(config),
@@ -2273,7 +2278,9 @@ async fn agents_cannot_reach_the_page_or_return_control() {
     for path in ["/give", "/take", "/open", "/live", "/video", "/still"] {
         let address = format!("http://{}{path}", server.address);
         let request = http().post(address).bearer_auth(&server.tokens.access);
-        assert_eq!(request.send().await.unwrap().status(), 404, "{path}");
+        // Only the shortcut of the owner may use this one, with its own key.
+        let expected = if path == shortcut::PATH { 401 } else { 404 };
+        assert_eq!(request.send().await.unwrap().status(), expected, "{path}");
     }
     assert!(server.store.read().unwrap().is_taken());
 }
@@ -3051,6 +3058,113 @@ async fn the_names_need_the_permission_to_see() {
     assert_eq!(status, 403);
 }
 
+// --- The shortcut that takes control ---
+
+impl Server {
+    async fn take(&self, key: &str) -> (u16, String) {
+        let address = format!("http://{}{}", self.address, shortcut::PATH);
+        let answer = http().post(address).bearer_auth(key).send().await.unwrap();
+        (answer.status().as_u16(), answer.text().await.unwrap())
+    }
+
+    fn shortcut(&self) -> String {
+        self.store
+            .update(|s| s.protected.insert(shortcut::APP.into()))
+            .unwrap();
+        shortcut::turn_on(&self.store).unwrap()
+    }
+}
+
+#[tokio::test]
+async fn a_shortcut_stops_an_agent_and_says_what_came_of_it() {
+    let tap = json!({ "x": 0.5, "y": 0.5 });
+    let text = json!({ "text": "a".repeat(300), "keyboard": "english" });
+    for (phone, tool, mut input, words) in [
+        (
+            Fake::default(),
+            "iphone_enter_text",
+            text,
+            "Nothing is held",
+        ),
+        (
+            Fake::with(Trouble::Lift),
+            "iphone_tap",
+            tap,
+            "may still be held",
+        ),
+    ] {
+        let server = start(phone.clone()).await;
+        let _serving = handover::serve(&server.store).unwrap();
+        let key = server.shortcut();
+        input["capture"] = server.look().await.into();
+        let running = server.call(tool, input);
+        let running = tokio::spawn(async move { result(running).await });
+        in_use(&phone).await;
+        let (status, said) = server.take(&key).await;
+        assert_eq!(status, 200);
+        assert!(
+            said.starts_with("You have control") && said.contains(words),
+            "{said}"
+        );
+        let ended = running.await.unwrap();
+        assert_eq!(ended["structuredContent"]["reason"], "taken_over");
+        assert!(server.store.read().unwrap().is_taken());
+        // Pressing it again is fine.
+        assert_eq!(server.take(&key).await.0, 200);
+        // It can be told apart from the owner at the computer.
+        handover::give(&server.store).unwrap();
+        handover::take(&server.store).unwrap();
+        let log = journal::read(&server.store, 100).unwrap();
+        let taken = log.iter().filter(|e| e.action == "control.taken");
+        let from: Vec<_> = taken.map(|e| e.app.as_str()).collect();
+        assert_eq!(from, ["shortcut", "owner"]);
+    }
+}
+
+#[tokio::test]
+async fn the_key_of_the_shortcut_only_takes_control() {
+    let server = start(Fake::default()).await;
+    let _serving = handover::serve(&server.store).unwrap();
+    let refused = async |key: &str| {
+        let (status, said) = server.take(key).await;
+        assert_eq!(status, 401);
+        assert!(said.contains("NOT have control"), "{said}");
+        assert!(!server.store.read().unwrap().is_taken());
+    };
+    refused("").await;
+    let old = server.shortcut();
+    let key = shortcut::turn_on(&server.store).unwrap();
+    for wrong in ["", "x", &old, &server.tokens.access, &state::hash(&key)] {
+        refused(wrong).await;
+    }
+    let stored = std::fs::read_to_string(server.store.dir().join("shortcut.key"));
+    assert!(!stored.unwrap().contains(&key));
+
+    let address = format!("http://{}{}", server.address, shortcut::PATH);
+    let looked = http().get(&address).bearer_auth(&key).send().await.unwrap();
+    assert_eq!(looked.status(), 405);
+    let elsewhere = http().post(&address).bearer_auth(&key);
+    for (name, value) in [("Host", "evil.example"), ("Origin", "http://evil.example")] {
+        let request = elsewhere.try_clone().unwrap().header(name, value);
+        assert_eq!(request.send().await.unwrap().status(), 403, "{name}");
+    }
+    assert_eq!(server.refusal(Some(&key), "iphone_tap").await.0, 401);
+    assert!(!server.store.read().unwrap().is_taken());
+
+    // Starting over does not open the shortcut to agents.
+    std::fs::remove_file(server.store.dir().join("state.json")).unwrap();
+    let store = Store::open(server.store.dir()).unwrap();
+    assert!(store.read().unwrap().is_protected(shortcut::APP));
+
+    assert!(shortcut::turn_off(&server.store).unwrap());
+    refused(&key).await;
+    let log = journal::read(&server.store, 100).unwrap();
+    let wrong: Vec<_> = log.iter().filter(|e| e.app == "shortcut").collect();
+    assert_eq!(wrong.len(), 1, "{wrong:?}");
+    assert_eq!((wrong[0].result.as_str(), wrong[0].times), ("wrong_key", 7));
+    assert!(!format!("{log:?}").contains(&key));
+}
+
 // --- What a server that is killed leaves behind ---
 
 /// What someone would find if the server was killed right now.
@@ -3129,4 +3243,132 @@ async fn a_server_that_is_killed_during_an_input_leaves_a_doubt() {
     let let_go = tokio::task::spawn_blocking(wait).await.unwrap();
     assert_eq!(let_go, LetGo::Released);
     assert_eq!(after_a_kill(&store), LetGo::NoServer);
+}
+
+impl Server {
+    async fn wait_event(&self, event: &str, seconds: u32) -> Value {
+        let asked = json!({ "event": event, "seconds": seconds });
+        result(self.call("iphone_wait_event", asked)).await
+    }
+
+    /// Waits until this many requests wait for an event.
+    async fn until_waiting(&self, count: usize) {
+        let waiting = async {
+            while self.feed.listeners() < count {
+                sleep(Duration::from_millis(5)).await;
+            }
+        };
+        timeout(Duration::from_secs(5), waiting).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn an_agent_waits_for_the_owner_to_return_control() {
+    let server = start(Fake::default()).await;
+    let _following =
+        tokio_util::task::AbortOnDropHandle::new(tokio::spawn(server.feed.clone().follow()));
+    let already = server.wait_event("control.returned", 20).await;
+    assert_eq!(
+        already["structuredContent"],
+        json!({ "outcome": "already" })
+    );
+
+    server.store.update(|s| s.take()).unwrap();
+    // Everything else is refused now.
+    assert_eq!(
+        server.outcome("iphone_open_app", open_app()).await.0,
+        "not_sent"
+    );
+    let (came, ()) = tokio::join!(server.wait_event("control.returned", 20), async {
+        server.until_waiting(1).await;
+        server.store.update(|s| s.give()).unwrap();
+    });
+    let came = &came["structuredContent"];
+    assert_eq!(
+        (&came["outcome"], &came["event"]["type"]),
+        (&json!("came"), &json!("control.returned"))
+    );
+    server.assert_untouched();
+}
+
+#[tokio::test]
+async fn waiting_holds_up_no_input_and_names_no_app() {
+    let server = start(Fake::default()).await;
+    let (came, ()) = tokio::join!(server.wait_event("app.changed", 20), async {
+        server.until_waiting(1).await;
+        assert_eq!(
+            server.outcome("iphone_open_app", open_app()).await.0,
+            "sent"
+        );
+        server.feed.tell(crate::notices::Kind::AppChanged);
+    });
+    let mut fields: Vec<_> = came["structuredContent"]["event"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .collect();
+    fields.sort_unstable();
+    assert_eq!(fields, ["at", "seq", "type", "v"]);
+    let nothing = server.wait_event("control.lost", 1).await;
+    assert_eq!(
+        nothing["structuredContent"],
+        json!({ "outcome": "timed_out" })
+    );
+    assert_eq!(server.wait_event("app.changed", 46).await["isError"], true);
+}
+
+#[tokio::test]
+async fn one_agent_can_only_wait_so_often_and_not_after_it_was_disconnected() {
+    let server = start(Fake::default()).await;
+    let wait = || server.wait_event("app.changed", 20);
+    let (a, b, c, d, ()) = tokio::join!(wait(), wait(), wait(), wait(), async {
+        server.until_waiting(4).await;
+        assert_eq!(wait().await["isError"], true);
+        server.store.update(|s| s.disconnect_all()).unwrap();
+        // Before it has noticed that.
+        server.feed.tell(crate::notices::Kind::AppChanged);
+    });
+    for answer in [a, b, c, d] {
+        assert_eq!(answer["isError"], true, "{answer}");
+        assert!(answer["structuredContent"].is_null());
+    }
+}
+
+#[tokio::test]
+async fn an_agent_that_may_not_see_only_hears_who_has_control() {
+    let server = start(Fake::default()).await;
+    let only_control = Rights {
+        read: false,
+        control: true,
+    };
+    let (_, tokens) = connect(&server.store, only_control, &server.site.resource());
+    let wait = |event: Value| {
+        let asked = json!({ "event": event, "seconds": 1 });
+        server.call_as(Some(&tokens.access), "iphone_wait_event", asked)
+    };
+    for (event, outcome) in [
+        ("control.returned", "already"),
+        ("control.taken", "timed_out"),
+        ("control.lost", "timed_out"),
+    ] {
+        let told = result(wait(event.into())).await;
+        assert_eq!(told["structuredContent"]["outcome"], outcome, "{event}");
+    }
+    for event in ["app.changed".into(), "no.such.event".into(), Value::Null] {
+        assert_eq!(wait(event).send().await.unwrap().status(), 403);
+    }
+}
+
+#[tokio::test]
+async fn a_server_that_stops_does_not_wait_for_those_who_wait() {
+    let server = start(Fake::default()).await;
+    let (answer, ()) = tokio::join!(server.wait_event("app.changed", 40), async {
+        server.until_waiting(1).await;
+        server.stop.cancel();
+    });
+    assert_eq!(answer["structuredContent"]["outcome"], "unknown");
+    timeout(Duration::from_secs(5), server.done)
+        .await
+        .unwrap()
+        .unwrap();
 }
