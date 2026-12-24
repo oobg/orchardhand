@@ -709,9 +709,6 @@ async fn text_follows_the_same_rules_as_a_picture() {
     folder.protect(true, &[common::BANK]);
     refused("taken_over").await;
     folder.protect(false, &[common::BANK]);
-    std::fs::write(folder.0.join("state.json"), "{}").unwrap();
-    refused("rules_unreadable").await;
-    folder.protect(false, &[common::BANK]);
     assert_eq!(phone.at().trees, 0, "nothing was read until now");
 
     phone.at().no_tree = Some(Unread::ServiceMissing);
@@ -725,6 +722,21 @@ async fn text_follows_the_same_rules_as_a_picture() {
     assert!(recents.status.success(), "{said}");
     refused("app_switcher").await;
     assert_eq!(phone.at().trees, trees);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_is_read_when_the_rules_are_damaged() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let _keeping = keep(&folder, &phone, LONG).await;
+    std::fs::write(folder.0.join("state.json"), "{}").unwrap();
+    for command in ["screen", "check"] {
+        let out = run(&folder, &[command, "--json"]).await;
+        let said = text(&out.stdout);
+        assert_ne!(out.status.code(), Some(0), "{said}");
+        let answer: serde_json::Value = serde_json::from_str(&said).unwrap();
+        assert_eq!(answer["reason"]["code"], "rules_unreadable", "{said}");
+    }
+    assert_eq!(phone.at().trees, 0);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -743,7 +755,8 @@ async fn text_that_was_read_while_something_changed_is_not_shown() {
         }),
         ("taken_over", &|| folder.rules(true)),
     ];
-    for (code, change) in changes {
+    let both = ["screen", "check"].map(|command| changes.map(|change| (command, change)));
+    for (command, (code, change)) in both.into_iter().flatten() {
         folder.protect(false, &[common::BANK]);
         let before = {
             let mut phone = phone.at();
@@ -757,10 +770,14 @@ async fn text_that_was_read_while_something_changed_is_not_shown() {
             }
             change();
         };
-        let (out, ()) = tokio::join!(run(&folder, &["screen", "--json"]), reading);
+        let args = [command, "--json"];
+        let (out, ()) = tokio::join!(run(&folder, &args), reading);
         let said = text(&out.stdout);
-        assert_ne!(out.status.code(), Some(0), "{code}: {said}");
-        assert!(!said.contains("Save"), "{code}: {said}");
+        assert_ne!(out.status.code(), Some(0), "{command} {code}: {said}");
+        assert!(
+            !said.contains("Save") && !said.contains("findings"),
+            "{command} {code}: {said}"
+        );
         let answer: serde_json::Value = serde_json::from_str(&said).unwrap();
         assert_eq!(answer["reason"]["code"], code, "{said}");
     }
