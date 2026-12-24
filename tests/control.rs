@@ -4472,9 +4472,15 @@ async fn why_there_is_no_screen_is_passed_on() {
 
 /// From now on, this phone tells what is in front, with a sign of life every 100 ms.
 fn telling(phone: &Shared) {
+    telling_after(phone, Duration::ZERO);
+}
+
+/// Like [`telling`], but the first news takes a while.
+fn telling_after(phone: &Shared, wait: Duration) {
     at(phone).heard = Some(watch::Sender::new(None));
     let phone = phone.clone();
     tokio::spawn(async move {
+        sleep(wait).await;
         loop {
             {
                 let p = at(&phone);
@@ -4553,6 +4559,25 @@ async fn typing_on(phone: &Shared, control: Control) -> (tokio::task::JoinHandle
 fn changes(told: &[Told]) -> Vec<&Told> {
     let changed = |e: &&Told| e.kind == EventKind::AppChanged;
     told.iter().filter(changed).collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn news_that_starts_during_an_input_counts_from_then_on() {
+    let phone = phone();
+    telling_after(&phone, Duration::from_secs(1));
+    let (typing, _) = typing_told(&phone).await;
+    assert!(at(&phone).heard.as_ref().unwrap().borrow().is_none());
+    // No answer comes in time to stop it.
+    at(&phone).front_delay = Duration::from_millis(2500);
+    while at(&phone).heard.as_ref().unwrap().borrow().is_none() {
+        sleep(Duration::from_millis(5)).await;
+    }
+    sleep(Duration::from_millis(100)).await;
+    let before = key_downs(&phone).len();
+    switch_to(&phone, Front::Home);
+    let report = typing.await.unwrap();
+    assert_eq!(report.outcome, Outcome::Unknown);
+    assert!(key_downs(&phone).len() <= before + 1);
 }
 
 #[tokio::test(start_paused = true)]

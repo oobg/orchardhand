@@ -37,13 +37,12 @@ impl<C: Connect> Worker<C> {
     /// right one was in front.
     pub(super) fn stay_in(&mut self, expect: &Expect) {
         let fronts = self.device.as_mut().and_then(Device::fronts);
-        self.guard = fronts
-            .filter(|fronts| fronts.borrow().is_some())
-            .map(|fronts| Guard {
-                fronts,
-                expect: expect.clone(),
-                tripped: AtomicBool::new(false),
-            });
+        // Right after getting ready, the phone may not have told anything yet.
+        self.guard = fronts.map(|fronts| Guard {
+            fronts,
+            expect: expect.clone(),
+            tripped: AtomicBool::new(false),
+        });
     }
 
     /// Whether the phone would tell of another app during this input. While anything
@@ -61,7 +60,9 @@ impl<C: Connect> Worker<C> {
         let calm = heard
             .moving_since
             .map_or(heard.asked, |at| at.min(heard.asked));
-        calm.checked_sub(self.limits.news)
+        // Nothing is known about the time before this app came, or before the first news.
+        let until = calm.checked_sub(self.limits.news);
+        until.filter(|until| *until >= heard.since)
     }
 
     /// Since when something unclear is in front, like two apps at once. That is how a
