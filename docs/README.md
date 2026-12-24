@@ -29,6 +29,7 @@ With VoiceOver: [Set up without looking at the screen](start/without-looking.md)
 2. [Results and reasons](reference/results.md)
 3. [Screen elements](reference/screen-elements.md)
 4. [Events](reference/events.md)
+5. [`ohand status`](reference/status.md)
 
 ## Safety
 

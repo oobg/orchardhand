@@ -1,6 +1,11 @@
 mod manage;
 
-use std::{net::IpAddr, path::PathBuf, process::ExitCode, sync::Arc};
+use std::{
+    net::IpAddr,
+    path::{Path, PathBuf},
+    process::ExitCode,
+    sync::Arc,
+};
 
 use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use orchardhand::{
@@ -8,6 +13,8 @@ use orchardhand::{
     cli::{
         self, help, keeper,
         saved::{self, Address, write_new},
+        status::{self, Status},
+        way::{self, Kind, Way},
     },
     control::iphone::Tailscale,
     fake::Fake,
@@ -88,12 +95,15 @@ impl Target {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Check that the iPhone can be controlled
+    /// Check that the iPhone can be controlled, or say why not
     Status {
         /// Show every step of connecting, with its port and time. Shows
         /// neither the iPhone's address nor keys
         #[arg(long, short)]
         verbose: bool,
+        /// Print JSON
+        #[arg(long)]
+        json: bool,
     },
     #[command(flatten)]
     Phone(cli::Command),
@@ -236,6 +246,7 @@ fn start(
             Ok(None) => finish(run(target, Command::Lock)),
             Err(e) => fail(&e),
         },
+        Command::Status { verbose, json } => status(&target, verbose, json),
         command => finish(run(target, command)),
     }
 }
@@ -356,6 +367,12 @@ impl Target {
         }
     }
 
+    /// Whether it is the iPhone from `ohand use`, also when its address was given.
+    fn is_saved(&self, dir: &Path) -> bool {
+        let address = self.over_network().ok().flatten();
+        address.is_some_and(|address| address.is_saved_in(dir))
+    }
+
     /// The iPhone from `ohand use`. A proxy given now replaces the saved one.
     fn saved(&self) -> Result<Option<Address>> {
         let saved = Address::load(&saved::folder()?)?;
@@ -459,69 +476,136 @@ async fn run(target: Target, command: Command) -> Result<()> {
     if let Some(url) = target.runner {
         return control(RunnerAt(url).reach().await?, command).await;
     }
-    let verbose = matches!(command, Command::Status { verbose: true });
-    if matches!(command, Command::Status { .. })
-        && let Some(address) = target.over_network()?
-    {
-        return status_of(address, verbose).await;
-    }
-    control(reach(&NativeAt::Cable, verbose).await?, command).await
+    control(NativeAt::Cable.reach().await?, command).await
 }
 
-async fn reach(phone: &NativeAt, verbose: bool) -> Result<Native> {
-    let say = |line: &str| {
-        if verbose {
-            println!("{line}");
-        }
+/// Steps and words around the answer. With --json, only that is on standard output.
+type Tell<'a> = &'a (dyn Fn(&str) + Sync);
+
+#[tokio::main]
+async fn status(target: &Target, verbose: bool, json: bool) -> ExitCode {
+    let tell = |line: &str| match (verbose, json) {
+        (false, _) => {}
+        (true, false) => println!("{line}"),
+        (true, true) => eprintln!("{line}"),
     };
-    phone.reach_in_steps(&Steps::new(&say)).await
+    let found = match (&target.runner, saved::folder()) {
+        (Some(url), _) => match runner_status(url).await {
+            Ok(said) if !json => {
+                println!("{said}");
+                return ExitCode::SUCCESS;
+            }
+            Ok(_) => Status {
+                connected: true,
+                way: Some(Kind::Runner),
+                ..Status::default()
+            },
+            Err(e) => Status::failed(&e.to_string(), Way::default()),
+        },
+        (None, Ok(dir)) => {
+            let found = Box::pin(find_status(target, &dir, &tell)).await;
+            found
+                .unwrap_or_else(|e| Status::failed(&e.to_string(), Way::default()))
+                .with_last(&dir, target.is_saved(&dir))
+        }
+        (None, Err(e)) => return fail(&e),
+    };
+    let headline = found.headline();
+    if json {
+        match cli::json(&found) {
+            Ok(text) => println!("{text}"),
+            Err(e) => return fail(&e),
+        }
+    } else {
+        let lines = found.lines();
+        match &headline {
+            Ok(first) => println!("{first}\n{}", lines.join("\n")),
+            Err(why) => eprintln!("error: {why}\n{}", lines.join("\n")),
+        }
+    }
+    if headline.is_ok() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+async fn runner_status(url: &str) -> Result<String> {
+    RunnerAt(url.to_owned()).reach().await?.status().await
+}
+
+async fn find_status(target: &Target, dir: &Path, tell: Tell<'_>) -> Result<Status> {
+    if let Some(address) = target.over_network()? {
+        return status_of(address, dir, tell).await;
+    }
+    let phone = NativeAt::Cable.reach_in_steps(&Steps::new(tell)).await?;
+    let way = Way {
+        kind: Some(Kind::Cable),
+        ..Way::default()
+    };
+    // Nobody asked over the cable whether the pairing for the network works.
+    Ok(Status::looked(status::look(phone).await, None, way))
 }
 
 /// Only one `ohand` may connect to the iPhone, so the background process answers
 /// if it runs.
-async fn status_of(address: Address, verbose: bool) -> Result<()> {
-    let dir = saved::folder()?;
-    if let Some(found) = keeper::check(&dir, &address).await? {
-        if verbose {
-            println!(
-                "The background process has a connection already. To see the steps of a new one, \
-                 run `ohand stop` first."
-            );
+async fn status_of(address: Address, dir: &Path, tell: Tell<'_>) -> Result<Status> {
+    let way = async {
+        match address.proxy {
+            // Tailscale here knows nothing of what is behind it.
+            Some(_) => Way {
+                kind: Some(Kind::Proxy),
+                ..Way::default()
+            },
+            None => way::find(address.host).await,
         }
-        match (found.connected, found.error) {
-            (true, None) => println!("ready (native)"),
-            (true, Some(what)) => println!("connected, {what}"),
-            (false, why) => {
-                return Err(Error::Connect(
-                    why.unwrap_or_else(|| "not connected".into()),
-                ));
-            }
-        }
-        return Ok(());
+    };
+    let (found, way) = status::with_side(keeper::check(dir, &address), way).await;
+    if let Some(found) = found? {
+        tell(
+            "The background process has a connection already. To see the steps of a new one, run \
+             `ohand stop` first.",
+        );
+        return Ok(Status::of(found, way.unwrap_or_default()));
     }
-    let _claim = keeper::claim_to_look(&dir)
+    let _claim = keeper::claim_to_look(dir)
         .map_err(|e| Error::Invalid(format!("cannot claim the iPhone: {e}")))?
         .ok_or_else(|| {
             Error::Invalid("another ohand uses the iPhone, for example `ohand serve`".into())
         })?;
+    let (host, is_direct) = (address.host, address.proxy.is_none());
     let phone = NativeAt::Network {
-        host: address.host,
+        host,
         port: address.port,
         pairing_file: address.pairing_file,
         proxy: address.proxy,
     };
-    control(reach(&phone, verbose).await?, Command::Status { verbose }).await
+    let reached = phone.reach_in_steps(&Steps::new(tell)).await;
+    // Asked again, because connecting can change the way.
+    let again = async {
+        match way {
+            Some(way) if !is_direct => way,
+            _ => way::find(host).await,
+        }
+    };
+    Ok(match reached {
+        Ok(phone) => {
+            let (health, way) = status::with_side(status::look(phone), again).await;
+            Status::looked(health, Some(true), way.unwrap_or_default())
+        }
+        Err(e) => Status::failed(&e.to_string(), again.await),
+    })
 }
 
 async fn control(mut phone: impl Phone, command: Command) -> Result<()> {
     match command {
-        Command::Status { .. } => println!("{}", phone.status().await?),
         Command::Phone(command) => cli::run_on(phone, command).await?,
         Command::Lock => phone.lock().await?,
         Command::Pair { .. }
         | Command::Start { .. }
         | Command::Serve { .. }
         | Command::Manage(_)
+        | Command::Status { .. }
         | Command::Help { .. }
         | Command::Other(_) => unreachable!("handled in run"),
     }
@@ -606,7 +690,7 @@ mod tests {
                 more.command
             );
             for field in more.fields.iter().filter(|_| {
-                !["check", "devices", "events"].contains(&more.command)
+                !["check", "devices", "events", "runs", "status", "wait"].contains(&more.command)
                     && !more.command.starts_with("net")
             }) {
                 assert!(
