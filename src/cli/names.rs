@@ -35,12 +35,26 @@ fn plain(name: &str) -> String {
     letters.flat_map(char::to_lowercase).collect()
 }
 
+/// Longer names are not compared, neither those that were asked for nor those that an
+/// app chose. No real one is that long.
+const LONGEST: usize = 60;
+
+pub fn is_too_long(name: &str) -> bool {
+    name.chars().nth(LONGEST).is_some()
+}
+
 pub fn find<'a>(apps: &'a [App], wanted: &str) -> Found<'a> {
+    if is_too_long(wanted) {
+        return Found::Several(Vec::new());
+    }
     let word = plain(wanted);
     if word.is_empty() {
         return Found::Several(Vec::new());
     }
-    let all = |fits: &dyn Fn(&App) -> bool| apps.iter().filter(|a| fits(a)).collect::<Vec<_>>();
+    let all = |fits: &dyn Fn(&App) -> bool| {
+        let short = apps.iter().filter(|app| !is_too_long(&app.name));
+        short.filter(|app| fits(app)).collect::<Vec<_>>()
+    };
     // A plain word such as 메모 always means Apple's app first.
     let apple = LANGUAGES.iter().find_map(|l| l.apple_app(&word));
     if let Some(name) = apple {
@@ -192,17 +206,21 @@ impl Korean {
             .is_some_and(|c| (u32::from(c).wrapping_sub(Self::FIRST)) / 588 == 11)
     }
 
+    /// Whether every sound has a spot in the same order, and only silent spots are
+    /// left over. Goes through the spots once.
     fn fits(spots: &[Spot], sounds: &[&str]) -> bool {
-        let Some((spot, spots)) = spots.split_first() else {
-            return sounds.is_empty();
-        };
-        if spot.may_be_silent && Self::fits(spots, sounds) {
-            return true;
+        // Whether the spots so far can stand for that many sounds.
+        let mut heard = vec![false; sounds.len() + 1];
+        heard[0] = true;
+        for spot in spots {
+            for count in (0..heard.len()).rev() {
+                let is_next = count > 0
+                    && heard[count - 1]
+                    && sounds[count - 1].contains(|s: Sound| spot.sounds.contains(s));
+                heard[count] = is_next || spot.may_be_silent && heard[count];
+            }
         }
-        let Some((sound, sounds)) = sounds.split_first() else {
-            return false;
-        };
-        sound.chars().any(|s: Sound| spot.sounds.contains(s)) && Self::fits(spots, sounds)
+        heard[sounds.len()]
     }
 }
 
@@ -611,6 +629,58 @@ mod tests {
         // The exact name comes first, and the other way around works too.
         assert_eq!(find(&apps, "Notes"), Found::One(&apps[3]));
         assert_eq!(find(&apps, "Melon"), Found::Heard(&apps[5]));
+    }
+
+    #[test]
+    fn long_names_are_compared_at_once_or_not_at_all() {
+        let began = std::time::Instant::now();
+        for (letter, syllable) in ('a'..='z').zip("가나다라마바사아자차카타파하".chars().cycle())
+        {
+            for count in [LONGEST, LONGEST + 1, 20_000] {
+                let long = |c: char| String::from(c).repeat(count);
+                let apps = [app(&long(letter)), app(&long(syllable)), app("Notes")];
+                for wanted in [&apps[0].name, &apps[1].name] {
+                    match find(&apps, wanted) {
+                        Found::Several(near) if count > LONGEST => assert!(near.is_empty()),
+                        Found::One(_) if count <= LONGEST => {}
+                        other => panic!("{letter} {syllable} {count}: {other:?}"),
+                    }
+                }
+                // This one is compared with all of them.
+                let half = &apps[1].name[..syllable.len_utf8() * LONGEST / 2];
+                let _ = find(&apps, half);
+                assert_eq!(find(&apps, "Notes"), Found::One(&apps[2]));
+            }
+        }
+        assert!(began.elapsed() < std::time::Duration::from_secs(5));
+    }
+
+    /// The table has to say the same as trying every way.
+    #[test]
+    fn the_table_agrees_with_trying_every_way() {
+        fn tries(spots: &[Spot], sounds: &[&str]) -> bool {
+            let Some((spot, spots)) = spots.split_first() else {
+                return sounds.is_empty();
+            };
+            spot.may_be_silent && tries(spots, sounds)
+                || sounds.split_first().is_some_and(|(sound, sounds)| {
+                    sound.contains(|s: Sound| spot.sounds.contains(s)) && tries(spots, sounds)
+                })
+        }
+        let mut fitting = 0;
+        for (korean, _) in KNOWN {
+            for (_, latin) in KNOWN {
+                for (spots, sounds) in [
+                    (english(latin), Korean::sounds(korean)),
+                    (english_vowels(latin), Korean::vowels(korean)),
+                ] {
+                    let fits = Korean::fits(&spots, &sounds);
+                    assert_eq!(fits, tries(&spots, &sounds), "{korean} {latin}");
+                    fitting += usize::from(fits);
+                }
+            }
+        }
+        assert!(fitting > KNOWN.len());
     }
 
     #[test]

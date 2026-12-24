@@ -338,6 +338,12 @@ impl Session {
         if wanted.iter().all(|name| is_bundle_id(name)) {
             return Ok(wanted.iter().map(|id| Located::sure(id)).collect());
         }
+        if wanted
+            .iter()
+            .any(|name| !is_bundle_id(name) && names::is_too_long(name))
+        {
+            return Err(Why::from(&Reason::AppChoice(Vec::new())));
+        }
         let apps = self.control.apps().await.map_err(|r| Why::from(&r))?;
         let find = |name: &&str| {
             if is_bundle_id(name) {
