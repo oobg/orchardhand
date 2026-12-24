@@ -28,6 +28,11 @@ impl Drop for PairingFile {
     }
 }
 
+/// So that the iPhone of whoever runs the tests is never used.
+fn nothing_saved() -> PathBuf {
+    std::env::temp_dir().join(format!("oh-none-{}", uuid::Uuid::new_v4()))
+}
+
 /// Returns what `ohand status` says when it fails.
 fn status(host: &str, proxy: &str) -> String {
     let pairing = PairingFile::new();
@@ -156,13 +161,14 @@ fn a_proxy_is_never_left_out_without_a_word() {
         let output = Command::new(env!("CARGO_BIN_EXE_ohand"))
             .args(arguments)
             .arg("status")
+            .env("OHAND_STATE_DIR", nothing_saved())
             .env_remove("OHAND_HOST")
             .env_remove("OHAND_RUNNER")
             .output()
             .unwrap();
         let error = String::from_utf8(output.stderr).unwrap();
         assert!(!output.status.success());
-        assert!(error.contains("a proxy also needs --host"), "{error}");
+        assert!(error.contains("a proxy also needs --host or"), "{error}");
     }
 }
 
@@ -175,10 +181,12 @@ fn commands_without_a_proxy_refuse_one() {
         &["start", "com.example.runner"],
         &["activity"],
         &["serve", "--fake"],
+        &["stop"],
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_ohand"))
             .args(command)
             .args(["--proxy", "127.0.0.1:1"])
+            .env("OHAND_STATE_DIR", nothing_saved())
             .env_remove("OHAND_HOST")
             .output()
             .unwrap();

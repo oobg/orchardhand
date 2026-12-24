@@ -14,7 +14,7 @@ ohand --host <iphone Tailscale IP> --pairing-file iphone.plist --proxy 127.0.0.1
 
 For an HTTP proxy (`--outbound-http-proxy-listen`), put `http://` before the address: `--proxy http://127.0.0.1:1055`. It has to allow `CONNECT` to port 49152 and to a second port that the iPhone picks for each connection.
 
-`OHAND_PROXY` works too. This needs no root and no `usbmuxd`.
+To save it for the [commands](../cli.md), add `--proxy` to `ohand use`. `ohand devices` shows it. `OHAND_PROXY` works too. This needs no root and no `usbmuxd`.
 
 - The proxy must be an IP address of this computer, such as `127.0.0.1`, unless you [trust another one](#a-proxy-on-another-computer). Names are refused.
 - The iPhone must be given by its Tailscale IPv4 address.
@@ -34,7 +34,7 @@ ohand --host <iphone Tailscale IP> --pairing-file iphone.plist \
   --proxy http://192.168.0.1:3128 --proxy-trusted status
 ```
 
-This accepts private IPv4 addresses only: `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `169.254.0.0/16` and `198.18.0.0/15`. Public addresses and names stay refused. It only counts for a `--proxy` on the command line, not for `OHAND_PROXY`.
+This accepts private IPv4 addresses only: `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `169.254.0.0/16` and `198.18.0.0/15`. Public addresses and names stay refused. It only counts for a `--proxy` on the command line, not for `OHAND_PROXY`. `ohand use` saves it together with that proxy.
 
 | Whoever runs the proxy | |
 | --- | --- |

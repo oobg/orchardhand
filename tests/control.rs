@@ -1950,7 +1950,10 @@ async fn a_batch_drops_a_picture_that_may_show_another_app() {
                 assert_eq!(report.stopped.is_none(), kept);
                 assert_eq!(taps(&phone), usize::from(kept));
             } else {
-                assert_eq!(report.capture.is_some(), kept, "{front:?}");
+                // Another look at the end may show the Home Screen that came.
+                if front != Front::Home {
+                    assert_eq!(report.capture.is_some(), kept, "{front:?}");
+                }
                 assert!(report.done.iter().all(|r| r.capture.is_none()));
             }
             if !kept && !matches!(front, Front::Hidden) && !is_step {
@@ -1958,6 +1961,82 @@ async fn a_batch_drops_a_picture_that_may_show_another_app() {
             }
         }
     }
+}
+
+/// The screen moves for a moment, `after` from now.
+fn flash(phone: &Phone, after: Duration) {
+    let stream = phone.stream.clone().unwrap();
+    tokio::spawn(async move {
+        sleep(after).await;
+        let changed = Some(Instant::now());
+        stream.send_replace(Scene {
+            is_still: false,
+            changed,
+        });
+        stream.send_replace(Scene {
+            is_still: true,
+            changed,
+        });
+    });
+}
+
+#[tokio::test(start_paused = true)]
+async fn with_apps_to_keep_out_of_only_a_still_screen_is_shown() {
+    let at_once: Then = |p| flash(p, Duration::ZERO);
+    let soon_after: Then = |p| flash(p, Duration::from_millis(250));
+    let later: Then = |p| flash(p, Duration::from_millis(400));
+    let breaks_off: Then = |p| p.stream = Some(Arc::new(watch::Sender::new(STILL)));
+    let ends: Then = |p| p.stream = None;
+    // What happens during the first picture, and how many are taken.
+    for (then, pictures) in [
+        (at_once, Some(2)),
+        (soon_after, Some(2)),
+        (later, Some(1)),
+        (breaks_off, Some(2)),
+        (ends, None),
+    ] {
+        for bank in [vec!["com.example.bank".to_owned()], vec![]] {
+            let phone = phone();
+            at(&phone).stream = Some(Arc::new(watch::Sender::new(STILL)));
+            at(&phone).before_picture = Some(then);
+            let control = start(&phone);
+            let is_free = bank.is_empty();
+            let batch = Batch {
+                keep_out: bank,
+                show: false,
+                ..steps([Step::Capture])
+            };
+            let report = control.batch(batch).await;
+            let taken = at(&phone).captures;
+            if is_free {
+                assert_eq!((report.stopped, taken), (None, 1));
+            } else if let Some(pictures) = pictures {
+                assert_eq!((report.stopped, taken), (None, pictures));
+            } else {
+                assert_eq!(stop(&report), (0, Outcome::NotSent, Reason::ScreenMoved));
+                assert!(report.capture.is_none());
+            }
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_screen_that_keeps_moving_is_not_shown() {
+    let phone = phone();
+    let moving = Scene {
+        is_still: false,
+        changed: None,
+    };
+    at(&phone).stream = Some(Arc::new(watch::Sender::new(moving)));
+    let control = start(&phone);
+    let batch = Batch {
+        keep_out: vec!["com.example.bank".into()],
+        ..steps([Step::Capture])
+    };
+    let report = control.batch(batch).await;
+    assert_eq!(stop(&report), (0, Outcome::NotSent, Reason::ScreenMoved));
+    assert!(report.capture.is_none());
+    assert_eq!(at(&phone).captures, 0);
 }
 
 #[tokio::test(start_paused = true)]
