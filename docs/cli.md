@@ -357,7 +357,7 @@ ohand do family "I am on my way"
   preset cannot notice either.
 - **Text is never saved.** A step has a blank like `{text}`, and `ohand do` gets the text. The field has to have the
   keyboard, so tap it first. Names that sound like a password are refused. The result cannot say what the field holds.
-- **Buttons that send, pay or delete ask you each time**, in the terminal, right before the tap. So do names like `OK`,
+- **Buttons that send, pay, delete or log in ask you each time**, in the terminal, right before the tap. So do names like `OK`,
   `Yes` and `Confirm`, and names in another script than English and Korean.
 - **Names like `Next`, `Done`, `Change` and `Follow` ask when the screen or a `see` right before them says something risky:**
   a word about money, sending, deleting, or ending or changing an account, a price, or letters of another language. Words
