@@ -380,7 +380,8 @@ impl Element {
         let says = || [&raw.name, &raw.identifier].into_iter().flatten();
         let is_password =
             kind == Kind::PasswordField || says().any(|text| names_a_secret(text) == Some(true));
-        let is_named_secret = raw.is_odd || says().any(|text| names_a_secret(text) != Some(false));
+        let is_named_secret = raw.is_odd
+            || says().any(|text| names_a_secret(text) != Some(false) || is_one_of_a_code(text));
         let is_nameless = says().all(|text| comparable(text).is_some_and(|text| text.is_empty()));
         let is_private = match kind {
             Kind::Unknown | Kind::PasswordField => true,
@@ -543,7 +544,11 @@ impl Kind {
 /// Whether a text of an element contains the value that is withheld there.
 fn repeats(text: &str, secret: &str) -> bool {
     let (in_text, secret) = match (comparable(text), comparable(secret)) {
-        (Some(text), Some(secret)) => (text.contains(&secret), secret),
+        (Some(text), Some(secret)) => {
+            let number = number(&secret).filter(|number| is_long(number));
+            let has_number = number.is_some_and(|number| without_signs(&text).contains(&number));
+            (has_number || text.contains(&secret), secret)
+        }
         // Too long to look closer.
         _ => (text.contains(secret.trim()), secret.trim().to_owned()),
     };
@@ -564,7 +569,7 @@ fn takes_name(name: &str, value: &str) -> bool {
     if is_same(name, value) {
         return value.contains(char::is_numeric);
     }
-    comparable(value).is_none_or(|value| value.chars().count() >= FOUND_INSIDE)
+    comparable(value).is_none_or(|value| is_long(&value))
 }
 
 /// Whether the value of a password field only says what to type there, as an empty
@@ -587,15 +592,46 @@ fn is_hint(value: &str, name: Option<&str>) -> bool {
 /// Other whole texts that an empty field for a secret may show.
 const HINTS: [&str; 6] = ["required", "optional", "code", "필수", "선택", "코드"];
 
-/// A shorter password is only looked for as a whole text. That one letter of it is
-/// inside of a name tells nobody anything, and would take most names away.
+/// A shorter password is only looked for as a whole text, or as a whole word with
+/// three characters. That one letter of it is inside of a name tells nobody anything,
+/// and would take most names away.
 const FOUND_INSIDE: usize = 4;
+const FOUND_AS_WORD: usize = 3;
+
+fn is_long(text: &str) -> bool {
+    text.chars().count() >= FOUND_INSIDE
+}
+
+fn without_signs(text: &str) -> String {
+    text.chars().filter(|c| c.is_alphanumeric()).collect()
+}
+
+/// The digits of a text that has nothing else but signs, like the number of a card.
+fn number(text: &str) -> Option<String> {
+    let digits = without_signs(text);
+    (!digits.is_empty() && digits.chars().all(char::is_numeric)).then_some(digits)
+}
+
+/// Whether one word of a text is one of these. `CVC737` has the word `737` too.
+fn has_word(text: &str, wanted: &HashSet<String>) -> bool {
+    let text: String = text.chars().filter(|c| !is_hidden(*c)).nfkc().collect();
+    let text = text.to_lowercase();
+    text.split(|c: char| !c.is_alphanumeric()).any(|word| {
+        wanted.contains(word)
+            || word
+                .split(|c: char| !c.is_numeric())
+                .any(|digits| wanted.contains(digits))
+    })
+}
 
 /// The passwords and codes on one screen. An app can repeat them in the texts of
 /// other elements.
 struct Secrets {
     whole: HashSet<String>,
+    words: HashSet<String>,
     inside: Option<AhoCorasick>,
+    /// Compared without signs, because an app can divide a number in its own way.
+    numbers: Option<AhoCorasick>,
 }
 
 impl Secrets {
@@ -611,19 +647,29 @@ impl Secrets {
         }
         // One that is too long to compare can only be in a text that is too.
         let whole: HashSet<_> = same.into_iter().flatten().collect();
-        let long = whole
-            .iter()
-            .filter(|password| password.chars().count() >= FOUND_INSIDE);
-        let inside = AhoCorasick::new(long).ok();
-        Some(Self { whole, inside })
+        let numbers: HashSet<_> = whole.iter().filter_map(|text| number(text)).collect();
+        let inside = AhoCorasick::new(whole.iter().filter(|text| is_long(text))).ok();
+        let as_word = |text: &&String| text.chars().count() == FOUND_AS_WORD;
+        let words = whole.iter().chain(&numbers).filter(as_word);
+        Some(Self {
+            words: words.cloned().collect(),
+            numbers: AhoCorasick::new(numbers.iter().filter(|text| is_long(text))).ok(),
+            inside,
+            whole,
+        })
     }
 
     /// Also when nobody can tell.
     fn are_in(&self, text: &str) -> bool {
-        match (&self.inside, comparable(text)) {
-            (Some(inside), Some(text)) => self.whole.contains(&text) || inside.is_match(&text),
-            _ => true,
-        }
+        let (Some(inside), Some(numbers), Some(same)) =
+            (&self.inside, &self.numbers, comparable(text))
+        else {
+            return true;
+        };
+        self.whole.contains(&same)
+            || inside.is_match(&same)
+            || numbers.is_match(&without_signs(&same))
+            || !self.words.is_empty() && has_word(text, &self.words)
     }
 }
 
@@ -631,19 +677,39 @@ impl Secrets {
 /// something else that should not be passed on. `None` if it is too long to tell.
 fn names_a_secret(text: &str) -> Option<bool> {
     let same = comparable(text)?;
-    let letters: String = same.chars().filter(|c| c.is_alphanumeric()).collect();
+    let letters = without_signs(&same);
+    let field = ["field", "input", "text", "box"].iter();
+    let field = field.clone().find_map(|end| letters.strip_suffix(end));
+    let is_whole = |text: &str| WHOLE.contains(&text) || WORDS.contains(&text);
     let is_named = PARTS.iter().any(|part| letters.contains(part))
-        || WORDS.contains(&letters.as_str())
+        || is_whole(&letters)
+        || field.is_some_and(is_whole)
         || words(text).any(|word| {
             // `2fa` is a word, but the 1 in `otp1pin` is not part of one.
             let bare = word.trim_start_matches(|c: char| c.is_ascii_digit());
-            WORDS.contains(&word.as_str()) || WORDS.contains(&bare)
-        });
+            WORDS.contains(&word.as_str()) || WORDS.contains(&bare) || ends_like_a_secret(bare)
+        })
+        || ends_like_a_secret(&letters);
     Some(is_named)
 }
 
+fn ends_like_a_secret(word: &str) -> bool {
+    let is_pin = |word: &str| BEFORE_PIN.contains(&word);
+    LAST.iter().any(|last| word.ends_with(last)) || word.strip_suffix("pin").is_some_and(is_pin)
+}
+
+/// Whether a field takes one character of a code, like `Digit 1`. What is in it is
+/// not looked for anywhere else, because a key that lost its name would tell it.
+fn is_one_of_a_code(name: &str) -> bool {
+    let letters = without_signs(&comparable(name).unwrap_or_default());
+    let is_digit = |c: char| c.is_numeric();
+    let rest = letters.replace(is_digit, "");
+    let rest = rest.strip_suffix("of").unwrap_or(&rest);
+    letters.contains(is_digit) && ["digit", "숫자", "번째숫자"].contains(&rest)
+}
+
 /// Without spaces, and compared without signs like `-` and `_`.
-const PARTS: [&str; 59] = [
+const PARTS: [&str; 69] = [
     "암호",
     "비밀번호",
     "비번",
@@ -703,12 +769,43 @@ const PARTS: [&str; 59] = [
     "accesskey",
     "privatekey",
     "credential",
+    "확인번호",
+    "인증키",
+    "복구문구",
+    "니모닉",
+    "pwd",
+    "mnemonic",
+    "seedphrase",
+    "recoveryphrase",
+    "backupcode",
+    "smscode",
 ];
 
 /// Only as whole words, because they are also inside of others, like `shipping`.
 const WORDS: [&str; 17] = [
     "pin", "pins", "cvc", "cvv", "cvn", "csc", "otp", "totp", "pw", "pwd", "pass", "passkey",
     "ssn", "rrn", "2fa", "mfa", "iban",
+];
+
+/// At the end of a word that is written in one, like `loginpw`.
+const LAST: [&str; 7] = ["pw", "otp", "cvc", "cvv", "cardno", "accountno", "juminno"];
+
+/// `pin` is also at the end of others, like `spin`. So only after these.
+const BEFORE_PIN: [&str; 12] = [
+    "user", "login", "new", "old", "my", "your", "card", "sms", "enter", "current", "confirm",
+    "reset",
+];
+
+/// Only when nothing else is said, because of others like `Postal code`.
+const WHOLE: [&str; 8] = [
+    "code",
+    "entercode",
+    "enterthecode",
+    "enteryourcode",
+    "inputcode",
+    "코드",
+    "코드입력",
+    "코드를입력하세요",
 ];
 
 /// What names of fields often end with, also without a sign or upper case between.
@@ -1219,6 +1316,113 @@ mod tests {
         assert!(of(&[18], "City name", "City name") && of(&[18], "메모", "메모"));
         assert!(!of(&[18], "Room 12", "Room 12") && !of(&[33], "7", "7"));
         assert!(!of(&[24], "Name", "a") && !of(&[18], "PIN 12", "1"));
+    }
+
+    #[test]
+    fn names_of_fields_for_codes_are_known() {
+        let field = |name: &str, id: Option<&str>| {
+            let mut field = element(&[17, 18], Some(name), Some("ab12cd"));
+            field.identifier = id.map(Into::into);
+            tree(vec![field]).elements[0].value_status
+        };
+        for id in [
+            "userpwd",
+            "loginpwd",
+            "newpwd",
+            "userpw",
+            "loginpw",
+            "userpin",
+            "newpin",
+            "smsotp",
+            "cardcvc",
+            "backupcode",
+            "smscode",
+            "cardno",
+            "juminno",
+            "newpin2",
+            "codeField",
+        ] {
+            assert_eq!(field("", Some(id)), ValueStatus::Withheld, "{id}");
+        }
+        for name in [
+            "Code",
+            "Enter code",
+            "Enter the code",
+            "코드",
+            "코드 입력",
+            "확인번호",
+            "SMS code",
+            "Backup code",
+            "인증키",
+            "복구 문구",
+            "니모닉",
+            "Digit 1",
+            "Digit 2 of 6",
+            "숫자 1",
+            "1번째 숫자",
+        ] {
+            assert_eq!(field(name, None), ValueStatus::Withheld, "{name}");
+        }
+        for name in [
+            "Country code",
+            "Postal code",
+            "Discard notes",
+            "Spin",
+            "Topping",
+            "Digital",
+            "숫자",
+        ] {
+            assert_eq!(field(name, None), ValueStatus::Read, "{name}");
+        }
+    }
+
+    /// A key that lost its name would say what was typed.
+    #[test]
+    fn a_digit_in_a_box_of_its_own_takes_no_name() {
+        let boxes = (1..=6).map(|n| element(&[17, 18], Some(&format!("Digit {n}")), Some("1")));
+        let keys = (0..10).map(|n| element(&[5], Some(&n.to_string()), None));
+        let tree = tree(boxes.chain(keys).collect());
+        assert!(tree.elements.iter().all(|e| e.name.is_some()));
+        assert!(tree.elements.iter().all(|e| e.value.is_none()));
+    }
+
+    #[test]
+    fn a_number_is_found_however_it_is_divided() {
+        let is_left = |bits: &[u32], secret, text| {
+            let field = element(bits, None, Some(secret));
+            let tree = tree(vec![field, element(&[6], Some(text), None)]);
+            tree.elements[1].name.is_some()
+        };
+        for (secret, text) in [
+            ("4242424242424242", "Pay with 4242-4242-4242-4242"),
+            ("4242-4242-4242-4242", "4242 4242 4242 4242"),
+            ("4242 4242 4242 4242", "4242.4242.4242.4242!"),
+            ("900101-1234567", "9001011234567"),
+            ("9001011234567", "주민번호 900101-1234567"),
+            ("737", "CVC 737"),
+            ("737", "(737)"),
+            ("737", "CVC737"),
+            ("a1b", "Code: A1B."),
+        ] {
+            assert!(!is_left(&[24], secret, text), "{secret}: {text}");
+        }
+        for (secret, text) in [
+            ("4242424242424242", "Card that ends in 4242"),
+            ("737", "1737"),
+            ("737", "Boeing 7370"),
+            ("73", "Row 73"),
+            ("7", "Item 7"),
+            ("a1b", "a1b2"),
+        ] {
+            assert!(is_left(&[24], secret, text), "{secret}: {text}");
+        }
+        // Withheld to be careful, it only takes the texts of its own element.
+        let own = |name: &str, secret| {
+            let tree = tree(vec![element(&[18], Some(name), Some(secret))]);
+            tree.elements[0].name.is_some()
+        };
+        assert!(!own("Card 4242 4242 4242 4242", "4242-4242-4242-4242"));
+        assert!(is_left(&[18], "4242-4242-4242-4242", "4242 4242 4242 4242"));
     }
 
     #[test]
