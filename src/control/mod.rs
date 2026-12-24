@@ -134,7 +134,9 @@ pub struct App {
 /// What a phone must be able to do. Every call may be dropped halfway when it
 /// takes too long, and the next call must still work.
 pub trait Device: Send + 'static {
-    fn front(&mut self) -> impl Future<Output = Result<Front, Fault>> + Send;
+    /// Ask what is in front. Like a reading, the returned future does not hold on
+    /// to the device, so that touches can go out meanwhile.
+    fn ask_front(&mut self) -> Asking;
     /// Start reading the screen as text. The returned future does not hold on to
     /// the device, so other calls work while the phone is still answering.
     fn read(&mut self) -> Reading;
@@ -153,6 +155,7 @@ pub trait Device: Send + 'static {
     fn set_clipboard(&mut self, text: &str) -> impl Future<Output = Result<(), Fault>> + Send;
 }
 
+pub type Asking = Pin<Box<dyn Future<Output = Result<Front, Fault>> + Send>>;
 pub type Reading = Pin<Box<dyn Future<Output = Result<RawScreen, Fault>> + Send>>;
 
 /// Opens connections. Called again whenever the last one is gone.

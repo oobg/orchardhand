@@ -8,9 +8,9 @@ use std::{
 
 use orchardhand::{
     control::{
-        App, Basis, Change, Connect, Control, Device, Direction, Expect, Fault, Field, Front,
-        HiddenApp, Input, Launch, Limits, Link, Look, Method, Outcome, Press, Reading, Reason,
-        Report, Say, Scroll, ShotId, Tap, Target, Touch, Type,
+        App, Asking, Basis, Change, Connect, Control, Device, Direction, Expect, Fault, Field,
+        Front, HiddenApp, Input, Launch, Limits, Link, Look, Method, Outcome, Press, Reading,
+        Reason, Report, Say, Scroll, ShotId, Tap, Target, Touch, Type,
         keys::{Layout, Verdict},
         screen::{Element, Frame, Kind, RawScreen, Selector},
     },
@@ -153,16 +153,18 @@ impl Phone {
 }
 
 impl Device for Line {
-    async fn front(&mut self) -> Result<Front, Fault> {
+    fn ask_front(&mut self) -> Asking {
         let (front, delay) = {
             let mut p = self.0.lock().unwrap();
             if std::mem::take(&mut p.front_lost) {
-                return Err(Fault::Lost("cut".into()));
+                return Box::pin(async { Err(Fault::Lost("cut".into())) });
             }
             (p.front.clone(), p.front_delay)
         };
-        sleep(delay).await;
-        Ok(front)
+        Box::pin(async move {
+            sleep(delay).await;
+            Ok(front)
+        })
     }
 
     fn read(&mut self) -> Reading {
@@ -1704,23 +1706,23 @@ async fn an_app_is_not_opened_on_a_locked_phone_and_is_known_by_its_id() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn the_second_tap_of_two_needs_the_app_too_and_must_not_come_late() {
+async fn the_second_tap_of_two_comes_in_time_and_stops_when_the_app_is_known_to_have_gone() {
     let twice = || Tap {
         press: Press::Twice,
         ..middle()
     };
-    for (delay, taps) in [(50, 2), (200, 2), (400, 1)] {
+    for delay in [50, 200, 1500] {
         let phone = phone();
         at(&phone).front_delay = Duration::from_millis(delay);
         let report = start(&phone).tap(twice()).await;
-        assert_eq!(at(&phone).events.len(), 2 * taps, "{delay}");
-        if taps == 1 {
-            assert_eq!(report.outcome, Outcome::Unknown);
-            assert_eq!(report.reason, Some(Reason::TooSlow));
-        } else {
-            assert_eq!(report.outcome, Outcome::Sent);
-        }
+        assert_eq!(report.outcome, Outcome::Sent, "{delay}");
+        let p = at(&phone);
+        assert_eq!(p.events, [Event::Down, Event::Up, Event::Down, Event::Up]);
+        let gap = p.times[2] - p.times[1];
+        let range = Duration::from_millis(100)..=Duration::from_millis(260);
+        assert!(range.contains(&gap), "{delay}: {gap:?}");
     }
+    // Known in time, so the second one stays back.
     let phone = phone();
     at(&phone).front_after_touch = Some(Front::Home);
     let report = start(&phone).tap(twice()).await;
