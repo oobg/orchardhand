@@ -143,14 +143,17 @@ fn taking_control_says_what_the_server_did() {
     let wait = || handover::wait(&store, &take, std::time::Duration::from_millis(200));
     assert_eq!(wait(), handover::LetGo::NoAnswerFromCommands);
     // It ends without one.
-    let takes = store.read().unwrap().takes();
-    let take = owner.command("take").stderr(Stdio::piped()).spawn();
-    while store.read().unwrap().takes() == takes {
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
-    std::thread::sleep(std::time::Duration::from_millis(300));
+    let mut take = owner.command("take");
+    take.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut take = take.spawn().unwrap();
+    // It says this before it looks who has the iPhone, which takes 0.1 seconds.
+    let mut said = String::new();
+    let mut lines = std::io::BufReader::new(take.stdout.take().unwrap());
+    std::io::BufRead::read_line(&mut lines, &mut said).unwrap();
+    assert!(said.contains("You have control"), "{said}");
+    std::thread::sleep(std::time::Duration::from_secs(2));
     commands.unlock().unwrap();
-    let output = take.unwrap().wait_with_output().unwrap();
+    let output = take.wait_with_output().unwrap();
     let text = String::from_utf8(output.stderr).unwrap();
     assert!(
         !output.status.success() && text.contains("did not say") && text.contains("ohand stop"),
