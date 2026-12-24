@@ -84,6 +84,14 @@ impl Phone {
         });
     }
 
+    /// Something new is on the screen, and it moves.
+    pub fn plays(&mut self) {
+        self.changes.send_replace(Scene {
+            is_still: false,
+            changed: Some(Instant::now()),
+        });
+    }
+
     pub fn stops_moving(&mut self) {
         self.changes.send_replace(Scene {
             is_still: true,

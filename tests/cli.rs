@@ -541,8 +541,15 @@ async fn text_is_shown_once_an_app_that_kept_moving_is_still() {
         show: false,
     };
     ask(&mut session, recents).await;
-    phone.at().moves();
-    ask(&mut session, open(APP)).await;
+    // It covers the app switcher and goes on moving, like a film.
+    phone.at().covers_after = None;
+    let opening = async {
+        while phone.at().launched.is_empty() {
+            sleep(Duration::from_millis(5)).await;
+        }
+        phone.at().plays();
+    };
+    tokio::join!(ask(&mut session, open(APP)), opening);
     let read = ask(&mut session, READ).await;
     assert_eq!(read.reason.unwrap().code, "app_switcher");
     phone.at().stops_moving();
