@@ -77,6 +77,43 @@ unset OHAND_INSTALL_DIR
 export OHAND_INSTALL_DIR="$tmp/home dir/bin"
 echo "ok: install, update, refuse, remove"
 
+# From a release, here a folder. Without a checkout around it, the script needs
+# no option for that.
+case "$(uname -sm)" in
+  "Darwin arm64") file="ohand-aarch64-apple-darwin.tar.gz" ;;
+  "Darwin x86_64") file="ohand-x86_64-apple-darwin.tar.gz" ;;
+  "Linux aarch64") file="ohand-aarch64-unknown-linux-gnu.tar.gz" ;;
+  *) file="ohand-x86_64-unknown-linux-gnu.tar.gz" ;;
+esac
+export OHAND_DOWNLOADS="$tmp/a release" TMPDIR="$tmp/temporary"
+mkdir "$OHAND_DOWNLOADS" "$TMPDIR" "$tmp/packed"
+cp "$ohand" "$tmp/packed/ohand"
+touch "$tmp/packed/LICENSE"
+tar -czf "$OHAND_DOWNLOADS/$file" -C "$tmp/packed" ohand LICENSE
+refused "$install" --download               # no checksums
+(cd "$OHAND_DOWNLOADS" && shasum -a 256 "$file" > SHA256SUMS)
+"$install" --download
+cmp "$ohand" "$bin"
+"$install" --uninstall
+bash < "$install"
+cmp "$ohand" "$bin"
+bash -s -- --uninstall < "$install"
+[ ! -e "$bin" ] || fail "did not remove $bin"
+# Half of the script does nothing.
+head -c 9000 "$install" > "$tmp/half"
+refused bash < "$tmp/half"
+echo x >> "$OHAND_DOWNLOADS/$file"
+refused "$install" --download
+grep -q checksum "$tmp/out" || fail "another reason: $(cat "$tmp/out")"
+refused "$install" --download --from "$ohand"
+for from in http://a.example downloads "$tmp/missing"; do
+  refused env OHAND_DOWNLOADS="$from" "$install" --download
+done
+[ ! -e "$bin" ] || fail "installed something that was not checked"
+[ -z "$(ls -A "$TMPDIR")" ] || fail "left something in the temporary folder"
+unset OHAND_DOWNLOADS TMPDIR
+echo "ok: download"
+
 [ "${2:-}" = --autostart ] || exit 0
 export HOME=$real_home
 # Characters that launchd or systemd could misread.

@@ -1,0 +1,123 @@
+# Builds ohand for every system. A tag such as v0.1.0 also makes a DRAFT release
+# with the files. A person looks at it and publishes it.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  # Only builds, to see that a release would work.
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - scripts/install.*
+      - scripts/licenses.py
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: aarch64-apple-darwin, os: macos-15 }
+          - { target: x86_64-apple-darwin, os: macos-15-intel }
+          # The oldest Ubuntu here, because ohand needs the glibc of the system
+          # that built it, or a newer one. GitHub removes it in April 2027.
+          - { target: x86_64-unknown-linux-gnu, os: ubuntu-22.04 }
+          - { target: aarch64-unknown-linux-gnu, os: ubuntu-22.04-arm }
+          - { target: x86_64-pc-windows-msvc, os: windows-2025 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Compare the tag with the version
+        if: github.event_name == 'push'
+        run: grep -qxF "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      # Nothing from a cache, because other runs can write to it.
+      - run: cargo build --locked --release --target "$TARGET"
+      - name: Pack it with all licenses
+        run: |
+          mkdir out pack
+          cp LICENSE pack/
+          python3 scripts/licenses.py "$TARGET" > pack/LICENSES.txt
+          cp "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" pack/LICENSES-rust.html
+          if [ "$RUNNER_OS" = Windows ]; then
+            cp "target/$TARGET/release/ohand.exe" pack/
+            (cd pack && python3 -m zipfile -c "../out/ohand-$TARGET.zip" ./*)
+          else
+            cp "target/$TARGET/release/ohand" pack/
+            tar -czf "out/ohand-$TARGET.tar.gz" -C pack ohand LICENSE LICENSES.txt LICENSES-rust.html
+          fi
+          ls -l pack out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-${{ matrix.target }}
+          path: out/
+          if-no-files-found: error
+
+      # The same way as from a release, but from a folder.
+      - name: Install it (macOS and Linux)
+        if: runner.os != 'Windows'
+        run: |
+          (cd out && shasum -a 256 -- * > SHA256SUMS)
+          export HOME="$RUNNER_TEMP/home" OHAND_DOWNLOADS="$PWD/out"
+          mkdir "$HOME"
+          bash < scripts/install.sh
+          "$HOME/.local/bin/ohand" --version
+          bash -s -- --uninstall < scripts/install.sh
+      - name: Install it (Windows)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $file = Get-Item out\*.zip
+          "$((Get-FileHash $file).Hash.ToLower())  $($file.Name)" | Set-Content -Encoding ascii out\SHA256SUMS
+          $env:OHAND_DOWNLOADS = "$pwd\out"
+          $script = [scriptblock]::Create((Get-Content -Raw scripts\install.ps1))
+          & $script
+          & "$env:LOCALAPPDATA\Programs\orchardhand\ohand.exe" --version
+          if ($LASTEXITCODE -ne 0) { throw 'it does not run' }
+          & $script -Uninstall
+
+  draft:
+    needs: build
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write # the draft release
+      id-token: write # who signs the attestation
+      attestations: write # saving it
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: out
+      - name: Check that every system is there, and make the checksums
+        working-directory: out
+        run: |
+          [ "$(find . -type f | wc -l)" = 5 ]
+          sha256sum -- * > SHA256SUMS
+          cat SHA256SUMS
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: out/SHA256SUMS
+      - run: gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "ohand ${GITHUB_REF_NAME#v}" --generate-notes out/*
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
