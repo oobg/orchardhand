@@ -54,10 +54,11 @@ fn only_me(dir: &Path) -> io::Result<()> {
     }
     // Access that was given to others on this very folder is still there.
     let list = Command::new(system.join("icacls.exe")).arg(dir).output()?;
-    if !list.status.success() || String::from_utf8_lossy(&list.stdout).matches(":(").count() != 1 {
-        return Err(io::Error::other(
-            "other users were given access to the folder. Remove that or use another folder",
-        ));
+    let entries = String::from_utf8_lossy(&list.stdout);
+    if !list.status.success() || entries.matches(":(").count() != 1 {
+        return Err(io::Error::other(format!(
+            "others have access to the folder. Remove that or use another folder:\n{entries}"
+        )));
     }
     Ok(())
 }
