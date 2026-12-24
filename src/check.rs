@@ -13,6 +13,7 @@ use std::{
 
 use aho_corasick::AhoCorasick;
 use serde::{Deserialize, Serialize};
+use unicode_normalization::UnicodeNormalization;
 
 use crate::serve::state::is_bundle_id;
 
@@ -25,8 +26,13 @@ pub const RECOMMENDED: f64 = 44.0;
 /// Characters of a name that the plain text shows.
 const LONGEST_NAME: usize = 200;
 /// From this many characters on, a possible password is also looked for inside
-/// other names. A shorter one would hide too many of them.
+/// other names, and other names inside of it. A shorter one would hide too many.
 const FOUND_INSIDE: usize = 4;
+/// Characters of a name that is compared with possible passwords. A longer one is
+/// left out as if it had one.
+const LONGEST_COMPARED: usize = 1000;
+/// Bytes of all possible passwords together. With more, every name is left out.
+const MOST_COMPARED: usize = 500_000;
 
 /// Checks a screen.
 ///
@@ -183,7 +189,7 @@ pub struct Found {
     #[serde(rename = "type")]
     pub kind: Kind,
     /// Left out for a field that may hold a password, and for every element whose
-    /// name contains the name of one.
+    /// name contains the name of one or is part of it.
     pub name: Option<String>,
     /// In points, to one decimal.
     pub size: Option<Size>,
@@ -377,12 +383,17 @@ fn judge(elements: &[Element]) -> (Vec<Finding>, Vec<NotJudged>) {
                 elements: same.into_iter().map(Element::found).collect(),
             }),
     );
-    let secrets = Secrets::of(elements);
+    let secrets: Option<HashSet<_>> = elements
+        .iter()
+        .filter(|e| e.may_be_password())
+        .filter_map(|e| e.name.as_deref().map(comparable))
+        .filter(|name| name.as_deref() != Some(""))
+        .collect();
+    let secrets = secrets.as_ref().and_then(Secrets::of);
     for found in findings.iter_mut().flat_map(|f| &mut f.elements) {
-        found.name = found
-            .name
-            .take()
-            .filter(|name| found.kind != Kind::PasswordField && !secrets.are_in(name));
+        found.name = found.name.take().filter(|name| {
+            found.kind != Kind::PasswordField && secrets.as_ref().is_some_and(|s| !s.are_in(name))
+        });
     }
     findings.sort_by_key(|f| f.level);
     let open = open
@@ -394,42 +405,68 @@ fn judge(elements: &[Element]) -> (Vec<Finding>, Vec<NotJudged>) {
 
 /// The names of the elements that may hold a password. An app can put what was
 /// typed into the name, and repeat it in the name of another element.
-struct Secrets {
-    whole: HashSet<String>,
-    /// `None` if they cannot be searched for. Then every name counts as one.
-    inside: Option<AhoCorasick>,
+struct Secrets<'a> {
+    whole: &'a HashSet<String>,
+    /// To find a password inside another name.
+    inside: AhoCorasick,
+    /// Every end of every name, sorted, to find another name inside one of these.
+    ends: Vec<&'a str>,
 }
 
-impl Secrets {
-    fn of(elements: &[Element]) -> Self {
-        let whole: HashSet<_> = elements
+impl<'a> Secrets<'a> {
+    /// `None` if there is too much to compare.
+    fn of(whole: &'a HashSet<String>) -> Option<Self> {
+        if whole.iter().map(String::len).sum::<usize>() > MOST_COMPARED {
+            return None;
+        }
+        let long = whole.iter().filter(|name| is_telling(name));
+        let inside = AhoCorasick::new(long).ok()?;
+        let mut ends: Vec<_> = whole
             .iter()
-            .filter(|e| e.may_be_password())
-            .filter_map(|e| e.name.as_deref().map(comparable))
-            .filter(|name| !name.is_empty())
+            .flat_map(|name| name.char_indices().map(|(at, _)| &name[at..]))
             .collect();
-        let long = whole
-            .iter()
-            .filter(|name| name.chars().count() >= FOUND_INSIDE);
-        let inside = AhoCorasick::new(long).ok();
-        Self { whole, inside }
+        ends.sort_unstable();
+        Some(Self {
+            whole,
+            inside,
+            ends,
+        })
     }
 
     fn are_in(&self, name: &str) -> bool {
-        let name = comparable(name);
-        self.whole.contains(&name) || self.inside.as_ref().is_none_or(|i| i.is_match(&name))
+        // A name that cannot be compared could hold one.
+        let Some(name) = comparable(name) else {
+            return !self.whole.is_empty();
+        };
+        self.whole.contains(&name)
+            || self.inside.is_match(&name)
+            || is_telling(&name) && {
+                let at = self.ends.partition_point(|end| *end < name.as_str());
+                self.ends.get(at).is_some_and(|end| end.starts_with(&name))
+            }
     }
 }
 
+fn is_telling(name: &str) -> bool {
+    name.chars().nth(FOUND_INSIDE - 1).is_some()
+}
+
 /// A name without what a reader would not notice: upper case, characters that
-/// cannot be seen, and spaces around it.
-fn comparable(name: &str) -> String {
-    let seen: String = name
+/// cannot be seen, how many spaces there are, and different ways to write the
+/// same character. `None` if it is too long.
+fn comparable(name: &str) -> Option<String> {
+    if name.chars().nth(LONGEST_COMPARED).is_some() {
+        return None;
+    }
+    let same: String = name
         .chars()
-        .filter(|c| !is_hidden(*c))
+        .filter(|c| c.is_whitespace() || !is_hidden(*c))
+        .nfkc()
         .flat_map(char::to_lowercase)
         .collect();
-    seen.trim().to_owned()
+    let words: Vec<_> = same.split_whitespace().collect();
+    // The upper case of this letter is two letters.
+    Some(words.join(" ").replace('ß', "ss"))
 }
 
 impl Finding {
