@@ -39,7 +39,7 @@ token=$("$(dirname "$0")/connect.sh" "$ohand" "$url")
 call() {
   curl -s -m 5 "$url" -H "Authorization: Bearer $token" -H 'Accept: application/json, text/event-stream' \
     -H 'Content-Type: application/json' \
-    -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"iphone_open_app","arguments":{"bundle_id":"com.example.app"}}}' "$@"
+    -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"iphone_open_app","arguments":{"app":"com.example.app"}}}' "$@"
 }
 code() { call -o /dev/null -w '%{http_code}' "$@" || true; }
 

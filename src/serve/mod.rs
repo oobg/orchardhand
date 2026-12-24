@@ -1,7 +1,8 @@
 //! `ohand serve`: a long-running MCP server (Streamable HTTP) for one iPhone.
 //!
 //! A request passes these checks, in this order:
-//! 1. [`tailnet`]: it arrived on a Tailscale address, from a Tailscale address.
+//! 1. [`tailnet`]: it arrived on a Tailscale address, from a Tailscale address,
+//!    and [`connections`] has room for it.
 //! 2. [`check_site`]: the `Host` and `Origin` headers, against DNS rebinding.
 //! 3. [`check_token`]: which connection sent it, and whether the user gave that
 //!    connection the permission the tool needs.
@@ -10,6 +11,7 @@
 
 pub mod access;
 mod clients;
+mod connections;
 pub mod desk;
 pub mod journal;
 mod login;
@@ -44,7 +46,9 @@ use tokio_util::sync::CancellationToken;
 
 use self::{
     access::Caller,
+    connections::{Standing, read_body},
     desk::Desk,
+    journal::Kind,
     login::Site,
     state::{Rights, Store},
     tailnet::TailnetOnly,
@@ -72,11 +76,11 @@ pub struct Options {
     pub store: Store,
 }
 
-/// Serve until Ctrl-C or a stop signal. `phone` makes a new way to connect to
-/// the iPhone, whose connection is opened at once and stays open.
+/// Serve until Ctrl-C or a stop signal. The connection that `phone` makes is
+/// opened at once, unless agents are paused, and stays open.
 pub async fn run<C: Connect>(
     options: Options,
-    phone: impl Fn() -> C + Send + 'static,
+    phone: impl FnOnce() -> C + Send + 'static,
 ) -> Result<()> {
     let failed =
         |what: &str, e: std::io::Error| Error::Invalid(format!("not started: {what}: {e}"));
@@ -99,24 +103,26 @@ pub async fn run<C: Connect>(
     let desk = Desk::open(phone, Arc::new(store.clone()), Limits::default())
         .map_err(|e| failed("cannot start the iPhone thread", e))?;
 
+    // Their pages ended with the last server.
+    store.update(state::State::forget_asking)?;
     println!("Serving MCP on Tailscale only: {}", sites[0].resource());
-    println!("To let an agent in, add this address to it and run `ohand connect` here.");
+    println!(
+        "Add this address to an agent. Its page shows a number: run `ohand approve <number>`."
+    );
     let state = store.read()?;
-    if state.paused {
-        println!("Agents are paused. `ohand resume` lets them continue.");
+    if state.is_paused() {
+        println!(
+            "Agents are paused, so ohand does not connect to the iPhone yet. `ohand resume` lets \
+             them continue."
+        );
     }
 
     let stop = CancellationToken::new();
     let _stop_on_return = stop.clone().drop_guard();
     let app = app(sites, desk.clone(), store);
-    let mut server = std::pin::pin!(async {
-        match tls {
-            Some(tls) => serve(tls::Https::new(listener, tls), app, stop.clone()).await,
-            None => serve(listener, app, stop.clone()).await,
-        }
-    });
+    let mut server = std::pin::pin!(connections::serve(listener, tls, app, stop.clone()));
     let result = tokio::select! {
-        result = &mut server => return result,
+        () = &mut server => return Ok(()),
         () = stop_signal() => Ok(()),
         () = desk.stopped() => Err(Error::Invalid("stopped: the iPhone thread failed".into())),
         () = address_lost(ip) => Err(Error::Invalid(
@@ -126,8 +132,19 @@ pub async fn run<C: Connect>(
     };
     stop.cancel();
     let _ = tokio::time::timeout(GOODBYE, server).await;
-    desk.close().await;
+    if !desk.close().await {
+        let held = "stopped, but the iPhone did not confirm that the last finger or key was \
+                    lifted. Check its screen";
+        return result.and(Err(Error::Invalid(held.into())));
+    }
     result
+}
+
+/// What the owner should know before approving this app.
+pub fn approval_warnings(asking: &state::Asking) -> Vec<String> {
+    url::Url::parse(&asking.returns_to)
+        .map(|redirect| clients::warnings(&asking.client_id, &redirect))
+        .unwrap_or_default()
 }
 
 /// Every address and name of this server. A certificate is for names only.
@@ -180,17 +197,6 @@ fn app(sites: Vec<Site>, desk: Desk, store: Store) -> Router {
         .merge(login::routes(store))
         .layer(axum::extract::DefaultBodyLimit::max(MAX_LOGIN_BODY))
         .layer(from_fn_with_state(Arc::<[Site]>::from(sites), check_site))
-}
-
-/// Runs until `stop` is cancelled and the open requests are finished.
-async fn serve<L>(listener: L, app: Router, stop: CancellationToken) -> Result<()>
-where
-    L: axum::serve::Listener<Addr = SocketAddr>,
-{
-    axum::serve(listener, app)
-        .with_graceful_shutdown(stop.cancelled_owned())
-        .await
-        .map_err(|e| Error::Invalid(format!("stopped: {e}")))
 }
 
 /// Only one header of this name, and only text.
@@ -254,14 +260,20 @@ async fn check_token(State(store): State<Store>, request: Request, next: Next) -
         connection: id.to_owned(),
         app: connection.name.clone(),
     };
-    let Ok(body) = axum::body::to_bytes(body, MAX_BODY).await else {
-        return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+    let body = match read_body(body, MAX_BODY).await {
+        Ok(body) => body,
+        Err(status) => return status.into_response(),
     };
+    let standing = parts.extensions.get::<Standing>();
+    if standing.is_some_and(|standing| !standing.accept()) {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
     // Tells the agent how to ask for more. The desk decides again on its own.
     if let Some((action, needed)) = tools::called(&body)
         && !needed.within(connection.rights)
     {
-        journal::write(&store, id, &connection.name, &action, "no_permission");
+        let (kind, app) = (Kind::Other, &connection.name);
+        journal::write(&store, kind, id, app, &action, "no_permission");
         return refuse(StatusCode::FORBIDDEN, Some("insufficient_scope"), needed);
     }
     // Nothing behind this needs the token.

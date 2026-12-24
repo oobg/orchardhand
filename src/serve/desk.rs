@@ -3,10 +3,18 @@
 //!
 //! An agent that disconnects drops its HTTP request at any moment. Work that
 //! already started goes on, so that its result is in the activity log. Only the
-//! owner, by pausing or disconnecting, stops started work. The control module
-//! then lifts the finger or key that is still down.
+//! owner, by pausing, disconnecting or protecting the app, stops started work. The
+//! control module then lifts the finger or key that is still down.
 
-use std::{cell::Cell, sync::Arc, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    sync::{
+        Arc, Mutex, MutexGuard,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 
 use tokio::{
     sync::{mpsc, oneshot},
@@ -14,24 +22,31 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-use super::access::{Access, Caller, Need};
+use super::{
+    access::{Access, Caller, Need},
+    state::is_bundle_id,
+};
 use crate::{
     control::{
-        Connect, Control, Direction, Expect, Field, Front, HiddenApp, Launch, Limits, Link, Method,
-        Outcome, Press, Reason, Report, Scroll, Shot, ShotId, Tap, Target, Type, keys::Layout,
+        Connect, Control, Direction, Expect, Fault, Field, Front, HiddenApp, Launch, Limits, Link,
+        Method, Outcome, Press, Reason, Report, Scroll, Shot, ShotId, Tap, Target, Type,
+        keys::Layout,
     },
     phone::Point,
 };
 
-const QUEUE: usize = 8;
+/// Requests that wait or run, of all agents and of one connection.
+const QUEUE: usize = 32;
+const QUEUE_OF_ONE: usize = 4;
 /// How often a running request looks whether it may still run.
 const WATCH: Duration = Duration::from_millis(100);
 /// The control module has its own limits. This one is for when they fail.
 const LONGEST: Duration = Duration::from_secs(240);
 /// An app needs a moment to draw itself.
 const OPENING: Duration = Duration::from_secs(1);
-/// How long letting go of the iPhone may take when the server stops.
-const LET_GO: Duration = Duration::from_secs(5);
+/// How long letting go of the iPhone may take. One finger or key can take 6
+/// seconds, and there are at most two.
+const LET_GO: Duration = Duration::from_secs(15);
 
 /// `capture` is the number of the picture that the agent decided on.
 #[derive(Debug, Clone, PartialEq)]
@@ -50,7 +65,8 @@ pub enum Order {
         capture: u64,
     },
     Open {
-        bundle_id: String,
+        /// A bundle ID or the exact name of an installed app.
+        app: String,
         capture: Option<u64>,
     },
     Type {
@@ -127,20 +143,65 @@ struct Job {
     caller: Caller,
     order: Order,
     reply: oneshot::Sender<Answer>,
+    _place: Place,
+}
+
+/// How many requests each connection has here.
+#[derive(Clone, Default)]
+struct Places(Arc<Mutex<HashMap<String, usize>>>);
+
+/// One of them, until it is dropped.
+struct Place {
+    connection: String,
+    all: Places,
+}
+
+impl Places {
+    fn counts(&self) -> MutexGuard<'_, HashMap<String, usize>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn take(&self, connection: &str) -> Option<Place> {
+        let mut counts = self.counts();
+        let count = counts.entry(connection.to_owned()).or_default();
+        if *count >= QUEUE_OF_ONE {
+            return None;
+        }
+        *count += 1;
+        Some(Place {
+            connection: connection.to_owned(),
+            all: self.clone(),
+        })
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        let mut counts = self.all.counts();
+        if let Some(count) = counts.get_mut(&self.connection) {
+            *count -= 1;
+            if *count == 0 {
+                counts.remove(&self.connection);
+            }
+        }
+    }
 }
 
 #[derive(Clone)]
 pub struct Desk {
     jobs: mpsc::Sender<Job>,
+    places: Places,
     closing: CancellationToken,
+    /// Whether nothing is held down any more, once it is closed.
+    released: Arc<AtomicBool>,
     stopped: CancellationToken,
 }
 
 impl Desk {
-    /// `phone` makes a new way to connect to the iPhone. The connection is
-    /// opened at once and stays open.
+    /// The connection that `phone` makes is opened at once and stays open. While
+    /// all agents are paused, that waits until one may ask for something.
     pub fn open<C: Connect>(
-        phone: impl Fn() -> C + Send + 'static,
+        phone: impl FnOnce() -> C + Send + 'static,
         access: Arc<dyn Access>,
         limits: Limits,
     ) -> std::io::Result<Self> {
@@ -157,6 +218,8 @@ impl Desk {
         let stopped = CancellationToken::new();
         let guard = stopped.clone().drop_guard();
         let close = closing.clone();
+        let released = Arc::new(AtomicBool::new(false));
+        let let_go = released.clone();
         std::thread::Builder::new()
             .name("desk".into())
             .stack_size(crate::STACK_SIZE)
@@ -164,15 +227,19 @@ impl Desk {
                 let _guard = guard; // also reports a panic
                 runtime.block_on(async {
                     let mut worker = Worker {
-                        phone,
+                        phone: Some(phone),
                         access,
                         limits,
                         control: None,
-                        newest: None,
-                        captures: 0,
+                        trust: Cell::new(false),
+                        captures: HashMap::new(),
+                        numbers: 0,
+                        latest: None,
                         dead: false,
                     };
-                    worker.control();
+                    if worker.access.pauses().is_ok_and(|(_, paused)| !paused) {
+                        worker.control();
+                    }
                     while !worker.dead {
                         let job = tokio::select! {
                             biased;
@@ -187,12 +254,14 @@ impl Desk {
                         let answer = job.order.failed(false, "the server is stopping");
                         let _ = job.reply.send(answer);
                     }
-                    worker.let_go().await;
+                    let_go.store(worker.let_go().await, Ordering::SeqCst);
                 });
             })?;
         Ok(Self {
             jobs,
+            places: Places::default(),
             closing,
+            released,
             stopped,
         })
     }
@@ -202,19 +271,27 @@ impl Desk {
         self.stopped.cancelled().await;
     }
 
-    /// Stops what is running and waits until nothing is held down any more.
-    pub async fn close(&self) {
+    /// Stops what is running and disconnects from the iPhone. `false` when it did
+    /// not confirm that the last finger or key was lifted.
+    pub async fn close(&self) -> bool {
         self.closing.cancel();
-        let _ = timeout(LET_GO + Duration::from_secs(1), self.stopped()).await;
+        // What was running and then the connection itself.
+        let _ = timeout(2 * LET_GO + Duration::from_secs(1), self.stopped()).await;
+        self.released.load(Ordering::SeqCst)
     }
 
     pub async fn submit(&self, caller: Caller, order: Order) -> Answer {
+        let Some(place) = self.places.take(&caller.connection) else {
+            let why = "too many of your requests are waiting. Send one after the other";
+            return order.failed(false, why);
+        };
         let (reply, answer) = oneshot::channel();
         let lost = order.failed(true, "the server stopped while working on this");
         let job = Job {
             caller,
             order,
             reply,
+            _place: place,
         };
         if let Err(e) = self.jobs.try_send(job) {
             return match e {
@@ -230,24 +307,29 @@ impl Desk {
     }
 }
 
-/// The newest picture. Inputs rely on it, and only the agent that got it may
-/// name it.
+/// The newest picture of one agent, which its inputs rely on.
 struct Capture {
     number: u64,
     shot: ShotId,
-    connection: String,
     front: Front,
     at: Instant,
+    /// How often the owner had paused by then.
+    pauses: u64,
 }
 
 struct Worker<F> {
-    phone: F,
+    /// Until it is used.
+    phone: Option<F>,
     access: Arc<dyn Access>,
     limits: Limits,
-    /// With the owner's choice it was started with.
-    control: Option<(bool, Control)>,
-    newest: Option<Capture>,
-    captures: u64,
+    control: Option<Control>,
+    /// The owner's choice for hidden apps, as the control module knows it.
+    trust: Cell<bool>,
+    /// By connection. Nobody else sent an input since any of them.
+    captures: HashMap<String, Capture>,
+    numbers: u64,
+    /// The only picture that the control module accepts.
+    latest: Option<ShotId>,
     /// The control module broke down. Only a restart helps.
     dead: bool,
 }
@@ -260,94 +342,169 @@ struct Run<'a> {
     given: &'a Cell<bool>,
     /// Nobody knows which app is in front, and the owner accepts that.
     unchecked: &'a Cell<bool>,
+    /// The apps that this is about. The owner can protect one at any time.
+    apps: &'a RefCell<Vec<String>>,
 }
 
 const HIDDEN: &str = "blocked: this iPhone does not say which app is in front, so it could be one \
 that the user protects. Only the user can allow this, on the computer that runs ohand";
 const PROTECTED: &str =
     "blocked: the user protects the app that is in front. Ask the user to do this step";
+const HELD: &str = "The iPhone did not confirm that the finger or key was lifted";
 const CHANGED: &str =
     "the app in front is no longer the one in that capture. Take a new screenshot";
 
-impl<C: Connect, F: Fn() -> C> Worker<F> {
+impl<C: Connect, F: FnOnce() -> C> Worker<F> {
     async fn handle(&mut self, job: Job, close: &CancellationToken) {
         let Job {
             caller,
             order,
             reply,
+            ..
         } = &job;
-        let (given, unchecked) = (Cell::new(false), Cell::new(false));
         let access = self.access.clone();
+        let early = if reply.is_closed() {
+            Err("the agent left".into())
+        } else {
+            access.permit(caller, order.need())
+        };
+        if let Err(why) = early {
+            let answer = order.failed(false, why);
+            access.record(caller, order.name(), result_name(&answer));
+            let _ = job.reply.send(answer);
+            return;
+        }
+        let (given, unchecked) = (Cell::new(false), Cell::new(false));
+        let apps = RefCell::new(Vec::new());
         let run = Run {
             caller,
             order,
             given: &given,
             unchecked: &unchecked,
+            apps: &apps,
         };
+        let control = self.control();
         let refused = async {
             loop {
                 if let Err(why) = access.permit(caller, order.need()) {
                     break why;
                 }
-                if unchecked.get() && access.trusts_captures() != Ok(true) {
+                if let Err(why) = check_protected(&*access, &apps.borrow()) {
+                    break why;
+                }
+                if !update_trust(&*access, &control, &self.trust) && unchecked.get() {
                     break HIDDEN.into();
                 }
                 sleep(WATCH).await;
             }
         };
-        // Leaving this early drops the call to the control module, which then
-        // stops within a moment and lets go of whatever is down.
+        let mut hands = Hands {
+            phone: &control,
+            access: &*access,
+            limits: &self.limits,
+            captures: &mut self.captures,
+            numbers: &mut self.numbers,
+            latest: &mut self.latest,
+            dead: &mut self.dead,
+        };
         let answer = tokio::select! {
             biased;
             why = refused => Err(why),
             () = close.cancelled() => Err("the server is stopping".into()),
             () = sleep(LONGEST) => Err("the iPhone did not answer in time".into()),
-            answer = self.work(&run, reply) => Ok(answer),
+            answer = hands.work(&run, reply) => Ok(answer),
         };
-        let answer = answer.unwrap_or_else(|why| {
-            if given.get() {
-                self.newest = None;
+        let mut held = false;
+        let answer = match answer {
+            Ok(answer) => answer,
+            Err(mut why) => {
+                if given.get() {
+                    self.captures.clear();
+                    let released = timeout(LET_GO, control.stop()).await;
+                    held = released != Ok(true);
+                    if held {
+                        why = format!("{why}. {HELD}");
+                    }
+                }
+                order.failed(given.get(), why)
             }
-            order.failed(given.get(), why)
-        });
+        };
         let mut result = result_name(&answer).to_owned();
         if unchecked.get() {
             result.push_str(" (app not checked)");
+        }
+        if held {
+            result.push_str(" (may still be pressed)");
+            eprintln!("warning: {HELD}. Check its screen");
         }
         access.record(caller, order.name(), &result);
         let _ = job.reply.send(answer);
     }
 
-    /// The control module, started again when the owner changed their mind.
+    /// The control module, which connects as soon as it is started.
     fn control(&mut self) -> Control {
-        let trust = self.access.trusts_captures() == Ok(true);
-        if let Some((started_with, control)) = &self.control
-            && *started_with == trust
-        {
-            return control.clone();
+        if let Some(phone) = self.phone.take() {
+            let trust = self.access.trusts_captures() == Ok(true);
+            self.trust.set(trust);
+            let control =
+                Control::start_with(phone(), self.limits.clone(), hidden_app(trust), &say);
+            self.control = Some(control);
         }
-        self.control = None;
-        self.newest = None;
-        let hidden = if trust {
-            HiddenApp::TrustCapture
-        } else {
-            HiddenApp::Refuse
-        };
-        let say = |message: &str| eprintln!("warning: {message}");
-        let control = Control::start_with((self.phone)(), self.limits.clone(), hidden, &say);
-        self.control = Some((trust, control.clone()));
-        control
+        self.control.clone().expect("it was started just now")
     }
 
-    /// An answer proves that the last input is over and nothing is held down.
-    async fn let_go(&self) {
-        if let Some((_, control)) = &self.control
-            && matches!(control.link(), Link::Up | Link::Quiet)
-        {
-            let _ = timeout(LET_GO, control.front()).await;
+    /// Whether nothing is held down any more.
+    async fn let_go(&self) -> bool {
+        match &self.control {
+            Some(control) => timeout(LET_GO, control.close()).await == Ok(true),
+            None => true,
         }
     }
+}
 
+fn say(message: &str) {
+    eprintln!("warning: {message}");
+}
+
+fn hidden_app(trust: bool) -> HiddenApp {
+    if trust {
+        HiddenApp::TrustCapture
+    } else {
+        HiddenApp::Refuse
+    }
+}
+
+/// Passes on the owner's current choice, and returns it. A running input follows
+/// it from its next step.
+fn update_trust(access: &dyn Access, control: &Control, known: &Cell<bool>) -> bool {
+    let trust = access.trusts_captures() == Ok(true);
+    if known.replace(trust) != trust {
+        control.set_hidden(hidden_app(trust), &say);
+    }
+    trust
+}
+
+fn check_protected(access: &dyn Access, apps: &[String]) -> Result<(), String> {
+    for app in apps {
+        if access.is_protected(app)? {
+            return Err(PROTECTED.into());
+        }
+    }
+    Ok(())
+}
+
+/// Carries out one request.
+struct Hands<'a> {
+    phone: &'a Control,
+    access: &'a dyn Access,
+    limits: &'a Limits,
+    captures: &'a mut HashMap<String, Capture>,
+    numbers: &'a mut u64,
+    latest: &'a mut Option<ShotId>,
+    dead: &'a mut bool,
+}
+
+impl Hands<'_> {
     async fn work(&mut self, run: &Run<'_>, reply: &oneshot::Sender<Answer>) -> Answer {
         let result = match run.order {
             Order::Status => Ok(Answer::Status(self.status(run).await)),
@@ -359,7 +516,7 @@ impl<C: Connect, F: Fn() -> C> Worker<F> {
 
     /// Says nothing about what is on the screen.
     async fn status(&mut self, run: &Run<'_>) -> String {
-        let not_yet = match self.control().link() {
+        let not_yet = match self.phone.link() {
             Link::Up | Link::Quiet => None,
             Link::Connecting => Some("connecting to the iPhone".to_owned()),
             Link::Preparing(what) => Some(format!("connected, but not ready: {what}")),
@@ -387,13 +544,18 @@ impl<C: Connect, F: Fn() -> C> Worker<F> {
 
     /// What is in front, unless it is or could be a protected app.
     async fn front(&mut self, run: &Run<'_>) -> Result<Front, String> {
-        let front = self.control().front().await.map_err(|reason| {
-            self.dead = reason == Reason::Stopped;
+        let front = self.phone.front().await.map_err(|reason| {
+            *self.dead = reason == Reason::Stopped;
             explain(&reason)
         })?;
+        run.apps.borrow_mut().clear();
         match &front {
-            Front::App(id) if self.access.is_protected(id)? => Err(PROTECTED.into()),
-            Front::App(_) | Front::Home | Front::Locked => Ok(front),
+            Front::App(id) => {
+                check_protected(self.access, std::slice::from_ref(id))?;
+                run.apps.borrow_mut().push(id.clone());
+                Ok(front)
+            }
+            Front::Home | Front::Locked => Ok(front),
             Front::Hidden => {
                 if !self.access.trusts_captures()? {
                     return Err(HIDDEN.into());
@@ -412,9 +574,26 @@ impl<C: Connect, F: Fn() -> C> Worker<F> {
     async fn screenshot(&mut self, run: &Run<'_>) -> Result<View, String> {
         let before = self.front(run).await?;
         let at = Instant::now();
-        let shot = self.control().capture().await;
-        let shot = shot.map_err(|reason| explain(&reason))?;
-        self.view(run, before, shot, at).await
+        match self.capture().await {
+            Ok(shot) => self.view(run, before, shot, at).await,
+            Err(reason) => {
+                // A protected app could have come to the front.
+                self.front(run).await?;
+                Err(match reason {
+                    // The iPhone's own words could quote the screen.
+                    Reason::Phone(Fault::Failed(_)) => {
+                        "the iPhone did not show its screen. Try again".into()
+                    }
+                    reason => explain(&reason),
+                })
+            }
+        }
+    }
+
+    async fn capture(&mut self) -> Result<Shot, Reason> {
+        let shot = self.phone.capture().await?;
+        *self.latest = Some(shot.id);
+        Ok(shot)
     }
 
     /// Lets the agent see a picture, if the same allowed app was in front before
@@ -426,28 +605,32 @@ impl<C: Connect, F: Fn() -> C> Worker<F> {
         shot: Shot,
         at: Instant,
     ) -> Result<View, String> {
-        self.newest = None;
+        self.captures.remove(&run.caller.connection);
+        let (pauses, _) = self.access.pauses()?;
         let after = self.front(run).await?;
         if after != before {
             return Err("the app in front changed while the picture was taken. Try again".into());
         }
-        self.captures += 1;
+        *self.numbers += 1;
         let app = match &after {
             Front::App(id) => Some(id.clone()),
             Front::Home => Some("the Home Screen".into()),
             Front::Locked => Some("the lock screen".into()),
             _ => None,
         };
-        self.newest = Some(Capture {
-            number: self.captures,
+        let capture = Capture {
+            number: *self.numbers,
             shot: shot.id,
-            connection: run.caller.connection.clone(),
             front: after,
             at,
-        });
+            pauses,
+        };
+        self.captures
+            .retain(|_, c| c.at.elapsed() < self.limits.seen);
+        self.captures.insert(run.caller.connection.clone(), capture);
         Ok(View {
             png: shot.png,
-            capture: self.captures,
+            capture: *self.numbers,
             app,
         })
     }
@@ -464,16 +647,6 @@ impl<C: Connect, F: Fn() -> C> Worker<F> {
             Order::Open { capture, .. } => *capture,
             Order::Status | Order::Screenshot => None,
         };
-        if let Order::Open { bundle_id, .. } = run.order {
-            // The control module also takes names of apps, which nobody could
-            // compare with the protected ones.
-            if !is_bundle_id(bundle_id) {
-                return Err("give the app's bundle ID, such as com.apple.calculator".into());
-            }
-            if self.access.is_protected(bundle_id)? {
-                return Err("blocked: the user protects this app. Ask the user to do this".into());
-            }
-        }
         let front = self.front(run).await?;
         if front == Front::Locked {
             return Err(LOCKED.into());
@@ -485,20 +658,11 @@ impl<C: Connect, F: Fn() -> C> Worker<F> {
                 );
             }
             None => None,
-            Some(number) => {
-                let capture = self
-                    .newest
-                    .as_ref()
-                    .filter(|c| c.number == number && c.connection == run.caller.connection)
-                    .ok_or("that is not your newest capture. Take a new screenshot")?;
-                if capture.front != front {
-                    return Err(CHANGED.into());
-                }
-                if front == Front::Hidden && capture.at.elapsed() > self.limits.seen_hidden {
-                    return Err(OLD.into());
-                }
-                Some(capture.shot)
-            }
+            Some(number) => Some(self.seen(run, number, &front).await?),
+        };
+        let opened = match run.order {
+            Order::Open { app, .. } => Some(self.app_to_open(run, app).await?),
+            _ => None,
         };
         // The control module compares this again right before every input.
         let expect = Some(match &front {
@@ -511,7 +675,7 @@ impl<C: Connect, F: Fn() -> C> Worker<F> {
             return Err("the agent left".into());
         }
         self.access.permit(run.caller, Need::Act)?;
-        let control = self.control();
+        let control = self.phone;
         run.given.set(true);
         let report = match run.order.clone() {
             Order::Tap {
@@ -548,26 +712,68 @@ impl<C: Connect, F: Fn() -> C> Worker<F> {
                 };
                 control.type_text(text).await
             }
-            Order::Open { bundle_id, .. } => {
+            Order::Open { app, .. } => {
                 let app = Launch {
-                    app: bundle_id,
+                    app: opened.unwrap_or(app),
                     ..Launch::default()
                 };
                 control.open(app).await
             }
             Order::Status | Order::Screenshot => return Err("this is not an action".into()),
         };
-        Ok(self.outcome(run, &control, &front, report).await)
+        Ok(self.outcome(run, &front, report).await)
+    }
+
+    /// Checks the picture that the agent decided on, and returns the one to name
+    /// to the control module.
+    async fn seen(&mut self, run: &Run<'_>, number: u64, front: &Front) -> Result<ShotId, String> {
+        let (pauses, _) = self.access.pauses()?;
+        let capture = self
+            .captures
+            .get(&run.caller.connection)
+            .filter(|c| c.number == number && c.pauses == pauses)
+            .ok_or("that is not your newest capture. Take a new screenshot")?;
+        if capture.front != *front {
+            return Err(CHANGED.into());
+        }
+        let longest = match front {
+            Front::Hidden => self.limits.seen_hidden,
+            _ => self.limits.seen,
+        };
+        if capture.at.elapsed() > longest {
+            return Err(OLD.into());
+        }
+        if *self.latest == Some(capture.shot) {
+            return Ok(capture.shot);
+        }
+        // Another agent has looked since, but nobody sent an input. The control
+        // module accepts only the newest picture of all, so it needs one.
+        let shot = self.capture().await.map_err(|reason| explain(&reason))?;
+        Ok(shot.id)
+    }
+
+    /// The bundle ID, unless the owner protects that app.
+    async fn app_to_open(&mut self, run: &Run<'_>, app: &str) -> Result<String, String> {
+        let id = match self.phone.resolve(app).await {
+            Ok(id) if is_bundle_id(&id) => id,
+            Ok(_) | Err(Reason::AppChoice(_)) => {
+                return Err(
+                    "no single installed app has this name. Give its bundle ID, such as \
+                            com.apple.calculator"
+                        .into(),
+                );
+            }
+            Err(reason) => return Err(explain(&reason)),
+        };
+        if self.access.is_protected(&id)? {
+            return Err("blocked: the user protects this app. Ask the user to do this".into());
+        }
+        run.apps.borrow_mut().push(id.clone());
+        Ok(id)
     }
 
     /// What the agent learns about an input, with a picture where possible.
-    async fn outcome(
-        &mut self,
-        run: &Run<'_>,
-        control: &Control,
-        before: &Front,
-        report: Report,
-    ) -> Acted {
+    async fn outcome(&mut self, run: &Run<'_>, before: &Front, report: Report) -> Acted {
         let mut acted = Acted {
             outcome: report.outcome,
             detail: report.reason.as_ref().map(explain),
@@ -576,20 +782,34 @@ impl<C: Connect, F: Fn() -> C> Worker<F> {
         if report.outcome == Outcome::NotSent {
             return acted;
         }
-        if report.outcome == Outcome::Unknown || *before == Front::Hidden {
-            self.newest = None; // good for one input
+        // It can also stop saying so while an input runs.
+        let hidden = matches!(
+            report.reason,
+            Some(Reason::AppNotChecked | Reason::AppHidden)
+        );
+        if hidden || report.front == Some(Front::Hidden) {
+            run.unchecked.set(true);
         }
-        let opened = matches!(run.order, Order::Open { .. }) && report.outcome == Outcome::Sent;
+        let opened = matches!(run.order, Order::Open { .. });
+        if report.outcome == Outcome::Unknown || *before == Front::Hidden || opened {
+            self.captures.clear();
+        } else {
+            // The others have not seen what this one did.
+            let own = &run.caller.connection;
+            self.captures.retain(|connection, _| connection == own);
+        }
+        let opened = opened && report.outcome == Outcome::Sent;
         let may_look = self.access.permit(run.caller, Need::Look).is_ok();
         let at = Instant::now();
         let shot = match report.capture {
             Some(shot) => {
-                self.newest = None; // there is a newer one now
+                *self.latest = Some(shot.id);
+                self.captures.clear();
                 Some(shot)
             }
             None if opened && may_look => {
                 sleep(OPENING).await;
-                control.capture().await.ok()
+                self.capture().await.ok()
             }
             None => None,
         };
@@ -637,12 +857,4 @@ fn explain(reason: &Reason) -> String {
             .into(),
         reason => reason.to_string(),
     }
-}
-
-/// Exactly what the control module uses as it is.
-fn is_bundle_id(app: &str) -> bool {
-    app.contains('.')
-        && app
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || ".-_".contains(c))
 }

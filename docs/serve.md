@@ -10,15 +10,19 @@
 ```sh
 ohand serve --fake                               # try it with a pretend iPhone
 ohand pair ~/iphone.plist                        # once, over the cable
-ohand serve --host <iPhone Tailscale IP> --pairing-file ~/iphone.plist
+ohand serve --host <iPhone Tailscale IP> --pairing-file ~/iphone.plist \
+  --allow-host my-mac.example.ts.net --tls-cert my-mac.crt --tls-key my-mac.key
 ```
 
-It prints `http://<Tailscale IP>:7717/mcp`. Add this address to your agent as a Streamable HTTP server. When the agent
-opens the approval page, run `ohand connect` and enter the code.
+A real iPhone needs a certificate. Making one publishes the computer's name, so read [HTTPS](access.md#https) first.
+
+The server prints its address, such as `https://my-mac.example.ts.net:7717/mcp`. Add it to your agent as a Streamable
+HTTP server. The agent opens a page with a number, and you run `ohand approve <number>`.
 
 - `--allow-host my-mac.example.ts.net` also accepts this computer's MagicDNS name.
 - The server reaches the iPhone over Tailscale only. The cable and the runner work with the other commands, not here.
-- **Starting the server connects to the iPhone at once and restores its developer image if it is missing.**
+- **Starting the server connects to the iPhone at once and restores its developer image if it is missing.** While all
+  agents are paused, it waits until you resume and an agent asks for something.
 - It keeps the connection open and reconnects by itself. After the iPhone restarts, unlock it once.
 - On Windows the firewall can block incoming connections. Allowing them needs administrator rights.
 
@@ -35,6 +39,10 @@ A request is checked in this order.
    This stops malicious web pages.
 4. **Login and permission.** See [Login and access control](access.md).
 
+The server keeps at most 24 connections from one device and 96 in total. At the limit, it closes the oldest connection
+that never had an accepted request, then the oldest idle one. A connection that sends no complete request header within
+30 seconds, or no complete body within 15, is closed too.
+
 Carriers and other VPNs use 100.64.0.0/10 too, so the network interface is checked as well. On Linux and Windows its
 name must start with `tailscale`. On macOS it must also have a Tailscale IPv6 address. The server does not start if you
 renamed the interface or turned off Tailscale's IPv6 on macOS. Userspace networking, which is common in containers, is
@@ -48,12 +56,13 @@ not supported.
 | `iphone_screenshot` | takes a picture and gives it a number, the capture |
 | `iphone_tap` | taps, double-taps or presses for one second |
 | `iphone_scroll` | scrolls up or down by about a third of the screen |
-| `iphone_open_app` | opens an app by its bundle ID |
+| `iphone_open_app` | opens an app by its bundle ID or exact name |
 | `iphone_enter_text` | types Korean, English, digits and symbols with a keyboard |
 
 Tap, scroll and text name the capture the agent decided on. It must be the agent's newest one, less than 60 seconds old,
 and the same app must still be in front. Most actions answer with a new capture. `iphone_tap` with `"show": false` skips
-it, and the old capture stays valid for the next tap.
+it, and the old capture stays valid for the next tap. An input from another agent or a pause makes a capture invalid. A
+screenshot by another agent does not.
 
 An action reports its `outcome`.
 
@@ -65,7 +74,10 @@ An action reports its `outcome`.
 
 The server never repeats an action by itself and runs one request at a time. If the agent leaves, a waiting request is
 dropped and a started one is finished. If you pause, disconnect the agent or stop the server, a started action stops and
-the finger or key is lifted.
+the finger or key is lifted. If the iPhone does not confirm that, the answer, the activity log and the server's output
+say that it may still be pressed.
+
+Each agent can have 4 requests waiting or running, and all agents together 32.
 
 Reading the screen as text and turning the screen off are not available here yet.
 
@@ -77,20 +89,30 @@ files for the three systems as `ohand-*`.
 ```sh
 scripts/install.sh                          # build and install, or update
 scripts/install.sh --from ./ohand
-scripts/install.sh --autostart -- --host <iPhone Tailscale IP> --pairing-file ~/iphone.plist
+scripts/install.sh --autostart -- --host <iPhone Tailscale IP> --pairing-file ~/iphone.plist \
+  --allow-host my-mac.example.ts.net --tls-cert ~/my-mac.crt --tls-key ~/my-mac.key
 scripts/install.sh --no-autostart
 scripts/install.sh --uninstall
 ```
 
 ```powershell
 scripts\install.ps1
-scripts\install.ps1 -From .\ohand.exe -Autostart -ServeArgs '--host','<iPhone Tailscale IP>','--pairing-file','C:\Users\me\iphone.plist'
+scripts\install.ps1 -From .\ohand.exe -Autostart -ServeArgs '--host','<iPhone Tailscale IP>',
+  '--pairing-file','C:\Users\me\iphone.plist','--allow-host','my-pc.example.ts.net',
+  '--tls-cert','C:\Users\me\my-pc.crt','--tls-key','C:\Users\me\my-pc.key'
 scripts\install.ps1 -NoAutostart
 scripts\install.ps1 -Uninstall
 ```
 
-- It installs for your user only: `~/.local/bin` on macOS and Linux, `%LOCALAPPDATA%\Programs\orchardhand` on Windows. It
-  needs no administrator rights and does not change PATH.
+- It installs for your user only: `~/.local/bin` on macOS and Linux,
+  `%LOCALAPPDATA%\Programs\orchardhand` on Windows. It needs no administrator rights and does not change PATH.
+- The scripts record what they installed, in `~/.config/orchardhand/installed` or
+  `%LOCALAPPDATA%\Programs\orchardhand.install.json`. They never run, replace or remove a program, service or task with
+  the same name that they did not install, or that was changed since.
+- `OHAND_INSTALL_DIR` and `-InstallDir` must be full paths.
+- The scripts download nothing. `--from` only checks that the file runs, so use a file you built or got from this
+  repository's CI. The first release needs checksums or signatures.
+- `scripts/install-runner-macos.sh` fetches WebDriverAgent by tag, not by commit, and a tag can be moved.
 - Autostart runs `ohand serve` with the given arguments when you log in. It does not see environment variables such as
   `OHAND_HOST`, so give every value as an argument.
 - Running it again updates `ohand` and keeps the autostart. If that fails, the old version stays.

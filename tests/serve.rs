@@ -8,7 +8,7 @@ fn refuses(args: &[&str]) -> String {
     let output = Command::new(env!("CARGO_BIN_EXE_ohand"))
         .env("OHAND_STATE_DIR", state)
         .env_remove("OHAND_HOST")
-        .args(["serve"])
+        .arg("serve")
         .args(args)
         .output()
         .unwrap();
@@ -45,4 +45,18 @@ fn needs_an_iphone_on_the_tailnet() {
         let reason = refuses(args);
         assert!(reason.contains("--host"), "{reason}");
     }
+}
+
+#[test]
+fn a_real_iphone_is_not_served_over_http_without_asking() {
+    let phone = ["--host", "127.0.0.1", "--pairing-file", "missing.plist"];
+    let reason = refuses(&phone);
+    for part in ["tailscale cert", "public logs", "--insecure-http"] {
+        assert!(reason.contains(part), "{reason}");
+    }
+    // Asking for it goes on to the next check.
+    let insecure = ["--insecure-http", "--address", "127.0.0.1"];
+    let reason = refuses(&[&phone[..], &insecure].concat());
+    assert!(reason.contains("warning: this is plain HTTP"), "{reason}");
+    assert!(reason.contains("Tailscale addresses"), "{reason}");
 }

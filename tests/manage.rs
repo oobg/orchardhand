@@ -1,8 +1,13 @@
 //! The commands for the owner, run as separate programs on one state folder.
 
-use std::{path::PathBuf, process::Command};
+use std::{
+    io::Write,
+    net::IpAddr,
+    path::PathBuf,
+    process::{Command, Stdio},
+};
 
-use orchardhand::serve::state::{Rights, Store};
+use orchardhand::serve::state::{Asking, Rights, State, Store};
 
 struct Owner(PathBuf);
 
@@ -11,12 +16,15 @@ impl Owner {
         Self(std::env::temp_dir().join(format!("ohand-manage-{}", uuid::Uuid::new_v4())))
     }
 
+    fn command(&self, command: &str) -> Command {
+        let mut program = Command::new(env!("CARGO_BIN_EXE_ohand"));
+        program.env("OHAND_STATE_DIR", &self.0);
+        program.args(command.split(' '));
+        program
+    }
+
     fn run(&self, command: &str) -> (bool, String) {
-        let output = Command::new(env!("CARGO_BIN_EXE_ohand"))
-            .env("OHAND_STATE_DIR", &self.0)
-            .args(command.split(' '))
-            .output()
-            .unwrap();
+        let output = self.command(command).output().unwrap();
         let text = [output.stdout, output.stderr].concat();
         (output.status.success(), String::from_utf8(text).unwrap())
     }
@@ -34,7 +42,7 @@ impl Owner {
 
     fn connect(&self, name: &str) -> String {
         let store = Store::open(&self.0).unwrap();
-        let connect = |s: &mut orchardhand::serve::state::State| {
+        let connect = |s: &mut State| {
             let resource = "http://100.64.0.1:7717/mcp".into();
             s.connect(
                 store.now(),
@@ -84,17 +92,102 @@ fn changes_the_protected_apps() {
     owner.refused("protected add bank");
 }
 
-#[test]
-fn shows_a_code_until_too_many_were_wrong() {
-    let owner = Owner::new();
-    let text = owner.ok("connect");
-    let code: String = text.lines().next().unwrap().split(' ').collect();
-    assert!(code.len() == 6 && code.bytes().all(|b| b.is_ascii_digit()));
-    let store = Store::open(&owner.0).unwrap();
-    for _ in 0..3 {
-        let _ = store.update(|s| s.use_code(store.now(), "wrong")).unwrap();
+fn device() -> IpAddr {
+    IpAddr::from([100, 64, 0, 2])
+}
+
+impl Owner {
+    /// What an app's approval page does. Returns the number on it.
+    fn ask(&self) -> String {
+        let store = Store::open(&self.0).unwrap();
+        let asking = Asking {
+            page: "page".into(),
+            name: "Agent".into(),
+            client_id: "https://app.example/client.json".into(),
+            returns_to: "https://other.example/back".into(),
+            rights: Rights::ALL,
+            device: device(),
+            until: store.now() + 60,
+            given: None,
+        };
+        store
+            .update(|s| s.ask(store.now(), asking))
+            .unwrap()
+            .unwrap()
     }
-    owner.refused("connect");
+
+    /// What the page got.
+    fn given(&self, number: &str) -> Rights {
+        let store = Store::open(&self.0).unwrap();
+        let collect = |s: &mut State| s.collect(store.now(), number, "page");
+        store.update(collect).unwrap().unwrap().0
+    }
+
+    fn approve(&self, args: &str, answer: &str) -> (bool, String) {
+        let mut command = self.command(&format!("approve {args}"));
+        let mut child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // It does not read when it refuses at once.
+        let _ = child.stdin.take().unwrap().write_all(answer.as_bytes());
+        let output = child.wait_with_output().unwrap();
+        let text = [output.stdout, output.stderr].concat();
+        (output.status.success(), String::from_utf8(text).unwrap())
+    }
+}
+
+#[test]
+fn approves_the_app_with_this_number() {
+    let owner = Owner::new();
+    let number = owner.ask();
+    let (ok, text) = owner.approve(&number, "y\n");
+    assert!(ok, "{text}");
+    for shown in [
+        "Agent",
+        "https://app.example/client.json",
+        "https://other.example/back",
+        "100.64.0.2",
+        "see the screen, and control it",
+        "Nobody has checked",
+        "another website",
+    ] {
+        assert!(text.contains(shown), "{shown}: {text}");
+    }
+    assert!(!owner.approve(&number, "y\n").0, "twice");
+    assert_eq!(owner.given(&number), Rights::ALL);
+    assert!(!owner.approve(&number, "y\n").0, "gone");
+    assert!(!owner.approve("000000x", "y\n").0);
+}
+
+#[test]
+fn gives_nothing_without_a_clear_yes() {
+    let owner = Owner::new();
+    for answer in ["n\n", "\n", "", "yess\n"] {
+        let number = owner.ask();
+        assert!(owner.approve(&number, answer).0);
+        assert_eq!(owner.given(&number), Rights::default(), "{answer:?}");
+    }
+}
+
+#[test]
+fn can_give_one_permission_only() {
+    let owner = Owner::new();
+    let number = owner.ask();
+    let (_, text) = owner.approve(&format!("{number} --only see"), "y\n");
+    assert!(!text.contains("control it"), "{text}");
+    let see = Rights::parse(Rights::READ).unwrap();
+    assert_eq!(owner.given(&number), see);
+}
+
+#[test]
+fn disconnecting_everyone_forgets_the_numbers() {
+    let owner = Owner::new();
+    let number = owner.ask();
+    owner.ok("disconnect --all");
+    assert!(!owner.approve(&number, "y\n").0);
 }
 
 #[test]

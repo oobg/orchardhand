@@ -12,6 +12,7 @@ use rmcp::{
     tool, tool_handler, tool_router,
 };
 use serde::{Deserialize, Serialize};
+use tokio_util::sync::CancellationToken;
 
 use super::{
     access::Caller,
@@ -104,8 +105,8 @@ struct Scroll {
 
 #[derive(Deserialize, JsonSchema)]
 struct Open {
-    /// The app's bundle ID, such as com.apple.calculator.
-    bundle_id: String,
+    /// The app's bundle ID, such as com.apple.calculator, or its exact name.
+    app: String,
     /// The number of your newest screenshot. Only needed when the iPhone does
     /// not say which app is in front.
     capture: Option<u64>,
@@ -169,8 +170,12 @@ impl Tools {
             open_world_hint = false
         )
     )]
-    async fn iphone_status(&self, Extension(parts): Extension<Parts>) -> CallToolResult {
-        self.submit(&parts, Order::Status).await
+    async fn iphone_status(
+        &self,
+        Extension(parts): Extension<Parts>,
+        left: CancellationToken,
+    ) -> CallToolResult {
+        self.submit(&parts, left, Order::Status).await
     }
 
     #[tool(
@@ -178,8 +183,12 @@ impl Tools {
                        which actions need.",
         annotations(title = "Screenshot", read_only_hint = true, open_world_hint = false)
     )]
-    async fn iphone_screenshot(&self, Extension(parts): Extension<Parts>) -> CallToolResult {
-        self.submit(&parts, Order::Screenshot).await
+    async fn iphone_screenshot(
+        &self,
+        Extension(parts): Extension<Parts>,
+        left: CancellationToken,
+    ) -> CallToolResult {
+        self.submit(&parts, left, Order::Screenshot).await
     }
 
     #[tool(
@@ -190,6 +199,7 @@ impl Tools {
     async fn iphone_tap(
         &self,
         Extension(parts): Extension<Parts>,
+        left: CancellationToken,
         Parameters(tap): Parameters<Tap>,
     ) -> CallToolResult {
         let at = match Point::new(tap.x, tap.y) {
@@ -207,7 +217,7 @@ impl Tools {
             capture: tap.capture,
             show: tap.show,
         };
-        self.submit(&parts, order).await
+        self.submit(&parts, left, order).await
     }
 
     #[tool(
@@ -218,13 +228,14 @@ impl Tools {
     async fn iphone_scroll(
         &self,
         Extension(parts): Extension<Parts>,
+        left: CancellationToken,
         Parameters(Scroll { direction, capture }): Parameters<Scroll>,
     ) -> CallToolResult {
         let direction = match direction {
             Direction::Up => control::Direction::Up,
             Direction::Down => control::Direction::Down,
         };
-        self.submit(&parts, Order::Scroll { direction, capture })
+        self.submit(&parts, left, Order::Scroll { direction, capture })
             .await
     }
 
@@ -236,9 +247,10 @@ impl Tools {
     async fn iphone_open_app(
         &self,
         Extension(parts): Extension<Parts>,
-        Parameters(Open { bundle_id, capture }): Parameters<Open>,
+        left: CancellationToken,
+        Parameters(Open { app, capture }): Parameters<Open>,
     ) -> CallToolResult {
-        self.submit(&parts, Order::Open { bundle_id, capture })
+        self.submit(&parts, left, Order::Open { app, capture })
             .await
     }
 
@@ -252,6 +264,7 @@ impl Tools {
     async fn iphone_enter_text(
         &self,
         Extension(parts): Extension<Parts>,
+        left: CancellationToken,
         Parameters(Type {
             text,
             keyboard,
@@ -267,16 +280,22 @@ impl Tools {
             keyboard,
             capture,
         };
-        self.submit(&parts, order).await
+        self.submit(&parts, left, order).await
     }
 }
 
 impl Tools {
-    async fn submit(&self, parts: &Parts, order: Order) -> CallToolResult {
+    /// `left` is how rmcp says that the agent hung up.
+    async fn submit(&self, parts: &Parts, left: CancellationToken, order: Order) -> CallToolResult {
         let Some(caller) = parts.extensions.get::<Caller>() else {
             return refused("nobody checked who sent this".into());
         };
-        match self.desk.submit(caller.clone(), order).await {
+        let answer = tokio::select! {
+            biased;
+            () = left.cancelled() => return refused("the agent left".into()),
+            answer = self.desk.submit(caller.clone(), order) => answer,
+        };
+        match answer {
             Answer::Status(line) => CallToolResult::success(vec![ContentBlock::text(line)]),
             Answer::Failed(why) => CallToolResult::error(vec![ContentBlock::text(why)]),
             Answer::View(view) => {

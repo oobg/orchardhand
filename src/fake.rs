@@ -10,7 +10,7 @@ use std::{
 use base64::{Engine, prelude::BASE64_STANDARD};
 
 use crate::{
-    control::{App, Connect, Device, Fault, Front, Input, Launch, Reading, Say, Touch},
+    control::{App, Asking, Connect, Device, Fault, Front, Input, Launch, Reading, Say, Touch},
     phone::Point,
 };
 
@@ -34,6 +34,10 @@ pub enum Trouble {
     Silence,
     /// An action takes a while before it is done.
     Slow,
+    /// Lifting a finger is never confirmed.
+    Lift,
+    /// A picture fails, with an error that quotes the screen.
+    Look,
 }
 
 struct State {
@@ -143,8 +147,9 @@ impl Connect for Fake {
 }
 
 impl Device for Fake {
-    async fn front(&mut self) -> Result<Front, Fault> {
-        Ok(self.state().front.clone())
+    fn ask_front(&mut self) -> Asking {
+        let front = self.state().front.clone();
+        Box::pin(async { Ok(front) })
     }
 
     fn read(&mut self) -> Reading {
@@ -156,13 +161,23 @@ impl Device for Fake {
         if let Some(next) = state.next_front.take() {
             state.front = next;
         }
+        if state.trouble == Trouble::Look {
+            return Err(Fault::Failed("no picture of \"Account 1234\"".into()));
+        }
         BASE64_STANDARD
             .decode(ONE_PIXEL)
             .map_err(|e| Fault::Failed(e.to_string()))
     }
 
     async fn apps(&mut self) -> Result<Vec<App>, Fault> {
-        Ok(Vec::new())
+        let app = |name: &str, bundle_id: &str| App {
+            name: name.into(),
+            bundle_id: bundle_id.into(),
+        };
+        Ok(vec![
+            app("Orchard", "com.example.orchard"),
+            app("Passwords", "com.apple.Passwords"),
+        ])
     }
 
     async fn launch(&mut self, app: &Launch) -> Result<(), Fault> {
@@ -189,6 +204,9 @@ impl Device for Fake {
             }
             Touch::Move(_) => Ok(()),
             Touch::Up(at) => {
+                if self.state().trouble == Trouble::Lift {
+                    std::future::pending::<()>().await;
+                }
                 let mut state = self.state();
                 state.finger = false;
                 state.actions.push(place("up", at));

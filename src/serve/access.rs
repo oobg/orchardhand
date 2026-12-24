@@ -1,6 +1,9 @@
 //! Who may do what, checked for every request and again while it runs.
 
-use super::{journal, state::Store};
+use super::{
+    journal::{self, Kind},
+    state::Store,
+};
 
 /// The connection a request belongs to.
 #[derive(Debug, Clone, PartialEq)]
@@ -29,6 +32,9 @@ pub trait Access: Send + Sync + 'static {
     /// iPhone does not say which app is in front.
     fn trusts_captures(&self) -> Result<bool, String>;
 
+    /// How often the owner paused all agents, and whether they are paused now.
+    fn pauses(&self) -> Result<(u64, bool), String>;
+
     fn record(&self, caller: &Caller, action: &str, result: &str);
 }
 
@@ -41,7 +47,7 @@ impl Access for Store {
             .get(&caller.connection)
             .filter(|c| c.is_live(now))
             .ok_or("the user disconnected this agent")?;
-        if state.paused {
+        if state.is_paused() {
             return Err(
                 "the user paused all agents. Only the user can resume, on the \
                         computer that runs ohand"
@@ -71,8 +77,18 @@ impl Access for Store {
         Ok(self.read().map_err(|_| REFUSED)?.trust_captures)
     }
 
+    fn pauses(&self) -> Result<(u64, bool), String> {
+        let state = self.read().map_err(|_| REFUSED)?;
+        Ok((state.pauses, state.is_paused()))
+    }
+
     fn record(&self, caller: &Caller, action: &str, result: &str) {
-        journal::write(self, &caller.connection, &caller.app, action, result);
+        let kind = if result.starts_with("sent") || result.starts_with("unknown") {
+            Kind::Action
+        } else {
+            Kind::Other
+        };
+        journal::write(self, kind, &caller.connection, &caller.app, action, result);
     }
 }
 

@@ -15,10 +15,12 @@ client=$(http "$site/register" -H 'Content-Type: application/json' \
   -d "{\"client_name\":\"Test\",\"redirect_uris\":[\"$back\"]}" | field client_id)
 page=$(http -G "$site/authorize" -d response_type=code -d "client_id=$client" \
   -d "redirect_uri=$back" -d "code_challenge=$challenge" -d code_challenge_method=S256 \
-  --data-urlencode "resource=$2" | sed -n 's/.*name="page" value="\([^"]*\)".*/\1/p')
-pairing=$("$ohand" connect | head -1 | tr -d ' \r')
-code=$(http -o /dev/null -w '%{redirect_url}' "$site/authorize" -d "page=$page" -d "code=$pairing" \
-  -d read=on -d control=on -d action=allow | sed -n 's/.*[?&]code=\([^&]*\).*/\1/p')
+  --data-urlencode "resource=$2")
+number=$(sed -n 's/.*ohand approve \([0-9]*\).*/\1/p' <<< "$page")
+page=$(sed -n 's/.*name="page" value="\([^"]*\)".*/\1/p' <<< "$page")
+"$ohand" approve "$number" <<< y >&2
+code=$(http -o /dev/null -w '%{redirect_url}' "$site/authorize/wait?page=$page" |
+  sed -n 's/.*[?&]code=\([^&]*\).*/\1/p')
 token=$(http "$site/token" -d grant_type=authorization_code -d "client_id=$client" \
   -d "code=$code" -d "code_verifier=$verifier" -d "redirect_uri=$back" | field access_token)
 [ -n "$token" ] || { echo "could not connect" >&2; exit 1; }
