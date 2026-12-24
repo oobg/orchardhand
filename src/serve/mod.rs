@@ -16,7 +16,7 @@ pub mod desk;
 pub mod handover;
 pub mod journal;
 mod login;
-mod private;
+pub(crate) mod private;
 pub mod shortcut;
 pub mod state;
 pub mod tailnet;
@@ -78,6 +78,9 @@ pub struct Options {
     /// A certificate and its key, for HTTPS.
     pub tls: Option<(PathBuf, PathBuf)>,
     pub store: Store,
+    /// Where the commands note that they left the app switcher open. `None` for a
+    /// pretend iPhone, which it is not about.
+    pub switcher: Option<PathBuf>,
 }
 
 /// Serve until Ctrl-C or a stop signal. The connection that `phone` makes is
@@ -109,7 +112,7 @@ pub async fn run<C: Connect>(
         batch: LONGEST_BATCH,
         ..Limits::default()
     };
-    let desk = Desk::open(phone, Arc::new(store.clone()), limits)
+    let desk = Desk::open(phone, Arc::new(store.clone()), limits, options.switcher)
         .map_err(|e| failed("cannot start the iPhone thread", e))?;
 
     // Their pages ended with the last server.
@@ -128,10 +131,10 @@ pub async fn run<C: Connect>(
 
     let stop = CancellationToken::new();
     let _stop_on_return = stop.clone().drop_guard();
-    let app = app(sites, desk.clone(), store);
+    let app = app(sites, desk.clone(), store.clone());
     let mut server = std::pin::pin!(connections::serve(listener, tls, app, stop.clone()));
     let result = tokio::select! {
-        () = &mut server => return Ok(()),
+        () = &mut server => return close(&desk, &store, Ok(())).await,
         () = stop_signal() => Ok(()),
         () = desk.stopped() => Err(Error::Invalid("stopped: the iPhone thread failed".into())),
         () = address_lost(ip) => Err(Error::Invalid(
@@ -141,7 +144,13 @@ pub async fn run<C: Connect>(
     };
     stop.cancel();
     let _ = tokio::time::timeout(GOODBYE, server).await;
-    ended(result, desk.close().await)
+    close(&desk, &store, result).await
+}
+
+async fn close(desk: &Desk, store: &Store, result: Result<()>) -> Result<()> {
+    let released = desk.close().await;
+    handover::note_released(store.dir(), store.holder, released);
+    ended(result, released)
 }
 
 /// What `ohand serve` ends with. `released`: nothing is held down on the iPhone.

@@ -8,6 +8,8 @@ New here? Read the pages under Start in order.
 2. [Connect an iPhone](start/connect.md)
 3. [First commands](start/first-commands.md)
 
+With VoiceOver: [Set up without looking at the screen](start/without-looking.md)
+
 ## Guides
 
 1. [Command line](cli.md): control the iPhone from a terminal, like adb
@@ -16,8 +18,10 @@ New here? Read the pages under Start in order.
 4. [Use a runner](guides/runner.md) to read the screen as text
 5. [Connect through a local proxy](guides/proxy.md), when Tailscale runs without root
 6. [Accessibility check](check.md) of one screen, not a command yet
-7. [Login and access control](access.md): connect an AI agent to the MCP server, take control back and protect apps
-8. [MCP server and install scripts](serve.md)
+7. [Network activity](network.md) of a Safari tab, not a command yet
+8. [Login and access control](access.md): connect an AI agent to the MCP server, take control back and protect apps
+9. [MCP server and install scripts](serve.md)
+10. [Use a cloud agent](guides/cloud-agent.md) with its own Linux computer, and how it works fast
 
 ## Reference
 
@@ -48,6 +52,7 @@ Specifications. **They describe goals, not what `ohand` does today:**
 1. [Device control](spec/device-control.md) and [its sources](spec/sources.md)
 2. [Screen reading protocol](spec/screen-reading-protocol.md)
 3. [Screen tree format](spec/screen-tree-format.md) and its [JSON Schema](spec/screen-tree.schema.json)
+4. [Web Inspector protocol](spec/web-inspector-protocol.md): reading Safari's network activity
 
 Research and rules:
 
@@ -62,6 +67,5 @@ Research and rules:
 | --- | --- |
 | Code mode in the MCP server | [#19](https://github.com/oobg/orchardhand/issues/19) |
 | Watch the iPhone in a browser | [#27](https://github.com/oobg/orchardhand/issues/27) |
-| Aliases and presets | [#35](https://github.com/oobg/orchardhand/issues/35) |
 | Read the screen as text without a runner | [#15](https://github.com/oobg/orchardhand/issues/15) |
 | Guided first setup | [#16](https://github.com/oobg/orchardhand/issues/16) |

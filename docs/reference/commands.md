@@ -13,7 +13,7 @@ They work before or after the command. Without any, `ohand` uses the iPhone save
 | `--host-port <PORT>` | | Port on which the iPhone accepts paired computers. Default `49152` |
 | `--proxy <[http://]IP:PORT>` | `OHAND_PROXY` | Reach the iPhone through this [SOCKS5 or HTTP proxy](../guides/proxy.md) on this computer. Needs `--host` or a saved iPhone |
 | `--proxy-trusted` | none | Also accept a proxy at a [private address of another computer](../guides/proxy.md#a-proxy-on-another-computer) |
-| `--runner <URL>` | `OHAND_RUNNER` | Use a [runner](../guides/runner.md), like `http://<iPhone>:8100`. Not together with `--host` |
+| `--runner <URL>` | `OHAND_RUNNER` | Use a [runner](../guides/runner.md), like `http://<iPhone>:8100`. Not together with `--host`, `--proxy`, `use` or `shell` |
 
 `pair` uses the Wi-Fi, or the cable with `--cable`. `start` always uses the cable.
 
@@ -24,7 +24,7 @@ They work before or after the command. Without any, `ohand` uses the iPhone save
 | Command | What it does | Tried without a runner | Tried with a runner |
 | --- | --- | --- | --- |
 | `status [--verbose]` | Checks that the iPhone can be controlled. `--verbose` shows every step of connecting, with its port and time | Real iPhone | Pretend |
-| `devices`, `use`, `screen`, `tap`, `swipe`, `key`, `type`, `home`, `back`, `recents`, `open`, `apps`, `events`, `shell`, `run`, `stop` | [Control the iPhone from a terminal](../cli.md). Over Tailscale only, not over the cable | Real iPhone, [in part](../cli.md) | `screen`, `tap` and `type` with a pretend one |
+| `devices`, `use`, `screen`, `tap`, `swipe`, `key`, `type`, `home`, `back`, `recents`, `open`, `apps`, `events`, `shell`, `run`, `alias`, `preset`, `do`, `stop` | [Control the iPhone from a terminal](../cli.md). Over Tailscale only, not over the cable | Real iPhone, [in part](../cli.md) | `screen`, `tap` and `type` with a pretend one |
 | `lock` | Turns the screen off. Only you can unlock it | Real iPhone | Not supported |
 | `pair <FILE> [--cable]` | Makes a pairing file over Wi-Fi with a 6-digit code, or over the cable. Refuses an existing file | Real iPhone | |
 | `start <BUNDLE_ID>` | Starts an installed runner and stays connected until Ctrl-C | | Not tried |

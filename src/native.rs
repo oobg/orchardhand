@@ -3,7 +3,7 @@
 
 use std::{
     io::ErrorKind,
-    net::IpAddr,
+    net::{IpAddr, Ipv4Addr, UdpSocket},
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -279,6 +279,24 @@ impl Native {
         })
     }
 
+    /// The tunnel and what the iPhone offers in it, for services that this does
+    /// not cover.
+    pub fn into_tunnel(self) -> (AdapterHandle, RsdHandshake) {
+        (self.adapter, self.rsd)
+    }
+
+    /// A new stream to one of the services in the tunnel. Nothing was sent yet.
+    pub(crate) async fn stream(&mut self, service: &str) -> Result<Box<dyn ReadWrite>> {
+        let service = self.rsd.services.get(service);
+        let port = service
+            .ok_or_else(|| Error::Device("it does not offer this service".into()))?
+            .port;
+        let stream = self.adapter.connect(port).await;
+        Ok(Box::new(
+            stream.map_err(|e| Error::Connect(e.kind().to_string()))?,
+        ))
+    }
+
     /// Create the pairing that [`Native::over_network`] needs. Works over the
     /// cable, and the iPhone may ask its owner to allow it.
     pub async fn pair(&mut self, name: &str) -> Result<Pairing> {
@@ -355,10 +373,13 @@ async fn discover(adapter: &mut AdapterHandle, port: u16) -> Result<RsdHandshake
     RsdHandshake::new(stream).await.map_err(connect_error)
 }
 
+/// Every connection to an iPhone over a network begins here, so nothing can go
+/// around Tailscale.
 async fn dial(host: IpAddr, port: u16, proxy: Option<LocalProxy>) -> Result<TcpStream> {
     if let Some(proxy) = proxy {
         return proxy.connect(host, port).await;
     }
+    only_tailscale(host, port)?;
     match timeout(Duration::from_secs(10), TcpStream::connect((host, port))).await {
         Ok(Ok(stream)) => {
             // Everything goes through this one connection in small pieces, and
@@ -368,6 +389,25 @@ async fn dial(host: IpAddr, port: u16, proxy: Option<LocalProxy>) -> Result<TcpS
         }
         Ok(Err(e)) => Err(Error::Connect(e.kind().to_string())),
         Err(_) => Err(Error::Connect("timed out".into())),
+    }
+}
+
+/// Carriers use the addresses of Tailscale too, so this computer has to have one of
+/// its own on the way there. Asking for the way sends nothing.
+fn only_tailscale(host: IpAddr, port: u16) -> Result<()> {
+    let is_v4 = |ip: IpAddr| ip.is_ipv4() && crate::serve::tailnet::in_range(ip);
+    if !is_v4(host) {
+        return Err(Error::Invalid(
+            "give the iPhone's Tailscale IPv4 address, which starts with 100".into(),
+        ));
+    }
+    let ours = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).and_then(|socket| {
+        socket.connect((host, port))?;
+        socket.local_addr()
+    });
+    match ours {
+        Ok(ours) if is_v4(ours.ip()) => Ok(()),
+        _ => Err(Error::Connect("Tailscale is not running here".into())),
     }
 }
 
@@ -577,6 +617,16 @@ mod tests {
             (got_more, _) = both => assert!(!got_more),
             () = next => panic!("someone else got a second connection"),
         }
+    }
+
+    #[tokio::test]
+    async fn connects_to_nothing_outside_tailscale() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = listener.local_addr().unwrap();
+        let error = dial(at.ip(), at.port(), None).await.unwrap_err();
+        assert!(error.to_string().contains("Tailscale IPv4 address"));
+        let reached = timeout(Duration::from_millis(200), listener.accept()).await;
+        assert!(reached.is_err(), "it connected anyway");
     }
 
     /// Returns the error and the steps.

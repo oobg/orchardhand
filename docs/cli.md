@@ -31,7 +31,8 @@ ohand devices
 
 `use` saves the address and where the pairing file is, not its contents. Only your user can read what it saves, and
 `ohand` refuses a pairing file that other users can open. `devices` changes nothing on the iPhone and never shows a
-whole identifier or the iPhone's address.
+whole identifier or the iPhone's address. A proxy that was saved for an address stays in use for it, until you save it
+again with `--direct`.
 
 ## Look, then act
 
@@ -51,18 +52,20 @@ someone else may have taken a picture in between.
 half a second, or in `--time SECONDS`.
 
 `home` goes to the Home Screen, `back` to the app that was in front before, and `recents` to the app switcher. The
-switcher can show protected apps, so there is no picture of it and no input until you `open` an app or go `home`. `back` only
-knows apps that this connection has seen in front. `open` works from any app and reports success only once the new app is
-in front. If another app stays in front, `ohand` goes home and opens it once more. None of these needs a picture, and none
-unlocks the iPhone. App names have to be exact, and some iPhones list them in English.
+switcher can show protected apps, so there is no picture of it and no input until you `open` an app, also after `ohand
+stop`. `home` is enough only if an app was in front before, because nothing else shows that the button worked. The first
+picture then comes after 2 seconds or more, once the screen has changed and is still. If it never changes, open another
+app. `back` only knows apps that this connection has seen in front. `open` works from any app and reports success only once the new app is in front. If another app stays in
+front, `ohand` goes home and opens it once more. None of these needs a picture, and none unlocks the iPhone. App names
+have to be exact, and some iPhones list them in English.
 
 `key` presses one key: `return`, `backspace`, `tab`, `up`, `down`, `left` or `right`. It also presses the buttons `home`,
 `lock`, `volume-up` and `volume-down`, which need no picture. `key lock` turns the screen off, and only you can unlock it.
 
-`type` presses keys and never uses the clipboard. It
-needs `--keyboard korean` or `--keyboard english`, the one that is on the screen now, because the screen cannot be read
-as text yet. By naming it you also say that the field is not a password. `type -` reads the text from standard input,
-which keeps it out of your shell history.
+`type` presses keys and never uses the clipboard. It needs `--keyboard korean` or `--keyboard english`, the one that is
+on the screen now, because the screen cannot be read as text yet. By naming it you also say that the field is not a
+password. While it runs, other users of this computer can see `type "text"` in the list of processes, and your shell
+keeps it in its history. For anything private, use `type -`, which reads the text from standard input.
 
 ## Fast taps
 
@@ -100,6 +103,40 @@ swipe up
 - For now, `type` has to be the first step, because the screen cannot be read as text yet.
 - Put anything that is hard to undo, such as sending or paying, in a command of its own.
 
+## Short names
+
+`ohand alias add notes com.apple.mobilenotes` gives an app a name for `open`, also in `run`. Apple's calculator, clock,
+maps, Safari, settings and weather have one already, in English and Korean. Those names always stand for the same app.
+
+A name close to `take`, `give`, `stop` or `lock`, such as `Take`, `tkae` or `ｔａｋｅ`, is refused, so that a slip never runs
+something else. So is one close to their old names `pause` and `resume`, and one like `Safari` that only differs from a
+built-in name in its letters. If `aliases.json` is damaged, only commands that need a name stop. The message says where
+the file is.
+
+`ohand alias add down "swipe up" --command` makes `ohand down`. It can only stand for a command of `ohand`, never for a
+shell command or another alias.
+
+## Presets
+
+A preset is a few presses in one app under a name, with blanks to fill. There is one, `calc` for Apple's calculator:
+
+```sh
+ohand preset measure calc --image marked.png   # once per iPhone: opens the app and presses nothing
+ohand preset measure calc --accept 4821        # after you saw every cross on its button; it prints the number
+ohand do calc "12+3" --image result.png
+```
+
+- `do` opens the app, takes a picture and compares every key with how it looked when it was measured. If one differs,
+  nothing is pressed and the reason is `screen_differs`. `check` does the same for the app in front, and never presses.
+- Another iPhone has to be measured again. When a cross is off, move it with `--at 7=0.15,0.56`.
+- `--accept` takes the number that `measure` printed with the picture. If something measured again after you looked, the
+  old number is refused.
+- **The text size, the iOS version and the app version cannot be read yet.** Every result says so.
+- **You cannot make your own presets yet.** The comparison tells the large digits of the calculator apart, but not small
+  words: it took "Save" and "Delete", or "Pay $10" and "Pay $90", for the same button. Presets of your own need the
+  names of the buttons, which `ohand` cannot read yet ([#104](https://github.com/oobg/orchardhand/issues/104)).
+- The owner's rules count as for any input. Values are not saved or logged, but your shell may keep them in its history.
+
 ## The connection
 
 The first command starts a background process that keeps one connection open, because a new one takes time and iOS
@@ -136,10 +173,12 @@ output, and the result goes to standard error.
 The commands follow the same file as `ohand serve`.
 
 - After `ohand take`, every command that uses the iPhone is refused until `ohand give`, also your own, because an agent may
-  use the command line too. A running input stops. What was asked for or seen before does not count after `ohand give`.
+  use the command line too. A running input stops, and `ohand take` says whether the iPhone confirmed that nothing is held
+  down. It works without `ohand serve`. What was asked for or seen before does not count after `ohand give`.
 - While a protected app is in front, there is no picture and no input. `home` and `open` still work, so that you can leave
   it. `open` refuses to open a protected app.
 - A locked iPhone gets no input.
+- `key lock` turns the screen off whatever is in front, also after `ohand take` or when the rules cannot be read.
 - If the iPhone does not say which app is in front, there is no picture and no input. `open` and `home` still work.
 - If the file is damaged, everything is refused.
 
@@ -147,7 +186,8 @@ The commands follow the same file as `ohand serve`.
 login of `ohand serve`, change the rules file, or read the pairing file. Run agents that you do not trust as another
 user or on another computer.
 
-With `--runner`, only `ohand take` is respected, because a runner does not say which app is in front.
+With `--runner`, only `ohand take` is respected, because a runner does not say which app is in front. It refuses new
+commands. **It cannot stop one that is running already.**
 
 ## What cannot work
 

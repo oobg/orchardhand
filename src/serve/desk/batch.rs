@@ -36,6 +36,17 @@ impl Move {
         !matches!(self, Self::WaitFor { .. } | Self::Pause(_) | Self::Picture)
     }
 
+    /// Whether it surely leaves the app switcher when it is done. iOS confirms that
+    /// it opened an app, but not that it noticed the Home button. That only shows
+    /// when an app was in front before.
+    fn leaves(&self, before: &Front) -> bool {
+        match self {
+            Self::Open(_) | Self::Back => true,
+            Self::Home => matches!(before, Front::App(_)),
+            _ => false,
+        }
+    }
+
     /// Whether the agent has to have seen where it goes.
     fn needs_look(&self) -> bool {
         matches!(self, Self::Tap { .. } | Self::Scroll(_))
@@ -235,7 +246,14 @@ impl Hands<'_> {
         // From here on, protecting another app ends the batch.
         let keep_out = self.access.protected()?;
         *run.keep_out.borrow_mut() = Some(keep_out.clone());
+        let looks = |s: &Move| s.needs_look() || *s == Move::Picture;
         let front = self.front(run).await?;
+        // The control module does not know that it may be open, and its cards stay on
+        // the screen for a moment after an app was opened.
+        let in_switcher = self.may_be_in_switcher();
+        if in_switcher && steps.iter().any(looks) {
+            return Err(SWITCHER.into());
+        }
         let expect = match &front {
             Front::Locked => return Err(LOCKED.into()),
             Front::App(id) => Expect::App(id.clone()),
@@ -247,6 +265,8 @@ impl Hands<'_> {
         }
         let seen = match capture {
             Some(number) => Some(self.seen(run, number, &front).await?),
+            // Nobody can look before something was opened.
+            None if in_switcher => None,
             None => {
                 self.check_looked(run)?;
                 None
@@ -268,10 +288,13 @@ impl Hands<'_> {
                 takes: run.takes,
                 progress: run.progress.clone(),
             })),
-            show,
+            show: show && !in_switcher,
             steps: plan,
         };
         run.given.set(true);
+        if self.switcher.is_open {
+            self.switcher.begins();
+        }
         let mut report = {
             let mut running = std::pin::pin!(self.phone.batch(batch));
             let mut left = false;
@@ -320,6 +343,13 @@ impl Hands<'_> {
         };
         if batched.outcome != Outcome::NotSent {
             self.captures.clear();
+        }
+        let left = |(step, report): (&Move, &Report)| {
+            step.leaves(&front) && report.outcome == Outcome::Sent && report.reason.is_none()
+        };
+        if steps.iter().zip(&report.done).any(left) {
+            let named = report.done.iter().rev().find_map(|r| r.front.as_ref());
+            self.leave_switcher(report.front.as_ref().or(named)).await;
         }
         let may_look = self.access.permit(run.caller, Need::Look).is_ok();
         for (i, step) in report.done.iter_mut().enumerate() {

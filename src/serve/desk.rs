@@ -13,6 +13,7 @@
 use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet, VecDeque},
+    path::PathBuf,
     sync::{
         Arc, Mutex, MutexGuard,
         atomic::{AtomicBool, Ordering},
@@ -31,6 +32,10 @@ use super::{
     state::is_bundle_id,
 };
 use crate::{
+    cli::{
+        saved,
+        switcher::{Watch, Watched},
+    },
     control::{
         Connect, Control, Direction, Expect, Fault, Field, Front, Launch, Limits, Link, Method,
         Outcome, Press, Reason, Report, Scroll, Shot, ShotId, Tap, Target, Type, Wait,
@@ -287,6 +292,7 @@ impl Desk {
         phone: impl FnOnce() -> C + Send + 'static,
         access: Arc<dyn Access>,
         limits: Limits,
+        switcher: Option<PathBuf>,
     ) -> std::io::Result<Self> {
         let (jobs, queue) = mpsc::channel::<Job>(QUEUE);
         // Asking for permission reads a file. The control module times presses,
@@ -325,6 +331,7 @@ impl Desk {
                         numbers: 0,
                         latest: None,
                         dead: false,
+                        switcher: Switcher::new(switcher),
                     };
                     if worker.access.takes().is_ok_and(|(_, taken)| !taken) {
                         worker.control();
@@ -446,6 +453,60 @@ struct Worker<F> {
     latest: Option<ShotId>,
     /// The control module broke down. Only a restart helps.
     dead: bool,
+    switcher: Switcher,
+}
+
+/// Whether a command left the app switcher open before the server started. It
+/// shows other apps, also protected ones, while the app from before still counts as
+/// in front.
+struct Switcher {
+    folder: Option<PathBuf>,
+    is_open: bool,
+    watch: Watch,
+    /// What counted as in front at first, or after the last input.
+    under: Option<Front>,
+}
+
+impl Switcher {
+    fn new(folder: Option<PathBuf>) -> Self {
+        Self {
+            is_open: folder.as_deref().is_some_and(saved::in_switcher),
+            folder,
+            watch: Watch::default(),
+            under: None,
+        }
+    }
+
+    /// Before an input.
+    fn begins(&mut self) {
+        self.under = None;
+        self.watch.begin();
+    }
+
+    /// Another app in front means that the owner opened it. The Home Screen does
+    /// not, because it can be named while the app switcher is still there.
+    fn saw(&mut self, front: &Front) {
+        if !self.is_open {
+            return;
+        }
+        if self.under.is_none() && matches!(front, Front::App(_) | Front::Home) {
+            self.under = Some(front.clone());
+        }
+        let is_new = self.under.as_ref().is_some_and(|under| under != front);
+        if is_new && matches!(front, Front::App(_)) {
+            self.watch.was_left_by_hand();
+        } else {
+            self.watch.may_be_back();
+        }
+    }
+
+    fn is_gone(&mut self) {
+        self.is_open = false;
+        self.watch.end();
+        if let Some(folder) = &self.folder {
+            saved::left_switcher(folder);
+        }
+    }
 }
 
 /// About the request that is running.
@@ -535,13 +596,13 @@ fn drop_waiting(access: &dyn Access, queue: &mut mpsc::Receiver<Job>, waiting: &
 
 /// Stops everything that the control module still does. `false` when the iPhone
 /// did not confirm that nothing is held down.
-async fn stop(control: &Control) -> bool {
+pub(crate) async fn stop(control: &Control) -> bool {
     timeout(LET_GO, control.stop()).await == Ok(true)
 }
 
 /// Like [`stop`], for the owner. Only once new requests are refused, because the
 /// control module would run them.
-async fn hand_over(control: &Control) -> bool {
+pub(crate) async fn hand_over(control: &Control) -> bool {
     match timeout(LET_GO + REST, control.hand_over("taken_over")).await {
         Ok(handed) => {
             if !handed.at_rest {
@@ -657,6 +718,7 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
             numbers: &mut self.numbers,
             latest: &mut self.latest,
             dead: &mut self.dead,
+            switcher: &mut self.switcher,
         };
         let mut work = Box::pin(hands.work(&run, reply));
         let answer = tokio::select! {
@@ -740,7 +802,8 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
     /// The control module, which connects as soon as it is started.
     fn control(&mut self) -> Control {
         if let Some(phone) = self.phone.take() {
-            let control = Control::start(phone(), self.limits.clone());
+            let phone = Watched::new(phone(), self.switcher.watch.clone());
+            let control = Control::start(phone, self.limits.clone());
             self.control = Some(control);
         }
         self.control.clone().expect("it was started just now")
@@ -786,6 +849,7 @@ struct Hands<'a> {
     numbers: &'a mut u64,
     latest: &'a mut Option<ShotId>,
     dead: &'a mut bool,
+    switcher: &'a mut Switcher,
 }
 
 impl Hands<'_> {
@@ -829,6 +893,7 @@ impl Hands<'_> {
             *self.dead = reason == Reason::Stopped;
             explain(&reason)
         })?;
+        self.switcher.saw(&front);
         run.apps.borrow_mut().clear();
         match &front {
             Front::App(id) => {
@@ -846,6 +911,10 @@ impl Hands<'_> {
 
     async fn screenshot(&mut self, run: &Run<'_>) -> Result<View, String> {
         let before = self.front(run).await?;
+        // The screen may have kept moving when an app was opened.
+        if self.switcher.watch.is_leaving() {
+            self.wait_for_switcher(&before).await;
+        }
         let at = Instant::now();
         let shot = self.picture(run).await?;
         self.view(run, before, shot, at).await
@@ -868,7 +937,40 @@ impl Hands<'_> {
         })
     }
 
+    /// Whether the screen could show an app that the user protects.
+    fn may_be_in_switcher(&self) -> bool {
+        self.switcher.is_open && !self.access.protected().is_ok_and(|apps| apps.is_empty())
+    }
+
+    /// Right after something that left the app switcher, whoever asked for it.
+    /// Forgets it once it is surely gone from the screen.
+    async fn leave_switcher(&mut self, front: Option<&Front>) {
+        self.switcher.watch.has_left();
+        // Not by hand.
+        self.switcher.under = front.cloned();
+        if let Some(front) = front {
+            self.wait_for_switcher(front).await;
+        }
+    }
+
+    /// Without protected apps nobody waits, but it is not forgotten either, because
+    /// the user could protect one at any time.
+    async fn wait_for_switcher(&mut self, front: &Front) {
+        let keep_out = match self.access.protected() {
+            Ok(apps) if self.switcher.is_open && !apps.is_empty() => apps,
+            _ => return,
+        };
+        let gone = self.switcher.watch.gone(self.phone, front, keep_out).await;
+        if let Ok(shot) = gone {
+            *self.latest = shot.map(|shot| shot.id);
+            self.switcher.is_gone();
+        }
+    }
+
     async fn capture(&mut self) -> Result<Shot, Reason> {
+        if self.may_be_in_switcher() {
+            return Err(Reason::AppSwitcher);
+        }
         let shot = self.phone.capture().await?;
         *self.latest = Some(shot.id);
         Ok(shot)
@@ -884,6 +986,9 @@ impl Hands<'_> {
         at: Instant,
     ) -> Result<View, String> {
         self.captures.remove(&run.caller.connection);
+        if self.may_be_in_switcher() {
+            return Err(SWITCHER.into());
+        }
         let after = self.front(run).await?;
         if after != before {
             return Err("the app in front changed while the picture was taken. Try again".into());
@@ -929,6 +1034,8 @@ impl Hands<'_> {
             Order::Tap { capture, .. }
             | Order::Scroll { capture, .. }
             | Order::Type { capture, .. } => Some(self.seen(run, *capture, &front).await?),
+            // Nobody can look before something was opened.
+            Order::Open { .. } if self.may_be_in_switcher() => None,
             _ => {
                 self.check_looked(run)?;
                 None
@@ -989,6 +1096,9 @@ impl Hands<'_> {
                     app: opened.unwrap_or(app),
                     ..Launch::default()
                 };
+                if self.switcher.is_open {
+                    self.switcher.begins();
+                }
                 control.open(app).await
             }
             Order::Status | Order::Screenshot | Order::Batch { .. } => {
@@ -1071,9 +1181,14 @@ impl Hands<'_> {
         // They show the screen as it was before this.
         self.captures.clear();
         let opened = matches!(run.order, Order::Open { .. }) && report.outcome == Outcome::Sent;
+        // From before it was gone.
+        let early = self.may_be_in_switcher();
+        if opened && report.reason.is_none() {
+            self.leave_switcher(report.front.as_ref()).await;
+        }
         let may_look = self.access.permit(run.caller, Need::Look).is_ok();
         let at = Instant::now();
-        let shot = match report.capture {
+        let shot = match report.capture.filter(|_| !early) {
             Some(shot) => {
                 *self.latest = Some(shot.id);
                 Some(shot)
@@ -1100,6 +1215,8 @@ impl Hands<'_> {
     }
 }
 
+const SWITCHER: &str = "the app switcher may be open. Open an app first, and another one if that is not enough. \
+                        Going home only counts when an app was in front before";
 const LOCKED: &str = "the iPhone is locked. Ask the user to unlock it";
 const OLD: &str = "that capture is too old or was already used. Take a new screenshot";
 
@@ -1126,6 +1243,7 @@ fn explain(reason: &Reason) -> String {
         Reason::MayBeCovered => OLD.into(),
         Reason::AppHidden => HIDDEN.into(),
         Reason::KeptOut(_) => PROTECTED.into(),
+        Reason::AppSwitcher => SWITCHER.into(),
         Reason::NoEarlierApp => "no earlier app is known. Open the one you mean instead".into(),
         Reason::LookFirst => "an earlier input may or may not have arrived. Take a new \
                               screenshot first"
@@ -1166,6 +1284,7 @@ mod tests {
             numbers: 0,
             latest: None,
             dead: false,
+            switcher: Switcher::new(None),
         };
         (worker, jobs)
     }

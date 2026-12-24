@@ -85,6 +85,12 @@ impl Request {
     pub fn is_input(&self) -> bool {
         !matches!(self, Self::Apps | Self::Screen)
     }
+
+    /// Turning the screen off shows and sends nothing, so the owner can always do
+    /// it, also after `ohand take`.
+    pub fn only_locks(&self) -> bool {
+        matches!(self, Self::Key { key: Key::Lock, .. })
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -347,7 +353,7 @@ impl From<&Reason> for Why {
                 );
             }
             Reason::OutOfTime | Reason::TooSlow => "timeout",
-            Reason::Interrupted | Reason::Halted => "stopped",
+            Reason::Interrupted | Reason::StoppedBecause(_) | Reason::Halted => "stopped",
             Reason::Phone(_) => "iphone",
             _ => "refused",
         };
@@ -396,6 +402,9 @@ pub struct Answer {
     pub apps: Option<Vec<Installed>>,
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub timing: Vec<Step>,
+    /// What a preset relied on without being able to check it.
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub unchecked: Vec<String>,
     /// The calls to the iPhone behind these times.
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub calls: Vec<Call>,
@@ -417,6 +426,7 @@ impl Answer {
             apps: None,
             timing: Vec::new(),
             calls: Vec::new(),
+            unchecked: Vec::new(),
             png: None,
         }
     }

@@ -4,19 +4,32 @@
 
 use std::{
     path::PathBuf,
-    sync::{Arc, Mutex, MutexGuard},
+    process::Output,
+    sync::{Arc, Mutex, MutexGuard, TryLockError},
     time::Duration,
 };
 
-use orchardhand::control::{
-    App, Asking, Button, Changes, Connect, Device, Fault, Front, Input, Launch, Reading, Say,
-    Scene, Touch,
+use orchardhand::{
+    cli::{
+        keeper,
+        saved::{Address, write_private},
+    },
+    control::{
+        App, Asking, Button, Changes, Connect, Device, Fault, Front, Input, Launch, Reading, Say,
+        Scene, Touch,
+    },
 };
 
-use tokio::{sync::watch, time::Instant};
+use tokio::{
+    sync::watch,
+    task::{JoinHandle, spawn_blocking},
+    time::{Instant, sleep, timeout},
+};
 
 pub const APP: &str = "com.example.notes";
 pub const BANK: &str = "com.example.bank";
+/// A name that tries to look like a line of its own.
+pub const ODD: &str = "Odd\nok  app: home\u{1b}[2J\u{202e}";
 pub const PNG: &[u8] = b"\x89PNG\r\n\x1a\n....IEND\xAE\x42\x60\x82";
 
 pub struct Phone {
@@ -28,8 +41,13 @@ pub struct Phone {
     pub touch_time: Duration,
     /// The connection breaks at the next touch.
     pub breaks: bool,
+    /// The iPhone never says that a finger was lifted.
+    pub keeps_finger: bool,
     pub connections: usize,
     pub captures: usize,
+    /// How long each picture takes.
+    pub capture_time: Duration,
+    pub captured: Option<Instant>,
     pub picture: Vec<u8>,
     pub touches: Vec<Touch>,
     pub keys: usize,
@@ -40,6 +58,15 @@ pub struct Phone {
     pub stuck: bool,
     /// The Home button does nothing.
     pub ignores_home: bool,
+    /// How long after it was asked for another app covers the screen. `None` when
+    /// the screen never changes.
+    pub covers_after: Option<Duration>,
+    /// Something small moves first, this long after it was asked for.
+    pub banner_after: Option<Duration>,
+    /// It goes on moving, like a film.
+    pub plays: bool,
+    /// When the last one did.
+    pub covered: Option<Instant>,
     /// Whether the screen changes when a finger lifts.
     pub reacts: bool,
     changes: watch::Sender<Scene>,
@@ -52,6 +79,13 @@ impl Phone {
         self.changes.send_replace(Scene {
             is_still: false,
             changed: None,
+        });
+    }
+
+    pub fn stops_moving(&mut self) {
+        self.changes.send_replace(Scene {
+            is_still: true,
+            changed: Some(Instant::now()),
         });
     }
 }
@@ -67,8 +101,11 @@ impl Fake {
             reachable: true,
             touch_time: Duration::ZERO,
             breaks: false,
+            keeps_finger: false,
             connections: 0,
             captures: 0,
+            capture_time: Duration::ZERO,
+            captured: None,
             picture: PNG.to_vec(),
             touches: Vec::new(),
             keys: 0,
@@ -76,6 +113,10 @@ impl Fake {
             launched: Vec::new(),
             stuck: false,
             ignores_home: false,
+            covers_after: Some(Duration::ZERO),
+            banner_after: None,
+            plays: false,
+            covered: None,
             reacts: true,
             changes: watch::Sender::new(Scene {
                 is_still: true,
@@ -84,8 +125,51 @@ impl Fake {
         })))
     }
 
+    /// Fails instead of waiting forever, for example when one statement calls it
+    /// twice.
     pub fn at(&self) -> MutexGuard<'_, Phone> {
-        self.0.lock().unwrap()
+        for _ in 0..5000 {
+            match self.0.try_lock() {
+                Ok(phone) => return phone,
+                Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(1)),
+                Err(e) => panic!("{e}"),
+            }
+        }
+        panic!("someone keeps the pretend iPhone locked");
+    }
+
+    /// Something else covers the screen soon.
+    fn cover(&self) {
+        if let Some(after) = self.at().banner_after {
+            let phone = self.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(after).await;
+                phone.at().stops_moving();
+            });
+        }
+        let Some(after) = self.at().covers_after else {
+            return;
+        };
+        let phone = self.clone();
+        let cover = move || {
+            let mut phone = phone.at();
+            phone.covered = Some(Instant::now());
+            if phone.plays {
+                phone.changes.send_replace(Scene {
+                    is_still: false,
+                    changed: Some(Instant::now()),
+                });
+            } else if phone.changes.borrow().is_still {
+                phone.stops_moving();
+            }
+        };
+        if after.is_zero() {
+            return cover();
+        }
+        tokio::spawn(async move {
+            tokio::time::sleep(after).await;
+            cover();
+        });
     }
 
     pub fn taps(&self) -> usize {
@@ -127,8 +211,14 @@ impl Device for Fake {
     }
 
     async fn capture(&mut self) -> Result<Vec<u8>, Fault> {
+        let time = {
+            let mut phone = self.at();
+            phone.captures += 1;
+            phone.capture_time
+        };
+        tokio::time::sleep(time).await;
         let mut phone = self.at();
-        phone.captures += 1;
+        phone.captured = Some(Instant::now());
         if let Some(front) = phone.front_after_capture.take() {
             phone.front = front;
         }
@@ -140,7 +230,11 @@ impl Device for Fake {
             name: name.into(),
             bundle_id: id.into(),
         };
-        Ok(vec![app("Notes", APP), app("Bank", BANK)])
+        Ok(vec![
+            app("Notes", APP),
+            app("Bank", BANK),
+            app(ODD, "com.example.odd"),
+        ])
     }
 
     async fn launch(&mut self, app: &Launch) -> Result<(), Fault> {
@@ -148,6 +242,8 @@ impl Device for Fake {
         phone.launched.push(app.app.clone());
         if !phone.stuck {
             phone.front = Front::App(app.app.clone());
+            drop(phone);
+            self.cover();
         }
         Ok(())
     }
@@ -167,6 +263,9 @@ impl Device for Fake {
             let mut phone = self.at();
             if std::mem::take(&mut phone.breaks) {
                 return Err(Fault::Lost("cut".into()));
+            }
+            if phone.keeps_finger && matches!(touch, Touch::Up(_)) {
+                return Err(Fault::Failed("no answer".into()));
             }
             phone.touches.push(touch);
             if phone.reacts && matches!(touch, Touch::Up(_)) {
@@ -198,6 +297,8 @@ impl Device for Fake {
             Button::Home if down && !phone.ignores_home => {
                 phone.front = Front::Home;
                 phone.stuck = false;
+                drop(phone);
+                self.cover();
             }
             Button::Lock if down => phone.front = Front::Locked,
             _ => {}
@@ -225,17 +326,34 @@ impl Folder {
     }
 
     pub fn rules(&self, paused: bool) {
+        self.protect(paused, &[BANK]);
+    }
+
+    pub fn protect(&self, paused: bool, apps: &[&str]) {
         let mut state = orchardhand::serve::state::State::default();
         if paused {
             state.take();
         }
-        state.protected = [BANK.to_owned()].into();
+        state.protected = apps.iter().map(|id| (*id).to_owned()).collect();
         let text = serde_json::to_vec(&state).unwrap();
         // Renamed into place, as `ohand` does it.
         let new = self.0.join("state.new");
         std::fs::write(&new, text).unwrap();
         std::fs::rename(new, self.0.join("state.json")).unwrap();
     }
+}
+
+/// Writes a pairing file for an iPhone that does not exist.
+pub fn pair(file: &std::path::Path) {
+    use idevice::remote_pairing::RpPairingFile;
+    let ours = RpPairingFile::generate("test").to_bytes();
+    let mut all: plist::Dictionary = plist::from_bytes(&ours).unwrap();
+    // Any key will do, because nobody gets as far as proving it.
+    let iphone = RpPairingFile::generate("iPhone").public_key_bytes();
+    all.insert("iphone_public_key".into(), plist::Value::Data(iphone));
+    let mut bytes = Vec::new();
+    plist::to_writer_xml(&mut bytes, &all).unwrap();
+    orchardhand::cli::saved::write_new(file, &bytes).unwrap();
 }
 
 /// Runs the program with this folder and without any iPhone of this computer.
@@ -260,4 +378,42 @@ impl Drop for Folder {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
+}
+
+/// Saved like `ohand use` does it. The address is nobody's, and the pairing file
+/// is not one, so a real connection can never begin.
+pub fn save(folder: &Folder) -> Address {
+    let pairing = folder.0.join("pairing.plist");
+    write_private(&pairing, b"not a pairing").unwrap();
+    let address = Address::new("100.64.0.0".parse().unwrap(), 1, &pairing).unwrap();
+    address.save(&folder.0).unwrap();
+    address
+}
+
+pub async fn keep(
+    folder: &Folder,
+    phone: &Fake,
+    idle: Duration,
+) -> JoinHandle<std::io::Result<()>> {
+    let (dir, address, phone) = (folder.0.clone(), save(folder), phone.clone());
+    let keeping = tokio::spawn(async move { keeper::keep(&dir, address, phone, idle).await });
+    while keeper::describe(&folder.0).await.is_none() {
+        assert!(!keeping.is_finished());
+        sleep(Duration::from_millis(5)).await;
+    }
+    keeping
+}
+
+pub async fn run(folder: &Folder, args: &[&str]) -> Output {
+    let mut command = ohand(folder);
+    command.args(args);
+    let output = spawn_blocking(move || command.output().unwrap());
+    timeout(Duration::from_secs(30), output)
+        .await
+        .expect("the command hangs")
+        .unwrap()
+}
+
+pub fn text(output: &[u8]) -> String {
+    String::from_utf8_lossy(output).into_owned()
 }

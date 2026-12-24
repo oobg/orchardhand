@@ -11,7 +11,13 @@ repository = "https://github.com/oobg/orchardhand"
 name = "ohand"
 path = "src/main.rs"
 
+# Its tests use a pretend iPhone, and examples are not tested otherwise.
+[[example]]
+name = "audit"
+test = true
+
 [dependencies]
+aho-corasick = "1"
 axum = { version = "0.8", default-features = false, features = ["form", "http1", "json", "query", "tokio"] }
 base64 = "0.22"
 chacha20poly1305 = "0.10"
@@ -20,6 +26,7 @@ dirs = "6"
 ed25519-dalek = "3"
 getrandom = "0.4"
 hkdf = "0.12"
+httpdate = "1"
 hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 if-addrs = "0.16"
@@ -41,6 +48,7 @@ tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-threa
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 tokio-util = { version = "0.7", features = ["rt"] }
 tower-service = "0.3"
+unicode-normalization = "0.1"
 url = "2"
 uuid = { version = "1", features = ["v4"] }
 x25519-dalek = { version = "3", features = ["static_secrets"] }

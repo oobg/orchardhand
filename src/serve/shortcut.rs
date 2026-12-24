@@ -96,7 +96,7 @@ async fn take(
             "You have control, but a finger or key may still be held down. Check the screen."
                 .into_response()
         }
-        Ok(Ok(LetGo::NoAnswer | LetGo::NoServer | LetGo::OnlyCommands)) => {
+        Ok(Ok(LetGo::NoAnswer | LetGo::NoServer | LetGo::NoAnswerFromCommands)) => {
             "You have control, but the last action may not have stopped yet. Check the screen."
                 .into_response()
         }
