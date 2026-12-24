@@ -797,8 +797,8 @@ async fn taking_control_lets_go_of_what_is_held_down() {
             desk.submit(caller(), open(APP)),
             async {
                 in_use(&phone).await;
-                access.take();
                 assert!(phone.is_ready());
+                access.take();
                 assert!(access.answer(1).await);
                 assert!(!phone.is_held(), "typing: {typing}");
                 assert!(!phone.is_ready(), "the owner needs the keyboard");

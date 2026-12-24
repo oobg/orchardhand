@@ -51,6 +51,7 @@ struct State {
     next_front: Option<Front>,
     actions: Vec<String>,
     connections: usize,
+    looks: usize,
     ready: bool,
     finger: bool,
     keys: BTreeSet<u8>,
@@ -68,6 +69,7 @@ impl Default for Fake {
             next_front: None,
             actions: Vec::new(),
             connections: 0,
+            looks: 0,
             ready: false,
             finger: false,
             keys: BTreeSet::new(),
@@ -85,6 +87,11 @@ impl Fake {
     /// From now on.
     pub fn trouble(&self, trouble: Trouble) {
         self.state().trouble = trouble;
+    }
+
+    /// How many pictures it was asked for.
+    pub fn looks(&self) -> usize {
+        self.state().looks
     }
 
     /// Whether it was made ready for touches or keys and not released since.
@@ -175,6 +182,7 @@ impl Device for Fake {
 
     async fn capture(&mut self) -> Result<Vec<u8>, Fault> {
         let mut state = self.state();
+        state.looks += 1;
         if let Some(next) = state.next_front.take() {
             state.front = next;
         }

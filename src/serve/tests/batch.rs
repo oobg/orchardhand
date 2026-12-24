@@ -220,6 +220,7 @@ async fn taking_control_or_protecting_an_app_ends_a_batch() {
     for ((server, answer), taken) in [(take, true), (both, true), (protect, false)] {
         let report = &answer["structuredContent"];
         assert_eq!(report["reason"] == "taken_over", taken, "{answer}");
+        assert_eq!(server.phone.looks(), 0, "it was stopped");
         assert_eq!(report["outcome"], "unknown", "{answer}");
         assert_eq!(
             (&report["done"], &report["stopped"]["step"]),
