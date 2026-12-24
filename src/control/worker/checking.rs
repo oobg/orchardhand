@@ -4,8 +4,9 @@
 use super::{typing::check_length, *};
 use crate::control::tree::{Focus, FocusedField};
 
-/// The most to wait until the field shows the text.
-const APPEARS: Duration = Duration::from_secs(3);
+/// The most to wait until the field shows the text. After an empty screen, one reading
+/// took almost 3 seconds.
+const APPEARS: Duration = Duration::from_secs(6);
 /// Once it stays the same for this long, nothing more comes.
 const SETTLES: Duration = Duration::from_millis(400);
 /// How often to read again before the first key when the phone gives an empty screen.
