@@ -20,7 +20,7 @@ use std::{
 
 use tokio::{
     sync::{Mutex, mpsc},
-    time::{Instant, sleep},
+    time::{Instant, sleep, sleep_until},
 };
 
 use super::{
@@ -496,6 +496,7 @@ impl<W: World> Flow<'_, W> {
         self.now.replace(words);
         self.repeat();
         let before = self.tailnet.borrow().clone();
+        let mut next = Instant::now() + TICK;
         loop {
             tokio::select! {
                 biased;
@@ -511,7 +512,8 @@ impl<W: World> Flow<'_, W> {
                     }
                     self.repeat();
                 }
-                () = sleep(TICK) => {
+                () = sleep_until(next) => {
+                    next += TICK;
                     let now = self.world.tailnet().await;
                     if Some(&now) != before.as_ref() && now != Tailnet::Unknown {
                         self.tailnet.replace(Some(now));
