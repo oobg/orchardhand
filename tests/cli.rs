@@ -925,7 +925,8 @@ async fn nothing_is_tapped_when_it_is_not_clear_what() {
     ] {
         assert_refused(&ask(&mut session, request).await, code);
     }
-    let changes: [(fn(&mut RawTree), &str); 4] = [
+    type Change = fn(&mut RawTree);
+    let changes: [(Change, &str); 4] = [
         (|t| t.has_gaps = true, "incomplete"),
         (|t| t.orientation = None, "orientation_unknown"),
         (|t| t.app_name = Some(" ".into()), "covered"),

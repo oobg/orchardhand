@@ -541,6 +541,11 @@ pub const FIELDS: &[(&str, &str, &str)] = &[
     ("done", "integer", "How many steps were done"),
     ("apps", "array", "Objects with `name` and `bundle_id`"),
     (
+        "choices",
+        "array",
+        "Those on the screen that have the name: objects with `number` for --number, `type` for --type, and `at` in points",
+    ),
+    (
         "unchecked",
         "array",
         "What a preset relied on without being able to check it",
