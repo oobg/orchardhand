@@ -1,0 +1,269 @@
+//! What happens on one iPhone right now, for its owner to watch. Every desk has
+//! its own. It is only in memory and holds the latest events.
+//!
+//! The events look like those of the control module, which knows nothing of
+//! requests that never reached it. Typed text is not here, only its length.
+
+use std::{
+    collections::{BTreeMap, VecDeque},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    time::{Duration, Instant},
+};
+
+use serde::Serialize;
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+
+use super::{
+    access::Caller,
+    desk::{Acted, Answer, Order},
+};
+use crate::control::{App, Outcome};
+
+const KEPT: usize = 60;
+/// How long to leave the iPhone alone after it did not say what its apps are
+/// called.
+const ASK_AGAIN: Duration = Duration::from_secs(30);
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Event {
+    pub v: u32,
+    /// Grows by one with every event.
+    pub seq: u64,
+    pub at: String,
+    #[serde(rename = "type")]
+    pub kind: &'static str,
+    /// The same for all events of one input.
+    pub input: Option<u64>,
+    pub state: Option<&'static str>,
+    /// The bundle ID of the app that was in front, or that was opened.
+    pub app: Option<String>,
+    pub point: Option<Place>,
+    pub reason: Option<String>,
+    /// Who asked for it.
+    pub agent: Option<String>,
+    /// How many characters were typed.
+    pub length: Option<usize>,
+}
+
+/// From 0 to 1.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct Place {
+    pub x: f64,
+    pub y: f64,
+    pub unit: &'static str,
+}
+
+/// The request that has its turn.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Working {
+    pub agent: String,
+    /// `None` while it only looks.
+    pub input: Option<u64>,
+}
+
+#[derive(Default)]
+struct Inner {
+    seq: u64,
+    inputs: u64,
+    /// The last event of every input that has not ended.
+    open: BTreeMap<u64, Event>,
+    events: VecDeque<Event>,
+    working: Option<Working>,
+    taken: Option<bool>,
+    connected: Option<bool>,
+    names: Names,
+}
+
+/// What the installed apps are called. Asked for only once somebody watches.
+#[derive(Default)]
+enum Names {
+    #[default]
+    NotNeeded,
+    Wanted,
+    Asked,
+    Failed(Instant),
+    Known(BTreeMap<String, String>),
+}
+
+impl Inner {
+    fn send(&mut self, mut event: Event) {
+        self.seq += 1;
+        event.seq = self.seq;
+        event.at = OffsetDateTime::now_utc()
+            .format(&Rfc3339)
+            .unwrap_or_default();
+        if self.events.len() == KEPT {
+            self.events.pop_front();
+        }
+        self.events.push_back(event);
+    }
+}
+
+fn event(kind: &'static str) -> Event {
+    Event {
+        v: 1,
+        seq: 0,
+        at: String::new(),
+        kind,
+        input: None,
+        state: None,
+        app: None,
+        point: None,
+        reason: None,
+        agent: None,
+        length: None,
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct Live(Arc<Mutex<Inner>>);
+
+impl Live {
+    fn inner(&self) -> MutexGuard<'_, Inner> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// A new input. `None` for a request that only looks.
+    pub fn queued(&self, caller: &Caller, order: &Order) -> Option<u64> {
+        let mut event = match order {
+            Order::Status | Order::Screenshot => return None,
+            Order::Tap { at, .. } => Event {
+                point: Some(Place {
+                    x: at.x(),
+                    y: at.y(),
+                    unit: "fraction",
+                }),
+                ..event("input.tap")
+            },
+            Order::Scroll { .. } => event("input.scroll"),
+            Order::Open { .. } => event("input.open"),
+            Order::Type { text, .. } => Event {
+                length: Some(text.chars().count()),
+                ..event("input.text")
+            },
+        };
+        let mut inner = self.inner();
+        inner.inputs += 1;
+        let input = inner.inputs;
+        event.input = Some(input);
+        event.state = Some("queued");
+        event.agent = Some(caller.app.clone());
+        inner.open.insert(input, event.clone());
+        inner.send(event);
+        Some(input)
+    }
+
+    /// Where it goes, once that is known.
+    pub fn aim(&self, input: Option<u64>, app: &str) {
+        let mut inner = self.inner();
+        if let Some(event) = input.and_then(|input| inner.open.get_mut(&input)) {
+            event.app = Some(app.to_owned());
+        }
+    }
+
+    pub fn ended(&self, input: Option<u64>, answer: &Answer) {
+        let mut inner = self.inner();
+        let Some(mut event) = input.and_then(|input| inner.open.remove(&input)) else {
+            return;
+        };
+        if let Answer::Acted(Acted {
+            outcome,
+            detail,
+            taken_over,
+            ..
+        }) = answer
+        {
+            event.state = Some(match outcome {
+                Outcome::Sent => "sent",
+                Outcome::NotSent => "not_sent",
+                Outcome::Unknown => "unknown",
+            });
+            event.reason = if *taken_over {
+                Some("taken_over".into())
+            } else {
+                detail.clone()
+            };
+        }
+        inner.send(event);
+    }
+
+    pub fn work(&self, working: Option<Working>) {
+        self.inner().working = working;
+    }
+
+    /// Who has control. Only a change is an event.
+    pub fn control(&self, taken: bool) {
+        let mut inner = self.inner();
+        let before = inner.taken.replace(taken);
+        if before.is_some_and(|before| before != taken) {
+            inner.send(event(if taken {
+                "control.taken"
+            } else {
+                "control.returned"
+            }));
+        }
+    }
+
+    /// Whether the iPhone can be reached. `None` before anyone tried.
+    pub fn connected(&self, connected: Option<bool>) {
+        self.inner().connected = connected;
+    }
+
+    pub fn working(&self) -> Option<Working> {
+        self.inner().working.clone()
+    }
+
+    pub fn is_connected(&self) -> Option<bool> {
+        self.inner().connected
+    }
+
+    /// Somebody would like to see names.
+    pub fn want_names(&self) {
+        let mut inner = self.inner();
+        let ask = match &inner.names {
+            Names::NotNeeded => true,
+            Names::Failed(at) => at.elapsed() >= ASK_AGAIN,
+            Names::Wanted | Names::Asked | Names::Known(_) => false,
+        };
+        if ask {
+            inner.names = Names::Wanted;
+        }
+    }
+
+    /// Whether to ask the iPhone for the names now. True only once.
+    pub fn should_ask_names(&self) -> bool {
+        let mut inner = self.inner();
+        let wanted = matches!(inner.names, Names::Wanted);
+        if wanted {
+            inner.names = Names::Asked;
+        }
+        wanted
+    }
+
+    /// The iPhone's answer, or `None` if it did not give one.
+    pub fn name_apps(&self, apps: Option<Vec<App>>) {
+        self.inner().names = match apps {
+            Some(apps) => {
+                let names = apps.into_iter().map(|app| (app.bundle_id, app.name));
+                Names::Known(names.collect())
+            }
+            None => Names::Failed(Instant::now()),
+        };
+    }
+
+    /// The names of the apps in these events, by bundle ID.
+    pub fn names(&self, events: &[Event]) -> BTreeMap<String, String> {
+        let inner = self.inner();
+        let Names::Known(names) = &inner.names else {
+            return BTreeMap::new();
+        };
+        let ids = events.iter().filter_map(|event| event.app.as_ref());
+        ids.filter_map(|id| Some((id.clone(), names.get(id)?.clone())))
+            .collect()
+    }
+
+    /// The latest ones, oldest first.
+    pub fn events(&self) -> Vec<Event> {
+        self.inner().events.iter().cloned().collect()
+    }
+}

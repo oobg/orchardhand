@@ -1,0 +1,246 @@
+/* Colors from the logo: apple red, leaf green, straw and bark. */
+:root {
+  color-scheme: light dark;
+  --ground: light-dark(#eef1e8, #141a14);
+  --ink: light-dark(#26180f, #f0eee4);
+  --quiet: light-dark(#5e5a4c, #a9ab9b);
+  --rule: light-dark(#d3d8c8, #2e372d);
+  --apple: #d3261c;
+  --apple-dark: #a81810;
+  --leaf: light-dark(#24573a, #8dbb6c);
+  --warn: light-dark(#8f1d12, #ff9d87);
+
+  /* The light around the screen while an agent works. Change its look here. */
+  --light: #e02a1e;
+  --light-deep: #c01c14;
+  --light-warm: #ff5a36;
+  --light-gleam: #ffc65c;
+  --light-echo: #ff7a4a;
+  --light-turn: 5s;
+  --line: 5px;
+  --glow: 6px;
+  --glow-blur: 7px;
+  --glow-strength: .8;
+
+  font: 16px/1.45 system-ui, sans-serif;
+  color: var(--ink);
+  background: var(--ground);
+}
+
+* { box-sizing: border-box; margin: 0; }
+[hidden] { display: none !important; }
+body { min-height: 100dvh; display: flex; flex-direction: column; }
+
+header {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 12px 16px;
+  padding: 12px clamp(16px, 4vw, 40px);
+  background: var(--ground);
+  border-bottom: 1px solid var(--rule);
+}
+.status { flex: 1; min-width: 0; }
+h1 { font-size: 19px; line-height: 1.25; font-weight: 650; overflow-wrap: anywhere; }
+#detail { color: var(--quiet); font-size: 15px; }
+#waiting { font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+button {
+  min-height: 48px;
+  padding: 0 22px;
+  border: 0;
+  border-radius: 10px;
+  font: inherit;
+  font-weight: 650;
+  white-space: nowrap;
+  color: #fff;
+  background: var(--apple);
+  cursor: pointer;
+}
+button:hover { background: var(--apple-dark); }
+button:focus-visible { outline: 3px solid var(--ink); outline-offset: 3px; }
+/* Giving control away is the quieter choice. */
+[data-state="owner"] #control {
+  color: var(--ink);
+  background: transparent;
+  box-shadow: inset 0 0 0 2px var(--leaf);
+}
+[data-state="owner"] #control:hover { background: light-dark(#dfe8d6, #212c20); }
+button:disabled { opacity: .5; cursor: default; }
+
+#error {
+  padding: 10px clamp(16px, 4vw, 40px);
+  color: var(--warn);
+  border-bottom: 1px solid var(--rule);
+}
+
+main {
+  flex: 1;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  gap: clamp(28px, 5vw, 72px);
+  padding: 28px clamp(16px, 4vw, 40px);
+}
+
+/* The phone is a dark body, the line on it, and the screen inside the line. */
+.phone {
+  --body: 9px;
+  --height: min(calc(100dvh - 150px), 860px);
+  --width: calc(var(--height) * 590 / 1278);
+  --round: calc(var(--width) * .125);
+  position: relative;
+  flex: none;
+  padding: calc(var(--body) + var(--line));
+  border-radius: calc(var(--round) + var(--body) + var(--line));
+  background: #17110e;
+}
+.line {
+  position: absolute;
+  inset: var(--body);
+  border-radius: calc(var(--round) + var(--line));
+  overflow: hidden;
+  opacity: 0;
+  transition: opacity .3s;
+}
+/* Light that travels over the skin of an apple: red all around, with one
+   straw-colored gleam and a weaker one on the other side. */
+:is(.line, .glow i)::before {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 240%;
+  aspect-ratio: 1;
+  margin: -120% 0 0 -120%;
+  background: conic-gradient(
+    var(--light), var(--light-warm) 22deg, var(--light-gleam) 40deg,
+    var(--light-warm) 58deg, var(--light) 90deg, var(--light-deep) 150deg,
+    var(--light) 195deg, var(--light-echo) 220deg, var(--light) 245deg,
+    var(--light-deep) 310deg, var(--light)
+  );
+  animation: gleam var(--light-turn) linear infinite paused;
+}
+@keyframes gleam { to { transform: rotate(1turn); } }
+:is([data-state="working"], [data-state="asking"]) .line { opacity: 1; }
+[data-state="working"] :is(.line, .glow i)::before { animation-play-state: running; }
+:is([data-state="working"], [data-state="asking"]) .glow { opacity: var(--glow-strength); }
+
+/* The same light, spilling a little way into the screen. It ends before the
+   margin where apps begin their text. */
+.glow {
+  position: absolute;
+  inset: 0;
+  filter: blur(var(--glow-blur));
+  opacity: 0;
+  transition: opacity .3s;
+  pointer-events: none;
+}
+.glow i {
+  position: absolute;
+  inset: -8px;
+  padding: calc(8px + var(--glow));
+  border-radius: calc(var(--round) + 8px);
+  overflow: hidden;
+  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+}
+
+.screen {
+  position: relative;
+  width: var(--width);
+  height: var(--height);
+  border-radius: var(--round);
+  overflow: hidden;
+  background: #17110e;
+}
+/* Keeps the line apart from a screen of the same color. */
+.screen::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 1px #17110e;
+  pointer-events: none;
+}
+canvas, #still { display: block; width: 100%; height: 100%; object-fit: contain; }
+[data-state="lost"] :is(canvas, #still) { filter: grayscale(1) brightness(.55); }
+#nothing {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  padding: 28px;
+  text-align: center;
+  color: #d9d6cb;
+}
+
+#marks { position: absolute; inset: 0; }
+#marks i {
+  position: absolute;
+  width: 44px;
+  height: 44px;
+  margin: -22px 0 0 -22px;
+  border-radius: 50%;
+  border: 3px solid #fff;
+  background: rgb(211 38 28 / .55);
+  box-shadow: 0 0 0 2px #17110e;
+  animation: land .25s ease-out;
+}
+#marks i.sending { background: transparent; }
+@keyframes land { from { transform: scale(1.5); opacity: 0; } }
+
+.side { width: min(100%, 400px); padding-top: 4px; }
+
+/* A question to the owner. Refusing is the easy answer. */
+#question { padding-bottom: 32px; }
+#question h2 { font-size: 21px; padding-bottom: 6px; }
+#asker, #left, figcaption { color: var(--quiet); font-size: 15px; }
+.change { padding: 10px 0; font-size: 21px; overflow-wrap: anywhere; }
+#from { color: var(--quiet); }
+/* What the agent wrote looks different from what ohand read itself. */
+figure { margin-top: 14px; padding: 10px 14px; border: 1px dashed var(--quiet); border-radius: 10px; }
+blockquote { font-style: italic; overflow-wrap: anywhere; max-height: 7em; overflow-y: auto; }
+.answers { display: flex; gap: 10px; padding: 18px 0 10px; }
+.answers button { flex: 1; box-shadow: none; }
+#question #refuse { color: var(--ground); background: var(--ink); }
+#question #allow { color: var(--ink); background: transparent; box-shadow: inset 0 0 0 2px var(--quiet); }
+#left { font-variant-numeric: tabular-nums; }
+h2 { font-size: 16px; font-weight: 650; padding-bottom: 10px; }
+#empty, #note { color: var(--quiet); }
+#note { padding-top: 14px; font-size: 14px; }
+ol { list-style: none; padding: 0; }
+#now { padding-bottom: 28px; }
+li {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 0 16px;
+  padding: 9px 0;
+  border-top: 1px solid var(--rule);
+}
+li :is(:nth-child(2), :nth-child(4)) { text-align: right; }
+li.owner :nth-child(2) { font-weight: 400; }
+li :nth-child(5) { grid-column: 1 / -1; }
+li small {
+  font-size: 14px;
+  color: var(--quiet);
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+li.odd :nth-child(2) { color: var(--warn); }
+li.owner { color: var(--leaf); font-weight: 600; }
+
+@media (max-width: 760px) {
+  header { flex-wrap: wrap; }
+  header button { flex: 1 0 100%; }
+  main { flex-direction: column; align-items: center; }
+  .side { display: contents; }
+  #question, .log { width: 100%; }
+  #question { order: -1; padding-bottom: 0; }
+  .phone { --height: min(calc(100dvh - 210px), 720px, calc((100vw - 58px) * 1278 / 590)); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .line, .glow, :is(.line, .glow i)::before, #marks i { animation: none; transition: none; }
+}

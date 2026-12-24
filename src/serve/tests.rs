@@ -17,6 +17,7 @@ use url::Url;
 use super::{
     access::{Access, Caller, Need},
     desk::{Answer, Order},
+    live::Live,
     state::{ACCESS_TOKEN_LIFE, APPROVAL_LIFE, Tokens, temporary},
     *,
 };
@@ -2018,4 +2019,283 @@ async fn serves_https_with_a_certificate() {
     let request = client.post(site.resource()).bearer_auth("secret").send();
     assert!(request.await.is_err());
     assert!(!got.load(Ordering::SeqCst));
+}
+
+// --- The owner's page --------------------------------------------------------
+
+struct Window {
+    _view: view::View,
+    _serving: std::fs::File,
+    phone: Fake,
+    desk: Desk,
+    store: Store,
+    origin: String,
+    token: String,
+}
+
+/// The page of a pretend iPhone, opened by its owner.
+async fn window() -> Window {
+    let (phone, store) = (Fake::default(), temporary());
+    let desk = desk_for(&phone, store.clone());
+    let serving = handover::serve(&store).unwrap();
+    let screen = Arc::new(phone.clone());
+    let view = view::open(store.clone(), desk.clone(), Some(screen));
+    let view = view.await.unwrap();
+    let address = view::address(&store).unwrap();
+    let (origin, code) = address.split_once("/#").unwrap();
+    let mut window = Window {
+        _view: view,
+        _serving: serving,
+        phone,
+        desk,
+        store,
+        origin: origin.into(),
+        token: String::new(),
+    };
+    let answer = window.trade(code).await;
+    assert_eq!(answer.status(), 200);
+    window.token = answer.text().await.unwrap();
+    window
+}
+
+impl Window {
+    async fn trade(&self, code: &str) -> reqwest::Response {
+        let request = http().post(format!("{}/open", self.origin));
+        let request = request.header("Origin", &self.origin);
+        request.body(code.to_owned()).send().await.unwrap()
+    }
+
+    fn get(&self, path: &str) -> reqwest::RequestBuilder {
+        let request = http().get(format!("{}{path}", self.origin));
+        request.bearer_auth(&self.token)
+    }
+
+    fn post(&self, path: &str) -> reqwest::RequestBuilder {
+        let request = http().post(format!("{}{path}", self.origin));
+        request.bearer_auth(&self.token)
+    }
+
+    /// Reads what the page is told until it is what the test waits for.
+    async fn until(&self, wanted: impl Fn(&Value) -> bool) -> Value {
+        let mut answer = self.get("/live").send().await.unwrap();
+        let mut text = String::new();
+        let read = async {
+            loop {
+                let more = answer.chunk().await.unwrap().unwrap();
+                text.push_str(std::str::from_utf8(&more).unwrap());
+                while let Some((line, rest)) = text.split_once('\n') {
+                    let now = serde_json::from_str(line).unwrap_or(Value::Null);
+                    text = rest.into();
+                    if wanted(&now) {
+                        return now;
+                    }
+                }
+            }
+        };
+        timeout(Duration::from_secs(10), read).await.unwrap()
+    }
+}
+
+#[tokio::test]
+async fn the_address_of_the_page_works_once_and_not_for_long() {
+    let window = window().await;
+    let new = || view::address(&window.store).unwrap();
+    let code = |address: &str| address.split_once("/#").unwrap().1.to_owned();
+    let first = code(&new());
+    let kept = std::fs::read_to_string(window.store.dir().join("view.json")).unwrap();
+    assert!(!kept.contains(&first), "only its hash is on disk");
+    assert_eq!(window.trade(&first).await.status(), 200);
+    assert_eq!(window.trade(&first).await.status(), 403, "twice");
+    assert_eq!(window.trade("").await.status(), 403);
+    assert_eq!(window.trade("guess").await.status(), 403);
+    let late = code(&new());
+    window.store.wait(120);
+    assert_eq!(window.trade(&late).await.status(), 403, "too late");
+    // The page that is open already stays open.
+    let still = window.get("/still").send().await.unwrap();
+    assert_eq!(still.status(), 200);
+}
+
+#[tokio::test]
+async fn only_the_page_itself_can_use_the_page() {
+    let window = window().await;
+    let origin = window.origin.as_str();
+    window.store.update(|s| s.take()).unwrap();
+    for path in ["/live", "/video", "/still"] {
+        for wrong in ["", "guess"] {
+            let request = http().get(format!("{origin}{path}")).bearer_auth(wrong);
+            assert_eq!(request.send().await.unwrap().status(), 401, "{path}");
+        }
+        let foreign = window.get(path).header("Origin", "http://evil.example");
+        assert_eq!(foreign.send().await.unwrap().status(), 403, "{path}");
+        let rebound = window.get(path).header("Host", "evil.example");
+        assert_eq!(rebound.send().await.unwrap().status(), 403, "{path}");
+    }
+    let status = async |request: reqwest::RequestBuilder| request.send().await.unwrap().status();
+    let other_port = "http://127.0.0.1:1";
+    assert_eq!(status(window.post("/give")).await, 403, "no Origin");
+    for foreign in ["null", "http://evil.example", other_port] {
+        let request = window.post("/give").header("Origin", foreign);
+        assert_eq!(status(request).await, 403, "{foreign}");
+    }
+    let no_token = http().post(format!("{origin}/give"));
+    assert_eq!(status(no_token.header("Origin", origin)).await, 401);
+    let get = window.get("/give").header("Origin", origin);
+    assert_eq!(status(get).await, 405);
+    assert!(window.store.read().unwrap().is_taken());
+    // No other page can show it in a frame and catch a click.
+    let page = http().get(origin).send().await.unwrap();
+    let policy = page.headers()["content-security-policy"].to_str().unwrap();
+    assert!(policy.contains("frame-ancestors 'none'"), "{policy}");
+    assert!(policy.contains("default-src 'none'"), "{policy}");
+    assert_eq!(page.headers()["cache-control"], "no-store");
+}
+
+#[tokio::test]
+async fn agents_cannot_reach_the_page_or_return_control() {
+    let server = start(Fake::default()).await;
+    server.store.update(|s| s.take()).unwrap();
+    for path in ["/give", "/take", "/open", "/live", "/video", "/still"] {
+        let address = format!("http://{}{path}", server.address);
+        let request = http().post(address).bearer_auth(&server.tokens.access);
+        assert_eq!(request.send().await.unwrap().status(), 404, "{path}");
+    }
+    assert!(server.store.read().unwrap().is_taken());
+}
+
+#[tokio::test]
+async fn the_page_takes_control_and_returns_it() {
+    let window = window().await;
+    let (id, _) = connect(&window.store, Rights::ALL, "http://100.64.0.1/mcp");
+    let caller = Caller {
+        connection: id,
+        app: "Test".into(),
+    };
+    let Answer::View(seen) = window.desk.submit(caller.clone(), Order::Screenshot).await else {
+        panic!("no picture");
+    };
+    let text = Order::Type {
+        text: "geheim ".repeat(30),
+        keyboard: Layout::English,
+        capture: seen.capture,
+    };
+    let submit = |order| {
+        let (desk, caller) = (window.desk.clone(), caller.clone());
+        tokio::spawn(async move { desk.submit(caller, order).await })
+    };
+    let running = submit(text);
+    in_use(&window.phone).await;
+    let waiting = submit(open(APP));
+    let now = window.until(|now| now["waiting"] == 1).await;
+    assert_eq!(now["control"], "agent");
+    assert_eq!(now["working"]["agent"], "Test");
+    assert_eq!(now["events"][0]["length"], 210);
+    assert!(!now.to_string().contains("geheim"));
+
+    let press = async |path: &str| {
+        let request = window.post(path).header("Origin", &window.origin);
+        assert_eq!(request.send().await.unwrap().status(), 204);
+    };
+    press("/take").await;
+    assert_eq!(acted(running.await.unwrap()), (Outcome::Unknown, true));
+    assert_eq!(acted(waiting.await.unwrap()), (Outcome::NotSent, true));
+    let now = window.until(|now| now["released"] == true).await;
+    assert!(!window.phone.is_held());
+    assert_eq!(now["control"], "owner");
+    assert_eq!(
+        (&now["waiting"], &now["working"]),
+        (&json!(0), &Value::Null)
+    );
+    let last = |now: &Value, input: u64| {
+        let events = now["events"].as_array().unwrap();
+        let mut of = events.iter().filter(|e| e["input"] == input);
+        of.next_back().unwrap()["state"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    assert_eq!(
+        (last(&now, 1), last(&now, 2)),
+        ("unknown".into(), "not_sent".into())
+    );
+
+    press("/give").await;
+    let now = window.until(|now| now["control"] == "agent").await;
+    assert_eq!(now["released"], Value::Null);
+    let log = journal::read(&window.store, 10).unwrap();
+    let owner: Vec<_> = log.iter().filter(|e| e.app == "owner").collect();
+    let done: Vec<_> = owner.iter().map(|e| e.action.as_str()).collect();
+    assert_eq!(done, ["control.taken", "control.returned"]);
+}
+
+#[tokio::test]
+async fn the_page_knows_what_apps_are_called() {
+    let window = window().await;
+    let (id, _) = connect(&window.store, Rights::ALL, "http://100.64.0.1/mcp");
+    let caller = Caller {
+        connection: id,
+        app: "Test".into(),
+    };
+    window.desk.submit(caller.clone(), Order::Screenshot).await;
+    acted(window.desk.submit(caller, open(APP)).await);
+    let named = json!({ APP: "Orchard" });
+    window.until(|now| now["names"] == named).await;
+}
+
+#[test]
+fn an_iphone_that_does_not_name_its_apps_is_not_asked_all_the_time() {
+    let live = Live::default();
+    assert!(!live.should_ask_names());
+    live.want_names();
+    assert!(live.should_ask_names());
+    live.name_apps(None);
+    live.want_names();
+    assert!(!live.should_ask_names());
+}
+
+#[tokio::test]
+async fn the_page_says_when_something_may_still_be_held_down() {
+    let window = window().await;
+    window.phone.trouble(Trouble::Lift);
+    let (id, _) = connect(&window.store, Rights::ALL, "http://100.64.0.1/mcp");
+    let caller = Caller {
+        connection: id,
+        app: "Test".into(),
+    };
+    let Answer::View(seen) = window.desk.submit(caller.clone(), Order::Screenshot).await else {
+        panic!("no picture");
+    };
+    let tap = Order::Tap {
+        at: Point::new(0.25, 0.5).unwrap(),
+        press: Press::Once,
+        capture: seen.capture,
+        show: false,
+    };
+    let (tapped, now) = tokio::join!(window.desk.submit(caller, tap), async {
+        in_use(&window.phone).await;
+        handover::take(&window.store).unwrap();
+        window.until(|now| now["released"] == false).await
+    });
+    assert_eq!(outcome(&tapped), Outcome::Unknown);
+    let point = json!({ "x": 0.25, "y": 0.5, "unit": "fraction" });
+    assert_eq!(now["events"][0]["point"], point);
+}
+
+#[tokio::test]
+async fn the_picture_comes_as_video_and_as_an_image() {
+    let window = window().await;
+    let mut video = window.get("/video").send().await.unwrap();
+    let mut data = Vec::new();
+    while data.len() < 5 {
+        data.extend(video.chunk().await.unwrap().unwrap());
+    }
+    assert_eq!(data[0], 1, "it starts with a key frame");
+    let length = u32::from_be_bytes(data[1..5].try_into().unwrap()) as usize;
+    while data.len() < 5 + length {
+        data.extend(video.chunk().await.unwrap().unwrap());
+    }
+    assert!(data[5..].starts_with(&[0, 0, 0, 1]));
+    let still = window.get("/still").send().await.unwrap();
+    assert_eq!(still.headers()["content-type"], "image/png");
+    assert!(still.bytes().await.unwrap().starts_with(b"\x89PNG"));
 }

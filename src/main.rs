@@ -1,6 +1,6 @@
 mod manage;
 
-use std::{net::IpAddr, path::PathBuf, process::ExitCode};
+use std::{net::IpAddr, path::PathBuf, process::ExitCode, sync::Arc};
 
 use clap::{Args, Parser, Subcommand};
 use orchardhand::{
@@ -173,17 +173,19 @@ async fn run(Cli { target, command }: Cli) -> Result<()> {
             tls_key,
             insecure_http,
         } => {
-            let options = || {
+            let options = |screen| {
                 Ok(serve::Options {
                     port,
                     address,
                     names: allow_host,
                     tls: tls_cert.clone().zip(tls_key),
                     store: Store::open_default()?,
+                    screen,
                 })
             };
             if fake {
-                return serve::run(options()?, Fake::default).await;
+                let fake = Fake::default();
+                return serve::run(options(Some(Arc::new(fake.clone())))?, || fake).await;
             }
             let (Some(host), Some(pairing_file), None) =
                 (target.host, target.pairing_file, target.runner)
@@ -207,7 +209,7 @@ async fn run(Cli { target, command }: Cli) -> Result<()> {
                 );
                 Tailscale::new(host, pairing_file).port(port)
             };
-            return serve::run(options()?, phone).await;
+            return serve::run(options(None)?, phone).await;
         }
         Command::Status => manage::notice(),
         _ => {}

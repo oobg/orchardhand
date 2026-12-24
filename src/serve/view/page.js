@@ -1,0 +1,453 @@
+// The owner's page. Texts from agents are only ever set as text, never as HTML.
+
+const $ = (id) => document.getElementById(id);
+const KEY = "ohand-page";
+// An agent often waits a moment between two requests. The line keeps moving.
+const PAUSE = 4000;
+const MARK = 2500;
+const SILENCE = 8000;
+const STILL = 3000;
+
+let now = null;
+let isOpen = false;
+let isOver = false;
+let lastWork = -Infinity;
+let holdUntil = 0;
+let canPlay = null;
+
+const wait = (ms) => new Promise((done) => setTimeout(done, ms));
+
+async function signIn() {
+  const code = location.hash.slice(1);
+  if (code) {
+    history.replaceState(null, "", "/");
+    const answer = await fetch("/open", { method: "POST", body: code });
+    if (answer.ok) sessionStorage.setItem(KEY, await answer.text());
+  }
+  return sessionStorage.getItem(KEY) !== null;
+}
+
+function ask(path, options = {}) {
+  const headers = { Authorization: `Bearer ${sessionStorage.getItem(KEY)}` };
+  return fetch(path, { ...options, headers });
+}
+
+/** Reads an answer that never ends, and gives up when nothing comes any more. */
+async function read(path, signal, take) {
+  const stop = new AbortController();
+  signal?.addEventListener("abort", () => stop.abort());
+  let timer = setTimeout(() => stop.abort(), SILENCE);
+  try {
+    const answer = await ask(path, { signal: stop.signal });
+    if (answer.status === 401) isOver = true;
+    if (!answer.ok) return;
+    const reader = answer.body.getReader();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return;
+      clearTimeout(timer);
+      timer = setTimeout(() => stop.abort(), SILENCE);
+      take(value);
+    }
+  } finally {
+    clearTimeout(timer);
+    stop.abort();
+  }
+}
+
+// --- What happens ---
+
+async function follow() {
+  while (!isOver) {
+    let text = "";
+    const decoder = new TextDecoder();
+    try {
+      await read("/live", null, (data) => {
+        text += decoder.decode(data, { stream: true });
+        const lines = text.split("\n");
+        text = lines.pop();
+        const last = lines.findLast((line) => line);
+        if (last) now = JSON.parse(last);
+        isOpen = true;
+        show();
+      });
+    } catch {
+      // The server is gone or silent. Try again.
+    }
+    isOpen = false;
+    show();
+    if (!isOver) await wait(1000);
+  }
+}
+
+const isTaken = () => now?.control === "owner";
+
+function words() {
+  if (isOver) return ["lost", "This page has ended", "Run ohand view to get a new address."];
+  if (!isOpen || !now)
+    return [
+      "lost",
+      now ? "Connection to ohand lost" : "Connecting",
+      now
+        ? "Trying again. The picture is old. To take control now, run ohand take."
+        : "",
+    ];
+  if (!now.control)
+    return ["idle", "Agents are blocked", "ohand cannot read its settings, so it refuses everything."];
+  if (isTaken()) {
+    const detail =
+      now.released === null
+        ? "Stopping what was running."
+        : now.released
+          ? "Nothing is held down."
+          : "A finger or key may still be held down. Check the iPhone.";
+    return ["owner", "You have control", [detail, ...whatStopped()].join(" ")];
+  }
+  if (now.question) return ["asking", "Waiting for your answer", "The agent goes on once you have decided."];
+  const link = now.connected === false ? "ohand cannot reach the iPhone right now." : "";
+  if (now.working) lastWork = performance.now();
+  if (performance.now() - lastWork < PAUSE) {
+    const agent = now.working?.agent ?? lastAgent();
+    return ["working", `${agent || "An agent"} is using your iPhone`, link];
+  }
+  return ["idle", "Agents have control", link || "No agent is doing anything right now."];
+}
+
+/** What became of the actions that were there when the owner took control. */
+function whatStopped() {
+  const from = now.events.findLast((event) => event.type === "control.taken")?.seq ?? 0;
+  const before = new Set(now.events.filter((event) => event.seq < from).map((event) => event.input));
+  const ended = now.events.filter((event) => event.seq > from && before.has(event.input));
+  const said = [];
+  if (ended.some((event) => event.state === "unknown")) said.push("The action that was running may have arrived.");
+  if (ended.some((event) => event.state === "not_sent")) said.push("Waiting actions were cancelled.");
+  return said;
+}
+
+const lastAgent = () => now.events.findLast((event) => event.agent)?.agent;
+
+function show() {
+  const [state, title, detail] = words();
+  document.body.dataset.state = state;
+  setText("title", title);
+  setText("detail", detail);
+  document.title = `${title} - orchardhand`;
+  const waiting = isOpen && now ? now.waiting : 0;
+  $("waiting").hidden = waiting === 0;
+  setText("waiting", `${waiting} waiting`);
+  const button = $("control");
+  setText("control", isTaken() ? "Give control back" : "Take control");
+  // A double click must not give control back at once.
+  button.disabled = !isOpen || isOver || performance.now() < holdUntil;
+  if (now) {
+    showQuestion();
+    showEvents();
+    showMarks();
+    showPicture();
+  }
+}
+
+/** Without touching what has not changed, so that it is not read out again. */
+function setText(id, text) {
+  if ($(id).textContent !== text) $(id).textContent = text;
+}
+
+$("control").addEventListener("click", async () => {
+  const path = isTaken() ? "/give" : "/take";
+  holdUntil = performance.now() + 1200;
+  show();
+  let ok = false;
+  try {
+    ok = (await ask(path, { method: "POST" })).ok;
+  } catch {
+    // Said below.
+  }
+  $("error").hidden = ok;
+  setText("error", ok ? "" : `That did not work. Run ohand${path.replace("/", " ")} in a terminal.`);
+});
+
+// --- A question to the owner ---
+//
+// The server does not ask anything yet. While it does, no input may go out. A
+// question has an `id`, the `app`, the
+// `item` and the values `from` and `to` that ohand read itself, the `agent`, its
+// own `words`, and the time `until` which it can be answered.
+
+let asked = null;
+let allowFrom = 0;
+
+function showQuestion() {
+  const question = isOpen && !isTaken() ? now.question : null;
+  $("question").hidden = !question;
+  if (!question) {
+    asked = null;
+    return;
+  }
+  const left = Math.max(0, Math.ceil((Date.parse(question.until) - Date.now()) / 1000));
+  const isNew = asked !== question.id;
+  if (isNew) {
+    asked = question.id;
+    // A click meant for something else must not allow it.
+    allowFrom = performance.now() + 1000;
+    setText("item", `${question.app}, ${question.item}`);
+    setText("from", question.from);
+    setText("to", question.to);
+    setText("asker", `Asked by ${question.agent}`);
+    $("words").hidden = !question.words;
+    $("words").firstElementChild.textContent = `Written by ${question.agent}, not checked`;
+    $("words").lastElementChild.textContent = question.words ?? "";
+  }
+  $("refuse").disabled = left === 0;
+  $("allow").disabled = left === 0 || performance.now() < allowFrom;
+  setText("left", `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")} left. No answer means no.`);
+  if (isNew) $("refuse").focus();
+}
+
+async function decide(allow) {
+  const id = asked;
+  try {
+    const answer = await ask("/answer", { method: "POST", body: JSON.stringify({ id, allow }) });
+    if (answer.ok) return;
+  } catch {
+    // Said below.
+  }
+  $("error").hidden = false;
+  setText("error", "Your answer did not arrive, so nothing was allowed.");
+}
+
+$("refuse").addEventListener("click", () => decide(false));
+$("allow").addEventListener("click", () => decide(true));
+
+const STATES = {
+  queued: "Waiting",
+  sent: "Sent",
+  not_sent: "Not sent",
+  unknown: "May have arrived",
+};
+
+function describe(event) {
+  switch (event.type) {
+    case "input.tap": return "Tap";
+    case "input.scroll": return "Scroll";
+    case "input.open": return "Open app";
+    case "input.text": return `Type ${event.length} ${event.length === 1 ? "character" : "characters"}`;
+    case "control.taken": return "You took control";
+    case "control.returned": return "You gave control back";
+    default: return null;
+  }
+}
+
+let shownEvents = 0;
+
+function showEvents() {
+  const newest = now.events.at(-1)?.seq ?? 0;
+  const running = now.working?.input;
+  const key = `${newest} ${running} ${Object.keys(now.names).length}`;
+  if (key === shownEvents) return;
+  shownEvents = key;
+  const rows = new Map();
+  for (const event of now.events) {
+    if (!describe(event)) continue;
+    // One row for each input, with what was heard of it last.
+    rows.set(event.input ?? `control ${event.seq}`, event);
+  }
+  const all = [...rows.values()].sort((a, b) => a.seq - b.seq);
+  const isOpen = (event) => event.state === "queued";
+  // The one that is running, and then the others in their order.
+  const open = all.filter(isOpen).sort((a, b) => (b.input === running) - (a.input === running));
+  const ended = all.filter((event) => !isOpen(event)).slice(-8).reverse();
+  $("now").hidden = open.length === 0;
+  $("running").replaceChildren(...open.map((event) => row(event, running)));
+  $("empty").hidden = ended.length > 0;
+  $("events").replaceChildren(...ended.map((event) => row(event, running)));
+}
+
+function row(event, running) {
+  const item = document.createElement("li");
+  const add = (tag, text) => {
+    const part = document.createElement(tag);
+    part.textContent = text;
+    item.append(part);
+  };
+  const time = new Date(event.at).toLocaleTimeString("en-GB");
+  add("span", describe(event));
+  if (event.input === null) {
+    item.className = "owner";
+    add("small", time);
+    return item;
+  }
+  add("span", event.state === "queued" && event.input === running ? "Sending" : STATES[event.state] ?? "");
+  const name = now.names[event.app];
+  const app = name ? `${name} (${event.app})` : event.app;
+  add("small", [app, event.agent].filter(Boolean).join(", "));
+  add("small", time);
+  if (event.state === "not_sent" || event.state === "unknown") {
+    item.classList.add("odd");
+    if (event.reason) add("small", event.reason === "taken_over" ? "You took control" : event.reason);
+  }
+  return item;
+}
+
+function showMarks() {
+  const latest = new Map();
+  for (const event of now.events) if (event.point) latest.set(event.input, event);
+  const wanted = new Map();
+  for (const [input, event] of latest) {
+    const isSending = event.state === "queued" && input === now.working?.input;
+    const hasLanded = ["sent", "unknown"].includes(event.state) && Date.now() - Date.parse(event.at) < MARK;
+    if (isOpen && (isSending || hasLanded)) wanted.set(String(input), [event.point, isSending]);
+  }
+  for (const mark of [...$("marks").children]) if (!wanted.has(mark.dataset.input)) mark.remove();
+  for (const [input, [point, isSending]] of wanted) {
+    let mark = [...$("marks").children].find((m) => m.dataset.input === input);
+    if (!mark) {
+      mark = document.createElement("i");
+      mark.dataset.input = input;
+      mark.style.left = `${point.x * 100}%`;
+      mark.style.top = `${point.y * 100}%`;
+      $("marks").append(mark);
+    }
+    mark.classList.toggle("sending", isSending);
+  }
+}
+
+// --- The picture ---
+
+function showPicture() {
+  const none = now.has_picture ? "" : "ohand cannot show the screen of a real iPhone yet. Everything else here works.";
+  $("nothing").hidden = !none;
+  setText("nothing", none);
+  $("note").hidden = canPlay !== false || !now.has_picture;
+  setText("note", "This browser cannot play the iPhone's video, so the picture changes every 3 seconds. Chrome and Safari play it.");
+}
+
+/** Splits a stream into frames: a byte for key frames, four for the length. */
+function frames(take) {
+  let rest = new Uint8Array();
+  return (data) => {
+    const all = new Uint8Array(rest.length + data.length);
+    all.set(rest);
+    all.set(data, rest.length);
+    let at = 0;
+    while (all.length - at >= 5) {
+      const length = new DataView(all.buffer, at + 1).getUint32(0);
+      if (all.length - at < 5 + length) break;
+      if (length) take(all[at] === 1, all.subarray(at + 5, at + 5 + length));
+      at += 5 + length;
+    }
+    rest = all.slice(at);
+  };
+}
+
+/** The codec string (ISO 14496-15, annex E) from the parameter set of a key frame. */
+function codecOf(data) {
+  for (let i = 0; i + 4 < data.length; i++) {
+    if (data[i] || data[i + 1] || data[i + 2] !== 1 || ((data[i + 3] >> 1) & 63) !== 33) continue;
+    const bytes = [];
+    for (let k = i + 6, zeros = 0; bytes.length < 12 && k < data.length; k++) {
+      if (zeros >= 2 && data[k] === 3) {
+        zeros = 0; // only there so that no start code appears by accident
+        continue;
+      }
+      zeros = data[k] ? 0 : zeros + 1;
+      bytes.push(data[k]);
+    }
+    if (bytes.length < 12) return null;
+    const space = ["", "A", "B", "C"][bytes[0] >> 6];
+    let fits = 0;
+    for (let bit = 0; bit < 32; bit++) if (bytes[1 + (bit >> 3)] & (128 >> (bit & 7))) fits += 2 ** bit;
+    const limits = bytes.slice(5, 11);
+    while (limits.length && !limits.at(-1)) limits.pop();
+    const hex = (n) => n.toString(16).toUpperCase();
+    const tier = bytes[0] & 32 ? "H" : "L";
+    return ["hev1", space + (bytes[0] & 31), hex(fits), tier + bytes[11], ...limits.map(hex)].join(".");
+  }
+  return null;
+}
+
+async function supports(codec) {
+  try {
+    return (await VideoDecoder.isConfigSupported({ codec })).supported;
+  } catch {
+    return false;
+  }
+}
+
+function draw(frame) {
+  const canvas = $("video");
+  if (canvas.width !== frame.displayWidth || canvas.height !== frame.displayHeight) {
+    canvas.width = frame.displayWidth;
+    canvas.height = frame.displayHeight;
+  }
+  canvas.getContext("2d").drawImage(frame, 0, 0);
+  frame.close();
+}
+
+async function play(signal) {
+  let decoder = null;
+  let codec = null;
+  let count = 0;
+  const stop = new AbortController();
+  signal.addEventListener("abort", () => stop.abort());
+  try {
+    await read("/video", stop.signal, frames((isKey, data) => {
+      const wanted = isKey ? codecOf(data) : codec;
+      if (isKey && wanted && wanted !== codec) {
+        codec = wanted;
+        decoder ??= new VideoDecoder({ output: draw, error: () => stop.abort() });
+        decoder.configure({ codec, optimizeForLatency: true });
+      }
+      if (!codec) return;
+      // The iPhone's own times are not needed: every frame is shown at once.
+      decoder.decode(new EncodedVideoChunk({ type: isKey ? "key" : "delta", timestamp: count++, data }));
+    }));
+  } finally {
+    if (decoder && decoder.state !== "closed") decoder.close();
+  }
+}
+
+async function showStill() {
+  const answer = await ask("/still");
+  if (!answer.ok) return;
+  const address = URL.createObjectURL(await answer.blob());
+  const image = $("still");
+  const before = image.src;
+  image.src = address;
+  image.hidden = false;
+  $("video").hidden = true;
+  await image.decode().catch(() => {});
+  if (before) URL.revokeObjectURL(before);
+}
+
+async function watch() {
+  canPlay = "VideoDecoder" in self && (await supports("hev1.1.6.L120.B0"));
+  while (!isOver) {
+    if (document.hidden || !isOpen || !now?.has_picture) {
+      await wait(300);
+      continue;
+    }
+    const hidden = new AbortController();
+    const check = () => document.hidden && hidden.abort();
+    document.addEventListener("visibilitychange", check);
+    try {
+      await (canPlay ? play(hidden.signal) : showStill());
+    } catch {
+      // Try again below.
+    }
+    document.removeEventListener("visibilitychange", check);
+    await wait(canPlay ? 500 : STILL);
+  }
+}
+
+try {
+  isOver = !(await signIn());
+} catch {
+  isOver = true;
+}
+show();
+if (!isOver) {
+  // Marks and the line also change while nothing new comes.
+  setInterval(show, 250);
+  follow();
+  watch();
+}

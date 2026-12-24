@@ -15,6 +15,7 @@ use orchardhand::{
         handover::{self, LetGo},
         journal,
         state::{Rights, Store, is_bundle_id},
+        view,
     },
 };
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
@@ -45,6 +46,9 @@ pub enum Manage {
     Take,
     /// Return control to the agents. Nothing that was dropped is sent
     Give,
+    /// Show the iPhone in a browser on this computer, with a button to take
+    /// control. Prints an address that works once
+    View,
     /// Apps that agents can neither see nor use
     #[command(subcommand)]
     Protected(Protected),
@@ -121,18 +125,24 @@ pub fn run(command: Manage) -> Result<()> {
         }
         Manage::Take => take(&store)?,
         Manage::Give => {
-            if store.update(|s| s.give())? {
-                owner_did(&store, "control.returned", "ok");
+            if handover::give(&store)? {
                 println!("Agents have control. They have to look at the screen again first.");
             } else {
                 println!("Agents already have control.");
             }
         }
+        Manage::View => {
+            println!("{}", view::address(&store)?);
+            eprintln!(
+                "Open it in a browser on this computer within 2 minutes. It works once. Whoever \
+                 has that page can see the iPhone and return control to the agents."
+            );
+        }
         Manage::Protected(command) => protected(&store, command)?,
         Manage::TrustCaptures { setting } => {
             let on = setting == Setting::On;
             store.update(|s| s.trust_captures = on)?;
-            owner_did(&store, "trust_captures", if on { "on" } else { "off" });
+            handover::owner_did(&store, "trust_captures", if on { "on" } else { "off" });
             if on {
                 println!("{}", HiddenApp::WARNING);
                 println!(
@@ -189,10 +199,7 @@ pub fn notice() {
 const STOPPING: Duration = Duration::from_secs(35);
 
 fn take(store: &Store) -> Result<()> {
-    let (take, new) = store.update(|s| s.take())?;
-    if new {
-        owner_did(store, "control.taken", "ok");
-    }
+    let take = handover::take(store)?;
     println!("You have control. Agents can do nothing until `ohand give`.");
     match handover::wait(store, take, STOPPING) {
         LetGo::NoServer => println!("`ohand serve` is not running, so nothing had to stop."),
@@ -226,10 +233,6 @@ fn take(store: &Store) -> Result<()> {
         }
     }
     Ok(())
-}
-
-fn owner_did(store: &Store, what: &str, result: &str) {
-    journal::write(store, journal::Kind::Login, "-", "owner", what, result);
 }
 
 fn approve(store: &Store, number: &str, only: Option<Only>) -> Result<()> {

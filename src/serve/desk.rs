@@ -28,6 +28,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::{
     access::{Access, Caller, Need, TAKEN},
+    live::{Live, Working},
     state::is_bundle_id,
 };
 use crate::{
@@ -152,7 +153,16 @@ struct Job {
     reply: oneshot::Sender<Answer>,
     /// How often the owner had taken control when it was asked for.
     takes: u64,
+    /// Its number among the events, unless it only looks.
+    input: Option<u64>,
     _place: Place,
+}
+
+impl Job {
+    fn finish(self, live: &Live, answer: Answer) {
+        live.ended(self.input, &answer);
+        let _ = self.reply.send(answer);
+    }
 }
 
 /// How many requests each connection has here.
@@ -168,6 +178,10 @@ struct Place {
 impl Places {
     fn counts(&self) -> MutexGuard<'_, HashMap<String, usize>> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn all(&self) -> usize {
+        self.counts().values().sum()
     }
 
     fn take(&self, connection: &str) -> Option<Place> {
@@ -200,6 +214,7 @@ impl Drop for Place {
 pub struct Desk {
     jobs: mpsc::Sender<Job>,
     access: Arc<dyn Access>,
+    live: Live,
     places: Places,
     closing: CancellationToken,
     /// Whether nothing is held down any more, once it is closed.
@@ -231,6 +246,8 @@ impl Desk {
         let released = Arc::new(AtomicBool::new(false));
         let let_go = released.clone();
         let asked = access.clone();
+        let live = Live::default();
+        let shown = live.clone();
         std::thread::Builder::new()
             .name("desk".into())
             .stack_size(crate::STACK_SIZE)
@@ -242,6 +259,7 @@ impl Desk {
                         queue,
                         waiting: VecDeque::new(),
                         access,
+                        live,
                         stopped_for: None,
                         looked: HashMap::new(),
                         limits,
@@ -272,7 +290,7 @@ impl Desk {
                     }
                     for job in worker.waiting.drain(..) {
                         let answer = job.order.failed(false, "the server is stopping");
-                        let _ = job.reply.send(answer);
+                        job.finish(&worker.live, answer);
                     }
                     let_go.store(worker.let_go().await, Ordering::SeqCst);
                 });
@@ -280,11 +298,23 @@ impl Desk {
         Ok(Self {
             jobs,
             access: asked,
+            live: shown,
             places: Places::default(),
             closing,
             released,
             stopped,
         })
+    }
+
+    /// What happens right now.
+    pub fn live(&self) -> &Live {
+        &self.live
+    }
+
+    /// How many requests wait for their turn.
+    pub fn waiting(&self) -> usize {
+        let running = usize::from(self.live.working().is_some());
+        self.places.all().saturating_sub(running)
     }
 
     /// Ends when no more requests can be handled.
@@ -302,36 +332,52 @@ impl Desk {
     }
 
     pub async fn submit(&self, caller: Caller, order: Order) -> Answer {
+        let input = self.live.queued(&caller, &order);
+        let lost = order.failed(true, "the server stopped while working on this");
+        match self.enter(caller, order, input) {
+            Ok(answer) => answer.await.unwrap_or(lost),
+            Err(refused) => {
+                self.live.ended(input, &refused);
+                refused
+            }
+        }
+    }
+
+    /// Puts a request into the queue, or says why not.
+    fn enter(
+        &self,
+        caller: Caller,
+        order: Order,
+        input: Option<u64>,
+    ) -> Result<oneshot::Receiver<Answer>, Answer> {
         let takes = match self.access.takes() {
             Ok((takes, false)) => takes,
             // Not even into the queue, which may be busy letting go.
-            Ok((_, true)) => return refuse(&*self.access, &caller, &order, TAKEN, true),
-            Err(why) => return refuse(&*self.access, &caller, &order, &why, false),
+            Ok((_, true)) => return Err(refuse(&*self.access, &caller, &order, TAKEN, true)),
+            Err(why) => return Err(refuse(&*self.access, &caller, &order, &why, false)),
         };
         let Some(place) = self.places.take(&caller.connection) else {
             let why = "too many of your requests are waiting. Send one after the other";
-            return order.failed(false, why);
+            return Err(order.failed(false, why));
         };
         let (reply, answer) = oneshot::channel();
-        let lost = order.failed(true, "the server stopped while working on this");
         let job = Job {
             caller,
             order,
             reply,
             takes,
+            input,
             _place: place,
         };
-        if let Err(e) = self.jobs.try_send(job) {
-            return match e {
-                mpsc::error::TrySendError::Full(job) => job
-                    .order
-                    .failed(false, "too many requests are waiting for the iPhone"),
-                mpsc::error::TrySendError::Closed(job) => {
-                    job.order.failed(false, "the server stopped")
-                }
-            };
+        match self.jobs.try_send(job) {
+            Ok(()) => Ok(answer),
+            Err(mpsc::error::TrySendError::Full(job)) => Err(job
+                .order
+                .failed(false, "too many requests are waiting for the iPhone")),
+            Err(mpsc::error::TrySendError::Closed(job)) => {
+                Err(job.order.failed(false, "the server stopped"))
+            }
         }
-        answer.await.unwrap_or(lost)
     }
 }
 
@@ -352,6 +398,7 @@ struct Worker<F> {
     /// Taken out of the queue already. They come first.
     waiting: VecDeque<Job>,
     access: Arc<dyn Access>,
+    live: Live,
     /// The take that everything before was stopped for.
     stopped_for: Option<u64>,
     /// After which take each connection last saw the screen.
@@ -374,6 +421,7 @@ struct Run<'a> {
     caller: &'a Caller,
     order: &'a Order,
     takes: u64,
+    input: Option<u64>,
     /// Whether the control module has the input.
     given: &'a Cell<bool>,
     /// How the input ended.
@@ -433,14 +481,19 @@ fn check_allowed(
 }
 
 /// Answers everything that was asked for before the owner took control.
-fn drop_waiting(access: &dyn Access, queue: &mut mpsc::Receiver<Job>, waiting: &mut VecDeque<Job>) {
+fn drop_waiting(
+    access: &dyn Access,
+    live: &Live,
+    queue: &mut mpsc::Receiver<Job>,
+    waiting: &mut VecDeque<Job>,
+) {
     while let Ok(job) = queue.try_recv() {
         waiting.push_back(job);
     }
     for job in std::mem::take(waiting) {
         if is_taken_over(access, job.takes) {
             let answer = refuse(access, &job.caller, &job.order, TAKEN, true);
-            let _ = job.reply.send(answer);
+            job.finish(live, answer);
         } else {
             waiting.push_back(job);
         }
@@ -461,15 +514,34 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
         }
     }
 
-    /// Stops whatever is left when the owner has taken control, and says so.
-    async fn notice_take(&mut self) {
-        let Ok((takes, _)) = self.access.takes() else {
+    /// Asks what the apps are called, once, without waiting for the answer.
+    fn ask_names(&self, taken: bool) {
+        let Some(control) = self.control.as_ref().filter(|c| !taken && is_connected(c)) else {
             return;
         };
+        if self.live.should_ask_names() {
+            let (control, live) = (control.clone(), self.live.clone());
+            tokio::spawn(async move { live.name_apps(control.apps().await.ok()) });
+        }
+    }
+
+    /// Stops whatever is left when the owner has taken control, and says so.
+    async fn notice_take(&mut self) {
+        self.live.connected(self.control.as_ref().map(is_connected));
+        let Ok((takes, taken)) = self.access.takes() else {
+            return;
+        };
+        self.live.control(taken);
+        self.ask_names(taken);
         if self.stopped_for == Some(takes) {
             return;
         }
-        drop_waiting(&*self.access, &mut self.queue, &mut self.waiting);
+        drop_waiting(
+            &*self.access,
+            &self.live,
+            &mut self.queue,
+            &mut self.waiting,
+        );
         self.captures.clear();
         // Without a connection nothing can be held down.
         let released = match &self.control {
@@ -486,6 +558,7 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
             order,
             reply,
             takes,
+            input,
             ..
         } = &job;
         let (access, takes) = (self.access.clone(), *takes);
@@ -497,9 +570,13 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
         if let Err(why) = early {
             let taken = is_taken_over(&*access, takes);
             let answer = refuse(&*access, caller, order, &why, taken);
-            let _ = job.reply.send(answer);
+            job.finish(&self.live, answer);
             return;
         }
+        self.live.work(Some(Working {
+            agent: caller.app.clone(),
+            input: *input,
+        }));
         let (given, unchecked) = (Cell::new(false), Cell::new(false));
         let (ended, stopping) = (Cell::new(None), Cell::new(false));
         let apps = RefCell::new(Vec::new());
@@ -507,6 +584,7 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
             caller,
             order,
             takes,
+            input: *input,
             given: &given,
             ended: &ended,
             stopping: &stopping,
@@ -516,6 +594,7 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
         let control = self.control();
         let refused = async {
             loop {
+                self.live.connected(Some(is_connected(&control)));
                 if let Err(why) = check_allowed(&*access, caller, order.need(), takes) {
                     break why;
                 }
@@ -531,6 +610,7 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
         let mut hands = Hands {
             phone: &control,
             access: &*access,
+            live: &self.live,
             limits: &self.limits,
             captures: &mut self.captures,
             looked: &mut self.looked,
@@ -551,7 +631,9 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
             Ok(answer) => answer,
             Err(mut why) => {
                 // Before letting go, which can take a while.
-                drop_waiting(&*access, &mut self.queue, &mut self.waiting);
+                self.live
+                    .control(access.takes().is_ok_and(|(_, taken)| taken));
+                drop_waiting(&*access, &self.live, &mut self.queue, &mut self.waiting);
                 if given.get() {
                     stopping.set(true);
                     let released = if ended.get().is_some() {
@@ -589,7 +671,8 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
             eprintln!("warning: {HELD}. Check its screen");
         }
         access.record(caller, order.name(), &result);
-        let _ = job.reply.send(answer);
+        self.live.work(None);
+        job.finish(&self.live, answer);
     }
 
     /// The control module, which connects as soon as it is started.
@@ -611,6 +694,10 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
             None => true,
         }
     }
+}
+
+fn is_connected(control: &Control) -> bool {
+    matches!(control.link(), Link::Up | Link::Quiet)
 }
 
 fn say(message: &str) {
@@ -648,6 +735,7 @@ fn check_protected(access: &dyn Access, apps: &[String]) -> Result<(), String> {
 struct Hands<'a> {
     phone: &'a Control,
     access: &'a dyn Access,
+    live: &'a Live,
     limits: &'a Limits,
     captures: &'a mut HashMap<String, Capture>,
     looked: &'a mut HashMap<String, u64>,
@@ -824,6 +912,10 @@ impl Hands<'_> {
             Order::Open { app, .. } => Some(self.app_to_open(run, app).await?),
             _ => None,
         };
+        match (&opened, &front) {
+            (Some(app), _) | (None, Front::App(app)) => self.live.aim(run.input, app),
+            _ => {}
+        }
         // The control module compares this again right before every input.
         let expect = Some(match &front {
             Front::App(id) => Expect::App(id.clone()),

@@ -42,6 +42,7 @@ ohand connections                    # list agents and their IDs
 ohand disconnect <ID>                # or --all, which also ends logins that are going on
 ohand take                           # take control, see below
 ohand give                           # return it to the agents
+ohand view                           # watch the iPhone in a browser, see below
 ohand protected list
 ohand protected add com.example.bank
 ohand protected remove com.example.bank
@@ -66,6 +67,21 @@ pressed. You keep control after a restart, until `ohand give`.
 `ohand give` sends nothing that was dropped. Pictures from before no longer count, so agents have to look at the screen
 again first. An agent that may not see the screen can open apps right away. Agents cannot return control themselves,
 there is no tool for it.
+
+## Watch in a browser
+
+`ohand view` prints an address. Open it in a browser on the computer that runs `ohand serve`. The address works once and
+for 2 minutes.
+
+The page shows what agents do, what waits, and a button that takes or returns control. The red line around the screen
+moves while an agent works. The page stores no pictures. The [activity log](#activity-log) works as before.
+
+> **Never let an agent use the browser that shows this page.** It could press **Give control back** itself.
+
+- **A real iPhone has no picture on the page yet.** The actions and the button work. `--fake` shows a pretend one.
+- A browser that cannot decode HEVC, such as Firefox, gets a new still picture every few seconds instead of video.
+- The page is only on `127.0.0.1`. Other devices, including those in your tailnet, cannot open it.
+- An open page works for 12 hours or until the server stops.
 
 ## Protected apps
 
