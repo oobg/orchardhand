@@ -12,7 +12,8 @@ Give that proxy to `ohand`:
 ohand --host <iphone Tailscale IP> --pairing-file iphone.plist --proxy 127.0.0.1:1055 status
 ```
 
-To save it for the [commands](../cli.md), add `--proxy` to `ohand use`. `OHAND_PROXY` works too. This needs no root and no `usbmuxd`.
+To save it for the [commands](../cli.md), add `--proxy` to `ohand use`. `OHAND_PROXY` works too. It is then
+used for that address until you run `ohand use` with `--direct`. This needs no root and no `usbmuxd`.
 
 - The proxy must be an IP address of this computer, such as `127.0.0.1`. Names are refused.
 - The iPhone must be given by its Tailscale IPv4 address.
