@@ -108,8 +108,7 @@ function words() {
   const link = now.connected === false ? "ohand cannot reach the iPhone right now." : "";
   if (now.working) lastWork = performance.now();
   if (performance.now() - lastWork < PAUSE) {
-    const agent = now.working?.agent ?? lastAgent();
-    return ["working", `${agent || "An agent"} is using your iPhone`, link];
+    return ["working", `${who(now.working ?? lastWho()) || "An agent"} is using your iPhone`, link];
   }
   return ["idle", "Agents have control", link || "No agent is doing anything right now."];
 }
@@ -125,7 +124,10 @@ function whatStopped() {
   return said;
 }
 
-const lastAgent = () => now.events.findLast((event) => event.agent)?.agent;
+const lastWho = () => now.events.findLast((event) => event.agent);
+
+/** Any app can choose any name, so the words before it tell it from a command of the owner. */
+const who = (what) => (what?.is_command ? "Your command" : what?.agent ? `Agent ${what.agent}` : "");
 
 function show() {
   const [state, title, detail] = words();
@@ -270,6 +272,8 @@ function describe(event) {
   switch (event.type) {
     case "input.tap": return "Tap";
     case "input.scroll": return "Scroll";
+    case "input.swipe": return "Swipe";
+    case "input.key": return "Press a key or button";
     case "input.open": return "Open app";
     case "input.text": return `Type ${event.length} ${event.length === 1 ? "character" : "characters"}`;
     case "input.batch": return `${event.steps} ${event.steps === 1 ? "step" : "steps"} at once`;
@@ -327,7 +331,7 @@ function row(event, running) {
   add("span", event.times > 1 ? `${state}, ${event.times} times` : state);
   const name = now.names[event.app];
   const app = name ? `${name} (${event.app})` : event.app;
-  add("small", [app, event.agent].filter(Boolean).join(", "));
+  add("small", [app, who(event)].filter(Boolean).join(", "));
   add("small", time);
   if (["not_sent", "partly_sent", "unknown"].includes(event.state)) {
     item.classList.add("odd");

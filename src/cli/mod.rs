@@ -464,8 +464,11 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
     let (request, image, out) = match command {
         Command::Use { .. } => {
             let address = given.ok_or_else(|| Error::Invalid("give --pairing-file".into()))?;
-            choose(&dir, &address).await?;
+            let is_served = choose(&dir, &address).await?;
             println!("Saved. Commands without options now use this iPhone.");
+            if is_served {
+                println!("`ohand serve` goes on with the iPhone that it was started with.");
+            }
             if let Some(proxy) = address.proxy {
                 let word = if proxy.is_trusted() { " (trusted)" } else { "" };
                 println!("They reach it through the proxy at {proxy}{word}.");
@@ -602,13 +605,14 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
 }
 
 /// From now on, commands without options use this iPhone.
-async fn choose(dir: &Path, address: &Address) -> Result<()> {
+async fn choose(dir: &Path, address: &Address) -> Result<bool> {
     // It may be connected to the iPhone that was saved before.
-    keeper::stop(dir).await?;
+    let stopped = keeper::stop_unless_served(dir).await?;
     if !address.is_saved_in(dir) {
         cause::LastFailure::forget(dir);
     }
-    address.save(dir)
+    address.save(dir)?;
+    Ok(matches!(stopped, keeper::Stopped::Refused(_)))
 }
 
 /// Notes the command in the history while its answer is printed.
