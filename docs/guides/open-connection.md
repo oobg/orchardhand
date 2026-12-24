@@ -72,7 +72,7 @@ An app that you opened by hand may be unknown to `Go::Back`.
 
 Going back worked on a real iPhone in the test build of [#23](https://github.com/oobg/orchardhand/pull/23).
 
-Some checks were added after the tests on the real iPhone. The [record](../spec/sources-control.md) (Korean) has the
+Some checks were added after the tests on the real iPhone. The [record](../spec/sources-control.md) has the
 numbers and what is still assumed.
 
 ## When the iPhone hides the app in front

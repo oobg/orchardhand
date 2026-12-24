@@ -1164,6 +1164,8 @@ async fn a_number_alone_never_sends_pays_or_changes_a_setting() {
     ] {
         phone.at().front = Front::App(app.into());
         phone.at().tree = Some(menu(&names));
+        // So that what was in front before is forgotten.
+        sleep(Duration::from_secs(5)).await;
         let list = list(&mut session, "").await;
         for item in &list.items {
             assert_eq!(item.needs_name, needs_name, "{app}: {}", item.name);
@@ -1172,7 +1174,7 @@ async fn a_number_alone_never_sends_pays_or_changes_a_setting() {
             if needs_name {
                 assert_refused(&answer, "needs_name");
             } else {
-                assert_eq!(answer.outcome, Ending::Sent, "{:?}", answer.reason);
+                assert_eq!(answer.outcome, Ending::Sent, "{app} {:?}", answer.reason);
             }
             assert_eq!(phone.taps() - before, usize::from(!needs_name));
         }
@@ -1205,9 +1207,13 @@ async fn a_list_is_short_and_has_only_what_can_be_tapped() {
     assert_eq!(answer.reason.unwrap().code.as_str(), "protected");
     assert_eq!(answer.list, None);
     phone.at().front = Front::Home;
+    phone.at().tree = Some(RawTree {
+        app_name: Some(" ".into()),
+        ..menu(&["Photos"])
+    });
     let answer = ask(&mut session, choices()).await;
+    assert_eq!(answer.reason.unwrap().code.as_str(), "covered");
     assert_eq!(answer.list, None);
-    assert!(answer.reason.is_some());
 }
 
 #[tokio::test(start_paused = true)]

@@ -95,6 +95,8 @@ mod tests {
                 name: Some(name.into()),
                 value: Some(name.into()),
                 identifier: Some(name.into()),
+                // The value of an unknown thing is hidden, with its name.
+                traits: Some(1),
                 ..RawElement::default()
             }],
             app_name: Some(name.into()),
