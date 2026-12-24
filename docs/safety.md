@@ -8,14 +8,14 @@ and no approval step. The MCP server has both.
 | Way | Who |
 | --- | --- |
 | Without a runner | Computers paired with the iPhone, and anyone with a file made by `ohand pair` |
-| Through `ohand serve`, the MCP server | [Agents that you approved](access.md) |
+| Through `ohand serve`, the MCP server | [Agents that you invited or approved](access.md) |
 | Through a [runner](guides/runner.md) | **Everyone who can reach the address it listens on** |
 
 - `ohand` checks at every connection over the network that the iPhone is the one you paired. Tried with one
   iPhone (iOS 27.2.1) over Tailscale: it connects after a new pairing, and a file with another key or without one is
   refused.
 - Treat the pairing file like a password. Do not put it in a repository or a shared folder.
-- Run an agent on another computer or as another user than `ohand serve`. Otherwise it can approve itself.
+- Run an agent on another computer or as another user than `ohand serve`. Otherwise it can invite itself.
 - Bind a runner only to the iPhone's Tailscale address, and let only your computer reach its ports. Tailscale encrypts the
   way there but does not stop other programs on that computer.
 - Never open a runner to the internet, also not through Tailscale Funnel.
@@ -27,6 +27,8 @@ and no approval step. The MCP server has both.
 - **Taps can hit the wrong thing.** `ohand` checks which app is in front, but it cannot tell when Control Center covers
   the app ([#17](https://github.com/oobg/orchardhand/issues/17)).
 - **Screenshots show everything**, including notification banners. Turn off previews for private apps.
+- To stop your agents, run [`ohand take`](access.md#take-control). It stops the running input and refuses everything until
+  `ohand give`. A [shortcut on the iPhone](access.md#from-the-iphone) can do it too, but that was not tried on a real one.
 - To stop the wireless connection, turn off Tailscale on the iPhone. A cable or the same Wi-Fi may still work. A restart
   stops everything until you unlock the iPhone. An input that has gone out cannot be taken back.
 
@@ -49,7 +51,7 @@ pretend one. On a real iPhone, the MCP server can see and control every app that
 | The developer image is missing on the iPhone and has no copy on the computer | A download from GitHub. A file with another SHA-256 is not used |
 | The iPhone has no saved signature for the image | A request to Apple with the iPhone's chip identifier. **It is not encrypted**, so your network can see the identifier |
 | Using the MCP server | Screen contents and inputs, to the agent. With `--insecure-http`, only Tailscale encrypts them on the way |
-| Making a certificate with `tailscale cert` | The names of the computer and of your tailnet, in public logs for good |
+| Making a certificate with `tailscale cert`, which `ohand serve` does not need | The names of the computer and of your tailnet, in public logs for good |
 | Using a runner | Screen contents and inputs over HTTP. Only Tailscale encrypts them on the way |
 
 `ohand` does not ask before it downloads the image or requests a signature. It never asks for an Apple account, a

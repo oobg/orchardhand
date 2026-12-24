@@ -1,15 +1,40 @@
 # Login and access control
 
-Every agent needs your approval before it can use `ohand serve`. There is no option to turn this off.
+Every agent needs an invitation or your approval before it can use `ohand serve`. There is no option to turn this off.
 
 > **Do not run an agent as the same user on the computer that runs `ohand serve`.** It could run the commands below
-> and approve itself. Use another computer or another user account.
+> and approve itself. While the server runs, any program of the same user can also use the iPhone without approval,
+> because its commands look like yours. Use another computer or another user account.
 
-## Connect an agent
+## Invite an agent
 
-1. Add the address that `ohand serve` prints to the agent. The agent opens a page in a browser with a 6-digit number.
-2. On the computer that runs `ohand serve`, run `ohand approve <number>`.
-3. Check what it shows: the app, where it returns to, the device that opened the page, and the permissions. Answer `y`.
+1. On the computer that runs `ohand serve`, run `ohand invite`. It says what the agent may do, and prints one text.
+2. Give the whole text to the agent, for example by pasting it into the chat.
+
+The text has the address, the [certificate](#https) and an invitation, and tells the agent what to do. You do not have to
+approve anything. The invitation lets in **one agent, once, within 10 minutes**.
+
+- **Until then the text is a secret.** Whoever uses it first gets in.
+- **A login is good for one iPhone.** After `ohand use` saves another one and `ohand serve` starts again, every agent needs
+  a new invitation. The old logins count again when the server runs for the old iPhone.
+- **An invitation that comes back ends the login it gave**, because two parties had it. Make a new one then.
+- `ohand serve` says when an invitation is used or comes back. [Hooks](reference/events.md#wait-and-hooks) can tell you too.
+- `ohand connections` shows the name of the invitation and the address of the device that used it.
+- `ohand invite --only see` or `--only control` gives only one of the [permissions](#connect-an-agent-without-an-invitation).
+- `ohand invite --name <name>` sets the name in `ohand connections` and the activity log.
+- `ohand disconnect --all` also ends invitations that nobody has used.
+- An app that opens a login page by itself can use the invitation there: choose **I have an invitation**. The browser and
+  the app both need the certificate for that. The page shows which app asks, where the login goes and what it allows.
+  Only continue on a page that you opened yourself. It takes the invitation only from the device that opened it.
+
+The activity log says when an invitation was made and used, but never contains the invitation.
+
+## Connect an agent without an invitation
+
+1. If the server uses its own certificate, [give it to the agent](#give-an-agent-the-certificate-without-an-invitation).
+2. Add the address that `ohand serve` prints to the agent. The agent opens a page in a browser with a 6-digit number.
+3. On the computer that runs `ohand serve`, run `ohand approve <number>`.
+4. Check what it shows: the app, where it returns to, the device that opened the page, and the permissions. Answer `y`.
 
 The page then continues by itself. The number is valid for 10 minutes. It is not a secret: only the page that shows it
 can continue. **Approve only a number from a page that you opened yourself.** Someone else can open a page on their
@@ -24,12 +49,12 @@ Over plain HTTP, `ohand` cannot tell whether a browser really shows a page, so h
 
 | Permission | Allows |
 | --- | --- |
-| See the screen (`iphone.read`) | status, screenshot, reading the screen as text, waiting for `app.changed` |
+| See the screen (`iphone.read`) | status, screenshot, reading the screen as text, short names, waiting for `app.changed` |
 | Control (`iphone.control`) | tap, scroll, type, open apps |
 
 Every connected agent may [wait](reference/events.md#wait-and-hooks) until control changes hands or the connection is lost.
 
-Tapping, scrolling and typing need a screenshot first, so an agent with only the control permission can only open apps.
+Tapping, scrolling and typing need a screenshot first, and a tap by name needs both permissions. So an agent with only the control permission can only open apps.
 
 `ohand approve <number> --only see` or `--only control` gives only one of them. To change permissions, disconnect the
 agent and connect it again. Renewing a token always returns all the permissions you approved, even if the app asks for
@@ -40,6 +65,8 @@ fewer.
 They work on local files, so nothing on the network, including MCP, can use them. They take effect without a restart.
 
 ```sh
+ohand invite                         # print a text that lets one agent in
+ohand certificate                    # show the address and the certificate's fingerprint
 ohand approve 123456                 # allow or refuse the agent whose page shows this number
 ohand connections                    # list agents and their IDs
 ohand disconnect <ID>                # or --all, which also ends logins that are going on
@@ -52,7 +79,7 @@ ohand protected list
 ohand protected add com.example.bank
 ohand protected remove com.example.bank
 ohand hook add control.taken -- <program>  # run a program when it happens
-ohand activity                       # what agents did
+ohand activity                       # what agents did, and commands while the server runs
 ```
 
 `take` and `disconnect` also stop a running action within about 0.1 seconds. The agent gets `not_sent` if nothing had
@@ -97,7 +124,8 @@ A shortcut can take control. It cannot return it, and its key opens nothing else
    `ohand protected add com.apple.shortcuts`
 2. Run `ohand shortcut on`. It prints a key once. `ohand` stores only its hash.
 3. In the Shortcuts app, make a new shortcut with the action **Get Contents of URL**:
-   - URL: the address that `ohand serve` prints, with `/take` in place of `/mcp`
+   - URL: the one that `ohand shortcut on` names, such as `http://100.64.0.1:7718/take`. `ohand serve` has to run, and
+     prints it too. The port is the one after the port for agents
    - Method: POST
    - Header: `Authorization` with the value `Bearer <key>`
 4. Add the action **Show Notification** with the contents of the URL.
@@ -107,6 +135,17 @@ A shortcut can take control. It cannot return it, and its key opens nothing else
 
 **You have control only if the message says so.** If there is no message, run it again or use `ohand take`. Tailscale
 has to be on, and `ohand serve` has to run.
+
+This address has no HTTPS, because the iPhone does not trust the certificate that `ohand` makes. It answers only to the
+Tailscale address of your iPhone, and Tailscale encrypts the way there.
+
+**The message counts only while `ohand status` says `Shortcut on the iPhone: can take control`.** Otherwise another
+program on the computer may answer at this address. That is so when `ohand serve` does not run, when another program has
+the port, when `ohand serve` uses port 65535, and when it only has an IPv6 address. `ohand status` and
+`ohand shortcut on` say why, and `ohand shortcut on` names no address then.
+
+If Tailscale runs in userspace mode on the computer, or there is a proxy in front of it, the request may seem to come from
+another address and be refused. That follows from the code and was not tried.
 
 Do not share the shortcut, because the key is in it. If someone else got it, run `ohand shortcut on` again for a new
 key, or `ohand shortcut off`. With the key, someone in your tailnet can stop your agents, but nothing more.
@@ -179,15 +218,84 @@ latest entries in an equal share of half of it.
 `OHAND_STATE_DIR` changes the folder. Set it for both the server and the commands.
 
 Only your user can open the folder, and tokens are stored as hashes. `ohand` stops if someone else was given access to
-the folder on macOS or Windows. If `state.json` is damaged, `ohand` refuses everything until you delete it.
+the folder on macOS or Windows.
+
+**If `state.json` cannot be read or is damaged, agents and commands can send no input.** Only `ohand key lock` still works.
+`ohand take` fails then, and says what to do:
+
+- After a run with `sudo`, the file may belong to root. Give it back with `sudo chown "$(id -un)" <file>`.
+- Or delete it. That disconnects every agent and protects only the recommended apps. **Agents can use the iPhone again
+  then,** so run `ohand take` first thing.
+
+If another `ohand` keeps the files locked, for example because it was suspended with Ctrl-Z, commands give up after 3
+seconds. When `ohand take` gives up like this, **you may not have control**. The message says so, and how to stop the agents.
 
 ## HTTPS
 
-A real iPhone needs HTTPS. Tailscale encrypts plain HTTP between devices, but agents cannot tell whether they talk to
-`ohand` or to another program that took its address while it was off.
+Tailscale encrypts the way between devices, but without HTTPS agents cannot tell whether they talk to `ohand` or to
+another program that took its address while it was off. A proxy in between could also read tokens and pictures.
 
-`tailscale cert` makes the certificate. **It puts the name of this computer and of your tailnet in public logs, and they
-stay there.** If the name should not be public, rename the computer in Tailscale first. HTTPS has to be
+So `ohand serve` makes its own certificate the first time. Nothing is published, and nothing has to be renewed.
+
+- **Agents trust one certificate of `ohand`, which is valid for 20 years.** `ohand invite` gives it to them.
+- With its key, `ohand` signs another certificate for the address of this computer and the names from `--allow-host`.
+  That one lasts 90 days. `ohand` makes a new one after 30 days and at every start. Agents do not notice.
+- **That certificate is good for addresses, names that end in `ts.net`, and the names from `--allow-host` at the first
+  start.** Programs refuse it for any other name.
+- `ohand` does not start if others can read the file with the key.
+
+### If your address changes
+
+`ohand serve` stops when its Tailscale address is gone. At the next start, it signs a certificate for the new address.
+Agents keep the certificate they trust, but need the new address and a new invitation, because a login is good for one
+address only. The server also accepts the names from `--allow-host`, and those can stay the same.
+
+### If you add a name later
+
+Names that end in `ts.net` need nothing. For another name, `ohand serve` stops and prints the command that makes a new
+certificate, with all the names:
+
+```sh
+ohand certificate replace --allow-host my-mac.example.com
+```
+
+This disconnects every agent, as below. `--allow-host` replaces the earlier names, so repeat the ones you keep.
+
+### If someone may have copied the key
+
+```sh
+ohand certificate replace
+```
+
+This makes a new key and disconnects every agent. A running server uses it at once and needs no restart. Then
+[invite](#invite-an-agent) every agent again. An agent that still trusts the old certificate refuses the new one, but it
+could be tricked by whoever has the old key. **Tell it to delete the old certificate.**
+
+### Give an agent the certificate without an invitation
+
+```sh
+ohand certificate                    # address, fingerprint and end date
+ohand certificate save ohand-ca.pem  # the certificate itself, which is not a secret
+```
+
+**Hand it over yourself.** An agent must not download it from the server's address without a check, because it would
+then trust whoever answers there. If the agent already has a certificate, compare the fingerprint.
+
+The agent uses it for this address only, and never turns the check off:
+
+| Program | How |
+| --- | --- |
+| curl | `--cacert ohand-ca.pem`, never `-k`. On Windows also `--ssl-revoke-best-effort`, because the certificate names no list of revoked ones |
+| Python | `ssl.create_default_context(cafile="ohand-ca.pem")` |
+| Node.js | `NODE_EXTRA_CA_CERTS=ohand-ca.pem`. That process then accepts it for every address |
+
+Do not add it to the certificates that a whole computer trusts. Whoever has the key could then pose as any website there.
+
+### Use a public certificate
+
+Apps that cannot be given a certificate need one that everyone accepts. `tailscale cert` makes one. **It puts the
+name of this computer and of your tailnet in public logs, and they stay there.** If the name should not be public, rename
+the computer in Tailscale first. HTTPS has to be
 [turned on for the tailnet](https://tailscale.com/docs/how-to/set-up-https-certificates). Then run:
 
 ```sh
@@ -196,10 +304,10 @@ ohand serve --host <iPhone Tailscale IP> --pairing-file ~/iphone.plist --allow-h
   --tls-cert my-mac.example.ts.net.crt --tls-key my-mac.example.ts.net.key
 ```
 
-- `ohand` does not start if others can read the key.
 - Agents must use the name, not the IP address.
-- The certificate lasts 90 days. Run `tailscale cert` again before that, and restart the server.
-- `--insecure-http` serves a real iPhone without a certificate and accepts the risk above. `--fake` needs neither.
+- It lasts 90 days. Run `tailscale cert` again before that, and restart the server.
+
+`--insecure-http` serves without any certificate and accepts the risk above.
 
 ## For client developers
 
@@ -208,5 +316,7 @@ ohand serve --host <iPhone Tailscale IP> --pairing-file ~/iphone.plist --allow-h
 - Redirect URIs must match exactly and be `https://` or loopback. Only the port of a loopback URI may differ. This
   includes `localhost`, which RFC 8252 does not, because current MCP clients register it without a port. Custom schemes
   such as `myapp://` are refused.
+- An invitation is exchanged at `/token` with the grant type `urn:ietf:params:oauth:grant-type:pre-authorized_code` and
+  the parameter `pre-authorized_code`. `client_id` can be any name without spaces. Use the same one for refreshing.
 - Access tokens last 1 hour and work only for the address they were issued for. Refresh tokens last 30 days and change
   on every use. Using an old one again ends the connection.

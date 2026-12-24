@@ -40,6 +40,7 @@ its battery this way is not checked yet.
 | `reason` | object or null | `code` from the list below, and a `message` for people |
 | `next` | string or null | One thing to do |
 | `last_failure` | object or null | With a connection: the `code` of the last failure of the commands, and `at` in seconds since 1970. Only for the iPhone saved with `ohand use`. Failures of `ohand serve` are not in there |
+| `shortcut` | object or null | `null` when [the shortcut on the iPhone](../access.md#from-the-iphone) is off. Otherwise `works`, and `why_not` when it cannot take control |
 
 `way` and `online` come from the `tailscale` command on this computer. Without it they are `null`.
 
@@ -63,6 +64,6 @@ its battery this way is not checked yet.
 | `developer_image` | The developer services of the iPhone did not start. | Keep the iPhone unlocked and try again, and restart it if that does not help. |
 | `preparing` | The developer services are being started, as after every restart. | Keep the iPhone unlocked and ask again in a minute. |
 | `connecting` | The connection is being made. | Ask again in a few seconds. |
-| `in_use` | Another ohand has the iPhone, for example `ohand serve`. | Wait until it is done, or stop it. |
+| `in_use` | Another request is running, or another ohand has the iPhone. | Wait until it is done, or stop it. |
 | `no_cable` | No iPhone was saved, and there is not exactly one on the cable. | Connect one iPhone by cable, or save one with `ohand use`. |
 | `unknown` | Nobody can tell why. The message says which step failed. | Do what the message says, or run `ohand stop` and then `ohand status --verbose` to see the last step. |

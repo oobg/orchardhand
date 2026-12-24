@@ -144,11 +144,17 @@ pub struct Report {
     pub elements: usize,
     /// In points, if the iPhone said it.
     pub screen: Option<Size>,
+    /// How many of them can be tapped, such as buttons and fields. Only the reading
+    /// order is judged for the others.
+    pub controls: usize,
+    /// How many have a place in the reading order.
+    #[serde(skip)]
+    placed: usize,
     /// The most serious first, then in the order of the screen.
     pub findings: Vec<Finding>,
     pub not_judged: Vec<NotJudged>,
     /// What no tree can show.
-    pub not_checked: [Unchecked; 4],
+    pub not_checked: [Unchecked; 5],
     /// Whether [`Report::without_names`] took the names out.
     pub names_left_out: bool,
     /// Passed on from the tree.
@@ -190,7 +196,7 @@ pub enum Rule {
     ReadingOrder,
 }
 
-/// An element in a finding. Its value is left out on purpose.
+/// An element of the report. Its value is left out on purpose.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Found {
     #[serde(rename = "ref")]
@@ -202,7 +208,8 @@ pub struct Found {
     pub name: Option<String>,
     /// In points, to one decimal.
     pub size: Option<Size>,
-    /// Where to press, in points from the top left.
+    /// Where to press, in whole points from the top left, like in `ohand screen`.
+    /// Without a name, it tells where the element is.
     pub at: Option<Place>,
 }
 
@@ -218,11 +225,11 @@ pub struct Size {
     pub height: f64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct NotJudged {
     pub why: Why,
     /// Empty when it is about the whole screen.
-    pub elements: Vec<String>,
+    pub elements: Vec<Found>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -235,6 +242,8 @@ pub enum Why {
     /// The iPhone sent no name, which is not the same as an empty one. Or it is a
     /// field with an empty name: a search field on a real iPhone had only a value.
     NameUnknown,
+    /// The tree left the name out, because it has a hidden value in it.
+    NameWithheld,
     /// No position, or an empty one.
     SizeUnknown,
     /// Keys are not measured, because most belong to the keyboard of iOS.
@@ -247,6 +256,8 @@ pub enum Unchecked {
     Contrast,
     CutOffText,
     PicturesWithoutDescription,
+    /// A button can be called "button" or like its file, such as "ic_close".
+    MeaningOfNames,
     ElementsMissingFromTree,
 }
 
@@ -309,12 +320,15 @@ impl Report {
             complete,
             elements: tree.elements.len(),
             screen: tree.screen.and_then(|screen| screen.size()),
+            controls: tree.elements.iter().filter(|e| e.kind.takes_taps()).count(),
+            placed: tree.elements.iter().filter(|e| e.size().is_some()).count(),
             findings,
             not_judged,
             not_checked: [
                 Unchecked::Contrast,
                 Unchecked::CutOffText,
                 Unchecked::PicturesWithoutDescription,
+                Unchecked::MeaningOfNames,
                 Unchecked::ElementsMissingFromTree,
             ],
             names_left_out: false,
@@ -325,11 +339,35 @@ impl Report {
     /// Takes out every name from the screen, because a button can be called like a
     /// message or a person. The name of the app stays.
     pub fn without_names(mut self) -> Self {
-        for found in self.findings.iter_mut().flat_map(|f| &mut f.elements) {
+        let found = self.findings.iter_mut().flat_map(|f| &mut f.elements);
+        for found in found.chain(self.not_judged.iter_mut().flat_map(|n| &mut n.elements)) {
             found.name = None;
         }
         self.names_left_out = true;
         self
+    }
+
+    /// How many elements at least one check could not judge.
+    pub fn not_fully_judged(&self) -> usize {
+        let open = self.not_judged.iter().flat_map(|n| &n.elements);
+        open.map(|e| &e.id).collect::<HashSet<_>>().len()
+    }
+
+    /// Whether something could be read too late or too early. One element cannot.
+    pub fn has_order(&self) -> bool {
+        self.complete && self.placed > 1
+    }
+
+    /// How many elements no check could judge, apart from the reading order.
+    pub fn not_judged_at_all(&self) -> usize {
+        let of = |whys: &[Why]| {
+            let open = self.not_judged.iter().filter(|n| whys.contains(&n.why));
+            let open = open.flat_map(|n| &n.elements);
+            open.map(|e| &e.id).collect::<HashSet<_>>()
+        };
+        let size = of(&[Why::SizeUnknown, Why::KeySize]);
+        let name = of(&[Why::NameUnknown, Why::NameWithheld]);
+        of(&[Why::TypeUnknown]).len() + name.intersection(&size).count()
     }
 
     pub fn count(&self, level: Level) -> usize {
@@ -352,12 +390,12 @@ impl Report {
 
 fn judge(elements: &[Element]) -> (Vec<Finding>, Vec<NotJudged>) {
     let mut findings = Vec::new();
-    let mut open: BTreeMap<Why, Vec<String>> = BTreeMap::new();
+    let mut open: BTreeMap<Why, Vec<Found>> = BTreeMap::new();
     let mut names: Vec<Vec<&Element>> = Vec::new();
     let mut known: HashMap<&str, usize> = HashMap::new();
 
     for element in elements {
-        let mut skip = |why| open.entry(why).or_default().push(element.id.clone());
+        let mut skip = |why| open.entry(why).or_default().push(element.found());
         if element.kind == Kind::Unknown {
             skip(Why::TypeUnknown);
         }
@@ -366,6 +404,7 @@ fn judge(elements: &[Element]) -> (Vec<Finding>, Vec<NotJudged>) {
         }
 
         match element.name.as_deref().map(str::trim) {
+            None if element.withheld.iter().any(|what| what == "name") => skip(Why::NameWithheld),
             None => skip(Why::NameUnknown),
             Some(name) if is_blank(name) => {
                 if element.kind.is_field() {
@@ -388,7 +427,10 @@ fn judge(elements: &[Element]) -> (Vec<Finding>, Vec<NotJudged>) {
             None => skip(Why::SizeUnknown),
             Some(size) => {
                 let side = size.width.min(size.height);
-                let level = if side < MINIMUM {
+                let level = if side < MINIMUM && element.kind == Kind::Link {
+                    // One inside of a text is as high as its line, and that is fine.
+                    Some(Level::Confirm)
+                } else if side < MINIMUM {
                     Some(Level::Problem)
                 } else if side < RECOMMENDED {
                     Some(Level::Advice)
@@ -424,7 +466,8 @@ fn judge(elements: &[Element]) -> (Vec<Finding>, Vec<NotJudged>) {
         .filter(|name| name.as_deref() != Some(""))
         .collect();
     let secrets = secrets.as_ref().and_then(Secrets::of);
-    for found in findings.iter_mut().flat_map(|f| &mut f.elements) {
+    let found = findings.iter_mut().flat_map(|f| &mut f.elements);
+    for found in found.chain(open.values_mut().flatten()) {
         found.name = found.name.take().filter(|name| {
             found.kind != Kind::PasswordField && secrets.as_ref().is_some_and(|s| !s.are_in(name))
         });
@@ -520,7 +563,7 @@ fn is_telling(name: &str) -> bool {
 /// A name without what a reader may not notice: upper case, spaces, characters
 /// that cannot be seen, and different ways to write the same character. `None` if
 /// it is too long, before or after.
-fn comparable(name: &str) -> Option<String> {
+pub(crate) fn comparable(name: &str) -> Option<String> {
     let too_long = |text: &str| text.chars().nth(LONGEST_COMPARED).is_some();
     if too_long(name) {
         return None;
@@ -600,6 +643,9 @@ struct Element {
     kind: Kind,
     name: Option<String>,
     value_status: Option<String>,
+    /// Missing in older trees.
+    #[serde(default)]
+    withheld: Vec<String>,
     frame: Option<Frame>,
     tap: Option<Tap>,
 }
@@ -646,8 +692,8 @@ impl Element {
             name: self.name.clone(),
             size: self.size(),
             at: self.tap.as_ref().map(|tap| Place {
-                x: tenths(tap.x),
-                y: tenths(tap.y),
+                x: tap.x.round_ties_even(),
+                y: tap.y.round_ties_even(),
             }),
         }
     }

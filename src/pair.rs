@@ -51,10 +51,19 @@ const LIMITS: Limits = Limits {
     wrong_codes: 3,
 };
 
+/// What the owner does on the iPhone.
+pub const HOW: &[&str] = &[
+    "On the iPhone, connected to the same Wi-Fi as this computer:",
+    "1. Open Settings, Privacy & Security, Developer Mode, Remote Device Pairing.",
+    "2. Choose orchardhand.",
+    "3. Type the 6-digit code that appears here.",
+    "Waiting for 5 minutes. Press Control-C to cancel.",
+];
+
 /// Let one iPhone on the same Wi-Fi pair with this computer. This computer only
-/// listens until this returns. `say` gets the instructions and the code, as plain
-/// lines of text.
-pub async fn over_wifi(say: &dyn Fn(&str)) -> Result<Pairing> {
+/// listens until this returns. `say` gets the lines of `how` once it listens, and
+/// then the code, as plain lines of text.
+pub async fn over_wifi(how: &[&str], say: &dyn Fn(&str)) -> Result<Pairing> {
     // A name of its own for every pairing. iOS may replace a pairing that has the
     // same name, and that could be the one of another computer.
     let pairing = RpPairingFile::generate(&Uuid::new_v4().to_string());
@@ -66,11 +75,7 @@ pub async fn over_wifi(say: &dyn Fn(&str)) -> Result<Pairing> {
     let announced = Announced::start(PAIRABLE_HOST_SERVICE_TYPE, &host, &pairing.identifier, port)
         .map_err(cannot_announce)?;
 
-    say("On the iPhone, connected to the same Wi-Fi as this computer:");
-    say("1. Open Settings, Privacy & Security, Developer Mode, Remote Device Pairing.");
-    say(&format!("2. Choose {NAME}."));
-    say("3. Type the 6-digit code that appears here.");
-    say("Waiting for 5 minutes. Press Control-C to cancel.");
+    how.iter().for_each(|line| say(line));
     let result = tokio::select! {
         result = accept(&listener, &host, pairing, say, &LIMITS) => result,
         _ = tokio::signal::ctrl_c() => Err(Error::Invalid("cancelled, nothing was paired".into())),
@@ -423,7 +428,16 @@ mod tests {
             )
         };
         let (result, ()) = timeout(Duration::from_secs(60), both).await.unwrap();
-        assert!(TcpStream::connect(("127.0.0.1", port)).await.is_err());
+        // A program that another test starts has our open files for a moment, and with
+        // them this port.
+        let closed = async {
+            while TcpStream::connect(("127.0.0.1", port)).await.is_ok() {
+                sleep(Duration::from_millis(5)).await;
+            }
+        };
+        timeout(Duration::from_secs(5), closed)
+            .await
+            .expect("it still listens");
         (result, lines.into_inner())
     }
 

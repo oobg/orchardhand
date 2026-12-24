@@ -7,6 +7,7 @@ use super::{calls::Call, reason::Code};
 use crate::{
     check::{Language, Refusal},
     control::{self, Front, Outcome, Reason, tree::Unread},
+    elements::{Choice, Named, Unclear},
 };
 
 /// `capture` names the picture the caller has just looked at. Without it, the
@@ -25,6 +26,13 @@ pub enum Request {
     /// Accessibility problems on the screen, without the names on it.
     Check {
         json: bool,
+    },
+    /// Reads the screen right before it, so it needs no picture.
+    TapNamed {
+        named: Named,
+        press: Press,
+        wait: Wait,
+        show: bool,
     },
     Tap {
         x: f64,
@@ -311,6 +319,20 @@ impl From<&Unread> for Why {
     }
 }
 
+impl From<&Unclear> for Why {
+    fn from(unclear: &Unclear) -> Self {
+        let code = match unclear {
+            Unclear::NoName => Code::Invalid,
+            Unclear::NoApp => Code::Covered,
+            Unclear::Incomplete => Code::Incomplete,
+            Unclear::NotFound | Unclear::NoSuchNumber(_) => Code::NotFound,
+            Unclear::Ambiguous(_) => Code::Ambiguous,
+            Unclear::NotTappable => Code::NotTappable,
+        };
+        Self::new(code, unclear.to_string())
+    }
+}
+
 /// The text of these leaves out which app is in front, because it may be one
 /// that the owner protects.
 impl From<&Reason> for Why {
@@ -337,7 +359,7 @@ impl From<&Reason> for Why {
             Reason::WrongApp { .. } => {
                 return Self::new(
                     Code::WrongApp,
-                    "the app in front is not the one in that picture",
+                    "the app in front is not the one that you looked at",
                 );
             }
             Reason::AppHidden => Code::AppHidden,
@@ -395,6 +417,13 @@ impl From<&Reason> for Why {
             }
             Reason::OutOfTime | Reason::TooSlow => Code::Timeout,
             Reason::Interrupted | Reason::StoppedBecause(_) | Reason::Halted => Code::Stopped,
+            Reason::Disabled | Reason::OffScreen => Code::NotTappable,
+            Reason::OrientationUnknown => Code::OrientationUnknown,
+            Reason::CoveredBySystem => Code::Covered,
+            Reason::Covered => Code::Overlapped,
+            Reason::Moved => Code::ScreenChanged,
+            Reason::OldMark => Code::OldScreen,
+            Reason::Incomplete => Code::Incomplete,
             Reason::Phone(_) => Code::Iphone,
             _ => Code::Refused,
         };
@@ -416,13 +445,20 @@ pub struct Installed {
     pub bundle_id: String,
 }
 
+/// How many cells a grid has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Size {
+    pub columns: u16,
+    pub rows: u16,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Step {
     pub step: String,
     pub ms: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Answer {
     pub outcome: Ending,
     pub reason: Option<Why>,
@@ -440,11 +476,20 @@ pub struct Answer {
     pub found_by_sound: Option<String>,
     /// Names the picture in `png` for the next input.
     pub capture: Option<String>,
+    /// The grid that names the cells, for `ohand grid`.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub grid: Option<Size>,
     /// For several steps: how many were done.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub done: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub apps: Option<Vec<Installed>>,
+    /// Those that have the wanted name.
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub choices: Vec<Choice>,
+    /// What the screen says now, when it changed before a tap by name.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub screen: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub timing: Vec<Step>,
     /// What a preset relied on without being able to check it.
@@ -462,6 +507,12 @@ pub struct Answer {
 }
 
 impl Answer {
+    /// Takes out what travels beside the rest: the picture or the text.
+    pub(crate) fn attachment(&mut self) -> Vec<u8> {
+        let text = self.text.take().map(String::into_bytes);
+        self.png.take().or(text).unwrap_or_default()
+    }
+
     pub fn new(outcome: Ending, reason: Option<Why>) -> Self {
         Self {
             outcome,
@@ -470,8 +521,11 @@ impl Answer {
             state: None,
             app: None,
             capture: None,
+            grid: None,
             done: None,
             apps: None,
+            choices: Vec::new(),
+            screen: None,
             timing: Vec::new(),
             calls: Vec::new(),
             unchecked: Vec::new(),

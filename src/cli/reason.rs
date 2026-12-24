@@ -35,12 +35,15 @@ codes! {
     OldCapture "old_capture"
         "The last picture is older than 60 seconds, was used already, or is not the one in --capture."
         "Run `ohand screen --image now.png`, look at it, then repeat the command.";
+    NoGrid "no_grid"
+        "A cell needs the picture with the last grid. There is none, or --size or --capture means another one."
+        "Run `ohand grid screen --image now.png`, look at it, then name a cell in it.";
     LookFirst "look_first"
         "An earlier input ended in unknown, and nobody has looked at the screen since."
-        "Run `ohand screen --image now.png` and see what the earlier input did.";
+        "Run `ohand screen --image now.png`, or `ohand screen`, and see what the earlier input did.";
     ScreenChanged "screen_changed"
-        "The screen does not look like your last picture any more."
-        "Run `ohand screen --image now.png`, look at it, and choose the point again.";
+        "The screen does not look like your last picture any more, or it changed before a tap by name."
+        "Look again: `ohand screen --image now.png` for a point, or `ohand screen` for a name. Then choose again.";
     ScreenDiffers "screen_differs"
         "The app does not look as it did when the preset was measured."
         "Look with `ohand screen --image now.png`. If it is the right page, measure the preset again.";
@@ -48,8 +51,8 @@ codes! {
         "Another app came to the front while the picture was taken or the screen was read."
         "Repeat the command.";
     WrongApp "wrong_app"
-        "The app in front is not the one in your last picture."
-        "Run `ohand screen --image now.png` and check where you are.";
+        "The app in front is not the one in your last picture, or not the one of the screen that --screen names."
+        "Look again with `ohand screen --image now.png` or `ohand screen`, and check where you are.";
     AppNotFound "app_not_found"
         "No app has a name like this, or several do."
         "Find it with `ohand apps`, then use the bundle ID.";
@@ -116,6 +119,30 @@ codes! {
     ScreenUnreadable "screen_unreadable"
         "It is not known which keyboard is on the screen."
         "Look at the picture and add --keyboard korean or --keyboard english.";
+    NotFound "not_found"
+        "Nothing on the screen has exactly this name, or not that many do."
+        "See the names with `ohand screen`. It may also be further down: swipe, then try again.";
+    Ambiguous "ambiguous"
+        "Several things on the screen have this name, so nothing was tapped."
+        "Choose one of the listed ones with --number, or narrow it down with --type.";
+    Incomplete "incomplete"
+        "A part of the screen did not arrive, so there may be another one with this name."
+        "Repeat the command once, or tap a point in a picture: `ohand screen --image now.png`.";
+    NotTappable "not_tappable"
+        "It is turned off, or not on the screen."
+        "See the screen with `ohand screen`. Something else may have to be done or filled in first.";
+    OldScreen "old_screen"
+        "The screen that --screen names is not one of the last 8 that were read."
+        "Read it again with `ohand screen`, and choose from that.";
+    Overlapped "overlapped"
+        "Something else on the screen is in the same place, and the iPhone does not say which is on top."
+        "Look at a picture and tap a point: `ohand screen --image now.png`.";
+    OrientationUnknown "orientation_unknown"
+        "The iPhone did not say which way its screen is turned."
+        "Hold the iPhone upright and repeat the command, or tap a point in a picture.";
+    Covered "covered"
+        "It is the Home Screen, or something like Control Center covers the app. Nothing there is tapped by its name."
+        "Open the app with `ohand open`, or look at a picture and tap a point: `ohand screen --image now.png`.";
     ServiceMissing "service_missing"
         "The iPhone does not offer its screen as text. This happens when Developer Mode is off."
         "Look at a picture instead: `ohand screen --image now.png`.";
@@ -159,6 +186,9 @@ codes! {
         "Something else is in the way."
         "Read the message, then look with `ohand screen --image now.png`.";
 }
+
+/// When the answer already has the new screen.
+pub const CHOOSE_AGAIN: &str = "Choose again from the screen below, with its number in --screen.";
 
 /// What to do now. How it ended counts more than why.
 pub fn next(outcome: Ending, code: &str) -> Option<&'static str> {

@@ -8,21 +8,26 @@ pub mod answer;
 pub mod calls;
 pub mod cause;
 pub mod devices;
+mod grid;
 pub mod help;
+mod history;
 pub mod keeper;
 pub mod labs;
 mod names;
 pub mod net;
 pub(crate) mod picture;
-mod preset;
+pub(crate) mod preset;
 pub mod reason;
 pub mod rules;
 pub mod runs;
 pub mod saved;
 mod script;
 pub mod session;
+pub mod setup;
+pub mod speak;
 pub mod status;
 pub(crate) mod switcher;
+pub(crate) mod times;
 pub mod way;
 pub mod wire;
 
@@ -39,17 +44,20 @@ use tokio::sync::broadcast::error::RecvError;
 use tokio_util::{sync::CancellationToken, task::AbortOnDropHandle};
 
 use crate::{
+    elements::{Kind as ElementKind, Named},
     notices::{self, Feed, Kind, Told},
     phone::{Error, Phone, Point, Result},
     serve::{handover, state::Store},
 };
 use alias::{Alias, Aliases};
 use answer::{Answer, Ending, Go, Key, Keyboard, Noticed, Press, Request, Wait, Way, Why};
+use grid::Grid;
 use preset::{Measured, Preset};
 use reason::Code;
 use rules::Rules;
 use runs::Run;
 use saved::Address;
+use speak::{News, Speaker};
 
 /// Slow enough that a list does not glide far.
 const SWIPE_SECONDS: f64 = 0.5;
@@ -87,12 +95,29 @@ pub enum Command {
         #[command(flatten)]
         out: Out,
     },
-    /// Tap a point, given as fractions of the screen (0.5 0.5 is the center)
+    /// Tap a point, given as fractions of the screen (0.5 0.5 is the center), or
+    /// something by its name
     Tap {
         /// How far from the left, from 0 to 1
-        x: f64,
+        #[arg(required_unless_present = "name")]
+        x: Option<f64>,
         /// How far from the top, from 0 to 1
-        y: f64,
+        #[arg(required_unless_present = "name")]
+        y: Option<f64>,
+        /// Tap what has exactly this name in `ohand screen`. Needs no picture
+        #[arg(long, value_name = "NAME", conflicts_with_all = ["x", "y", "capture"])]
+        name: Option<String>,
+        /// Only something of this type, like in `ohand screen`
+        #[arg(long = "type", value_name = "TYPE", requires = "name", conflicts_with_all = ["x", "y"])]
+        kind: Option<ElementKind>,
+        /// Which one, if several have that name: 1 is the first
+        #[arg(long, value_name = "N", requires = "name", conflicts_with_all = ["x", "y"], value_parser = clap::value_parser!(u16).range(1..))]
+        number: Option<u16>,
+        /// The number after "screen" in what `ohand screen` printed. Taps only if the
+        /// screen still says the same. Without it, the same name in another dialog that
+        /// opened since is tapped
+        #[arg(long, value_name = "SCREEN", requires = "name", conflicts_with_all = ["x", "y"])]
+        screen: Option<String>,
         /// Tap twice
         #[arg(long, conflicts_with = "hold")]
         double: bool,
@@ -205,6 +230,16 @@ pub enum Command {
         #[command(flatten)]
         out: Out,
     },
+    /// Show how long the apps of the saved iPhone usually take
+    Stats {
+        #[command(subcommand)]
+        action: Option<StatsAction>,
+        /// Print JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Delete the times that `ohand stats` shows
+    Forget,
     /// List the runs that have a name: waiting, running and recent ones
     Runs {
         /// Print JSON
@@ -243,6 +278,10 @@ pub enum Command {
         /// Print one JSON object per line
         #[arg(long)]
         json: bool,
+        /// Also say aloud on this computer when commands start, end or are refused
+        /// and who has control. Never says the name of an app or typed text
+        #[arg(long)]
+        speak: bool,
     },
     /// Wait until something happens
     Wait {
@@ -260,10 +299,84 @@ pub enum Command {
         #[command(subcommand)]
         action: Option<LabsAction>,
     },
+    /// Show which commands ran, how they ended and how long they took
+    History {
+        #[command(subcommand)]
+        action: Option<HistoryAction>,
+        /// How many, the latest last
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+        /// Print one JSON object per line
+        #[arg(long)]
+        json: bool,
+    },
+    /// Tap and swipe by the cells of a grid, on screens that only a picture shows
+    Grid {
+        #[command(subcommand)]
+        action: GridAction,
+    },
     /// Close the connection that is kept open between commands
     Stop,
     #[command(name = keeper::COMMAND, hide = true)]
     Keep,
+}
+
+#[derive(Subcommand)]
+pub enum GridAction {
+    /// Take a picture with a grid and the name of every cell on it
+    Screen {
+        /// Save it as a PNG, or use - for standard output
+        #[arg(long, value_name = "FILE")]
+        image: PathBuf,
+        /// How many columns. More of them make smaller cells
+        #[arg(long, value_name = "COLUMNS", default_value_t = 16, value_parser = clap::value_parser!(u16).range(2..=i64::from(grid::MOST)))]
+        size: u16,
+        #[command(flatten)]
+        out: Out,
+    },
+    /// Tap the middle of a cell
+    Tap {
+        /// Like H12, or H12.3 for one ninth of it: 1 is its top left, 9 its bottom right
+        cell: String,
+        /// Tap twice
+        #[arg(long, conflicts_with = "hold")]
+        double: bool,
+        /// Keep the finger down for this long
+        #[arg(long, value_name = "SECONDS")]
+        hold: Option<f64>,
+        /// When to come back
+        #[arg(
+            long,
+            value_name = "STATE",
+            default_value = "seen",
+            conflicts_with = "image"
+        )]
+        wait: Wait,
+        /// Refuse it if the last grid has another number of columns
+        #[arg(long, value_name = "COLUMNS")]
+        size: Option<u16>,
+        #[command(flatten)]
+        look: Look,
+        #[command(flatten)]
+        out: Out,
+    },
+    /// Move a finger from the middle of one cell to another
+    Swipe {
+        /// Where it starts
+        from: String,
+        /// Where it ends
+        to: String,
+        /// How long it takes, up to 10. A short one lets a list glide on
+        #[arg(long, value_name = "SECONDS", default_value_t = SWIPE_SECONDS)]
+        time: f64,
+        /// Refuse it if the last grid has another number of columns
+        #[arg(long, value_name = "COLUMNS")]
+        size: Option<u16>,
+        #[command(flatten)]
+        look: Look,
+        #[command(flatten)]
+        out: Out,
+    },
 }
 
 #[derive(Subcommand)]
@@ -278,6 +391,24 @@ pub enum LabsAction {
         /// From `ohand labs`
         name: String,
     },
+}
+
+#[derive(Subcommand)]
+pub enum StatsAction {
+    /// Delete the times and measure nothing any more
+    Off,
+    /// Measure again
+    On,
+}
+
+#[derive(Subcommand)]
+pub enum HistoryAction {
+    /// Delete it
+    Clear,
+    /// Delete it and note nothing any more
+    Off,
+    /// Note commands again
+    On,
 }
 
 #[derive(Subcommand)]
@@ -350,6 +481,7 @@ impl Command {
                 | Self::Net { .. }
                 | Self::Check { .. }
                 | Self::Screen { ids: true, .. }
+                | Self::Tap { name: Some(_), .. }
         )
     }
 
@@ -361,10 +493,13 @@ impl Command {
                 | Self::Use { .. }
                 | Self::Shell
                 | Self::Labs { .. }
+                | Self::History { .. }
                 | Self::Stop
                 | Self::Keep
                 | Self::Wait { .. }
                 | Self::Alias { .. }
+                | Self::Stats { .. }
+                | Self::Forget
                 | Self::Runs { .. }
         )
     }
@@ -377,8 +512,11 @@ impl Command {
                 | Self::Keep
                 | Self::Wait { .. }
                 | Self::Alias { .. }
+                | Self::Stats { .. }
+                | Self::Forget
                 | Self::Labs { .. }
                 | Self::Runs { .. }
+                | Self::History { .. }
         )
     }
 
@@ -456,13 +594,11 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
     let (request, image, out) = match command {
         Command::Use { .. } => {
             let address = given.ok_or_else(|| Error::Invalid("give --pairing-file".into()))?;
-            // It may be connected to the iPhone that was saved before.
-            keeper::stop(&dir).await?;
-            if !address.is_saved_in(&dir) {
-                cause::LastFailure::forget(&dir);
-            }
-            address.save(&dir)?;
+            let is_served = choose(&dir, &address).await?;
             println!("Saved. Commands without options now use this iPhone.");
+            if is_served {
+                println!("`ohand serve` goes on with the iPhone that it was started with.");
+            }
             if let Some(proxy) = address.proxy {
                 let word = if proxy.is_trusted() { " (trusted)" } else { "" };
                 println!("They reach it through the proxy at {proxy}{word}.");
@@ -509,6 +645,11 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
             println!("{name} is {}.", if on { "on" } else { "off" });
             return Ok(ExitCode::SUCCESS);
         }
+        Command::History {
+            action,
+            limit,
+            json,
+        } => return show_history(&dir, action, limit, json),
         Command::Keep => {
             keeper::run().await?;
             return Ok(ExitCode::SUCCESS);
@@ -518,8 +659,12 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
             timeout,
             json,
         } => return wait(&dir, event, timeout, json).await,
-        Command::Events { json } => {
+        Command::Events { json, speak } => {
+            let speaker = speak.then(Speaker::start).transpose()?;
             let each = |event: &serde_json::Value| {
+                if let Some(speaker) = &speaker {
+                    speaker.hear(event);
+                }
                 let line = if json {
                     event.to_string()
                 } else {
@@ -541,6 +686,9 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
                 ended = keeper::watch(&dir, &address, each) => {
                     ended?;
                     eprintln!("The connection was closed.");
+                    if let Some(speaker) = speaker {
+                        speaker.finish(News::Control("The connection was closed.")).await;
+                    }
                 }
                 _ = tokio::signal::ctrl_c() => {}
             }
@@ -558,10 +706,17 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
             }
             return Ok(ExitCode::SUCCESS);
         }
+        Command::Stats { action, json } => return show_times(&dir, action, json),
+        Command::Forget => {
+            drop(times::forget(&dir)?);
+            println!("The times were deleted.");
+            return Ok(ExitCode::SUCCESS);
+        }
         Command::Net { action } => {
             return net::run(&dir, action, || saved_or(find(given)?)).await;
         }
         Command::Alias { action } => return change_aliases(&dir, action),
+        Command::Grid { action } => return use_grid(&dir, action, || find(given)).await,
         Command::Preset { action } => return use_preset(&dir, action, || find(given)).await,
         Command::Do {
             name,
@@ -572,8 +727,8 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
             refuse_terminal(image.as_deref())?;
             let address = saved_or(find(given)?)?;
             let began = Instant::now();
-            let answer = run_preset(&dir, &address, &name, &values, image.is_some()).await?;
-            return present(&answer, image.as_deref(), out, began);
+            let answer = run_preset(&dir, &address, &name, &values, image.is_some()).await;
+            return finish(&dir, "do", answer, image.as_deref(), out, began);
         }
         command => {
             let mut asked = request(command)?;
@@ -586,10 +741,104 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
     let address = saved_or(find(given)?)?;
     let began = Instant::now();
     let answer = match named {
-        Some((name, once_per)) => run_named(&dir, &address, &request, &name, once_per).await?,
-        None => ask(&dir, &address, &request).await?,
+        Some((name, once_per)) => run_named(&dir, &address, &request, &name, once_per).await,
+        None => ask(&dir, &address, &request).await,
     };
-    present(&answer, image.as_deref(), out, began)
+    let kind = history::kind(&request);
+    finish(&dir, kind, answer, image.as_deref(), out, began)
+}
+
+/// From now on, commands without options use this iPhone. True when a running server
+/// goes on with its own.
+async fn choose(dir: &Path, address: &Address) -> Result<bool> {
+    // It may be connected to the iPhone that was saved before.
+    let stopped = keeper::stop_unless_served(dir).await?;
+    // The server can go on measuring the one from before, so nothing may be noted
+    // until the new one is saved.
+    let mut _unnoted = None;
+    if !address.is_saved_in(dir) {
+        _unnoted = Some(times::forget(dir)?);
+        cause::LastFailure::forget(dir);
+    }
+    address.save(dir)?;
+    Ok(matches!(stopped, keeper::Stopped::Refused(_)))
+}
+
+/// Notes the command in the history while its answer is printed.
+fn finish(
+    dir: &Path,
+    kind: &str,
+    answer: Result<Answer>,
+    image: Option<&Path>,
+    out: Out,
+    began: Instant,
+) -> Result<ExitCode> {
+    let noting = history::note(dir, kind, answer.as_ref().ok(), began.elapsed());
+    let ended = answer.and_then(|answer| present(&answer, image, out, began));
+    noting.finish();
+    ended
+}
+
+fn show_history(
+    dir: &Path,
+    action: Option<HistoryAction>,
+    limit: usize,
+    as_json: bool,
+) -> Result<ExitCode> {
+    match action {
+        Some(HistoryAction::Clear) => {
+            history::clear(dir)?;
+            println!("The history was deleted.");
+        }
+        Some(HistoryAction::Off) => {
+            history::switch(dir, false)?;
+            println!("The history was deleted, and nothing is noted any more.");
+        }
+        Some(HistoryAction::On) => {
+            history::switch(dir, true)?;
+            println!("Commands are noted from now on.");
+        }
+        None => {
+            let entries = history::list(dir, limit)?;
+            for entry in &entries {
+                println!("{}", if as_json { json(entry)? } else { entry.line() });
+            }
+            if !history::is_on(dir) {
+                eprintln!("The history is off. `ohand history on` turns it on.");
+            } else if entries.is_empty() {
+                eprintln!("Nothing is noted yet.");
+            }
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn show_times(dir: &Path, action: Option<StatsAction>, as_json: bool) -> Result<ExitCode> {
+    match action {
+        Some(StatsAction::Off) => {
+            times::switch(dir, false)?;
+            println!("The times were deleted, and nothing is measured any more.");
+        }
+        Some(StatsAction::On) => {
+            times::switch(dir, true)?;
+            println!("Times are measured from now on.");
+        }
+        None => {
+            let apps = times::list(dir)?;
+            if as_json {
+                println!("{}", json(&apps)?);
+            }
+            for app in apps.iter().filter(|_| !as_json) {
+                app.lines().for_each(|line| println!("{line}"));
+            }
+            if !times::is_on(dir) {
+                eprintln!("Measuring is off. `ohand stats on` turns it on.");
+            } else if apps.is_empty() {
+                eprintln!("Nothing was measured yet.");
+            }
+        }
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 /// Only when no run with this name stands in the way.
@@ -691,8 +940,12 @@ fn change_aliases(dir: &Path, action: AliasAction) -> Result<ExitCode> {
             } else {
                 Alias::App(target)
             };
+            let is_app = matches!(alias, Alias::App(_));
             Aliases::change(dir, |aliases| aliases.add(&name, alias))?;
             println!("Saved.");
+            if is_app {
+                println!("{}", alias::SEEN);
+            }
         }
         AliasAction::List => {
             for (name, alias, built_in) in Aliases::load(dir)?.list() {
@@ -713,6 +966,79 @@ fn change_aliases(dir: &Path, action: AliasAction) -> Result<ExitCode> {
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// Turns cells into points. Everything after that is the same as for other inputs.
+async fn use_grid(
+    dir: &Path,
+    action: GridAction,
+    find: impl FnOnce() -> Result<Option<Address>>,
+) -> Result<ExitCode> {
+    let began = Instant::now();
+    let (made, image, out, kind) = match action {
+        GridAction::Screen { image, size, out } => (
+            Ok((Request::Screen, size, None)),
+            Some(image),
+            out,
+            "screen",
+        ),
+        GridAction::Tap {
+            cell,
+            double,
+            hold,
+            wait,
+            size,
+            look,
+            out,
+        } => {
+            let made = Grid::wanted(dir, size, look.capture.as_deref()).and_then(|grid| {
+                let (x, y) = grid.point(&cell)?;
+                let request = Request::Tap {
+                    x,
+                    y,
+                    press: Press::from_options(double, hold),
+                    wait,
+                    capture: Some(grid.capture),
+                    show: look.image.is_some(),
+                };
+                Ok((request, grid.size.columns, Some(grid.size)))
+            });
+            (made, look.image, out, "tap")
+        }
+        GridAction::Swipe {
+            from,
+            to,
+            time,
+            size,
+            look,
+            out,
+        } => {
+            let made = Grid::wanted(dir, size, look.capture.as_deref()).and_then(|grid| {
+                let request = Request::Swipe {
+                    path: answer::Path::Points {
+                        from: grid.point(&from)?,
+                        to: grid.point(&to)?,
+                        seconds: time,
+                    },
+                    capture: Some(grid.capture),
+                    show: look.image.is_some(),
+                };
+                Ok((request, grid.size.columns, Some(grid.size)))
+            });
+            (made, look.image, out, "swipe")
+        }
+    };
+    refuse_terminal(image.as_deref())?;
+    let address = saved_or(find()?)?;
+    let answer = match made {
+        Ok((request, columns, size)) => ask(dir, &address, &request).await.map(|mut answer| {
+            answer.grid = size;
+            grid::put_on(dir, &mut answer, columns);
+            answer
+        }),
+        Err(why) => Ok(Answer::new(Ending::NotSent, Some(why))),
+    };
+    finish(dir, kind, answer, image.as_deref(), out, began)
 }
 
 async fn use_preset(
@@ -743,7 +1069,9 @@ async fn use_preset(
             refuse_terminal(image.as_deref())?;
             let preset = preset::load(&name)?;
             let address = saved_or(find()?)?;
-            let screen = opened(dir, &address, &preset).await?;
+            let screen = opened(dir, &address, &preset).await;
+            history::note(dir, "preset", screen.as_ref().ok(), began.elapsed()).finish();
+            let screen = screen?;
             let Some(png) = &screen.png else {
                 return present(&screen, None, Out::default(), began);
             };
@@ -764,9 +1092,11 @@ async fn use_preset(
             let preset = preset::load(&name)?;
             let address = saved_or(find()?)?;
             let measured = Measured::load(dir, &name, &preset, &address)?;
-            let mut screen = ask(dir, &address, &Request::Screen).await?;
-            compare(&preset, &measured, &mut screen, Ending::Failed);
-            return present(&screen, None, Out::default(), began);
+            let mut screen = ask(dir, &address, &Request::Screen).await;
+            if let Ok(screen) = &mut screen {
+                compare(&preset, &measured, screen, Ending::Failed);
+            }
+            return finish(dir, "preset", screen, None, Out::default(), began);
         }
     }
     Ok(ExitCode::SUCCESS)
@@ -1047,19 +1377,39 @@ fn request(command: Command) -> Result<Asked> {
         Command::Tap {
             x,
             y,
+            name,
+            kind,
+            number,
+            screen,
             double,
             hold,
             wait,
             look,
             out,
         } => {
-            let request = Request::Tap {
-                x,
-                y,
-                press: Press::from_options(double, hold),
-                wait,
-                capture: look.capture,
-                show: look.image.is_some(),
+            let press = Press::from_options(double, hold);
+            let show = look.image.is_some();
+            let request = match (x, y, name) {
+                (_, _, Some(name)) => Request::TapNamed {
+                    named: Named {
+                        name,
+                        kind,
+                        number: number.map(usize::from),
+                        screen,
+                    },
+                    press,
+                    wait,
+                    show,
+                },
+                (Some(x), Some(y), None) => Request::Tap {
+                    x,
+                    y,
+                    press,
+                    wait,
+                    capture: look.capture,
+                    show,
+                },
+                _ => return Err(Error::Invalid("give a point or --name".into())),
             };
             (request, look.image, out)
         }
@@ -1142,10 +1492,14 @@ fn request(command: Command) -> Result<Asked> {
         | Command::Wait { .. }
         | Command::Net { .. }
         | Command::Labs { .. }
+        | Command::History { .. }
         | Command::Alias { .. }
+        | Command::Stats { .. }
+        | Command::Forget
         | Command::Do { .. }
         | Command::Runs { .. }
         | Command::Preset { .. }
+        | Command::Grid { .. }
         | Command::Stop
         | Command::Keep => {
             return Err(Error::Invalid("this command does not work here".into()));
@@ -1246,9 +1600,17 @@ fn present(answer: &Answer, image: Option<&Path>, out: Out, began: Instant) -> R
     Ok(ExitCode::from(answer.outcome.exit_code()))
 }
 
-fn next_of(answer: &Answer) -> Option<&'static str> {
+fn next_of(answer: &Answer) -> Option<String> {
+    if answer.screen.is_some() {
+        return Some(reason::CHOOSE_AGAIN.into());
+    }
     let code = answer.reason.as_ref().map_or("", |why| &why.code);
-    reason::next(answer.outcome, code)
+    let next = reason::next(answer.outcome, code)?;
+    // Cells only count in a picture with a grid.
+    Some(match answer.grid {
+        Some(_) => next.replace("`ohand screen ", "`ohand grid screen "),
+        None => next.into(),
+    })
 }
 
 /// Someone could take an old picture for the result, and repeat what they did.
@@ -1261,7 +1623,7 @@ fn forget_picture(file: &Path) -> bool {
     is_picture && std::fs::remove_file(file).is_ok()
 }
 
-fn describe(answer: &Answer) -> String {
+pub(crate) fn describe(answer: &Answer) -> String {
     if let Some(apps) = &answer.apps {
         let lines = apps.iter().map(|a| format!("{}  {}", a.bundle_id, a.name));
         return lines.collect::<Vec<_>>().join("\n");
@@ -1289,6 +1651,9 @@ fn describe(answer: &Answer) -> String {
     if let Some(capture) = &answer.capture {
         text += &format!("  capture: {capture}");
     }
+    if let Some(answer::Size { columns, rows }) = answer.grid {
+        text += &format!("  grid: {columns} x {rows}");
+    }
     if let Some(why) = &answer.reason {
         text += &format!("  {}: {}", why.code, why.message);
     }
@@ -1300,6 +1665,9 @@ fn describe(answer: &Answer) -> String {
     }
     if let Some(next) = next_of(answer) {
         text += &format!("\nNext: {next}");
+    }
+    if let Some(screen) = &answer.screen {
+        text += &format!("\nThe screen now: {}", screen.trim_end());
     }
     text
 }

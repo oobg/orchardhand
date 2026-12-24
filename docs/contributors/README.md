@@ -9,7 +9,7 @@ cargo test --locked
 python3 scripts/check-docs.py
 ```
 
-No test needs an iPhone. They use a pretend one. CI runs the same commands on Linux, Windows and macOS.
+No test needs an iPhone. They use a pretend one. CI runs the same commands on Linux, Windows and macOS. For a draft pull request it only uses Linux, and does the rest once the draft is marked as ready.
 
 To try the control module on your own iPhone, use the [example](../guides/open-connection.md#try-it). Read
 [Safety](../safety.md) first.

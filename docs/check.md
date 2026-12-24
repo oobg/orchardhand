@@ -15,6 +15,7 @@ ohand check          # or ohand check --json
 | --- | --- | --- |
 | `no_name` | Possible problem | A control has a name that is empty or has only characters that cannot be seen. [WCAG 4.1.2](https://www.w3.org/WAI/WCAG22/Understanding/name-role-value.html) |
 | `small_target` | Possible problem | The shorter side is under 28 points, [Apple's minimum](https://developer.apple.com/design/human-interface-guidelines/accessibility) |
+| `small_target` | To confirm | The same for a link. One inside of a text is as high as its line, which is fine |
 | `same_name` | To confirm | Several controls have the same name. Often fine, as with "Delete" in a list |
 | `reading_order` | To confirm | Something is read after an element that is further down. [WCAG 1.3.2](https://www.w3.org/WAI/WCAG22/Understanding/meaningful-sequence.html) |
 | `small_target` | Recommendation | The shorter side is under 44 points, Apple's default size |
@@ -28,7 +29,9 @@ languages, that is the one on the left. Something that is read too early or too 
 ## Output
 
 The plain text is made for listening: the result first, then one thing per line, the most serious first. Each line says what
-is wrong before it says where. There are no tables or signs. After five elements, a line only says how many more there are.
+is wrong before it says where. There are no tables or signs. The first line also says how many elements were not fully judged,
+and when there are no buttons or fields. Findings that would sound the same share a line, as in "18 possible problems in 3
+lines". After five elements, a line only says how many more there are.
 
 ```text
 "Shop", 6 elements. 2 possible problems, 1 to confirm, 1 recommendation.
@@ -36,16 +39,15 @@ is wrong before it says where. There are no tables or signs. After five elements
 2. Possible problem. Button is small, 24 by 24 points. Apple's minimum is 28 by 28. Where: e6 at the bottom left, 40 across and 700 down.
 3. To confirm. Button is read after something further down. Does this order make sense by ear? Where: e2 at the top left, 40 across and 80 down. It comes right after e1 at the bottom, 195 across and 800 down.
 4. Recommendation. Button is small, 40 by 44 points. Apple recommends 44 by 44. Where: e2 at the top left, 40 across and 80 down.
-Not checked: contrast, cut-off text, pictures without a description, elements that a screen reader does not get.
+Not checked: contrast, cut-off text, pictures without a description, whether the names make sense, elements that a screen reader does not get.
 Names are left out, because they can be private.
 ```
 
 The numbers are points from the top left. To see the name, look for the same place in
 [`ohand screen`](cli.md#read-the-screen), as long as the screen has not changed. It is written like `@350,80` there.
 
-The JSON (`ohand.check`, version 1) has the same in `findings`, `not_judged` and `not_checked`, without sentences. If the
-screen could not be checked, the answer has a `reason` like that of any other command. The exit code says whether the
-check ran, not whether it found something.
+The JSON (`ohand.check`, version 1) has the same in `findings`, `not_judged` and `not_checked`, without sentences and with every element. `controls` is how many
+of the `elements` can be tapped. With 0, only the reading order was checked. If the screen could not be checked, the answer has a `reason` like that of any other command. The exit code says whether the check ran, not whether it found something.
 
 The library function `orchardhand::check::check` checks a [screen tree](spec/screen-tree-format.md) that you already
 have. Its report has the names, unless you call `without_names`.
@@ -54,8 +56,8 @@ Both show characters that cannot be seen, such as zero-width spaces and marks th
 
 ## What it does not say
 
-- **Nothing found does not mean that the app is easy to use.** Contrast, cut-off text, pictures without a description and elements missing from the tree are never checked, and every report says so.
-- **What the iPhone did not send is not judged.** `not_judged` lists elements without a known type, name or size. Fields with an empty name are there too, and keys are not measured. If part of the screen did not arrive, nothing on it is judged.
+- **Nothing found does not mean that the app is easy to use.** Contrast, cut-off text, pictures without a description, whether the names make sense and elements missing from the tree are never checked, and every report says so. A button called `ic_close` is not found.
+- **What the iPhone did not send is not judged.** `not_judged` lists elements without a known type, name or size, and where they are. A name that the tree left out, because it may have something secret in it, is there as `name_withheld`. Fields with an empty name are there too, and keys are not measured. If part of the screen did not arrive, nothing on it is judged.
 
 ## Private data
 

@@ -16,7 +16,7 @@ use std::{
         Arc,
         atomic::{AtomicU64, Ordering},
     },
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use base64::{Engine, prelude::BASE64_URL_SAFE_NO_PAD};
@@ -27,14 +27,24 @@ use subtle::ConstantTimeEq;
 use super::{private, shortcut};
 use crate::phone::{Error, Result};
 
+/// How long to wait for another process that changes something. That takes a moment,
+/// unless it was suspended.
+const LOCK: Duration = Duration::from_secs(3);
+/// The same for a file that could not be read. Every request reads several.
+const REPLACING: Duration = Duration::from_millis(300);
+
 const MINUTE: u64 = 60;
 const HOUR: u64 = 60 * MINUTE;
-const DAY: u64 = 24 * HOUR;
+pub(super) const DAY: u64 = 24 * HOUR;
 pub const ACCESS_TOKEN_LIFE: u64 = HOUR;
 /// An agent that stays away this long has to be connected again.
 const REFRESH_TOKEN_LIFE: u64 = 30 * DAY;
 /// How long an app waits for approval.
 pub const APPROVAL_LIFE: u64 = 10 * MINUTE;
+/// How long an invitation waits for its agent.
+pub const INVITATION_LIFE: u64 = 10 * MINUTE;
+/// More at once are a mistake. The oldest ones end.
+const INVITATIONS: usize = 10;
 /// Asking and registering need no permission. So there are limits for each device
 /// and for all of them together, and nobody is pushed out while a login may still
 /// be going on.
@@ -190,6 +200,42 @@ pub struct Asking {
     pub given: Option<Rights>,
 }
 
+/// Lets one agent in without an approval. Kept by the hash of its secret.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Invitation {
+    /// What the owner calls the agent.
+    pub name: String,
+    pub rights: Rights,
+    pub until: u64,
+    /// Still there for a while, to notice when it comes back.
+    pub used: bool,
+    /// It came back, so not even its first login goes on.
+    #[serde(default)]
+    pub ended: bool,
+}
+
+/// What an invitation gave.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Accepted {
+    pub name: String,
+    pub rights: Rights,
+    /// The hash of the invitation.
+    pub invitation: String,
+}
+
+/// Why an invitation does not let someone in.
+#[derive(Debug, PartialEq)]
+pub enum Uninvited {
+    /// It never existed, or its time is over.
+    Unknown,
+    /// The one with this name was used before. Whoever used it is disconnected now.
+    Used(String),
+    /// It came from another device than the one that opened the page.
+    Elsewhere,
+    /// It gives nothing of what the app asks for, and is still good.
+    Nothing,
+}
+
 /// Too many others ask already.
 #[derive(Debug, PartialEq)]
 pub struct TooMany;
@@ -203,6 +249,12 @@ pub struct Connection {
     /// The one MCP endpoint its tokens are good for.
     pub resource: String,
     pub created: u64,
+    /// The device that picked up the tokens. Older versions did not note it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<IpAddr>,
+    /// The hash of the invitation that it came with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invitation: Option<String>,
     access: String,
     access_until: u64,
     /// Part of every refresh token of this connection, however old. With the
@@ -249,8 +301,18 @@ pub struct State {
     generation: u64,
     /// By the number on the page.
     asking: BTreeMap<String, Asking>,
+    /// Older versions do not know it, so it is only there when needed.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    invitations: BTreeMap<String, Invitation>,
     pub clients: BTreeMap<String, Registered>,
     pub connections: BTreeMap<String, Connection>,
+    /// The iPhone that all of this is about. Older versions did not note it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    iphone: Option<String>,
+    /// Connections for other iPhones. They are good again when `ohand serve` runs
+    /// for that iPhone.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub elsewhere: BTreeMap<String, BTreeMap<String, Connection>>,
 }
 
 impl Default for State {
@@ -263,13 +325,50 @@ impl Default for State {
             protected: RECOMMENDED.iter().map(|id| (*id).to_owned()).collect(),
             generation: 0,
             asking: BTreeMap::new(),
+            invitations: BTreeMap::new(),
             clients: BTreeMap::new(),
             connections: BTreeMap::new(),
+            iphone: None,
+            elsewhere: BTreeMap::new(),
         }
     }
 }
 
 impl State {
+    /// The server runs for this iPhone now. What the owner allowed for another one
+    /// does not count here. Returns how many agents that leaves out.
+    pub fn serves(&mut self, iphone: &str) -> usize {
+        let last = self.iphone.replace(iphone.to_owned());
+        let Some(last) = last.filter(|last| last != iphone) else {
+            return 0;
+        };
+        self.generation += 1;
+        self.asking.clear();
+        self.invitations.clear();
+        let own = self.elsewhere.remove(iphone).unwrap_or_default();
+        let left = std::mem::replace(&mut self.connections, own);
+        let count = left.len();
+        if count > 0 {
+            self.elsewhere.insert(last, left);
+        }
+        count
+    }
+
+    /// Ends the login of one agent, for whichever iPhone.
+    pub fn disconnect(&mut self, id: &str) -> bool {
+        let mut all = std::iter::once(&mut self.connections).chain(self.elsewhere.values_mut());
+        let is_found = all.any(|connections| connections.remove(id).is_some());
+        self.elsewhere
+            .retain(|_, connections| !connections.is_empty());
+        is_found
+    }
+
+    fn all_connections(&self) -> impl Iterator<Item = (&String, &Connection)> {
+        self.connections
+            .iter()
+            .chain(self.elsewhere.values().flatten())
+    }
+
     pub fn is_protected(&self, bundle_id: &str) -> bool {
         self.protected
             .iter()
@@ -352,11 +451,98 @@ impl State {
         self.asking.clear();
     }
 
-    /// Ends every connection and every login that is going on.
+    pub fn invite(&mut self, now: u64, code: String, invitation: Invitation) {
+        self.invitations.retain(|_, i| i.until > now);
+        while self.invitations.len() >= INVITATIONS {
+            let oldest = self.invitations.iter().min_by_key(|(_, i)| i.until);
+            let Some(oldest) = oldest.map(|(code, _)| code.clone()) else {
+                break;
+            };
+            self.invitations.remove(&oldest);
+        }
+        self.invitations.insert(code, invitation);
+    }
+
+    /// Uses up an invitation, for what of `wanted` it gives. When it comes back, two
+    /// parties had it, and what the first one got ends.
+    pub fn accept(
+        &mut self,
+        now: u64,
+        code: &str,
+        wanted: Rights,
+    ) -> std::result::Result<Accepted, Uninvited> {
+        let key = hash(code);
+        // Noticed for as long as the connection lasts.
+        let came = |c: &Connection| c.invitation.as_ref() == Some(&key);
+        let first = self.all_connections().find(|(_, c)| came(c));
+        if let Some((id, name)) = first.map(|(id, c)| (id.clone(), c.name.clone())) {
+            self.disconnect(&id);
+            if let Some(invitation) = self.invitations.get_mut(&key) {
+                invitation.ended = true;
+            }
+            return Err(Uninvited::Used(name));
+        }
+        let invitation = self.invitations.get_mut(&key);
+        let Some(invitation) = invitation.filter(|i| i.until > now) else {
+            return Err(Uninvited::Unknown);
+        };
+        if invitation.used {
+            invitation.ended = true;
+            return Err(Uninvited::Used(invitation.name.clone()));
+        }
+        let given = invitation.rights.and(wanted);
+        if given == Rights::default() {
+            return Err(Uninvited::Nothing);
+        }
+        invitation.used = true;
+        invitation.until = now + INVITATION_LIFE;
+        Ok(Accepted {
+            name: invitation.name.clone(),
+            rights: given,
+            invitation: key,
+        })
+    }
+
+    /// Whether a login with this used invitation may go on.
+    pub fn is_invited(&self, invitation: &str) -> bool {
+        let invitation = self.invitations.get(invitation);
+        invitation.is_some_and(|i| i.used && !i.ended)
+    }
+
+    /// Answers an open page with an invitation in place of the owner. `None` when
+    /// the page is gone or was answered already.
+    pub fn answer_invited(
+        &mut self,
+        now: u64,
+        number: &str,
+        page: &str,
+        code: &str,
+        device: IpAddr,
+    ) -> Option<std::result::Result<Accepted, Uninvited>> {
+        let asking = self.asking(now, number)?;
+        if asking.page != page || asking.given.is_some() {
+            return None;
+        }
+        if asking.device != device {
+            return Some(Err(Uninvited::Elsewhere));
+        }
+        let accepted = self.accept(now, code, asking.rights);
+        Some(accepted.inspect(|accepted| {
+            if let Some(asking) = self.asking.get_mut(number) {
+                asking.given = Some(accepted.rights);
+            }
+        }))
+    }
+
+    /// Ends every connection, every login that is going on and every invitation.
     pub fn disconnect_all(&mut self) -> usize {
         self.generation += 1;
         self.asking.clear();
-        std::mem::take(&mut self.connections).len()
+        self.invitations.clear();
+        let count = self.all_connections().count();
+        self.connections.clear();
+        self.elsewhere.clear();
+        count
     }
 
     pub fn register(
@@ -365,9 +551,8 @@ impl State {
         client: Registered,
     ) -> std::result::Result<String, TooMany> {
         let used: BTreeSet<&str> = self
-            .connections
-            .values()
-            .map(|c| c.client_id.as_str())
+            .all_connections()
+            .map(|(_, c)| c.client_id.as_str())
             .chain(self.asking.values().map(|a| a.client_id.as_str()))
             .collect();
         let mut unused: Vec<(u64, IpAddr, String)> = self
@@ -421,7 +606,7 @@ impl State {
         self.forget_expired(now);
         let id = loop {
             let id = short_id(8);
-            if !self.connections.contains_key(&id) {
+            if self.all_connections().all(|(other, _)| *other != id) {
                 break id;
             }
         };
@@ -432,6 +617,8 @@ impl State {
             rights,
             resource,
             created: now,
+            device: None,
+            invitation: None,
             access: String::new(),
             access_until: 0,
             family: hash(&family),
@@ -441,6 +628,14 @@ impl State {
         let tokens = connection.renew(now, &id, &family);
         self.connections.insert(id.clone(), connection);
         (id, tokens)
+    }
+
+    /// Notes where a new connection came from.
+    pub fn came(&mut self, id: &str, device: IpAddr, invitation: Option<String>) {
+        if let Some(connection) = self.connections.get_mut(id) {
+            connection.device = Some(device);
+            connection.invitation = invitation;
+        }
     }
 
     /// The live connection this access token belongs to.
@@ -488,6 +683,11 @@ impl State {
     }
 
     pub fn forget_expired(&mut self, now: u64) {
+        for connections in self.elsewhere.values_mut() {
+            connections.retain(|_, c| c.refresh_until > now);
+        }
+        self.elsewhere
+            .retain(|_, connections| !connections.is_empty());
         self.connections.retain(|_, c| c.refresh_until > now);
     }
 }
@@ -525,7 +725,7 @@ pub fn same(a: &str, b: &str) -> bool {
     a.as_bytes().ct_eq(b.as_bytes()).into()
 }
 
-fn random<const N: usize>() -> [u8; N] {
+pub(super) fn random<const N: usize>() -> [u8; N] {
     let mut bytes = [0; N];
     getrandom::fill(&mut bytes).expect("this computer has no source of randomness");
     bytes
@@ -546,6 +746,8 @@ fn six_digits() -> String {
         }
     }
 }
+
+pub(super) const STATE: &str = "state.json";
 
 /// The state on disk. Clones share the clock.
 #[derive(Clone)]
@@ -579,7 +781,7 @@ impl Store {
             ahead: Arc::default(),
             holder: uuid::Uuid::new_v4(),
         };
-        let _lock = store.lock(true)?;
+        let lock = store.lock(true)?;
         if !store.file().exists() {
             let mut state = State::default();
             // The owner deleted the state, but the shortcut still works.
@@ -588,7 +790,7 @@ impl Store {
             }
             store.write(&state)?;
         }
-        store.load()?;
+        store.load_locked(&lock)?;
         Ok(store)
     }
 
@@ -613,15 +815,37 @@ impl Store {
     }
 
     pub fn read(&self) -> Result<State> {
-        let _lock = self.lock(false)?;
-        self.load()
+        self.parse(self.whole(STATE))
+    }
+
+    /// Reads a file that is only ever changed with [`Store::replace`]. That does not
+    /// need the lock. Every request reads one, and many at once would keep whoever
+    /// wants to change something waiting, such as the owner who takes control. Whoever
+    /// holds the lock uses [`Store::whole_locked`], because this may wait for it.
+    pub fn whole(&self, name: &str) -> io::Result<Vec<u8>> {
+        let file = self.dir.join(name);
+        fs::read(&file).or_else(|e| {
+            // Only on Windows does a file that is being replaced look unreadable.
+            if cfg!(unix) || e.kind() == io::ErrorKind::NotFound {
+                return Err(e);
+            }
+            // Perhaps that was just now. Why it cannot be read says more
+            // than why there is no lock.
+            let _lock = self.lock_within(false, REPLACING);
+            fs::read(&file)
+        })
+    }
+
+    /// The same for whoever holds the lock.
+    pub fn whole_locked(&self, _: &fs::File, name: &str) -> io::Result<Vec<u8>> {
+        fs::read(self.dir.join(name))
     }
 
     /// Change the state. Nothing else can change it in between, and it is on
     /// disk when this returns.
     pub fn update<T>(&self, change: impl FnOnce(&mut State) -> T) -> Result<T> {
-        let _lock = self.lock(true)?;
-        let before = self.load()?;
+        let lock = self.lock(true)?;
+        let before = self.load_locked(&lock)?;
         let mut state = before.clone();
         let result = change(&mut state);
         if state != before {
@@ -630,8 +854,14 @@ impl Store {
         Ok(result)
     }
 
-    /// Held until the file is dropped.
+    /// Held until the file is dropped. Gives up when another process does not let go of
+    /// it. The same process must not ask for it again meanwhile.
     pub fn lock(&self, exclusive: bool) -> Result<fs::File> {
+        self.lock_within(exclusive, LOCK)
+    }
+
+    pub(super) fn lock_within(&self, exclusive: bool, longest: Duration) -> Result<fs::File> {
+        let until = Instant::now() + longest;
         let file = private::options()
             .read(true)
             .write(true)
@@ -639,28 +869,55 @@ impl Store {
             .truncate(false)
             .open(self.dir.join("lock"))
             .and_then(|file| {
-                if exclusive {
-                    file.lock()?;
-                } else {
-                    file.lock_shared()?;
+                loop {
+                    let locked = if exclusive {
+                        file.try_lock()
+                    } else {
+                        file.try_lock_shared()
+                    };
+                    match locked {
+                        Ok(()) => return Ok(file),
+                        Err(fs::TryLockError::Error(e)) => return Err(e),
+                        Err(fs::TryLockError::WouldBlock) if Instant::now() < until => {
+                            std::thread::sleep(Duration::from_millis(2));
+                        }
+                        Err(fs::TryLockError::WouldBlock) => {
+                            return Err(io::Error::other(
+                                "another ohand has been changing it for too long. It may be \
+                                 suspended with Ctrl-Z. Let it go on with fg, or end it, and try \
+                                 again",
+                            ));
+                        }
+                    }
                 }
-                Ok(file)
             });
         file.map_err(|e| broken("lock the state", &e))
     }
 
     fn file(&self) -> PathBuf {
-        self.dir.join("state.json")
+        self.dir.join(STATE)
     }
 
-    fn load(&self) -> Result<State> {
-        let data = fs::read(self.file()).map_err(|e| broken("read the state", &e))?;
+    fn load_locked(&self, lock: &fs::File) -> Result<State> {
+        self.parse(self.whole_locked(lock, STATE))
+    }
+
+    fn parse(&self, data: io::Result<Vec<u8>>) -> Result<State> {
+        let file = self.file();
+        let file = file.display();
+        // Starting over would return control to the agents, so only the owner does it.
+        let delete = "delete it. That disconnects every agent, protects only the recommended apps, \
+                      and lets agents use the iPhone until you run `ohand take`";
+        let data = data.map_err(|e| match e.kind() {
+            io::ErrorKind::NotFound => broken("read the state", &e),
+            _ => Error::Invalid(format!(
+                "cannot read {file}: {e}. Everything is refused until you make it a file that \
+                 you can read, or {delete}"
+            )),
+        })?;
         serde_json::from_slice(&data).map_err(|_| {
-            // Starting over would return control to the agents.
             Error::Invalid(format!(
-                "{} is damaged. Everything is refused until you delete it, which disconnects \
-                 every agent",
-                self.file().display()
+                "{file} is damaged. Everything is refused until you {delete}"
             ))
         })
     }
@@ -668,7 +925,7 @@ impl Store {
     fn write(&self, state: &State) -> Result<()> {
         serde_json::to_vec_pretty(state)
             .map_err(io::Error::from)
-            .and_then(|data| self.replace("state.json", &data))
+            .and_then(|data| self.replace(STATE, &data))
             .map_err(|e| broken("save the state", &e))
     }
 
@@ -726,6 +983,35 @@ mod tests {
     }
 
     #[test]
+    fn reading_does_not_wait_for_a_change_and_never_sees_half_of_one() {
+        let store = temporary();
+        let lock = store.lock(true).unwrap();
+        let (done, read) = std::sync::mpsc::channel();
+        let reader = store.clone();
+        std::thread::spawn(move || done.send(reader.read().is_ok()));
+        assert_eq!(read.recv_timeout(Duration::from_secs(5)), Ok(true));
+        drop(lock);
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|all| {
+            for _ in 0..4 {
+                all.spawn(|| {
+                    let mut last = 0;
+                    while !stop.load(Ordering::SeqCst) {
+                        let takes = store.read().unwrap().takes();
+                        assert!(takes >= last);
+                        last = takes;
+                    }
+                });
+            }
+            for n in 1..=200 {
+                assert_eq!(store.update(|s| s.take().0).unwrap(), n);
+                assert_eq!(store.read().unwrap().takes(), n);
+            }
+            stop.store(true, Ordering::SeqCst);
+        });
+    }
+
+    #[test]
     fn a_number_is_approved_once_and_only_for_its_page() {
         let mut state = State::default();
         let number = state.ask(0, asking(1)).unwrap();
@@ -742,6 +1028,68 @@ mod tests {
         assert!(state.collect(APPROVAL_LIFE, &number, "page").is_none());
         assert_eq!(state.collect(0, &number, "page"), Some((Rights::ALL, 0)));
         assert!(state.collect(0, &number, "page").is_none());
+    }
+
+    #[test]
+    fn a_page_takes_an_invitation_only_from_its_own_device() {
+        let mut state = State::default();
+        let invitation = Invitation {
+            name: "Cloud".into(),
+            rights: Rights::ALL,
+            until: 60,
+            used: false,
+            ended: false,
+        };
+        state.invite(0, hash("code"), invitation);
+        let number = state.ask(0, asking(1)).unwrap();
+        let mut answer = |from| state.answer_invited(0, &number, "page", "code", device(from));
+        assert!(matches!(answer(2), Some(Err(Uninvited::Elsewhere))));
+        let Some(Ok(accepted)) = answer(1) else {
+            panic!("it is still good");
+        };
+        assert_eq!((&*accepted.name, accepted.rights), ("Cloud", Rights::ALL));
+        assert!(answer(1).is_none(), "answered already");
+        assert!(state.is_invited(&accepted.invitation));
+        assert!(state.accept(0, "code", Rights::ALL).is_err());
+        assert!(!state.is_invited(&accepted.invitation));
+    }
+
+    #[test]
+    fn a_connection_is_good_for_one_iphone_only() {
+        let mut state = State::default();
+        let connect = |state: &mut State, name: &str| {
+            state.connect(0, name.into(), "app".into(), Rights::ALL, "here".into())
+        };
+        // From an older version, which did not note the iPhone.
+        let (first, mine) = connect(&mut state, "First");
+        assert_eq!(state.serves("one"), 0);
+        let is_in =
+            |state: &State, tokens: &Tokens| state.identify(0, &tokens.access, "here").is_some();
+        assert!(is_in(&state, &mine));
+        let number = state.ask(0, asking(1)).unwrap();
+        let generation = state.generation;
+
+        assert_eq!(state.serves("two"), 1);
+        assert!(!is_in(&state, &mine));
+        let refreshed = state.refresh(0, &mine.refresh, "app", "here");
+        assert!(matches!(refreshed, Err(RefreshError::Invalid)));
+        assert!(state.asking(0, &number).is_none());
+        let client = ("Late".into(), "app".into());
+        let late = state.connect_approved(generation, 0, client, Rights::ALL, "here".into());
+        assert!(late.is_none(), "approved for the other iPhone");
+        let (_, second) = connect(&mut state, "Second");
+
+        let kept = serde_json::to_vec(&state).unwrap();
+        let mut state: State = serde_json::from_slice(&kept).unwrap();
+        assert_eq!((state.serves("two"), state.serves("one")), (0, 1));
+        assert!(is_in(&state, &mine) && !is_in(&state, &second));
+        assert_eq!(state.serves("two"), 1);
+        assert!(state.disconnect(&first) && !state.disconnect(&first));
+        assert_eq!(state.serves("one"), 1);
+        assert!(!is_in(&state, &mine));
+        assert_eq!(state.disconnect_all(), 1);
+        assert_eq!(state.serves("two"), 0);
+        assert!(!is_in(&state, &second));
     }
 
     #[test]

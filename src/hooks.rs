@@ -119,7 +119,7 @@ pub fn remove(dir: &Path, id: u64) -> Result<bool> {
     })
 }
 
-fn find(program: &str) -> Option<PathBuf> {
+pub(crate) fn find(program: &str) -> Option<PathBuf> {
     const ENDINGS: &[&str] = if cfg!(windows) {
         &["", ".exe", ".cmd", ".bat"]
     } else {
@@ -215,7 +215,9 @@ async fn carry_out(hook: &Hook, line: &str, longest: Duration) -> io::Result<()>
     #[cfg(windows)]
     {
         const NO_WINDOW: u32 = 0x0800_0000;
-        command.creation_flags(NO_WINDOW);
+        const CREATE_SUSPENDED: u32 = 0x4;
+        // `Family` lets it run, once nothing that it starts can get away.
+        command.creation_flags(NO_WINDOW | CREATE_SUSPENDED);
     }
     let mut child = command.spawn()?;
     // Dropped before the child, however this ends.
@@ -241,8 +243,21 @@ async fn carry_out(hook: &Hook, line: &str, longest: Duration) -> io::Result<()>
 
 /// What a program needs to run. The rest may hold keys and passwords, which are not
 /// for hooks.
-#[cfg(unix)]
+#[cfg(not(any(windows, target_os = "linux")))]
 const PASSED: &[&str] = &["PATH", "HOME", "LANG", "TMPDIR"];
+/// The last four say where the desktop is, for example for `notify-send`. They hold
+/// no password.
+#[cfg(target_os = "linux")]
+const PASSED: &[&str] = &[
+    "PATH",
+    "HOME",
+    "LANG",
+    "TMPDIR",
+    "DISPLAY",
+    "WAYLAND_DISPLAY",
+    "DBUS_SESSION_BUS_ADDRESS",
+    "XDG_RUNTIME_DIR",
+];
 #[cfg(windows)]
 const PASSED: &[&str] = &[
     "PATH",
@@ -305,7 +320,7 @@ struct Family(#[allow(dead_code)] std::os::windows::io::OwnedHandle);
 
 #[cfg(windows)]
 impl Family {
-    /// What the program starts belongs to the job too, if it starts it after this.
+    /// The program was started without running. What it starts belongs to the job too.
     fn of(child: &Child) -> io::Result<Self> {
         use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
         use windows_sys::Win32::System::JobObjects::{
@@ -334,11 +349,67 @@ impl Family {
             ) != 0
                 && AssignProcessToJobObject(job.as_raw_handle(), program) != 0
         };
-        if is_done {
-            Ok(Self(job))
-        } else {
-            Err(io::Error::last_os_error())
+        if !is_done {
+            return Err(io::Error::last_os_error());
         }
+        resume(child.id().ok_or(io::ErrorKind::NotFound)?)?;
+        Ok(Self(job))
+    }
+}
+
+/// Lets a program run that was started without that. The standard library does not
+/// hand out its thread, so this looks for it.
+#[cfg(windows)]
+fn resume(program: u32) -> io::Result<()> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::{
+        Foundation::INVALID_HANDLE_VALUE,
+        System::{
+            Diagnostics::ToolHelp::{
+                CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First,
+                Thread32Next,
+            },
+            Threading::{OpenThread, ResumeThread, THREAD_SUSPEND_RESUME},
+        },
+    };
+    // SAFETY: nobody else has the new handle, and it is checked before it is used.
+    let threads = unsafe {
+        let threads = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+        if threads == INVALID_HANDLE_VALUE {
+            return Err(io::Error::last_os_error());
+        }
+        OwnedHandle::from_raw_handle(threads)
+    };
+    let mut entry = THREADENTRY32 {
+        dwSize: size_of::<THREADENTRY32>() as u32,
+        ..THREADENTRY32::default()
+    };
+    let mut is_running = false;
+    // SAFETY: the handle is open, and `entry` says how large it is.
+    let mut is_there = unsafe { Thread32First(threads.as_raw_handle(), &mut entry) } != 0;
+    while is_there {
+        if entry.th32OwnerProcessID == program {
+            // SAFETY: nobody else has the new handle, and it is checked before it is used.
+            let thread = unsafe {
+                let thread = OpenThread(THREAD_SUSPEND_RESUME, 0, entry.th32ThreadID);
+                if thread.is_null() {
+                    return Err(io::Error::last_os_error());
+                }
+                OwnedHandle::from_raw_handle(thread)
+            };
+            // SAFETY: the handle is open.
+            if unsafe { ResumeThread(thread.as_raw_handle()) } == u32::MAX {
+                return Err(io::Error::last_os_error());
+            }
+            is_running = true;
+        }
+        // SAFETY: as above.
+        is_there = unsafe { Thread32Next(threads.as_raw_handle(), &mut entry) } != 0;
+    }
+    if is_running {
+        Ok(())
+    } else {
+        Err(io::ErrorKind::NotFound.into())
     }
 }
 
@@ -544,6 +615,8 @@ mod tests {
         };
         let names = until(names).await;
         assert!(names.lines().any(|name| name.eq_ignore_ascii_case("path")));
+        let desktop = is_passed(OsStr::new("DBUS_SESSION_BUS_ADDRESS"));
+        assert_eq!(desktop, cfg!(target_os = "linux"));
         // macOS adds this one by itself.
         let mut others = names
             .lines()

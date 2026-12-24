@@ -5,10 +5,13 @@ name: Release
 on:
   push:
     tags: ["v*"]
-  # Only builds, to see that a release would work.
+  # Only builds, to see that a release would work. Not for a draft.
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - .github/workflows/release.yml
+      # A new dependency needs its license text.
+      - Cargo.toml
       - scripts/install.*
       - scripts/licenses.py
 
@@ -21,6 +24,7 @@ concurrency:
 
 jobs:
   build:
+    if: ${{ !github.event.pull_request.draft }}
     strategy:
       fail-fast: false
       matrix:
@@ -48,7 +52,13 @@ jobs:
         run: grep -qxF "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
       - run: rustup toolchain install stable --profile minimal && rustup default stable
       # Nothing from a cache, because other runs can write to it.
-      - run: cargo build --locked --release --target "$TARGET"
+      - name: Build
+        run: |
+          # The Perl of Git comes first in this shell, and cannot build OpenSSL.
+          if [ "$RUNNER_OS" = Windows ]; then
+            export OPENSSL_SRC_PERL='C:\Strawberry\perl\bin\perl.exe'
+          fi
+          cargo build --locked --release --target "$TARGET"
       - name: Pack it with all licenses
         run: |
           mkdir out pack

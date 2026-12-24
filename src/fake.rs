@@ -88,6 +88,8 @@ pub struct Pace {
     pub settle: Duration,
 }
 
+type Then = Box<dyn FnOnce() + Send>;
+
 struct State {
     pace: Option<Pace>,
     /// Questions about the app in front.
@@ -98,6 +100,8 @@ struct State {
     next_front: Option<Front>,
     /// What reading the screen gives, instead of [`elements`].
     tree: Option<RawTree>,
+    /// Something shows for a moment during the next picture.
+    flashes: bool,
     actions: Vec<String>,
     connections: usize,
     looks: usize,
@@ -108,6 +112,9 @@ struct State {
     is_dark: bool,
     /// It only changes at once, when something is opened.
     screen: watch::Sender<Scene>,
+    /// Happen once.
+    before_input: Option<Then>,
+    during_input: Option<Then>,
 }
 
 impl State {
@@ -146,6 +153,7 @@ impl Default for Fake {
             front: Front::App("com.example.orchard".into()),
             next_front: None,
             tree: None,
+            flashes: false,
             actions: Vec::new(),
             connections: 0,
             looks: 0,
@@ -157,6 +165,8 @@ impl Default for Fake {
                 is_still: true,
                 changed: None,
             }),
+            before_input: None,
+            during_input: None,
         })))
     }
 }
@@ -178,6 +188,11 @@ impl Fake {
         let fake = Self::default();
         fake.state().pace = Some(pace);
         fake
+    }
+
+    #[cfg(test)]
+    pub fn set_pace(&self, pace: Pace) {
+        self.state().pace = Some(pace);
     }
 
     /// How often it was asked what is in front.
@@ -245,6 +260,19 @@ impl Fake {
         self.state().front = front;
     }
 
+    /// Does this once while the iPhone gets ready for the next touch or key. By then
+    /// everything was checked, and nothing was sent yet.
+    #[cfg(test)]
+    pub fn before_input(&self, act: impl FnOnce() + Send + 'static) {
+        self.state().before_input = Some(Box::new(act));
+    }
+
+    /// Does this once, when the next action has arrived and is not answered yet.
+    #[cfg(test)]
+    pub fn during_input(&self, act: impl FnOnce() + Send + 'static) {
+        self.state().during_input = Some(Box::new(act));
+    }
+
     #[cfg(test)]
     pub fn stops_moving(&self) {
         self.state().screen_changes();
@@ -260,6 +288,12 @@ impl Fake {
         self.state().tree = Some(tree);
     }
 
+    /// Another app shows for a moment while the next picture is taken. By the next
+    /// question, the one from before is back.
+    pub fn flash_during_look(&self) {
+        self.state().flashes = true;
+    }
+
     fn state(&self) -> MutexGuard<'_, State> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -273,6 +307,10 @@ impl Fake {
                 trouble => trouble,
             }
         };
+        let then = self.state().during_input.take();
+        if let Some(then) = then {
+            then();
+        }
         match trouble {
             Trouble::Slow => tokio::time::sleep(SLOW).await,
             Trouble::AfterAction => return Err(Fault::Lost("the connection was lost".into())),
@@ -447,6 +485,9 @@ impl Device for Fake {
         if let Some(next) = state.next_front.take() {
             state.front = next;
         }
+        if std::mem::take(&mut state.flashes) {
+            state.screen_changes();
+        }
         if state.trouble == Trouble::Look {
             return Err(Fault::Failed("no picture of \"Account 1234\"".into()));
         }
@@ -490,6 +531,10 @@ impl Device for Fake {
             tokio::time::sleep(SLOW).await;
         }
         self.before_action()?;
+        let then = self.state().before_input.take();
+        if let Some(then) = then {
+            then();
+        }
         if !self.is_ready() {
             self.takes(|pace| pace.ready).await;
         }
@@ -510,13 +555,15 @@ impl Device for Fake {
     }
 
     async fn button(&mut self, button: Button, down: bool) -> Result<(), Fault> {
-        if button != Button::Home {
-            return Err(Fault::Unsupported);
-        }
+        let (name, front) = match button {
+            Button::Home => ("home", Front::Home),
+            Button::Lock => ("lock", Front::Locked),
+            _ => return Err(Fault::Unsupported),
+        };
         if down {
-            self.act("home".into()).await?;
+            self.act(name.into()).await?;
             let mut state = self.state();
-            state.front = Front::Home;
+            state.front = front;
             state.screen_changes();
         }
         Ok(())

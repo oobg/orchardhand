@@ -31,11 +31,16 @@ hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 if-addrs = "0.16"
 mdns-sd = { version = "0.23", default-features = false, features = ["async"] }
-plist = "1.8"
+# From this version on, a list with lists far inside each other is an error.
+plist = "1.11"
 png = "0.18.1"
 regex = { version = "1", default-features = false, features = ["std", "perf", "unicode"] }
+rcgen = { version = "0.14", default-features = false, features = ["pem", "ring"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-native-roots"] }
 rmcp = { version = "3.17", default-features = false, features = ["macros", "server", "transport-streamable-http-server"] }
+# Built from source, so that every computer gets the same version. It needs Perl.
+openssl = { version = "0.10", features = ["vendored"] }
+openssl-sys = "0.9"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -43,8 +48,9 @@ serde_urlencoded = "0.7"
 sha2 = "0.10"
 subtle = "2"
 thiserror = "2"
-time = { version = "0.3", features = ["formatting"] }
+time = { version = "0.3", features = ["formatting", "macros"] }
 tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-openssl = "0.6"
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 tokio-util = { version = "0.7", features = ["io", "rt"] }
 tower-service = "0.3"
@@ -60,12 +66,11 @@ libc = "0.2"
 # To end a hook with all it started, and to keep the background process from holding
 # on to a caller's pipes.
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Diagnostics_ToolHelp", "Win32_System_JobObjects", "Win32_System_Threading"] }
 
 [dev-dependencies]
 # The fake iPhones in the tests speak the iPhone's side with this.
 idevice-srp = "0.6"
-rcgen = { version = "0.14", default-features = false, features = ["pem", "ring"] }
 tokio = { version = "1", features = ["test-util"] }
 x25519-dalek = { version = "3", features = ["static_secrets"] }
 
@@ -74,4 +79,4 @@ x25519-dalek = { version = "3", features = ["static_secrets"] }
 git = "https://github.com/jkcoxson/idevice"
 rev = "49e95846aede47a819177fcd51fcfbf92f1087a1"
 default-features = false
-features = ["ring", "usbmuxd", "tcp", "rsd", "core_device", "core_device_proxy", "display_stream", "mobile_image_mounter", "tss", "remote_pairing", "tunnel_tcp_stack", "xctest"]
+features = ["ring", "amfi", "usbmuxd", "tcp", "rsd", "core_device", "core_device_proxy", "display_stream", "mobile_image_mounter", "tss", "remote_pairing", "tunnel_tcp_stack", "xctest", "springboardservices"]
