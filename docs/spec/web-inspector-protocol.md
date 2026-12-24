@@ -17,6 +17,8 @@ How a computer finds a Safari page on an iPhone, attaches to it, reads its netwo
 | [proposed] | A choice made here. May be changed |
 | [unknown] | No usable source. The phone has to answer |
 
+**The format between the computer and the phone is partly a guess.** WebKit's source shows only its own side on the phone. Names such as `WIRMessageDataKey` are there, but which message carries them was pieced together from those names and from the reports. The reports are not proof: see the [clean-room rules](../clean-room.md).
+
 Letters such as R1 refer to [Sources](#9-sources). All sample values are invented.
 
 ## 1. Overview
@@ -169,9 +171,9 @@ __argument:
 | `WIRAutomaticallyPause` | boolean. Asks for a pause | **never send** |
 | `WIRMessageDataTypeChunkSupportedKey` | boolean. Allows split messages (section 4.2) | leave out at first [proposed] |
 
-**There is no error reply.** WebKit ignores the setup if the page number is unknown or if the page already has a remote connection. [webkit W1] Success shows as `Target.targetCreated`. On iOS 27.0.1 it came within about 0.2 seconds, and never while Safari's own inspector on a Mac held the page. [reported R2]
+**There is no error reply.** WebKit ignores the setup if the page number is unknown or if the page already has a remote connection. **It also fails silently when the page does not allow inspection:** WebKit drops the connection and sends only a new listing, without a reason. Such a page is normally missing from the listing, but this can change between listing and attaching. [webkit W1] Success shows as `Target.targetCreated`. On iOS 27.0.1 it came within about 0.2 seconds, and never while Safari's own inspector on a Mac held the page. [reported R2]
 
-If nothing arrives in 10 seconds, detach and tell the owner the possible causes: another inspector holds the page, the page is not loaded, or the page is gone. [proposed] Whether iOS 26 and later need `Target.setPauseOnStart` with `pauseOnStart: false` before they continue: [unknown]. It asks for no pause, so it is safe to try, but only after an attach without it has failed. Before attaching, a foreign `WIRConnectionIdentifierKey` in the listing already shows that the page is taken.
+If nothing arrives in 10 seconds, detach and tell the owner the possible causes: another inspector holds the page, the page does not allow inspection, the page is not loaded, or the page is gone. [proposed] Whether iOS 26 and later need `Target.setPauseOnStart` with `pauseOnStart: false` before they continue: [unknown]. It asks for no pause, so it is safe to try, but only after an attach without it has failed. Before attaching, a foreign `WIRConnectionIdentifierKey` in the listing already shows that the page is taken.
 
 ### 4.2 Data envelope
 
@@ -314,7 +316,8 @@ What issue #59 asks for, and where it comes from:
 Each cookie has `name`, `value`, `domain`, `path`, `expires`, `session`, `httpOnly`, `secure`, `sameSite` (`None`, `Lax` or `Strict`) and `partitionKey`?. [webkit W3]
 
 - WebKit collects them for the addresses of the resources in each frame of the page, not for all of Safari. [webkit W5]
-- **The answer includes values, also of `HttpOnly` cookies.** Replace each value by its length and a label as soon as it is decoded, before logs, files or agents can see it. The same goes for `Cookie`, `Set-Cookie` and `Authorization` headers, secrets in addresses, and both bodies. [proposed, from issue #59]
+- **The answer includes values, also of `HttpOnly` cookies.** Replace each value by a length range and a label as soon as it is decoded, before logs, files or agents can see it. The same goes for `Cookie`, `Set-Cookie` and `Authorization` headers, secrets in addresses, and both bodies. [proposed, from issue #59]
+- **Never give the exact length of a cookie or token,** since it can hint at what kind of secret it is. Use ranges: empty, 1 to 15, 16 to 31, 32 to 63, 64 to 127, 128 or more characters. Example: "hidden, 32 to 63 characters, value A". Equal values get the same label. [proposed]
 - No event says that a cookie changed. Compare two readings, and use `Set-Cookie` if it is visible.
 
 ### 5.5 Console
