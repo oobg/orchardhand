@@ -234,12 +234,12 @@ async fn taking_control_or_protecting_an_app_ends_a_batch() {
 
 #[tokio::test]
 async fn taking_control_for_a_moment_between_two_steps_ends_a_batch() {
-    let server = start(Fake::default()).await;
     let steps = json!([
         open_step(OTHER),
         { "action": "pause", "seconds": 0.05 },
         open_step(APP)
     ]);
+    let server = start(Fake::default()).await;
     server.phone.during_input(take_and_give(&server.store));
     let batch = server.call("iphone_batch", json!({ "steps": steps }));
     let answer = result(batch).await;

@@ -184,8 +184,13 @@ pub const MORE: &[More] = &[
         notes: &[
             "For a second terminal. Skip objects whose type you do not know.",
             "While `ohand serve` runs, it only shows who has control.",
+            "--speak uses the voice of this computer: say on macOS, spd-say or espeak on Linux, and the one of Windows. Commands do not wait for it.",
         ],
-        examples: &["ohand events", "ohand events --json"],
+        examples: &[
+            "ohand events",
+            "ohand events --json",
+            "ohand events --speak",
+        ],
         ..NONE
     },
     More {
@@ -518,6 +523,35 @@ pub const MORE: &[More] = &[
         ..NONE
     },
     More {
+        command: "stats",
+        group: "Your own names",
+        notes: &[
+            "Bundle IDs and times of the saved iPhone, only from what worked: until an app is in front, until the screen changes after a tap, and until it is still again.",
+            "No text, no names on the screen, no places, no pictures and no protected apps. The oldest of more than 100 apps goes.",
+            "Nothing waits shorter because of them yet. While `ohand serve` runs, it measures what agents do too.",
+            "--json prints a list with app, open, change and still. The last three are null, or have count, median_ms and slow_ms. The app that was used last comes last.",
+        ],
+        examples: &["ohand stats", "ohand stats --json"],
+        ..NONE
+    },
+    More {
+        command: "stats off",
+        examples: &["ohand stats off"],
+        ..NONE
+    },
+    More {
+        command: "stats on",
+        examples: &["ohand stats on"],
+        ..NONE
+    },
+    More {
+        command: "forget",
+        group: "Your own names",
+        notes: &["Saving another iPhone with `ohand use` or `ohand setup` deletes them too."],
+        examples: &["ohand forget"],
+        ..NONE
+    },
+    More {
         command: "alias",
         group: "Your own names",
         examples: &["ohand alias list"],
@@ -627,7 +661,8 @@ pub const MORE: &[More] = &[
         time: "until you stop it",
         notes: &[
             "It keeps the only connection to the iPhone. Your commands use it too, and wait in one queue with the agents.",
-            "A real iPhone needs --host, --pairing-file and a certificate for HTTPS. --fake tries it with a pretend one.",
+            "It uses the iPhone from `ohand use`, or the one from --host and --pairing-file. --fake tries it with a pretend one.",
+            "It makes its own certificate for HTTPS the first time. `ohand invite` gives that to an agent, together with the address and an invitation.",
         ],
         examples: &["ohand serve --fake"],
         ..NONE
@@ -639,6 +674,40 @@ pub const MORE: &[More] = &[
             "Only the owner runs this. An agent that approves itself or another one breaks the rules.",
         ],
         examples: &["ohand approve 123456", "ohand approve 123456 --only see"],
+        ..NONE
+    },
+    More {
+        command: "invite",
+        group: "For the owner: agents that use the MCP server",
+        notes: &[
+            "Needs `ohand serve`. The text is a secret until the agent has used it, or for 10 minutes.",
+            "Only the owner runs this. An agent that invites itself or another one breaks the rules.",
+        ],
+        examples: &["ohand invite", "ohand invite --name Cloud --only see"],
+        ..NONE
+    },
+    More {
+        command: "certificate",
+        group: "For the owner: agents that use the MCP server",
+        notes: &[
+            "Nothing has to be renewed. `ohand serve` does that by itself, and agents do not notice.",
+        ],
+        examples: &["ohand certificate"],
+        ..NONE
+    },
+    More {
+        command: "certificate save",
+        notes: &["Hand the file to the agent yourself. It must not download it from the server."],
+        examples: &["ohand certificate save ohand-ca.pem"],
+        ..NONE
+    },
+    More {
+        command: "certificate replace",
+        notes: &["Only the owner runs this. Every agent needs a new invitation afterwards."],
+        examples: &[
+            "ohand certificate replace",
+            "ohand certificate replace --allow-host my-mac.example.com",
+        ],
         ..NONE
     },
     More {

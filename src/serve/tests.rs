@@ -34,7 +34,9 @@ use crate::{
 
 mod batch;
 mod commands;
+mod invite;
 mod speed;
+mod times;
 
 const NAME: &str = "orchard.example.ts.net";
 const APP: &str = "com.example.orchard";
@@ -83,7 +85,7 @@ async fn start_at(
 ) -> Server {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    let sites = sites(address, &[NAME.into()], false).unwrap();
+    let sites = sites(address, &[NAME.into()], Trust::Nothing).unwrap();
     let site = sites[0].clone();
     let (id, tokens) = connect(&store, Rights::ALL, &site.resource());
     let stop = CancellationToken::new();
@@ -384,16 +386,19 @@ async fn only_accepts_its_own_host_and_origin() {
 fn extra_names_cannot_widen_the_host_check() {
     let address = SocketAddr::from(([100, 64, 0, 1], 7717));
     for bad in ["", "*", "http://a", "a:80", "a/b", "a b", "user@a"] {
-        assert!(sites(address, &[bad.into()], false).is_err(), "{bad:?}");
+        assert!(
+            sites(address, &[bad.into()], Trust::Nothing).is_err(),
+            "{bad:?}"
+        );
     }
     let names = ["Orchard".to_owned()];
     let site = |s: &str| Site(s.into());
     assert_eq!(
-        sites(address, &names, false).unwrap(),
+        sites(address, &names, Trust::Nothing).unwrap(),
         [site("http://100.64.0.1:7717"), site("http://orchard:7717")]
     );
     assert_eq!(
-        sites(address, &names, true).unwrap(),
+        sites(address, &names, Trust::Public).unwrap(),
         [site("https://orchard:7717")]
     );
 }
@@ -2506,7 +2511,7 @@ async fn serves_https_with_a_certificate() {
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    let sites = sites(address, &[NAME.into()], true).unwrap();
+    let sites = sites(address, &[NAME.into()], Trust::Public).unwrap();
     let site = sites[0].clone();
     let desk = desk_for(&Fake::default(), store.clone());
     let allow = tailnet::allow;
@@ -3128,9 +3133,10 @@ async fn after_recents(phone: &Fake, store: &Store) -> Desk {
 }
 
 fn serve_from(phone: &Fake, store: &Store) -> Desk {
-    let (phone, folder) = (phone.clone(), Some(store.dir().to_owned()));
+    let home = (store.dir().to_owned(), commands::address(store.dir()));
+    let phone = phone.clone();
     let access = Arc::new(store.clone());
-    Desk::open(move || phone.clone(), access, quick(), folder).unwrap()
+    Desk::open(move || phone.clone(), access, quick(), Some(home)).unwrap()
 }
 
 /// Not shown, because the app switcher may be open.
@@ -3884,6 +3890,8 @@ async fn an_agent_that_may_not_see_only_hears_who_has_control() {
         ("control.returned", "already"),
         ("control.taken", "timed_out"),
         ("control.lost", "timed_out"),
+        // Only hooks are told.
+        ("invitation.used", "unknown"),
     ] {
         let told = result(wait(event.into())).await;
         assert_eq!(told["structuredContent"]["outcome"], outcome, "{event}");
