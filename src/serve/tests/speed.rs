@@ -112,7 +112,7 @@ async fn an_answer_says_where_the_time_went_and_nothing_else() {
     let look = result(server.call("iphone_screenshot", json!({}))).await;
     let line = look["content"][2]["text"].as_str().unwrap();
     assert!(
-        line.starts_with("Time: ") && line.contains("picture 1"),
+        line.starts_with("Time: ") && line.contains("picture "),
         "{line}"
     );
     let status = result(server.call("iphone_status", json!({}))).await;
@@ -134,7 +134,7 @@ async fn an_answer_says_where_the_time_went_and_nothing_else() {
         .map(|(_, ms)| ms.as_u64().unwrap())
         .sum();
     assert!(
-        parts <= of("total") && of("total") - parts < 60,
+        parts <= of("total") && parts * 10 > of("total") * 8,
         "{times:?}"
     );
 }

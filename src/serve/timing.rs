@@ -293,6 +293,19 @@ impl<D: Device> Device for Timed<D> {
         result
     }
 
+    fn has_emoji_keyboard(&self) -> bool {
+        self.inner.has_emoji_keyboard()
+    }
+
+    async fn keys(&mut self, down: &[u8]) -> Result<(), Fault> {
+        self.hold();
+        let result = self.inner.keys(down).await;
+        if down.is_empty() {
+            self.held = None;
+        }
+        result
+    }
+
     async fn button(&mut self, button: Button, down: bool) -> Result<(), Fault> {
         self.hold();
         let result = self.inner.button(button, down).await;

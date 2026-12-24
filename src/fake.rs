@@ -8,7 +8,7 @@ use std::{
 };
 
 use base64::{Engine, prelude::BASE64_STANDARD};
-use tokio::sync::watch;
+use tokio::sync::{broadcast, watch};
 
 use crate::{
     control::{
@@ -16,9 +16,25 @@ use crate::{
         Scene, Touch,
     },
     phone::Point,
+    serve::view::{Frame, Screen},
 };
 
 const ONE_PIXEL: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+/// Left Control. The keys from here on are Control, Shift and the like.
+const FIRST_MODIFIER: u8 = 0xE0;
+
+/// Between two frames.
+const FRAME: Duration = Duration::from_millis(100);
+
+/// Each is one HEVC key frame, and the same as a PNG.
+const LIGHT: (&[u8], &[u8]) = (
+    include_bytes!("serve/view/pretend-light.h265"),
+    include_bytes!("serve/view/pretend-light.png"),
+);
+const DARK: (&[u8], &[u8]) = (
+    include_bytes!("serve/view/pretend-dark.h265"),
+    include_bytes!("serve/view/pretend-dark.png"),
+);
 
 /// How long an action takes with [`Trouble::Slow`].
 pub const SLOW: Duration = Duration::from_millis(600);
@@ -83,11 +99,24 @@ struct State {
     ready: bool,
     finger: bool,
     keys: BTreeSet<u8>,
+    /// Every tap changes between the light and the dark screen.
+    is_dark: bool,
     /// It only changes at once, when something is opened.
     screen: watch::Sender<Scene>,
 }
 
 impl State {
+    fn picture(&self) -> (&'static [u8], &'static [u8]) {
+        if self.is_dark { DARK } else { LIGHT }
+    }
+
+    fn frame(&self) -> Frame {
+        Frame {
+            is_key: true,
+            data: self.picture().0.into(),
+        }
+    }
+
     fn screen_changes(&self) {
         if self.trouble != Trouble::Frozen {
             self.screen.send_replace(Scene {
@@ -117,6 +146,7 @@ impl Default for Fake {
             ready: false,
             finger: false,
             keys: BTreeSet::new(),
+            is_dark: false,
             screen: watch::Sender::new(Scene {
                 is_still: true,
                 changed: None,
@@ -293,6 +323,28 @@ fn place(what: &str, at: Point) -> String {
     format!("{what} {} {}", short(at.x()), short(at.y()))
 }
 
+impl Screen for Fake {
+    /// Like a real one, it sends frames even when nothing changes.
+    fn watch(&self) -> broadcast::Receiver<Frame> {
+        let (frames, watching) = broadcast::channel(4);
+        let fake = self.clone();
+        tokio::spawn(async move {
+            loop {
+                let frame = fake.state().frame();
+                if frames.send(frame).is_err() {
+                    break; // nobody watches any more
+                }
+                tokio::time::sleep(FRAME).await;
+            }
+        });
+        watching
+    }
+
+    fn still(&self) -> Option<Vec<u8>> {
+        Some(self.state().picture().1.into())
+    }
+}
+
 impl Connect for Fake {
     type Device = Self;
 
@@ -396,6 +448,10 @@ impl Device for Fake {
         Some(self.state().screen.subscribe())
     }
 
+    fn has_emoji_keyboard(&self) -> bool {
+        false
+    }
+
     async fn button(&mut self, button: Button, down: bool) -> Result<(), Fault> {
         if button != Button::Home {
             return Err(Fault::Unsupported);
@@ -424,6 +480,7 @@ impl Device for Fake {
                 let mut state = self.state();
                 state.finger = false;
                 state.actions.push(place("up", at));
+                state.is_dark = !state.is_dark;
                 drop(state);
                 self.moves();
                 Ok(())
@@ -434,11 +491,28 @@ impl Device for Fake {
     async fn key(&mut self, usage: u8, down: bool) -> Result<(), Fault> {
         if down {
             self.state().keys.insert(usage);
+            if usage >= FIRST_MODIFIER {
+                // It writes nothing on its own.
+                return Ok(());
+            }
             self.act(format!("key {usage}")).await
         } else {
             self.state().keys.remove(&usage);
             Ok(())
         }
+    }
+
+    async fn keys(&mut self, down: &[u8]) -> Result<(), Fault> {
+        let new: Vec<u8> = {
+            let mut state = self.state();
+            state.keys.retain(|key| down.contains(key));
+            let is_new = |key: &&u8| !state.keys.contains(key);
+            down.iter().filter(is_new).copied().collect()
+        };
+        for key in new {
+            self.key(key, true).await?;
+        }
+        Ok(())
     }
 
     async fn set_clipboard(&mut self, _: &str) -> Result<(), Fault> {

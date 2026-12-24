@@ -521,7 +521,7 @@ impl Tools {
             Answer::Acted(acted) => report(acted, times),
             Answer::Batch(batch) => {
                 let at = batch.done;
-                batch_report(batch, at, times)
+                batch_report(*batch, at, times)
             }
         }
     }

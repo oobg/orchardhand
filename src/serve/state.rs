@@ -547,6 +547,8 @@ pub struct Store {
     dir: PathBuf,
     /// Only tests move it.
     ahead: Arc<AtomicU64>,
+    /// Tells apart who may have left a finger down, see `handover`.
+    pub(crate) holder: uuid::Uuid,
 }
 
 impl Store {
@@ -569,6 +571,7 @@ impl Store {
         let store = Self {
             dir: dir.to_owned(),
             ahead: Arc::default(),
+            holder: uuid::Uuid::new_v4(),
         };
         let _lock = store.lock(true)?;
         if !store.file().exists() {
@@ -652,20 +655,24 @@ impl Store {
     }
 
     fn write(&self, state: &State) -> Result<()> {
-        let save = || {
-            let data = serde_json::to_vec_pretty(state)?;
-            let new = self.dir.join("state.new");
-            let mut file = private::options()
-                .write(true)
-                .create(true)
-                .truncate(true)
-                .open(&new)?;
-            file.write_all(&data)?;
-            file.sync_all()?;
-            drop(file);
-            fs::rename(new, self.file())
-        };
-        save().map_err(|e: io::Error| broken("save the state", &e))
+        serde_json::to_vec_pretty(state)
+            .map_err(io::Error::from)
+            .and_then(|data| self.replace("state.json", &data))
+            .map_err(|e| broken("save the state", &e))
+    }
+
+    /// Writes a whole file, or nothing. The caller holds the lock.
+    pub fn replace(&self, name: &str, data: &[u8]) -> io::Result<()> {
+        let new = self.dir.join(format!("{name}.new"));
+        let mut file = private::options()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&new)?;
+        file.write_all(data)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(new, self.dir.join(name))
     }
 }
 

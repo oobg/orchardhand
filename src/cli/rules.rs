@@ -12,7 +12,7 @@ use std::{
 
 use serde::Deserialize;
 
-use super::answer::Why;
+use super::{answer::Why, reason::Code};
 use crate::serve::state::State;
 
 const VERSION: u32 = 1;
@@ -71,6 +71,11 @@ impl Rules {
         }
     }
 
+    /// How often the owner took control, and whether the owner has it now.
+    pub fn takes(&self) -> Result<(u64, bool), Why> {
+        self.read().map(|policy| (policy.pauses, policy.paused))
+    }
+
     /// Whether a request may come in now, and how often the owner took control before
     /// it did.
     pub fn arrive(&self) -> Result<u64, Why> {
@@ -113,13 +118,13 @@ impl Rules {
         let policy = self.read()?;
         if policy.paused {
             return Err(Why::new(
-                "taken_over",
-                "the owner has control. Run `ohand give` to hand it back",
+                Code::TakenOver,
+                "the owner has control. Only the owner returns it, with `ohand give`",
             ));
         }
         if self.asked.is_some_and(|asked| asked != policy.pauses) {
             return Err(Why::new(
-                "taken_over",
+                Code::TakenOver,
                 "the owner took control after this was asked for. Look again before you go on",
             ));
         }
@@ -129,7 +134,7 @@ impl Rules {
 
 fn broken(why: &str) -> Why {
     Why::new(
-        "rules_unreadable",
+        Code::RulesUnreadable,
         format!(
             "nothing is allowed, because the file with the owner's rules cannot be read: {why}"
         ),
