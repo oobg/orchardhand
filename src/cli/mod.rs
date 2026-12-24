@@ -101,6 +101,10 @@ pub enum Command {
         /// Which one, if several have that name: 1 is the first
         #[arg(long, value_name = "N", requires = "name", conflicts_with_all = ["x", "y"], value_parser = clap::value_parser!(u16).range(1..))]
         number: Option<u16>,
+        /// The number after "screen" in what `ohand screen` printed. Taps only if the
+        /// screen still says the same
+        #[arg(long, value_name = "SCREEN", requires = "name", conflicts_with_all = ["x", "y"])]
+        screen: Option<String>,
         /// Tap twice
         #[arg(long, conflicts_with = "hold")]
         double: bool,
@@ -1057,6 +1061,7 @@ fn request(command: Command) -> Result<Asked> {
             name,
             kind,
             number,
+            screen,
             double,
             hold,
             wait,
@@ -1071,6 +1076,7 @@ fn request(command: Command) -> Result<Asked> {
                         name,
                         kind,
                         number: number.map(usize::from),
+                        screen,
                     },
                     press,
                     wait,
@@ -1325,6 +1331,9 @@ fn describe(answer: &Answer) -> String {
     }
     if let Some(next) = next_of(answer) {
         text += &format!("\nNext: {next}");
+    }
+    if let Some(screen) = &answer.screen {
+        text += &format!("\nThe screen now: {}", screen.trim_end());
     }
     text
 }

@@ -119,6 +119,10 @@ struct Tap {
     /// Which one, when several have this name. 1 is the first in the list.
     #[serde(default)]
     number: Option<usize>,
+    /// The number after "screen" in what iphone_read_screen gave, when you took the
+    /// name from there. It taps only if the screen still says the same.
+    #[serde(default)]
+    screen: Option<String>,
     #[serde(default)]
     press: Press,
     /// Answer with a picture of the result, which takes a few seconds. Without
@@ -136,12 +140,13 @@ impl Tap {
                     name,
                     kind: self.kind,
                     number: self.number,
+                    screen: self.screen,
                 },
                 press,
                 show: self.show,
             }),
             (None, Some(x), Some(y), Some(capture))
-                if self.kind.is_none() && self.number.is_none() =>
+                if self.kind.is_none() && self.number.is_none() && self.screen.is_none() =>
             {
                 Ok(Order::Tap {
                     at: Point::new(x, y).map_err(|e| e.to_string())?,
@@ -150,9 +155,10 @@ impl Tap {
                     show: self.show,
                 })
             }
-            _ => {
-                Err("give either x, y and capture, or name, which can have type and number".into())
-            }
+            _ => Err(
+                "give either x, y and capture, or name, which can have type, number and screen"
+                    .into(),
+            ),
         }
     }
 }

@@ -775,6 +775,7 @@ impl Session {
                 keep_out: self.still_permitted()?.protected(),
                 quick: true,
             },
+            seen: named.screen.clone(),
             expect: Some(expect),
             press,
             wait: wait_of(wait, show),
@@ -786,7 +787,13 @@ impl Session {
             .time("input", self.watched(control.tap_read(tap, pick)))
             .await;
         // Says what is on the screen, so it only comes back while the rules hold.
-        let why = unclear().filter(|_| done.1.is_none());
+        let is_unclear = matches!(done.0.reason, Some(Reason::NotPicked(_)));
+        let why = unclear().filter(|_| is_unclear && done.1.is_none());
+        let changed = done.0.tree.take().filter(|_| done.1.is_none());
+        if changed.is_some() {
+            self.still_permitted()?;
+            self.front().await?;
+        }
         if let Some(why) = &why {
             self.still_permitted()?;
             self.front().await?;
@@ -795,7 +802,8 @@ impl Session {
         // These say something about pictures and keyboards elsewhere.
         if done.1.is_none() {
             done.1 = match &done.0.reason {
-                Some(Reason::ScreenMoved) => {
+                // Without the new screen, it was another app.
+                Some(Reason::ScreenMoved) | Some(Reason::Moved) if changed.is_none() => {
                     Some(Why::new(Code::AppChanged, CHANGED_WHILE_READING))
                 }
                 Some(reason @ Reason::NoScreen(_)) => {
@@ -809,6 +817,7 @@ impl Session {
         if let Some(Unclear::Ambiguous(choices)) = why {
             answer.choices = choices;
         }
+        answer.screen = changed.map(|tree| elements::text(&tree));
         if !was_sent {
             self.seen = seen;
         }

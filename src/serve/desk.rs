@@ -1439,7 +1439,7 @@ impl Hands<'_> {
         run.order.check(&**self.access, run.caller, run.takes)?;
         let control = self.phone;
         run.give(&**self.access);
-        let mut unclear = None;
+        let mut found = None;
         let report = match run.order.clone() {
             Order::Tap {
                 at, press, show, ..
@@ -1459,13 +1459,18 @@ impl Hands<'_> {
                         keep_out,
                         quick: true,
                     },
+                    seen: named.screen.clone(),
                     expect,
                     press,
                     wait: if show { Wait::Settled } else { Wait::Checked },
                 };
                 let (pick, why) = elements::picker(named);
-                let report = control.tap_read(tap, pick).await;
-                unclear = why();
+                let mut report = control.tap_read(tap, pick).await;
+                found = match (&report.reason, report.tree.take()) {
+                    (Some(Reason::NotPicked(_)), _) => why().map(|why| (NOT_ONE, why.to_string())),
+                    (_, Some(tree)) => Some((MOVED, elements::text(&tree))),
+                    _ => None,
+                };
                 report
             }
             Order::Scroll { direction, .. } => {
@@ -1509,11 +1514,11 @@ impl Hands<'_> {
             return Err("it was stopped".into());
         }
         let mut acted = self.outcome(run, report).await;
-        if let Some(unclear) = unclear {
+        if let Some((why, found)) = found {
             // A protected app could have come to the front.
             self.front(run).await?;
-            acted.detail = Some(NOT_ONE.into());
-            acted.found = Some(unclear.to_string());
+            acted.detail = Some(why.into());
+            acted.found = Some(found);
         }
         Ok(acted)
     }
@@ -1648,8 +1653,10 @@ const LOOK_FIRST: &str =
     "an earlier input may or may not have arrived. Take a new screenshot or read the screen first";
 /// The agent also gets what was found. The owner's page and the log do not.
 const NOT_ONE: &str = "nothing was tapped, because it is not clear what to tap";
-const MOVED: &str = "nothing was tapped, because the screen changed before the tap or keeps moving. Read \
-it again";
+const MOVED: &str = "nothing was tapped, because the screen changed before the tap or keeps moving. Look \
+at it again";
+const OLD_SCREEN: &str = "nothing was tapped, because that screen is not one of the last 8 that were read. Read \
+it again and choose from that";
 const OVERLAPPED: &str = "nothing was tapped, because something else on the screen is in the same place. Take a \
 screenshot and tap a point";
 const NO_SUCH_APP: &str = "no single installed app has this name. Give its bundle ID, such as \
@@ -1659,7 +1666,7 @@ const NO_EARLIER_APP: &str = "no earlier app is known. Open the one you mean ins
 pub(super) const TOO_MANY: &str = "too many of your requests are waiting. Send one after the other";
 
 /// Reasons that tell the agent what to do, and what the owner reads instead.
-const FOR_OWNER: [(&str, &str); 20] = [
+const FOR_OWNER: [(&str, &str); 21] = [
     (DISCONNECTED, "You disconnected this agent."),
     (
         NO_PERMISSION,
@@ -1688,6 +1695,10 @@ const FOR_OWNER: [(&str, &str); 20] = [
         "The screen did not have exactly one thing with the name that the agent gave.",
     ),
     (MOVED, "The screen changed before the tap."),
+    (
+        OLD_SCREEN,
+        "The agent chose from a screen that it had read too long ago.",
+    ),
     (
         OVERLAPPED,
         "Two things on the screen are in the same place, so it was not clear which one a tap would reach.",
@@ -1745,6 +1756,7 @@ fn explain(reason: &Reason) -> String {
         Reason::LookFirst => LOOK_FIRST.into(),
         Reason::Moved => MOVED.into(),
         Reason::Covered => OVERLAPPED.into(),
+        Reason::OldMark => OLD_SCREEN.into(),
         reason => reason.to_string(),
     }
 }

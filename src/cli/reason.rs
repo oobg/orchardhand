@@ -128,6 +128,9 @@ codes! {
     NotTappable "not_tappable"
         "It is turned off, or not on the screen."
         "See the screen with `ohand screen`. Something else may have to be done or filled in first.";
+    OldScreen "old_screen"
+        "The screen that --screen names is not one of the last 8 that were read."
+        "Read it again with `ohand screen`, and choose from that.";
     Overlapped "overlapped"
         "Something else on the screen is in the same place, and the iPhone does not say which is on top."
         "Look at a picture and tap a point: `ohand screen --image now.png`.";

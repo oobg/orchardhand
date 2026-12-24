@@ -1848,6 +1848,7 @@ async fn an_agent_taps_something_by_its_name_without_a_picture() {
                 name: name.into(),
                 kind: None,
                 number: None,
+                screen: None,
             },
             press: Press::Once,
             show: false,
@@ -1969,6 +1970,36 @@ async fn a_tap_by_name_stops_when_something_changed_while_reading() {
             server.assert_untouched();
         }
     }
+}
+
+#[tokio::test]
+async fn an_agent_gets_the_new_screen_when_it_changed_since_it_chose() {
+    let server = start(keypad()).await;
+    let read = result(server.call("iphone_read_screen", json!({}))).await;
+    let text = read["content"][0]["text"].as_str().unwrap();
+    let screen = text.split("screen ").nth(1).unwrap();
+    let screen = screen.split(' ').next().unwrap();
+    let tap = |screen: &str| json!({ "name": "Secret plan", "screen": screen, "show": false });
+    assert_eq!(server.outcome("iphone_tap", tap(screen)).await.0, "sent");
+    let actions = server.phone.actions();
+    let mut other = keypad_tree();
+    other.elements[1].name = Some("Delete everything?".into());
+    server.phone.shows(other);
+    let changed = result(server.call("iphone_tap", tap(screen))).await;
+    assert_eq!(changed["structuredContent"]["outcome"], "not_sent");
+    let detail = changed["structuredContent"]["detail"].as_str().unwrap();
+    assert!(
+        detail.contains("Delete everything?") && detail.contains(crate::elements::NOTE),
+        "{detail}"
+    );
+    let old = result(server.call("iphone_tap", tap("1-1"))).await;
+    assert!(old.to_string().contains("last 8"), "{old}");
+    assert_eq!(server.phone.actions(), actions);
+    let told = std::fs::read_to_string(server.store.dir().join("actions.jsonl")).unwrap();
+    assert!(
+        !told.contains("Delete") && told.contains("changed before"),
+        "{told}"
+    );
 }
 
 /// For agents that cannot see pictures.
@@ -3290,6 +3321,7 @@ async fn the_app_switcher_can_be_left_by_hand_or_without_protected_apps() {
             name: "Pick".into(),
             kind: None,
             number: None,
+            screen: None,
         },
         press: Press::Once,
         show: false,

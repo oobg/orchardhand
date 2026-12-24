@@ -362,7 +362,7 @@ impl Tree {
     /// Whether this shows an app. For the Home Screen, Control Center, Notification
     /// Center and the app switcher, a phone gave a name of only a space, also while it
     /// still said that the app below was in front.
-    pub(super) fn is_of_an_app(&self) -> bool {
+    pub(crate) fn is_of_an_app(&self) -> bool {
         let name = self.app.name.as_deref().unwrap_or_default();
         !name.chars().all(|c| c.is_whitespace() || is_hidden(c))
     }

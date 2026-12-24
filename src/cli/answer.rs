@@ -402,6 +402,7 @@ impl From<&Reason> for Why {
             Reason::CoveredBySystem => Code::Covered,
             Reason::Covered => Code::Overlapped,
             Reason::Moved => Code::ScreenChanged,
+            Reason::OldMark => Code::OldScreen,
             Reason::Incomplete => Code::Incomplete,
             Reason::Phone(_) => Code::Iphone,
             _ => Code::Refused,
@@ -456,6 +457,9 @@ pub struct Answer {
     /// Those that have the wanted name.
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub choices: Vec<Choice>,
+    /// What the screen says now, when it changed before a tap by name.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub screen: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub timing: Vec<Step>,
     /// What a preset relied on without being able to check it.
@@ -484,6 +488,7 @@ impl Answer {
             done: None,
             apps: None,
             choices: Vec::new(),
+            screen: None,
             timing: Vec::new(),
             calls: Vec::new(),
             unchecked: Vec::new(),

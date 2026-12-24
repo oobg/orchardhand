@@ -61,6 +61,10 @@ pub struct Named {
     pub kind: Option<Kind>,
     /// Which one of several, from the top of the list, beginning with 1.
     pub number: Option<usize>,
+    /// The number of the screen that the caller chose from. If it says something else
+    /// by now, nothing is tapped.
+    #[serde(default)]
+    pub screen: Option<String>,
 }
 
 /// One of several that fit. The name is the one that was asked for.
@@ -133,7 +137,7 @@ impl fmt::Display for Unclear {
 pub fn picker(
     wanted: Named,
 ) -> (
-    impl FnOnce(&Tree) -> Result<String, String> + Send + 'static,
+    impl FnMut(&Tree) -> Result<String, String> + Send + 'static,
     impl FnOnce() -> Option<Unclear>,
 ) {
     let unclear = Arc::new(Mutex::new(None));
@@ -156,8 +160,7 @@ pub fn find<'a>(tree: &'a Tree, wanted: &Named) -> Result<&'a Element, Unclear> 
     if wanted.name.trim().is_empty() {
         return Err(Unclear::NoName);
     }
-    let app = tree.app.name.as_deref().unwrap_or_default();
-    if app.trim().is_empty() {
+    if !tree.is_of_an_app() {
         return Err(Unclear::NoApp);
     }
     if !tree.complete {
@@ -232,6 +235,7 @@ mod tests {
             name: name.into(),
             kind: None,
             number: None,
+            screen: None,
         }
     }
 

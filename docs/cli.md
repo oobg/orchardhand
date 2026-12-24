@@ -133,8 +133,12 @@ for people who cannot.
 - Nothing is tapped either when a part of the screen did not arrive (`incomplete`), when it is turned off or outside the
   screen (`not_tappable`), on the Home Screen or when something like Control Center covers the app (`covered`), or when the iPhone does not
   say that it is upright (`orientation_unknown`).
-- **The screen may change before the tap.** `ohand` then reads it again. When the same thing is not in the same place, or
-  the screen keeps moving, nothing is tapped (`screen_changed`).
+- **The screen may change before the tap.** `ohand` then reads it again. When anything on it says something else, or it
+  keeps moving, nothing is tapped (`screen_changed`), and the answer has the new screen. Only a clock, a timer or a
+  percentage may go on.
+- **Say which screen you chose from:** `ohand tap --name OK --screen 7f3a9c21-12`. The number is in the first line of
+  `ohand screen`. Then an `OK` of another dialog, which came since, is not tapped. The last 8 screens are known
+  (`old_screen`).
 - The iPhone does not say which of two things is on top. When something else is in the same place, nothing is tapped
   (`overlapped`).
 - If another app comes to the front in between, or the owner protects the app or takes control, nothing is tapped.

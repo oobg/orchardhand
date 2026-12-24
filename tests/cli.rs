@@ -882,6 +882,7 @@ fn named(name: &str, kind: Option<Kind>, number: Option<usize>) -> Request {
             name: name.into(),
             kind,
             number,
+            screen: None,
         },
         press: Press::Once,
         wait: Wait::Seen,
@@ -1001,6 +1002,55 @@ async fn nothing_is_tapped_when_it_is_not_clear_what() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_name_is_tapped_on_the_screen_that_it_was_chosen_from() {
+    let (phone, folder) = with_keypad();
+    let mut session = start(&phone, &folder);
+    let from = |text: &str| {
+        let Request::TapNamed {
+            named,
+            press,
+            wait,
+            show,
+        } = named("Save", None, None)
+        else {
+            unreachable!()
+        };
+        let screen = text.split("screen ").nth(1).unwrap();
+        let screen = screen.split(' ').next().unwrap().to_owned();
+        Request::TapNamed {
+            named: Named {
+                screen: Some(screen),
+                ..named
+            },
+            press,
+            wait,
+            show,
+        }
+    };
+    let read = Request::Read {
+        json: false,
+        ids: false,
+    };
+    let text = ask(&mut session, read).await.text.unwrap();
+    let sent = ask(&mut session, from(&text)).await;
+    assert_eq!(sent.outcome, Ending::Sent, "{:?}", sent.reason);
+    assert_eq!(sent.screen, None);
+    let mut other = keypad();
+    other.elements[3].name = Some("Delete everything?".into());
+    phone.at().tree = Some(other);
+    let changed = ask(&mut session, from(&text)).await;
+    assert_refused(&changed, "screen_changed");
+    let now = changed.screen.unwrap();
+    assert!(now.contains("Delete everything?"), "{now}");
+    assert_eq!(phone.taps(), 1);
+    let sent = ask(&mut session, from(&now)).await;
+    assert_eq!(sent.outcome, Ending::Sent, "{:?}", sent.reason);
+    let unknown = ask(&mut session, from("screen 1-1 |")).await;
+    assert_refused(&unknown, "old_screen");
+    assert_eq!(phone.taps(), 2);
+}
+
+#[tokio::test(start_paused = true)]
 async fn nothing_is_tapped_by_name_where_the_owner_does_not_want_it() {
     for (front, code) in [
         (Front::App(BANK.into()), "protected"),
@@ -1029,12 +1079,26 @@ async fn nothing_is_tapped_by_name_where_the_owner_does_not_want_it() {
     assert_refused(&answer, "app_changed");
     // The owner takes control or protects the app while the screen is read.
     for (is_taken, code) in [(true, "taken_over"), (false, "protected")] {
-        for name in ["Save", "7"] {
+        for (name, has_changed) in [("Save", false), ("7", false), ("Save", true)] {
             let (phone, folder) = with_keypad();
             let mut session = start(&phone, &folder);
+            let mut request = named(name, None, None);
+            if let (Request::TapNamed { named, .. }, true) = (&mut request, has_changed) {
+                let read = Request::Read {
+                    json: true,
+                    ids: false,
+                };
+                let read = ask(&mut session, read).await.text.unwrap();
+                let read: serde_json::Value = serde_json::from_str(&read).unwrap();
+                named.screen = read["screen_id"].as_str().map(Into::into);
+                let mut other = keypad();
+                other.elements.pop();
+                phone.at().tree = Some(other);
+            }
             phone.at().tree_time = Duration::from_secs(1);
+            let before = phone.at().trees;
             let change = async {
-                while phone.at().trees == 0 {
+                while phone.at().trees == before {
                     sleep(Duration::from_millis(10)).await;
                 }
                 match is_taken {
@@ -1042,9 +1106,10 @@ async fn nothing_is_tapped_by_name_where_the_owner_does_not_want_it() {
                     false => folder.protect(false, &[APP]),
                 };
             };
-            let (answer, ()) = tokio::join!(ask(&mut session, named(name, None, None)), change);
+            let (answer, ()) = tokio::join!(ask(&mut session, request), change);
             assert_refused(&answer, code);
-            assert!(answer.choices.is_empty() && phone.taps() == 0);
+            assert!(answer.choices.is_empty() && answer.screen.is_none());
+            assert_eq!(phone.taps(), 0);
         }
     }
     assert_eq!(phone.taps(), 0);
