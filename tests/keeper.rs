@@ -829,18 +829,19 @@ async fn a_command_that_lost_its_process_leaves_the_next_one_alone() {
     save(&folder);
     let claim = keeper::claim(&folder.0).unwrap().unwrap();
     let mut old = wire::Listener::open(&folder.0).unwrap();
+    let mut keeping = None;
     let replaced = async {
         let mut client = old.accept().await.unwrap();
         wire::receive::<serde_json::Value>(&mut client)
             .await
             .unwrap();
         drop(claim);
-        let keeping = keep(&folder, &phone, LONG).await;
+        keeping = Some(keep(&folder, &phone, LONG).await);
         drop(client);
-        keeping
     };
     let screen = ["screen", "--image", "-"];
-    let (out, keeping) = tokio::join!(run(&folder, &screen), replaced);
+    let (out, ()) = tokio::join!(run(&folder, &screen), replaced);
+    let keeping = keeping.unwrap();
     assert!(out.status.success(), "{}", text(&out.stderr));
     assert_eq!(phone.at().captures, 1);
     assert!(!keeping.is_finished());
