@@ -260,6 +260,8 @@ async fn accept(
                 shown.get().is_some_and(settled) && !is_paired.get()
             };
             let done = tokio::select! {
+                // First, so that a wrong code counts although the iPhone is back already.
+                biased;
                 done = timeout(limits.one, one) => done.ok(),
                 () = never_starts => None,
                 connection = same_again(listener, from.ip(), &may_begin_anew, limits) => {
@@ -607,6 +609,8 @@ mod tests {
             let phone = FakeIPhone::choose_computer(port).await;
             codes.recv().await.unwrap();
             drop(phone);
+            // Nobody is back at once.
+            sleep(Duration::from_millis(200)).await;
             // Nobody types.
             let _phone = FakeIPhone::choose_computer(port).await;
             codes.recv().await.unwrap();
