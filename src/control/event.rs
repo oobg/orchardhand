@@ -78,11 +78,20 @@ pub enum Evidence {
     Stream,
 }
 
-/// A position as fractions of the screen, like [`Point`].
+/// A position on screen.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct Place {
     pub x: f64,
     pub y: f64,
+    pub unit: Unit,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum Unit {
+    /// From 0 to 1, like [`Point`].
+    Fraction,
 }
 
 impl From<Point> for Place {
@@ -90,6 +99,7 @@ impl From<Point> for Place {
         Self {
             x: point.x(),
             y: point.y(),
+            unit: Unit::Fraction,
         }
     }
 }
@@ -344,14 +354,18 @@ mod tests {
             input: Some(7),
             state: Some(State::NoChange),
             app: Some("com.apple.calculator".into()),
-            point: Some(Place { x: 0.5, y: 0.25 }),
+            point: Some(Place {
+                x: 0.5,
+                y: 0.25,
+                unit: Unit::Fraction,
+            }),
             since_ms: Some(180),
             evidence: Some(Evidence::Stream),
             reason: None,
         };
         assert_eq!(
             serde_json::to_string(&event).unwrap(),
-            r#"{"v":1,"seq":42,"at":"1970-01-01T00:00:00.000Z","type":"input.tap","input":7,"state":"no_change","app":"com.apple.calculator","point":{"x":0.5,"y":0.25},"since_ms":180,"evidence":"stream","reason":null}"#
+            r#"{"v":1,"seq":42,"at":"1970-01-01T00:00:00.000Z","type":"input.tap","input":7,"state":"no_change","app":"com.apple.calculator","point":{"x":0.5,"y":0.25,"unit":"fraction"},"since_ms":180,"evidence":"stream","reason":null}"#
         );
     }
 }
