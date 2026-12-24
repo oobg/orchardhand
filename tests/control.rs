@@ -47,6 +47,8 @@ enum Break {
     Lose,
     Hang,
     Refuse,
+    /// Nobody is there to answer any more.
+    Panic,
 }
 
 type Then = fn(&mut Phone);
@@ -79,6 +81,8 @@ struct Phone {
     tree: Result<RawTree, Unread>,
     trees_read: usize,
     during_tree: Option<Then>,
+    /// What happens whenever the phone gets ready for input, one each time.
+    at_arm: VecDeque<Then>,
     finished: bool,
     restless: bool,
     /// This comes to the front with the first key.
@@ -165,6 +169,7 @@ impl Line {
             Some(Break::Lose) => Err(Fault::Lost("cut".into())),
             Some(Break::Refuse) => Err(Fault::Failed("no".into())),
             Some(Break::Hang) => std::future::pending().await,
+            Some(Break::Panic) => panic!("on purpose"),
         }
     }
 }
@@ -350,6 +355,9 @@ impl Device for Line {
         let mut p = self.0.lock().unwrap();
         p.armed = true;
         p.times_armed += 1;
+        if let Some(change) = p.at_arm.pop_front() {
+            change(&mut p);
+        }
         Ok(())
     }
 
@@ -469,6 +477,7 @@ fn phone() -> Shared {
         }),
         trees_read: 0,
         during_tree: None,
+        at_arm: VecDeque::new(),
         finished: false,
         restless: false,
         field_after_keys: None,
@@ -985,6 +994,24 @@ async fn waiting_has_a_limit_and_says_why() {
     assert_not_sent(&report, &phone);
     assert!(matches!(report.reason, Some(Reason::NotConnected(_))));
     assert_eq!(asked.elapsed(), Limits::default().queue);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_look_can_wait_shorter_for_its_turn() {
+    let phone = phone();
+    let control = start(&phone);
+    let busy = {
+        let control = control.clone();
+        let pause = steps([Step::Pause(Duration::from_secs(5))]);
+        tokio::spawn(async move { control.batch(pause).await })
+    };
+    sleep(Duration::from_secs(1)).await;
+    let asked = Instant::now();
+    let turn = Duration::from_secs(2);
+    let reason = control.front_and_power(turn).await.err();
+    assert_eq!((reason, asked.elapsed()), (Some(Reason::Waited), turn));
+    busy.await.unwrap();
+    assert!(control.front_and_power(turn).await.is_ok());
 }
 
 #[tokio::test(start_paused = true)]
@@ -4365,138 +4392,6 @@ async fn letters_do_not_go_to_the_emoji_keyboard() {
     assert!(!at(&phone).armed);
 }
 
-fn reading() -> TapRead {
-    TapRead {
-        how: Read::default(),
-        expect: here(),
-        press: Press::Once,
-        wait: Wait::Sent,
-    }
-}
-
-fn first(tree: &Tree) -> Result<String, String> {
-    Ok(tree.elements[0].id.clone())
-}
-
-#[tokio::test(start_paused = true)]
-async fn an_element_that_was_just_read_can_be_tapped_without_a_capture() {
-    for expect in [here(), None] {
-        let phone = phone();
-        at(&phone).covered = None;
-        let control = start(&phone);
-        let tap = TapRead {
-            expect,
-            ..reading()
-        };
-        let report = control.tap_read(tap, first).await;
-        assert_eq!(report.outcome, Outcome::Sent, "{:?}", report.reason);
-        assert_eq!(report.basis, Some(Basis::Tree));
-        assert_eq!(at(&phone).events, [Event::Down, Event::Up]);
-        assert_eq!(at(&phone).trees_read, 1);
-        assert_eq!(at(&phone).captures, 0);
-    }
-}
-
-#[tokio::test(start_paused = true)]
-async fn nothing_is_tapped_unless_the_reading_shows_where() {
-    type Case = (fn(&mut RawTree), fn(&Reason) -> bool);
-    let cases: [Case; 6] = [
-        // Control Center, while the app below still counts as in front.
-        (
-            |t| t.app_name = Some(" ".into()),
-            |r| *r == Reason::CoveredBySystem,
-        ),
-        (|t| t.app_name = None, |r| *r == Reason::CoveredBySystem),
-        (
-            |t| t.orientation = None,
-            |r| *r == Reason::OrientationUnknown,
-        ),
-        (
-            |t| t.orientation = Some(Orientation::Landscape),
-            |r| *r == Reason::Landscape,
-        ),
-        (
-            |t| t.elements[0].traits = Some(1 | 1 << 8),
-            |r| *r == Reason::Disabled,
-        ),
-        (
-            |t| t.elements[0].frame = Some([0.0, 900.0, 10.0, 10.0]),
-            |r| *r == Reason::OffScreen,
-        ),
-    ];
-    for (i, (change, is_right)) in cases.into_iter().enumerate() {
-        let phone = phone();
-        if let Ok(tree) = &mut at(&phone).tree {
-            change(tree);
-        }
-        let report = start(&phone).tap_read(reading(), first).await;
-        assert_not_sent(&report, &phone);
-        assert!(is_right(report.reason.as_ref().unwrap()), "{i}: {report:?}");
-    }
-    for (picked, why) in [
-        (Err("two have that name".to_owned()), "two have that name"),
-        (Ok("e9".to_owned()), "no element is called e9"),
-    ] {
-        let phone = phone();
-        let report = start(&phone).tap_read(reading(), move |_| picked).await;
-        assert_not_sent(&report, &phone);
-        assert_eq!(report.reason, Some(Reason::NotPicked(why.into())));
-    }
-}
-
-#[tokio::test(start_paused = true)]
-async fn another_app_is_neither_picked_from_nor_tapped() {
-    let phone = phone();
-    // It comes while the screen is read, so nobody knows which of them was read.
-    at(&phone).during_tree = Some(|p| p.front = Front::App(WEB.into()));
-    let control = start(&phone);
-    let report = control.tap_read(reading(), |_| panic!()).await;
-    assert_not_sent(&report, &phone);
-    let report = control.tap_read(reading(), |_| panic!()).await;
-    assert_not_sent(&report, &phone);
-    assert!(matches!(report.reason, Some(Reason::WrongApp { .. })));
-    at(&phone).front = Front::App(APP.into());
-    let kept_out = TapRead {
-        how: keep_out(APP),
-        ..reading()
-    };
-    let report = control.tap_read(kept_out, |_| panic!()).await;
-    assert_not_sent(&report, &phone);
-    at(&phone).front = Front::Locked;
-    let report = control.tap_read(reading(), |_| panic!()).await;
-    assert_not_sent(&report, &phone);
-    assert_eq!(report.reason, Some(Reason::NotInFront(Front::Locked)));
-}
-
-#[tokio::test(start_paused = true)]
-async fn after_an_unknown_input_somebody_has_to_read_the_screen_first() {
-    let phone = phone();
-    let control = start(&phone);
-    let long = TapRead {
-        press: Press::Long(Duration::from_secs(9)),
-        ..reading()
-    };
-    // Nobody got the result.
-    let left = tokio::time::timeout(Duration::from_secs(4), control.tap_read(long, first)).await;
-    assert!(left.is_err());
-    sleep(Duration::from_millis(100)).await;
-    assert_eq!(at(&phone).events, [Event::Down, Event::Up]);
-    let next = control.tap_read(reading(), |_| panic!()).await;
-    assert_eq!(next.reason, Some(Reason::LookFirst));
-    // Elements are missing, so this does not show enough.
-    let whole = at(&phone).tree.clone();
-    if let Ok(tree) = &mut at(&phone).tree {
-        tree.has_gaps = true;
-    }
-    control.read_tree(Read::default()).await.unwrap();
-    let next = control.tap_read(reading(), |_| panic!()).await;
-    assert_eq!(next.reason, Some(Reason::LookFirst));
-    at(&phone).tree = whole;
-    control.read_tree(Read::default()).await.unwrap();
-    let next = control.tap_read(reading(), first).await;
-    assert_eq!(next.outcome, Outcome::Sent, "{:?}", next.reason);
-}
-
 // --- Fewer questions and shorter waits --------------------------------------
 
 /// A phone that does not let anyone read its screen, like a real one.
@@ -4809,4 +4704,365 @@ async fn why_there_is_no_screen_is_passed_on() {
     assert_eq!(unread, Unread::CleanupUnconfirmed);
     // The rest goes on.
     assert_eq!(control.tap(middle()).await.outcome, Outcome::Sent);
+}
+
+// --- Tapping what was just read ----------------------------------------------
+
+fn reading() -> TapRead {
+    TapRead {
+        how: Read::default(),
+        expect: here(),
+        press: Press::Once,
+        wait: Wait::Sent,
+    }
+}
+
+fn first(tree: &Tree) -> Result<String, String> {
+    Ok(tree.elements[0].id.clone())
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_element_that_was_just_read_can_be_tapped_without_a_capture() {
+    for expect in [here(), None] {
+        let phone = phone();
+        at(&phone).covered = None;
+        let control = start(&phone);
+        let tap = TapRead {
+            expect,
+            ..reading()
+        };
+        let report = control.tap_read(tap, first).await;
+        assert_eq!(report.outcome, Outcome::Sent, "{:?}", report.reason);
+        assert_eq!(report.basis, Some(Basis::Tree));
+        assert_eq!(at(&phone).events, [Event::Down, Event::Up]);
+        assert_eq!(at(&phone).trees_read, 1);
+        assert_eq!(at(&phone).captures, 0);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn nothing_is_tapped_unless_the_reading_shows_where() {
+    type Case = (fn(&mut RawTree), fn(&Reason) -> bool);
+    let cases: [Case; 6] = [
+        // Control Center, while the app below still counts as in front.
+        (
+            |t| t.app_name = Some(" ".into()),
+            |r| *r == Reason::CoveredBySystem,
+        ),
+        (|t| t.app_name = None, |r| *r == Reason::CoveredBySystem),
+        (
+            |t| t.orientation = None,
+            |r| *r == Reason::OrientationUnknown,
+        ),
+        (
+            |t| t.orientation = Some(Orientation::Landscape),
+            |r| *r == Reason::Landscape,
+        ),
+        (
+            |t| t.elements[0].traits = Some(1 | 1 << 8),
+            |r| *r == Reason::Disabled,
+        ),
+        (
+            |t| t.elements[0].frame = Some([0.0, 900.0, 10.0, 10.0]),
+            |r| *r == Reason::OffScreen,
+        ),
+    ];
+    for (i, (change, is_right)) in cases.into_iter().enumerate() {
+        let phone = phone();
+        if let Ok(tree) = &mut at(&phone).tree {
+            change(tree);
+        }
+        let report = start(&phone).tap_read(reading(), first).await;
+        assert_not_sent(&report, &phone);
+        assert!(is_right(report.reason.as_ref().unwrap()), "{i}: {report:?}");
+    }
+    for (picked, why) in [
+        (Err("two have that name".to_owned()), "two have that name"),
+        (Ok("e9".to_owned()), "no element is called e9"),
+    ] {
+        let phone = phone();
+        let report = start(&phone).tap_read(reading(), move |_| picked).await;
+        assert_not_sent(&report, &phone);
+        assert_eq!(report.reason, Some(Reason::NotPicked(why.into())));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn another_app_is_neither_picked_from_nor_tapped() {
+    let phone = phone();
+    // It comes while the screen is read, so nobody knows which of them was read.
+    at(&phone).during_tree = Some(|p| p.front = Front::App(WEB.into()));
+    let control = start(&phone);
+    let report = control.tap_read(reading(), |_| panic!()).await;
+    assert_not_sent(&report, &phone);
+    let report = control.tap_read(reading(), |_| panic!()).await;
+    assert_not_sent(&report, &phone);
+    assert!(matches!(report.reason, Some(Reason::WrongApp { .. })));
+    at(&phone).front = Front::App(APP.into());
+    let kept_out = TapRead {
+        how: keep_out(APP),
+        ..reading()
+    };
+    let report = control.tap_read(kept_out, |_| panic!()).await;
+    assert_not_sent(&report, &phone);
+    at(&phone).front = Front::Locked;
+    let report = control.tap_read(reading(), |_| panic!()).await;
+    assert_not_sent(&report, &phone);
+    assert_eq!(report.reason, Some(Reason::NotInFront(Front::Locked)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn after_an_unknown_input_somebody_has_to_read_the_screen_first() {
+    let phone = phone();
+    let control = start(&phone);
+    let long = TapRead {
+        press: Press::Long(Duration::from_secs(9)),
+        ..reading()
+    };
+    // Nobody got the result.
+    let left = tokio::time::timeout(Duration::from_secs(4), control.tap_read(long, first)).await;
+    assert!(left.is_err());
+    sleep(Duration::from_millis(100)).await;
+    assert_eq!(at(&phone).events, [Event::Down, Event::Up]);
+    let next = control.tap_read(reading(), |_| panic!()).await;
+    assert_eq!(next.reason, Some(Reason::LookFirst));
+    // Elements are missing, so this does not show enough.
+    let whole = at(&phone).tree.clone();
+    if let Ok(tree) = &mut at(&phone).tree {
+        tree.has_gaps = true;
+    }
+    control.read_tree(Read::default()).await.unwrap();
+    let next = control.tap_read(reading(), |_| panic!()).await;
+    assert_eq!(next.reason, Some(Reason::LookFirst));
+    at(&phone).tree = whole;
+    control.read_tree(Read::default()).await.unwrap();
+    let next = control.tap_read(reading(), first).await;
+    assert_eq!(next.outcome, Outcome::Sent, "{:?}", next.reason);
+}
+
+/// The tree of a phone, which has one element from the start.
+fn tree_of(phone: &mut Phone) -> &mut RawTree {
+    phone.tree.as_mut().unwrap()
+}
+
+fn add(phone: &mut Phone, name: &str, frame: [f64; 4]) {
+    let new = RawElement {
+        name: Some(name.into()),
+        frame: Some(frame),
+        ..RawElement::default()
+    };
+    tree_of(phone).elements.push(new);
+}
+
+/// The screen moves for a moment, now.
+fn flicker(phone: &mut Phone) {
+    let scene = Scene {
+        is_still: true,
+        changed: Some(Instant::now()),
+    };
+    phone.stream.as_ref().unwrap().send_replace(scene);
+}
+
+fn watched() -> Shared {
+    let phone = phone();
+    let still = Scene {
+        is_still: true,
+        changed: None,
+    };
+    at(&phone).stream = Some(Arc::new(watch::Sender::new(still)));
+    at(&phone).read_delay = Duration::from_secs(1);
+    phone
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_screen_nobody_watched_is_read_again_before_the_tap() {
+    let changes: [(Then, Reason); 8] = [
+        (
+            |p| tree_of(p).elements[0].frame.as_mut().unwrap()[1] += 1.0,
+            Reason::Moved,
+        ),
+        (
+            |p| tree_of(p).elements[0].name = Some("삭제".into()),
+            Reason::Moved,
+        ),
+        (
+            |p| tree_of(p).elements[0].traits = Some(1 | 1 << 8),
+            Reason::Moved,
+        ),
+        (|p| tree_of(p).elements.clear(), Reason::Incomplete),
+        (|p| tree_of(p).has_gaps = true, Reason::Incomplete),
+        (
+            |p| tree_of(p).app_name = Some(" ".into()),
+            Reason::CoveredBySystem,
+        ),
+        (
+            |p| tree_of(p).orientation = Some(Orientation::Landscape),
+            Reason::Landscape,
+        ),
+        (
+            |p| add(p, "알림", [0.0, 0.0, 400.0, 800.0]),
+            Reason::Covered,
+        ),
+    ];
+    for (i, (change, reason)) in changes.into_iter().enumerate() {
+        let phone = phone();
+        at(&phone).stream = None;
+        at(&phone).at_arm = [change].into();
+        let report = start(&phone).tap_read(reading(), first).await;
+        assert_not_sent(&report, &phone);
+        assert_eq!(report.reason, Some(reason), "{i}");
+        assert_eq!(at(&phone).trees_read, 2);
+    }
+    // Something else changed.
+    let phone = phone();
+    at(&phone).stream = None;
+    at(&phone).at_arm = [(|p| add(p, "새 글", [0.0, 790.0, 9.0, 9.0])) as Then].into();
+    let report = start(&phone).tap_read(reading(), first).await;
+    assert_eq!(report.outcome, Outcome::Sent, "{:?}", report.reason);
+    assert_eq!(at(&phone).trees_read, 2);
+    assert_eq!(at(&phone).events, [Event::Down, Event::Up]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_watched_screen_is_read_again_only_after_a_change() {
+    // Getting ready comes after each reading.
+    let none: Then = |_| {};
+    for (during, after, readings, reason) in [
+        (None, vec![], 1, None),
+        (Some(flicker as Then), vec![], 2, None),
+        (None, vec![flicker as Then], 2, None),
+        (None, vec![flicker, flicker], 3, None),
+        // It never stays the same after a reading.
+        (
+            None,
+            vec![flicker, flicker, flicker],
+            3,
+            Some(Reason::Moved),
+        ),
+        (Some(flicker), vec![none, none, flicker], 2, None),
+    ] {
+        let phone = watched();
+        at(&phone).during_tree = during;
+        at(&phone).at_arm = after.into();
+        let report = start(&phone).tap_read(reading(), first).await;
+        assert_eq!(report.reason, reason);
+        assert_eq!(at(&phone).trees_read, readings);
+        assert_eq!(at(&phone).events.is_empty(), reason.is_some());
+    }
+    // What the tap before did, right when this one begins.
+    let phone = watched();
+    let control = start(&phone);
+    control.front().await.unwrap();
+    flicker(&mut at(&phone));
+    let report = control.tap_read(reading(), first).await;
+    assert_eq!(report.reason, None);
+    assert_eq!(at(&phone).trees_read, 1);
+    // A cursor that blinks, for example, in every reading.
+    let phone = watched();
+    let blinking = phone.clone();
+    tokio::spawn(async move {
+        sleep(Duration::from_millis(500)).await;
+        loop {
+            flicker(&mut at(&blinking));
+            sleep(Duration::from_secs(1)).await;
+        }
+    });
+    let report = start(&phone).tap_read(reading(), first).await;
+    assert_eq!(report.outcome, Outcome::Sent, "{:?}", report.reason);
+    assert_eq!(at(&phone).trees_read, 3);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_reading_with_something_missing_is_not_picked_from() {
+    let gaps: Then = |p| tree_of(p).has_gaps = true;
+    let no_ids: Then = |p| tree_of(p).has_ids = false;
+    for missing in [gaps, no_ids] {
+        let phone = phone();
+        missing(&mut at(&phone));
+        let report = start(&phone).tap_read(reading(), |_| panic!()).await;
+        assert_not_sent(&report, &phone);
+        assert_eq!(report.reason, Some(Reason::Incomplete));
+    }
+    // Nobody asked for the identifiers.
+    let phone = phone();
+    let mut quick = reading();
+    quick.how.quick = true;
+    let report = start(&phone).tap_read(quick, first).await;
+    assert_eq!(report.outcome, Outcome::Sent, "{:?}", report.reason);
+}
+
+#[tokio::test(start_paused = true)]
+async fn nothing_else_may_be_where_the_tap_goes() {
+    for before in [true, false] {
+        for (frame, is_there) in [
+            ([0.0, 0.0, 400.0, 800.0], true),
+            // Side by side, like keys.
+            ([0.0, 0.0, 1.0, 1.0], false),
+        ] {
+            let phone = phone();
+            add(&mut at(&phone), "다른 것", frame);
+            if before {
+                tree_of(&mut at(&phone)).elements.reverse();
+            }
+            let pick = |tree: &Tree| {
+                let mut all = tree.elements.iter();
+                let wanted = all.find(|e| e.name.as_deref() == Some("확인"));
+                Ok(wanted.unwrap().id.clone())
+            };
+            let report = start(&phone).tap_read(reading(), pick).await;
+            assert_eq!(report.reason, is_there.then_some(Reason::Covered));
+            assert_eq!(at(&phone).events.is_empty(), is_there);
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn whatever_goes_wrong_before_the_touch_nothing_was_sent() {
+    let unreadable: Then = |p| p.tree = Err(Unread::Disconnected("cut".into()));
+    let slow: Then = |p| p.read_delay = Duration::from_secs(600);
+    let lost: Then = |p| p.during_tree = Some(|p| p.front_lost = true);
+    let lost_later: Then = |p| {
+        // So the screen is read again.
+        p.stream = None;
+        p.at_arm = [(|p| p.front_lost = true) as Then].into();
+    };
+    let never_ready: Then = |p| p.arm_delay = Duration::from_secs(600);
+    for (i, trouble) in [unreadable, slow, lost, lost_later, never_ready]
+        .into_iter()
+        .enumerate()
+    {
+        let phone = phone();
+        trouble(&mut at(&phone));
+        let control = start(&phone);
+        let report = control.tap_read(reading(), first).await;
+        assert_not_sent(&report, &phone);
+        assert_ne!(report.reason, Some(Reason::LookFirst), "{i}");
+        {
+            let mut p = at(&phone);
+            p.read_delay = Duration::ZERO;
+            p.arm_delay = Duration::ZERO;
+            p.tree = Ok(tree_of(&mut at(&self::phone())).clone());
+        }
+        sleep(Duration::from_secs(5)).await;
+        let next = control.tap_read(reading(), first).await;
+        assert_eq!(next.outcome, Outcome::Sent, "{i}: {:?}", next.reason);
+    }
+    // Stopped, or nobody is there to answer.
+    let phone = phone();
+    at(&phone).arm_delay = Duration::from_secs(2);
+    let control = Arc::new(start(&phone));
+    let tapping = tokio::spawn({
+        let control = control.clone();
+        async move { control.tap_read(reading(), first).await }
+    });
+    sleep(Duration::from_secs(1)).await;
+    control.stop().await;
+    assert_not_sent(&tapping.await.unwrap(), &phone);
+    let report = control.tap_read(reading(), |_| panic!("on purpose")).await;
+    assert_not_sent(&report, &phone);
+    // With the finger down, nobody knows.
+    let phone = self::phone();
+    at(&phone).broken = Some((1, Break::Panic));
+    let report = start(&phone).tap_read(reading(), first).await;
+    assert_eq!(report.outcome, Outcome::Unknown);
 }

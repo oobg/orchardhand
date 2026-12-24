@@ -133,9 +133,13 @@ for people who cannot.
 - Nothing is tapped either when a part of the screen did not arrive (`incomplete`), when it is turned off or outside the
   screen (`not_tappable`), on the Home Screen or when something like Control Center covers the app (`covered`), or when the iPhone does not
   say that it is upright (`orientation_unknown`).
+- **The screen may change before the tap.** `ohand` then reads it again. When the same thing is not in the same place, or
+  the screen keeps moving, nothing is tapped (`screen_changed`).
+- The iPhone does not say which of two things is on top. When something else is in the same place, nothing is tapped
+  (`overlapped`).
 - If another app comes to the front in between, or the owner protects the app or takes control, nothing is tapped.
 - A dialog that asks for a permission is not noticed.
-- It takes about 4 seconds. After `unknown`, run `ohand screen` first.
+- It takes about 4 seconds, and longer when the screen is read again. After `unknown`, run `ohand screen` first.
 - It does not work with `--runner`, nor as a step of `run`.
 
 On a real iPhone, only the part that reads and taps was tried, with the keys of Calculator. This command was tried with a
@@ -151,6 +155,7 @@ screen was moving anyway, nobody can tell, and it only says `sent`. None of this
 - `ohand events` in a second terminal shows every tap as it happens. With `--json` it prints one object per line. Skip
   objects whose `type` you do not know. For `run`, each tap ends at `sent`, and `input.batch` tells whether the screen
   changed.
+- `ohand wait control.returned` waits until the owner gives control back. See [Events](reference/events.md).
 - `--timing` also lists every call to the iPhone, such as `app in front`, `get ready` and `touch`, and when it began.
   With `--json` they are in `calls`. They hold no app names, no text and no positions.
 
@@ -176,6 +181,31 @@ swipe up
   Without taps and swipes, it can begin with `open`, `home`, `back` or `recents` and no picture.
 - For now, `type` has to be the first step, because the steps do not look at the fields on the screen yet.
 - Put anything that is hard to undo, such as sending or paying, in a command of its own.
+
+### Routines that run by the clock
+
+A name keeps the same routine from running twice at a time:
+
+```sh
+ohand run steps.txt --name morning --once-per 12h
+```
+
+- It does not start while a run with this name waits or runs. The result is `not_sent` with `already_running`.
+- `--once-per 12h` also skips it when it was sent in the last 12 hours (`already_done`). The time can be in `s`, `m`, `h`
+  or `d`, and counts from the end of the last run.
+- A run that ended in `unknown` or `partial` counts too (`run_unclear`), because it may have done something. The same is
+  true for one whose process was killed. Look at the iPhone first.
+- `ohand runs` lists the runs that wait or run, the last 5 for each name, and who ran them.
+- An agent can also give a name to [`iphone_batch`](serve.md#several-steps-at-once). Its names are its own: the same name
+  of yours or of another agent is another routine.
+- You and each agent have up to 50 names. The oldest one makes room for a new one, but never while the time of its
+  `--once-per` has not passed. If all 50 are kept like this, a new name is refused with `too_many_names`. The runs of an
+  agent are forgotten after 30 days. An agent that is approved again starts with no names.
+- If the clock of the computer was set back, `--once-per` can refuse with `clock_changed`. Run it once without
+  `--once-per`, and the times fit again.
+
+Only the names, the times, the results and the name of the agent are saved, not the steps. The names count for this computer, whichever iPhone
+it uses. This was only tried with a pretend iPhone.
 
 ## Short names
 

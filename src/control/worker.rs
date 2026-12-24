@@ -18,8 +18,8 @@ use tokio::{
 use super::{
     Ask, Basis, Button, Candidate, Change, Changes, Connect, Device, Direction, Expect, Fault,
     Field, Front, Go, Halt, Input, Job, Key, KeyPress, Launch, Limits, Link, Look, Method, Outcome,
-    Pick, Press, Reason, Report, Scene, Scroll, Scrolled, Shot, ShotId, Swipe, Tap, TapRead,
-    Target, Ticket, Touch, Tracks, Turn, Type, Typed, Wait,
+    Pick, Power, Powering, Press, Reason, Report, Scene, Scroll, Scrolled, Shot, ShotId, Swipe,
+    Tap, TapRead, Target, Ticket, Touch, Tracks, Turn, Type, Typed, Wait,
     event::{Evidence, State, Track},
     keys::{self, Layout, Stroke, Verdict},
     screen::{Element, Mark, RawScreen, Screen, Selector},
@@ -60,6 +60,8 @@ const DRAWN: Duration = Duration::from_millis(300);
 const PICTURE_TRIES: u32 = 3;
 const PICTURE_CALM: Duration = Duration::from_secs(1);
 const PICTURE_AFTER: Duration = Duration::from_millis(300);
+/// How often [`Worker::tap_read`] reads the screen at most, because it changed.
+const TAP_READINGS: u32 = 3;
 /// One scroll step, as positions down the screen. It ends with a pause, so the
 /// list stops with the finger instead of gliding on.
 const SWIPE: (f64, f64) = (0.70, 0.35);
@@ -192,6 +194,24 @@ impl Watched {
                     && scene.changed.is_none_or(|at| at < self.down)
             })
     }
+}
+
+/// A reading to tap on.
+struct Shown {
+    tree: Tree,
+    began: Instant,
+    arrived: Instant,
+    /// Only of a screen that was still when it began.
+    changes: Option<Changes>,
+}
+
+/// What the screen did since a reading began.
+enum Since {
+    Same,
+    /// It last began to change then.
+    Changed(Instant),
+    /// Nobody watched it all the time, or it was moving already.
+    Unknown,
 }
 
 pub(super) struct Worker<C: Connect> {
@@ -660,6 +680,13 @@ impl<C: Connect> Worker<C> {
                 self.told = front.clone().ok().map(|front| (front, asked));
                 let _ = tx.send(front);
             }
+            Ask::FrontAndPower(tx) => {
+                let power = self.device.as_mut().map(Device::ask_power);
+                let front = ask!(self, self.limits.call, ask_front())
+                    .map_err(|e| self.why(Reason::Phone(e)));
+                let nothing = || -> Powering { Box::pin(async { Power::default() }) };
+                let _ = tx.send(front.map(|front| (front, power.unwrap_or_else(nothing))));
+            }
             Ask::Apps(tx) => {
                 let apps =
                     ask!(self, self.limits.open, apps()).map_err(|e| self.why(Reason::Phone(e)));
@@ -764,6 +791,9 @@ impl<C: Connect> Worker<C> {
     /// stays good until its end.
     fn begin_input(&mut self) {
         self.touched = true;
+        if let Some(turn) = &self.turn {
+            turn.begun.store(true, Ordering::Release);
+        }
         self.told = None;
         self.input_at = Some(Instant::now());
         self.shot = None;
@@ -1754,6 +1784,7 @@ impl<C: Connect> Worker<C> {
             return Err(Reason::Landscape);
         }
         self.uncovered(before.as_ref())?;
+        self.get_ready(&expect, tap.press).await?;
         self.press_at(&expect, point, tap.press, before.as_ref(), after)
             .await
     }
@@ -1762,33 +1793,103 @@ impl<C: Connect> Worker<C> {
     async fn tap_read(&mut self, tap: TapRead, pick: Pick) -> Result<Report, Reason> {
         self.is_settled()?;
         check_press(tap.press)?;
+        let mut expect = tap.expect;
+        let mut shown = self.read_to_tap(&tap.how, &mut expect).await?;
+        let expect = expect.ok_or(Reason::NoExpectedApp)?;
+        let id = pick(&shown.tree).map_err(Reason::NotPicked)?;
+        let picked = shown.tree.element(&id).cloned();
+        let mut picked =
+            picked.ok_or_else(|| Reason::NotPicked(format!("no element is called {id}")))?;
+        let mut readings = 1;
+        loop {
+            let point = shown.tree.point_of(&picked)?;
+            self.get_ready(&expect, tap.press).await?;
+            let is_last = readings == TAP_READINGS;
+            let may_tap = match self.since(&shown) {
+                Since::Same => true,
+                // Two readings had it in the same place.
+                Since::Unknown => readings > 1,
+                // Every reading had a change in it, so something keeps moving.
+                Since::Changed(at) => is_last && at < shown.arrived,
+            };
+            if may_tap {
+                self.basis = Some(Basis::Tree);
+                let after = after_tap(tap.wait);
+                return self.press_at(&expect, point, tap.press, None, after).await;
+            }
+            if is_last {
+                return Err(Reason::Moved);
+            }
+            shown = self
+                .read_to_tap(&tap.how, &mut Some(expect.clone()))
+                .await?;
+            picked = shown.tree.again(&picked).cloned().ok_or(Reason::Moved)?;
+            readings += 1;
+        }
+    }
+
+    /// Read a screen that is good enough to tap on. Without `expect`, the app that is
+    /// in front is the one.
+    async fn read_to_tap(
+        &mut self,
+        how: &Read,
+        expect: &mut Option<Expect>,
+    ) -> Result<Shown, Reason> {
+        let changes = self.device.as_mut().and_then(Device::changes);
+        let changes = changes.filter(|changes| changes.borrow().is_still);
+        let began = Instant::now();
         let (tree, front) = self
-            .read_tree(tap.how)
+            .read_tree(how.clone())
             .await
             .map_err(|unread| match unread {
                 Unread::Refused(reason) => reason,
                 Unread::Locked => Reason::NotInFront(Front::Locked),
                 unread => Reason::NoScreen(Fault::Failed(unread.to_string())),
             })?;
+        let arrived = Instant::now();
         // Otherwise nobody knows what was read.
-        let front = front.ok_or(Reason::ScreenMoved)?;
-        let expect = match (tap.expect, &front) {
-            (Some(expect), _) => expect,
-            (None, Front::App(app)) => Expect::App(app.clone()),
-            _ => return Err(Reason::NoExpectedApp),
-        };
-        self.judge(front, &expect)?;
+        let front = front.ok_or(Reason::Moved)?;
+        if let (None, Front::App(app)) = (&expect, &front) {
+            *expect = Some(Expect::App(app.clone()));
+        }
+        let expect = expect.as_ref().ok_or(Reason::NoExpectedApp)?;
+        self.judge(front, expect)?;
         if matches!(expect, Expect::App(_)) && !tree.is_of_an_app() {
             return Err(Reason::CoveredBySystem);
         }
-        let id = pick(&tree).map_err(Reason::NotPicked)?;
-        let point = tree.point_of(&id)?;
-        self.basis = Some(Basis::Tree);
-        self.press_at(&expect, point, tap.press, None, after_tap(tap.wait))
-            .await
+        if !tree.complete {
+            return Err(Reason::Incomplete);
+        }
+        Ok(Shown {
+            tree,
+            began,
+            arrived,
+            changes,
+        })
     }
 
-    /// The end of every tap, once nothing covers the app.
+    fn since(&mut self, shown: &Shown) -> Since {
+        // It may be another stream by now.
+        let now = self.scene().unwrap_or_default();
+        if let Some(at) = now.changed.filter(|at| *at > shown.began) {
+            return Since::Changed(at);
+        }
+        match &shown.changes {
+            Some(changes) if changes.has_changed().is_ok() && now.is_still => Since::Same,
+            _ => Since::Unknown,
+        }
+    }
+
+    /// The last thing before a tap: the phone takes touches and the app is in front.
+    async fn get_ready(&mut self, expect: &Expect, press: Press) -> Result<(), Reason> {
+        self.arm_touch(expect).await?;
+        if press == Press::Twice {
+            self.calm(expect).await?;
+        }
+        Ok(())
+    }
+
+    /// The end of every tap, right after [`Self::get_ready`].
     async fn press_at(
         &mut self,
         expect: &Expect,
@@ -1797,10 +1898,6 @@ impl<C: Connect> Worker<C> {
         before: Option<&Screen>,
         after: After,
     ) -> Result<Report, Reason> {
-        self.arm_touch(expect).await?;
-        if press == Press::Twice {
-            self.calm(expect).await?;
-        }
         if let Some(track) = &self.track {
             track.begin(Some(expect), Some(point));
         }

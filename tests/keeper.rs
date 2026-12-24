@@ -155,7 +155,16 @@ async fn it_ends_when_nobody_uses_it_and_only_one_can_run() {
         .unwrap()
         .unwrap();
     assert_eq!(phone.at().connections, 1);
-    assert!(keeper::claim(&folder.0).unwrap().is_some());
+    // A program that another test starts has our open files for a moment, and with them
+    // the lock.
+    let free = async {
+        while keeper::claim(&folder.0).unwrap().is_none() {
+            sleep(Duration::from_millis(5)).await;
+        }
+    };
+    timeout(Duration::from_secs(5), free)
+        .await
+        .expect("it still has the lock");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -994,4 +1003,148 @@ async fn long_names_do_not_keep_the_iphone_from_being_locked_or_the_process_from
     assert!(run(&folder, &["stop"]).await.status.success());
     assert!(began.elapsed() < Duration::from_secs(5));
     opening.unwrap().wait().unwrap();
+}
+
+/// This test program as a hook: it writes the event to the file and then takes its
+/// time.
+#[test]
+#[ignore = "the others run it as a hook"]
+fn is_a_slow_hook() {
+    let Some(file) = std::env::args()
+        .next_back()
+        .filter(|a| a.ends_with(".event"))
+    else {
+        return;
+    };
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line).unwrap();
+    std::fs::write(file, line).unwrap();
+    std::thread::sleep(Duration::from_secs(60));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slow_hook_does_not_delay_the_owner() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let program = std::env::current_exe().unwrap();
+    let program = program.to_str().unwrap();
+    let heard = folder.0.join("heard.event");
+    let rest = [
+        "is_a_slow_hook",
+        "--exact",
+        "--ignored",
+        heard.to_str().unwrap(),
+    ];
+    for _ in 0..6 {
+        let mut add = vec!["hook", "add", "control.taken", "--", program];
+        add.extend(rest);
+        assert!(run(&folder, &add).await.status.success());
+    }
+    let _keeping = keep(&folder, &phone, LONG).await;
+    run(&folder, &["screen", "--image", "-"]).await;
+    let mut hold = ohand(&folder)
+        .args(["tap", "0.5", "0.5", "--hold", "9"])
+        .spawn()
+        .unwrap();
+    while !phone.is_held() {
+        sleep(Duration::from_millis(5)).await;
+    }
+    for _ in 0..2 {
+        let began = std::time::Instant::now();
+        let take = run(&folder, &["take"]).await;
+        assert!(take.status.success(), "{}", text(&take.stderr));
+        assert!(!phone.is_held());
+        // A hook may take 10 seconds.
+        assert!(began.elapsed() < Duration::from_secs(5));
+    }
+    hold.wait().unwrap();
+    let line = async {
+        loop {
+            match std::fs::read_to_string(&heard) {
+                Ok(line) if line.ends_with('\n') => return line,
+                _ => sleep(Duration::from_millis(20)).await,
+            }
+        }
+    };
+    let line = timeout(Duration::from_secs(10), line).await.unwrap();
+    let event: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(event["type"], "control.taken");
+    // The next hook has to wait until the slow ones were ended.
+    let back = folder.0.join("back.event");
+    let mut add = vec!["hook", "add", "control.returned", "--", program];
+    add.extend([
+        "is_a_slow_hook",
+        "--exact",
+        "--ignored",
+        back.to_str().unwrap(),
+    ]);
+    assert!(run(&folder, &add).await.status.success());
+    assert!(run(&folder, &["give"]).await.status.success());
+    let came = async {
+        while !std::fs::read_to_string(&back).is_ok_and(|line| line.contains("control.returned")) {
+            sleep(Duration::from_millis(20)).await;
+        }
+    };
+    timeout(Duration::from_secs(40), came).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn waiting_says_whether_it_came_and_whether_anyone_can_tell() {
+    let folder = Folder::new();
+    let store = Store::open(&folder.0).unwrap();
+    let outcome = async |args: &[&str]| {
+        let output = run(&folder, &[&["wait"], args, &["--json"]].concat()).await;
+        let told: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        (
+            told["outcome"].as_str().unwrap().to_owned(),
+            output.status.code().unwrap(),
+        )
+    };
+    assert_eq!(outcome(&["control.returned"]).await, ("already".into(), 0));
+    let late = outcome(&["control.taken", "--timeout", "1"]).await;
+    assert_eq!(late, ("timed_out".into(), 6));
+    assert_eq!(outcome(&["app.changed"]).await, ("unknown".into(), 4));
+    let (came, ()) = tokio::join!(outcome(&["control.taken", "--timeout", "20"]), async {
+        sleep(Duration::from_secs(1)).await;
+        handover::take(&store).unwrap();
+    });
+    // The program may have started late.
+    assert!(
+        ["came", "already"].contains(&came.0.as_str()) && came.1 == 0,
+        "{came:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn events_show_who_has_control_while_the_server_has_the_iphone() {
+    let folder = Folder::new();
+    let store = Store::open(&folder.0).unwrap();
+    let _serving = handover::serve(&store).unwrap();
+    let mut events = ohand(&folder)
+        .args(["events", "--json"])
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut lines = std::io::BufReader::new(events.stdout.take().unwrap());
+    let read = spawn_blocking(move || {
+        let mut line = String::new();
+        std::io::BufRead::read_line(&mut lines, &mut line).unwrap();
+        line
+    });
+    // Until it has started, nobody notices.
+    let change = async {
+        loop {
+            handover::take(&store).unwrap();
+            sleep(Duration::from_millis(500)).await;
+            handover::give(&store).unwrap();
+            sleep(Duration::from_millis(500)).await;
+        }
+    };
+    let line = tokio::select! {
+        line = timeout(Duration::from_secs(20), read) => line.unwrap().unwrap(),
+        () = change => unreachable!(),
+    };
+    events.kill().unwrap();
+    events.wait().unwrap();
+    let event: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert!(event["type"].as_str().unwrap().starts_with("control."));
 }

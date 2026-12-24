@@ -135,6 +135,11 @@ pub trait Device: Send + 'static {
     /// Ask what is in front. Like a reading, the returned future does not hold on
     /// to the device, so that touches can go out meanwhile.
     fn ask_front(&mut self) -> Asking;
+    /// Start asking for the battery. It never fails, because nothing depends on it,
+    /// and what the phone does not say stays unknown.
+    fn ask_power(&mut self) -> Powering {
+        Box::pin(async { Power::default() })
+    }
     /// Start reading the screen as text. The returned future does not hold on to
     /// the device, so other calls work while the phone is still answering.
     fn read(&mut self) -> Reading;
@@ -171,6 +176,15 @@ pub trait Device: Send + 'static {
     fn set_clipboard(&mut self, text: &str) -> impl Future<Output = Result<(), Fault>> + Send;
 }
 
+/// `None` when the phone did not say it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Power {
+    /// How full the battery is.
+    pub percent: Option<u8>,
+    pub charging: Option<bool>,
+}
+
+pub type Powering = Pin<Box<dyn Future<Output = Power> + Send>>;
 pub type Asking = Pin<Box<dyn Future<Output = Result<Front, Fault>> + Send>>;
 /// What the screen is doing, without saying what is on it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -398,6 +412,9 @@ pub enum Reason {
     Landscape,
     #[error("the iPhone did not say which way its screen is turned")]
     OrientationUnknown,
+    /// For [`Control::tap_read`], which then cannot tell what else is there.
+    #[error("the iPhone did not send everything that is on its screen")]
+    Incomplete,
     /// What the caller of [`Control::tap_read`] said.
     #[error("{0}")]
     NotPicked(String),
@@ -1034,6 +1051,7 @@ pub enum Link {
 
 enum Ask {
     Front(oneshot::Sender<Result<Front, Reason>>),
+    FrontAndPower(oneshot::Sender<Result<(Front, Powering), Reason>>),
     Apps(oneshot::Sender<Result<Vec<App>, Reason>>),
     Resolve(String, oneshot::Sender<Result<String, Reason>>),
     Look(
@@ -1060,7 +1078,7 @@ impl Ask {
             Self::Open(..) | Self::Tap(..) | Self::TapRead(..) => true,
             Self::Scroll(..) | Self::Swipe(..) => true,
             Self::Go(..) | Self::Key(..) | Self::Type(..) | Self::Batch(..) => true,
-            Self::Front(_) | Self::Apps(_) | Self::Resolve(..) => false,
+            Self::Front(_) | Self::FrontAndPower(_) | Self::Apps(_) | Self::Resolve(..) => false,
             Self::Look(..) | Self::Tree(..) | Self::Capture(_) => false,
         }
     }
@@ -1082,6 +1100,8 @@ struct Job {
 /// Settles who acts first: the worker starting a request, or its caller leaving.
 struct Turn {
     state: AtomicU8,
+    /// Something may have reached the phone.
+    begun: AtomicBool,
     stops: Arc<Stops>,
     stopped: u64,
 }
@@ -1113,6 +1133,7 @@ impl Turn {
     fn new(stops: Arc<Stops>) -> Self {
         Self {
             state: AtomicU8::new(Self::WAITING),
+            begun: AtomicBool::new(false),
             stopped: stops.count.load(Ordering::Acquire),
             stops,
         }
@@ -1280,6 +1301,15 @@ impl Control {
         self.ask(Ask::Front).await.unwrap_or_else(|(_, e)| Err(e))
     }
 
+    /// What is in front, and the battery, which was asked for at the same time. The
+    /// caller decides how long to wait for it. [`Reason::Waited`] when other requests
+    /// take longer than `turn`, which says nothing about the iPhone.
+    pub async fn front_and_power(&self, turn: Duration) -> Result<(Front, Powering), Reason> {
+        self.ask_within(turn, Ask::FrontAndPower)
+            .await
+            .unwrap_or_else(|(_, e)| Err(e))
+    }
+
     /// Installed apps. iOS leaves some of its own out.
     pub async fn apps(&self) -> Result<Vec<App>, Reason> {
         self.ask(Ask::Apps).await.unwrap_or_else(|(_, e)| Err(e))
@@ -1364,9 +1394,13 @@ impl Control {
     /// and tap that, all in one turn. No capture is needed: the reading shows whether
     /// something of the system covers the app.
     ///
+    /// The screen may change until the tap. Unless it was watched and stayed the same,
+    /// it is read again, and the element has to be there still, in the same place.
+    ///
     /// Nothing is sent when `pick` gives an error, which comes back as
-    /// [`Reason::NotPicked`], when the element cannot be tapped, or when nobody knows
-    /// that the screen is upright. `pick` runs on the worker, so it has to be quick.
+    /// [`Reason::NotPicked`], when the reading is not complete, when the element cannot
+    /// be tapped or another one is in the same place, or when nobody knows that the
+    /// screen is upright. `pick` runs on the worker, so it has to be quick.
     /// After an unknown input, this is refused too until someone has looked, with
     /// [`Control::read_tree`] or [`Control::capture`].
     pub async fn tap_read(
@@ -1452,18 +1486,27 @@ impl Control {
         let input = tracks.batch.as_ref().map(|track| track.input);
         self.ask(|tx| Ask::Batch(batch, tracks, tx))
             .await
-            .unwrap_or_else(|(started, reason)| batch_failed(input, failed(started, reason)))
+            .unwrap_or_else(|(begun, reason)| batch_failed(input, failed(begun, reason)))
     }
 
     async fn input(&self, make: impl FnOnce(oneshot::Sender<Report>) -> Ask) -> Report {
         self.ask(make)
             .await
-            .unwrap_or_else(|(started, reason)| failed(started, reason))
+            .unwrap_or_else(|(begun, reason)| failed(begun, reason))
     }
 
-    /// Queue a request. An error says whether the worker had started on it.
+    /// Queue a request. An error says whether something may have reached the phone.
     async fn ask<T>(
         &self,
+        make: impl FnOnce(oneshot::Sender<T>) -> Ask,
+    ) -> Result<T, (bool, Reason)> {
+        self.ask_within(self.queue, make).await
+    }
+
+    /// `queue` is how long it may wait for its turn.
+    async fn ask_within<T>(
+        &self,
+        queue: Duration,
         make: impl FnOnce(oneshot::Sender<T>) -> Ask,
     ) -> Result<T, (bool, Reason)> {
         let turn = Arc::new(Turn::new(self.stops.clone()));
@@ -1479,7 +1522,7 @@ impl Control {
         })?;
         let answer = tokio::select! {
             answer = &mut rx => answer,
-            () = tokio::time::sleep(self.queue) => {
+            () = tokio::time::sleep(queue) => {
                 if turn.change(Turn::LEFT) {
                     return Err((false, match self.link() {
                         Link::Up | Link::Quiet => Reason::Waited,
@@ -1499,7 +1542,7 @@ impl Control {
             Turn::WAITING if *self.closing.borrow() => (false, Reason::Stopped),
             Turn::WAITING if turn.is_over() => (false, turn.why_stopped()),
             Turn::WAITING => (false, Reason::Busy),
-            _ => (true, Reason::Stopped),
+            _ => (turn.begun.load(Ordering::Acquire), Reason::Stopped),
         })
     }
 }
@@ -1520,8 +1563,8 @@ fn batch_failed(input: Option<u64>, report: Report) -> BatchReport {
     }
 }
 
-fn failed(started: bool, reason: Reason) -> Report {
-    let outcome = if started {
+fn failed(begun: bool, reason: Reason) -> Report {
+    let outcome = if begun {
         Outcome::Unknown
     } else {
         Outcome::NotSent

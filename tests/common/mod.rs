@@ -15,8 +15,8 @@ use orchardhand::{
         saved::{Address, write_private},
     },
     control::{
-        App, Asking, Button, Changes, Connect, Device, Fault, Front, Input, Launch, Reading, Say,
-        Scene, Touch, TreeReading,
+        App, Asking, Button, Changes, Connect, Device, Fault, Front, Input, Launch, Power,
+        Powering, Reading, Say, Scene, Touch, TreeReading,
         tree::{RawElement, RawTree, Unread},
     },
 };
@@ -38,6 +38,11 @@ pub struct Phone {
     /// What is in front once a picture was taken.
     pub front_after_capture: Option<Front>,
     pub reachable: bool,
+    pub power: Power,
+    /// How long it takes to say that.
+    pub power_time: Duration,
+    /// How long it takes to say what is in front.
+    pub front_time: Duration,
     /// How long each touch takes.
     pub touch_time: Duration,
     /// The connection breaks at the next touch.
@@ -53,6 +58,8 @@ pub struct Phone {
     pub no_tree: Option<Unread>,
     /// What comes instead of [`elements`].
     pub tree: Option<RawTree>,
+    /// Everything is a little lower at every reading.
+    pub scrolls: bool,
     /// The app that comes to the front while the screen is read.
     pub front_after_tree: Option<Front>,
     /// How long each picture takes.
@@ -119,6 +126,9 @@ impl Fake {
             front: Front::App(APP.into()),
             front_after_capture: None,
             reachable: true,
+            power: Power::default(),
+            power_time: Duration::ZERO,
+            front_time: Duration::ZERO,
             touch_time: Duration::ZERO,
             breaks: false,
             keeps_finger: false,
@@ -128,6 +138,7 @@ impl Fake {
             tree_time: Duration::ZERO,
             no_tree: None,
             tree: None,
+            scrolls: false,
             front_after_tree: None,
             capture_time: Duration::ZERO,
             captured: None,
@@ -255,8 +266,25 @@ impl Connect for Fake {
 
 impl Device for Fake {
     fn ask_front(&mut self) -> Asking {
-        let front = self.at().front.clone();
-        Box::pin(async { Ok(front) })
+        let (front, time) = {
+            let phone = self.at();
+            (phone.front.clone(), phone.front_time)
+        };
+        Box::pin(async move {
+            sleep(time).await;
+            Ok(front)
+        })
+    }
+
+    fn ask_power(&mut self) -> Powering {
+        let (power, time) = {
+            let phone = self.at();
+            (phone.power, phone.power_time)
+        };
+        Box::pin(async move {
+            sleep(time).await;
+            power
+        })
     }
 
     fn read(&mut self) -> Reading {
@@ -278,7 +306,19 @@ impl Device for Fake {
             }
             match (phone.no_tree.clone(), phone.tree.clone()) {
                 (Some(unread), _) => Err(unread),
-                (None, tree) => Ok(tree.unwrap_or_else(|| elements(quick))),
+                (None, tree) => {
+                    let mut tree = tree.unwrap_or_else(|| elements(quick));
+                    if phone.scrolls {
+                        phone.changes.send_replace(Scene {
+                            is_still: true,
+                            changed: Some(Instant::now()),
+                        });
+                        for frame in tree.elements.iter_mut().filter_map(|e| e.frame.as_mut()) {
+                            frame[1] += phone.trees as f64;
+                        }
+                    }
+                    Ok(tree)
+                }
             }
         })
     }

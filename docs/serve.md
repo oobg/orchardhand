@@ -70,6 +70,7 @@ not supported.
 | `iphone_open_app` | opens an app by its bundle ID or exact name |
 | `iphone_enter_text` | types Korean, English, digits and symbols with a keyboard |
 | `iphone_batch` | does [several steps](#several-steps-at-once) in one request |
+| `iphone_wait_event` | [waits until something happens](reference/events.md#wait-and-hooks), at most 45 seconds, also while you have control |
 
 A tap at a point, a scroll and text name the capture the agent decided on. It must be the agent's newest one, less than 60 seconds old,
 and the same app must still be in front. Each capture is good for one input. Any input, also from another agent, and
@@ -161,6 +162,9 @@ goes into `front`: on a slow connection the iPhone needs a second for each answe
 | `wait_for_app` | goes on as soon as this app is in front, and stops if it is not in time |
 | `pause` | waits up to 10 seconds, for example until an app has drawn itself |
 | `picture` | takes a picture to look at afterwards, at most 3 |
+
+A batch can also have a `name`, such as `"morning"`. Then nothing is sent while another batch of this agent with the same
+name waits or runs. [`ohand runs`](cli.md#routines-that-run-by-the-clock) lists these runs.
 
 The answer has a picture of the end, unless `show` is false. Only that one counts as a look for the next input.
 

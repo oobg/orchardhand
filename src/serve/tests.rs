@@ -56,6 +56,7 @@ struct Server {
     address: SocketAddr,
     phone: Fake,
     store: Store,
+    feed: Feed,
     /// A connection with all permissions.
     id: String,
     tokens: Tokens,
@@ -75,8 +76,9 @@ async fn start_with(phone: Fake, allow: fn(IpAddr, IpAddr) -> bool) -> Server {
     let store = temporary();
     let (id, tokens) = connect(&store, Rights::ALL, &site.resource());
     let desk = desk_for(&phone, store.clone());
-    let app = app(sites, desk, store.clone());
     let stop = CancellationToken::new();
+    let feed = Feed::new(store.dir(), stop.clone()).that_knows_all();
+    let app = app(sites, desk, store.clone(), feed.clone(), store.dir().into());
     let listener = TailnetOnly { listener, allow };
     let done = tokio::spawn(connections::serve(listener, None, app, stop.clone()));
     Server {
@@ -84,6 +86,7 @@ async fn start_with(phone: Fake, allow: fn(IpAddr, IpAddr) -> bool) -> Server {
         address,
         phone,
         store,
+        feed,
         id,
         tokens,
         stop,
@@ -215,7 +218,7 @@ async fn result(request: reqwest::RequestBuilder) -> Value {
     message["result"].take()
 }
 
-const TOOLS: [&str; 8] = [
+const TOOLS: [&str; 9] = [
     "iphone_batch",
     "iphone_enter_text",
     "iphone_open_app",
@@ -224,6 +227,7 @@ const TOOLS: [&str; 8] = [
     "iphone_scroll",
     "iphone_status",
     "iphone_tap",
+    "iphone_wait_event",
 ];
 
 fn images(answer: &Value) -> usize {
@@ -788,7 +792,15 @@ async fn finishes_open_requests_before_it_stops() {
     let body = open.await.unwrap().unwrap().text().await.unwrap();
     assert!(body.contains(r#""outcome":"sent""#), "{body}");
     server.done.await.unwrap();
-    assert!(TcpStream::connect(server.address).await.is_err());
+    // A program that another test starts has our open files for a moment.
+    let closed = async {
+        while TcpStream::connect(server.address).await.is_ok() {
+            sleep(Duration::from_millis(5)).await;
+        }
+    };
+    timeout(Duration::from_secs(5), closed)
+        .await
+        .expect("it still listens");
 }
 
 /// The two ways to hold something down for long.
@@ -1761,14 +1773,19 @@ async fn the_screen_is_read_as_text_and_that_is_no_look() {
 
 /// Two things are called "7", a button and a text below it.
 fn keypad() -> Fake {
+    let phone = Fake::default();
+    phone.shows(keypad_tree());
+    phone
+}
+
+fn keypad_tree() -> RawTree {
     let element = |name: &str, y, traits| RawElement {
         name: Some(name.into()),
         frame: Some([175.0, y, 40.0, 40.0]),
         traits: Some(traits),
         ..RawElement::default()
     };
-    let phone = Fake::default();
-    phone.shows(RawTree {
+    RawTree {
         size: Some((390.0, 800.0)),
         orientation: Some(Orientation::Portrait),
         app_name: Some("Orchard".into()),
@@ -1779,8 +1796,7 @@ fn keypad() -> Fake {
         ],
         has_ended: true,
         ..RawTree::default()
-    });
-    phone
+    }
 }
 
 #[tokio::test]
@@ -1807,6 +1823,17 @@ async fn an_agent_taps_something_by_its_name_without_a_picture() {
         why.contains("1: button at 195,200; 2: text at 195,600"),
         "{why}"
     );
+    let mut both = keypad_tree();
+    both.elements.push(RawElement {
+        frame: Some([0.0, 0.0, 390.0, 844.0]),
+        ..RawElement::default()
+    });
+    let covered = start(Fake::default()).await;
+    covered.phone.shows(both);
+    let tap = result(covered.call("iphone_tap", json!({ "name": "Secret plan" }))).await;
+    assert_eq!(tap["structuredContent"]["outcome"], "not_sent");
+    assert!(tap.to_string().contains("in the same place"), "{tap}");
+    covered.assert_untouched();
     let none = result(server.call("iphone_tap", json!({ "name": "Nowhere" }))).await;
     assert!(none.to_string().contains("nothing on the screen"), "{none}");
     assert_eq!(server.phone.actions(), actions);
@@ -2376,7 +2403,8 @@ async fn serves_https_with_a_certificate() {
     let allow = tailnet::allow;
     let stop = CancellationToken::new();
     let listener = TailnetOnly { listener, allow };
-    let app = app(sites, desk, store);
+    let feed = Feed::new(store.dir(), stop.clone());
+    let app = app(sites, desk, store.clone(), feed, store.dir().into());
     let done = tokio::spawn(connections::serve(
         listener,
         Some(config),
@@ -3467,4 +3495,132 @@ async fn a_server_that_is_killed_during_an_input_leaves_a_doubt() {
     let let_go = tokio::task::spawn_blocking(wait).await.unwrap();
     assert_eq!(let_go, LetGo::Released);
     assert_eq!(after_a_kill(&store), LetGo::NoServer);
+}
+
+impl Server {
+    async fn wait_event(&self, event: &str, seconds: u32) -> Value {
+        let asked = json!({ "event": event, "seconds": seconds });
+        result(self.call("iphone_wait_event", asked)).await
+    }
+
+    /// Waits until this many requests wait for an event.
+    async fn until_waiting(&self, count: usize) {
+        let waiting = async {
+            while self.feed.listeners() < count {
+                sleep(Duration::from_millis(5)).await;
+            }
+        };
+        timeout(Duration::from_secs(5), waiting).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn an_agent_waits_for_the_owner_to_return_control() {
+    let server = start(Fake::default()).await;
+    let _following =
+        tokio_util::task::AbortOnDropHandle::new(tokio::spawn(server.feed.clone().follow()));
+    let already = server.wait_event("control.returned", 20).await;
+    assert_eq!(
+        already["structuredContent"],
+        json!({ "outcome": "already" })
+    );
+
+    server.store.update(|s| s.take()).unwrap();
+    // Everything else is refused now.
+    assert_eq!(
+        server.outcome("iphone_open_app", open_app()).await.0,
+        "not_sent"
+    );
+    let (came, ()) = tokio::join!(server.wait_event("control.returned", 20), async {
+        server.until_waiting(1).await;
+        server.store.update(|s| s.give()).unwrap();
+    });
+    let came = &came["structuredContent"];
+    assert_eq!(
+        (&came["outcome"], &came["event"]["type"]),
+        (&json!("came"), &json!("control.returned"))
+    );
+    server.assert_untouched();
+}
+
+#[tokio::test]
+async fn waiting_holds_up_no_input_and_names_no_app() {
+    let server = start(Fake::default()).await;
+    let (came, ()) = tokio::join!(server.wait_event("app.changed", 20), async {
+        server.until_waiting(1).await;
+        assert_eq!(
+            server.outcome("iphone_open_app", open_app()).await.0,
+            "sent"
+        );
+        server.feed.tell(crate::notices::Kind::AppChanged);
+    });
+    let mut fields: Vec<_> = came["structuredContent"]["event"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .collect();
+    fields.sort_unstable();
+    assert_eq!(fields, ["at", "seq", "type", "v"]);
+    let nothing = server.wait_event("control.lost", 1).await;
+    assert_eq!(
+        nothing["structuredContent"],
+        json!({ "outcome": "timed_out" })
+    );
+    assert_eq!(server.wait_event("app.changed", 46).await["isError"], true);
+}
+
+#[tokio::test]
+async fn one_agent_can_only_wait_so_often_and_not_after_it_was_disconnected() {
+    let server = start(Fake::default()).await;
+    let wait = || server.wait_event("app.changed", 20);
+    let (a, b, c, d, ()) = tokio::join!(wait(), wait(), wait(), wait(), async {
+        server.until_waiting(4).await;
+        assert_eq!(wait().await["isError"], true);
+        server.store.update(|s| s.disconnect_all()).unwrap();
+        // Before it has noticed that.
+        server.feed.tell(crate::notices::Kind::AppChanged);
+    });
+    for answer in [a, b, c, d] {
+        assert_eq!(answer["isError"], true, "{answer}");
+        assert!(answer["structuredContent"].is_null());
+    }
+}
+
+#[tokio::test]
+async fn an_agent_that_may_not_see_only_hears_who_has_control() {
+    let server = start(Fake::default()).await;
+    let only_control = Rights {
+        read: false,
+        control: true,
+    };
+    let (_, tokens) = connect(&server.store, only_control, &server.site.resource());
+    let wait = |event: Value| {
+        let asked = json!({ "event": event, "seconds": 1 });
+        server.call_as(Some(&tokens.access), "iphone_wait_event", asked)
+    };
+    for (event, outcome) in [
+        ("control.returned", "already"),
+        ("control.taken", "timed_out"),
+        ("control.lost", "timed_out"),
+    ] {
+        let told = result(wait(event.into())).await;
+        assert_eq!(told["structuredContent"]["outcome"], outcome, "{event}");
+    }
+    for event in ["app.changed".into(), "no.such.event".into(), Value::Null] {
+        assert_eq!(wait(event).send().await.unwrap().status(), 403);
+    }
+}
+
+#[tokio::test]
+async fn a_server_that_stops_does_not_wait_for_those_who_wait() {
+    let server = start(Fake::default()).await;
+    let (answer, ()) = tokio::join!(server.wait_event("app.changed", 40), async {
+        server.until_waiting(1).await;
+        server.stop.cancel();
+    });
+    assert_eq!(answer["structuredContent"]["outcome"], "unknown");
+    timeout(Duration::from_secs(5), server.done)
+        .await
+        .unwrap()
+        .unwrap();
 }

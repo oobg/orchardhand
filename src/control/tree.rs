@@ -217,6 +217,13 @@ pub struct Frame {
     pub height: f64,
 }
 
+impl Frame {
+    fn has(&self, place: Place) -> bool {
+        (self.x..=self.x + self.width).contains(&place.x)
+            && (self.y..=self.y + self.height).contains(&place.y)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct Place {
     pub x: f64,
@@ -322,11 +329,23 @@ impl Tree {
         !name.trim().is_empty()
     }
 
-    /// Where to tap the element with this [`Element::id`].
-    pub(super) fn point_of(&self, id: &str) -> Result<Point, Reason> {
-        let element = self.elements.iter().find(|e| e.id == id);
-        let element =
-            element.ok_or_else(|| Reason::NotPicked(format!("no element is called {id}")))?;
+    pub(super) fn element(&self, id: &str) -> Option<&Element> {
+        self.elements.iter().find(|e| e.id == id)
+    }
+
+    /// The only element that is the same as this one of an earlier reading.
+    pub(super) fn again(&self, old: &Element) -> Option<&Element> {
+        let is_same = |e: &&Element| {
+            (e.kind, &e.name, &e.identifier) == (old.kind, &old.name, &old.identifier)
+                && (e.frame, e.on, e.enabled) == (old.frame, old.on, old.enabled)
+        };
+        let mut same = self.elements.iter().filter(is_same);
+        same.next().filter(|_| same.next().is_none())
+    }
+
+    /// Where to tap this element. The list does not say what is on top, so nothing
+    /// else may be there, not even something that may be under it.
+    pub(super) fn point_of(&self, element: &Element) -> Result<Point, Reason> {
         if element.enabled == Some(false) {
             return Err(Reason::Disabled);
         }
@@ -338,6 +357,10 @@ impl Tree {
             Some(Orientation::Portrait) if width <= height => {}
             None => return Err(Reason::OrientationUnknown),
             _ => return Err(Reason::Landscape),
+        }
+        let mut others = self.elements.iter().filter(|e| e.id != element.id);
+        if others.any(|e| e.frame.is_some_and(|frame| frame.has(tap))) {
+            return Err(Reason::Covered);
         }
         Point::new(tap.x / width, tap.y / height).map_err(|_| Reason::OffScreen)
     }

@@ -950,8 +950,18 @@ async fn nothing_is_tapped_when_it_is_not_clear_what() {
         assert_refused(&ask(&mut session, request).await, code);
     }
     type Change = fn(&mut RawTree);
-    let changes: [(Change, &str); 4] = [
+    let changes: [(Change, &str); 5] = [
         (|t| t.has_gaps = true, "incomplete"),
+        (
+            |t| {
+                t.elements.push(RawElement {
+                    name: Some("Dialog".into()),
+                    frame: Some([0.0, 0.0, 390.0, 844.0]),
+                    ..RawElement::default()
+                });
+            },
+            "overlapped",
+        ),
         (|t| t.orientation = None, "orientation_unknown"),
         (|t| t.app_name = Some(" ".into()), "covered"),
         (|t| t.size = None, "not_tappable"),
@@ -962,6 +972,15 @@ async fn nothing_is_tapped_when_it_is_not_clear_what() {
         phone.at().tree = Some(tree);
         assert_refused(&ask(&mut session, named("Save", None, None)).await, code);
     }
+    phone.at().tree = Some(keypad());
+    phone.at().scrolls = true;
+    phone.at().tree_time = Duration::from_secs(1);
+    assert_refused(
+        &ask(&mut session, named("Save", None, None)).await,
+        "screen_changed",
+    );
+    phone.at().scrolls = false;
+    phone.at().tree_time = Duration::ZERO;
     // Control Center over the Home Screen looks the same as the Home Screen.
     phone.at().front = Front::Home;
     for app_name in [Some(" ".into()), None] {

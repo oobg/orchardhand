@@ -160,8 +160,7 @@ pub fn find<'a>(tree: &'a Tree, wanted: &Named) -> Result<&'a Element, Unclear> 
     if app.trim().is_empty() {
         return Err(Unclear::NoApp);
     }
-    // Identifiers that were not asked for do not matter here.
-    if !tree.has_all_elements() {
+    if !tree.complete {
         return Err(Unclear::Incomplete);
     }
     let fits = |e: &&Element| {
@@ -220,6 +219,7 @@ mod tests {
             app_name: Some("Notes".into()),
             elements,
             has_gaps,
+            has_ids: true,
             has_ended: true,
             ..RawTree::default()
         });

@@ -400,6 +400,9 @@ impl From<&Reason> for Why {
             Reason::Disabled | Reason::OffScreen => Code::NotTappable,
             Reason::OrientationUnknown => Code::OrientationUnknown,
             Reason::CoveredBySystem => Code::Covered,
+            Reason::Covered => Code::Overlapped,
+            Reason::Moved => Code::ScreenChanged,
+            Reason::Incomplete => Code::Incomplete,
             Reason::Phone(_) => Code::Iphone,
             _ => Code::Refused,
         };

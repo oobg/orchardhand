@@ -39,8 +39,8 @@ codes! {
         "An earlier input ended in unknown, and nobody has looked at the screen since."
         "Run `ohand screen --image now.png`, or `ohand screen`, and see what the earlier input did.";
     ScreenChanged "screen_changed"
-        "The screen does not look like your last picture any more."
-        "Run `ohand screen --image now.png`, look at it, and choose the point again.";
+        "The screen does not look like your last picture any more, or it changed before a tap by name."
+        "Look again: `ohand screen --image now.png` for a point, or `ohand screen` for a name. Then choose again.";
     ScreenDiffers "screen_differs"
         "The app does not look as it did when the preset was measured."
         "Look with `ohand screen --image now.png`. If it is the right page, measure the preset again.";
@@ -89,6 +89,21 @@ codes! {
     Busy "busy"
         "Other commands are waiting for the iPhone."
         "Wait a moment, then repeat the command.";
+    AlreadyRunning "already_running"
+        "A run with this name is waiting for its turn or running."
+        "Wait until it has ended. `ohand runs` shows it.";
+    AlreadyDone "already_done"
+        "A run with this name was sent within the time of --once-per."
+        "Nothing to do. Leave out --once-per to run it all the same.";
+    RunUnclear "run_unclear"
+        "The last run with this name, within the time of --once-per, may have done all or a part of its steps."
+        "Run `ohand screen --image now.png` and see what it did. If it is still needed, run it without --once-per.";
+    ClockChanged "clock_changed"
+        "The last run with this name ended later than it is now, so the clock of this computer seems to have changed."
+        "Check the clock and what the last run did. If it is still needed, run it once without --once-per, and the times fit again.";
+    TooManyNames "too_many_names"
+        "There are 50 names for runs already, and each one is in use or was used within its time of --once-per."
+        "Use a name from `ohand runs`, or wait until the time of one has passed.";
     StillDown "still_down"
         "The iPhone has not confirmed that the last finger or key was lifted."
         "Wait a few seconds, then repeat the command.";
@@ -113,6 +128,9 @@ codes! {
     NotTappable "not_tappable"
         "It is turned off, or not on the screen."
         "See the screen with `ohand screen`. Something else may have to be done or filled in first.";
+    Overlapped "overlapped"
+        "Something else on the screen is in the same place, and the iPhone does not say which is on top."
+        "Look at a picture and tap a point: `ohand screen --image now.png`.";
     OrientationUnknown "orientation_unknown"
         "The iPhone did not say which way its screen is turned."
         "Hold the iPhone upright and repeat the command, or tap a point in a picture.";
