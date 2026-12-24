@@ -98,23 +98,26 @@ async fn says_the_end_of_commands_refusals_and_control() {
 async fn no_command_waits_for_the_voice() {
     let (phone, folder) = (Fake::new(), Folder::new());
     let _keeping = keep(&folder, &phone, LONG).await;
-    let _listener = listen(&folder, "exec /bin/sleep 60");
+    // It speaks until this file is there.
+    let end = folder.0.join("end");
+    let speaks = format!(
+        "while [ ! -e '{}' ]; do /bin/sleep 0.05; done",
+        end.display()
+    );
+    let _listener = listen(&folder, &speaks);
     until_heard(&folder, "one.", &["home"]).await;
-    let began = Instant::now();
-    for _ in 0..5 {
-        let out = run(&folder, &["home"]).await;
+    for args in [["home"], ["take"]] {
+        let out = run(&folder, &args).await;
         assert!(out.status.success(), "{}", text(&out.stdout));
     }
-    let took = began.elapsed();
-    assert!(took < Duration::from_secs(10), "{took:?}");
-    assert_eq!(said(&folder).lines().count(), 1, "it still speaks");
-    // This does not wait for the voice either.
-    run(&folder, &["take"]).await;
-    let until = Instant::now() + Duration::from_secs(5);
-    while !said(&folder).contains("You have control.") {
-        assert!(Instant::now() < until, "{}", said(&folder));
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    // A command that waits for the voice would only end once `ohand events` has given
+    // the voice up, and that is told.
+    let warned = fs::read_to_string(folder.0.join("warnings")).unwrap();
+    assert_eq!(warned, "", "the commands ended first");
+    // Control is told next, at once or after the sentence that cannot be cut.
+    fs::write(&end, "").unwrap();
+    until_heard(&folder, "You have control.", &["--version"]).await;
+    assert_eq!(said(&folder).lines().count(), 2, "{}", said(&folder));
 }
 
 #[tokio::test(flavor = "multi_thread")]
