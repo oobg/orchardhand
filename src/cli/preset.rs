@@ -1,6 +1,6 @@
 //! Presets: a few presses in one app under a name, with blanks to fill.
 //!
-//! The screen cannot be read as text yet, so a preset presses saved positions.
+//! A preset presses saved positions. It does not use the names of buttons yet.
 //! They are measured once on an iPhone, and used only while every place still
 //! looks the way it did then. That tells large digits apart, but not small words
 //! such as Save and Delete. So there are only built-in presets.

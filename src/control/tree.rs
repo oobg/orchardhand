@@ -5,6 +5,7 @@
 use std::{
     collections::HashSet,
     fmt,
+    hash::{BuildHasher, RandomState},
     sync::{
         LazyLock,
         atomic::{AtomicU64, Ordering},
@@ -21,10 +22,14 @@ use unicode_normalization::UnicodeNormalization;
 use uuid::Uuid;
 
 use super::{Front, Reason};
-use crate::check::{comparable, is_hidden};
+use crate::{
+    check::{comparable, is_hidden},
+    phone::Point,
+};
 
 const FORMAT: &str = "ohand.tree";
 const VERSION: u32 = 1;
+const UNCONFIRMED: &str = "cleanup_unconfirmed";
 /// More than this many elements are left out, and the tree says so.
 const MOST_ELEMENTS: usize = 3000;
 /// The short text cuts names and values after this many characters.
@@ -97,6 +102,8 @@ impl Unread {
 pub struct RawTree {
     /// Width and height in points.
     pub size: Option<(f64, f64)>,
+    /// Only when the phone said so.
+    pub orientation: Option<Orientation>,
     pub app_name: Option<String>,
     /// Without the app itself.
     pub elements: Vec<RawElement>,
@@ -154,7 +161,8 @@ pub struct App {
 pub struct Size {
     pub width: Option<f64>,
     pub height: Option<f64>,
-    /// Not known yet.
+    /// Which way the screen was turned when it was read, or `None` when the phone did
+    /// not say.
     pub orientation: Option<Orientation>,
 }
 
@@ -187,9 +195,12 @@ pub struct Element {
     /// that is withheld here, or a password from elsewhere on the screen.
     pub withheld: Vec<&'static str>,
     pub raw: Bits,
+    /// Made by [`sealed`].
+    #[serde(skip)]
+    says: u64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
     Switch,
@@ -221,6 +232,13 @@ pub struct Frame {
     pub y: f64,
     pub width: f64,
     pub height: f64,
+}
+
+impl Frame {
+    fn has(&self, place: Place) -> bool {
+        (self.x..=self.x + self.width).contains(&place.x)
+            && (self.y..=self.y + self.height).contains(&place.y)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
@@ -258,6 +276,42 @@ impl fmt::Debug for RawTree {
         f.debug_struct("RawTree")
             .field("elements", &self.elements.len())
             .finish_non_exhaustive()
+    }
+}
+
+/// What a screen says. It is kept for a while, so there is no text in it.
+#[derive(Clone, PartialEq)]
+pub(super) struct Says(Vec<u64>);
+
+/// What an element says, also what is hidden from callers. Nobody can try out texts
+/// against it, because the key is new each time this program starts.
+fn sealed(kind: Kind, name: Option<&str>, value: Option<&str>) -> u64 {
+    static KEY: LazyLock<RandomState> = LazyLock::new(RandomState::new);
+    // A clock goes on by itself. What is in a field does not.
+    let value = value.map(|text| match kind {
+        _ if kind.is_field() => text,
+        _ => without_time(text),
+    });
+    KEY.hash_one((kind, name.map(without_time), value))
+}
+
+/// The same for every time and every percentage that stands alone, such as 9:59, 오후
+/// 3:05 or 87%. Any other number may be an amount to pay.
+fn without_time(text: &str) -> &str {
+    let mut rest = text.to_owned();
+    for half in ["오전", "오후", "AM", "PM"] {
+        rest = rest.replacen(half, "", 1);
+    }
+    let is_time = rest.contains(':') || rest != text;
+    let is_plain =
+        |c: char| c.is_ascii_digit() || c.is_whitespace() || matches!(c, ':' | '.' | '%');
+    if !rest.chars().all(is_plain) || !rest.contains(|c: char| c.is_ascii_digit()) {
+        return text;
+    }
+    match (is_time, rest.contains('%')) {
+        (true, false) => "0:00",
+        (false, true) => "0%",
+        _ => text,
     }
 }
 
@@ -308,7 +362,7 @@ impl Tree {
             warnings: if raw.has_ended {
                 Vec::new()
             } else {
-                vec!["cleanup_unconfirmed"]
+                vec![UNCONFIRMED]
             },
             app: App {
                 name: raw.app_name,
@@ -320,10 +374,61 @@ impl Tree {
             screen: Size {
                 width: raw.size.map(|(width, _)| width),
                 height: raw.size.map(|(_, height)| height),
-                orientation: None,
+                orientation: raw.orientation,
             },
             elements,
         }
+    }
+
+    pub fn has_all_elements(&self) -> bool {
+        !self.missing.contains(&"elements")
+    }
+
+    /// The phone confirmed that it stopped reading its screen.
+    pub(super) fn has_ended(&self) -> bool {
+        !self.warnings.contains(&UNCONFIRMED)
+    }
+
+    /// Whether this shows an app. For the Home Screen, Control Center, Notification
+    /// Center and the app switcher, a phone gave a name of only a space, also while it
+    /// still said that the app below was in front.
+    pub(crate) fn is_of_an_app(&self) -> bool {
+        let name = self.app.name.as_deref().unwrap_or_default();
+        !name.chars().all(|c| c.is_whitespace() || is_hidden(c))
+    }
+
+    /// Whether [`Control::tap_read`](super::Control::tap_read) takes this for the same
+    /// screen, wherever its elements are.
+    pub fn says_the_same(&self, other: &Self) -> bool {
+        self.says() == other.says()
+    }
+
+    /// Two readings that say the same are equal, also when a clock, a timer or a
+    /// percentage went on.
+    pub(super) fn says(&self) -> Says {
+        Says(self.elements.iter().map(|e| e.says).collect())
+    }
+
+    /// Where to tap this element. The list does not say what is on top, so nothing
+    /// else may be there, not even something that may be under it.
+    pub fn point_of(&self, element: &Element) -> Result<Point, Reason> {
+        if element.enabled == Some(false) {
+            return Err(Reason::Disabled);
+        }
+        let tap = element.tap.ok_or(Reason::OffScreen)?;
+        let (Some(width), Some(height)) = (self.screen.width, self.screen.height) else {
+            return Err(Reason::OffScreen);
+        };
+        match self.screen.orientation {
+            Some(Orientation::Portrait) if width <= height => {}
+            None => return Err(Reason::OrientationUnknown),
+            _ => return Err(Reason::Landscape),
+        }
+        let mut others = self.elements.iter().filter(|e| e.id != element.id);
+        if others.any(|e| e.frame.is_some_and(|frame| frame.has(tap))) {
+            return Err(Reason::Covered);
+        }
+        Point::new(tap.x / width, tap.y / height).map_err(|_| Reason::OffScreen)
     }
 
     pub fn json(&self) -> String {
@@ -366,6 +471,13 @@ impl Tree {
 }
 
 impl Element {
+    /// Whether this is the same as in an earlier reading, in the same place.
+    pub(super) fn is_still(&self, old: &Self) -> bool {
+        (self.kind, &self.name, &self.identifier) == (old.kind, &old.name, &old.identifier)
+            && (self.frame, self.tap) == (old.frame, old.tap)
+            && (self.on, self.enabled) == (old.on, old.enabled)
+    }
+
     /// Also gives the value if it is surely a password or a code. It must not leave
     /// this module.
     fn new(
@@ -389,6 +501,7 @@ impl Element {
             Kind::SearchField => is_web && !has_ids || is_named_secret,
             _ => false,
         };
+        let says = sealed(kind, raw.name.as_deref(), raw.value.as_deref());
         let (value, value_status, secret) = shown(kind, is_private, raw.value);
         let mut element = Self {
             id: format!("e{number}"),
@@ -420,6 +533,7 @@ impl Element {
             raw: Bits {
                 bits: (0..u64::BITS).filter(|b| traits >> b & 1 != 0).collect(),
             },
+            says,
         };
         let secret = secret.filter(|secret| {
             !is_only_dots(secret) && !(is_password && is_hint(secret, element.name.as_deref()))
@@ -1389,5 +1503,32 @@ mod tests {
         let message = json["error"]["message"].as_str().unwrap();
         assert_eq!(message, "the iPhone sent no screen data in 8 seconds");
         assert_eq!(json["version"], 1);
+    }
+
+    #[test]
+    fn only_a_time_or_a_percentage_alone_may_change() {
+        for (a, b) in [
+            ("9:59", "10:00"),
+            ("오전 11:59", "오후 12:00"),
+            ("11:59 AM", "1:00 PM"),
+            ("59:59", "1:00:00"),
+            ("0:03.2", "0:04.1"),
+            ("99%", "100 %"),
+        ] {
+            assert_eq!(without_time(a), without_time(b), "{a} {b}");
+        }
+        for (a, b) in [
+            ("$1", "$900"),
+            ("1,000원", "900,000원"),
+            ("1,000", "900,000"),
+            ("5000", "9000"),
+            ("1.50", "9.50"),
+            ("Pay at 9:59", "Pay at 10:00"),
+            ("5%", "9:59"),
+            ("50% off", "10% off"),
+            ("AM", "PM"),
+        ] {
+            assert_ne!(without_time(a), without_time(b), "{a} {b}");
+        }
     }
 }

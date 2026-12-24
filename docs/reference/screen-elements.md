@@ -1,9 +1,9 @@
 # Screen elements
 
-There are two forms today. **Neither has read a real iPhone:** the command needs a runner, and the module has no reader
-for iPhones yet ([#15](https://github.com/oobg/orchardhand/issues/15)).
+These are the forms of a [runner](../guides/runner.md) and of the Rust module. Without a runner, `ohand screen` prints
+[another form](../cli.md#read-the-screen). **None of them was tried on a real iPhone through `ohand`.**
 
-## Output of `ohand screen`
+## Output of `ohand screen` with a runner
 
 ```text
 0.500 0.143 StaticText "Settings"

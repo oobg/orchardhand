@@ -178,6 +178,8 @@ impl Live {
             return None;
         }
         let event = match request {
+            // Not its name, which is on the screen.
+            Request::TapNamed { .. } => event("input.tap"),
             Request::Tap { x, y, .. } => Event {
                 point: Some(Place {
                     x: *x,
@@ -197,7 +199,7 @@ impl Live {
                 steps: Some(steps.len()),
                 ..event("input.batch")
             },
-            Request::Apps | Request::Screen => event("input.other"),
+            Request::Apps | Request::Screen | Request::Read { .. } => event("input.other"),
         };
         let is_command = true;
         Some(self.queue(
@@ -212,7 +214,7 @@ impl Live {
     /// A new input. `None` for a request that only looks.
     pub fn queued(&self, caller: &Caller, order: &Order) -> Option<u64> {
         let event = match order {
-            Order::Status | Order::Screenshot => return None,
+            Order::Status | Order::Screenshot | Order::Read { .. } => return None,
             Order::Tap { at, .. } => Event {
                 point: Some(Place {
                     x: at.x(),
@@ -221,6 +223,8 @@ impl Live {
                 }),
                 ..event("input.tap")
             },
+            // Not its name, which is on the screen.
+            Order::TapNamed { .. } => event("input.tap"),
             Order::Scroll { .. } => event("input.scroll"),
             Order::Open { .. } => event("input.open"),
             Order::Type { text, .. } => Event {
@@ -296,7 +300,7 @@ impl Live {
                 (batch.outcome, why, batch.taken_over)
             }
             Answer::Failed(why) => (Outcome::NotSent, Some(why), false),
-            Answer::Status(_) | Answer::View(_) => return,
+            Answer::Status(_) | Answer::View(_) | Answer::Text { .. } => return,
         };
         let is_cut = matches!(answer, Answer::Batch(batch) if batch.stopped.is_some());
         event.state = Some(match outcome {
