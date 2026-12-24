@@ -62,6 +62,5 @@ Research and rules:
 | Use a real iPhone through the MCP server, with batches and code mode | [#18](https://github.com/oobg/orchardhand/issues/18), [#19](https://github.com/oobg/orchardhand/issues/19) |
 | Take control back from an agent | [#26](https://github.com/oobg/orchardhand/issues/26) |
 | Watch the iPhone in a browser | [#27](https://github.com/oobg/orchardhand/issues/27) |
-| Aliases and presets | [#35](https://github.com/oobg/orchardhand/issues/35) |
 | Read the screen as text without a runner | [#15](https://github.com/oobg/orchardhand/issues/15) |
 | Guided first setup | [#16](https://github.com/oobg/orchardhand/issues/16) |
