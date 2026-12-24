@@ -83,6 +83,7 @@ current `ohand` on your computer, and make a new file as below.
 
 1. Limit the VM in Tailscale's access rules, so that it can reach your iPhone and nothing else. It needs all TCP ports
    of the iPhone, because the iPhone picks a new second port for each connection.
+   If you later use [`ohand serve` instead](#when-the-second-connection-fails), change this rule.
 2. On a computer on the same Wi-Fi as the iPhone, make a new pairing. The VM cannot do this itself, because pairing
    works only nearby. [Step 3 of the setup without
    looking](../start/without-looking.md#3-pair-the-iphone-with-the-computer) explains it for VoiceOver.
@@ -160,12 +161,19 @@ Do not try to get around the proxy. Tell the owner that the first connection rea
 not work, and that there is another way:
 
 1. The owner runs [`ohand serve`](../serve.md) on a computer in the tailnet that is always on. That computer connects to
-   the iPhone, and needs no proxy.
-2. You connect to its [MCP server](../access.md). The pairing file then stays on the owner's computer, and the owner can
-   delete the one of the VM.
+   the iPhone, and needs no proxy. **It has to serve [HTTPS](../access.md#https), never `--insecure-http`.** Tailscale's
+   encryption begins only behind the proxy. Without a certificate, whoever runs the proxy can read your login token and
+   the pictures of the screen.
+2. The owner changes the access rules in Tailscale from [step 3](#3-owner-decide-then-make-a-pairing-for-this-vm-only).
+   The VM may now reach only the port of `ohand serve` on that computer, `7717` unless `--port` changed it, and no longer
+   the iPhone.
+3. The owner removes the VM's pairing on the iPhone, as in [End the access](#end-the-access). **Deleting the file in the
+   VM is not enough,** because it may have been copied. The new way does not need it.
+4. You connect to the [MCP server](../access.md), and the pairing file of the other computer stays there.
 
 This was tried once: a cloud agent behind such a proxy was allowed in, and used the Calculator of a real iPhone through
-`ohand serve` on a Mac in the tailnet. That short test ran without a certificate. With HTTPS it is not tried yet.
+`ohand serve` on a Mac in the tailnet. That short test ran without a certificate, which is not safe for real use. With
+HTTPS it is not tried yet.
 
 If the proxy refused the second port with `403`, the owner can also ask whoever runs the VM's network to allow it.
 
