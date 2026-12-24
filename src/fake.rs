@@ -19,6 +19,8 @@ use crate::{
 };
 
 const ONE_PIXEL: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+/// Left Control. The keys from here on are Control, Shift and the like.
+const FIRST_MODIFIER: u8 = 0xE0;
 
 /// How long an action takes with [`Trouble::Slow`].
 pub const SLOW: Duration = Duration::from_millis(600);
@@ -272,6 +274,10 @@ impl Device for Fake {
     async fn key(&mut self, usage: u8, down: bool) -> Result<(), Fault> {
         if down {
             self.state().keys.insert(usage);
+            if usage >= FIRST_MODIFIER {
+                // It writes nothing on its own.
+                return Ok(());
+            }
             self.act(format!("key {usage}")).await
         } else {
             self.state().keys.remove(&usage);

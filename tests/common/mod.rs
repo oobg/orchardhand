@@ -192,7 +192,8 @@ impl Device for Fake {
     }
 
     async fn keys(&mut self, down: &[u8]) -> Result<(), Fault> {
-        self.at().keys += down.len();
+        // Shift and the like write nothing on their own.
+        self.at().keys += down.iter().filter(|key| **key < 0xE0).count();
         Ok(())
     }
 
