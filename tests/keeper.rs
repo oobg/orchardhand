@@ -985,12 +985,14 @@ async fn an_answer_that_is_on_its_way_arrives_whole() {
     drop(other);
 
     let (mut client, size) = wants_a_big_picture(&folder, &phone).await;
-    let taken = async {
-        sleep(Duration::from_millis(300)).await;
-        takes_it(&mut client).await
-    };
-    let (stopped, taken) = tokio::join!(run(&folder, &["stop"]), taken);
-    assert!(stopped.status.success() && taken == size);
+    let mut stops = wire::connect(&folder.0).await.unwrap();
+    wire::send(&mut stops, &wire::ToKeeper::Stop, &[])
+        .await
+        .unwrap();
+    let (reply, _) = wire::receive::<FromKeeper>(&mut stops).await.unwrap();
+    assert!(matches!(reply, FromKeeper::Stopping));
+    sleep(Duration::from_millis(200)).await;
+    assert_eq!(takes_it(&mut client).await, size);
     keeping.await.unwrap().unwrap();
 }
 
