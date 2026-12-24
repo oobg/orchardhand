@@ -425,13 +425,10 @@ impl Element {
             !is_only_dots(secret) && !(is_password && is_hint(secret, element.name.as_deref()))
         });
         if let Some(secret) = &secret {
-            // One letter in the name would leave a person without the name.
-            let is_short =
-                comparable(secret).is_some_and(|secret| secret.chars().count() < FOUND_INSIDE);
-            let keeps_name = !is_password && is_short;
+            // Without the name, a person does not know what the field is.
             let name = element
                 .name
-                .take_if(|name| keeps_name && !is_same(name, secret));
+                .take_if(|name| !is_password && !takes_name(name, secret));
             element.leave_out(|text| repeats(text, secret));
             element.name = name.or(element.name);
         }
@@ -558,6 +555,16 @@ fn is_same(text: &str, secret: &str) -> bool {
         (Some(text), Some(secret)) => text == secret,
         _ => text == secret,
     }
+}
+
+/// Whether a value that is only withheld to be careful has to be left out of the
+/// name of its element. One letter in it does not matter, and an empty field may
+/// give its name as the value.
+fn takes_name(name: &str, value: &str) -> bool {
+    if is_same(name, value) {
+        return value.contains(char::is_numeric);
+    }
+    comparable(value).is_none_or(|value| value.chars().count() >= FOUND_INSIDE)
 }
 
 /// Whether the value of a password field only says what to type there, as an empty
@@ -1207,7 +1214,10 @@ mod tests {
             e.name.is_some()
         };
         assert!(of(&[18], "Name", "a") && of(&[18], "이름", "이") && of(&[33], "Name", "nam"));
-        assert!(!of(&[18], "A", "a") && !of(&[18], "Names", "Name"));
+        assert!(!of(&[18], "Names", "Name") && !of(&[33], "Row 7007", "7007"));
+        // An empty field may give its name. With a digit, it was more likely typed.
+        assert!(of(&[18], "City name", "City name") && of(&[18], "메모", "메모"));
+        assert!(!of(&[18], "Room 12", "Room 12") && !of(&[33], "7", "7"));
         assert!(!of(&[24], "Name", "a") && !of(&[18], "PIN 12", "1"));
     }
 
@@ -1307,7 +1317,7 @@ mod tests {
             let tree = tree(vec![element(&[18], Some(&long), Some(value))]);
             tree.elements[0].name.is_some()
         };
-        assert!(own("hunter22") && !own("long") && !own(&long));
+        assert!(own("hunter22") && !own("long") && own(&long));
     }
 
     #[test]
