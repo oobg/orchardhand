@@ -18,9 +18,9 @@
 | `adb kill-server` | `ohand stop` |
 
 > **Tried on one real iPhone**, over Tailscale: `devices`, `apps`, `open`, `home`, `back`, `recents`, `screen`, `tap`,
-> `swipe up`, `type`, `run`, `events` and `stop`. `key` and swipes between two points were only tried with a pretend one.
-> **Safari does not work yet:** with it in front, the iPhone does not clearly say which app that is, so only `home`,
-> `back`, `recents` and `open` are possible.
+> `swipe`, `key return`, `type`, `run`, `events` and `stop`. The other keys were only tried with a pretend one.
+> **Safari and apps that show web pages do not work yet:** with one in front, the iPhone does not clearly say which app
+> that is, so only `home`, `back`, `recents` and `open` are possible. #54 fixes this.
 
 ## Set up
 
@@ -99,6 +99,35 @@ swipe up
 - For now, `type` has to be the first step, because the screen cannot be read as text yet.
 - Put anything that is hard to undo, such as sending or paying, in a command of its own.
 
+## Short names
+
+`ohand alias add notes com.apple.mobilenotes` gives an app a name for `open`, also in `run`. Apple's calculator, clock,
+maps, Safari, settings and weather have one already, in English and Korean. Your own names come first.
+
+`ohand alias add down "swipe up" --command` makes `ohand down`. It can only stand for a command of `ohand`, never for a
+shell command or another alias.
+
+## Presets
+
+A preset is a few presses in one app, saved under a name, with blanks to fill. `calc` is built in:
+
+```sh
+ohand preset measure calc --image marked.png   # once per iPhone: opens the app and presses nothing
+ohand preset measure calc --accept             # after you saw every cross on its button
+ohand do calc "12+3" --image result.png
+```
+
+- `do` opens the app, takes a picture and compares every place with how it looked when it was measured. If one differs,
+  nothing is pressed and the reason is `screen_differs`. `check` does the same for the app in front, and never presses.
+- Another iPhone or a changed preset has to be measured again. When a cross is off, move it with `--at 7=0.15,0.56`.
+- **The text size, the iOS version and the app version cannot be read yet.** Every result says so. The comparison usually
+  notices when they move or change a button, but not when a button looks the same and does something else.
+- `preset save <NAME> <FILE>` takes a preset file, or steps for `run` that begin with `open` and then only have single
+  taps and waits. All taps have to be on the first screen of the app. It prints what the preset will do.
+- `preset show <NAME> --json` prints a whole preset, to change and save under your own name.
+- Do not put a step that sends, pays, posts or deletes into a preset. It does not stop to ask yet.
+- The owner's rules count as for any input. Values are not saved or logged, but your shell may keep them in its history.
+
 ## The connection
 
 The first command starts a background process that keeps one connection open, because a new one takes time and iOS
@@ -138,7 +167,7 @@ The commands follow the same file as `ohand serve`.
 - While a protected app is in front, there is no picture and no input. `home` and `open` still work, so that you can leave
   it. `open` refuses to open a protected app.
 - A locked iPhone gets no input.
-- If the iPhone does not say which app is in front, everything is refused, unless the owner allowed relying on pictures.
+- If the iPhone does not say which app is in front, there is no picture and no input. `open` and `home` still work.
 - If the file is damaged, everything is refused.
 
 **These rules do not stop a program that runs as your user.** An agent with a terminal can use every command without the

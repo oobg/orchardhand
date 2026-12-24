@@ -4,16 +4,27 @@
 
 use std::{
     path::PathBuf,
+    process::Output,
     sync::{Arc, Mutex, MutexGuard},
     time::Duration,
 };
 
-use orchardhand::control::{
-    App, Asking, Button, Changes, Connect, Device, Fault, Front, Input, Launch, Reading, Say,
-    Scene, Touch,
+use orchardhand::{
+    cli::{
+        keeper,
+        saved::{Address, write_private},
+    },
+    control::{
+        App, Asking, Button, Changes, Connect, Device, Fault, Front, Input, Launch, Reading, Say,
+        Scene, Touch,
+    },
 };
 
-use tokio::{sync::watch, time::Instant};
+use tokio::{
+    sync::watch,
+    task::{JoinHandle, spawn_blocking},
+    time::{Instant, sleep, timeout},
+};
 
 pub const APP: &str = "com.example.notes";
 pub const BANK: &str = "com.example.bank";
@@ -247,4 +258,42 @@ impl Drop for Folder {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
+}
+
+/// Saved like `ohand use` does it. The address is nobody's, and the pairing file
+/// is not one, so a real connection can never begin.
+pub fn save(folder: &Folder) -> Address {
+    let pairing = folder.0.join("pairing.plist");
+    write_private(&pairing, b"not a pairing").unwrap();
+    let address = Address::new("100.64.0.0".parse().unwrap(), 1, &pairing).unwrap();
+    address.save(&folder.0).unwrap();
+    address
+}
+
+pub async fn keep(
+    folder: &Folder,
+    phone: &Fake,
+    idle: Duration,
+) -> JoinHandle<std::io::Result<()>> {
+    let (dir, address, phone) = (folder.0.clone(), save(folder), phone.clone());
+    let keeping = tokio::spawn(async move { keeper::keep(&dir, address, phone, idle).await });
+    while keeper::describe(&folder.0).await.is_none() {
+        assert!(!keeping.is_finished());
+        sleep(Duration::from_millis(5)).await;
+    }
+    keeping
+}
+
+pub async fn run(folder: &Folder, args: &[&str]) -> Output {
+    let mut command = ohand(folder);
+    command.args(args);
+    let output = spawn_blocking(move || command.output().unwrap());
+    timeout(Duration::from_secs(30), output)
+        .await
+        .expect("the command hangs")
+        .unwrap()
+}
+
+pub fn text(output: &[u8]) -> String {
+    String::from_utf8_lossy(output).into_owned()
 }
