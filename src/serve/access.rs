@@ -29,6 +29,9 @@ pub trait Access: Send + Sync + 'static {
 
     fn is_protected(&self, bundle_id: &str) -> Result<bool, String>;
 
+    /// The bundle IDs of all protected apps.
+    fn protected(&self) -> Result<Vec<String>, String>;
+
     /// How often the owner took control, and whether the owner has it now.
     fn takes(&self) -> Result<(u64, bool), String>;
 
@@ -68,6 +71,11 @@ impl Access for Store {
             .protected
             .iter()
             .any(|id| id.eq_ignore_ascii_case(bundle_id)))
+    }
+
+    fn protected(&self) -> Result<Vec<String>, String> {
+        let state = self.read().map_err(|_| REFUSED)?;
+        Ok(state.protected.into_iter().collect())
     }
 
     fn takes(&self) -> Result<(u64, bool), String> {
