@@ -296,6 +296,16 @@ impl Device for Fake {
         Ok(())
     }
 
+    async fn keys(&mut self, down: &[u8]) -> Result<(), Fault> {
+        // Shift and the like write nothing on their own.
+        self.at().keys += down.iter().filter(|key| **key < 0xE0).count();
+        Ok(())
+    }
+
+    fn has_emoji_keyboard(&self) -> bool {
+        false
+    }
+
     async fn button(&mut self, button: Button, down: bool) -> Result<(), Fault> {
         let mut phone = self.at();
         phone.buttons.push((button, down));

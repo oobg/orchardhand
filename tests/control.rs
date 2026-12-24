@@ -79,6 +79,8 @@ struct Phone {
     during_tree: Option<Then>,
     finished: bool,
     restless: bool,
+    /// This comes to the front with the first key.
+    front_after_keys: Option<Front>,
     /// The focused field holds this once a key other than a modifier is let go.
     field_after_keys: Option<String>,
 
@@ -92,6 +94,7 @@ struct Phone {
     release_delay: Duration,
     /// Getting ready takes this long.
     arm_delay: Duration,
+    emoji_keyboard: bool,
     /// Tells when the screen changes, this long after a finger lifts.
     stream: Option<Arc<watch::Sender<Scene>>>,
     change_delay: Option<Duration>,
@@ -210,6 +213,9 @@ impl Phone {
             }
             Event::Button(Button::Lock, false) => self.front = Front::Locked,
             Event::Key(usage, false) if usage < 0xE0 => {
+                if let Some(front) = self.front_after_keys.take() {
+                    self.front = front;
+                }
                 if let Some(text) = &self.field_after_keys
                     && let Some(field) = self.elements.iter_mut().find(|e| e.focused)
                 {
@@ -222,6 +228,10 @@ impl Phone {
 }
 
 impl Device for Line {
+    fn has_emoji_keyboard(&self) -> bool {
+        self.0.lock().unwrap().emoji_keyboard
+    }
+
     fn ask_front(&mut self) -> Asking {
         let (front, delay) = {
             let mut p = self.0.lock().unwrap();
@@ -349,6 +359,17 @@ impl Device for Line {
         self.take(Event::Key(usage, down)).await
     }
 
+    async fn keys(&mut self, down: &[u8]) -> Result<(), Fault> {
+        let held = held_keys(&self.0);
+        for &key in held.iter().filter(|k| !down.contains(k)) {
+            self.take(Event::Key(key, false)).await?;
+        }
+        for &key in down.iter().filter(|k| !held.contains(k)) {
+            self.take(Event::Key(key, true)).await?;
+        }
+        Ok(())
+    }
+
     async fn button(&mut self, button: Button, down: bool) -> Result<(), Fault> {
         self.take(Event::Button(button, down)).await
     }
@@ -426,6 +447,7 @@ fn phone() -> Shared {
         finished: false,
         restless: false,
         field_after_keys: None,
+        front_after_keys: None,
         events: Vec::new(),
         times: Vec::new(),
         armed: false,
@@ -433,6 +455,7 @@ fn phone() -> Shared {
         released_after: Vec::new(),
         release_delay: Duration::ZERO,
         arm_delay: Duration::ZERO,
+        emoji_keyboard: false,
         stream: Some(Arc::new(watch::Sender::new(STILL))),
         change_delay: None,
         broken: None,
@@ -2485,7 +2508,9 @@ async fn typing_stops_once_the_phone_no_longer_says_which_app_is_in_front() {
         let control = control.clone();
         async move { control.type_text(text).await }
     });
-    sleep(Duration::from_secs(2)).await;
+    while key_downs(&phone).len() < 20 {
+        sleep(Duration::from_millis(5)).await;
+    }
     at(&phone).front = Front::Hidden;
     let report = typing.await.unwrap();
     let expected = (Outcome::Unknown, Some(Reason::AppHidden));
@@ -4064,6 +4089,252 @@ async fn an_app_to_keep_out_of_can_be_left_but_not_entered() {
         (Outcome::NotSent, Some(kept_out))
     );
     assert!(at(&phone).launched.is_empty());
+}
+
+fn key_downs(phone: &Shared) -> Vec<Instant> {
+    let p = at(phone);
+    let downs = p.events.iter().zip(&p.times);
+    let downs = downs.filter(|(e, _)| matches!(e, Event::Key(_, true)));
+    downs.map(|(_, at)| *at).collect()
+}
+
+/// Typing that has been under way for a second.
+async fn typing_away(phone: &Shared) -> tokio::task::JoinHandle<Report> {
+    at(phone).elements = field();
+    let control = start(phone);
+    let request = typing(&"가나다라마바사아자차카타파하".repeat(6));
+    let typing = tokio::spawn(async move { control.type_text(request).await });
+    while key_downs(phone).len() < 20 {
+        sleep(Duration::from_millis(5)).await;
+    }
+    typing
+}
+
+#[tokio::test(start_paused = true)]
+async fn slow_answers_do_not_slow_down_the_keys() {
+    let mut times = Vec::new();
+    for delay in [0, 100, 300] {
+        let phone = phone();
+        at(&phone).elements = field();
+        at(&phone).front_delay = Duration::from_millis(delay);
+        let text = "오늘은 날씨가 맑고 바람이 조금 붑니다 점심에는 따뜻한 국수를 먹습니다";
+        let report = start(&phone).type_text(typing(text)).await;
+        assert_eq!(report.outcome, Outcome::Sent, "{:?}", report.reason);
+        let downs = key_downs(&phone);
+        times.push(*downs.last().unwrap() - downs[0]);
+    }
+    assert!(times.iter().all(|t| *t == times[0]), "{times:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn few_keys_go_out_while_the_phone_does_not_say_what_is_in_front() {
+    // Another app comes right after the first key, and the answers take this long.
+    for delay in [3600, 9, 4, 2, 0] {
+        let phone = phone();
+        at(&phone).elements = field();
+        let control = start(&phone);
+        let request = typing(&"가나다라마바사아자차카타파하".repeat(12));
+        let typing = tokio::spawn(async move { control.type_text(request).await });
+        while key_downs(&phone).is_empty() {
+            sleep(Duration::from_millis(5)).await;
+        }
+        at(&phone).front = Front::Home;
+        at(&phone).front_delay = Duration::from_secs(delay);
+        let report = typing.await.unwrap();
+        let count = key_downs(&phone).len();
+        assert!(count <= Limits::default().unproven_keys, "{delay}: {count}");
+        assert_eq!(report.outcome, Outcome::Unknown);
+        assert!(report.letters_follow);
+        if delay > 10 {
+            assert_eq!(report.reason, Some(Reason::TooSlow));
+        } else {
+            assert!(matches!(report.reason, Some(Reason::WrongApp { .. })));
+        }
+        assert!(held_keys(&phone).is_empty());
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn typing_waits_for_slow_answers_without_holding_a_key() {
+    let phone = phone();
+    at(&phone).elements = field();
+    at(&phone).front_delay = Duration::from_millis(2500);
+    let report = start(&phone)
+        .type_text(typing(&"가나다라".repeat(20)))
+        .await;
+    assert_eq!(report.outcome, Outcome::Sent, "{:?}", report.reason);
+    let p = at(&phone);
+    let mut since: Option<Instant> = None;
+    for (event, time) in p.events.iter().zip(&p.times) {
+        if let Some(since) = since {
+            assert!(*time - since <= Duration::from_millis(100));
+        }
+        since = matches!(event, Event::Key(_, true)).then_some(*time);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn taking_the_phone_back_soon_ends_a_long_text() {
+    for length in [400, 1500] {
+        let phone = phone();
+        at(&phone).elements = field();
+        at(&phone).readable = false;
+        let control = start(&phone);
+        let text = Type {
+            seen: Some(control.capture().await.unwrap().id),
+            field: Field::Vouched(Layout::English),
+            ..typing(&"abcd".repeat(length / 4))
+        };
+        let typing = tokio::spawn({
+            let control = control.clone();
+            async move { control.type_text_and(text, Wait::Checked).await }
+        });
+        while key_downs(&phone).is_empty() {
+            sleep(Duration::from_millis(5)).await;
+        }
+        sleep(Duration::from_millis(300)).await;
+        let began = Instant::now();
+        let handed = control.hand_over("taken_over").await;
+        assert!(began.elapsed() <= Duration::from_millis(400), "{length}");
+        assert!(handed.at_rest, "{handed:?}");
+        let last = *key_downs(&phone).last().unwrap();
+        assert!(last <= began + Duration::from_millis(60));
+        let report = typing.await.unwrap();
+        assert_eq!(report.outcome, Outcome::Unknown);
+        assert!(report.letters_follow);
+        assert!(!at(&phone).armed);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_keyboard_goes_at_once_when_typing_without_a_picture_fails() {
+    let phone = phone();
+    at(&phone).readable = false;
+    let control = start(&phone);
+    let text = Type {
+        seen: Some(control.capture().await.unwrap().id),
+        field: Field::Vouched(Layout::Korean),
+        ..typing("가나다라마바사")
+    };
+    at(&phone).front_after_keys = Some(Front::Home);
+    let report = control.type_text_and(text, Wait::Checked).await;
+    assert_eq!(report.outcome, Outcome::Unknown);
+    assert!(!at(&phone).armed);
+}
+
+#[tokio::test(start_paused = true)]
+async fn typing_stops_when_another_app_comes_and_ends_unknown() {
+    for front in [Front::Home, Front::Locked] {
+        for delay in [50, 1000] {
+            let phone = phone();
+            let typing = typing_away(&phone).await;
+            at(&phone).front_delay = Duration::from_millis(delay);
+            at(&phone).front = front.clone();
+            let gone = Instant::now();
+            let report = typing.await.unwrap();
+            let last = *key_downs(&phone).last().unwrap() - gone;
+            assert!(last <= Duration::from_millis(700 + delay), "{last:?}");
+            assert!(held_keys(&phone).is_empty());
+            assert_eq!(report.outcome, Outcome::Unknown);
+            assert!(matches!(report.reason, Some(Reason::WrongApp { .. })));
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn text_that_may_have_gone_to_another_app_is_unknown() {
+    let phone = phone();
+    // It answers so slowly that the last keys go out unseen.
+    let typing = typing_away(&phone).await;
+    at(&phone).front_delay = Duration::from_secs(1);
+    let count = key_downs(&phone).len();
+    while !typing.is_finished() {
+        sleep(Duration::from_millis(5)).await;
+        let mut p = at(&phone);
+        // Right after the last key.
+        if p.events.len() > count && !p.armed {
+            p.front = Front::Home;
+        }
+    }
+    let report = typing.await.unwrap();
+    assert_eq!(report.outcome, Outcome::Unknown);
+    assert!(matches!(report.reason, Some(Reason::WrongApp { .. })));
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_keyboard_stays_for_the_next_text_and_its_end_drops_old_pictures() {
+    let phone = phone();
+    at(&phone).readable = false;
+    let control = start(&phone);
+    let text = |seen| Type {
+        seen: Some(seen),
+        field: Field::Vouched(Layout::Korean),
+        ..typing("가")
+    };
+    for _ in 0..2 {
+        let seen = control.capture().await.unwrap().id;
+        let report = control.type_text_and(text(seen), Wait::Checked).await;
+        assert_eq!(report.outcome, Outcome::Sent, "{:?}", report.reason);
+        assert!(report.capture.is_none());
+        assert!(at(&phone).released_after.is_empty());
+    }
+    // Something on screen moves when the keyboard goes.
+    let seen = control.capture().await.unwrap().id;
+    sleep(Duration::from_secs(60)).await;
+    assert_eq!(at(&phone).released_after.len(), 1);
+    let late = control.type_text_and(text(seen), Wait::Checked).await;
+    assert_eq!(late.outcome, Outcome::NotSent);
+    assert_eq!(late.reason, Some(Reason::MayBeCovered));
+    // Without a keyboard, nothing moves.
+    let seen = control.capture().await.unwrap().id;
+    let tap = Tap {
+        seen: Some(seen),
+        wait: Wait::Sent,
+        ..middle()
+    };
+    assert_eq!(control.tap(tap).await.outcome, Outcome::Sent);
+    let seen = control.capture().await.unwrap().id;
+    sleep(Duration::from_secs(50)).await;
+    let tap = Tap {
+        seen: Some(seen),
+        ..middle()
+    };
+    assert_eq!(control.tap(tap).await.outcome, Outcome::Sent);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_keyboard_goes_only_after_the_phone_has_written_everything() {
+    let phone = phone();
+    at(&phone).elements = field();
+    let watcher = phone.clone();
+    let released = tokio::spawn(async move {
+        while at(&watcher).released_after.is_empty() {
+            sleep(Duration::from_millis(5)).await;
+        }
+        Instant::now()
+    });
+    let report = start(&phone)
+        .type_text(typing(&"가나다라".repeat(10)))
+        .await;
+    assert_eq!(report.outcome, Outcome::Sent, "{:?}", report.reason);
+    let downs = key_downs(&phone);
+    let limits = Limits::default();
+    let needed = limits.key_lag * u32::try_from(downs.len()).unwrap() + limits.key_rest;
+    let took = released.await.unwrap() - downs[0];
+    assert!(took >= needed, "{took:?} of {needed:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn letters_do_not_go_to_the_emoji_keyboard() {
+    let phone = phone();
+    at(&phone).elements = field();
+    at(&phone).emoji_keyboard = true;
+    let control = start(&phone);
+    let report = control.type_text(typing("가")).await;
+    assert_eq!(report.outcome, Outcome::NotSent);
+    assert_eq!(report.reason, Some(Reason::KeyboardUnknown));
+    assert!(key_downs(&phone).is_empty());
+    assert!(!at(&phone).armed);
 }
 
 fn keep_out(app: &str) -> Read {

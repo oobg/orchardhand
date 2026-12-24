@@ -19,6 +19,8 @@ use crate::{
 };
 
 const ONE_PIXEL: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+/// Left Control. The keys from here on are Control, Shift and the like.
+const FIRST_MODIFIER: u8 = 0xE0;
 
 /// How long an action takes with [`Trouble::Slow`].
 pub const SLOW: Duration = Duration::from_millis(600);
@@ -271,6 +273,10 @@ impl Device for Fake {
         Some(self.state().screen.subscribe())
     }
 
+    fn has_emoji_keyboard(&self) -> bool {
+        false
+    }
+
     async fn button(&mut self, button: Button, down: bool) -> Result<(), Fault> {
         if button != Button::Home {
             return Err(Fault::Unsupported);
@@ -306,11 +312,28 @@ impl Device for Fake {
     async fn key(&mut self, usage: u8, down: bool) -> Result<(), Fault> {
         if down {
             self.state().keys.insert(usage);
+            if usage >= FIRST_MODIFIER {
+                // It writes nothing on its own.
+                return Ok(());
+            }
             self.act(format!("key {usage}")).await
         } else {
             self.state().keys.remove(&usage);
             Ok(())
         }
+    }
+
+    async fn keys(&mut self, down: &[u8]) -> Result<(), Fault> {
+        let new: Vec<u8> = {
+            let mut state = self.state();
+            state.keys.retain(|key| down.contains(key));
+            let is_new = |key: &&u8| !state.keys.contains(key);
+            down.iter().filter(is_new).copied().collect()
+        };
+        for key in new {
+            self.key(key, true).await?;
+        }
+        Ok(())
     }
 
     async fn set_clipboard(&mut self, _: &str) -> Result<(), Fault> {
