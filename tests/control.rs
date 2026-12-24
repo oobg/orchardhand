@@ -5320,6 +5320,29 @@ async fn one_reading_is_good_for_many_taps() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn after_a_caller_left_no_earlier_reading_counts() {
+    let phone = phone();
+    let control = start(&phone);
+    let tree = control.read_tree(Read::default()).await.unwrap();
+    let old = TapRead {
+        seen: Some(tree.screen_id),
+        ..reading()
+    };
+    let task = tokio::spawn({
+        let (control, old) = (control.clone(), old.clone());
+        async move { control.tap_read(old, first).await }
+    });
+    while at(&phone).events.last() != Some(&Event::Up) {
+        sleep(Duration::from_millis(1)).await;
+    }
+    task.abort();
+    sleep(Duration::from_secs(5)).await;
+    control.read_tree(Read::default()).await.unwrap();
+    let report = control.tap_read(old, first).await;
+    assert_eq!(report.reason, Some(Reason::Moved));
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_finger_that_is_lifted_late_makes_every_reading_old() {
     let phone = phone();
     let control = start(&phone);
