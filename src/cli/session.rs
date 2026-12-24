@@ -333,6 +333,7 @@ impl Session {
         let recents = |step: &Move| matches!(step, Move::Go { to: Go::Recents });
         if moves.iter().any(recents) {
             self.in_switcher = true;
+            self.watch.opens();
             saved::opens_switcher(self.rules.folder()).map_err(|e| {
                 Why::new(
                     Code::Refused,
@@ -375,23 +376,30 @@ impl Session {
         has_left && report.outcome == Outcome::Sent && report.reason.is_none()
     }
 
-    /// Forgets the app switcher once it is surely gone from the screen.
-    async fn wait_for_switcher(&mut self, front: Option<&Front>, timer: &mut Timer) {
-        let (Some(front), true) = (front, self.in_switcher) else {
-            return;
-        };
-        let Ok(policy) = self.rules.permit() else {
-            return;
-        };
-        let keep_out = policy.protected();
-        if !keep_out.is_empty() {
-            let (control, watch) = (self.control.clone(), self.watch.clone());
-            let waiting = self.watched(watch.gone(&control, front, keep_out));
-            if timer.time("app switcher", waiting).await.0.is_err() {
-                return;
-            }
+    /// After steps that left the app switcher.
+    async fn leave_switcher(&mut self, front: Option<&Front>, timer: &mut Timer) {
+        self.watch.has_left();
+        if let Some(front) = front {
+            self.wait_for_switcher(front, timer).await;
         }
-        self.left_switcher();
+    }
+
+    /// Forgets the app switcher once it is surely gone from the screen. Without
+    /// protected apps nobody waits for that, but it is not forgotten either,
+    /// because the owner could protect one at any time.
+    async fn wait_for_switcher(&mut self, front: &Front, timer: &mut Timer) {
+        let keep_out = match self.rules.permit() {
+            Ok(policy) if self.in_switcher => policy.protected(),
+            _ => return,
+        };
+        if keep_out.is_empty() {
+            return;
+        }
+        let (control, watch) = (self.control.clone(), self.watch.clone());
+        let waiting = self.watched(watch.gone(&control, front, keep_out));
+        if timer.time("app switcher", waiting).await.0.is_ok() {
+            self.left_switcher();
+        }
     }
 
     fn left_switcher(&mut self) {
@@ -454,6 +462,13 @@ impl Session {
     }
 
     async fn screen(&mut self, timer: &mut Timer) -> Result<Answer, Why> {
+        // It may have kept moving when an app was opened.
+        if self.in_switcher
+            && self.watch.is_leaving()
+            && let Ok(front) = self.control.front().await
+        {
+            self.wait_for_switcher(&front, timer).await;
+        }
         let before = timer.time("front", self.front()).await?;
         self.seen = None;
         let shot = timer.time("capture", self.control.capture()).await;
@@ -636,7 +651,7 @@ impl Session {
         let done = std::slice::from_ref(&report.0);
         if self.has_left(&[Move::Go { to }], done, before) {
             report.0.capture = None;
-            self.wait_for_switcher(report.0.front.as_ref(), timer).await;
+            self.leave_switcher(report.0.front.as_ref(), timer).await;
         }
         Ok(self.conclude(report, show, timer).await)
     }
@@ -804,7 +819,7 @@ impl Session {
             // Without a picture of its own, a batch does not say what is in front.
             let named = report.done.iter().rev().find_map(|r| r.front.clone());
             report.front = report.front.or(named);
-            self.wait_for_switcher(report.front.as_ref(), timer).await;
+            self.leave_switcher(report.front.as_ref(), timer).await;
         }
         let done = report.done.len();
         let mut last = match report.stopped {
@@ -881,7 +896,7 @@ impl Session {
         if self.in_switcher {
             report.0.capture = None;
             if report.0.outcome == Outcome::Sent && report.0.reason.is_none() {
-                self.wait_for_switcher(report.0.front.as_ref(), timer).await;
+                self.leave_switcher(report.0.front.as_ref(), timer).await;
             }
         }
         let is_behind = is_behind(&report);
