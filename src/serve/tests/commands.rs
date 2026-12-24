@@ -1032,7 +1032,10 @@ async fn taken_while_the_server_takes_over(is_locked: bool) {
     let (dir, address, keeping) = background(&phone).await;
     let store = Store::open(&dir).unwrap();
     let running = asks(&dir, &address, home_and_wait());
-    sleep(Duration::from_millis(300)).await;
+    // The first press after a new connection waits.
+    while phone.actions().is_empty() {
+        sleep(Duration::from_millis(5)).await;
+    }
     let waiting = asks(&dir, &address, home());
     sleep(Duration::from_millis(100)).await;
     let server = {

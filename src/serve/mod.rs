@@ -293,6 +293,7 @@ pub async fn run_until<C: Connect>(
 async fn close(desk: &Desk, store: &Store, result: Result<()>) -> Result<()> {
     let released = desk.close().await;
     handover::note_released(store.dir(), store.holder, released);
+    journal::finish(store);
     ended(result, released)
 }
 
