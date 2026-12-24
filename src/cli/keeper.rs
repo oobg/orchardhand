@@ -14,7 +14,7 @@ use std::{
     process::{Child, Command, Stdio},
     sync::{
         Arc, Mutex as StdMutex, PoisonError,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -24,10 +24,12 @@ use tokio::{
     task::JoinSet,
     time::{Instant, sleep, sleep_until, timeout},
 };
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::{
     answer::{Answer, Ending, Request, Why},
+    cause::{Cause, LastFailure},
     devices::Found,
     net::{self, Ask},
     reason::Code,
@@ -38,6 +40,9 @@ use super::{
 };
 use crate::{
     control::{Connect, Control, Limits, Link, Services, iphone::Tailscale},
+    ending::asked_to_end,
+    hooks,
+    notices::Feed,
     phone::{Error, Result},
     serve::{desk, handover, state::Store},
 };
@@ -52,6 +57,9 @@ pub const IDLE: Duration = Duration::from_secs(30 * 60);
 /// The same without a connection. The next command then tries again at once.
 const IDLE_OFFLINE: Duration = Duration::from_secs(60);
 const STARTING: Duration = Duration::from_secs(10);
+/// Longer than the background process takes to say that the iPhone is silent: the
+/// wait for its turn, the question itself and the battery.
+const DESCRIBING: Duration = Duration::from_secs(25);
 /// From taking the lock to listening.
 const ANSWERING: Duration = Duration::from_secs(1);
 const STOPPING: Duration = Duration::from_secs(15);
@@ -137,16 +145,23 @@ pub async fn keep<C: Connect>(
         stopped_for: StdMutex::default(),
         holder: Uuid::new_v4(),
         watching: AtomicUsize::new(0),
+        noted: AtomicU32::new(0),
         stop: Notify::new(),
     });
     // Nothing has run yet.
     if let Ok((takes, _)) = keeper.rules.takes() {
         keeper.has_stopped(takes, true);
     }
+    // Apart from what stops an input. Ends when this returns.
+    let mut hooks = JoinSet::new();
+    let feed = Feed::new(dir, CancellationToken::new());
+    hooks.spawn(hooks::run(dir.to_owned(), feed.listen()));
+    hooks.spawn(feed.follow());
     let mut follow_owner = std::pin::pin!(keeper.follow_owner());
+    let mut follow_link = std::pin::pin!(keeper.follow_link());
     let mut clients = JoinSet::new();
     let mut last_used = Instant::now();
-    let mut told_to_end = std::pin::pin!(told_to_end());
+    let mut told_to_end = std::pin::pin!(asked_to_end());
     loop {
         // Without a client, nobody else holds the session.
         let limit = if keeper.is_offline() {
@@ -180,8 +195,11 @@ pub async fn keep<C: Connect>(
             () = keeper.stop.notified() => break,
             () = &mut told_to_end => break,
             () = &mut follow_owner => {}
+            () = &mut follow_link => {}
         }
     }
+    // Without a connection it ends as soon as the last command has left.
+    keeper.note_failure();
     // Dropping a request stops its input and lets go of what is held down.
     clients.shutdown().await;
     let released = keeper.session.lock().await.close().await;
@@ -193,18 +211,6 @@ pub async fn keep<C: Connect>(
         keeper.has_stopped(takes, released);
     }
     Ok(())
-}
-
-async fn told_to_end() {
-    #[cfg(unix)]
-    {
-        use tokio::signal::unix::{SignalKind, signal};
-        if let Ok(mut signal) = signal(SignalKind::terminate()) {
-            signal.recv().await;
-            return;
-        }
-    }
-    let _ = tokio::signal::ctrl_c().await;
 }
 
 struct Keeper {
@@ -223,6 +229,8 @@ struct Keeper {
     holder: Uuid,
     /// How many clients only listen. They do not keep the connection open.
     watching: AtomicUsize,
+    /// The failure in a row that was remembered last.
+    noted: AtomicU32,
     stop: Notify,
 }
 
@@ -286,6 +294,30 @@ impl Keeper {
             if !taken && std::mem::take(&mut handed_over) {
                 self.control.hand_back();
             }
+        }
+    }
+
+    /// Remembers why the iPhone could not be reached, for `ohand status`. Never ends.
+    async fn follow_link(&self) {
+        loop {
+            self.note_failure();
+            sleep(WATCH).await;
+        }
+    }
+
+    fn note_failure(&self) {
+        let (failures, error) = match self.control.link() {
+            Link::Down {
+                error, failures, ..
+            } => (failures, error),
+            _ => (0, String::new()),
+        };
+        // Zero is also what a connection says that was closed on purpose.
+        if self.noted.swap(failures, Ordering::SeqCst) != failures
+            && failures > 0
+            && self.address.is_saved_in(self.rules.folder())
+        {
+            LastFailure::note(self.rules.folder(), Cause::of(&error));
         }
     }
 
@@ -670,7 +702,7 @@ pub async fn describe(dir: &Path) -> Option<Found> {
         wire::send(&mut keeper, &ToKeeper::Describe, &[]).await?;
         wire::receive(&mut keeper).await
     };
-    match timeout(STARTING, asked).await {
+    match timeout(DESCRIBING, asked).await {
         Ok(Ok((FromKeeper::Described(found), _))) => Some(found),
         _ => Some(Found::busy()),
     }
@@ -690,7 +722,7 @@ pub async fn check(dir: &Path, address: &Address) -> Result<Option<Found>> {
         wire::send(&mut keeper, &message, &[]).await?;
         wire::receive(&mut keeper).await
     };
-    match timeout(STARTING, asked).await {
+    match timeout(DESCRIBING, asked).await {
         Ok(Ok((FromKeeper::Described(found), _))) => Ok(Some(found)),
         Ok(Ok((FromKeeper::OtherIphone, _))) => Err(other_iphone()),
         Err(_) => Ok(Some(Found::busy())),

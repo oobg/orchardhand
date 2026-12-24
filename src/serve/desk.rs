@@ -256,7 +256,7 @@ struct Job {
     /// Its number among the events, unless it only looks.
     input: Option<u64>,
     /// A batch with a name keeps others with that name away.
-    run: RefCell<Option<runs::Run>>,
+    run: Option<mpsc::UnboundedSender<runs::State>>,
     _place: Place,
 }
 
@@ -265,8 +265,8 @@ impl Job {
     /// its turn.
     fn finish(self, live: &Live, answer: Answer, times: Option<Times>) -> Result<(), Answer> {
         live.ended(self.input, &answer);
-        if let Some(run) = self.run.take() {
-            run.finish(run_state(&answer));
+        if let Some(run) = &self.run {
+            let _ = run.send(run_state(&answer));
         }
         let waited = || Clock::default().stop(self.came, Instant::now());
         let times = times.unwrap_or_else(waited);
@@ -278,10 +278,10 @@ impl Job {
 
 /// How many requests each connection has here.
 #[derive(Clone, Default)]
-struct Places(Arc<Mutex<HashMap<String, usize>>>);
+pub(super) struct Places(Arc<Mutex<HashMap<String, usize>>>);
 
 /// One of them, until it is dropped.
-struct Place {
+pub(super) struct Place {
     connection: String,
     all: Places,
 }
@@ -295,7 +295,7 @@ impl Places {
         self.counts().values().sum()
     }
 
-    fn take(&self, connection: &str) -> Option<Place> {
+    pub(super) fn take(&self, connection: &str) -> Option<Place> {
         let mut counts = self.counts();
         let count = counts.entry(connection.to_owned()).or_default();
         if *count >= QUEUE_OF_ONE {
@@ -489,17 +489,23 @@ impl Desk {
         &self,
         caller: Caller,
         order: Order,
-        run: Option<runs::Run>,
+        run: Option<runs::Kept>,
     ) -> (Answer, Times) {
         let input = self.live.queued(&caller, &order);
         let lost = order.failed(true, "the server stopped while working on this");
-        match self.enter(caller, order, input, run) {
+        let (run, written) = run.map(|run| (run.news, run.written)).unzip();
+        let done = match self.enter(caller, order, input, run) {
             Ok(answer) => answer.await.unwrap_or_else(|_| (lost, Times::default())),
             Err(refused) => {
                 self.live.ended(input, &refused);
                 (refused, Times::default())
             }
+        };
+        // Then the agent can use the name again at once.
+        if let Some(written) = written {
+            let _ = written.await;
         }
+        done
     }
 
     /// Puts a request into the queue, or says why not.
@@ -508,7 +514,7 @@ impl Desk {
         caller: Caller,
         order: Order,
         input: Option<u64>,
-        run: Option<runs::Run>,
+        run: Option<mpsc::UnboundedSender<runs::State>>,
     ) -> Result<oneshot::Receiver<(Answer, Times)>, Answer> {
         let takes = match self.access.takes() {
             Ok((takes, false)) => takes,
@@ -527,7 +533,7 @@ impl Desk {
             takes,
             came: Instant::now(),
             input,
-            run: run.into(),
+            run,
             _place: place,
         };
         match self.jobs.try_send(job) {
@@ -868,8 +874,8 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
             let _ = job.finish(&self.live, answer, None);
             return;
         }
-        if let Some(run) = job.run.borrow_mut().as_mut() {
-            run.begins();
+        if let Some(run) = &job.run {
+            let _ = run.send(runs::State::Running);
         }
         let began = Instant::now();
         self.live.work(Some(Working {
@@ -1521,7 +1527,7 @@ const NO_SUCH_APP: &str = "no single installed app has this name. Give its bundl
 com.apple.calculator";
 const PROTECTED_TO_OPEN: &str = "blocked: the user protects this app. Ask the user to do this";
 const NO_EARLIER_APP: &str = "no earlier app is known. Open the one you mean instead";
-const TOO_MANY: &str = "too many of your requests are waiting. Send one after the other";
+pub(super) const TOO_MANY: &str = "too many of your requests are waiting. Send one after the other";
 
 /// Reasons that tell the agent what to do, and what the owner reads instead.
 const FOR_OWNER: [(&str, &str); 17] = [
@@ -1692,7 +1698,7 @@ mod tests {
             takes: 0,
             came: Instant::now(),
             input: None,
-            run: None.into(),
+            run: None,
             _place: Places::default().take("test").unwrap(),
         };
         let close = CancellationToken::new();
@@ -1720,7 +1726,7 @@ mod tests {
             takes: 0,
             came: Instant::now(),
             input: None,
-            run: None.into(),
+            run: None,
             _place: Places::default().take("test").unwrap(),
         };
         worker.handle(job, &CancellationToken::new()).await;

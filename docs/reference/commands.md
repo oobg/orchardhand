@@ -23,14 +23,14 @@ They work before or after the command. Without any, `ohand` uses the iPhone save
 
 | Command | What it does | Tried without a runner | Tried with a runner |
 | --- | --- | --- | --- |
-| `status [--verbose]` | Checks that the iPhone can be controlled. `--verbose` shows every step of connecting, with its port and time | Real iPhone | Pretend |
-| `devices`, `use`, `screen`, `tap`, `swipe`, `key`, `type`, `home`, `back`, `recents`, `open`, `apps`, `events`, `shell`, `run`, `runs`, `alias`, `preset`, `do`, `stop` | [Control the iPhone from a terminal](../cli.md). Over Tailscale only, not over the cable | Real iPhone, [in part](../cli.md) | `screen`, `tap` and `type` with a pretend one |
+| `status [--verbose] [--json]` | Checks that the iPhone can be controlled, or says [why not and what to do](status.md). `--verbose` shows every step of connecting, with its port and time | Real iPhone | Pretend |
+| `devices`, `use`, `screen`, `tap`, `swipe`, `key`, `type`, `home`, `back`, `recents`, `open`, `apps`, `events`, [`wait`](events.md#wait-and-hooks), `shell`, `run`, `runs`, `alias`, `preset`, `do`, `stop` | [Control the iPhone from a terminal](../cli.md). Over Tailscale only, not over the cable | Real iPhone, [in part](../cli.md) | `screen`, `tap` and `type` with a pretend one |
 | `net tabs`, `net listen <TAB>`, `net show [REQUEST]` | [What a Safari tab sends and receives](../network.md), without values. Over Tailscale only | Pretend iPhone | Not supported |
 | `lock` | Turns the screen off. Only you can unlock it | Real iPhone | Not supported |
 | `pair <FILE> [--cable]` | Makes a pairing file over Wi-Fi with a 6-digit code, or over the cable. Refuses an existing file | Real iPhone | |
 | `start <BUNDLE_ID>` | Starts an installed runner and stays connected until Ctrl-C | | Not tried |
 | `serve` | Runs the [MCP server](../access.md) for agents until Ctrl-C. A real iPhone needs `--host` and `--pairing-file` | Pretend iPhone, and a real one once | Not supported |
-| `approve`, `connections`, `disconnect`, `take`, `give`, `shortcut`, `view`, `protected`, `activity` | [Manage the agents](../access.md#commands) of the server on this computer | No iPhone needed | |
+| `approve`, `connections`, `disconnect`, `take`, `give`, `shortcut`, `view`, `protected`, [`hook`](events.md#wait-and-hooks), `activity` | [Manage the agents](../access.md#commands) of the server on this computer | No iPhone needed | |
 
 `start` has two more options: `--bind <IP>`, the iPhone address on which the runner listens (default `127.0.0.1`), and
 `--port <PORT>` (default `8100`).
@@ -59,4 +59,5 @@ On macOS and Linux, only your user can read a new PNG or pairing file. On Window
 | 0 | The command was carried out. For inputs this does not mean that the app reacted |
 | 1 | It failed. The reason is on standard error, after `error:` |
 | 2 | Wrong arguments |
-| 3, 4, 5 | For inputs: nothing was sent, nobody knows, or only a part was sent. See [Results](../cli.md#results) |
+| 3, 4, 5 | For inputs: nothing was sent, nobody knows, or only a part was sent. See [Results](../cli.md#results). For `wait`, 4 also means that nobody knows |
+| 6 | For `wait`: the time ran out |

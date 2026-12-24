@@ -3,7 +3,7 @@
 //! The commands and `ohand serve` follow this one rule through files. A run holds a
 //! lock from the moment it waits for its turn until it has ended, and the system
 //! lets go of the lock when its process is killed. What is written beside it is
-//! only the name, the times and how it ended.
+//! only the name, the agent, the times and how it ended.
 
 use std::{
     collections::BTreeMap,
@@ -14,6 +14,10 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use tokio::{
+    sync::mpsc,
+    task::{JoinHandle, spawn_blocking},
+};
 use unicode_normalization::UnicodeNormalization;
 
 use super::{
@@ -25,9 +29,12 @@ use super::{
 use crate::phone::{Error, Result};
 
 const FILE: &str = "runs.json";
-/// How many runs are remembered for each name, and how many names.
+/// How many runs are remembered for each name, and how many names for the person and
+/// for each agent.
 const KEPT: usize = 5;
 const NAMES: usize = 50;
+/// Agents come and go. In seconds.
+const AGENTS_KEPT: u64 = 30 * 24 * 60 * 60;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -75,12 +82,26 @@ impl From<Ending> for State {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Entry {
     pub name: String,
+    /// The agent whose run it is. `None` for a command.
+    pub by: Option<String>,
     pub state: State,
     pub began: u64,
     pub ended: Option<u64>,
+    /// The time of `--once-per` for which it must not be forgotten.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    once_per: Option<u64>,
 }
 
-/// By the name in small letters, the newest one last.
+/// An agent of `ohand serve`. Its names are its own, so that it can neither keep the
+/// person's routine from running nor push it out of the list.
+#[derive(Debug, Clone, Copy)]
+pub struct Agent<'a> {
+    pub connection: &'a str,
+    pub app: &'a str,
+}
+
+/// By the name in small letters, after the connection of an agent. The newest run is
+/// the last one.
 type All = BTreeMap<String, Vec<Entry>>;
 
 /// A run that has the name for itself until it ends or this is dropped.
@@ -103,8 +124,18 @@ fn failed(e: impl std::fmt::Display) -> Error {
 
 /// `Morning` and `morning` are the same routine, and so is a Korean name that
 /// another system writes in single letters.
-fn key_of(name: &str) -> String {
-    plain(&name.nfc().collect::<String>())
+fn key_of(by: Option<Agent>, name: &str) -> String {
+    let name = plain(&name.nfc().collect::<String>());
+    match by {
+        // No name has this sign.
+        Some(agent) => format!("{}/{name}", agent.connection),
+        None => name,
+    }
+}
+
+/// Whose name it is.
+fn owner_of(key: &str) -> Option<&str> {
+    key.rsplit_once('/').map(|(connection, _)| connection)
 }
 
 /// Not the name itself, because not every system tells the same names apart.
@@ -163,24 +194,71 @@ fn change<T>(dir: &Path, change: impl FnOnce(&mut All) -> Result<T>) -> Result<T
     result
 }
 
-/// What was not sent did nothing, so it is forgotten first.
-fn forget_old(all: &mut All) {
-    for runs in all.values_mut() {
-        while runs.len() > KEPT {
-            let empty = runs.iter().position(|run| run.state == State::NotSent);
-            runs.remove(empty.unwrap_or(0));
-        }
-    }
-    while all.len() > NAMES {
-        let last = |runs: &Vec<Entry>| runs.last().map_or(0, |run| run.began);
-        let is_done = |runs: &Vec<Entry>| !runs.iter().any(|run| run.state.is_open());
-        let done = all.iter().filter(|(_, runs)| is_done(runs));
-        let Some(oldest) = done.min_by_key(|(_, runs)| last(runs)).map(|(key, _)| key) else {
-            break;
+/// The last run that may have done something.
+fn last_done(runs: &[Entry]) -> Option<&Entry> {
+    runs.iter().rev().find(|run| run.state != State::NotSent)
+}
+
+/// The longest `--once-per` of this name whose time has not passed.
+fn guarded_for(runs: &[Entry], now: u64) -> Option<u64> {
+    let done = last_done(runs)?;
+    let age = now.saturating_sub(done.ended.unwrap_or(done.began));
+    let times = runs.iter().filter_map(|run| run.once_per);
+    times.filter(|time| age < *time).max()
+}
+
+/// Makes room for one more name of this owner. What did nothing is forgotten first,
+/// and never a run that still keeps another one away. `false` when there is no room.
+fn make_room(all: &mut All, owner: Option<&str>, now: u64) -> bool {
+    let is_open = |runs: &[Entry]| runs.iter().any(|run| run.state.is_open());
+    let last = |runs: &[Entry]| runs.last().map_or(0, |run| run.began);
+    all.retain(|key, runs| {
+        owner_of(key).is_none() || is_open(runs) || now.saturating_sub(last(runs)) < AGENTS_KEPT
+    });
+    while all.keys().filter(|key| owner_of(key) == owner).count() >= NAMES {
+        let own = all.iter().filter(|(key, _)| owner_of(key) == owner);
+        let free = own.filter(|(_, runs)| !is_open(runs) && guarded_for(runs, now).is_none());
+        let first = free.min_by_key(|(_, runs)| (last_done(runs).is_some(), last(runs)));
+        let Some(key) = first.map(|(key, _)| key.clone()) else {
+            return false;
         };
-        let oldest = oldest.clone();
-        all.remove(&oldest);
+        all.remove(&key);
     }
+    true
+}
+
+/// Only within a name. What was not sent did nothing, so it is forgotten first.
+fn forget_old(runs: &mut Vec<Entry>) {
+    while runs.len() > KEPT {
+        let empty = runs.iter().position(|run| run.state == State::NotSent);
+        runs.remove(empty.unwrap_or(0));
+    }
+}
+
+/// Why a run must not begin within `time` of the last one.
+fn too_soon(runs: &[Entry], name: &str, time: u64, now: u64) -> Option<Why> {
+    let did = last_done(runs)?;
+    let ended = did.ended.unwrap_or(did.began);
+    let word = did.state.as_str();
+    if ended > now {
+        let message = format!(
+            "the last run with the name {name} ended later than it is now by the clock of this \
+             computer, so the clock seems to have changed. It ended with: {word}. Without \
+             --once-per it runs, and then the times fit again"
+        );
+        return Some(Why::new(Code::ClockChanged, message));
+    }
+    let age = now - ended;
+    if age >= time {
+        return None;
+    }
+    let when = saved::ago(Duration::from_secs(age));
+    let message = format!("the last run with the name {name} ended {when}: {word}");
+    let code = match did.state {
+        State::Sent => Code::AlreadyDone,
+        _ => Code::RunUnclear,
+    };
+    Some(Why::new(code, message))
 }
 
 impl Run {
@@ -188,42 +266,46 @@ impl Run {
     /// that time counts, also one of which nobody knows how it ended.
     pub fn start(
         dir: &Path,
+        by: Option<Agent>,
         name: &str,
         once_per: Option<Duration>,
     ) -> Result<std::result::Result<Self, Why>> {
         check_name(name)?;
-        let key = key_of(name);
+        let key = key_of(by, name);
+        let once_per = once_per.map(|time| time.as_secs());
         change(dir, |all| {
-            let runs = all.entry(key.clone()).or_default();
-            if let Some(open) = runs.iter().find(|run| run.state.is_open()) {
-                let word = open.state.as_str();
-                let message = format!("a run with the name {name} is {word} already");
-                return Ok(Err(Why::new(Code::AlreadyRunning, message)));
-            }
-            let did = runs.iter().rev().find(|run| run.state != State::NotSent);
-            if let (Some(within), Some(did)) = (once_per, did) {
-                // A clock that was set back makes it young, never old.
-                let age = now().saturating_sub(did.ended.unwrap_or(did.began));
-                if age < within.as_secs() {
-                    let when = saved::ago(Duration::from_secs(age));
-                    let word = did.state.as_str();
-                    let message = format!("the last run with the name {name} ended {when}: {word}");
-                    let code = match did.state {
-                        State::Sent => Code::AlreadyDone,
-                        _ => Code::RunUnclear,
-                    };
-                    return Ok(Err(Why::new(code, message)));
+            let now = now();
+            if let Some(runs) = all.get_mut(&key) {
+                if let Some(open) = runs.iter().find(|run| run.state.is_open()) {
+                    let word = open.state.as_str();
+                    let message = format!("a run with the name {name} is {word} already");
+                    return Ok(Err(Why::new(Code::AlreadyRunning, message)));
                 }
+                if let Some(why) = once_per.and_then(|time| too_soon(runs, name, time, now)) {
+                    // Now it has to be remembered for this time.
+                    let last = runs.last_mut().expect("one of them is too young");
+                    last.once_per = last.once_per.max(once_per);
+                    return Ok(Err(why));
+                }
+            } else if !make_room(all, owner_of(&key), now) {
+                let message = format!(
+                    "there are {NAMES} names already, and each one is in use or was used within \
+                     its time of --once-per"
+                );
+                return Ok(Err(Why::new(Code::TooManyNames, message)));
             }
             let lock = try_lock(&lock_file(dir, &key)).map_err(failed)?;
             let lock = lock.ok_or_else(|| failed("its file is in use"))?;
+            let runs = all.entry(key.clone()).or_default();
             runs.push(Entry {
                 name: name.into(),
+                by: by.map(|agent| agent.app.into()),
                 state: State::Queued,
-                began: now(),
+                began: now,
                 ended: None,
+                once_per: once_per.max(guarded_for(runs, now)),
             });
-            forget_old(all);
+            forget_old(runs);
             Ok(Ok(Self {
                 dir: dir.into(),
                 key: key.clone(),
@@ -276,6 +358,27 @@ impl Drop for Run {
     }
 }
 
+/// A run whose list is changed on another thread, because another process can hold the
+/// list for seconds. Dropping `news` ends the run like dropping it.
+pub struct Kept {
+    pub news: mpsc::UnboundedSender<State>,
+    /// Ends when the last news is written.
+    pub written: JoinHandle<()>,
+}
+
+impl Kept {
+    /// Needs a runtime.
+    pub fn new(mut run: Run) -> Self {
+        let (news, mut told) = mpsc::unbounded_channel();
+        let written = spawn_blocking(move || {
+            while let Some(state) = told.blocking_recv() {
+                run.is_now(state);
+            }
+        });
+        Self { news, written }
+    }
+}
+
 /// All known runs, the newest first.
 pub fn list(dir: &Path) -> Result<Vec<Entry>> {
     if !dir.join(FILE).exists() {
@@ -293,7 +396,11 @@ impl Entry {
             Some(ended) => format!("ended {}", age(ended)),
             None => format!("began {}", age(self.began)),
         };
-        format!("{}  {}  {when}", self.name, self.state.as_str())
+        let by = match &self.by {
+            Some(app) => format!("by the agent {app}"),
+            None => "by you".into(),
+        };
+        format!("{}  {}  {when}  {by}", self.name, self.state.as_str())
     }
 }
 
@@ -326,7 +433,7 @@ mod tests {
 
         fn start(&self, name: &str, once_per: Option<u64>) -> std::result::Result<Run, String> {
             let once_per = once_per.map(Duration::from_secs);
-            let started = Run::start(&self.0, name, once_per).unwrap();
+            let started = Run::start(&self.0, None, name, once_per).unwrap();
             started.map_err(|why| why.code)
         }
 
@@ -424,7 +531,7 @@ mod tests {
     }
 
     #[test]
-    fn the_list_stays_small_and_keeps_what_was_done() {
+    fn a_name_keeps_what_was_done() {
         let folder = Folder::new();
         folder.start("n", None).unwrap().finish(State::Sent);
         for _ in 0..KEPT + 2 {
@@ -432,19 +539,109 @@ mod tests {
         }
         assert_eq!(folder.states().len(), KEPT);
         assert_eq!(folder.start("n", Some(60)).unwrap_err(), "already_done");
-        let mut all = All::new();
-        for i in 0..NAMES as u64 + 5 {
-            let run = Entry {
-                name: i.to_string(),
-                state: State::Sent,
-                began: i,
-                ended: Some(i),
-            };
-            all.insert(i.to_string(), vec![run]);
+    }
+
+    const AGENT: Agent = Agent {
+        connection: "one",
+        app: "Agent",
+    };
+
+    #[test]
+    fn an_agent_has_names_of_its_own() {
+        let folder = Folder::new();
+        folder.start("morning", None).unwrap().finish(State::Sent);
+        let start = |agent, name: &str| Run::start(&folder.0, Some(agent), name, None).unwrap();
+        for i in 0..NAMES + 5 {
+            drop(start(AGENT, &format!("n{i}")).unwrap());
         }
-        forget_old(&mut all);
-        assert_eq!(all.len(), NAMES);
-        assert!(!all.contains_key("0") && all.contains_key("54"));
+        let held = start(AGENT, "morning").unwrap();
+        assert_eq!(start(AGENT, "Morning").unwrap_err().code, "already_running");
+        let other = Agent {
+            connection: "two",
+            ..AGENT
+        };
+        drop(start(other, "morning").unwrap());
+        assert_eq!(
+            folder.start("morning", Some(60)).unwrap_err(),
+            "already_done"
+        );
+        folder.start("morning", None).unwrap().finish(State::Sent);
+        held.finish(State::Sent);
+        let all = list(&folder.0).unwrap();
+        let agents = all.iter().filter(|run| run.by.as_deref() == Some("Agent"));
+        assert_eq!(agents.count(), NAMES + 1);
+        assert_eq!(all.iter().filter(|run| run.by.is_none()).count(), 2);
+        let lines: Vec<_> = all.iter().map(Entry::line).collect();
+        let ends = |end| {
+            lines
+                .iter()
+                .any(|l| l.starts_with("morning") && l.ends_with(end))
+        };
+        assert!(ends("by you") && ends("by the agent Agent"), "{lines:?}");
+
+        // Agents that are gone do not fill the list for good.
+        folder.age(AGENTS_KEPT);
+        drop(folder.start("evening", None).unwrap());
+        assert!(list(&folder.0).unwrap().iter().all(|run| run.by.is_none()));
+    }
+
+    #[test]
+    fn a_name_makes_room_only_when_its_time_has_passed() {
+        let folder = Folder::new();
+        let names = || {
+            let all = list(&folder.0).unwrap();
+            all.into_iter().map(|run| run.name).collect::<Vec<_>>()
+        };
+        let sent = |name: &str, once_per| {
+            let run = folder.start(name, once_per);
+            run.unwrap().finish(State::Sent);
+        };
+        sent("old", None);
+        folder.age(100);
+        for i in 0..NAMES - 2 {
+            sent(&format!("n{i}"), Some(1000));
+        }
+        folder.age(100);
+        // It did nothing, so it goes before the older one.
+        drop(folder.start("nothing", Some(1000)).unwrap());
+        sent("a", Some(1000));
+        assert!(names().contains(&"old".into()) && !names().contains(&"nothing".into()));
+        sent("b", Some(1000));
+        assert!(!names().contains(&"old".into()));
+        assert_eq!(folder.start("c", None).unwrap_err(), "too_many_names");
+        assert_eq!(names().len(), NAMES);
+        // A known name still works, and keeps its time.
+        assert_eq!(folder.start("n0", Some(1000)).unwrap_err(), "already_done");
+        sent("n0", None);
+        assert_eq!(folder.start("c", None).unwrap_err(), "too_many_names");
+        // Asked for longer meanwhile.
+        assert_eq!(folder.start("n1", Some(5000)).unwrap_err(), "already_done");
+        folder.age(1000);
+        for i in 0..NAMES {
+            sent(&format!("m{i}"), None);
+        }
+        assert_eq!(folder.start("n1", Some(5000)).unwrap_err(), "already_done");
+    }
+
+    #[test]
+    fn a_clock_that_was_set_back_is_named_and_can_be_healed() {
+        let folder = Folder::new();
+        folder.start("morning", None).unwrap().finish(State::Sent);
+        change(&folder.0, |all| {
+            let runs = all.values_mut().flatten();
+            runs.for_each(|run| run.ended = run.ended.map(|ended| ended + 1000));
+            Ok(())
+        })
+        .unwrap();
+        let again = Run::start(&folder.0, None, "morning", Some(Duration::from_secs(60)));
+        let why = again.unwrap().unwrap_err();
+        assert_eq!(why.code, "clock_changed");
+        assert!(why.message.contains("clock seems to have changed"));
+        folder.start("morning", None).unwrap().finish(State::Sent);
+        assert_eq!(
+            folder.start("morning", Some(60)).unwrap_err(),
+            "already_done"
+        );
     }
 
     #[test]
