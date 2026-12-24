@@ -38,6 +38,8 @@ fn seven_taps(capture: u64, show: bool) -> Value {
 #[tokio::test]
 #[ignore = "takes a minute and checks nothing"]
 async fn how_long_requests_take() {
+    // Drawing the first picture takes seconds in a debug build.
+    crate::fake::full_size();
     // Most of it is waiting, so they do not slow each other down.
     let tables = tokio::join!(
         table("slow link", SLOW_LINK, false),
