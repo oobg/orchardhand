@@ -72,6 +72,7 @@ impl<C: Connect> Worker<C> {
             run.last = i + 1 == count;
             let mut step = batch.steps[i].clone();
             self.start_input();
+            self.track = self.tracks.get(i).cloned().flatten();
             let short_tap = matches!(
                 step,
                 Step::Tap {
@@ -107,10 +108,24 @@ impl<C: Connect> Worker<C> {
             }
             i += 1;
         }
+        self.end_tracks(&report);
         self.show_now(&mut report, run.sent).await;
         if tx.send(report).is_err() && run.sent {
             self.distrust();
         }
+    }
+
+    /// Tell how the taps ended that the batch did not finish.
+    fn end_tracks(&mut self, report: &BatchReport) {
+        self.track = None;
+        if let Some(stopped) = &report.stopped {
+            let sent = self.tracks.iter().skip(stopped.step);
+            for track in sent.take(1 + stopped.more_sent).flatten() {
+                track.ended(&stopped.report);
+            }
+        }
+        // The rest never had its turn, which dropping says.
+        self.tracks.clear();
     }
 
     /// Find what can never work before anything is sent.
@@ -247,7 +262,7 @@ impl<C: Connect> Worker<C> {
                     seen: None,
                     target,
                     press,
-                    settle: run.last,
+                    wait: Wait::Checked,
                 };
                 self.tap(tap, run.after(), found).await
             }

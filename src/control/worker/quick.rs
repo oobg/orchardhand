@@ -70,8 +70,10 @@ impl<C: Connect> Worker<C> {
                 }
                 Err(reason) => self.conclude(Err(reason)),
             };
-            return end_step(batch, first, last, report);
+            return self.end_step(batch, first, last, report);
         };
+        // From here on, the steps are settled by their numbers.
+        self.track = None;
         // A stopped request asks nothing more, but an answer may be there already.
         if result.is_err()
             && let Some((asked, question)) = watch.question.take_if(|(_, q)| q.is_finished())
@@ -114,6 +116,7 @@ impl<C: Connect> Worker<C> {
         }
         if let Some((step, mut seen)) = last {
             seen.basis = self.basis;
+            seen.input = self.input_of(step);
             if let Some(gate) = &batch.gate {
                 gate.after(step, &seen);
             }
@@ -127,17 +130,18 @@ impl<C: Connect> Worker<C> {
             // This step was refused, and everything before it is certain.
             (None, Some(reason)) => {
                 let refused = self.conclude(Err(reason));
-                end_step(batch, step - 1, refused, report);
+                self.end_step(batch, step - 1, refused, report);
             }
             (Some(&unsure), why) => {
                 let why = why.unwrap_or(Reason::Phone(Fault::Slow));
-                let unknown = self.conclude(Err(why));
+                let mut unknown = self.conclude(Err(why));
                 for &step in &open[1..] {
+                    unknown.input = self.input_of(step);
                     if let Some(gate) = &batch.gate {
                         gate.after(step, &unknown);
                     }
                 }
-                end_step(batch, unsure, unknown, report);
+                self.end_step(batch, unsure, unknown, report);
                 if let Some(stopped) = &mut report.stopped {
                     stopped.more_sent = open.len() - 1;
                 }
@@ -155,6 +159,7 @@ impl<C: Connect> Worker<C> {
         report: &mut BatchReport,
     ) -> Result<(), Reason> {
         self.touched = false;
+        self.track = self.tracks.get(i).cloned().flatten();
         if let Some(gate) = batch.gate.clone() {
             self.pass(gate.as_ref(), i, &mut batch.steps[i], run)
                 .await?;
@@ -183,9 +188,7 @@ impl<C: Connect> Worker<C> {
                 self.uncovered(before.as_ref())?;
                 // A screen that can tell is worth reading before every tap.
                 self.careful = before.as_ref().is_some_and(|s| s.covered.is_some());
-                self.arm(&expect, Input::Touch).await?;
-                let known = Instant::now();
-                self.check_front(&expect).await?;
+                let known = self.arm_touch(&expect).await?;
                 // Where the app stays unknown, every tap relies on the capture.
                 self.careful |= self.unchecked;
                 if self.careful {
@@ -201,10 +204,15 @@ impl<C: Connect> Worker<C> {
             }
         };
         self.go_on()?;
+        if let Some(track) = &self.track {
+            track.begin(&watch.expect, point);
+        }
+        let down = Instant::now();
         if let Err(reason) = self.gesture(&[(point, self.limits.tap_hold)]).await {
             watch.cut = Some(i);
             return Err(reason);
         }
+        self.follow(down, None);
         watch.open.push_back((i, Instant::now()));
         if watch.question.is_none() {
             // On a fast connection the answer is there before the next tap.
@@ -304,6 +312,7 @@ impl<C: Connect> Worker<C> {
         report: &mut BatchReport,
     ) {
         let mut sent = Report::new(Outcome::Sent, None);
+        sent.input = self.input_of(step);
         sent.basis = self.basis;
         sent.front = Some(front);
         sent.front_changed = Some(changed);
@@ -337,29 +346,40 @@ impl<C: Connect> Worker<C> {
         };
         let result = async {
             let expect = run.expect()?;
+            if let Some(track) = &self.track {
+                track.begin(&expect, point);
+            }
+            let down = Instant::now();
             self.gesture(&[(point, self.limits.tap_hold)]).await?;
+            self.follow(down, None);
             self.aftermath(&expect, before, after).await
         }
         .await;
         run.sent |= self.touched;
         run.inputs += usize::from(self.touched);
         let last = self.conclude(result);
-        end_step(batch, step, last, report);
+        self.end_step(batch, step, last, report);
     }
-}
 
-/// File a finished step where it belongs.
-fn end_step(batch: &Batch, step: usize, last: Report, report: &mut BatchReport) {
-    if let Some(gate) = &batch.gate {
-        gate.after(step, &last);
+    fn input_of(&self, step: usize) -> Option<u64> {
+        let track = self.tracks.get(step)?.as_ref()?;
+        Some(track.input)
     }
-    if batch::goes_on(&last) && last.outcome == Outcome::Sent {
-        report.done.push(last);
-    } else {
-        report.stopped = Some(Stopped {
-            step,
-            report: last,
-            more_sent: 0,
-        });
+
+    /// File a finished step where it belongs.
+    fn end_step(&self, batch: &Batch, step: usize, mut last: Report, report: &mut BatchReport) {
+        last.input = self.input_of(step);
+        if let Some(gate) = &batch.gate {
+            gate.after(step, &last);
+        }
+        if batch::goes_on(&last) && last.outcome == Outcome::Sent {
+            report.done.push(last);
+        } else {
+            report.stopped = Some(Stopped {
+                step,
+                report: last,
+                more_sent: 0,
+            });
+        }
     }
 }
