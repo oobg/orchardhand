@@ -4,6 +4,7 @@ use super::*;
 use crate::{
     cli::{
         answer::{Answer as Told, Ending, Go, Key, Move as Step, Press, Request, Wait},
+        devices::Found,
         keeper,
         saved::{self, Address},
         session::Session,
@@ -595,6 +596,61 @@ async fn a_server_that_stops_answers_its_commands() {
     assert!(released && !both.server.phone.is_held());
     let ended = timeout(Duration::from_secs(1), &mut both.answering).await;
     assert!(ended.is_ok(), "nobody is left");
+}
+
+/// The process ends with the last command when the iPhone did not answer. The next
+/// command can come before it let go.
+#[tokio::test]
+async fn a_process_that_is_ending_does_not_use_the_iphone() {
+    for has_next in [false, true] {
+        let dir = &folder();
+        let claim = keeper::claim(dir).unwrap().unwrap();
+        let mut listener = Listener::open(dir).unwrap();
+        let ends = async {
+            let client = listener.accept().await.unwrap();
+            drop(client);
+            sleep(Duration::from_millis(200)).await;
+            drop(listener);
+            if !has_next {
+                sleep(Duration::from_millis(200)).await;
+                drop(claim);
+                return;
+            }
+            let mut next = Listener::open(dir).unwrap();
+            loop {
+                let mut client = next.accept().await.unwrap();
+                // Some only look whether anyone is there.
+                if wire::receive::<Value>(&mut client).await.is_ok() {
+                    let found = FromKeeper::Described(Found::new("saved", "next"));
+                    return wire::send(&mut client, &found, &[]).await.unwrap();
+                }
+            }
+        };
+        let both = async { tokio::join!(keeper::describe(dir), ends) };
+        let (found, ()) = timeout(Duration::from_secs(30), both).await.unwrap();
+        assert_eq!(found, has_next.then(|| Found::new("saved", "next")));
+        assert!(keeper::claim(dir).unwrap().is_some());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+/// Nobody waits long just to hear what is there.
+#[tokio::test]
+async fn a_process_that_never_ends_uses_the_iphone() {
+    let dir = &folder();
+    let _claim = keeper::claim(dir).unwrap().unwrap();
+    let mut listener = Listener::open(dir).unwrap();
+    let start = tokio::time::Instant::now();
+    // The first one is cut off, and nobody answers the next one.
+    let both = async {
+        tokio::join!(keeper::describe(dir), async {
+            drop(listener.accept().await.unwrap());
+        })
+    };
+    let (found, ()) = timeout(Duration::from_secs(30), both).await.unwrap();
+    assert_eq!(found, Some(Found::busy()));
+    assert!(start.elapsed() < Duration::from_secs(12));
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 /// A picture that is under way still comes, so that the connection is quiet when it
