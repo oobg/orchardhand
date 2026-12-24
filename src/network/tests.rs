@@ -447,14 +447,14 @@ async fn puts_events_together_and_hides_values() {
         let expected = "\
 Tab \"Shop [2J\", 20 seconds. 4 requests: 2 failed, 2 slow, 1 not finished.
 Failed:
-2. GET https://shop.example/home?s=[hidden 2, 1 to 15 characters]: 500 server error, 2.2 seconds, 1.5 kB.
+2. GET https://shop.example/home?s=[hidden 2, 1 to 15 characters]: 500 server error, 2.2 seconds, 1.5 KB.
 3. POST https://shop.example/cart?id=[hidden 2, 1 to 15 characters]: failed, Could not connect to https://shop.example/cart?id=[hidden 2, 1 to 15 characters], 1.0 seconds.
 Slow, 1 second or more:
-2. GET https://shop.example/home?s=[hidden 2, 1 to 15 characters]: 500 server error, 2.2 seconds, 1.5 kB.
+2. GET https://shop.example/home?s=[hidden 2, 1 to 15 characters]: 500 server error, 2.2 seconds, 1.5 KB.
 3. POST https://shop.example/cart?id=[hidden 2, 1 to 15 characters]: failed, Could not connect to https://shop.example/cart?id=[hidden 2, 1 to 15 characters], 1.0 seconds.
 All, in order:
 1. GET https://shop.example/?s=[hidden 2, 1 to 15 characters]: 302 moved for now, sent on to another address, 500 milliseconds.
-2. GET https://shop.example/home?s=[hidden 2, 1 to 15 characters]: 500 server error, 2.2 seconds, 1.5 kB.
+2. GET https://shop.example/home?s=[hidden 2, 1 to 15 characters]: 500 server error, 2.2 seconds, 1.5 KB.
 3. POST https://shop.example/cart?id=[hidden 2, 1 to 15 characters]: failed, Could not connect to https://shop.example/cart?id=[hidden 2, 1 to 15 characters], 1.0 seconds.
 4. PUT https://shop.example/slow: not finished yet.
 Sent with request 2:
@@ -788,4 +788,40 @@ async fn names_that_are_not_known_stop_nothing_and_are_listed() {
     );
     let out = report.plain() + &report.json();
     assert!(!out.contains("SECRET") && !out.contains("kim@"), "{out}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn small_answers_have_no_exact_size() {
+    for (bytes, shown) in [(1, None), (999, None), (1000, Some(1000))] {
+        let sizes = json!({"requestId": "1", "dataLength": bytes, "encodedDataLength": bytes});
+        let mut end = json!({"requestId": "1", "timestamp": 1.5});
+        // The iPhone can say it in two places.
+        if bytes == 999 {
+            end["metrics"] = json!({
+                "responseBodyBytesReceived": bytes, "responseBodyDecodedSize": bytes,
+            });
+        }
+        let pretend = Pretend {
+            events: vec![
+                event(
+                    "requestWillBeSent",
+                    sent("1", 1.0, "GET", "https://a.example/a"),
+                ),
+                event("dataReceived", sizes),
+                event("loadingFinished", end),
+            ],
+            ..Pretend::default()
+        };
+        let (report, _) = watch(pretend, seconds(5)).await;
+        let report = report.unwrap();
+        let request = &report.requests[0];
+        assert_eq!((request.bytes, request.body_bytes), (shown, shown));
+        assert_eq!(request.under_1_kb, shown.is_none());
+        let end = if shown.is_some() {
+            "1.0 KB."
+        } else {
+            "under 1 KB."
+        };
+        assert!(request.to_string().ends_with(end), "{request}");
+    }
 }

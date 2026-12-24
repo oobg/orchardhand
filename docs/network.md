@@ -26,10 +26,10 @@ The plain text has one thing per line: a summary, what failed, what was slow (1 
 ```text
 Tab "Shop", 30 seconds. 2 requests: 1 failed, 0 slow, 0 not finished.
 Failed:
-2. POST https://shop.example/api/cart?id=[hidden 1, 1 to 15 characters]: 500 server error, 210 milliseconds, 340 bytes.
+2. POST https://shop.example/api/cart?id=[hidden 1, 1 to 15 characters]: 500 server error, 210 milliseconds, under 1 KB.
 All, in order:
-1. GET https://shop.example/: 200 OK, 480 milliseconds, 12.4 kB.
-2. POST https://shop.example/api/cart?id=[hidden 1, 1 to 15 characters]: 500 server error, 210 milliseconds, 340 bytes.
+1. GET https://shop.example/: 200 OK, 480 milliseconds, 12.4 KB.
+2. POST https://shop.example/api/cart?id=[hidden 1, 1 to 15 characters]: 500 server error, 210 milliseconds, under 1 KB.
 ```
 
 `--json` (`ohand.net`, version 1) has the same and the headers.
@@ -43,7 +43,7 @@ All, in order:
 
 - **Values are hidden as soon as they arrive, and there is no option to show them.** Equal values get the same number within one run, so a session that changed can be noticed. Of the length only a range is shown, such as 16 to 31 characters.
 - Addresses keep the server, the path and the names in the query. Parts of the path that look like a token, a number of a person or an email address are hidden.
-- The exact size of an answer is shown, and the one of a sent body is not.
+- The size of an answer is shown from 1 KB on. Smaller ones are only "under 1 KB", since a short answer can be a single token. The size of a sent body is never shown.
 - Headers keep their names. Only harmless ones, such as `Content-Type`, keep their value.
 - Cookies are listed with `--cookies`: name, server, path, expiry, `Secure`, `HttpOnly` and `SameSite`.
 - `--body` shows the names in a JSON or form body and the kinds of the values, for up to 20 bodies of at most 1 MB. Other bodies are not shown.

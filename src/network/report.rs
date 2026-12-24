@@ -11,6 +11,8 @@ use crate::check::visible_json;
 pub const VERSION: u32 = 1;
 /// From here on a request counts as slow, in milliseconds.
 pub const SLOW: u64 = 1000;
+/// Smaller answers are not told apart, in bytes.
+const SMALL: u64 = 1000;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Report {
@@ -66,9 +68,12 @@ pub struct Request {
     /// Why it failed.
     pub reason: Option<String>,
     pub ms: Option<u64>,
-    /// How much arrived, without the headers.
+    /// How much arrived, without the headers. `None` also when it is small.
     pub bytes: Option<u64>,
-    /// How large the body is without compression.
+    /// Less than 1 KB arrived. The exact size of a short answer, which may be only
+    /// a token, would tell too much.
+    pub under_1_kb: bool,
+    /// How large the body is without compression. `None` also when it is small.
     pub body_bytes: Option<u64>,
     /// Such as `network` or `disk-cache`.
     pub source: Option<String>,
@@ -132,6 +137,7 @@ impl Request {
             reason: None,
             ms: None,
             bytes: None,
+            under_1_kb: false,
             body_bytes: None,
             source: None,
             mime: None,
@@ -139,6 +145,14 @@ impl Request {
             response_headers: Vec::new(),
             request_body: None,
             response_body: None,
+        }
+    }
+
+    /// Forgets exact sizes that are small.
+    pub(super) fn round(&mut self) {
+        self.under_1_kb = self.bytes.is_some_and(|n| n < SMALL);
+        for size in [&mut self.bytes, &mut self.body_bytes] {
+            *size = size.filter(|n| *n >= SMALL);
         }
     }
 
@@ -179,6 +193,9 @@ impl fmt::Display for Request {
         parts.extend(self.reason.clone());
         parts.extend(self.ms.map(time));
         parts.extend(self.bytes.map(size));
+        if self.under_1_kb {
+            parts.push("under 1 KB".into());
+        }
         match self.source.as_deref() {
             Some("memory-cache" | "disk-cache") => parts.push("from the cache".into()),
             Some("service-worker") => parts.push("from a service worker".into()),
@@ -315,11 +332,10 @@ fn time(ms: u64) -> String {
 }
 
 fn size(bytes: u64) -> String {
-    match bytes {
-        1 => "1 byte".into(),
-        2..1000 | 0 => format!("{bytes} bytes"),
-        1000..1_000_000 => format!("{:.1} kB", bytes as f64 / 1e3),
-        _ => format!("{:.1} MB", bytes as f64 / 1e6),
+    if bytes < 1_000_000 {
+        format!("{:.1} KB", bytes as f64 / 1e3)
+    } else {
+        format!("{:.1} MB", bytes as f64 / 1e6)
     }
 }
 

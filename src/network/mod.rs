@@ -742,6 +742,7 @@ impl Page<'_> {
         let log = std::mem::take(&mut self.log);
         let mut requests = log.requests;
         for request in &mut requests {
+            request.round();
             if !wants(&self.asked.bodies, &request.address) {
                 request.request_body = None;
             }
