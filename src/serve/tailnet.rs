@@ -115,9 +115,9 @@ impl axum::serve::Listener for TailnetOnly {
                 .local_addr()
                 .is_ok_and(|ours| (self.allow)(peer.ip(), ours.ip()));
             if !is_near {
-                eprintln!("refused a connection from outside the tailnet");
+                complain!("refused a connection from outside the tailnet");
             } else if self.only.is_some_and(|device| device != peer.ip()) {
-                eprintln!("refused a connection that is not from the iPhone");
+                complain!("refused a connection that is not from the iPhone");
             } else {
                 return (stream, peer);
             }
