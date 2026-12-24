@@ -5,7 +5,7 @@
 set -euo pipefail
 ohand=$1
 ip=100.101.102.103 port=17717
-url="http://$ip:$port/mcp"
+url="https://$ip:$port/mcp"
 log=$(mktemp)
 OHAND_STATE_DIR=$(mktemp -d)
 export OHAND_STATE_DIR
@@ -35,6 +35,8 @@ sudo ip netns exec lan ip route add "$ip/32" via 10.77.0.1
 server=$!
 for _ in $(seq 50); do grep -q Serving "$log" && break; sleep 0.1; done
 
+"$ohand" certificate save "$OHAND_STATE_DIR/ca.pem"
+export CURL_CA_BUNDLE="$OHAND_STATE_DIR/ca.pem"
 token=$("$(dirname "$0")/connect.sh" "$ohand" "$url")
 call() {
   curl -s -m 5 "$url" -H "Authorization: Bearer $token" -H 'Accept: application/json, text/event-stream' \
@@ -48,7 +50,7 @@ call | grep -q '"outcome":"sent"' || fail "a tailnet request did not work"
 [ "$(code -H 'Host: evil.example')" = 403 ] || fail "accepted a wrong Host"
 [ "$(code -H 'Origin: http://evil.example')" = 403 ] || fail "accepted a wrong Origin"
 for other in 127.0.0.1 10.77.0.1; do
-  if curl -s -m 5 -o /dev/null "http://$other:$port/mcp"; then fail "answers on $other"; fi
+  if curl -sk -m 5 -o /dev/null "https://$other:$port/mcp"; then fail "answers on $other"; fi
 done
 
 "$ohand" take | grep -q "nothing is held down" || fail "taking control was not confirmed"
@@ -59,11 +61,11 @@ call | grep -q '"outcome":"not_sent","reason":"taken_over"' || fail "worked whil
 "$ohand" activity | grep -q 'iphone_open_app  sent' || fail "the activity log is wrong"
 if grep -qF "$token" "$log" "$OHAND_STATE_DIR"/*; then fail "a token was written down"; fi
 
-# 52: connected, but the server hung up without an answer. Any other error could
-# mean that this test never reached the server.
+# 35: connected, but the server hung up before it showed a certificate. Any other
+# error could mean that this test never reached the server.
 result=0
 sudo ip netns exec lan curl -s -m 5 -o /dev/null "$url" || result=$?
-[ "$result" = 52 ] || [ "$result" = 56 ] || fail "a LAN computer got result $result"
+[ "$result" = 35 ] || fail "a LAN computer got result $result"
 grep -q 'outside the tailnet' "$log" || fail "the refusal is not in the log"
 
 # Losing the address ends the server.

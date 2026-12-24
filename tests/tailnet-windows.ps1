@@ -9,7 +9,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $Ohand = (Resolve-Path $Ohand).Path
 $ip = '100.101.102.103'
-$url = "http://${ip}:17717/mcp"
+$url = "https://${ip}:17717/mcp"
 $env:OHAND_STATE_DIR = Join-Path ([IO.Path]::GetTempPath()) "ohand-$([Guid]::NewGuid())"
 $out = New-TemporaryFile
 $err = New-TemporaryFile
@@ -125,16 +125,17 @@ try {
     if ($server.HasExited) { throw "the server did not start: $(Get-Content $err)" }
     $token = & 'C:\Program Files\Git\bin\bash.exe' tests/connect.sh ($Ohand -replace '\\', '/') $url
     if ($LASTEXITCODE -ne 0 -or -not $token) { throw 'could not connect' }
+    # connect.sh checked the certificate. This cannot be told to trust just one.
     function Call([hashtable] $Extra = @{}) {
         $body = '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"iphone_open_app","arguments":{"app":"com.example.app"}}}'
         $headers = @{ Authorization = "Bearer $token"; Accept = 'application/json, text/event-stream' } + $Extra
         Invoke-WebRequest $url -Method Post -Body $body -ContentType application/json -Headers $headers `
-            -SkipHttpErrorCheck -NoProxy -TimeoutSec 10
+            -SkipHttpErrorCheck -SkipCertificateCheck -NoProxy -TimeoutSec 10
     }
     $good = Call
     $text = if ($good.Content -is [byte[]]) { [Text.Encoding]::UTF8.GetString($good.Content) } else { $good.Content }
     if ($text -notmatch '"outcome":"sent"') { throw "a tailnet request did not work: $($good.StatusCode) $text" }
-    if ((Invoke-WebRequest $url -Method Post -SkipHttpErrorCheck -NoProxy).StatusCode -ne 401) { throw 'let someone in without a login' }
+    if ((Invoke-WebRequest $url -Method Post -SkipHttpErrorCheck -SkipCertificateCheck -NoProxy).StatusCode -ne 401) { throw 'let someone in without a login' }
     if ("$(& $Ohand take)" -notmatch 'nothing is held down') { throw 'taking control was not confirmed' }
     if ((Call).Content -notmatch 'not_sent' -and [Text.Encoding]::UTF8.GetString((Call).Content) -notmatch 'not_sent') { throw 'worked while the owner had control' }
     & $Ohand give
