@@ -8,6 +8,9 @@
 //! the screen. It opens no app and changes no setting of the iPhone. The audit
 //! itself may move the screen or show a border, and at the end, also after an
 //! error or Ctrl-C, the focus and everything the inspector can show are cleared.
+//! Stop every other `ohand` first, with `ohand stop` and by ending `ohand serve`,
+//! because they use the same iPhone. Clearing up can take 90 seconds when the
+//! iPhone stops answering, and Ctrl-C does not cut it short.
 //! The messages are described in `docs/spec/screen-reading-protocol.md`.
 
 use std::{
@@ -44,6 +47,11 @@ const SYSTEM: [&str; 3] = ["SpringBoard", "AccessibilityUIServer", "InputUI"];
 const CONNECT: Duration = Duration::from_secs(30);
 const ANSWER: Duration = Duration::from_secs(10);
 const AUDIT: Duration = Duration::from_secs(90);
+/// How much an archive may become when it is read, in bytes. A small one can name
+/// the same object again and again.
+const LARGEST: usize = 16 * 1024 * 1024;
+/// What every value counts for, however short it is.
+const VALUE: usize = 16;
 
 #[tokio::main]
 async fn main() {
@@ -211,7 +219,7 @@ impl std::fmt::Display for Report {
         let time = self.time.as_secs_f64();
         writeln!(f, "problems: {total}, found in {time:.1}s")?;
         for (kind, n) in &self.found {
-            writeln!(f, "{kind}: {n}")?;
+            writeln!(f, "{}: {n}", plain(kind))?;
         }
         if self.other > 0 {
             writeln!(f, "of a kind that was not offered: {}", self.other)?;
@@ -219,7 +227,7 @@ impl std::fmt::Display for Report {
         if let Some(api) = self.api {
             writeln!(f, "API version: {api}")?;
         }
-        let fields: Vec<_> = self.fields.iter().map(String::as_str).collect();
+        let fields: Vec<_> = self.fields.iter().map(|name| plain(name)).collect();
         writeln!(f, "fields of a problem: {}", fields.join(", "))
     }
 }
@@ -405,6 +413,13 @@ impl Report {
     }
 }
 
+/// The names of kinds and fields are plain words. Anything else could change what
+/// the terminal shows.
+fn plain(name: &str) -> String {
+    let words = |c: &char| c.is_ascii_graphic() || *c == ' ';
+    name.chars().filter(words).take(100).collect()
+}
+
 fn strings(list: Option<&Value>) -> Vec<String> {
     let items = list.map(unwrap).and_then(Value::as_array);
     items
@@ -461,15 +476,25 @@ fn unarchive(bytes: &[u8]) -> Option<Value> {
     let archive = archive.as_dictionary()?;
     let objects = archive.get("$objects")?.as_array()?;
     let root = archive.get("$top")?.as_dictionary()?.get("root")?;
-    resolve(root, objects, 0)
+    resolve(root, objects, 0, &mut LARGEST.clone())
 }
 
-fn resolve(value: &Value, objects: &[Value], depth: usize) -> Option<Value> {
+/// `left` is how much may still be added.
+fn resolve(value: &Value, objects: &[Value], depth: usize, left: &mut usize) -> Option<Value> {
     if depth > 64 {
         return None;
     }
-    let next = |value: &Value| resolve(value, objects, depth + 1);
-    let all = |list: &Value| -> Option<Vec<Value>> { list.as_array()?.iter().map(next).collect() };
+    let length = match value {
+        Value::String(text) => text.len(),
+        Value::Data(data) => data.len(),
+        _ => 0,
+    };
+    *left = left.checked_sub(VALUE + length)?;
+    let mut next = |value: &Value| resolve(value, objects, depth + 1, left);
+    let mut all = |list: &Value| -> Option<Vec<Value>> {
+        let list = list.as_array()?.iter();
+        list.map(&mut next).collect()
+    };
     Some(match value {
         Value::Uid(uid) => next(objects.get(usize::try_from(uid.get()).ok()?)?)?,
         Value::Dictionary(object) => match (object.get("NS.keys"), object.get("NS.objects")) {
@@ -489,6 +514,7 @@ fn resolve(value: &Value, objects: &[Value], depth: usize) -> Option<Value> {
                 ),
             },
         },
+        Value::Array(_) => Value::Array(all(value)?),
         plain => plain.clone(),
     })
 }
@@ -672,7 +698,43 @@ mod tests {
         assert_eq!(unarchive(&null()), Some(Dictionary::new().into()));
         assert_eq!(unarchive(b"no"), None);
         let looped = [Value::Uid(Uid::new(0))];
-        assert_eq!(resolve(&looped[0], &looped, 0), None);
+        assert_eq!(resolve(&looped[0], &looped, 0, &mut LARGEST.clone()), None);
+    }
+
+    /// Each object names the next one twice, so 40 of them become 2^40 values.
+    #[test]
+    fn a_small_archive_cannot_become_a_huge_one() {
+        let uid = |n| Value::Uid(Uid::new(n));
+        let twice = |n| {
+            let mut list = Dictionary::new();
+            list.insert("NS.objects".into(), vec![uid(n), uid(n)].into());
+            Value::Dictionary(list)
+        };
+        let doubling = |count: u64| {
+            let mut objects: Vec<_> = (1..=count).map(twice).collect();
+            objects.push("end".into());
+            resolve(&uid(0), &objects, 0, &mut LARGEST.clone())
+        };
+        assert!(doubling(5).is_some());
+        assert_eq!(doubling(40), None);
+        let text = Value::from("x".repeat(1024 * 1024));
+        let many = Value::Array(vec![uid(0); 100]);
+        assert_eq!(resolve(&many, &[text], 0, &mut LARGEST.clone()), None);
+    }
+
+    #[test]
+    fn names_cannot_change_the_terminal() {
+        let mut report = Report::default();
+        report
+            .found
+            .insert("testType\n\u{1b}[2J\u{202e}Trait".into(), 1);
+        report.fields.insert("Field\r\u{9b}_v1".into());
+        let text = report.to_string();
+        assert!(text.contains("\ntestType[2JTrait: 1\n"), "{text:?}");
+        assert!(
+            text.ends_with("fields of a problem: Field_v1\n"),
+            "{text:?}"
+        );
     }
 
     #[test]
