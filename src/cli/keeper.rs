@@ -75,7 +75,7 @@ const SERVER_STARTS: Duration = Duration::from_secs(5);
 pub(crate) const HEARING: Duration = Duration::from_secs(5);
 const POLL: Duration = Duration::from_millis(20);
 /// How long a client may take to receive its answer. A picture is there at once.
-const RECEIVING: Duration = Duration::from_secs(5);
+pub(crate) const RECEIVING: Duration = Duration::from_secs(5);
 /// The same when the process is told to end.
 const LAST_ANSWERS: Duration = Duration::from_secs(1);
 /// How long nothing begins after another version heard that it may end this process.
@@ -612,7 +612,11 @@ impl Keeper {
         if let Some((mut answer, mut to, _sending)) = finished {
             let attachment = answer.attachment();
             let done = FromKeeper::Done(Box::new(answer));
-            let _ = timeout(RECEIVING, wire::send(&mut to, &done, &attachment)).await;
+            let taken = async {
+                wire::send(&mut to, &done, &attachment).await?;
+                wire::until_left(&mut from).await
+            };
+            let _ = timeout(RECEIVING, taken).await;
         }
     }
 }

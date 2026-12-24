@@ -19,7 +19,7 @@ use super::desk::{Coming, Desk, News};
 use crate::cli::{
     answer::{Answer, Request},
     devices::Found,
-    keeper::{HEARING, pass_on},
+    keeper::{HEARING, RECEIVING, pass_on},
     rules::Rules,
     saved::Address,
     session::describe,
@@ -195,5 +195,8 @@ impl Door {
         };
         let attachment = answer.attachment();
         let _ = wire::send(&mut to, &FromKeeper::Done(Box::new(answer)), &attachment).await;
+        if !left.is_cancelled() {
+            let _ = timeout(RECEIVING, leaving).await;
+        }
     }
 }

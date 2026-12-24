@@ -109,6 +109,12 @@ pub async fn send(
     to.flush().await
 }
 
+/// Waits until the other end has everything and leaves. On Windows, [`send`] returns
+/// while a long message is still on its way, and the rest is lost if this process ends.
+pub async fn until_left(from: &mut (impl AsyncRead + Unpin)) -> io::Result<()> {
+    from.read(&mut [0]).await.map(|_| ())
+}
+
 pub async fn receive<T: DeserializeOwned>(
     from: &mut (impl AsyncRead + Unpin),
 ) -> io::Result<(T, Vec<u8>)> {

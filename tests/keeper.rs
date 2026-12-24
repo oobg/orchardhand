@@ -980,9 +980,9 @@ async fn wants_a_big_picture(folder: &Folder, phone: &Fake) -> (wire::Client, us
 }
 
 /// How much of the picture arrives.
-async fn takes_it(client: &mut wire::Client) -> usize {
+async fn takes_it(mut client: wire::Client) -> usize {
     loop {
-        let (reply, attachment) = wire::receive::<FromKeeper>(client).await.unwrap();
+        let (reply, attachment) = wire::receive::<FromKeeper>(&mut client).await.unwrap();
         if matches!(reply, FromKeeper::Done(_)) {
             return attachment.len();
         }
@@ -1001,19 +1001,19 @@ async fn other_version(folder: &Folder) -> wire::Client {
 async fn an_answer_that_is_on_its_way_arrives_whole() {
     let (phone, folder) = (Fake::new(), Folder::new());
     let keeping = keep(&folder, &phone, LONG).await;
-    let (mut client, size) = wants_a_big_picture(&folder, &phone).await;
+    let (client, size) = wants_a_big_picture(&folder, &phone).await;
     let mut other = other_version(&folder).await;
     let early = timeout(
         Duration::from_millis(500),
         wire::receive::<FromKeeper>(&mut other),
     );
     assert!(early.await.is_err());
-    assert_eq!(takes_it(&mut client).await, size);
+    assert_eq!(takes_it(client).await, size);
     let (reply, _) = wire::receive::<FromKeeper>(&mut other).await.unwrap();
     assert!(matches!(reply, FromKeeper::OtherVersion));
     drop(other);
 
-    let (mut client, size) = wants_a_big_picture(&folder, &phone).await;
+    let (client, size) = wants_a_big_picture(&folder, &phone).await;
     let mut stops = wire::connect(&folder.0).await.unwrap();
     wire::send(&mut stops, &wire::ToKeeper::Stop, &[])
         .await
@@ -1021,7 +1021,7 @@ async fn an_answer_that_is_on_its_way_arrives_whole() {
     let (reply, _) = wire::receive::<FromKeeper>(&mut stops).await.unwrap();
     assert!(matches!(reply, FromKeeper::Stopping));
     sleep(Duration::from_millis(200)).await;
-    assert_eq!(takes_it(&mut client).await, size);
+    assert_eq!(takes_it(client).await, size);
     keeping.await.unwrap().unwrap();
 }
 
