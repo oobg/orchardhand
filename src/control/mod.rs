@@ -404,6 +404,14 @@ pub enum Reason {
     Refused(String),
     #[error("it is still there")]
     StillThere,
+    /// After [`Control::go`].
+    #[error("the button went out, but the iPhone is still somewhere else")]
+    NotMoved,
+    /// For [`Go::Back`].
+    #[error(
+        "no earlier app has been seen in front; open the app by its name, or choose it in the app switcher (recents)"
+    )]
+    NoEarlierApp,
     #[error("the owner paused control")]
     Halted,
     #[error("ran out of time")]
@@ -625,6 +633,18 @@ pub enum Key {
     Button(Button),
 }
 
+/// Leave what is in front, whatever it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Go {
+    Home,
+    /// To the app that was in front before this one. This opens it, so it has to be
+    /// one that some earlier request saw in front.
+    Back,
+    /// To the app switcher. No service says that it is open, so
+    /// [`Report::change`] only tells if the screen changed.
+    Recents,
+}
+
 /// Press one key or button.
 #[derive(Debug, Clone)]
 pub struct KeyPress {
@@ -756,8 +776,13 @@ pub enum Step {
         until: Option<Selector>,
         max_steps: u32,
     },
-    /// From then on the batch expects this app.
+    /// From then on the batch expects this app. Works whatever is in front, except
+    /// a lock screen.
     Open(Launch),
+    /// Works like [`Step::Open`]. From then on the batch expects the Home Screen,
+    /// or the app it went back to. It never goes back to one to keep out of.
+    /// After the app switcher, name an app or go somewhere before the next input.
+    Go(Go),
     /// Go on as soon as this holds, and stop if it does not in time.
     Wait(Condition, Duration),
     /// Stop unless this holds now.
@@ -766,6 +791,17 @@ pub enum Step {
     Pause(Duration),
     /// For the caller to look at later. It does not allow any further step.
     Capture,
+}
+
+impl Step {
+    /// It does something on the iPhone and does not only look or wait.
+    fn is_input(&self) -> bool {
+        match self {
+            Self::Tap { .. } | Self::Type { .. } | Self::Scroll { .. } => true,
+            Self::Open(_) | Self::Go(_) => true,
+            Self::Wait(..) | Self::Check(_) | Self::Pause(_) | Self::Capture => false,
+        }
+    }
 }
 
 impl fmt::Debug for Step {
@@ -780,6 +816,7 @@ impl fmt::Debug for Step {
                 direction, until, ..
             } => write!(f, "Scroll({direction:?}, {until:?})"),
             Self::Open(app) => write!(f, "Open({app:?})"),
+            Self::Go(go) => write!(f, "Go({go:?})"),
             Self::Wait(condition, time) => write!(f, "Wait({condition:?}, {time:?})"),
             Self::Check(condition) => write!(f, "Check({condition:?})"),
             Self::Pause(time) => write!(f, "Pause({time:?})"),
@@ -830,8 +867,8 @@ pub struct Batch {
     /// expires as it would for single inputs. Captures taken during the batch do
     /// not replace it, because nobody has looked at them yet.
     pub seen: Option<ShotId>,
-    /// Bundle IDs. The batch stops when one of them is in front and never opens
-    /// one. This cannot work on a phone that hides the app in front.
+    /// Bundle IDs. The batch never opens one, and stops when one of them is in
+    /// front, unless the next step leaves it. This cannot work on a phone that hides the app in front.
     pub keep_out: Vec<String>,
     /// Finishes a press that has begun. [`Control::stop`] cuts it short.
     pub halt: Halt,
@@ -930,6 +967,7 @@ enum Ask {
     Tap(Tap, Arc<Track>, oneshot::Sender<Report>),
     Scroll(Scroll, oneshot::Sender<Report>),
     Swipe(Swipe, oneshot::Sender<Report>),
+    Go(Go, oneshot::Sender<Report>),
     Key(KeyPress, oneshot::Sender<Report>),
     Type(Type, oneshot::Sender<Report>),
     Batch(Batch, Tracks, oneshot::Sender<BatchReport>),
@@ -939,7 +977,7 @@ impl Ask {
     fn is_input(&self) -> bool {
         match self {
             Self::Open(..) | Self::Tap(..) | Self::Scroll(..) | Self::Swipe(..) => true,
-            Self::Key(..) | Self::Type(..) | Self::Batch(..) => true,
+            Self::Go(..) | Self::Key(..) | Self::Type(..) | Self::Batch(..) => true,
             Self::Front(_) | Self::Apps(_) | Self::Resolve(..) => false,
             Self::Look(..) | Self::Capture(_) => false,
         }
@@ -1168,6 +1206,15 @@ impl Control {
         self.input(|tx| Ask::Swipe(swipe, tx)).await
     }
 
+    /// Go home, back or to the app switcher. This needs no expected app and no look
+    /// at the screen, also after an unknown input, because it does the same
+    /// whatever is in front. It never goes to a locked iPhone.
+    ///
+    /// For [`Go::Back`], [`Report::front`] is the app it went back to.
+    pub async fn go(&self, go: Go) -> Report {
+        self.input(|tx| Ask::Go(go, tx)).await
+    }
+
     /// Press one key or button. A key takes some seconds, because the iPhone has
     /// to notice a keyboard first and gets its own back afterwards.
     pub async fn press_key(&self, key: KeyPress) -> Report {
@@ -1180,13 +1227,7 @@ impl Control {
 
     /// Several steps without coming back to the caller in between.
     pub async fn batch(&self, batch: Batch) -> BatchReport {
-        let sends = |step: &Step| {
-            matches!(
-                step,
-                Step::Tap { .. } | Step::Type { .. } | Step::Scroll { .. } | Step::Open(_)
-            )
-        };
-        let whole = batch.steps.iter().any(sends);
+        let whole = batch.steps.iter().any(Step::is_input);
         let whole =
             whole.then(|| Track::queue(&self.hub, EventKind::Batch, batch.expect.as_ref(), None));
         let input = whole.as_ref().map(|track| track.input);
