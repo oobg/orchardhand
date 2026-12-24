@@ -25,7 +25,10 @@ use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
 use super::{private, shortcut};
-use crate::phone::{Error, Result};
+use crate::{
+    cli::way::Computer,
+    phone::{Error, Result},
+};
 
 /// How long to wait for another process that changes something. That takes a moment,
 /// unless it was suspended.
@@ -47,6 +50,10 @@ pub const INVITATION_LIFE: u64 = 10 * MINUTE;
 /// guess the code that opens it.
 pub const WELCOME_LIFE: u64 = 5 * MINUTE;
 const GUESSES: u8 = 5;
+/// How many times computers can ask while one page is open.
+const PLEAS: u8 = 3;
+/// Whoever asked and is not heard of for this long, is gone.
+const PLEA_LIFE: u64 = 30;
 /// How long the page can still hear what became of it.
 const WELCOME_MEMORY: u64 = 2 * MINUTE;
 /// More at once are a mistake. The oldest ones end.
@@ -232,6 +239,38 @@ pub enum Step {
     Over,
 }
 
+/// Another computer of the owner that asks to be let in, see [`super::welcome`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Plea {
+    /// The hash of what only the one who asked has.
+    key: String,
+    device: IpAddr,
+    pub computer: Computer,
+    /// The owner compares it with what the agent shows.
+    pub number: String,
+    /// When it was last heard of.
+    seen: u64,
+    is_allowed: bool,
+}
+
+/// Why the owner is not asked.
+#[derive(Debug, PartialEq)]
+pub enum NoAsk {
+    /// The page is not open, or there is an invitation already.
+    Closed,
+    Busy,
+    /// This computer was refused, or there were too many.
+    Enough,
+}
+
+/// What a computer that asked is told.
+#[derive(Debug, PartialEq)]
+pub enum Told {
+    Wait,
+    Allowed(Rights),
+    Over,
+}
+
 /// One go of `ohand invite` in a terminal: the page on the iPhone that makes an
 /// invitation. The owner has control from the first step until the invitation is
 /// used or worth nothing. So no agent sees the page or the text, and none can press
@@ -249,6 +288,12 @@ pub struct Welcome {
     pub is_open: bool,
     /// The hash of the invitation.
     pub invitation: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    plea: Option<Plea>,
+    #[serde(default)]
+    pleas: u8,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    refused: Vec<IpAddr>,
     /// The take that keeps the agents out.
     take: u64,
     /// Agents had control before, so they get it back.
@@ -258,6 +303,22 @@ pub struct Welcome {
 impl Welcome {
     pub fn is_going_on(&self) -> bool {
         matches!(self.step, Step::Waiting | Step::Invited)
+    }
+
+    /// The computer that asks now.
+    pub fn plea(&self, now: u64) -> Option<&Plea> {
+        self.plea.as_ref().filter(|plea| plea.is_there(now))
+    }
+
+    /// Whether the invitation went to a computer that asked.
+    pub fn is_answer(&self) -> bool {
+        self.plea.as_ref().is_some_and(|plea| plea.is_allowed)
+    }
+}
+
+impl Plea {
+    fn is_there(&self, now: u64) -> bool {
+        self.seen + PLEA_LIFE > now
     }
 }
 
@@ -492,6 +553,9 @@ impl State {
             step: Step::Waiting,
             is_open: false,
             invitation: None,
+            plea: None,
+            pleas: 0,
+            refused: Vec::new(),
             take,
             gives_back,
         });
@@ -518,6 +582,87 @@ impl State {
             self.end_welcome(Step::Over);
         }
         None
+    }
+
+    /// Whether the page is there, so that another computer of the owner can ask.
+    pub fn may_be_asked(&self, now: u64) -> bool {
+        let waits = |w: &Welcome| w.step == Step::Waiting && w.is_open && w.until > now;
+        self.welcome.as_ref().is_some_and(waits)
+    }
+
+    /// Puts it on the page. Returns a key for the answer, and the number to compare.
+    pub fn ask_welcome(
+        &mut self,
+        now: u64,
+        device: IpAddr,
+        computer: Computer,
+    ) -> std::result::Result<(String, String), NoAsk> {
+        if !self.may_be_asked(now) {
+            return Err(NoAsk::Closed);
+        }
+        let welcome = self.welcome.as_mut().ok_or(NoAsk::Closed)?;
+        if welcome.refused.contains(&device) || welcome.pleas >= PLEAS {
+            return Err(NoAsk::Enough);
+        }
+        if welcome.plea(now).is_some() {
+            return Err(NoAsk::Busy);
+        }
+        let key = secret();
+        // The last two of six are as random as all.
+        let number = six_digits()[4..].to_owned();
+        welcome.pleas += 1;
+        welcome.plea = Some(Plea {
+            key: hash(&key),
+            device,
+            computer,
+            number: number.clone(),
+            seen: now,
+            is_allowed: false,
+        });
+        Ok((key, number))
+    }
+
+    /// For the computer that asked with this key.
+    pub fn told(&mut self, now: u64, device: IpAddr, key: &str) -> Told {
+        let waits = |w: &&mut Welcome| w.step == Step::Waiting && w.until > now;
+        let Some(welcome) = self.welcome.as_mut().filter(waits) else {
+            return Told::Over;
+        };
+        let rights = welcome.rights;
+        let plea = welcome.plea.as_mut().filter(|plea| plea.is_there(now));
+        match plea {
+            Some(plea) if plea.device == device && same(&plea.key, &hash(key)) => {
+                plea.seen = now;
+                if plea.is_allowed {
+                    Told::Allowed(rights)
+                } else {
+                    Told::Wait
+                }
+            }
+            _ => Told::Over,
+        }
+    }
+
+    /// The owner's answer on the page. The number says to which one, because another
+    /// one may have come in between. `false` when it is gone.
+    pub fn answer_plea(&mut self, now: u64, number: &str, allows: bool) -> bool {
+        let waits = |w: &&mut Welcome| w.step == Step::Waiting && w.until > now;
+        let Some(welcome) = self.welcome.as_mut().filter(waits) else {
+            return false;
+        };
+        let Some(plea) = welcome.plea.as_mut() else {
+            return false;
+        };
+        if !plea.is_there(now) || plea.number != number {
+            return false;
+        }
+        if allows {
+            plea.is_allowed = true;
+        } else {
+            welcome.refused.push(plea.device);
+            welcome.plea = None;
+        }
+        true
     }
 
     /// Makes the invitation of the page. `false` when that was done, or it is over.

@@ -12,8 +12,9 @@ $("code").required = !code;
 
 const words = () => $("words").dataset;
 
-async function send(path) {
-  const response = await fetch(path, { method: "POST", body: code || digits(), cache: "no-store" });
+async function send(path, body, type) {
+  const headers = type ? { "Content-Type": type } : {};
+  const response = await fetch(path, { method: "POST", body: body || code || digits(), headers, cache: "no-store" });
   return { ok: response.ok, status: response.status, said: response.ok ? await response.json() : null };
 }
 
@@ -39,7 +40,41 @@ function forget() {
   $("text").value = "";
 }
 
+// It comes below the button, so that nothing moves under a finger.
+function asked(plea) {
+  const number = plea ? plea.number : "";
+  if (number === $("number").textContent) return;
+  $("number").textContent = number;
+  $("who").textContent = plea ? plea.of.name : "";
+  $("whose").textContent = plea ? plea.of.owner : "";
+  $("asks").hidden = !plea;
+  if (plea) {
+    $("answered").textContent = "";
+    $("say").textContent = words().asks;
+  }
+}
+
+async function answer(allows) {
+  const number = $("number").textContent;
+  if (!number || pressed) return;
+  pressed = true;
+  try {
+    const { ok, said } = await send("/answer", JSON.stringify({ code: code || digits(), number, allows }), "application/json");
+    if (!ok) throw new Error("refused");
+    asked(null);
+    $("answered").textContent = said.done ? (allows ? words().allowed : words().refused) : words().gone;
+  } catch {
+    $("lost").textContent = words().lost;
+  }
+  pressed = false;
+  later();
+}
+
+$("allow").addEventListener("click", () => answer(true));
+$("refuse").addEventListener("click", () => answer(false));
+
 function news(said) {
+  asked(said.asks);
   if (said.step === "invited") {
     if (text) $("text").value = document.hidden ? "" : text;
     else show("elsewhere", true);

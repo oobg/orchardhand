@@ -52,6 +52,7 @@ use crate::{
     phone::{Error, Result},
 };
 
+pub(super) mod ask;
 mod qr;
 
 const SAFARI: &str = "com.apple.mobilesafari";
@@ -63,15 +64,21 @@ const OPENING: Duration = Duration::from_secs(8);
 
 // --- The page ---
 
-pub(super) fn routes(store: Store) -> Router {
+/// `asks` is where another computer of the owner can ask, if there is such a place.
+pub(super) fn routes(store: Store, asks: Option<String>) -> Router {
     Router::new()
         .route("/", get(page))
         .route("/step", post(step))
         .route("/invite", post(make))
+        .route("/answer", post(answer))
         // Not for other paths, which stay unknown.
         .route_layer(from_fn(guard))
+        .layer(Extension(Asks(asks)))
         .with_state(store)
 }
+
+#[derive(Clone)]
+struct Asks(Option<String>);
 
 /// `check_site` made sure of the `Host`. Here a request that does something also has
 /// to say that it comes from this page.
@@ -101,7 +108,11 @@ const STYLE: &str = include_str!("welcome/page.css");
 const SCRIPT: &str = include_str!("welcome/page.js");
 
 /// It says nothing that not every page of ohand says, and uses up nothing.
-async fn page(State(store): State<Store>, headers: HeaderMap) -> Response {
+async fn page(
+    State(store): State<Store>,
+    Extension(Asks(asks)): Extension<Asks>,
+    headers: HeaderMap,
+) -> Response {
     let rights = store.read().ok().and_then(|state| {
         let going_on = state.welcomed().filter(|w| w.is_going_on());
         going_on.map(|w| w.rights)
@@ -114,11 +125,16 @@ async fn page(State(store): State<Store>, headers: HeaderMap) -> Response {
         _ => words.may_both,
     };
     let mut page = include_str!("welcome/page.html").to_owned();
-    for (name, value) in [("lang", words.lang), ("rights", may)]
-        .into_iter()
-        .chain(words.rest.iter().copied())
-        // Last, because they have braces of their own.
-        .chain([("style", STYLE), ("script", SCRIPT)])
+    let by_asking = asks.map_or(String::new(), |site| words.by_asking.replace("SITE", &site));
+    for (name, value) in [
+        ("lang", words.lang),
+        ("rights", may),
+        ("by_asking", &by_asking),
+    ]
+    .into_iter()
+    .chain(words.rest.iter().copied())
+    // Last, because they have braces of their own.
+    .chain([("style", STYLE), ("script", SCRIPT)])
     {
         page = page.replace(&format!("{{{name}}}"), value);
     }
@@ -150,6 +166,8 @@ struct Words {
     may_see: &'static str,
     may_control: &'static str,
     may_both: &'static str,
+    /// With SITE where the address goes.
+    by_asking: &'static str,
     rest: &'static [(&'static str, &'static str)],
 }
 
@@ -158,6 +176,8 @@ const ENGLISH: Words = Words {
     may_see: "It can see this iPhone’s screen.",
     may_control: "It can control this iPhone.",
     may_both: "It can see this iPhone’s screen and control it.",
+    by_asking: "An agent on another computer of yours can ask by itself. Keep this page open and \
+                tell the agent to open SITE.",
     rest: &[
         ("title", "Invite an agent"),
         ("code", "Code from the computer"),
@@ -202,6 +222,19 @@ const ENGLISH: Words = Words {
              agent can use this iPhone.",
         ),
         ("no_script", "This page needs JavaScript."),
+        ("asks", "An agent on your computer asks"),
+        ("computer", "Computer:"),
+        ("owner", "Belongs to:"),
+        ("number", "Number:"),
+        (
+            "compare",
+            "Allow this only if your agent shows the same number.",
+        ),
+        ("allow", "Allow"),
+        ("refuse", "Refuse"),
+        ("allowed", "Allowed. The agent is getting its invitation."),
+        ("refused", "Refused."),
+        ("gone", "That agent is not waiting any more."),
     ],
 };
 
@@ -210,6 +243,8 @@ const KOREAN: Words = Words {
     may_see: "에이전트가 이 아이폰의 화면을 볼 수 있게 됩니다.",
     may_control: "에이전트가 이 아이폰을 조작할 수 있게 됩니다.",
     may_both: "에이전트가 이 아이폰의 화면을 보고 조작할 수 있게 됩니다.",
+    by_asking: "내 다른 컴퓨터에 있는 에이전트는 스스로 물어볼 수 있습니다. 이 페이지를 열어 둔 채 \
+                에이전트에게 SITE 을(를) 열라고 하세요.",
     rest: &[
         ("title", "에이전트 초대하기"),
         ("code", "컴퓨터에 나온 코드"),
@@ -251,6 +286,16 @@ const KOREAN: Words = Words {
              아이폰을 쓸 수 없습니다.",
         ),
         ("no_script", "이 페이지에는 JavaScript가 필요합니다."),
+        ("asks", "내 컴퓨터의 에이전트가 묻습니다"),
+        ("computer", "컴퓨터:"),
+        ("owner", "주인:"),
+        ("number", "숫자:"),
+        ("compare", "에이전트가 같은 숫자를 보여 줄 때만 허용하세요."),
+        ("allow", "허용하기"),
+        ("refuse", "거절하기"),
+        ("allowed", "허용했습니다. 에이전트가 초대를 받는 중입니다."),
+        ("refused", "거절했습니다."),
+        ("gone", "그 에이전트는 더 기다리지 않습니다."),
     ],
 };
 
@@ -260,10 +305,35 @@ async fn step(State(store): State<Store>, code: String) -> Response {
     let step = store.update(|s| {
         let welcome = s.welcomed_with(now, &code)?;
         welcome.is_open = true;
-        Some(welcome.step)
+        // Once it is allowed there is nothing left to answer.
+        let waits = welcome.step == Step::Waiting && !welcome.is_answer();
+        let plea = welcome.plea(now).filter(|_| waits);
+        let asks = plea.map(|plea| json!({ "of": plea.computer, "number": plea.number }));
+        Some((welcome.step, asks))
     });
     match step {
-        Ok(Some(step)) => Json(json!({ "step": step })).into_response(),
+        Ok(Some((step, asks))) => Json(json!({ "step": step, "asks": asks })).into_response(),
+        Ok(None) => StatusCode::FORBIDDEN.into_response(),
+        Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct Answer {
+    code: String,
+    number: String,
+    allows: bool,
+}
+
+/// The buttons for a computer that asks, see [`ask`].
+async fn answer(State(store): State<Store>, Json(answer): Json<Answer>) -> Response {
+    let now = store.now();
+    let done = store.update(|s| {
+        s.welcomed_with(now, &answer.code)?;
+        Some(s.answer_plea(now, &answer.number, answer.allows))
+    });
+    match done {
+        Ok(Some(is_there)) => Json(json!({ "done": is_there })).into_response(),
         Ok(None) => StatusCode::FORBIDDEN.into_response(),
         Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
     }
@@ -479,7 +549,11 @@ async fn follow(store: &Store, owner: &impl Owner, url: Option<&str>) -> Result<
                 }
                 (Step::Invited, _) => {
                     until = None;
-                    owner.say("The invitation is made. Paste the text to your agent.");
+                    owner.say(if welcome.is_answer() {
+                        "You allowed it. The agent on your other computer has the invitation."
+                    } else {
+                        "The invitation is made. Paste the text to your agent."
+                    });
                 }
                 (Step::Connected, _) => {
                     owner.say(&connected(&state, welcome).await);
