@@ -244,7 +244,7 @@ impl Keeper {
         let (mut from, mut to) = tokio::io::split(client);
         let (say, mut said) = tokio::sync::mpsc::unbounded_channel();
         // Before waiting for the turn, so that going on again allows nothing that
-        // came while control was paused.
+        // came while the owner had control.
         let asked = match self.rules.arrive() {
             Ok(asked) => asked,
             Err(_) if request.only_locks() => 0,

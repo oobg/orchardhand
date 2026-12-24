@@ -237,7 +237,7 @@ impl Folder {
     pub fn protect(&self, paused: bool, apps: &[&str]) {
         let mut state = orchardhand::serve::state::State::default();
         if paused {
-            state.pause();
+            state.take();
         }
         state.protected = apps.iter().map(|id| (*id).to_owned()).collect();
         let text = serde_json::to_vec(&state).unwrap();

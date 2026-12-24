@@ -197,22 +197,22 @@ async fn a_locked_iphone_gets_no_input() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn pausing_refuses_new_requests_and_stops_a_running_one() {
+async fn taking_control_refuses_new_requests_and_stops_a_running_one() {
     let (phone, folder) = (Fake::new(), Folder::new());
     let mut session = start(&phone, &folder);
     ask(&mut session, Request::Screen).await;
-    let pause = async {
+    let take = async {
         while phone.taps() == 0 {
             sleep(Duration::from_millis(10)).await;
         }
         folder.rules(true);
     };
-    let (answer, ()) = tokio::join!(ask(&mut session, pressing(Press::Seconds(5.0))), pause);
+    let (answer, ()) = tokio::join!(ask(&mut session, pressing(Press::Seconds(5.0))), take);
     assert_eq!(answer.outcome, Ending::Unknown);
-    assert_eq!(answer.reason.unwrap().code, "paused");
+    assert_eq!(answer.reason.unwrap().code, "taken_over");
     assert!(!phone.is_held());
     for request in [tap(), open(APP)] {
-        assert_refused(&ask(&mut session, request).await, "paused");
+        assert_refused(&ask(&mut session, request).await, "taken_over");
     }
     let screen = ask(&mut session, Request::Screen).await;
     assert_eq!((screen.outcome, screen.png), (Ending::Failed, None));
@@ -267,9 +267,34 @@ async fn another_process_knows_that_the_app_switcher_is_open() {
     let screen = ask(&mut start(&phone, &folder), Request::Screen).await;
     assert_eq!(screen.reason.unwrap().code, "app_switcher");
     assert_eq!(phone.at().captures, 0);
+    // An iPhone goes on naming the app from before.
+    phone.at().front = Front::App(APP.into());
     ask(&mut start(&phone, &folder), go(Go::Home)).await;
     let screen = ask(&mut start(&phone, &folder), Request::Screen).await;
     assert!(screen.png.is_some());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_home_button_that_may_not_have_worked_leaves_the_app_switcher_open() {
+    let step = |to| Move::Go { to };
+    let go = |to| Request::Go { to, show: true };
+    for home in [go(Go::Home), batch(vec![step(Go::Home)])] {
+        let (phone, folder) = (Fake::new(), Folder::new());
+        phone.at().front = Front::Home;
+        ask(&mut start(&phone, &folder), go(Go::Recents)).await;
+        phone.at().ignores_home = true;
+        let mut session = start(&phone, &folder);
+        let answer = ask(&mut session, home).await;
+        assert_eq!((answer.outcome, answer.png), (Ending::Sent, None));
+        for session in [&mut session, &mut start(&phone, &folder)] {
+            let why = ask(session, Request::Screen).await.reason.unwrap();
+            assert_eq!(why.code, "app_switcher");
+            assert!(why.message.contains("open an app"), "{}", why.message);
+        }
+        assert_eq!(ask(&mut session, open(APP)).await.outcome, Ending::Sent);
+        let screen = ask(&mut start(&phone, &folder), Request::Screen).await;
+        assert!(screen.png.is_some());
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -422,7 +447,7 @@ async fn home_works_from_a_protected_app_and_without_a_picture() {
     phone.at().front = Front::Locked;
     assert_refused(&ask(&mut session, key(Key::Home)).await, "locked");
     folder.rules(true);
-    assert_refused(&ask(&mut session, key(Key::Home)).await, "paused");
+    assert_refused(&ask(&mut session, key(Key::Home)).await, "taken_over");
     assert_eq!(phone.at().buttons.len(), 2);
 }
 
@@ -433,12 +458,12 @@ async fn the_screen_can_be_turned_off_whatever_the_rules_say() {
         capture: None,
         show: true,
     };
-    for case in ["paused", "damaged", "protected", "app switcher", "hidden"] {
+    for case in ["taken", "damaged", "protected", "app switcher", "hidden"] {
         let (phone, folder) = (Fake::new(), Folder::new());
         let mut session = start(&phone, &folder);
         ask(&mut session, Request::Screen).await;
         match case {
-            "paused" => folder.rules(true),
+            "taken" => folder.rules(true),
             "damaged" => std::fs::write(folder.0.join("state.json"), "{").unwrap(),
             "protected" => phone.at().front = Front::App(BANK.into()),
             "hidden" => phone.at().front = Front::Hidden,
@@ -455,7 +480,7 @@ async fn the_screen_can_be_turned_off_whatever_the_rules_say() {
         assert_eq!(answer.outcome, Ending::Sent, "{case}: {:?}", answer.reason);
         let pressed = [(Button::Lock, true), (Button::Lock, false)];
         assert_eq!(phone.at().buttons, pressed, "{case}");
-        if matches!(case, "paused" | "damaged" | "app switcher") {
+        if matches!(case, "taken" | "damaged" | "app switcher") {
             assert_eq!((answer.png, answer.app), (None, None), "{case}");
         }
         // Another press would turn it on.
@@ -466,7 +491,7 @@ async fn the_screen_can_be_turned_off_whatever_the_rules_say() {
     let (phone, folder) = (Fake::new(), Folder::new());
     let mut session = start(&phone, &folder);
     folder.rules(true);
-    assert_refused(&ask(&mut session, key(Key::VolumeUp)).await, "paused");
+    assert_refused(&ask(&mut session, key(Key::VolumeUp)).await, "taken_over");
     assert!(phone.at().buttons.is_empty());
 }
 
@@ -624,16 +649,16 @@ async fn pausing_stops_the_remaining_steps() {
     let mut session = start(&phone, &folder);
     ask(&mut session, Request::Screen).await;
     let steps = vec![tap_step(), Move::Wait { seconds: 30.0 }, tap_step()];
-    let pause = async {
+    let take = async {
         while phone.taps() == 0 {
             sleep(Duration::from_millis(10)).await;
         }
         sleep(Duration::from_secs(5)).await;
         folder.rules(true);
     };
-    let (answer, ()) = tokio::join!(ask(&mut session, batch(steps)), pause);
+    let (answer, ()) = tokio::join!(ask(&mut session, batch(steps)), take);
     assert_eq!((answer.outcome, answer.done), (Ending::Partial, Some(1)));
-    assert_eq!(answer.reason.unwrap().code, "paused");
+    assert_eq!(answer.reason.unwrap().code, "taken_over");
     assert_eq!(phone.taps(), 1);
 }
 
@@ -680,14 +705,14 @@ fn an_address_from_the_environment_works_with_a_pairing_file_after_the_command()
 }
 
 #[test]
-fn a_paused_runner_gets_nothing() {
+fn a_runner_gets_nothing_while_the_owner_has_control() {
     let folder = Folder::new();
     folder.rules(true);
     // Nothing listens on that port either, so another error would show up.
     let url = "http://127.0.0.1:1";
     let out = run(&folder, &["--runner", url, "tap", "0.5", "0.5"]);
     let error = String::from_utf8(out.stderr).unwrap();
-    assert!(error.contains("paused"), "{error}");
+    assert!(error.contains("the owner has control"), "{error}");
 }
 
 #[tokio::test(start_paused = true)]
@@ -712,6 +737,7 @@ async fn the_app_switcher_is_opened_but_never_shown() {
     assert_eq!(ask(&mut session, open(APP)).await.outcome, Ending::Sent);
     assert!(ask(&mut session, Request::Screen).await.png.is_some());
     ask(&mut session, recents()).await;
+    phone.at().front = Front::App(APP.into());
     let home = Request::Go {
         to: Go::Home,
         show: true,
@@ -780,7 +806,13 @@ fn stopping_works_whatever_is_in_the_environment() {
             ("OHAND_RUNNER", "http://127.0.0.1:1"),
         ],
     ] {
-        for command in [&["pause"][..], &["stop"], &["disconnect", "--all"]] {
+        for command in [
+            &["take"][..],
+            &["give"],
+            &["pause"],
+            &["stop"],
+            &["disconnect", "--all"],
+        ] {
             let mut ohand = common::ohand(&folder);
             let out = ohand.envs(environment.to_vec()).args(command).output();
             let out = out.unwrap();

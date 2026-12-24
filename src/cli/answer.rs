@@ -87,7 +87,7 @@ impl Request {
     }
 
     /// Turning the screen off shows and sends nothing, so the owner can always do
-    /// it, also while control is paused.
+    /// it, also after `ohand take`.
     pub fn only_locks(&self) -> bool {
         matches!(self, Self::Key { key: Key::Lock, .. })
     }

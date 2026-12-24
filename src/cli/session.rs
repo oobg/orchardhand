@@ -28,11 +28,13 @@ use crate::{
     phone::Point,
 };
 
-/// How often a running input looks whether the owner paused control.
+/// How often a running input looks whether the owner took control.
 const WATCH: Duration = Duration::from_millis(100);
 const POLL: Duration = Duration::from_millis(20);
 const CONNECTING: Duration = Duration::from_secs(45);
 const SOON: Duration = Duration::from_secs(5);
+const SWITCHER: &str = "the app switcher may be open; open an app first. Going home is only enough \
+                        when an app was in front before";
 /// Restoring the developer image can wait for the owner to unlock the iPhone.
 const PREPARING: Duration = Duration::from_secs(20 * 60);
 /// An app needs a moment to draw itself.
@@ -65,7 +67,7 @@ pub struct Session {
     /// The app switcher may be open. No service says so, and the app from before
     /// still counts as in front.
     in_switcher: bool,
-    /// How often the owner had paused at the last request.
+    /// How often the owner had taken control at the last request.
     pauses: Option<u64>,
     /// The rules when the current request began.
     policy: Option<Policy>,
@@ -329,12 +331,34 @@ impl Session {
         Ok(())
     }
 
-    /// Remembers whether these steps can have left the app switcher open.
-    fn went(&mut self, moves: &[Move], all_done: bool) {
-        let last = moves
-            .iter()
-            .rfind(|step| matches!(step, Move::Go { .. } | Move::Open { .. }));
-        if all_done && last.is_some_and(|step| !matches!(step, Move::Go { to: Go::Recents })) {
+    /// What is in front before steps that could leave the app switcher.
+    async fn under_switcher(&self) -> Option<Front> {
+        match self.in_switcher {
+            true => self.control.front().await.ok(),
+            false => None,
+        }
+    }
+
+    /// Forgets the app switcher when these steps, which were all done, surely left
+    /// it. iOS confirms that it opened an app, but not that it noticed the Home
+    /// button. That only shows when an app was in front before.
+    fn went(&mut self, moves: &[Move], done: &[Report], before: Option<Front>) {
+        let leaves = |step: &Move| matches!(step, Move::Go { .. } | Move::Open { .. });
+        let Some(last) = moves.iter().rposition(leaves) else {
+            return;
+        };
+        let Some(report) = done.get(last) else {
+            return;
+        };
+        let earlier = done[..last].last().map_or(before, |r| r.front.clone());
+        let has_left = match &moves[last] {
+            Move::Go { to: Go::Recents } => false,
+            Move::Go { to: Go::Home } => {
+                report.front == Some(Front::Home) && matches!(earlier, Some(Front::App(_)))
+            }
+            _ => true,
+        };
+        if has_left && report.outcome == Outcome::Sent && report.reason.is_none() {
             self.left_switcher();
         }
     }
@@ -359,7 +383,9 @@ impl Session {
     fn allowed(&self, front: &Front) -> Result<(), Why> {
         let policy = self.rules.permit()?;
         if self.in_switcher && !policy.protected().is_empty() {
-            return Err(Why::from(&Reason::AppSwitcher));
+            let mut why = Why::from(&Reason::AppSwitcher);
+            why.message = SWITCHER.into();
+            return Err(why);
         }
         match front {
             Front::App(id) if policy.protects(id) => {
@@ -570,10 +596,11 @@ impl Session {
         let keep_out = self.still_permitted()?.protected();
         self.will_go(&[Move::Go { to }])?;
         self.seen = None;
+        let before = self.under_switcher().await;
         let report = timer
             .time("input", self.watched(control.go(to.into(), keep_out)))
             .await;
-        self.went(&[Move::Go { to }], report.0.outcome == Outcome::Sent);
+        self.went(&[Move::Go { to }], std::slice::from_ref(&report.0), before);
         Ok(self.conclude(report, show, timer).await)
     }
 
@@ -713,12 +740,15 @@ impl Session {
             ..Batch::default()
         };
         self.will_go(moves)?;
+        let before = self.under_switcher().await;
         let control = self.control.clone();
         self.seen = None;
         let (report, stopped) = timer
             .time("input", self.watched(control.batch(batch)))
             .await;
-        self.went(moves, report.stopped.is_none());
+        if report.stopped.is_none() {
+            self.went(moves, &report.done, before);
+        }
         let done = report.done.len();
         let mut last = match report.stopped {
             None => {
@@ -790,7 +820,7 @@ impl Session {
                     .await;
             }
         }
-        if report.0.outcome == Outcome::Sent {
+        if report.0.outcome == Outcome::Sent && report.0.reason.is_none() {
             self.left_switcher();
         }
         let is_behind = is_behind(&report);

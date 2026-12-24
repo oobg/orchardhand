@@ -33,7 +33,7 @@ struct Cli {
 /// Without any of these, the iPhone from `ohand use` is used, or else the one on
 /// the USB cable.
 // clap does not read the environment, because a wrong value there would then stop
-// `ohand pause` too.
+// `ohand take` too.
 #[derive(Args)]
 struct Target {
     /// Use a WebDriverAgent runner at this address, e.g. http://<iphone>:8100

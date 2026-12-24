@@ -203,15 +203,24 @@ async fn while_running(change: impl FnOnce(&Store)) -> (Server, Value) {
 }
 
 #[tokio::test]
-async fn pausing_or_protecting_an_app_ends_a_batch() {
-    let pause = while_running(|s| s.update(|s| s.pause()).unwrap());
+async fn taking_control_or_protecting_an_app_ends_a_batch() {
+    let take = while_running(|s| {
+        s.update(|s| s.take()).unwrap();
+    });
+    // Not even when control is back before the server noticed.
+    let both = while_running(|s| {
+        s.update(|s| (s.take(), s.give())).unwrap();
+    });
     // Not one that the batch names, because it could still get there.
     let protect = while_running(|s| {
         s.update(|s| s.protected.insert("com.example.new".into()))
             .unwrap();
     });
-    for (server, answer) in [pause.await, protect.await] {
+    let (take, both, protect) = tokio::join!(take, both, protect);
+    for ((server, answer), taken) in [(take, true), (both, true), (protect, false)] {
         let report = &answer["structuredContent"];
+        assert_eq!(report["reason"] == "taken_over", taken, "{answer}");
+        assert_eq!(server.phone.looks(), 0, "it was stopped");
         assert_eq!(report["outcome"], "unknown", "{answer}");
         assert_eq!(
             (&report["done"], &report["stopped"]["step"]),
@@ -221,6 +230,33 @@ async fn pausing_or_protecting_an_app_ends_a_batch() {
         let log = std::fs::read_to_string(server.store.dir().join("actions.jsonl")).unwrap();
         assert!(log.contains("unknown after 1 of 4"), "{log}");
     }
+}
+
+/// Shorter than it takes the server to look again by itself.
+#[tokio::test]
+async fn taking_control_for_a_moment_between_two_steps_ends_a_batch() {
+    let server = start(Fake::default()).await;
+    let steps = json!([
+        open_step(OTHER),
+        { "action": "pause", "seconds": 0.05 },
+        open_step(APP)
+    ]);
+    let batch = server.call("iphone_batch", json!({ "steps": steps }));
+    let (answer, ()) = tokio::join!(result(batch), async {
+        in_use(&server.phone).await;
+        server.store.update(|s| (s.take(), s.give())).unwrap();
+    });
+    assert_eq!(server.phone.actions(), [format!("open {OTHER}")]);
+    let report = &answer["structuredContent"];
+    assert_eq!(report["reason"], "taken_over", "{answer}");
+    // And the agent has to look before it goes on.
+    let again = json!({ "steps": [act("home")] });
+    let again = result(server.call("iphone_batch", again)).await;
+    assert_eq!(again["structuredContent"]["outcome"], "not_sent", "{again}");
+    server.look().await;
+    let home = json!({ "steps": [act("home")] });
+    let home = result(server.call("iphone_batch", home)).await;
+    assert_eq!(home["structuredContent"]["outcome"], "sent", "{home}");
 }
 
 #[tokio::test]

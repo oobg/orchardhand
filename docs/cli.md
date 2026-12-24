@@ -52,8 +52,9 @@ someone else may have taken a picture in between.
 half a second, or in `--time SECONDS`.
 
 `home` goes to the Home Screen, `back` to the app that was in front before, and `recents` to the app switcher. The
-switcher can show protected apps, so there is no picture of it and no input until you `open` an app or go `home`, also
-after `ohand stop`. `back` only knows apps that this connection has seen in front. `open` works from any app and reports
+switcher can show protected apps, so there is no picture of it and no input until you `open` an app, also after
+`ohand stop`. `home` is enough only if an app was in front before, because nothing else shows that the button worked.
+`back` only knows apps that this connection has seen in front. `open` works from any app and reports
 success only once the new app is in front. If another app stays in front, `ohand` goes home and opens it once more. None
 of these needs a picture, and none unlocks the iPhone. App names have to be exact, and some iPhones list them in
 English.
@@ -137,12 +138,12 @@ output, and the result goes to standard error.
 
 The commands follow the same file as `ohand serve`.
 
-- While control is paused, every command that uses the iPhone is refused, and a running input stops. What was asked for
-  or seen before a pause does not count after `ohand resume`.
+- After `ohand take`, every command that uses the iPhone is refused until `ohand give`, also your own, because an agent may
+  use the command line too. A running input stops. What was asked for or seen before does not count after `ohand give`.
 - While a protected app is in front, there is no picture and no input. `home` and `open` still work, so that you can leave
   it. `open` refuses to open a protected app.
 - A locked iPhone gets no input.
-- `key lock` turns the screen off whatever is in front, also while control is paused or the rules cannot be read.
+- `key lock` turns the screen off whatever is in front, also after `ohand take` or when the rules cannot be read.
 - If the iPhone does not say which app is in front, there is no picture and no input. `open` and `home` still work.
 - If the file is damaged, everything is refused.
 
@@ -150,7 +151,7 @@ The commands follow the same file as `ohand serve`.
 login of `ohand serve`, change the rules file, or read the pairing file. Run agents that you do not trust as another
 user or on another computer.
 
-With `--runner`, only pausing is respected, because a runner does not say which app is in front.
+With `--runner`, only `ohand take` is respected, because a runner does not say which app is in front.
 
 ## What cannot work
 

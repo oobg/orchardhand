@@ -1,7 +1,7 @@
-//! The owner's rules: pausing, protected apps, and what to do when the iPhone
+//! The owner's rules: who has control, protected apps, and what to do when the iPhone
 //! does not say which app is in front.
 //!
-//! They are in the file that `ohand serve` and its commands use, so one `pause`
+//! They are in the file that `ohand serve` and its commands use, so one `ohand take`
 //! stops both. This only reads it. When it cannot be read, nothing is allowed.
 
 use std::{
@@ -21,7 +21,7 @@ const VERSION: u32 = 1;
 pub struct Policy {
     version: u32,
     pub paused: bool,
-    /// How often the owner paused.
+    /// How often the owner took control.
     #[serde(default)]
     pauses: u64,
     protected: BTreeSet<String>,
@@ -71,7 +71,7 @@ impl Rules {
         }
     }
 
-    /// Whether a request may come in now, and how often the owner paused before
+    /// Whether a request may come in now, and how often the owner took control before
     /// it did.
     pub fn arrive(&self) -> Result<u64, Why> {
         let policy = Self {
@@ -81,7 +81,7 @@ impl Rules {
         policy.permit().map(|policy| policy.pauses)
     }
 
-    /// From now on, refuses when the owner paused after that, even if control goes
+    /// From now on, refuses when the owner took control after that, even if control goes
     /// on again.
     pub fn asked_at(&mut self, pauses: u64) {
         self.asked = Some(pauses);
@@ -108,16 +108,19 @@ impl Rules {
         Ok(policy)
     }
 
-    /// The rules, unless the owner paused control.
+    /// The rules, unless the owner has control.
     pub fn permit(&self) -> Result<Policy, Why> {
         let policy = self.read()?;
         if policy.paused {
-            return Err(Why::new("paused", "the owner paused control"));
+            return Err(Why::new(
+                "taken_over",
+                "the owner has control. Run `ohand give` to hand it back",
+            ));
         }
         if self.asked.is_some_and(|asked| asked != policy.pauses) {
             return Err(Why::new(
-                "paused",
-                "the owner paused control after this was asked for. Look again before you go on",
+                "taken_over",
+                "the owner took control after this was asked for. Look again before you go on",
             ));
         }
         Ok(policy)
@@ -153,9 +156,9 @@ mod tests {
         write(&good);
         let policy = rules.permit().unwrap();
         assert!(policy.protects("com.example.bank") && !policy.protects("com.apple.Passbook"));
-        state.pause();
+        state.take();
         write(&serde_json::to_string(&state).unwrap());
-        assert_eq!(rules.permit().unwrap_err().code, "paused");
+        assert_eq!(rules.permit().unwrap_err().code, "taken_over");
         for bad in [
             "",
             "{}",
