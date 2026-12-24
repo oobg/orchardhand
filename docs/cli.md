@@ -54,8 +54,8 @@ half a second, or in `--time SECONDS`.
 `home` goes to the Home Screen, `back` to the app that was in front before, and `recents` to the app switcher. The
 switcher can show protected apps, so there is no picture of it and no input until you `open` an app, also after `ohand
 stop`. `home` is enough only if an app was in front before, because nothing else shows that the button worked. The first
-picture then comes after 2 seconds or more, once the screen is still. `back` only knows apps that this connection has
-seen in front. `open` works from any app and reports success only once the new app is in front. If another app stays in
+picture then comes after 2 seconds or more, once the screen has changed and is still. If it never changes, open another
+app. `back` only knows apps that this connection has seen in front. `open` works from any app and reports success only once the new app is in front. If another app stays in
 front, `ohand` goes home and opens it once more. None of these needs a picture, and none unlocks the iPhone. App names
 have to be exact, and some iPhones list them in English.
 

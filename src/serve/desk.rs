@@ -32,7 +32,10 @@ use super::{
     state::is_bundle_id,
 };
 use crate::{
-    cli::{saved, switcher},
+    cli::{
+        saved,
+        switcher::{Watch, Watched},
+    },
     control::{
         Connect, Control, Direction, Expect, Fault, Field, Front, Launch, Limits, Link, Method,
         Outcome, Press, Reason, Report, Scroll, Shot, ShotId, Tap, Target, Type, Wait,
@@ -459,11 +462,7 @@ struct Worker<F> {
 struct Switcher {
     folder: Option<PathBuf>,
     is_open: bool,
-    /// What counted as in front at first.
-    under: Option<Front>,
-    /// When something else came to the front. Its cards can stay on the screen for a
-    /// moment.
-    leaving: Option<Instant>,
+    watch: Watch,
 }
 
 impl Switcher {
@@ -471,29 +470,14 @@ impl Switcher {
         Self {
             is_open: folder.as_deref().is_some_and(saved::in_switcher),
             folder,
-            under: None,
-            leaving: None,
+            watch: Watch::default(),
         }
-    }
-
-    /// Something else in front means that the owner left it.
-    fn saw(&mut self, front: &Front) {
-        if !self.is_open || !matches!(front, Front::App(_) | Front::Home) {
-            return;
-        }
-        if self.under.get_or_insert_with(|| front.clone()) != front {
-            self.leaving.get_or_insert_with(Instant::now);
-        }
-    }
-
-    fn left(&mut self) {
-        self.leaving = Some(Instant::now());
     }
 
     fn is_gone(&mut self) {
-        if std::mem::take(&mut self.is_open)
-            && let Some(folder) = &self.folder
-        {
+        self.is_open = false;
+        self.watch.end();
+        if let Some(folder) = &self.folder {
             saved::left_switcher(folder);
         }
     }
@@ -792,7 +776,8 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
     /// The control module, which connects as soon as it is started.
     fn control(&mut self) -> Control {
         if let Some(phone) = self.phone.take() {
-            let control = Control::start(phone(), self.limits.clone());
+            let phone = Watched::new(phone(), self.switcher.watch.clone());
+            let control = Control::start(phone, self.limits.clone());
             self.control = Some(control);
         }
         self.control.clone().expect("it was started just now")
@@ -882,7 +867,6 @@ impl Hands<'_> {
             *self.dead = reason == Reason::Stopped;
             explain(&reason)
         })?;
-        self.switcher.saw(&front);
         run.apps.borrow_mut().clear();
         match &front {
             Front::App(id) => {
@@ -927,23 +911,27 @@ impl Hands<'_> {
         self.switcher.is_open && !self.access.protected().is_ok_and(|apps| apps.is_empty())
     }
 
-    /// Forgets the app switcher once it is surely gone from the screen.
-    async fn wait_for_switcher(&mut self) -> Result<(), Reason> {
-        if !self.may_be_in_switcher() {
-            return Ok(());
-        }
-        let since = self.switcher.leaving.ok_or(Reason::AppSwitcher)?;
-        let keep_out = self.access.protected().map_err(|_| Reason::AppSwitcher)?;
-        let front = self.phone.front().await?;
-        if let Some(shot) = switcher::gone(self.phone, &front, since, keep_out).await? {
-            *self.latest = Some(shot.id);
+    /// Right after something that left the app switcher, whoever asked for it.
+    /// Forgets it once it is surely gone from the screen.
+    async fn leave_switcher(&mut self, front: Option<&Front>) {
+        let (Some(front), true) = (front, self.switcher.is_open) else {
+            return;
+        };
+        let Ok(keep_out) = self.access.protected() else {
+            return;
+        };
+        if !keep_out.is_empty() {
+            let gone = self.switcher.watch.gone(self.phone, front, keep_out).await;
+            let Ok(shot) = gone else { return };
+            *self.latest = shot.map(|shot| shot.id);
         }
         self.switcher.is_gone();
-        Ok(())
     }
 
     async fn capture(&mut self) -> Result<Shot, Reason> {
-        self.wait_for_switcher().await?;
+        if self.may_be_in_switcher() {
+            return Err(Reason::AppSwitcher);
+        }
         let shot = self.phone.capture().await?;
         *self.latest = Some(shot.id);
         Ok(shot)
@@ -1007,6 +995,8 @@ impl Hands<'_> {
             Order::Tap { capture, .. }
             | Order::Scroll { capture, .. }
             | Order::Type { capture, .. } => Some(self.seen(run, *capture, &front).await?),
+            // Nobody can look before something was opened.
+            Order::Open { .. } if self.may_be_in_switcher() => None,
             _ => {
                 self.check_looked(run)?;
                 None
@@ -1067,6 +1057,9 @@ impl Hands<'_> {
                     app: opened.unwrap_or(app),
                     ..Launch::default()
                 };
+                if self.switcher.is_open {
+                    self.switcher.watch.begin();
+                }
                 control.open(app).await
             }
             Order::Status | Order::Screenshot | Order::Batch { .. } => {
@@ -1149,12 +1142,14 @@ impl Hands<'_> {
         // They show the screen as it was before this.
         self.captures.clear();
         let opened = matches!(run.order, Order::Open { .. }) && report.outcome == Outcome::Sent;
+        // From before it was gone.
+        let early = self.may_be_in_switcher();
         if opened && report.reason.is_none() {
-            self.switcher.left();
+            self.leave_switcher(report.front.as_ref()).await;
         }
         let may_look = self.access.permit(run.caller, Need::Look).is_ok();
         let at = Instant::now();
-        let shot = match report.capture.filter(|_| !self.may_be_in_switcher()) {
+        let shot = match report.capture.filter(|_| !early) {
             Some(shot) => {
                 *self.latest = Some(shot.id);
                 Some(shot)
@@ -1181,8 +1176,8 @@ impl Hands<'_> {
     }
 }
 
-const SWITCHER: &str = "the app switcher may be open. Open an app first. Going home is only enough \
-                        when an app was in front before";
+const SWITCHER: &str = "the app switcher may be open. Open an app first, and another one if that is not enough. \
+                        Going home only counts when an app was in front before";
 const LOCKED: &str = "the iPhone is locked. Ask the user to unlock it";
 const OLD: &str = "that capture is too old or was already used. Take a new screenshot";
 
