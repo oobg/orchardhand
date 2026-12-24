@@ -3031,6 +3031,31 @@ async fn one_agent_can_only_wait_so_often_and_not_after_it_was_disconnected() {
 }
 
 #[tokio::test]
+async fn an_agent_that_may_not_see_only_hears_who_has_control() {
+    let server = start(Fake::default()).await;
+    let only_control = Rights {
+        read: false,
+        control: true,
+    };
+    let (_, tokens) = connect(&server.store, only_control, &server.site.resource());
+    let wait = |event: Value| {
+        let asked = json!({ "event": event, "seconds": 1 });
+        server.call_as(Some(&tokens.access), "iphone_wait_event", asked)
+    };
+    for (event, outcome) in [
+        ("control.returned", "already"),
+        ("control.taken", "timed_out"),
+        ("control.lost", "timed_out"),
+    ] {
+        let told = result(wait(event.into())).await;
+        assert_eq!(told["structuredContent"]["outcome"], outcome, "{event}");
+    }
+    for event in ["app.changed".into(), "no.such.event".into(), Value::Null] {
+        assert_eq!(wait(event).send().await.unwrap().status(), 403);
+    }
+}
+
+#[tokio::test]
 async fn a_server_that_stops_does_not_wait_for_those_who_wait() {
     let server = start(Fake::default()).await;
     let (answer, ()) = tokio::join!(server.wait_event("app.changed", 40), async {

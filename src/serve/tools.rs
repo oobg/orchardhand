@@ -274,6 +274,8 @@ struct StoppedStep {
 
 /// Many agents give up on an answer after a minute.
 const LONGEST_WAIT: u32 = 45;
+/// The name of the tool.
+const WAIT: &str = "iphone_wait_event";
 /// How often it looks whether the user disconnected the agent that waits.
 const STILL_THERE: Duration = Duration::from_millis(500);
 
@@ -291,7 +293,7 @@ fn half_a_minute() -> u32 {
 }
 
 /// The tool that an MCP message calls and the permission it needs, taken from
-/// the tool's own description.
+/// the tool's own description. For waiting it depends on the event.
 pub fn called(message: &[u8]) -> Option<(String, Rights)> {
     #[derive(Deserialize)]
     struct Message {
@@ -301,6 +303,8 @@ pub fn called(message: &[u8]) -> Option<(String, Rights)> {
     #[derive(Deserialize)]
     struct Params {
         name: String,
+        #[serde(default)]
+        arguments: serde_json::Value,
     }
     let message: Message = serde_json::from_slice(message).ok()?;
     if message.method != "tools/call" {
@@ -309,8 +313,12 @@ pub fn called(message: &[u8]) -> Option<(String, Rights)> {
     let router = Tools::tool_router();
     let tool = router.get(&message.params.name)?;
     let looks = tool.annotations.as_ref()?.read_only_hint == Some(true);
+    let event = message.params.arguments.get("event");
+    let event = event.and_then(|event| Kind::deserialize(event).ok());
+    let any_will_do =
+        message.params.name == WAIT && event.is_some_and(|e| !e.is_about_the_screen());
     let needed = Rights {
-        read: looks,
+        read: looks && !any_will_do,
         control: !looks,
     };
     Some((message.params.name, needed))
@@ -504,7 +512,7 @@ impl Tools {
             return failed(TOO_MANY);
         };
         let disconnected = async {
-            while self.may_see(caller) {
+            while self.may_hear(caller, event) {
                 sleep(STILL_THERE).await;
             }
         };
@@ -514,7 +522,7 @@ impl Tools {
             () = disconnected => return failed(DISCONNECTED),
             waited = self.feed.wait(event, Duration::from_secs(seconds.into())) => waited,
         };
-        if !self.may_see(caller) {
+        if !self.may_hear(caller, event) {
             return failed(DISCONNECTED);
         }
         CallToolResult::structured(serde_json::json!(Told::from(waited)))
@@ -560,12 +568,14 @@ impl Tools {
         }
     }
 
-    /// Whether the agent is still connected with that permission. Unlike
+    /// Whether the agent is still connected and may hear of such an event. Unlike
     /// [`super::access::Access::permit`], this does not ask who has control.
-    fn may_see(&self, caller: &Caller) -> bool {
+    fn may_hear(&self, caller: &Caller, event: Kind) -> bool {
         self.store.read().is_ok_and(|state| {
             let connection = state.connections.get(&caller.connection);
-            connection.is_some_and(|c| c.is_live(self.store.now()) && c.rights.read)
+            connection.is_some_and(|c| {
+                c.is_live(self.store.now()) && (c.rights.read || !event.is_about_the_screen())
+            })
         })
     }
 

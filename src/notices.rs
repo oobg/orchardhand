@@ -66,6 +66,14 @@ impl Kind {
         }
     }
 
+    /// Whether it says something about the screen, which not every agent may see.
+    pub fn is_about_the_screen(self) -> bool {
+        match self {
+            Self::AppChanged => true,
+            Self::Taken | Self::Returned | Self::Lost => false,
+        }
+    }
+
     pub fn is_known(self) -> bool {
         Self::KNOWN.contains(&self)
     }
