@@ -102,7 +102,7 @@ pub const MORE: &[More] = &[
         group: "Connect",
         time: "a few seconds",
         notes: &[
-            "Makes a connection of its own, over the cable unless --host is given. Prefer `ohand devices`.",
+            "Asks the connection that is open already, or else connects for a moment: to the saved iPhone, or over the cable when none is saved. --verbose shows where connecting stops.",
         ],
         examples: &["ohand status"],
         ..NONE
@@ -209,7 +209,7 @@ pub const MORE: &[More] = &[
         notes: &[
             "`return` starts a search or sends in some apps.",
             "The buttons home, lock, volume-up and volume-down need no picture.",
-            "After `lock` only the owner can unlock the iPhone.",
+            "`lock` works even when everything else is refused. After it only the owner can unlock the iPhone.",
         ],
         examples: &[
             "ohand key return --image now.png",
@@ -440,19 +440,19 @@ pub const MORE: &[More] = &[
         ..NONE
     },
     More {
-        command: "pause",
+        command: "take",
         group: "For the owner: agents that use the MCP server",
         notes: &[
-            "Also stops the commands here, not only the server. An agent may run it when something goes wrong.",
+            "Also stops the commands here, not only the server. Afterwards only `ohand key lock` still works. An agent may run it when something goes wrong.",
         ],
-        examples: &["ohand pause"],
+        examples: &["ohand take"],
         ..NONE
     },
     More {
-        command: "resume",
+        command: "give",
         group: "For the owner: agents that use the MCP server",
-        notes: &["Only the owner runs this."],
-        examples: &["ohand resume"],
+        notes: &["Only the owner runs this. An agent that does it breaks the rules."],
+        examples: &["ohand give"],
         ..NONE
     },
     More {
@@ -519,7 +519,7 @@ pub const FIELDS: &[(&str, &str, &str)] = &[
     (
         "state",
         "string",
-        "After a tap: `seen` when the screen changed, `no_change` when it did not. Neither proves what the tap did",
+        "After a tap: `seen` when the screen changed, `no_change` when it did not. Neither proves what the tap did. It can be missing with --image, and then the picture shows it",
     ),
     (
         "found_by_sound",
@@ -678,8 +678,8 @@ const READY: &str = "\
    Nothing there? The owner has to set it up once: see `ohand pair` and `ohand use` below.
 2. Is it unlocked, and may you use it?
      ohand screen --image now.png
-   `ok` means yes. `locked` means that the owner has to unlock it. `paused` means that the owner has the iPhone. Wait
-   until the owner is done.
+   `ok` means yes. `locked` means that the owner has to unlock it. `taken_over` means that the owner has the iPhone.
+   Wait until the owner is done.
 
 The first command takes a few seconds longer, because it connects. The connection stays open for 30 minutes after the
 last command. Only one program can use the iPhone at a time.
@@ -749,7 +749,7 @@ Type Korean
      ohand tap 0.1 0.955 --image now.png
      # now.png shows ㅂㅈㄷㄱ
      ohand type \"안녕하세요\" --keyboard korean --image now.png
-     # not_confirmed is normal here. Read the text in now.png
+     # not_confirmed is normal here. Read the text in now.png. The cursor can look like part of a letter
      # save it with the button of the app, here at the top right
      ohand tap 0.87 0.075 --image now.png
 
@@ -767,8 +767,8 @@ Move between apps
      # calculator is in front again
      ohand home
 
-Several steps at once, such as the keys of a calculator after you cleared the old number. Here steps.txt has the lines
-`tap 0.146 0.56`, `tap 0.382 0.56` and `wait 0.5`:
+Several steps at once, such as the keys of a calculator. Clear the old number first, unless it shows 0. Here
+steps.txt has the lines `tap 0.146 0.56`, `tap 0.382 0.56` and `wait 0.5`:
      ohand screen --image now.png
      ohand run steps.txt --image now.png
 
@@ -1219,7 +1219,7 @@ fn here(dir: &Path) -> Value {
     json!({
         "version": env!("CARGO_PKG_VERSION"),
         "iphone_saved": address.is_some(),
-        "paused": rules.as_ref().map(|rules| rules.paused),
+        "owner_has_control": rules.as_ref().map(|rules| rules.paused),
         "protected_apps": rules.map(|rules| rules.protected().len()),
         "aliases": aliases,
         "presets": presets,
@@ -1239,9 +1239,9 @@ fn here_text(dir: &Path) -> String {
             "not "
         }
     );
-    text += match here["paused"].as_bool() {
-        Some(true) => "- The owner has paused control. Wait.\n",
-        Some(false) => "- Control is not paused.\n",
+    text += match here["owner_has_control"].as_bool() {
+        Some(true) => "- The owner has control now. Wait.\n",
+        Some(false) => "- The owner has not taken control, so the commands may use the iPhone.\n",
         None => "- The owner's rules cannot be read, so nothing is allowed. Tell the owner.\n",
     };
     if let Some(count) = here["protected_apps"].as_u64() {

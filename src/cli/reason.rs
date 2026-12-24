@@ -67,16 +67,16 @@ codes! {
         "Ask the owner to turn on Developer Mode.";
     AppSwitcher "app_switcher"
         "The app switcher may be open. It can show protected apps, so there is no picture and no input."
-        "Go on with `ohand open` or `ohand home`.";
+        "Open an app with `ohand open`. `ohand home` is only enough when an app was in front before.";
     Protected "protected"
         "The owner protects this app: no pictures and no input."
         "Do not look for a way around it. Leave with `ohand home` and tell the owner.";
     Locked "locked"
         "The iPhone is locked."
         "Ask the owner to unlock it. ohand never does.";
-    Paused "paused"
-        "The owner paused control."
-        "Stop, and wait for the owner.";
+    TakenOver "taken_over"
+        "The owner has control of the iPhone, or took it after this was asked for."
+        "Stop, and wait for the owner. Never run `ohand give` yourself: only the owner returns control. Afterwards look with `ohand screen --image now.png` first.";
     Stopped "stopped"
         "The owner or you stopped the command while it ran."
         "Find out why before you go on.";

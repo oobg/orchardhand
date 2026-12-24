@@ -612,4 +612,22 @@ mod tests {
         assert_eq!(find(&apps, "Notes"), Found::One(&apps[3]));
         assert_eq!(find(&apps, "Melon"), Found::Heard(&apps[5]));
     }
+
+    #[test]
+    fn marks_that_nobody_sees_do_not_matter() {
+        let apps = [app("\u{200e}WhatsApp"), app("Notes\u{feff}")];
+        for (name, id) in [
+            ("WhatsApp", "whatsapp"),
+            ("\u{200e}WhatsApp", "whatsapp"),
+            ("Notes", "notes"),
+        ] {
+            match find(&apps, name) {
+                Found::One(app) => assert_eq!(app.bundle_id, format!("com.example.{id}")),
+                _ => panic!("{name:?}"),
+            }
+        }
+        assert!(
+            matches!(find(&apps, "왓츠앱"), Found::Heard(app) if app.name.ends_with("WhatsApp"))
+        );
+    }
 }
