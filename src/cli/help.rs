@@ -455,6 +455,16 @@ pub const MORE: &[More] = &[
         ..NONE
     },
     More {
+        command: "view",
+        group: "For the owner: agents that use the MCP server",
+        notes: &[
+            "Needs `ohand serve`. Open the address within 2 minutes on the same computer. It works once.",
+            "Only the owner runs this and opens the address. Whoever has that page can see the iPhone and return control to the agents.",
+        ],
+        examples: &["ohand view", "ohand view --close"],
+        ..NONE
+    },
+    More {
         command: "protected",
         group: "For the owner: agents that use the MCP server",
         notes: &["Also counts for the commands here. Only the owner changes the list."],
