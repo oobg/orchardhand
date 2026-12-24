@@ -5,8 +5,10 @@
 //! pause) belongs above that trait, so it applies to both backends.
 
 pub mod developer_image;
+pub mod fake;
 pub mod launch;
 mod media;
 pub mod native;
 pub mod phone;
 pub mod runner;
+pub mod serve;
