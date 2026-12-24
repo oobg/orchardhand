@@ -7,7 +7,7 @@ use crate::check::is_hidden;
 
 /// Beginnings of words, because of forms such as "Deleting". One too many only costs a
 /// question.
-const RISKY: [&str; 76] = [
+const RISKY: [&str; 77] = [
     "accept",
     "agree",
     "allow",
@@ -38,6 +38,7 @@ const RISKY: [&str; 76] = [
     "invit",
     "join",
     "leave",
+    "login",
     "logout",
     "order",
     "overwrit",
@@ -88,17 +89,19 @@ const RISKY: [&str; 76] = [
 /// Whole words, because other words begin like them, such as "Bookmark".
 const RISKY_WORDS: [&str; 4] = ["book", "end", "get", "tip"];
 /// Also with one word between them, such as "Try it free".
-const RISKY_PAIRS: [[&str; 2]; 7] = [
+const RISKY_PAIRS: [[&str; 2]; 9] = [
     ["check", "out"],
+    ["continue", "with"],
     ["go", "live"],
     ["hang", "up"],
+    ["log", "in"],
     ["log", "off"],
     ["log", "out"],
     ["start", "trial"],
     ["try", "free"],
 ];
 /// Also with spaces inside, and inside of a longer word such as "회원탈퇴".
-const RISKY_KOREAN: [&str; 72] = [
+const RISKY_KOREAN: [&str; 73] = [
     "보내",
     "전송",
     "발송",
@@ -171,6 +174,25 @@ const RISKY_KOREAN: [&str; 72] = [
     "덮어쓸",
     "확정",
     "신뢰",
+    "로그인",
+];
+
+/// Whoever goes on with one of these logs in.
+const COMPANIES: [&str; 14] = [
+    "apple",
+    "facebook",
+    "github",
+    "google",
+    "kakao",
+    "microsoft",
+    "naver",
+    "구글",
+    "깃허브",
+    "네이버",
+    "애플",
+    "카카오",
+    "토스",
+    "페이스북",
 ];
 
 /// The answer to a question that the name does not say. Beginnings of words.
@@ -190,6 +212,17 @@ const CHANGES_KOREAN: [&str; 6] = ["켜기", "끄기", "변경", "적용", "이�
 
 /// "해지" is also an ending, as in "편해지는". Then one of these comes after it.
 const ENDS_LIKE: &str = "해지";
+/// Something that can be ended. Right after one of these it is no ending.
+const ENDED: [&str; 8] = [
+    "구독",
+    "계약",
+    "결제",
+    "약정",
+    "멤버십",
+    "서비스",
+    "보험",
+    "회원",
+];
 const AFTER_ENDING: [char; 10] = ['는', '고', '면', '며', '다', '기', '네', '도', '거', '지'];
 
 /// For the texts around a button: money, sending, deleting, and
@@ -223,22 +256,32 @@ const NEAR: [&str; 25] = [
     "withdraw",
     "withdrew",
 ];
-const NEAR_PAIRS: [[&str; 2]; 13] = [
+const NEAR_PAIRS: [[&str; 2]; 23] = [
     ["cancel", "booking"],
     ["cancel", "membership"],
     ["cancel", "order"],
     ["cancel", "plan"],
     ["cancel", "reservation"],
     ["cancel", "subscription"],
+    ["cannot", "reversed"],
     ["cannot", "undo"],
     ["check", "out"],
     ["clear", "all"],
     ["close", "account"],
+    ["confirm", "order"],
+    ["end", "membership"],
+    ["factory", "reset"],
+    ["not", "reversed"],
     ["not", "undo"],
+    ["place", "bid"],
     ["place", "order"],
+    ["reset", "all"],
+    ["reset", "settings"],
+    ["sign", "agreement"],
+    ["t", "reversed"],
     ["t", "undo"],
 ];
-const NEAR_KOREAN: [&str; 31] = [
+const NEAR_KOREAN: [&str; 41] = [
     "결제",
     "지불",
     "구매",
@@ -270,6 +313,16 @@ const NEAR_KOREAN: [&str; 31] = [
     "덮어쓰",
     "덮어쓸",
     "자동갱신",
+    "멤버십취소",
+    "멤버십을취소",
+    "재설정합",
+    "재설정됩",
+    "계약체결",
+    "계약을체결",
+    "서명",
+    "사라집",
+    "대출신청",
+    "대출을신청",
 ];
 /// Only with a word of the second list.
 const ACCOUNT: [&str; 7] = [
@@ -365,7 +418,11 @@ impl Words {
             return true;
         }
         let end = at + part.len();
-        let is_ending = || part == ENDS_LIKE && self.joined[end..].starts_with(AFTER_ENDING);
+        let is_ending = || {
+            part == ENDS_LIKE
+                && self.joined[end..].starts_with(AFTER_ENDING)
+                && !ENDED.iter().any(|what| self.joined[..at].ends_with(what))
+        };
         !self.starts.iter().any(|start| (at..end).contains(start)) && !is_ending()
     }
 
@@ -392,6 +449,17 @@ impl Words {
             || self.have(&RISKY_WORDS)
             || self.have_pair(&RISKY_PAIRS, 1)
             || self.contain(&RISKY_KOREAN)
+            || self.log_in()
+    }
+
+    /// Like "카카오로 계속하기". Other apps get an account that way.
+    fn log_in(&self) -> bool {
+        let goes_on = self.begin(&["continu"]) || self.contain(&["계속", "시작"]);
+        // "With" something, whoever that is.
+        let with = |two: &[String]| two[0].ends_with('로') && two[1].starts_with("계속");
+        goes_on && (self.begin(&COMPANIES) || self.contain(&COMPANIES))
+            || self.all.windows(2).any(with)
+            || self.contain(&["로계속"])
     }
 
     fn are_risky_nearby(&self) -> bool {
@@ -652,6 +720,21 @@ mod tests {
             "바로구매",
             "정기결제해지",
             "약정해지하기",
+            "구독해지는",
+            "계약해지고",
+            "멤버십해지는",
+            "정기결제해지기",
+            "로그인",
+            "Login",
+            "Log in",
+            "Continue with Apple",
+            "Apple로 계속하기",
+            "Google 계정으로 계속",
+            "카카오로 계속하기",
+            "카카오로계속하기",
+            "네이버 계속하기",
+            "카카오로 시작하기",
+            "이메일로 계속하기",
             "Hang Up",
             "HangUp",
             "End",
@@ -670,7 +753,6 @@ mod tests {
             "Display",
             "Bookmarks",
             "Check",
-            "Login",
             "Forgetful",
             "Don’t save",
             "원 그리기",
@@ -689,6 +771,11 @@ mod tests {
             "정보 내역",
             "페이지 우측",
             "더 편해지는 방법",
+            "따뜻해지고",
+            "안전해지기",
+            "Blog",
+            "시작하기",
+            "Google",
             "Parent",
             "Live",
         ] {
@@ -796,6 +883,23 @@ mod tests {
             "영구적으로 사라집니다",
             "복구할 수 없습니다",
             "취소할 수 없는 작업",
+            "멤버십 취소",
+            "End your membership",
+            "모든 설정을 재설정합니다",
+            "초기화",
+            "Reset all settings",
+            "Factory reset",
+            "계약 체결",
+            "서명",
+            "Sign the agreement",
+            "This can not be reversed",
+            "This can’t be reversed",
+            "This cannot be reversed",
+            "사진이 사라집니다",
+            "Confirm your order",
+            "Place your bid",
+            "대출 신청",
+            "구독해지는",
             "파일을 덮어씁니다. 덮어쓸 파일",
             "매달 자동 갱신",
             "This is permanent",
@@ -841,6 +945,11 @@ mod tests {
             "더 편해지는",
             "Cancel",
             "They won 10 games",
+            "로그인",
+            "Log in",
+            "Continue with Apple",
+            "카카오로 계속하기",
+            "따뜻해지고",
             "5천 명",
             "원 5개",
             "Family 👨‍👩‍👧 🇰🇷 🅰 ★ → ✓",
