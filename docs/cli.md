@@ -190,6 +190,8 @@ ohand grid swipe H28 H8 --time 1             # drags from one cell to the other
 - A cell counts only in the last picture, and only if that one has a grid. After a plain `ohand screen` it is refused with
   `old_capture`. Without any grid, or when `--size` on the input differs from the last grid, the reason is `no_grid`.
 - Hold the iPhone upright. A picture that is wider than high gets no grid. A game that is turned sideways was not tried.
+- When several use the iPhone, give `--capture` with the name of your picture. Otherwise the cell counts in the last grid,
+  which another command may have drawn in another size.
 - The lines are only in your file. `ohand screen` right before gives the same screen without them.
 - `ohand run` does not know cells yet, and agents of `ohand serve` have no tool for them.
 
