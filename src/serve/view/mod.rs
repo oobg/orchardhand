@@ -12,7 +12,7 @@
 
 use std::{
     collections::{BTreeMap, HashMap, VecDeque},
-    io,
+    fs, io,
     net::Ipv4Addr,
     sync::{
         Arc, Mutex, PoisonError,
@@ -113,9 +113,13 @@ fn read_door(store: &Store) -> io::Result<Door> {
     Ok(serde_json::from_slice(&store.whole(FILE)?)?)
 }
 
+fn read_door_locked(store: &Store, lock: &fs::File) -> io::Result<Door> {
+    Ok(serde_json::from_slice(&store.whole_locked(lock, FILE)?)?)
+}
+
 fn change_door<T>(store: &Store, change: impl FnOnce(&mut Door) -> T) -> io::Result<T> {
-    let _lock = store.lock(true).map_err(io::Error::other)?;
-    let mut door = read_door(store).unwrap_or_default();
+    let lock = store.lock(true).map_err(io::Error::other)?;
+    let mut door = read_door_locked(store, &lock).unwrap_or_default();
     door.codes.retain(|(_, until)| *until > store.now());
     let result = change(&mut door);
     store.replace(FILE, &serde_json::to_vec(&door)?)?;
