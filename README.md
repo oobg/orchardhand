@@ -9,7 +9,7 @@
 > **Status:** early experiment, tried on one iPhone (iOS 27.2.1) from a Mac. Without a cable, `ohand` can
 > take screenshots, tap and open apps over Tailscale, but **only while the iPhone is on Wi-Fi**. Typing needs
 > someone to allow each paste on the phone. The runner has not been tried on a real iPhone.
-> There is no MCP server and no authentication. See [what is and is not verified](docs/feasibility.md) (Korean).
+> The MCP server, `ohand serve`, has only been tried with a pretend iPhone and has no login yet. See [what is and is not verified](docs/feasibility.md) (Korean).
 
 ## Goals
 
@@ -39,12 +39,29 @@ ohand --pairing-file ~/iphone.plist --host <iphone Tailscale IP> tap 0.5 0.25
 ohand --runner http://<iphone>:8100 screen   # visible text, through a runner
 ```
 
+### For AI agents
+
+```sh
+ohand serve --fake               # try it with a pretend iPhone
+ohand serve                      # MCP (Streamable HTTP) on this computer's Tailscale address
+```
+
+It listens on Tailscale only and does not start without it. **There is no login yet**: anything your tailnet lets
+reach the port can control the iPhone. Read [the server guide](docs/serve.md) (Korean) first.
+
 The runner has no authentication. Read [access and authentication](docs/security.md) (Korean) before you expose it to a network.
 
 ## Build
 
 ```sh
 cargo build --release
+```
+
+To install for your user only, without administrator rights, and optionally start `ohand serve` at login:
+
+```sh
+scripts/install.sh               # macOS and Linux; --autostart, --uninstall
+scripts\install.ps1              # Windows; -Autostart, -Uninstall
 ```
 
 Windows also needs Apple's Apple Devices app, and Linux needs `usbmuxd`.
@@ -54,6 +71,7 @@ Windows also needs Apple's Apple Devices app, and Linux needs `usbmuxd`.
 These documents are in Korean.
 
 - [Feasibility](docs/feasibility.md): what was tested, what was only read about, and what is unknown
+- [MCP server and installation](docs/serve.md)
 - [Access and authentication](docs/security.md)
 - [Developer disk image](docs/without-ddi.md): what works without it, and how it is restored
 - [DroidPod feature comparison](docs/droidpod-parity.md)
