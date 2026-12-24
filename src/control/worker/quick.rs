@@ -206,7 +206,8 @@ impl<C: Connect> Worker<C> {
         }
         let watched = self.watch();
         if let Err(reason) = self.gesture(&[(point, self.limits.tap_hold)]).await {
-            watch.cut = Some(i);
+            // It may also have been refused before the finger went down.
+            watch.cut = self.touched.then_some(i);
             return Err(reason);
         }
         self.follow(watched, None);

@@ -13,6 +13,8 @@ use tokio::{process::Command, time::timeout};
 
 /// It answers from memory, so anything longer means that it hangs.
 const LIMIT: Duration = Duration::from_secs(2);
+/// When nothing works without the answer. A busy computer starts programs slowly.
+const LIMIT_ONCE: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -48,6 +50,8 @@ pub struct Way {
 struct Status {
     #[serde(rename = "BackendState")]
     state: String,
+    #[serde(rename = "Self")]
+    this: Option<Entry>,
     #[serde(rename = "Peer")]
     peers: Option<std::collections::HashMap<String, Entry>>,
 }
@@ -57,6 +61,10 @@ struct Status {
 struct Entry {
     #[serde(rename = "TailscaleIPs", default)]
     addresses: Option<Vec<IpAddr>>,
+    #[serde(rename = "OS", default)]
+    system: String,
+    #[serde(rename = "UserID", default)]
+    owner: Option<u64>,
     online: Option<bool>,
     #[serde(default)]
     active: bool,
@@ -71,15 +79,66 @@ struct Entry {
 /// Everything stays unknown when there is no Tailscale command here, or when it
 /// says something else than expected.
 pub async fn find(host: IpAddr) -> Way {
-    let asked = async {
-        for program in programs() {
-            if let Some(said) = ask(&program).await {
-                return read(&said, host);
-            }
+    let said = timeout(LIMIT, ask_any()).await.ok().flatten();
+    said.map_or_else(Way::default, |said| read(&said, host))
+}
+
+async fn ask_any() -> Option<Vec<u8>> {
+    for program in programs() {
+        if let Some(said) = ask(&program).await {
+            return Some(said);
         }
-        Way::default()
+    }
+    None
+}
+
+/// What Tailscale on this computer says about all iPhones.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Tailnet {
+    /// There is no Tailscale command here, or it says something else than expected.
+    Unknown,
+    /// Turned off, or not logged in.
+    Off,
+    /// Also iPads, because Tailscale gives both the same name.
+    On(Vec<Iphone>),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Iphone {
+    pub address: IpAddr,
+    pub online: bool,
+    /// Not of someone else in the same tailnet.
+    pub is_own: bool,
+}
+
+pub async fn tailnet() -> Tailnet {
+    let said = timeout(LIMIT_ONCE, ask_any()).await.ok().flatten();
+    said.map_or(Tailnet::Unknown, |said| read_iphones(&said))
+}
+
+fn read_iphones(said: &[u8]) -> Tailnet {
+    let Ok(status) = serde_json::from_slice::<Status>(said) else {
+        return Tailnet::Unknown;
     };
-    timeout(LIMIT, asked).await.unwrap_or_default()
+    if status.state != "Running" {
+        return Tailnet::Off;
+    }
+    let owner = status.this.and_then(|this| this.owner);
+    let peers = status.peers.unwrap_or_default();
+    let mut iphones: Vec<Iphone> = peers
+        .into_values()
+        .filter(|peer| peer.system == "iOS")
+        .filter_map(|peer| {
+            let address = peer.addresses.into_iter().flatten().find(IpAddr::is_ipv4)?;
+            Some(Iphone {
+                address,
+                online: peer.online != Some(false),
+                is_own: owner.is_none() || peer.owner == owner,
+            })
+        })
+        .collect();
+    iphones.sort_by_key(|iphone| iphone.address);
+    Tailnet::On(iphones)
 }
 
 /// The command, and where the app of macOS or Windows keeps it.
@@ -164,6 +223,35 @@ mod tests {
         assert_eq!(kind(true, "", "192.0.2.2:1"), Some(Kind::Relay));
         assert_eq!(kind(false, "", ""), None);
         assert_eq!(way(peer(true, "", "")).peer, Peer::Online);
+    }
+
+    #[test]
+    fn tells_the_owners_iphones_from_others() {
+        let peer = |system: &str, owner: u64, end: u8, online: bool| {
+            json!({"TailscaleIPs": ["fd7a:115c:a1e0::1", format!("100.64.0.{end}")],
+                "OS": system, "UserID": owner, "Online": online})
+        };
+        let said = json!({"BackendState": "Running", "Self": {"UserID": 1, "OS": "macOS"},
+            "Peer": {"a": peer("iOS", 1, 2, false), "b": peer("iOS", 1, 1, true),
+                "c": peer("iOS", 2, 3, true), "d": peer("linux", 1, 4, true)}});
+        let iphone = |end: u8, online, is_own| Iphone {
+            address: [100, 64, 0, end].into(),
+            online,
+            is_own,
+        };
+        assert_eq!(
+            read_iphones(said.to_string().as_bytes()),
+            Tailnet::On(vec![
+                iphone(1, true, true),
+                iphone(2, false, true),
+                iphone(3, true, false)
+            ])
+        );
+        assert_eq!(read_iphones(b"{}"), Tailnet::Unknown);
+        for state in ["Stopped", "NeedsLogin", "Starting"] {
+            let said = json!({"BackendState": state, "Self": null, "Peer": null});
+            assert_eq!(read_iphones(said.to_string().as_bytes()), Tailnet::Off);
+        }
     }
 
     #[test]
