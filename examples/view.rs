@@ -97,11 +97,16 @@ async fn work(desk: Desk, caller: Caller) {
             app: "com.example.orchard".into(),
         };
         let orders = [input, open.clone(), open];
-        let all = orders.into_iter().map(|order| {
+        let mut all = Vec::new();
+        for order in orders {
             let (desk, caller) = (desk.clone(), caller.clone());
-            tokio::spawn(async move { desk.submit(caller, order).await })
-        });
-        for one in all.collect::<Vec<_>>() {
+            all.push(tokio::spawn(
+                async move { desk.submit(caller, order).await },
+            ));
+            // So that they arrive in this order.
+            sleep(Duration::from_millis(20)).await;
+        }
+        for one in all {
             let _ = one.await;
         }
         sleep(Duration::from_millis(700)).await;
