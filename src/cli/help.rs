@@ -436,6 +436,7 @@ pub const MORE: &[More] = &[
         group: "For the owner: agents that use the MCP server",
         notes: &[
             "Also stops the commands here, not only the server. Afterwards only `ohand key lock` still works. An agent may run it when something goes wrong.",
+            "--checked says that somebody looked at the iPhone itself and nothing is pressed. Only the person who has it can know that. An agent never runs it, and asks the owner instead.",
         ],
         examples: &["ohand take"],
         ..NONE
