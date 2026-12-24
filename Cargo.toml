@@ -12,6 +12,7 @@ name = "ohand"
 path = "src/main.rs"
 
 [dependencies]
+aho-corasick = "1"
 axum = { version = "0.8", default-features = false, features = ["form", "http1", "json", "query", "tokio"] }
 base64 = "0.22"
 clap = { version = "4", features = ["derive", "env"] }
