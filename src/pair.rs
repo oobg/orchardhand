@@ -96,8 +96,8 @@ pub const NOBODY: &str = "no iPhone paired in time";
 /// What the owner does on the iPhone.
 pub const HOW: &[&str] = &[
     "On the iPhone, connected to the same Wi-Fi as this computer:",
-    "1. Open Settings, Privacy & Security, Developer Mode, Remote Device Pairing.",
-    "2. Choose orchardhand.",
+    "1. Open Settings, Privacy & Security, Developer Mode.",
+    "2. Choose orchardhand in the list of devices there.",
     "3. Type the 6-digit code that appears here.",
     "Waiting for 5 minutes. Press Control-C to cancel.",
 ];
@@ -618,7 +618,10 @@ mod tests {
             .filter(|event| !matches!(event, Event::Code(_)))
             .collect();
         let (wrong, wrongs) = (Event::WrongCode, Event::WrongCodes);
-        assert_eq!(but_codes, [wrong.clone(), wrong, wrongs, Event::Ended, Event::TooOld]);
+        assert_eq!(
+            but_codes,
+            [wrong.clone(), wrong, wrongs, Event::Ended, Event::TooOld]
+        );
     }
 
     /// Its first connection is still open, for example because the Wi-Fi was gone.
@@ -664,7 +667,10 @@ mod tests {
         })
         .await;
         result.unwrap();
-        assert!(matches!(events[..], [Event::NotStarted, Event::Code(_)]), "{events:?}");
+        assert!(
+            matches!(events[..], [Event::NotStarted, Event::Code(_)]),
+            "{events:?}"
+        );
     }
 
     #[tokio::test]

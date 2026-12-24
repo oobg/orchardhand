@@ -499,6 +499,8 @@ pub fn ohand(folder: &Folder) -> std::process::Command {
     }
     command
         .env("OHAND_STATE_DIR", &folder.0)
+        // `ohand setup` speaks the language of the computer.
+        .env("LC_ALL", "en_US.UTF-8")
         // Nothing listens there, so no iPhone on a cable is found.
         .env("USBMUXD_SOCKET_ADDRESS", "127.0.0.1:1");
     command

@@ -242,7 +242,10 @@ impl<W: World> Flow<'_, W> {
     }
 
     fn repeat(&self) {
-        self.now.borrow().iter().for_each(|words| self.world.say(words));
+        self.now
+            .borrow()
+            .iter()
+            .for_each(|words| self.world.say(words));
     }
 
     /// Return says again what to do, while this goes on.
@@ -338,9 +341,8 @@ impl<W: World> Flow<'_, W> {
             // It is newer, so the owner wanted that one.
             Some(_) => None,
             None if again => None,
-            None => Address::load(dir).map_err(|e| {
-                Stop::End(Words::with(Line::PairingFile, sentence(&e.to_string())))
-            })?,
+            None => Address::load(dir)
+                .map_err(|e| Stop::End(Words::with(Line::PairingFile, sentence(&e.to_string()))))?,
         };
         // Tailscale here knows nothing of what is behind a proxy.
         if let Some(address) = saved.as_ref().filter(|address| address.proxy.is_some()) {
@@ -386,7 +388,10 @@ impl<W: World> Flow<'_, W> {
             self.once(Line::NewAddress);
         }
         let (file, port) = match (unsaved, saved) {
-            (Some(file), _) => (file, REMOTE_PAIRING_PORT),
+            (Some(file), _) => {
+                self.once(Line::AlreadyPaired);
+                (file, REMOTE_PAIRING_PORT)
+            }
             (None, Some(address)) => (address.pairing_file, address.port),
             (None, None) => {
                 let file = self.pair().await?;
@@ -458,7 +463,8 @@ impl<W: World> Flow<'_, W> {
                     false => Line::DigitsAlone,
                 };
                 self.world.say(&Words::with(line, &digits));
-                self.now.replace(vec![Words::with(Line::DigitsAgain, digits)]);
+                self.now
+                    .replace(vec![Words::with(Line::DigitsAgain, digits)]);
             }
             Event::WrongCode => self.ask(Line::WrongDigits.into()),
             Event::WrongCodes => self.ask(Line::ThreeWrong.into()),
@@ -487,6 +493,8 @@ impl<W: World> Flow<'_, W> {
             Stop::End(Words::with(Line::NotSaved, why))
         })?;
         self.world.say(&Line::Paired.into());
+        // They know that now.
+        self.told.borrow_mut().push(Line::AlreadyPaired);
         Ok(file)
     }
 
@@ -739,7 +747,13 @@ impl World for Real<'_> {
         let say = move |line: &str| {
             let _ = said.send(Cause::of(line));
         };
-        let mut asked = pin!(keeper::ask(self.dir, address, &Request::Screen, &say, &|| {}));
+        let mut asked = pin!(keeper::ask(
+            self.dir,
+            address,
+            &Request::Screen,
+            &say,
+            &|| {}
+        ));
         loop {
             tokio::select! {
                 Some(cause) = heard.recv() => tell(cause),

@@ -343,7 +343,10 @@ mod tests {
         for line in Line::ALL {
             let english = line.text(Language::English);
             let korean = line.text(Language::Korean);
-            assert!(!english.is_empty() && !english.contains(is_korean), "{line:?}");
+            assert!(
+                !english.is_empty() && !english.contains(is_korean),
+                "{line:?}"
+            );
             assert!(korean.contains(is_korean), "{line:?} has no Korean");
             assert_eq!(places(english), places(korean), "{line:?}");
         }
@@ -367,7 +370,11 @@ mod tests {
     #[test]
     fn a_detail_stays_as_it_is() {
         let words = Words::with(Line::Failed, "Read {settings}.");
-        assert!(words.told_in(Language::English).ends_with("Read {settings}."));
+        assert!(
+            words
+                .told_in(Language::English)
+                .ends_with("Read {settings}.")
+        );
     }
 
     #[test]
@@ -387,7 +394,11 @@ mod tests {
                 found.map(|(_, value)| value.to_string())
             };
             let language = Language::from(variable, || system.into());
-            assert_eq!(language == Language::Korean, korean, "{variables:?} {system}");
+            assert_eq!(
+                language == Language::Korean,
+                korean,
+                "{variables:?} {system}"
+            );
         }
     }
 }
