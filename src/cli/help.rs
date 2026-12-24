@@ -759,7 +759,8 @@ Move between apps
      # calculator is in front again
      ohand home
 
-Several steps at once, such as the keys of a calculator after you cleared the old number. steps.txt has the lines `tap 0.146 0.56`, `tap 0.382 0.56` and `wait 0.5`:
+Several steps at once, such as the keys of a calculator after you cleared the old number. Here steps.txt has the lines
+`tap 0.146 0.56`, `tap 0.382 0.56` and `wait 0.5`:
      ohand screen --image now.png
      ohand run steps.txt --image now.png
 
