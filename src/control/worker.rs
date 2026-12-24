@@ -49,6 +49,12 @@ const SOONEST: Duration = Duration::from_millis(100);
 const POLL: Duration = Duration::from_millis(300);
 /// Without a readable screen nobody knows when it stops changing.
 const BEFORE_CAPTURE: Duration = Duration::from_secs(1);
+/// With apps to keep out of: how often to try for a picture of a still screen, how
+/// long to wait for it to be still, and how long it has to stay so afterwards,
+/// because news of a change comes later than the change.
+const PICTURE_TRIES: u32 = 3;
+const PICTURE_CALM: Duration = Duration::from_secs(1);
+const PICTURE_AFTER: Duration = Duration::from_millis(300);
 /// One scroll step, as positions down the screen. It ends with a pause, so the
 /// list stops with the finger instead of gliding on.
 const SWIPE: (f64, f64) = (0.70, 0.35);
@@ -793,13 +799,92 @@ impl<C: Connect> Worker<C> {
         Ok(Shot { id, png: image })
     }
 
+    /// A picture for the caller. With apps to keep out of, only one that certainly
+    /// shows none of them, and then also what was in front.
+    async fn picture(&mut self, wait: Duration) -> Result<(Shot, Option<Front>), Reason> {
+        if self.keep_out.is_empty() {
+            return Ok((self.capture(wait).await?, None));
+        }
+        self.may_show()?;
+        let unseen = self.look_after;
+        for _ in 0..PICTURE_TRIES {
+            match self.still_picture(wait).await {
+                Ok((shot, front)) => return Ok((shot, Some(front))),
+                Err(reason) => {
+                    self.unsee(unseen);
+                    if reason != Reason::ScreenMoved {
+                        return Err(reason);
+                    }
+                }
+            }
+        }
+        Err(Reason::ScreenMoved)
+    }
+
+    /// The answers about the app in front are from moments before and after the
+    /// picture. Only a screen that never moved in between shows that no other app
+    /// was there meanwhile.
+    async fn still_picture(&mut self, wait: Duration) -> Result<(Shot, Front), Reason> {
+        // Getting ready is what starts the screen stream.
+        if self.armed_at.is_none() {
+            self.shown_front().await?;
+        }
+        self.watch_screen().await?;
+        let changes = self.device.as_mut().and_then(Device::changes);
+        let changes = changes.ok_or(Reason::ScreenMoved)?;
+        let until = Instant::now() + PICTURE_CALM;
+        while !changes.borrow().is_still {
+            if Instant::now() >= until {
+                return Err(Reason::ScreenMoved);
+            }
+            self.hold(NOTICE).await?;
+        }
+        let scene = *changes.borrow();
+        let front = self.shown_front().await?;
+        let shot = self.capture(wait).await?;
+        let taken = Instant::now();
+        let after = self.shown_front().await?;
+        self.hold(PICTURE_AFTER.saturating_sub(taken.elapsed()))
+            .await?;
+        if after != front {
+            return Err(Reason::OutdatedPicture(after));
+        }
+        // A stream that broke off says nothing. Then this starts another one, and
+        // the end of the old one shows below.
+        self.watch_screen().await?;
+        if changes.has_changed().is_err() || *changes.borrow() != scene {
+            return Err(Reason::ScreenMoved);
+        }
+        Ok((shot, front))
+    }
+
+    async fn watch_screen(&mut self) -> Result<(), Reason> {
+        self.armed_at = Some(Instant::now());
+        ask!(self, self.limits.open, arm(Input::Touch)).map_err(Reason::Phone)
+    }
+
+    /// What is in front, if it may be shown.
+    async fn shown_front(&mut self) -> Result<Front, Reason> {
+        let front = ask!(self, self.limits.call, ask_front()).map_err(Reason::Phone)?;
+        self.allowed(&front)?;
+        match front {
+            Front::App(_) | Front::Home => Ok(front),
+            Front::Hidden => Err(Reason::AppHidden),
+            _ => Err(Reason::OutdatedPicture(front)),
+        }
+    }
+
+    /// A picture was dropped, so it did not show anyone what an input did.
+    fn unsee(&mut self, look_after: Option<u64>) {
+        self.look_after = look_after;
+        self.shot = None;
+    }
+
     /// Whether a picture that was just taken shows what was in front before it.
-    /// Otherwise it may show an app to keep out of, and nobody gets to see it.
+    /// With apps to keep out of, [`Self::picture`] has already made sure.
     async fn still_shows(&mut self, before: &Front) -> Result<(), Reason> {
         let after = ask!(self, self.limits.call, ask_front()).map_err(Reason::Phone)?;
-        self.allowed(&after)?;
         match after {
-            Front::Hidden if !self.keep_out.is_empty() => Err(Reason::AppHidden),
             Front::App(_) | Front::Home | Front::Hidden if after == *before => Ok(()),
             _ => Err(Reason::OutdatedPicture(after)),
         }
@@ -1348,6 +1433,7 @@ impl<C: Connect> Worker<C> {
         let sent = Instant::now();
         let front = self.confirm().await?;
         let mut report = Report::new(Outcome::Sent, None);
+        let mut pictured = None;
         let look = match after {
             After::Front => None,
             _ => self.read_settled(settle).await,
@@ -1371,13 +1457,16 @@ impl<C: Connect> Worker<C> {
                 .hold(BEFORE_CAPTURE.saturating_sub(sent.elapsed()))
                 .await;
             // It only informs, so without it the input still counts as sent.
-            report.capture = self.capture(self.limits.read).await.ok();
-            report.checked = report.capture.as_ref().map(|_| Basis::Capture);
+            if let Ok((shot, front)) = self.picture(self.limits.read).await {
+                report.capture = Some(shot);
+                report.checked = Some(Basis::Capture);
+                pictured = front;
+            }
         }
         // The app may switch a moment after the input, so prefer the later look.
         let front = match &report.screen {
             Some(screen) if !matches!(screen.front, Front::Unclear(_)) => screen.front.clone(),
-            _ => front,
+            _ => pictured.unwrap_or(front),
         };
         report.front_changed = match &front {
             Front::Unclear(_) | Front::Hidden => None,
@@ -2099,7 +2188,8 @@ impl<C: Connect> Worker<C> {
                 // The phone did accept it, and only a capture can show the result.
                 let _ = self.hold(BEFORE_CAPTURE).await;
                 let mut report = Report::new(Outcome::Sent, Some(Reason::AppNotChecked));
-                report.capture = self.capture(self.limits.read).await.ok();
+                let picture = self.picture(self.limits.read).await.ok();
+                report.capture = picture.map(|(shot, _)| shot);
                 report.checked = report.capture.as_ref().map(|_| Basis::Capture);
                 report.front = Some(front);
                 report.restarted = Some(app.restarts());

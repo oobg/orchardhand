@@ -30,7 +30,8 @@ const FORM: &str = "give an IP address and a port, e.g. 127.0.0.1:1055 for SOCKS
 
 /// A proxy on this computer, or a trusted one nearby. It only carries connections to Tailscale
 /// IPv4 addresses, and a failure never leads to a direct connection.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "Saved", into = "Saved")]
 pub struct LocalProxy {
     address: SocketAddr,
     http: bool,
@@ -113,12 +114,9 @@ impl LocalProxy {
     }
 
     async fn ask(self, host: Ipv4Addr, port: u16, limit: Duration) -> Result<TcpStream> {
-        let failed = |why: &str| {
-            Error::Connect(format!(
-                "the proxy at {}, for port {port}: {why}",
-                self.address
-            ))
-        };
+        // Without the address of the proxy, because people paste errors in public.
+        let failed =
+            |why: &str| Error::Connect(format!("the proxy did not connect to port {port}: {why}"));
         let asking = async {
             let mut stream = TcpStream::connect(self.address).await?;
             // See `dial` in native.rs.
@@ -134,6 +132,37 @@ impl LocalProxy {
             Ok(Ok(stream)) => Ok(stream),
             Ok(Err(e)) => Err(failed(&e.to_string())),
             Err(_) => Err(failed("timed out")),
+        }
+    }
+}
+
+/// How a proxy is written down: as on the command line, and one that the user
+/// said to trust under a name of its own, so that nothing else turns that on.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(untagged)]
+enum Saved {
+    Here(String),
+    Elsewhere { trusted: String },
+}
+
+impl TryFrom<Saved> for LocalProxy {
+    type Error = Error;
+
+    fn try_from(saved: Saved) -> Result<Self> {
+        match saved {
+            Saved::Here(text) => text.parse().map_err(Error::Invalid),
+            Saved::Elsewhere { trusted } => Self::trusted(&trusted),
+        }
+    }
+}
+
+impl From<LocalProxy> for Saved {
+    fn from(proxy: LocalProxy) -> Self {
+        let text = proxy.to_string();
+        if proxy.trusted {
+            Self::Elsewhere { trusted: text }
+        } else {
+            Self::Here(text)
         }
     }
 }

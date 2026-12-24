@@ -18,6 +18,7 @@ use idevice::{
     provider::IdeviceProvider,
     remote_pairing::{
         RemotePairingClient, RpPairingFile, RpPairingSocket, connect_tls_psk_tunnel_native,
+        errors::RemotePairingError,
     },
     rsd::RsdHandshake,
     tcp::{adapter::Adapter, handle::AdapterHandle},
@@ -44,6 +45,7 @@ const CONNECT: Duration = Duration::from_secs(30);
 /// the proxy, so there is nothing here to get around it.
 const ASK_PROXY: &str = "Ask whoever runs the proxy to allow it, or run `ohand serve` on another \
     computer in your tailnet and connect to that";
+const FIREWALL: &str = "A firewall or a proxy on the way may block it";
 /// USB keyboard usages.
 const LEFT_COMMAND: u64 = 0xE3;
 const V: u64 = 0x19;
@@ -113,17 +115,27 @@ fn is_closed(e: &std::io::Error) -> bool {
 }
 
 fn connect_error(e: IdeviceError) -> Error {
-    Error::Connect(match e {
+    Error::Connect(explain(e))
+}
+
+/// Only words of this program and of `idevice`. Many errors carry text from the
+/// other side, which may not even be an iPhone.
+fn explain(e: IdeviceError) -> String {
+    match e {
         IdeviceError::Socket(e) if e.kind() == ErrorKind::UnexpectedEof => {
             "the other side closed the connection".into()
         }
         IdeviceError::Socket(e) => e.kind().to_string(),
-        // Their details can hold what the other side sent.
-        IdeviceError::UnexpectedResponse(_) | IdeviceError::InternalError(_) => {
-            "the answer was not what an iPhone sends".into()
-        }
-        e => e.to_string(),
-    })
+        IdeviceError::RemotePairing(
+            RemotePairingError::PairingRejected(_) | RemotePairingError::PairVerifyFailed,
+        ) => "it refused the pairing".into(),
+        IdeviceError::Timeout => "it did not answer in time".into(),
+        IdeviceError::DeviceLocked => "the iPhone is locked".into(),
+        IdeviceError::DeveloperModeNotEnabled => "Developer Mode is off".into(),
+        IdeviceError::ServiceNotFound => "the iPhone does not offer this service".into(),
+        IdeviceError::Rustls(_) => "the encryption could not start".into(),
+        _ => "the answer was not what an iPhone sends".into(),
+    }
 }
 
 fn device_error(e: IdeviceError) -> Error {
@@ -228,7 +240,12 @@ impl Native {
         let connecting = async {
             dial(host, port, proxy).await.map_err(|e| match e {
                 Error::Connect(why) if proxy.is_some() => Error::Invalid(format!(
-                    "the proxy did not open the tunnel connection: {why}. {ASK_PROXY}"
+                    "the first connection worked, but not the second one, for the tunnel: {why}. \
+                     {ASK_PROXY}"
+                )),
+                Error::Connect(why) => Error::Invalid(format!(
+                    "the first connection worked, but not the second one, for the tunnel, to port \
+                     {port}: {why}. {FIREWALL}"
                 )),
                 e => e,
             })
@@ -245,6 +262,10 @@ impl Native {
                              encryption started. {ASK_PROXY}"
                         ))
                     }
+                    IdeviceError::Socket(e) if is_closed(&e) => Error::Invalid(format!(
+                        "the first connection worked, but the second one, for the tunnel, to port \
+                         {port} was closed when the encryption started. {FIREWALL}"
+                    )),
                     e => connect_error(e),
                 })
         };
@@ -293,7 +314,7 @@ impl Native {
         RemotePairingClient::new(xpc, name)
             .connect(&mut pairing, async || "000000".to_string())
             .await
-            .map_err(device_error)?;
+            .map_err(|e| Error::Device(explain(e)))?;
         Ok(pairing)
     }
 
@@ -634,7 +655,7 @@ mod tests {
             (
                 Second::Refuse,
                 "connecting to port 50123",
-                "the proxy did not open the tunnel connection",
+                "not the second one, for the tunnel: the proxy did not connect to port 50123",
             ),
             (
                 Second::CloseOnTls,
@@ -664,8 +685,9 @@ mod tests {
                 let done = |l: &&String| l.starts_with("Done: ") && l.contains(done);
                 assert!(steps.iter().any(|l| done(&l)), "{all}");
             }
-            for secret in ["SECRET", "100.64"] {
+            for secret in ["SECRET", "100.64", "127.0.0.1"] {
                 assert!(!all.contains(secret), "{all}");
+                assert!(!error.contains(secret), "{error}");
             }
         }
     }
@@ -685,6 +707,26 @@ mod tests {
             error.contains("greeting the iPhone: it did not answer in time"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn never_repeats_what_the_other_side_wrote() {
+        let text = || "\u{1b}[2JSECRET".to_owned();
+        for e in [
+            RemotePairingError::PairingRejected(text()).into(),
+            IdeviceError::UnexpectedResponse(text()),
+            IdeviceError::UnknownErrorType(text()),
+            IdeviceError::InternalError(text()),
+        ] {
+            let said = connect_error(e).to_string();
+            assert!(
+                !said.contains("SECRET") && !said.contains('\u{1b}'),
+                "{said}"
+            );
+        }
+        let refused = RemotePairingError::PairingRejected(text());
+        let said = connect_error(refused.into()).to_string();
+        assert!(said.contains("refused the pairing"), "{said}");
     }
 
     #[test]
