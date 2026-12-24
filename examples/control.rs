@@ -10,8 +10,8 @@ use std::{io::BufRead, net::IpAddr, time::Duration};
 
 use orchardhand::{
     control::{
-        Batch, Button, Connect, Control, Direction, Expect, Field, HiddenApp, Key, KeyPress,
-        Launch, Limits, Method, Press, Scroll, Shot, ShotId, Step, Swipe, Tap, Target, Type, Wait,
+        Batch, Button, Connect, Control, Direction, Expect, Field, Key, KeyPress, Launch, Limits,
+        Method, Press, Scroll, Shot, ShotId, Step, Swipe, Tap, Target, Type, Wait,
         iphone::Tailscale, keys::Layout,
     },
     phone::Point,
@@ -21,7 +21,7 @@ use tokio::{sync::mpsc, time::Instant};
 const HELP: &str = "\
 probe                        list process fields and what is in front
 system NAME...               name the screens iOS always reports as in front
-connect [trust-captures]     open the connection that the rest uses
+connect                      open the connection that the rest uses
 link | front | apps          show the connection, the app in front, the apps
 capture FILE                 save the screen as a PNG; look at it before the next input,
                              which counts as saying that nothing covers the app
@@ -75,19 +75,8 @@ async fn main() {
             (["system", names @ ..], _) => {
                 system = names.iter().map(ToString::to_string).collect();
             }
-            (["connect", how @ ..], _) => {
-                let hidden = if how == ["trust-captures"] {
-                    HiddenApp::TrustCapture
-                } else {
-                    HiddenApp::Refuse
-                };
-                let say = |message: &str| println!("{message}");
-                control = Some(Control::start_with(
-                    phone(),
-                    Limits::default(),
-                    hidden,
-                    &say,
-                ));
+            (["connect"], _) => {
+                control = Some(Control::start(phone(), Limits::default()));
                 if let Some(mut events) = control.as_ref().map(Control::events) {
                     tokio::spawn(async move {
                         while let Some(event) = events.next().await {
