@@ -93,6 +93,8 @@ pub struct Options {
     /// Where the commands note that they left the app switcher open. `None` for a
     /// pretend iPhone, which it is not about.
     pub switcher: Option<PathBuf>,
+    /// The iPhone's address, whose shortcut may take control.
+    pub iphone: Option<IpAddr>,
 }
 
 /// How agents reach the server.
@@ -143,11 +145,16 @@ pub async fn run<C: Connect>(
     let listener = TailnetOnly {
         listener,
         allow: tailnet::allow,
+        only: None,
+    };
+    let door = match options.iphone {
+        Some(iphone) => shortcut::Door::open(address, iphone).await,
+        None => None,
     };
     let store = options.store;
     let _serving = handover::serve(&store)?;
     // At once, so that nobody is invited to the address of the last server.
-    invite::note(&store, &sites, trust)?;
+    invite::note(&store, &sites, trust, door.as_ref().map(|d| d.address()))?;
     let limits = Limits {
         batch: LONGEST_BATCH,
         ..Limits::default()
@@ -171,6 +178,9 @@ pub async fn run<C: Connect>(
         "To let an agent in, run `ohand invite` and give it the text. An agent that has the \
          address and shows a number instead: run `ohand approve <number>`."
     );
+    if let Some(door) = door.as_ref().filter(|_| shortcut::is_on(&store)) {
+        println!("The shortcut on the iPhone uses {}", door.address());
+    }
     // Agents do not need it, so they do not have to wait for it.
     let _view = match view::open(store.clone(), desk.clone(), options.screen).await {
         Ok(view) => {
@@ -198,9 +208,15 @@ pub async fn run<C: Connect>(
     hooks.spawn(hooks::run(store.dir().to_owned(), feed.listen()));
     hooks.spawn(feed.clone().follow());
     let app = app(sites, desk.clone(), store.clone(), feed, runs);
-    let mut server = std::pin::pin!(connections::serve(listener, tls, app, stop.clone()));
+    let owner = async {
+        if let Some(door) = door {
+            door.serve(store.clone(), stop.clone()).await;
+        }
+    };
+    let server = connections::serve(listener, tls, app, stop.clone());
+    let mut server = std::pin::pin!(async { tokio::join!(server, owner) });
     let result = tokio::select! {
-        () = &mut server => return close(&desk, &store, Ok(())).await,
+        _ = &mut server => return close(&desk, &store, Ok(())).await,
         () = asked_to_end() => Ok(()),
         () = desk.stopped() => Err(Error::Invalid("stopped: the iPhone thread failed".into())),
         () = address_lost(ip) => Err(Error::Invalid(
@@ -288,12 +304,17 @@ fn app(sites: Vec<Site>, desk: Desk, store: Store, feed: Feed, runs: PathBuf) ->
         Arc::new(NeverSessionManager::default()),
         config,
     );
-    Router::new()
+    let app = Router::new()
         .route_service(PATH, mcp)
         .route_layer(from_fn_with_state(store.clone(), check_token))
         .merge(login::routes(store.clone()))
-        .merge(shortcut::routes(store))
-        .layer(axum::extract::DefaultBodyLimit::max(MAX_LOGIN_BODY))
+        .merge(shortcut::routes(store));
+    only_at(sites, app)
+}
+
+/// Answers only to these addresses.
+fn only_at(sites: Vec<Site>, app: Router) -> Router {
+    app.layer(axum::extract::DefaultBodyLimit::max(MAX_LOGIN_BODY))
         .layer(from_fn_with_state(Arc::<[Site]>::from(sites), check_site))
 }
 

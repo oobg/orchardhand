@@ -449,6 +449,7 @@ async fn run(target: Target, command: Command) -> Result<()> {
                     switcher: (!fake).then(|| store.dir().to_owned()),
                     store,
                     screen,
+                    iphone: None,
                 })
             };
             if fake {

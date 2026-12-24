@@ -75,7 +75,11 @@ async fn start_with(phone: Fake, allow: fn(IpAddr, IpAddr) -> bool) -> Server {
     let stop = CancellationToken::new();
     let feed = Feed::new(store.dir(), stop.clone()).that_knows_all();
     let app = app(sites, desk, store.clone(), feed.clone(), store.dir().into());
-    let listener = TailnetOnly { listener, allow };
+    let listener = TailnetOnly {
+        listener,
+        allow,
+        only: None,
+    };
     let done = tokio::spawn(connections::serve(listener, None, app, stop.clone()));
     Server {
         site,
@@ -2099,7 +2103,11 @@ async fn serves_https_with_a_certificate() {
     let desk = desk_for(&Fake::default(), store.clone());
     let allow = tailnet::allow;
     let stop = CancellationToken::new();
-    let listener = TailnetOnly { listener, allow };
+    let listener = TailnetOnly {
+        listener,
+        allow,
+        only: None,
+    };
     let feed = Feed::new(store.dir(), stop.clone());
     let app = app(sites, desk, store.clone(), feed, store.dir().into());
     let done = tokio::spawn(connections::serve(
@@ -2144,7 +2152,11 @@ async fn serves_https_with_a_certificate() {
         async {}
     });
     let listener = TcpListener::bind(address).await.unwrap();
-    let listener = TailnetOnly { listener, allow };
+    let listener = TailnetOnly {
+        listener,
+        allow,
+        only: None,
+    };
     let stop = CancellationToken::new();
     let _stop = stop.clone().drop_guard();
     tokio::spawn(connections::serve(listener, Some(config), app, stop));
@@ -3177,6 +3189,42 @@ async fn the_key_of_the_shortcut_only_takes_control() {
     assert_eq!(wrong.len(), 1, "{wrong:?}");
     assert_eq!((wrong[0].result.as_str(), wrong[0].times), ("wrong_key", 7));
     assert!(!format!("{log:?}").contains(&key));
+}
+
+/// The iPhone does not trust the certificate that ohand makes.
+#[tokio::test]
+async fn only_the_iphone_takes_control_without_https() {
+    let server = start(Fake::default()).await;
+    let _serving = handover::serve(&server.store).unwrap();
+    let key = server.shortcut();
+    let me = server.address.ip();
+    for (iphone, is_let_in) in [(me, true), ("100.64.0.9".parse().unwrap(), false)] {
+        let door = shortcut::Door::at(SocketAddr::new(me, 0), iphone);
+        let door = door.await.unwrap();
+        let address = door.address();
+        assert!(address.starts_with("http://") && address.ends_with("/take"));
+        let stop = CancellationToken::new();
+        let done = tokio::spawn(door.serve(server.store.clone(), stop.clone()));
+        let answer = http().post(&address).bearer_auth(&key).send().await;
+        assert_eq!(answer.is_ok(), is_let_in);
+        if let Ok(answer) = answer {
+            assert_eq!(answer.status(), 200);
+            assert!(answer.text().await.unwrap().starts_with("You have control"));
+            let wrong = http().post(&address).bearer_auth(&server.tokens.access);
+            assert_eq!(wrong.send().await.unwrap().status(), 401);
+            let elsewhere = http().post(&address).bearer_auth(&key);
+            let elsewhere = elsewhere.header("Origin", "http://evil.example");
+            assert_eq!(elsewhere.send().await.unwrap().status(), 403);
+            for path in ["/mcp", "/token", "/authorize", "/register"] {
+                let other = http().post(address.replace("/take", path));
+                assert_eq!(other.send().await.unwrap().status(), 404, "{path}");
+            }
+        }
+        assert_eq!(server.store.read().unwrap().is_taken(), is_let_in);
+        handover::give(&server.store).unwrap();
+        stop.cancel();
+        done.await.unwrap();
+    }
 }
 
 // --- What a server that is killed leaves behind ---

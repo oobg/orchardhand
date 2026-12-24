@@ -216,12 +216,15 @@ pub fn run(command: Manage) -> Result<()> {
                 let key = shortcut::turn_on(&store)?;
                 handover::owner_did(&store, "shortcut", "on");
                 println!("{key}");
+                let address = invite::serving(&store).and_then(|serving| serving.shortcut);
                 eprintln!(
                     "\nThis key can only take control. It is shown once, and any key from before \
-                     no longer works.\nThe shortcut sends a POST to the address of `ohand serve`, \
-                     with {} in place of /mcp, and the header\n  Authorization: Bearer <key>\n\
-                     Do not share the shortcut, because the key is in it.",
-                    shortcut::PATH
+                     no longer works.\nThe shortcut sends a POST to {}, and the header\n  \
+                     Authorization: Bearer <key>\nDo not share the shortcut, because the key is in \
+                     it.",
+                    address.as_deref().unwrap_or(
+                        "the address that ends in /take, which `ohand serve` prints when it starts"
+                    )
                 );
             } else if shortcut::turn_off(&store)? {
                 handover::owner_did(&store, "shortcut", "off");

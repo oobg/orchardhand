@@ -9,7 +9,13 @@ use crate::serve::{
 
 /// What `ohand serve` leaves for the commands.
 fn serving(server: &Server, trust: Trust) -> std::fs::File {
-    note(&server.store, std::slice::from_ref(&server.site), trust).unwrap();
+    note(
+        &server.store,
+        std::slice::from_ref(&server.site),
+        trust,
+        None,
+    )
+    .unwrap();
     handover::serve(&server.store).unwrap()
 }
 
@@ -208,7 +214,11 @@ async fn start_own() -> Server {
     let feed = Feed::new(store.dir(), stop.clone()).that_knows_all();
     let app = app(sites, desk, store.clone(), feed.clone(), store.dir().into());
     let allow = tailnet::allow;
-    let listener = TailnetOnly { listener, allow };
+    let listener = TailnetOnly {
+        listener,
+        allow,
+        only: None,
+    };
     let done = connections::serve(listener, Some(tls), app, stop.clone());
     Server {
         site,

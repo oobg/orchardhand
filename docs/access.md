@@ -118,8 +118,8 @@ A shortcut can take control. It cannot return it, and its key opens nothing else
    `ohand protected add com.apple.shortcuts`
 2. Run `ohand shortcut on`. It prints a key once. `ohand` stores only its hash.
 3. In the Shortcuts app, make a new shortcut with the action **Get Contents of URL**:
-   - URL: the address that `ohand serve` prints, with `/take` in place of `/mcp`. The iPhone probably refuses the
-     certificate that `ohand` makes itself, so use a [public one](#use-a-public-certificate). Neither is tried yet
+   - URL: the one that `ohand shortcut on` names, such as `http://100.64.0.1:7718/take`. `ohand serve` has to run, and
+     prints it too. The port is the one after the port for agents
    - Method: POST
    - Header: `Authorization` with the value `Bearer <key>`
 4. Add the action **Show Notification** with the contents of the URL.
@@ -129,6 +129,10 @@ A shortcut can take control. It cannot return it, and its key opens nothing else
 
 **You have control only if the message says so.** If there is no message, run it again or use `ohand take`. Tailscale
 has to be on, and `ohand serve` has to run.
+
+This address has no HTTPS, because the iPhone does not trust the certificate that `ohand` makes. It answers only to the
+Tailscale address of your iPhone, and Tailscale encrypts the way there. The message counts only while
+`ohand serve` runs, because another program on the computer could answer at this address when it does not.
 
 Do not share the shortcut, because the key is in it. If someone else got it, run `ohand shortcut on` again for a new
 key, or `ohand shortcut off`. With the key, someone in your tailnet can stop your agents, but nothing more.
@@ -253,8 +257,7 @@ Do not add it to the certificates that a whole computer trusts. Whoever has the 
 
 ### Use a public certificate
 
-Apps that cannot be given a certificate need one that everyone accepts. So does the
-[shortcut on the iPhone](#from-the-iphone), as far as we know. `tailscale cert` makes one. **It puts the
+Apps that cannot be given a certificate need one that everyone accepts. `tailscale cert` makes one. **It puts the
 name of this computer and of your tailnet in public logs, and they stay there.** If the name should not be public, rename
 the computer in Tailscale first. HTTPS has to be
 [turned on for the tailnet](https://tailscale.com/docs/how-to/set-up-https-certificates). Then run:

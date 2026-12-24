@@ -81,6 +81,7 @@ async fn here(
         switcher: Some(store.dir().to_owned()),
         store: store.clone(),
         screen: None,
+        iphone: None,
     };
     let server = with_iphone(options, iphone);
     let invited = async {
@@ -102,6 +103,10 @@ async fn here(
 
 /// Serves an iPhone on Tailscale until Ctrl-C, and keeps the commands away from it.
 pub async fn with_iphone(options: Options, iphone: Address) -> Result<()> {
+    let options = Options {
+        iphone: Some(iphone.host),
+        ..options
+    };
     // The commands and the server would both send inputs to the iPhone.
     let _claim = keeper::take_over(options.store.dir()).await?;
     let phone = move || {

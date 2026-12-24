@@ -3,8 +3,18 @@
 //! It has a key of its own, which opens nothing for agents and cannot return
 //! control. Agents that read or change the shortcut could keep the owner from
 //! stopping them, so the key exists only while the Shortcuts app is protected.
+//!
+//! The iPhone does not trust the certificate that ohand makes. So there is a door
+//! of its own with plain HTTP, only for this and only for the address of the
+//! iPhone. Tailscale encrypts the way there, and no other device can use that
+//! address. If another program took the place of a server that is not running, it
+//! would get a key that can only take control.
 
-use std::{fs, io, time::Duration};
+use std::{
+    fs, io,
+    net::{IpAddr, SocketAddr},
+    time::Duration,
+};
 
 use axum::{
     Extension, Router,
@@ -13,12 +23,17 @@ use axum::{
     response::{IntoResponse, Response},
     routing::post,
 };
+use tokio::net::TcpListener;
+use tokio_util::sync::CancellationToken;
 
 use super::{
-    connections::Claim,
+    connections::{self, Claim},
     handover::{self, LetGo},
-    journal, only,
+    journal,
+    login::Site,
+    only, only_at,
     state::{Store, hash, same, secret},
+    tailnet::{TailnetOnly, allow},
 };
 use crate::phone::{Error, Result};
 
@@ -66,6 +81,53 @@ pub fn is_on(store: &Store) -> bool {
 
 fn is_key(store: &Store, given: &str) -> bool {
     fs::read_to_string(store.dir().join(FILE)).is_ok_and(|key| same(&key, &hash(given)))
+}
+
+/// Where the shortcut takes control.
+pub struct Door {
+    pub(super) listener: TailnetOnly,
+    site: Site,
+}
+
+impl Door {
+    /// At the port after the one for agents. The server also works without it.
+    pub async fn open(agents: SocketAddr, iphone: IpAddr) -> Option<Self> {
+        let opened = async {
+            if agents.is_ipv4() != iphone.is_ipv4() {
+                return Err(io::Error::other("it needs --address with an IPv4 address"));
+            }
+            let port = agents.port().checked_add(1);
+            let port = port.ok_or_else(|| io::Error::other("there is no next port"))?;
+            Self::at(SocketAddr::new(agents.ip(), port), iphone).await
+        };
+        opened
+            .await
+            .inspect_err(|e| {
+                eprintln!("warning: a shortcut on the iPhone cannot take control: {e}");
+            })
+            .ok()
+    }
+
+    pub(super) async fn at(address: SocketAddr, iphone: IpAddr) -> io::Result<Self> {
+        let listener = TcpListener::bind(address).await?;
+        Ok(Self {
+            site: Site(format!("http://{}", listener.local_addr()?)),
+            listener: TailnetOnly {
+                listener,
+                allow,
+                only: Some(iphone),
+            },
+        })
+    }
+
+    pub fn address(&self) -> String {
+        format!("{}{PATH}", self.site.0)
+    }
+
+    pub async fn serve(self, store: Store, stop: CancellationToken) {
+        let app = only_at(vec![self.site], routes(store));
+        connections::serve(self.listener, None, app, stop).await;
+    }
 }
 
 pub fn routes(store: Store) -> Router {
