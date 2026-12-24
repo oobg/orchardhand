@@ -371,7 +371,7 @@ impl From<&Reason> for Why {
                 );
             }
             Reason::OutOfTime | Reason::TooSlow => "timeout",
-            Reason::Interrupted | Reason::Halted => "stopped",
+            Reason::Interrupted | Reason::StoppedBecause(_) | Reason::Halted => "stopped",
             Reason::Phone(_) => "iphone",
             _ => "refused",
         };

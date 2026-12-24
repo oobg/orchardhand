@@ -32,6 +32,7 @@
         "took_ms": { "type": "integer", "minimum": 0 },
         "complete": { "type": "boolean" },
         "missing": { "type": "array", "items": { "type": "string" }, "uniqueItems": true },
+        "not_requested": { "type": "array", "items": { "type": "string" }, "uniqueItems": true },
         "warnings": { "type": "array", "items": { "type": "string" }, "uniqueItems": true },
         "app": {
           "type": "object",

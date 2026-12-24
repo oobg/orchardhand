@@ -68,6 +68,13 @@ on the screen now, because `ohand` does not look at the keyboard by itself yet. 
 password. While it runs, other users of this computer can see `type "text"` in the list of processes, and your shell
 keeps it in its history. For anything private, use `type -`, which reads the text from standard input.
 
+The iPhone writes letters more slowly than they can be sent, so `type` stays only a few letters ahead of it. That takes about
+35 ms for each key press, and most Korean syllables need two or three. Each change between Korean and English adds about 3 seconds. While
+the emoji keyboard is open, `type` sends nothing and ends with `screen_unreadable`. Close that keyboard first.
+
+At most 30 keys go out before the iPhone has confirmed again that the right app is in front. If it does not answer, typing
+stops and ends as `unknown`. After a stop, letters that were already sent may still appear for a moment.
+
 ## Read the screen
 
 `ohand screen` without `--image` prints the texts and buttons on the screen, without a picture:
@@ -134,8 +141,10 @@ swipe up
 `ohand alias add notes com.apple.mobilenotes` gives an app a name for `open`, also in `run`. Apple's calculator, clock,
 maps, Safari, settings and weather have one already, in English and Korean. Those names always stand for the same app.
 
-A name close to `take`, `give`, `stop` or `lock`, such as `Take` or `tkae`, is refused, so that a slip never runs
-something else. If `aliases.json` is damaged, only commands that need a name stop. The message says where the file is.
+A name close to `take`, `give`, `stop` or `lock`, such as `Take`, `tkae` or `ｔａｋｅ`, is refused, so that a slip never runs
+something else. So is one close to their old names `pause` and `resume`, and one like `Safari` that only differs from a
+built-in name in its letters. If `aliases.json` is damaged, only commands that need a name stop. The message says where
+the file is.
 
 `ohand alias add down "swipe up" --command` makes `ohand down`. It can only stand for a command of `ohand`, never for a
 shell command or another alias.
@@ -197,7 +206,8 @@ output, and the result goes to standard error.
 The commands follow the same file as `ohand serve`.
 
 - After `ohand take`, every command that uses the iPhone is refused until `ohand give`, also your own, because an agent may
-  use the command line too. A running input stops. What was asked for or seen before does not count after `ohand give`.
+  use the command line too. A running input stops, and `ohand take` says whether the iPhone confirmed that nothing is held
+  down. It works without `ohand serve`. What was asked for or seen before does not count after `ohand give`.
 - While a protected app is in front, there is no picture and no input. `home` and `open` still work, so that you can leave
   it. `open` refuses to open a protected app.
 - A locked iPhone gets no input.
@@ -209,7 +219,8 @@ The commands follow the same file as `ohand serve`.
 login of `ohand serve`, change the rules file, or read the pairing file. Run agents that you do not trust as another
 user or on another computer.
 
-With `--runner`, only `ohand take` is respected, because a runner does not say which app is in front.
+With `--runner`, only `ohand take` is respected, because a runner does not say which app is in front. It refuses new
+commands. **It cannot stop one that is running already.**
 
 ## What cannot work
 

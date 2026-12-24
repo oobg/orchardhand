@@ -141,6 +141,7 @@ async fn over(turn: Option<Arc<Turn>>, closing: watch::Receiver<bool>) {
 // After the macros, because they are used there too.
 mod batch;
 mod quick;
+mod typing;
 
 /// A reading that goes on while the worker does other things.
 struct Pending {
@@ -212,6 +213,12 @@ pub(super) struct Worker<C: Connect> {
     last_call: Instant,
     /// The device is ready for input, since this last request that needed it.
     armed_at: Option<Instant>,
+    /// A keyboard of ours may be connected, and then the one on screen is hidden.
+    has_keyboard: bool,
+    /// The phone may be busy with the last keys until then.
+    keys_until: Option<Instant>,
+    /// Typing was stopped, and the phone may still be writing.
+    letters_follow: bool,
     /// The owner had the iPhone since the last request.
     handed_over: bool,
     /// When the connection stopped answering.
@@ -299,6 +306,9 @@ impl<C: Connect> Worker<C> {
             retry_at: now,
             last_call: now,
             armed_at: None,
+            has_keyboard: false,
+            keys_until: None,
+            letters_follow: false,
             handed_over: false,
             quiet_since: None,
             readings: 0,
@@ -491,6 +501,8 @@ impl<C: Connect> Worker<C> {
                     () = closed(self.closing.clone()) => return false,
                     Some(tx) = rests.recv() => {
                         self.handed_over = true;
+                        // Nothing is connected any more, and so no keyboard either.
+                        (self.has_keyboard, self.shot) = (false, None);
                         let limit = self.limits.call;
                         let _ = tx.send(rest(&mut self.armed_at, &mut self.device, limit).await);
                     }
@@ -508,6 +520,7 @@ impl<C: Connect> Worker<C> {
                 self.unreadable = false;
                 self.careful = false;
                 self.armed_at = None;
+                self.unplugged();
                 self.failures = 0;
                 self.last_call = Instant::now();
                 self.quiet_since = None;
@@ -534,7 +547,26 @@ impl<C: Connect> Worker<C> {
 
     /// False when it took too long, so that something may still be open.
     async fn release(&mut self) -> bool {
+        // Letters come out apart when the keyboard goes away while the phone is
+        // still writing them.
+        if self.has_keyboard
+            && let Some(until) = self.keys_until.take()
+        {
+            tokio::select! {
+                () = sleep(until.saturating_duration_since(Instant::now())) => {}
+                () = closed(self.closing.clone()) => {}
+            }
+        }
+        self.unplugged();
         rest(&mut self.armed_at, &mut self.device, self.limits.call).await
+    }
+
+    /// The keyboard on screen comes back and moves things, so older pictures no
+    /// longer show where they are.
+    fn unplugged(&mut self) {
+        if std::mem::take(&mut self.has_keyboard) {
+            self.shot = None;
+        }
     }
 
     fn back_off(&mut self, fault: &Fault) {
@@ -562,6 +594,7 @@ impl<C: Connect> Worker<C> {
             Err(fault @ Fault::Lost(_)) => {
                 self.device = None;
                 self.armed_at = None;
+                self.unplugged();
                 self.quiet_since = None;
                 self.failures = 0;
                 self.back_off(fault);
@@ -668,17 +701,20 @@ impl<C: Connect> Worker<C> {
                 let result = self.go(go).await;
                 self.finish(result, tx);
             }
-            Ask::Key(press, tx) => {
+            Ask::Key(press, wait, tx) => {
                 self.name(press.seen);
-                let result = self.press_key(press).await;
+                let result = self.press_key(press, after_keys(wait)).await;
                 self.finish(result, tx);
             }
-            Ask::Type(text, tx) => {
+            Ask::Type(text, wait, tx) => {
                 self.name(text.seen);
-                let result = self.type_text(text).await;
-                // The on-screen keyboard is hidden until then, and whoever looks
-                // next would see everything in another place.
-                self.release().await;
+                let result = self.type_text(text, after_keys(wait)).await;
+                let is_done = matches!(&result, Ok(report) if report.outcome == Outcome::Sent);
+                if wait == Wait::Settled || !is_done {
+                    // The on-screen keyboard is hidden until then, and whoever looks
+                    // next would see everything in another place.
+                    self.release().await;
+                }
                 self.finish(result, tx);
             }
             Ask::Batch(batch, tracks, tx) => {
@@ -740,6 +776,7 @@ impl<C: Connect> Worker<C> {
         if report.outcome != Outcome::NotSent {
             report.basis = self.basis;
         }
+        report.letters_follow = std::mem::take(&mut self.letters_follow);
         if report.outcome == Outcome::Unknown {
             self.distrust();
         }
@@ -820,7 +857,11 @@ impl<C: Connect> Worker<C> {
         if !is_open && after != before {
             return Err(Unread::Refused(Reason::ScreenMoved));
         }
-        Ok(Tree::new(raw, (after == before).then_some(&after)))
+        Ok(Tree::new(
+            raw,
+            how.quick,
+            (after == before).then_some(&after),
+        ))
     }
 
     /// With apps to keep out of, only what is certainly none of them is read.
@@ -1795,7 +1836,7 @@ impl<C: Connect> Worker<C> {
 
     // --- Keys and buttons ---
 
-    async fn press_key(&mut self, press: KeyPress) -> Result<Report, Reason> {
+    async fn press_key(&mut self, press: KeyPress, after: After) -> Result<Report, Reason> {
         let stroke = match press.key {
             Key::Button(Button::Home) => return self.leave(Leave::Home).await,
             Key::Button(Button::Lock) => return self.leave(Leave::Lock).await,
@@ -1818,15 +1859,16 @@ impl<C: Connect> Worker<C> {
         let before = self.read_screen().await.ok();
         self.uncovered(before.as_ref())?;
         let result = async {
-            self.arm(&expect, Input::Keys).await?;
-            self.press_all(&expect, &[stroke]).await
+            let known = self.arm_keys(&expect).await?;
+            self.press_all(&expect, &[stroke], Some(known)).await
         }
         .await;
-        // The on-screen keyboard is hidden until then.
-        self.release().await;
+        if after == After::Settled {
+            // The on-screen keyboard is hidden until then.
+            self.release().await;
+        }
         result?;
-        self.aftermath(&expect, before.as_ref(), After::Settled)
-            .await
+        self.aftermath(&expect, before.as_ref(), after).await
     }
 
     async fn go(&mut self, go: Go) -> Result<Report, Reason> {
@@ -2011,7 +2053,7 @@ impl<C: Connect> Worker<C> {
 
     // --- Typing ---
 
-    async fn type_text(&mut self, request: Type) -> Result<Report, Reason> {
+    async fn type_text(&mut self, request: Type, after: After) -> Result<Report, Reason> {
         let expect = self.expected(request.expect.clone())?;
         check_text(&request)?;
         let vouched = matches!(request.field, Field::Vouched(_));
@@ -2046,18 +2088,23 @@ impl<C: Connect> Worker<C> {
                 (plan.strokes, plan.layout)
             }
         };
-        let time = self.time_for(&strokes);
+        let time = typing::Schedule::of(&strokes, &self.limits).time();
         let left = self.deadline.saturating_duration_since(Instant::now());
         if time * 2 > self.limits.action || time > left {
             return Err(Reason::Invalid(
                 "the text is too long to type at once; split it".into(),
             ));
         }
-        self.arm(&expect, Input::Keys).await?;
+        let mut known = Some(self.arm_keys(&expect).await?);
+        let has_emoji = self.device.as_ref().is_some_and(Device::has_emoji_keyboard);
+        if has_emoji && request.method == Method::Keys && layout.is_some() {
+            self.release().await;
+            return Err(Reason::KeyboardUnknown);
+        }
 
         if request.clear && before.as_deref() != Some("") {
-            self.press_all(&expect, &[Stroke::SELECT_ALL, Stroke::BACKSPACE])
-                .await?;
+            let clearing = [Stroke::SELECT_ALL, Stroke::BACKSPACE];
+            self.press_all(&expect, &clearing, known.take()).await?;
             let mut report = self.aftermath(&expect, None, After::Settled).await?;
             let now = field_value(&report);
             if now.as_deref() != Some("") {
@@ -2085,11 +2132,17 @@ impl<C: Connect> Worker<C> {
                 ask!(self, self.limits.call, set_clipboard(&request.text))
                     .map_err(Reason::Phone)?;
             }
-            self.press_all(&expect, &strokes).await?;
-            if !request.submit {
+            self.press_all(&expect, &strokes, known.take()).await?;
+            // Without a reading, there is nothing to compare anyway.
+            let after = if vouched && !request.submit {
+                after
+            } else {
+                After::Settled
+            };
+            if after == After::Settled && !request.submit {
                 self.release().await;
             }
-            self.aftermath(&expect, None, After::Settled).await?
+            self.aftermath(&expect, None, after).await?
         };
         let after = if vouched { None } else { field_value(&report) };
         let verdict = keys::judge(before.as_deref(), after.as_deref(), &request.text);
@@ -2100,6 +2153,15 @@ impl<C: Connect> Worker<C> {
                 Some(Reason::NotConfirmed)
             }
         };
+        // Unlike a tap, text does not open another app, so some of it may have gone
+        // there.
+        if report.front_changed == Some(true)
+            && let Some(front) = report.front.clone()
+            && let Err(reason) = self.judge(front, &expect)
+        {
+            report.outcome = Outcome::Unknown;
+            report.reason = Some(reason);
+        }
         let mut typed = Typed {
             before,
             after,
@@ -2108,11 +2170,13 @@ impl<C: Connect> Worker<C> {
             returned: false,
         };
         if request.submit {
-            if report.reason.is_some() || report.front_changed != Some(false) {
+            if report.outcome == Outcome::Unknown {
+                // Nothing to add to the reason.
+            } else if report.reason.is_some() || report.front_changed != Some(false) {
                 report.outcome = Outcome::Unknown;
                 report.reason = Some(Reason::ReturnHeldBack);
             } else {
-                self.press_all(&expect, &[Stroke::RETURN]).await?;
+                self.press_all(&expect, &[Stroke::RETURN], None).await?;
                 self.release().await;
                 report = self
                     .aftermath(&expect, report.screen.as_ref(), After::Settled)
@@ -2122,74 +2186,6 @@ impl<C: Connect> Worker<C> {
         }
         report.typed = Some(typed);
         Ok(report)
-    }
-
-    /// The pauses before and after a key.
-    fn gaps(&self, s: Stroke) -> (Duration, Duration) {
-        if s == Stroke::SWITCH {
-            (self.limits.switch_gap, self.limits.switch_gap)
-        } else if s == Stroke::SPACE {
-            (self.limits.space_gap, self.limits.space_gap)
-        } else {
-            (Duration::ZERO, self.limits.key_gap)
-        }
-    }
-
-    /// At most, because not every change of keyboard is followed by a space.
-    fn time_for(&self, strokes: &[Stroke]) -> Duration {
-        let one = |s: &Stroke| {
-            let (before, after) = self.gaps(*s);
-            let wait = if *s == Stroke::SWITCH {
-                self.limits.switch_to_space
-            } else {
-                Duration::ZERO
-            };
-            before + self.limits.key_hold + after + wait
-        };
-        strokes.iter().map(one).sum()
-    }
-
-    async fn press_all(&mut self, expect: &Expect, strokes: &[Stroke]) -> Result<(), Reason> {
-        self.check_front(expect).await?;
-        let mut checked = Instant::now();
-        let mut switched: Option<Instant> = None;
-        for &s in strokes {
-            let (mut before, after) = self.gaps(s);
-            if s == Stroke::SPACE
-                && let Some(at) = switched
-            {
-                before = before.max(self.limits.switch_to_space.saturating_sub(at.elapsed()));
-            }
-            self.hold(before).await?;
-            if checked.elapsed() >= self.limits.recheck {
-                self.check_front(expect).await?;
-                checked = Instant::now();
-            }
-            self.press(s).await?;
-            if s == Stroke::SWITCH {
-                switched = Some(Instant::now());
-            }
-            self.hold(after).await?;
-        }
-        Ok(())
-    }
-
-    async fn press(&mut self, s: Stroke) -> Result<(), Reason> {
-        // Let go in reverse order, including a key that may or may not be down.
-        let held: Vec<u8> = [Some(s.key), s.modifier].into_iter().flatten().collect();
-        let mut result = Ok(());
-        self.begin_input();
-        for &usage in held.iter().rev() {
-            result = ask!(self, self.limits.event, key(usage, true)).map_err(Reason::Phone);
-            if result.is_err() {
-                break;
-            }
-        }
-        if result.is_ok() {
-            sleep(self.limits.key_hold).await;
-        }
-        let released = self.let_go(|i| Event::Key(held[i]), held.len()).await;
-        result.and(released)
     }
 
     // --- Apps ---
@@ -2262,6 +2258,13 @@ impl<C: Connect> Worker<C> {
             }
             self.hold(POLL).await?;
         }
+    }
+}
+
+fn after_keys(wait: Wait) -> After {
+    match wait {
+        Wait::Settled => After::Settled,
+        Wait::Sent | Wait::Seen | Wait::Checked => After::Front,
     }
 }
 
