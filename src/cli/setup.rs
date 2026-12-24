@@ -455,7 +455,7 @@ impl<W: World> Flow<'_, W> {
                 // Somebody else may have paired, or it is an iPhone for later. Its file
                 // stays the newest, so that the next setup looks for it again.
                 if !self.is_new.get()
-                    && let Some(before) = self.from_before(&file).await?
+                    && let Some(before) = self.earlier_pairing(&file).await?
                 {
                     self.once(Line::PairingFromBefore);
                     return self.look(&before).await;
@@ -535,7 +535,7 @@ impl<W: World> Flow<'_, W> {
     }
 
     /// The saved iPhone, if its own pairing proves that it is there.
-    async fn from_before(&self, newest: &Path) -> Step<Option<Address>> {
+    async fn earlier_pairing(&self, newest: &Path) -> Step<Option<Address>> {
         let Ok(Some(saved)) = Address::load(self.dir) else {
             return Ok(None);
         };
