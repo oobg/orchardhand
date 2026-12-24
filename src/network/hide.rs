@@ -41,8 +41,9 @@ const BEFORE_SECRETS: [&str; 16] = [
 ];
 
 /// Headers whose values are shown. They say how something is sent, not who sent
-/// it or what is in it. Of every other header only the name is shown.
-const HARMLESS: [&str; 24] = [
+/// it or what is in it. Of every other header only the name is shown. The length
+/// is not harmless when a short form is sent.
+const HARMLESS: [&str; 23] = [
     "accept",
     "accept-encoding",
     "accept-language",
@@ -56,7 +57,6 @@ const HARMLESS: [&str; 24] = [
     "connection",
     "content-encoding",
     "content-language",
-    "content-length",
     "content-type",
     "cross-origin-opener-policy",
     "cross-origin-resource-policy",
@@ -95,10 +95,12 @@ impl Hider {
 
     /// What is shown in place of a value.
     pub fn hide(&mut self, value: &str) -> String {
-        let length = match value.chars().count() {
+        // The exact length would help to guess it.
+        let length = match value.chars().take(33).count() {
             0 => return "[empty]".into(),
-            1 => "1 character".to_owned(),
-            n => format!("{n} characters"),
+            1..=8 => "1 to 8",
+            9..=32 => "9 to 32",
+            _ => "33 or more",
         };
         // Not the value itself, so that it is in memory only once.
         let mut hash = Sha256::new();
@@ -107,13 +109,13 @@ impl Hider {
         let next = self.seen.len() + 1;
         let label = match self.seen.get(&<[u8; 32]>::from(hash.clone().finalize())) {
             Some(label) => *label,
-            None if next > MOST_LABELS => return format!("[hidden, {length}]"),
+            None if next > MOST_LABELS => return format!("[hidden, {length} characters]"),
             None => {
                 self.seen.insert(hash.finalize().into(), next);
                 next
             }
         };
-        format!("[hidden {label}, {length}]")
+        format!("[hidden {label}, {length} characters]")
     }
 
     /// A name that the page chose. Some pages use secrets as names.
@@ -366,34 +368,40 @@ mod tests {
         for (address, shown) in [
             (
                 "https://shop.example/api/cart?id=12345&q=red+shoes&q=red%20shoes",
-                "https://shop.example/api/cart?id=[hidden 1, 5 characters]\
-                 &q=[hidden 2, 9 characters]&q=[hidden 2, 9 characters]",
+                "https://shop.example/api/cart?id=[hidden 1, 1 to 8 characters]\
+                 &q=[hidden 2, 9 to 32 characters]&q=[hidden 2, 9 to 32 characters]",
             ),
             (
                 "https://me:pass@shop.example:8443/a#access_token=abc",
-                "https://[hidden]@shop.example:8443/a#[hidden 1, 16 characters]",
+                "https://[hidden]@shop.example:8443/a#[hidden 1, 9 to 32 characters]",
             ),
             (
                 "https://a.example/users/me%40mail.example/orders/20261224001",
-                "https://a.example/users/[hidden 1, 15 characters]/orders/[hidden 2, 11 characters]",
+                "https://a.example/users/[hidden 1, 9 to 32 characters]/orders/[hidden 2, 9 to 32 characters]",
             ),
             (
                 "https://a.example/password-reset/abc/x;jsessionid=1F",
-                "https://a.example/password-reset/[hidden 1, 3 characters]\
-                 /x;[hidden 2, 13 characters]",
+                "https://a.example/password-reset/[hidden 1, 1 to 8 characters]\
+                 /x;[hidden 2, 9 to 32 characters]",
             ),
             (
                 "https://a.example/%EC%83%81%ED%92%88/red-shoes?abc",
-                "https://a.example/상품/red-shoes?[hidden 1, 3 characters]",
+                "https://a.example/상품/red-shoes?[hidden 1, 1 to 8 characters]",
             ),
             (
                 "https://a.example/v1/eyJhbGciOiJIUzI1NiJ9/list",
-                "https://a.example/v1/[hidden 1, 20 characters]/list",
+                "https://a.example/v1/[hidden 1, 9 to 32 characters]/list",
             ),
-            ("data:text/plain,secret", "data:[hidden 1, 17 characters]"),
+            (
+                "data:text/plain,secret",
+                "data:[hidden 1, 9 to 32 characters]",
+            ),
             ("about:blank", "about:blank"),
-            ("/login?next=%2Fme", "/login?next=[hidden 1, 3 characters]"),
-            ("//other.example/x", "[hidden 1, 17 characters]"),
+            (
+                "/login?next=%2Fme",
+                "/login?next=[hidden 1, 1 to 8 characters]",
+            ),
+            ("//other.example/x", "[hidden 1, 9 to 32 characters]"),
             ("", "/"),
         ] {
             assert_eq!(Hider::new().address(address), shown);
@@ -422,13 +430,22 @@ mod tests {
             (
                 "content-type",
                 "multipart/form-data; boundary=x1234567890abc",
-                "multipart/form-data; [hidden 1, 23 characters]",
+                "multipart/form-data; [hidden 1, 9 to 32 characters]",
             ),
-            ("Authorization", "Bearer abc", "[hidden 2, 10 characters]"),
-            ("authorization", "Bearer abc", "[hidden 2, 10 characters]"),
-            ("Cookie", "a=b", "[hidden 3, 3 characters]"),
-            ("X-Unknown", "yes", "[hidden 4, 3 characters]"),
-            ("Location", "/a?b=yes", "/a?b=[hidden 4, 3 characters]"),
+            ("Content-Length", "", "[empty]"),
+            (
+                "Authorization",
+                "Bearer abc",
+                "[hidden 2, 9 to 32 characters]",
+            ),
+            (
+                "authorization",
+                "Bearer abc",
+                "[hidden 2, 9 to 32 characters]",
+            ),
+            ("Cookie", "a=b", "[hidden 3, 1 to 8 characters]"),
+            ("X-Unknown", "yes", "[hidden 4, 1 to 8 characters]"),
+            ("Location", "/a?b=yes", "/a?b=[hidden 4, 1 to 8 characters]"),
             ("Access-Control-Allow-Origin", "*", "*"),
             (
                 "Date",
@@ -445,11 +462,11 @@ mod tests {
         let mut hider = Hider::new();
         assert_eq!(
             hider.sentence("Could not\n\u{1b}[2J\u{202e}load (https://a.example/?t=1), sorry"),
-            "Could not [2Jload https://a.example/?t=[hidden 1, 1 character] sorry"
+            "Could not [2Jload https://a.example/?t=[hidden 1, 1 to 8 characters] sorry"
         );
         assert_eq!(
             hider.title("Inbox 2026-12-24 kim@mail.example"),
-            "Inbox 2026-12-24 [hidden 2, 16 characters]"
+            "Inbox 2026-12-24 [hidden 2, 9 to 32 characters]"
         );
     }
 
@@ -462,12 +479,12 @@ mod tests {
             hider.body(json, "application/json").unwrap(),
             [
                 "items: list of 5",
-                "items[1].p: text [hidden 1, 3 characters]",
+                "items[1].p: text [hidden 1, 1 to 8 characters]",
                 "items[2]: object with 0 fields",
                 "items[3]: object with 0 fields",
-                "[hidden 2, 16 characters]: object with 0 fields",
-                "user.id: number [hidden 3, 1 character]",
-                "user.name: text [hidden 1, 3 characters]",
+                "[hidden 2, 9 to 32 characters]: object with 0 fields",
+                "user.id: number [hidden 3, 1 to 8 characters]",
+                "user.name: text [hidden 1, 1 to 8 characters]",
                 "user.note: nothing",
                 "user.vip: true or false, hidden",
             ]
@@ -476,8 +493,8 @@ mod tests {
         assert_eq!(
             hider.body("name=Kim&pin=7", form).unwrap(),
             [
-                "name=[hidden 1, 3 characters]",
-                "pin=[hidden 3, 1 character]"
+                "name=[hidden 1, 1 to 8 characters]",
+                "pin=[hidden 3, 1 to 8 characters]"
             ]
         );
         assert_eq!(hider.body("<p>Kim</p>", "text/html"), None);

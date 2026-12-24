@@ -8,6 +8,8 @@ New here? Read the pages under Start in order.
 2. [Connect an iPhone](start/connect.md)
 3. [First commands](start/first-commands.md)
 
+With VoiceOver: [Set up without looking at the screen](start/without-looking.md)
+
 ## Guides
 
 1. [Command line](cli.md): control the iPhone from a terminal, like adb
@@ -19,6 +21,7 @@ New here? Read the pages under Start in order.
 7. [Network activity](network.md) of a Safari tab, not a command yet
 8. [Login and access control](access.md): connect an AI agent to the MCP server, take control back and protect apps
 9. [MCP server and install scripts](serve.md)
+10. [Use a cloud agent](guides/cloud-agent.md) with its own Linux computer, and how it works fast
 
 ## Reference
 
@@ -49,6 +52,7 @@ Specifications. **They describe goals, not what `ohand` does today:**
 1. [Device control](spec/device-control.md) and [its sources](spec/sources.md)
 2. [Screen reading protocol](spec/screen-reading-protocol.md)
 3. [Screen tree format](spec/screen-tree-format.md) and its [JSON Schema](spec/screen-tree.schema.json)
+4. [Web Inspector protocol](spec/web-inspector-protocol.md): reading Safari's network activity
 
 Research and rules:
 

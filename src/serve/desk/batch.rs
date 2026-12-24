@@ -36,6 +36,17 @@ impl Move {
         !matches!(self, Self::WaitFor { .. } | Self::Pause(_) | Self::Picture)
     }
 
+    /// Whether it surely leaves the app switcher when it is done. iOS confirms that
+    /// it opened an app, but not that it noticed the Home button. That only shows
+    /// when an app was in front before.
+    fn leaves(&self, before: &Front) -> bool {
+        match self {
+            Self::Open(_) | Self::Back => true,
+            Self::Home => matches!(before, Front::App(_)),
+            _ => false,
+        }
+    }
+
     /// Whether the agent has to have seen where it goes.
     fn needs_look(&self) -> bool {
         matches!(self, Self::Tap { .. } | Self::Scroll(_))
@@ -236,6 +247,11 @@ impl Hands<'_> {
         let keep_out = self.access.protected()?;
         *run.keep_out.borrow_mut() = Some(keep_out.clone());
         let front = self.front(run).await?;
+        // The control module does not know that it may be open.
+        let mut early = steps.iter().take_while(|step| !step.leaves(&front));
+        if self.may_be_in_switcher() && early.any(|s| s.needs_look() || *s == Move::Picture) {
+            return Err(SWITCHER.into());
+        }
         let expect = match &front {
             Front::Locked => return Err(LOCKED.into()),
             Front::App(id) => Expect::App(id.clone()),
@@ -320,6 +336,12 @@ impl Hands<'_> {
         };
         if batched.outcome != Outcome::NotSent {
             self.captures.clear();
+        }
+        let left = |(step, report): (&Move, &Report)| {
+            step.leaves(&front) && report.outcome == Outcome::Sent && report.reason.is_none()
+        };
+        if steps.iter().zip(&report.done).any(left) {
+            self.switcher.left();
         }
         let may_look = self.access.permit(run.caller, Need::Look).is_ok();
         for (i, step) in report.done.iter_mut().enumerate() {

@@ -397,7 +397,7 @@ async fn lists_tabs_without_opening_any() {
             assert_eq!(shown, [(3, "Shop [2J"), (12, "Second")]);
             assert_eq!(
                 tabs[0].address,
-                "https://shop.example/[hidden 1, 15 characters]?t=[hidden 2, 6 characters]"
+                "https://shop.example/[hidden 1, 9 to 32 characters]?t=[hidden 2, 1 to 8 characters]"
             );
             assert!(!tabs[0].taken);
             let heard = heard.lock().unwrap();
@@ -447,24 +447,24 @@ async fn puts_events_together_and_hides_values() {
         let expected = "\
 Tab \"Shop [2J\", 20 seconds. 4 requests: 2 failed, 2 slow, 1 not finished.
 Failed:
-2. GET https://shop.example/home?s=[hidden 2, 6 characters]: 500 server error, 2.2 seconds, 1.5 kB.
-3. POST https://shop.example/cart?id=[hidden 2, 6 characters]: failed, Could not connect to https://shop.example/cart?id=[hidden 2, 6 characters], 1.0 seconds.
+2. GET https://shop.example/home?s=[hidden 2, 1 to 8 characters]: 500 server error, 2.2 seconds, 1.5 kB.
+3. POST https://shop.example/cart?id=[hidden 2, 1 to 8 characters]: failed, Could not connect to https://shop.example/cart?id=[hidden 2, 1 to 8 characters], 1.0 seconds.
 Slow, 1 second or more:
-2. GET https://shop.example/home?s=[hidden 2, 6 characters]: 500 server error, 2.2 seconds, 1.5 kB.
-3. POST https://shop.example/cart?id=[hidden 2, 6 characters]: failed, Could not connect to https://shop.example/cart?id=[hidden 2, 6 characters], 1.0 seconds.
+2. GET https://shop.example/home?s=[hidden 2, 1 to 8 characters]: 500 server error, 2.2 seconds, 1.5 kB.
+3. POST https://shop.example/cart?id=[hidden 2, 1 to 8 characters]: failed, Could not connect to https://shop.example/cart?id=[hidden 2, 1 to 8 characters], 1.0 seconds.
 All, in order:
-1. GET https://shop.example/?s=[hidden 2, 6 characters]: 302 moved for now, sent on to another address, 500 milliseconds.
-2. GET https://shop.example/home?s=[hidden 2, 6 characters]: 500 server error, 2.2 seconds, 1.5 kB.
-3. POST https://shop.example/cart?id=[hidden 2, 6 characters]: failed, Could not connect to https://shop.example/cart?id=[hidden 2, 6 characters], 1.0 seconds.
+1. GET https://shop.example/?s=[hidden 2, 1 to 8 characters]: 302 moved for now, sent on to another address, 500 milliseconds.
+2. GET https://shop.example/home?s=[hidden 2, 1 to 8 characters]: 500 server error, 2.2 seconds, 1.5 kB.
+3. POST https://shop.example/cart?id=[hidden 2, 1 to 8 characters]: failed, Could not connect to https://shop.example/cart?id=[hidden 2, 1 to 8 characters], 1.0 seconds.
 4. PUT https://shop.example/slow: not finished yet.
-Sent with request 2, 16 bytes:
-pin: text [hidden 2, 6 characters]
-Answer to request 2, 17 bytes:
-name: text [hidden 2, 6 characters]
-Sent with request 3, 16 bytes:
-pin: text [hidden 2, 6 characters]
+Sent with request 2:
+pin: text [hidden 2, 1 to 8 characters]
+Answer to request 2:
+name: text [hidden 2, 1 to 8 characters]
+Sent with request 3:
+pin: text [hidden 2, 1 to 8 characters]
 Cookies: 1.
-session: [hidden 2, 6 characters], for shop.example/, not Secure, HttpOnly, SameSite Lax, expires 2026-12-24T09:00:00Z.
+session: [hidden 2, 1 to 8 characters], for shop.example/, not Secure, HttpOnly, SameSite Lax, expires 2026-12-24T09:00:00Z.
 Note: 1 answers belong to requests that are not in this list.
 Note: 1 WebSocket messages were not read.
 ";
@@ -539,6 +539,7 @@ async fn silence_is_not_the_same_as_no_requests() {
     let (report, _) = watch(Pretend::default(), seconds(5)).await;
     let report = report.unwrap();
     assert!(!report.heard);
+    assert_eq!(report.unfamiliar, [""; 0]);
     let plain = report.plain();
     assert!(plain.contains("No network events received"), "{plain}");
     assert!(!plain.contains("0 requests"), "{plain}");
@@ -555,6 +556,7 @@ async fn lets_go_on_every_way_out() {
     let (report, heard) = watch(pretend, seconds(5)).await;
     let error = report.unwrap_err().to_string();
     assert!(error.contains("did not open for reading"), "{error}");
+    assert!(error.contains("The page may not allow it"), "{error}");
     assert_eq!(heard.last().map(String::as_str), goodbye);
 
     // The person stops it.
@@ -750,4 +752,40 @@ async fn ends_in_time_while_messages_keep_coming() {
     let (report, _) = watch(pretend, seconds(1)).await;
     assert_eq!(report.unwrap().ended, Ended::TimeOver);
     assert!(began.elapsed() < Duration::from_secs(10));
+}
+
+#[tokio::test(start_paused = true)]
+async fn names_that_are_not_known_stop_nothing_and_are_listed() {
+    let argument = dictionary([
+        ("WIRSomethingNewKey", "SECRET".into()),
+        ("kim@mail.example", "SECRET".into()),
+        (APPLICATION, APP.into()),
+    ]);
+    let odd = dictionary([("WIROtherWrapperKey", "SECRET".into())]);
+    let pretend = Pretend {
+        events: vec![
+            Say::Relay("_rpc_somethingNew:", argument),
+            Say::Raw(framed(&binary(odd))),
+            event(
+                "requestWillBeSent",
+                sent("1", 1.0, "GET", "https://a.example/a"),
+            ),
+            finished("1", 1.5),
+        ],
+        ..Pretend::default()
+    };
+    let (report, _) = watch(pretend, seconds(5)).await;
+    let report = report.unwrap();
+    assert_eq!(report.requests.len(), 1);
+    assert_eq!(
+        report.unfamiliar,
+        [
+            "(not a plain name)",
+            "WIROtherWrapperKey",
+            "WIRSomethingNewKey",
+            "_rpc_somethingNew:"
+        ]
+    );
+    let out = report.plain() + &report.json();
+    assert!(!out.contains("SECRET") && !out.contains("kim@"), "{out}");
 }

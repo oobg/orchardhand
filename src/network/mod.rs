@@ -196,6 +196,12 @@ impl Inspector {
         Ok(answered)
     }
 
+    /// Names in the messages of the iPhone that the specification does not have.
+    /// They may explain why something does not work. Their contents are not kept.
+    pub fn unfamiliar(&self) -> Vec<String> {
+        self.wire.unfamiliar.iter().cloned().collect()
+    }
+
     /// Keeps track of Safari.
     fn notice(&mut self, message: &Relay) {
         let id = |app: &Dictionary| {
@@ -337,8 +343,8 @@ fn silent() -> Error {
 
 fn did_not_open() -> Error {
     Error::Connect(
-        "the tab did not open for reading. Another inspector may read it, it may not be loaded, \
-         or it is gone"
+        "the tab did not open for reading. The page may not allow it, another inspector may read \
+         it, it may not be loaded, or it is gone"
             .into(),
     )
 }
@@ -786,6 +792,7 @@ impl Page<'_> {
             cookies: self.cookies.take(),
             counts,
             notes,
+            unfamiliar: self.inspector.unfamiliar(),
         }
     }
 }

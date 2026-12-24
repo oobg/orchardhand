@@ -28,6 +28,8 @@ pub struct Report {
     pub counts: Counts,
     /// What may be missing.
     pub notes: Vec<String>,
+    /// Names in the messages of the iPhone that the specification does not have.
+    pub unfamiliar: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -98,7 +100,6 @@ pub struct Header {
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Body {
-    pub bytes: Option<usize>,
     /// Names and kinds of values, never the values.
     pub fields: Vec<String>,
     /// Why there are no fields.
@@ -271,9 +272,6 @@ impl Report {
             ] {
                 let Some(body) = body else { continue };
                 let _ = write!(out, "{which} request {}", request.number);
-                if let Some(bytes) = body.bytes {
-                    let _ = write!(out, ", {}", size(bytes as u64));
-                }
                 match &body.missing {
                     Some(why) => writeln!(out, ": not shown, {why}."),
                     None => writeln!(out, ":"),
@@ -292,6 +290,13 @@ impl Report {
         }
         for note in &self.notes {
             let _ = writeln!(out, "Note: {note}");
+        }
+        if !self.unfamiliar.is_empty() {
+            let _ = writeln!(
+                out,
+                "Names that are not known: {}.",
+                self.unfamiliar.join(", ")
+            );
         }
         out
     }

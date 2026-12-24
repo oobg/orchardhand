@@ -2,12 +2,12 @@
 
 Lists the tabs that are open in Safari on the iPhone, and what one of them sends and receives. It only listens: it never loads, changes or pauses a page.
 
-> **Not a command yet, and not tried on a real iPhone.** It is the library module `orchardhand::network` with an example.
+> **Not a command yet, and not tried on a real iPhone.** It is the library module `orchardhand::network` with an example, made from the [protocol description](spec/web-inspector-protocol.md).
 
 ## Before you start
 
 - On the iPhone, its owner turns on Settings > Apps > Safari > Advanced > Web Inspector. `ohand` never does that.
-- Open Safari on the iPhone, and close Safari's inspector on a Mac. Only one inspector can read a tab.
+- Open Safari on the iPhone, and close Safari's inspector on a Mac. Only one inspector can read a tab. A page can also forbid inspection, and then it stays silent too.
 
 ## Use
 
@@ -26,10 +26,10 @@ The plain text has one thing per line: a summary, what failed, what was slow (1 
 ```text
 Tab "Shop", 30 seconds. 2 requests: 1 failed, 0 slow, 0 not finished.
 Failed:
-2. POST https://shop.example/api/cart?id=[hidden 1, 5 characters]: 500 server error, 210 milliseconds, 340 bytes.
+2. POST https://shop.example/api/cart?id=[hidden 1, 1 to 8 characters]: 500 server error, 210 milliseconds, 340 bytes.
 All, in order:
 1. GET https://shop.example/: 200 OK, 480 milliseconds, 12.4 kB.
-2. POST https://shop.example/api/cart?id=[hidden 1, 5 characters]: 500 server error, 210 milliseconds, 340 bytes.
+2. POST https://shop.example/api/cart?id=[hidden 1, 1 to 8 characters]: 500 server error, 210 milliseconds, 340 bytes.
 ```
 
 `--json` (`ohand.net`, version 1) has the same and the headers.
@@ -37,11 +37,13 @@ All, in order:
 - **"No network events received" does not mean that there were no requests.** Load the page again while it listens.
 - When a tab moves to another process of Safari, often on the way to another site, its first requests can be missing. A note says so.
 - 2,000 requests are kept, with 100 headers each way. Messages over 16 MB are dropped. Notes say what is missing.
+- Some names in the messages of the iPhone are not certain yet. Names that are not known are listed at the end, without their contents, and stop nothing.
 
 ## Private data
 
-- **Values are hidden as soon as they arrive, and there is no option to show them.** Equal values get the same number within one run, so a session that changed can be noticed. The length stays visible.
+- **Values are hidden as soon as they arrive, and there is no option to show them.** Equal values get the same number within one run, so a session that changed can be noticed. Of the length only a range is shown: 1 to 8, 9 to 32, or 33 or more characters.
 - Addresses keep the server, the path and the names in the query. Parts of the path that look like a token, a number of a person or an email address are hidden.
+- The exact size of an answer is shown, and the one of a sent body is not.
 - Headers keep their names. Only harmless ones, such as `Content-Type`, keep their value.
 - Cookies are listed with `--cookies`: name, server, path, expiry, `Secure`, `HttpOnly` and `SameSite`.
 - `--body` shows the names in a JSON or form body and the kinds of the values, for up to 20 bodies of at most 1 MB. Other bodies are not shown.

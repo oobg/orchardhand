@@ -1,7 +1,11 @@
 //! The messages of the inspector service, as in
 //! `docs/spec/web-inspector-protocol.md`, sections 2 to 4.
 
-use std::{collections::BTreeMap, io::Cursor, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io::Cursor,
+    time::Duration,
+};
 
 use plist::{Dictionary, Value};
 use tokio::{
@@ -30,6 +34,44 @@ const SEND: Duration = Duration::from_secs(10);
 
 const PARTIAL: &str = "WIRPartialMessageKey";
 const FINAL: &str = "WIRFinalMessageKey";
+
+/// Names that are kept because nobody knows them.
+const MOST_NAMES: usize = 50;
+/// The selectors and keys of the specification, also those that are not used.
+const KNOWN: [&str; 32] = [
+    "__argument",
+    "__selector",
+    PARTIAL,
+    FINAL,
+    "_rpc_applicationConnected:",
+    "_rpc_applicationDisconnected:",
+    "_rpc_applicationSentData:",
+    "_rpc_applicationSentListing:",
+    "_rpc_applicationUpdated:",
+    "_rpc_reportConnectedApplicationList:",
+    "_rpc_reportConnectedDriverList:",
+    "_rpc_reportCurrentState:",
+    "_rpc_reportSetup:",
+    "WIRApplicationBundleIdentifierKey",
+    "WIRApplicationDictionaryKey",
+    "WIRApplicationIdentifierKey",
+    "WIRApplicationNameKey",
+    "WIRAutomationAvailabilityKey",
+    "WIRConnectionIdentifierKey",
+    "WIRDestinationKey",
+    "WIRHasLocalDebuggerKey",
+    "WIRHostApplicationIdentifierKey",
+    "WIRIsApplicationActiveKey",
+    "WIRIsApplicationProxyKey",
+    "WIRListingKey",
+    "WIRMessageDataKey",
+    "WIRMessageDataTypeKey",
+    "WIROverrideNameKey",
+    "WIRPageIdentifierKey",
+    "WIRTitleKey",
+    "WIRTypeKey",
+    "WIRURLKey",
+];
 
 /// It is not known yet which one the iPhone wants.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,6 +122,7 @@ pub(super) struct Wire {
     parts: Vec<u8>,
     /// The parts became too large, so the rest of them is dropped as well.
     parts_dropped: bool,
+    pub unfamiliar: BTreeSet<String>,
 }
 
 impl Wire {
@@ -93,6 +136,7 @@ impl Wire {
             skip: 0,
             parts: Vec::new(),
             parts_dropped: false,
+            unfamiliar: BTreeSet::new(),
         };
         let request = dictionary([
             ("Label", LABEL.into()),
@@ -231,8 +275,50 @@ impl Wire {
         } else {
             Some(message.into())
         };
+        if let Some(message) = message.as_ref().and_then(Value::as_dictionary) {
+            self.look_at(message);
+        }
         let message = message.and_then(Relay::of);
         Some(message.map_or(Incoming::Broken, Incoming::Message))
+    }
+
+    /// Keeps the names that are not known. Some of the known ones are a guess, so
+    /// this shows what the iPhone uses in their place.
+    fn look_at(&mut self, message: &Dictionary) {
+        self.look_at_names(message);
+        if let Some(selector) = message.get("__selector").and_then(Value::as_string) {
+            self.look_at_name(selector);
+        }
+        let Some(argument) = message.get("__argument").and_then(Value::as_dictionary) else {
+            return;
+        };
+        self.look_at_names(argument);
+        // The keys of these are numbers of applications and pages.
+        for list in ["WIRApplicationDictionaryKey", "WIRListingKey"] {
+            let items = argument.get(list).and_then(Value::as_dictionary);
+            for item in items.into_iter().flat_map(Dictionary::values) {
+                if let Some(item) = item.as_dictionary() {
+                    self.look_at_names(item);
+                }
+            }
+        }
+    }
+
+    fn look_at_names(&mut self, names: &Dictionary) {
+        for name in names.keys() {
+            self.look_at_name(name);
+        }
+    }
+
+    fn look_at_name(&mut self, name: &str) {
+        if KNOWN.contains(&name) || self.unfamiliar.len() >= MOST_NAMES {
+            return;
+        }
+        // Anything else is not a name, and could be something private.
+        let plain = |b: u8| b.is_ascii_alphabetic() || matches!(b, b'_' | b':');
+        let is_plain = name.len() <= 80 && name.bytes().all(plain);
+        let name = if is_plain { name } else { "(not a plain name)" };
+        self.unfamiliar.insert(name.to_owned());
     }
 
     fn add(&mut self, part: &[u8]) {

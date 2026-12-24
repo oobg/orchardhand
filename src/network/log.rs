@@ -411,7 +411,6 @@ impl Body {
         let text = std::str::from_utf8(bytes).ok();
         let fields = text.and_then(|text| hider.body(text, kind));
         Self {
-            bytes: Some(bytes.len()),
             missing: fields
                 .is_none()
                 .then(|| "not in a form that has names".into()),
@@ -421,7 +420,6 @@ impl Body {
 
     pub(super) fn missing(why: &str) -> Self {
         Self {
-            bytes: None,
             fields: Vec::new(),
             missing: Some(why.into()),
         }

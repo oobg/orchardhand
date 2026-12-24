@@ -53,6 +53,16 @@ async fn run(args: Args) -> Result<(), Box<dyn Error>> {
     let port = REMOTE_PAIRING_PORT;
     let mut iphone = Native::over_network(args.host, port, &args.pairing_file, None).await?;
     let mut inspector = Inspector::open(&mut iphone, protected).await?;
+    let result = show(&mut inspector, args).await;
+    // They help to find out why something did not work.
+    let names = inspector.unfamiliar();
+    if result.is_err() && !names.is_empty() {
+        eprintln!("Names that are not known: {}.", names.join(", "));
+    }
+    result
+}
+
+async fn show(inspector: &mut Inspector, args: Args) -> Result<(), Box<dyn Error>> {
     let Some(tab) = args.tab else {
         let tabs = inspector.tabs().await?;
         if args.json {
