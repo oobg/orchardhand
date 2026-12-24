@@ -44,19 +44,34 @@ capture (`seen`):
 - It has to be the newest capture and at most 60 seconds old.
 - It is good for one request. To tap several times on one screen, use a [batch](batches.md).
 
-Opening an app and the Home and Lock buttons do not need a capture. After an unknown result, everything waits until you
-capture or read the screen.
+After an unknown result, touches, keys and text wait until you capture or read the screen.
 
 Control Center can still open in those 60 seconds, and then a tap can flip a switch.
+
+## Move between apps
+
+Opening an app, `Control::go` and the Home and Lock buttons need no capture, also after an unknown result. They are
+refused while the iPhone is locked.
+
+| `Control::go` | In the example | What it does |
+| --- | --- | --- |
+| `Go::Home` | `go home` | Goes to the Home Screen |
+| `Go::Back` | `go back` | Opens the app that this connection saw in front before |
+| `Go::Recents` | `go recents` | Opens the app switcher. Nothing confirms that it is open |
+
+An app that you opened by hand may be unknown to `Go::Back`.
 
 ## What was tried
 
 | On one real iPhone | Only with a pretend one |
 | --- | --- |
-| App in front, lock state, captures, opening an app | Swipes between two points, single keys and buttons |
+| App in front, lock state, captures, opening an app | Swipes between two points, single keys, volume buttons |
 | Single taps and batches of taps on points | Double taps, long presses |
+| Home button, app switcher | Pressing Home again when the first press only closed the app switcher |
 | Scrolling, once each way | Finding elements by name |
 | Typing Korean and English | Stopping and closing while an input runs |
+
+Going back worked on a real iPhone in the test build of [#23](https://github.com/oobg/orchardhand/pull/23).
 
 Some checks were added after the tests on the real iPhone. The [record](../spec/sources-control.md) (Korean) has the
 numbers and what is still assumed.

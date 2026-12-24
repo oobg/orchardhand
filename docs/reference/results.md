@@ -11,8 +11,9 @@ These are the results of the [Rust module](../guides/open-connection.md). The co
 | `NotSent` | Nothing reached the iPhone | Fix the reason and try again |
 | `Unknown` | Some of it may have reached the iPhone | **Do not repeat it.** Look at the screen first |
 
-After `Unknown`, every further input is refused with `LookFirst` until you capture or read the screen. That includes
-opening an app and the Home and Lock buttons.
+After `Unknown`, touches, keys and text are refused with `LookFirst` until you capture or read the screen. Opening an
+app, going home or back, the app switcher and Lock still work, because doing them twice does no harm. Quitting and
+reopening an app has to wait.
 
 ## What a report contains
 
@@ -57,6 +58,8 @@ opening an app and the Home and Lock buttons.
 | `NoExpectedApp` | Name the app the input is for |
 | `WrongApp` | Another app is in front, or the iPhone is locked |
 | `NotInFront` | The app was opened but is not in front |
+| `NotMoved` | The button went out, but the iPhone is still somewhere else |
+| `NoEarlierApp` | No earlier app was seen, so there is none to go back to. Open one by name |
 | `AppNotChecked` | Sent, but nobody could check the app in front |
 | `AppHidden` | This iPhone does not say which app is in front. Check that Developer Mode is on |
 | `KeptOut` | The app is on the list to leave alone |

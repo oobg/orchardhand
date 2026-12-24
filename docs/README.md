@@ -59,6 +59,6 @@ Research and rules:
 | Take control back from an agent | [#26](https://github.com/oobg/orchardhand/issues/26) |
 | Watch the iPhone in a browser | [#27](https://github.com/oobg/orchardhand/issues/27) |
 | Aliases and presets | [#35](https://github.com/oobg/orchardhand/issues/35) |
-| Go home, go back and switch apps | [#29](https://github.com/oobg/orchardhand/issues/29) |
+| Commands to go home, go back and switch apps. The [Rust module](guides/open-connection.md#move-between-apps) can | [#29](https://github.com/oobg/orchardhand/issues/29) |
 | Read the screen as text without a runner | [#15](https://github.com/oobg/orchardhand/issues/15) |
 | Guided first setup | [#16](https://github.com/oobg/orchardhand/issues/16) |

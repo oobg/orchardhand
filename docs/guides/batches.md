@@ -3,8 +3,8 @@
 A batch sends up to 20 steps in one request, in up to 120 seconds. Use it for keypads and other screens you know, where
 looking after every tap takes too long. It is part of the [Rust module](open-connection.md), not of the commands.
 
-On a real iPhone, six taps with a capture at the end took 5.5 seconds, against 10.9 seconds one by one. Each was
-measured once, and later changes were not measured.
+On a real iPhone, six taps with a capture at the end took 5.5 seconds, against 10.9 seconds one by one. In a later
+version, the same batch took 3.8 seconds without the capture and 6.3 seconds with it. Each was measured once.
 
 ## Example
 
@@ -62,13 +62,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 | `Type` | Types into the focused field |
 | `Scroll` | Scrolls one step, or until an element is visible |
 | `Open` | Opens an app. The batch expects that app from then on |
+| `Go` | Goes home, back or to the [app switcher](open-connection.md#move-between-apps). After the app switcher, open an app or go somewhere before the next input |
 | `Wait` | Goes on as soon as a condition holds, and stops if it does not in time |
 | `Check` | Stops unless a condition holds now |
 | `Pause` | Waits a fixed time |
 | `Capture` | Takes a picture for you to look at later. It does not allow further steps |
 
 **Elements cannot be read on a real iPhone yet.** There, a step or condition that needs an element stops the batch, and
-typing ends it because nobody can confirm the text. That leaves taps on points, opening apps and pauses.
+typing ends it because nobody can confirm the text. That leaves taps on points, moving between apps and pauses.
 
 ## When it stops
 
@@ -84,5 +85,6 @@ The first failed step ends the batch, and so does another app, the lock screen o
 
 - Put sending, paying and deleting in a request of its own, after a new look at the screen. A batch cannot take back what
   it already did.
-- List apps to leave alone in `keep_out`. The batch never opens them and stops when one is in front.
+- List apps to leave alone in `keep_out`. The batch never opens them. It stops when one is in
+  front, unless the next step leaves it.
 - Set a `Gate` to be asked before every step, for example to wait for the owner's approval.
