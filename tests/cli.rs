@@ -1215,6 +1215,14 @@ async fn a_list_says_what_a_button_answers() {
         // Also the button without a name.
         assert_eq!(list.more, 5 - list.items.len());
     }
+    // Nobody can say what a text was that is withheld, or what a sign does.
+    let mut tree = menu(&["Next", "+", "Password", "It is hunter22"]);
+    tree.elements[2].traits = Some(1 << 18 | 1 << 24);
+    tree.elements[2].value = Some("hunter22".into());
+    phone.at().tree = Some(tree);
+    let list = list(&mut session, "").await;
+    let marked = |name| list.items.iter().any(|i| i.name == name && i.needs_name);
+    assert!(marked("Next") && marked("+"), "{}", list.text());
 }
 
 #[tokio::test(start_paused = true)]
