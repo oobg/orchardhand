@@ -48,13 +48,8 @@ use listen::{Listener, Shown};
 use motion::Motion;
 
 use super::{
-<<<<<<< HEAD
     App, Asking, Button, Changes, Connect, Device, Fault, Front, Fronts, Input, Launch, Reading,
-    Say, Scene, Touch, TreeReading, tree::Unread,
-=======
-    App, Asking, Button, Changes, Connect, Device, Fault, Front, Input, Launch, Reading, Say,
-    Scene, Services, Touch, TreeReading, tree::Unread,
->>>>>>> origin/main
+    Say, Scene, Services, Touch, TreeReading, tree::Unread,
 };
 use crate::{
     media,
