@@ -52,7 +52,28 @@ pub enum Trouble {
     Playing,
 }
 
+/// How long a real iPhone takes for each thing. Without it, everything is done at
+/// once and a picture has one pixel.
+#[derive(Debug, Clone, Copy)]
+pub struct Pace {
+    /// One question about the app in front. It gets one at a time.
+    pub front: Duration,
+    /// Starting to stream the screen. Once that runs, it takes no time.
+    pub ready: Duration,
+    /// Sending a touch, or a key.
+    pub touch: Duration,
+    pub launch: Duration,
+    pub picture: Duration,
+    /// From an input until the screen changes, and then until it is still.
+    pub change: Duration,
+    pub settle: Duration,
+}
+
 struct State {
+    pace: Option<Pace>,
+    /// Questions about the app in front.
+    questions: usize,
+    asking: Arc<tokio::sync::Mutex<()>>,
     trouble: Trouble,
     front: Front,
     next_front: Option<Front>,
@@ -84,6 +105,9 @@ pub struct Fake(Arc<Mutex<State>>);
 impl Default for Fake {
     fn default() -> Self {
         Self(Arc::new(Mutex::new(State {
+            pace: None,
+            questions: 0,
+            asking: Arc::default(),
             trouble: Trouble::None,
             front: Front::App("com.example.orchard".into()),
             next_front: None,
@@ -111,6 +135,48 @@ impl Fake {
     /// From now on.
     pub fn trouble(&self, trouble: Trouble) {
         self.state().trouble = trouble;
+    }
+
+    /// As slow as a real one.
+    pub fn at_pace(pace: Pace) -> Self {
+        let fake = Self::default();
+        fake.state().pace = Some(pace);
+        fake
+    }
+
+    /// How often it was asked what is in front.
+    pub fn questions(&self) -> usize {
+        self.state().questions
+    }
+
+    async fn takes(&self, time: impl FnOnce(Pace) -> Duration) {
+        let pace = self.state().pace;
+        if let Some(pace) = pace {
+            tokio::time::sleep(time(pace)).await;
+        }
+    }
+
+    /// What an input does to the screen, a moment later.
+    fn moves(&self) {
+        let (pace, screen) = {
+            let state = self.state();
+            (state.pace, state.screen.clone())
+        };
+        let Some(pace) = pace else { return };
+        tokio::spawn(async move {
+            tokio::time::sleep(pace.change).await;
+            let at = tokio::time::Instant::now();
+            screen.send_replace(Scene {
+                is_still: false,
+                changed: Some(at),
+            });
+            tokio::time::sleep(pace.settle).await;
+            screen.send_if_modified(|scene| {
+                let is_last = scene.changed == Some(at);
+                scene.is_still |= is_last;
+                is_last
+            });
+        });
     }
 
     /// How many pictures it was asked for.
@@ -183,6 +249,44 @@ impl Fake {
     }
 }
 
+/// A picture as large as one from an iPhone, with an even background, a grid of
+/// round buttons, some fine detail and something like a photo.
+pub fn full_size() -> Vec<u8> {
+    static PICTURE: std::sync::LazyLock<Vec<u8>> = std::sync::LazyLock::new(|| {
+        const WIDTH: usize = 1206;
+        const HEIGHT: usize = 2622;
+        const BUTTON: usize = 300;
+        let mut data = Vec::with_capacity(WIDTH * HEIGHT * 4);
+        for y in 0..HEIGHT {
+            for x in 0..WIDTH {
+                let from_middle = |at: usize| (at % BUTTON).abs_diff(BUTTON / 2);
+                let (dx, dy) = (from_middle(x), from_middle(y));
+                let is_button = y > HEIGHT / 2 && dx * dx + dy * dy < 130 * 130;
+                let is_text = dx < 30 && dy < 40 && (x * x + y * 7) % 11 < 4;
+                let noise = ((x * 31) ^ (y * 17)).wrapping_mul(2_654_435_761) >> 13;
+                let shade = if (400..1000).contains(&y) {
+                    (x / 8 + y / 16 + noise % 12) as u8
+                } else if is_text {
+                    255
+                } else if is_button {
+                    60 + (y / 40) as u8
+                } else {
+                    (y / 90) as u8
+                };
+                data.extend([shade, shade, shade.saturating_add(8), 255]);
+            }
+        }
+        let mut png = Vec::new();
+        let mut encoder = png::Encoder::new(&mut png, WIDTH as u32, HEIGHT as u32);
+        encoder.set_color(png::ColorType::Rgba);
+        let mut writer = encoder.write_header().expect("a valid size");
+        writer.write_image_data(&data).expect("enough data");
+        drop(writer);
+        png
+    });
+    PICTURE.clone()
+}
+
 /// Rounded, so that a calculated position reads like the intended one.
 fn place(what: &str, at: Point) -> String {
     let short = |n: f64| (n * 1000.0).round() / 1000.0;
@@ -204,8 +308,23 @@ impl Connect for Fake {
 
 impl Device for Fake {
     fn ask_front(&mut self) -> Asking {
-        let front = self.state().front.clone();
-        Box::pin(async { Ok(front) })
+        let (pace, asking) = {
+            let mut state = self.state();
+            state.questions += 1;
+            (state.pace, state.asking.clone())
+        };
+        let Some(pace) = pace else {
+            let front = self.state().front.clone();
+            return Box::pin(async { Ok(front) });
+        };
+        let phone = self.clone();
+        Box::pin(async move {
+            let _turn = asking.lock().await;
+            tokio::time::sleep(pace.front / 2).await;
+            let front = phone.state().front.clone();
+            tokio::time::sleep(pace.front / 2).await;
+            Ok(front)
+        })
     }
 
     fn read(&mut self) -> Reading {
@@ -213,6 +332,7 @@ impl Device for Fake {
     }
 
     async fn capture(&mut self) -> Result<Vec<u8>, Fault> {
+        self.takes(|pace| pace.picture).await;
         let mut state = self.state();
         state.looks += 1;
         if let Some(next) = state.next_front.take() {
@@ -220,6 +340,9 @@ impl Device for Fake {
         }
         if state.trouble == Trouble::Look {
             return Err(Fault::Failed("no picture of \"Account 1234\"".into()));
+        }
+        if state.pace.is_some() {
+            return Ok(full_size());
         }
         BASE64_STANDARD
             .decode(ONE_PIXEL)
@@ -240,11 +363,16 @@ impl Device for Fake {
     async fn launch(&mut self, app: &Launch) -> Result<(), Fault> {
         self.before_action()?;
         self.act(format!("open {}", app.app)).await?;
+        self.takes(|pace| pace.launch).await;
         let mut state = self.state();
         if state.front != Front::Hidden {
             state.front = Front::App(app.app.clone());
         }
-        state.screen_changes();
+        if state.pace.is_none() {
+            state.screen_changes();
+        }
+        drop(state);
+        self.moves();
         Ok(())
     }
 
@@ -253,6 +381,9 @@ impl Device for Fake {
             tokio::time::sleep(SLOW).await;
         }
         self.before_action()?;
+        if !self.is_ready() {
+            self.takes(|pace| pace.ready).await;
+        }
         self.state().ready = true;
         Ok(())
     }
@@ -279,6 +410,7 @@ impl Device for Fake {
     }
 
     async fn touch(&mut self, touch: Touch) -> Result<(), Fault> {
+        self.takes(|pace| pace.touch).await;
         match touch {
             Touch::Down(at) => {
                 self.state().finger = true;
@@ -292,6 +424,8 @@ impl Device for Fake {
                 let mut state = self.state();
                 state.finger = false;
                 state.actions.push(place("up", at));
+                drop(state);
+                self.moves();
                 Ok(())
             }
         }

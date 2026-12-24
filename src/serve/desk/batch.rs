@@ -218,7 +218,7 @@ impl Hands<'_> {
     pub(super) async fn batch(
         &mut self,
         run: &Run<'_>,
-        reply: &oneshot::Sender<Answer>,
+        reply: &Reply,
         (steps, capture, show): (&[Move], Option<u64>, bool),
     ) -> Result<Batched, String> {
         if self.must_look.contains(&run.caller.connection) {
@@ -247,7 +247,10 @@ impl Hands<'_> {
         let keep_out = self.access.protected()?;
         *run.keep_out.borrow_mut() = Some(keep_out.clone());
         let looks = |s: &Move| s.needs_look() || *s == Move::Picture;
-        let front = self.front(run).await?;
+        // Only a tap or scroll checks that the right app is in front before anything
+        // happens.
+        let named = capture.filter(|_| steps.first().is_some_and(Move::needs_look));
+        let front = self.front_for(run, named).await?;
         // The control module does not know that it may be open, and its cards stay on
         // the screen for a moment after an app was opened.
         let in_switcher = self.may_be_in_switcher();
@@ -324,11 +327,10 @@ impl Hands<'_> {
         let stopped = stopped.map(|s| Stopped {
             outcome: s.report.outcome,
             more: s.more_sent,
-            why: s
-                .report
-                .reason
-                .as_ref()
-                .map_or_else(|| "nobody could check this step".into(), explain),
+            why: s.report.reason.as_ref().map_or_else(
+                || "nobody could check this step".into(),
+                |reason| self.explain(reason),
+            ),
         });
         let done = report.done.len();
         let mut batched = Batched {
@@ -369,6 +371,10 @@ impl Hands<'_> {
         if show && may_look && batched.outcome != Outcome::NotSent {
             let at = Instant::now();
             let view = match (shot, report.front.take()) {
+                // With a reading, the front could be from another moment.
+                (Some(shot), Some(front)) if report.screen.is_none() && !self.switcher.is_open => {
+                    self.view_checked(run, front, shot, at)
+                }
                 (Some(shot), Some(front)) => self.view(run, front, shot, at).await,
                 _ => self.screenshot(run).await,
             };
