@@ -36,21 +36,26 @@ use super::{
 };
 use crate::{
     cli::{
-        runs, saved,
-        switcher::{Watch, Watched},
+        calls::{Calls, Measured},
+        rules::Rules,
+        runs,
+        session::Session,
+        switcher::{Memory, Watched},
     },
     control::{
-        Connect, Control, Direction, Expect, Fault, Field, Front, Launch, Limits, Link, Method,
-        Outcome, Press, Reason, Report, Scroll, Shot, ShotId, Tap, Target, Type, Wait,
+        Connect, Control, Direction, Expect, Fault, Field, Front, Halt, Launch, Limits, Link,
+        Method, Outcome, Press, Reason, Report, Scroll, Shot, ShotId, Tap, Target, Type, Wait,
         keys::Layout,
     },
     phone::Point,
 };
 
 mod batch;
+mod command;
 
 use batch::Progress;
 pub use batch::{Batched, Move, Stopped};
+pub(super) use command::{Coming, News};
 
 /// Requests that wait or run, of all agents and of one connection.
 const QUEUE: usize = 32;
@@ -276,6 +281,100 @@ impl Job {
     }
 }
 
+/// What waits for the iPhone, whoever asked for it.
+enum Turn {
+    Agent(Job),
+    Command(command::Ask),
+}
+
+impl Turn {
+    fn is_taken_over(&self, access: &dyn Access) -> bool {
+        match self {
+            Self::Agent(job) => is_taken_over(access, job.takes),
+            Self::Command(ask) => ask.is_taken_over(access),
+        }
+    }
+
+    fn refuse_taken(self, live: &Live, access: &dyn Access) {
+        match self {
+            Self::Agent(job) => {
+                let answer = refuse(access, &job.caller, &job.order, TAKEN, true);
+                let _ = job.finish(live, answer, None);
+            }
+            Self::Command(ask) => ask.refuse_taken(live, access),
+        }
+    }
+
+    fn refuse_stopping(self, live: &Live, access: &dyn Access) {
+        match self {
+            Self::Agent(job) => {
+                let answer = job.order.failed(false, "the server is stopping");
+                let _ = job.finish(live, answer, None);
+            }
+            Self::Command(ask) => ask.refuse_stopping(live, access),
+        }
+    }
+}
+
+const SCREEN_OFF: &str = "the owner turned the screen off with a command";
+
+/// Ends the batch that is running, between two of its steps.
+#[derive(Clone, Default)]
+struct Halting(Arc<Mutex<Halted>>);
+
+#[derive(Default)]
+struct Halted {
+    halt: Halt,
+    /// Because the screen is to be turned off.
+    for_lock: bool,
+}
+
+impl Halted {
+    fn stop(&mut self) {
+        self.for_lock = true;
+        self.halt.stop();
+    }
+}
+
+fn without_turn(e: mpsc::error::TrySendError<Turn>) -> mpsc::error::TrySendError<()> {
+    match e {
+        mpsc::error::TrySendError::Full(_) => mpsc::error::TrySendError::Full(()),
+        mpsc::error::TrySendError::Closed(_) => mpsc::error::TrySendError::Closed(()),
+    }
+}
+
+impl Halting {
+    fn now(&self) -> MutexGuard<'_, Halted> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// For the next batch. `locks` could have come just now.
+    fn begin(&self, locks: &mpsc::Receiver<Turn>) -> Halt {
+        let mut now = self.now();
+        *now = Halted::default();
+        if !locks.is_empty() {
+            now.stop();
+        }
+        now.halt.clone()
+    }
+
+    fn is_for_lock(&self) -> bool {
+        self.now().for_lock
+    }
+
+    /// In one go, so that this can only end a batch that began before.
+    fn send(
+        &self,
+        locks: &mpsc::Sender<Turn>,
+        turn: Turn,
+    ) -> Result<(), mpsc::error::TrySendError<()>> {
+        let mut now = self.now();
+        locks.try_send(turn).map_err(without_turn)?;
+        now.stop();
+        Ok(())
+    }
+}
+
 /// How many requests each connection has here.
 #[derive(Clone, Default)]
 pub(super) struct Places(Arc<Mutex<HashMap<String, usize>>>);
@@ -323,14 +422,18 @@ impl Drop for Place {
 
 #[derive(Clone)]
 pub struct Desk {
-    jobs: mpsc::Sender<Job>,
+    jobs: mpsc::Sender<Turn>,
+    /// Commands that turn the screen off. They come before everything else.
+    locks: mpsc::Sender<Turn>,
+    halting: Halting,
     access: Arc<dyn Access>,
+    limits: Limits,
     live: Live,
     places: Places,
     /// The control module, once it is started.
     started: Arc<OnceLock<Control>>,
-    /// Whether the app switcher may be open.
-    in_switcher: Arc<AtomicBool>,
+    /// The owner's page reads this too.
+    switcher: Memory,
     closing: CancellationToken,
     /// Whether nothing is held down any more, once it is closed.
     released: Arc<AtomicBool>,
@@ -340,13 +443,18 @@ pub struct Desk {
 impl Desk {
     /// The connection that `phone` makes is opened at once and stays open. While
     /// the owner has control, that waits until an agent may ask for something.
+    /// `folder` is where the commands keep their rules. `None` for a pretend iPhone,
+    /// which they do not use.
     pub fn open<C: Connect>(
         phone: impl FnOnce() -> C + Send + 'static,
         access: Arc<dyn Access>,
         limits: Limits,
-        switcher: Option<PathBuf>,
+        folder: Option<PathBuf>,
     ) -> std::io::Result<Self> {
-        let (jobs, queue) = mpsc::channel::<Job>(QUEUE);
+        let (jobs, queue) = mpsc::channel(QUEUE);
+        let (lock, locks) = mpsc::channel(QUEUE_OF_ONE);
+        let halting = Halting::default();
+        let halts = halting.clone();
         // Asking for permission reads a file. The control module times presses,
         // so it runs on other threads than that.
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -366,8 +474,9 @@ impl Desk {
         let shown = live.clone();
         let started = Arc::<OnceLock<_>>::default();
         let start = started.clone();
-        let switcher = Switcher::new(switcher);
-        let in_switcher = switcher.is_open.clone();
+        let switcher = Memory::new(folder.clone());
+        let known = limits.clone();
+        let shared = switcher.clone();
         std::thread::Builder::new()
             .name("desk".into())
             .stack_size(crate::STACK_SIZE)
@@ -377,6 +486,8 @@ impl Desk {
                     let mut worker = Worker {
                         phone: Some(phone),
                         queue,
+                        locks,
+                        halting: halts,
                         waiting: VecDeque::new(),
                         access,
                         live,
@@ -392,42 +503,53 @@ impl Desk {
                         dead: false,
                         clock: Clock::default(),
                         started: start,
-                        switcher,
+                        switcher: Switcher::new(shared),
+                        folder,
+                        session: None,
                     };
                     if worker.access.takes().is_ok_and(|(_, taken)| !taken) {
                         worker.control();
                     }
                     while !worker.dead && !close.is_cancelled() {
                         worker.notice_take().await;
-                        let job = tokio::select! {
+                        let turn = tokio::select! {
                             biased;
                             () = close.cancelled() => break,
-                            job = worker.next() => job,
+                            turn = worker.next() => turn,
                             () = sleep(WATCH) => continue,
                         };
-                        let Some(job) = job else { break };
+                        let Some(turn) = turn else { break };
                         // Control may be back since, which is told before this runs.
                         worker.notice_take().await;
-                        worker.handle(job, &close).await;
+                        match turn {
+                            Turn::Agent(job) => worker.handle(job, &close).await,
+                            Turn::Command(ask) => worker.command(ask, &close).await,
+                        }
                     }
                     worker.queue.close();
-                    while let Ok(job) = worker.queue.try_recv() {
-                        worker.waiting.push_back(job);
+                    worker.locks.close();
+                    while let Ok(turn) = worker.locks.try_recv() {
+                        worker.waiting.push_back(turn);
                     }
-                    for job in worker.waiting.drain(..) {
-                        let answer = job.order.failed(false, "the server is stopping");
-                        let _ = job.finish(&worker.live, answer, None);
+                    while let Ok(turn) = worker.queue.try_recv() {
+                        worker.waiting.push_back(turn);
+                    }
+                    for turn in worker.waiting.drain(..) {
+                        turn.refuse_stopping(&worker.live, &*worker.access);
                     }
                     let_go.store(worker.let_go().await, Ordering::SeqCst);
                 });
             })?;
         Ok(Self {
             jobs,
+            locks: lock,
+            halting,
             access: asked,
+            limits: known,
             live: shown,
             places: Places::default(),
             started,
-            in_switcher,
+            switcher,
             closing,
             released,
             stopped,
@@ -439,12 +561,17 @@ impl Desk {
         &self.live
     }
 
+    /// The control module, once it is started.
+    pub(super) fn control(&self) -> Option<Control> {
+        self.started.get().cloned()
+    }
+
     /// Whether the screen may be shown right now. It waits for its turn behind an
     /// input that is running.
     pub async fn may_show(&self) -> Result<(), Hidden> {
         let control = self.started.get().ok_or(Hidden::NotConnected)?;
         let front = control.front().await.map_err(|_| Hidden::NoAnswer)?;
-        if self.in_switcher.load(Ordering::SeqCst) && protects_any(&*self.access) {
+        if self.switcher.is_open() && protects_any(&*self.access) {
             return Err(Hidden::Switcher);
         }
         match front {
@@ -536,14 +663,16 @@ impl Desk {
             run,
             _place: place,
         };
-        match self.jobs.try_send(job) {
-            Ok(()) => Ok(answer),
-            Err(mpsc::error::TrySendError::Full(job)) => Err(job
-                .order
-                .failed(false, "too many requests are waiting for the iPhone")),
-            Err(mpsc::error::TrySendError::Closed(job)) => {
-                Err(job.order.failed(false, "the server stopped"))
+        let (turn, why) = match self.jobs.try_send(Turn::Agent(job)) {
+            Ok(()) => return Ok(answer),
+            Err(mpsc::error::TrySendError::Full(turn)) => {
+                (turn, "too many requests are waiting for the iPhone")
             }
+            Err(mpsc::error::TrySendError::Closed(turn)) => (turn, "the server stopped"),
+        };
+        match turn {
+            Turn::Agent(job) => Err(job.order.failed(false, why)),
+            Turn::Command(_) => unreachable!("it was an agent's"),
         }
     }
 }
@@ -561,9 +690,12 @@ struct Capture {
 struct Worker<F> {
     /// Until it is used.
     phone: Option<F>,
-    queue: mpsc::Receiver<Job>,
+    queue: mpsc::Receiver<Turn>,
+    /// These come before everything else.
+    locks: mpsc::Receiver<Turn>,
+    halting: Halting,
     /// Taken out of the queue already. They come first.
-    waiting: VecDeque<Job>,
+    waiting: VecDeque<Turn>,
     access: Arc<dyn Access>,
     live: Live,
     /// The take that everything before was stopped for.
@@ -586,27 +718,25 @@ struct Worker<F> {
     started: Arc<OnceLock<Control>>,
     switcher: Switcher,
     clock: Clock,
+    /// Until it is used.
+    folder: Option<PathBuf>,
+    /// Carries out the commands, on the same control module.
+    session: Option<Session>,
 }
 
-/// Whether a command left the app switcher open before the server started. It
-/// shows other apps, also protected ones, while the app from before still counts as
-/// in front.
+/// The app switcher shows other apps, also protected ones, while the app from before
+/// still counts as in front.
 struct Switcher {
-    folder: Option<PathBuf>,
-    /// The owner's page reads this too.
-    is_open: Arc<AtomicBool>,
-    watch: Watch,
+    /// A command or the server before this one may have left it open.
+    memory: Memory,
     /// What counted as in front at first, or after the last input.
     under: Option<Front>,
 }
 
 impl Switcher {
-    fn new(folder: Option<PathBuf>) -> Self {
-        let is_open = folder.as_deref().is_some_and(saved::in_switcher);
+    fn new(memory: Memory) -> Self {
         Self {
-            folder,
-            is_open: Arc::new(AtomicBool::new(is_open)),
-            watch: Watch::default(),
+            memory,
             under: None,
         }
     }
@@ -614,7 +744,7 @@ impl Switcher {
     /// Before an input.
     fn begins(&mut self) {
         self.under = None;
-        self.watch.begin();
+        self.memory.watch.begin();
     }
 
     /// Another app in front means that the owner opened it. The Home Screen does
@@ -628,22 +758,14 @@ impl Switcher {
         }
         let is_new = self.under.as_ref().is_some_and(|under| under != front);
         if is_new && matches!(front, Front::App(_)) {
-            self.watch.was_left_by_hand();
+            self.memory.watch.was_left_by_hand();
         } else {
-            self.watch.may_be_back();
+            self.memory.watch.may_be_back();
         }
     }
 
     fn is_open(&self) -> bool {
-        self.is_open.load(Ordering::SeqCst)
-    }
-
-    fn is_gone(&mut self) {
-        self.is_open.store(false, Ordering::SeqCst);
-        self.watch.end();
-        if let Some(folder) = &self.folder {
-            saved::left_switcher(folder);
-        }
+        self.memory.is_open()
     }
 }
 
@@ -755,18 +877,17 @@ fn check_allowed(
 fn drop_waiting(
     access: &dyn Access,
     live: &Live,
-    queue: &mut mpsc::Receiver<Job>,
-    waiting: &mut VecDeque<Job>,
+    queue: &mut mpsc::Receiver<Turn>,
+    waiting: &mut VecDeque<Turn>,
 ) {
-    while let Ok(job) = queue.try_recv() {
-        waiting.push_back(job);
+    while let Ok(turn) = queue.try_recv() {
+        waiting.push_back(turn);
     }
-    for job in std::mem::take(waiting) {
-        if is_taken_over(access, job.takes) {
-            let answer = refuse(access, &job.caller, &job.order, TAKEN, true);
-            let _ = job.finish(live, answer, None);
+    for turn in std::mem::take(waiting) {
+        if turn.is_taken_over(access) {
+            turn.refuse_taken(live, access);
         } else {
-            waiting.push_back(job);
+            waiting.push_back(turn);
         }
     }
 }
@@ -792,10 +913,17 @@ pub(crate) async fn hand_over(control: &Control) -> bool {
 }
 
 impl<C: Connect, F: FnOnce() -> C> Worker<F> {
-    async fn next(&mut self) -> Option<Job> {
-        match self.waiting.pop_front() {
-            Some(job) => Some(job),
-            None => self.queue.recv().await,
+    async fn next(&mut self) -> Option<Turn> {
+        if let Ok(turn) = self.locks.try_recv() {
+            return Some(turn);
+        }
+        if let Some(turn) = self.waiting.pop_front() {
+            return Some(turn);
+        }
+        tokio::select! {
+            biased;
+            Some(turn) = self.locks.recv() => Some(turn),
+            turn = self.queue.recv() => turn,
         }
     }
 
@@ -880,6 +1008,7 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
         let began = Instant::now();
         self.live.work(Some(Working {
             agent: caller.app.clone(),
+            is_command: false,
             input: *input,
         }));
         let (given, held) = (Cell::new(false), Cell::new(false));
@@ -902,6 +1031,7 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
             progress: &progress,
         };
         let control = self.control();
+        let latest = self.latest;
         self.clock.start();
         let refused = async {
             loop {
@@ -931,6 +1061,8 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
             dead: &mut self.dead,
             switcher: &mut self.switcher,
             clock: &self.clock,
+            locks: &self.locks,
+            halting: &self.halting,
         };
         let mut work = Box::pin(hands.work(&run, reply));
         let answer = tokio::select! {
@@ -981,6 +1113,11 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
             }
         };
         drop(work);
+        if let Some(session) = &mut self.session
+            && (given.get() || self.latest != latest)
+        {
+            session.others_were_here(given.get());
+        }
         // Otherwise the next take or the end of the server tells.
         let is_known = stopping.get() || answer.outcome() != Some(Outcome::Unknown);
         if marked.get() && is_known && !held.get() {
@@ -1024,8 +1161,14 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
     fn control(&mut self) -> Control {
         if let Some(phone) = self.phone.take() {
             let phone = Timed::new(phone(), self.clock.clone());
-            let phone = Watched::new(phone, self.switcher.watch.clone());
+            let phone = Watched::new(phone, self.switcher.memory.watch.clone());
+            let calls = Calls::default();
+            let phone = Measured::new(phone, calls.clone());
             let control = Control::start(phone, self.limits.clone());
+            self.session = self.folder.take().map(|folder| {
+                let (rules, memory) = (Rules::in_folder(folder), self.switcher.memory.clone());
+                Session::over(control.clone(), calls, rules, memory, self.limits.seen)
+            });
             let _ = self.started.set(control.clone());
             self.control = Some(control);
         }
@@ -1091,6 +1234,8 @@ struct Hands<'a> {
     dead: &'a mut bool,
     switcher: &'a mut Switcher,
     clock: &'a Clock,
+    locks: &'a mpsc::Receiver<Turn>,
+    halting: &'a Halting,
 }
 
 impl Hands<'_> {
@@ -1173,17 +1318,31 @@ impl Hands<'_> {
     async fn screenshot(&mut self, run: &Run<'_>) -> Result<View, String> {
         let before = self.front(run).await?;
         // The screen may have kept moving when an app was opened.
-        if self.switcher.watch.is_leaving() {
+        if self.switcher.memory.watch.is_leaving() {
             self.wait_for_switcher(&before).await;
         }
         let at = Instant::now();
-        let shot = self.picture(run).await?;
-        self.view(run, before, shot, at).await
+        if before == Front::Locked {
+            // No app is there to keep out of.
+            let shot = self.picture(run, None).await?;
+            return self.view(run, before, shot, at).await;
+        }
+        let shot = self.picture(run, Some(before.clone())).await?;
+        self.view_checked(run, before, shot, at)
+    }
+
+    /// The control module, which leaves the protected apps alone. From here on,
+    /// protecting another one ends the request.
+    fn apart(&self, run: &Run<'_>) -> Result<Control, String> {
+        let apps = self.access.protected()?;
+        *run.keep_out.borrow_mut() = Some(apps.clone());
+        Ok(self.phone.keeping_out(apps))
     }
 
     /// A picture, or what the agent may know about why there is none.
-    async fn picture(&mut self, run: &Run<'_>) -> Result<Shot, String> {
-        let reason = match self.capture().await {
+    /// With `front`, it is one to show. Without, nobody sees it.
+    async fn picture(&mut self, run: &Run<'_>, front: Option<Front>) -> Result<Shot, String> {
+        let reason = match self.capture(run, front).await? {
             Ok(shot) => return Ok(shot),
             Err(reason) => reason,
         };
@@ -1205,7 +1364,7 @@ impl Hands<'_> {
     /// Right after something that left the app switcher, whoever asked for it.
     /// Forgets it once it is surely gone from the screen.
     async fn leave_switcher(&mut self, front: Option<&Front>) {
-        self.switcher.watch.has_left();
+        self.switcher.memory.watch.has_left();
         // Not by hand.
         self.switcher.under = front.cloned();
         if let Some(front) = front {
@@ -1220,19 +1379,33 @@ impl Hands<'_> {
             Ok(apps) if self.switcher.is_open() && !apps.is_empty() => apps,
             _ => return,
         };
-        let gone = self.switcher.watch.gone(self.phone, front, keep_out).await;
+        let gone = self
+            .switcher
+            .memory
+            .watch
+            .gone(self.phone, front, keep_out)
+            .await;
         if let Ok(shot) = gone {
             *self.latest = shot.map(|shot| shot.id);
-            self.switcher.is_gone();
+            self.switcher.memory.is_gone();
         }
     }
 
-    async fn capture(&mut self) -> Result<Shot, Reason> {
+    async fn capture(
+        &mut self,
+        run: &Run<'_>,
+        front: Option<Front>,
+    ) -> Result<Result<Shot, Reason>, String> {
         if self.may_be_in_switcher() {
-            return Err(Reason::AppSwitcher);
+            return Ok(Err(Reason::AppSwitcher));
         }
-        let shot = self.phone.capture().await?;
-        *self.latest = Some(shot.id);
+        let shot = match front {
+            Some(front) => self.apart(run)?.capture_of(front).await,
+            None => self.phone.capture().await,
+        };
+        if let Ok(shot) = &shot {
+            *self.latest = Some(shot.id);
+        }
         Ok(shot)
     }
 
@@ -1340,7 +1513,7 @@ impl Hands<'_> {
             return Err("the agent left".into());
         }
         check_allowed(&**self.access, run.caller, Need::Act, run.takes)?;
-        let control = self.phone;
+        let control = self.apart(run)?;
         run.give(&**self.access);
         let report = match run.order.clone() {
             Order::Tap {
@@ -1427,7 +1600,7 @@ impl Hands<'_> {
         }
         // Another agent has looked since, but nobody sent an input. The control
         // module accepts only the newest picture of all, so it needs one.
-        Ok(self.picture(run).await?.id)
+        Ok(self.picture(run, None).await?.id)
     }
 
     /// The bundle ID, unless the owner protects that app.
@@ -1484,31 +1657,50 @@ impl Hands<'_> {
         if opened && report.reason.is_none() {
             self.leave_switcher(report.front.as_ref()).await;
         }
-        let is_wanted = !matches!(run.order, Order::Open { show: false, .. });
+        let is_wanted = !matches!(
+            run.order,
+            Order::Open { show: false, .. } | Order::Tap { show: false, .. }
+        );
         let may_look = is_wanted && self.access.permit(run.caller, Need::Look).is_ok();
         let at = Instant::now();
-        let shot = match report.capture.filter(|_| !early) {
-            Some(shot) => {
-                *self.latest = Some(shot.id);
-                Some(shot)
-            }
-            None if opened && may_look => {
+        // With a reading, the front could be from another moment.
+        let has_apps = run
+            .keep_out
+            .borrow()
+            .as_ref()
+            .is_some_and(|k| !k.is_empty());
+        let is_checked = has_apps && report.screen.is_none();
+        let shot = report.capture.filter(|_| !early);
+        if let Some(shot) = &shot {
+            *self.latest = Some(shot.id);
+        }
+        let view = match (shot, report.front) {
+            _ if !may_look => return acted,
+            (Some(shot), Some(front)) if is_checked => self.view_checked(run, front, shot, at),
+            (Some(shot), Some(front)) => self.view(run, front, shot, at).await,
+            (None, Some(front)) if opened => {
                 let opened = self.clock.launched().unwrap_or(at);
                 sleep_until(opened + OPENING).await;
-                self.capture().await.ok()
-            }
-            None => None,
-        };
-        if let (Some(shot), Some(front), true) = (shot, report.front, may_look) {
-            match self.view(run, front, shot, at).await {
-                Ok(view) => acted.view = Some(view),
-                Err(why) => {
-                    let detail = acted
-                        .detail
-                        .take()
-                        .map_or(String::new(), |d| format!("{d}. "));
-                    acted.detail = Some(format!("{detail}No picture: {why}"));
+                match self.picture(run, Some(front.clone())).await {
+                    Ok(shot) => self.view_checked(run, front, shot, at),
+                    Err(why) => Err(why),
                 }
+            }
+            _ if report.outcome != Outcome::Sent => return acted,
+            _ => Err(
+                "the screen kept moving, or another app came to the front. Take a new \
+                      screenshot"
+                    .into(),
+            ),
+        };
+        match view {
+            Ok(view) => acted.view = Some(view),
+            Err(why) => {
+                let detail = acted
+                    .detail
+                    .take()
+                    .map_or(String::new(), |d| format!("{d}. "));
+                acted.detail = Some(format!("{detail}No picture: {why}"));
             }
         }
         acted
@@ -1623,16 +1815,18 @@ mod tests {
         fake::{Fake, Trouble},
     };
 
-    fn worker(phone: Fake, access: &Switch) -> (Worker<impl FnOnce() -> Fake>, mpsc::Sender<Job>) {
+    fn worker(phone: Fake, access: &Switch) -> (Worker<impl FnOnce() -> Fake>, mpsc::Sender<Turn>) {
         let (jobs, queue) = mpsc::channel(QUEUE);
         let worker = Worker {
             phone: Some(|| phone),
             queue,
+            locks: mpsc::channel(1).1,
+            halting: Halting::default(),
             waiting: VecDeque::new(),
             access: Arc::new(access.clone()),
             live: Live::default(),
             started: Arc::default(),
-            switcher: Switcher::new(None),
+            switcher: Switcher::new(Memory::new(None)),
             stopped_for: None,
             handed_over: false,
             looked: HashMap::new(),
@@ -1644,6 +1838,8 @@ mod tests {
             latest: None,
             dead: false,
             clock: Clock::default(),
+            folder: None,
+            session: None,
         };
         (worker, jobs)
     }

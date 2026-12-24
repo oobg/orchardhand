@@ -4,7 +4,10 @@
 //! lock right before each input. A session adds what the control module does not
 //! know: pausing, protected apps, and which picture the caller has seen.
 
-use std::time::{Duration, Instant};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use tokio::time::sleep;
 
@@ -18,13 +21,12 @@ use super::{
     names, picture,
     reason::Code,
     rules::{Policy, Rules},
-    saved,
     status::{self, Health},
-    switcher::{Watch, Watched},
+    switcher::{Apart, Memory, Watched},
 };
 use crate::{
     control::{
-        self, Batch, BatchReport, Change, Connect, Control, Direction, Expect, Field, Front,
+        self, Batch, BatchReport, Change, Connect, Control, Direction, Expect, Field, Front, Halt,
         KeyPress, Launch, Limits, Link, Method, Outcome, Reason, Report, Say, Scroll, Shot, ShotId,
         Swipe, Tap, Target, keys::Layout,
     },
@@ -71,14 +73,14 @@ pub struct Session {
     fresh: Duration,
     /// Whether there has been a connection.
     was_up: bool,
-    /// The app switcher may be open. No service says so, and the app from before
-    /// still counts as in front.
-    in_switcher: bool,
-    watch: Watch,
+    /// While it may be open, the app from before still counts as in front.
+    switcher: Memory,
     /// How often the owner had taken control at the last request.
     pauses: Option<u64>,
     /// The rules when the current request began.
     policy: Option<Policy>,
+    /// Ends a batch before its next step.
+    halt: Halt,
 }
 
 /// An app that was looked up by name.
@@ -139,24 +141,51 @@ impl Timer {
 impl Session {
     /// Starts connecting at once.
     pub fn start(connect: impl Connect, limits: Limits, rules: Rules) -> Self {
-        let id = uuid::Uuid::new_v4().simple().to_string();
         let calls = Calls::default();
         let fresh = limits.seen;
-        let in_switcher = saved::in_switcher(rules.folder());
-        let watch = Watch::default();
-        let connect = Watched::new(connect, watch.clone());
+        let switcher = Memory::new(Some(rules.folder().to_owned()));
+        let connect = Watched::new(connect, switcher.watch.clone());
+        let control = Control::start(Measured::new(connect, calls.clone()), limits);
+        Self::over(control, calls, rules, switcher, fresh)
+    }
+
+    /// On a connection that others use too. `calls` and `switcher` have to hear of
+    /// everything that goes over it.
+    pub(crate) fn over(
+        control: Control,
+        calls: Calls,
+        rules: Rules,
+        switcher: Memory,
+        fresh: Duration,
+    ) -> Self {
+        let id = uuid::Uuid::new_v4().simple().to_string();
         Self {
-            control: Control::start(Measured::new(connect, calls.clone()), limits),
+            control,
             calls,
             rules,
             id: id[..8].to_owned(),
             seen: None,
             fresh,
             was_up: false,
-            in_switcher,
-            watch,
+            switcher,
             pauses: None,
             policy: None,
+            halt: Halt::default(),
+        }
+    }
+
+    /// For the next request.
+    pub(crate) fn stop_with(&mut self, halt: Halt) {
+        self.halt = halt;
+    }
+
+    /// Someone else has used the iPhone. After an input the last picture is worth
+    /// nothing. Otherwise it is compared with the screen before it is used.
+    pub(crate) fn others_were_here(&mut self, sent: bool) {
+        if sent {
+            self.seen = None;
+        } else if let Some(seen) = &mut self.seen {
+            seen.is_used = true;
         }
     }
 
@@ -167,35 +196,7 @@ impl Session {
 
     /// For `ohand devices`. It never says which app is in front.
     pub async fn describe(&self) -> Found {
-        let mut found = Found::new("saved", "tailscale");
-        match self.control.link() {
-            Link::Up | Link::Quiet => {
-                // From its turn on, the control module limits the answer.
-                let asked = self.control.front_and_power(TURN).await;
-                if matches!(asked, Err(Reason::Waited | Reason::Busy)) {
-                    return Found::busy();
-                }
-                let asked = status::answered(asked);
-                found.connected = asked.is_ok();
-                // There is no connection before the image is mounted.
-                found.developer_image = Some(true);
-                found.error = asked.as_ref().err().cloned();
-                if let Ok(Some((front, power))) = asked {
-                    let health = Health::from(Some(front), power).await;
-                    found.developer_mode = health.developer_mode;
-                    found.locked = health.locked;
-                    found.battery = health.power.percent;
-                    found.charging = health.power.charging;
-                }
-            }
-            Link::Connecting => found.error = Some("connecting".into()),
-            Link::Preparing(what) => {
-                found.connected = true;
-                found.error = Some(what);
-            }
-            Link::Down { error, .. } => found.error = Some(error),
-        }
-        found
+        describe(&self.control).await
     }
 
     /// Lets go of the iPhone and closes the connection. `false` when the iPhone did
@@ -216,7 +217,7 @@ impl Session {
 
     /// Like [`Session::handle`], for a request that has waited. `asked` is what
     /// [`Rules::arrive`] said when it came.
-    pub(super) async fn handle_asked(
+    pub(crate) async fn handle_asked(
         &mut self,
         request: &Request,
         asked: u64,
@@ -291,48 +292,10 @@ impl Session {
     }
 
     async fn connected(&mut self, always: bool, say: Say<'_>) -> Result<(), Why> {
-        let began = tokio::time::Instant::now();
-        let mut said = String::new();
-        let mut failures_before = None;
-        loop {
-            let limit = match self.control.link() {
-                Link::Up | Link::Quiet => {
-                    self.was_up = true;
-                    return Ok(());
-                }
-                Link::Down {
-                    error,
-                    failures,
-                    retry_in,
-                } => {
-                    // A connection that worked is tried again in a moment, so
-                    // wait for that one try.
-                    let before = *failures_before.get_or_insert(failures);
-                    if !self.was_up || failures > before || retry_in > SOON {
-                        return Err(Why::new(Code::NotConnected, error));
-                    }
-                    CONNECTING
-                }
-                Link::Connecting => CONNECTING,
-                Link::Preparing(what) => {
-                    if what != said {
-                        say(&what);
-                        said = what;
-                    }
-                    PREPARING
-                }
-            };
-            if began.elapsed() > limit {
-                return Err(Why::new(
-                    Code::NotConnected,
-                    "the iPhone did not answer in time",
-                ));
-            }
-            if !always {
-                self.rules.permit()?;
-            }
-            sleep(POLL).await;
-        }
+        let rules = (!always).then_some(&self.rules);
+        until_connected(&self.control, self.was_up, rules, say).await?;
+        self.was_up = true;
+        Ok(())
     }
 
     /// What is in front, unless the owner protects it or it could be protected.
@@ -390,9 +353,7 @@ impl Session {
     fn will_go(&mut self, moves: &[Move]) -> Result<(), Why> {
         let recents = |step: &Move| matches!(step, Move::Go { to: Go::Recents });
         if moves.iter().any(recents) {
-            self.in_switcher = true;
-            self.watch.opens();
-            saved::opens_switcher(self.rules.folder()).map_err(|e| {
+            self.switcher.opens().map_err(|e| {
                 Why::new(
                     Code::Refused,
                     format!("cannot remember that the app switcher is open: {e}"),
@@ -404,11 +365,11 @@ impl Session {
 
     /// What is in front before steps that could leave the app switcher.
     async fn under_switcher(&self) -> Option<Front> {
-        if !self.in_switcher {
-            self.watch.end();
+        if !self.switcher.is_open() {
+            self.switcher.watch.end();
             return None;
         }
-        self.watch.begin();
+        self.switcher.watch.begin();
         self.control.front().await.ok()
     }
 
@@ -436,7 +397,7 @@ impl Session {
 
     /// After steps that left the app switcher.
     async fn leave_switcher(&mut self, front: Option<&Front>, timer: &mut Timer) {
-        self.watch.has_left();
+        self.switcher.watch.has_left();
         if let Some(front) = front {
             self.wait_for_switcher(front, timer).await;
         }
@@ -447,23 +408,17 @@ impl Session {
     /// because the owner could protect one at any time.
     async fn wait_for_switcher(&mut self, front: &Front, timer: &mut Timer) {
         let keep_out = match self.rules.permit() {
-            Ok(policy) if self.in_switcher => policy.protected(),
+            Ok(policy) if self.switcher.is_open() => policy.protected(),
             _ => return,
         };
         if keep_out.is_empty() {
             return;
         }
-        let (control, watch) = (self.control.clone(), self.watch.clone());
+        let (control, watch) = (self.control.clone(), self.switcher.watch.clone());
         let waiting = self.watched(watch.gone(&control, front, keep_out));
         if timer.time("app switcher", waiting).await.0.is_ok() {
-            self.left_switcher();
+            self.switcher.is_gone();
         }
-    }
-
-    fn left_switcher(&mut self) {
-        self.in_switcher = false;
-        self.watch.end();
-        saved::left_switcher(self.rules.folder());
     }
 
     /// The rules, unless the owner made them stricter since the request began.
@@ -480,7 +435,7 @@ impl Session {
 
     fn allowed(&self, front: &Front) -> Result<(), Why> {
         let policy = self.rules.permit()?;
-        if self.in_switcher && !policy.protected().is_empty() {
+        if self.switcher.is_open() && !policy.protected().is_empty() {
             let mut why = Why::from(&Reason::AppSwitcher);
             why.message = SWITCHER.into();
             return Err(why);
@@ -521,8 +476,8 @@ impl Session {
 
     async fn screen(&mut self, timer: &mut Timer) -> Result<Answer, Why> {
         // It may have kept moving when an app was opened.
-        if self.in_switcher
-            && self.watch.is_leaving()
+        if self.switcher.is_open()
+            && self.switcher.watch.is_leaving()
             && let Ok(front) = self.control.front().await
         {
             self.wait_for_switcher(&front, timer).await;
@@ -703,6 +658,7 @@ impl Session {
             // It is known which app is next, but not whether it is protected.
             return self.batch(&[Move::Go { to }], None, show, timer).await;
         }
+        self.switcher.watch.home_rested().await;
         let control = self.control.clone();
         let keep_out = self.still_permitted()?.protected();
         self.will_go(&[Move::Go { to }])?;
@@ -855,10 +811,11 @@ impl Session {
                 Move::Tap { .. } | Move::Swipe { .. } | Move::Type { .. }
             )
         };
-        let switcher_from = match self.in_switcher && !self.rules.permit()?.protected().is_empty() {
-            true => Some(0),
-            false => moves.iter().position(recents),
-        };
+        let switcher_from =
+            match self.switcher.is_open() && !self.rules.permit()?.protected().is_empty() {
+                true => Some(0),
+                false => moves.iter().position(recents),
+            };
         // Its cards stay on the screen for a moment after an app was opened.
         if switcher_from.is_some_and(|first| moves[first..].iter().any(touches)) {
             let mut why = Why::from(&Reason::AppSwitcher);
@@ -890,7 +847,8 @@ impl Session {
             keep_out: self.still_permitted()?.protected(),
             show: show && switcher_from.is_none(),
             steps,
-            ..Batch::default()
+            halt: self.halt.clone(),
+            gate: Some(Arc::new(Apart(self.switcher.watch.clone()))),
         };
         self.will_go(&moves)?;
         let before = self.under_switcher().await;
@@ -906,6 +864,11 @@ impl Session {
             self.leave_switcher(report.front.as_ref(), timer).await;
         }
         let done = report.done.len();
+        // Whoever ended it wants something else now.
+        let was_halted = report
+            .stopped
+            .as_ref()
+            .is_some_and(|stopped| stopped.report.reason == Some(Reason::Halted));
         let mut last = match report.stopped {
             None => {
                 let mut last = report
@@ -935,7 +898,8 @@ impl Session {
             // Only for the picture, which shows what the first steps did.
             last.outcome = Outcome::Sent;
         }
-        let mut answer = self.conclude((last, stopped), show && sent, timer).await;
+        let show = show && sent && !was_halted;
+        let mut answer = self.conclude((last, stopped), show, timer).await;
         if partial {
             answer.outcome = Ending::Partial;
         }
@@ -966,6 +930,7 @@ impl Session {
         if is_behind(&report) {
             // Opening twice does no harm, and from the Home Screen nothing is in
             // the way.
+            self.switcher.watch.home_rested().await;
             let keep_out = self.rules.permit().map(|rules| rules.protected());
             let going = control.go(control::Go::Home, keep_out.unwrap_or_default());
             let home = timer.time("home", self.watched(going)).await;
@@ -976,7 +941,7 @@ impl Session {
                     .await;
             }
         }
-        if self.in_switcher {
+        if self.switcher.is_open() {
             report.0.capture = None;
             if report.0.outcome == Outcome::Sent && report.0.reason.is_none() {
                 self.leave_switcher(report.0.front.as_ref(), timer).await;
@@ -1073,6 +1038,87 @@ impl Session {
             });
         }
         answer
+    }
+}
+
+/// What is known about the iPhone. It never says which app is in front.
+pub(crate) async fn describe(control: &Control) -> Found {
+    let mut found = Found::new("saved", "tailscale");
+    match control.link() {
+        Link::Up | Link::Quiet => {
+            // From its turn on, the control module limits the answer.
+            let asked = control.front_and_power(TURN).await;
+            if matches!(asked, Err(Reason::Waited | Reason::Busy)) {
+                return Found::busy();
+            }
+            let asked = status::answered(asked);
+            found.connected = asked.is_ok();
+            // There is no connection before the image is mounted.
+            found.developer_image = Some(true);
+            found.error = asked.as_ref().err().cloned();
+            if let Ok(Some((front, power))) = asked {
+                let health = Health::from(Some(front), power).await;
+                found.developer_mode = health.developer_mode;
+                found.locked = health.locked;
+                found.battery = health.power.percent;
+                found.charging = health.power.charging;
+            }
+        }
+        Link::Connecting => found.error = Some("connecting".into()),
+        Link::Preparing(what) => {
+            found.connected = true;
+            found.error = Some(what);
+        }
+        Link::Down { error, .. } => found.error = Some(error),
+    }
+    found
+}
+
+/// Waits for the connection. `was_up`: it worked before. `rules` can end the wait.
+pub(crate) async fn until_connected(
+    control: &Control,
+    was_up: bool,
+    rules: Option<&Rules>,
+    say: Say<'_>,
+) -> Result<(), Why> {
+    let began = tokio::time::Instant::now();
+    let mut said = String::new();
+    let mut failures_before = None;
+    loop {
+        let limit = match control.link() {
+            Link::Up | Link::Quiet => return Ok(()),
+            Link::Down {
+                error,
+                failures,
+                retry_in,
+            } => {
+                // A connection that worked is tried again in a moment, so
+                // wait for that one try.
+                let before = *failures_before.get_or_insert(failures);
+                if !was_up || failures > before || retry_in > SOON {
+                    return Err(Why::new(Code::NotConnected, error));
+                }
+                CONNECTING
+            }
+            Link::Connecting => CONNECTING,
+            Link::Preparing(what) => {
+                if what != said {
+                    say(&what);
+                    said = what;
+                }
+                PREPARING
+            }
+        };
+        if began.elapsed() > limit {
+            return Err(Why::new(
+                Code::NotConnected,
+                "the iPhone did not answer in time",
+            ));
+        }
+        if let Some(rules) = rules {
+            rules.permit()?;
+        }
+        sleep(POLL).await;
     }
 }
 

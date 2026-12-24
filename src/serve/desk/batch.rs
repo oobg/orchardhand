@@ -4,7 +4,10 @@
 use std::pin::Pin;
 
 use super::*;
-use crate::control::{Batch, Condition, Gate, Go, Halt, Next, Step};
+use crate::{
+    cli::switcher::{Apart, Watch},
+    control::{Batch, Condition, Gate, Go, Next, Step},
+};
 
 /// Each picture is a few megabytes.
 const PICTURES: usize = 3;
@@ -172,6 +175,7 @@ struct Guard {
     /// How often the owner had taken control when the batch was asked for.
     takes: u64,
     progress: Progress,
+    watch: Watch,
 }
 
 impl std::fmt::Debug for Guard {
@@ -198,11 +202,12 @@ impl Gate for Guard {
         &'a self,
         next: Next<'a>,
     ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'a>> {
-        let answer = self.check(&next);
-        if answer.is_ok() {
+        Box::pin(async move {
+            Apart::before(&self.watch, next.action).await;
+            self.check(&next)?;
             self.progress.counts().begun = next.step + 1;
-        }
-        Box::pin(std::future::ready(answer))
+            Ok(())
+        })
     }
 
     fn after(&self, step: usize, report: &Report) {
@@ -280,7 +285,7 @@ impl Hands<'_> {
             return Err("the agent left".into());
         }
         check_allowed(&**self.access, run.caller, Need::Act, run.takes)?;
-        let halt = Halt::default();
+        let halt = self.halting.begin(self.locks);
         let batch = Batch {
             expect: Some(expect),
             seen,
@@ -291,6 +296,7 @@ impl Hands<'_> {
                 caller: run.caller.clone(),
                 takes: run.takes,
                 progress: run.progress.clone(),
+                watch: self.switcher.memory.watch.clone(),
             })),
             show: show && !in_switcher,
             steps: plan,
@@ -325,13 +331,15 @@ impl Hands<'_> {
         {
             run.held.set(true);
         }
+        let is_locking = self.halting.is_for_lock();
         let stopped = stopped.map(|s| Stopped {
             outcome: s.report.outcome,
             more: s.more_sent,
-            why: s.report.reason.as_ref().map_or_else(
-                || "nobody could check this step".into(),
-                |reason| self.explain(reason),
-            ),
+            why: match &s.report.reason {
+                None => "nobody could check this step".into(),
+                Some(Reason::Halted) if is_locking => SCREEN_OFF.into(),
+                Some(reason) => self.explain(reason),
+            },
         });
         let done = report.done.len();
         let mut batched = Batched {
@@ -369,7 +377,7 @@ impl Hands<'_> {
         if let Some(shot) = &shot {
             *self.latest = Some(shot.id);
         }
-        if show && may_look && batched.outcome != Outcome::NotSent {
+        if show && may_look && !is_locking && batched.outcome != Outcome::NotSent {
             let at = Instant::now();
             let view = match (shot, report.front.take()) {
                 // With a reading, the front could be from another moment.

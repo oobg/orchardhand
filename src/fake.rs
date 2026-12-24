@@ -93,6 +93,8 @@ struct State {
     trouble: Trouble,
     front: Front,
     next_front: Option<Front>,
+    /// Something shows for a moment during the next picture.
+    flashes: bool,
     actions: Vec<String>,
     connections: usize,
     looks: usize,
@@ -140,6 +142,7 @@ impl Default for Fake {
             trouble: Trouble::None,
             front: Front::App("com.example.orchard".into()),
             next_front: None,
+            flashes: false,
             actions: Vec::new(),
             connections: 0,
             looks: 0,
@@ -247,6 +250,12 @@ impl Fake {
     /// Changes what is in front as soon as the next picture is taken.
     pub fn show_during_look(&self, front: Front) {
         self.state().next_front = Some(front);
+    }
+
+    /// Another app shows for a moment while the next picture is taken. By the next
+    /// question, the one from before is back.
+    pub fn flash_during_look(&self) {
+        self.state().flashes = true;
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -396,6 +405,9 @@ impl Device for Fake {
         if let Some(next) = state.next_front.take() {
             state.front = next;
         }
+        if std::mem::take(&mut state.flashes) {
+            state.screen_changes();
+        }
         if state.trouble == Trouble::Look {
             return Err(Fault::Failed("no picture of \"Account 1234\"".into()));
         }
@@ -459,13 +471,15 @@ impl Device for Fake {
     }
 
     async fn button(&mut self, button: Button, down: bool) -> Result<(), Fault> {
-        if button != Button::Home {
-            return Err(Fault::Unsupported);
-        }
+        let (name, front) = match button {
+            Button::Home => ("home", Front::Home),
+            Button::Lock => ("lock", Front::Locked),
+            _ => return Err(Fault::Unsupported),
+        };
         if down {
-            self.act("home".into()).await?;
+            self.act(name.into()).await?;
             let mut state = self.state();
-            state.front = Front::Home;
+            state.front = front;
             state.screen_changes();
         }
         Ok(())

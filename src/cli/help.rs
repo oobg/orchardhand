@@ -144,6 +144,7 @@ pub const MORE: &[More] = &[
         group: "Connect",
         notes: &[
             "The next command connects again. Without it, the connection closes 30 minutes after the last command.",
+            "It does not end `ohand serve`. While that runs, the commands use its connection.",
         ],
         examples: &["ohand stop"],
         ..NONE
@@ -401,6 +402,7 @@ pub const MORE: &[More] = &[
         notes: &[
             "Use it when you know every step and need not look in between.",
             "All lines are read before the first step goes out.",
+            "It has 2 minutes, or 45 seconds while `ohand serve` runs. Waits and text that alone take longer are refused then before the first step.",
             "It needs no picture when it begins with open, home, back or recents and has no tap or swipe.",
             "type has to be the first step in this version.",
             "Keep a step that sends, pays or deletes out of it.",
@@ -560,7 +562,7 @@ pub const MORE: &[More] = &[
         group: "For the owner: agents that use the MCP server",
         time: "until you stop it",
         notes: &[
-            "It takes the iPhone for itself: the commands that need the iPhone fail until it ends.",
+            "It keeps the only connection to the iPhone. Your commands use it too, and wait in one queue with the agents.",
             "A real iPhone needs --host, --pairing-file and a certificate for HTTPS. --fake tries it with a pretend one.",
         ],
         examples: &["ohand serve --fake"],

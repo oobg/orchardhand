@@ -21,6 +21,8 @@ HTTP server. The agent opens a page with a number, and you run `ohand approve <n
 
 - `--allow-host my-mac.example.ts.net` also accepts this computer's MagicDNS name.
 - The server reaches the iPhone over Tailscale only. The cable and the runner work with the other commands, not here.
+- Your own commands go on working. They use the [connection of the server](cli.md#while-ohand-serve-runs) and wait in the
+  same queue as the agents.
 - **Starting the server connects to the iPhone at once and restores its developer image if it is missing.** While you
   have [control](access.md#take-control), it waits until you return it and an agent asks for something.
 - It keeps the connection open and reconnects by itself. After the iPhone restarts, unlock it once.
@@ -77,6 +79,9 @@ and the same app must still be in front. Each capture is good for one input. Any
 `ohand take` make earlier captures invalid. A screenshot by another agent does not. Most actions answer with a new
 capture. `iphone_tap`, `iphone_open_app` and `iphone_batch` with `"show": false` skip it, which is faster when the
 agent does not need to look.
+
+With protected apps, a picture only counts if nothing moved while it was taken, and is tried up to 3 times. So there is
+none of a screen that keeps moving, such as a film. The answer then says why.
 
 Pictures have half the width and height of the screen, so that they arrive sooner. Positions are parts of the screen and
 do not depend on that.
@@ -136,7 +141,7 @@ The [short names](cli.md#short-names) from `ohand alias` also work for agents, w
 `iphone_names` lists them, with the [presets](cli.md#presets). It does not ask the iPhone, and works from the next request
 on after you change a name.
 
-- Agents cannot run a preset yet. You run it with `ohand do` while the server is off.
+- Agents cannot run a preset yet. You run it with `ohand do`.
 - It leaves out what you [protect](access.md#protected-apps), and names for commands, because those can hold text that
   you type.
 - It also leaves out a name that stands for the name of an app instead of a bundle ID, because nobody can tell then
