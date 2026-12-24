@@ -108,8 +108,10 @@ swipe up
 `ohand alias add notes com.apple.mobilenotes` gives an app a name for `open`, also in `run`. Apple's calculator, clock,
 maps, Safari, settings and weather have one already, in English and Korean. Those names always stand for the same app.
 
-A name close to `take`, `give`, `stop` or `lock`, such as `Take` or `tkae`, is refused, so that a slip never runs
-something else. If `aliases.json` is damaged, only commands that need a name stop. The message says where the file is.
+A name close to `take`, `give`, `stop` or `lock`, such as `Take`, `tkae` or `ｔａｋｅ`, is refused, so that a slip never runs
+something else. So is one close to their old names `pause` and `resume`, and one like `Safari` that only differs from a
+built-in name in its letters. If `aliases.json` is damaged, only commands that need a name stop. The message says where
+the file is.
 
 `ohand alias add down "swipe up" --command` makes `ohand down`. It can only stand for a command of `ohand`, never for a
 shell command or another alias.
@@ -172,7 +174,8 @@ output, and the result goes to standard error.
 The commands follow the same file as `ohand serve`.
 
 - After `ohand take`, every command that uses the iPhone is refused until `ohand give`, also your own, because an agent may
-  use the command line too. A running input stops. What was asked for or seen before does not count after `ohand give`.
+  use the command line too. A running input stops, and `ohand take` says whether the iPhone confirmed that nothing is held
+  down. It works without `ohand serve`. What was asked for or seen before does not count after `ohand give`.
 - While a protected app is in front, there is no picture and no input. `home` and `open` still work, so that you can leave
   it. `open` refuses to open a protected app.
 - A locked iPhone gets no input.
@@ -184,7 +187,8 @@ The commands follow the same file as `ohand serve`.
 login of `ohand serve`, change the rules file, or read the pairing file. Run agents that you do not trust as another
 user or on another computer.
 
-With `--runner`, only `ohand take` is respected, because a runner does not say which app is in front.
+With `--runner`, only `ohand take` is respected, because a runner does not say which app is in front. It refuses new
+commands. **It cannot stop one that is running already.**
 
 ## What cannot work
 

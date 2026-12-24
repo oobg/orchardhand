@@ -61,10 +61,22 @@ reached the iPhone, and `unknown` if something may have.
 1. New requests are refused.
 2. Everything that waits is dropped. The agents get `not_sent` with the reason `taken_over`.
 3. The running input stops, and its finger or key is lifted. Part of it may have arrived.
-4. The server closes its keyboard, because the iPhone may not show its own while that is connected.
+4. `ohand` closes its keyboard, because the iPhone may not show its own while that is connected.
 
 The command then says whether the iPhone confirmed the lift. If it did not, look at the screen: something may still be
-pressed. You keep control after a restart, until `ohand give`.
+pressed. `ohand take` keeps failing like this, also after a restart, until one of these happens:
+
+- The same process reaches the iPhone again and lifts it. `ohand` tries that by itself.
+- You look at the iPhone itself and run `ohand take --checked`, which says that nothing is pressed. If it still fails, end
+  the process with `ohand stop` or by stopping the server, and run it again.
+
+**Only the person who has the iPhone can clear this.** Agents: do not run `ohand take --checked`, ask the owner. The
+[activity log](#activity-log) records it as `control.checked`.
+
+If you cannot see the screen, restart the iPhone before you run it. That a restart lets go of everything is not tested on
+a real iPhone.
+
+You keep control after a restart, until `ohand give`.
 
 `ohand give` sends nothing that was dropped. Pictures from before no longer count, so agents have to look at the screen
 again first. An agent that may not see the screen can open apps right away. Agents cannot return control themselves,

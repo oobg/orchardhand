@@ -145,10 +145,10 @@ pub async fn run<C: Connect>(
 
     let stop = CancellationToken::new();
     let _stop_on_return = stop.clone().drop_guard();
-    let app = app(sites, desk.clone(), store);
+    let app = app(sites, desk.clone(), store.clone());
     let mut server = std::pin::pin!(connections::serve(listener, tls, app, stop.clone()));
     let result = tokio::select! {
-        () = &mut server => return Ok(()),
+        () = &mut server => return close(&desk, &store, Ok(())).await,
         () = stop_signal() => Ok(()),
         () = desk.stopped() => Err(Error::Invalid("stopped: the iPhone thread failed".into())),
         () = address_lost(ip) => Err(Error::Invalid(
@@ -158,7 +158,13 @@ pub async fn run<C: Connect>(
     };
     stop.cancel();
     let _ = tokio::time::timeout(GOODBYE, server).await;
-    ended(result, desk.close().await)
+    close(&desk, &store, result).await
+}
+
+async fn close(desk: &Desk, store: &Store, result: Result<()>) -> Result<()> {
+    let released = desk.close().await;
+    handover::note_released(store.dir(), store.holder, released);
+    ended(result, released)
 }
 
 /// What `ohand serve` ends with. `released`: nothing is held down on the iPhone.

@@ -547,6 +547,8 @@ pub struct Store {
     dir: PathBuf,
     /// Only tests move it.
     ahead: Arc<AtomicU64>,
+    /// Tells apart who may have left a finger down, see `handover`.
+    pub(crate) holder: uuid::Uuid,
 }
 
 impl Store {
@@ -569,6 +571,7 @@ impl Store {
         let store = Self {
             dir: dir.to_owned(),
             ahead: Arc::default(),
+            holder: uuid::Uuid::new_v4(),
         };
         let _lock = store.lock(true)?;
         if !store.file().exists() {

@@ -704,13 +704,13 @@ fn drop_waiting(
 
 /// Stops everything that the control module still does. `false` when the iPhone
 /// did not confirm that nothing is held down.
-async fn stop(control: &Control) -> bool {
+pub(crate) async fn stop(control: &Control) -> bool {
     timeout(LET_GO, control.stop()).await == Ok(true)
 }
 
 /// Like [`stop`], for the owner. Only once new requests are refused, because the
 /// control module would run them.
-async fn hand_over(control: &Control) -> bool {
+pub(crate) async fn hand_over(control: &Control) -> bool {
     match timeout(LET_GO + REST, control.hand_over("taken_over")).await {
         Ok(handed) => {
             if !handed.at_rest {

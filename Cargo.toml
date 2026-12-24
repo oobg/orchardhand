@@ -26,6 +26,7 @@ dirs = "6"
 ed25519-dalek = "3"
 getrandom = "0.4"
 hkdf = "0.12"
+httpdate = "1"
 hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 if-addrs = "0.16"
