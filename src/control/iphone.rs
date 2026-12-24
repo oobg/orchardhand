@@ -36,6 +36,7 @@ use idevice::{
     dvt::remote_server::RemoteServerClient,
     lockdown::LockdownClient,
     rsd::RsdHandshake,
+    springboardservices::{InterfaceOrientation, SpringBoardServicesClient},
     tcp::handle::AdapterHandle,
 };
 use plist::{Dictionary, Value};
@@ -49,7 +50,8 @@ use motion::Motion;
 
 use super::{
     App, Asking, Button, Changes, Connect, Device, Fault, Front, Fronts, Input, Launch, Power,
-    Powering, Reading, Say, Scene, Services, Touch, TreeReading, tree::Unread,
+    Powering, Reading, Say, Scene, Services, Touch, TreeReading,
+    tree::{Orientation, RawTree, Unread},
 };
 use crate::{
     media,
@@ -61,6 +63,8 @@ use crate::{
 mod tree;
 
 type Socket = Box<dyn ReadWrite>;
+/// How long a reading waits to hear which way the screen is turned.
+const TURNED: Duration = Duration::from_secs(2);
 
 /// Only iOS itself can put something here.
 const SYSTEM_EXTENSIONS: &str = "/System/Library/ExtensionKit/Extensions/";
@@ -726,6 +730,23 @@ async fn fault(adapter: &AdapterHandle, error: IdeviceError) -> Fault {
     fault_from(&error, !matches!(port, Ok(Err(_))))
 }
 
+/// Which way the screen is turned. `None` when the phone does not say, or holds it
+/// upside down, where nobody checked what positions mean.
+async fn orientation(mut adapter: AdapterHandle, rsd: RsdHandshake) -> Option<Orientation> {
+    let asking = async {
+        let mut client: SpringBoardServicesClient =
+            media::open_service(&mut adapter, &rsd).await.ok()?;
+        client.get_interface_orientation().await.ok()
+    };
+    match timeout(TURNED, asking).await.ok()?? {
+        InterfaceOrientation::Portrait => Some(Orientation::Portrait),
+        InterfaceOrientation::LandscapeLeft | InterfaceOrientation::LandscapeRight => {
+            Some(Orientation::Landscape)
+        }
+        InterfaceOrientation::PortraitUpsideDown | InterfaceOrientation::Unknown => None,
+    }
+}
+
 impl Device for IPhone {
     fn ask_front(&mut self) -> Asking {
         let questions = self.questions.clone();
@@ -762,7 +783,17 @@ impl Device for IPhone {
 
     fn read_tree(&mut self, quick: bool) -> TreeReading {
         match self.rsd.services.get(tree::SERVICE) {
-            Some(service) => tree::read(&self.adapter, service.port, &self.turns, quick),
+            Some(service) => {
+                let reading = tree::read(&self.adapter, service.port, &self.turns, quick);
+                let turned = orientation(self.adapter.clone(), self.rsd.clone());
+                Box::pin(async move {
+                    let (tree, orientation) = tokio::join!(reading, turned);
+                    tree.map(|tree| RawTree {
+                        orientation,
+                        ..tree
+                    })
+                })
+            }
             // Seen with Developer Mode off.
             None => Box::pin(async { Err(Unread::ServiceMissing) }),
         }

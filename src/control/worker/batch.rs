@@ -403,19 +403,7 @@ impl<C: Connect> Worker<C> {
                 let expect = run.expect()?;
                 let front = self.still_in(Some(&expect), &expect).await?;
                 let mut report = Report::new(Outcome::NotSent, None);
-                let unseen = self.look_after;
-                let (shot, pictured) = self
-                    .picture(self.limits.capture, Some(front.clone()))
-                    .await?;
-                let shows = match pictured {
-                    None => self.still_shows(&front).await,
-                    Some(pictured) if pictured == front => Ok(()),
-                    Some(other) => Err(Reason::OutdatedPicture(other)),
-                };
-                if let Err(reason) = shows {
-                    self.unsee(unseen);
-                    return Err(reason);
-                }
+                let shot = self.picture_of(&front).await?;
                 report.capture = Some(shot);
                 report.checked = Some(Basis::Capture);
                 report.front = Some(front);

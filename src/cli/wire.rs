@@ -18,7 +18,7 @@ use super::{
 /// Changes with these messages, so that an updated `ohand` replaces an old
 /// process instead of misunderstanding it. Also when that process learns to do more
 /// by itself.
-pub const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "-8");
+pub const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "-15");
 
 const LONGEST_TEXT: usize = 4 * 1024 * 1024;
 const LONGEST_ATTACHMENT: usize = 64 * 1024 * 1024;
@@ -61,14 +61,16 @@ pub enum FromKeeper {
     Started,
     /// For the person at the terminal.
     Say(String),
-    /// The attachment is the picture.
-    Done(Answer),
+    /// The attachment is the picture, or the text that was read.
+    Done(Box<Answer>),
     /// As the control module made it, so that new kinds pass through.
     Event(serde_json::Value),
     /// The attachment is the result, unless there is a reason why not.
     Net(Option<Why>),
     OtherVersion,
     OtherIphone,
+    /// Trying again does not help. Says what the person can do.
+    Refused(String),
     Described(Found),
     Stopping,
 }

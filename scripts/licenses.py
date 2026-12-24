@@ -21,6 +21,14 @@ LIKE_IDEVICE = {"idevice", "ns-keyed-archive", "plist-macro"}
 NOT_PART = {"external", "test", "tests", "demos"}
 
 
+def built(target):
+    """What `cargo metadata` lists too much are optional dependencies that nothing turned on."""
+    lines = subprocess.run(
+        ["cargo", "tree", "--edges=normal,build", "--prefix=none", "--locked", "--target", target],
+        cwd=ROOT, check=True, stdout=subprocess.PIPE, encoding="utf-8").stdout.splitlines()
+    return {tuple(line.split()[:2]) for line in lines if line}
+
+
 def linked(target):
     """The packages whose code ends up in the program."""
     data = json.loads(subprocess.run(
@@ -29,6 +37,7 @@ def linked(target):
     packages = {p["id"]: p for p in data["packages"]}
     nodes = {n["id"]: n for n in data["resolve"]["nodes"]}
     root = data["resolve"]["root"]
+    used = built(target)
     seen, todo = set(), [root]
     while todo:
         one = todo.pop()
@@ -36,8 +45,11 @@ def linked(target):
             continue
         seen.add(one)
         for dep in nodes[one]["deps"]:
+            package = packages[dep["pkg"]]
+            if (package["name"], "v" + package["version"]) not in used:
+                continue
             # OpenSSL itself is in a package that only the build uses.
-            is_source = packages[dep["pkg"]]["name"] == "openssl-src"
+            is_source = package["name"] == "openssl-src"
             if is_source or any(kind["kind"] is None for kind in dep["dep_kinds"]):
                 todo.append(dep["pkg"])
     seen.remove(root)

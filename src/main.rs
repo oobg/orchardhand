@@ -13,6 +13,7 @@ use orchardhand::{
     cli::{
         self, help, keeper,
         saved::{self, Address, write_new},
+        setup,
         status::{self, Status},
         way::{self, Kind, Way},
     },
@@ -95,6 +96,14 @@ impl Target {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Connect your iPhone, one step at a time. Run it again at any time: it only
+    /// does what is missing
+    Setup {
+        /// Pair again, for example after the iPhone was erased. Keeps the old
+        /// pairing file
+        #[arg(long)]
+        pair_again: bool,
+    },
     /// Check that the iPhone can be controlled, or say why not
     Status {
         /// Show every step of connecting, with its port and time. Shows
@@ -157,33 +166,21 @@ enum Command {
         /// Use a pretend iPhone, to try the server without touching a real one
         #[arg(long, conflicts_with_all = ["runner", "host"])]
         fake: bool,
-        /// Serve HTTPS with this certificate (PEM), e.g. from `tailscale cert`.
-        /// Needs --allow-host with the certificate's name. A real iPhone needs
-        /// this or --insecure-http
+        /// Use this certificate (PEM), e.g. from `tailscale cert`, and not the one
+        /// that ohand makes. For agents that cannot be given a certificate. Needs
+        /// --allow-host with the certificate's name
         #[arg(long, value_name = "FILE", requires_all = ["tls_key", "allow_host"])]
         tls_cert: Option<PathBuf>,
         /// The certificate's key. Only your user may be able to read it
         #[arg(long, value_name = "FILE", requires = "tls_cert")]
         tls_key: Option<PathBuf>,
-        /// Serve a real iPhone over plain HTTP. Agents cannot tell then whether
-        /// they talk to this server or to another program on its address
+        /// Serve plain HTTP. Agents cannot tell then whether they talk to this
+        /// server or to another program on its address
         #[arg(long, conflicts_with = "tls_cert")]
         insecure_http: bool,
     },
 }
 
-const NEEDS_HTTPS: &str = "not started: a real iPhone needs HTTPS. Over plain HTTP, agents cannot \
-tell whether they talk to this server or to another program on its address.
-
-`tailscale cert` makes the certificate. It puts the name of this computer and of your tailnet in \
-public logs, and they stay there. If the name should not be public, rename the computer in \
-Tailscale first. Then run:
-
-  tailscale cert <computer>.<tailnet>.ts.net
-  ohand serve --allow-host <computer>.<tailnet>.ts.net \\
-    --tls-cert <computer>.<tailnet>.ts.net.crt --tls-key <computer>.<tailnet>.ts.net.key
-
-To accept the risk of plain HTTP instead, add --insecure-http";
 const INSECURE: &str = "warning: this is plain HTTP. Another program that takes this address could \
 get the agents' access to your iPhone.";
 
@@ -246,6 +243,7 @@ fn start(
             Ok(None) => finish(run(target, Command::Lock)),
             Err(e) => fail(&e),
         },
+        Command::Setup { pair_again } => set_up(&target, pair_again).unwrap_or_else(|e| fail(&e)),
         Command::Status { verbose, json } => status(&target, verbose, json),
         command => finish(run(target, command)),
     }
@@ -279,7 +277,8 @@ impl Target {
     /// after it.
     fn complete(&mut self, command: &Command) -> Result<()> {
         let needs_no_iphone = match command {
-            Command::Pair { .. }
+            Command::Setup { .. }
+            | Command::Pair { .. }
             | Command::Start { .. }
             | Command::Manage(_)
             | Command::Serve { fake: true, .. } => true,
@@ -295,7 +294,7 @@ impl Target {
                 false => Ok(()),
             };
         }
-        let given = |name| std::env::var_os(name).filter(|value| !value.is_empty());
+        let given = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
         if self.runner.is_none() {
             self.runner = given("OHAND_RUNNER").map(|url| url.to_string_lossy().into());
         }
@@ -423,21 +422,29 @@ async fn run(target: Target, command: Command) -> Result<()> {
             tls_key,
             insecure_http,
         } => {
-            let options = |screen| {
+            let security = match tls_cert.zip(tls_key) {
+                Some((cert, key)) => serve::Security::Files(cert, key),
+                None if insecure_http => {
+                    eprintln!("{INSECURE}");
+                    serve::Security::PlainHttp
+                }
+                None => serve::Security::Own,
+            };
+            let options = |screen, commands| {
                 let store = Store::open_default()?;
                 Ok(serve::Options {
                     port,
                     address,
                     names: allow_host,
-                    tls: tls_cert.clone().zip(tls_key),
-                    switcher: (!fake).then(|| store.dir().to_owned()),
+                    security,
+                    commands,
                     store,
                     screen,
                 })
             };
             if fake {
                 let fake = Fake::default();
-                return serve::run(options(Some(Arc::new(fake.clone())))?, || fake).await;
+                return serve::run(options(Some(Arc::new(fake.clone())), None)?, || fake).await;
             }
             let proxy = target.host.map(|host| target.proxy_to(host)).transpose()?;
             let (Some(host), Some(pairing_file), None) =
@@ -449,13 +456,13 @@ async fn run(target: Target, command: Command) -> Result<()> {
                         .into(),
                 ));
             };
-            if tls_cert.is_none() {
-                if !insecure_http {
-                    return Err(Error::Invalid(NEEDS_HTTPS.into()));
-                }
-                eprintln!("{INSECURE}");
-            }
             let (port, proxy) = (target.host_port, proxy.flatten());
+            let address = Address {
+                host,
+                port,
+                pairing_file: pairing_file.clone(),
+                proxy,
+            };
             let phone = move || {
                 println!(
                     "Connecting to the iPhone now. If its developer image is missing, it is restored."
@@ -466,7 +473,7 @@ async fn run(target: Target, command: Command) -> Result<()> {
                     None => phone,
                 }
             };
-            let options = options(None)?;
+            let options = options(None, Some(address))?;
             // The commands and the server would both send inputs to the iPhone.
             let _claim = keeper::take_over(options.store.dir()).await?;
             return serve::run(options, phone).await;
@@ -563,8 +570,8 @@ async fn status_of(address: Address, dir: &Path, tell: Tell<'_>) -> Result<Statu
     let (found, way) = status::with_side(keeper::check(dir, &address), way).await;
     if let Some(found) = found? {
         tell(
-            "The background process has a connection already. To see the steps of a new one, run \
-             `ohand stop` first.",
+            "ohand has a connection already. To see the steps of a new one, run `ohand stop` \
+             first, or stop `ohand serve`.",
         );
         return Ok(Status::of(found, way.unwrap_or_default()));
     }
@@ -601,7 +608,8 @@ async fn control(mut phone: impl Phone, command: Command) -> Result<()> {
     match command {
         Command::Phone(command) => cli::run_on(phone, command).await?,
         Command::Lock => phone.lock().await?,
-        Command::Pair { .. }
+        Command::Setup { .. }
+        | Command::Pair { .. }
         | Command::Start { .. }
         | Command::Serve { .. }
         | Command::Manage(_)
@@ -610,6 +618,53 @@ async fn control(mut phone: impl Phone, command: Command) -> Result<()> {
         | Command::Other(_) => unreachable!("handled in run"),
     }
     Ok(())
+}
+
+#[tokio::main]
+async fn set_up(target: &Target, pair_again: bool) -> Result<ExitCode> {
+    let given = |name: &str| std::env::var_os(name).is_some_and(|value| !value.is_empty());
+    let elsewhere = [
+        "OHAND_HOST",
+        "OHAND_PAIRING_FILE",
+        "OHAND_RUNNER",
+        "OHAND_PROXY",
+    ];
+    // Later commands would use that and not what is saved here.
+    if let Some(name) = elsewhere.into_iter().find(|name| given(name)) {
+        return Err(Error::Invalid(format!(
+            "`ohand setup` finds the iPhone itself, and {name} names another way. Unset it, or save \
+             the iPhone with `ohand use`"
+        )));
+    }
+    if target.host.is_some() || target.runner.is_some() || target.pairing_file.is_some() {
+        return Err(Error::Invalid(
+            "`ohand setup` finds the iPhone itself. Leave out --host, --runner and --pairing-file, \
+             or save the iPhone with `ohand use`"
+                .into(),
+        ));
+    }
+    let dir = saved::folder()?;
+    let world = setup::Real(&dir);
+    let done = tokio::select! {
+        biased;
+        _ = tokio::signal::ctrl_c() => {
+            println!("Stopped. Run `ohand setup` again to go on.");
+            None
+        }
+        done = Box::pin(setup::run(&dir, pair_again, &world)) => done?,
+    };
+    let Some(iphone) = done else {
+        return Ok(ExitCode::FAILURE);
+    };
+    let_agents_in(&iphone);
+    Ok(ExitCode::SUCCESS)
+}
+
+/// The place for the last step of #111: start the server for this iPhone and make
+/// one message for the agent. Until then it only says where to read on.
+fn let_agents_in(_iphone: &Address) {
+    println!("To try it, run `ohand open com.apple.calculator`.");
+    println!("To let an agent on another computer use it, read `ohand help serve`.");
 }
 
 async fn pair(file: PathBuf, cable: bool) -> Result<()> {
@@ -625,7 +680,7 @@ async fn pair(file: PathBuf, cable: bool) -> Result<()> {
         println!("Unlock the iPhone and allow the request if it shows one.");
         Native::over_usb().await?.pair("orchardhand").await?
     } else {
-        orchardhand::pair::over_wifi(&|line| println!("{line}"))
+        orchardhand::pair::over_wifi(orchardhand::pair::HOW, &|line| println!("{line}"))
             .await
             .inspect_err(|_| eprintln!("To pair over the USB cable instead, add --cable."))?
     };

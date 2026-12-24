@@ -2,6 +2,9 @@
 
 Pair once over Wi-Fi, and the iPhone works over Tailscale. You need no cable, so you can skip step 2.
 
+[`ohand setup`](../reference/setup.md) goes through these steps with you, except the cable. It was tested only with a
+pretend iPhone so far. This page is the way by hand.
+
 ## 1. Turn on Developer Mode
 
 On the iPhone, open Settings > Privacy & Security > Developer Mode and turn it on. The iPhone restarts.

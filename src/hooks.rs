@@ -119,7 +119,7 @@ pub fn remove(dir: &Path, id: u64) -> Result<bool> {
     })
 }
 
-fn find(program: &str) -> Option<PathBuf> {
+pub(crate) fn find(program: &str) -> Option<PathBuf> {
     const ENDINGS: &[&str] = if cfg!(windows) {
         &["", ".exe", ".cmd", ".bat"]
     } else {

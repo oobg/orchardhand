@@ -2,7 +2,9 @@
 //! they need no running server and nothing on the network can use them.
 
 use std::{
+    fs,
     io::{BufRead, Write},
+    path::PathBuf,
     time::Duration,
 };
 
@@ -12,8 +14,9 @@ use orchardhand::{
     notices::Kind,
     phone::{Error, Result},
     serve::{
-        approval_warnings,
+        approval_warnings, certificate,
         handover::{self, LetGo},
+        invite::{self, Trust},
         journal, shortcut,
         state::{Rights, Store, is_bundle_id},
         view,
@@ -30,6 +33,21 @@ pub enum Manage {
         /// Give only one of the permissions that it asks for
         #[arg(long, value_name = "PERMISSION")]
         only: Option<Only>,
+    },
+    /// Print one text that lets one agent in: the address, the certificate and an
+    /// invitation that works once, within 10 minutes. Nothing has to be approved
+    Invite {
+        /// What to call the agent in `ohand connections` and the activity log
+        #[arg(long, default_value = "Invited agent")]
+        name: String,
+        /// Give only one of the permissions
+        #[arg(long, value_name = "PERMISSION")]
+        only: Option<Only>,
+    },
+    /// Show the address and the certificate that `ohand serve` made
+    Certificate {
+        #[command(subcommand)]
+        command: Option<Certificate>,
     },
     /// List the agents that are connected
     Connections,
@@ -96,6 +114,23 @@ pub enum Setting {
 }
 
 #[derive(Subcommand)]
+pub enum Certificate {
+    /// Save it to a new file, for an agent that you do not invite. It is not a secret
+    Save {
+        /// Where to save it. The file must not exist yet
+        file: PathBuf,
+    },
+    /// Make a new one with a new key and disconnect every agent. Do this when
+    /// someone may have copied the key
+    Replace {
+        /// Make it good for this name too, as `ohand serve --allow-host` needs it.
+        /// Names that end in ts.net need nothing. Without this, the names stay
+        #[arg(long, value_name = "NAME")]
+        allow_host: Vec<String>,
+    },
+}
+
+#[derive(Subcommand)]
 pub enum Protected {
     /// List the protected apps
     List,
@@ -136,6 +171,8 @@ pub fn run(command: Manage) -> Result<()> {
     let now = store.now();
     match command {
         Manage::Approve { number, only } => approve(&store, &number, only)?,
+        Manage::Invite { name, only } => invite(&store, &name, only)?,
+        Manage::Certificate { command } => certificate(&store, command)?,
         Manage::Connections => {
             let mut state = store.read()?;
             state.forget_expired(now);
@@ -143,8 +180,11 @@ pub fn run(command: Manage) -> Result<()> {
                 println!("You have control. `ohand give` returns it to the agents.");
             }
             for (id, connection) in &state.connections {
+                let device = connection.device;
+                let from = device.map_or(String::new(), |ip| format!("  from {ip}"));
+                let invited = connection.invitation.as_ref().map_or("", |_| "  invited");
                 println!(
-                    "{id}  {}  {}  since {}",
+                    "{id}  {}  {}  since {}{from}{invited}",
                     rights(connection.rights),
                     connection.name,
                     date(connection.created)
@@ -282,6 +322,78 @@ fn take(store: &Store) -> Result<()> {
     Ok(())
 }
 
+fn chosen(only: Option<Only>) -> Rights {
+    Rights {
+        read: !matches!(only, Some(Only::Control)),
+        control: !matches!(only, Some(Only::See)),
+    }
+}
+
+/// The text goes to standard output, and what the owner should know next to it.
+fn invite(store: &Store, name: &str, only: Option<Only>) -> Result<()> {
+    let is_plain = !name.trim().is_empty()
+        && name.chars().count() <= 60
+        && !name.chars().any(|c| c.is_control());
+    if !is_plain {
+        return Err(Error::Invalid(
+            "a name has 1 to 60 letters and is on one line".into(),
+        ));
+    }
+    let rights = chosen(only);
+    let message = invite::invite(store, name.trim(), rights)?;
+    print!("{}", message.text);
+    eprintln!(
+        "\nGive this text to one agent. Whoever has it can do this with your iPhone: {rights}. It \
+         works once and for 10 minutes. After that, `ohand connections` shows the agent as \
+         \"{}\". To end the invitation earlier, run `ohand disconnect --all`.",
+        name.trim()
+    );
+    if message.trust == Trust::Nothing {
+        eprintln!(
+            "warning: the server uses plain HTTP, so another program that takes its address could \
+             get this invitation."
+        );
+    }
+    Ok(())
+}
+
+fn certificate(store: &Store, command: Option<Certificate>) -> Result<()> {
+    if let Some(Certificate::Replace { allow_host }) = command {
+        let gone = certificate::replace(store, allow_host)?;
+        handover::owner_did(store, "certificate", "replaced");
+        println!(
+            "The certificate has a new key, also for a server that is running. Disconnected: \
+             {gone}. Agents need a new invitation: `ohand invite`."
+        );
+        return Ok(());
+    }
+    let public = certificate::public(store)?;
+    if let Some(Certificate::Save { file }) = command {
+        fs::File::create_new(&file)
+            .and_then(|mut new| new.write_all(public.pem.as_bytes()))
+            .map_err(|e| Error::Invalid(format!("cannot save {}: {e}", file.display())))?;
+        println!("Saved to {}.", file.display());
+        println!("Give it to the agent yourself. It must not fetch it from the server.");
+        return Ok(());
+    }
+    match invite::serving(store) {
+        Some(serving) => {
+            for address in serving.addresses {
+                println!("Address:      {address}");
+            }
+            match serving.trust {
+                Trust::Own => {}
+                Trust::Public => println!("The server uses another certificate, from --tls-cert."),
+                Trust::Nothing => println!("The server uses plain HTTP and no certificate."),
+            }
+        }
+        None => println!("`ohand serve` is not running."),
+    }
+    println!("SHA-256:      {}", public.fingerprint);
+    println!("Valid until:  {}", date(public.until));
+    Ok(())
+}
+
 fn approve(store: &Store, number: &str, only: Option<Only>) -> Result<()> {
     let gone = || {
         Error::Invalid("no page waits with this number. It may have expired. Connect again".into())
@@ -291,18 +403,7 @@ fn approve(store: &Store, number: &str, only: Option<Only>) -> Result<()> {
     if asking.given.is_some() {
         return Err(Error::Invalid("this number was answered already".into()));
     }
-    let chosen = match only {
-        None => Rights::ALL,
-        Some(Only::See) => Rights {
-            read: true,
-            control: false,
-        },
-        Some(Only::Control) => Rights {
-            read: false,
-            control: true,
-        },
-    };
-    let rights = chosen.and(asking.rights);
+    let rights = chosen(only).and(asking.rights);
     if rights == Rights::default() {
         return Err(Error::Invalid("the app did not ask for this".into()));
     }

@@ -300,9 +300,12 @@ It listens and announces over IPv4 only. The Tailscale address is not announced.
 - Whether iOS accepts a lift sent on a new connection, and whether it lifts the finger by itself when the connection breaks.
 - Whether the iPhone's screen stream ends after `Control::close`.
 
+- 화면 방향은 idevice의 `SpringBoardServicesClient::get_interface_orientation`으로 읽을 때마다 묻습니다. 세로에서 `1`이 오는 것만 확인했고 가로는 아직 확인하지 않았습니다.
+- 읽은 화면이 앱의 것인지는 첫 요소의 이름으로 가립니다. 실기기에서 홈, 제어 센터, 알림 센터, 앱 전환 화면은 이름이 빈칸 하나였습니다.
+
 ## 자료가 없어 만들지 않은 것
 
-- 읽은 화면으로 누르기: 읽기는 있지만 요소 선택은 가짜 기기로만 시험했습니다. 읽은 화면으로 누르려면 제어 센터가 덮었는지(`RawScreen::covered`)도 확인해야 캡처 없이 입력할 수 있습니다.
+- 요소 선택이 있는 묶음과 밀어서 찾기: 아직 가짜 기기로만 시험했습니다. 읽은 화면으로 한 번 누르기는 `Control::tap_read`가 합니다.
 
 ## Later
 
