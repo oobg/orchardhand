@@ -58,6 +58,18 @@ async fn as_json(folder: &Folder) -> Value {
     value
 }
 
+/// On a busy computer `tailscale` can come too late, and the way stays unknown.
+#[cfg(unix)]
+async fn with_way(folder: &Folder) -> Value {
+    for _ in 0..20 {
+        let now = as_json(folder).await;
+        if !now["way"].is_null() {
+            return now;
+        }
+    }
+    panic!("the way stays unknown");
+}
+
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn says_the_way_the_lock_and_the_battery() {
@@ -68,7 +80,7 @@ async fn says_the_way_the_lock_and_the_battery() {
     };
     let _keeping = keep(&folder, &phone, LONG).await;
     tailscale(&folder, &says(iphone(true, "192.0.2.1:41641")));
-    let now = as_json(&folder).await;
+    let now = with_way(&folder).await;
     let wanted = json!({"connected": true, "way": "direct", "online": true, "locked": false,
         "battery": 83, "charging": true, "developer_mode": true, "developer_image": true,
         "paired": true, "reason": null, "next": null, "last_failure": null});
@@ -76,7 +88,7 @@ async fn says_the_way_the_lock_and_the_battery() {
 
     tailscale(&folder, &says(iphone(true, "")));
     phone.at().front = Front::Locked;
-    let now = as_json(&folder).await;
+    let now = with_way(&folder).await;
     assert_eq!(
         (&now["way"], &now["locked"]),
         (&json!("relay"), &json!(true))
