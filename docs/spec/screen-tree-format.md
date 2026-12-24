@@ -107,6 +107,16 @@ The 3 seconds are a starting value, to be set by measuring on a real iPhone. The
 
 Pressing by name uses a screen read under the same conditions. It presses only if exactly one element has the identical `name`. If there is none, the reason is `not_found`. If there are two or more, the reason is `ambiguous` and the `ref` of the candidates is returned.
 
+### When the screen changes before the press
+
+Getting ready takes about a second, and a dialog may open meanwhile. `Control::tap_read` reads the screen and presses in one turn, and keeps to these rules instead of the 3 seconds.
+
+1. If the screen stream was already open and the screen stayed still from the start of the reading until the press, press.
+2. If not, read again. Everything about the screen is checked again, and exactly one element has to have the same `type`, `name`, `identifier`, `frame`, `on` and `enabled`. Otherwise nothing is sent.
+3. If the screen changed since the start of that reading too, read once more, three times in all. A change after the last reading means that nothing is sent. One during it is taken for something that keeps moving, like a cursor that blinks.
+
+The stream says that something changed, not what, and it may miss a change. How often an iPhone needs the second or third reading was not measured.
+
 ### Pressing in a batch
 
 **A batch reads the screen once and presses several times.** For example: check, three taps, check.
@@ -125,6 +135,8 @@ This applies to pressing one at a time and to batches.
 
 - `tap` is `null` or `enabled` is false. The reason is `not_tappable`.
 - Portrait was not confirmed. The reason is `orientation_unknown`.
+- `complete` is false. The reason is `incomplete`.
+- The place to press lies in the `frame` of another element. The list does not say which of them is on top. The reason is `covered`.
 
 All the reasons above are `not_sent`. If the result after pressing is not known, it is `unknown`, and it is not pressed again. The app in front and the lock are checked separately, right before the press.
 

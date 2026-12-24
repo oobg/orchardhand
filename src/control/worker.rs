@@ -1701,7 +1701,6 @@ impl<C: Connect> Worker<C> {
     async fn gesture(&mut self, path: &[(Point, Duration)]) -> Result<(), Reason> {
         let mut at = path[0].0;
         let mut result = Ok(());
-        self.still_wanted()?;
         self.begin_input();
         for (i, &(point, pause)) in path.iter().enumerate() {
             at = point;

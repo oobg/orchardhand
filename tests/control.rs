@@ -47,6 +47,8 @@ enum Break {
     Lose,
     Hang,
     Refuse,
+    /// Nobody is there to answer any more.
+    Panic,
 }
 
 type Then = fn(&mut Phone);
@@ -167,6 +169,7 @@ impl Line {
             Some(Break::Lose) => Err(Fault::Lost("cut".into())),
             Some(Break::Refuse) => Err(Fault::Failed("no".into())),
             Some(Break::Hang) => std::future::pending().await,
+            Some(Break::Panic) => panic!("on purpose"),
         }
     }
 }
@@ -5049,4 +5052,9 @@ async fn whatever_goes_wrong_before_the_touch_nothing_was_sent() {
     assert_not_sent(&tapping.await.unwrap(), &phone);
     let report = control.tap_read(reading(), |_| panic!("on purpose")).await;
     assert_not_sent(&report, &phone);
+    // With the finger down, nobody knows.
+    let phone = self::phone();
+    at(&phone).broken = Some((1, Break::Panic));
+    let report = start(&phone).tap_read(reading(), first).await;
+    assert_eq!(report.outcome, Outcome::Unknown);
 }
