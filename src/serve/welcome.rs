@@ -68,7 +68,8 @@ pub(super) fn routes(store: Store) -> Router {
         .route("/", get(page))
         .route("/step", post(step))
         .route("/invite", post(make))
-        .layer(from_fn(guard))
+        // Not for other paths, which stay unknown.
+        .route_layer(from_fn(guard))
         .with_state(store)
 }
 
