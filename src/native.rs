@@ -16,15 +16,13 @@ use idevice::{
     },
     core_device_proxy::CoreDeviceProxy,
     provider::IdeviceProvider,
-    remote_pairing::{
-        RemotePairingClient, RpPairingFile, connect_tls_psk_tunnel_native,
-        errors::RemotePairingError,
-    },
+    remote_pairing::{RemotePairingClient, RpPairingFile, errors::RemotePairingError},
     rsd::RsdHandshake,
     tcp::{adapter::Adapter, handle::AdapterHandle},
+    tunnel::CdTunnel,
     usbmuxd::{Connection, UsbmuxdAddr, UsbmuxdConnection},
 };
-use tokio::{net::TcpStream, time::timeout};
+use tokio::{io::BufWriter, net::TcpStream, time::timeout};
 
 use crate::{
     identity::{Overheard, Paired, Pairing, Proved},
@@ -33,6 +31,7 @@ use crate::{
     phone::{Error, Node, Phone, Point, Reach, Result},
     proxy::LocalProxy,
     steps::Steps,
+    tunnel_tls,
 };
 
 const LABEL: &str = "orchardhand";
@@ -240,23 +239,31 @@ impl Native {
         let name = format!("encrypting the tunnel on port {port}");
         let encrypting = async {
             // Only the iPhone that proved itself knows this secret.
-            connect_tls_psk_tunnel_native(stream, iphone.secret())
+            tunnel_tls::connect(stream, iphone.secret())
                 .await
-                .map_err(|e| match e {
+                .map_err(|e| match e.kind() {
                     // Who closed it cannot be seen from here.
-                    IdeviceError::Socket(e) if is_closed(&e) => Error::Invalid(format!(
+                    _ if is_closed(&e) => Error::Invalid(format!(
                         "the first connection worked, but the second one, for the tunnel, to port \
                          {port}{through} was closed when the encryption started. {CLOSED}"
                     )),
-                    e => connect_error(e),
+                    // The words come from `tunnel_tls`.
+                    ErrorKind::InvalidData => Error::Connect(e.to_string()),
+                    _ => connect_error(e.into()),
                 })
         };
-        let tunnel = steps.take(name, encrypting).await?;
+        let stream = steps.take(name, encrypting).await?;
+        let opening = async {
+            // Its small writes leave as one record.
+            let tunnel = CdTunnel::handshake(BufWriter::new(stream)).await;
+            tunnel.map_err(connect_error)
+        };
+        let tunnel = steps.take("opening the tunnel", opening).await?;
         let bad = |_| Error::Connect("the iPhone sent a bad tunnel address".into());
         let ours: IpAddr = tunnel.info.client_address.parse().map_err(bad)?;
         let theirs: IpAddr = tunnel.info.server_address.parse().map_err(bad)?;
         let port = tunnel.info.server_rsd_port;
-        let adapter = Adapter::new(Box::new(tunnel.into_inner()), ours, theirs);
+        let adapter = Adapter::new(Box::new(tunnel.into_inner().into_inner()), ours, theirs);
         steps
             .take(
                 "listing the services in the tunnel",

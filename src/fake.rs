@@ -98,6 +98,8 @@ struct State {
     next_front: Option<Front>,
     /// What reading the screen gives, instead of [`elements`].
     tree: Option<RawTree>,
+    /// Something shows for a moment during the next picture.
+    flashes: bool,
     actions: Vec<String>,
     connections: usize,
     looks: usize,
@@ -146,6 +148,7 @@ impl Default for Fake {
             front: Front::App("com.example.orchard".into()),
             next_front: None,
             tree: None,
+            flashes: false,
             actions: Vec::new(),
             connections: 0,
             looks: 0,
@@ -258,6 +261,12 @@ impl Fake {
     /// What reading its screen gives from now on.
     pub fn shows(&self, tree: RawTree) {
         self.state().tree = Some(tree);
+    }
+
+    /// Another app shows for a moment while the next picture is taken. By the next
+    /// question, the one from before is back.
+    pub fn flash_during_look(&self) {
+        self.state().flashes = true;
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -446,6 +455,9 @@ impl Device for Fake {
         state.looks += 1;
         if let Some(next) = state.next_front.take() {
             state.front = next;
+        }
+        if std::mem::take(&mut state.flashes) {
+            state.screen_changes();
         }
         if state.trouble == Trouble::Look {
             return Err(Fault::Failed("no picture of \"Account 1234\"".into()));
