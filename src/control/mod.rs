@@ -399,6 +399,9 @@ pub enum Reason {
     /// The text leaves out which. [`Reason::front`] has it.
     #[error("this is one of the apps to leave alone")]
     KeptOut(Front),
+    /// The text leaves out what is in front now. [`Reason::front`] has it.
+    #[error("something else came to the front while the picture was taken")]
+    OutdatedPicture(Front),
     /// A [`Gate`] refused the step, for this reason.
     #[error("{0}")]
     Refused(String),
@@ -428,7 +431,9 @@ impl Reason {
     pub fn front(&self) -> Option<&Front> {
         match self {
             Self::WrongApp { actual, .. } => Some(actual),
-            Self::NotInFront(front) | Self::KeptOut(front) => Some(front),
+            Self::NotInFront(front) | Self::KeptOut(front) | Self::OutdatedPicture(front) => {
+                Some(front)
+            }
             _ => None,
         }
     }

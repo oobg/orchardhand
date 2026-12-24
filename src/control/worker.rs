@@ -165,6 +165,11 @@ struct Watched {
 }
 
 impl Watched {
+    /// Nobody can tell on a phone without a screen stream.
+    fn may_have_changed(&self) -> bool {
+        self.changes.is_some() && !self.is_unmoved()
+    }
+
     /// The screen has been still, and somebody watched it, since the touch.
     fn is_unmoved(&self) -> bool {
         self.is_clear
@@ -680,6 +685,10 @@ impl<C: Connect> Worker<C> {
     fn begin_input(&mut self) {
         self.touched = true;
         self.shot = None;
+        if let Some(batch) = &self.tracks.batch {
+            // However it ends from here, it is not safe to repeat.
+            batch.begin(None, None);
+        }
     }
 
     /// Only the newest capture can still show what is on screen.
@@ -772,6 +781,18 @@ impl<C: Connect> Worker<C> {
         let id = ShotId(self.captures);
         self.shot = Some((id, asked));
         Ok(Shot { id, png: image })
+    }
+
+    /// Whether a picture that was just taken shows what was in front before it.
+    /// Otherwise it may show an app to keep out of, and nobody gets to see it.
+    async fn still_shows(&mut self, before: &Front) -> Result<(), Reason> {
+        let after = ask!(self, self.limits.call, ask_front()).map_err(Reason::Phone)?;
+        self.allowed(&after)?;
+        match after {
+            Front::Hidden if !self.keep_out.is_empty() => Err(Reason::AppHidden),
+            Front::App(_) | Front::Home | Front::Hidden if after == *before => Ok(()),
+            _ => Err(Reason::OutdatedPicture(after)),
+        }
     }
 
     /// Reading still helps when the app in front is not clear, so say so and go on.
@@ -1138,13 +1159,9 @@ impl<C: Connect> Worker<C> {
         scene.is_still && !waiting
     }
 
-    /// Between two taps, only a fast answer or a screen that was still before can
-    /// show that the second goes to the same place. Make sure of one of them.
+    /// Between two taps, only a screen that was still before can show that the
+    /// second goes to the same place, or a fast answer where nobody sees the screen.
     async fn calm(&mut self, expect: &Expect) -> Result<(), Reason> {
-        let answer = Duration::from_millis(self.answer_ms.load(Ordering::Acquire));
-        if !answer.is_zero() && answer < DOUBLE_TAP_LATEST {
-            return Ok(());
-        }
         let is_clear = |this: &mut Self| {
             let changes = this.device.as_mut().and_then(Device::changes);
             changes.map(|changes| this.is_clear(*changes.borrow()))
@@ -1158,7 +1175,10 @@ impl<C: Connect> Worker<C> {
         if waited {
             self.check_front(expect).await?;
         }
-        if is_clear(self) == Some(true) {
+        let answer = Duration::from_millis(self.answer_ms.load(Ordering::Acquire));
+        let is_fast = !answer.is_zero() && answer < DOUBLE_TAP_LATEST;
+        // Without a stream there is only the answer.
+        if is_clear(self).unwrap_or(is_fast) {
             Ok(())
         } else {
             Err(Reason::SecondTapUnsafe)
@@ -1184,7 +1204,13 @@ impl<C: Connect> Worker<C> {
             }
         }
         self.hold(DOUBLE_TAP_GAP.saturating_sub(lifted.elapsed()))
-            .await
+            .await?;
+        // The answer is from the moment of the question, and the app may have
+        // changed since.
+        if first.may_have_changed() {
+            return Err(Reason::SecondTapUnsafe);
+        }
+        Ok(())
     }
 
     /// Look at the screen stream right before a touch.
