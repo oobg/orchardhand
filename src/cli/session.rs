@@ -16,6 +16,7 @@ use super::{
     calls::{Calls, Measured},
     devices::Found,
     picture,
+    reason::Code,
     rules::{Policy, Rules},
     saved,
     switcher::{Watch, Watched},
@@ -288,7 +289,7 @@ impl Session {
                     // wait for that one try.
                     let before = *failures_before.get_or_insert(failures);
                     if !self.was_up || failures > before || retry_in > SOON {
-                        return Err(Why::new("not_connected", error));
+                        return Err(Why::new(Code::NotConnected, error));
                     }
                     CONNECTING
                 }
@@ -303,7 +304,7 @@ impl Session {
             };
             if began.elapsed() > limit {
                 return Err(Why::new(
-                    "not_connected",
+                    Code::NotConnected,
                     "the iPhone did not answer in time",
                 ));
             }
@@ -351,7 +352,7 @@ impl Session {
             self.watch.opens();
             saved::opens_switcher(self.rules.folder()).map_err(|e| {
                 Why::new(
-                    "refused",
+                    Code::Refused,
                     format!("cannot remember that the app switcher is open: {e}"),
                 )
             })?;
@@ -428,7 +429,7 @@ impl Session {
         let now = self.rules.permit()?;
         match &self.policy {
             Some(before) if now.protects_more_than(before) => Err(Why::new(
-                "protected",
+                Code::Protected,
                 "the owner protected another app meanwhile. Look again before you go on",
             )),
             _ => Ok(now),
@@ -443,17 +444,18 @@ impl Session {
             return Err(why);
         }
         match front {
-            Front::App(id) if policy.protects(id) => {
-                Err(Why::new("protected", "the owner protects the app in front"))
-            }
+            Front::App(id) if policy.protects(id) => Err(Why::new(
+                Code::Protected,
+                "the owner protects the app in front",
+            )),
             Front::App(_) | Front::Home | Front::Locked => Ok(()),
             Front::Hidden => Err(Why::new(
-                "app_hidden",
+                Code::AppHidden,
                 "this iPhone does not say which app is in front, so it could be a protected one. \
                  This happens when Developer Mode is off",
             )),
             Front::Unclear(_) => Err(Why::new(
-                "app_unclear",
+                Code::AppUnclear,
                 "it is not clear which app is in front, so it could be a protected one",
             )),
         }
@@ -523,7 +525,7 @@ impl Session {
         let after = timer.time("check", self.front()).await?;
         if after != before {
             return Err(Why::new(
-                "app_changed",
+                Code::AppChanged,
                 "the app in front changed while the screen was read",
             ));
         }
@@ -546,7 +548,7 @@ impl Session {
         let after = self.front().await?;
         if after != before {
             return Err(Why::new(
-                "app_changed",
+                Code::AppChanged,
                 "the app in front changed while the picture was taken",
             ));
         }
@@ -678,7 +680,7 @@ impl Session {
                     .time("input", self.watched(control.type_text_and(text, wait)))
                     .await
             }
-            _ => return Err(Why::new("invalid", "this is not an input")),
+            _ => return Err(Why::new(Code::Invalid, "this is not an input")),
         };
         let reusable = report.0.outcome == Outcome::NotSent
             || (matches!(request, Request::Tap { .. })
@@ -721,7 +723,7 @@ impl Session {
         let front = timer.time("front", self.control.front()).await;
         if front.map_err(|r| Why::from(&r))? == Front::Locked {
             // The button would turn the screen on.
-            return Err(Why::new("locked", "the iPhone is locked"));
+            return Err(Why::new(Code::Locked, "the iPhone is locked"));
         }
         let press = KeyPress {
             key: Key::Lock.into(),
@@ -739,7 +741,7 @@ impl Session {
         let press = KeyPress {
             key: key.into(),
             expect: Some(
-                expected(&front).ok_or_else(|| Why::new("locked", "the iPhone is locked"))?,
+                expected(&front).ok_or_else(|| Why::new(Code::Locked, "the iPhone is locked"))?,
             ),
             seen: None,
         };
@@ -752,18 +754,14 @@ impl Session {
     }
 
     fn last_picture(&self, named: Option<&str>) -> Result<Seen, Why> {
-        const LOOK: &str = "take one with `ohand screen --image`, look at it, and try again";
         let seen = self.seen.clone().ok_or_else(|| {
             Why::new(
-                "no_capture",
-                format!("an input needs a picture of the screen from just before it; {LOOK}"),
+                Code::NoCapture,
+                "an input needs a picture of the screen from just before it",
             )
         })?;
         if named.is_some_and(|name| name != seen.name) {
-            return Err(Why::new(
-                "old_capture",
-                format!("that is not the last picture; {LOOK}"),
-            ));
+            return Err(Why::new(Code::OldCapture, "that is not the last picture"));
         }
         Ok(seen)
     }
@@ -791,15 +789,19 @@ impl Session {
                 (alike, before, shot.id)
             })
             .await
-            .map_err(|e| Why::new("refused", format!("the pictures were not compared: {e}")))
+            .map_err(|e| {
+                Why::new(
+                    Code::Refused,
+                    format!("the pictures were not compared: {e}"),
+                )
+            })
         };
         let (alike, before, shot) = timer.time("compare screen", compared).await?;
         seen.png = before;
         if !alike {
             return Err(Why::new(
-                "screen_changed",
-                "the screen does not look like your last picture any more, so nothing was sent; \
-                 take a new one with `ohand screen --image`, look at it, and try again",
+                Code::ScreenChanged,
+                "the screen does not look like your last picture any more, so nothing was sent",
             ));
         }
         seen.shot = shot;
@@ -811,7 +813,7 @@ impl Session {
     fn app_in(&self, seen: &Seen) -> Result<Expect, Why> {
         self.allowed(&seen.front)?;
         expected(&seen.front)
-            .ok_or_else(|| Why::new("locked", "the iPhone was locked in that picture"))
+            .ok_or_else(|| Why::new(Code::Locked, "the iPhone was locked in that picture"))
     }
 
     /// Stops at the first step that fails or whose result is not certain.
@@ -887,7 +889,7 @@ impl Session {
                     .done
                     .last()
                     .cloned()
-                    .ok_or_else(|| Why::new("refused", "there was nothing to do"))?;
+                    .ok_or_else(|| Why::new(Code::Refused, "there was nothing to do"))?;
                 // Waiting sends nothing, but the steps before it did.
                 last.outcome = Outcome::Sent;
                 last
@@ -926,7 +928,7 @@ impl Session {
             Err(reason) => return Err(Why::from(&reason)),
         };
         if self.rules.permit()?.protects(&bundle_id) {
-            return Err(Why::new("protected", "the owner protects this app"));
+            return Err(Why::new(Code::Protected, "the owner protects this app"));
         }
         let launch = Launch {
             app: bundle_id,
@@ -962,7 +964,7 @@ impl Session {
         let mut answer = self.conclude(report, show, timer).await;
         if is_behind {
             answer.reason = Some(Why::new(
-                "not_in_front",
+                Code::NotInFront,
                 format!(
                     "{tries} and is not in front. Something on the iPhone may be waiting for an \
                      answer; look at it with `ohand screen --image`"
@@ -999,15 +1001,11 @@ impl Session {
         timer: &mut Timer,
     ) -> Answer {
         let why = stopped.or_else(|| report.reason.as_ref().map(Why::from));
-        let why = why.map(|why| match report.letters_follow {
-            true => Why::new(
-                &why.code,
-                format!(
-                    "{}. Letters that were already sent may still appear for a moment",
-                    why.message
-                ),
-            ),
-            false => why,
+        let why = why.map(|mut why| {
+            if report.letters_follow {
+                why.message += ". Letters that were already sent may still appear for a moment";
+            }
+            why
         });
         let mut answer = Answer::new(report.outcome.into(), why);
         answer.input = report.input;
@@ -1028,7 +1026,7 @@ impl Session {
                     true => "the owner protects the app in front, or it cannot be told",
                     false => "it is not known which app is in front now",
                 };
-                Why::new("no_picture", why)
+                Why::new(Code::NoPicture, why)
             })?;
             let shot = match report.capture {
                 Some(shot) => shot,
@@ -1042,27 +1040,28 @@ impl Session {
         if let Err(why) = timer.time("picture", picture).await {
             // It only informs, so the outcome of the input stays the same.
             let first = answer.reason.take();
-            let code = first.as_ref().map_or("no_picture", |w| w.code.as_str());
             let before = first
                 .as_ref()
                 .map_or(String::new(), |w| format!("{}. ", w.message));
-            answer.reason = Some(Why::new(
-                code,
-                format!("{before}There is no picture: {}", why.message),
-            ));
+            let message = format!("{before}There is no picture: {}", why.message);
+            answer.reason = Some(match first {
+                Some(first) => Why { message, ..first },
+                None => Why::new(Code::NoPicture, message),
+            });
         }
         answer
     }
 }
 
-/// An app chooses its own name, so line breaks and characters that change how a
-/// terminal shows the rest are left out.
-fn shown(name: &str) -> String {
-    let harmful = |c: char| {
-        c.is_control()
-            || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')
-    };
-    name.replace(harmful, " ").trim().into()
+/// Line breaks and characters that change how a terminal shows the rest.
+pub(super) fn is_harmful(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')
+}
+
+/// Without these, because apps and other people choose such texts.
+pub(super) fn shown(name: &str) -> String {
+    name.replace(is_harmful, " ").trim().into()
 }
 
 /// Whether an app was opened and something else is in front.
@@ -1135,20 +1134,24 @@ fn direction(way: Way) -> Direction {
 
 fn seconds_of(seconds: f64) -> Result<Duration, Why> {
     Duration::try_from_secs_f64(seconds)
-        .map_err(|_| Why::new("invalid", "give the seconds as a number from 0"))
+        .map_err(|_| Why::new(Code::Invalid, "give the seconds as a number from 0"))
 }
 
 fn point(x: f64, y: f64) -> Result<Point, Why> {
-    Point::new(x, y).map_err(|e| Why::new("invalid", e.to_string()))
+    Point::new(x, y).map_err(|e| Why::new(Code::Invalid, e.to_string()))
 }
 
 fn press_of(press: Press) -> Result<control::Press, Why> {
     Ok(match press {
         Press::Once => control::Press::Once,
         Press::Twice => control::Press::Twice,
-        Press::Seconds(s) => control::Press::Long(
-            Duration::try_from_secs_f64(s)
-                .map_err(|_| Why::new("invalid", "give the seconds to hold as a number above 0"))?,
-        ),
+        Press::Seconds(s) => {
+            control::Press::Long(Duration::try_from_secs_f64(s).map_err(|_| {
+                Why::new(
+                    Code::Invalid,
+                    "give the seconds to hold as a number above 0",
+                )
+            })?)
+        }
     })
 }

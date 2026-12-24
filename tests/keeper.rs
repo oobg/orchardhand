@@ -491,7 +491,7 @@ async fn what_waited_while_the_owner_took_control_is_dropped() {
     assert!(text(&taken.stdout).contains("nothing is held down"));
     let refused = run(&folder, &["home"]).await;
     assert!(
-        text(&refused.stdout).contains("Run `ohand give` to hand it back"),
+        text(&refused.stdout).contains("Only the owner returns it"),
         "{refused:?}"
     );
     assert!(run(&folder, &["give"]).await.status.success());
@@ -604,7 +604,8 @@ async fn the_screen_is_read_as_text() {
     let mut lines = said.lines();
     let first = lines.next().unwrap();
     assert!(first.contains("app \"Notes\" | 390x844 pt"), "{first}");
-    assert!(first.contains("missing=identifier"), "{first}");
+    // Nobody asked for the identifiers, so nothing is missing.
+    assert!(first.contains("| complete |"), "{first}");
     assert_eq!(
         lines.collect::<Vec<_>>(),
         [
@@ -624,6 +625,7 @@ async fn the_screen_is_read_as_text() {
     assert_eq!(tree["format"], "ohand.tree");
     assert_eq!(tree["app"]["bundle_id"], "com.example.notes");
     assert_eq!(tree["elements"][1]["value_status"], "withheld");
+    assert_eq!(tree["not_requested"][0], "identifier");
     assert_eq!(phone.at().captures, 0);
 
     // It is no picture, and a tap needs one.
