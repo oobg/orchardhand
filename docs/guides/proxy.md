@@ -16,7 +16,7 @@ For an HTTP proxy (`--outbound-http-proxy-listen`), put `http://` before the add
 
 `OHAND_PROXY` works too. This needs no root and no `usbmuxd`.
 
-- The proxy must be an IP address of this computer, such as `127.0.0.1`. Names are refused.
+- The proxy must be an IP address of this computer, such as `127.0.0.1`, unless you [trust another one](#a-proxy-on-another-computer). Names are refused.
 - The iPhone must be given by its Tailscale IPv4 address.
 - A proxy that asks for a login is not supported.
 - When the proxy fails, `ohand` stops with an error. It never connects directly.
@@ -24,6 +24,27 @@ For an HTTP proxy (`--outbound-http-proxy-listen`), put `http://` before the add
 - Only connections to the iPhone use the proxy. If the iPhone has no developer image, it is still downloaded over the normal internet connection.
 
 `ohand serve` does not start in userspace mode, because it only listens on a Tailscale interface.
+
+## A proxy on another computer
+
+Some cloud computers reach Tailscale only through a proxy next to them. If you trust whoever runs it, say so:
+
+```sh
+ohand --host <iphone Tailscale IP> --pairing-file iphone.plist \
+  --proxy http://192.168.0.1:3128 --proxy-trusted status
+```
+
+This accepts private IPv4 addresses only: `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `169.254.0.0/16` and `198.18.0.0/15`. Public addresses and names stay refused. No environment variable can replace the option.
+
+| Whoever runs the proxy | |
+| --- | --- |
+| Sees | The iPhone's Tailscale address, the ports, and when and how much is sent. Also the first messages of a connection, which are not encrypted and can describe the iPhone |
+| Does not see | Screens, taps, typed text and the pairing file, while you are connected to your iPhone. These are encrypted between `ohand` and the iPhone |
+| Could do | End connections, or **pretend to be the iPhone**. `ohand` does not check the iPhone's key yet, so what you type would go to them. They cannot control your real iPhone this way |
+
+This comes from reading the code, not from a test.
+
+## The pairing file
 
 The pairing file is a key to the iPhone. Whoever runs the cloud computer could copy it.
 

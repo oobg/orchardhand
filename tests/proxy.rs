@@ -101,9 +101,59 @@ fn says_that_the_proxy_failed() {
 }
 
 #[test]
+fn a_proxy_on_another_computer_needs_the_users_word() {
+    let ohand = |arguments: &[&str]| {
+        let pairing = PairingFile::new();
+        let output = Command::new(env!("CARGO_BIN_EXE_ohand"))
+            .arg("--pairing-file")
+            .arg(&pairing.0)
+            .args(arguments)
+            .arg("status")
+            .env_remove("OHAND_RUNNER")
+            .env("OHAND_PROXY", "http://198.18.0.1:1")
+            .env("OHAND_PROXY_TRUSTED", "true")
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        String::from_utf8(output.stderr).unwrap()
+    };
+    assert!(ohand(&["--host", "100.64.0.1"]).contains("add --proxy-trusted"));
+    let public = ohand(&[
+        "--host",
+        "100.64.0.1",
+        "--proxy",
+        "http://192.0.2.1:1",
+        "--proxy-trusted",
+    ]);
+    assert!(public.contains("must be on this computer"), "{public}");
+    // Allowed now. The iPhone's address is refused before anything is sent.
+    let trusted = ohand(&["--proxy-trusted", "--host", "192.0.2.1"]);
+    assert!(trusted.contains("Tailscale IPv4 address"), "{trusted}");
+}
+
+#[test]
 fn refuses_other_networks() {
     let error = status("192.0.2.1", "127.0.0.1:1");
     assert!(error.contains("Tailscale IPv4 address"), "{error}");
     let error = status("100.64.0.1", "192.0.2.1:1055");
     assert!(error.contains("on this computer"), "{error}");
+}
+
+#[test]
+fn a_proxy_is_never_left_out_without_a_word() {
+    for arguments in [
+        &["--proxy", "127.0.0.1:1"][..],
+        &["--proxy", "127.0.0.1:1", "--runner", "http://127.0.0.1:1"],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_ohand"))
+            .args(arguments)
+            .arg("status")
+            .env_remove("OHAND_HOST")
+            .env_remove("OHAND_RUNNER")
+            .output()
+            .unwrap();
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert!(!output.status.success());
+        assert!(error.contains("a proxy also needs --host"), "{error}");
+    }
 }

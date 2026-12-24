@@ -1,4 +1,5 @@
-//! Reach the iPhone through a SOCKS5 or HTTP proxy on this computer.
+//! Reach the iPhone through a SOCKS5 or HTTP proxy on this computer, or
+//! through one nearby that the user trusts.
 //!
 //! Without root, Tailscale runs in userspace mode: it adds no network interface
 //! and only offers such a proxy. <https://tailscale.com/docs/concepts/userspace-networking>
@@ -27,26 +28,24 @@ const LONGEST_ANSWER: usize = 8 * 1024;
 const FORM: &str = "give an IP address and a port, e.g. 127.0.0.1:1055 for SOCKS5 or \
     http://127.0.0.1:1055 for HTTP";
 
-/// A proxy on this computer. It only carries connections to Tailscale
+/// A proxy on this computer, or a trusted one nearby. It only carries connections to Tailscale
 /// IPv4 addresses, and a failure never leads to a direct connection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LocalProxy {
     address: SocketAddr,
     http: bool,
+    trusted: bool,
 }
 
 impl LocalProxy {
     /// A SOCKS5 proxy.
     pub fn new(address: SocketAddr) -> Result<Self> {
-        if !address.ip().is_loopback() {
-            return Err(Error::Invalid(
-                "the proxy must be on this computer, e.g. 127.0.0.1:1055".into(),
-            ));
-        }
-        Ok(Self {
+        Self {
             address,
             http: false,
-        })
+            trusted: false,
+        }
+        .checked()
     }
 
     /// A proxy that understands HTTP `CONNECT`.
@@ -55,6 +54,52 @@ impl LocalProxy {
             http: true,
             ..Self::new(address)?
         })
+    }
+
+    /// Like [`LocalProxy::from_str`], but also accepts a private address of
+    /// another computer. Only for a proxy that the user said to trust: whoever
+    /// runs it could pretend to be the iPhone.
+    pub fn trusted(text: &str) -> Result<Self> {
+        Self {
+            trusted: true,
+            ..Self::read(text)?
+        }
+        .checked()
+    }
+
+    /// Whether the user had to say that they trust it.
+    pub fn is_trusted(self) -> bool {
+        self.trusted
+    }
+
+    /// Names are not looked up, so nothing can point them elsewhere.
+    fn read(text: &str) -> Result<Self> {
+        let http = text.strip_prefix("http://");
+        let address = http.map_or(text, |rest| rest.strip_suffix('/').unwrap_or(rest));
+        Ok(Self {
+            address: address.parse().map_err(|_| Error::Invalid(FORM.into()))?,
+            http: http.is_some(),
+            trusted: false,
+        })
+    }
+
+    fn checked(self) -> Result<Self> {
+        let ip = self.address.ip();
+        if ip.is_loopback() || self.trusted && is_private(ip) {
+            Ok(self)
+        } else if is_private(ip) {
+            Err(Error::Invalid(
+                "the proxy is not on this computer. Whoever runs it could pretend to be the \
+                 iPhone. If you trust them, add --proxy-trusted"
+                    .into(),
+            ))
+        } else {
+            Err(Error::Invalid(
+                "the proxy must be on this computer, e.g. 127.0.0.1:1055. With --proxy-trusted, a \
+                 private IPv4 address works too"
+                    .into(),
+            ))
+        }
     }
 
     pub(crate) async fn connect(self, host: IpAddr, port: u16) -> Result<TcpStream> {
@@ -96,20 +141,27 @@ impl LocalProxy {
 impl FromStr for LocalProxy {
     type Err = String;
 
-    /// Names are not looked up, so nothing can point them elsewhere.
     fn from_str(s: &str) -> std::result::Result<Self, String> {
-        let http = s.strip_prefix("http://");
-        let address = http.map_or(s, |rest| rest.strip_suffix('/').unwrap_or(rest));
-        let address = address.parse().map_err(|_| FORM)?;
-        let proxy = match http {
-            Some(_) => Self::http(address),
-            None => Self::new(address),
-        };
-        proxy.map_err(|e| e.to_string())
+        Self::read(s)
+            .and_then(Self::checked)
+            .map_err(|e| e.to_string())
     }
 }
 
-/// The form that [`LocalProxy::from_str`] reads.
+/// RFC 1918, link-local, and the range that RFC 2544 reserves for tests, which
+/// some cloud computers use for their neighbours.
+fn is_private(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(ip) => {
+            let [a, b, ..] = ip.octets();
+            ip.is_private() || ip.is_link_local() || a == 198 && b & 0xFE == 18
+        }
+        IpAddr::V6(_) => false,
+    }
+}
+
+/// The form that [`LocalProxy::from_str`] and [`LocalProxy::trusted`] read. It
+/// does not tell if the proxy is trusted.
 impl fmt::Display for LocalProxy {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let scheme = if self.http { "http://" } else { "" };
@@ -441,7 +493,27 @@ mod tests {
         }
         let slash = "http://127.0.0.1:1055/".parse::<LocalProxy>().unwrap();
         assert_eq!(slash.to_string(), "http://127.0.0.1:1055");
+        // Only with the user's word.
+        for near in [
+            "10.0.0.1:1",
+            "172.31.255.255:1",
+            "192.168.0.1:1",
+            "169.254.0.1:1",
+            "198.18.0.0:1",
+            "http://198.19.255.255:3130",
+        ] {
+            let error = near.parse::<LocalProxy>().unwrap_err();
+            assert!(error.contains("--proxy-trusted"), "{near}: {error}");
+            let proxy = LocalProxy::trusted(near).unwrap();
+            assert!(proxy.is_trusted());
+            assert_eq!(proxy.to_string(), near);
+        }
         for bad in [
+            "172.32.0.1:1",
+            "198.17.255.255:1",
+            "198.20.0.0:1",
+            "[fe80::1]:1055",
+            "[::ffff:10.0.0.1]:1055",
             "192.0.2.1:1055",
             "0.0.0.0:1055",
             "100.64.0.1:1055",
@@ -456,6 +528,7 @@ mod tests {
             "https://127.0.0.1:1055",
         ] {
             assert!(bad.parse::<LocalProxy>().is_err(), "{bad}");
+            assert!(LocalProxy::trusted(bad).is_err(), "{bad}");
         }
     }
 }

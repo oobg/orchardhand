@@ -59,10 +59,32 @@ struct Target {
         long,
         env = "OHAND_PROXY",
         value_name = "[http://]IP:PORT",
-        global = true,
-        requires = "host"
+        global = true
     )]
-    proxy: Option<LocalProxy>,
+    proxy: Option<String>,
+    /// Also accept a --proxy with a private address of another computer. Whoever
+    /// runs it sees when and how much is sent, and could pretend to be the
+    /// iPhone. No environment variable can turn this on
+    #[arg(long, global = true)]
+    proxy_trusted: bool,
+}
+
+impl Target {
+    /// What it needs is not left to clap, which does not see options before the
+    /// command when the proxy comes from the environment.
+    fn proxy(&self) -> Result<Option<LocalProxy>> {
+        if self.proxy_trusted && self.proxy.is_none() {
+            return Err(Error::Invalid("--proxy-trusted also needs --proxy".into()));
+        }
+        let read = |text: &String| {
+            if self.proxy_trusted {
+                LocalProxy::trusted(text)
+            } else {
+                text.parse().map_err(Error::Invalid)
+            }
+        };
+        self.proxy.as_ref().map(read).transpose()
+    }
 }
 
 #[derive(Subcommand)]
@@ -198,16 +220,12 @@ async fn run(Cli { target, command }: Cli) -> Result<()> {
                 tls: tls_cert.zip(tls_key),
                 store: Store::open_default()?,
             };
-            return match (fake, target.runner) {
+            return match (fake, target.runner.clone()) {
                 (true, _) => serve::run(options, Fake::default()).await,
+                (_, Some(_)) if target.proxy.is_some() => Err(no_host()),
                 (_, Some(url)) => serve::run(options, RunnerAt(url)).await,
                 _ => {
-                    let phone = native_at(
-                        target.host,
-                        target.host_port,
-                        target.pairing_file,
-                        target.proxy,
-                    );
+                    let phone = native_at(target)?;
                     serve::run(options, phone).await
                 }
             };
@@ -215,32 +233,32 @@ async fn run(Cli { target, command }: Cli) -> Result<()> {
         _ => {}
     }
     if let Some(url) = target.runner {
+        if target.proxy.is_some() {
+            return Err(no_host());
+        }
         return control(RunnerAt(url).reach().await?, command).await;
     }
-    let phone = native_at(
-        target.host,
-        target.host_port,
-        target.pairing_file,
-        target.proxy,
-    );
+    let phone = native_at(target)?;
     control(phone.reach().await?, command).await
 }
 
-fn native_at(
-    host: Option<IpAddr>,
-    port: u16,
-    pairing_file: Option<PathBuf>,
-    proxy: Option<LocalProxy>,
-) -> NativeAt {
-    match (host, pairing_file) {
-        (Some(host), Some(pairing_file)) => NativeAt::Network {
+fn native_at(target: Target) -> Result<NativeAt> {
+    let proxy = target.proxy()?;
+    match (target.host, target.pairing_file) {
+        (Some(host), Some(pairing_file)) => Ok(NativeAt::Network {
             host,
-            port,
+            port: target.host_port,
             pairing_file,
             proxy,
-        },
-        _ => NativeAt::Cable,
+        }),
+        _ if proxy.is_some() => Err(no_host()),
+        _ => Ok(NativeAt::Cable),
     }
+}
+
+/// A proxy must never be left out without a word.
+fn no_host() -> Error {
+    Error::Invalid("a proxy also needs --host, and does not work with --runner".into())
 }
 
 async fn control(mut phone: impl Phone, command: Command) -> Result<()> {
