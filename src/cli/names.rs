@@ -637,8 +637,12 @@ mod tests {
         for (letter, syllable) in ('a'..='z').zip("가나다라마바사아자차카타파하".chars().cycle())
         {
             for count in [LONGEST, LONGEST + 1, 20_000] {
-                let long = |c: char| String::from(c).repeat(count);
-                let apps = [app(&long(letter)), app(&long(syllable)), app("Notes")];
+                let mixed: String = [letter, 'r'].iter().cycle().take(count).collect();
+                let apps = [
+                    app(&mixed),
+                    app(&String::from(syllable).repeat(count)),
+                    app("Notes"),
+                ];
                 for wanted in [&apps[0].name, &apps[1].name] {
                     match find(&apps, wanted) {
                         Found::Several(near) if count > LONGEST => assert!(near.is_empty()),

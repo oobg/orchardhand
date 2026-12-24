@@ -804,7 +804,7 @@ async fn long_names_do_not_keep_the_iphone_from_being_locked_or_the_process_from
     let (phone, folder) = (Fake::new(), Folder::new());
     let _keeping = keep(&folder, &phone, LONG).await;
     // Every letter, and as many ways to read them as possible.
-    let latin: Vec<String> = ('a'..='z').map(|c| String::from(c).repeat(60)).collect();
+    let latin: Vec<String> = ('a'..='z').map(|c| format!("{c}r").repeat(30)).collect();
     phone.at().others = latin.clone();
     let korean = "가나다라마바사아자차카타파하".chars();
     let mut wanted: Vec<String> = korean.map(|c| String::from(c).repeat(60)).collect();
