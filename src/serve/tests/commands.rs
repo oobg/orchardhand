@@ -794,26 +794,25 @@ async fn an_input_that_was_let_go_leaves_no_mark_when_its_end_is_unknown() {
 #[tokio::test]
 async fn presses_of_the_home_button_are_never_close_together() {
     let both = both(Fake::default()).await;
-    let apart = Duration::from_millis(900);
-    assert_eq!(both.ask(home()).await.outcome, Ending::Sent);
-    let began = std::time::Instant::now();
-    assert_eq!(both.ask(home()).await.outcome, Ending::Sent);
-    assert!(began.elapsed() > apart, "{:?}", began.elapsed());
-
+    for _ in 0..2 {
+        assert_eq!(both.ask(home()).await.outcome, Ending::Sent);
+    }
     // Also of an agent after a command, and between two steps.
-    let began = std::time::Instant::now();
     both.server.look().await;
     let homes = json!({ "steps": [{ "action": "home" }, { "action": "home" }] });
     assert_eq!(both.server.outcome("iphone_batch", homes).await.0, "sent");
-    assert!(began.elapsed() > 2 * apart, "{:?}", began.elapsed());
     let homes = Request::Batch {
         steps: vec![Step::Go { to: Go::Home }; 2],
         capture: None,
         show: false,
     };
-    let began = std::time::Instant::now();
     assert_eq!(both.ask(homes).await.outcome, Ending::Sent);
-    assert!(began.elapsed() > apart, "{:?}", began.elapsed());
+    let homes = both.server.phone.homes();
+    assert_eq!(homes.len(), 6);
+    for two in homes.windows(2) {
+        let apart = two[1] - two[0];
+        assert!(apart >= Duration::from_secs(1), "{apart:?}");
+    }
 }
 
 #[tokio::test]
@@ -952,5 +951,44 @@ async fn a_command_that_takes_too_long_does_not_keep_the_server_from_starting() 
     assert!((15..25).contains(&took.as_secs()), "{took:?}");
     keeping.await.unwrap().unwrap();
     assert_eq!(code(&running.await.unwrap()), "stopped");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Through the server and through the background process.
+#[tokio::test]
+async fn a_command_does_not_begin_once_the_owner_took_control() {
+    let phone = Fake::default();
+    let both = both(phone.clone()).await;
+    phone.before_input(take_and_give(&both.server.store));
+    let told = both.ask(home()).await;
+    assert_eq!(phone.actions(), [""; 0]);
+    assert_eq!((told.outcome, code(&told)), (Ending::NotSent, "taken_over"));
+
+    let phone = Fake::default();
+    let (dir, address, keeping) = background(&phone).await;
+    let ask = async |request| asks(&dir, &address, request).await.unwrap();
+    let store = Store::open(&dir).unwrap();
+    let back = Request::Batch {
+        steps: vec![crate::cli::answer::Move::Go { to: Go::Home }],
+        capture: None,
+        show: false,
+    };
+    for request in [home(), back] {
+        phone.before_input(take_and_give(&store));
+        let told = ask(request).await;
+        assert_eq!(phone.actions(), [""; 0]);
+        assert_eq!((told.outcome, code(&told)), (Ending::NotSent, "taken_over"));
+        // It lets go of the iPhone, and gets ready again for the next one.
+        while phone.is_ready() {
+            sleep(Duration::from_millis(5)).await;
+        }
+    }
+    // The screen can be turned off all the same. The take may end the wait for the
+    // answer, so how it ended is not always known.
+    phone.before_input(take_and_give(&store));
+    let told = ask(lock()).await;
+    assert_eq!(phone.actions(), ["lock"], "{told:?}");
+    keeper::stop(&dir).await.unwrap();
+    keeping.await.unwrap().unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }

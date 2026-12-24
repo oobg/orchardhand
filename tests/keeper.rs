@@ -1227,3 +1227,42 @@ async fn taking_control_does_not_wait_for_a_process_that_is_suspended() {
     take.kill().unwrap();
     take.wait().unwrap();
 }
+
+/// Nobody answers yet when a command comes, for example because the server is starting.
+/// Its own background process has ended by then, as its log shows.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_command_that_nobody_answers_yet_is_older_than_a_take_after_it() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    save(&folder);
+    let store = Store::open(&folder.0).unwrap();
+    let starting = keeper::claim(&folder.0).unwrap().unwrap();
+    let began = Instant::now();
+    let refused = run(&folder, &["home"]).await;
+    let why = text(&refused.stderr);
+    assert!(
+        why.contains("does not answer") && why.contains("try again"),
+        "{why}"
+    );
+    assert!(began.elapsed() < Duration::from_secs(20));
+
+    let log = folder.0.join("keeper.log");
+    std::fs::remove_file(&log).unwrap();
+    let command = async {
+        let told = run(&folder, &["home", "--json"]).await;
+        assert!(text(&told.stdout).contains("taken_over"), "{told:?}");
+    };
+    let owner = async {
+        while !log.exists() {
+            sleep(Duration::from_millis(5)).await;
+        }
+        handover::take(&store).unwrap();
+        handover::give(&store).unwrap();
+        drop(starting);
+        let _keeping = keep(&folder, &phone, LONG).await;
+    };
+    tokio::join!(command, owner);
+    assert!(phone.at().buttons.is_empty());
+    // What is asked for from now on is sent.
+    let sent = run(&folder, &["home"]).await;
+    assert!(sent.status.success(), "{}", text(&sent.stderr));
+}

@@ -60,8 +60,8 @@ const STARTING: Duration = Duration::from_secs(10);
 /// Longer than the background process takes to say that the iPhone is silent: the
 /// wait for its turn, the question itself and the battery.
 const DESCRIBING: Duration = Duration::from_secs(25);
-/// From taking the lock to listening.
-const ANSWERING: Duration = Duration::from_secs(1);
+/// From taking the lock to listening. The server does more in between.
+const ANSWERING: Duration = Duration::from_secs(5);
 const STOPPING: Duration = Duration::from_secs(15);
 /// How long the server lets a request of the background process run on.
 const HANDING_OVER: Duration = Duration::from_secs(15);
@@ -599,7 +599,13 @@ pub async fn ask(
         request: request.clone(),
         asked,
     };
-    let (mut asked, mut server) = (None, None);
+    // Whoever answers may only be there after the owner took control and returned it.
+    let mut asked = match Rules::in_folder(dir.to_owned()).arrive() {
+        Ok(asked) => Some(asked),
+        Err(_) if request.only_locks() => None,
+        Err(why) => return Ok(Answer::refused(request, why)),
+    };
+    let (mut is_told, mut server) = (false, None);
     let mut tries = 0;
     // A process may be about to end, or be from an older version.
     while tries < 3 {
@@ -610,7 +616,7 @@ pub async fn ask(
         match converse(&mut keeper, &message(asked), request, say, began).await? {
             Heard::Answer(answer) => return Ok(*answer),
             Heard::HandingOver(before) => {
-                if asked.is_none() {
+                if !std::mem::replace(&mut is_told, true) {
                     say("`ohand serve` is starting. This waits for it.");
                 }
                 asked = asked.or(before);
@@ -937,11 +943,19 @@ async fn reach(dir: &Path, address: &Address) -> Result<Client> {
             // If someone else has the iPhone, there may never be an answer.
             until = until.min(Instant::now() + ANSWERING);
         }
-        if ended && claim(dir).map_err(failed)?.is_some() || Instant::now() >= until {
+        let is_free = ended && claim(dir).map_err(failed)?.is_some();
+        if is_free || Instant::now() >= until {
             let log = std::fs::read_to_string(dir.join(LOG)).unwrap_or_default();
+            let why = match log.trim() {
+                _ if ended && !is_free => {
+                    "another ohand has the iPhone and does not answer. If `ohand serve` is still \
+                     starting, try again in a moment. If not, stop that one first"
+                }
+                "" => "it gave no reason. Try again",
+                log => log,
+            };
             return Err(Error::Invalid(format!(
-                "cannot start in the background. {}",
-                log.trim()
+                "cannot start in the background: {why}"
             )));
         }
         sleep(POLL).await;

@@ -90,8 +90,15 @@ impl Memory {
 #[derive(Clone, Default)]
 pub struct Watch {
     seen: Arc<Mutex<Seen>>,
-    /// When the Home button last went down or up.
-    home: Arc<Mutex<Option<Instant>>>,
+    home: Arc<Mutex<Option<Pressed>>>,
+}
+
+/// The Home button last went down or up.
+#[derive(Clone, Copy)]
+struct Pressed {
+    /// When this was sent, or later, when an answer showed that it had arrived.
+    at: Instant,
+    has_arrived: bool,
 }
 
 #[derive(Default)]
@@ -161,7 +168,7 @@ impl Watch {
         self.seen.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn home(&self) -> MutexGuard<'_, Option<Instant>> {
+    fn home(&self) -> MutexGuard<'_, Option<Pressed>> {
         self.home.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -170,7 +177,20 @@ impl Watch {
     pub async fn home_rested(&self) {
         let last = *self.home();
         if let Some(last) = last {
-            sleep_until(last + HOME_APART).await;
+            sleep_until(last.at + HOME_APART).await;
+        }
+    }
+
+    /// The iPhone answered something that it was asked after `pressed`.
+    fn has_arrived(&self, pressed: Option<Pressed>) {
+        if let (Some(home), Some(pressed)) = (&mut *self.home(), pressed)
+            && home.at == pressed.at
+            && !home.has_arrived
+        {
+            *home = Pressed {
+                at: Instant::now(),
+                has_arrived: true,
+            };
         }
     }
 
@@ -367,13 +387,24 @@ impl<D: Device> Device for Watched<D> {
         let result = self.inner.button(button, down).await;
         if button == Button::Home {
             // Also after an error, because it may have arrived.
-            *self.watch.home() = Some(Instant::now());
+            *self.watch.home() = Some(Pressed {
+                at: Instant::now(),
+                has_arrived: false,
+            });
         }
         result
     }
 
     fn ask_front(&mut self) -> Asking {
-        self.inner.ask_front()
+        let (watch, pressed) = (self.watch.clone(), *self.watch.home());
+        let asking = self.inner.ask_front();
+        Box::pin(async move {
+            let front = asking.await;
+            if front.is_ok() {
+                watch.has_arrived(pressed);
+            }
+            front
+        })
     }
 
     fn ask_power(&mut self) -> Powering {
@@ -432,5 +463,46 @@ impl<D: Device> Device for Watched<D> {
 
     async fn set_clipboard(&mut self, text: &str) -> Result<(), Fault> {
         self.inner.set_clipboard(text).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fake::{Fake, Pace};
+
+    /// It may have been on its way until then.
+    #[tokio::test(start_paused = true)]
+    async fn the_next_press_of_home_waits_from_when_the_last_one_surely_arrived() {
+        let front = Duration::from_millis(400);
+        let pace = Pace {
+            front,
+            ready: Duration::ZERO,
+            touch: Duration::ZERO,
+            launch: Duration::ZERO,
+            picture: Duration::ZERO,
+            change: Duration::ZERO,
+            settle: Duration::ZERO,
+        };
+        let watch = Watch::default();
+        let mut connect = Watched::new(Fake::at_pace(pace), watch.clone());
+        let mut phone = connect.connect(&|_| {}).await.unwrap();
+        let begin = Instant::now();
+        // This one says nothing about what comes after it.
+        let earlier = phone.ask_front();
+        phone.button(Button::Home, true).await.unwrap();
+        phone.button(Button::Home, false).await.unwrap();
+        earlier.await.unwrap();
+        assert_eq!(begin.elapsed(), front);
+        watch.home_rested().await;
+        assert_eq!(begin.elapsed(), HOME_APART);
+
+        phone.button(Button::Home, false).await.unwrap();
+        let begin = Instant::now();
+        phone.ask_front().await.unwrap();
+        // Later ones change nothing.
+        phone.ask_front().await.unwrap();
+        watch.home_rested().await;
+        assert_eq!(begin.elapsed(), front + HOME_APART);
     }
 }
