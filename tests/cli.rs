@@ -655,3 +655,24 @@ async fn the_app_switcher_is_opened_but_never_shown() {
     };
     assert!(ask(&mut session, home).await.png.is_some());
 }
+
+#[tokio::test(start_paused = true)]
+async fn the_app_switcher_stays_hidden_until_something_else_is_in_front() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let mut session = start(&phone, &folder);
+    let recents = Request::Go {
+        to: Go::Recents,
+        show: false,
+    };
+    ask(&mut session, recents).await;
+    phone.at().front = Front::App("com.example.other".into());
+    (phone.at().stuck, phone.at().ignores_home) = (true, true);
+    let answer = ask(&mut session, open(APP)).await;
+    assert_eq!(answer.reason.unwrap().code, "not_in_front");
+    let screen = ask(&mut session, Request::Screen).await;
+    assert_eq!(screen.reason.unwrap().code, "app_switcher");
+    assert_eq!(phone.at().captures, 0);
+    phone.at().ignores_home = false;
+    assert_eq!(ask(&mut session, open(APP)).await.outcome, Ending::Sent);
+    assert!(ask(&mut session, Request::Screen).await.png.is_some());
+}

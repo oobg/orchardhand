@@ -397,8 +397,13 @@ impl<C: Connect> Worker<C> {
                 let front = self.still_in(Some(&expect), &expect).await?;
                 let mut report = Report::new(Outcome::NotSent, None);
                 let unseen = self.look_after;
-                let shot = self.capture(self.limits.capture).await?;
-                if let Err(reason) = self.still_shows(&front).await {
+                let (shot, pictured) = self.picture(self.limits.capture).await?;
+                let shows = match pictured {
+                    None => self.still_shows(&front).await,
+                    Some(pictured) if pictured == front => Ok(()),
+                    Some(other) => Err(Reason::OutdatedPicture(other)),
+                };
+                if let Err(reason) = shows {
                     self.unsee(unseen);
                     return Err(reason);
                 }
@@ -590,12 +595,6 @@ impl<C: Connect> Worker<C> {
         }
     }
 
-    /// A picture was dropped, so it did not show anyone what an input did.
-    fn unsee(&mut self, look_after: Option<u64>) {
-        self.look_after = look_after;
-        self.shot = None;
-    }
-
     /// Show the caller where the batch ended. The last step has often done that.
     async fn show_now(&mut self, report: &mut BatchReport, sent: bool) {
         if self.unwanted().is_some() {
@@ -635,13 +634,24 @@ impl<C: Connect> Worker<C> {
                     if sent {
                         let _ = self.hold(BEFORE_CAPTURE).await;
                     }
-                    report.capture = self.capture(self.limits.read).await.ok();
+                    match self.picture(self.limits.read).await {
+                        Ok((shot, front)) => {
+                            report.capture = Some(shot);
+                            report.front = front.or(report.front.take());
+                        }
+                        // What came to the front instead.
+                        Err(reason) => {
+                            if let Some(front) = reason.front() {
+                                report.front = Some(front.clone());
+                            }
+                        }
+                    }
                 }
             }
         } else {
             report.front = shown;
         }
-        if report.capture.is_some() {
+        if report.capture.is_some() && self.keep_out.is_empty() {
             let before = report.front.clone();
             let shows = match &before {
                 Some(before) => self.still_shows(before).await,

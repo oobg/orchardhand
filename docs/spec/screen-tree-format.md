@@ -9,7 +9,7 @@ An implementation has to keep to four things.
 3. **Leave out the value of an element that may be a password field** (section 4).
 4. **Never pass on incomplete data as if it were complete** (section 5).
 
-The values come from [`remoteAXService`](screen-reading-protocol.md). To check by machine, use the [JSON Schema](screen-tree.schema.json).
+The values come from [`remoteAXService`](screen-reading-protocol.md). To check by machine, use the [JSON Schema](screen-tree.schema.json). The [accessibility check](../check.md) reads this format.
 
 ## 1. Overall shape
 
