@@ -99,8 +99,10 @@ function words() {
         ? "Stopping what was running."
         : now.released
           ? "Nothing is held down."
-          : "A finger or key may still be held down. Check the iPhone.";
-    return ["owner", "You have control", [detail, ...whatStopped()].join(" ")];
+          : now.held
+            ? "" // It has a line of its own.
+            : "A finger or key may still be held down.";
+    return ["owner", "You have control", [detail, ...whatStopped()].filter(Boolean).join(" ")];
   }
   if (now.question) return ["asking", "Waiting for your answer", "The agent goes on once you have decided."];
   const link = now.connected === false ? "ohand cannot reach the iPhone right now." : "";
@@ -130,7 +132,7 @@ function show() {
   document.body.dataset.state = state;
   setText("title", title);
   setText("detail", detail);
-  document.title = `${title} - orchardhand`;
+  speak(title, detail);
   const waiting = isOpen && now ? now.waiting : 0;
   $("waiting").hidden = waiting === 0;
   setText("waiting", `${waiting} waiting`);
@@ -143,6 +145,45 @@ function show() {
     showMarks();
     showPicture();
   }
+}
+
+const HELD =
+  "A finger or key may still be held down on the iPhone. Look at it. Once nothing is pressed, run ohand take --checked in a terminal, and then give control back. If you cannot see the screen, restart the iPhone first.";
+
+// Whether the iPhone was out of reach, and whether it was said that it is back.
+let wasCutOff = false;
+let saidBack = false;
+
+/** What screen readers say, and the title of the window, which some of them also
+ * read when it changes. Only for changes of control, trouble and the connection. */
+function speak(title, detail) {
+  const isLive = isOpen && !isOver && now;
+  const isAgents = isLive && now.control === "agent" && !now.question;
+  const control = isAgents ? "Agents have control" : title;
+  document.title = `${control} - orchardhand`;
+  // Nothing has happened yet while it connects for the first time.
+  const said = [control, isAgents ? "" : detail].filter(Boolean).join(". ");
+  setText("say-control", now || isOver ? said : "");
+
+  let link = "";
+  if (isLive && now.connected === false) {
+    link = "ohand cannot reach the iPhone right now.";
+    wasCutOff = true;
+    saidBack = false;
+  } else if (isLive && now.connected && wasCutOff) {
+    link = "ohand reaches the iPhone again.";
+    saidBack = true;
+  } else if (saidBack) {
+    wasCutOff = false;
+  }
+  setText("say-link", link);
+
+  // It stays true when the connection to ohand is lost.
+  const held = now?.held ? HELD : "";
+  $("held").hidden = !held;
+  setText("held", held);
+  setText("say-held", held);
+  setText("say-picture", isLive && now.has_picture ? HIDDEN[now.hidden] ?? "" : "");
 }
 
 /** Without touching what has not changed, so that it is not read out again. */

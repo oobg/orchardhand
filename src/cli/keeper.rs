@@ -20,7 +20,7 @@ use std::{
 };
 
 use tokio::{
-    sync::{Mutex, Notify},
+    sync::{Mutex, MutexGuard, Notify},
     task::JoinSet,
     time::{Instant, sleep, sleep_until, timeout},
 };
@@ -82,6 +82,31 @@ pub fn claim(dir: &Path) -> io::Result<Option<Claim>> {
         Err(TryLockError::WouldBlock) => Ok(None),
         Err(TryLockError::Error(e)) => Err(e),
     }
+}
+
+/// The same for a command that sends no input. `ohand take` does not wait for it.
+pub struct Look {
+    // Given back first, so that nobody else has the iPhone while this is locked.
+    _looking: File,
+    _claim: Claim,
+}
+
+pub fn claim_to_look(dir: &Path) -> io::Result<Option<Look>> {
+    let Some(claim) = claim(dir)? else {
+        return Ok(None);
+    };
+    let looking = File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(dir.join(handover::LOOKING_LOCK))?;
+    // `ohand take` holds it for a moment when it looks.
+    looking.lock()?;
+    Ok(Some(Look {
+        _looking: looking,
+        _claim: claim,
+    }))
 }
 
 // --- The process in the background ---
@@ -253,8 +278,10 @@ impl Keeper {
             if self.stopped_for() != Some(takes) {
                 let let_go = self.let_go(!handed_over);
                 handed_over = true;
-                let released = timeout(LETTING_GO, let_go).await.unwrap_or(false);
-                self.has_stopped(takes, released);
+                match timeout(LETTING_GO, let_go).await {
+                    Ok((released, _turn)) => self.has_stopped(takes, released),
+                    Err(_) => self.has_stopped(takes, false),
+                }
             }
             if !taken && std::mem::take(&mut handed_over) {
                 self.control.hand_back();
@@ -270,15 +297,17 @@ impl Keeper {
         }
     }
 
-    /// `false` when the iPhone did not confirm that nothing is held down.
-    async fn let_go(&self, is_new: bool) -> bool {
+    /// `false` when the iPhone did not confirm that nothing is held down. A request
+    /// that waited could leave its mark before it is refused, so its turn comes only
+    /// after the answer.
+    async fn let_go(&self, is_new: bool) -> (bool, MutexGuard<'_, ()>) {
         if is_new {
             desk::hand_over(&self.control).await;
         }
         // A request that was allowed just before could still have sent an input.
         // It notices the owner by itself.
-        let _ended = self.inputs.lock().await;
-        desk::stop(&self.control).await
+        let turn = self.inputs.lock().await;
+        (desk::stop(&self.control).await, turn)
     }
 
     /// A client that leaves or stays silent only ends its own request.

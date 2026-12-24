@@ -1,72 +1,72 @@
-# 접근 범위와 인증
+# Access and authentication
 
-## 지금 상태
+## The state now
 
-`ohand serve`는 승인한 에이전트만 받는다. 러너에는 인증이 없다.
+`ohand serve` only accepts agents that you approved. A runner has no authentication.
 
-| 방식 | 조작할 수 있는 사람 |
+| Way | Who can control the iPhone |
 | --- | --- |
-| A. 네이티브 | 아이폰과 페어링한 컴퓨터, 또는 `ohand pair`로 만든 파일을 가진 사람 |
-| B. 러너 | 러너가 듣는 주소에 접속할 수 있는 **모든 사람** |
-| `ohand serve` | 이 컴퓨터의 사용자가 [승인한 에이전트](access.md) |
+| A. Native | Computers paired with the iPhone, or anyone with a file made by `ohand pair` |
+| B. Runner | **Everyone** who can reach the address that the runner listens on |
+| `ohand serve` | [Agents that the user of this computer approved](access.md) |
 
-`ohand serve`가 무엇을 막고 무엇을 막지 못하는지는 [서버 문서](serve.md)에 있다.
+What `ohand serve` stops and what it does not stop is in the [server page](serve.md).
 
-## 러너(B)의 위험
+## Risks of a runner (B)
 
-WebDriverAgent의 HTTP 서버에는 인증도 암호화도 없다. 쓰는 버전(v16.15.3)의 소스(`FBWebServer.m`)에서 확인한 내용은 다음과 같다.
+The HTTP server of WebDriverAgent has neither authentication nor encryption. We found this in the source of the version we use (v16.15.3, `FBWebServer.m`):
 
-- `USE_IP`를 주지 않으면 모든 네트워크에서 듣는다. 같은 Wi-Fi와 tailnet의 모든 기기가 화면을 보고 누를 수 있다.
-- `Access-Control-Allow-Origin: *`를 보낸다. 접속할 수 있는 기기의 브라우저가 악성 사이트를 열면 그 사이트가 화면을 읽을 수 있다.
-- 화면 영상(MJPEG, 기본 9100번 포트)도 같은 주소에서 인증 없이 나간다.
+- Without `USE_IP` it listens on every network. Every device on the same Wi-Fi and in the tailnet can see the screen and tap.
+- It sends `Access-Control-Allow-Origin: *`. When a browser on a device that can reach it opens a malicious site, that site can read the screen.
+- The screen video (MJPEG, port 9100 by default) goes out on the same address without authentication too.
 
-그래서 러너를 [고쳐서](../runner/tailscale-only.patch) 빌드한다.
+So we [change](../runner/tailscale-only.patch) the runner before we build it.
 
-- `USE_IP`가 없으면 VPN 인터페이스의 Tailscale 주소에서만 듣는다. 홈 화면에서 직접 켤 때가 그렇다. Tailscale이 꺼져 있으면 `127.0.0.1`에서만 듣는다.
-- 통신사도 Tailscale과 같은 범위(100.64.0.0/10)의 주소를 쓸 수 있다. 그래서 주소 범위만 보지 않고 VPN 인터페이스인지도 본다.
-- 접속한 쪽의 주소가 Tailscale 범위나 `127.0.0.1`이 아니면 바로 끊는다.
+- Without `USE_IP` it only listens on the Tailscale address of a VPN interface. This is the case when it is opened from the Home Screen. When Tailscale is off, it only listens on `127.0.0.1`.
+- Carriers can use addresses from the same range as Tailscale (100.64.0.0/10). So it checks for a VPN interface too, not only the range.
+- When the other side's address is neither in the Tailscale range nor `127.0.0.1`, it hangs up at once.
 
-iOS 26.5 시뮬레이터에서 확인한 결과다. 실기기와 셀룰러 주소에서는 아직 확인하지 못했다.
+These are results from an iOS 26.5 simulator. A real iPhone and a cellular address have not been checked.
 
-| 러너를 켠 방법 | Tailscale 주소 | LAN 주소 | 127.0.0.1 |
+| How the runner was started | Tailscale address | LAN address | 127.0.0.1 |
 | --- | --- | --- | --- |
-| 환경 변수 없이 | 응답 | 거부 | 거부 |
-| 일부러 LAN 주소에 열기 | 거부 | 연결 직후 끊김 | 거부 |
-| `127.0.0.1`에 열기 | 거부 | 거부 | 응답 |
+| Without environment variables | Answers | Refused | Refused |
+| Opened on the LAN address on purpose | Refused | Closed right after connecting | Refused |
+| Opened on `127.0.0.1` | Refused | Refused | Answers |
 
-직접 서명한 다른 WebDriverAgent에는 이 보호가 없다. `scripts/install-runner-macos.sh`나 이 저장소의 CI로 빌드한 것을 쓴다.
+Another WebDriverAgent that you signed yourself does not have this protection. Use one built by `scripts/install-runner-macos.sh` or by the CI of this repository.
 
-`ohand start`는 다음과 같이 한다.
+`ohand start` does the following:
 
-- 기본값은 `127.0.0.1`이다. 화면 영상 포트도 같은 주소만 쓴다. 네트워크에서는 접속할 수 없고, 지금은 `ohand`도 접속할 수 없다. USB 포트 전달 기능이 아직 없어서 `iproxy` 같은 별도 도구가 필요하다.
-- 무선으로 쓰려면 `--bind`에 아이폰의 Tailscale 주소를 직접 준다. 모든 네트워크를 뜻하는 `0.0.0.0`과 `::`는 거절한다.
-- Tailscale 접근 규칙에서 조작할 PC만 아이폰의 8100, 9100번 포트에 접속하게 한다.
+- The default is `127.0.0.1`, also for the port of the screen video. Nothing on the network can connect, and for now `ohand` cannot either. It has no USB port forwarding yet, so you need a separate tool such as `iproxy`.
+- For wireless use, give the iPhone's Tailscale address with `--bind`. `0.0.0.0` and `::`, which mean every network, are refused.
+- In Tailscale's access rules, let only the computer that controls the iPhone reach its ports 8100 and 9100.
 
 ```jsonc
-// 예시. 태그와 이름은 자기 tailnet에 맞게 바꾼다.
+// An example. Change the tags and names to those of your tailnet.
 { "grants": [{ "src": ["tag:ohand-pc"], "dst": ["tag:ohand-phone"], "ip": ["tcp:8100", "tcp:9100"] }] }
 ```
 
-다른 규칙이 더 넓게 허용하면 이 규칙은 막아 주지 않는다. Tailscale은 네트워크 구간을 암호화하지만, 허용된 PC의 다른 프로그램이 접속하는 것은 막지 못한다. 러너를 Funnel로 열면 안 된다.
+This rule does not help when another rule allows more. Tailscale encrypts the way through the network, but it does not stop other programs on an allowed computer from connecting. Never open a runner through Funnel.
 
-## 페어링 파일(A)
+## The pairing file (A)
 
-`ohand pair`로 만든 파일이 있으면 아이폰에 접속해 조작할 수 있다. 비밀번호처럼 다룬다. macOS와 Linux에서는 현재 사용자만 읽을 수 있게 저장한다. Windows에서는 폴더 권한을 따른다. 저장소에는 올리지 않는다.
+Whoever has a file made by `ohand pair` can connect to the iPhone and control it. Treat it like a password. On macOS and Linux it is saved so that only the current user can read it. On Windows the permissions of the folder count. Do not put it in a repository.
 
-케이블 없이 짝짓는 동안에만 이 컴퓨터가 같은 Wi-Fi에 `orchardhand`라는 이름으로 자신을 알리고 접속을 받는다. 컴퓨터 이름은 알리지 않는다. 한 번에 한 대만 받고, 아이폰에 6자리 숫자를 넣어야 짝지어진다. 성공하거나, 아이폰에서 취소하거나, 숫자를 세 번 틀리거나, 5분이 지나면 닫는다. 짝짓지 못하면 파일을 만들지 않는다.
+Only while pairing without a cable, this computer announces itself as `orchardhand` on the same Wi-Fi and accepts connections. It does not announce the computer's name. It accepts one iPhone at a time, and the 6-digit number has to be typed on the iPhone. It closes after a success, a cancel on the iPhone, three wrong numbers or 5 minutes. When pairing fails, no file is made.
 
-## 개발자 이미지 받기(A)
+## Downloading the developer image (A)
 
-아이폰에 개발자 이미지가 없으면 `ohand`가 묻지 않고 받아서 올린다. 이때 밖으로 나가는 것은 두 가지다.
+When the iPhone has no developer image, `ohand` downloads and mounts it without asking. Two things leave the computer:
 
-- GitHub의 공개 미러 [doronz88/DeveloperDiskImage](https://github.com/doronz88/DeveloperDiskImage)에서 이미지를 받는다. 받은 파일은 `ohand`에 적힌 SHA-256과 다르면 쓰지 않는다.
-- 아이폰에 서명이 남아 있지 않으면 칩 식별자를 Apple에 보내 서명을 받는다. idevice는 이 요청을 **암호화하지 않은 HTTP로** 보낸다. 같은 네트워크에서 식별자를 볼 수 있다. 응답을 바꿔도 아이폰이 Apple 서명을 확인한다.
+- The image comes from [doronz88/DeveloperDiskImage](https://github.com/doronz88/DeveloperDiskImage), a public mirror on GitHub. A file with another SHA-256 than the one written in `ohand` is not used.
+- When the iPhone has no saved signature, its chip identifier goes to Apple to get one. idevice sends this request over **HTTP without encryption**, so someone on the same network can see the identifier. If the answer is changed on the way, the iPhone still checks Apple's signature.
 
-## 다음 단계
+## Next steps
 
-에이전트는 게이트웨이(`ohand serve`)에만 접속하게 한다. 아래는 아직 없다.
+Agents should only connect to the gateway (`ohand serve`). These parts do not exist yet:
 
-1. 러너의 요청 서명. 게이트웨이를 거치지 않는 접속을 막기 위해서다. [iCTRL](https://github.com/OpenMinis/iCTRL)(Apache-2.0)이 이렇게 한다.
-2. 외부 공개(Funnel). 연다면 게이트웨이만 연다.
+1. Signed requests to the runner, to stop connections that go around the gateway. [iCTRL](https://github.com/OpenMinis/iCTRL) (Apache-2.0) does this.
+2. Opening it to the internet (Funnel). If this ever happens, only for the gateway.
 
-화면에 보이는 글은 믿을 수 없는 입력이다. 메시지나 웹 페이지가 에이전트에게 지시할 수 있으므로 메시지 보내기, 결제, 계정 변경은 사람이 확인해야 한다.
+Text on the screen is input that cannot be trusted. A message or a web page can give orders to an agent, so a person has to confirm messages, payments and account changes.
