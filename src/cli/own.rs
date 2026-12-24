@@ -1,0 +1,966 @@
+//! Presets that the owner made. Their steps name buttons and never places.
+//!
+//! Before each step the screen is read and has to fit. Then the tap names that reading,
+//! so [`Control::tap_read`] refuses it when the screen says something else by then.
+//! Nothing here sends anything by another way than the other commands.
+//!
+//! [`Control::tap_read`]: crate::control::Control::tap_read
+
+use std::{
+    fmt, fs,
+    future::Future,
+    io::{IsTerminal, Write},
+    path::{Path, PathBuf},
+    pin::Pin,
+    time::Duration,
+};
+
+use clap::{Parser, ValueEnum};
+use serde::{Deserialize, Serialize};
+use tokio::time::{Instant, sleep};
+
+use super::{
+    alias::check_name,
+    answer::{Answer, Ending, Keyboard, Press, Request, Wait, Why},
+    ask, preset,
+    reason::Code,
+    saved::{self, Address},
+    script,
+    session::shown,
+};
+
+use crate::{
+    control::tree::names_a_secret,
+    elements::{self, Kind, Named, written},
+    phone::{Error, Result},
+    risk::{Asks, asks, is_foreign, is_risky, is_vague},
+    serve::state::is_bundle_id,
+};
+
+const VERSION: u32 = 1;
+const FOLDER: &str = "presets";
+const MOST_STEPS: usize = 30;
+/// How long the next page may take to appear.
+const PATIENCE: Duration = Duration::from_secs(8);
+const PAUSE: Duration = Duration::from_millis(300);
+/// How many names an answer lists when the wanted one is not there.
+const MOST_FOUND: usize = 20;
+/// Of a text on the screen, in a question.
+const MOST_QUOTED: usize = 200;
+const NEEDS: &str = "it may not be undone, so a person has to agree at a terminal each time";
+
+/// Asks the person at the terminal. `None` when they left instead of answering.
+pub type Person =
+    dyn Fn(String) -> Pin<Box<dyn Future<Output = Option<String>> + Send>> + Send + Sync;
+
+async fn agrees(person: &Person, question: String) -> bool {
+    let line = person(question).await.unwrap_or_default();
+    matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes")
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Saved {
+    version: u32,
+    app: String,
+    steps: Vec<String>,
+}
+
+pub struct Own {
+    app: String,
+    lines: Vec<String>,
+    steps: Vec<Step>,
+}
+
+#[derive(Parser)]
+#[command(
+    no_binary_name = true,
+    disable_version_flag = true,
+    disable_help_flag = true
+)]
+enum Step {
+    /// Has to be on the screen before the next tap or text, or at the end
+    See {
+        #[command(flatten)]
+        thing: Thing,
+    },
+    /// Tap the only thing with this type and name
+    Tap {
+        #[command(flatten)]
+        thing: Thing,
+        /// Ask a person each time
+        #[arg(long)]
+        ask: bool,
+    },
+    /// Type a value that `ohand do` gets
+    Type {
+        blank: String,
+        /// The field, which a step before has tapped
+        #[arg(long)]
+        name: String,
+        #[arg(long = "type", default_value = "text_field")]
+        kind: Kind,
+        #[arg(long)]
+        keyboard: Keyboard,
+    },
+}
+
+#[derive(clap::Args)]
+struct Thing {
+    #[arg(long = "type")]
+    kind: Kind,
+    #[arg(long)]
+    name: String,
+}
+
+impl fmt::Display for Thing {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} \"{}\"", word(self.kind), written(&self.name))
+    }
+}
+
+impl fmt::Display for Step {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::See { thing } => write!(f, "see {thing}"),
+            Self::Tap { thing, .. } => write!(f, "tap {thing}"),
+            Self::Type { blank, name, .. } => {
+                write!(f, "type {blank} into \"{}\"", written(name))
+            }
+        }
+    }
+}
+
+impl Step {
+    /// Whether it asks a person, whatever is on the screen.
+    fn always_asks(&self) -> bool {
+        matches!(self, Self::Tap { thing, ask } if *ask || asks(&thing.name) == Asks::Always)
+    }
+
+    /// Whether it asks a person when something risky is on the screen.
+    fn asks_near_risk(&self) -> bool {
+        matches!(self, Self::Tap { thing, .. } if asks(&thing.name) == Asks::NearRisk)
+    }
+
+    fn wants(&self) -> (Kind, &str) {
+        match self {
+            Self::See { thing } | Self::Tap { thing, .. } => (thing.kind, &thing.name),
+            Self::Type { kind, name, .. } => (*kind, name),
+        }
+    }
+
+    fn check(&self) -> Result<()> {
+        let (kind, name) = self.wants();
+        if name.trim().is_empty() {
+            return invalid("give the name that is on the screen");
+        }
+        if matches!(kind, Kind::PasswordField | Kind::Unknown)
+            || names_a_secret(name) != Some(false)
+        {
+            return invalid("things that may be secret cannot be part of a preset");
+        }
+        match self {
+            Self::Type { blank, .. } if blank_name(blank).is_none() => invalid(
+                "text is not saved. Write a blank like {message}, and give the text to `ohand do`",
+            ),
+            Self::Type { kind, .. } if !matches!(kind, Kind::TextField | Kind::SearchField) => {
+                invalid("text goes into a text_field or a search_field")
+            }
+            Self::Type { blank, .. } => check_name(blank_name(blank).unwrap_or_default()),
+            _ => Ok(()),
+        }
+    }
+}
+
+fn word(kind: Kind) -> String {
+    let value = kind.to_possible_value();
+    value.map_or_else(String::new, |v| v.get_name().into())
+}
+
+fn blank_name(text: &str) -> Option<&str> {
+    text.strip_prefix('{')?.strip_suffix('}')
+}
+
+fn invalid<T>(why: impl Into<String>) -> Result<T> {
+    Err(Error::Invalid(why.into()))
+}
+
+/// A message about something from a file, which can hold anything. On one line and
+/// without what changes a terminal.
+fn printable(message: &str) -> String {
+    const MOST: usize = 400;
+    let line = shown(message);
+    let words: Vec<_> = line.split_whitespace().collect();
+    words.join(" ").chars().take(MOST).collect()
+}
+
+impl Own {
+    fn new(app: String, lines: Vec<String>) -> Result<Self> {
+        if !is_bundle_id(&app) {
+            return invalid("give the app as a bundle ID from `ohand apps`");
+        }
+        let mut steps = Vec::new();
+        for (line, number) in lines.iter().zip(1..) {
+            let at = |why: String| Error::Invalid(format!("step {number}: {why}"));
+            let step = Step::try_parse_from(script::words(line)?)
+                .map_err(|e| at(printable(&e.render().to_string())))?;
+            step.check().map_err(|e| at(e.to_string()))?;
+            let is_alone = !matches!(steps.last(), Some(Step::See { .. }));
+            if matches!(&step, Step::Tap { thing, .. } if is_vague(&thing.name)) && is_alone {
+                return Err(at(
+                    "this name says nothing about what it does. Put a `see` step before it with \
+                     the question that it answers"
+                        .into(),
+                ));
+            }
+            steps.push(step);
+        }
+        if !steps.iter().any(|step| matches!(step, Step::Tap { .. })) {
+            return invalid("a preset has to tap something");
+        }
+        if steps.len() > MOST_STEPS {
+            return invalid(format!("at most {MOST_STEPS} steps are possible"));
+        }
+        Ok(Self { app, lines, steps })
+    }
+
+    /// From a file with one step per line.
+    pub fn read(app: &str, text: &str) -> Result<Self> {
+        let mut lines = Vec::new();
+        for line in text.lines() {
+            if !script::words(line)?.is_empty() {
+                lines.push(line.trim().to_owned());
+            }
+        }
+        Self::new(app.into(), lines)
+    }
+
+    pub fn load(dir: &Path, name: &str) -> Result<Self> {
+        check_name(name)?;
+        let data = fs::read(file(dir, name)).map_err(|_| {
+            Error::Invalid("there is no such preset; `ohand preset list` shows all".into())
+        })?;
+        let damaged = |why: String| {
+            Error::Invalid(format!(
+                "the preset {name} is damaged: {why}. Save it again"
+            ))
+        };
+        // What serde says would quote the file.
+        let saved: Saved = serde_json::from_slice(&data)
+            .map_err(|e| damaged(format!("something in line {} is not from ohand", e.line())))?;
+        if saved.version != VERSION {
+            return invalid("this preset is for another version of ohand");
+        }
+        // Somebody may have changed the file.
+        Self::new(saved.app, saved.steps).map_err(|e| damaged(e.to_string()))
+    }
+
+    pub fn save(&self, dir: &Path, name: &str) -> Result<()> {
+        let saved = Saved {
+            version: VERSION,
+            app: self.app.clone(),
+            steps: self.lines.clone(),
+        };
+        saved::replace(&file(dir, name), &saved)
+    }
+
+    /// The blanks in the order of the values.
+    fn blanks(&self) -> Vec<&str> {
+        let mut blanks = Vec::new();
+        for step in &self.steps {
+            if let Step::Type { blank, .. } = step
+                && let Some(name) = blank_name(blank)
+                && !blanks.contains(&name)
+            {
+                blanks.push(name);
+            }
+        }
+        blanks
+    }
+
+    /// Whether this step always asks a person, because of its name or of what the
+    /// `see` steps right before it say.
+    fn asks_at(&self, at: usize) -> bool {
+        let Some(step) = self.steps.get(at) else {
+            return false;
+        };
+        let before = self.steps[..at].iter().rev();
+        let mut sees = before.map_while(|step| match step {
+            Step::See { thing } => Some(&thing.name),
+            _ => None,
+        });
+        let is_near = |name: &String| is_risky(name) || is_foreign(name);
+        step.always_asks() || step.asks_near_risk() && sees.any(is_near)
+    }
+
+    fn asks(&self) -> bool {
+        (0..self.steps.len()).any(|at| self.asks_at(at))
+    }
+
+    /// The taps that do not always ask, with their numbers.
+    fn quiet(&self) -> Vec<(usize, &Step)> {
+        let taps = self.steps.iter().enumerate();
+        taps.filter(|(at, step)| matches!(step, Step::Tap { .. }) && !self.asks_at(*at))
+            .map(|(at, step)| (at + 1, step))
+            .collect()
+    }
+
+    /// Makes these steps ask, from a line with their numbers.
+    fn ask_before(&mut self, numbers: &str) -> Result<()> {
+        let quiet: Vec<usize> = self.quiet().iter().map(|(number, _)| *number).collect();
+        let mut lines = self.lines.clone();
+        let words = numbers.split(|c: char| c.is_whitespace() || c == ',');
+        for word in words.filter(|word| !word.is_empty()) {
+            let number = word.parse().ok().filter(|n| quiet.contains(n));
+            let Some(number) = number else {
+                return invalid(format!("{} is none of these steps", printable(word)));
+            };
+            let line = &mut lines[number - 1];
+            // Not at the end, where a comment may be.
+            match line.strip_prefix("tap") {
+                Some(rest) if !line.contains("--ask") => *line = format!("tap --ask{rest}"),
+                _ => return invalid(format!("write --ask into step {number} yourself")),
+            }
+        }
+        *self = Self::new(self.app.clone(), lines)?;
+        Ok(())
+    }
+
+    pub fn about(&self) -> String {
+        let asks = if self.asks() {
+            ", asks a person each time"
+        } else {
+            ""
+        };
+        format!("yours, {} steps in {}{asks}", self.steps.len(), self.app)
+    }
+
+    pub fn describe(&self) -> String {
+        let mut text = format!("app: {}\n", self.app);
+        for blank in self.blanks() {
+            text += &format!("value: {blank}\n");
+        }
+        text += "steps:\n";
+        for (at, step) in self.steps.iter().enumerate() {
+            let asks = match self.asks_at(at) {
+                true => "   ! asks a person each time",
+                false if step.asks_near_risk() => "   ? asks if the screen has a word like delete",
+                false => "",
+            };
+            text += &format!("  {}. {step}{asks}\n", at + 1);
+        }
+        text.trim_end().into()
+    }
+}
+
+// --- The list ---
+
+fn file(dir: &Path, name: &str) -> PathBuf {
+    dir.join(FOLDER).join(format!("{name}.json"))
+}
+
+/// Name and what it is for.
+pub fn list(dir: &Path) -> Vec<(String, String)> {
+    let files = fs::read_dir(dir.join(FOLDER))
+        .into_iter()
+        .flatten()
+        .flatten();
+    let mut names: Vec<String> = files
+        .filter_map(|file| Some(file.file_name().to_str()?.strip_suffix(".json")?.to_owned()))
+        .filter(|name| check_name(name).is_ok() && !preset::is_built_in(name))
+        .collect();
+    names.sort();
+    let about = |name: &String| Own::load(dir, name).map_or("damaged".into(), |own| own.about());
+    names
+        .iter()
+        .map(|name| (name.clone(), about(name)))
+        .collect()
+}
+
+const QUIET: &str = "\
+ohand knows risky names only in English and Korean, and not all of them.
+Is there one that sends, pays, deletes or agrees to something? Give its number, or several
+like 2 4, to be asked each time. Press only Enter if there is none: ";
+
+/// For the owner, so it takes a person at a terminal.
+pub async fn save(dir: &Path, name: &str, mut own: Own, person: Option<&Person>) -> Result<bool> {
+    check_name(name)?;
+    if preset::is_built_in(name) {
+        return invalid(format!("{name} is built in, so choose another name"));
+    }
+    let person = by_owner(person)?;
+    let mut before = own.describe();
+    loop {
+        let quiet = own.quiet();
+        if quiet.is_empty() {
+            break;
+        }
+        let mut question = format!("{before}\nThese are tapped without asking you:\n");
+        for (number, step) in quiet {
+            question += &format!("  {number}. {step}\n");
+        }
+        question += QUIET;
+        let Some(numbers) = person(question).await else {
+            return Ok(false);
+        };
+        match own.ask_before(&numbers) {
+            Ok(()) if numbers.trim().is_empty() => {
+                before = String::new();
+                break;
+            }
+            // Shows what is left.
+            Ok(()) => before = own.describe(),
+            Err(why) => before = why.to_string(),
+        }
+    }
+    if !before.is_empty() {
+        before += "\n";
+    }
+    let what = match file(dir, name).exists() {
+        true => "Replace the preset",
+        false => "Save it as",
+    };
+    if !agrees(person, format!("{before}{what} {name}? [y/N] ")).await {
+        return Ok(false);
+    }
+    own.save(dir, name).map(|()| true)
+}
+
+pub async fn remove(dir: &Path, name: &str, person: Option<&Person>) -> Result<bool> {
+    check_name(name)?;
+    if !file(dir, name).exists() {
+        return invalid("you have no preset with this name");
+    }
+    let person = by_owner(person)?;
+    if !agrees(person, format!("Remove the preset {name}? [y/N] ")).await {
+        return Ok(false);
+    }
+    fs::remove_file(file(dir, name))
+        .map_err(|e| Error::Invalid(format!("cannot remove it: {e}")))?;
+    Ok(true)
+}
+
+fn by_owner(person: Option<&Person>) -> Result<&Person> {
+    person.ok_or_else(|| {
+        Error::Invalid(
+            "only the owner changes presets, at a terminal, because this asks a question".into(),
+        )
+    })
+}
+
+/// Whoever sits at the terminal, if this runs in one.
+pub fn person() -> Option<Box<Person>> {
+    if !std::io::stdin().is_terminal() || !std::io::stderr().is_terminal() {
+        return None;
+    }
+    Some(Box::new(|question| {
+        Box::pin(async move {
+            eprint!("{question}");
+            let _ = std::io::stderr().flush();
+            let (told, answer) = tokio::sync::oneshot::channel();
+            // Waiting for a line cannot be stopped, so it gets a thread of its own.
+            std::thread::spawn(move || {
+                let mut line = String::new();
+                let read = std::io::stdin().read_line(&mut line);
+                // Nothing at all is the end of the input.
+                let _ = told.send(read.is_ok_and(|n| n > 0).then_some(line));
+            });
+            tokio::select! {
+                line = answer => line.ok().flatten(),
+                _ = tokio::signal::ctrl_c() => {
+                    eprintln!();
+                    None
+                }
+            }
+        })
+    }))
+}
+
+// --- Running one ---
+
+/// What is needed of a reading, which `ohand screen --json` gives too.
+#[derive(Deserialize)]
+struct Page {
+    screen_id: String,
+    complete: bool,
+    app: App,
+    elements: Vec<Element>,
+}
+
+#[derive(Deserialize)]
+struct App {
+    bundle_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Element {
+    #[serde(rename = "type")]
+    kind: Kind,
+    name: Option<String>,
+    value: Option<String>,
+    enabled: Option<bool>,
+    focused: Option<bool>,
+}
+
+impl Page {
+    fn all(&self, (kind, name): (Kind, &str)) -> Vec<&Element> {
+        let fits = |e: &&Element| e.kind == kind && e.name.as_deref() == Some(name);
+        self.elements.iter().filter(fits).collect()
+    }
+
+    /// Why this step cannot be done here, if it cannot.
+    fn differs(&self, app: &str, step: &Step) -> Option<String> {
+        if self.app.bundle_id.as_deref() != Some(app) {
+            return Some("another app is in front".into());
+        }
+        if !self.complete {
+            return Some("a part of the screen did not arrive".into());
+        }
+        let found = self.all(step.wants());
+        let (kind, name) = step.wants();
+        let what = format!("{} \"{}\"", word(kind), written(name));
+        match (step, found.as_slice()) {
+            (_, []) => Some(format!("there is no {what}")),
+            (Step::See { .. }, _) => None,
+            (_, [one]) if one.enabled == Some(false) => Some(format!("{what} is turned off")),
+            (Step::Type { .. }, [one]) if one.focused != Some(true) => {
+                Some(format!("the keyboard does not type into {what}"))
+            }
+            (_, [_]) => None,
+            (_, several) => Some(format!("{} have the name of {what}", several.len())),
+        }
+    }
+
+    /// Something on it that may not be undone.
+    fn risk(&self) -> Option<&str> {
+        let texts = self.elements.iter().flat_map(|e| [&e.name, &e.value]);
+        texts.flatten().map(String::as_str).find(|t| is_risky(t))
+    }
+
+    /// What is there of the same type, so that somebody sees what changed.
+    fn similar(&self, step: &Step) -> String {
+        let (kind, _) = step.wants();
+        let names = self.elements.iter().filter(|e| e.kind == kind);
+        let names: Vec<_> = names.filter_map(|e| e.name.as_deref()).collect();
+        let mut text = format!("{}\n", elements::NOTE);
+        for name in names.iter().take(MOST_FOUND) {
+            text += &format!("{} \"{}\"\n", word(kind), written(name));
+        }
+        if names.is_empty() {
+            text += &format!("no {} with a name\n", word(kind));
+        } else if names.len() > MOST_FOUND {
+            text += &format!("and {} more\n", names.len() - MOST_FOUND);
+        }
+        text
+    }
+}
+
+struct Running<'a> {
+    dir: &'a Path,
+    address: &'a Address,
+    own: &'a Own,
+    /// How many steps are done.
+    done: usize,
+    /// Whether something was pressed or typed.
+    has_sent: bool,
+    timing: Vec<super::answer::Step>,
+}
+
+/// Why it did not go on.
+enum Ended {
+    /// Boxed, because it is large.
+    Answered(Box<Answer>),
+    Failed(Error),
+}
+
+impl From<Error> for Ended {
+    fn from(error: Error) -> Self {
+        Self::Failed(error)
+    }
+}
+
+/// How all steps ended, when one of them ended like this. `sent`: one before it was
+/// sent.
+fn overall(step: Ending, sent: bool) -> Ending {
+    match step {
+        Ending::Unknown | Ending::Partial => step,
+        _ if sent => Ending::Partial,
+        _ => Ending::NotSent,
+    }
+}
+
+type Going<T> = std::result::Result<T, Ended>;
+
+impl Running<'_> {
+    async fn ask(&mut self, request: &Request) -> Result<Answer> {
+        let mut answer = ask(self.dir, self.address, request).await?;
+        self.timing.append(&mut answer.timing);
+        Ok(answer)
+    }
+
+    /// Says where it stopped. Only what was sent before counts for how it ended.
+    fn stop(&mut self, at: usize, mut answer: Answer) -> Ended {
+        answer.outcome = overall(answer.outcome, self.has_sent);
+        let why = answer.reason.take();
+        let why = why.unwrap_or_else(|| Why::new(Code::Refused, "it did not work"));
+        answer.reason = Some(Why {
+            message: match self.own.steps.get(at) {
+                Some(step) => format!("step {} ({step}): {}", at + 1, why.message),
+                None => why.message,
+            },
+            ..why
+        });
+        self.finish(answer)
+    }
+
+    fn finish(&mut self, mut answer: Answer) -> Ended {
+        answer.done = Some(self.done);
+        answer.timing = std::mem::take(&mut self.timing);
+        answer.text = None;
+        Ended::Answered(Box::new(answer))
+    }
+
+    fn refuse(&mut self, at: usize, code: Code, why: &str) -> Ended {
+        self.stop(at, Answer::new(Ending::NotSent, Some(Why::new(code, why))))
+    }
+
+    /// Reads the screen until all of these steps fit, for a while.
+    async fn fits(
+        &mut self,
+        steps: std::ops::RangeInclusive<usize>,
+        until: Instant,
+    ) -> Going<Page> {
+        let own = self.own;
+        loop {
+            let read = Request::Read {
+                json: true,
+                ids: false,
+            };
+            let answer = self.ask(&read).await?;
+            let code = answer.reason.as_ref().map(|why| why.code.clone());
+            let is_late = Instant::now() >= until;
+            if answer.outcome != Ending::Ok {
+                // It only looked while one page gave way to the next.
+                if code.as_deref() == Some(Code::AppChanged.as_str()) && !is_late {
+                    sleep(PAUSE).await;
+                    continue;
+                }
+                return Err(self.stop(*steps.end(), answer));
+            }
+            // What serde says could quote the screen.
+            let page: Page = serde_json::from_str(&answer.text.unwrap_or_default())
+                .map_err(|_| Error::Invalid("the screen cannot be read".into()))?;
+            let differs = steps.clone().find_map(|at| {
+                let step = &own.steps[at];
+                page.differs(&own.app, step).map(|why| (at, why))
+            });
+            let Some((at, why)) = differs else {
+                return Ok(page);
+            };
+            if is_late {
+                let mut answer =
+                    Answer::new(Ending::NotSent, Some(Why::new(Code::ScreenDiffers, why)));
+                // What another app shows has nothing to do with this.
+                if page.app.bundle_id.as_deref() == Some(&own.app) {
+                    answer.screen = Some(page.similar(&own.steps[at]));
+                }
+                return Err(self.stop(at, answer));
+            }
+            sleep(PAUSE).await;
+        }
+    }
+
+    /// `first` is where the `see` steps before this one begin.
+    async fn tap(
+        &mut self,
+        first: usize,
+        at: usize,
+        person: Option<&Person>,
+        show: bool,
+    ) -> Going<Answer> {
+        let Step::Tap { thing, .. } = &self.own.steps[at] else {
+            return Err(Error::Invalid("this is no tap".into()).into());
+        };
+        let step = &self.own.steps[at];
+        let sees = self.own.steps[first..at].iter();
+        let sees: Vec<_> = sees.map(|see| written(see.wants().1)).collect();
+        let until = Instant::now() + PATIENCE;
+        loop {
+            let page = self.fits(first..=at, until).await?;
+            let risk = page.risk().filter(|_| step.asks_near_risk());
+            let asks = self.own.asks_at(at) || risk.is_some();
+            if asks {
+                // Known only now, because it is about what the screen shows.
+                let Some(person) = person else {
+                    return Err(self.refuse(at, Code::NeedsPerson, NEEDS));
+                };
+                let mut question = format!("Step {} taps {thing} in {}.", at + 1, self.own.app);
+                let risk = risk.filter(|risk| !sees.contains(&written(risk)));
+                for text in sees.iter().map(String::as_str).chain(risk) {
+                    let text: String = text.chars().take(MOST_QUOTED).collect();
+                    question += &format!("\nThe screen says \"{}\".", written(&text));
+                }
+                question += "\nThis may not be undone. Look at the iPhone. Tap it? [y/N] ";
+                if !agrees(person, question).await {
+                    return Err(self.refuse(at, Code::Stopped, "nobody agreed to it"));
+                }
+            }
+            let tap = Request::TapNamed {
+                named: Named {
+                    name: thing.name.clone(),
+                    kind: Some(thing.kind),
+                    number: None,
+                    screen: Some(page.screen_id),
+                },
+                press: Press::Once,
+                wait: Wait::Seen,
+                show,
+            };
+            let answer = self.ask(&tap).await?;
+            if answer.outcome == Ending::Sent {
+                return Ok(answer);
+            }
+            let moved = [Code::ScreenChanged, Code::AppChanged].map(Code::as_str);
+            let has_moved = answer.outcome == Ending::NotSent
+                && matches!(&answer.reason, Some(why) if moved.contains(&&*why.code));
+            // The person agreed to what was there before.
+            if !has_moved || asks || Instant::now() >= until {
+                return Err(self.stop(at, answer));
+            }
+            sleep(PAUSE).await;
+        }
+    }
+
+    async fn write(&mut self, first: usize, at: usize, text: &str, show: bool) -> Going<Answer> {
+        let Step::Type { keyboard, .. } = &self.own.steps[at] else {
+            return Err(Error::Invalid("this is no text".into()).into());
+        };
+        self.fits(first..=at, Instant::now() + PATIENCE).await?;
+        // Typing relies on a picture. The screen has to fit after it too.
+        let picture = self.ask(&Request::Screen).await?;
+        if picture.outcome != Ending::Ok {
+            let why = picture.reason;
+            return Err(self.stop(at, Answer::new(Ending::NotSent, why)));
+        }
+        self.fits(first..=at, Instant::now()).await?;
+        let typing = Request::Type {
+            text: text.into(),
+            keyboard: Some(*keyboard),
+            capture: picture.capture,
+            show,
+        };
+        let answer = self.ask(&typing).await?;
+        match answer.outcome {
+            Ending::Sent => Ok(answer),
+            _ => Err(self.stop(at, answer)),
+        }
+    }
+}
+
+/// Opens the app and does one step after the other. Errors leave the values out.
+pub async fn run(
+    dir: &Path,
+    address: &Address,
+    own: &Own,
+    values: &[String],
+    show: bool,
+    person: Option<&Person>,
+) -> Result<Answer> {
+    let blanks = own.blanks();
+    if values.len() != blanks.len() || values.iter().any(String::is_empty) {
+        return invalid(match blanks.is_empty() {
+            true => "this preset takes no values".into(),
+            false => format!("this preset needs: {}", blanks.join(", ")),
+        });
+    }
+    let mut running = Running {
+        dir,
+        address,
+        own,
+        done: 0,
+        has_sent: false,
+        timing: Vec::new(),
+    };
+    let ended = match running.go(values, show, person).await {
+        // An error does not say that some steps were done already.
+        Err(Ended::Failed(error)) if running.has_sent => {
+            running.refuse(own.steps.len(), Code::Refused, &error.to_string())
+        }
+        Err(ended) => ended,
+        Ok(answer) => running.finish(answer),
+    };
+    match ended {
+        Ended::Answered(answer) => Ok(*answer),
+        Ended::Failed(error) => Err(error),
+    }
+}
+
+impl Running<'_> {
+    async fn go(
+        &mut self,
+        values: &[String],
+        show: bool,
+        person: Option<&Person>,
+    ) -> Going<Answer> {
+        let own = self.own;
+        // Before anything is done, and not halfway.
+        if person.is_none()
+            && let Some(at) = (0..own.steps.len()).find(|at| own.asks_at(*at))
+        {
+            return Err(self.refuse(at, Code::NeedsPerson, NEEDS));
+        }
+        let open = Request::Open {
+            app: own.app.clone(),
+            show: false,
+        };
+        let mut result = self.ask(&open).await?;
+        if result.outcome != Ending::Sent || result.reason.is_some() {
+            return Err(self.stop(own.steps.len(), result));
+        }
+        let blanks = own.blanks();
+        let is_see = |step: &Step| matches!(step, Step::See { .. });
+        let last = own.steps.iter().rposition(|step| !is_see(step));
+        // Where the `see` steps before the next one begin.
+        let mut first = 0;
+        for (at, step) in own.steps.iter().enumerate() {
+            let show = show && Some(at) == last;
+            result = match step {
+                Step::See { .. } => continue,
+                Step::Tap { .. } => self.tap(first, at, person, show).await?,
+                Step::Type { blank, .. } => {
+                    let index = blanks.iter().position(|b| Some(*b) == blank_name(blank));
+                    let text = index.and_then(|i| values.get(i)).map_or("", String::as_str);
+                    self.write(first, at, text, show).await?
+                }
+            };
+            self.has_sent = true;
+            self.done = at + 1;
+            first = at + 1;
+        }
+        if first < own.steps.len() {
+            let end = own.steps.len() - 1;
+            self.fits(first..=end, Instant::now() + PATIENCE).await?;
+            self.done = own.steps.len();
+        }
+        Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const APP: &str = "com.example.notes";
+
+    #[test]
+    fn a_step_names_a_thing_and_holds_no_text_and_no_place() {
+        let read = |text: &str| Own::read(APP, text).map(|own| own.describe());
+        let good = "# A note\nsee --type heading --name Notes\ntap --type button --name New\n\n\
+                    type {text} --name Body --keyboard english\ntap --type button --name Send";
+        let text = read(good).unwrap();
+        assert!(text.contains("value: text"), "{text}");
+        assert!(
+            text.contains("4. tap button \"Send\"   ! asks a person each time"),
+            "{text}"
+        );
+        assert!(text.contains("2. tap button \"New\"\n"), "{text}");
+        for bad in [
+            "",
+            "see --type button --name New",
+            "tap 0.5 0.5",
+            "tap --name New",
+            "tap --type button",
+            "tap --type button --name ' '",
+            "tap --type button --name New --number 2",
+            "tap --type password_field --name Code",
+            "tap --type unknown --name New",
+            "tap --type text_field --name Password",
+            "tap --type button --name New\ntype hello --name Body --keyboard english",
+            "tap --type button --name New\ntype {text} --name Body",
+            "tap --type button --name New\ntype {text} --name Password --keyboard english",
+            "tap --type button --name New\ntype {text} --type button --name New --keyboard english",
+            "open com.example.notes",
+        ] {
+            assert!(read(bad).is_err(), "{bad}");
+        }
+        assert!(Own::read("Notes", good).is_err());
+    }
+
+    #[test]
+    fn a_name_that_says_nothing_needs_its_question() {
+        for name in ["OK", "확인", "Yes"] {
+            let tap = format!("tap --type button --name {name}");
+            let why = Own::read(APP, &tap).err().unwrap().to_string();
+            assert!(why.contains("`see`"), "{why}");
+            let asked = format!("see --type text --name 'Save it?'\n{tap}");
+            assert!(Own::read(APP, &asked).is_ok(), "{name}");
+        }
+    }
+
+    #[test]
+    fn what_the_steps_before_say_counts_for_a_name_like_next() {
+        let asks = |steps: &str| Own::read(APP, steps).unwrap().asks();
+        let see = |text: &str| format!("see --type text --name '{text}'\n");
+        let next = "tap --type button --name Next";
+        assert!(!asks(&(see("Choose a color") + next)));
+        assert!(asks(&(see("Delete this chat?") + &see("Family") + next)));
+        assert!(asks(&(see("削除しますか") + next)));
+        let old = see("Delete this chat?") + "tap --type button --name Cancel\n" + &see("Chats");
+        assert!(!asks(&(old + next)));
+        assert!(asks(
+            &(see("Choose a color") + "tap --type button --name OK")
+        ));
+    }
+
+    #[test]
+    fn a_step_can_be_made_to_ask() {
+        let steps = "see --type text --name Notes\ntap --type button --name New # 'x\n\
+                     tap --type button --name Send\n'tap' --type button --name Enviar";
+        let read = || Own::read(APP, steps).unwrap();
+        let numbers = |own: &Own| own.quiet().iter().map(|(n, _)| *n).collect::<Vec<_>>();
+        assert_eq!(numbers(&read()), [2, 4]);
+        let mut own = read();
+        own.ask_before(" ").unwrap();
+        assert_eq!(numbers(&own), [2, 4]);
+        own.ask_before("2").unwrap();
+        assert_eq!(numbers(&own), [4]);
+        assert!(own.steps[1].always_asks());
+        // Not a tap, asks already, not there, no number, and not at the beginning.
+        for bad in ["1", "3", "5", "0", "-1", "y", "4"] {
+            let mut own = read();
+            let why = own.ask_before(bad).unwrap_err().to_string();
+            assert_eq!(numbers(&own), [2, 4], "{why}");
+        }
+    }
+
+    #[test]
+    fn a_changed_file_writes_nothing_into_the_terminal() {
+        let store = crate::serve::state::temporary();
+        let dir = store.dir();
+        fs::create_dir(dir.join(FOLDER)).unwrap();
+        let steps = |step: &str| serde_json::json!({"version": 1, "app": APP, "steps": [step]});
+        let mut odd = steps("tap --type button --name New");
+        odd["\u{1b}]0;x\u{7}\nsaved"] = 1.into();
+        for file in [
+            odd,
+            steps("tap --\u{1b}[31mx\u{202e}"),
+            steps("tap --type \u{1b}[2J\nx --name y"),
+            serde_json::json!({"version": "\u{1b}[2J"}),
+        ] {
+            fs::write(dir.join(FOLDER).join("note.json"), file.to_string()).unwrap();
+            let why = Own::load(dir, "note").err().unwrap().to_string();
+            assert!(why.contains("damaged"), "{why:?}");
+            assert_eq!(why, shown(&why), "{why:?}");
+        }
+    }
+
+    #[test]
+    fn a_first_step_that_was_done_in_part_is_not_called_unsent() {
+        for sent in [false, true] {
+            assert_eq!(overall(Ending::Partial, sent), Ending::Partial);
+            assert_eq!(overall(Ending::Unknown, sent), Ending::Unknown);
+        }
+        assert_eq!(overall(Ending::Sent, false), Ending::NotSent);
+        assert_eq!(overall(Ending::NotSent, true), Ending::Partial);
+    }
+}

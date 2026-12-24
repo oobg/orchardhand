@@ -761,7 +761,7 @@ impl Secrets {
 
 /// Whether a field with this name or identifier takes a password or a code, or
 /// something else that should not be passed on. `None` if it is too long to tell.
-fn names_a_secret(text: &str) -> Option<bool> {
+pub(crate) fn names_a_secret(text: &str) -> Option<bool> {
     let same = comparable(text)?;
     let letters: String = same.chars().filter(|c| c.is_alphanumeric()).collect();
     let is_named = PARTS.iter().any(|part| letters.contains(part))
