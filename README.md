@@ -15,7 +15,8 @@ ohand screen --image now.png
 ohand tap 0.5 0.25               # fractions of the screen, from the top left
 ```
 
-- **An agent with its own cloud computer?** Give it this page: [Use a cloud agent](docs/guides/cloud-agent.md).
+- **Are you an agent with your own cloud computer, or do you use one?** Follow [Use a cloud
+  agent](docs/guides/cloud-agent.md).
 - **You use VoiceOver?** Start with [Set up without looking at the screen](docs/start/without-looking.md).
 
 > **Early experiment.** It was tried on one iPhone (iOS 27.2.1) from a Mac. Windows and Linux builds pass their tests,

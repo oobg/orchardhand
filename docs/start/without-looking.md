@@ -165,6 +165,7 @@ on a line of its own, so you hear how far it got.
 - **"whatever answered refused the connection before it proved that it is your iPhone"**. Check the address. Do not
   pair again because of this.
 - **"this pairing was refused"**. If you removed the pairing on the iPhone, pair again as in step 3.
+  Not checked: if a real iPhone answers this way.
 - **"other users can open the pairing file"**. Run the `chmod` command that the message ends with.
 - **"cannot open the pairing file"**. The file is not where you said. Check its name and folder.
 - **Another message, or the same one again.** Restart the iPhone, unlock it once with the passcode, and wait a minute.
