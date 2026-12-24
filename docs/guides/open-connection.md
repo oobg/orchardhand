@@ -1,10 +1,9 @@
 # Keep one connection open
 
 The Rust module `orchardhand::control` keeps one connection to the iPhone and checks each input before it goes out. Use
-it when you write a program. The commands of `ohand` do not use it yet
-([#12](https://github.com/oobg/orchardhand/issues/12)).
+it when you write a program. The [commands](../cli.md) and the [MCP server](../serve.md) of `ohand` use it too.
 
-Compared with the commands:
+What it does:
 
 - A connection opened on Wi-Fi can go on when the iPhone changes to cellular data, where iOS refuses new ones. A test
   build did this for about 3 minutes.
@@ -65,8 +64,8 @@ An app that you opened by hand may be unknown to `Go::Back`.
 
 | On one real iPhone | Only with a pretend one |
 | --- | --- |
-| App in front, lock state, captures, opening an app | Swipes between two points, single keys, volume buttons |
-| Single taps and batches of taps on points | Double taps, long presses |
+| App in front, lock state, captures, opening an app | Volume buttons, single keys other than Return |
+| Single taps, batches of taps on points, swipes between two points, the Return key | Double taps, long presses |
 | Home button, app switcher | Pressing Home again when the first press only closed the app switcher |
 | Scrolling, once each way | Finding elements by name |
 | Typing Korean and English | Stopping and closing while an input runs |

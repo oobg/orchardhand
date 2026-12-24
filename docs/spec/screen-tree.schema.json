@@ -29,8 +29,10 @@
         "version": { "const": 1 },
         "screen_id": { "type": "string", "minLength": 1 },
         "captured_at": { "type": "string", "format": "date-time" },
+        "took_ms": { "type": "integer", "minimum": 0 },
         "complete": { "type": "boolean" },
         "missing": { "type": "array", "items": { "type": "string" }, "uniqueItems": true },
+        "not_requested": { "type": "array", "items": { "type": "string" }, "uniqueItems": true },
         "warnings": { "type": "array", "items": { "type": "string" }, "uniqueItems": true },
         "app": {
           "type": "object",
@@ -63,6 +65,7 @@
         "value_status": { "enum": ["read", "absent", "maybe_placeholder", "withheld"] },
         "on": { "$ref": "#/$defs/flag" },
         "enabled": { "$ref": "#/$defs/flag" },
+        "focused": { "$ref": "#/$defs/flag" },
         "frame": {
           "type": ["object", "null"],
           "required": ["x", "y", "width", "height"],

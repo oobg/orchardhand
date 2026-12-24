@@ -554,11 +554,11 @@ fn reads_the_examples_of_the_format() {
         assert_eq!(check(&tree.to_string(), NONE), Err(Refusal::AppUnknown));
         tree["app"]["bundle_id"] = json!(APP);
         let report = run(&tree);
-        assert_eq!(report.complete, tree["complete"] == json!(true));
+        assert!(report.complete);
         // The search field on the second page is 40 points high.
-        let expected = match report.complete {
-            true => vec![(Level::Advice, Rule::SmallTarget, vec!["e2"])],
-            false => vec![],
+        let expected = match read {
+            0 => vec![],
+            _ => vec![(Level::Advice, Rule::SmallTarget, vec!["e2"])],
         };
         assert_eq!(found(&report), expected);
         read += 1;
