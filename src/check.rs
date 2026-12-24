@@ -23,6 +23,9 @@ pub const VERSION: u32 = 1;
 pub const MINIMUM: f64 = 28.0;
 /// Apple's default size for a control on iPhone, in points.
 pub const RECOMMENDED: f64 = 44.0;
+/// An element has to be this much higher than the one before it, in points, to
+/// count as a jump back up. Less is common within a row.
+const JUMP: f64 = 44.0;
 /// Characters of a name that the plain text shows.
 const LONGEST_NAME: usize = 200;
 /// From this many characters on, a possible password is also looked for inside
@@ -139,8 +142,14 @@ pub struct Report {
     /// Whether the whole screen arrived. If not, nothing on it was judged.
     pub complete: bool,
     pub elements: usize,
-    /// How many of them can be tapped, such as buttons and fields. Only these are judged.
+    /// In points, if the iPhone said it.
+    pub screen: Option<Size>,
+    /// How many of them can be tapped, such as buttons and fields. Only the reading
+    /// order is judged for the others.
     pub controls: usize,
+    /// How many have a place in the reading order.
+    #[serde(skip)]
+    placed: usize,
     /// The most serious first, then in the order of the screen.
     pub findings: Vec<Finding>,
     pub not_judged: Vec<NotJudged>,
@@ -162,7 +171,8 @@ pub struct App {
 pub struct Finding {
     pub level: Level,
     pub rule: Rule,
-    /// More than one only for [`Rule::SameName`].
+    /// One, or all with the same name. For [`Rule::ReadingOrder`] the element and
+    /// then the one that comes just before it.
     pub elements: Vec<Found>,
 }
 
@@ -183,9 +193,10 @@ pub enum Rule {
     NoName,
     SmallTarget,
     SameName,
+    ReadingOrder,
 }
 
-/// An element in a finding. Its value is left out on purpose.
+/// An element of the report. Its value is left out on purpose.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Found {
     #[serde(rename = "ref")]
@@ -214,11 +225,11 @@ pub struct Size {
     pub height: f64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct NotJudged {
     pub why: Why,
     /// Empty when it is about the whole screen.
-    pub elements: Vec<String>,
+    pub elements: Vec<Found>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -231,6 +242,8 @@ pub enum Why {
     /// The iPhone sent no name, which is not the same as an empty one. Or it is a
     /// field with an empty name: a search field on a real iPhone had only a value.
     NameUnknown,
+    /// The tree left the name out, because it has a hidden value in it.
+    NameWithheld,
     /// No position, or an empty one.
     SizeUnknown,
     /// Keys are not measured, because most belong to the keyboard of iOS.
@@ -289,8 +302,9 @@ impl Report {
     fn of(tree: Tree) -> Self {
         // An app without elements is a reading that failed, not an empty screen.
         let complete = tree.complete && tree.missing.is_empty() && !tree.elements.is_empty();
+        let screen = tree.screen.and_then(|screen| screen.size());
         let (findings, not_judged) = if complete {
-            judge(&tree.elements)
+            judge(&tree.elements, screen)
         } else {
             let whole = NotJudged {
                 why: Why::ScreenIncomplete,
@@ -306,7 +320,9 @@ impl Report {
             app: tree.app,
             complete,
             elements: tree.elements.len(),
+            screen,
             controls: tree.elements.iter().filter(|e| e.kind.takes_taps()).count(),
+            placed: placed(&tree.elements, screen).count(),
             findings,
             not_judged,
             not_checked: [
@@ -324,7 +340,8 @@ impl Report {
     /// Takes out every name from the screen, because a button can be called like a
     /// message or a person. The name of the app stays.
     pub fn without_names(mut self) -> Self {
-        for found in self.findings.iter_mut().flat_map(|f| &mut f.elements) {
+        let found = self.findings.iter_mut().flat_map(|f| &mut f.elements);
+        for found in found.chain(self.not_judged.iter_mut().flat_map(|n| &mut n.elements)) {
             found.name = None;
         }
         self.names_left_out = true;
@@ -333,19 +350,25 @@ impl Report {
 
     /// How many elements at least one check could not judge.
     pub fn not_fully_judged(&self) -> usize {
-        let open: HashSet<_> = self.not_judged.iter().flat_map(|n| &n.elements).collect();
-        open.len()
+        let open = self.not_judged.iter().flat_map(|n| &n.elements);
+        open.map(|e| &e.id).collect::<HashSet<_>>().len()
     }
 
-    /// How many elements no check could judge.
+    /// Whether something could be read too late or too early. One element cannot.
+    pub fn has_order(&self) -> bool {
+        self.complete && self.placed > 1
+    }
+
+    /// How many elements no check could judge, apart from the reading order.
     pub fn not_judged_at_all(&self) -> usize {
-        let of = |why| {
-            let open = self.not_judged.iter().filter(move |n| n.why == why);
-            open.flat_map(|n| &n.elements).collect::<HashSet<_>>()
+        let of = |whys: &[Why]| {
+            let open = self.not_judged.iter().filter(|n| whys.contains(&n.why));
+            let open = open.flat_map(|n| &n.elements);
+            open.map(|e| &e.id).collect::<HashSet<_>>()
         };
-        let mut size = of(Why::SizeUnknown);
-        size.extend(of(Why::KeySize));
-        of(Why::TypeUnknown).len() + of(Why::NameUnknown).intersection(&size).count()
+        let size = of(&[Why::SizeUnknown, Why::KeySize]);
+        let name = of(&[Why::NameUnknown, Why::NameWithheld]);
+        of(&[Why::TypeUnknown]).len() + name.intersection(&size).count()
     }
 
     pub fn count(&self, level: Level) -> usize {
@@ -366,14 +389,14 @@ impl Report {
     }
 }
 
-fn judge(elements: &[Element]) -> (Vec<Finding>, Vec<NotJudged>) {
+fn judge(elements: &[Element], screen: Option<Size>) -> (Vec<Finding>, Vec<NotJudged>) {
     let mut findings = Vec::new();
-    let mut open: BTreeMap<Why, Vec<String>> = BTreeMap::new();
+    let mut open: BTreeMap<Why, Vec<Found>> = BTreeMap::new();
     let mut names: Vec<Vec<&Element>> = Vec::new();
     let mut known: HashMap<&str, usize> = HashMap::new();
 
     for element in elements {
-        let mut skip = |why| open.entry(why).or_default().push(element.id.clone());
+        let mut skip = |why| open.entry(why).or_default().push(element.found());
         if element.kind == Kind::Unknown {
             skip(Why::TypeUnknown);
         }
@@ -381,7 +404,8 @@ fn judge(elements: &[Element]) -> (Vec<Finding>, Vec<NotJudged>) {
             continue;
         }
 
-        match element.name.as_deref().map(str::trim) {
+        match element.name().map(str::trim) {
+            None if element.is_name_withheld() => skip(Why::NameWithheld),
             None => skip(Why::NameUnknown),
             Some(name) if is_blank(name) => {
                 if element.kind.is_field() {
@@ -421,6 +445,11 @@ fn judge(elements: &[Element]) -> (Vec<Finding>, Vec<NotJudged>) {
         }
     }
 
+    findings.extend(jumps(elements, screen).map(|(element, before)| Finding {
+        level: Level::Confirm,
+        rule: Rule::ReadingOrder,
+        elements: vec![element.found(), before.found()],
+    }));
     findings.extend(
         names
             .into_iter()
@@ -433,12 +462,13 @@ fn judge(elements: &[Element]) -> (Vec<Finding>, Vec<NotJudged>) {
     );
     let secrets: Option<HashSet<_>> = elements
         .iter()
-        .filter(|e| e.may_be_password())
+        .filter(|e| e.may_be_password() || e.is_name_withheld())
         .filter_map(|e| e.name.as_deref().map(comparable))
         .filter(|name| name.as_deref() != Some(""))
         .collect();
     let secrets = secrets.as_ref().and_then(Secrets::of);
-    for found in findings.iter_mut().flat_map(|f| &mut f.elements) {
+    let found = findings.iter_mut().flat_map(|f| &mut f.elements);
+    for found in found.chain(open.values_mut().flatten()) {
         found.name = found.name.take().filter(|name| {
             found.kind != Kind::PasswordField && secrets.as_ref().is_some_and(|s| !s.are_in(name))
         });
@@ -449,6 +479,53 @@ fn judge(elements: &[Element]) -> (Vec<Finding>, Vec<NotJudged>) {
         .map(|(why, elements)| NotJudged { why, elements })
         .collect();
     (findings, open)
+}
+
+/// The elements that have a place in the reading order. A list goes on above and below
+/// the screen, and what is there comes before or after everything else.
+fn placed(elements: &[Element], screen: Option<Size>) -> impl Iterator<Item = (&Element, &Frame)> {
+    let is_seen = move |frame: &Frame| {
+        screen.is_none_or(|screen| {
+            frame.x < screen.width
+                && frame.y < screen.height
+                && frame.x + frame.width > 0.0
+                && frame.y + frame.height > 0.0
+        })
+    };
+    elements
+        .iter()
+        .filter(|e| e.size().is_some())
+        .filter_map(|e| Some((e, e.frame.as_ref()?)))
+        .filter(move |(_, frame)| is_seen(frame))
+}
+
+/// Every element that comes after one further down, with that one. The iPhone sends
+/// them in the order in which a screen reader goes through them.
+fn jumps(elements: &[Element], screen: Option<Size>) -> impl Iterator<Item = (&Element, &Element)> {
+    let is_rtl = |name: &str| {
+        name.chars().any(|c| {
+            matches!(c, '\u{590}'..='\u{8ff}' | '\u{fb1d}'..='\u{fdff}' | '\u{fe70}'..='\u{fefc}')
+        })
+    };
+    let names = elements.iter().filter_map(Element::name);
+    let named = names.clone().filter(|name| !is_blank(name)).count();
+    let from_right = names.filter(|name| is_rtl(name)).count() * 2 > named;
+
+    let placed: Vec<_> = placed(elements, screen).collect();
+    let jumps: Vec<_> = placed
+        .windows(2)
+        .filter(|pair| {
+            let (before, frame) = (pair[0].1, pair[1].1);
+            let is_next_column = if from_right {
+                frame.x + frame.width <= before.x
+            } else {
+                frame.x >= before.x + before.width
+            };
+            frame.y + frame.height <= before.y && before.y - frame.y >= JUMP && !is_next_column
+        })
+        .map(|pair| (pair[1].0, pair[0].0))
+        .collect();
+    jumps.into_iter()
 }
 
 /// The names of the elements that may hold a password. An app can put what was
@@ -555,7 +632,21 @@ struct Tree {
     missing: Vec<String>,
     warnings: Vec<String>,
     app: App,
+    screen: Option<Screen>,
     elements: Vec<Element>,
+}
+
+#[derive(Deserialize)]
+struct Screen {
+    width: Option<f64>,
+    height: Option<f64>,
+}
+
+impl Screen {
+    fn size(&self) -> Option<Size> {
+        let (width, height) = (self.width?, self.height?);
+        (width > 0.0 && height > 0.0).then_some(Size { width, height })
+    }
 }
 
 /// Leaves out `value` and `identifier`, which can hold what a person typed. A
@@ -568,6 +659,9 @@ struct Element {
     kind: Kind,
     name: Option<String>,
     value_status: Option<String>,
+    /// Missing in older trees.
+    #[serde(default)]
+    withheld: Vec<String>,
     frame: Option<Frame>,
     tap: Option<Tap>,
 }
@@ -580,6 +674,8 @@ struct Tap {
 
 #[derive(Deserialize)]
 struct Frame {
+    x: f64,
+    y: f64,
     width: f64,
     height: f64,
 }
@@ -596,6 +692,15 @@ impl Element {
         }
     }
 
+    fn is_name_withheld(&self) -> bool {
+        self.withheld.iter().any(|what| what == "name")
+    }
+
+    /// Without one that the tree says it left out and still has.
+    fn name(&self) -> Option<&str> {
+        self.name.as_deref().filter(|_| !self.is_name_withheld())
+    }
+
     fn size(&self) -> Option<Size> {
         let frame = self.frame.as_ref()?;
         let size = Size {
@@ -609,7 +714,7 @@ impl Element {
         Found {
             id: self.id.clone(),
             kind: self.kind,
-            name: self.name.clone(),
+            name: self.name().map(str::to_owned),
             size: self.size(),
             at: self.tap.as_ref().map(|tap| Place {
                 x: tap.x.round_ties_even(),

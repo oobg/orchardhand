@@ -193,8 +193,8 @@ pub const MORE: &[More] = &[
             "next",
         ],
         notes: &[
-            "Finds buttons without a name, small touch areas and names that are used twice, on this one screen. Open the screen first.",
-            "It shows no names, because they can be private. @195,120 is the same place as in `ohand screen`.",
+            "Finds buttons without a name, small touch areas, names that are used twice and jumps in the reading order, on this one screen. Open the screen first.",
+            "It shows no names, because they can be private. To see one, look in `ohand screen` for the same place: 195 across and 120 down is @195,120 there.",
             "In JSON, each of the `findings` has a `level` (problem, confirm or advice), a `rule` and its `elements`. `reason` is only there when nothing could be checked.",
             "Nothing found does not mean that the app is easy to use. The answer always lists what was not checked.",
             "Tried with a pretend iPhone only.",
