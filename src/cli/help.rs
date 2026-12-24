@@ -164,8 +164,13 @@ pub const MORE: &[More] = &[
         notes: &[
             "For a second terminal. Skip objects whose type you do not know.",
             "While `ohand serve` runs, it only shows who has control.",
+            "--speak uses the voice of this computer: say on macOS, spd-say or espeak on Linux, and the one of Windows. Commands do not wait for it.",
         ],
-        examples: &["ohand events", "ohand events --json"],
+        examples: &[
+            "ohand events",
+            "ohand events --json",
+            "ohand events --speak",
+        ],
         ..NONE
     },
     More {

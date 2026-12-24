@@ -22,6 +22,7 @@ pub mod runs;
 pub mod saved;
 mod script;
 pub mod session;
+pub mod speak;
 pub mod status;
 pub(crate) mod switcher;
 pub mod way;
@@ -51,6 +52,7 @@ use reason::Code;
 use rules::Rules;
 use runs::Run;
 use saved::Address;
+use speak::{News, Speaker};
 
 /// Slow enough that a list does not glide far.
 const SWIPE_SECONDS: f64 = 0.5;
@@ -234,6 +236,10 @@ pub enum Command {
         /// Print one JSON object per line
         #[arg(long)]
         json: bool,
+        /// Also say aloud on this computer when commands start, end or are refused
+        /// and who has control. Never says the name of an app or typed text
+        #[arg(long)]
+        speak: bool,
     },
     /// Wait until something happens
     Wait {
@@ -530,8 +536,12 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
             timeout,
             json,
         } => return wait(&dir, event, timeout, json).await,
-        Command::Events { json } => {
+        Command::Events { json, speak } => {
+            let speaker = speak.then(Speaker::start).transpose()?;
             let each = |event: &serde_json::Value| {
+                if let Some(speaker) = &speaker {
+                    speaker.hear(event);
+                }
                 let line = if json {
                     event.to_string()
                 } else {
@@ -553,6 +563,9 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
                 ended = keeper::watch(&dir, &address, each) => {
                     ended?;
                     eprintln!("The connection was closed.");
+                    if let Some(speaker) = speaker {
+                        speaker.finish(News::Control("The connection was closed.")).await;
+                    }
                 }
                 _ = tokio::signal::ctrl_c() => {}
             }
