@@ -279,6 +279,12 @@ impl Native {
         })
     }
 
+    /// The tunnel and what the iPhone offers in it, for services that this does
+    /// not cover.
+    pub fn into_tunnel(self) -> (AdapterHandle, RsdHandshake) {
+        (self.adapter, self.rsd)
+    }
+
     /// Create the pairing that [`Native::over_network`] needs. Works over the
     /// cable, and the iPhone may ask its owner to allow it.
     pub async fn pair(&mut self, name: &str) -> Result<Pairing> {

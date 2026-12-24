@@ -26,18 +26,12 @@ use idevice::{
         remote_server::RemoteServerClient,
     },
     lockdown::LockdownClient,
-    remote_pairing::{
-        RemotePairingClient, RpPairingFile, RpPairingSocket, connect_tls_psk_tunnel_native,
-    },
     rsd::RsdHandshake,
-    tcp::{adapter::Adapter, handle::AdapterHandle},
+    tcp::handle::AdapterHandle,
 };
-use orchardhand::native::REMOTE_PAIRING_PORT;
+use orchardhand::native::{Native, REMOTE_PAIRING_PORT};
 use plist::{Dictionary, Uid, Value};
-use tokio::{
-    net::TcpStream,
-    time::{Instant, timeout},
-};
+use tokio::time::{Instant, timeout};
 
 type Socket = Box<dyn ReadWrite>;
 type Failure = Box<dyn Error + Send + Sync>;
@@ -139,26 +133,9 @@ struct Phone {
 
 impl Phone {
     async fn connect(host: IpAddr, pairing: &Path) -> Result<Self, Failure> {
-        let dial = async |port| TcpStream::connect((host, port)).await;
-        let mut pairing = RpPairingFile::read_from_file(pairing).await?;
-        let mut client = RemotePairingClient::new(
-            RpPairingSocket::new(dial(REMOTE_PAIRING_PORT).await?),
-            LABEL,
-        );
-        // Only proves the pairing that is there, so nothing is asked on the iPhone.
-        client.attempt_pair_verify().await?;
-        client.validate_pairing(&mut pairing).await?;
-        let port = client.create_tcp_listener().await?;
-        let tunnel =
-            connect_tls_psk_tunnel_native(dial(port).await?, client.encryption_key()).await?;
-        let (ours, theirs) = (
-            tunnel.info.client_address.parse()?,
-            tunnel.info.server_address.parse()?,
-        );
-        let port = tunnel.info.server_rsd_port;
-        let mut adapter =
-            Adapter::new(Box::new(tunnel.into_inner()), ours, theirs).to_async_handle();
-        let rsd = RsdHandshake::new(adapter.connect(port).await?).await?;
+        // Also checks that it is the iPhone that was paired.
+        let native = Native::over_network(host, REMOTE_PAIRING_PORT, pairing, None).await?;
+        let (adapter, rsd) = native.into_tunnel();
         Ok(Self { adapter, rsd })
     }
 
