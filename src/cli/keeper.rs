@@ -29,6 +29,7 @@ use uuid::Uuid;
 use super::{
     answer::{Answer, Ending, Request, Why},
     devices::Found,
+    reason::Code,
     rules::Rules,
     saved::{self, Address},
     session::Session,
@@ -542,7 +543,7 @@ async fn converse(
             Ok(_) => return Ok(None),
             Err(_) if !started => return Ok(None),
             Err(_) => {
-                let why = Why::new("stopped", "the background process ended meanwhile");
+                let why = Why::new(Code::Stopped, "the background process ended meanwhile");
                 return Ok(Some(interrupted(request, why)));
             }
         }

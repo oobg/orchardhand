@@ -2,11 +2,11 @@ mod manage;
 
 use std::{net::IpAddr, path::PathBuf, process::ExitCode, sync::Arc};
 
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use orchardhand::{
     STACK_SIZE,
     cli::{
-        self, keeper,
+        self, help, keeper,
         saved::{self, Address, write_new},
     },
     control::iphone::Tailscale,
@@ -22,12 +22,13 @@ use orchardhand::{
 
 /// Give your AI agent a real iPhone.
 #[derive(Parser)]
-#[command(name = "ohand", version)]
+#[command(name = "ohand", version, disable_help_subcommand = true)]
 struct Cli {
     #[command(flatten)]
     target: Target,
+    /// Without one, the help is shown.
     #[command(subcommand)]
-    command: Command,
+    command: Option<Command>,
 }
 
 /// Without any of these, the iPhone from `ohand use` is used, or else the one on
@@ -35,6 +36,7 @@ struct Cli {
 // clap does not read the environment, because a wrong value there would then stop
 // `ohand take` too.
 #[derive(Args)]
+#[command(next_help_heading = "Another iPhone than the saved one")]
 struct Target {
     /// Use a WebDriverAgent runner at this address, e.g. http://<iphone>:8100
     /// [env: OHAND_RUNNER]
@@ -110,19 +112,30 @@ enum Command {
     },
     /// Start a runner that is already installed
     Start {
+        /// The bundle ID of the runner
         bundle_id: String,
         /// iPhone address the runner listens on. It has NO authentication:
         /// anyone who can reach this address can control the iPhone
         #[arg(long, default_value = "127.0.0.1")]
         bind: IpAddr,
+        /// Port the runner listens on
         #[arg(long, default_value_t = 8100)]
         port: u16,
+    },
+    /// Show how to use ohand
+    Help {
+        /// A command, or `agent` for everything on one page, or `results`
+        topic: Vec<String>,
+        /// Print the same content as JSON
+        #[arg(long)]
+        json: bool,
     },
     #[command(flatten)]
     Manage(manage::Manage),
     /// Let AI agents on your tailnet control the iPhone over MCP. Each agent
     /// needs your approval, see `ohand approve`
     Serve {
+        /// Port to listen on
         #[arg(long, default_value_t = serve::DEFAULT_PORT, value_parser = clap::value_parser!(u16).range(1024..))]
         port: u16,
         /// Which of this computer's Tailscale addresses to use, if not the first
@@ -165,11 +178,12 @@ const INSECURE: &str = "warning: this is plain HTTP. Another program that takes 
 get the agents' access to your iPhone.";
 
 fn main() -> ExitCode {
-    let cli = Cli::parse();
+    let root = help::dress(Cli::command());
+    let cli = Cli::from_arg_matches(&root.clone().get_matches()).unwrap_or_else(|e| e.exit());
     // Windows gives the main thread 1 MiB of stack, which is too little here.
     std::thread::Builder::new()
         .stack_size(STACK_SIZE)
-        .spawn(|| start(cli))
+        .spawn(move || start(cli, &root))
         .map(|thread| thread.join().unwrap_or(ExitCode::FAILURE))
         .unwrap_or_else(|e| fail(&Error::Invalid(format!("cannot start: {e}"))))
 }
@@ -179,9 +193,23 @@ fn start(
         mut target,
         command,
     }: Cli,
+    root: &clap::Command,
 ) -> ExitCode {
+    let command = command.unwrap_or(Command::Help {
+        topic: Vec::new(),
+        json: false,
+    });
     let command = match command {
-        Command::Other(words) => match cli::aliased(&words) {
+        Command::Help { topic, json } => {
+            return match show_help(root, &topic, json) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    ExitCode::from(2)
+                }
+            };
+        }
+        Command::Other(words) => match cli::aliased(&words, root) {
             Ok(command) => Command::Phone(command),
             Err(e) => {
                 eprintln!("error: {e}");
@@ -217,6 +245,16 @@ fn finish(result: Result<()>) -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => fail(&e),
     }
+}
+
+fn show_help(root: &clap::Command, topic: &[String], json: bool) -> Result<()> {
+    let dir = saved::folder()?;
+    if json {
+        println!("{}", help::as_json(root, &dir));
+    } else {
+        println!("{}", help::text(root, &dir, topic)?.trim_end());
+    }
+    Ok(())
 }
 
 fn fail(e: &Error) -> ExitCode {
@@ -484,6 +522,7 @@ async fn control(mut phone: impl Phone, command: Command) -> Result<()> {
         | Command::Start { .. }
         | Command::Serve { .. }
         | Command::Manage(_)
+        | Command::Help { .. }
         | Command::Other(_) => unreachable!("handled in run"),
     }
     Ok(())
@@ -514,4 +553,104 @@ async fn pair(file: PathBuf, cable: bool) -> Result<()> {
         })?;
     println!("Saved. Anyone with this file can control the iPhone, so keep it private.");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn root() -> clap::Command {
+        help::dress(Cli::command())
+    }
+
+    /// The lines of a text that are examples of `ohand`.
+    fn examples(text: &str) -> Vec<String> {
+        let lines = text.lines().filter(|line| line.starts_with("  "));
+        let lines = lines
+            .map(str::trim)
+            .filter(|line| line.starts_with("ohand "));
+        lines.map(String::from).collect()
+    }
+
+    fn parse(root: &clap::Command, line: &str) -> std::result::Result<Cli, clap::Error> {
+        let matches = root
+            .clone()
+            .try_get_matches_from(help::words(line).unwrap())?;
+        Cli::from_arg_matches(&matches)
+    }
+
+    #[test]
+    fn every_command_and_argument_has_help() {
+        let root = root();
+        let commands = help::commands(&root);
+        for (name, command) in &commands {
+            assert!(
+                command.get_about().is_some(),
+                "{name} does not say what it does"
+            );
+            let more = help::more(name).unwrap_or_else(|| panic!("{name} is not in help.rs"));
+            assert!(!more.examples.is_empty(), "{name} has no example");
+            assert_eq!(
+                more.group.is_empty(),
+                name.contains(' '),
+                "{name} needs a group"
+            );
+            for arg in help::arguments(command) {
+                assert!(arg.get_help().is_some(), "{} of {name}", arg.get_id());
+            }
+        }
+        for more in help::MORE {
+            assert!(
+                commands.iter().any(|(name, _)| name == more.command),
+                "{} is gone",
+                more.command
+            );
+            for field in more
+                .fields
+                .iter()
+                .filter(|_| !["devices", "events"].contains(&more.command))
+            {
+                assert!(
+                    help::FIELDS.iter().any(|(name, ..)| name == field),
+                    "{field}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn every_example_is_a_command_that_exists() {
+        let dir = std::env::temp_dir().join("ohand-no-such-folder");
+        let (root, mut found) = (root(), 0);
+        for topic in ["", "agent", "results", "alias", "preset", "labs", "run"] {
+            let words: Vec<String> = topic.split_whitespace().map(String::from).collect();
+            for line in examples(&help::text(&root, &dir, &words).unwrap()) {
+                let parsed = parse(&root, &line).unwrap_or_else(|e| panic!("{line}: {e}"));
+                // Any unknown word could be an alias.
+                assert!(!matches!(parsed.command, Some(Command::Other(_))), "{line}");
+                found += 1;
+            }
+        }
+        assert!(found > 100, "{found}");
+        for more in help::MORE {
+            for line in more.examples {
+                let first = format!("ohand {}", more.command);
+                assert!(line.starts_with(&first), "{line} is below {}", more.command);
+            }
+        }
+    }
+
+    #[test]
+    fn a_mistyped_command_names_the_nearest_one() {
+        let near = |word| help::unknown(&root(), word).to_string();
+        for (word, wanted) in [
+            ("tpa", "tap"),
+            ("opne", "open"),
+            ("screens", "screen"),
+            ("alais", "alias"),
+        ] {
+            assert!(near(word).contains(&format!("`ohand {wanted}`?")), "{word}");
+        }
+        assert!(!near("photograph").contains("Did you mean"));
+    }
 }

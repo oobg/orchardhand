@@ -37,6 +37,7 @@ pub enum Manage {
         /// From `ohand connections`
         #[arg(group = "which")]
         id: Option<String>,
+        /// All agents
         #[arg(long, group = "which")]
         all: bool,
     },
@@ -79,12 +80,16 @@ pub enum Only {
 
 #[derive(Subcommand)]
 pub enum Protected {
+    /// List the protected apps
     List,
     /// Protect an app, e.g. com.example.bank
     Add {
+        /// From `ohand apps`
         bundle_id: String,
     },
+    /// Let agents use an app again
     Remove {
+        /// From `ohand protected list`
         bundle_id: String,
     },
 }
