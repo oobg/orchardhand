@@ -13,7 +13,7 @@ use super::{
 };
 use crate::phone::{Error, Result};
 
-const FILE: &str = "serving.json";
+pub(super) const FILE: &str = "serving.json";
 
 /// How agents can tell that they talk to this server.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -26,7 +26,7 @@ pub enum Trust {
     Nothing,
 }
 
-/// The server that runs, or ran last.
+/// The server that runs. A new one deletes what the last one wrote.
 #[derive(Serialize, Deserialize)]
 pub struct Serving {
     /// The addresses for agents, the best one first.
@@ -44,8 +44,10 @@ pub fn note(store: &Store, sites: &[Site], trust: Trust) -> Result<()> {
         .map_err(|e| Error::Invalid(format!("not started: cannot save the address: {e}")))
 }
 
-/// `None` when no server runs.
+/// `None` when no server runs, or it is only starting.
 pub fn serving(store: &Store) -> Option<Serving> {
+    // No other server can start in between.
+    let _lock = store.lock(false).ok()?;
     let data = std::fs::read(store.dir().join(FILE)).ok()?;
     let serving: Serving = serde_json::from_slice(&data).ok()?;
     (handover::is_served(store) && !serving.addresses.is_empty()).then_some(serving)

@@ -9,8 +9,28 @@ use crate::serve::{
 
 /// What `ohand serve` leaves for the commands.
 fn serving(server: &Server, trust: Trust) -> std::fs::File {
+    let serving = handover::serve(&server.store).unwrap();
     note(&server.store, std::slice::from_ref(&server.site), trust).unwrap();
-    handover::serve(&server.store).unwrap()
+    serving
+}
+
+#[tokio::test]
+async fn nobody_is_invited_to_the_address_of_an_earlier_server() {
+    let server = start(Fake::default()).await;
+    let is_invited = || invite(&server.store, "Cloud", Rights::ALL).is_ok();
+    let first = serving(&server, Trust::Nothing);
+    assert!(is_invited());
+    drop(first);
+    assert!(!is_invited(), "it ended");
+    let _second = handover::serve(&server.store).unwrap();
+    assert!(!is_invited(), "it did not say its address yet");
+    note(
+        &server.store,
+        std::slice::from_ref(&server.site),
+        Trust::Nothing,
+    )
+    .unwrap();
+    assert!(is_invited());
 }
 
 /// The secret in the text of a new invitation.
