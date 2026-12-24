@@ -91,8 +91,14 @@ lines! {
         "The list of paired devices may show an orchardhand from before. Leave that one alone."
         "\"페어링된 기기\" 목록에 전에 페어링한 orchardhand가 있을 수 있습니다. 그것은 그대로 두세요.";
     Came
-        "The iPhone is here, and the digits are not ready yet. If it asks for its passcode, type it on the iPhone. I keep waiting."
-        "아이폰이 왔고, 숫자는 아직 나오지 않았습니다. 아이폰이 암호를 물으면 아이폰에 넣으세요. 저는 계속 기다립니다.";
+        "The iPhone is here, and the digits are not ready yet. If it asks for its passcode, type it on the iPhone. If the iPhone shows nothing, this may be another device. Then press Return here."
+        "아이폰이 왔고, 숫자는 아직 나오지 않았습니다. 아이폰이 암호를 물으면 아이폰에 넣으세요. 아이폰에 아무것도 나오지 않으면 다른 기기일 수 있습니다. 그때는 여기서 Return을 누르세요.";
+    CameAlone
+        "The iPhone is here, and the digits are not ready yet. If it asks for its passcode, type it on the iPhone. If the iPhone shows nothing, this may be another device."
+        "아이폰이 왔고, 숫자는 아직 나오지 않았습니다. 아이폰이 암호를 물으면 아이폰에 넣으세요. 아이폰에 아무것도 나오지 않으면 다른 기기일 수 있습니다.";
+    LetGo
+        "I let that one go, and wait again. Choose \"Pair with orchardhand\" on the iPhone."
+        "그 연결을 끊고 다시 기다립니다. 아이폰에서 \"Pair with orchardhand\" 단추를 누르세요.";
     Digits
         "Type these six digits on the iPhone: {detail}. To hear them again, press Return here."
         "아이폰에 이 숫자 여섯 개를 넣으세요. {detail}. 다시 들으려면 여기서 Return을 누르세요.";
@@ -117,6 +123,9 @@ lines! {
     ManyWrong
         "The digits did not match many times, so I stopped. If that was not you, somebody else on this Wi-Fi may be trying. To go on, press Return."
         "숫자가 여러 번 맞지 않아 멈췄습니다. 직접 넣은 것이 아니면 같은 와이파이의 다른 사람이 시도하고 있을 수 있습니다. 이어 가려면 Return을 누르세요.";
+    ManyWrongAlone
+        "The digits did not match many times, so I stopped. If that was not you, somebody else on this Wi-Fi may be trying. To try again, run `ohand setup`."
+        "숫자가 여러 번 맞지 않아 멈췄습니다. 직접 넣은 것이 아니면 같은 와이파이의 다른 사람이 시도하고 있을 수 있습니다. 다시 하려면 `ohand setup` 명령을 실행하세요.";
     DigitsTooOld
         "Those digits are too old now. Choose \"Pair with orchardhand\" on the iPhone again for new ones."
         "그 숫자는 시간이 지나 쓸 수 없습니다. 아이폰에서 \"Pair with orchardhand\" 단추를 다시 누르면 새 숫자가 나옵니다.";
@@ -177,6 +186,9 @@ lines! {
     ManyIphones
         "Several of your iPhones are in Tailscale. Which one did you pair? Type its number and press Return."
         "Tailscale에 아이폰이 여러 대 있습니다. 어느 것을 페어링했나요? 번호를 넣고 Return을 누르세요.";
+    OneLeft
+        "Only one iPhone is left to choose. If it is the one that you paired, type its number and press Return."
+        "고를 수 있는 아이폰이 한 대 남았습니다. 페어링한 것이 맞으면 번호를 넣고 Return을 누르세요.";
     OneIphone
         "Number {detail}."
         "번호 {detail}.";
@@ -265,6 +277,9 @@ lines! {
     NeedAProxy
         "The file with the saved iPhone is damaged, so I cannot tell if you had set up a proxy. If you need one, press Control-C, and use `ohand use` with --proxy instead. To go on without a proxy, press Return."
         "저장된 아이폰 파일이 망가져 프록시를 쓰셨는지 알 수 없습니다. 필요하면 Control-C를 누르고, 대신 `ohand use` 명령에 --proxy를 붙여 쓰세요. 프록시 없이 이어 가려면 Return을 누르세요.";
+    NeedAProxyAlone
+        "The file with the saved iPhone is damaged, so I cannot tell if you had set up a proxy, and I did not connect. If you need one, use `ohand use` with --proxy. To go on without a proxy, run `ohand setup` in a terminal."
+        "저장된 아이폰 파일이 망가져 프록시를 쓰셨는지 알 수 없어 연결하지 않았습니다. 필요하면 `ohand use` 명령에 --proxy를 붙여 쓰세요. 프록시 없이 이어 가려면 터미널에서 `ohand setup` 명령을 실행하세요.";
     NotAnswered
         "Nobody answered, so I did not connect. Run `ohand setup` again in a terminal to go on."
         "답이 없어 연결하지 않았습니다. 이어 가려면 터미널에서 `ohand setup` 명령을 다시 실행하세요.";
