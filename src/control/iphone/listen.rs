@@ -455,22 +455,29 @@ mod tests {
     const WEB: &str = "com.example.web";
 
     /// What the phone answers when it is asked.
+    #[derive(Default)]
+    struct Answers {
+        list: HashMap<i64, Shown>,
+        is_locked: bool,
+        lists_asked: usize,
+    }
+
     #[derive(Clone)]
-    struct Phone(Arc<Mutex<(HashMap<i64, Shown>, bool, usize)>>);
+    struct Phone(Arc<Mutex<Answers>>);
 
     impl Ask for Phone {
         async fn list(&self) -> Option<HashMap<i64, Shown>> {
             let list = {
                 let mut phone = self.0.lock().unwrap();
-                phone.2 += 1;
-                phone.0.clone()
+                phone.lists_asked += 1;
+                phone.list.clone()
             };
             sleep(Duration::from_millis(100)).await;
             Some(list)
         }
 
         async fn is_locked(&self) -> Option<bool> {
-            Some(self.0.lock().unwrap().1)
+            Some(self.0.lock().unwrap().is_locked)
         }
 
         fn front(&self, shown: &HashMap<i64, Shown>) -> Front {
@@ -560,7 +567,10 @@ mod tests {
             (2, shown("InputUI", "com.apple.InputUI")),
             (3, shown("Notes", NOTES)),
         ]);
-        let phone = Phone(Arc::new(Mutex::new((list, false, 0))));
+        let phone = Phone(Arc::new(Mutex::new(Answers {
+            list,
+            ..Answers::default()
+        })));
         let (ours, theirs) = duplex(1 << 16);
         let (orders, todo) = mpsc::unbounded_channel();
         let (tx, switched) = mpsc::unbounded_channel();
@@ -644,13 +654,13 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn the_lock_and_what_nobody_told_are_found_soon() {
         let s = setup().await;
-        s.phone.0.lock().unwrap().1 = true;
+        s.phone.0.lock().unwrap().is_locked = true;
         assert_eq!(s.listener.front().await, Some(Front::Locked));
         sleep(Duration::from_millis(1)).await;
-        s.phone.0.lock().unwrap().1 = false;
+        s.phone.0.lock().unwrap().is_locked = false;
         assert_eq!(s.listener.front().await, Some(app(NOTES)));
         // The app ended, and no message said so.
-        s.phone.0.lock().unwrap().0.remove(&3);
+        s.phone.0.lock().unwrap().list.remove(&3);
         sleep(COMPARE + BEAT * 2).await;
         assert_eq!(s.front(), Front::Home);
     }
@@ -663,7 +673,10 @@ mod tests {
         s.hear(change(4, WEB, 8)).await;
         assert_eq!(s.hear(change(3, NOTES, 4)).await, app(WEB));
         sleep(AFTER_CHANGE - BEAT * 2).await;
-        assert_eq!((s.front(), s.phone.0.lock().unwrap().2), (app(WEB), 1));
+        assert_eq!(
+            (s.front(), s.phone.0.lock().unwrap().lists_asked),
+            (app(WEB), 1)
+        );
     }
 
     #[tokio::test(start_paused = true)]

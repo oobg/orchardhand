@@ -1,7 +1,7 @@
 # Events
 
-`Control::events` in the [Rust module](../guides/open-connection.md) reports taps and batches as they happen. Subscribe
-before you send an input, because earlier events are not repeated. The commands of `ohand` do not print events yet.
+`Control::events` in the [Rust module](../guides/open-connection.md) reports taps, batches and lost control as they happen.
+Subscribe before you send an input, because earlier events are not repeated. The commands of `ohand` do not print events yet.
 
 As JSON, one event looks like this. The values are made up.
 
@@ -26,7 +26,7 @@ As JSON, one event looks like this. The values are made up.
 | `v` | Version. It changes when a field changes its meaning |
 | `seq` | Grows by one. A gap means that you missed events, because only 256 wait for a slow reader |
 | `at` | Time in UTC |
-| `type` | `input.tap` or `input.batch`. Skip types you do not know, because more will follow |
+| `type` | `input.tap`, `input.batch`, or one of the [others](#other-events). Skip types you do not know, because more will follow |
 | `input` | The same number for all events of one input. `Report::input` names it too |
 | `state` | See below |
 | `app` | Bundle ID of the app the input is for, or `home` |
@@ -49,6 +49,22 @@ As JSON, one event looks like this. The values are made up.
 - A tap stays at `sent` when nobody could judge the screen, for example because it was moving.
 - Taps in a batch get no further than `sent`. One `input.batch` tells how the whole batch ended.
 - Swipes, scrolling, typing and single keys have no events yet.
+
+## Other events
+
+These have no `state`.
+
+| Type | Meaning |
+| --- | --- |
+| `app.changed` | Something else came to the front while an input went out, and the rest of that input is held back. `input` is the number of the tap or batch, and empty for typing, keys and swipes. The event never names the new app; `Report::reason` does |
+| `control.taken` | The owner uses the iPhone now. `reason` says why |
+| `control.returned` | The owner gave it back |
+| `control.lost` | The connection was lost or the iPhone stopped answering. `reason` says which |
+
+`app.changed` only comes while an input runs, and only when the iPhone tells about its apps by itself. An app that your own
+last tap opens does not cause it.
+
+## An earlier test
 
 An earlier version of `seen` ran on a real iPhone and was sometimes wrong. With the current rule, single
 taps in Calculator and Settings showed `seen` 86 to 231 ms after the lift, and none showed it wrongly right at the lift.

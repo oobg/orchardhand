@@ -106,6 +106,7 @@ struct Phone {
     apps: Vec<App>,
     launched: Vec<String>,
     launch_works: bool,
+    on_launch: Option<Then>,
     /// The app switcher is open. The app from before still counts as in front.
     switcher: bool,
     under_switcher: Front,
@@ -285,6 +286,9 @@ impl Device for Line {
             p.front = Front::App(app.app.clone());
             p.switcher = false;
         }
+        if let Some(then) = p.on_launch.take() {
+            then(&mut p);
+        }
         Ok(())
     }
 
@@ -411,6 +415,7 @@ fn phone() -> Shared {
         apps: Vec::new(),
         launched: Vec::new(),
         launch_works: true,
+        on_launch: None,
         switcher: false,
         under_switcher: Front::Home,
     }))
@@ -3955,9 +3960,26 @@ async fn the_app_switcher_is_not_shown_when_there_are_apps_to_keep_out_of() {
         let report = control.batch(shown(vec![Step::Capture], bank())).await;
         assert_eq!(stop(&report), (0, Outcome::NotSent, Reason::AppSwitcher));
         assert!(report.screen.is_none() && report.capture.is_none());
+        // Also in one that does not name those apps, until it is closed.
+        assert_eq!(control.capture().await.unwrap_err(), Reason::AppSwitcher);
+        assert_eq!(
+            control.look(None, Duration::ZERO).await.unwrap_err(),
+            Reason::AppSwitcher
+        );
+        let report = control.batch(shown(vec![Step::Capture], vec![])).await;
+        assert_eq!(stop(&report).2, Reason::AppSwitcher);
+        control.go(Go::Home, vec![]).await;
+        assert!(control.capture().await.is_ok());
+        control.open(launch(APP)).await;
         // Without such apps it is shown, and after leaving it everything is.
         let report = control.batch(shown(recents(), vec![])).await;
         assert!(report.screen.is_some() || report.capture.is_some());
+        // The app under it was in front all along, so only a change on screen shows
+        // that it is closed.
+        control.open(launch(APP)).await;
+        let report = control.batch(shown(vec![Step::Capture], bank())).await;
+        assert_eq!(stop(&report).2, Reason::AppSwitcher);
+        at(&phone).on_launch = Some(|p| flash(p, Duration::from_millis(200)));
         control.open(launch(APP)).await;
         let report = control.batch(shown(vec![Step::Capture], bank())).await;
         assert_eq!(report.stopped, None);
@@ -4291,4 +4313,65 @@ async fn a_lost_connection_is_told_once() {
     let told = self::told(&mut events).await;
     assert_eq!(told.len(), 1, "{told:?}");
     assert_eq!(told[0].kind, EventKind::Lost);
+}
+
+#[tokio::test(start_paused = true)]
+async fn presses_of_home_in_a_row_never_open_the_app_switcher() {
+    let phone = phone();
+    at(&phone).front_delay = Duration::ZERO;
+    let control = start(&phone);
+    for go in [Go::Home, Go::Home] {
+        let report = control.go(go, vec![]).await;
+        assert_eq!((report.reason, report.front), (None, Some(Front::Home)));
+        assert!(!at(&phone).switcher);
+    }
+    // Its own two presses are the only ones that count together.
+    control.go(Go::Recents, vec![]).await;
+    assert!(at(&phone).switcher);
+    let p = at(&phone);
+    let presses: Vec<_> = p.events.iter().zip(&p.times).collect();
+    assert_eq!(presses.len(), 8);
+    for i in [2, 4] {
+        assert!(*presses[i].1 - *presses[i - 1].1 >= Duration::from_millis(600));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_moving_screen_is_shown_when_the_phone_tells_of_every_app() {
+    let away: Then = |p| p.front = Front::App("com.example.bank".into());
+    let away_and_back: Then = |p| {
+        let heard = p.heard.as_ref().unwrap();
+        tell(heard, Front::App("com.example.bank".into()));
+        tell(heard, p.front.clone());
+    };
+    let silent: Then = |p| p.heard = None;
+    for (then, is_shown) in [
+        (None, true),
+        (Some(away), false),
+        (Some(away_and_back), true),
+        (Some(silent), false),
+    ] {
+        let phone = phone();
+        telling(&phone);
+        let moving = Scene {
+            is_still: false,
+            changed: None,
+        };
+        at(&phone).stream = Some(Arc::new(watch::Sender::new(moving)));
+        at(&phone).before_picture = then;
+        let control = start(&phone);
+        let batch = Batch {
+            keep_out: vec!["com.example.bank".into()],
+            show: false,
+            ..steps([Step::Capture])
+        };
+        let started = Instant::now();
+        let report = control.batch(batch).await;
+        assert_eq!(report.stopped.is_none(), is_shown, "{:?}", report.stopped);
+        assert_eq!(report.done.iter().any(|r| r.capture.is_some()), is_shown);
+        // Never one from around the news.
+        let is_back = then.is_some() && is_shown;
+        assert_eq!(at(&phone).captures, if is_back { 2 } else { 1 });
+        assert!(started.elapsed() >= Duration::from_secs(1) || !is_shown);
+    }
 }

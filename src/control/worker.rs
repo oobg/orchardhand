@@ -55,6 +55,10 @@ const BEFORE_CAPTURE: Duration = Duration::from_secs(1);
 const PICTURE_TRIES: u32 = 3;
 const PICTURE_CALM: Duration = Duration::from_secs(1);
 const PICTURE_AFTER: Duration = Duration::from_millis(300);
+/// A screen that moves is fine too where the phone tells which app comes. For this
+/// long before and after the picture there must be no news, because another app may
+/// show a moment earlier than its news and a moment longer. Not measured yet.
+const PICTURE_NEWS: Duration = Duration::from_secs(1);
 /// One scroll step, as positions down the screen. It ends with a pause, so the
 /// list stops with the finger instead of gliding on.
 const SWIPE: (f64, f64) = (0.70, 0.35);
@@ -62,6 +66,9 @@ const SWIPE_FRAMES: u32 = 24;
 const SWIPE_FRAME: Duration = Duration::from_millis(16);
 /// Without the Home Screen after this long, press Home once more.
 const HOME_AGAIN: Duration = Duration::from_millis(1200);
+/// Between two presses that each mean the Home Screen, or iOS takes them for one
+/// double press and opens the app switcher.
+const HOME_APART: Duration = Duration::from_millis(600);
 /// Two short presses of the Home button open the app switcher.
 const DOUBLE_PRESS_HOLD: Duration = Duration::from_millis(80);
 const DOUBLE_PRESS_GAP: Duration = Duration::from_millis(120);
@@ -289,6 +296,11 @@ pub(super) struct Worker<C: Connect> {
     /// What counted as in front when the app switcher was opened. No service says
     /// when it closes, so this stays until something else is in front.
     switcher: Option<Front>,
+    /// The request that opened it had apps to keep out of. That counts for as long
+    /// as it is open, also for requests that name none.
+    hides_switcher: bool,
+    /// When the Home button was last let go.
+    home_up: Option<Instant>,
     /// Set in the background when nobody knows if a tap arrived.
     doubt: Arc<AtomicBool>,
     /// The question from right after the last tap, and when it was asked.
@@ -357,6 +369,8 @@ impl<C: Connect> Worker<C> {
             earlier: None,
             agreed: None,
             switcher: None,
+            hides_switcher: false,
+            home_up: None,
             doubt: Arc::default(),
             checking: None,
             last_down: watch::Sender::new(None),
@@ -666,7 +680,10 @@ impl<C: Connect> Worker<C> {
                 let _ = tx.send(look);
             }
             Ask::Capture(tx) => {
-                let image = self.capture(self.limits.capture).await;
+                let image = match self.may_show() {
+                    Ok(()) => self.capture(self.limits.capture).await,
+                    Err(reason) => Err(reason),
+                };
                 let image = image.map_err(|e| self.why(e));
                 let _ = tx.send(image);
             }
@@ -947,32 +964,66 @@ impl<C: Connect> Worker<C> {
             self.shown_front().await?;
         }
         self.watch_screen().await?;
-        let changes = self.device.as_mut().and_then(Device::changes);
-        let changes = changes.ok_or(Reason::ScreenMoved)?;
-        let until = Instant::now() + PICTURE_CALM;
-        while !changes.borrow().is_still {
+        let device = self.device.as_mut();
+        let (changes, fronts) = device.map_or((None, None), |d| (d.changes(), d.fronts()));
+        let is_still = || changes.as_ref().is_some_and(|c| c.borrow().is_still);
+        // Since when the phone has told of nothing new. Not once it is silent.
+        let calm_since = || {
+            let fronts = fronts.as_ref().filter(|f| f.has_changed().is_ok())?;
+            fronts.borrow().as_ref().map(|heard| heard.since)
+        };
+        let is_calm = |at: Instant| {
+            calm_since().is_some_and(|since| at.saturating_duration_since(since) >= PICTURE_NEWS)
+        };
+        let news = fronts.as_ref().map_or(Duration::ZERO, |_| PICTURE_NEWS);
+        let until = Instant::now() + PICTURE_CALM + news;
+        while !is_still() && !is_calm(Instant::now()) {
             if Instant::now() >= until {
                 return Err(Reason::ScreenMoved);
             }
             self.hold(NOTICE).await?;
         }
-        let scene = *changes.borrow();
+        let scene = changes.as_ref().map(|c| *c.borrow());
+        let since = calm_since();
         let front = self.shown_front().await?;
+        let asked_for = Instant::now();
         let shot = self.capture(wait).await?;
         let taken = Instant::now();
-        let after = self.shown_front().await?;
+        let mut after = self.shown_front().await?;
         self.hold(PICTURE_AFTER.saturating_sub(taken.elapsed()))
             .await?;
-        if after != front {
-            return Err(Reason::OutdatedPicture(after));
-        }
         // A stream that broke off says nothing. Then this starts another one, and
         // the end of the old one shows below.
         self.watch_screen().await?;
-        if changes.has_changed().is_err() || *changes.borrow() != scene {
-            return Err(Reason::ScreenMoved);
+        let was_still = scene.is_some_and(|scene| scene.is_still)
+            && changes
+                .as_ref()
+                .is_some_and(|c| c.has_changed().is_ok() && Some(*c.borrow()) == scene);
+        if !was_still && after == front {
+            if !is_calm(asked_for) {
+                return Err(Reason::ScreenMoved);
+            }
+            self.hold(PICTURE_NEWS.saturating_sub(taken.elapsed()))
+                .await?;
+            after = self.shown_front().await?;
+            if after == front && calm_since() != since {
+                return Err(Reason::ScreenMoved);
+            }
+        }
+        if after != front {
+            return Err(Reason::OutdatedPicture(after));
         }
         Ok((shot, front))
+    }
+
+    /// For a moment only, and not at all on a phone that does not show it.
+    async fn wait_until_still(&mut self) -> Result<(), Reason> {
+        let changes = self.device.as_mut().and_then(Device::changes);
+        let until = Instant::now() + PICTURE_CALM;
+        while changes.as_ref().is_some_and(|c| !c.borrow().is_still) && Instant::now() < until {
+            self.hold(NOTICE).await?;
+        }
+        Ok(())
     }
 
     async fn watch_screen(&mut self) -> Result<(), Reason> {
@@ -1910,10 +1961,9 @@ impl<C: Connect> Worker<C> {
         }
     }
 
-    /// Opening the app needs no touch, so it cannot hit anything that covers it.
     /// The app switcher shows other apps, also those to keep out of.
     fn may_show(&self) -> Result<(), Reason> {
-        if self.switcher.is_some() && !self.keep_out.is_empty() {
+        if self.switcher.is_some() && (self.hides_switcher || !self.keep_out.is_empty()) {
             Err(Reason::AppSwitcher)
         } else {
             Ok(())
@@ -1927,6 +1977,7 @@ impl<C: Connect> Worker<C> {
         })
     }
 
+    /// Opening the app needs no touch, so it cannot hit anything that covers it.
     async fn back(&mut self) -> Result<Report, Reason> {
         let app = match self.agreed.take() {
             Some(app) => Some(app),
@@ -1979,11 +2030,11 @@ impl<C: Connect> Worker<C> {
         let front = match how {
             Leave::Recents => return self.recents().await,
             Leave::Home => {
-                self.push(Button::Home, hold).await?;
+                self.push_home(hold).await?;
                 let front = self.arrive(&Front::Home, HOME_AGAIN).await?;
                 if front == before && front != Front::Home && front != Front::Hidden {
                     // The first press only closed the app switcher.
-                    self.push(Button::Home, hold).await?;
+                    self.push_home(hold).await?;
                     self.arrive(&Front::Home, self.limits.settle).await?
                 } else if matches!(front, Front::Home | Front::Hidden) {
                     front
@@ -2018,10 +2069,21 @@ impl<C: Connect> Worker<C> {
         Ok(report)
     }
 
+    /// Not as the second half of a double press.
+    async fn push_home(&mut self, time: Duration) -> Result<(), Reason> {
+        if let Some(up) = self.home_up {
+            self.hold(HOME_APART.saturating_sub(up.elapsed())).await?;
+        }
+        self.push(Button::Home, time).await
+    }
+
     async fn recents(&mut self) -> Result<Report, Reason> {
         let watched = self.watch();
+        // Opened again, it is the same one.
+        self.hides_switcher =
+            !self.keep_out.is_empty() || self.switcher.is_some() && self.hides_switcher;
         self.switcher = self.front.as_ref().map(|(front, _)| front.clone());
-        self.push(Button::Home, DOUBLE_PRESS_HOLD).await?;
+        self.push_home(DOUBLE_PRESS_HOLD).await?;
         self.hold(DOUBLE_PRESS_GAP).await?;
         self.push(Button::Home, DOUBLE_PRESS_HOLD).await?;
         self.last_app = None;
@@ -2079,6 +2141,9 @@ impl<C: Connect> Worker<C> {
             result = self.hold(time).await;
         }
         let released = self.let_go(|_| Event::Button(button), 1).await;
+        if button == Button::Home {
+            self.home_up = Some(Instant::now());
+        }
         result.and(released)
     }
 
@@ -2300,6 +2365,16 @@ impl<C: Connect> Worker<C> {
         }
         self.allowed(&Front::App(app.app.clone()))?;
         self.still_wanted()?;
+        // The app under the app switcher counts as in front all the time, so only
+        // the screen can show that the switcher went away.
+        let is_under = self
+            .switcher
+            .as_ref()
+            .is_some_and(|f| is_expected(f, &expect));
+        if is_under {
+            self.wait_until_still().await?;
+        }
+        let watched = is_under.then(|| self.watch());
         let launched = ask!(self, self.limits.open, launch(&app));
         // A refusal means that nothing happened. Without an answer, it may have.
         if !matches!(launched, Err(Fault::Failed(_) | Fault::Unsupported)) {
@@ -2325,7 +2400,13 @@ impl<C: Connect> Worker<C> {
             let arrived = is_expected(&front, &expect);
             if arrived || Instant::now() >= until {
                 let mut report = if arrived {
-                    self.switcher = None;
+                    let is_gone = match &watched {
+                        Some(watched) => self.changed_since(watched).await == Change::Changed,
+                        None => true,
+                    };
+                    if is_gone {
+                        self.switcher = None;
+                    }
                     Report::new(Outcome::Sent, None)
                 } else {
                     Report::new(Outcome::Unknown, Some(Reason::NotInFront(front.clone())))
