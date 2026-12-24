@@ -446,6 +446,7 @@ pub const MORE: &[More] = &[
         notes: &[
             "Replaces the one that you had under this name.",
             "Refuses a built-in name, and names close to take, give, stop and lock.",
+            "Agents that may see the screen can see the names of apps that are not protected.",
         ],
         examples: &[
             "ohand alias add 당근 com.towneers.www",

@@ -92,6 +92,10 @@ pub enum Alias {
 #[serde(transparent)]
 pub struct Aliases(BTreeMap<String, Alias>);
 
+/// For the owner, who may not expect it.
+pub const SEEN: &str =
+    "Agents that may see the screen can see this name, unless its app is protected.";
+
 /// Names also become file names, so they hold nothing special.
 pub fn check_name(name: &str) -> Result<()> {
     let is_plain = |c: char| c.is_alphanumeric() || matches!(c, '-' | '_');
