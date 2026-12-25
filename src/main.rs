@@ -343,7 +343,7 @@ fn show_help(root: &clap::Command, topic: &[String], json: bool) -> Result<()> {
 }
 
 fn fail(e: &Error) -> ExitCode {
-    eprintln!("error: {e}");
+    cli::why::say(e);
     ExitCode::FAILURE
 }
 

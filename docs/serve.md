@@ -68,7 +68,7 @@ not supported.
 
 | Tool | What it does |
 | --- | --- |
-| `iphone_status` | says whether the iPhone can be controlled, and [what was last known about its screen](reference/state.md#for-agents). That is no capture |
+| `iphone_status` | says whether the iPhone can be controlled, [what would stop a task](#before-a-task-that-nobody-watches), and [what was last known about its screen](reference/state.md#for-agents). That is no capture |
 | `iphone_names` | lists [short names](#short-names-and-presets) for apps, and presets |
 | `iphone_screenshot` | takes a picture and gives it a number, the capture |
 | `iphone_read_screen` | lists the [texts and buttons](cli.md#read-the-screen) on the screen. It is no capture. `"ids": true` works like `--ids`, and `outline` and `section` [like there](cli.md#section-by-section). `"sizes": true` adds the width and height of everything in points. `choices` gives a [short list](#short-lists), and `"summary": "en"` or `"ko"` [a few sentences](cli.md#in-a-few-sentences) for a user who does not see the screen |
@@ -179,6 +179,25 @@ commands while the server runs, except for turning the screen off.
 
 Turning the screen off is not available here yet.
 
+### Before a task that nobody watches
+
+An agent that runs a task on its own can call `iphone_status` first. It asks the iPhone only what is in front and for the
+battery. It does not wake, unlock or tap anything, and does not ask for the list of apps. `iphone` in the answer has the
+facts of `ohand status`, but never an address, a name of a device or an account. What nobody could tell is `unknown`.
+
+| Field | What it says |
+| --- | --- |
+| `connected` | whether the server reaches the iPhone |
+| `way`, `online` | `direct`, `relay` or `proxy`, and whether Tailscale says that the iPhone is online |
+| `locked`, `battery`, `charging` | the battery is in percent |
+| `developer_mode`, `developer_image` | what every input needs |
+| `answered_ms_ago` | how long ago the iPhone last answered this server anything |
+| `stops` | what would stop a task: `unreachable`, `locked`, `low_battery`, `developer_mode_off`, `developer_image_missing` |
+| `cause` | why it cannot be controlled, with one step for you in `next` |
+
+`low_battery` means at most 20 percent, unless the iPhone says that it is charging. A lock can still come later, so an empty
+`stops` is no promise.
+
 ### Where the time goes
 
 Every answer says how long it took, in milliseconds. Actions have it in `time`, the others in a line of text. It never
@@ -197,6 +216,9 @@ says what was tapped, typed or shown.
 
 Opening an app also gets the iPhone ready for what comes next, at the same time. So it can take part in `ready`, and the
 sign that the screen is shared appears on the iPhone when an app opens.
+
+For `iphone_batch`, `step_ms` also has the time of each step in order. The rounds of a step that was repeated count together,
+and quick taps overlap. `null` is a step that did not begin, or whose end is not known.
 
 A part that took no time is left out. When two things happen at once, only one of them counts. Most of the time usually
 goes into `front`: on a slow connection the iPhone needs a second for each answer.
