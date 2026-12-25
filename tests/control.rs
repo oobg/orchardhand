@@ -19,8 +19,8 @@ use orchardhand::{
         Control, Device, Direction, Expect, Fault, Field, Fingers, Front, Fronts, Gate, Gesture,
         Go, Halt, HandOver, Heard, Input, Key, KeyPress, Launch, Limits, Link, Listing, Look,
         Method, Moves, Next, Outcome, Picker, Press, Reading, Reason, Report, Say, Scene, Scroll,
-        ShotId, SlideRead, Step, Swipe, Tap, TapRead, Target, Touch, TreeReading, Type, Unpicked,
-        Wait,
+        ShotId, SlideRead, Step, Swipe, SwipeRead, Tap, TapRead, Target, Touch, TreeReading, Type,
+        Unpicked, Wait,
         event::{Event as Told, Events, Evidence, Kind as EventKind, State},
         keys::{self, Layout, Verdict},
         screen::{Element, Frame, Kind, RawScreen, Selector},
@@ -7861,6 +7861,83 @@ async fn after_an_unknown_input_somebody_has_to_read_the_screen_first() {
     control.read_tree(Read::default()).await.unwrap();
     let next = control.tap_read(reading(), first).await;
     assert_eq!(next.outcome, Outcome::Sent, "{:?}", next.reason);
+}
+
+async fn swiped(control: &Control, seen: &str) -> Report {
+    let swipe = SwipeRead {
+        how: Read::default(),
+        seen: seen.into(),
+        direction: Direction::Down,
+        wait: Wait::Drawn,
+    };
+    control.swipe_read(swipe).await
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_swipe_goes_out_once_for_each_reading() {
+    let phone = phone();
+    let control = start(&phone);
+    let first_one = control.read_tree(Read::default()).await.unwrap().screen_id;
+    let second = control.read_tree(Read::default()).await.unwrap().screen_id;
+    let report = swiped(&control, &first_one).await;
+    assert_eq!(report.outcome, Outcome::Sent, "{:?}", report.reason);
+    assert_eq!(report.basis, Some(Basis::Tree));
+    assert_eq!(at(&phone).events.last(), Some(&Event::Up));
+    let count = at(&phone).events.len();
+    // Both were read before it.
+    for used in [first_one, second] {
+        assert_eq!(
+            swiped(&control, &used).await.reason,
+            Some(Reason::UsedScreen)
+        );
+    }
+    // A tap counts as well.
+    let next = control.read_tree(Read::default()).await.unwrap().screen_id;
+    let tap = control.tap_read(reading(), first).await;
+    assert_eq!(tap.outcome, Outcome::Sent, "{:?}", tap.reason);
+    assert_eq!(
+        swiped(&control, &next).await.reason,
+        Some(Reason::UsedScreen)
+    );
+    assert_eq!(at(&phone).events.len(), count + 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_swipe_is_refused_when_the_reading_does_not_show_the_same_app() {
+    let changes: [(Then, Reason); 5] = [
+        (
+            |p| tree_of(p).elements[0].name = Some("삭제".into()),
+            Reason::Moved,
+        ),
+        (|p| tree_of(p).has_gaps = true, Reason::Incomplete),
+        (|p| tree_of(p).elements.clear(), Reason::Incomplete),
+        (
+            |p| tree_of(p).app_name = Some(" ".into()),
+            Reason::CoveredBySystem,
+        ),
+        (|p| tree_of(p).app_name = None, Reason::CoveredBySystem),
+    ];
+    for (change, reason) in changes {
+        let phone = phone();
+        let control = start(&phone);
+        let seen = control.read_tree(Read::default()).await.unwrap().screen_id;
+        change(&mut at(&phone));
+        let report = swiped(&control, &seen).await;
+        assert_eq!(report.reason, Some(reason));
+        assert_not_sent(&report, &phone);
+    }
+    // It lay on its side already.
+    for (orientation, reason) in [
+        (None, Reason::OrientationUnknown),
+        (Some(Orientation::Landscape), Reason::Landscape),
+    ] {
+        let phone = phone();
+        tree_of(&mut at(&phone)).orientation = orientation;
+        let control = start(&phone);
+        let seen = control.read_tree(Read::default()).await.unwrap().screen_id;
+        assert_eq!(swiped(&control, &seen).await.reason, Some(reason));
+        assert!(at(&phone).events.is_empty());
+    }
 }
 
 /// The tree of a phone, which has one element from the start.
