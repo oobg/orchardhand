@@ -61,6 +61,10 @@ half a second, or in `--time SECONDS`. With `--hold SECONDS` the finger rests at
 how icons and the rows of some lists are moved. Both together last up to 10 seconds. `ohand grid swipe` has the same
 options. Holding first was only tried with a pretend iPhone.
 
+While apps are protected, a finger of `swipe`, `pinch` and `rotate` has to go down at 0.08 of the height or lower, also in
+`run`. A swipe from the top edge opens something of iOS over the app, and `ohand` cannot tell what that shows. So nothing is sent,
+and the reason is `top_edge`. `swipe up` and `swipe down` are not affected. This was tried with a pretend iPhone only.
+
 `pinch X Y --zoom 2` opens two fingers around a point to twice as far apart, and `--zoom 0.5` closes them to half.
 It goes from 0.2 to 5. `rotate X Y --by 90` turns two fingers clockwise around a point. Both take half a second, or
 `--time SECONDS`. If they are cut short, both fingers are lifted and the result is `unknown`.
