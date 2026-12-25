@@ -1031,7 +1031,7 @@ pub const MORE: &[More] = &[
         command: "vault allow",
         notes: &[
             "Only the owner runs this, at a terminal, because it asks a question. An agent must not.",
-            "It needs the 1Password command `op`. ohand saves where that and the entry are, and never the password. The question shows the site of the entry, and says when it replaces another one.",
+            "It needs the 1Password command `op`. ohand saves where that and the entry are, and never the password. The question shows the site of the entry, and says when it replaces another one, or lets another name of the same item be typed again at once.",
             "From then on, everyone who can run ohand here can have it typed into that app. It can show on the iPhone afterwards, so an agent may see it.",
         ],
         examples: &["ohand vault allow Shop --app com.example.shop"],
