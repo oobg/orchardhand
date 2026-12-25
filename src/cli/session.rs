@@ -14,12 +14,14 @@ use tokio::time::sleep;
 use super::{
     SWIPE_SECONDS,
     answer::{
-        Answer, Ending, Go, Installed, Key, Keyboard, Move, Noticed, Path, Press, Request, Step,
-        Wait, Way, Why,
+        Answer, Ending, Glance, Go, Installed, Key, Keyboard, Move, Noticed, Path, Press, Request,
+        Step, Wait, Way, Why,
     },
     calls::{Calls, Measured},
     devices::Found,
-    links, names, picture,
+    links,
+    logins::{self, Went},
+    names, picture,
     reason::Code,
     rules::{Policy, Rules},
     status::{self, Health},
@@ -32,14 +34,17 @@ use crate::{
     check,
     control::{
         self, APPS_SILENT, Batch, BatchReport, Change, Connect, Control, Direction, Expect, Field,
-        Front, Halt, KeyPress, Launch, Limits, Link, Method, Outcome, Reason, Report, Say, Scroll,
-        Shot, ShotId, SlideRead, Swipe, Tap, TapRead, Target,
+        Front, Gesture, Halt, KeyPress, Launch, Limits, Link, Method, Moves, Outcome, Reason,
+        Report, RowReport, Say, Scroll, Shot, ShotId, SlideRead, Swipe, SwipeRead, Tap, TapRead,
+        TapRow, Target, TypeRead,
         keys::Layout,
         tree::{Frame, Read, Tree, Unread},
     },
-    elements::{self, Lists, Named, NoSection, Part, Slider, Spot, Unclear, Wanted, WhyNot},
+    elements::{self, Lists, Named, NoSection, Part, Row, Slider, Spot, Unclear, Wanted, WhyNot},
+    guide,
     phone::Point,
     serve::state::is_bundle_id,
+    vault::{self, Failure, OnePassword, Vault},
 };
 
 /// How often a running input looks whether the owner took control.
@@ -105,6 +110,9 @@ pub struct Session {
     /// The last lists of what can be tapped.
     lists: Lists,
     steps: Steps,
+    /// Where `ohand login` gets passwords. `None` while the server shares the connection,
+    /// because its page shows the screen all the time.
+    vault: Option<Arc<dyn Vault>>,
 }
 
 /// An app that was looked up by name.
@@ -153,6 +161,12 @@ impl Interrupted for BatchReport {
     }
 }
 
+impl Interrupted for RowReport {
+    fn was_interrupted(&self) -> bool {
+        self.taps.was_interrupted()
+    }
+}
+
 #[derive(Default)]
 struct Timer(Vec<Step>);
 
@@ -160,11 +174,15 @@ impl Timer {
     async fn time<T>(&mut self, step: &str, work: impl Future<Output = T>) -> T {
         let began = Instant::now();
         let result = work.await;
-        self.0.push(Step {
-            step: step.into(),
-            ms: u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX),
-        });
+        self.add(&[(step, began.elapsed())]);
         result
+    }
+
+    fn add(&mut self, steps: &[(&str, Duration)]) {
+        self.0.extend(steps.iter().map(|(step, time)| Step {
+            step: (*step).into(),
+            ms: u64::try_from(time.as_millis()).unwrap_or(u64::MAX),
+        }));
     }
 }
 
@@ -176,7 +194,15 @@ impl Session {
         let switcher = Memory::new(Some(rules.folder().to_owned()));
         let connect = Watched::new(connect, switcher.watch.clone());
         let control = Control::start(Measured::new(connect, calls.clone()), limits);
-        Self::over(control, calls, rules, switcher, fresh, Steps::default())
+        let session = Self::over(control, calls, rules, switcher, fresh, Steps::default());
+        session.with_vault(Arc::new(OnePassword))
+    }
+
+    /// Takes passwords from there instead.
+    #[must_use]
+    pub fn with_vault(self, vault: Arc<dyn Vault>) -> Self {
+        let vault = Some(vault);
+        Self { vault, ..self }
     }
 
     /// On a connection that others use too. `calls` and `switcher` have to hear of
@@ -204,6 +230,7 @@ impl Session {
             lists: Lists::default(),
             halt: Halt::default(),
             steps,
+            vault: None,
         }
     }
 
@@ -309,6 +336,11 @@ impl Session {
         self.steps.note(|trail| trail.command(request, &answer));
         answer.timing = timer.0;
         answer.calls = self.calls.since(start);
+        if let Request::Login { .. } = request {
+            // One call for each key would say how long the password is.
+            answer.timing.clear();
+            answer.calls.clear();
+        }
         answer
     }
 
@@ -332,7 +364,12 @@ impl Session {
             } => self.lock(*show, timer).await,
             Request::Apps => self.apps(timer).await,
             Request::Screen => self.screen(timer).await,
-            Request::Read { json, ids, part } => self.read(*json, *ids, part, timer).await,
+            Request::Read { json, ids, part } => match self.read(*json, *ids, part, timer).await {
+                Err(why) if self.is_guided(&why).await => {
+                    self.read_guided(*json, part, timer).await
+                }
+                read => read,
+            },
             Request::Check { json } => self.check(*json, timer).await,
             Request::Open { app, show } => self.open(app, None, *show, timer).await,
             Request::Link { app, url, show } => {
@@ -347,6 +384,7 @@ impl Session {
                 capture,
                 show,
             } => self.batch(steps, capture.as_deref(), *show, timer).await,
+            Request::Keys { row, show } => self.keys(row, *show, timer).await,
             Request::Key {
                 key: Key::Home,
                 show,
@@ -374,10 +412,24 @@ impl Session {
                 show,
             } => {
                 let wanted = Wanted::Named(named.clone());
-                self.tap_named(wanted, *press, *wait, *show, timer).await
+                match self.tap_named(wanted, *press, *wait, *show, timer).await {
+                    // Nothing was sent yet.
+                    Err(why) if self.is_guided(&why).await => {
+                        self.tap_guided(named, *press, *wait, timer).await
+                    }
+                    tapped => tapped,
+                }
+            }
+            Request::Login { entry, submit } => self.log_in(entry, *submit, timer).await,
+            Request::SwipeRead { show, .. } | Request::TypeRead { show, .. } => {
+                self.by_reading(request, *show, timer).await
             }
             Request::Slide { named, to } => self.slide(named, f64::from(*to), timer).await,
             Request::Spot { named } => self.spot(named, timer).await,
+            Request::Glance { named } => match self.glance(named, timer).await {
+                Err(why) if self.is_guided(&why).await => self.glance_guided(named, timer).await,
+                glance => glance,
+            },
             Request::TapSpot {
                 spot,
                 press,
@@ -453,6 +505,15 @@ impl Session {
             .any(|name| !is_bundle_id(name) && names::is_too_long(name))
         {
             return Err(Why::from(&Reason::AppChoice(Vec::new())));
+        }
+        // The iPhone may not answer with a list, and still open what is known already.
+        let known = self.control.known_apps();
+        let sure = wanted.iter().map(|name| match is_bundle_id(name) {
+            true => Some(Located::sure(name)),
+            false => names::known(&known, name).map(|app| Located::sure(&app.bundle_id)),
+        });
+        if let Some(sure) = sure.collect::<Option<Vec<_>>>() {
+            return Ok(sure);
         }
         let apps = self.control.apps().await.map_err(|r| Why::from(&r))?;
         let find = |name: &&str| {
@@ -570,7 +631,10 @@ impl Session {
         match front {
             Front::App(id) if policy.protects(id) => Err(Why::new(
                 Code::Protected,
-                "the owner protects the app in front",
+                match policy.may_open(id) {
+                    true => GUIDED,
+                    false => "the owner protects the app in front",
+                },
             )),
             Front::App(_) | Front::Home | Front::Locked => Ok(()),
             Front::Hidden => Err(Why::new(
@@ -578,6 +642,10 @@ impl Session {
                 "this iPhone does not say which app is in front, so it could be a protected one. \
                  This happens when Developer Mode is off",
             )),
+            Front::Unclear(_) if front.asks().is_some() => {
+                let actual = front.clone();
+                Err(Why::from(&Reason::NotInFront(actual)))
+            }
             Front::Unclear(_) => Err(Why::new(
                 Code::AppUnclear,
                 "it is not clear which app is in front, so it could be a protected one",
@@ -638,20 +706,128 @@ impl Session {
         answer.text = Some(if json {
             elements::json(&tree)
         } else {
-            elements::part(&tree, part, false).map_err(|none| match none {
-                NoSection::Unknown => Why::new(
-                    Code::Invalid,
-                    "no section has this name now; see them with `ohand screen --outline`",
-                ),
-                NoSection::Incomplete => Why::new(
-                    Code::NoData,
-                    "a part of the screen did not arrive, and what did has no section with this \
-                     name; repeat the command",
-                ),
-            })?
+            text_of(&tree, part)?
         });
         tree.told.set();
         Ok(answer)
+    }
+
+    /// Whether it was refused because of a protected app that agents may open.
+    async fn is_guided(&self, why: &Why) -> bool {
+        let Ok(policy) = self.still_permitted() else {
+            return false;
+        };
+        why.code == Code::Protected.as_str()
+            && policy.protected() != policy.closed()
+            && matches!(self.control.front().await, Ok(front) if is_guided(&policy, &front))
+    }
+
+    /// Reads a protected app that agents may open. Comes back with only what [`guide`]
+    /// knows of it, and what marks the reading as told.
+    async fn guided_tree(&mut self, timer: &mut Timer) -> Result<(Front, Tree), Why> {
+        self.recheck_switcher(timer).await;
+        self.allowed(&Front::Home)?;
+        let how = Read {
+            keep_out: self.still_permitted()?.closed(),
+            reader: READER.into(),
+            is_part: true,
+            ..Read::default()
+        };
+        let control = self.control.clone();
+        let reading = self.watched(control.read_tree(how));
+        let (tree, stopped) = timer.time("read", reading).await;
+        if let Some(why) = stopped {
+            return Err(why);
+        }
+        let changed = || Why::new(Code::AppChanged, CHANGED_WHILE_READING);
+        let tree = tree.map_err(|unread| match &unread {
+            Unread::Refused(_) => changed(),
+            unread => Why::from(unread),
+        })?;
+        let policy = self.still_permitted()?;
+        let front = tree.front.clone();
+        let front = front.filter(|front| is_guided(&policy, front));
+        Ok((front.ok_or_else(changed)?, guide::told(&tree)))
+    }
+
+    async fn read_guided(
+        &mut self,
+        json: bool,
+        part: &Part,
+        timer: &mut Timer,
+    ) -> Result<Answer, Why> {
+        let (_, view) = self.guided_tree(timer).await?;
+        let mut answer = Answer::new(Ending::Ok, None);
+        answer.text = Some(match json {
+            true => elements::json(&view),
+            false => text_of(&view, part)?,
+        });
+        view.told.set();
+        Ok(answer)
+    }
+
+    /// Only the known rows that are on or off. For everything else the answer is the same
+    /// as when nothing has this name, whether it is there or not.
+    async fn glance_guided(&mut self, named: &Named, timer: &mut Timer) -> Result<Answer, Why> {
+        let (front, mut view) = self.guided_tree(timer).await?;
+        view.elements.retain(|element| element.on.is_some());
+        glance_at(&front, &view, named)
+    }
+
+    /// Taps only what leads to another screen of the app, see [`guide`].
+    async fn tap_guided(
+        &mut self,
+        named: &Named,
+        press: Press,
+        wait: Wait,
+        timer: &mut Timer,
+    ) -> Result<Answer, Why> {
+        if press != Press::Once {
+            return Err(Why::new(Code::Protected, ONLY_ROWS));
+        }
+        self.recheck_switcher(timer).await;
+        self.allowed(&Front::Home)?;
+        let policy = self.still_permitted()?;
+        let front = timer.time("front", self.control.front()).await;
+        let front = front.map_err(|r| Why::from(&r))?;
+        if !is_guided(&policy, &front) {
+            return Err(Why::new(Code::AppChanged, CHANGED_WHILE_READING));
+        }
+        let tap = TapRead {
+            how: Read {
+                keep_out: policy.closed(),
+                reader: READER.into(),
+                ..Read::default()
+            },
+            seen: named.screen.clone(),
+            expect: expected(&front),
+            press: control::Press::Once,
+            // Never a picture.
+            wait: wait_of(wait, false),
+        };
+        let (mut pick, unclear) = elements::picker(Wanted::Named(named.clone()));
+        let pick = move |tree: &Tree| {
+            let picked = pick(&guide::told(tree))?;
+            guide::to_press(tree, &picked).ok_or_else(|| ONLY_ROWS.into())
+        };
+        self.seen = None;
+        let control = self.asking();
+        let mut done = timer
+            .time("input", self.watched(control.tap_read(tap, pick)))
+            .await;
+        // They could show more than is told.
+        (done.0.tree, done.0.screen, done.0.capture) = (None, None, None);
+        if matches!(done.0.reason, Some(Reason::Overlapped(_))) {
+            done.0.reason = Some(Reason::Covered);
+        }
+        if let (None, Some(Reason::NotPicked(why))) = (&done.1, &done.0.reason) {
+            self.still_permitted()?;
+            done.1 = Some(match unclear() {
+                Some(unclear) => Why::from(&unclear),
+                None => Why::new(Code::Protected, why.clone()),
+            });
+        }
+        Ok(self.conclude(done, false, timer).await)
     }
 
     /// What is wrong on the screen for people who use it with VoiceOver, without the
@@ -802,7 +978,29 @@ impl Session {
                 seconds_of(*seconds)?;
                 seconds_of(*hold)?;
             }
+            Request::Swipe {
+                path: Path::Two {
+                    around, seconds, ..
+                },
+                ..
+            } => {
+                point(around.0, around.1)?;
+                seconds_of(*seconds)?;
+            }
             _ => {}
+        }
+        if let Request::Swipe { path, .. } = request
+            && !matches!(path, Path::Way(_))
+            && !self.still_permitted()?.protected().is_empty()
+        {
+            let edge = match fingers(path, None, None)? {
+                control::Step::Swipe(swipe) => swipe.begins_at_an_edge(),
+                control::Step::Gesture(gesture) => gesture.begins_at_an_edge(),
+                _ => None,
+            };
+            if let Some(reason) = edge {
+                return Err(Why::from(&reason));
+            }
         }
         let expect = Some(self.app_in(&seen)?);
         let app = name_of(&seen.front);
@@ -813,6 +1011,10 @@ impl Session {
                 path: Path::Points { from, .. },
                 ..
             } => vec![point(from.0, from.1)?],
+            Request::Swipe {
+                path: Path::Two { around, .. },
+                ..
+            } => vec![point(around.0, around.1)?],
             _ => Vec::new(),
         };
         self.compare(&mut seen, points, timer).await?;
@@ -853,28 +1055,19 @@ impl Session {
                     .time("input", self.watched(control.scroll(scroll)))
                     .await
             }
-            Request::Swipe {
-                path:
-                    Path::Points {
-                        from,
-                        to,
-                        seconds,
-                        hold,
-                    },
-                ..
-            } => {
-                let swipe = Swipe {
-                    expect,
-                    seen: shot,
-                    from: point(from.0, from.1)?,
-                    to: point(to.0, to.1)?,
-                    hold: seconds_of(*hold)?,
-                    time: seconds_of(*seconds)?,
-                };
-                timer
-                    .time("input", self.watched(control.swipe(swipe)))
-                    .await
-            }
+            Request::Swipe { path, .. } => match fingers(path, expect, shot)? {
+                control::Step::Gesture(gesture) => {
+                    timer
+                        .time("input", self.watched(control.gesture(gesture)))
+                        .await
+                }
+                control::Step::Swipe(swipe) => {
+                    timer
+                        .time("input", self.watched(control.swipe(swipe)))
+                        .await
+                }
+                _ => return Err(Why::new(Code::Invalid, "this swipe does not work here")),
+            },
             Request::Key { key, .. } => {
                 let press = KeyPress {
                     key: (*key).into(),
@@ -885,13 +1078,22 @@ impl Session {
                     .time("input", self.watched(control.press_key_and(press, wait)))
                     .await
             }
-            Request::Type { text, keyboard, .. } => {
+            Request::Type {
+                text,
+                keyboard,
+                keep_words,
+                ..
+            } => {
                 let text = control::Type {
                     expect,
                     seen: shot,
                     text: text.clone(),
                     field: field(*keyboard),
-                    method: Method::Keys,
+                    method: if *keep_words {
+                        Method::KeepWords
+                    } else {
+                        Method::Keys
+                    },
                     clear: false,
                     submit: false,
                 };
@@ -1022,6 +1224,11 @@ impl Session {
         }
     }
 
+    async fn glance(&mut self, named: &Named, timer: &mut Timer) -> Result<Answer, Why> {
+        let (front, tree) = self.tree(false, true, timer).await?;
+        glance_at(&front, &tree, named)
+    }
+
     async fn spot(&mut self, named: &Named, timer: &mut Timer) -> Result<Answer, Why> {
         let (front, tree) = self.tree(false, true, timer).await?;
         let app = name_of(&front).ok_or_else(|| Why::from(&Unclear::NoApp))?;
@@ -1136,30 +1343,13 @@ impl Session {
         // Says what is on the screen, so it only comes back while the rules hold.
         let is_unclear = matches!(done.0.reason, Some(Reason::NotPicked(_)));
         let why = unclear().filter(|_| is_unclear && done.1.is_none());
-        let changed = done.0.tree.take().filter(|_| done.1.is_none());
-        if let Some(tree) = &changed {
-            self.still_permitted()?;
-            self.front().await?;
-            tree.told.set();
-        }
+        let changed = self.changed(&mut done).await?;
         if let Some(why) = &why {
             self.still_permitted()?;
             self.front().await?;
             done.1 = Some(Why::from(why));
         }
-        // These say something about pictures and keyboards elsewhere.
-        if done.1.is_none() {
-            done.1 = match &done.0.reason {
-                // Without the new screen, it was another app.
-                Some(Reason::ScreenMoved) | Some(Reason::Moved) if changed.is_none() => {
-                    Some(Why::new(Code::AppChanged, CHANGED_WHILE_READING))
-                }
-                Some(reason @ Reason::NoScreen(_)) => {
-                    Some(Why::new(Code::NoData, reason.to_string()))
-                }
-                _ => None,
-            };
-        }
+        done.1 = done.1.or_else(|| after_reading(&done.0, changed.is_some()));
         let was_sent = done.0.outcome != Outcome::NotSent;
         let mut answer = self.conclude(done, show, timer).await;
         if let Some(Unclear::Ambiguous(choices)) = why {
@@ -1169,6 +1359,80 @@ impl Session {
             self.seen = seen;
         }
         Ok((answer, changed))
+    }
+
+    /// The new screen, if it changed before an input.
+    async fn changed(&mut self, done: &mut (Report, Option<Why>)) -> Result<Option<Tree>, Why> {
+        let changed = done.0.tree.take().filter(|_| done.1.is_none());
+        if let Some(tree) = &changed {
+            self.still_permitted()?;
+            self.front().await?;
+            tree.told.set();
+        }
+        Ok(changed)
+    }
+
+    /// The control module reads the screen and swipes or types in one go.
+    async fn by_reading(
+        &mut self,
+        request: &Request,
+        show: bool,
+        timer: &mut Timer,
+    ) -> Result<Answer, Why> {
+        self.recheck_switcher(timer).await;
+        timer.time("front", self.front()).await?;
+        let how = Read {
+            keep_out: self.still_permitted()?.protected(),
+            quick: true,
+            reader: READER.into(),
+            ..Read::default()
+        };
+        let seen = self.seen.take();
+        let control = self.asking();
+        let mut done = match request {
+            Request::SwipeRead { way, screen, .. } => {
+                let swipe = SwipeRead {
+                    how,
+                    seen: screen.clone(),
+                    direction: direction(*way),
+                    wait: match show {
+                        true => control::Wait::Settled,
+                        false => control::Wait::Drawn,
+                    },
+                };
+                let swiping = self.watched(control.swipe_read(swipe));
+                timer.time("input", swiping).await
+            }
+            Request::TypeRead {
+                text,
+                screen,
+                keep_words,
+                ..
+            } => {
+                let typed = TypeRead {
+                    how,
+                    seen: screen.clone(),
+                    text: text.clone(),
+                    keep_words: *keep_words,
+                    wait: match show {
+                        true => control::Wait::Settled,
+                        false => control::Wait::Checked,
+                    },
+                };
+                let typing = self.watched(control.type_read(typed));
+                timer.time("input", typing).await
+            }
+            _ => return Err(Why::new(Code::Invalid, "this needs a picture")),
+        };
+        let changed = self.changed(&mut done).await?;
+        done.1 = done.1.or_else(|| after_reading(&done.0, changed.is_some()));
+        let was_sent = done.0.outcome != Outcome::NotSent;
+        let mut answer = self.conclude(done, show, timer).await;
+        if !was_sent {
+            self.seen = seen;
+        }
+        answer.screen = changed.map(|tree| elements::text(&tree));
+        Ok(answer)
     }
 
     /// Works from any app and without a picture, but not on a locked iPhone.
@@ -1293,6 +1557,71 @@ impl Session {
             .ok_or_else(|| Why::new(Code::Locked, "the iPhone was locked in that picture"))
     }
 
+    /// Presses all keys of a row, or none when they are not all there.
+    async fn keys(&mut self, row: &Row, show: bool, timer: &mut Timer) -> Result<Answer, Why> {
+        if !row.is_allowed() {
+            let why = "only the keys of the Calculator can be pressed in a row";
+            return Err(Why::new(Code::Invalid, why));
+        }
+        self.recheck_switcher(timer).await;
+        let app = Front::App(row.app.clone());
+        self.allowed(&app)?;
+        let taps = TapRow {
+            how: Read {
+                keep_out: self.still_permitted()?.protected(),
+                quick: true,
+                reader: READER.into(),
+                ..Read::default()
+            },
+            expect: expected(&app),
+            count: row.presses.len(),
+            halt: self.halt.clone(),
+        };
+        let row = row.clone();
+        let pick = move |tree: &Tree, when| row.find(tree, when);
+        let control = self.asking();
+        let seen = self.seen.take();
+        let (report, stopped) = self.watched(control.tap_row(taps, pick)).await;
+        timer.add(&report.times);
+        let (taps, unsure) = (report.taps, report.unsure);
+        let done = taps.done.len();
+        let mut last = match (taps.stopped, unsure) {
+            (Some(stopped), _) => {
+                let mut last = stopped.report;
+                if stopped.more_sent > 0 {
+                    last.outcome = Outcome::Unknown;
+                }
+                last
+            }
+            (None, Some(reason)) => Report::new(Outcome::Unknown, Some(reason)),
+            (None, None) => Report::new(Outcome::Sent, None),
+        };
+        if done == 0 && last.outcome == Outcome::NotSent {
+            self.seen = seen;
+            if let (Some(Reason::NotPicked(_) | Reason::Incomplete), None) =
+                (&last.reason, &stopped)
+            {
+                let why = "not every key was found by its name";
+                return Err(Why::new(Code::ScreenDiffers, why));
+            }
+        }
+        let is_partial = done > 0 && last.outcome == Outcome::NotSent;
+        if is_partial {
+            // Only for the picture, which shows what the first keys did.
+            last.outcome = Outcome::Sent;
+        }
+        let show = show && last.reason != Some(Reason::Halted);
+        last.front = taps.front;
+        last.change = taps.change;
+        last.input = taps.input;
+        let mut answer = self.conclude((last, stopped), show, timer).await;
+        if is_partial {
+            answer.outcome = Ending::Partial;
+        }
+        answer.done = Some(done);
+        Ok(answer)
+    }
+
     /// Stops at the first step that fails or whose result is not certain.
     async fn batch(
         &mut self,
@@ -1359,7 +1688,10 @@ impl Session {
         let mut seen = seen;
         if let Some(seen) = &mut seen {
             let points = moves.iter().map_while(|step| match step {
-                Move::Tap { x, y, .. } => Some(point(*x, *y)),
+                Move::Tap { x, y, .. }
+                | Move::Swipe {
+                    path: Path::Points { from: (x, y), .. } | Path::Two { around: (x, y), .. },
+                } => Some(point(*x, *y)),
                 _ => None,
             });
             let points = points.collect::<Result<Vec<_>, _>>()?;
@@ -1432,6 +1764,7 @@ impl Session {
             .as_ref()
             .is_some_and(|stopped| stopped.report.reason == Some(Reason::Halted));
         let stops = report.stopped.is_some();
+        let added = report.added_to().map(|_| Reason::TextAdded);
         let mut last = match report.stopped {
             None => {
                 let mut last = report
@@ -1441,6 +1774,9 @@ impl Session {
                     .ok_or_else(|| Why::new(Code::Refused, "there was nothing to do"))?;
                 // Waiting sends nothing, but the steps before it did.
                 last.outcome = Outcome::Sent;
+                if matches!(last.reason, None | Some(Reason::TextAdded)) {
+                    last.reason = added;
+                }
                 last
             }
             Some(stopped) => {
@@ -1476,6 +1812,21 @@ impl Session {
         Ok(answer)
     }
 
+    /// Whether the owner protects this app, which may then only be opened.
+    fn may_open(&self, bundle_id: &str, has_link: bool) -> Result<bool, Why> {
+        let policy = self.rules.permit()?;
+        if !policy.may_open(bundle_id) {
+            return Err(Why::new(Code::Protected, "the owner protects this app"));
+        }
+        if has_link && !policy.may_follow_links(bundle_id) {
+            return Err(Why::new(
+                Code::Protected,
+                "the owner protects this app, and it may only be opened without a link",
+            ));
+        }
+        Ok(policy.protects(bundle_id))
+    }
+
     async fn open(
         &mut self,
         app: &str,
@@ -1488,9 +1839,7 @@ impl Session {
             bundle_id,
             by_sound,
         } = found.remove(0);
-        if self.rules.permit()?.protects(&bundle_id) {
-            return Err(Why::new(Code::Protected, "the owner protects this app"));
-        }
+        let mut is_guided = self.may_open(&bundle_id, link.is_some())?;
         let mut launch = Launch {
             app: bundle_id,
             link: link.map(Into::into),
@@ -1502,6 +1851,17 @@ impl Session {
         let mut report = timer
             .time("input", self.watched(control.open(launch.clone())))
             .await;
+        let meant = match report.1 {
+            None => control.app_meant(app, &report.0).await,
+            Some(_) => None,
+        };
+        if let Some(bundle_id) = meant {
+            is_guided = self.may_open(&bundle_id, link.is_some())?;
+            launch.app = bundle_id;
+            report = timer
+                .time("input again", self.watched(control.open(launch.clone())))
+                .await;
+        }
         let mut tries = "the app was opened";
         if is_behind(&report) {
             // Opening twice does no harm, and from the Home Screen nothing is in
@@ -1514,9 +1874,14 @@ impl Session {
                 // It has the address already.
                 launch.link = None;
                 tries = "the app was opened twice, the second time from the Home Screen,";
+                let first = report.0.outcome;
                 report = timer
                     .time("input again", self.watched(control.open(launch)))
                     .await;
+                // The first one went out, whatever became of the second.
+                if report.0.outcome == Outcome::NotSent {
+                    report.0.outcome = first;
+                }
             }
         }
         if self.switcher.is_open() {
@@ -1527,6 +1892,17 @@ impl Session {
         }
         let is_behind = is_behind(&report);
         let mut answer = self.conclude(report, show, timer).await;
+        if is_guided
+            && answer
+                .reason
+                .as_ref()
+                .is_some_and(|w| w.code == Code::NoPicture.as_str())
+        {
+            answer.reason = Some(Why::new(
+                Code::NoPicture,
+                format!("there is no picture: {GUIDED}"),
+            ));
+        }
         if is_behind {
             answer.reason = Some(Why::new(
                 Code::NotInFront,
@@ -1538,6 +1914,81 @@ impl Session {
         }
         answer.found_by_sound = by_sound;
         Ok(answer)
+    }
+
+    /// Types the password of an entry into the app that the owner allowed it for. It is only
+    /// asked for once there is a field for it, and nothing here is tried twice.
+    async fn log_in(
+        &mut self,
+        entry: &str,
+        submit: bool,
+        timer: &mut Timer,
+    ) -> Result<Answer, Why> {
+        let program = self.vault.clone().ok_or_else(|| {
+            Why::new(
+                Code::NeverHere,
+                "`ohand login` does not work while `ohand serve` runs yet",
+            )
+        })?;
+        let dir = self.rules.folder().to_owned();
+        let allowed = logins::find(&dir, entry)?;
+        self.recheck_switcher(timer).await;
+        let front = self.front().await?;
+        if front != Front::App(allowed.app.clone()) {
+            return Err(match front {
+                Front::Locked => Why::new(Code::Locked, "the iPhone is locked"),
+                _ => Why::new(
+                    Code::WrongApp,
+                    "the app that the owner allowed this entry for is not in front",
+                ),
+            });
+        }
+        let expect = Expect::App(allowed.app.clone());
+        let control = self.asking();
+        let field = control.password_field(expect.clone()).await;
+        field.map_err(|reason| Why::from(&reason))?;
+        let place = allowed.place();
+        logins::asking(&dir, &allowed)?;
+        vault::leave_no_dump();
+        let secret = program.password(&allowed.program, &place);
+        let secret = self.while_permitted(secret).await?;
+        if matches!(secret, Ok(_) | Err(Failure::NotInstalled)) {
+            logins::came(&dir, &allowed)?;
+        }
+        let secret = secret.map_err(|e| Why::new(Code::VaultFailed, e.to_string()))?;
+        // The owner may have taken it back meanwhile.
+        logins::begin(&dir, &allowed)?;
+        self.seen = None;
+        let typing = control.type_password(expect, secret, submit);
+        let (report, stopped) = self.watched(typing).await;
+        let went = match report.outcome {
+            Outcome::Sent => Some(Went::Out),
+            Outcome::NotSent => Some(Went::Nowhere),
+            // It counts as cut off.
+            Outcome::Unknown => None,
+        };
+        let noted = went.map_or(Ok(()), |went| logins::ended(&dir, &allowed, went));
+        let mut answer = self.conclude((report, stopped), false, timer).await;
+        // Whether something changed on the screen says nothing about the login.
+        answer.state = None;
+        if let Err(e) = noted
+            && answer.reason.is_none()
+        {
+            answer.reason = Some(Why::new(Code::RulesUnreadable, e.to_string()));
+        }
+        Ok(answer)
+    }
+
+    /// Gives up on what sends nothing once the owner changes the rules.
+    async fn while_permitted<T>(&self, work: impl Future<Output = T>) -> Result<T, Why> {
+        tokio::pin!(work);
+        loop {
+            tokio::select! {
+                biased;
+                done = &mut work => return self.still_permitted().map(|_| done),
+                () = sleep(WATCH) => { self.still_permitted()?; }
+            }
+        }
     }
 
     /// Runs an input, and stops it when the owner changes the rules meanwhile.
@@ -1630,27 +2081,40 @@ impl Session {
 
 /// What is known about the iPhone. It never says which app is in front.
 pub(crate) async fn describe(control: &Control) -> Found {
+    describe_with_front(control).await.0
+}
+
+/// Also what is in front, only for the one who may know it. `None` when that was not asked.
+pub(crate) async fn describe_with_front(
+    control: &Control,
+) -> (Found, Option<Result<Front, Reason>>) {
+    let mut said = None;
     let mut found = Found::new("saved", "tailscale");
     match control.link() {
         Link::Up | Link::Quiet => {
             // From its turn on, the control module limits the answer.
             let asked = control.front_and_power(TURN).await;
             if matches!(asked, Err(Reason::Waited | Reason::Busy)) {
-                return Found::busy();
+                return (Found::busy(), asked.err().map(Err));
             }
+            said = Some(match &asked {
+                Ok((front, _)) => Ok(front.clone()),
+                Err(reason) => Err(reason.clone()),
+            });
             let asked = status::answered(asked);
             found.connected = asked.is_ok();
             // There is no connection before the image is mounted.
             found.developer_image = Some(true);
             found.error = asked.as_ref().err().cloned();
             if let Ok(Some((front, power))) = asked {
+                found.error = front.asks().map(|asks| asks.as_str().into());
                 let health = Health::from(Some(front), power).await;
                 found.developer_mode = health.developer_mode;
                 found.locked = health.locked;
                 found.battery = health.power.percent;
                 found.charging = health.power.charging;
                 let is_usable = found.locked != Some(true) && found.developer_mode != Some(false);
-                if is_usable && control.are_apps_silent() {
+                if found.error.is_none() && is_usable && control.are_apps_silent() {
                     found.error = Some(APPS_SILENT.into());
                 }
             }
@@ -1662,7 +2126,7 @@ pub(crate) async fn describe(control: &Control) -> Found {
         }
         Link::Down { error, .. } => found.error = Some(error),
     }
-    found
+    (found, said)
 }
 
 /// Waits for the connection. `was_up`: it worked before. `rules` can end the wait.
@@ -1834,11 +2298,7 @@ fn step_of(step: &Move) -> Result<(control::Step, Option<WhyNot>), Why> {
             target: Target::Point(point(*x, *y)?),
             press: press_of(*press)?,
         },
-        Move::Swipe { way } => control::Step::Scroll {
-            direction: direction(*way),
-            until: None,
-            max_steps: 1,
-        },
+        Move::Swipe { path } => fingers(path, None, None)?,
         Move::Type {
             text,
             keyboard,
@@ -1858,6 +2318,56 @@ fn step_of(step: &Move) -> Result<(control::Step, Option<WhyNot>), Why> {
         Move::Wait { seconds } => control::Step::Pause(seconds_of(*seconds)?),
     };
     Ok((step, None))
+}
+
+/// The input for a swipe, a pinch or a rotation that is not in a zone.
+fn fingers(
+    path: &Path,
+    expect: Option<Expect>,
+    seen: Option<ShotId>,
+) -> Result<control::Step, Why> {
+    Ok(match path {
+        Path::Way(way) => control::Step::Scroll {
+            direction: direction(*way),
+            until: None,
+            max_steps: 1,
+        },
+        Path::In { .. } => {
+            let why = "a swipe in a zone does not work in run yet";
+            return Err(Why::new(Code::Invalid, why));
+        }
+        Path::Points {
+            from,
+            to,
+            seconds,
+            hold,
+        } => control::Step::Swipe(Swipe {
+            expect,
+            seen,
+            from: point(from.0, from.1)?,
+            to: point(to.0, to.1)?,
+            hold: seconds_of(*hold)?,
+            time: seconds_of(*seconds)?,
+        }),
+        Path::Two {
+            around,
+            from,
+            to,
+            turn,
+            seconds,
+        } => control::Step::Gesture(Gesture {
+            expect,
+            seen,
+            fingers: Moves::Two {
+                around: point(around.0, around.1)?,
+                from: *from,
+                to: *to,
+                turn: *turn,
+            },
+            hold: Duration::ZERO,
+            time: seconds_of(*seconds)?,
+        }),
+    })
 }
 
 fn tap_of(wanted: Wanted, press: Press) -> Result<(control::Step, Option<WhyNot>), Why> {
@@ -1900,6 +2410,18 @@ fn field(keyboard: Option<Keyboard>) -> Field {
     }
 }
 
+/// The usual words are about pictures and keyboards.
+fn after_reading(report: &Report, has_new_screen: bool) -> Option<Why> {
+    match &report.reason {
+        // Without the new screen, it was another app.
+        Some(Reason::ScreenMoved | Reason::Moved) if !has_new_screen => {
+            Some(Why::new(Code::AppChanged, CHANGED_WHILE_READING))
+        }
+        Some(reason @ Reason::NoScreen(_)) => Some(Why::new(Code::NoData, reason.to_string())),
+        _ => None,
+    }
+}
+
 fn direction(way: Way) -> Direction {
     match way {
         Way::Up => Direction::Down,
@@ -1930,6 +2452,48 @@ fn press_of(press: Press) -> Result<control::Press, Why> {
         }
     })
 }
+
+/// What the one element with this name says, unless that is withheld.
+fn glance_at(front: &Front, tree: &Tree, named: &Named) -> Result<Answer, Why> {
+    let says = elements::says(tree, named).map_err(|why| Why::from(&why))?;
+    let says = says.ok_or_else(|| Why::new(Code::Withheld, "its value is not shown"))?;
+    let mut answer = Answer::new(Ending::Ok, None);
+    answer.app = name_of(front);
+    answer.glance = Some(Glance {
+        app: answer.app.clone(),
+        kind: says.kind,
+        value: says.value,
+        on: says.on,
+        enabled: says.enabled,
+    });
+    Ok(answer)
+}
+
+/// A protected app that agents may open.
+fn is_guided(policy: &Policy, front: &Front) -> bool {
+    matches!(front, Front::App(id) if policy.protects(id) && policy.may_open(id))
+}
+
+const GUIDED: &str = "the owner protects the app in front, and lets you only show them the way in it. `ohand screen` \
+                      reads the rows that ohand knows, and `ohand tap --name` opens some of them. You can also go \
+                      home or open another app";
+const ONLY_ROWS: &str = "only a row that opens another screen, or the way back, can be tapped here, and nothing while the \
+                         owner types. Ask the owner to do the rest";
+
+fn text_of(tree: &Tree, part: &Part) -> Result<String, Why> {
+    elements::part(tree, part, false).map_err(|none| match none {
+        NoSection::Unknown => Why::new(
+            Code::Invalid,
+            "no section has this name now; see them with `ohand screen --outline`",
+        ),
+        NoSection::Incomplete => Why::new(
+            Code::NoData,
+            "a part of the screen did not arrive, and what did has no section with this name; \
+             repeat the command",
+        ),
+    })
+}
+
 /// The rules, unless the owner made them stricter since the request began.
 fn still_permitted(rules: &Rules, before: Option<&Policy>) -> Result<Policy, Why> {
     let now = rules.permit()?;

@@ -51,7 +51,10 @@ use super::{
 };
 use crate::{
     aloud::{warn, warn_once},
-    cli::setup::words::{Line, Words},
+    cli::{
+        setup::words::{Line, Words},
+        why,
+    },
     control::{
         Fronts, Heard,
         watching::{Film, VideoFrame, Viewer},
@@ -59,7 +62,7 @@ use crate::{
     phone::{Error, Result},
 };
 
-const FILE: &str = "view.json";
+pub(super) const FILE: &str = "view.json";
 /// Seconds that a new address waits to be opened.
 const CODE_LIFE: u64 = 120;
 /// A browser without video asks for a picture every 3 seconds. Without this, the
@@ -167,9 +170,7 @@ fn change_door<T>(store: &Store, change: impl FnOnce(&mut Door) -> T) -> io::Res
 /// A new address of the page, for the owner. It works once.
 pub fn address(store: &Store) -> Result<String> {
     if !handover::is_served(store) {
-        return Err(Error::Invalid(
-            "`ohand serve` is not running. Start it first".into(),
-        ));
+        return Err(why::NO_SERVER.error(&[]));
     }
     let code = secret();
     let until = store.now() + CODE_LIFE;

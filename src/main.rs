@@ -11,11 +11,15 @@ use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand, error::Erro
 use orchardhand::{
     STACK_SIZE,
     cli::{
-        self, help, keeper,
+        self, for_agent, help, keeper,
         saved::{self, Address, write_new},
-        setup::{self, World, words::Line},
+        setup::{
+            self, World,
+            words::{Language, Line},
+        },
         status::{self, Status},
         terminal::Terminal,
+        through::{self, check_new},
         versions,
         way::{self, Kind, Way},
     },
@@ -24,6 +28,7 @@ use orchardhand::{
     launch,
     native::{Native, NativeAt, REMOTE_PAIRING_PORT, usb_provider},
     phone::{Error, Phone, Reach, Result},
+    plain,
     proxy::LocalProxy,
     runner::RunnerAt,
     serve::{self, shortcut::Works, state::Store},
@@ -36,6 +41,10 @@ use orchardhand::{
 struct Cli {
     #[command(flatten)]
     target: Target,
+    /// Print no columns, for screen readers. A list then has one line for each entry, with
+    /// commas between its parts [env: OHAND_PLAIN=1]
+    #[arg(long, global = true)]
+    plain: bool,
     /// Without one, the help is shown.
     #[command(subcommand)]
     command: Option<Command>,
@@ -136,7 +145,7 @@ enum Command {
     /// Pair a new iPhone over Wi-Fi so --host works later. No cable needed
     Pair {
         /// Where to save the pairing. The file must not exist yet
-        #[arg(required_unless_present = "show_developer_mode")]
+        #[arg(required_unless_present_any = ["show_developer_mode", "for_agent"])]
         file: Option<PathBuf>,
         /// Pair over the USB cable instead
         #[arg(long)]
@@ -145,6 +154,24 @@ enum Command {
         /// it is missing there. Does not turn it on, and does not pair
         #[arg(long, conflicts_with_all = ["file", "cable"])]
         show_developer_mode: bool,
+        /// For the owner, near the iPhone: help an agent on another computer in your
+        /// tailnet to pair. It gets the key, and this computer keeps nothing
+        #[arg(long, conflicts_with_all = ["file", "cable", "show_developer_mode"])]
+        for_agent: bool,
+        /// For the agent: pair through the computer that made this text with
+        /// --for-agent. The iPhone can be anywhere. - reads it from standard input
+        #[arg(long, value_name = "TEXT", conflicts_with_all = ["cable", "show_developer_mode", "for_agent"])]
+        through: Option<String>,
+        /// Which of your iPhones it is, by its name in Tailscale, if several are online
+        // A flag that conflicts with what is there is not required, so that is said, too.
+        #[arg(long, value_name = "NAME", requires = "for_agent", conflicts_with_all = ["file", "show_developer_mode"])]
+        iphone: Option<String>,
+        /// Where the agent reaches this computer: one of its own Tailscale addresses
+        #[arg(long, value_name = "IP", requires = "for_agent", conflicts_with_all = ["file", "show_developer_mode"])]
+        address: Option<IpAddr>,
+        /// The port for that. It is only open during the pairing
+        #[arg(long, requires = "for_agent", conflicts_with_all = ["file", "show_developer_mode"], default_value_t = for_agent::PORT)]
+        port: u16,
     },
     /// Start a runner that is already installed
     Start {
@@ -160,8 +187,11 @@ enum Command {
     },
     /// Show how to use ohand
     Help {
-        /// A command, or `agent` for everything on one page, or `results`
+        /// A command, or `agent` for what an agent has to know, or `results`
         topic: Vec<String>,
+        /// With `agent`: everything on one page, about 90 KB
+        #[arg(long, conflicts_with = "json")]
+        all: bool,
         /// Print the same content as JSON
         #[arg(long)]
         json: bool,
@@ -207,6 +237,10 @@ fn main() -> ExitCode {
     std::thread::Builder::new()
         .stack_size(STACK_SIZE)
         .spawn(|| {
+            // The help is written before the arguments are read.
+            if wants_plain() {
+                plain::turn_on();
+            }
             let root = help::dress(Cli::command());
             let matches = root.clone().get_matches();
             let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
@@ -234,19 +268,35 @@ fn main() -> ExitCode {
         .unwrap_or_else(|e| fail(&Error::Invalid(format!("cannot start: {e}"))))
 }
 
+/// `--plain` anywhere before a `--`, or the setting for every command.
+fn wants_plain() -> bool {
+    let mut words = std::env::args_os().skip(1).take_while(|word| word != "--");
+    words.any(|word| word == "--plain")
+        || std::env::var_os("OHAND_PLAIN").is_some_and(|value| value == "1")
+}
+
 fn start(
     Cli {
         mut target,
+        plain: _,
         command,
     }: Cli,
     root: &clap::Command,
 ) -> ExitCode {
     let command = command.unwrap_or(Command::Help {
         topic: Vec::new(),
+        all: false,
         json: false,
     });
     let command = match command {
-        Command::Help { topic, json } => {
+        Command::Help {
+            mut topic,
+            all,
+            json,
+        } => {
+            if all {
+                topic.push("--all".into());
+            }
             return match show_help(root, &topic, json) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(e) => {
@@ -291,6 +341,13 @@ fn start(
             iphone,
             ..
         } => set_up(&target, pair_again, iphone.as_deref(), at_login).unwrap_or_else(|e| fail(&e)),
+        Command::Pair {
+            for_agent: true,
+            iphone,
+            address,
+            port,
+            ..
+        } => pair_for_agent(iphone.as_deref(), address, port).unwrap_or_else(|e| fail(&e)),
         Command::Status { verbose, json } => status(&target, verbose, json),
         command => finish(run(target, command)),
     }
@@ -314,7 +371,7 @@ fn show_help(root: &clap::Command, topic: &[String], json: bool) -> Result<()> {
 }
 
 fn fail(e: &Error) -> ExitCode {
-    eprintln!("error: {e}");
+    cli::why::say(e);
     ExitCode::FAILURE
 }
 
@@ -324,6 +381,10 @@ impl Target {
     /// after it.
     fn complete(&mut self, command: &Command) -> Result<()> {
         let needs_no_iphone = match command {
+            // It may need a proxy on its way to the tailnet.
+            Command::Pair {
+                through: Some(_), ..
+            } => return Ok(()),
             Command::Setup { .. }
             | Command::Pair { .. }
             | Command::Start { .. }
@@ -474,6 +535,16 @@ fn no_pairing_file() -> Error {
 #[tokio::main]
 async fn run(target: Target, command: Command) -> Result<()> {
     match command {
+        Command::Pair {
+            file: Some(file),
+            through: Some(text),
+            ..
+        } => {
+            let file = check_new(file)?;
+            let (dir, proxy) = (saved::folder()?, target.proxy()?);
+            let invitation = through::invitation(&text)?;
+            return through::until_ended(&dir, &file, &invitation, proxy).await;
+        }
         Command::Pair { file, cable, .. } => {
             return match file {
                 Some(file) => pair(file, cable).await,
@@ -579,6 +650,8 @@ async fn status(target: &Target, verbose: bool, json: bool) -> ExitCode {
             Ok(text) => println!("{text}"),
             Err(e) => return fail(&e),
         }
+    } else if Terminal::of_a_command().language() == Language::Korean {
+        println!("{}", found.in_korean().join("\n"));
     } else {
         let lines = found.lines();
         match &headline {
@@ -728,6 +801,27 @@ async fn not_at_login() -> Result<()> {
     Ok(())
 }
 
+/// The owner's part, for an agent on another computer.
+#[tokio::main]
+async fn pair_for_agent(
+    iphone: Option<&str>,
+    address: Option<IpAddr>,
+    port: u16,
+) -> Result<ExitCode> {
+    let dir = saved::folder()?;
+    let terminal = Terminal::new();
+    let world = for_agent::Real {
+        dir: &dir,
+        terminal: &terminal,
+        address,
+        port,
+    };
+    Ok(match for_agent::until_ended(&world, iphone).await? {
+        true => ExitCode::SUCCESS,
+        false => ExitCode::FAILURE,
+    })
+}
+
 async fn show_developer_mode() -> Result<()> {
     let iphone = usb_provider().await?;
     developer_mode::show(&*iphone, developer_mode::PATIENCE, &|line| {
@@ -743,14 +837,7 @@ async fn show_developer_mode() -> Result<()> {
 }
 
 async fn pair(file: PathBuf, cable: bool) -> Result<()> {
-    if file.exists() {
-        return Err(Error::Invalid(format!("{} already exists", file.display())));
-    }
-    // Find out now, not after the iPhone has accepted the pairing.
-    let folder = file.parent().filter(|f| !f.as_os_str().is_empty());
-    if folder.is_some_and(|f| !f.is_dir()) || file.file_name().is_none() {
-        return Err(Error::Invalid(format!("cannot save {}", file.display())));
-    }
+    let file = check_new(file)?;
     let pairing = if cable {
         println!("Unlock the iPhone and allow the request if it shows one.");
         Native::over_usb().await?.pair("orchardhand").await?
@@ -835,10 +922,49 @@ mod tests {
     }
 
     #[test]
+    fn the_list_in_the_docs_has_every_command() {
+        // Git can give Windows other ends of lines.
+        let page = include_str!("../docs/reference/commands.md").replace("\r\n", "\n");
+        let from = page.find("\n## Commands\n").unwrap();
+        let list = &page[from..from + page[from..].find("\n\n`start` has").unwrap()];
+        // What stands between backticks, such as `skill draft\|list`.
+        let named: Vec<Vec<&str>> = list
+            .split('`')
+            .skip(1)
+            .step_by(2)
+            .map(|code| {
+                let words = code.split(|c: char| !c.is_ascii_lowercase() && c != '-');
+                words.filter(|word| !word.is_empty()).collect()
+            })
+            .collect();
+        for (name, _) in help::commands(&root()) {
+            let (command, below) = name.split_once(' ').unwrap_or((&name, ""));
+            let mut spans = named
+                .iter()
+                .filter(|words| words.first() == Some(&command))
+                .peekable();
+            assert!(spans.peek().is_some(), "{name} is not in commands.md");
+            // Where some of those below it are named, all are.
+            let mut spans = spans.filter(|words| words.len() > 1).peekable();
+            let is_there = spans.peek().is_none() || spans.any(|words| words.contains(&below));
+            assert!(below.is_empty() || is_there, "{name} is not in commands.md");
+        }
+    }
+
+    #[test]
     fn every_example_is_a_command_that_exists() {
         let dir = std::env::temp_dir().join("ohand-no-such-folder");
         let (root, mut found) = (root(), 0);
-        for topic in ["", "agent", "results", "alias", "preset", "labs", "run"] {
+        for topic in [
+            "",
+            "agent",
+            "agent --all",
+            "results",
+            "alias",
+            "preset",
+            "labs",
+            "run",
+        ] {
             let words: Vec<String> = topic.split_whitespace().map(String::from).collect();
             for line in examples(&help::text(&root, &dir, &words).unwrap()) {
                 let parsed = parse(&root, &line).unwrap_or_else(|e| panic!("{line}: {e}"));
@@ -857,6 +983,34 @@ mod tests {
     }
 
     #[test]
+    fn an_agent_gets_a_short_page_with_every_command() {
+        let dir = std::env::temp_dir().join("ohand-no-such-folder");
+        let root = root();
+        let page = |words: &[&str]| {
+            let words: Vec<_> = words.iter().map(|word| (*word).to_owned()).collect();
+            help::text(&root, &dir, &words).unwrap()
+        };
+        let short = page(&["agent"]);
+        assert!(short.len() < 20_000, "{} bytes", short.len());
+        for (name, _) in help::commands(&root) {
+            let start = format!("  {name} ");
+            assert!(short.lines().any(|line| line.starts_with(&start)), "{name}");
+        }
+        let place = |title: &str| short.find(&format!("\n## {title}\n")).expect(title);
+        for first in ["Is it ready?", "Rules", "Look, act, check", "Problems"] {
+            assert!(place(first) < place("Commands"), "{first}");
+        }
+        // Nothing invites an agent to let itself in.
+        for owners in ["approve", "invite", "give", "protected guide"] {
+            let line = short
+                .lines()
+                .find(|line| line.starts_with(&format!("  {owners} ")));
+            assert!(line.unwrap().ends_with("(only the owner)"), "{owners}");
+        }
+        assert!(page(&["agent", "--all"]).contains("\n## Presets\n"));
+    }
+
+    #[test]
     fn a_mistyped_command_names_the_nearest_one() {
         let near = |word| help::unknown(&root(), word).to_string();
         for (word, wanted) in [
@@ -864,9 +1018,12 @@ mod tests {
             ("opne", "open"),
             ("screens", "screen"),
             ("alais", "alias"),
+            ("tkae", "take"),
         ] {
             assert!(near(word).contains(&format!("`ohand {wanted}`?")), "{word}");
         }
+        // It would stop every agent.
+        assert!(!near("tree").contains("ohand take"));
         assert!(!near("photograph").contains("Did you mean"));
     }
 }

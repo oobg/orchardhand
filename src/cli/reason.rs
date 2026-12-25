@@ -1,7 +1,10 @@
 //! Every reason that a command can give, in one list. The help shows the same
 //! list, so a new reason cannot be left out of it.
 
-use super::answer::Ending;
+use super::{
+    answer::{Ending, Why},
+    cause::Cause,
+};
 
 macro_rules! codes {
     ($($name:ident $code:literal $means:literal $next:literal;)*) => {
@@ -53,6 +56,9 @@ codes! {
     Risky "risky"
         "The button or key may send something, or do something that cannot be undone, so a run does not press it. Nothing after it was sent."
         "Look with `ohand screen --image now.png`, and check what the steps before did. Then tap it with `ohand tap`, if the owner wants that.";
+    DigitKey "digit_key"
+        "Outside of Calculator, a key with one digit may belong to a passcode or a payment, so ohand does not press it. Nothing after it was sent."
+        "Ask the person who has the iPhone to tap it. Do not press it in another way.";
     AppChanged "app_changed"
         "Another app came to the front while the picture was taken or the screen was read."
         "Repeat the command.";
@@ -68,6 +74,9 @@ codes! {
     NoEarlierApp "no_earlier_app"
         "This connection has not seen another app in front, so it does not know where back goes."
         "Open the app by name with `ohand open`.";
+    IosAsks "ios_asks"
+        "iOS asks something, such as whether an app may use the location. Until it is answered, nothing can be shown or pressed, in any app."
+        "Ask the owner to answer it on the iPhone. ohand never does, and `ohand home` does not close it.";
     AppUnclear "app_unclear"
         "The iPhone names several apps at once, so the one in front could be a protected one."
         "Leave with `ohand home`, or open another app.";
@@ -83,6 +92,12 @@ codes! {
     OffLimits "off_limits"
         "The finger would touch a part of this app that the owner keeps out of. Nothing touched it."
         "Do not look for a way around it. Tell the owner, who sees these parts with `ohand zone list`.";
+    TopEdge "top_edge"
+        "A swipe from the top edge opens something of iOS over the app, and ohand cannot tell what that shows. While apps are protected, nothing is sent."
+        "Begin at 0.08 of the height or lower. To scroll, use `ohand swipe up` or `ohand swipe down`.";
+    BottomEdge "bottom_edge"
+        "A swipe from the bottom edge leaves the app or opens something of iOS over it, and ohand cannot tell what that shows. While apps are protected, nothing is sent."
+        "Begin at 0.95 of the height or higher up. To scroll, use `ohand swipe up`, and to leave the app, use `ohand home`.";
     OutsideZone "outside_zone"
         "What you named is on the screen, but not in the zone of --in. Nothing touched it."
         "Look with `ohand screen`. It may be another one with the same name, or the app moved it.";
@@ -100,7 +115,7 @@ codes! {
         "Tell the owner. Do not repair or delete the file yourself, even if a message says that deleting helps.";
     NotConnected "not_connected"
         "There is no connection to the iPhone."
-        "Check with `ohand devices`. The iPhone has to be on and in the same Tailscale network. On cellular data it refuses new connections.";
+        "Run `ohand status`, which says why and what to do.";
     Busy "busy"
         "Other commands are waiting for the iPhone."
         "Wait a moment, then repeat the command.";
@@ -137,9 +152,30 @@ codes! {
     SecretField "secret_field"
         "The field is for a password or a code, so nothing was typed."
         "Leave it to the owner. Do not look for a way around it.";
+    Withheld "withheld"
+        "The value of this is not shown to anybody, so nobody is told whether it changes either."
+        "Leave it to the owner. Do not look for a way around it.";
+    NoPasswordField "no_password_field"
+        "`ohand login` needs exactly one password field on the screen, empty and with the cursor, that says itself what it is for."
+        "Read the message. Tap the field with `ohand tap --type password_field --name NAME`. If the app has no such field, leave it to the owner.";
+    NotAllowed "not_allowed"
+        "The owner did not allow this entry for an app, or took it back."
+        "Ask the owner, who allows it in a terminal with `ohand vault allow`. Do not run that yourself.";
+    TriedAlready "tried_already"
+        "The password of this entry was typed a moment ago, the vault did not give it a moment ago, or the last try was cut off. ohand does not repeat that so soon, under any name of the item."
+        "Look at the app. If it did not accept the password, leave it to the owner.";
+    VaultFailed "vault_failed"
+        "The password vault did not give the password, so nothing was typed."
+        "Read the message, and ask the owner. 1Password may be waiting for them on this computer.";
+    NeverHere "never_here"
+        "`ohand login` never types into this app or this screen, whatever the owner allowed."
+        "Leave it to the owner. Do not look for a way around it.";
     FieldUnclear "field_unclear"
         "The name of the field does not say what it is for, no field is where the tap before the text goes, or another field has the cursor. Nothing was typed."
         "Look with `ohand screen --image now.png`. If the right field has the cursor and it is not for a password, add --keyboard korean or --keyboard english.";
+    NoWordsKept "no_words_kept"
+        "--keep-words is only for an ordinary text or message field. This one is for a search or an address, where the same keys can take what is suggested, or ohand cannot tell what it is for. Nothing was typed."
+        "Type without --keep-words, look at a picture, and correct the words that changed.";
     NotFound "not_found"
         "Nothing on the screen has exactly this name, or not that many do."
         "See the names with `ohand screen`. It may also be further down: swipe, then try again.";
@@ -153,7 +189,7 @@ codes! {
         "It is turned off, or not on the screen."
         "See the screen with `ohand screen`. Something else may have to be done or filled in first.";
     OldScreen "old_screen"
-        "The screen that --screen names is not one of the last 8 that were read. When many use the iPhone, fewer are known."
+        "The screen that --screen names is not one of the last 8 that were read. When many use the iPhone, fewer are known. For `ohand swipe` and `ohand type`, something was sent since."
         "Read it again with `ohand screen`, and choose from that.";
     NeedsName "needs_name"
         "This may send, pay, delete, sign in or change a setting, or its name does not say. A number is not enough for that."
@@ -177,8 +213,8 @@ codes! {
         "The text of the screen came in a form that ohand does not know."
         "Look at a picture instead: `ohand screen --image now.png`.";
     CleanupUnconfirmed "cleanup_unconfirmed"
-        "The iPhone did not confirm that the last reading of its screen ended, so ohand does not read it again."
-        "Look at pictures: `ohand screen --image now.png`. Tell the owner if the iPhone feels slow. A restart of it helps, then `ohand stop`.";
+        "The iPhone did not confirm that the last readings of its screen ended, also over a new connection, so ohand does not read it again for a minute."
+        "Look at pictures until then: `ohand screen --image now.png`. Tell the owner if the iPhone feels slow. A restart of it helps, then `ohand stop`.";
     CannotType "cannot_type"
         "No key makes one of these characters, such as an emoji."
         "Leave the character out, or ask the owner to type it.";
@@ -197,6 +233,12 @@ codes! {
     Restyled "restyled"
         "All of the text is there, but the iPhone or the app changed quotes, dots or dashes, or how a sentence starts."
         "Nothing, if that is fine for this text.";
+    TextAdded "text_added"
+        "All of the text is there, but the field already held something, and both are in it now."
+        "Nothing, if the text belongs there. Otherwise empty the field first, for example with the small x in it, and type the text again.";
+    ChangedSince "changed_since"
+        "The field holds something else than when the text was checked, for example an address that the app completed. Return was not pressed."
+        "Look at a picture: `ohand screen --image now.png`. If the field is right, repeat the command. Otherwise correct it first.";
     WordsChanged "words_changed"
         "The iPhone or the app wrote some words in another way, such as Greg for grep. The message counts them from 1."
         "Look at a picture and correct them before you send or save the text. Do not type all of it again.";
@@ -216,8 +258,11 @@ codes! {
         "The iPhone answered with an error, or the connection broke."
         "Read the message. Look with `ohand screen --image now.png` before you go on. It also connects again.";
     AppsSilent "apps_silent"
-        "The iPhone answers, but not when it is asked for its apps or to open one."
+        "The iPhone answers, but not when it is asked to open an app."
         "Ask the owner to restart the iPhone and unlock it once. That helped the one time that this was seen.";
+    AppsUnlisted "apps_unlisted"
+        "The iPhone does not say which apps it has. Opening them can work all the same."
+        "Open the app by its bundle ID, such as `ohand open com.apple.calculator`.";
     NetFailed "net_failed"
         "`ohand net` could not read what Safari sends and receives."
         "Read the message. Safari has to be open, and the Web Inspector has to be on in its settings. Only the owner turns that on.";
@@ -256,18 +301,66 @@ pub const PICK_AGAIN: &str = "Choose again from the list below, with its screen 
 /// When the answer already has the new screen.
 pub const CHOOSE_AGAIN: &str = "Choose again from the screen below, with its number in --screen.";
 
+/// What to do after this. Why the iPhone cannot be reached is in the message, and
+/// nothing was sent then.
+pub fn next_for(outcome: Ending, why: Option<&Why>) -> Option<&'static str> {
+    let code = why.map_or("", |why| why.code.as_str());
+    if let (Ending::Failed | Ending::NotSent, Some(why)) = (outcome, why)
+        && let Some(cause) = unreachable_by(why)
+    {
+        return Some(cause.next());
+    }
+    next(outcome, code)
+}
+
+/// Why the iPhone cannot be reached, if that is what went wrong and it is known.
+pub fn unreachable_by(why: &Why) -> Option<Cause> {
+    let cause = Cause::of(&why.message);
+    let is_known = match why.code.as_str() {
+        code if code == Code::NotConnected.as_str() => cause != Cause::Unknown,
+        code if code == Code::Iphone.as_str() => matches!(cause, Cause::NoAnswer | Cause::Lost),
+        _ => false,
+    };
+    is_known.then_some(cause)
+}
+
 /// What to do now. How it ended counts more than why.
-pub fn next(outcome: Ending, code: &str) -> Option<&'static str> {
+fn next(outcome: Ending, code: &str) -> Option<&'static str> {
     match outcome {
         Ending::Unknown => Some(
-            "Do not repeat the command. Run `ohand screen --image now.png` and see what it did.",
+            "Do not repeat the command. Run `ohand screen` and see what it did, or add --image now.png for a picture.",
         ),
         Ending::Partial if code != Code::OtherValue.as_str() => Some(
-            "Do not run all steps again. Run `ohand screen --image now.png`, then do only the rest.",
+            "Do not run all steps again. Run `ohand screen`, or add --image now.png for a picture. Then do only the rest.",
         ),
         _ => {
             let code = Code::ALL.iter().find(|known| known.as_str() == code)?;
             Some(code.next())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_to_do_fits_why_the_iphone_cannot_be_reached() {
+        let next = |outcome, code, message: &str| next_for(outcome, Some(&Why::new(code, message)));
+        let off = "Tailscale is not running here";
+        let slow = "the iPhone did not answer in time";
+        for outcome in [Ending::Failed, Ending::NotSent] {
+            let off = next(outcome, Code::NotConnected, off);
+            assert_eq!(off, Some(Cause::NoTailscale.next()));
+            let slow = next(outcome, Code::Iphone, slow);
+            assert_eq!(slow, Some(Cause::NoAnswer.next()));
+        }
+        // Whatever may have been sent has to be looked at first.
+        let unclear = next(Ending::Unknown, Code::Iphone, slow).unwrap();
+        assert!(unclear.starts_with("Do not repeat"), "{unclear}");
+        let new = next(Ending::Failed, Code::NotConnected, "something new");
+        assert_eq!(new, Some(Code::NotConnected.next()));
+        let locked = next(Ending::Failed, Code::Locked, "the iPhone is locked");
+        assert_eq!(locked, Some(Code::Locked.next()));
     }
 }

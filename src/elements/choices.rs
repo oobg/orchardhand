@@ -26,7 +26,7 @@ const SHOWN: usize = 40;
 const QUESTIONS: usize = 3;
 const ASKED: usize = 160;
 pub(super) const SETTINGS: &str = "com.apple.Preferences";
-const CALCULATOR: &str = "com.apple.calculator";
+pub(super) const CALCULATOR: &str = "com.apple.calculator";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct List {
@@ -130,27 +130,7 @@ impl Lists {
 /// has what each number means.
 pub fn choices(tree: &Tree, goal: &str) -> Result<(List, Vec<Named>), Unclear> {
     find::check(tree)?;
-    let app = tree.app.bundle_id.as_deref();
-    let has_risk = has_risk(tree);
-    let (plain, dangerous) = dangers(tree);
-    let all: Vec<&str> = texts(tree).collect();
-    let around = [&plain[..], &dangerous].concat();
-    let is_risky = |e: &Element| {
-        app == Some(SETTINGS)
-            || e.kind == tree::Kind::Switch
-            // It may be a key for a code.
-            || may_be_of_a_code(app, name_of(e))
-            // It may be the answer.
-            || !dangerous.is_empty() && !risk::only_leaves(name_of(e), &around)
-            // Nothing to judge by. A field only gets the keyboard.
-            || !name_of(e).contains(char::is_alphanumeric) && !is_nameless_field(tree, e)
-            || risk::ends_what_is_asked(name_of(e), &all, &plain).is_some()
-            || labels_of(e).any(|label| match risk::asks(label) {
-                Asks::Always => true,
-                Asks::NearRisk => has_risk,
-                Asks::Never => false,
-            })
-    };
+    let is_risky = needs_name(tree);
     let mut found: Vec<&Element> = tree
         .elements
         .iter()
@@ -177,7 +157,7 @@ pub fn choices(tree: &Tree, goal: &str) -> Result<(List, Vec<Named>), Unclear> {
             needs_name: is_risky(e),
         }
     });
-    let (questions, more_questions) = questions(tree, &dangerous);
+    let (questions, more_questions) = questions(tree, &dangers(tree).1);
     let list = List {
         screen: tree.screen_id.clone(),
         questions,
@@ -186,6 +166,32 @@ pub fn choices(tree: &Tree, goal: &str) -> Result<(List, Vec<Named>), Unclear> {
         more: tree.elements.len() - found.len(),
     };
     Ok((list, named))
+}
+
+/// Tells for each element whether a tap may do something that is hard to undo, so that a
+/// number is not enough for it.
+pub(super) fn needs_name(tree: &Tree) -> impl Fn(&Element) -> bool {
+    let app = tree.app.bundle_id.as_deref();
+    let has_risk = has_risk(tree);
+    let (plain, dangerous) = dangers(tree);
+    let all: Vec<&str> = texts(tree).collect();
+    let around = [&plain[..], &dangerous].concat();
+    move |e: &Element| {
+        app == Some(SETTINGS)
+            || e.kind == tree::Kind::Switch
+            // It may be a key for a code.
+            || may_be_of_a_code(app, name_of(e))
+            // It may be the answer.
+            || !dangerous.is_empty() && !risk::only_leaves(name_of(e), &around)
+            // Nothing to judge by. A field only gets the keyboard.
+            || !name_of(e).contains(char::is_alphanumeric) && !is_nameless_field(tree, e)
+            || risk::ends_what_is_asked(name_of(e), &all, &plain).is_some()
+            || labels_of(e).any(|label| match risk::asks(label) {
+                Asks::Always => true,
+                Asks::NearRisk => has_risk,
+                Asks::Never => false,
+            })
+    }
 }
 
 impl List {
@@ -231,12 +237,12 @@ impl List {
     }
 }
 
-fn name_of(element: &Element) -> &str {
+pub(super) fn name_of(element: &Element) -> &str {
     element.name.as_deref().unwrap_or_default()
 }
 
 /// A password is up to the owner, and what has no name cannot be chosen by it.
-fn takes_taps(element: &Element) -> bool {
+pub(super) fn takes_taps(element: &Element) -> bool {
     use tree::Kind::{Button, Key, Link, SearchField, Switch, TextField};
     matches!(
         element.kind,
@@ -246,7 +252,7 @@ fn takes_taps(element: &Element) -> bool {
 
 /// A field that can be chosen by its type alone, because it is the only one. Its value is no
 /// name, because somebody may have typed it.
-fn is_nameless_field(tree: &Tree, element: &Element) -> bool {
+pub(super) fn is_nameless_field(tree: &Tree, element: &Element) -> bool {
     let is_same = |e: &&Element| e.kind == element.kind;
     name_of(element).is_empty()
         && !element.withheld.contains(&"name")
@@ -254,22 +260,29 @@ fn is_nameless_field(tree: &Tree, element: &Element) -> bool {
         && tree.elements.iter().filter(is_same).count() == 1
 }
 
+/// Said wherever [`may_be_of_a_code`] refuses something.
+pub(crate) const OF_A_CODE: &str = "outside of Calculator, a key with one digit may belong to a passcode or a payment, so \
+     ohand does not press it. Ask the person who has the iPhone to tap it";
+
 /// Such a key may belong to a code, unless it is one of Calculator.
 pub(crate) fn may_be_of_a_code(app: Option<&str>, name: &str) -> bool {
     app != Some(CALCULATOR) && is_digit(name)
 }
 
+/// Draws a key around the character before it.
+const KEYCAP: char = '\u{20e3}';
+
 fn is_digit(name: &str) -> bool {
     let mut name = name
         .chars()
-        .filter(|c| !c.is_whitespace() && !is_hidden(*c));
+        .filter(|c| !c.is_whitespace() && !is_hidden(*c) && *c != KEYCAP);
     name.next().is_some_and(char::is_numeric) && name.next().is_none()
 }
 
 /// Texts that ask something, or speak of something that is hard to undo. A dialog cannot
 /// be told from the rest of a screen, but this is what matters in one. The most dangerous
 /// come first, and the second part is how many are left out.
-fn questions(tree: &Tree, dangerous: &[&str]) -> (Vec<String>, usize) {
+pub(super) fn questions(tree: &Tree, dangerous: &[&str]) -> (Vec<String>, usize) {
     let elements = tree.elements.iter().filter(|e| is_plain(e));
     let texts = elements.map(name_of);
     let mut texts: Vec<_> = texts
@@ -335,7 +348,7 @@ fn words(text: &str) -> Vec<String> {
     words.filter(|w| !w.is_empty()).map(Into::into).collect()
 }
 
-fn short(name: &str) -> String {
+pub(super) fn short(name: &str) -> String {
     cut(name, SHOWN)
 }
 

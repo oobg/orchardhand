@@ -24,7 +24,7 @@ use super::{
 };
 use crate::{
     control::tree::names_a_secret,
-    elements::{Kind, Named},
+    elements::{Kind, Named, OF_A_CODE, may_be_of_a_code},
     risk::{Asks, asks, is_vague},
 };
 
@@ -370,12 +370,14 @@ impl Trail {
             | Request::Pick { press, .. }
             | Request::TapSpot { press, .. } => self.tapped(*press),
             Request::Type { keyboard, .. } => self.typed(*keyboard),
+            Request::TypeRead { .. } => self.typed(None),
             Request::Tap { .. } | Request::TapBeside { .. } => {
                 self.other("it tapped a place. Tap by name instead, with `ohand tap --name`");
             }
             Request::TapInside { .. } => self.other("a preset does not know your zones"),
-            Request::Swipe { .. } => self.other(SWIPED),
+            Request::Swipe { .. } | Request::SwipeRead { .. } => self.other(SWIPED),
             Request::Slide { .. } => self.other("a preset cannot move a slider"),
+            Request::Login { .. } => self.other("a preset never types a password"),
             Request::Go { to: Go::Home, .. }
             | Request::Key {
                 key: Key::Home | Key::Lock,
@@ -432,6 +434,9 @@ impl Trail {
                 || names_a_secret(name) != Some(false)
             {
                 return Err(not("it was about something that may be secret"));
+            }
+            if matches!(did, Did::Tap(..)) && may_be_of_a_code(Some(&app), name) {
+                return Err(not(OF_A_CODE));
             }
             let shown = match is_ordinary(name) {
                 true => name.clone(),
@@ -676,11 +681,13 @@ mod tests {
     #[test]
     fn what_a_preset_cannot_do_makes_no_draft_and_the_reason_names_nothing() {
         type Do = fn(&mut Trail);
-        let cases: [(Do, &str); 15] = [
+        let cases: [(Do, &str); 17] = [
             (|t| tap(t, Kind::SearchField, ""), "has none"),
             (|t| t.other("it tapped a place"), "place"),
             (|t| t.other(UNCLEAR), "arrived"),
             (|t| tap(t, Kind::Button, "OK"), "question"),
+            (|t| tap(t, Kind::Button, "8"), "one digit"),
+            (|t| tap(t, Kind::Key, " ８ "), "one digit"),
             (|t| tap(t, Kind::Button, "다음"), "question"),
             (|t| tap(t, Kind::PasswordField, PRIVATE), "secret"),
             (|t| tap(t, Kind::TextField, "Password"), "secret"),
@@ -734,6 +741,28 @@ mod tests {
             let said = trail.draft(BY_COMMAND).err().unwrap_or_default();
             assert!(said.contains(why), "{at}: {said:?}");
             assert!(!said.contains("Mina"), "{said}");
+        }
+    }
+
+    #[test]
+    fn a_draft_holds_a_key_with_one_digit_only_in_calculator() {
+        const CALCULATOR: &str = "com.apple.calculator";
+        for (app, name, is_kept) in [
+            (APP, "8", false),
+            (APP, "3 items", true),
+            (CALCULATOR, "8", true),
+        ] {
+            let mut trail = Trail::default();
+            trail.opened(Some(app.into()));
+            aim(&mut trail, app, Kind::Button, name, None);
+            trail.ends();
+            trail.tapped(Press::Once);
+            let kept = trail.draft(BY_COMMAND);
+            assert_eq!(kept.is_ok(), is_kept, "{app}: {name}");
+            if let Err(why) = kept {
+                assert!(why.contains("Ask the person"), "{why}");
+                assert!(!why.contains('8'), "{why}");
+            }
         }
     }
 

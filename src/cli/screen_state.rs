@@ -7,17 +7,19 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use rmcp::schemars::{self, JsonSchema};
 use serde::{Deserialize, Serialize};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
-use tokio::time::Instant;
+use tokio::{
+    sync::watch,
+    time::{Instant, timeout},
+};
 
 use super::{
     answer::Why,
     rules::{Policy, Rules},
 };
 use crate::control::{
-    Changes, Front,
+    Changes, Front, Scene,
     keys::Layout,
     tree::{Keys, Surface},
 };
@@ -33,7 +35,7 @@ const HOME_TWICE: Duration = Duration::from_secs(1);
 const DRAWS: Duration = Duration::from_secs(1);
 
 /// What nobody knows is `unknown`. `null` means that there is none.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ScreenState {
     pub v: u32,
     /// When the oldest part of this was asked for. `unknown` when `app` is `hidden`.
@@ -50,20 +52,20 @@ pub struct ScreenState {
     pub reason: Option<Why>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Age {
     Known(u64),
     Unknown(Unknown),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Unknown {
     Unknown,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Place {
     App,
@@ -73,7 +75,7 @@ pub enum Place {
     Unknown,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Cover {
     /// Something of iOS, such as Control Center. Nobody can tell which.
@@ -81,7 +83,7 @@ pub enum Cover {
     Unknown,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Keyboard {
     Korean,
@@ -115,6 +117,45 @@ impl ScreenState {
     /// Whether it says anything about the screen.
     pub fn says_something(&self) -> bool {
         *self != Self::nothing(self.reason.clone())
+    }
+
+    /// Whether both say the same about the screen, however old each is.
+    pub fn is_like(&self, other: &Self) -> bool {
+        let says = |state: &Self| Self {
+            at: String::new(),
+            age_ms: Age::Unknown(Unknown::Unknown),
+            sure: false,
+            ..state.clone()
+        };
+        says(self) == says(other)
+    }
+
+    /// Whether `now` says something that was not known. What is unknown now stays as it
+    /// was known last.
+    pub(crate) fn learns(&mut self, now: &Self) -> bool {
+        let before = self.clone();
+        if now.place != Place::Unknown {
+            (self.place, self.app) = (now.place, now.app.clone());
+        }
+        if now.covered_by != Some(Cover::Unknown) {
+            self.covered_by = now.covered_by;
+        }
+        if now.keyboard != Some(Keyboard::Unknown) {
+            self.keyboard = now.keyboard;
+        }
+        *self != before
+    }
+
+    /// For a person who watches.
+    pub fn line(&self) -> String {
+        match &self.reason {
+            Some(why) => format!("Not shown: {}", why.message),
+            None => {
+                let text = self.text();
+                let lines = text.lines().filter(|line| !line.contains(" old"));
+                lines.collect::<Vec<_>>().join(", ")
+            }
+        }
     }
 
     /// For a person.
@@ -178,6 +219,7 @@ impl When {
 #[derive(Clone, Default)]
 pub(crate) struct Shown {
     inner: Arc<Mutex<Inner>>,
+    news: Arc<watch::Sender<()>>,
     /// Without any, it keeps nothing.
     rules: Option<Rules>,
 }
@@ -236,7 +278,7 @@ impl Shown {
         let now = self.policy().and_then(|policy| policy.stamp());
         let may_keep = asked.rules.is_some() && asked.rules == now;
         if !may_keep {
-            let mut inner = self.inner();
+            let mut inner = self.changing();
             (inner.front, inner.read) = (None, None);
         }
         may_keep
@@ -246,11 +288,47 @@ impl Shown {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Whoever waits for news looks again, once this is done.
+    fn changing(&self) -> MutexGuard<'_, Inner> {
+        let inner = self.inner();
+        self.news.send_replace(());
+        inner
+    }
+
+    /// Tells when something was noted, which may say the same as before.
+    pub(crate) fn news(&self) -> watch::Receiver<()> {
+        self.news.subscribe()
+    }
+
+    /// Comes back when the screen moved after `since` and is still again, or goes on moving
+    /// for a while. Never while nothing tells when it moves.
+    pub(crate) async fn moved(&self, since: Instant) {
+        let mut news = self.news();
+        loop {
+            let changes = self.inner().watching.as_ref().map(|(c, _)| c.clone());
+            let moved = async {
+                let has_moved = |scene: &Scene| scene.last_moved().is_some_and(|at| at > since);
+                if let Some(mut changes) = changes
+                    && changes.wait_for(has_moved).await.is_ok()
+                {
+                    let _ = timeout(DRAWS, changes.wait_for(|scene| scene.is_still)).await;
+                } else {
+                    std::future::pending().await
+                }
+            };
+            tokio::select! {
+                () = moved => return,
+                // It may be watched only now, or again.
+                _ = news.changed() => {}
+            }
+        }
+    }
+
     pub(crate) fn is_in_front(&self, front: &Front, asked: When) {
         if !self.may_keep(asked) {
             return;
         }
-        let mut inner = self.inner();
+        let mut inner = self.changing();
         let before = inner.front.as_ref();
         if before.is_some_and(|(_, at)| at.at > asked.at) {
             return;
@@ -274,7 +352,7 @@ impl Shown {
         if !self.may_keep(asked) {
             return;
         }
-        let mut inner = self.inner();
+        let mut inner = self.changing();
         let has_drawn = inner.sent.is_none_or(|sent| sent + DRAWS <= asked.at);
         if surface.is_of_an_app && has_drawn {
             inner.switcher = None;
@@ -286,11 +364,11 @@ impl Shown {
 
     /// Right before and after an input, because it may arrive at any time in between.
     pub(crate) fn sending(&self) {
-        self.inner().sent = Some(Instant::now());
+        self.changing().sent = Some(Instant::now());
     }
 
     pub(crate) fn home_goes_down(&self) {
-        let mut inner = self.inner();
+        let mut inner = self.changing();
         let now = Instant::now();
         let last = inner.home_went_down.replace(now);
         if last.is_some_and(|last| now < last + HOME_TWICE) {
@@ -306,19 +384,19 @@ impl Shown {
 
     /// Left open by an earlier process.
     pub(crate) fn switcher_may_be_open(&self) {
-        self.inner().switcher = Some(Switcher::default());
+        self.changing().switcher = Some(Switcher::default());
     }
 
     pub(crate) fn switcher_is_gone(&self) {
-        self.inner().switcher = None;
+        self.changing().switcher = None;
     }
 
     pub(crate) fn keyboard_changes(&self) {
-        self.inner().keyboard_changed = Some(Instant::now());
+        self.changing().keyboard_changed = Some(Instant::now());
     }
 
     pub(crate) fn is_watched(&self, changes: Option<Changes>) {
-        let mut inner = self.inner();
+        let mut inner = self.changing();
         let ended = |(changes, _): &(Changes, _)| changes.has_changed().is_err();
         if inner.watching.as_ref().is_none_or(ended) {
             inner.watching = changes.map(|changes| (changes, Instant::now()));
@@ -326,11 +404,11 @@ impl Shown {
     }
 
     pub(crate) fn flickers(&self) {
-        self.inner().flickered = Some(Instant::now());
+        self.changing().flickered = Some(Instant::now());
     }
 
     pub(crate) fn is_unwatched(&self) {
-        self.inner().watching = None;
+        self.changing().watching = None;
     }
 
     /// When the iPhone was asked for what counts as in front now.
@@ -446,7 +524,7 @@ impl Inner {
 
 #[cfg(test)]
 mod tests {
-    use tokio::{sync::watch, time::sleep};
+    use tokio::time::sleep;
 
     use super::*;
     use crate::{control::Scene, serve::state::State};
@@ -852,5 +930,35 @@ mod tests {
         assert_eq!(state, wanted);
         let back: ScreenState = serde_json::from_value(state).unwrap();
         assert_eq!(back, ScreenState::nothing(None));
+    }
+
+    #[test]
+    fn only_something_new_is_news() {
+        let state = |place, app: Option<&str>, keyboard| ScreenState {
+            place,
+            app: app.map(Into::into),
+            keyboard,
+            ..ScreenState::nothing(None)
+        };
+        let typing = state(Place::App, Some(NOTES), Some(Keyboard::Korean));
+        let after = state(Place::App, Some(NOTES), Some(Keyboard::Unknown));
+        let mut known = ScreenState::nothing(None);
+        assert!(!known.learns(&ScreenState::nothing(None)));
+        assert!(known.learns(&typing));
+        // Right after an input, and then as before.
+        assert!(!known.learns(&after) && !known.learns(&typing));
+        assert!(known.learns(&state(Place::App, Some(NOTES), None)));
+        assert!(known.learns(&state(Place::Home, None, None)));
+
+        let older = ScreenState {
+            age_ms: Age::Known(5),
+            sure: true,
+            ..typing.clone()
+        };
+        assert!(typing.is_like(&older) && !typing.is_like(&after));
+        assert_eq!(
+            older.line(),
+            format!("In front: {NOTES}, Covered: unknown, Keyboard: Korean")
+        );
     }
 }

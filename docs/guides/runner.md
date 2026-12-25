@@ -1,8 +1,8 @@
 # Use a runner
 
-A runner is an app on the iPhone that `ohand` calls over HTTP. It can list the visible text, which `ohand` cannot do
-without one. **It has not been tried on a real iPhone**, only in a simulator and against a pretend one, and you have to
-sign it yourself.
+A runner is an app on the iPhone that `ohand` calls over HTTP. It lists the visible text, taps and types. `ohand` does all
+of that without one too. **It has not been tried on a real iPhone**, only in a simulator and against a pretend one, and
+you have to sign it yourself.
 
 Without a runner you need none of this.
 

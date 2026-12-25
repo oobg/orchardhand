@@ -8,7 +8,7 @@ use super::*;
 use crate::aloud::warn;
 use crate::cli::{
     answer::{Answer as Told, Ending, Move as Step, Request, Why},
-    keeper::interrupted,
+    keeper::{TELLS, interrupted, waits_for},
     reason::Code,
     rules::Rules,
     session::{batch_time, until_connected},
@@ -68,8 +68,10 @@ pub(super) struct Ask {
 fn name(request: &Request) -> String {
     let kind = match request {
         // Not the text only to learn that it is one.
-        Request::Type { .. } => return "type".into(),
+        Request::Type { .. } | Request::TypeRead { .. } => return "type".into(),
         Request::Batch { .. } => return "batch".into(),
+        Request::Keys { .. } => return "keys".into(),
+        Request::Glance { .. } => return "wait".into(),
         request => serde_json::to_value(request),
     };
     let kind = kind.ok().and_then(|r| Some(r["do"].as_str()?.to_owned()));
@@ -199,6 +201,7 @@ impl Desk {
             let why = format!("{QUEUE_OF_ONE} commands wait or run already");
             return refused(Why::new(Code::Busy, why));
         };
+        let (came, mut is_told) = (tokio::time::Instant::now(), false);
         loop {
             let (reply, answer) = oneshot::channel();
             let fate = Fate::default();
@@ -226,7 +229,26 @@ impl Desk {
             } else {
                 self.patience()
             };
-            let Some(answer) = in_time(answer, &fate, most).await else {
+            let mut answer = std::pin::pin!(in_time(answer, &fate, most));
+            let answer = loop {
+                tokio::select! {
+                    biased;
+                    answer = &mut answer => break answer,
+                    () = coming.left.cancelled() => {
+                        if fate.decide() {
+                            return refused(left());
+                        }
+                        break answer.await;
+                    }
+                    () = sleep_until(came + TELLS), if !is_told && !fate.is_decided() => {
+                        is_told = true;
+                        // Without a connection, the one before is not started yet.
+                        let link = self.control().map_or(Link::Connecting, |c| c.link());
+                        let _ = coming.news.send(News::Say(waits_for(&link)));
+                    }
+                }
+            };
+            let Some(answer) = answer else {
                 return refused(Why::new(Code::Busy, WAITED));
             };
             let control = match answer {
@@ -294,6 +316,9 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
             return ask.refuse(&self.live, &*access, left());
         }
         session.stop_with(self.halting.begin(&self.locks));
+        if request.is_input() {
+            self.guiding.end();
+        }
         self.live.work(Some(Working {
             agent: NAME.into(),
             is_command: true,

@@ -386,7 +386,7 @@ async fn make(State(store): State<Store>, Extension(_): Extension<Site>, code: S
 
 /// The text of the one invitation. `None` when there was one before, or it is over.
 fn write(store: &Store, rights: Rights) -> Result<Option<String>> {
-    let serving = look(store).map_err(|why| Error::Invalid(why.into()))?;
+    let serving = look(store).map_err(Error::Invalid)?;
     let starts = store.read()?.welcomed().is_some_and(|w| w.starts);
     let (message, code) = invite::write(store, &serving, rights, starts)?;
     if !store.update(|s| s.invite_welcomed(store.now(), code))? {
@@ -523,7 +523,7 @@ pub(super) async fn let_in_with(
     invite: Invite,
     owner: &impl Owner,
 ) -> Result<Option<String>> {
-    let serving = look(store).map_err(|why| Error::Invalid(why.into()))?;
+    let serving = look(store).map_err(Error::Invalid)?;
     let has_others = !store.read()?.connections.is_empty();
     let (iphone, name) = (&serving.iphone, invite.name.clone());
     let mut going = Going {
@@ -859,7 +859,7 @@ impl Owner for Real<'_> {
 
     async fn open(&self, url: &str) -> Opened {
         let failed = |why: &str| NotOpen::Because(why.into());
-        let serving = look(self.store).map_err(failed)?;
+        let serving = look(self.store).map_err(NotOpen::Because)?;
         if serving.iphone == super::PRETEND {
             return Err(failed(&format!(
                 "this is a pretend iPhone. Open {url} in a browser on this computer"
@@ -875,8 +875,7 @@ impl Owner for Real<'_> {
     }
 
     fn copy(&self, text: &str) -> bool {
-        // The clipboard over there is not the one in front of the owner.
-        std::env::var_os("SSH_CONNECTION").is_none() && copy(text)
+        copy(text)
     }
 }
 
@@ -918,7 +917,11 @@ async fn open(store: &Store, iphone: &Address, url: &str) -> Opened {
 }
 
 /// Puts it where the owner can paste it.
-fn copy(text: &str) -> bool {
+pub(crate) fn copy(text: &str) -> bool {
+    // The clipboard over there is not the one in front of the owner.
+    if std::env::var_os("SSH_CONNECTION").is_some() {
+        return false;
+    }
     let programs: &[&[&str]] = if cfg!(target_os = "macos") {
         &[&["/usr/bin/pbcopy"]]
     } else if cfg!(windows) {

@@ -13,7 +13,9 @@ use orchardhand::{
     cli::{
         answer::{Answer, Ending},
         own::{self, Own, Person},
+        revealed,
         saved::Address,
+        setup::words::Language,
     },
     control::{
         Front, Touch,
@@ -94,13 +96,13 @@ impl Setup {
         let asked = self.asked.clone();
         let lines: Vec<String> = lines.iter().map(|line| (*line).into()).collect();
         let next = Mutex::new(0);
-        Box::new(move |question| {
+        Box::new(Person::new(Language::English, move |question| {
             asked.lock().unwrap().push(question);
             let mut next = next.lock().unwrap();
             let line = lines.get(*next).or(lines.last()).cloned();
             *next += 1;
             Box::pin(async move { line })
-        })
+        }))
     }
 
     fn last_question(&self) -> String {
@@ -147,6 +149,141 @@ async fn every_step_is_done_on_the_page_that_it_names() {
     assert_eq!((answer.done, on.phone.taps()), (Some(6), 3));
     assert_eq!(on.phone.at().keys, 5);
     assert_eq!(on.phone.at().launched, [APP]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_owner_sees_which_preset_stopped_fitting() {
+    let steps = "tap --type button --name New";
+    let old = [page(&[("New", BUTTON), ("Mina Park", TEXT)])];
+    let on = Setup::new(&old).await;
+    let dir = &on.folder.0;
+    Own::read(APP, steps).unwrap().save(dir, "note").unwrap();
+    let file = dir.join("presets/note.json");
+    let saved = std::fs::read(&file).unwrap();
+    let does = async || {
+        let own = Own::load(dir, "note").unwrap();
+        own::run(dir, &on.address, &own, &[], false, None)
+            .await
+            .unwrap()
+    };
+    let listed = || own::list_with_uses(dir)[0].1.clone();
+    let before = listed();
+    assert!(
+        !before.contains("worked") && !before.contains('!'),
+        "{before}"
+    );
+    assert_eq!(does().await.outcome, Ending::Sent);
+    assert!(listed().contains("worked once"), "{}", listed());
+
+    // Neither an owner who has control nor another app says anything about the preset.
+    on.folder.rules(true);
+    assert_ne!(does().await.outcome, Ending::Sent);
+    on.folder.rules(false);
+    on.phone.at().front_after_tree = Some(Front::App("com.example.other".into()));
+    let answer = does().await;
+    assert_eq!(code(&answer), "screen_differs");
+    assert!(message(&answer).contains("another app"), "{answer:?}");
+    assert!(!listed().contains('!'), "{}", listed());
+    assert!(listed().contains("worked once"), "{}", listed());
+
+    on.phone.at().tree = Some(page(&[("Write", BUTTON), ("Mina Park", TEXT)]));
+    assert_eq!(code(&does().await), "screen_differs");
+    assert!(
+        listed().contains("! step 1 did not fit the last time"),
+        "{}",
+        listed()
+    );
+    let shown = own::show(dir, "note").unwrap();
+    assert!(shown.contains("The preset was not changed"), "{shown}");
+    // A walk does the same steps, so it counts too.
+    let own = Own::load(dir, "note").unwrap();
+    let (answer, _) = own::walk::walk(dir, &on.address, &own, &[], None)
+        .await
+        .unwrap();
+    assert_eq!(code(&answer), "screen_differs");
+    assert!(listed().contains("the last 2 times"), "{}", listed());
+    // Nothing of the screen is kept, and an older ohand can still read the preset.
+    let kept = std::fs::read_to_string(dir.join("preset-uses/note.json")).unwrap();
+    assert!(!kept.contains("Mina") && !kept.contains("Write"), "{kept}");
+    assert_eq!(std::fs::read(&file).unwrap(), saved);
+
+    let yes = on.person(true);
+    assert!(own::remove(dir, "note", Some(&*yes)).await.unwrap());
+    assert!(!dir.join("preset-uses/note.json").exists());
+}
+
+/// What is there now, what the owner says, and what the preset holds after it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_similar_name_is_only_saved_after_the_owner_agrees() {
+    let does = async |old: &str, there: &[(&str, u64)], says: Option<&[&str]>| {
+        let on = Setup::new(&[page(there)]).await;
+        let dir = &on.folder.0;
+        let steps = format!("tap --type button --name '{old}'\nsee --type text --name Done");
+        Own::read(APP, &steps).unwrap().save(dir, "note").unwrap();
+        let yes = on.person(true);
+        assert!(revealed::reveal(dir, "note", Some(&*yes)).await.unwrap());
+        let before = std::fs::read(dir.join("presets/note.json")).unwrap();
+        let own = Own::load(dir, "note").unwrap();
+        let person = says.map(|says| on.says(says));
+        let answer = own::run(dir, &on.address, &own, &[], false, person.as_deref())
+            .await
+            .unwrap();
+        assert_eq!(code(&answer), "screen_differs");
+        assert_eq!((answer.done, on.phone.taps()), (Some(0), 0));
+        let after = std::fs::read(dir.join("presets/note.json")).unwrap();
+        (on, before == after)
+    };
+    let new = [("New note", BUTTON), ("Mina Park", TEXT)];
+    let (agreed, refused, left, nobody, two) = tokio::join!(
+        does("New", &new, Some(&["y"])),
+        does("New", &new, Some(&[""])),
+        does("New", &new, Some(&[])),
+        does("New", &new, None),
+        does(
+            "New",
+            &[("New note", BUTTON), ("New chat", BUTTON)],
+            Some(&["y"])
+        ),
+    );
+    let (on, is_same) = agreed;
+    assert!(!is_same);
+    let question = on.last_question();
+    assert!(
+        question.contains("saved: tap --type button --name 'New'\n"),
+        "{question}"
+    );
+    assert!(
+        question.contains("now:   tap --type button --name=\"New note\"\n"),
+        "{question}"
+    );
+    let dir = &on.folder.0;
+    let shown = own::show(dir, "note").unwrap();
+    assert!(shown.contains("1. tap button \"New note\""), "{shown}");
+    assert!(shown.contains("2. see text \"Done\""), "{shown}");
+    assert!(shown.contains("Agents see its name"), "{shown}");
+    assert!(!shown.contains("did not fit"), "{shown}");
+
+    for (on, is_same) in [refused, left, nobody, two] {
+        assert!(is_same);
+        let kept = std::fs::read_to_string(on.folder.0.join("preset-uses/note.json")).unwrap();
+        assert!(!kept.contains("New") && !kept.contains("Mina"), "{kept}");
+    }
+
+    let pairs = [
+        ("Save", "Delete"),
+        ("Send", "Send money"),
+        ("Turn On", "Turn Off"),
+    ];
+    let does = &does;
+    let each =
+        pairs.map(|(old, there)| async move { does(old, &[(there, BUTTON)], Some(&["y"])).await });
+    let [a, b, c] = each;
+    let (a, b, c) = tokio::join!(a, b, c);
+    for (on, is_same) in [a, b, c] {
+        assert!(is_same);
+        // Only the one before the run.
+        assert_eq!(on.asked(), 1);
+    }
 }
 
 /// Pairs that a picture could not tell apart.
@@ -490,15 +627,85 @@ async fn the_text_of_a_preset_is_stored_nowhere() {
     assert!(files > 2);
 }
 
+/// They may listen to it, so every question is whole sentences that say what to press.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_owner_who_speaks_korean_is_asked_in_korean() {
+    let on = Setup::new(&[page(&[("Delete this chat?", TEXT), ("OK", BUTTON)])]).await;
+    let dir = &on.folder.0;
+    let heard = Arc::new(Mutex::new(Vec::new()));
+    let person = |answers: &[&str]| {
+        let answers: Vec<String> = answers.iter().rev().map(|a| (*a).into()).collect();
+        let (answers, heard) = (Mutex::new(answers), heard.clone());
+        Person::new(Language::Korean, move |question| {
+            heard.lock().unwrap().push(question);
+            let answer = answers.lock().unwrap().pop();
+            Box::pin(async move { answer })
+        })
+    };
+    let own = || {
+        let steps = "see --type text --name \"Delete this chat?\"\ntap --type button --name OK";
+        Own::read(APP, steps).unwrap()
+    };
+    let plain = Own::read(APP, "tap --type button --name New").unwrap();
+    assert!(
+        own::save(dir, "new", plain, Some(&person(&["7", "1", "y"])))
+            .await
+            .unwrap()
+    );
+    let (own, says_no) = (own(), person(&["n"]));
+    let no = person(&["n"]);
+    assert!(!revealed::reveal(dir, "new", Some(&no)).await.unwrap());
+    let answer = own::run(dir, &on.address, &own, &[], false, Some(&says_no));
+    assert_eq!(answer.await.unwrap().outcome, Ending::NotSent);
+    assert_eq!(on.phone.taps(), 0);
+    assert!(
+        own::remove(dir, "new", Some(&person(&["y"])))
+            .await
+            .unwrap()
+    );
+
+    let heard = heard.lock().unwrap().clone();
+    let expected: [&[&str]; 6] = [
+        &[
+            "1단계에서는 \"New\" 항목을 누릅니다.",
+            "묻지 않고 누릅니다",
+            "없으면 Return만",
+        ],
+        &["7: 이 단계들 가운데 없는 번호입니다."],
+        &[
+            "누르기 전에 매번 묻습니다.",
+            "new 이름으로 저장할까요?",
+            "y를 넣고 Return",
+        ],
+        &["받는 값이 없다는 것을", "에이전트에게 보여 줄까요?"],
+        &[
+            "화면에 \"Delete this chat?\"라고",
+            "되돌리지 못할 수 있습니다",
+            "누를까요?",
+        ],
+        &["프리셋 new, 지울까요?", "y를 넣고 Return"],
+    ];
+    assert_eq!(heard.len(), expected.len(), "{heard:#?}");
+    for (question, parts) in heard.iter().zip(expected) {
+        for part in parts {
+            assert!(question.contains(part), "{part}: {question}");
+        }
+        for line in question.lines() {
+            assert!(line.trim_end().ends_with(['.', '?']), "{line}");
+        }
+        assert!(!question.contains("[y/N]"), "{question}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_screen_that_changed_after_the_question_is_not_tapped() {
     let pay = |amount: &str| page(&[(amount, TEXT), ("Pay", BUTTON)]);
     let on = Setup::new(&[pay("$10")]).await;
     let phone = on.phone.clone();
-    let agree: Box<Person> = Box::new(move |_| {
+    let agree: Box<Person> = Box::new(Person::new(Language::English, move |_| {
         phone.at().tree = Some(page(&[("$90", TEXT), ("Pay", BUTTON)]));
         Box::pin(async { Some("y".into()) })
-    });
+    }));
     let own = Own::read(APP, "tap --type button --name Pay").unwrap();
     let answer = own::run(&on.folder.0, &on.address, &own, &[], false, Some(&*agree))
         .await
@@ -621,9 +828,6 @@ async fn only_a_person_makes_and_removes_them_and_anybody_can_use_them() {
     let out = run(&on.folder, &["do", "note"]).await;
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stdout));
     assert_eq!(on.phone.taps(), 1);
-    let measure = ["preset", "measure", "note", "--accept", "1"];
-    let out = run(&on.folder, &measure).await;
-    assert!(text(&out.stderr).contains("no places to measure"));
 
     // Whoever changes the file does not get around the question.
     let file = dir.join("presets").join("note.json");
@@ -644,6 +848,33 @@ async fn only_a_person_makes_and_removes_them_and_anybody_can_use_them() {
     );
     let out = run(&on.folder, &["do", "note"]).await;
     assert!(text(&out.stderr).contains("no such preset"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_saved_key_with_one_digit_is_left_to_a_person() {
+    let on = Setup::new(&[page(&[("8", BUTTON)])]).await;
+    let dir = &on.folder.0;
+    let own = Own::read(APP, "tap --type button --name Row").unwrap();
+    own.save(dir, "row").unwrap();
+    let file = dir.join("presets").join("row.json");
+    let changed = std::fs::read_to_string(&file).unwrap().replace("Row", "8");
+    std::fs::write(&file, changed).unwrap();
+    let out = run(&on.folder, &["do", "row"]).await;
+    let said = text(&out.stdout);
+    assert_eq!(out.status.code(), Some(3), "{said}");
+    assert!(
+        said.contains("digit_key") && said.contains("Ask the person"),
+        "{said}"
+    );
+    let said = said + &text(&out.stderr);
+    assert!(said.contains("step 1: ") && !said.contains('8'), "{said}");
+    assert!(on.phone.at().launched.is_empty());
+    assert_eq!(on.phone.taps(), 0);
+    // The owner can still look at it and remove it.
+    let show = run(&on.folder, &["preset", "show", "row"]).await;
+    assert!(text(&show.stdout).contains("a person has to tap this key"));
+    let removed = own::remove(dir, "row", Some(&*on.person(true))).await;
+    assert!(removed.unwrap());
 }
 
 /// Saves these steps as `mine` and compares them with the screen. Gives the exit code

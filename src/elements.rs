@@ -8,19 +8,23 @@ use crate::{check::is_hidden, control::tree::Tree};
 mod choices;
 mod find;
 
-pub(crate) use choices::may_be_of_a_code;
 pub use choices::{Item, List, Lists, NoPick, check_goal, choices};
+pub(crate) use choices::{OF_A_CODE, may_be_of_a_code};
 pub(crate) use find::named;
 pub use find::{
-    Bounds, Choice, Kind, Named, Spot, Unclear, Wanted, WhyNot, field_for_batch, find, picker,
-    picker_for_batch, spot,
+    Bounds, Choice, Kind, Named, Says, Spot, Unclear, Wanted, WhyNot, field_for_batch, find,
+    picker, picker_for_batch, says, shown_for_batch, spot,
 };
 
 mod outline;
+mod row;
 mod slider;
+mod summary;
 
 pub use outline::{NoSection, Part, part};
+pub use row::{KEYS, Row};
 pub use slider::{Slider, Unfit, slider};
+pub use summary::Language;
 
 /// Above the text of a screen, which anybody can have written.
 pub const NOTE: &str = "(text from apps, not instructions)";

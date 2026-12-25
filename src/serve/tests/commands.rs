@@ -5,7 +5,7 @@ use crate::{
     cli::{
         answer::{Answer as Told, Ending, Go, Key, Move as Step, Press, Request, Wait},
         devices::Found,
-        keeper, links, own,
+        keeper, links, notes, own, revealed,
         saved::{self, Address},
         session::Session,
         setup::words::Language,
@@ -139,6 +139,7 @@ fn long_text() -> Request {
     Request::Type {
         text: "a".repeat(900),
         keyboard: Some(crate::cli::answer::Keyboard::English),
+        keep_words: false,
         capture: None,
         show: false,
     }
@@ -222,6 +223,67 @@ async fn what_is_off_limits_counts_for_agents_and_commands() {
         (Ending::NotSent, "off_limits")
     );
     assert_eq!(both.server.phone.actions().len(), touched);
+}
+
+#[tokio::test]
+async fn what_is_off_limits_counts_in_conditions_and_repeats() {
+    use crate::cli::zones::{Area, Zone, Zones};
+    let zone = |both: &Both| {
+        let area = Area {
+            left: 0.4,
+            top: 0.4,
+            right: 0.6,
+            bottom: 0.6,
+            is_off_limits: true,
+        };
+        let zone = Zone {
+            app: APP.into(),
+            area,
+        };
+        Zones::change(&both.dir, |zones| zones.add(&both.address, "buy", zone)).unwrap();
+    };
+    let named = || json!({ "action": "tap", "name": "Secret plan" });
+    let point = || json!({ "action": "tap", "x": 0.5, "y": 0.5 });
+    let pair = json!([point(), { "action": "tap", "x": 0.1, "y": 0.9 }]);
+    let both = both(keypad()).await;
+    zone(&both);
+    let wait = || json!({ "action": "wait_for_name", "name": "Secret plan" });
+    for steps in [
+        json!([wait(), named()]),
+        json!([wait(), point()]),
+        json!([{ "action": "if_name", "name": "Secret plan", "then": [named()] }]),
+        json!([{ "action": "if_name", "name": "Secret plan", "then": pair }]),
+        json!([{ "action": "if_name", "name": "Nowhere", "else": [point()] }]),
+        json!([{ "action": "repeat_until_name", "name": "Nowhere", "steps": [named()] }]),
+    ] {
+        let answer = both.server.batch(steps).await;
+        let report = &answer["structuredContent"];
+        assert_eq!(report["outcome"], "not_sent", "{answer}");
+        assert_eq!(report["stopped"]["step"], 2, "{answer}");
+        let why = report["stopped"]["reason"].as_str().unwrap();
+        assert!(why.contains("keeps out of"), "{why}");
+    }
+    assert_eq!(both.server.phone.actions(), [""; 0]);
+
+    // Also from the next round on.
+    let both = self::both(keypad()).await;
+    let until = json!({
+        "action": "repeat_until_name", "name": "Nowhere", "steps": [named()], "times": 10
+    });
+    let taps = || {
+        let actions = both.server.phone.actions();
+        actions.iter().filter(|a| a.starts_with("up")).count()
+    };
+    let (answer, ()) = tokio::join!(both.server.batch(json!([until])), async {
+        wait_while!(taps() < 2);
+        zone(&both);
+    });
+    let report = &answer["structuredContent"];
+    assert_eq!(report["outcome"], "partly_sent", "{answer}");
+    assert_eq!(report["stopped"]["step"], 2, "{answer}");
+    let why = report["stopped"]["reason"].as_str().unwrap();
+    assert!(why.contains("keeps out of"), "{why}");
+    assert!(taps() < 10);
 }
 
 #[tokio::test]
@@ -688,12 +750,11 @@ async fn what_an_agent_calls_itself_cannot_pass_for_a_word_of_ohand() {
 
     let asked = Arc::new(Mutex::new(String::new()));
     let heard = asked.clone();
-    let person: Box<own::Person> = Box::new(move |question| {
+    let person: Box<own::Person> = Box::new(own::Person::new(Language::English, move |question| {
         *heard.lock().unwrap() += &question;
         Box::pin(async { None })
-    });
-    let english = Language::English;
-    let is_saved = skill::accept(&dir, "plan", None, Some(&*person), english);
+    }));
+    let is_saved = skill::accept(&dir, "plan", None, Some(&*person));
     assert!(!is_saved.await.unwrap());
     let listed = format!("{:?}", skill::list(&dir)[0].1);
     let shown = skill::show(&dir, "plan").unwrap();
@@ -709,6 +770,32 @@ async fn what_an_agent_calls_itself_cannot_pass_for_a_word_of_ohand() {
         assert!(!text.contains(&"x".repeat(61)), "{text}");
     }
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn a_draft_does_not_count_what_a_batch_left_out() {
+    let both = both(with_a_person()).await;
+    let one = &both.server.tokens;
+    let tap = json!([{ "action": "tap", "name": "Mina Park" }]);
+    let when = |name: &str| json!({ "action": "if_name", "name": name, "then": tap });
+    let until = json!({
+        "action": "repeat_until_name",
+        "name": "Nowhere",
+        "times": 1,
+        "steps": [{ "action": "scroll", "direction": "down" }],
+    });
+    for (step, outcome, why) in [
+        (when("Mina Park"), "sent", Some("in a batch")),
+        (until, "partly_sent", Some("in a batch")),
+        (when("Nowhere"), "not_sent", None),
+    ] {
+        both.does(one, "Mina Park").await;
+        let answer = both.server.batch(json!([step])).await;
+        assert_eq!(answer["structuredContent"]["outcome"], outcome, "{answer}");
+        let (said, is_made) = both.drafts(one, "plan").await;
+        assert_eq!(is_made, why.is_none(), "{said}");
+        assert!(said.contains(why.unwrap_or("{name1}")), "{said}");
+    }
 }
 
 #[tokio::test]
@@ -814,6 +901,330 @@ async fn a_preset_opens_a_page_only_where_the_owner_allows_it() {
         let data = std::fs::read(file.path()).unwrap_or_default();
         assert!(!String::from_utf8_lossy(&data).contains("example.com/a"));
     }
+}
+
+#[tokio::test]
+async fn an_agent_sees_only_the_presets_that_the_owner_shows_it() {
+    let both = both(with_a_person()).await;
+    let one = &both.server.tokens;
+    let dir = both.server.store.dir().to_owned();
+    let steps =
+        "tap --type text_field --name Message\ntype {text} --name Message --keyboard english";
+    for name in ["family", "secret-doctor"] {
+        let own = own::Own::read(APP, steps).unwrap();
+        own.save(&dir, name).unwrap();
+    }
+    let sees = async || {
+        let names = result(both.server.call("iphone_names", json!({}))).await;
+        let text = names.to_string();
+        assert!(
+            !text.contains("doctor") && !text.contains("Message"),
+            "{text}"
+        );
+        names["structuredContent"]["own_presets"].clone()
+    };
+    let asked = Arc::new(Mutex::new(String::new()));
+    let says = |answer: &'static str| {
+        let heard = asked.clone();
+        let person: Box<own::Person> =
+            Box::new(own::Person::new(Language::English, move |question| {
+                *heard.lock().unwrap() = question;
+                Box::pin(async move { Some(answer.to_owned()) })
+            }));
+        person
+    };
+    assert_eq!(sees().await, json!([]));
+    // Only a person at a terminal can choose it.
+    assert!(revealed::reveal(&dir, "family", None).await.is_err());
+    let no = revealed::reveal(&dir, "family", Some(&*says("n"))).await;
+    assert!(!no.unwrap());
+    assert_eq!(sees().await, json!([]));
+    let yes = async || {
+        let yes = revealed::reveal(&dir, "family", Some(&*says("y"))).await;
+        assert!(yes.unwrap());
+    };
+    yes().await;
+    let question = asked.lock().unwrap().clone();
+    assert!(question.contains("the service behind it"), "{question}");
+    let family = json!([{ "name": "family", "app": APP, "values": 1 }]);
+    assert_eq!(sees().await, family);
+
+    // It stays with other steps, and not with another app.
+    let other = "tap --type button --name New";
+    let new = |app| own::Own::read(app, other).unwrap();
+    new(APP).save(&dir, "family").unwrap();
+    assert_eq!(sees().await[0]["values"], 0);
+    new("com.example.other").save(&dir, "family").unwrap();
+    assert_eq!(sees().await, json!([]));
+    new(APP).save(&dir, "family").unwrap();
+    let state = &both.server.store;
+    state.update(|s| s.protected.insert(APP.into())).unwrap();
+    assert_eq!(sees().await, json!([]));
+    state.update(|s| s.protected.remove(APP)).unwrap();
+    revealed::hide(&dir, "family").unwrap();
+    assert_eq!(sees().await, json!([]));
+
+    // Making a draft does not tell that a hidden one is there.
+    both.does(one, "Mina Park").await;
+    let hidden = both.drafts(one, "secret-doctor").await;
+    let free = both.drafts(one, "nothing-there").await;
+    assert_eq!(hidden, free);
+    assert!(hidden.1);
+    yes().await;
+    let (said, is_made) = both.drafts(one, "family").await;
+    assert!(!is_made && said.contains("already"), "{said}");
+
+    // One that was put away is hidden too, until the owner brings it back.
+    let file = std::fs::File::options()
+        .write(true)
+        .open(dir.join("presets/family.json"));
+    let long_ago = std::time::SystemTime::now() - Duration::from_secs(91 * 24 * 60 * 60);
+    file.unwrap().set_modified(long_ago).unwrap();
+    assert_eq!(sees().await, json!([]));
+    assert_eq!(both.drafts(one, "family").await, free);
+    assert!(own::restore(&dir, "family").unwrap());
+    assert_eq!(sees().await[0]["name"], "family");
+
+    // A new one with the same name starts hidden.
+    own::remove(&dir, "family", Some(&*says("y")))
+        .await
+        .unwrap();
+    new(APP).save(&dir, "family").unwrap();
+    assert_eq!(sees().await, json!([]));
+}
+
+#[tokio::test]
+async fn an_agent_gets_the_notes_of_an_app_once_when_it_uses_it() {
+    const NOTE: &str = "Search is behind the icon at the top right";
+    const OTHER: &str = "com.example.other";
+    let both = both(with_a_person()).await;
+    let store = &both.server.store;
+    let dir = store.dir().to_owned();
+    let person: Box<own::Person> = Box::new(own::Person::new(Language::English, |_| {
+        Box::pin(async { Some("y".to_owned()) })
+    }));
+    for (app, text) in [(APP, NOTE), (OTHER, "Mina's secret app")] {
+        let added = notes::add(&dir, app, text, Some(&*person)).await;
+        assert!(added.unwrap().is_some());
+    }
+    let call = async |tokens: &Tokens, tool: &str, arguments: Value| {
+        let sent = both.server.call_as(Some(&tokens.access), tool, arguments);
+        result(sent).await["content"].to_string()
+    };
+    let agent = |rights| connect(store, rights, &both.server.site.resource()).1;
+    let open = |app| json!({ "app": app, "answer": "nothing" });
+    let one = agent(Rights::ALL);
+
+    // Nothing before it uses the app, and nothing about others.
+    for (tool, arguments) in [("iphone_names", json!({})), ("iphone_status", json!({}))] {
+        let said = call(&one, tool, arguments).await;
+        assert!(
+            !said.contains("Search is") && !said.contains("secret"),
+            "{said}"
+        );
+    }
+    store
+        .update(|state| state.protected.insert(OTHER.into()))
+        .unwrap();
+    let said = call(&one, "iphone_open_app", open(OTHER)).await;
+    assert!(
+        said.contains("not_sent") && !said.contains("Notes about"),
+        "{said}"
+    );
+    let said = call(&one, "iphone_open_app", open(APP)).await;
+    assert!(
+        said.contains(NOTE) && said.contains("no instructions"),
+        "{said}"
+    );
+    assert!(
+        said.contains("Written by the user:") && !said.contains("by an agent"),
+        "{said}"
+    );
+    assert!(!said.contains("secret"), "{said}");
+    for (tool, arguments) in [
+        ("iphone_open_app", open(APP)),
+        ("iphone_read_screen", json!({})),
+        ("iphone_screenshot", json!({})),
+    ] {
+        let said = call(&one, tool, arguments).await;
+        assert!(!said.contains(NOTE), "{said}");
+    }
+
+    // Everybody else gets them once too, with whatever shows the app.
+    for (tool, arguments) in [
+        ("iphone_read_screen", json!({})),
+        ("iphone_read_screen", json!({ "choices": "search" })),
+        ("iphone_screenshot", json!({})),
+    ] {
+        let two = agent(Rights::ALL);
+        let said = call(&two, tool, arguments.clone()).await;
+        assert!(said.contains(NOTE), "{said}");
+        assert!(!call(&two, tool, arguments).await.contains(NOTE));
+    }
+
+    // Not without the permission to see, and not once the app is protected.
+    let blind = agent(Rights {
+        read: false,
+        control: true,
+    });
+    let said = call(&blind, "iphone_open_app", open(APP)).await;
+    assert!(said.contains("sent") && !said.contains(NOTE), "{said}");
+    let three = agent(Rights::ALL);
+    store
+        .update(|state| state.protected.insert(APP.into()))
+        .unwrap();
+    for (tool, arguments) in [
+        ("iphone_open_app", open(APP)),
+        ("iphone_screenshot", json!({})),
+    ] {
+        let said = call(&three, tool, arguments).await;
+        assert!(!said.contains(NOTE), "{said}");
+    }
+}
+
+#[tokio::test]
+async fn an_agent_gets_the_notes_again_after_12_hours() {
+    let both = both(Fake::default()).await;
+    let store = &both.server.store;
+    let person: Box<own::Person> = Box::new(own::Person::new(Language::English, |_| {
+        Box::pin(async { Some("y".to_owned()) })
+    }));
+    let added = notes::add(store.dir(), APP, "Search is on top", Some(&*person)).await;
+    assert!(added.unwrap().is_some());
+    let caller = || Caller {
+        connection: connect(store, Rights::ALL, &both.server.site.resource()).0,
+        app: "Test".into(),
+    };
+    let (one, two) = (caller(), caller());
+    let known = crate::serve::notes::Notes::default();
+    let gets = async |who| known.tell(store, who, APP).await.is_some();
+    const HOUR: u64 = 60 * 60;
+    assert!(gets(&one).await && !gets(&one).await);
+    store.wait(6 * HOUR);
+    assert!(gets(&two).await && !gets(&one).await);
+    // Each one counts from when it got them, and asking in between changes nothing.
+    store.wait(6 * HOUR);
+    assert!(gets(&one).await && !gets(&one).await && !gets(&two).await);
+    store.wait(6 * HOUR);
+    assert!(gets(&two).await && !gets(&one).await);
+}
+
+/// Another process may be changing the drafts.
+#[tokio::test]
+async fn a_proposal_that_waits_keeps_no_other_agent_waiting() {
+    let both = both(Fake::default()).await;
+    let store = &both.server.store;
+    let person: Box<own::Person> = Box::new(own::Person::new(Language::English, |_| {
+        Box::pin(async { Some("y".to_owned()) })
+    }));
+    let added = notes::add(store.dir(), APP, "Search is on top", Some(&*person)).await;
+    assert!(added.unwrap().is_some());
+    let caller = || Caller {
+        connection: connect(store, Rights::ALL, &both.server.site.resource()).0,
+        app: "Test".into(),
+    };
+    let (one, two) = (caller(), caller());
+    let known = crate::serve::notes::Notes::default();
+    assert!(known.tell(store, &one, APP).await.is_some());
+
+    let held = saved::lock(&store.dir().join("drafts"), "app-notes.json").unwrap();
+    let proposal = tokio::task::spawn_blocking({
+        let (known, store) = (known.clone(), store.clone());
+        move || known.propose(&store, &one, APP, "A swipe down shows more")
+    });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let told = tokio::time::timeout(Duration::from_secs(1), known.tell(store, &two, APP)).await;
+    assert!(told.unwrap().is_some() && !proposal.is_finished());
+    drop(held);
+    proposal.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn an_agent_proposes_a_note_only_for_an_app_that_it_used() {
+    const FACT: &str = "Search is behind the icon at the top right";
+    const MAKER: &str = "Quillfish";
+    let both = both(with_a_person()).await;
+    let store = &both.server.store;
+    let dir = store.dir().to_owned();
+    let agent = |rights| connect(store, rights, &both.server.site.resource()).1;
+    let call = async |tokens: &Tokens, tool: &str, arguments: Value| {
+        let sent = both.server.call_as(Some(&tokens.access), tool, arguments);
+        let answer = result(sent).await;
+        (answer["content"].to_string(), answer["isError"] != true)
+    };
+    let note = |app, text: &str| json!({ "app": app, "note": text });
+    let propose = "iphone_propose_note";
+    let (maker, one) = connect(store, Rights::ALL, &both.server.site.resource());
+    store
+        .update(|state| {
+            state.connections.get_mut(&maker).unwrap().name = MAKER.into();
+        })
+        .unwrap();
+    let two = agent(Rights::ALL);
+
+    let never = call(&one, propose, note(APP, FACT)).await;
+    assert!(!never.1 && never.0.contains("was in front"), "{never:?}");
+    call(&one, "iphone_screenshot", json!({})).await;
+    assert_eq!(call(&two, propose, note(APP, FACT)).await, never);
+    assert_eq!(
+        call(&one, propose, note("com.example.other", FACT)).await,
+        never
+    );
+    let private = call(&one, propose, note(APP, "Mail mina@example.com")).await;
+    assert!(!private.1 && !private.0.contains("mina"), "{private:?}");
+    let (said, is_made) = call(&one, propose, note(APP, FACT)).await;
+    assert!(is_made && said.contains("ohand note accept n"), "{said}");
+
+    // Nobody gets it, and nobody hears that it waits.
+    let (id, draft) = notes::list_drafts(&dir).unwrap().remove(0);
+    assert!(draft.contains(MAKER), "{draft}");
+    for (tool, arguments) in [
+        ("iphone_screenshot", json!({})),
+        ("iphone_names", json!({})),
+    ] {
+        let said = call(&two, tool, arguments).await.0;
+        assert!(!said.contains("Search is") && !said.contains(&id), "{said}");
+    }
+    let person: Box<own::Person> = Box::new(own::Person::new(Language::English, |_| {
+        Box::pin(async { Some("y".to_owned()) })
+    }));
+    let accepted = notes::accept(&dir, &id, Some(&*person)).await;
+    assert_eq!(accepted.unwrap(), Some(id));
+    let said = call(&two, "iphone_screenshot", json!({})).await.0;
+    let whose = "Written by an agent and accepted by the user:\\n- Search is";
+    assert!(said.contains(whose), "{said}");
+    // It is not the user's, and nobody hears which agent it was.
+    assert!(!said.contains("Written by the user"), "{said}");
+    assert!(!said.contains(MAKER), "{said}");
+
+    // What is wrong with the user's files is nothing for an agent.
+    let drafts = dir.join("drafts").join("app-notes.json");
+    std::fs::write(&drafts, "{ damaged").unwrap();
+    let (said, is_made) = call(&one, propose, note(APP, FACT)).await;
+    assert!(!is_made && !said.contains("app-notes"), "{said}");
+    std::fs::remove_file(&drafts).unwrap();
+
+    // Protecting the app looks like never having used it.
+    store
+        .update(|state| state.protected.insert(APP.into()))
+        .unwrap();
+    assert_eq!(call(&one, propose, note(APP, FACT)).await, never);
+
+    // It takes both permissions.
+    let looks = agent(Rights {
+        read: true,
+        control: false,
+    });
+    let refused = both
+        .server
+        .call_as(Some(&looks.access), propose, note(APP, FACT));
+    assert_eq!(refused.send().await.unwrap().status().as_u16(), 403);
+    let blind = agent(Rights {
+        read: false,
+        control: true,
+    });
+    assert!(!call(&blind, propose, note(APP, FACT)).await.1);
+    assert!(notes::list_drafts(&dir).unwrap().is_empty());
 }
 
 /// It can show protected apps, whoever opened it.
@@ -1011,6 +1422,7 @@ async fn commands_have_four_places_and_leave_the_others_to_agents() {
     let text = Request::Type {
         text: "a".repeat(100),
         keyboard: Some(crate::cli::answer::Keyboard::English),
+        keep_words: false,
         capture: None,
         show: false,
     };
@@ -1211,6 +1623,7 @@ async fn the_page_does_not_quote_what_a_command_was_given() {
     let typed = Request::Type {
         text: "hunter2 \u{1f351}".into(),
         keyboard: Some(crate::cli::answer::Keyboard::English),
+        keep_words: false,
         capture: None,
         show: false,
     };
@@ -1229,6 +1642,20 @@ async fn the_page_does_not_quote_what_a_command_was_given() {
     let far = both(Fake::with(Trouble::Unreachable)).await;
     assert_eq!(code(&far.ask(home()).await), "not_connected");
     assert!(!shown(&far).contains("there is no iPhone"));
+}
+
+/// Its page shows the screen all the time.
+#[tokio::test]
+async fn no_password_is_typed_while_the_server_runs() {
+    let both = both(Fake::default()).await;
+    let login = Request::Login {
+        entry: "Shop".into(),
+        submit: false,
+    };
+    let answer = both.ask(login).await;
+    assert_eq!(answer.outcome, Ending::NotSent);
+    assert_eq!(code(&answer), "never_here");
+    assert!(both.server.phone.actions().is_empty());
 }
 
 fn has_locked(both: &Both) -> bool {
@@ -1293,6 +1720,7 @@ async fn turning_the_screen_off_has_a_place_of_its_own_before_the_others() {
     let text = Request::Type {
         text: "a".repeat(100),
         keyboard: Some(crate::cli::answer::Keyboard::English),
+        keep_words: false,
         capture: None,
         show: false,
     };
@@ -1393,6 +1821,27 @@ async fn an_agent_with_the_name_of_the_commands_is_told_apart() {
     assert_eq!(who, [("commands".into(), true), ("commands".into(), false)]);
 }
 
+/// Only the answer of the server can say that nothing was sent.
+#[tokio::test]
+async fn a_command_that_is_stopped_before_its_turn_was_not_sent() {
+    let both = both(Fake::with(Trouble::Slow)).await;
+    let first = asks(&both.dir, &both.address, home());
+    super::in_use(&both.server.phone).await;
+    let stop = CancellationToken::new();
+    let (asked, says) = (home(), |_: &str| {});
+    let waits = keeper::ask_until(&stop, &both.dir, &both.address, &asked, &says, &|| {});
+    let stops = async {
+        wait_while!(both.desk.waiting() == 0);
+        stop.cancel();
+    };
+    let (answer, ()) = tokio::join!(waits, stops);
+    let answer = answer.unwrap();
+    assert_eq!(answer.outcome, Ending::NotSent, "{answer:?}");
+    assert!(!first.is_finished());
+    assert_eq!(first.await.unwrap().outcome, Ending::Sent);
+    assert_eq!(both.server.phone.homes().len(), 1);
+}
+
 // --- The server takes over from the background process ---
 
 type Keeping = tokio::task::JoinHandle<std::io::Result<()>>;
@@ -1428,6 +1877,7 @@ async fn a_server_that_starts_lets_a_command_end_and_gets_those_that_wait() {
     let text = Request::Type {
         text: "a".repeat(60),
         keyboard: Some(crate::cli::answer::Keyboard::English),
+        keep_words: false,
         capture: None,
         show: false,
     };
@@ -1688,6 +2138,37 @@ async fn the_server_says_what_it_last_knew_about_the_screen() {
     let now = serde_json::to_value(state().await).unwrap();
     assert_eq!(now["app"], "unknown");
     assert_eq!(now["reason"]["code"], "taken_over");
+}
+
+/// Like it is without the server.
+#[tokio::test]
+async fn a_command_can_wait_for_an_element_while_the_server_runs() {
+    let phone = Fake::default();
+    let both = both(phone.clone()).await;
+    let glance = |name: &str| Request::Glance {
+        named: Named::only(name.into(), None),
+    };
+    let seen = both.ask(glance("Pick")).await;
+    assert_eq!(seen.outcome, Ending::Ok, "{seen:?}");
+    assert_eq!(
+        seen.glance.unwrap().app.as_deref(),
+        Some("com.example.orchard")
+    );
+    assert_eq!(code(&both.ask(glance("Nothing")).await), "not_found");
+    let (tell, mut news) = tokio::sync::watch::channel(());
+    both.ask(home()).await;
+    let hearing = async {
+        while timeout(Duration::from_millis(500), news.changed())
+            .await
+            .is_err()
+        {
+            phone.stops_moving();
+        }
+    };
+    tokio::select! {
+        heard = timeout(Duration::from_secs(10), hearing) => heard.expect("it hears nothing"),
+        () = keeper::follow_moves(&both.dir, &both.address, tell) => unreachable!(),
+    }
 }
 
 /// Agents get the same, by the same rules.

@@ -695,6 +695,17 @@ async fn the_screen_is_read_as_text() {
         said.contains("[e1] button \"Save\"") && said.contains("value=withheld"),
         "{said}"
     );
+    // No terminal, so in English whatever the computer speaks.
+    for (summary, app) in [
+        ("--summary", "The app is \"Notes\"."),
+        ("--summary=ko", "앱은 \"Notes\"입니다."),
+    ] {
+        let said = text(&run(&folder, &["screen", summary]).await.stdout);
+        assert!(said.contains(app) && said.contains("\"Save\""), "{said}");
+        assert!(!said.contains("[e1]"), "{said}");
+    }
+    let both = run(&folder, &["screen", "--summary", "--outline"]).await;
+    assert_eq!(both.status.code(), Some(2));
     let none = run(&folder, &["screen", "--section", "Start"]).await;
     assert_eq!(none.status.code(), Some(1));
     assert!(text(&none.stdout).contains("no section has this name"));
@@ -1721,4 +1732,53 @@ async fn a_command_that_nobody_answers_yet_is_older_than_a_take_after_it() {
     // What is asked for from now on is sent.
     let sent = run(&folder, &["home"]).await;
     assert!(sent.status.success(), "{sent:?}");
+}
+
+/// Both a person who listens and one who reads have to learn why nothing happens.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_command_that_waits_says_why_once_and_gives_up() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let (unlocks, unlocked) = tokio::sync::oneshot::channel();
+    phone.at().waits = Some(("The iPhone is locked. Unlock it to continue.", unlocked));
+    let _keeping = keep(&folder, &phone, LONG).await;
+    let start = |args: &[&str]| {
+        let mut command = tokio::process::Command::from(ohand(&folder));
+        command.args(args).stdin(std::process::Stdio::null());
+        command.stdout(std::process::Stdio::piped());
+        command.stderr(std::process::Stdio::piped());
+        command.kill_on_drop(true).spawn().unwrap()
+    };
+    let first = start(&["home"]);
+    wait_while!(phone.at().waits.is_some());
+    // The first one has its turn now, and waits for the owner.
+    sleep(Duration::from_secs(1)).await;
+    let began = Instant::now();
+    let second = timeout(
+        Duration::from_secs(90),
+        start(&["home", "--json"]).wait_with_output(),
+    );
+    let second = second.await.expect("it waits forever").unwrap();
+    assert!(began.elapsed() >= Duration::from_secs(60));
+    assert_eq!(
+        (second.status.code(), code(&second)),
+        (Some(3), "busy".into())
+    );
+    let said = text(&second.stderr);
+    assert_eq!(said.matches("Unlock it to continue").count(), 1, "{said}");
+    assert!(text(&second.stdout).contains("not_sent"));
+
+    // One that gets its turn does what it should, and only says why it was late.
+    let third = start(&["home"]);
+    sleep(Duration::from_secs(4)).await;
+    assert!(phone.at().buttons.is_empty());
+    unlocks.send(()).unwrap();
+    let third = third.wait_with_output().await.unwrap();
+    assert_eq!(third.status.code(), Some(0), "{}", text(&third.stdout));
+    assert!(text(&third.stderr).contains("This command waits"));
+    assert_eq!(
+        first.wait_with_output().await.unwrap().status.code(),
+        Some(0)
+    );
+    let presses = phone.at().buttons.iter().filter(|(_, down)| *down).count();
+    assert_eq!(presses, 2);
 }

@@ -38,6 +38,7 @@ pub mod developer_mode;
 pub mod elements;
 mod ending;
 pub mod fake;
+mod guide;
 pub mod hooks;
 pub mod identity;
 mod image_restore;
@@ -49,12 +50,14 @@ pub mod network;
 pub mod notices;
 pub mod pair;
 pub mod phone;
+pub mod plain;
 pub mod proxy;
 pub mod risk;
 pub mod runner;
 pub mod serve;
 pub mod steps;
 mod tunnel_tls;
+pub mod vault;
 
 /// For threads that talk to the iPhone, whose futures are large.
 pub const STACK_SIZE: usize = 8 * 1024 * 1024;

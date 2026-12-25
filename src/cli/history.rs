@@ -18,9 +18,12 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use super::{
     answer::{Answer, Ending, Go, Request},
     reason::Code,
-    saved,
+    saved, uses,
 };
-use crate::phone::{Error, Result};
+use crate::{
+    phone::{Error, Result},
+    plain,
+};
 
 const FILE: &str = "history.jsonl";
 /// Beside it, while it is written anew.
@@ -63,7 +66,14 @@ impl Entry {
                 .map(|known| known.as_str())
                 .find(|known| Some(*known) == code)
                 .map(String::from),
-            ms: u64::try_from(took.as_millis()).unwrap_or(u64::MAX),
+            ms: match command {
+                // The exact time would say how many keys there were.
+                LOGIN => took
+                    .as_secs()
+                    .div_ceil(ROUGHLY)
+                    .saturating_mul(ROUGHLY * 1000),
+                _ => u64::try_from(took.as_millis()).unwrap_or(u64::MAX),
+            },
         }
     }
 
@@ -71,14 +81,20 @@ impl Entry {
     pub fn line(&self) -> String {
         let outcome = serde_json::to_value(self.outcome).unwrap_or_default();
         let outcome = outcome.as_str().unwrap_or_default();
-        let reason = self.reason.as_deref().unwrap_or_default();
-        let line = format!(
-            "{}  {:<7}  {outcome:<8}  {:>6} ms  {reason}",
-            self.at, self.command, self.ms
-        );
-        line.trim_end().to_owned()
+        let mut parts = vec![
+            self.at.clone(),
+            plain::left(&self.command, 7),
+            plain::left(outcome, 8),
+            format!("{} ms", plain::right(self.ms, 6)),
+        ];
+        parts.extend(self.reason.clone());
+        parts.join(plain::gap())
     }
 }
+
+const LOGIN: &str = "login";
+/// Seconds.
+const ROUGHLY: u64 = 10;
 
 /// The kind of a command, without anything that it was given.
 pub fn kind(request: &Request) -> &'static str {
@@ -88,23 +104,25 @@ pub fn kind(request: &Request) -> &'static str {
         Request::Choices { .. } => "choices",
         Request::Pick { .. } => "pick",
         Request::Spot { .. } => "point",
+        Request::Glance { .. } => "wait",
         Request::Tap { .. }
         | Request::TapNamed { .. }
         | Request::TapSpot { .. }
         | Request::TapInside { .. }
         | Request::TapBeside { .. } => "tap",
         Request::Check { .. } => "check",
-        Request::Swipe { .. } => "swipe",
+        Request::Swipe { .. } | Request::SwipeRead { .. } => "swipe",
         Request::Slide { .. } => "slide",
         Request::Key { .. } => "key",
-        Request::Type { .. } => "type",
+        Request::Type { .. } | Request::TypeRead { .. } => "type",
+        Request::Login { .. } => LOGIN,
         Request::Open { .. } | Request::Link { .. } => "open",
         Request::Go { to: Go::Home, .. } => "home",
         Request::Go { to: Go::Back, .. } => "back",
         Request::Go {
             to: Go::Recents, ..
         } => "recents",
-        Request::Batch { .. } => "run",
+        Request::Batch { .. } | Request::Keys { .. } => "run",
     }
 }
 
@@ -246,18 +264,23 @@ fn list_at(dir: &Path, limit: usize, now: OffsetDateTime) -> Result<Vec<Entry>> 
 
 pub fn clear(dir: &Path) -> Result<()> {
     let _lock = saved::lock(dir, FILE)?;
-    remove(&[dir.join(FILE), dir.join(NEW)])
+    remove(&[dir.join(FILE), dir.join(NEW)])?;
+    uses::clear(dir)
 }
 
 /// Turning it off also deletes it, because nothing would remove what is too old.
 pub fn switch(dir: &Path, on: bool) -> Result<()> {
     if on {
+        if !is_on(dir) {
+            uses::begin(dir)?;
+        }
         return remove(&[dir.join(OFF)]);
     }
     let _lock = saved::lock(dir, FILE)?;
     saved::write_private(&dir.join(OFF), b"")
         .map_err(|e| Error::Invalid(format!("cannot turn it off: {e}")))?;
-    remove(&[dir.join(FILE), dir.join(NEW)])
+    remove(&[dir.join(FILE), dir.join(NEW)])?;
+    uses::clear(dir)
 }
 
 fn remove(files: &[PathBuf]) -> Result<()> {

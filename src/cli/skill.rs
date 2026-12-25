@@ -3,15 +3,21 @@
 //! A draft is no preset: `ohand do` never looks into its folder. Only the owner makes it one,
 //! at a terminal, and then [`own::run`] treats it like every other preset.
 
-use std::path::{Path, PathBuf};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
+use tokio::process::Command;
 
 use super::{
     alias::check_name,
     own::{self, By, Own, Person, Step},
-    preset,
-    setup::words::{Language, Line, Words},
+    preset, revealed, saved,
+    setup::words::{Line, Words},
     steps::{Draft, Kept, MOST, blank, quoted},
     terminal::letter,
+    why,
 };
 use crate::{
     check::is_hidden,
@@ -22,9 +28,9 @@ use crate::{
 /// The drafts are saved like presets, in a folder of their own.
 const FOLDER: &str = "drafts";
 /// Of each agent, until the owner accepts or removes them.
-const MOST_OF_AGENT: usize = 8;
+pub(super) const MOST_OF_AGENT: usize = 8;
 
-fn folder(dir: &Path) -> PathBuf {
+pub(super) fn folder(dir: &Path) -> PathBuf {
     dir.join(FOLDER)
 }
 
@@ -36,11 +42,15 @@ fn invalid<T>(why: impl Into<String>) -> Result<T> {
 pub fn check_new(dir: &Path, name: &str) -> Result<()> {
     check_name(name)?;
     if preset::is_built_in(name) || own::exists(dir, name) || own::exists(&folder(dir), name) {
-        return invalid(format!(
-            "there is a preset or a draft called {name} already, so choose another name"
-        ));
+        return taken(name);
     }
     Ok(())
+}
+
+fn taken<T>(name: &str) -> Result<T> {
+    invalid(format!(
+        "there is a preset or a draft called {name} already, so choose another name"
+    ))
 }
 
 pub fn save(dir: &Path, name: &str, draft: &Draft) -> Result<()> {
@@ -59,7 +69,16 @@ pub fn save_by(dir: &Path, name: &str, draft: &Draft, by: By) -> Result<String> 
 
 /// Whether this agent may make one more draft.
 pub fn check_new_by(dir: &Path, name: &str, connection: &str) -> Result<()> {
-    check_new(dir, name)?;
+    // It must not learn the names that the owner did not show it.
+    let is_known = |own: Own| revealed::is_revealed(dir, name, &own);
+    if own::exists(dir, name) && !Own::load(dir, name).is_ok_and(is_known) {
+        check_name(name)?;
+        if own::exists(&folder(dir), name) {
+            return taken(name);
+        }
+    } else {
+        check_new(dir, name)?;
+    }
     let drafts = folder(dir);
     let is_from_it = |(name, _): &(String, String)| {
         let own = Own::load(&drafts, name).ok();
@@ -75,7 +94,7 @@ pub fn check_new_by(dir: &Path, name: &str, connection: &str) -> Result<()> {
 }
 
 /// Never without a word on who says so, and nothing in it can change a terminal.
-fn maker(by: &By) -> String {
+pub(super) fn maker(by: &By) -> String {
     const MOST: usize = 60;
     let seen = by.agent.chars().filter(|c| !is_hidden(*c));
     let name: String = seen.take(MOST).collect();
@@ -99,13 +118,13 @@ pub fn list(dir: &Path) -> Vec<(String, String)> {
         };
         (name, format!("draft, not accepted: {about}"))
     });
-    drafts.chain(own::list(dir)).collect()
+    drafts.chain(own::list_with_uses(dir)).collect()
 }
 
 pub fn show(dir: &Path, name: &str) -> Result<String> {
     check_name(name)?;
     if !own::exists(&folder(dir), name) {
-        return Ok(Own::load(dir, name)?.describe());
+        return own::show(dir, name);
     }
     let draft = Own::load(&folder(dir), name)?;
     let by = draft.by().map_or(String::new(), |by| {
@@ -132,7 +151,6 @@ fn has(lines: &[String], at: usize) -> bool {
 /// Asks the owner one thing at a time.
 struct Asking<'a> {
     person: &'a Person,
-    language: Language,
     /// What was said since the last question.
     said: String,
 }
@@ -140,7 +158,7 @@ struct Asking<'a> {
 impl Asking<'_> {
     fn say(&mut self, line: Line, detail: &str) {
         let words = Words::with(line, detail);
-        self.said += &words.told_in(self.language, "ohand");
+        self.said += &words.told_in(self.person.language(), "ohand");
         self.said.push('\n');
     }
 
@@ -148,7 +166,7 @@ impl Asking<'_> {
     async fn ask(&mut self, line: Line, detail: &str) -> Option<String> {
         self.say(line, detail);
         let said = std::mem::take(&mut self.said);
-        let answer = (self.person)(said).await?;
+        let answer = self.person.ask(said).await?;
         Some(answer.trim().to_owned())
     }
 
@@ -165,7 +183,6 @@ pub async fn accept(
     name: &str,
     kept: Option<Kept>,
     person: Option<&Person>,
-    language: Language,
 ) -> Result<bool> {
     let person = own::by_owner(person)?;
     check_name(name)?;
@@ -173,15 +190,19 @@ pub async fn accept(
         return invalid("there is no such draft; `ohand skill list` shows all");
     }
     if preset::is_built_in(name) || own::exists(dir, name) {
-        return invalid(format!("there is a preset called {name} already"));
+        return invalid(format!(
+            "there is a preset called {name} already. `ohand preset remove {name}` removes it, and \
+             `ohand skill remove {name}` the draft"
+        ));
     }
-    let mut asking = Asking {
-        person,
-        language,
-        said: String::new(),
-    };
     // From here on, only what the owner heard counts, whatever becomes of the file.
     let mut own = Own::load(&folder(dir), name)?;
+    own.check_keys()?;
+    own::check_room(dir, name, &own)?;
+    let mut asking = Asking {
+        person,
+        said: String::new(),
+    };
     let names = kept.filter(|kept| kept.draft.app == own.app() && kept.draft.lines == own.lines());
     let names = names.map(|kept| kept.names).unwrap_or_default();
     if let Some(by) = own.by() {
@@ -229,7 +250,9 @@ pub async fn accept(
             }
             Step::Tap { .. } => match asking.agrees(Line::DraftTaps, &shown).await {
                 None => return Ok(false),
-                Some(true) => own.ask_before(&(at + 1).to_string())?,
+                Some(true) => own
+                    .ask_before(&(at + 1).to_string())
+                    .map_err(|why| Error::Invalid(why.told_in(person.language())))?,
                 Some(false) => {}
             },
         }
@@ -242,6 +265,91 @@ pub async fn accept(
     Ok(true)
 }
 
+/// The program that the owner writes with, as other commands find it too.
+pub fn editor() -> String {
+    let named = ["VISUAL", "EDITOR"].into_iter();
+    let mut named = named.filter_map(|name| std::env::var(name).ok());
+    let usual = if cfg!(windows) { "notepad" } else { "vi" };
+    named
+        .find(|editor| !editor.trim().is_empty())
+        .unwrap_or_else(|| usual.into())
+}
+
+/// Lets the owner change the steps of a preset in their `editor`, and then asks the same as
+/// for a new one. `false` when nothing was changed.
+pub async fn edit(dir: &Path, name: &str, editor: &str, person: Option<&Person>) -> Result<bool> {
+    let person = own::by_owner(person)?;
+    check_name(name)?;
+    if !own::exists(dir, name) && own::exists(&folder(dir), name) {
+        return invalid(format!(
+            "{name} is a draft. Accept it first with `ohand skill accept {name}`"
+        ));
+    }
+    let own = Own::load(dir, name)?;
+    let id = uuid::Uuid::new_v4().simple().to_string();
+    let file = dir.join(format!("edit-{name}-{}.txt", &id[..8]));
+    let text = format!(
+        "# The steps of {name}, one on each line. Save this file and close the editor.\n\
+         # Nothing changes before you agree in the terminal.\n{}\n",
+        own.lines().join("\n")
+    );
+    saved::write_new(&file, text.as_bytes())
+        .map_err(|e| Error::Invalid(format!("cannot write a file to edit: {e}")))?;
+    if let Err(why) = write_in(editor, &file).await {
+        let _ = fs::remove_file(&file);
+        return Err(why);
+    }
+    // What cannot be read is not lost either.
+    let text = fs::read_to_string(&file).map_err(|e| {
+        why::EDITED_UNREADABLE.error(&[&file.display().to_string(), &e.to_string()])
+    })?;
+    let new = match Own::read(own.app(), &text) {
+        Ok(new) => new,
+        // What they wrote is not lost.
+        Err(why) => {
+            return invalid(format!(
+                "nothing was changed. {why}. What you wrote is in {file}. Correct it there, and \
+                 run: ohand preset save {name} \"{file}\" --app {app}",
+                file = file.display(),
+                app = own.app()
+            ));
+        }
+    };
+    let _ = fs::remove_file(&file);
+    if new.lines() == own.lines() {
+        return Ok(false);
+    }
+    own::save(dir, name, new, Some(person)).await
+}
+
+/// Until the editor is closed.
+async fn write_in(editor: &str, file: &Path) -> Result<()> {
+    let failed = |why: String| {
+        Error::Invalid(format!(
+            "nothing was changed, because {editor} {why}. EDITOR names another program"
+        ))
+    };
+    // A path with spaces, or a program with options such as "code --wait".
+    let mut words = editor.split_whitespace();
+    let mut command = match Path::new(editor).is_file() {
+        true => Command::new(editor),
+        false => {
+            let mut command = Command::new(words.next().unwrap_or_default());
+            command.args(words);
+            command
+        }
+    };
+    let ended = command.arg(file).status().await;
+    let ended = ended.map_err(|e| failed(format!("does not start: {e}")))?;
+    if !ended.success() {
+        return Err(failed("ended with an error".into()));
+    }
+    if !file.exists() {
+        return Err(failed("left no text".into()));
+    }
+    Ok(())
+}
+
 /// A draft does nothing, so nobody is asked about it. For a preset, the owner is.
 pub async fn remove(dir: &Path, name: &str, person: Option<&Person>) -> Result<bool> {
     check_name(name)?;
@@ -249,4 +357,55 @@ pub async fn remove(dir: &Path, name: &str, person: Option<&Person>) -> Result<b
         return own::delete(&folder(dir), name).map(|()| true);
     }
     own::remove(dir, name, person).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{cli::setup::words::Language, serve::state::temporary};
+
+    /// The lines of a preset are one text on the way, so a name must not begin a new one.
+    #[tokio::test]
+    async fn a_name_from_the_screen_cannot_add_a_step() {
+        let store = temporary();
+        let dir = store.dir();
+        let line = format!("tap --type button {}", quoted(&blank(0)));
+        let draft = Draft {
+            app: "com.example.notes".into(),
+            lines: vec![line],
+        };
+        let person = Person::new(Language::English, |question| {
+            let says = if question.contains("Save") { "y" } else { "" };
+            Box::pin(async move { Some(says.to_owned()) })
+        });
+        for planted in [
+            "Go\ntap --type button --name=\"Other",
+            "Go\"\ntap --type button --name=\"Other",
+            "Go\\\"\r\ntap --type button --name=\"Other",
+            "Go\\",
+            "Go\" # \"",
+            "{name1}",
+        ] {
+            save(dir, "note", &draft).unwrap();
+            let kept = Kept {
+                draft: draft.clone(),
+                names: vec![planted.to_owned()],
+            };
+            let accepted = accept(dir, "note", Some(kept), Some(&person)).await;
+            // A line break ends the line inside the quotes, so the whole draft is refused.
+            if planted.contains('\n') {
+                assert!(
+                    accepted.is_err() && !own::exists(dir, "note"),
+                    "{planted:?}"
+                );
+                own::delete(&folder(dir), "note").unwrap();
+                continue;
+            }
+            assert!(accepted.unwrap(), "{planted:?}");
+            let own = Own::load(dir, "note").unwrap();
+            assert_eq!(own.steps().len(), 1, "{planted:?}");
+            assert_eq!(own.steps()[0].wants(), (Kind::Button, planted));
+            own::delete(dir, "note").unwrap();
+        }
+    }
 }
