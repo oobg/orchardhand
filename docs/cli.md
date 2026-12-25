@@ -155,7 +155,7 @@ auto-correction leaves the word alone. That is two more keys for each word, whic
 
 - It is only for an ordinary text or message field that `ohand` can read. For a search, an address, somebody to write to or a
   field without a clear name, nothing is typed and it ends with `no_words_kept`. In an address bar the same keys take the
-  address that is suggested.
+  address that is suggested. `ohand` goes by names in English and Korean, so it may miss such a field in another language.
 - Numbers and signs get no extra keys, and neither does the last word when nothing follows it. Return may still change that word.
 - A capital at the start of a sentence can still come. The field is compared with the text as always.
 - On a real iPhone, the two keys were only tried in Notes, with an earlier version and a space after the word. **Not known:** a full stop

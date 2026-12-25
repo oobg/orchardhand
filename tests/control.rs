@@ -2481,7 +2481,7 @@ async fn words_are_only_kept_where_nothing_is_suggested() {
         (named("주소 또는 검색어"), &suggests),
         (named("To:"), &suggests),
         (with_id, &suggests),
-        (named("Adresse Straße"), &suggests),
+        (named("Address, Straße"), &suggests),
         (named("Straße"), &unclear),
         (named("Text field"), &unclear),
         (Page::default(), &unclear),
