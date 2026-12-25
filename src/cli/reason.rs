@@ -86,6 +86,9 @@ codes! {
     TopEdge "top_edge"
         "A swipe from the top edge opens something of iOS over the app, and ohand cannot tell what that shows. While apps are protected, nothing is sent."
         "Begin at 0.08 of the height or lower. To scroll, use `ohand swipe up` or `ohand swipe down`.";
+    BottomEdge "bottom_edge"
+        "A swipe from the bottom edge leaves the app or opens something of iOS over it, and ohand cannot tell what that shows. While apps are protected, nothing is sent."
+        "Begin at 0.95 of the height or higher up. To scroll, use `ohand swipe up`, and to leave the app, use `ohand home`.";
     OutsideZone "outside_zone"
         "What you named is on the screen, but not in the zone of --in. Nothing touched it."
         "Look with `ohand screen`. It may be another one with the same name, or the app moved it.";
@@ -156,7 +159,7 @@ codes! {
         "It is turned off, or not on the screen."
         "See the screen with `ohand screen`. Something else may have to be done or filled in first.";
     OldScreen "old_screen"
-        "The screen that --screen names is not one of the last 8 that were read. When many use the iPhone, fewer are known."
+        "The screen that --screen names is not one of the last 8 that were read. When many use the iPhone, fewer are known. For a swipe, something was sent since."
         "Read it again with `ohand screen`, and choose from that.";
     NeedsName "needs_name"
         "This may send, pay, delete, sign in or change a setting, or its name does not say. A number is not enough for that."

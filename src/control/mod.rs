@@ -571,6 +571,8 @@ pub enum Reason {
     Ambiguous(Vec<Candidate>),
     #[error("that mark is from an older screen")]
     OldMark,
+    #[error("something was sent since that screen was read")]
+    UsedScreen,
     #[error("the element is no longer where it was")]
     Moved,
     #[error("something else covers the element")]
@@ -660,6 +662,11 @@ pub enum Reason {
         "a swipe from the top edge opens something of iOS over the app, and nobody can tell what that shows; begin at 0.08 of the height or lower"
     )]
     TopEdge,
+    /// The same at the other end.
+    #[error(
+        "a swipe from the bottom edge leaves the app or opens something of iOS over it, and nobody can tell what that shows; begin at 0.95 of the height or higher up"
+    )]
+    BottomEdge,
     #[error("it is still there")]
     StillThere,
     /// After [`Control::go`].
@@ -921,6 +928,17 @@ pub struct SlideRead {
     pub to: f64,
 }
 
+/// For [`Control::swipe_read`].
+#[derive(Debug, Clone)]
+pub struct SwipeRead {
+    pub how: Read,
+    /// The [`Tree::screen_id`] of the screen that the caller has read. The screen has to
+    /// say the same still, and nothing may have been sent since.
+    pub seen: String,
+    pub direction: Direction,
+    pub wait: Wait,
+}
+
 /// Chooses what a [`Step::TapRead`] taps, by its [`tree::Element::id`].
 #[derive(Clone)]
 pub struct Picker(Arc<PickFn>);
@@ -1010,17 +1028,32 @@ pub struct Swipe {
 /// with a Dynamic Island.
 const TOP_EDGE: f64 = 0.08;
 
+/// The same for the bottom edge. Without a Home button, the safe area there is 34 points
+/// high, which is up to 0.042 of the height. Where such a swipe has to begin was not
+/// measured.
+const BOTTOM_EDGE: f64 = 0.95;
+
+/// Why no finger may go down there while there are apps to keep out of.
+fn edge_at(from: Point) -> Option<Reason> {
+    match from.y() {
+        y if y < TOP_EDGE => Some(Reason::TopEdge),
+        y if y > BOTTOM_EDGE => Some(Reason::BottomEdge),
+        _ => None,
+    }
+}
+
 impl Swipe {
-    pub(crate) fn begins_at_the_top(&self) -> bool {
-        self.from.y() < TOP_EDGE
+    pub(crate) fn begins_at_an_edge(&self) -> Option<Reason> {
+        edge_at(self.from)
     }
 }
 
 impl Gesture {
-    pub(crate) fn begins_at_the_top(&self) -> bool {
+    pub(crate) fn begins_at_an_edge(&self) -> Option<Reason> {
         match &self.fingers {
-            Moves::Two { around, .. } => around.y() < TOP_EDGE,
-            Moves::Paths(paths) => paths.iter().any(|(from, _)| from.y() < TOP_EDGE),
+            // Both go down next to each other.
+            Moves::Two { around, .. } => edge_at(*around),
+            Moves::Paths(paths) => paths.iter().find_map(|(from, _)| edge_at(*from)),
         }
     }
 }
@@ -1481,6 +1514,7 @@ enum Ask {
     Tap(Tap, Arc<Track>, oneshot::Sender<Report>),
     TapRead(TapRead, Pick, Arc<Track>, oneshot::Sender<Report>),
     SlideRead(SlideRead, Pick, oneshot::Sender<Report>),
+    SwipeRead(SwipeRead, oneshot::Sender<Report>),
     Scroll(Scroll, oneshot::Sender<Report>),
     Swipe(Swipe, oneshot::Sender<Report>),
     Gesture(Gesture, oneshot::Sender<Report>),
@@ -1494,7 +1528,7 @@ impl Ask {
     fn is_input(&self) -> bool {
         match self {
             Self::Open(..) | Self::Tap(..) | Self::TapRead(..) => true,
-            Self::Scroll(..) | Self::Swipe(..) | Self::SlideRead(..) => true,
+            Self::Scroll(..) | Self::Swipe(..) | Self::SlideRead(..) | Self::SwipeRead(..) => true,
             Self::Gesture(..) => true,
             Self::Go(..) | Self::Key(..) | Self::Type(..) | Self::Batch(..) => true,
             Self::Front(_) | Self::FrontAndPower(_) | Self::Apps(_) | Self::Resolve(..) => false,
@@ -1948,6 +1982,13 @@ impl Control {
     ) -> Report {
         let pick = Box::new(pick);
         self.input(|tx| Ask::SlideRead(slide, pick, tx)).await
+    }
+
+    /// Swipes about a third of the screen without a capture. The screen is read again
+    /// right before, and it is refused like [`Control::tap_read`] and when the screen does
+    /// not say the same any more.
+    pub async fn swipe_read(&self, swipe: SwipeRead) -> Report {
+        self.input(|tx| Ask::SwipeRead(swipe, tx)).await
     }
 
     pub async fn scroll(&self, scroll: Scroll) -> Report {

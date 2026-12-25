@@ -19,8 +19,8 @@ use orchardhand::{
         Control, Device, Direction, Expect, Fault, Field, Fingers, Front, Fronts, Gate, Gesture,
         Go, Halt, HandOver, Heard, Input, Key, KeyPress, Launch, Limits, Link, Listing, Look,
         Method, Moves, Next, Outcome, Picker, Press, Reading, Reason, Report, Say, Scene, Scroll,
-        ShotId, SlideRead, Step, Swipe, Tap, TapRead, Target, Touch, TreeReading, Type, Unpicked,
-        Wait,
+        ShotId, SlideRead, Step, Swipe, SwipeRead, Tap, TapRead, Target, Touch, TreeReading, Type,
+        Unpicked, Wait,
         event::{Event as Told, Events, Evidence, Kind as EventKind, State},
         keys::{self, Layout, Verdict},
         screen::{Element, Frame, Kind, RawScreen, Selector},
@@ -5010,9 +5010,9 @@ async fn a_batch_with_an_impossible_gesture_sends_nothing() {
     }
 }
 
-/// iOS takes a finger from the top edge, and nobody can tell what it shows then.
+/// iOS takes a finger from the edge, and nobody can tell what it shows then.
 #[tokio::test(start_paused = true)]
-async fn with_apps_to_keep_out_of_no_finger_starts_at_the_top_edge() {
+async fn with_apps_to_keep_out_of_no_finger_starts_at_the_top_or_bottom_edge() {
     let at_height = |y| {
         let place = |x| Point::new(x, y).unwrap();
         let low = |x| Point::new(x, 0.6).unwrap();
@@ -5021,7 +5021,7 @@ async fn with_apps_to_keep_out_of_no_finger_starts_at_the_top_edge() {
             *around = place(0.5);
         }
         let mut paths = two(0.2, 0.6, 0.0);
-        paths.fingers = Moves::Paths(vec![(low(0.3), low(0.4)), (place(0.7), low(0.7))]);
+        paths.fingers = Moves::Paths(vec![(low(0.3), low(0.4)), (place(0.7), low(0.8))]);
         [
             Step::Swipe(swipe((0.9, y), (0.9, 0.5), 300)),
             Step::Gesture(around),
@@ -5029,12 +5029,16 @@ async fn with_apps_to_keep_out_of_no_finger_starts_at_the_top_edge() {
         ]
     };
     let bank = || vec!["com.example.Bank".to_owned()];
-    // Where it begins, whether an app is kept out of, and whether it goes out.
-    for (y, keep_out, goes) in [
-        (0.0, bank(), false),
-        (0.079, bank(), false),
-        (0.08, bank(), true),
-        (0.0, Vec::new(), true),
+    // Where it begins, whether an app is kept out of, and why it is refused.
+    for (y, keep_out, expected) in [
+        (0.0, bank(), Some(Reason::TopEdge)),
+        (0.079, bank(), Some(Reason::TopEdge)),
+        (0.08, bank(), None),
+        (0.0, Vec::new(), None),
+        (0.95, bank(), None),
+        (0.951, bank(), Some(Reason::BottomEdge)),
+        (1.0, bank(), Some(Reason::BottomEdge)),
+        (1.0, Vec::new(), None),
     ] {
         for step in at_height(y) {
             let phone = phone();
@@ -5044,7 +5048,7 @@ async fn with_apps_to_keep_out_of_no_finger_starts_at_the_top_edge() {
                 Step::Gesture(gesture) => control.gesture(gesture).await,
                 _ => unreachable!(),
             };
-            let expected = (!goes).then_some(Reason::TopEdge);
+            let goes = expected.is_none();
             assert_eq!(alone.reason, expected, "{y} {step:?}");
             assert_eq!(at(&phone).events.is_empty(), !goes);
             // In a batch, nothing before it goes out either.
@@ -5062,8 +5066,13 @@ async fn with_apps_to_keep_out_of_no_finger_starts_at_the_top_edge() {
     // To end there is fine, and so is a scroll.
     let phone = phone();
     let control = start(&phone).keeping_out(bank());
-    let up = control.swipe(swipe((0.5, 0.6), (0.5, 0.0), 300)).await;
-    assert_eq!((up.outcome, up.reason), (Outcome::Sent, None));
+    for end in [0.0, 1.0] {
+        let to_edge = control.swipe(swipe((0.5, 0.6), (0.5, end), 300)).await;
+        assert_eq!((to_edge.outcome, to_edge.reason), (Outcome::Sent, None));
+    }
+    // A tap there is for the app.
+    let low = Target::Point(Point::new(0.5, 0.98).unwrap());
+    assert_eq!(control.tap(tap_on(low)).await.outcome, Outcome::Sent);
     let scrolled = control.scroll(scroll_to(None)).await;
     assert_eq!(scrolled.outcome, Outcome::Sent);
 }
@@ -7663,6 +7672,83 @@ async fn after_an_unknown_input_somebody_has_to_read_the_screen_first() {
     assert_eq!(next.outcome, Outcome::Sent, "{:?}", next.reason);
 }
 
+async fn swiped(control: &Control, seen: &str) -> Report {
+    let swipe = SwipeRead {
+        how: Read::default(),
+        seen: seen.into(),
+        direction: Direction::Down,
+        wait: Wait::Drawn,
+    };
+    control.swipe_read(swipe).await
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_swipe_goes_out_once_for_each_reading() {
+    let phone = phone();
+    let control = start(&phone);
+    let first_one = control.read_tree(Read::default()).await.unwrap().screen_id;
+    let second = control.read_tree(Read::default()).await.unwrap().screen_id;
+    let report = swiped(&control, &first_one).await;
+    assert_eq!(report.outcome, Outcome::Sent, "{:?}", report.reason);
+    assert_eq!(report.basis, Some(Basis::Tree));
+    assert_eq!(at(&phone).events.last(), Some(&Event::Up));
+    let count = at(&phone).events.len();
+    // Both were read before it.
+    for used in [first_one, second] {
+        assert_eq!(
+            swiped(&control, &used).await.reason,
+            Some(Reason::UsedScreen)
+        );
+    }
+    // A tap counts as well.
+    let next = control.read_tree(Read::default()).await.unwrap().screen_id;
+    let tap = control.tap_read(reading(), first).await;
+    assert_eq!(tap.outcome, Outcome::Sent, "{:?}", tap.reason);
+    assert_eq!(
+        swiped(&control, &next).await.reason,
+        Some(Reason::UsedScreen)
+    );
+    assert_eq!(at(&phone).events.len(), count + 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_swipe_is_refused_when_the_reading_does_not_show_the_same_app() {
+    let changes: [(Then, Reason); 5] = [
+        (
+            |p| tree_of(p).elements[0].name = Some("삭제".into()),
+            Reason::Moved,
+        ),
+        (|p| tree_of(p).has_gaps = true, Reason::Incomplete),
+        (|p| tree_of(p).elements.clear(), Reason::Incomplete),
+        (
+            |p| tree_of(p).app_name = Some(" ".into()),
+            Reason::CoveredBySystem,
+        ),
+        (|p| tree_of(p).app_name = None, Reason::CoveredBySystem),
+    ];
+    for (change, reason) in changes {
+        let phone = phone();
+        let control = start(&phone);
+        let seen = control.read_tree(Read::default()).await.unwrap().screen_id;
+        change(&mut at(&phone));
+        let report = swiped(&control, &seen).await;
+        assert_eq!(report.reason, Some(reason));
+        assert_not_sent(&report, &phone);
+    }
+    // It lay on its side already.
+    for (orientation, reason) in [
+        (None, Reason::OrientationUnknown),
+        (Some(Orientation::Landscape), Reason::Landscape),
+    ] {
+        let phone = phone();
+        tree_of(&mut at(&phone)).orientation = orientation;
+        let control = start(&phone);
+        let seen = control.read_tree(Read::default()).await.unwrap().screen_id;
+        assert_eq!(swiped(&control, &seen).await.reason, Some(reason));
+        assert!(at(&phone).events.is_empty());
+    }
+}
+
 /// The tree of a phone, which has one element from the start.
 fn tree_of(phone: &mut Phone) -> &mut RawTree {
     phone.tree.as_mut().unwrap()
@@ -8865,6 +8951,24 @@ async fn a_text_follows_a_tap_as_soon_as_its_field_has_the_keyboard() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn between_a_tap_and_its_text_the_phone_stays_ready_and_one_reading_is_enough() {
+    let (phone, control, seen) = before_a_text(message(""), 0).await;
+    let released = at(&phone).released_after.len();
+    let batch = seen_steps(seen, [point(), enter("가", Field::Focused)]);
+    let batch = Batch {
+        show: false,
+        ..batch
+    };
+    assert_eq!(control.batch(batch).await.stopped, None);
+    assert_eq!(written(&phone), "가");
+    // Which field is tapped, whether it has the keyboard, where the letters go now, and
+    // what it holds.
+    assert_eq!(at(&phone).trees_read, 4);
+    // Only when the keyboard goes away.
+    assert_eq!(at(&phone).released_after.len(), released + 1);
+}
+
+#[tokio::test(start_paused = true)]
 async fn the_first_text_of_a_batch_and_a_single_one_find_their_field() {
     let (phone, control, seen) = on_a_page(message(""), Layout::Korean).await;
     let batch = seen_steps(Some(seen), [enter("가", Field::Focused), point()]);
@@ -9358,12 +9462,12 @@ async fn without_identifiers_a_field_is_read_once_more_and_then_refused() {
     tree_of(&mut at(&phone)).has_ids = false;
     let report = control.batch(batch(seen)).await;
     assert_no_key(&phone, &report, 1, &Reason::FieldUnclear);
-    // Before the tap, for the cursor, and twice for the identifiers.
-    assert_eq!(at(&phone).trees_read, 4);
+    // Before the tap, and twice for the cursor and the identifiers.
+    assert_eq!(at(&phone).trees_read, 3);
 
     let (phone, control, seen) = before_a_text(message(""), 0).await;
     tree_of(&mut at(&phone)).has_ids = false;
-    at(&phone).during_later_tree = Some((4, |p| tree_of(p).has_ids = true));
+    at(&phone).during_later_tree = Some((3, |p| tree_of(p).has_ids = true));
     assert_eq!(control.batch(batch(seen)).await.stopped, None);
     assert_eq!(written(&phone), "가");
 }
@@ -9527,9 +9631,9 @@ async fn one_batch_fills_a_form_by_the_names_of_its_fields() {
     let (phone, control, _) = form().await;
     let report = control.batch(steps(fill(["가나", "다", "라마"]))).await;
     assert_eq!(report.stopped, None);
-    // Before the tap, for the cursor and the identifier, before the first key and after the
+    // Before the tap, for the cursor with the identifier, before the first key and after the
     // last one.
-    assert_eq!((taps(&phone), at(&phone).trees_read), (3, 15));
+    assert_eq!((taps(&phone), at(&phone).trees_read), (3, 12));
     assert_eq!(held(&phone), ["가나", "다", "라마"]);
 }
 

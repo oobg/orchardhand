@@ -14,8 +14,8 @@ use crate::{
 const PICTURES: usize = 3;
 
 pub const NOTHING: &str = "nothing in this batch does anything. Use iphone_screenshot to look";
-pub const NO_CAPTURE: &str =
-    "a batch that taps, types or scrolls needs the number of your newest screenshot";
+pub const NO_CAPTURE: &str = "a batch that taps, types or scrolls needs the number of your newest screenshot as `capture`. \
+     Take one with iphone_screenshot";
 
 const LOOK_BEFORE_TYPING: &str = "Do not type it again before you have looked at the screen";
 
@@ -144,7 +144,7 @@ pub struct Batched {
     /// The steps that asked for a picture, counted from 0.
     pub pictures: Vec<(usize, Vec<u8>)>,
     /// The screen at the end.
-    pub view: Option<View>,
+    pub view: Option<Box<View>>,
     /// Instead of the picture.
     pub text: Option<Box<Text>>,
     /// It was stopped or refused because the owner has taken control.
@@ -609,7 +609,7 @@ impl Hands<'_> {
                 _ => self.screenshot(run).await,
             };
             match view {
-                Ok(view) => batched.view = Some(view),
+                Ok(view) => batched.view = Some(Box::new(view)),
                 Err(why) => {
                     let before = batched.detail.take();
                     let before = before.map_or(String::new(), |d| format!("{d}. "));

@@ -319,6 +319,84 @@ pub fn read(store: &Store, limit: usize) -> io::Result<Vec<Entry>> {
     Ok(entries.split_off(entries.len().saturating_sub(limit)))
 }
 
+/// How much of the end of a file is looked at for new entries.
+const END: u64 = 64 * 1024;
+/// How much later an entry can be written than one that happened after it.
+const LATE: u64 = 5 * 1_000_000;
+
+/// Finds what is new in the log, for somebody who listens. Without connections and settings.
+pub struct Recent {
+    /// The ends of the files, and how the files were then.
+    ends: [(Vec<Entry>, Option<Stamp>); 2],
+    /// The time of the latest entry.
+    latest: u64,
+}
+
+type Stamp = (u64, std::time::SystemTime);
+
+impl Recent {
+    const KINDS: [Kind; 2] = [Kind::Action, Kind::Other];
+
+    pub fn from_now(store: &Store) -> io::Result<Self> {
+        let mut recent = Self {
+            ends: Default::default(),
+            latest: 0,
+        };
+        recent.new_entries(store)?;
+        Ok(recent)
+    }
+
+    /// Those since the last time, oldest first.
+    pub fn new_entries(&mut self, store: &Store) -> io::Result<Vec<Entry>> {
+        let mut new = Vec::new();
+        for (kind, (known, stamp)) in Self::KINDS.into_iter().zip(&mut self.ends) {
+            let file = store.dir().join(kind.file());
+            let now = stamp_of(&file)?;
+            if now == *stamp {
+                continue;
+            }
+            let _lock = lock_to_read(store)?;
+            // Before reading, so that what comes later is another stamp.
+            *stamp = stamp_of(&file)?;
+            let end = read_end(&file)?;
+            let is_new = |e: &&Entry| e.time + LATE > self.latest && !known.contains(e);
+            new.extend(end.iter().filter(is_new).cloned());
+            *known = end;
+        }
+        new.sort_by_key(|e| e.time);
+        self.latest = new.last().map_or(self.latest, |e| self.latest.max(e.time));
+        Ok(new)
+    }
+}
+
+fn lock_to_read(store: &Store) -> io::Result<fs::File> {
+    store.lock_within(false, LOCK).map_err(io::Error::other)
+}
+
+fn stamp_of(file: &Path) -> io::Result<Option<Stamp>> {
+    match fs::metadata(file) {
+        Ok(about) => Ok(Some((about.len(), about.modified()?))),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+fn read_end(file: &Path) -> io::Result<Vec<Entry>> {
+    let mut file = match fs::File::open(file) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        file => file?,
+    };
+    let start = file.metadata()?.len().saturating_sub(END);
+    file.seek(SeekFrom::Start(start))?;
+    let mut data = Vec::new();
+    io::Read::read_to_end(&mut file, &mut data)?;
+    // The first line can be cut off, and is no entry then.
+    let lines = data.split(|b| *b == b'\n');
+    Ok(lines
+        .filter_map(|line| serde_json::from_slice(line).ok())
+        .collect())
+}
+
 fn read_file(file: &Path) -> io::Result<Vec<Entry>> {
     let data = match fs::read(file) {
         Ok(data) => data,
@@ -375,6 +453,37 @@ mod tests {
         let first = 1000 - (entries.len() as u64 - 1);
         let times: Vec<_> = entries[1..].iter().map(|e| e.0).collect();
         assert_eq!(times, (first..1000).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn only_what_is_new_is_found_and_only_once() {
+        let store = temporary();
+        let write = |kind, time, action: &str| {
+            add(&store, kind, entry(time, "a", action), MAX_SIZE).unwrap();
+        };
+        write(Kind::Action, 1, "before");
+        let mut recent = Recent::from_now(&store).unwrap();
+        let mut found = || {
+            let new = recent.new_entries(&store).unwrap();
+            new.into_iter().map(|e| e.action).collect::<Vec<_>>()
+        };
+        assert!(found().is_empty());
+        write(Kind::Login, 2, "login");
+        assert!(found().is_empty());
+        write(Kind::Action, 4, "tap");
+        write(Kind::Other, 3, "refused");
+        assert_eq!(found(), ["refused", "tap"]);
+        // Counted with the one before, and written a little late.
+        write(Kind::Other, 5, "refused");
+        write(Kind::Action, 2, "late");
+        assert_eq!(found(), ["late", "refused"]);
+        assert!(found().is_empty());
+        // More than is looked at.
+        for n in 0..2000 {
+            write(Kind::Action, 10 + n, "tap");
+        }
+        assert!(found().len() > 100);
+        assert!(found().is_empty());
     }
 
     #[test]
