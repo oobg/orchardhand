@@ -127,6 +127,11 @@ where
                     let why = Why::new(Code::WrongApp, "another app is in front");
                     return Waited::left(why);
                 }
+                // Another page can have something else with this name.
+                if first.as_ref().is_some_and(|first| first.kind != now.kind) {
+                    let why = Why::new(Code::NotFound, "what has this name now is another type");
+                    return Waited::left(why);
+                }
                 match (&first, value) {
                     (None, Some(value)) if now.says(value) => return Waited::new(End::Already),
                     (Some(_), Some(value)) if now.says(value) => return Waited::new(End::Changed),
@@ -173,12 +178,14 @@ mod tests {
     use std::cell::{Cell, RefCell};
 
     use super::*;
+    use crate::elements::Kind;
 
     const LONG: Duration = Duration::from_secs(3600);
 
     fn glance(on: bool) -> Glance {
         Glance {
             app: Some("com.example.notes".into()),
+            kind: Kind::Switch,
             value: None,
             on: Some(on),
             enabled: Some(true),
@@ -237,6 +244,12 @@ mod tests {
             ..glance(true)
         };
         let (waited, _) = wait(Some("on"), vec![seen(), Ok(other)]).await;
+        assert_eq!(waited.outcome, End::Left);
+        let other = Glance {
+            kind: Kind::Button,
+            ..glance(false)
+        };
+        let (waited, _) = wait(None, vec![seen(), Ok(other)]).await;
         assert_eq!(waited.outcome, End::Left);
         let (waited, looks) = wait(None, vec![gone()]).await;
         assert_eq!((waited.outcome, looks), (End::Stopped, 1));

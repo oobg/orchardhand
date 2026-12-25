@@ -201,6 +201,7 @@ async fn it_needs_an_event_or_something_on_the_screen() {
         &["wait", "--value", "on"],
         &["wait", "control.taken", "--name", "Sync"],
         &["wait", "control.taken", "--value", "on"],
+        &["wait", "control.taken", "--number", "2"],
     ] {
         assert_eq!(run(&folder, args).await.status.code(), Some(2), "{args:?}");
     }

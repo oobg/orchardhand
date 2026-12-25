@@ -654,6 +654,7 @@ pub struct Installed {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Glance {
     pub app: Option<String>,
+    pub kind: Kind,
     pub value: Option<String>,
     pub on: Option<bool>,
     pub enabled: Option<bool>,

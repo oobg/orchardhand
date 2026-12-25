@@ -571,6 +571,7 @@ fn only<'a>(
 /// What an element says, only as far as anybody may see it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Says {
+    pub kind: Kind,
     pub value: Option<String>,
     pub on: Option<bool>,
     pub enabled: Option<bool>,
@@ -583,6 +584,7 @@ pub fn says(tree: &Tree, wanted: &Named) -> Result<Option<Says>, Unclear> {
     let is_withheld = element.kind == tree::Kind::PasswordField
         || element.value_status == tree::ValueStatus::Withheld;
     Ok((!is_withheld).then(|| Says {
+        kind: element.kind.into(),
         value: element.value.clone(),
         on: element.on,
         enabled: element.enabled,

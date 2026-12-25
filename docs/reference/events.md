@@ -75,7 +75,7 @@ ohand wait --name Wi-Fi --value on --timeout 300
 This waits until what has exactly this name in `ohand screen` changes. It sends no input, and other commands and agents use the iPhone
 meanwhile. For example, the owner turns on a switch by hand, and your script goes on after that.
 
-- `--type switch` narrows it down. A `search_field` or a `text_field` needs no name.
+- `--type switch` narrows it down, and `--number 2` takes the second one with this name. A `search_field` or a `text_field` needs no name.
 - `--value on` or `off` is for a switch. For everything else, give exactly the value that `ohand screen` shows. Other changes do
   not end the wait then.
 - Without `--value`, another value, another state of a switch, or turning grey counts as a change. Moving on the screen does not.
@@ -94,8 +94,10 @@ meanwhile. For example, the owner turns on a switch by hand, and your script goe
   `withheld`. Nobody is told whether it changes. Sliders are among these.
 - The answer never has the name or the value.
 - **It can notice a change late.** An iPhone gets slow when its screen is read often. So the pauses grow from 2 seconds to 2
-  minutes, with a last look at the end. When the iPhone tells that its screen moved, the next look comes after at most a quarter of
-  that. It only tells this for a while after an input or a picture.
+  minutes, with a last look at the end. When the iPhone tells that its screen moved, the next look can come sooner, but
+  never less than a second and a quarter of the pause after the last one. It only tells this for a while after an input or a
+  picture.
+- While `ohand serve` runs, `ohand activity` lists every look as `wait`.
 - What changes and changes back between two looks is missed.
 - Agents of `ohand serve` have no tool for this yet.
 

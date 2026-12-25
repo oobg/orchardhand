@@ -1035,6 +1035,7 @@ impl Session {
         answer.app = name_of(&front);
         answer.glance = Some(Glance {
             app: answer.app.clone(),
+            kind: says.kind,
             value: says.value,
             on: says.on,
             enabled: says.enabled,

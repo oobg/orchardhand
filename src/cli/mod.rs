@@ -449,6 +449,9 @@ pub enum Command {
         /// Only something of this type. A search_field or a text_field needs no name
         #[arg(long = "type", value_name = "TYPE")]
         kind: Option<ElementKind>,
+        /// Which one, if several have that name: 1 is the first
+        #[arg(long, value_name = "N", requires = "name", value_parser = clap::value_parser!(u16).range(1..))]
+        number: Option<u16>,
         /// Wait until it says exactly this. For a switch: on or off
         #[arg(long, value_name = "VALUE", conflicts_with = "event")]
         value: Option<String>,
@@ -1037,11 +1040,13 @@ async fn carry_out(mut command: Command, given: Option<Address>) -> Result<ExitC
             event: None,
             name,
             kind,
+            number,
             value,
             timeout,
             json,
         } => {
-            let named = Named::chosen(name, kind).map_err(|e| Error::Invalid(e.into()))?;
+            let mut named = Named::chosen(name, kind).map_err(|e| Error::Invalid(e.into()))?;
+            named.number = number.map(usize::from);
             let address = saved_or(find(given)?)?;
             let at_most = Duration::from_secs(timeout.into());
             return wait_for_element(&dir, &address, named, value, at_most, json).await;
