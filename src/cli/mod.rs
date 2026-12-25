@@ -23,6 +23,7 @@ pub(crate) mod picture;
 mod points;
 pub(crate) mod preset;
 pub mod reason;
+pub mod revealed;
 pub mod rules;
 pub mod runs;
 pub mod saved;
@@ -627,6 +628,16 @@ pub enum PresetAction {
         /// From `ohand preset list`
         name: String,
     },
+    /// Let agents see the name of one of your own. Only the owner does this
+    Reveal {
+        /// From `ohand preset list`
+        name: String,
+    },
+    /// Take that back
+    Hide {
+        /// From `ohand preset list`
+        name: String,
+    },
     /// Find out where its places are on this iPhone. Opens the app, presses nothing
     Measure {
         /// From `ohand preset list`
@@ -799,7 +810,9 @@ impl Command {
             Self::Preset { action } => {
                 matches!(
                     action,
-                    PresetAction::Save { .. } | PresetAction::Remove { .. }
+                    PresetAction::Save { .. }
+                        | PresetAction::Remove { .. }
+                        | PresetAction::Reveal { .. }
                 )
             }
             Self::Zone { action } => matches!(action, ZoneAction::Remove { .. }),
@@ -1701,6 +1714,19 @@ async fn use_preset(
             } else {
                 println!("Nothing was removed.");
             }
+        }
+        PresetAction::Reveal { name } => {
+            if revealed::reveal(dir, &name, own::person().as_deref()).await? {
+                println!(
+                    "Agents see its name and its app now. `ohand preset hide {name}` takes that back."
+                );
+            } else {
+                println!("Agents do not see it.");
+            }
+        }
+        PresetAction::Hide { name } => {
+            revealed::hide(dir, &name)?;
+            println!("Agents do not see it any more. What they saw before, they may remember.");
         }
         PresetAction::Measure {
             name,

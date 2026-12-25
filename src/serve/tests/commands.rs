@@ -5,7 +5,7 @@ use crate::{
     cli::{
         answer::{Answer as Told, Ending, Go, Key, Move as Step, Press, Request, Wait},
         devices::Found,
-        keeper, links, own,
+        keeper, links, own, revealed,
         saved::{self, Address},
         session::Session,
         setup::words::Language,
@@ -814,6 +814,84 @@ async fn a_preset_opens_a_page_only_where_the_owner_allows_it() {
         let data = std::fs::read(file.path()).unwrap_or_default();
         assert!(!String::from_utf8_lossy(&data).contains("example.com/a"));
     }
+}
+
+#[tokio::test]
+async fn an_agent_sees_only_the_presets_that_the_owner_shows_it() {
+    let both = both(with_a_person()).await;
+    let one = &both.server.tokens;
+    let dir = both.server.store.dir().to_owned();
+    let steps =
+        "tap --type text_field --name Message\ntype {text} --name Message --keyboard english";
+    for name in ["family", "secret-doctor"] {
+        let own = own::Own::read(APP, steps).unwrap();
+        own.save(&dir, name).unwrap();
+    }
+    let sees = async || {
+        let names = result(both.server.call("iphone_names", json!({}))).await;
+        let text = names.to_string();
+        assert!(
+            !text.contains("doctor") && !text.contains("Message"),
+            "{text}"
+        );
+        names["structuredContent"]["own_presets"].clone()
+    };
+    let asked = Arc::new(Mutex::new(String::new()));
+    let says = |answer: &'static str| {
+        let heard = asked.clone();
+        let person: Box<own::Person> = Box::new(move |question| {
+            *heard.lock().unwrap() = question;
+            Box::pin(async move { Some(answer.to_owned()) })
+        });
+        person
+    };
+    assert_eq!(sees().await, json!([]));
+    // Only a person at a terminal can choose it.
+    assert!(revealed::reveal(&dir, "family", None).await.is_err());
+    let no = revealed::reveal(&dir, "family", Some(&*says("n"))).await;
+    assert!(!no.unwrap());
+    assert_eq!(sees().await, json!([]));
+    let yes = async || {
+        let yes = revealed::reveal(&dir, "family", Some(&*says("y"))).await;
+        assert!(yes.unwrap());
+    };
+    yes().await;
+    let question = asked.lock().unwrap().clone();
+    assert!(question.contains("the service behind it"), "{question}");
+    let family = json!([{ "name": "family", "app": APP, "values": 1 }]);
+    assert_eq!(sees().await, family);
+
+    // It stays with other steps, and not with another app.
+    let other = "tap --type button --name New";
+    let new = |app| own::Own::read(app, other).unwrap();
+    new(APP).save(&dir, "family").unwrap();
+    assert_eq!(sees().await[0]["values"], 0);
+    new("com.example.other").save(&dir, "family").unwrap();
+    assert_eq!(sees().await, json!([]));
+    new(APP).save(&dir, "family").unwrap();
+    let state = &both.server.store;
+    state.update(|s| s.protected.insert(APP.into())).unwrap();
+    assert_eq!(sees().await, json!([]));
+    state.update(|s| s.protected.remove(APP)).unwrap();
+    revealed::hide(&dir, "family").unwrap();
+    assert_eq!(sees().await, json!([]));
+
+    // Making a draft does not tell that a hidden one is there.
+    both.does(one, "Mina Park").await;
+    let hidden = both.drafts(one, "secret-doctor").await;
+    let free = both.drafts(one, "nothing-there").await;
+    assert_eq!(hidden, free);
+    assert!(hidden.1);
+    yes().await;
+    let (said, is_made) = both.drafts(one, "family").await;
+    assert!(!is_made && said.contains("already"), "{said}");
+
+    // A new one with the same name starts hidden.
+    own::remove(&dir, "family", Some(&*says("y")))
+        .await
+        .unwrap();
+    new(APP).save(&dir, "family").unwrap();
+    assert_eq!(sees().await, json!([]));
 }
 
 /// It can show protected apps, whoever opened it.

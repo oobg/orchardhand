@@ -875,6 +875,20 @@ pub const MORE: &[More] = &[
         ..NONE
     },
     More {
+        command: "preset reveal",
+        notes: &[
+            "Agents of `ohand serve` see none of your own presets at first. After this they see its name, its app and how many values it takes, and not the steps. It asks a question, so it needs a person at a terminal.",
+            "It does not let them run it.",
+        ],
+        examples: &["ohand preset reveal note"],
+        ..NONE
+    },
+    More {
+        command: "preset hide",
+        examples: &["ohand preset hide note"],
+        ..NONE
+    },
+    More {
         command: "preset check",
         time: "2 to 4 s",
         notes: &[
