@@ -998,6 +998,18 @@ After `ohand take` the code is `taken_over`. It was `paused` before.
 `--timing` shows how long each part took, on standard error. With `--image -` the picture is the only thing on standard
 output, and the result goes to standard error.
 
+## Output for screen readers
+
+`ohand --plain apps` prints no columns: every entry is one line, with commas between its parts and no spaces that line
+things up. It works with every command, also with `--help`. `OHAND_PLAIN=1` in the environment turns it on for all.
+
+- Nothing is left out. `--json` stays the same.
+- No command draws in the terminal by itself. `ohand serve` shows a QR code only after you type `q`, and `a` gives the
+  address as a text instead. A picture of the screen only goes into the file of `--image`.
+- The table of `ohand check --save report.html` stays one, with headings that a screen reader can say.
+
+It was not tried with a screen reader yet.
+
 ## The owner's rules
 
 The commands follow the same file as `ohand serve`.

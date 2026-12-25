@@ -589,6 +589,7 @@ pub fn ohand(folder: &Folder) -> std::process::Command {
     for name in [
         "OHAND_HOST",
         "OHAND_PAIRING_FILE",
+        "OHAND_PLAIN",
         "OHAND_PROXY",
         "OHAND_RUNNER",
     ] {
