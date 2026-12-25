@@ -172,7 +172,9 @@ dropped and a started one is finished. If you take control, disconnect the agent
 the finger or key is lifted. If the iPhone does not confirm that, the answer, the activity log and the server's output
 say that it may still be pressed.
 
-Each agent can have 4 requests waiting or running, and all agents together 32.
+Each agent can have 4 requests waiting or running, and all agents together 32. A request whose turn does not come within
+a minute is given up: an action answers `not_sent`, and nothing of it goes out later. This also counts for your own
+commands while the server runs, except for turning the screen off.
 
 Turning the screen off is not available here yet.
 

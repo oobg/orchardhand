@@ -45,7 +45,7 @@ const VAULT: &str = "com.apple.Passwords";
 
 fn quick() -> Limits {
     Limits {
-        queue: Duration::from_secs(1),
+        queue: Duration::from_secs(10),
         event: Duration::from_secs(1),
         ..Limits::default()
     }
@@ -651,6 +651,40 @@ pub(super) fn take_and_give(store: &Store) -> impl FnOnce() + Send + 'static {
     move || {
         store.update(|s| (s.take(), s.give())).unwrap();
     }
+}
+
+#[tokio::test]
+async fn a_request_that_waits_too_long_is_given_up() {
+    let phone = Fake::with(Trouble::Silence);
+    let limits = Limits {
+        queue: Duration::from_secs(1),
+        ..quick()
+    };
+    let desk = {
+        let phone = phone.clone();
+        Desk::open(move || phone, Arc::new(Switch::default()), limits, None).unwrap()
+    };
+    let first = tokio::spawn({
+        let desk = desk.clone();
+        async move { desk.submit(caller(), open("com.example.first")).await }
+    });
+    in_use(&phone).await;
+    let began = std::time::Instant::now();
+    let late = desk.submit(caller(), open("com.example.late")).await;
+    // Twice as long as the control module's own queue.
+    assert!(began.elapsed() >= Duration::from_secs(2));
+    let Answer::Acted(late) = late else { panic!() };
+    assert_eq!(late.outcome, Outcome::NotSent, "{late:?}");
+    let why = late.detail.unwrap();
+    assert!(why.contains("safe to try again"), "{why}");
+    assert!(!first.is_finished(), "it gave up only the one that waited");
+    phone.trouble(Trouble::None);
+    first.await.unwrap();
+    // The other one does not run now either.
+    assert!(is_view(&desk.submit(caller(), Order::Screenshot).await));
+    let actions = phone.actions().join(" ");
+    assert!(!actions.contains("late"), "{actions}");
+    desk.close().await;
 }
 
 /// Waits until the iPhone received something. With [`Trouble::Slow`] it is then
