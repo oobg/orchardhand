@@ -243,11 +243,10 @@ apps. Protect it if agents do not need it: `ohand protected add com.apple.shortc
 You change the setting yourself. `ohand protected add com.apple.Preferences` closes it again.
 An older version of `ohand` on the same computer refuses everything until you do that.
 
-- With the commands, agents can read the rows that `ohand` knows on six screens, such as Wi-Fi and General. They can tap six
+- Agents can read the rows that `ohand` knows on six screens, such as Wi-Fi and General. They can tap six
   rows that only open another screen, and the way back.
 - They get no picture. Your account, passcode, networks and devices are left out, and of any other screen only the
   way back is there.
-- Over MCP they can neither see nor use it yet.
 - The rows were seen on iOS 27.2.1 in Korean. With another version, fewer of them may be there.
 
 - **If `ohand` cannot tell which app is in front, it blocks.** This happens when Developer Mode is off, so

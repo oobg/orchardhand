@@ -1845,11 +1845,10 @@ async fn settings_can_be_opened_and_neither_seen_nor_used() {
         let opened = result(server.call("iphone_open_app", open(app))).await;
         let told = &opened["structuredContent"];
         assert_eq!((&told["outcome"], images(&opened)), (&json!("sent"), 0));
-        assert!(told["detail"].to_string().contains("neither see nor use"));
+        assert!(told["detail"].to_string().contains("show them the way"));
         server.phone.show(app_in_front(app));
         for (tool, arguments) in [
             ("iphone_screenshot", json!({})),
-            ("iphone_read_screen", json!({})),
             (
                 "iphone_tap",
                 json!({ "x": 0.5, "y": 0.5, "capture": capture }),
@@ -1862,7 +1861,7 @@ async fn settings_can_be_opened_and_neither_seen_nor_used() {
             let before = server.phone.actions();
             let got = result(server.call(tool, arguments)).await;
             assert!(got["isError"] == true && images(&got) == 0, "{tool}: {got}");
-            assert!(got.to_string().contains("neither see nor use"), "{got}");
+            assert!(got.to_string().contains("show them the way"), "{got}");
             assert_eq!(server.phone.actions(), before, "{tool}");
         }
     }
@@ -1878,6 +1877,92 @@ async fn settings_can_be_opened_and_neither_seen_nor_used() {
     let before = server.phone.actions();
     let batch = server.batch(steps).await;
     assert_eq!(batch["structuredContent"]["outcome"], "not_sent", "{batch}");
+    assert_eq!(server.phone.actions(), before);
+}
+
+/// The first screen of Settings.
+fn settings_tree() -> RawTree {
+    let row = |name: &str, line: u8, id: &str, traits| RawElement {
+        name: Some(name.into()),
+        identifier: Some(format!("com.apple.settings.{id}")),
+        frame: Some([20.0, 100.0 * f64::from(line), 350.0, 50.0]),
+        traits: Some(traits),
+        ..RawElement::default()
+    };
+    RawTree {
+        app_name: Some("Settings".into()),
+        has_ids: true,
+        elements: vec![
+            row("Somebody", 1, "primaryAppleAccount", 1),
+            row("Airplane", 2, "airplaneMode", 1 | 1 << 53),
+            row("General", 3, "general", 1),
+        ],
+        ..keypad_tree()
+    }
+}
+
+#[tokio::test]
+async fn agents_read_a_part_of_settings_and_open_its_screens() {
+    let server = start(Fake::default()).await;
+    server.store.update(|s| s.guide(state::SETTINGS)).unwrap();
+    server.phone.shows(settings_tree());
+    let (outcome, _) = server
+        .outcome("iphone_open_app", json!({ "app": state::SETTINGS }))
+        .await;
+    assert_eq!(outcome, "sent");
+
+    let read = result(server.call("iphone_read_screen", json!({}))).await;
+    assert_eq!(images(&read), 0);
+    let text = read.to_string();
+    assert!(
+        text.contains("Airplane") && text.contains("General"),
+        "{text}"
+    );
+    assert!(!text.contains("Somebody"), "{text}");
+
+    let before = server.phone.actions();
+    let screen = read_now(&server).await;
+    for (refused, why) in [
+        (
+            json!({ "name": "Airplane", "screen": screen }),
+            "only a row",
+        ),
+        (json!({ "name": "Somebody", "screen": screen }), "Somebody"),
+        (
+            json!({ "name": "General", "screen": screen, "press": "long" }),
+            "only a row",
+        ),
+    ] {
+        let got = result(server.call("iphone_tap", refused)).await;
+        assert_eq!(got["structuredContent"]["outcome"], "not_sent", "{got}");
+        assert!(got.to_string().contains(why), "{got}");
+        assert_eq!(images(&got), 0);
+    }
+    assert_eq!(server.phone.actions(), before);
+
+    let general = json!({ "name": "General", "screen": screen });
+    let tapped = result(server.call("iphone_tap", general.clone())).await;
+    assert_eq!(tapped["structuredContent"]["outcome"], "sent", "{tapped}");
+    assert_eq!(images(&tapped), 0);
+    assert!(server.phone.actions() > before);
+
+    // Another protected app stays closed, and so does this one once the owner says so.
+    let before = server.phone.actions();
+    server.phone.show(app_in_front(VAULT));
+    let refused = async |server: &Server| {
+        let read = result(server.call("iphone_read_screen", json!({}))).await;
+        assert!(read["isError"] == true, "{read}");
+        assert!(!read.to_string().contains("General"), "{read}");
+        let tap = result(server.call("iphone_tap", general.clone())).await;
+        assert_eq!(tap["structuredContent"]["outcome"], "not_sent", "{tap}");
+    };
+    refused(&server).await;
+    server.phone.show(app_in_front(state::SETTINGS));
+    server
+        .store
+        .update(|s| s.protect(state::SETTINGS.into()))
+        .unwrap();
+    refused(&server).await;
     assert_eq!(server.phone.actions(), before);
 }
 

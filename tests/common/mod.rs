@@ -541,7 +541,7 @@ impl Folder {
         self.write(&state);
     }
 
-    /// Agents may open this one, but neither see nor use it.
+    /// Agents may open this one and read a part of it.
     pub fn guide(&self, app: &str) {
         let mut state = orchardhand::serve::state::State::default();
         state.guide(app);
