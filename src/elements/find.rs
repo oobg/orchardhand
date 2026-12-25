@@ -11,8 +11,14 @@ use std::{
 use rmcp::schemars::{self, JsonSchema};
 use serde::{Deserialize, Serialize};
 
-use super::written;
-use crate::control::tree::{self, Element, Tree};
+use super::{choices, written};
+use crate::{
+    control::{
+        Picker, Unpicked,
+        tree::{self, Element, Tree},
+    },
+    risk,
+};
 
 /// More would only fill the answer.
 const MOST_CHOICES: usize = 20;
@@ -89,6 +95,16 @@ impl Named {
         let is_called = |name: &str| name == self.name || written(name) == self.name;
         element.name.as_deref().is_some_and(is_called)
             && self.kind.is_none_or(|kind| kind == element.kind.into())
+    }
+
+    /// The only one with this name, on whatever screen is there.
+    pub fn only(name: String, kind: Option<Kind>) -> Self {
+        Self {
+            name,
+            kind,
+            number: None,
+            screen: None,
+        }
     }
 }
 
@@ -208,6 +224,18 @@ pub enum Unclear {
     NoSuchNumber(usize),
     /// It is disabled, or nowhere on the screen.
     NotTappable,
+    /// Only in a batch, where nobody looks before it.
+    Risky,
+}
+
+impl Unclear {
+    /// Where nothing is chosen by its number.
+    pub fn in_batch(&self) -> String {
+        match self {
+            Self::Ambiguous(_) => "several things on the screen have this name, and a batch cannot choose one by its number. Give the type if only one is of that type, or tap it in a request of its own".into(),
+            unclear => unclear.to_string(),
+        }
+    }
 }
 
 impl fmt::Display for Unclear {
@@ -225,6 +253,10 @@ impl fmt::Display for Unclear {
             Self::NotFound => write!(f, "nothing on the screen has exactly this name"),
             Self::NoSuchNumber(count) => write!(f, "only {count} on the screen have this name"),
             Self::NotTappable => write!(f, "it is turned off or not on the screen"),
+            Self::Risky => write!(
+                f,
+                "it may send something, or may not be undone, so a batch stops before it. Look at the screen first, and tap it in a request of its own"
+            ),
             Self::Ambiguous(choices) => {
                 write!(f, "several have this name, so choose one by its number:")?;
                 for choice in choices.iter().take(MOST_CHOICES) {
@@ -268,6 +300,69 @@ pub fn picker(
         why.take()
     };
     (pick, why)
+}
+
+/// Why the last look of a [`picker_for_batch`] chose nothing.
+#[derive(Clone, Default)]
+pub struct WhyNot(Arc<Mutex<Option<Unclear>>>);
+
+impl WhyNot {
+    pub fn take(&self) -> Option<Unclear> {
+        self.lock().take()
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Option<Unclear>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// The same for a step of a batch. Nobody looks at the screen before that, so it
+/// refuses what a person would have to agree to in a preset.
+pub fn picker_for_batch(wanted: Named) -> (Picker, WhyNot) {
+    let why = WhyNot::default();
+    let kept = why.clone();
+    let pick = Picker::new(move |tree| {
+        let found = find(tree, &wanted).and_then(|element| {
+            // It can be written in another way on the screen.
+            let mut names = std::iter::once(&*wanted.name).chain(choices::labels_of(element));
+            match names.any(|name| is_risky(tree, element, name)) {
+                true => Err(Unclear::Risky),
+                false => Ok(element.id.clone()),
+            }
+        });
+        found.map_err(|unclear| {
+            let is_final = matches!(unclear, Unclear::Risky | Unclear::NoName);
+            *kept.lock() = Some(unclear);
+            match is_final {
+                true => Unpicked::Never,
+                false => Unpicked::NotYet,
+            }
+        })
+    });
+    (pick, why)
+}
+
+/// Whether a batch leaves this to a request of its own.
+fn is_risky(tree: &Tree, element: &Element, name: &str) -> bool {
+    let is_key = |e: &Element| e.kind == tree::Kind::Key;
+    let submits = match is_key(element) {
+        true => risk::key_submits(name),
+        false => risk::is_like_submit(name) && tree.elements.iter().any(is_key),
+    };
+    let texts: Vec<_> = choices::texts(tree).collect();
+    let plain = tree.elements.iter().filter(|e| choices::is_plain(e));
+    let plain: Vec<_> = plain.flat_map(choices::texts_of).collect();
+    submits
+        || risk::asks_on(name, &texts, &plain)
+        || risk::ends_what_is_asked(name, &texts, &plain).is_some()
+}
+
+/// The field that a text of a batch is for.
+pub fn field_for_batch(wanted: Named) -> Picker {
+    Picker::new(move |tree| {
+        let found = find(tree, &wanted).map(|field| field.id.clone());
+        found.map_err(|_| Unpicked::NotYet)
+    })
 }
 
 /// What finds the element with this number on this screen again.
