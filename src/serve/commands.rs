@@ -21,7 +21,7 @@ use crate::{
     cli::{
         answer::{Answer, Request},
         devices::Found,
-        keeper::{HEARING, RECEIVING, pass_on},
+        keeper::{HEARING, RECEIVING, pass_on, tell_states},
         rules::Rules,
         saved::Address,
         session::describe,
@@ -109,6 +109,7 @@ impl Door {
             ToKeeper::Work { address, .. }
             | ToKeeper::Watch { address, .. }
             | ToKeeper::State { address, .. }
+            | ToKeeper::Follow { address, .. }
             | ToKeeper::Net { address, .. }
             | ToKeeper::Check { address, .. }
                 if is_other(&address) =>
@@ -119,6 +120,14 @@ impl Door {
             ToKeeper::State { .. } => FromKeeper::State(Box::new(self.desk.screen(&self.rules))),
             ToKeeper::Work { request, asked, .. } => {
                 return self.work(client, request, asked).await;
+            }
+            ToKeeper::Follow { .. } => {
+                let memory = self.desk.screen_memory();
+                tokio::select! {
+                    () = tell_states(&memory, &self.rules, client) => {}
+                    () = self.stop.cancelled() => {}
+                }
+                return;
             }
             ToKeeper::Watch { .. } => return self.watch(client).await,
             ToKeeper::Net { .. } => refused(NO_NET),

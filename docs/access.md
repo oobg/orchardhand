@@ -98,7 +98,7 @@ Over plain HTTP, `ohand` cannot tell whether a browser really shows a page, so h
 
 | Permission | Allows |
 | --- | --- |
-| See the screen (`iphone.read`) | status, screenshot, reading the screen as text, short names, waiting for `app.changed` |
+| See the screen (`iphone.read`) | status, screenshot, reading the screen as text, short names, waiting for `app.changed` and `screen.state` |
 | Control (`iphone.control`) | tap, scroll, type, open apps |
 
 Every connected agent may [wait](reference/events.md#wait-and-hooks) until control changes hands or the connection is lost.
@@ -241,16 +241,25 @@ and add your own.
 **Shortcuts, Messages, Mail, App Store, Safari and Phone are not on the list.** Shortcuts can run actions of other
 apps. Protect it if agents do not need it: `ohand protected add com.apple.shortcuts`.
 
-**Settings can be opened for you.** `ohand protected guide com.apple.Preferences` lets agents open it and leave it again.
-You change the setting yourself. `ohand protected add com.apple.Preferences` closes it again.
-An older version of `ohand` on the same computer refuses everything until you do that.
+**Settings can be opened for you.** `ohand protected guide com.apple.Preferences` lets agents open it, and read a part of it
+with the commands. You change the setting yourself. No other protected app can be opened like this.
 
-- With the commands, agents can read the rows that `ohand` knows on six screens, such as Wi-Fi and General. They can tap six
-  rows that only open another screen, and the way back.
+- **Run `ohand take` before you type something secret**, such as a password. Agents can then do nothing until you run
+  `ohand give`.
+- With the commands, agents can read the rows that `ohand` knows on six screens, such as Wi-Fi and General. They get a
+  name that `ohand` has for each row, and whether a switch is on. They can tap five rows that only open another screen,
+  and the way back.
 - They get no picture. Your account, passcode, networks and devices are left out, and of any other screen only the
   way back is there.
-- Over MCP they can neither see nor use it yet.
+- While you type there, they can tap nothing, not even the way back.
+- `ohand` reads the screen right before it taps. If you go to another screen in the very moment between the two, the tap
+  can land on that one. `ohand take` prevents that.
+- Over MCP agents can neither see nor use it yet. They can leave Settings only within 30 seconds after they opened it, or
+  within 5 minutes after you ran `ohand give` while Settings was in front. As soon as `ohand` sees another app in front,
+  that ends. Otherwise you leave Settings yourself.
 - The rows were seen on iOS 27.2.1 in Korean. With another version, fewer of them may be there.
+- `ohand protected add com.apple.Preferences` closes it again. Run it with this version of `ohand`: an older one cannot
+  read the rules while this is on, and refuses everything.
 
 - **If `ohand` cannot tell which app is in front, it blocks.** This happens when Developer Mode is off, so
   agents cannot control the iPhone then.
