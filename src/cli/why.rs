@@ -68,6 +68,9 @@ whys! {
     NOT_PROTECTED
         "this app is not protected"
         "이 앱은 보호하고 있지 않습니다.";
+    ONLY_SETTINGS
+        "only the Settings app can be opened this way: {0}"
+        "이렇게 열 수 있는 앱은 설정 앱뿐입니다. 설정 앱의 번들 ID는 {0}입니다.";
     NEEDS_BUNDLE_ID
         "give the app's bundle ID, e.g. com.example.bank"
         "com.example.bank처럼 앱의 번들 ID를 넣으세요. `ohand apps` 명령으로 볼 수 있습니다.";
