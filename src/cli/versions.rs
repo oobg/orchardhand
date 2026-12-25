@@ -165,6 +165,10 @@ pub fn follow(dir: &Path, tell: impl Fn(&str) + Send + 'static) {
     if cfg!(debug_assertions) {
         return;
     }
+    follow_at(dir, NEWEST, tell);
+}
+
+fn follow_at(dir: &Path, address: &'static str, tell: impl Fn(&str) + Send + 'static) {
     let dir = dir.to_owned();
     // Without the thread, there is only no news.
     let _ = std::thread::Builder::new().spawn(move || {
@@ -177,15 +181,19 @@ pub fn follow(dir: &Path, tell: impl Fn(&str) + Send + 'static) {
         let mut told = None;
         loop {
             let now = OffsetDateTime::now_utc().unix_timestamp();
-            runtime.block_on(ask_if_due(&dir, NEWEST, now));
-            let newer = newer(&dir).filter(|_| is_on(&dir));
-            if let Some(newer) = newer.filter(|newer| told != Some(*newer)) {
-                tell(&notice(newer));
-                told = Some(newer);
+            runtime.block_on(ask_if_due(&dir, address, now));
+            if let Some(notice) = news(&dir, Version::of_this(), &mut told) {
+                tell(&notice);
             }
             std::thread::sleep(LOOK_AGAIN);
         }
     });
+}
+
+/// What this process has not told yet.
+fn news(dir: &Path, this: Version, told: &mut Option<Version>) -> Option<String> {
+    let newer = Known::load(dir).newer_than(this).filter(|_| is_on(dir))?;
+    (told.replace(newer) != Some(newer)).then(|| notice(newer))
 }
 
 async fn ask_if_due(dir: &Path, address: &str, now: i64) {
@@ -410,6 +418,54 @@ mod tests {
         // Somebody damaged the file.
         fs::write(dir.join(FILE), "{").unwrap();
         assert_eq!(to_tell(dir, this), None);
+    }
+
+    #[tokio::test]
+    async fn a_process_that_runs_for_long_asks_and_tells() {
+        let folder = Folder::new();
+        let (address, mut requests) = github(&leads_to(&version("999.0.0").page())).await;
+        let (heard, mut told) = tokio::sync::mpsc::unbounded_channel();
+        follow_at(&folder.0, address.leak(), move |notice| {
+            let _ = heard.send(notice.to_owned());
+        });
+        let notice = tokio::time::timeout(PATIENCE, told.recv()).await.unwrap();
+        assert!(notice.unwrap().contains("999.0.0"));
+        assert!(requests.recv().await.is_some());
+    }
+
+    #[test]
+    fn a_process_that_runs_for_long_tells_each_version_once() {
+        let folder = Folder::new();
+        let dir = &folder.0;
+        let (this, mut told) = (version("0.1.0"), None);
+        let found = |newest: &str| {
+            Known::change(dir, |known| known.newest = Some(newest.into())).unwrap();
+        };
+        assert_eq!(news(dir, this, &mut told), None);
+        found("0.2.0");
+        switch(dir, false).unwrap();
+        assert_eq!(news(dir, this, &mut told), None);
+        switch(dir, true).unwrap();
+        assert!(news(dir, this, &mut told).unwrap().contains("0.2.0"));
+        assert_eq!(news(dir, this, &mut told), None);
+        found("0.3.0");
+        assert!(news(dir, this, &mut told).unwrap().contains("0.3.0"));
+        // The person at the terminal still hears of it.
+        assert!(to_tell(dir, this).is_some());
+    }
+
+    /// It is there but never answers. Whoever began it goes on at once.
+    #[tokio::test]
+    async fn nobody_waits_for_an_answer() {
+        let folder = Folder::new();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = format!("http://{}/", listener.local_addr().unwrap());
+        let began = std::time::Instant::now();
+        follow_at(&folder.0, address.leak(), |_| panic!("there is no news"));
+        assert!(began.elapsed() < PATIENCE / 5);
+        let _asked = listener.accept().await.unwrap();
+        // Noted already, so that nobody else asks today.
+        assert!(!Known::load(&folder.0).is_due(OffsetDateTime::now_utc().unix_timestamp()));
     }
 
     #[test]

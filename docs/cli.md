@@ -572,7 +572,8 @@ of a command in a terminal, `ohand serve` prints it, and `ohand status` shows it
   answer nothing is printed, and the next question is a day later.
 - An `ohand` made without `--release` never asks by itself.
 
-**How it was tested:** with a pretend release server. There is no release yet, so a real one was never found.
+**How it was tested:** with a pretend release server. The real GitHub was asked with `ohand update`, but there is no
+release yet, so a new one was never found there.
 
 ## The connection
 
