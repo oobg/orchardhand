@@ -238,7 +238,7 @@ ohand tap 0.5 0.25 --image after.png     # also saves what the screen shows afte
 - `ohand screen` without `--image` lists the [texts and buttons](../cli.md#read-the-screen). It is no picture, but
   `ohand tap --name Save` [taps by such a name](../cli.md#tap-by-name) without one. If the answer says that the iPhone does not offer it, do not try again and use pictures.
 
-**Send several steps together** when you know the screen, such as a keypad. Write them in a file and take a picture just
+**Send several steps together** when you know the screen, such as Calculator. Write them in a file and take a picture just
 before:
 
 ```text

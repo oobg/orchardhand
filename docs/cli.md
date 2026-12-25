@@ -205,6 +205,8 @@ The whole screen has 6 elements. Its number is 1f0c22ab-3.
 - For agents, `iphone_read_screen` takes `"summary": "ko"`.
 - `ohand screen --summary --speak` also reads it aloud, in the language of the computer. It says so when the screen could
   not be read, and leaves out the number of the screen. Control-C stops it. With `spd-say`, the sentence is finished first.
+- Read aloud, each group of text from the app begins with "App text" and ends with "Text ends", both with the same
+  number. The number is a new one for each reading. The printed text stays the same.
 - **Everybody near the computer hears it.** Withheld values are never in it.
 - When there is Korean in it, it uses a Korean voice. Without one it says that Korean words are left out. On Linux it
   does not notice that. Other languages are not looked after.
@@ -540,6 +542,9 @@ swipe up
   or `Stop` stops it while the screen asks about ending something, such as a subscription, or warns that this cannot be
   undone. So does `No` beside a question about keeping, saving or renewing something, and `Don't Save` always does. Of the
   keyboard, `return`, `Go` and others that send a text stop it too, but not `Search`. Press them after the run.
+- **Outside of Calculator, a run does not tap a key with one digit** (`digit_key`), because it may belong to a passcode or a
+  payment. Ask the person who has the iPhone to tap it. Only a name that is just the digit counts:
+  a longer one, such as `3 items` or `2 ABC`, is tapped as usual.
 - **No list knows every name.** A run also taps a risky button when its name is not in the list, or is only that of a
   picture, such as `arrow.up`. Look at such a button yourself.
 - `type` can be the first step, or come right after the `tap` on its field, then without `--keyboard`. It waits up to 5
@@ -687,6 +692,8 @@ ohand do family "I am on my way"
   the buttons that are tapped without asking you. Give the numbers of those that should ask each time, or write `--ask`
   after `tap` in the file.
 - A name like `OK` or `Next` needs a `see` before it, with the question that it answers.
+- **Outside of Calculator, a preset or a draft cannot tap a key with one digit**, because it may belong to a passcode or a
+  payment. One that was saved with such a key does nothing and says `digit_key`. A person has to tap it on the iPhone.
 - Without a person at a terminal, a preset that has to ask does nothing and says `needs_person`. If only the screen shows
   that it has to ask, it stops there, and the steps before are done.
 - Only you make, replace and remove presets, and an agent uses those that are there. **This is a rule and no lock:** a
@@ -804,25 +811,27 @@ ohand note remove n3f9a
 
 ### The calculator
 
-`calc` is built in and presses places instead:
+`calc` is built in and finds its keys by their names too:
 
 ```sh
-ohand preset measure calc --image marked.png   # once per iPhone: opens the app and presses nothing
-ohand preset measure calc --accept 4821        # after you saw every cross on its button; it prints the number
 ohand do calc "12+3" --image result.png
+ohand preset check calc   # with the Calculator open: which button each key is. It presses nothing
 ```
 
-- `do` opens the app, takes a picture and compares every key with how it looked when it was measured. If one differs,
-  nothing is pressed and the reason is `screen_differs`. `check` does the same for the app in front, and never presses.
-- Another iPhone has to be measured again. When a cross is off, move it with `--at 7=0.15,0.56`.
-- `--accept` takes the number that `measure` printed with the picture. If something measured again after you looked, the
-  old number is refused.
-- **The text size, the iOS version and the app version cannot be read yet.** Every result says so.
+- Before the first press, Calculator has to be in front and **every key has to be there exactly once**. The screen is read
+  again before each press. If it says something else by then, all keys are looked for again.
+- Every key is a tap by name of its own, so a sum takes a few seconds for each key.
+- **Without the names, nothing is pressed.** The reason is `screen_differs`, and the answer lists the names that are
+  there. There is no way back to places on the screen.
+- It knows the names in English and Korean. `ohand preset show calc` lists them.
 - The owner's rules count as for any input. Values are not saved or logged, but your shell may keep them in its history.
+
+**Tried on one real iPhone in Korean:** all 18 keys were found, and two sums were pressed in 41 and 52 seconds. In
+English it was only tried with a pretend iPhone, and those names come from the Calculator of macOS.
 
 ### Pages, maps and weather
 
-These are built in too. They open an app and press nothing, so there is nothing to measure:
+These are built in too. They open an app and press nothing, so there are no keys to find:
 
 ```sh
 ohand do web example.com --image page.png

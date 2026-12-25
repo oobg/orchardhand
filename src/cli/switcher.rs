@@ -531,6 +531,10 @@ impl<D: Device> Device for Watched<D> {
         })
     }
 
+    async fn clear(&mut self) {
+        self.inner.clear().await;
+    }
+
     async fn finish(&mut self) {
         self.inner.finish().await;
     }

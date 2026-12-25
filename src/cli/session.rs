@@ -367,7 +367,9 @@ impl Session {
             Request::Apps => self.apps(timer).await,
             Request::Screen => self.screen(timer).await,
             Request::Read { json, ids, part } => match self.read(*json, *ids, part, timer).await {
-                Err(why) if self.is_guided(&why).await => self.read_guided(*json, timer).await,
+                Err(why) if self.is_guided(&why).await => {
+                    self.read_guided(*json, part, timer).await
+                }
                 read => read,
             },
             Request::Check { json } => self.check(*json, timer).await,
@@ -504,6 +506,15 @@ impl Session {
             .any(|name| !is_bundle_id(name) && names::is_too_long(name))
         {
             return Err(Why::from(&Reason::AppChoice(Vec::new())));
+        }
+        // The iPhone may not answer with a list, and still open what is known already.
+        let known = self.control.known_apps();
+        let sure = wanted.iter().map(|name| match is_bundle_id(name) {
+            true => Some(Located::sure(name)),
+            false => names::known(&known, name).map(|app| Located::sure(&app.bundle_id)),
+        });
+        if let Some(sure) = sure.collect::<Option<Vec<_>>>() {
+            return Ok(sure);
         }
         let apps = self.control.apps().await.map_err(|r| Why::from(&r))?;
         let find = |name: &&str| {
@@ -692,17 +703,7 @@ impl Session {
         answer.text = Some(if json {
             elements::json(&tree)
         } else {
-            elements::part(&tree, part, false).map_err(|none| match none {
-                NoSection::Unknown => Why::new(
-                    Code::Invalid,
-                    "no section has this name now; see them with `ohand screen --outline`",
-                ),
-                NoSection::Incomplete => Why::new(
-                    Code::NoData,
-                    "a part of the screen did not arrive, and what did has no section with this \
-                     name; repeat the command",
-                ),
-            })?
+            text_of(&tree, part)?
         });
         tree.told.set();
         Ok(answer)
@@ -746,12 +747,17 @@ impl Session {
         Ok((front.ok_or_else(changed)?, guide::told(&tree)))
     }
 
-    async fn read_guided(&mut self, json: bool, timer: &mut Timer) -> Result<Answer, Why> {
+    async fn read_guided(
+        &mut self,
+        json: bool,
+        part: &Part,
+        timer: &mut Timer,
+    ) -> Result<Answer, Why> {
         let (_, view) = self.guided_tree(timer).await?;
         let mut answer = Answer::new(Ending::Ok, None);
         answer.text = Some(match json {
             true => elements::json(&view),
-            false => elements::text(&view),
+            false => text_of(&view, part)?,
         });
         view.told.set();
         Ok(answer)
@@ -798,9 +804,8 @@ impl Session {
         };
         let (mut pick, unclear) = elements::picker(Wanted::Named(named.clone()));
         let pick = move |tree: &Tree| {
-            let picked = guide::reference(tree, &pick(&guide::told(tree))?);
-            let picked = picked.filter(|picked| guide::may_press(tree, picked));
-            picked.ok_or_else(|| ONLY_ROWS.into())
+            let picked = pick(&guide::told(tree))?;
+            guide::to_press(tree, &picked).ok_or_else(|| ONLY_ROWS.into())
         };
         self.seen = None;
         let control = self.asking();
@@ -1971,14 +1976,26 @@ impl Session {
 
 /// What is known about the iPhone. It never says which app is in front.
 pub(crate) async fn describe(control: &Control) -> Found {
+    describe_with_front(control).await.0
+}
+
+/// Also what is in front, only for the one who may know it. `None` when that was not asked.
+pub(crate) async fn describe_with_front(
+    control: &Control,
+) -> (Found, Option<Result<Front, Reason>>) {
+    let mut said = None;
     let mut found = Found::new("saved", "tailscale");
     match control.link() {
         Link::Up | Link::Quiet => {
             // From its turn on, the control module limits the answer.
             let asked = control.front_and_power(TURN).await;
             if matches!(asked, Err(Reason::Waited | Reason::Busy)) {
-                return Found::busy();
+                return (Found::busy(), asked.err().map(Err));
             }
+            said = Some(match &asked {
+                Ok((front, _)) => Ok(front.clone()),
+                Err(reason) => Err(reason.clone()),
+            });
             let asked = status::answered(asked);
             found.connected = asked.is_ok();
             // There is no connection before the image is mounted.
@@ -2003,7 +2020,7 @@ pub(crate) async fn describe(control: &Control) -> Found {
         }
         Link::Down { error, .. } => found.error = Some(error),
     }
-    found
+    (found, said)
 }
 
 /// Waits for the connection. `was_up`: it worked before. `rules` can end the wait.
@@ -2354,8 +2371,22 @@ fn is_guided(policy: &Policy, front: &Front) -> bool {
 const GUIDED: &str = "the owner protects the app in front, and lets you only show them the way in it. `ohand screen` \
                       reads the rows that ohand knows, and `ohand tap --name` opens some of them. You can also go \
                       home or open another app";
-const ONLY_ROWS: &str = "only a row that opens another screen, or the way back, can be tapped here. Ask the owner to \
-                         do the rest";
+const ONLY_ROWS: &str = "only a row that opens another screen, or the way back, can be tapped here, and nothing while the \
+                         owner types. Ask the owner to do the rest";
+
+fn text_of(tree: &Tree, part: &Part) -> Result<String, Why> {
+    elements::part(tree, part, false).map_err(|none| match none {
+        NoSection::Unknown => Why::new(
+            Code::Invalid,
+            "no section has this name now; see them with `ohand screen --outline`",
+        ),
+        NoSection::Incomplete => Why::new(
+            Code::NoData,
+            "a part of the screen did not arrive, and what did has no section with this name; \
+             repeat the command",
+        ),
+    })
+}
 
 /// The rules, unless the owner made them stricter since the request began.
 fn still_permitted(rules: &Rules, before: Option<&Policy>) -> Result<Policy, Why> {

@@ -31,7 +31,7 @@ use crate::{
 const FORMAT: &str = "ohand.tree";
 const VERSION: u32 = 1;
 const UNCONFIRMED: &str = "cleanup_unconfirmed";
-const LEFT_OUT: &str = "changing_parts_left_out";
+pub(crate) const LEFT_OUT: &str = "changing_parts_left_out";
 /// More than this many elements are left out, and the tree says so.
 const MOST_ELEMENTS: usize = 3000;
 /// The short text cuts names and values after this many characters.
@@ -604,7 +604,7 @@ impl Tree {
             return None;
         }
         let keys = || self.elements.iter().filter(|e| e.kind == Kind::Key);
-        let has_all = self.has_all_elements() && !self.warnings.contains(&LEFT_OUT);
+        let has_all = self.has_everything();
         let layout = Layout::with_keys(|letter| {
             let mut names = keys().filter_map(|e| e.name.as_deref());
             names.any(|name| name.eq_ignore_ascii_case(letter))
@@ -1023,6 +1023,11 @@ impl Tree {
 
     pub fn has_all_elements(&self) -> bool {
         !self.missing.contains(&"elements")
+    }
+
+    /// Also nothing was left out because it was changing.
+    pub(crate) fn has_everything(&self) -> bool {
+        self.has_all_elements() && !self.warnings.contains(&LEFT_OUT)
     }
 
     /// Keeps only what an earlier reading also had, and says whether that was all.

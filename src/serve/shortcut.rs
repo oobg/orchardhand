@@ -38,7 +38,10 @@ use super::{
     tailnet::{TailnetOnly, allow},
     welcome::{self, ask},
 };
-use crate::phone::{Error, Result};
+use crate::{
+    cli::why,
+    phone::{Error, Result},
+};
 
 pub const PATH: &str = "/take";
 pub const APP: &str = "com.apple.shortcuts";
@@ -55,10 +58,7 @@ pub fn turn_on(store: &Store) -> Result<String> {
     // Nobody can stop protecting the app in between.
     store.update(|state| {
         if !state.is_protected(APP) {
-            return Err(Error::Invalid(format!(
-                "agents could read or change the shortcut. Protect the Shortcuts app first: \
-                 ohand protected add {APP}"
-            )));
+            return Err(why::SHORTCUTS_OPEN.error(&[APP]));
         }
         store
             .replace(FILE, hash(&key).as_bytes())
@@ -108,7 +108,7 @@ impl Works {
         }
         let why_not = match invite::look(store) {
             Ok(serving) => serving.shortcut.err(),
-            Err(why) => Some(why.into()),
+            Err(why) => Some(why),
         };
         Some(Self {
             works: why_not.is_none(),

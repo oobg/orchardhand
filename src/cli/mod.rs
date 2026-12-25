@@ -25,7 +25,7 @@ pub mod own;
 pub(crate) mod picture;
 mod points;
 pub(crate) mod preset;
-mod read_aloud;
+pub mod read_aloud;
 pub mod reason;
 pub mod revealed;
 mod room;
@@ -49,6 +49,7 @@ mod uses;
 pub mod versions;
 mod waiting;
 pub mod way;
+pub mod why;
 pub mod wire;
 pub mod zones;
 
@@ -79,7 +80,6 @@ use alias::{Alias, Aliases};
 use answer::{Answer, Ending, Go, Key, Keyboard, Noticed, Press, Request, Wait, Way, Why};
 use grid::Grid;
 use points::{Points, Target};
-use preset::{Measured, Preset};
 use reason::Code;
 use rules::Rules;
 use runs::Run;
@@ -764,20 +764,6 @@ pub enum PresetAction {
         /// From `ohand preset list`
         name: String,
     },
-    /// Find out where its places are on this iPhone. Opens the app, presses nothing
-    Measure {
-        /// From `ohand preset list`
-        name: String,
-        /// Save a picture with a cross on every place that would be pressed
-        #[arg(long, value_name = "FILE", required_unless_present = "accept")]
-        image: Option<PathBuf>,
-        /// Move a cross, such as 7=0.15,0.56
-        #[arg(long = "at", value_name = "PLACE=X,Y", value_parser = place, allow_hyphen_values = true)]
-        moved: Vec<(String, (f64, f64))>,
-        /// You have looked at the picture with this number, and every cross is where it should be
-        #[arg(long, value_name = "NUMBER", conflicts_with_all = ["image", "moved"])]
-        accept: Option<String>,
-    },
     /// Compare the screen that is in front now. Presses and opens nothing
     Check {
         /// From `ohand preset list`
@@ -847,15 +833,6 @@ pub enum NoteAction {
         /// From `ohand note list`
         name: String,
     },
-}
-
-fn place(text: &str) -> std::result::Result<(String, (f64, f64)), String> {
-    // A place can be named = itself.
-    let parsed = text.rsplit_once('=').and_then(|(name, at)| {
-        let (x, y) = at.split_once(',')?;
-        Some((name.to_owned(), (x.parse().ok()?, y.parse().ok()?)))
-    });
-    parsed.ok_or_else(|| "write it like 7=0.15,0.56".into())
 }
 
 fn goal(text: &str) -> std::result::Result<String, String> {
@@ -1035,7 +1012,7 @@ pub fn run(command: Command, given: Option<Address>) -> ExitCode {
                 .unwrap_or_else(|e| Err(Error::Invalid(format!("ohand broke down: {e}"))))
         });
     done.unwrap_or_else(|e| {
-        eprintln!("error: {e}");
+        why::say(&e);
         ExitCode::FAILURE
     })
 }
@@ -2056,40 +2033,6 @@ async fn use_preset(
             revealed::hide(dir, &name)?;
             println!("Agents do not see it any more. What they saw before, they may remember.");
         }
-        PresetAction::Measure {
-            name,
-            accept: Some(number),
-            ..
-        } => {
-            let preset = preset::load(&name)?;
-            Measured::accept(dir, &name, &preset, &saved_or(find()?)?, &number)?;
-            println!("`ohand do {name}` can be used now.");
-        }
-        PresetAction::Measure {
-            name, image, moved, ..
-        } => {
-            let began = Instant::now();
-            refuse_terminal(image.as_deref())?;
-            let preset = preset::load(&name)?;
-            let address = saved_or(find()?)?;
-            let screen = opened(dir, &address, &preset).await;
-            history::note(dir, "preset", screen.as_ref().ok(), began.elapsed()).finish();
-            let screen = screen?;
-            let Some(png) = &screen.png else {
-                return present(&screen, None, Out::default(), began);
-            };
-            let (measured, marked) = Measured::new(&preset, &address, png, &moved)?;
-            if let Some(file) = image {
-                saved::write_private(&file, &marked)
-                    .map_err(|e| Error::Invalid(format!("cannot save the picture: {e}")))?;
-            }
-            measured.save(dir, &name)?;
-            println!(
-                "Look at the picture. Its number is {number}. If every cross is on its button, run: \
-                 ohand preset measure {name} --accept {number}",
-                number = measured.number()
-            );
-        }
         PresetAction::Check { name } if !preset::is_built_in(&name) => {
             let began = Instant::now();
             let preset = own::Own::load(dir, &name)?;
@@ -2103,58 +2046,18 @@ async fn use_preset(
         PresetAction::Check { name } => {
             let began = Instant::now();
             let preset = preset::load(&name)?;
-            let address = saved_or(find()?)?;
-            let measured = Measured::load(dir, &name, &preset, &address)?;
-            let mut screen = ask(dir, &address, &Request::Screen).await;
-            if let Ok(screen) = &mut screen {
-                compare(&preset, &measured, screen, Ending::Failed);
-            }
-            return finish(dir, "preset", screen, None, Out::default(), began);
+            let looked = preset::look(dir, &saved_or(find()?)?, &preset).await;
+            let answer = looked.map(|(answer, keys)| {
+                print!("{}", keys.unwrap_or_default());
+                answer
+            });
+            return finish(dir, "preset", answer, None, Out::default(), began);
         }
     }
     Ok(ExitCode::SUCCESS)
 }
 
-/// Opens the app of a preset and takes a picture.
-async fn opened(dir: &Path, address: &Address, preset: &Preset) -> Result<Answer> {
-    let open = Request::Open {
-        app: preset.app.clone(),
-        show: false,
-    };
-    let opened = ask(dir, address, &open).await?;
-    if opened.outcome != Ending::Sent || opened.reason.is_some() {
-        return Ok(opened);
-    }
-    let mut screen = ask(dir, address, &Request::Screen).await?;
-    screen.timing.splice(0..0, opened.timing);
-    Ok(screen)
-}
-
-/// Turns the answer into a refusal, unless the screen is the one that was
-/// measured.
-fn compare(preset: &Preset, measured: &Measured, screen: &mut Answer, refused: Ending) -> bool {
-    let Some(png) = &screen.png else {
-        return false;
-    };
-    let why = if screen.app.as_ref() != Some(&preset.app) {
-        Some("another app is in front".into())
-    } else {
-        measured.differs(png)
-    };
-    screen.unchecked = preset::UNCHECKED.map(String::from).to_vec();
-    if let Some(why) = why {
-        screen.outcome = refused;
-        screen.reason = Some(Why::new(
-            Code::ScreenDiffers,
-            format!("nothing was pressed: {why}. If the app is right, measure the preset again"),
-        ));
-        return false;
-    }
-    true
-}
-
-/// Every part is a request of its own with the usual checks, and the presses
-/// name the picture that was compared.
+/// Every part is a request of its own with the usual checks.
 async fn run_preset(
     dir: &Path,
     address: &Address,
@@ -2169,34 +2072,7 @@ async fn run_preset(
     if let Some(link) = links::find(name) {
         return ask(dir, address, &link.request(values, show)?).await;
     }
-    let preset = preset::load(name)?;
-    let measured = Measured::load(dir, name, &preset, address)?;
-    // Before anything is sent.
-    let steps = preset.moves(values, &measured)?;
-    let mut screen = opened(dir, address, &preset).await?;
-    let began = Instant::now();
-    if !compare(&preset, &measured, &mut screen, Ending::NotSent) {
-        if screen.outcome == Ending::Failed {
-            screen.outcome = Ending::NotSent;
-        }
-        // It was only for the comparison.
-        screen.png = None;
-        return Ok(screen);
-    }
-    let compared = answer::Step {
-        step: "compare".into(),
-        ms: u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX),
-    };
-    let presses = Request::Batch {
-        steps,
-        capture: screen.capture,
-        show,
-    };
-    let mut answer = ask(dir, address, &presses).await?;
-    let before = screen.timing.into_iter().chain([compared]);
-    answer.timing.splice(0..0, before);
-    answer.unchecked = screen.unchecked;
-    Ok(answer)
+    preset::run(dir, address, &preset::load(name)?, values, show).await
 }
 
 async fn walk_preset(
@@ -3061,9 +2937,6 @@ pub(crate) fn describe(answer: &Answer) -> String {
     }
     if let Some(name) = &answer.found_by_sound {
         text += &format!("  found by sound: {name}");
-    }
-    if !answer.unchecked.is_empty() {
-        text += &format!("  not checked: {}", answer.unchecked.join(", "));
     }
     if let Some(next) = next_of(answer) {
         text += &format!("\nNext: {next}");

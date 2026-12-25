@@ -523,6 +523,7 @@ impl From<&Unclear> for Why {
             Unclear::OtherApp | Unclear::NoZone => Code::WrongApp,
             Unclear::Outside => Code::OutsideZone,
             Unclear::Risky => Code::Risky,
+            Unclear::OfACode => Code::DigitKey,
         };
         Self::new(code, unclear.to_string())
     }
@@ -646,6 +647,7 @@ impl From<&Reason> for Why {
             Reason::OldMark | Reason::UsedScreen => Code::OldScreen,
             Reason::Incomplete => Code::Incomplete,
             Reason::AppsSilent => Code::AppsSilent,
+            Reason::AppsUnlisted => Code::AppsUnlisted,
             Reason::Phone(_) => Code::Iphone,
             _ => Code::Refused,
         };
@@ -746,9 +748,6 @@ pub struct Answer {
     pub glance: Option<Glance>,
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub timing: Vec<Step>,
-    /// What a preset relied on without being able to check it.
-    #[serde(skip_serializing_if = "Vec::is_empty", default)]
-    pub unchecked: Vec<String>,
     /// The calls to the iPhone behind these times.
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub calls: Vec<Call>,
@@ -786,7 +785,6 @@ impl Answer {
             glance: None,
             timing: Vec::new(),
             calls: Vec::new(),
-            unchecked: Vec::new(),
             found_by_sound: None,
             png: None,
             text: None,
