@@ -12,7 +12,8 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # A run of main finishes, and saves the build cache for the pull requests.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   ohand:
