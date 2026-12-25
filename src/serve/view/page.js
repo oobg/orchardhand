@@ -381,6 +381,7 @@ function showPicture() {
       : "ohand cannot show the screen of a real iPhone yet. Everything else here works.";
   $("nothing").hidden = !none;
   setText("nothing", none);
+  $("late").hidden = isOver || !now.is_late;
   $("note").hidden = canPlay !== false || !now.has_picture;
   setText("note", "This browser cannot play the iPhone's video, so the picture changes every 3 seconds. Chrome and Safari play it.");
 }

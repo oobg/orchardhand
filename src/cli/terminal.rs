@@ -34,8 +34,27 @@ impl Terminal {
         }
     }
 
+    /// For commands that an agent or another program may also run. Those get English and
+    /// the plain name of the program, wherever they are.
+    pub fn of_a_command() -> Self {
+        let mut terminal = Self::new();
+        if !std::io::stdout().is_terminal() {
+            terminal.language = Language::English;
+            terminal.ohand = "ohand".into();
+        }
+        terminal
+    }
+
+    pub fn language(&self) -> Language {
+        self.language
+    }
+
     pub fn say(&self, words: &Words) {
-        self.show(&words.told_in(self.language, &self.ohand));
+        self.show(&self.text(words));
+    }
+
+    pub fn text(&self, words: &Words) -> String {
+        words.told_in(self.language, &self.ohand)
     }
 
     /// Says the same way, for as long as the process runs.

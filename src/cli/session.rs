@@ -397,6 +397,15 @@ impl Session {
                 let wanted = Wanted::Spot(spot.clone());
                 self.tap_named(wanted, *press, *wait, *show, timer).await
             }
+            Request::TapInside {
+                wanted,
+                press,
+                wait,
+                show,
+            } => {
+                let wanted = wanted.clone();
+                self.tap_named(wanted, *press, *wait, *show, timer).await
+            }
             Request::TapBeside {
                 spot,
                 by,
@@ -1206,12 +1215,12 @@ impl Session {
         self.recheck_switcher(timer).await;
         let front = timer.time("front", self.front()).await?;
         let expect = expected(&front).ok_or_else(|| Why::from(&Unread::Locked))?;
-        let screen = match &wanted {
+        let screen = match wanted.what() {
             Wanted::Named(named) => named.screen.clone(),
             Wanted::Spot(spot) if expect != Expect::App(spot.app.clone()) => {
                 return Err(Why::new(Code::WrongApp, OTHER_APP));
             }
-            Wanted::Spot(_) => None,
+            _ => None,
         };
         let tap = TapRead {
             how: Read {
@@ -1437,6 +1446,7 @@ impl Session {
                 Move::Tap { .. }
                     | Move::TapNamed { .. }
                     | Move::TapSpot { .. }
+                    | Move::TapInside { .. }
                     | Move::Swipe { .. }
                     | Move::Type { .. }
             )
@@ -1936,8 +1946,13 @@ fn is_by_name(moves: &[Move]) -> bool {
                 }
         )
     };
-    matches!(first, Some(Move::TapNamed { .. } | Move::TapSpot { .. }))
-        && !moves.iter().any(needs_picture)
+    let is_named = |step: &Move| {
+        matches!(
+            step,
+            Move::TapNamed { .. } | Move::TapSpot { .. } | Move::TapInside { .. }
+        )
+    };
+    first.is_some_and(is_named) && !moves.iter().any(needs_picture)
 }
 
 /// The second says why a tap by name chose nothing.
@@ -1947,6 +1962,7 @@ fn step_of(step: &Move) -> Result<(control::Step, Option<WhyNot>), Why> {
             let wanted = Wanted::Named(Named::only(name.clone(), *kind));
             return tap_of(wanted, *press);
         }
+        Move::TapInside { wanted, press } => return tap_of(wanted.clone(), *press),
         Move::TapSpot { spot, press } => return tap_of(Wanted::Spot(spot.clone()), *press),
         Move::Tap { x, y, press } => control::Step::Tap {
             target: Target::Point(point(*x, *y)?),
@@ -2000,6 +2016,10 @@ fn misplaced(moves: &[Move], front: Option<&Expect>) -> bool {
             false
         }
         Move::TapSpot { spot, .. } => app.is_some_and(|app| *app != spot.app),
+        Move::TapInside { wanted, .. } => match wanted.what() {
+            Wanted::Spot(spot) => app.is_some_and(|app| *app != spot.app),
+            _ => false,
+        },
         _ => false,
     })
 }
