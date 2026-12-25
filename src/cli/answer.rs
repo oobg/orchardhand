@@ -7,7 +7,7 @@ use super::{calls::Call, reason::Code};
 use crate::{
     check::{Language, Refusal},
     control::{self, Front, Outcome, Reason, tree::Unread},
-    elements::{Choice, Named, Part, Unclear},
+    elements::{Choice, List, Named, Part, Unclear},
 };
 
 /// `capture` names the picture the caller has just looked at. Without it, the
@@ -24,6 +24,20 @@ pub enum Request {
         ids: bool,
         /// Only as text.
         part: Part,
+    },
+    /// A short list of what can be tapped.
+    Choices {
+        goal: String,
+    },
+    /// Taps what has this number in such a list.
+    Pick {
+        screen: String,
+        number: usize,
+        press: Press,
+        /// Come back with the next list.
+        look: bool,
+        /// For the next list. Without it, the goal of this one.
+        goal: Option<String>,
     },
     /// Accessibility problems on the screen, without the names on it.
     Check {
@@ -108,7 +122,11 @@ impl Request {
     pub fn is_input(&self) -> bool {
         !matches!(
             self,
-            Self::Apps | Self::Screen | Self::Read { .. } | Self::Check { .. }
+            Self::Apps
+                | Self::Screen
+                | Self::Read { .. }
+                | Self::Choices { .. }
+                | Self::Check { .. }
         )
     }
 
@@ -500,6 +518,9 @@ pub struct Answer {
     /// What the screen says now, when it changed before a tap by name.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub screen: Option<String>,
+    /// What can be tapped now.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub list: Option<List>,
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub timing: Vec<Step>,
     /// What a preset relied on without being able to check it.
@@ -536,6 +557,7 @@ impl Answer {
             apps: None,
             choices: Vec::new(),
             screen: None,
+            list: None,
             timing: Vec::new(),
             calls: Vec::new(),
             unchecked: Vec::new(),

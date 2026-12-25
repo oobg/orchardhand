@@ -80,8 +80,11 @@ not supported.
 A tap at a point, a scroll and text name the capture the agent decided on. It must be the agent's newest one, less than 60 seconds old,
 and the same app must still be in front. Each capture is good for one input. Any input, also from another agent, and
 `ohand take` make earlier captures invalid. A screenshot by another agent does not. Most actions answer with a new
-capture. `iphone_tap`, `iphone_open_app` and `iphone_batch` with `"show": false` skip it, which is faster when the
-agent does not need to look.
+capture. `iphone_tap` and `iphone_batch` with `"show": false` skip it, which is faster when the agent does not need to look.
+
+`iphone_open_app` answers with what `answer` says: `"picture"` (the default), `"text"` or `"nothing"`. The text is the one
+of `iphone_read_screen`, by the same rules and with the number of the screen, so a [tap by name](#tap-by-name) can follow
+without another request. The iPhone then does not have to share its screen. A point still needs a capture.
 
 `"small": true` on any action with a picture gives one with a third of the iPhone's width and height, not half. It is less
 than half as much to send, which helps on a slow connection. Small text may be hard to read.

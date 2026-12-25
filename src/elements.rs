@@ -8,8 +8,10 @@ use crate::{
     control::{SCREENS_KEPT, tree::Tree},
 };
 
+mod choices;
 mod find;
 
+pub use choices::{Item, List, choices};
 pub use find::{Choice, Kind, Named, Unclear, find, picker};
 
 /// The screens that one reader was given, by their numbers. Others who use the same
