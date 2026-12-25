@@ -1,12 +1,12 @@
 //! `ohand run --name` as a real program, with a pretend iPhone.
 
+#[macro_use]
 mod common;
 
 use std::time::Duration;
 
 use common::{Fake, Folder, keep, ohand, run, text};
 use orchardhand::cli::runs::{self, State};
-use tokio::time::sleep;
 
 const LONG: Duration = Duration::from_secs(600);
 
@@ -36,9 +36,7 @@ async fn a_routine_with_a_name_runs_once() {
             let all = runs::list(&folder.0).unwrap();
             all.first().is_some_and(|run| run.state == State::Running)
         };
-        while !is_running() {
-            sleep(Duration::from_millis(10)).await;
-        }
+        wait_while!(!is_running());
         let refused = run(&folder, &morning).await;
         assert_eq!(refused.status.code(), Some(3));
         assert_eq!(code(&refused), "already_running");
@@ -85,9 +83,7 @@ async fn a_run_that_was_killed_is_not_repeated_by_itself() {
         .stdout(std::process::Stdio::null())
         .spawn()
         .unwrap();
-    while phone.at().buttons.is_empty() {
-        sleep(Duration::from_millis(10)).await;
-    }
+    wait_while!(phone.at().buttons.is_empty());
     child.kill().unwrap();
     child.wait().unwrap();
     let again = run(&folder, &daily).await;

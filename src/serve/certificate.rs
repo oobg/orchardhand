@@ -34,7 +34,11 @@ use super::{
     state::{DAY, Store, random},
     tls,
 };
-use crate::phone::{Error, Result};
+use crate::{
+    aloud::warn_once,
+    cli::setup::words::{Line, Words},
+    phone::{Error, Result},
+};
 
 const FILE: &str = "certificate.json";
 /// Of the authority. Replacing it means a new invitation for every agent.
@@ -364,7 +368,11 @@ impl ResolvesServerCert for Current {
     /// Without a certificate, the connection is refused.
     fn resolve(&self, _: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
         self.get()
-            .inspect_err(|e| complain!("warning: no agent can connect: {e}"))
+            .inspect_err(|e| {
+                warn_once(Words::because(Line::NoneCanConnect, e), || {
+                    complain!("warning: no agent can connect: {e}");
+                });
+            })
             .ok()
     }
 }

@@ -1,5 +1,9 @@
 //! Runs the control rules against a fake phone. Time is paused, so waits cost nothing.
 
+#[macro_use]
+#[path = "common/wait.rs"]
+mod wait;
+
 use std::{
     collections::VecDeque,
     sync::{Arc, Mutex, MutexGuard},
@@ -816,9 +820,7 @@ async fn an_input_that_nothing_answers_afterwards_is_unknown() {
     let control = start(&phone);
     let watcher = phone.clone();
     tokio::spawn(async move {
-        while at(&watcher).events.is_empty() {
-            sleep(Duration::from_millis(5)).await;
-        }
+        wait_while!(at(&watcher).events.is_empty());
         at(&watcher).front_delay = Duration::from_secs(3600);
     });
     let report = control.tap(middle()).await;
@@ -1302,9 +1304,7 @@ async fn a_connection_that_stays_quiet_is_replaced_once_a_new_one_works() {
     let control = start(&phone);
     look(&control).await;
     at(&phone).front_delay = Duration::from_secs(3600);
-    while at(&phone).connected_at.len() < 2 {
-        sleep(Duration::from_secs(1)).await;
-    }
+    wait_while!(at(&phone).connected_at.len() < 2, Duration::from_secs(1));
     at(&phone).front_delay = Duration::from_millis(50);
     assert_eq!(control.link(), Link::Up);
     // What was read over the old connection no longer counts.
@@ -1765,9 +1765,7 @@ async fn deleting_stops_before_it_reaches_the_text_of_another_field() {
         at(&phone).caps_lost = 1;
         let watched = phone.clone();
         tokio::spawn(async move {
-            while backspaces(&watched) < after {
-                sleep(Duration::from_millis(1)).await;
-            }
+            wait_while!(backspaces(&watched) < after, Duration::from_millis(1));
             at(&watched).page = Some(Page {
                 name: Some("Other".into()),
                 ..Page::holding("다른 칸의 글")
@@ -2245,9 +2243,7 @@ async fn typing_stops_when_another_app_comes_to_the_front() {
     let control = start(&phone);
     let watcher = phone.clone();
     tokio::spawn(async move {
-        while at(&watcher).events.len() < 10 {
-            sleep(Duration::from_millis(5)).await;
-        }
+        wait_while!(at(&watcher).events.len() < 10);
         at(&watcher).front = Front::App("com.apple.mobilephone".into());
     });
     let text = "가나다라마바사".repeat(10);
@@ -3331,9 +3327,7 @@ async fn typing_stops_once_the_phone_no_longer_says_which_app_is_in_front() {
         let control = control.clone();
         async move { control.type_text(text).await }
     });
-    while key_downs(&phone).len() < 20 {
-        sleep(Duration::from_millis(5)).await;
-    }
+    wait_while!(key_downs(&phone).len() < 20);
     at(&phone).front = Front::Hidden;
     let report = typing.await.unwrap();
     let expected = (Outcome::Unknown, Some(Reason::AppHidden));
@@ -3544,9 +3538,7 @@ async fn quick_taps_end_at_once_when_paused_or_without_an_answer() {
             let control = control.clone();
             async move { control.batch(batch).await }
         });
-        while downs(&phone) < 2 {
-            sleep(Duration::from_millis(10)).await;
-        }
+        wait_while!(downs(&phone) < 2, Duration::from_millis(10));
         match how {
             0 => halt.stop(),
             1 => assert!(control.stop().await),
@@ -4537,9 +4529,7 @@ async fn no_input_goes_out_while_a_finger_may_be_down() {
         };
         async move { control.tap(long).await }
     });
-    while downs(&phone) == 0 {
-        sleep(Duration::from_millis(10)).await;
-    }
+    wait_while!(downs(&phone) == 0, Duration::from_millis(10));
     at(&phone).deaf = true;
     assert_eq!(task.await.unwrap().outcome, Outcome::Unknown);
     control.capture().await.unwrap();
@@ -4687,9 +4677,7 @@ async fn the_app_switcher_opens_and_home_leaves_it_too() {
         if let Some(ms) = change {
             let phone = phone.clone();
             tokio::spawn(async move {
-                while !at(&phone).switcher {
-                    sleep(Duration::from_millis(5)).await;
-                }
+                wait_while!(!at(&phone).switcher);
                 sleep(Duration::from_millis(ms)).await;
                 stream.send_replace(Scene {
                     is_still: false,
@@ -4971,9 +4959,7 @@ async fn typing_away(phone: &Shared) -> tokio::task::JoinHandle<Report> {
     let control = start(phone);
     let request = typing(&"가나다라마바사아자차카타파하".repeat(6));
     let typing = tokio::spawn(async move { control.type_text(request).await });
-    while key_downs(phone).len() < 20 {
-        sleep(Duration::from_millis(5)).await;
-    }
+    wait_while!(key_downs(phone).len() < 20);
     typing
 }
 
@@ -5002,9 +4988,7 @@ async fn few_keys_go_out_while_the_phone_does_not_say_what_is_in_front() {
         let control = start(&phone);
         let request = typing(&"가나다라마바사아자차카타파하".repeat(12));
         let typing = tokio::spawn(async move { control.type_text(request).await });
-        while key_downs(&phone).is_empty() {
-            sleep(Duration::from_millis(5)).await;
-        }
+        wait_while!(key_downs(&phone).is_empty());
         at(&phone).front = Front::Home;
         at(&phone).front_delay = Duration::from_secs(delay);
         let report = typing.await.unwrap();
@@ -5056,9 +5040,7 @@ async fn taking_the_phone_back_soon_ends_a_long_text() {
             let control = control.clone();
             async move { control.type_text_and(text, Wait::Checked).await }
         });
-        while key_downs(&phone).is_empty() {
-            sleep(Duration::from_millis(5)).await;
-        }
+        wait_while!(key_downs(&phone).is_empty());
         sleep(Duration::from_millis(300)).await;
         let began = Instant::now();
         let handed = control.hand_over("taken_over").await;
@@ -5191,9 +5173,7 @@ async fn the_keyboard_goes_only_after_the_phone_has_written_everything() {
     at(&phone).elements = field();
     let watcher = phone.clone();
     let released = tokio::spawn(async move {
-        while at(&watcher).released_after.is_empty() {
-            sleep(Duration::from_millis(5)).await;
-        }
+        wait_while!(at(&watcher).released_after.is_empty());
         Instant::now()
     });
     let report = start(&phone)
@@ -6305,9 +6285,10 @@ async fn after_a_caller_left_no_earlier_reading_counts() {
         };
         async move { control.tap_read(tap, first).await }
     });
-    while at(&phone).events.last() != Some(&Event::Up) {
-        sleep(Duration::from_millis(1)).await;
-    }
+    wait_while!(
+        at(&phone).events.last() != Some(&Event::Up),
+        Duration::from_millis(1)
+    );
     task.abort();
     assert!(task.await.unwrap_err().is_cancelled());
     sleep(Duration::from_secs(5)).await;
@@ -6503,6 +6484,29 @@ async fn no_key_goes_down_without_permission() {
     assert_eq!(report.reason, Some(why));
     assert_not_sent(&report, &phone);
     assert!(at(&phone).events.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn permission_is_asked_right_before_the_first_key() {
+    let again = Type {
+        clear: true,
+        ..typing("hi")
+    };
+    // Also where the keys begin with a pause.
+    for text in [typing("hi"), typing(" hi"), typing("한"), again] {
+        let phone = phone();
+        at(&phone).elements = field();
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let kept = asked.clone();
+        let control = start(&phone).asking_first(move || {
+            kept.lock().unwrap().push(Instant::now());
+            Ok(())
+        });
+        let what = text.text.clone();
+        control.type_text(text).await;
+        let first = at(&phone).times[0];
+        assert_eq!(asked.lock().unwrap()[0], first, "{what}");
+    }
 }
 
 #[tokio::test(start_paused = true)]

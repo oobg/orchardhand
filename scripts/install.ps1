@@ -68,18 +68,47 @@ function Test-InPath([string] $Folder) {
     return @($env:Path -split ';' | ForEach-Object { $_.TrimEnd('\') }) -contains $Folder.TrimEnd('\')
 }
 
-# Whether other users can change what is in this folder.
-function Test-Shared([string] $Folder) {
-    # Writing, adding, deleting, or changing who may do that. Also for "everything".
-    $changes = 0x2 -bor 0x4 -bor 0x40 -bor 0x10000 -bor 0x40000 -bor 0x80000 -bor 0x10000000 -bor 0x40000000
+# Whether other users can change what is in this folder, also through a folder above it or
+# where a link points. What is above the folder of the user is not looked at.
+function Test-Shared([string] $Folder, [bool] $IsAbove = $false) {
+    # Deleting, or changing who may do that. Also for "everything".
+    $replaces = 0x40 -bor 0x10000 -bor 0x40000 -bor 0x80000 -bor 0x10000000
+    # Writing and adding too. That is usual in C:\, and replaces nothing that is there.
+    $changes = $replaces -bor 0x2 -bor 0x4 -bor 0x40000000
     # The user, Windows itself, administrators, and whoever makes a file.
     $trusted = @([Security.Principal.WindowsIdentity]::GetCurrent().User.Value, 'S-1-5-18', 'S-1-5-32-544', 'S-1-3-0', 'S-1-3-4',
         'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464')
-    $rules = (Get-Acl -LiteralPath $Folder).GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])
-    return @($rules | Where-Object {
-        $_.AccessControlType -eq 'Allow' -and ([int] $_.FileSystemRights -band $changes) -and
-            $trusted -notcontains $_.IdentityReference.Value
-    }).Count -gt 0
+    while ($Folder) {
+        if (Test-Path -LiteralPath $Folder -PathType Container) {
+            $acl = Get-Acl -LiteralPath $Folder
+            $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier])
+            if (-not $owner -or $trusted -notcontains $owner.Value) { return $true }
+            $wanted = if ($IsAbove) { $replaces } else { $changes }
+            $found = @($acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) | Where-Object {
+                $_.AccessControlType -eq 'Allow' -and ([int] $_.FileSystemRights -band $wanted) -and
+                    $trusted -notcontains $_.IdentityReference.Value -and
+                    # Some are only for what is made in it later.
+                    -not ($IsAbove -and ($_.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly))
+            })
+            if ($found.Count) { return $true }
+            if ($Folder.TrimEnd('\') -eq "$env:USERPROFILE".TrimEnd('\')) { return $false }
+            $item = Get-Item -LiteralPath $Folder -Force
+            if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                foreach ($target in @($item.Target | Where-Object { $_ })) {
+                    if (-not [IO.Path]::IsPathRooted($target)) { $target = Join-Path (Split-Path -Parent $Folder) $target }
+                    if (Test-Shared $target $IsAbove) { return $true }
+                }
+            }
+        }
+        $IsAbove = $true
+        $Folder = Split-Path -Parent $Folder
+    }
+    return $false
+}
+function Assert-NotShared([string] $Folder) {
+    if (Test-Shared $Folder) {
+        throw "Other users can change $Folder or a folder above it, so ohand must not start by itself there. Look at it with: icacls"
+    }
 }
 
 if (-not $InstallDir) {
@@ -218,6 +247,12 @@ if (Test-Path -LiteralPath $Bin) {
         throw "$Bin was not installed by this script, or was changed since. Move it away first."
     }
 }
+$runsAtLogin = $Autostart
+# Also when it was installed there before, or the owner named the folder.
+if ($runsAtLogin) { Assert-NotShared $InstallDir }
+elseif (-not $NoAutostart -and -not $Uninstall -and (Get-Autostart) -and (Test-Shared $InstallDir)) {
+    Write-Warning "ohand starts by itself from $InstallDir, but other users can change that folder or one above it. Look at it with: icacls"
+}
 if ($Autostart -and (Get-Task) -and -not (Get-Autostart)) {
     throw "The task $TaskName was not made by this script, or was changed since. Rename it first."
 }
@@ -272,6 +307,7 @@ try {
     if (-not (Test-Path -LiteralPath $From -PathType Leaf)) { throw "There is no file $From" }
 
     New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
+    if ($runsAtLogin) { Assert-NotShared $InstallDir }
     $replaced = Test-Path -LiteralPath $Bin
     $new = Join-Path $InstallDir "ohand-$([Guid]::NewGuid().ToString('N')).exe"
     Copy-Item -LiteralPath $From -Destination $new

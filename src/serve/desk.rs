@@ -29,7 +29,7 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    access::{Access, Caller, DISCONNECTED, NO_PERMISSION, Need, TAKEN},
+    access::{Access, Caller, DISCONNECTED, NO_PERMISSION, Need, TAKEN, check_kept_out},
     live::{Live, Working},
     state::is_bundle_id,
     timing::{Clock, Timed, Times},
@@ -984,14 +984,6 @@ fn check_allowed(
     Ok(())
 }
 
-/// Like [`check_allowed`], but it also fails when the count cannot be read.
-fn may_begin(access: &dyn Access, caller: &Caller, takes: u64) -> Result<(), String> {
-    match access.takes()? {
-        (now, false) if now == takes => access.permit(caller, Need::Act),
-        _ => Err(TAKEN.into()),
-    }
-}
-
 /// Answers everything that was asked for before the owner took control.
 fn drop_waiting(
     access: &dyn Access,
@@ -1023,7 +1015,9 @@ pub(crate) async fn hand_over(control: &Control) -> bool {
     match timeout(LET_GO + REST, control.hand_over("taken_over")).await {
         Ok(handed) => {
             if !handed.at_rest {
-                complain!("warning: the iPhone may not show its own keyboard for a moment");
+                warn(Line::KeyboardLate, || {
+                    complain!("warning: the iPhone may not show its own keyboard for a moment");
+                });
             }
             handed.lifted
         }
@@ -1163,7 +1157,10 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
                 if let Err(why) = check_protected(&*access, &apps.borrow()) {
                     break why;
                 }
-                if let Err(why) = check_kept_out(&*access, keep_out.borrow().as_deref()) {
+                // Another protected app ends a batch.
+                let is_kept_out =
+                    |apps: Vec<_>| check_kept_out(&apps, keep_out.borrow().as_deref());
+                if let Err(why) = access.protected().and_then(is_kept_out) {
                     break why;
                 }
                 sleep(WATCH).await;
@@ -1339,17 +1336,6 @@ fn check_protected(access: &dyn Access, apps: &[String]) -> Result<(), String> {
         }
     }
     Ok(())
-}
-
-/// Ends a batch when the owner protects another app.
-fn check_kept_out(access: &dyn Access, kept_out: Option<&[String]>) -> Result<(), String> {
-    let Some(kept_out) = kept_out else {
-        return Ok(());
-    };
-    if access.protected()?.iter().all(|app| kept_out.contains(app)) {
-        return Ok(());
-    }
-    Err("the user protected another app meanwhile".into())
 }
 
 impl Run<'_> {
@@ -1565,15 +1551,12 @@ impl Hands<'_> {
     /// Asks for all of the owner's rules again right before every input.
     fn asking(&self, run: &Run<'_>, control: &Control) -> Control {
         let (access, caller, takes) = (self.access.clone(), run.caller.clone(), run.takes);
-        let needs_look = matches!(run.order, Order::TapNamed { .. });
+        let needs: &[Need] = match run.order {
+            Order::TapNamed { .. } => &[Need::Act, Need::Look],
+            _ => &[Need::Act],
+        };
         let kept_out = run.keep_out.borrow().clone();
-        control.asking_first(move || {
-            may_begin(&*access, &caller, takes)?;
-            if needs_look {
-                access.permit(&caller, Need::Look)?;
-            }
-            check_kept_out(&*access, kept_out.as_deref())
-        })
+        control.asking_first(move || access.may_begin(&caller, needs, takes, kept_out.as_deref()))
     }
 
     /// A picture, or what the agent may know about why there is none.
