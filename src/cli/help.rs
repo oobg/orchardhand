@@ -114,8 +114,14 @@ pub const MORE: &[More] = &[
     More {
         command: "use",
         group: "Connect",
-        notes: &["Saves the address and the place of the pairing file, not its contents."],
-        examples: &["ohand use 100.101.102.103 --pairing-file ~/iphone.plist"],
+        notes: &[
+            "Saves the address and the place of the pairing file, not its contents.",
+            "A name is looked up once, in Tailscale on this computer, and its address is saved. If several devices have the name, it asks which one, and without a terminal it saves nothing.",
+        ],
+        examples: &[
+            "ohand use 100.101.102.103 --pairing-file ~/iphone.plist",
+            "ohand use my-iphone --pairing-file ~/iphone.plist",
+        ],
         ..NONE
     },
     More {
@@ -567,9 +573,11 @@ pub const MORE: &[More] = &[
             "Use it when you know every step and need not look in between.",
             "All lines are read before the first step goes out.",
             "It has 2 minutes. While `ohand serve` runs, waits and text that alone take longer are refused before the first step.",
-            "It needs no picture when it begins with open, home, back or recents and has no tap or swipe.",
+            "It needs no picture when it begins with open, home, back or recents and has no tap or swipe. Nor when it begins with tap --name and has no point, swipe or --keyboard.",
+            "tap --name reads the screen right before, so it also works after a type. It stops when not exactly one thing fits, and at names like Send, Delete or OK.",
+            "For a button that opens a field, name the field: type --name To \"Kim\" types only if that field has the cursor.",
             "Put type first, or right after the tap on its field, and then without --keyboard. It waits for the cursor and the keyboard. If the field ends up with another text, the run stops.",
-            "After a tap and a type, look before the next tap or swipe, because the keyboard moves the screen.",
+            "After a tap and a type, look before the next tap at a point or swipe, because the keyboard moves the screen. Or tap by name.",
             "Keep a step that sends, pays or deletes out of it.",
             "For a routine that something starts by the clock, give it a --name, so that it never runs twice at a time. --once-per 12h also skips it when it was sent in the last 12 hours. A run that ended in unknown or partial is not repeated in that time either.",
         ],

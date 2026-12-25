@@ -26,8 +26,8 @@ use orchardhand::{
 };
 
 use tokio::{
-    sync::watch,
-    task::{JoinHandle, spawn_blocking},
+    sync::{oneshot, watch},
+    task::JoinHandle,
     time::{Instant, sleep, timeout},
 };
 
@@ -54,8 +54,8 @@ pub struct Phone {
     /// The iPhone never says that a finger was lifted.
     pub keeps_finger: bool,
     pub connections: usize,
-    /// What the next connection waits for, and how long.
-    pub waits: Option<(&'static str, Duration)>,
+    /// What the next connection waits for, and what ends that.
+    pub waits: Option<(&'static str, oneshot::Receiver<()>)>,
     pub captures: usize,
     /// How often its screen was read as text.
     pub trees: usize,
@@ -275,9 +275,9 @@ impl Connect for Fake {
 
     async fn connect(&mut self, say: Say<'_>) -> Result<Self, Fault> {
         let waits = self.at().waits.take();
-        if let Some((what, time)) = waits {
+        if let Some((what, end)) = waits {
             say(what);
-            sleep(time).await;
+            let _ = end.await;
         }
         let mut phone = self.at();
         phone.connections += 1;
@@ -597,11 +597,12 @@ pub async fn keep_claimed(
     keeping
 }
 
+/// Ends the command when nobody waits for it any more. Otherwise a test could wait for it
+/// forever at its end.
 pub async fn run(folder: &Folder, args: &[&str]) -> Output {
-    let mut command = ohand(folder);
-    command.args(args);
-    let output = spawn_blocking(move || command.output().unwrap());
-    timeout(Duration::from_secs(30), output)
+    let mut command = tokio::process::Command::from(ohand(folder));
+    command.args(args).kill_on_drop(true);
+    timeout(Duration::from_secs(30), command.output())
         .await
         .expect("the command hangs")
         .unwrap()
