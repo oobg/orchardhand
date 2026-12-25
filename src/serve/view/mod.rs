@@ -52,7 +52,10 @@ use super::{
 use crate::{
     aloud::{warn, warn_once},
     cli::setup::words::{Line, Words},
-    control::{Fronts, Heard},
+    control::{
+        Fronts, Heard,
+        watching::{Film, VideoFrame, Viewer},
+    },
     phone::{Error, Result},
 };
 
@@ -86,28 +89,51 @@ const STILL: Duration = Duration::from_secs(5);
 /// From one request for a key frame to the next.
 const ASK_KEY: Duration = Duration::from_secs(1);
 
-/// One picture of the video, HEVC with start codes (Annex B).
-#[derive(Clone)]
-pub struct Frame {
-    /// It can be shown without the frames before it, and brings its own
-    /// parameter sets.
-    pub is_key: bool,
-    pub data: Arc<[u8]>,
-    /// The iPhone made it before this, see [`crate::control::watching::VideoFrame`].
-    pub made: Option<Instant>,
-}
-
 /// The screen of one iPhone. Looking at it must not disturb the agents.
 pub trait Screen: Send + Sync + 'static {
     /// Everything until the first key frame is skipped, so one has to come soon.
     /// Browsers show a frame only once the next one or two are there.
-    fn watch(&self) -> broadcast::Receiver<Frame>;
+    fn watch(&self) -> Viewer;
     /// Another key frame is needed, because the last ones could not be shown.
     fn wants_key(&self);
     /// What the iPhone tells on its own about the app in front. `None` while it does not.
     fn fronts(&self) -> Option<Fronts>;
+    /// There is no picture while the owner uses the iPhone.
+    fn is_paused(&self) -> bool {
+        false
+    }
     /// A PNG, for browsers that cannot show the video.
     fn still(&self) -> Option<Vec<u8>>;
+    fn has_stills(&self) -> bool {
+        true
+    }
+}
+
+/// A real iPhone. It has no still pictures yet.
+impl Screen for Film {
+    fn watch(&self) -> Viewer {
+        Film::watch(self)
+    }
+
+    fn wants_key(&self) {
+        Film::wants_key(self);
+    }
+
+    fn fronts(&self) -> Option<Fronts> {
+        Film::fronts(self)
+    }
+
+    fn is_paused(&self) -> bool {
+        Film::is_paused(self)
+    }
+
+    fn still(&self) -> Option<Vec<u8>> {
+        None
+    }
+
+    fn has_stills(&self) -> bool {
+        false
+    }
 }
 
 /// How `ohand view` and the server find each other.
@@ -235,7 +261,10 @@ impl Curtain {
                 continue;
             }
             let heard = screen.fronts().and_then(|fronts| fronts.borrow().clone());
-            let result = desk.may_show(heard.as_ref().map(|heard| &heard.front));
+            let result = match screen.is_paused() {
+                true => Err(Hidden::Taken),
+                false => desk.may_show(heard.as_ref().map(|heard| &heard.front)),
+            };
             if result == Err(Hidden::Switcher) {
                 forbidden = Some(now);
             }
@@ -283,8 +312,8 @@ impl Fine {
 
     /// Whether a picture that was made before then may be shown. `None` when a later
     /// look tells.
-    fn allows(self, made: Option<Instant>) -> Option<bool> {
-        match (self, made) {
+    fn allows(self, made: Option<tokio::time::Instant>) -> Option<bool> {
+        match (self, made.map(tokio::time::Instant::into_std)) {
             (Self::All, _) => Some(true),
             (Self::None, _) | (_, None) => Some(false),
             (Self::Between(since, _), Some(made)) if made < since => Some(false),
@@ -294,7 +323,7 @@ impl Fine {
 
     /// Whether a picture that is made now can be shown, now or later.
     fn allows_new(self) -> bool {
-        self.allows(Some(Instant::now())) != Some(false)
+        self.allows(Some(tokio::time::Instant::now())) != Some(false)
     }
 }
 
@@ -529,6 +558,8 @@ struct Now {
     waiting: usize,
     connected: Option<bool>,
     has_picture: bool,
+    /// Also for a browser that cannot play the video.
+    has_stills: bool,
     /// Why the picture is not shown right now.
     hidden: Option<Hidden>,
     /// Names of the apps in the events, by bundle ID.
@@ -562,7 +593,7 @@ impl Page {
         let mut seen = self.curtain.seen.subscribe();
         seen.wait_for(|seen| seen.fine.allows_new()).await.ok()?;
         let png = screen.still()?;
-        let made = Some(Instant::now());
+        let made = Some(tokio::time::Instant::now());
         let is_known = |seen: &Seen| seen.fine.allows(made).is_some();
         let seen = seen.wait_for(is_known).await.ok()?;
         (seen.fine.allows(made) == Some(true)).then_some(png)
@@ -588,6 +619,7 @@ impl Page {
             waiting: self.desk.waiting(),
             connected: live.is_connected(),
             has_picture: self.screen.is_some(),
+            has_stills: self.screen.as_ref().is_some_and(|s| s.has_stills()),
             hidden: self.curtain.seen.borrow().hidden,
             names: live.names(&events),
             events,
@@ -649,19 +681,19 @@ async fn video(State(page): State<Page>, Extension(token): Extension<Token>) -> 
     let Some(screen) = page.screen.clone() else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let mut frames = screen.watch();
+    let mut viewer = screen.watch();
     let watching = page.curtain.watch();
     let mut seen = page.curtain.seen.subscribe();
     page.stream(token, |mut to| async move {
         let _watching = watching;
         let mut needs_key = true;
         // Until a look says that they may be shown.
-        let mut held = VecDeque::<Frame>::new();
+        let mut held = VecDeque::<VideoFrame>::new();
         let mut asked: Option<Instant> = None;
         let mut sent = Instant::now();
         loop {
             tokio::select! {
-                next = frames.recv() => match next {
+                next = viewer.frames.recv() => match next {
                     Ok(_) if held.len() == HELD_BACK => {
                         held.clear();
                         needs_key = true;
@@ -730,7 +762,7 @@ mod tests {
     }
 
     fn allows(fine: Fine, made: u64) -> Option<bool> {
-        fine.allows(Some(at(made).into_std()))
+        fine.allows(Some(at(made)))
     }
 
     #[test]

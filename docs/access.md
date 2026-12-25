@@ -220,8 +220,11 @@ control back. This was not tried with a real screen reader yet.
 
 > **Never let an agent use the browser that shows this page.** It could press **Give control back** itself.
 
-- **A real iPhone has no picture on the page yet.** The actions and the buttons work. `--fake` shows a pretend one.
-- A browser that cannot decode HEVC, such as Firefox, gets a new still picture every few seconds instead of video.
+- **The video of a real iPhone was not tried yet.** `--fake` shows a pretend one.
+- The iPhone sends its screen for as long as the page is open, also while no agent works. That needs battery and data.
+- While you have control, the iPhone sends no picture.
+- A browser that cannot decode HEVC, such as Firefox, shows no picture of a real iPhone. Of the pretend one, it gets a
+  still picture every few seconds.
 - The page is only on `127.0.0.1`. Other devices, including those in your tailnet, cannot open it.
 - An open page works for 12 hours, or until you run `ohand view --close` or the server stops.
 - **Protected apps are not on the page either**, because an agent on the same computer could see it. The same goes when the

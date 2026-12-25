@@ -283,6 +283,10 @@ impl<D: Device> Device for Timed<D> {
         result
     }
 
+    async fn show(&mut self) -> Result<(), Fault> {
+        self.inner.show().await
+    }
+
     async fn arm(&mut self, input: Input) -> Result<(), Fault> {
         let _running = self.clock.begin(Phase::Ready);
         self.inner.arm(input).await

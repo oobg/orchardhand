@@ -974,6 +974,8 @@ pub enum Hidden {
     Switcher,
     /// It is not clear which app is in front.
     Unclear,
+    /// The owner uses the iPhone, so its screen stream is closed.
+    Taken,
     /// Nobody asked the iPhone anything yet.
     NotConnected,
     /// The iPhone gave no answer now.

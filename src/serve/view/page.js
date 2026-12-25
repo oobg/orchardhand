@@ -370,18 +370,20 @@ const HIDDEN = {
   protected: "You protect the app that is in front, so it is not shown here.",
   switcher: "The app switcher may be open. It can show protected apps, so it is not shown here. An agent can open an app to leave it.",
   unclear: "ohand cannot tell which app is in front. It could be a protected one, so it is not shown here.",
+  taken: "While you have control, the iPhone sends no picture.",
   not_connected: "ohand connects to the iPhone once you give control back.",
 };
 
 function showPicture() {
+  const canShow = canPlay !== false || now.has_stills;
   const none = isOver
     ? "The page is closed."
-    : now.has_picture
+    : now.has_picture && canShow
       ? HIDDEN[now.hidden] ?? ""
-      : "ohand cannot show the screen of a real iPhone yet. Everything else here works.";
+      : "This browser cannot play the iPhone's video. Chrome and Safari play it. Everything else here works.";
   $("nothing").hidden = !none;
   setText("nothing", none);
-  $("note").hidden = canPlay !== false || !now.has_picture;
+  $("note").hidden = canPlay !== false || !now.has_stills;
   setText("note", "This browser cannot play the iPhone's video, so the picture changes every 3 seconds. Chrome and Safari play it.");
 }
 

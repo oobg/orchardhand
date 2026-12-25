@@ -167,7 +167,12 @@ pub trait Device: Send + 'static {
     fn launch(&mut self, app: &Launch) -> impl Future<Output = Result<(), Fault>> + Send;
     /// Get ready for touches or keys without sending any.
     fn arm(&mut self, input: Input) -> impl Future<Output = Result<(), Fault>> + Send;
-    /// Undo [`Device::arm`], so that the phone goes back to how its owner left it.
+    /// Open the screen stream for people who watch, or leave it open, and stop being
+    /// ready for input. A device around another one has to pass this on.
+    fn show(&mut self) -> impl Future<Output = Result<(), Fault>> + Send {
+        async { Err(Fault::Unsupported) }
+    }
+    /// Undo [`Device::arm`] and [`Device::show`], so that the phone goes back to how its owner left it.
     fn release(&mut self) -> impl Future<Output = ()> + Send;
     /// Tells when the screen changes, for as long as the phone is ready for input.
     /// `None` when it cannot. It may miss a change, and it never says what changed.
@@ -1450,8 +1455,8 @@ impl Control {
         }
     }
 
-    /// The video of the screen, for as long as the iPhone is ready for input. It shows
-    /// everything, so whoever gets it has to hide what must not be seen. `None` when
+    /// The video of the screen. The stream is open while somebody has this, except after
+    /// [`Control::hand_over`]. It shows everything, so whoever gets it has to hide what must not be seen. `None` when
     /// this connection has none.
     pub fn watch(&self) -> Option<Viewer> {
         self.film.as_ref().map(Film::watch)
@@ -1502,6 +1507,9 @@ impl Control {
         let why = why.into();
         self.hub.tell(EventKind::Taken, Some(why.clone()));
         self.stops.add(Some(why));
+        if let Some(film) = &self.film {
+            film.pause(true);
+        }
         let (tx, rest) = oneshot::channel();
         // Asked for before waiting, so that no later request comes first.
         let _ = self.rests.send(tx);
@@ -1513,6 +1521,9 @@ impl Control {
     /// Tells `control.returned`, after [`Control::hand_over`].
     pub fn hand_back(&self) {
         self.hub.tell(EventKind::Returned, None);
+        if let Some(film) = &self.film {
+            film.pause(false);
+        }
     }
 
     /// For whoever knows more about a command than its inputs.

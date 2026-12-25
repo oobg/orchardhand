@@ -118,6 +118,12 @@ impl Tailscale {
         }
     }
 
+    /// Where its video goes.
+    pub fn film(mut self, film: Film) -> Self {
+        self.film = film;
+        self
+    }
+
     pub fn port(mut self, port: u16) -> Self {
         self.port = port;
         self
@@ -818,6 +824,29 @@ async fn orientation(mut adapter: AdapterHandle, rsd: RsdHandshake) -> Option<Or
     }
 }
 
+impl IPhone {
+    /// iOS drops input from a computer unless a screen stream is running.
+    async fn open_stream(&mut self) -> Result<(), Fault> {
+        if !self.stream.as_ref().is_some_and(LiveStream::is_live) {
+            // Input services have to be opened after the stream they rely on.
+            self.release().await;
+            self.listen();
+            match media::start(&mut self.adapter, &self.rsd).await {
+                Ok(mut stream) => {
+                    stream.wait_until_live().await;
+                    self.stream = Some(LiveStream::keep(stream, self.film.clone()));
+                }
+                Err(e) => {
+                    let error = IdeviceError::UnexpectedResponse(e.to_string());
+                    return Err(fault(&self.adapter, error).await);
+                }
+            }
+        }
+        self.listen();
+        Ok(())
+    }
+}
+
 impl Device for IPhone {
     fn ask_front(&mut self) -> Asking {
         let questions = self.questions.clone();
@@ -914,24 +943,15 @@ impl Device for IPhone {
         }
     }
 
+    async fn show(&mut self) -> Result<(), Fault> {
+        self.touches = None;
+        self.buttons = None;
+        self.unplug().await;
+        self.open_stream().await
+    }
+
     async fn arm(&mut self, input: Input) -> Result<(), Fault> {
-        // iOS drops input from a computer unless a screen stream is running.
-        if !self.stream.as_ref().is_some_and(LiveStream::is_live) {
-            // Input services have to be opened after the stream they rely on.
-            self.release().await;
-            self.listen();
-            match media::start(&mut self.adapter, &self.rsd).await {
-                Ok(mut stream) => {
-                    stream.wait_until_live().await;
-                    self.stream = Some(LiveStream::keep(stream, self.film.clone()));
-                }
-                Err(e) => {
-                    let error = IdeviceError::UnexpectedResponse(e.to_string());
-                    return Err(fault(&self.adapter, error).await);
-                }
-            }
-        }
-        self.listen();
+        self.open_stream().await?;
         match self.try_arm(input).await {
             Ok(()) => Ok(()),
             Err(e) => Err(fault(&self.adapter, e).await),

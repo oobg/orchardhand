@@ -191,6 +191,10 @@ impl<D: Device> Device for Measured<D> {
         launched
     }
 
+    async fn show(&mut self) -> Result<(), Fault> {
+        self.inner.show().await
+    }
+
     async fn arm(&mut self, input: Input) -> Result<(), Fault> {
         let _running = self.calls.begin("get ready");
         self.inner.arm(input).await

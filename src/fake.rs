@@ -8,16 +8,17 @@ use std::{
 };
 
 use base64::{Engine, prelude::BASE64_STANDARD};
-use tokio::sync::{broadcast, watch};
+use tokio::sync::watch;
 
 use crate::{
     control::{
         App, Asking, Button, Changes, Connect, Device, Fault, Front, Fronts, Heard, Input, Launch,
         Listing, Reading, Say, Scene, Touch, TreeReading,
         tree::{RawElement, RawTree, Unread},
+        watching::{Film, VideoFrame, Viewer},
     },
     phone::Point,
-    serve::view::{Frame, Screen},
+    serve::view::Screen,
 };
 
 const ONE_PIXEL: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
@@ -115,6 +116,10 @@ struct State {
     preparations: usize,
     is_preparing: bool,
     ready: bool,
+    /// The screen stream is open for people who watch, and how often that was asked for.
+    streams: bool,
+    shown: usize,
+    film: Film,
     finger: bool,
     keys: BTreeSet<u8>,
     /// Every tap changes between the light and the dark screen.
@@ -134,11 +139,11 @@ impl State {
         if self.is_dark { DARK } else { LIGHT }
     }
 
-    fn frame(&self) -> Frame {
-        Frame {
+    fn frame(&self) -> VideoFrame {
+        VideoFrame {
             is_key: true,
             data: self.picture().0.into(),
-            made: Some(std::time::Instant::now()),
+            made: Some(tokio::time::Instant::now()),
         }
     }
 
@@ -175,6 +180,9 @@ impl Default for Fake {
             preparations: 0,
             is_preparing: false,
             ready: false,
+            streams: false,
+            shown: 0,
+            film: Film::default(),
             finger: false,
             keys: BTreeSet::new(),
             is_dark: false,
@@ -269,6 +277,16 @@ impl Fake {
     /// Whether it was made ready for touches or keys and not released since.
     pub fn is_ready(&self) -> bool {
         self.state().ready
+    }
+
+    /// Whether its screen stream is open for people who watch.
+    pub fn streams(&self) -> bool {
+        self.state().streams
+    }
+
+    /// How often it was asked to open that or to leave it open.
+    pub fn shown(&self) -> usize {
+        self.state().shown
     }
 
     /// When each press of the Home button arrived.
@@ -471,19 +489,17 @@ fn elements(quick: bool) -> RawTree {
 
 impl Screen for Fake {
     /// Like a real one, it sends frames even when nothing changes.
-    fn watch(&self) -> broadcast::Receiver<Frame> {
-        let (frames, watching) = broadcast::channel(4);
+    fn watch(&self) -> Viewer {
+        let film = Film::default();
+        let viewer = film.watch();
         let fake = self.clone();
         tokio::spawn(async move {
-            loop {
-                let frame = fake.state().frame();
-                if frames.send(frame).is_err() {
-                    break; // nobody watches any more
-                }
+            while film.is_watched() {
+                film.show(fake.state().frame());
                 tokio::time::sleep(FRAME).await;
             }
         });
-        watching
+        viewer
     }
 
     /// Every frame is one.
@@ -512,6 +528,10 @@ impl Connect for Fake {
             return Err(Fault::Failed("there is no iPhone".into()));
         }
         Ok(self.clone())
+    }
+
+    fn film(&self) -> Option<Film> {
+        Some(self.state().film.clone())
     }
 }
 
@@ -652,8 +672,16 @@ impl Device for Fake {
         Ok(())
     }
 
+    async fn show(&mut self) -> Result<(), Fault> {
+        let mut state = self.state();
+        (state.ready, state.streams) = (false, true);
+        state.shown += 1;
+        Ok(())
+    }
+
     async fn release(&mut self) {
-        self.state().ready = false;
+        let mut state = self.state();
+        (state.ready, state.streams) = (false, false);
     }
 
     fn changes(&mut self) -> Option<Changes> {

@@ -1,8 +1,8 @@
 //! The video of the iPhone's screen, for people who watch.
 //!
 //! There is one screen stream, the one that iOS needs for input. While it is open,
-//! everybody who watches gets the same frames of it. Watching neither opens nor closes
-//! it, and nothing is kept.
+//! everybody who watches gets the same frames of it. It stays open while somebody
+//! watches, but not while the owner uses the iPhone. Nothing is kept.
 
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -35,6 +35,15 @@ pub struct Film {
     /// How many people ever began to watch. Each needs a key frame.
     begun: Arc<watch::Sender<u64>>,
     fronts: Arc<Mutex<Option<Fronts>>>,
+    wanted: Arc<watch::Sender<Wanted>>,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Wanted {
+    /// The owner uses the iPhone.
+    pub is_paused: bool,
+    /// When somebody last stopped watching.
+    pub left: Option<Instant>,
 }
 
 impl Default for Film {
@@ -43,6 +52,7 @@ impl Default for Film {
             frames: broadcast::Sender::new(WAITING),
             begun: Arc::default(),
             fronts: Arc::default(),
+            wanted: Arc::default(),
         }
     }
 }
@@ -50,11 +60,45 @@ impl Default for Film {
 impl Film {
     pub fn watch(&self) -> Viewer {
         let frames = self.frames.subscribe();
-        self.begun.send_modify(|begun| *begun += 1);
+        self.wants_key();
+        self.wanted.send_modify(|_| ());
         Viewer {
             frames,
             film: self.clone(),
         }
+    }
+
+    /// Whoever watches needs another key frame.
+    pub fn wants_key(&self) {
+        self.begun.send_modify(|begun| *begun += 1);
+    }
+
+    /// Whether the stream should be open for somebody who watches.
+    pub fn is_wanted(&self) -> bool {
+        self.is_watched() && !self.is_paused()
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.wanted.borrow().is_paused
+    }
+
+    /// Nobody gets anything while the owner uses the iPhone.
+    pub fn pause(&self, is_paused: bool) {
+        self.wanted
+            .send_modify(|wanted| wanted.is_paused = is_paused);
+    }
+
+    /// Tells whenever [`Film::is_wanted`] may have changed.
+    pub fn wanted(&self) -> watch::Receiver<Wanted> {
+        self.wanted.subscribe()
+    }
+
+    /// What the iPhone tells on its own about the app in front. `None` while it does
+    /// not. Ask again when the sender is gone.
+    pub fn fronts(&self) -> Option<Fronts> {
+        let fronts = self.fronts.lock().unwrap_or_else(PoisonError::into_inner);
+        let fronts = fronts.clone();
+        fronts.filter(|fronts| fronts.has_changed().is_ok())
     }
 
     pub fn is_watched(&self) -> bool {
@@ -84,11 +128,17 @@ pub struct Viewer {
 }
 
 impl Viewer {
-    /// What the iPhone tells on its own about the app in front. `None` while it does
-    /// not. Ask again when the sender is gone.
+    /// See [`Film::fronts`].
     pub fn fronts(&self) -> Option<Fronts> {
-        let fronts = self.film.fronts.lock();
-        let fronts = fronts.unwrap_or_else(PoisonError::into_inner).clone();
-        fronts.filter(|fronts| fronts.has_changed().is_ok())
+        self.film.fronts()
+    }
+}
+
+impl Drop for Viewer {
+    fn drop(&mut self) {
+        // Otherwise this one still counts when that is heard.
+        self.frames = broadcast::Sender::new(1).subscribe();
+        let left = Some(Instant::now());
+        self.film.wanted.send_modify(|wanted| wanted.left = left);
     }
 }
