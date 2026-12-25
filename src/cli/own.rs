@@ -34,7 +34,7 @@ use super::{
 
 use crate::{
     control::tree::names_a_secret,
-    elements::{self, Kind, Named, Part, written},
+    elements::{self, Kind, Named, OF_A_CODE, Part, may_be_of_a_code, written},
     phone::{Error, Result},
     risk::{Asks, asks, ends_something, ends_what_is_asked, first_risky, is_risky, is_vague},
     serve::state::is_bundle_id,
@@ -275,7 +275,27 @@ impl Own {
                 lines.push(line.trim().to_owned());
             }
         }
-        Self::new(app.into(), lines)
+        let own = Self::new(app.into(), lines)?;
+        own.check_keys()?;
+        Ok(own)
+    }
+
+    /// Whether this step taps a key that may belong to a code.
+    fn is_of_a_code(&self, at: usize) -> bool {
+        let step = &self.steps[at];
+        matches!(step, Step::Tap { .. }) && may_be_of_a_code(Some(&self.app), step.wants().1)
+    }
+
+    fn key_of_a_code(&self) -> Option<usize> {
+        (0..self.steps.len()).find(|at| self.is_of_a_code(*at))
+    }
+
+    /// Before it is saved. One that was saved already can still be shown, changed and removed.
+    pub(super) fn check_keys(&self) -> Result<()> {
+        match self.key_of_a_code() {
+            Some(at) => invalid(format!("step {}: {OF_A_CODE}", at + 1)),
+            None => Ok(()),
+        }
     }
 
     pub fn load(dir: &Path, name: &str) -> Result<Self> {
@@ -311,6 +331,7 @@ impl Own {
     }
 
     pub fn save(&self, dir: &Path, name: &str) -> Result<()> {
+        self.check_keys()?;
         let saved = Saved {
             version: VERSION,
             app: self.app.clone(),
@@ -428,6 +449,7 @@ impl Own {
     /// Without looking at the screen.
     fn when_it_asks(&self, at: usize, step: &Step) -> &'static str {
         match self.asks_at(at) {
+            _ if self.is_of_a_code(at) => "   ! a person has to tap this key",
             true => "   ! asks a person each time",
             false if step.asks_near_risk() => "   ? asks if the screen has a word like delete",
             false if step.asks_near_end() => "   ? asks if the screen asks about ending something",
@@ -630,8 +652,8 @@ pub fn person() -> Option<Box<Person>> {
 
 /// What is needed of a reading, which `ohand screen --json` gives too.
 #[derive(Clone, Deserialize)]
-struct Page {
-    screen_id: String,
+pub(super) struct Page {
+    pub(super) screen_id: String,
     complete: bool,
     app: App,
     elements: Vec<Element>,
@@ -643,12 +665,12 @@ struct App {
 }
 
 #[derive(Clone, Deserialize)]
-struct Element {
+pub(super) struct Element {
     #[serde(rename = "type")]
-    kind: Kind,
-    name: Option<String>,
+    pub(super) kind: Kind,
+    pub(super) name: Option<String>,
     value: Option<String>,
-    enabled: Option<bool>,
+    pub(super) enabled: Option<bool>,
     focused: Option<bool>,
     on: Option<bool>,
 }
@@ -661,6 +683,44 @@ impl Element {
 }
 
 impl Page {
+    pub(super) fn request() -> Request {
+        Request::Read {
+            json: true,
+            ids: false,
+            // A thing in another section could have the same name.
+            part: Part::All,
+        }
+    }
+
+    /// Takes it out of the answer to [`Self::request`].
+    pub(super) fn of(answer: &mut Answer) -> Result<Self> {
+        // What serde says could quote the screen.
+        serde_json::from_str(&answer.text.take().unwrap_or_default())
+            .map_err(|_| Error::Invalid("the screen cannot be read".into()))
+    }
+
+    pub(super) fn is_of(&self, app: &str) -> bool {
+        self.app.bundle_id.as_deref() == Some(app)
+    }
+
+    /// Why nothing on it can be chosen for this app, if so.
+    pub(super) fn is_whole(&self, app: &str) -> std::result::Result<(), String> {
+        if !self.is_of(app) {
+            return Err("another app is in front".into());
+        }
+        if !self.complete {
+            return Err("a part of the screen did not arrive".into());
+        }
+        Ok(())
+    }
+
+    /// Everything of one of these types with exactly one of these names.
+    pub(super) fn any(&self, kinds: &[Kind], names: &[String]) -> Vec<&Element> {
+        let is_named = |e: &&Element| e.name.as_ref().is_some_and(|name| names.contains(name));
+        let all = self.elements.iter().filter(|e| kinds.contains(&e.kind));
+        all.filter(is_named).collect()
+    }
+
     fn all(&self, (kind, name): (Kind, &str)) -> Vec<&Element> {
         let fits = |e: &&Element| e.kind == kind && e.name.as_deref() == Some(name);
         self.elements.iter().filter(fits).collect()
@@ -668,11 +728,8 @@ impl Page {
 
     /// Why this step cannot be done here, if it cannot.
     fn differs(&self, app: &str, step: &Step) -> Option<String> {
-        if self.app.bundle_id.as_deref() != Some(app) {
-            return Some("another app is in front".into());
-        }
-        if !self.complete {
-            return Some("a part of the screen did not arrive".into());
+        if let Err(why) = self.is_whole(app) {
+            return Some(why);
         }
         let found = self.all(step.wants());
         let (kind, name) = step.wants();
@@ -703,17 +760,22 @@ impl Page {
 
     /// What is there of the same type, so that somebody sees what changed.
     fn similar(&self, step: &Step) -> String {
-        let (kind, _) = step.wants();
-        let names = self.elements.iter().filter(|e| e.kind == kind);
-        let names: Vec<_> = names.filter_map(|e| e.name.as_deref()).collect();
+        self.names_of(&[step.wants().0])
+    }
+
+    pub(super) fn names_of(&self, kinds: &[Kind]) -> String {
+        let same = self.elements.iter().filter(|e| kinds.contains(&e.kind));
+        let named = same.filter_map(|e| Some((e.kind, e.name.as_deref()?)));
+        let named: Vec<_> = named.collect();
         let mut text = format!("{}\n", elements::NOTE);
-        for name in names.iter().take(MOST_FOUND) {
-            text += &format!("{} \"{}\"\n", word(kind), written(name));
+        for (kind, name) in named.iter().take(MOST_FOUND) {
+            text += &format!("{} \"{}\"\n", word(*kind), written(name));
         }
-        if names.is_empty() {
-            text += &format!("no {} with a name\n", word(kind));
-        } else if names.len() > MOST_FOUND {
-            text += &format!("and {} more\n", names.len() - MOST_FOUND);
+        if named.is_empty() {
+            let kinds: Vec<_> = kinds.iter().map(|kind| word(*kind)).collect();
+            text += &format!("no {} with a name\n", kinds.join(" or "));
+        } else if named.len() > MOST_FOUND {
+            text += &format!("and {} more\n", named.len() - MOST_FOUND);
         }
         text
     }
@@ -752,7 +814,7 @@ impl From<Error> for Ended {
 
 /// How all steps ended, when one of them ended like this. `sent`: one before it was
 /// sent.
-fn overall(step: Ending, sent: bool) -> Ending {
+pub(super) fn overall(step: Ending, sent: bool) -> Ending {
     match step {
         Ending::Unknown | Ending::Partial => step,
         _ if sent => Ending::Partial,
@@ -776,6 +838,10 @@ impl Running<'_> {
         let why = why.unwrap_or_else(|| Why::new(Code::Refused, "it did not work"));
         answer.reason = Some(Why {
             message: match self.own.steps.get(at) {
+                // Its name is the digit.
+                Some(_) if why.code == Code::DigitKey.as_str() => {
+                    format!("step {}: {}", at + 1, why.message)
+                }
                 Some(step) => format!("step {} ({step}): {}", at + 1, why.message),
                 None => why.message,
             },
@@ -803,13 +869,7 @@ impl Running<'_> {
     ) -> Going<Page> {
         let own = self.own;
         loop {
-            let read = Request::Read {
-                json: true,
-                ids: false,
-                // A thing in another section could have the same name.
-                part: Part::All,
-            };
-            let answer = self.ask(&read).await?;
+            let mut answer = self.ask(&Page::request()).await?;
             let code = answer.reason.as_ref().map(|why| why.code.clone());
             let is_late = Instant::now() >= until;
             if answer.outcome != Ending::Ok {
@@ -820,9 +880,7 @@ impl Running<'_> {
                 }
                 return Err(self.stop(*steps.end(), answer));
             }
-            // What serde says could quote the screen.
-            let page: Page = serde_json::from_str(&answer.text.unwrap_or_default())
-                .map_err(|_| Error::Invalid("the screen cannot be read".into()))?;
+            let page = Page::of(&mut answer)?;
             let differs = steps.clone().find_map(|at| {
                 let step = &own.steps[at];
                 page.differs(&own.app, step).map(|why| (at, why))
@@ -845,7 +903,7 @@ impl Running<'_> {
                 let mut answer =
                     Answer::new(Ending::NotSent, Some(Why::new(Code::ScreenDiffers, why)));
                 // What another app shows has nothing to do with this.
-                if page.app.bundle_id.as_deref() == Some(&own.app) {
+                if page.is_of(&own.app) {
                     answer.screen = Some(page.similar(&own.steps[at]));
                     self.differed = page.complete.then_some(at);
                     self.fix = fix::find(own, &page, steps, at, self.values);
@@ -1032,6 +1090,9 @@ impl Running<'_> {
     ) -> Going<Answer> {
         let own = self.own;
         // Before anything is done, and not halfway.
+        if let Some(at) = own.key_of_a_code() {
+            return Err(self.refuse(at, Code::DigitKey, OF_A_CODE));
+        }
         if person.is_none()
             && let Some(at) = (0..own.steps.len()).find(|at| own.asks_at(*at))
         {
@@ -1112,6 +1173,25 @@ mod tests {
             assert!(read(bad).is_err(), "{bad}");
         }
         assert!(Own::read("Notes", good).is_err());
+    }
+
+    #[test]
+    fn a_key_with_one_digit_is_only_saved_for_calculator() {
+        let tap = |name: &str| format!("tap --type button --name '{name}'");
+        for digit in ["8", " 8 ", "８"] {
+            let why = Own::read(APP, &tap(digit)).err().unwrap().to_string();
+            assert!(
+                why.contains("step 1") && why.contains("Ask the person"),
+                "{why}"
+            );
+            assert!(Own::read("com.apple.calculator", &tap(digit)).is_ok());
+        }
+        for name in ["3 items", "12", "1 of 4"] {
+            assert!(Own::read(APP, &tap(name)).is_ok(), "{name}");
+        }
+        // It only looks for it.
+        let see = format!("see --type text --name 8\n{}", tap("New"));
+        assert!(Own::read(APP, &see).is_ok());
     }
 
     #[test]

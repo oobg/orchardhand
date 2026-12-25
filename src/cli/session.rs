@@ -1831,14 +1831,26 @@ impl Session {
 
 /// What is known about the iPhone. It never says which app is in front.
 pub(crate) async fn describe(control: &Control) -> Found {
+    describe_with_front(control).await.0
+}
+
+/// Also what is in front, only for the one who may know it. `None` when that was not asked.
+pub(crate) async fn describe_with_front(
+    control: &Control,
+) -> (Found, Option<Result<Front, Reason>>) {
+    let mut said = None;
     let mut found = Found::new("saved", "tailscale");
     match control.link() {
         Link::Up | Link::Quiet => {
             // From its turn on, the control module limits the answer.
             let asked = control.front_and_power(TURN).await;
             if matches!(asked, Err(Reason::Waited | Reason::Busy)) {
-                return Found::busy();
+                return (Found::busy(), asked.err().map(Err));
             }
+            said = Some(match &asked {
+                Ok((front, _)) => Ok(front.clone()),
+                Err(reason) => Err(reason.clone()),
+            });
             let asked = status::answered(asked);
             found.connected = asked.is_ok();
             // There is no connection before the image is mounted.
@@ -1863,7 +1875,7 @@ pub(crate) async fn describe(control: &Control) -> Found {
         }
         Link::Down { error, .. } => found.error = Some(error),
     }
-    found
+    (found, said)
 }
 
 /// Waits for the connection. `was_up`: it worked before. `rules` can end the wait.

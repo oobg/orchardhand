@@ -50,6 +50,7 @@ use crate::{
         reason::Code,
         saved::{self, Address},
         setup::words::Language,
+        why,
     },
     notices::{Feed, Kind},
     phone::{Error, Result},
@@ -155,7 +156,7 @@ pub fn allow(store: &Store, id: &str) -> Result<String> {
     let connection = state.connections.get(id);
     let connection = connection
         .filter(|connection| connection.is_live(store.now()))
-        .ok_or_else(|| Error::Invalid("there is no connection with this ID".into()))?;
+        .ok_or_else(|| why::NO_CONNECTION.error(&[]))?;
     if !connection.rights.control {
         return Err(Error::Invalid(
             "this agent may not control the iPhone, so it cannot do what you ask for".into(),

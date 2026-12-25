@@ -15,6 +15,7 @@ use orchardhand::{
         setup::words::{Language, Line, Words},
         terminal::Terminal,
         way::{self, Device},
+        why,
     },
     hooks,
     notices::Kind,
@@ -231,7 +232,7 @@ pub async fn run(command: Manage) -> Result<()> {
                 starts: false,
             };
             if !welcome::let_in_until_stopped(&store, invite).await? {
-                return Err(Error::Invalid("no agent was let in".into()));
+                return Err(why::NOT_LET_IN.error(&[]));
             }
         }
         Manage::Certificate { command } => certificate(&store, command)?,
@@ -297,7 +298,7 @@ pub async fn run(command: Manage) -> Result<()> {
                 None => s.disconnect_all(),
             })?;
             if gone == 0 && id.is_some() {
-                return Err(Error::Invalid("there is no connection with this ID".into()));
+                return Err(why::NO_CONNECTION.error(&[]));
             }
             let terminal = Terminal::of_a_command();
             if std::io::stdout().is_terminal() {
@@ -340,7 +341,7 @@ pub async fn run(command: Manage) -> Result<()> {
         Manage::Hook(command) => hook(&store, command)?,
         Manage::Activity { limit } => {
             let entries = journal::read(&store, limit)
-                .map_err(|e| Error::Invalid(format!("cannot read the activity log: {e}")))?;
+                .map_err(|e| why::NO_ACTIVITY.error(&[&e.to_string()]))?;
             for e in entries {
                 let times = match e.times {
                     1 => String::new(),
@@ -423,9 +424,7 @@ fn plain(name: &str) -> Result<&str> {
         && name.chars().count() <= 60
         && !name.chars().any(|c| c.is_control());
     if !is_plain {
-        return Err(Error::Invalid(
-            "a name has 1 to 60 letters and is on one line".into(),
-        ));
+        return Err(why::BAD_NAME.error(&[]));
     }
     Ok(name.trim())
 }
@@ -453,7 +452,7 @@ fn certificate(store: &Store, command: Option<Certificate>) -> Result<()> {
     if let Some(Certificate::Save { file }) = command {
         fs::File::create_new(&file)
             .and_then(|mut new| new.write_all(public.pem.as_bytes()))
-            .map_err(|e| Error::Invalid(format!("cannot save {}: {e}", file.display())))?;
+            .map_err(|e| why::CANNOT_SAVE.error(&[&file.display().to_string(), &e.to_string()]))?;
         let file = file.display().to_string();
         println!("{}", heard::certificate_saved(&file, language()));
         return Ok(());
@@ -477,17 +476,15 @@ fn certificate(store: &Store, command: Option<Certificate>) -> Result<()> {
 }
 
 async fn approve(store: &Store, number: &str, only: Option<Only>) -> Result<()> {
-    let gone = || {
-        Error::Invalid("no page waits with this number. It may have expired. Connect again".into())
-    };
+    let gone = || why::NO_PAGE_WAITS.error(&[]);
     let state = store.read()?;
     let asking = state.asking(store.now(), number).ok_or_else(gone)?;
     if asking.given.is_some() {
-        return Err(Error::Invalid("this number was answered already".into()));
+        return Err(why::ANSWERED.error(&[]));
     }
     let rights = chosen(only).and(asking.rights);
     if rights == Rights::default() {
-        return Err(Error::Invalid("the app did not ask for this".into()));
+        return Err(why::NOT_ASKED_FOR.error(&[]));
     }
     let language = Terminal::of_a_command().language();
     let device = &way::devices(&[asking.device]).await[0];
@@ -557,9 +554,7 @@ fn protected(store: &Store, command: Protected) -> Result<()> {
         }
         Protected::Add { bundle_id } => {
             if !is_bundle_id(&bundle_id) {
-                return Err(Error::Invalid(
-                    "give the app's bundle ID, e.g. com.example.bank".into(),
-                ));
+                return Err(why::NEEDS_BUNDLE_ID.error(&[]));
             }
             store.update(|s| s.protect(bundle_id))?;
         }
@@ -577,21 +572,17 @@ fn protected(store: &Store, command: Protected) -> Result<()> {
         Protected::Remove { bundle_id } => {
             let removed = store.update(|s| {
                 if bundle_id.eq_ignore_ascii_case(shortcut::APP) {
-                    let on = [
-                        (shortcut::is_on(store), "takes control", "shortcut"),
-                        (voice::is_on(store), "asks by voice", "ask"),
-                    ];
-                    if let Some((_, does, command)) = on.iter().find(|(is_on, ..)| *is_on) {
-                        return Err(Error::Invalid(format!(
-                            "agents could change the shortcut that {does}. Turn it off first: \
-                             ohand {command} off"
-                        )));
+                    if shortcut::is_on(store) {
+                        return Err(why::SHORTCUT_ON.error(&[]));
+                    }
+                    if voice::is_on(store) {
+                        return Err(why::ASKING_ON.error(&[]));
                     }
                 }
                 Ok(s.unprotect(&bundle_id))
             })??;
             if !removed {
-                return Err(Error::Invalid("this app is not protected".into()));
+                return Err(why::NOT_PROTECTED.error(&[]));
             }
         }
     }
@@ -603,7 +594,7 @@ fn ask(store: &Store, command: Ask) -> Result<()> {
         Ask::On { copy } => {
             // Without an address there is nothing to put the key in.
             if store.read()?.is_protected(shortcut::APP) {
-                let serving = invite::look(store).map_err(|why| Error::Invalid(why.into()))?;
+                let serving = invite::look(store).map_err(Error::Invalid)?;
                 let take = serving.shortcut.map_err(|why| {
                     Error::Invalid(format!("the iPhone cannot reach the server now: {why}"))
                 })?;
@@ -633,7 +624,7 @@ fn ask(store: &Store, command: Ask) -> Result<()> {
         }
         Ask::Deny { id } => {
             if !voice::deny(store, &id)? {
-                return Err(Error::Invalid("this agent gets no spoken requests".into()));
+                return Err(why::GETS_NO_REQUESTS.error(&[]));
             }
             handover::owner_did(store, "ask", "deny");
             println!("{}", heard::asking_denied(language()));
@@ -665,7 +656,7 @@ fn hook(store: &Store, command: Hook) -> Result<()> {
         }
         Hook::Remove { number } => {
             if !hooks::remove(store.dir(), number)? {
-                return Err(Error::Invalid("there is no hook with this number".into()));
+                return Err(why::NO_HOOK.error(&[]));
             }
             handover::owner_did(store, "hook.removed", "ok");
         }

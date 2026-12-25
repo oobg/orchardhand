@@ -18,6 +18,7 @@ mod connections;
 pub mod desk;
 mod gate;
 pub mod handover;
+mod health;
 pub mod invite;
 pub mod journal;
 pub mod live;
