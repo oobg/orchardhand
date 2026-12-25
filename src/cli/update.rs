@@ -80,8 +80,8 @@ pub async fn run(dir: &Path, terminal: &Terminal) -> Result<()> {
         return Ok(());
     };
     let here = Here::new(dir)?;
-    // Who may say yes next to an agent in the cloud is not decided yet.
-    let is_far = Address::load(dir).is_ok_and(|a| a.is_some_and(|a| a.proxy.is_some()));
+    let given = |name: &&str| std::env::var_os(name).is_some_and(|value| !value.is_empty());
+    let is_far = is_far(Address::load(dir)?.as_ref(), ELSEWHERE.iter().any(given));
     if !terminal.is_there() || is_far || package().is_none() || !here.is_ours().await {
         terminal.show(&versions::answer(newest, this));
         return Ok(());
@@ -118,10 +118,25 @@ pub async fn run(dir: &Path, terminal: &Terminal) -> Result<()> {
     }
 }
 
+/// These name another way to the iPhone than the saved one.
+pub const ELSEWHERE: [&str; 4] = [
+    "OHAND_HOST",
+    "OHAND_PAIRING_FILE",
+    "OHAND_RUNNER",
+    "OHAND_PROXY",
+];
+
+/// An agent in the cloud has `ohand` to itself and reaches the iPhone through a proxy. Who
+/// may say yes there is not decided yet, so it only hears of a new version.
+fn is_far(saved: Option<&Address>, is_elsewhere: bool) -> bool {
+    is_elsewhere || saved.is_some_and(|address| address.proxy.is_some())
+}
+
 /// What is installed here.
 struct Here {
     dir: PathBuf,
     program: PathBuf,
+    this: Version,
     /// Only for tests: what the scripts and programs see differently.
     env: Vec<(&'static str, OsString)>,
     working: Duration,
@@ -136,6 +151,7 @@ impl Here {
         Ok(Self {
             dir: dir.to_owned(),
             program: std::env::current_exe().map_err(|e| failed("cannot find ohand", e))?,
+            this: Version::of_this(),
             env: Vec::new(),
             working: WORKING,
         })
@@ -151,6 +167,13 @@ impl Here {
     }
 
     async fn install(&self, new: Version, terminal: &Terminal) -> Result<()> {
+        // Never an older one, whoever says that it is new.
+        if new <= self.this {
+            return Err(Error::Invalid(format!(
+                "nothing was changed, because {new} is not newer than {}",
+                self.this
+            )));
+        }
         // Two at once would each keep the program of the other as the old one.
         let _one = saved::lock(&self.dir, "update")?;
         self.wait_for_task(terminal).await?;
@@ -182,7 +205,7 @@ impl Here {
     async fn wait_for_task(&self, terminal: &Terminal) -> Result<()> {
         let until = Instant::now() + TASK;
         let mut is_told = false;
-        while (self.look().await).is_some_and(|status| status["reason"]["code"] == "in_use") {
+        while (self.look().await).is_some_and(|status| is_busy(&status)) {
             if Instant::now() > until {
                 return Err(Error::Invalid(
                     "nothing was changed, because the iPhone is still in use. Try again later"
@@ -241,45 +264,53 @@ impl Here {
                 ));
             }
         }
+        // It would not connect, so nobody could tell whether the new version works.
+        if is_served && store.read()?.is_taken() {
+            return Err(Error::Invalid(
+                "nothing was changed. You have control, and until you return it the server does \
+                 not connect again. Run `ohand give` first"
+                    .into(),
+            ));
+        }
         let old = work.0.join(format!("old-{PROGRAM}"));
         fs::copy(&self.program, &old).map_err(|e| failed("cannot copy ohand", e))?;
 
-        let control = Control::take(&store, terminal)?;
         let _patient = tokio_util::task::AbortOnDropHandle::new(tokio::spawn(async move {
             loop {
                 asked_to_end().await;
                 say!("Wait a moment. Ending now would leave it halfway.");
             }
         }));
-        terminal.show(&format!("Installing {new}."));
-        let server = is_served.then(|| Before::of(&store));
-        let tried = async {
-            keeper::stop_unless_served(&self.dir).await?;
-            self.put(next).await?;
-            self.works(Some(new), had_iphone, server.as_ref()).await
-        };
-        let ended = match tried.await {
+        let mut control = Control::take(&store)?;
+        terminal.show(&format!(
+            "Installing {new}. Agents do nothing on the iPhone until it runs."
+        ));
+        let tried = self
+            .replace(next, Some(new), had_iphone, is_served, &store, &mut control)
+            .await;
+        let ended = match tried {
             Ok(()) => Ok(format!("ohand {new} is installed and works.")),
             Err(why) if is_same(&self.program, &old) => Err(Error::Invalid(format!(
                 "{why}. This version is still there"
             ))),
             Err(why) => {
                 terminal.show("The new version does not work here. Putting the old one back.");
-                let _ = keeper::stop_unless_served(&self.dir).await;
-                let server = is_served.then(|| Before::of(&store));
-                let back = async {
-                    self.put(&old).await?;
-                    self.works(None, had_iphone, server.as_ref()).await
-                };
-                Err(match back.await {
+                // Without it, the old one comes back all the same.
+                if let Ok(again) = Control::take(&store) {
+                    control.join(again);
+                }
+                let back = self
+                    .replace(&old, None, had_iphone, is_served, &store, &mut control)
+                    .await;
+                Err(match back {
                     Ok(()) => Error::Invalid(format!(
                         "{new} does not work here, so ohand {} is back: {why}",
-                        Version::of_this()
+                        self.this
                     )),
                     Err(e) if is_same(&self.program, &old) => Error::Invalid(format!(
                         "{new} does not work here: {why}. ohand {} is back, but it does not work \
                          now either: {e}",
-                        Version::of_this()
+                        self.this
                     )),
                     Err(e) => {
                         let old = work.keep(&old);
@@ -292,8 +323,49 @@ impl Here {
                 })
             }
         };
-        control.give_back(&store, terminal);
+        if control.give(&store).is_err() {
+            terminal.show("You still have control. `ohand give` returns it to the agents.");
+        }
         ended.map(|text| terminal.show(&text))
+    }
+
+    /// Puts it there and sees whether it works. The agents get control back in between: a
+    /// server that starts while the owner has control does not connect to the iPhone.
+    async fn replace(
+        &self,
+        program: &Path,
+        version: Option<Version>,
+        had_iphone: bool,
+        is_served: bool,
+        store: &Store,
+        control: &mut Control,
+    ) -> Result<()> {
+        keeper::stop_unless_served(&self.dir).await?;
+        let server = is_served.then(|| Before::of(store));
+        self.put(program).await?;
+        if let Some(version) = version {
+            let said = self.ask(&["--version"]).await;
+            let said = said.map(|said| String::from_utf8_lossy(&said.stdout).trim().to_owned());
+            if said != Some(format!("ohand {version}")) {
+                return Err(Error::Invalid("it does not say its version".into()));
+            }
+        }
+        let until = Instant::now() + self.working;
+        while server.as_ref().is_some_and(|before| !before.serves_again()) {
+            if Instant::now() > until {
+                return Err(Error::Invalid("`ohand serve` did not start again".into()));
+            }
+            sleep(PAUSE).await;
+        }
+        // Not when the owner took it meanwhile, on the iPhone for example. Then a server
+        // cannot connect, and that says nothing against the new version.
+        if control.give(store).is_err() && is_served && store.read()?.is_taken() {
+            return Ok(());
+        }
+        match had_iphone {
+            true => self.reaches_iphone().await,
+            false => Ok(()),
+        }
     }
 
     async fn put(&self, program: &Path) -> Result<()> {
@@ -301,42 +373,31 @@ impl Here {
         self.change(Change::Replace { replaced, program }).await
     }
 
-    /// Whether what is installed now runs, serves again and still reaches the iPhone.
-    async fn works(
-        &self,
-        new: Option<Version>,
-        had_iphone: bool,
-        server: Option<&Before<'_>>,
-    ) -> Result<()> {
-        if let Some(new) = new {
-            let said = self.ask(&["--version"]).await;
-            let said = said.map(|said| String::from_utf8_lossy(&said.stdout).trim().to_owned());
-            if said != Some(format!("ohand {new}")) {
-                return Err(Error::Invalid("it does not say its version".into()));
-            }
-        }
-        let until = Instant::now() + self.working;
-        let mut why = String::new();
+    async fn reaches_iphone(&self) -> Result<()> {
+        let began = Instant::now();
         loop {
-            if server.is_some_and(|before| !before.serves_again()) {
-                why = "`ohand serve` did not start again".into();
-            } else if !had_iphone {
-                return Ok(());
-            } else if let Some(status) = self.look().await {
-                if status["connected"] == true {
-                    return Ok(());
+            // One that does not answer looks as if it were busy, so that is not enough. But
+            // an agent may go on with its work already.
+            let (why, longest) = match self.look().await {
+                Some(status) if is_busy(&status) => ("it is busy or hangs".into(), TASK),
+                Some(status) if status["connected"] == true => return Ok(()),
+                Some(status) => {
+                    let said = status["reason"]["message"].as_str();
+                    let why = said.unwrap_or("it does not reach the iPhone").to_owned();
+                    (why, self.working)
                 }
-                let said = status["reason"]["message"].as_str();
-                why = said.unwrap_or("it does not reach the iPhone").to_owned();
-            } else {
-                why = "`ohand status` did not answer".into();
-            }
-            if Instant::now() > until {
+                None => ("`ohand status` did not answer".into(), self.working),
+            };
+            if began.elapsed() > longest {
                 return Err(Error::Invalid(why));
             }
             sleep(PAUSE).await;
         }
     }
+}
+
+fn is_busy(status: &Value) -> bool {
+    status["reason"]["code"] == "in_use"
 }
 
 /// The server that ran before a change. The next one writes its own file.
@@ -352,7 +413,8 @@ impl<'a> Before<'a> {
     }
 
     fn serves_again(&self) -> bool {
-        invite::noted(self.store) != self.noted && handover::is_served(self.store)
+        let now = invite::noted(self.store);
+        now.is_some() && now != self.noted && handover::is_served(self.store)
     }
 }
 
@@ -360,12 +422,12 @@ fn is_same(one: &Path, other: &Path) -> bool {
     matches!((fs::read(one), fs::read(other)), (Ok(one), Ok(other)) if one == other)
 }
 
-/// The owner has control until it is known whether the new version works, so that no
-/// agent does anything in between.
+/// The owner has control while the program is replaced, so that no agent does anything
+/// in between.
 struct Control(Option<handover::Returns>);
 
 impl Control {
-    fn take(store: &Store, terminal: &Terminal) -> Result<Self> {
+    fn take(store: &Store) -> Result<Self> {
         if store.read()?.is_taken() {
             return Ok(Self(None));
         }
@@ -382,15 +444,22 @@ impl Control {
                     .into(),
             ));
         }
-        terminal.show("Agents do nothing on the iPhone until this is done.");
         Ok(Self(Some(returns)))
     }
 
-    fn give_back(self, store: &Store, terminal: &Terminal) {
-        // Not when the owner took it meanwhile. And a new version may write settings that
-        // this one cannot read.
-        if self.0.is_some_and(|returns| returns.give(store).is_err()) {
-            terminal.show("You still have control. `ohand give` returns it to the agents.");
+    /// What is taken again replaces what was returned.
+    fn join(&mut self, again: Self) {
+        if again.0.is_some() {
+            *self = again;
+        }
+    }
+
+    /// Only what was taken here, and once. Fails when the owner took it meanwhile, or when
+    /// a new version wrote settings that this one cannot read.
+    fn give(&mut self, store: &Store) -> Result<()> {
+        match self.0.take() {
+            Some(returns) => returns.give(store).map(drop),
+            None => Ok(()),
         }
     }
 }
@@ -578,6 +647,21 @@ mod tests {
         }
     }
 
+    #[test]
+    fn next_to_an_agent_in_the_cloud_it_only_tells() {
+        let mut address = Address {
+            host: "100.64.0.1".parse().unwrap(),
+            port: 1,
+            pairing_file: "x".into(),
+            proxy: None,
+        };
+        assert!(!is_far(None, false));
+        assert!(!is_far(Some(&address), false));
+        assert!(is_far(Some(&address), true));
+        address.proxy = Some("http://127.0.0.1:1".parse().unwrap());
+        assert!(is_far(Some(&address), false));
+    }
+
     #[tokio::test]
     async fn unpacks_only_the_program() {
         let store = temporary();
@@ -587,10 +671,11 @@ mod tests {
         for name in [PROGRAM, "LICENSE"] {
             fs::write(from.join(name), name).unwrap();
         }
-        let archive = store.dir().join("archive.tar.gz");
+        // On Windows that is a ZIP file.
+        let archive = store.dir().join(package().unwrap_or("x.tar.gz"));
         let pack = |names: &[&str]| {
             let mut tar = std::process::Command::new("tar");
-            tar.arg("-czf")
+            tar.arg("-acf")
                 .arg(&archive)
                 .arg("-C")
                 .arg(&from)
@@ -639,6 +724,7 @@ mod tests {
                 let here = Here {
                     dir: store.dir().to_owned(),
                     program: home.join(".local/bin/ohand"),
+                    this: version("1.0.0"),
                     env,
                     working: Duration::from_millis(10),
                 };
@@ -711,6 +797,18 @@ mod tests {
             // It does not even run, so the script leaves the old one.
             let said = home.swap("nothing").await.unwrap_err().to_string();
             assert!(said.contains("still there"), "{said}");
+            assert_eq!(home.installed(), old);
+        }
+
+        #[tokio::test]
+        async fn an_older_version_is_never_installed() {
+            let old = says("1.0.0", CONNECTS);
+            let home = Home::with(&old).await;
+            for new in ["1.0.0", "0.9.9", "0.10.0"] {
+                let done = home.here.install(version(new), &Terminal::new()).await;
+                let said = done.unwrap_err().to_string();
+                assert!(said.contains("is not newer than 1.0.0"), "{said}");
+            }
             assert_eq!(home.installed(), old);
         }
 

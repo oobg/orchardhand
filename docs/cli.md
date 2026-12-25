@@ -590,7 +590,8 @@ of a command in a terminal, `ohand serve` prints it, and `ohand status` shows it
 
 In a terminal, `ohand update` asks what to do: install it, later, skip this version, or do not look any more. There is no
 option that answers for you. It can only replace an `ohand` that [the install script](start/install.md) installed, and
-otherwise says how to do it by hand. It does the same when the iPhone was saved with `--proxy`.
+otherwise says how to do it by hand. It does the same where the iPhone was saved with `--proxy` or a variable such as
+`OHAND_HOST` names another one, because that may be the computer of an agent.
 
 1. It waits while a command or an agent is still using the iPhone. The iPhone has to be reachable, because nobody could
    tell otherwise whether the new version works.
@@ -600,8 +601,8 @@ otherwise says how to do it by hand. It does the same when the iPhone was saved 
 3. You have control meanwhile, so agents do nothing. Input that was running stops first.
 4. It replaces the program, and starts the server again if that starts at login. A server in another terminal has to be
    ended by you before.
-5. The new version has to start and reach the iPhone within two minutes. **Otherwise the old one comes back.**
-6. Agents get control back if they had it before.
+5. Once the new version runs, agents get control back, because the server only connects to the iPhone then. It has to
+   reach the iPhone within two minutes. **Otherwise the old version comes back.**
 
 The keys that it trusts are part of `ohand`. When Sigstore changes them, an old version may refuse a good release. Then use
 the install script.
