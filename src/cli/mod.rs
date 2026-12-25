@@ -155,6 +155,28 @@ pub enum Command {
         #[command(flatten)]
         out: Out,
     },
+    /// A short numbered list of what can be tapped on the screen
+    Choices {
+        /// What you want to do. Names with the same words come first
+        #[arg(long, value_name = "TEXT", default_value = "")]
+        goal: String,
+        #[command(flatten)]
+        out: Out,
+    },
+    /// Tap what has this number in `ohand choices`
+    Pick {
+        /// The screen and the number, like 7f3a9c21-12:1
+        #[arg(value_name = "SCREEN:NUMBER", value_parser = choice)]
+        choice: (String, usize),
+        /// Come back with the next list
+        #[arg(long)]
+        look: bool,
+        /// What you want to do next, for that list. Without it, the same as before
+        #[arg(long, value_name = "TEXT", requires = "look")]
+        goal: Option<String>,
+        #[command(flatten)]
+        out: Out,
+    },
     /// Move a finger: up or down by about a third of the screen, or X1 Y1 X2 Y2
     Swipe {
         /// A direction, or where it starts and ends
@@ -504,6 +526,14 @@ fn place(text: &str) -> std::result::Result<(String, (f64, f64)), String> {
     parsed.ok_or_else(|| "write it like 7=0.15,0.56".into())
 }
 
+fn choice(text: &str) -> std::result::Result<(String, usize), String> {
+    let parsed = text.rsplit_once(':').and_then(|(screen, number)| {
+        let number = number.parse().ok()?;
+        (!screen.trim().is_empty()).then(|| (screen.to_owned(), number))
+    });
+    parsed.ok_or_else(|| "write it like 7f3a9c21-12:1".into())
+}
+
 impl Command {
     /// Whether it uses the saved iPhone and not a runner.
     pub fn needs_no_runner(&self) -> bool {
@@ -514,6 +544,8 @@ impl Command {
                 | Self::Net { .. }
                 | Self::Check { .. }
                 | Self::Screen { ids: true, .. }
+                | Self::Choices { .. }
+                | Self::Pick { .. }
                 | Self::Screen { outline: true, .. }
                 | Self::Screen {
                     section: Some(_),
@@ -1475,6 +1507,22 @@ fn request(command: Command) -> Result<Asked> {
             out,
         ),
         Command::Screen { image, out, .. } => (Request::Screen, image, out),
+        Command::Choices { goal, out } => (Request::Choices { goal }, None, out),
+        Command::Pick {
+            choice: (screen, number),
+            look,
+            goal,
+            out,
+        } => {
+            let request = Request::Pick {
+                screen,
+                number,
+                press: Press::Once,
+                look,
+                goal,
+            };
+            (request, None, out)
+        }
         Command::Check { out, .. } => (Request::Check { json: out.json }, None, out),
         Command::Tap {
             x,
@@ -1759,6 +1807,9 @@ fn next_of(answer: &Answer) -> Option<String> {
     if answer.screen.is_some() {
         return Some(reason::CHOOSE_AGAIN.into());
     }
+    if answer.list.is_some() && answer.outcome == Ending::NotSent {
+        return Some(reason::PICK_AGAIN.into());
+    }
     let code = answer.reason.as_ref().map_or("", |why| &why.code);
     let next = reason::next(answer.outcome, code)?;
     // Cells only count in a picture with a grid.
@@ -1823,6 +1874,9 @@ pub(crate) fn describe(answer: &Answer) -> String {
     }
     if let Some(screen) = &answer.screen {
         text += &format!("\nThe screen now: {}", screen.trim_end());
+    }
+    if let Some(list) = &answer.list {
+        text += &format!("\n{}", list.text().trim_end());
     }
     text
 }

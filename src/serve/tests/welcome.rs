@@ -540,7 +540,11 @@ async fn another_computer_is_let_in_when_the_owner_allows_it() {
     );
     assert_eq!(shown["answered"], false);
     assert!(!shown.to_string().contains(key));
-    assert_eq!(home.asks().await.0, 429, "one at a time");
+    let other = home.server.store.update(|s| {
+        let now = home.server.store.now();
+        s.may_ask_welcome(now, [100, 64, 0, 9].into())
+    });
+    assert_eq!(other.unwrap(), Err(state::NoAsk::Busy), "one at a time");
     assert_eq!(home.hears("wrong").await.0, 410);
     assert_eq!(home.step(), Step::Waiting, "nothing was made yet");
 
@@ -566,6 +570,63 @@ async fn another_computer_is_let_in_when_the_owner_allows_it() {
         let log = std::fs::read_to_string(home.server.store.dir().join(file));
         assert!(!log.unwrap_or_default().contains("laptop"), "{file}");
     }
+}
+
+#[tokio::test]
+async fn whoever_missed_the_answer_can_ask_again() {
+    let home = home().await;
+    let code = home.begin();
+    home.send("/step", &code).await;
+    let shown = async || home.send("/step", &code).await.1["asks"].clone();
+    let (_, first) = home.asks().await;
+    let before = shown().await;
+    let (status, second) = home.asks().await;
+    assert_eq!(status, 200);
+    assert_ne!(first["number"], second["number"]);
+    assert_eq!(home.hears(first["key"].as_str().unwrap()).await.0, 410);
+    let late = home.decides(&code, &before["id"], true).await.1;
+    assert_eq!(late["done"], false, "that one is gone");
+    let after = shown().await;
+    assert_eq!(after["number"], second["number"]);
+
+    // Not once the owner allowed it.
+    assert_eq!(
+        home.decides(&code, &after["id"], true).await.1["done"],
+        true
+    );
+    assert_eq!(home.asks().await.0, 429);
+    assert_eq!(home.hears(second["key"].as_str().unwrap()).await.0, 200);
+
+    let code = home.begin();
+    home.send("/step", &code).await;
+    for status in [200, 200, 200, 403] {
+        assert_eq!(home.asks().await.0, status, "three in all");
+    }
+}
+
+#[tokio::test]
+async fn whoever_hangs_up_is_remembered_too() {
+    static LOOKS: AtomicUsize = AtomicUsize::new(0);
+    let home = home().await;
+    let code = home.begin();
+    home.send("/step", &code).await;
+    let me = home.server.address.ip();
+    let mut door = Door::at(SocketAddr::new(me, 0), me, &[]).await.unwrap();
+    door.look = |_, _| {
+        LOOKS.fetch_add(1, Ordering::Relaxed);
+        Box::pin(async {
+            sleep(Duration::from_secs(1)).await;
+            Whose::Other
+        })
+    };
+    let asks = door.asking();
+    tokio::spawn(door.serve(home.server.store.clone(), home.server.stop.clone()));
+    let ask = || http().post(format!("{asks}/ask"));
+    let left = ask().timeout(Duration::from_millis(500)).send().await;
+    assert!(left.unwrap_err().is_timeout());
+    assert_eq!(LOOKS.load(Ordering::Relaxed), 1, "it was asked about");
+    assert_eq!(ask().send().await.unwrap().status(), 403);
+    assert_eq!(LOOKS.load(Ordering::Relaxed), 1);
 }
 
 #[tokio::test]
