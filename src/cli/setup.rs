@@ -30,6 +30,7 @@ use super::{
     rules::Rules,
     saved::{self, Address, write_new},
     terminal::Terminal,
+    versions,
     way::{self, Iphone, Tailnet},
 };
 use crate::{
@@ -231,6 +232,9 @@ impl<W: World> Flow<'_, W> {
             // Whoever comes back knows it. A damaged file is said later.
             if !matches!(Address::load(self.dir), Ok(Some(_))) {
                 self.once(Line::Hello);
+                if versions::is_on(self.dir) {
+                    self.once(Line::LooksForNew);
+                }
             }
         }
         loop {

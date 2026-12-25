@@ -21,6 +21,7 @@ use orchardhand::{
             self, News, World,
             words::{Language, Line, Words},
         },
+        versions,
         way::{Iphone, Tailnet},
     },
     pair::{Event, NOBODY, TOO_MANY},
@@ -454,6 +455,7 @@ async fn goes_on_by_itself_from_nothing_to_the_end() {
         world.lines(),
         [
             Line::Hello,
+            Line::LooksForNew,
             Line::TailscaleMissing,
             Line::Noticing,
             Line::TailscaleOff,
@@ -494,7 +496,7 @@ async fn return_says_the_present_thing_again() {
         .replace([5, 10, 5, 15, 10].map(seconds).into());
     assert!(world.run(&folder).await);
     let said = world.said.borrow();
-    let said: Vec<_> = said[1..]
+    let said: Vec<_> = said[2..]
         .iter()
         .map(|w| w.told_in(Language::English, "ohand"))
         .collect();
@@ -689,7 +691,7 @@ async fn gives_hints_while_no_iphone_comes() {
     world.cable.replace([false, true, true].into());
     assert!(world.run(&folder).await);
     let after = [Line::Trust, Line::CableAgain, Line::Shown];
-    assert_eq!(world.lines()[7..10], after, "{:?}", world.lines());
+    assert_eq!(world.lines()[8..11], after, "{:?}", world.lines());
     assert_eq!(world.cable.borrow().len(), 1, "it is asked no more");
 }
 
@@ -700,7 +702,19 @@ async fn waits_for_a_pairing_until_it_is_stopped() {
     world.pairing_fails.set(true);
     assert!(!world.run(&folder).await);
     assert_eq!(world.pairs.get(), 1);
-    assert_eq!(world.lines().len(), 7, "{:?}", world.lines());
+    assert_eq!(world.lines().len(), 8, "{:?}", world.lines());
+}
+
+#[tokio::test(start_paused = true)]
+async fn says_that_it_looks_for_new_versions_only_while_it_does() {
+    for on in [true, false] {
+        let folder = Folder::new();
+        versions::switch(&folder.0, on).unwrap();
+        let world = Pretend::ready().there();
+        world.pairing_fails.set(true);
+        assert!(!world.run(&folder).await);
+        assert_eq!(world.count(Line::LooksForNew), usize::from(on));
+    }
 }
 
 /// A sleeping iPhone is asked less and less often, but never given up.
@@ -778,6 +792,7 @@ async fn reminds_once_and_then_stays_quiet() {
     assert!(!world.run(&folder).await);
     let lines = [
         Line::Hello,
+        Line::LooksForNew,
         Line::Offline,
         Line::Noticing,
         Line::StillWaiting,
