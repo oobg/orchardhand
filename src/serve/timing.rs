@@ -51,7 +51,8 @@ pub struct Times {
     /// Making pictures smaller.
     #[serde(skip_serializing_if = "is_zero")]
     pub shrink: u64,
-    /// Everything else that the iPhone was asked, such as its list of apps.
+    /// Everything else that the iPhone was asked: mostly reading the screen, also to see where
+    /// text goes, and the list of apps.
     #[serde(skip_serializing_if = "is_zero")]
     pub other: u64,
 }

@@ -29,7 +29,7 @@ const SLOW_LINK: Pace = Pace {
     settle: ms(400),
 };
 /// The same iPhone when it answers quickly.
-const FAST_LINK: Pace = Pace {
+pub(super) const FAST_LINK: Pace = Pace {
     front: ms(250),
     ready: ms(700),
     ..SLOW_LINK

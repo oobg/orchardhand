@@ -13,9 +13,10 @@
 use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet, VecDeque},
+    hash::{BuildHasher as _, RandomState},
     path::PathBuf,
     sync::{
-        Arc, Mutex, MutexGuard, OnceLock,
+        Arc, LazyLock, Mutex, MutexGuard, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -52,7 +53,7 @@ use crate::{
     control::{
         Connect, Control, Direction, Expect, Fault, Field, Front, Halt, Launch, Limits, Link,
         Method, Outcome, Press, Reason, Report, Scroll, Shot, ShotId, Tap, TapRead, Target, Type,
-        Wait,
+        Wait, event,
         keys::Layout,
         tree::{Read, Told, Tree, Unread},
     },
@@ -107,6 +108,8 @@ pub enum Order {
     Read {
         /// Wait for the identifiers, which some apps never send.
         ids: bool,
+        /// Also say how large everything is.
+        sizes: bool,
         part: Part,
     },
     /// A short list of what can be tapped, with numbers.
@@ -244,6 +247,7 @@ impl Order {
                 found: None,
                 view: None,
                 text: None,
+                unchanged: None,
                 taken_over: false,
             }),
         }
@@ -349,6 +353,7 @@ impl Answer {
                 return;
             }
             Self::Acted(acted) => {
+                acted.unchanged = None;
                 let had_text = acted.found.take().is_some() | acted.text.take().is_some();
                 has_picture = acted.view.is_some() || !had_text;
                 (&mut acted.view, &mut acted.detail)
@@ -371,13 +376,17 @@ impl Answer {
         self.text().is_some() || matches!(self, Self::Acted(acted) if acted.found.is_some())
     }
 
-    fn shows(&self) -> bool {
+    fn view(&self) -> Option<&View> {
         match self {
-            Self::View(_) => true,
-            Self::Acted(acted) => acted.view.is_some(),
-            Self::Batch(batch) => batch.view.is_some(),
-            _ => false,
+            Self::View(view) => Some(view),
+            Self::Acted(acted) => acted.view.as_ref(),
+            Self::Batch(batch) => batch.view.as_ref(),
+            _ => None,
         }
+    }
+
+    fn shows(&self) -> bool {
+        self.view().is_some()
     }
 }
 
@@ -401,8 +410,42 @@ pub struct Acted {
     pub view: Option<View>,
     /// Instead of the picture.
     pub text: Option<Box<Text>>,
+    /// Why it may have had no effect. Only for agents that may look.
+    pub unchanged: Option<Unchanged>,
     /// It was stopped or refused because the owner has taken control.
     pub taken_over: bool,
+}
+
+/// What tells that an input may have done nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unchanged {
+    /// The agent gets the same picture as the last time, and nobody sent an input since.
+    SamePicture,
+    /// The same for a text, which does not have everything that a picture shows.
+    SameText,
+    /// Nothing moved on the screen right after it.
+    Still,
+}
+
+/// What an agent last saw, to tell whether an input changed it. There is no text or
+/// picture in it.
+#[derive(Debug, Default, Clone, Copy)]
+struct Look {
+    /// Only one with the same longest side can be compared.
+    picture: Option<(Option<usize>, u64)>,
+    text: Option<u64>,
+}
+
+/// New each time this program starts, so nobody can try out texts against a hash.
+static KEY: LazyLock<RandomState> = LazyLock::new(RandomState::new);
+
+/// Of everything that a reading tells, or `None` when it does not tell everything.
+fn text_look(tree: &Tree) -> Option<u64> {
+    let is_whole = tree.has_all_elements() && tree.warnings.is_empty();
+    let text = is_whole.then(|| tree.short())?;
+    // The first line has the number of the reading.
+    let (_, elements) = text.split_once('\n')?;
+    Some(KEY.hash_one(elements))
 }
 
 /// Something that an agent chose from what it read.
@@ -415,6 +458,11 @@ struct Chosen {
 }
 
 impl Acted {
+    /// Two looks say more than how still the screen was right after the input.
+    fn compare(&mut self, is_same: bool, how: Unchanged) {
+        self.unchanged = is_same.then_some(how);
+    }
+
     fn add(&mut self, detail: &str) {
         let before = self.detail.take();
         let before = before.map_or(String::new(), |d| format!("{d}. "));
@@ -733,6 +781,7 @@ impl Desk {
                         limits,
                         control: None,
                         captures: HashMap::new(),
+                        looks: HashMap::new(),
                         must_look: HashSet::new(),
                         numbers: 0,
                         latest: None,
@@ -984,6 +1033,8 @@ struct Worker<F> {
     control: Option<Control>,
     /// By connection. Nobody sent an input since any of them.
     captures: HashMap<String, Capture>,
+    /// What each saw since the last input of anybody.
+    looks: HashMap<String, Look>,
     /// Connections that left before they learned how their input ended.
     must_look: HashSet<String>,
     numbers: u64,
@@ -1088,6 +1139,8 @@ struct Run<'a> {
     keep_out: &'a RefCell<Option<Vec<String>>>,
     /// The screen that is in the answer.
     told: &'a RefCell<Option<Told>>,
+    /// What the agent saw before.
+    before: &'a Cell<Look>,
     progress: &'a Progress,
 }
 
@@ -1251,6 +1304,7 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
             &mut self.waiting,
         );
         self.captures.clear();
+        self.looks.clear();
         // Without a connection nothing can be held down.
         let released = match &self.control {
             // Before the first request there is nothing to hand over.
@@ -1301,7 +1355,7 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
         let (ended, stopping) = (Cell::new(None), Cell::new(false));
         let apps = RefCell::new(Vec::new());
         let (keep_out, progress) = (RefCell::new(None), Progress::default());
-        let told = RefCell::new(None);
+        let (told, before) = (RefCell::new(None), Cell::new(Look::default()));
         let run = Run {
             caller,
             order,
@@ -1316,6 +1370,7 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
             apps: &apps,
             keep_out: &keep_out,
             told: &told,
+            before: &before,
             progress: &progress,
         };
         let control = self.control();
@@ -1345,6 +1400,7 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
             live: &self.live,
             limits: &self.limits,
             captures: &mut self.captures,
+            looks: &mut self.looks,
             looked: &mut self.looked,
             lists: &mut self.lists,
             readers: &mut self.readers,
@@ -1426,6 +1482,16 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
             let _shrinking = self.clock.shrinking();
             answer.shrink(longest).await;
         }
+        // Only now, because two pictures of the same screen need not be the same file.
+        if let Some(view) = answer.view() {
+            let look = (job.longest, KEY.hash_one(&view.png));
+            let before = before.get().picture.filter(|(size, _)| *size == look.0);
+            if let (Answer::Acted(acted), Some(before)) = (&mut answer, before) {
+                acted.compare(before == look, Unchanged::SamePicture);
+            }
+            let known = self.looks.entry(caller.connection.clone()).or_default();
+            known.picture = Some(look);
+        }
         // The last look at the rules. From here on nothing takes long.
         if answer.shows_anything()
             && let Err(why) = check_allowed(&*access, caller, Need::Look, takes)
@@ -1433,9 +1499,11 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
         {
             answer.hide(&why);
             self.captures.remove(&caller.connection);
+            self.looks.remove(&caller.connection);
         }
         if stopping.get() {
             self.captures.clear();
+            self.looks.clear();
         }
         let mut result = result_name(&answer);
         if !answer.is_whole() && is_taken_over(&*access, takes) {
@@ -1458,6 +1526,7 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
         if let Err(answer) = job.finish(&self.live, answer, Some(times)) {
             // It has not seen the picture, and does not know about its input.
             self.captures.remove(&connection);
+            self.looks.remove(&connection);
             if answer.outcome().is_some_and(|o| o != Outcome::NotSent) {
                 self.must_look.insert(connection);
             }
@@ -1552,6 +1621,7 @@ struct Hands<'a> {
     live: &'a Live,
     limits: &'a Limits,
     captures: &'a mut HashMap<String, Capture>,
+    looks: &'a mut HashMap<String, Look>,
     looked: &'a mut HashMap<String, u64>,
     lists: &'a mut HashMap<String, Lists>,
     readers: &'a mut HashSet<String>,
@@ -1576,7 +1646,7 @@ impl Hands<'_> {
                 Ok(Answer::Status(status, Box::new(screen)))
             }
             Order::Screenshot => self.screenshot(run).await.map(Answer::View),
-            Order::Read { ids, part } => self.read(run, *ids, part).await,
+            Order::Read { ids, sizes, part } => self.read(run, (*ids, *sizes), part).await,
             Order::Choices { goal } => self.choices(run, goal).await.map(Answer::Text),
             Order::Batch {
                 steps,
@@ -1650,9 +1720,15 @@ impl Hands<'_> {
         }
     }
 
-    async fn read(&mut self, run: &Run<'_>, ids: bool, part: &Part) -> Result<Answer, String> {
+    async fn read(
+        &mut self,
+        run: &Run<'_>,
+        (ids, sizes): (bool, bool),
+        part: &Part,
+    ) -> Result<Answer, String> {
         let (_, tree) = self.tree(run, ids, *part != Part::All).await?;
-        let text = elements::part(&tree, part).map_err(|none| match none {
+        self.saw(run, &tree);
+        let text = elements::part(&tree, part, sizes).map_err(|none| match none {
             NoSection::Unknown => "no section has this name now. Ask for the outline",
             NoSection::Incomplete => {
                 "a part of the screen did not arrive, and what did has no section with this name. \
@@ -1670,7 +1746,16 @@ impl Hands<'_> {
     async fn choices(&mut self, run: &Run<'_>, goal: &str) -> Result<Text, String> {
         // Most of the screen is left out.
         let (_, tree) = self.tree(run, false, true).await?;
+        self.saw(run, &tree);
         self.list(run, &tree, goal).map_err(|why| why.to_string())
+    }
+
+    /// The agent gets this reading, or a part of it.
+    fn saw(&mut self, run: &Run<'_>, tree: &Tree) -> Option<u64> {
+        let look = text_look(tree);
+        let known = self.looks.entry(run.caller.connection.clone());
+        known.or_default().text = look;
+        look
     }
 
     /// Only this agent can use its numbers.
@@ -1707,13 +1792,13 @@ impl Hands<'_> {
     }
 
     /// Everything on the screen after an action, or a short list for `goal`, if `expected`
-    /// is still in front.
+    /// is still in front. Also whether it is the same as before, if that can be told.
     async fn read_result(
         &mut self,
         run: &Run<'_>,
         expected: &Front,
         goal: Option<&str>,
-    ) -> Result<Text, String> {
+    ) -> Result<(Text, Option<bool>), String> {
         let is_opened = matches!(run.order, Order::Open { .. });
         // An app shows a picture of its own at first.
         if let Some(launched) = self.clock.launched().filter(|_| is_opened) {
@@ -1727,15 +1812,19 @@ impl Hands<'_> {
         if front != *expected {
             return Err(OTHER_APP.into());
         }
+        let looks = run.before.get().text.zip(self.saw(run, &tree));
+        let is_same = looks.map(|(before, now)| before == now);
         if let Some(goal) = goal {
-            return self.list(run, &tree, goal).map_err(|why| why.to_string());
+            let list = self.list(run, &tree, goal).map_err(|why| why.to_string())?;
+            return Ok((list, is_same));
         }
         let text = elements::text(&tree);
         run.told.replace(Some(tree.told.clone()));
-        Ok(Text {
+        let text = Text {
             text,
             is_complete: tree.has_all_elements(),
-        })
+        };
+        Ok((text, is_same))
     }
 
     /// What is on the screen, and the app that was in front all the time. The same
@@ -1779,6 +1868,7 @@ impl Hands<'_> {
             // Only now the control module has heard of them.
             self.readers.retain(|reader| !gone.contains(reader));
             self.lists.retain(|reader, _| !gone.contains(reader));
+            self.looks.retain(|reader, _| !gone.contains(reader));
             self.readers.insert(run.caller.connection.clone());
         }
         let tree = match tree {
@@ -2049,6 +2139,17 @@ impl Hands<'_> {
             return Err("the agent left".into());
         }
         run.order.check(&**self.access, run.caller, run.takes)?;
+        // An app that is opened again looks the same, and that is no failure.
+        if opened.is_none() {
+            let look = self.looks.get(&run.caller.connection);
+            let mut look = look.copied().unwrap_or_default();
+            if matches!(run.order, Order::Type { .. }) {
+                // What is in most fields is withheld, so a text says the same then.
+                look.text = None;
+            }
+            run.before.set(look);
+        }
+        let mut events = self.phone.events();
         let control = self.asking(run, &self.apart(run)?);
         run.give(&**self.access);
         let mut found = None;
@@ -2150,7 +2251,8 @@ impl Hands<'_> {
         if run.stopping.get() {
             return Err("it was stopped".into());
         }
-        let mut acted = self.outcome(run, report, &front, &then).await;
+        let is_still = is_still_after(&mut events, report.input).await;
+        let mut acted = self.outcome(run, report, &front, &then, is_still).await;
         if let Some((why, found)) = found {
             // A protected app could have come to the front.
             self.front(run).await?;
@@ -2232,6 +2334,7 @@ impl Hands<'_> {
         report: Report,
         before: &Front,
         then: &Then,
+        is_still: bool,
     ) -> Acted {
         let why = report.reason.as_ref().map(|r| self.explain(r));
         let detail: Vec<_> = why
@@ -2245,8 +2348,12 @@ impl Hands<'_> {
             found: None,
             view: None,
             text: None,
+            unchanged: None,
             taken_over: false,
         };
+        if acted.is_partial {
+            acted.add(PARTLY);
+        }
         if report.reason == Some(Reason::StillDown) {
             run.held.set(true);
         }
@@ -2255,6 +2362,7 @@ impl Hands<'_> {
         }
         // They show the screen as it was before this.
         self.captures.clear();
+        self.looks.clear();
         let opened = matches!(run.order, Order::Open { .. }) && report.outcome == Outcome::Sent;
         // From before it was gone.
         let early = self.may_be_in_switcher();
@@ -2262,6 +2370,9 @@ impl Hands<'_> {
             self.leave_switcher(report.front.as_ref()).await;
         }
         let may_look = self.access.permit(run.caller, Need::Look).is_ok();
+        if may_look && is_still && report.outcome == Outcome::Sent {
+            acted.unchanged = Some(Unchanged::Still);
+        }
         let (goal, what) = match then {
             Then::Picture => (None, None),
             Then::Text => (None, Some("text")),
@@ -2273,7 +2384,12 @@ impl Hands<'_> {
                 let front = if opened { report.front.as_ref() } else { None };
                 let front = front.unwrap_or(before);
                 match self.read_result(run, front, goal).await {
-                    Ok(text) => acted.text = Some(Box::new(text)),
+                    Ok((text, is_same)) => {
+                        acted.text = Some(Box::new(text));
+                        if let Some(is_same) = is_same {
+                            acted.compare(is_same, Unchanged::SameText);
+                        }
+                    }
                     Err(why) => acted.add(&format!("No {what}: {why}")),
                 }
             }
@@ -2318,6 +2434,22 @@ impl Hands<'_> {
     }
 }
 
+/// Whether the screen was watched after this tap, and nothing on it changed. When that is
+/// not known yet, nobody waits for it.
+async fn is_still_after(events: &mut event::Events, input: Option<u64>) -> bool {
+    let mut is_still = false;
+    while let Ok(Some(event)) = timeout(Duration::ZERO, events.next()).await {
+        if input.is_some() && event.input == input {
+            is_still = event.state == Some(event::State::NoChange);
+        }
+    }
+    is_still
+}
+
+const PARTLY: &str = "Look at the field. If all of the text is there, go on. If not, correct what is \
+different, and do not enter the whole text again. The iPhone may have corrected words by itself";
+const PICTURE_MOVED: &str = "the screen moved while the picture was taken. You can take a new screenshot \
+right away. There is none while the screen keeps moving, such as in a film";
 const SWITCHER: &str = "the app switcher may be open. Open an app first, and another one if that is not enough. \
                         Going home only counts when an app was in front before";
 const CHANGED_WHILE_READING: &str = "the app in front changed while the screen was read. Try again";
@@ -2444,6 +2576,7 @@ fn explain(reason: &Reason) -> String {
         Reason::Overlapped(what) => format!("{OVERLAPPED}. It is a {what}"),
         Reason::Covered => OVERLAPPED.into(),
         Reason::OldMark => OLD_SCREEN.into(),
+        Reason::ScreenMoved => PICTURE_MOVED.into(),
         reason => reason.to_string(),
     }
 }
@@ -2483,6 +2616,7 @@ mod tests {
             limits: Limits::default(),
             control: None,
             captures: HashMap::new(),
+            looks: HashMap::new(),
             must_look: HashSet::new(),
             numbers: 0,
             latest: None,
@@ -2572,6 +2706,7 @@ mod tests {
             caller: caller(),
             order: Order::Read {
                 ids: false,
+                sizes: false,
                 part: Part::All,
             },
             reply,
@@ -2634,6 +2769,7 @@ mod tests {
                     text: "a".into(),
                     is_complete: true,
                 })),
+                unchanged: None,
                 taken_over: false,
             })
         };
