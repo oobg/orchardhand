@@ -143,6 +143,9 @@ codes! {
     SecretField "secret_field"
         "The field is for a password or a code, so nothing was typed."
         "Leave it to the owner. Do not look for a way around it.";
+    Withheld "withheld"
+        "The value of this is not shown to anybody, so nobody is told whether it changes either."
+        "Leave it to the owner. Do not look for a way around it.";
     NoPasswordField "no_password_field"
         "`ohand login` needs exactly one password field on the screen, empty and with the cursor, that says itself what it is for."
         "Read the message. Tap the field with `ohand tap --type password_field --name NAME`. If the app has no such field, leave it to the owner.";
