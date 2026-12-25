@@ -73,6 +73,9 @@ const PICTURE_AFTER: Duration = Duration::from_millis(300);
 const TEXT_READINGS: u32 = 3;
 /// How often [`Worker::tap_read`] reads the screen at most, because it changed.
 const TAP_READINGS: u32 = 3;
+/// What a caller has read counts as the first of two readings before a swipe up or down for
+/// this long. The second one is always new.
+const READ_BEFORE: Duration = Duration::from_secs(10);
 /// One scroll step, as positions down the screen. It ends with a pause, so the
 /// list stops with the finger instead of gliding on.
 const SWIPE: (f64, f64) = (0.70, 0.35);
@@ -298,6 +301,10 @@ struct Known {
     /// Only what the caller got. `None` once nobody knows what an input did since, so
     /// it has to be read again before anything is chosen from it.
     shows: Option<Says>,
+    /// All of it, and when it was begun to be read. For a swipe up or down it can be the
+    /// first of two readings.
+    says: Says,
+    began: Instant,
     is_quick: bool,
     /// Something was sent since. Nobody has to see that a list did not move.
     is_used: bool,
@@ -940,6 +947,7 @@ impl<C: Connect> Worker<C> {
             }
             Ask::Tree(how, tx) => {
                 let read = how.clone();
+                let began = Instant::now();
                 let tree = self.read(how).await.map_err(|unread| match unread {
                     Unread::Refused(reason) => Unread::Refused(self.why(reason)),
                     unread => unread,
@@ -948,7 +956,7 @@ impl<C: Connect> Worker<C> {
                     if !read.is_part && tree.has_all_elements() && front.is_some() {
                         self.look_after = None;
                     }
-                    self.keep(&tree, front, &read);
+                    self.keep(&tree, front, &read, began);
                     tree
                 });
                 let _ = tx.send(tree);
@@ -2523,6 +2531,7 @@ impl<C: Connect> Worker<C> {
 
     /// The caller can choose again from what is there now.
     async fn moved(&mut self, how: &Read, shown: Shown) -> Result<Report, Reason> {
+        let began = shown.began;
         let first = Glance {
             tree: shown.tree,
             front: Some(shown.front),
@@ -2530,7 +2539,7 @@ impl<C: Connect> Worker<C> {
         };
         let shown = self.read_shown(how.clone(), Some(first)).await;
         let (tree, front) = shown.map_err(unread_to_tap)?;
-        self.keep(&tree, front, how);
+        self.keep(&tree, front, how, began);
         Ok(Report {
             tree: Some(tree),
             ..Report::new(Outcome::NotSent, Some(Reason::Moved))
@@ -2557,7 +2566,7 @@ impl<C: Connect> Worker<C> {
         }
     }
 
-    fn keep(&mut self, tree: &Tree, front: Option<Front>, how: &Read) {
+    fn keep(&mut self, tree: &Tree, front: Option<Front>, how: &Read, began: Instant) {
         self.settle_screens();
         self.screens
             .retain(|known| !how.gone.contains(&known.reader));
@@ -2571,6 +2580,8 @@ impl<C: Connect> Worker<C> {
             told: tree.told.clone(),
             front,
             shows: Some(tree.shows()),
+            says: tree.says(),
+            began,
             is_quick: tree.is_quick(),
             is_used: false,
             cursor: tree.cursor(),

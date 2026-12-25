@@ -7825,6 +7825,54 @@ async fn a_swipe_goes_out_once_for_each_reading() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn what_was_read_shortly_before_a_swipe_is_read_only_once_more() {
+    let same: Then = |_| {};
+    // The caller did not get this value.
+    let withheld: Then = |p| tree_of(p).elements[0].value = Some("other".into());
+    for (name, wait, change, readings) in [
+        ("recent", 5, same, 1),
+        ("old", 11, same, 2),
+        ("something else that is withheld", 5, withheld, 2),
+    ] {
+        let phone = phone();
+        at(&phone).stream = None;
+        {
+            let mut phone = at(&phone);
+            let first = &mut tree_of(&mut phone).elements[0];
+            first.name = Some("암호".into());
+            first.value = Some("hunter22".into());
+        }
+        let control = start(&phone);
+        let seen = control.read_tree(Read::default()).await.unwrap();
+        assert!(!format!("{seen:?}").contains("hunter22"));
+        sleep(Duration::from_secs(wait)).await;
+        change(&mut at(&phone));
+        let before = at(&phone).trees_read;
+        let report = swiped(&control, &seen.screen_id).await;
+        assert_eq!(report.outcome, Outcome::Sent, "{name} {:?}", report.reason);
+        assert_eq!(at(&phone).trees_read - before, readings, "{name}");
+    }
+    // The new reading is not good enough when the screen moved after it.
+    let phone = watched();
+    let control = start(&phone);
+    let seen = control.read_tree(Read::default()).await.unwrap().screen_id;
+    let before = at(&phone).trees_read;
+    at(&phone).at_arm = [flicker as Then].into();
+    let report = swiped(&control, &seen).await;
+    assert_eq!(report.outcome, Outcome::Sent, "{:?}", report.reason);
+    assert_eq!(at(&phone).trees_read - before, 2);
+    // Another app says the same.
+    let phone = phone();
+    at(&phone).stream = None;
+    let control = start(&phone);
+    let seen = control.read_tree(Read::default()).await.unwrap().screen_id;
+    at(&phone).front = other_app();
+    let report = swiped(&control, &seen).await;
+    assert_ne!(report.outcome, Outcome::Sent);
+    assert!(at(&phone).events.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_swipe_is_refused_when_the_reading_does_not_show_the_same_app() {
     let changes: [(Then, Reason); 5] = [
         (

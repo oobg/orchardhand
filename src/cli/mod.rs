@@ -235,6 +235,10 @@ pub enum Command {
         /// printed. Swipes only if the screen still says the same, and once for each number
         #[arg(long, value_name = "SCREEN", conflicts_with_all = ["time", "hold", "zone", "capture"])]
         screen: Option<String>,
+        /// With --screen: also print what the screen says afterwards, with its number for the
+        /// next swipe
+        #[arg(long, requires = "screen", conflicts_with = "image")]
+        read: bool,
         #[command(flatten)]
         look: Look,
         #[command(flatten)]
@@ -2525,6 +2529,7 @@ fn request(command: Command) -> Result<Asked> {
             time,
             hold,
             screen,
+            read,
             zone: _,
             look,
             out,
@@ -2532,7 +2537,12 @@ fn request(command: Command) -> Result<Asked> {
             let path = swipe_path(&path, time, hold)?;
             let show = look.image.is_some();
             let request = match (screen, path) {
-                (Some(screen), answer::Path::Way(way)) => Request::SwipeRead { way, screen, show },
+                (Some(screen), answer::Path::Way(way)) => Request::SwipeRead {
+                    way,
+                    screen,
+                    show,
+                    read,
+                },
                 (Some(_), _) => {
                     return Err(Error::Invalid(
                         "--screen is only for a swipe up or down. Between two points, a swipe \
@@ -2879,7 +2889,7 @@ fn present(answer: &Answer, image: Option<&Path>, out: Out, began: Instant) -> R
 }
 
 fn next_of(answer: &Answer) -> Option<String> {
-    if answer.screen.is_some() {
+    if answer.screen.is_some() && answer.outcome == Ending::NotSent {
         return Some(reason::CHOOSE_AGAIN.into());
     }
     if answer.list.is_some() && answer.outcome == Ending::NotSent {

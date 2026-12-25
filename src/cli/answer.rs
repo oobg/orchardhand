@@ -107,6 +107,8 @@ pub enum Request {
         way: Way,
         screen: String,
         show: bool,
+        /// Read the screen afterwards.
+        read: bool,
     },
     /// The same for a text. Only into the field that had the cursor there.
     TypeRead {

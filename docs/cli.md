@@ -61,7 +61,7 @@ half a second, or in `--time SECONDS`. With `--hold SECONDS` the finger rests at
 how icons and the rows of some lists are moved. Both together last up to 10 seconds. `ohand grid swipe` has the same
 options. Holding first was only tried with a pretend iPhone.
 
-**Without a picture:** `ohand swipe up --screen 7f3a9c21-12` takes the number after "screen" in what `ohand screen`
+**Without a picture:** `ohand swipe up --screen 7f3a9c21-12 --read` takes the number after "screen" in what `ohand screen`
 printed, also with `--summary`.
 
 - Right before the swipe, the screen is read again. Nothing is sent unless it is complete, the same app is in front and

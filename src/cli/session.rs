@@ -1413,7 +1413,32 @@ impl Session {
             self.seen = seen;
         }
         answer.screen = changed.map(|tree| elements::text(&tree));
+        if was_sent && matches!(request, Request::SwipeRead { read: true, .. }) {
+            self.read_after(&mut answer, timer).await;
+        }
         Ok(answer)
+    }
+
+    /// What the screen says after an input. It only informs, so the outcome stays the same.
+    async fn read_after(&mut self, answer: &mut Answer, timer: &mut Timer) {
+        match self.tree(false, false, timer).await {
+            Ok((front, tree)) => {
+                answer.app = name_of(&front);
+                answer.screen = Some(elements::text(&tree));
+                tree.told.set();
+            }
+            Err(why) => {
+                let first = answer.reason.take();
+                let before = first
+                    .as_ref()
+                    .map_or(String::new(), |w| format!("{}. ", w.message));
+                let message = format!("{before}The screen was not read: {}", why.message);
+                answer.reason = Some(match first {
+                    Some(first) => Why { message, ..first },
+                    None => Why { message, ..why },
+                });
+            }
+        }
     }
 
     /// Works from any app and without a picture, but not on a locked iPhone.

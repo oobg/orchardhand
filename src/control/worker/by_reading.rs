@@ -2,8 +2,8 @@
 //! same as for a tap by name.
 
 use super::{
-    SWIPE, SWIPE_FRAME, SWIPE_FRAMES, SWIPE_REST, Shown, TAP_READINGS, Worker, after_keys,
-    after_tap, check_text,
+    READ_BEFORE, SWIPE, SWIPE_FRAME, SWIPE_FRAMES, SWIPE_REST, Shown, TAP_READINGS, Worker,
+    after_keys, after_tap, check_text,
 };
 use crate::control::{
     Basis, Connect, Direction, Expect, Field, Method, Picker, Point, Press, Read, Reason, Report,
@@ -86,6 +86,8 @@ impl<C: Connect> Worker<C> {
         }
         let expect = kept.expect()?;
         let (shows, cursor) = (kept.shows.clone(), kept.cursor);
+        let is_recent = touches && kept.began.elapsed() <= READ_BEFORE;
+        let before = Some(kept.says.clone()).filter(|_| is_recent);
         // With identifiers, less is withheld.
         how.quick &= kept.is_quick;
         let mut says = None;
@@ -120,7 +122,9 @@ impl<C: Connect> Worker<C> {
                 let said = shown.said.take();
                 self.get_ready(&expect, Press::Once, said.as_ref()).await?;
             }
-            if self.may_go(&shown, readings) {
+            // Also what was withheld from the caller has to be the same.
+            let is_second = readings == 1 && before == says;
+            if self.may_go(&shown, readings + u32::from(is_second)) {
                 return Ok(Again::Same(expect, Box::new(shown)));
             }
             if readings == TAP_READINGS {
