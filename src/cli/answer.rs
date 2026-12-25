@@ -473,7 +473,7 @@ impl From<&Reason> for Why {
             Reason::OrientationUnknown => Code::OrientationUnknown,
             Reason::CoveredBySystem => Code::Covered,
             Reason::Covered => Code::Overlapped,
-            Reason::Moved => Code::ScreenChanged,
+            Reason::Moved | Reason::KeptChanging => Code::ScreenChanged,
             Reason::OldMark => Code::OldScreen,
             Reason::Incomplete => Code::Incomplete,
             Reason::AppsSilent => Code::AppsSilent,
