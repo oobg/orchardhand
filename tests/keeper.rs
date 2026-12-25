@@ -1360,6 +1360,36 @@ async fn taking_control_is_answered_by_a_process_that_ends() {
     }
 }
 
+/// Not even when its connection still waits for a list of apps.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_owner_does_not_wait_for_a_list_of_apps() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let store = Store::open(&folder.0).unwrap();
+    let keeping = keep(&folder, &phone, LONG).await;
+    phone.at().list_time = Duration::from_secs(600);
+    let mut listing = ohand(&folder).arg("apps").spawn().unwrap();
+    while phone.at().lists == 0 {
+        sleep(Duration::from_millis(10)).await;
+    }
+    listing.kill().unwrap();
+    listing.wait().unwrap();
+    let take = handover::take(&store).unwrap();
+    let stopping = async {
+        let began = Instant::now();
+        assert!(keeper::stop(&folder.0).await.unwrap());
+        began.elapsed()
+    };
+    let answered = tokio::task::spawn_blocking(move || {
+        handover::wait(&store, &take, Duration::from_millis(1500))
+    });
+    let (took, answered) = tokio::join!(stopping, answered);
+    assert_eq!(answered.unwrap(), LetGo::Released);
+    // It is cancelled after two seconds.
+    assert!(took < Duration::from_secs(10), "{took:?}");
+    keeping.await.unwrap().unwrap();
+    assert_eq!(phone.at().listed, 0);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_screen_can_be_turned_off_right_after_a_take() {
     let (phone, folder) = (Fake::new(), Folder::new());

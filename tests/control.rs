@@ -10,9 +10,9 @@ use orchardhand::{
     control::{
         App, Asking, Basis, Batch, BatchReport, Button, Change, Changes, Condition, Connect,
         Control, Device, Direction, Expect, Fault, Field, Front, Gate, Go, Halt, HandOver, Input,
-        Key, KeyPress, Launch, Limits, Link, Look, Method, Next, Outcome, Press, Reading, Reason,
-        Report, Say, Scene, Scroll, ShotId, Step, Swipe, Tap, TapRead, Target, Touch, TreeReading,
-        Type, Wait,
+        Key, KeyPress, Launch, Limits, Link, Listing, Look, Method, Next, Outcome, Press, Reading,
+        Reason, Report, Say, Scene, Scroll, ShotId, Step, Swipe, Tap, TapRead, Target, Touch,
+        TreeReading, Type, Wait,
         event::{Event as Told, Events, Evidence, Kind as EventKind, State},
         keys::{self, Layout, Verdict},
         screen::{Element, Frame, Kind, RawScreen, Selector},
@@ -136,6 +136,14 @@ struct Phone {
     /// What happens right before the next picture is taken.
     before_picture: Option<Then>,
     apps: Vec<App>,
+    /// Reading the list of apps takes this long.
+    list_delay: Duration,
+    /// How many such readings began, came to their end, and were cut off.
+    lists: [usize; 3],
+    /// Listing and opening apps gets no answer.
+    apps_silent: bool,
+    /// Happens at the next connection.
+    at_connect: Option<Then>,
     launched: Vec<String>,
     launch_works: bool,
     /// An app comes to the front this long after it was opened.
@@ -150,6 +158,15 @@ type Shared = Arc<Mutex<Phone>>;
 struct Fake(Shared);
 struct Line(Shared);
 
+/// A list of apps on its way. Counts whether it came to its end.
+struct Reads(Shared, bool);
+
+impl Drop for Reads {
+    fn drop(&mut self) {
+        self.0.lock().unwrap().lists[if self.1 { 1 } else { 2 }] += 1;
+    }
+}
+
 impl Connect for Fake {
     type Device = Line;
 
@@ -161,6 +178,9 @@ impl Connect for Fake {
         }
         let mut p = self.0.lock().unwrap();
         p.connected_at.push(Instant::now());
+        if let Some(check) = p.at_connect.take() {
+            check(&mut p);
+        }
         if p.refuse_all || p.refusals.pop_front().unwrap_or(false) {
             return Err(Fault::Failed("refused".into()));
         }
@@ -508,12 +528,29 @@ impl Device for Line {
         Ok(p.image.clone())
     }
 
-    async fn apps(&mut self) -> Result<Vec<App>, Fault> {
-        Ok(self.0.lock().unwrap().apps.clone())
+    fn apps(&mut self) -> Listing {
+        let phone = self.0.clone();
+        Box::pin(async move {
+            let delay = {
+                let mut p = phone.lock().unwrap();
+                p.lists[0] += 1;
+                p.list_delay
+            };
+            let mut reading = Reads(phone.clone(), false);
+            while phone.lock().unwrap().apps_silent {
+                sleep(Duration::from_millis(100)).await;
+            }
+            sleep(delay).await;
+            reading.1 = true;
+            Ok(phone.lock().unwrap().apps.clone())
+        })
     }
 
     async fn launch(&mut self, app: &Launch) -> Result<(), Fault> {
         self.may_die();
+        if self.0.lock().unwrap().apps_silent {
+            std::future::pending::<()>().await;
+        }
         let mut p = self.0.lock().unwrap();
         p.launched.push(app.app.clone());
         if p.launch_works && p.launch_delay.is_zero() {
@@ -697,6 +734,10 @@ fn phone() -> Shared {
         captures: 0,
         before_picture: None,
         apps: Vec::new(),
+        list_delay: Duration::ZERO,
+        lists: [0; 3],
+        apps_silent: false,
+        at_connect: None,
         launched: Vec::new(),
         launch_works: true,
         launch_delay: Duration::ZERO,
@@ -1316,6 +1357,192 @@ async fn a_connection_that_stays_quiet_is_replaced_once_a_new_one_works() {
         .await;
     assert_eq!(report.reason, Some(Reason::NoExpectedApp));
     assert_eq!(control.tap(middle()).await.outcome, Outcome::Sent);
+}
+
+// --- The list of apps ---
+
+const SECOND: Duration = Duration::from_secs(1);
+
+/// Stops waiting for the list of apps after a second, while the phone still sends it.
+async fn leave_listing(phone: &Shared, control: &Control) {
+    let left = tokio::time::timeout(SECOND, control.apps()).await;
+    assert!(left.is_err());
+    assert_eq!(at(phone).lists, [1, 0, 0]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_iphone_that_is_silent_only_about_apps_is_noticed() {
+    let phone = phone();
+    let control = start(&phone);
+    at(&phone).apps_silent = true;
+    for _ in 0..2 {
+        assert_eq!(control.apps().await, Err(Reason::AppsSilent));
+        assert!(control.are_apps_silent());
+        assert_eq!(control.link(), Link::Up);
+    }
+    let by_name = control.open(launch("Maps")).await;
+    assert_eq!(by_name.outcome, Outcome::NotSent);
+    assert_eq!(by_name.reason, Some(Reason::AppsSilent));
+    // The rest works.
+    assert_eq!(control.front().await, Ok(Front::App(APP.into())));
+    assert_eq!(control.tap(middle()).await.outcome, Outcome::Sent);
+    // Nobody knows if the phone still opens it.
+    let report = control.open(launch("com.example.maps")).await;
+    assert_eq!(report.outcome, Outcome::Unknown);
+    assert_eq!(report.reason, Some(Reason::AppsSilent));
+
+    // Any answer about apps ends it.
+    at(&phone).apps_silent = false;
+    sleep(SECOND).await;
+    assert!(!control.are_apps_silent());
+    assert!(control.apps().await.is_ok());
+    assert_eq!(at(&phone).connected_at.len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn opening_alone_also_shows_it_and_ends_it() {
+    let phone = phone();
+    let control = start(&phone);
+    at(&phone).apps_silent = true;
+    let report = control.open(launch("com.example.maps")).await;
+    assert_eq!(report.outcome, Outcome::Unknown);
+    assert_eq!(report.reason, Some(Reason::AppsSilent));
+    assert!(control.are_apps_silent());
+    at(&phone).apps_silent = false;
+    let report = control.open(launch("com.example.maps")).await;
+    assert_eq!(report.outcome, Outcome::Sent);
+    assert!(!control.are_apps_silent());
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_iphone_that_is_silent_or_locked_is_not_taken_for_that() {
+    let phone = phone();
+    let control = start(&phone);
+    look(&control).await;
+    at(&phone).apps_silent = true;
+    at(&phone).front_delay = Duration::from_secs(3600);
+    assert_eq!(control.apps().await, Err(Reason::Phone(Fault::Slow)));
+    assert_eq!(control.link(), Link::Quiet);
+    at(&phone).front_delay = Duration::from_millis(50);
+    at(&phone).front = Front::Locked;
+    assert_eq!(control.apps().await, Err(Reason::Phone(Fault::Slow)));
+    assert!(!control.are_apps_silent());
+
+    // It was opened, and only the answer is missing.
+    at(&phone).front = Front::App(APP.into());
+    let arrives = async {
+        sleep(10 * SECOND).await;
+        at(&phone).front = Front::App("com.example.maps".into());
+    };
+    let (report, ()) = tokio::join!(control.open(launch("com.example.maps")), arrives);
+    assert_eq!(report.outcome, Outcome::Unknown);
+    assert_eq!(report.reason, Some(Reason::Phone(Fault::Slow)));
+    assert!(!control.are_apps_silent());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_list_of_apps_is_not_cut_off_when_nobody_waits() {
+    let phone = phone();
+    let control = start(&phone);
+    look(&control).await;
+    at(&phone).list_delay = 50 * SECOND;
+    leave_listing(&phone, &control).await;
+    // The next one joins it, and other requests run meanwhile.
+    assert_eq!(control.tap(middle()).await.outcome, Outcome::Sent);
+    assert_eq!(control.apps().await, Err(Reason::AppsSilent));
+    assert!(control.apps().await.is_ok());
+    assert!(!control.are_apps_silent());
+    assert_eq!(at(&phone).lists, [1, 1, 0]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_list_that_comes_at_the_last_moment_counts() {
+    let phone = phone();
+    let control = start(&phone);
+    look(&control).await;
+    at(&phone).list_delay = 31 * SECOND;
+    at(&phone).front_delay = 2 * SECOND;
+    assert!(control.apps().await.is_ok());
+    assert!(!control.are_apps_silent());
+}
+
+#[tokio::test(start_paused = true)]
+async fn stopping_and_taking_over_do_not_wait_for_a_list_of_apps() {
+    for takes_over in [false, true] {
+        let phone = phone();
+        let control = start(&phone);
+        look(&control).await;
+        at(&phone).list_delay = 20 * SECOND;
+        let ends = async {
+            sleep(SECOND).await;
+            let began = Instant::now();
+            if takes_over {
+                let done = control.hand_over("taken").await;
+                assert!(done.lifted && done.at_rest);
+            } else {
+                assert!(control.stop().await);
+            }
+            began.elapsed()
+        };
+        let (apps, took) = tokio::join!(control.apps(), ends);
+        assert!(apps.is_err());
+        assert!(took < Duration::from_millis(100), "{took:?}");
+        assert_eq!(at(&phone).lists, [1, 0, 0]);
+        sleep(30 * SECOND).await;
+        assert_eq!(at(&phone).lists, [1, 1, 0]);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn closing_waits_for_a_list_of_apps_only_for_a_moment() {
+    for (delay, lists) in [(2, [1, 1, 0]), (600, [1, 0, 1])] {
+        let phone = phone();
+        let control = start(&phone);
+        look(&control).await;
+        at(&phone).list_delay = delay * SECOND;
+        leave_listing(&phone, &control).await;
+        let began = Instant::now();
+        assert!(control.close().await);
+        assert!(began.elapsed() < 3 * SECOND, "{:?}", began.elapsed());
+        // Before the connection is closed.
+        assert!(at(&phone).finished);
+        assert_eq!(at(&phone).lists, lists);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn there_is_no_second_connection_while_apps_are_listed() {
+    let phone = phone();
+    let control = start(&phone);
+    look(&control).await;
+    at(&phone).apps_silent = true;
+    at(&phone).front_delay = Duration::from_secs(3600);
+    at(&phone).at_connect = Some(|p| {
+        assert_eq!(p.lists, [1, 0, 1]);
+    });
+    assert!(control.apps().await.is_err());
+    while at(&phone).connected_at.len() < 2 {
+        assert_eq!(at(&phone).lists[0], 1);
+        sleep(SECOND).await;
+    }
+    assert!(at(&phone).at_connect.is_none());
+    assert_eq!(control.link(), Link::Up);
+    assert!(!control.are_apps_silent());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_list_that_never_comes_does_not_block_a_later_one() {
+    let phone = phone();
+    let control = start(&phone);
+    look(&control).await;
+    at(&phone).list_delay = Duration::from_secs(3600);
+    assert_eq!(control.apps().await, Err(Reason::AppsSilent));
+    at(&phone).list_delay = Duration::ZERO;
+    // An app that opens shows that the phone would have answered.
+    let report = control.open(launch("com.example.maps")).await;
+    assert_eq!(report.outcome, Outcome::Sent);
+    assert!(control.apps().await.is_ok());
+    assert_eq!(at(&phone).lists, [2, 1, 1]);
 }
 
 // --- Finding elements ---

@@ -449,6 +449,7 @@ impl From<&Reason> for Why {
             Reason::Moved => Code::ScreenChanged,
             Reason::OldMark => Code::OldScreen,
             Reason::Incomplete => Code::Incomplete,
+            Reason::AppsSilent => Code::AppsSilent,
             Reason::Phone(_) => Code::Iphone,
             _ => Code::Refused,
         };
