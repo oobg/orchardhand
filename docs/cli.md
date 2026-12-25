@@ -403,13 +403,14 @@ wait 0.5
 swipe up
 ```
 
-- The steps are `tap`, `swipe up` or `swipe down`, `type`, `open`, `home`, `back`, `recents` and `wait SECONDS`, at
+- The steps are `tap`, `swipe`, `pinch`, `rotate`, `type`, `open`, `home`, `back`, `recents` and `wait SECONDS`, at
   most 20 in 2 minutes.
 - All lines are read before the first step goes out.
 - It stops at the first step that fails, or when another app comes to the front.
 - To tap or swipe, it needs a picture from just before, like a single input. That also counts for taps after an `open`.
-  Without taps and swipes, it can begin with `open`, `home`, `back` or `recents` and no picture. It also needs none when
+  The same for `pinch` and `rotate`. Without any of these, it can begin with `open`, `home`, `back` or `recents` and no picture. It also needs none when
   the first step is a `tap --name` or a [saved place](#named-places) and no step has a point, a swipe or `--keyboard`.
+- `swipe`, `pinch` and `rotate` take the same as on their own, except `--in`.
 - `tap --name NAME` with an optional `--type` taps the only thing with that name. The screen is read right before, for up
   to 5 seconds until it is there, so this also works after a `type`. When nothing or more than one thing fits, the run
   stops there. A name that may not be undone, such as `Send` or `Delete`, also stops it (`risky`). So does one like `OK`,
