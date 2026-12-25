@@ -11,7 +11,7 @@ Say what you want to a shortcut on the iPhone and hear the answer. You do not ne
 
 | You say | What happens |
 | --- | --- |
-| "Stop", "Stop, please" or "Cancel", and nothing else | Everything stops and [you have control](../access.md#take-control). Only `ohand give` on the computer returns it |
+| Only "Stop" or "Cancel", also with words such as "please" and "now" | Everything stops and [you have control](../access.md#take-control). Only `ohand give` on the computer returns it |
 | "Status" or "What are you doing" | You hear what runs or waits, or the last answer |
 | "Repeat" or "Say it again" | You hear the last answer again. Nothing is done again |
 | The name of [your preset](../cli.md#your-own-presets) | It runs, without an agent |
@@ -21,6 +21,8 @@ Say what you want to a shortcut on the iPhone and hear the answer. You do not ne
   `good-night` is the same as "good night". For a name that is only similar, you hear that name, and nothing runs.
 - **What you say is a request and never an approval.** A preset with a step that asks you first does not run by voice.
   Neither does one that needs a text yet. Protected apps stay protected.
+- **"Stop the music" stops nothing.** A short sentence that begins or ends with "stop" and says something else goes to nobody,
+  unless it is the name of a preset. You hear that you can say only "stop", or your request in other words.
 - **When no agent is listening, you hear that at once.** The request waits for 5 minutes. After that it is gone, and
   nobody does it later. At most 3 requests wait.
 - One connected agent gets each request. If it leaves without an answer after it did something on the iPhone, you hear that

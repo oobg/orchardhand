@@ -41,7 +41,10 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 use unicode_normalization::UnicodeNormalization;
 
-use self::words::{Said, State as Went};
+use self::{
+    stop::Stop,
+    words::{Said, State as Went},
+};
 use super::{
     connections::{Claim, read_body},
     handover, journal,
@@ -63,6 +66,7 @@ use crate::{
     phone::{Error, Result},
 };
 
+mod stop;
 mod words;
 
 pub const PATH: &str = "/ask";
@@ -257,16 +261,12 @@ enum Always {
 }
 
 /// Only whole sentences, and never one that could mean to do something again.
-fn always(plain: &str) -> Option<Always> {
+fn always(text: &str) -> Option<Always> {
+    if stop::means(text) == Some(Stop::Yes) {
+        return Some(Always::Stop);
+    }
     // Dictation puts commas where it likes.
-    Some(match plain.replace(',', "").as_str() {
-        "stop" | "stopit" | "stopnow" | "stopplease" | "pleasestop" | "stopstop"
-        | "stopeverything" | "cancel" | "멈춰" | "멈춰라" | "멈춰요" | "멈춰줘" | "멈춰줘요"
-        | "멈춰주세요" | "멈추세요" | "멈춰멈춰" | "지금멈춰" | "당장멈춰" | "모두멈춰"
-        | "전부멈춰" | "다멈춰" | "그만" | "그만해" | "그만해라" | "그만해요" | "그만해줘"
-        | "그만해줘요" | "그만해주세요" | "그만하세요" | "중지" | "중지해" | "중지해줘"
-        | "중지해주세요" | "정지" | "정지해" | "정지해줘" | "정지해주세요" | "스톱" | "스탑"
-        | "취소" | "취소해" | "취소해줘" => Always::Stop,
+    Some(match plain(text).replace(',', "").as_str() {
         "status"
         | "whatareyoudoing"
         | "상태"
@@ -691,7 +691,7 @@ impl Voice {
             language,
             key,
         };
-        match always(&name) {
+        match always(text) {
             Some(Always::Stop) => {
                 let reply = self.stop_all(language).await;
                 self.note(&mut self.board(), heard, &reply);
@@ -797,6 +797,9 @@ impl Voice {
                 return Ok(begun);
             }
             _ => {}
+        }
+        if stop::means(heard.text) == Some(Stop::Unclear) {
+            return Err(Said::StopWhat.into());
         }
         // Only said, never run.
         let is_near = |one: &&String| {
@@ -1087,16 +1090,7 @@ mod tests {
         for (said, means) in [
             ("Stop.", Some(Always::Stop)),
             ("멈춰 줘", Some(Always::Stop)),
-            ("Stop, please.", Some(Always::Stop)),
-            ("Stop please", Some(Always::Stop)),
-            ("스탑", Some(Always::Stop)),
-            ("취소", Some(Always::Stop)),
-            ("주문 취소", None),
-            ("멈춰라", Some(Always::Stop)),
-            ("정지해!", Some(Always::Stop)),
-            ("그만해 줘.", Some(Always::Stop)),
             ("음악 멈춰", None),
-            ("알람 그만해 줘", None),
             ("What are you doing?", Some(Always::Status)),
             ("지금 뭐 해?", Some(Always::Status)),
             ("Repeat", Some(Always::Repeat)),
@@ -1106,7 +1100,7 @@ mod tests {
             ("stop the music", None),
             ("don't stop", None),
         ] {
-            assert_eq!(always(&plain(said)), means, "{said}");
+            assert_eq!(always(said), means, "{said}");
         }
     }
 

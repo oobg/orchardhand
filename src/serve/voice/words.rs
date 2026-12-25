@@ -58,6 +58,8 @@ pub enum Said {
     /// The same was asked for before.
     StillWaits,
     TurnedOff,
+    /// To stop everything, or a request.
+    StopWhat,
     Waits(usize),
     Damaged(String),
     NeedsValue(String),
@@ -110,6 +112,7 @@ impl Said {
             | Self::Full
             | Self::NobodyCame
             | Self::TurnedOff
+            | Self::StopWhat
             | Self::Damaged(_)
             | Self::NeedsValue(_)
             | Self::Pretend
@@ -159,6 +162,10 @@ impl Said {
             }
             Self::Agent(text) => marked(text, MARKS[0]),
             Self::AgentWorks => "Your agent is working on it.".into(),
+            Self::StopWhat => "Nothing was stopped, and nobody was told. To stop, say only: stop. \
+                               If you want something else, say it in other words, such as: turn \
+                               off the music."
+                .into(),
             Self::StillWaits => "You asked for this already. It still waits for an agent.".into(),
             Self::TurnedOff => "This request was dropped, because asking by voice was turned off \
                                 or has a new address."
@@ -254,6 +261,11 @@ impl Said {
             Self::Unclear => "에이전트가 결과를 알려 주지 않아서, 끝났는지 알 수 없어요.".into(),
             Self::Agent(text) => marked(text, MARKS[1]),
             Self::AgentWorks => "에이전트가 하고 있어요.".into(),
+            Self::StopWhat => {
+                "아무것도 멈추지 않았고, 부탁도 전하지 않았어요. 멈추려면 멈춰 라고만 \
+                               말하세요. 다른 부탁이면 음악 꺼 줘처럼 다르게 말해 주세요."
+                    .into()
+            }
             Self::StillWaits => "이미 부탁한 일이에요. 아직 에이전트를 기다려요.".into(),
             Self::TurnedOff => "말로 부탁하기를 끄거나 주소를 바꿔서, 이 부탁은 지웠어요.".into(),
             Self::Waits(count) => format!("부탁 {count}개가 에이전트를 기다려요."),

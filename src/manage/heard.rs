@@ -157,8 +157,14 @@ pub fn asking_allowed(name: &str, language: Language) -> String {
 
 pub fn asking_denied(language: Language) -> &'static str {
     match language {
-        English => "This agent gets no more spoken requests.",
-        Korean => "이제 이 에이전트는 말로 한 부탁을 받지 않습니다.",
+        English => {
+            "This agent gets no more spoken requests. If it already has one, it may go on. \
+             `ohand take` stops it."
+        }
+        Korean => {
+            "이제 이 에이전트는 말로 한 부탁을 받지 않습니다. 이미 받은 부탁이 있으면 계속할 수 \
+             있으니 `ohand take` 명령으로 멈추세요."
+        }
     }
 }
 

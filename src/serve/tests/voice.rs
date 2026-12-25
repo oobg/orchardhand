@@ -501,6 +501,24 @@ async fn an_answer_that_the_shortcut_did_not_wait_for_is_kept() {
 }
 
 #[tokio::test]
+async fn a_sentence_with_stop_in_it_reaches_no_agent() {
+    let (both, phone) = heard(|_| {}).await;
+    let server = &both.server;
+    let _serving = handover::serve(&server.store).unwrap();
+    for said in ["음악 멈춰 줘", "타이머 멈춰", "stop the music"] {
+        let (state, answer) = phone.say(said).await;
+        assert_eq!(state, "failed", "{answer}");
+        assert!(answer.contains("멈춰 라고만") || answer.contains("say only: stop"));
+        assert_eq!(next(server).await["request"], Value::Null, "{said}");
+        assert!(!server.store.read().unwrap().is_taken());
+    }
+    save(server, "stop-the-music", PRESET);
+    assert_eq!(phone.say("Stop the music").await.0, "done");
+    assert_eq!(phone.say("이제 그만해 줘").await.0, "stopped");
+    assert!(server.store.read().unwrap().is_taken());
+}
+
+#[tokio::test]
 async fn an_answer_is_marked() {
     let (both, phone) = heard(|_| {}).await;
     let server = &both.server;
