@@ -8,7 +8,7 @@ use std::{collections::BTreeMap, fmt::Write as _, ops::Range};
 
 use serde::{Deserialize, Serialize};
 
-use super::{NOTE, visible};
+use super::{Language, NOTE, summary::summary, visible};
 use crate::control::tree::{Element, Kind, Tree};
 
 /// What comes before the first heading.
@@ -27,6 +27,8 @@ pub enum Part {
     Outline,
     /// The section with this name, or all of them if several have it.
     Section(String),
+    /// What it is and what can be done there, in a few sentences.
+    Summary(Language),
 }
 
 /// The last line, instead of an outline that would save nothing.
@@ -56,6 +58,7 @@ pub fn part(tree: &Tree, part: &Part, sizes: bool) -> Result<String, NoSection> 
     };
     Ok(match part {
         Part::All => whole(),
+        Part::Summary(language) => summary(tree, *language),
         Part::Outline => outline(tree).unwrap_or_else(|| whole() + WHOLE),
         Part::Section(name) => {
             let sections = sections(&tree.elements);
@@ -172,7 +175,7 @@ fn sections(elements: &[Element]) -> Vec<Section<'_>> {
 
 /// From its first to its last key. The digits of Calculator are keys too, but no field
 /// has the cursor there.
-fn keyboard(elements: &[Element]) -> Range<usize> {
+pub(super) fn keyboard(elements: &[Element]) -> Range<usize> {
     let is_key = |e: &Element| e.kind == Kind::Key;
     let has_cursor = elements.iter().any(|e| e.focused == Some(true));
     let count = elements.iter().filter(|e| is_key(e)).count();
