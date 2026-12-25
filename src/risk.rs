@@ -675,7 +675,7 @@ pub fn dangerous_texts<'a>(texts: &[&'a str], plain: &[&'a str]) -> Vec<&'a str>
         is_short && !text.trim_end().ends_with(['.', '!']) && ends(&words) && words.are_risky()
     };
     let titles: Vec<_> = plain.iter().filter(|text| is_title(text)).collect();
-    let has_risk = !titles.is_empty() || texts.iter().any(|text| is_risky(text));
+    let has_risk = texts.iter().any(|text| is_risky(text));
     let is_dangerous = |text: &&str| {
         let words = Words::of(text);
         let is_unsure = || words.have(&UNSURE) || words.contain(&UNSURE_KOREAN);
