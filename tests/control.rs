@@ -8123,7 +8123,8 @@ async fn an_app_that_comes_right_after_an_answer_is_not_tapped() {
 /// a while. So this counts when it goes down.
 async fn questions_of_a_swipe(phone: &Shared, control: &Control) -> usize {
     let seen = control.read_tree(Read::default()).await.unwrap().screen_id;
-    let (before, events) = (at(phone).questions, at(phone).events.len());
+    let before = at(phone).questions;
+    let events = at(phone).events.len();
     let looks = phone.clone();
     let counted = tokio::spawn(async move {
         while at(&looks).events.len() == events {
