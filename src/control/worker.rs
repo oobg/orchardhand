@@ -942,12 +942,12 @@ impl<C: Connect> Worker<C> {
             }
             Ask::Swipe(swipe, tx) => {
                 self.name(swipe.seen);
-                let result = self.drag(swipe).await;
+                let result = self.drag(swipe, After::Settled).await;
                 self.finish(result, tx).await;
             }
             Ask::Gesture(gesture, tx) => {
                 self.name(gesture.seen);
-                let result = self.move_fingers(gesture).await;
+                let result = self.move_fingers(gesture, After::Settled).await;
                 self.finish(result, tx).await;
             }
             Ask::Go(go, keep_out, tx) => {
@@ -2747,9 +2747,19 @@ impl<C: Connect> Worker<C> {
         self.aftermath(expect, before, after).await
     }
 
-    async fn drag(&mut self, swipe: Swipe) -> Result<Report, Reason> {
+    /// iOS takes such a finger and opens something over the app. The app from before still
+    /// counts as in front then, so nobody could keep out of what that shows.
+    fn not_from_an_edge(&self, edge: Option<Reason>) -> Result<(), Reason> {
+        match edge {
+            Some(reason) if !self.keep_out.is_empty() => Err(reason),
+            _ => Ok(()),
+        }
+    }
+
+    async fn drag(&mut self, swipe: Swipe, after: After) -> Result<Report, Reason> {
         let expect = self.expected(swipe.expect.clone())?;
         let path = path_of(&swipe)?;
+        self.not_from_an_edge(swipe.begins_at_an_edge())?;
         let before = self.read_screen().await.ok();
         if before.as_ref().is_some_and(Screen::is_landscape) {
             return Err(Reason::Landscape);
@@ -2758,14 +2768,14 @@ impl<C: Connect> Worker<C> {
         self.arm_touch(&expect).await?;
         self.stay_in(&expect);
         self.gesture(&expect, &path).await?;
-        self.aftermath(&expect, before.as_ref(), After::Settled)
-            .await
+        self.aftermath(&expect, before.as_ref(), after).await
     }
 
-    async fn move_fingers(&mut self, gesture: Gesture) -> Result<Report, Reason> {
+    async fn move_fingers(&mut self, gesture: Gesture, after: After) -> Result<Report, Reason> {
         let expect = self.expected(gesture.expect.clone())?;
         // Refused before the phone is asked for anything.
         paths_of(&gesture, TALL)?;
+        self.not_from_an_edge(gesture.begins_at_an_edge())?;
         let before = self.read_screen().await.ok();
         if before.as_ref().is_some_and(Screen::is_landscape) {
             return Err(Reason::Landscape);
@@ -2776,8 +2786,7 @@ impl<C: Connect> Worker<C> {
         self.arm_touch(&expect).await?;
         self.stay_in(&expect);
         self.follow_path(&expect, &path).await?;
-        self.aftermath(&expect, before.as_ref(), After::Settled)
-            .await
+        self.aftermath(&expect, before.as_ref(), after).await
     }
 
     // --- Keys and buttons ---

@@ -63,11 +63,13 @@ use crate::{
 
 mod batch;
 mod command;
+mod guiding;
 mod learn;
 
 use batch::Progress;
 pub use batch::{Batched, Move, Stopped};
 pub(super) use command::{Coming, News};
+use guiding::Guiding;
 use learn::Tasks;
 
 /// Requests that wait or run, of all agents and of one connection.
@@ -819,6 +821,7 @@ impl Desk {
                         captures: HashMap::new(),
                         looks: HashMap::new(),
                         must_look: HashSet::new(),
+                        guiding: Guiding::default(),
                         numbers: 0,
                         latest: None,
                         dead: false,
@@ -1086,6 +1089,7 @@ struct Worker<F> {
     looks: HashMap<String, Look>,
     /// Connections that left before they learned how their input ended.
     must_look: HashSet<String>,
+    guiding: Guiding,
     numbers: u64,
     /// The only picture that the control module accepts.
     latest: Option<ShotId>,
@@ -1195,6 +1199,8 @@ struct Run<'a> {
     left_behind: &'a RefCell<Vec<&'static str>>,
     /// The apps that this is about. The owner can protect one at any time.
     apps: &'a RefCell<Vec<String>>,
+    /// The protected app that is being opened, because the owner lets agents do that.
+    guided: &'a RefCell<Option<String>>,
     /// The protected apps when a batch began, which could lead to any app.
     keep_out: &'a RefCell<Option<Vec<String>>>,
     /// The screen that is in the answer.
@@ -1210,6 +1216,9 @@ const UNCLEAR: &str = "blocked: it is not clear which app is in front, and it co
 the user protects";
 const PROTECTED: &str =
     "blocked: the user protects the app that is in front. Ask the user to do this step";
+const GUIDED: &str = "the user lets you open this app for them, but you can neither see nor use it. Ask the user \
+to do the rest and then to leave the app. You can leave it yourself only within 30 seconds after you opened it, or \
+within 5 minutes after the user gave control back in it with `ohand take` and `ohand give`";
 const HELD: &str = "The iPhone did not confirm that the finger or key was lifted";
 const LEFT: &str = "your connection ended before you learned what your last action did. Take a new screenshot or read \
                     the screen first";
@@ -1353,6 +1362,7 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
             && let Some(control) = &self.control
         {
             control.hand_back();
+            self.guiding.given(&*self.access, control);
         }
         // It began while the owner had control. From now on it is like any other server.
         if !taken && self.control.is_none() {
@@ -1370,6 +1380,7 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
         self.captures.clear();
         self.tasks.clear();
         self.looks.clear();
+        self.guiding.end();
         // Without a connection nothing can be held down.
         let released = match &self.control {
             // Before the first request there is nothing to hand over.
@@ -1420,7 +1431,8 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
         let (ended, stopping) = (Cell::new(None), Cell::new(false));
         let apps = RefCell::new(Vec::new());
         let (keep_out, progress) = (RefCell::new(None), Progress::default());
-        let (told, before) = (RefCell::new(None), Cell::new(Look::default()));
+        let (told, guided) = (RefCell::new(None), RefCell::new(None));
+        let before = Cell::new(Look::default());
         let run = Run {
             caller,
             order,
@@ -1433,6 +1445,7 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
             held: &held,
             left_behind: &left_behind,
             apps: &apps,
+            guided: &guided,
             keep_out: &keep_out,
             told: &told,
             before: &before,
@@ -1448,6 +1461,9 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
                     break why;
                 }
                 if let Err(why) = check_protected(&*access, &apps.borrow()) {
+                    break why;
+                }
+                if let Err(why) = check_guided(&*access, guided.borrow().as_deref()) {
                     break why;
                 }
                 // Another protected app ends a batch.
@@ -1470,6 +1486,7 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
             lists: &mut self.lists,
             readers: &mut self.readers,
             must_look: &self.must_look,
+            guiding: &self.guiding,
             numbers: &mut self.numbers,
             latest: &mut self.latest,
             dead: &mut self.dead,
@@ -1667,10 +1684,18 @@ fn protects_any(access: &dyn Access) -> bool {
     !access.protected().is_ok_and(|apps| apps.is_empty())
 }
 
+fn check_guided(access: &dyn Access, app: Option<&str>) -> Result<(), String> {
+    match app {
+        Some(app) if !access.may_open(app)? => Err(PROTECTED_TO_OPEN.into()),
+        _ => Ok(()),
+    }
+}
+
 fn check_protected(access: &dyn Access, apps: &[String]) -> Result<(), String> {
     for app in apps {
         if access.is_protected(app)? {
-            return Err(PROTECTED.into());
+            let may_open = access.may_open(app)?;
+            return Err(if may_open { GUIDED } else { PROTECTED }.into());
         }
     }
     Ok(())
@@ -1696,6 +1721,7 @@ struct Hands<'a> {
     lists: &'a mut HashMap<String, Lists>,
     readers: &'a mut HashSet<String>,
     must_look: &'a HashSet<String>,
+    guiding: &'a Guiding,
     numbers: &'a mut u64,
     latest: &'a mut Option<ShotId>,
     dead: &'a mut bool,
@@ -1777,9 +1803,30 @@ impl Hands<'_> {
         }
     }
 
+    /// Like [`Self::front`], for an input that only leaves it. Also says whether that is
+    /// Settings while agents may only open it, see [`Guiding`].
+    async fn front_to_leave(&mut self, run: &Run<'_>) -> Result<(Front, bool), String> {
+        let front = self.phone.front().await.map_err(|reason| {
+            *self.dead = reason == Reason::Stopped;
+            explain(&reason)
+        })?;
+        self.switcher.saw(&front);
+        match &front {
+            Front::App(id) if self.access.is_protected(id)? && self.access.may_open(id)? => {
+                if !self.guiding.may_leave(&run.caller.connection).await {
+                    return Err(GUIDED.into());
+                }
+                run.apps.borrow_mut().clear();
+                Ok((front, true))
+            }
+            _ => Ok((self.may_use(run, front)?, false)),
+        }
+    }
+
     /// The same, unless it is or could be a protected app.
     fn may_use(&self, run: &Run<'_>, front: Front) -> Result<Front, String> {
         run.apps.borrow_mut().clear();
+        self.guiding.saw(&front);
         match &front {
             Front::App(id) => {
                 check_protected(&**self.access, std::slice::from_ref(id))?;
@@ -1988,10 +2035,11 @@ impl Hands<'_> {
     }
 
     /// The control module, which leaves the protected apps alone. From here on,
-    /// protecting another one ends the request.
-    fn apart(&self, run: &Run<'_>) -> Result<Control, String> {
-        let apps = self.access.protected()?;
+    /// protecting another one ends the request. `guided` is the one that is being opened.
+    fn apart(&self, run: &Run<'_>, guided: Option<&str>) -> Result<Control, String> {
+        let mut apps = self.access.protected()?;
         *run.keep_out.borrow_mut() = Some(apps.clone());
+        apps.retain(|app| guided.is_none_or(|guided| !app.eq_ignore_ascii_case(guided)));
         Ok(self.phone.keeping_out(apps))
     }
 
@@ -2003,7 +2051,11 @@ impl Hands<'_> {
             _ => &[Need::Act],
         };
         let kept_out = run.keep_out.borrow().clone();
-        control.asking_first(move || access.may_begin(&caller, needs, takes, kept_out.as_deref()))
+        let guided = run.guided.borrow().clone();
+        control.asking_first(move || {
+            check_guided(&*access, guided.as_deref())?;
+            access.may_begin(&caller, needs, takes, kept_out.as_deref())
+        })
     }
 
     /// A picture, or what the agent may know about why there is none.
@@ -2067,7 +2119,7 @@ impl Hands<'_> {
             return Ok(Err(Reason::AppSwitcher));
         }
         let shot = match front {
-            Some(front) => self.apart(run)?.capture_of(front).await,
+            Some(front) => self.apart(run, None)?.capture_of(front).await,
             None => self.phone.capture().await,
         };
         if let Ok(shot) = &shot {
@@ -2137,7 +2189,8 @@ impl Hands<'_> {
     }
 
     async fn act(&mut self, run: &Run<'_>, reply: &Reply) -> Result<Acted, String> {
-        if self.must_look.contains(&run.caller.connection) {
+        let must_look = self.must_look.contains(&run.caller.connection);
+        if must_look && !matches!(run.order, Order::Open { .. }) {
             return Err(LEFT.into());
         }
         let mut then = run.order.then().clone();
@@ -2171,26 +2224,45 @@ impl Hands<'_> {
         };
         // Before asking what is in front, so that the answer is new when it is used.
         let opened = match run.order {
-            Order::Open { app, .. } => Some(self.app_to_open(run, app).await?),
+            Order::Open { app, .. } => Some(self.app_called(app).await?),
             _ => None,
         };
+        // Agents may open it, and then neither see nor use it.
+        let guided = match &opened {
+            Some(app) if !self.access.may_open(app)? => return Err(PROTECTED_TO_OPEN.into()),
+            Some(app) if self.access.is_protected(app)? => Some(app.clone()),
+            _ => None,
+        };
+        if guided.is_some() {
+            then = Then::Nothing;
+            *run.guided.borrow_mut() = guided.clone();
+        }
         let named = match run.order {
             Order::Tap { capture, .. }
             | Order::Scroll { capture, .. }
             | Order::Type { capture, .. } => Some(*capture),
             _ => None,
         };
-        let front = self.front_for(run, named).await?;
+        let (front, in_guided) = match opened {
+            Some(_) => self.front_to_leave(run).await?,
+            None => (self.front_for(run, named).await?, false),
+        };
+        // Nobody can look at an app that may only be opened.
+        if must_look && !in_guided {
+            return Err(LEFT.into());
+        }
         if front == Front::Locked {
             return Err(LOCKED.into());
         }
-        run.apps.borrow_mut().extend(opened.clone());
+        if guided.is_none() {
+            run.apps.borrow_mut().extend(opened.clone());
+        }
         let seen = match run.order {
             Order::Tap { capture, .. }
             | Order::Scroll { capture, .. }
             | Order::Type { capture, .. } => Some(self.seen(run, *capture, &front).await?),
             // Nobody can look before something was opened.
-            Order::Open { .. } if self.may_be_in_switcher() => None,
+            Order::Open { .. } if in_guided || self.may_be_in_switcher() => None,
             _ => {
                 self.check_looked(run)?;
                 None
@@ -2228,10 +2300,14 @@ impl Hands<'_> {
             run.before.set(look);
         }
         let mut events = self.phone.events();
-        let control = self.asking(run, &self.apart(run)?);
+        let control = self.asking(run, &self.apart(run, guided.as_deref())?);
         let task = self
             .tasks
             .begin(&**self.access, run.caller, run.takes, &front);
+        let grants = match guided {
+            Some(_) => None,
+            None => Some(self.guiding.end()),
+        };
         run.give(&**self.access);
         let mut found = None;
         let report = match (run.order.clone(), chosen) {
@@ -2341,7 +2417,15 @@ impl Hands<'_> {
             return Err("it was stopped".into());
         }
         let is_still = is_still_after(&mut events, report.input).await;
+        match (report.outcome, grants) {
+            (Outcome::NotSent, Some(grants)) => self.guiding.go_on(grants),
+            (Outcome::Sent, None) if !in_guided => self.guiding.opened(&run.caller.connection),
+            _ => {}
+        }
         let mut acted = self.outcome(run, report, &front, &then, is_still).await;
+        if guided.is_some() && acted.outcome == Outcome::Sent {
+            acted.add(GUIDED);
+        }
         if let Some((why, found)) = found {
             // A protected app could have come to the front.
             self.front(run).await?;
@@ -2383,15 +2467,18 @@ impl Hands<'_> {
         Ok(self.picture(run, None).await?.id)
     }
 
-    /// The bundle ID, unless the owner protects that app.
-    async fn app_to_open(&mut self, run: &Run<'_>, app: &str) -> Result<String, String> {
-        let id = match self.phone.resolve(app).await {
-            Ok(id) if is_bundle_id(&id) => id,
-            Ok(_) | Err(Reason::AppChoice(_)) => {
-                return Err(NO_SUCH_APP.into());
-            }
-            Err(reason) => return Err(explain(&reason)),
-        };
+    /// The bundle ID, also of an app that the owner protects.
+    async fn app_called(&self, app: &str) -> Result<String, String> {
+        match self.phone.resolve(app).await {
+            Ok(id) if is_bundle_id(&id) => Ok(id),
+            Ok(_) | Err(Reason::AppChoice(_)) => Err(NO_SUCH_APP.into()),
+            Err(reason) => Err(explain(&reason)),
+        }
+    }
+
+    /// The bundle ID, unless the owner protects that app. For what goes on in that app.
+    async fn app_to_use(&mut self, run: &Run<'_>, app: &str) -> Result<String, String> {
+        let id = self.app_called(app).await?;
         if self.access.is_protected(&id)? {
             return Err(PROTECTED_TO_OPEN.into());
         }
@@ -2407,7 +2494,8 @@ impl Hands<'_> {
                 Front::Locked => LOCKED.into(),
                 Front::Unclear(_) => UNCLEAR.into(),
                 Front::App(app) if self.access.is_protected(app).unwrap_or(true) => {
-                    PROTECTED.into()
+                    let may_open = self.access.may_open(app).unwrap_or(false);
+                    if may_open { GUIDED } else { PROTECTED }.into()
                 }
                 _ => explain(reason),
             },
@@ -2573,7 +2661,7 @@ const NO_EARLIER_APP: &str = "no earlier app is known. Open the one you mean ins
 pub(super) const TOO_MANY: &str = "too many of your requests are waiting. Send one after the other";
 
 /// Reasons that tell the agent what to do, and what the owner reads instead.
-const FOR_OWNER: [(&str, &str); 22] = [
+const FOR_OWNER: [(&str, &str); 23] = [
     (DISCONNECTED, "You disconnected this agent."),
     (
         NO_PERMISSION,
@@ -2614,6 +2702,7 @@ const FOR_OWNER: [(&str, &str); 22] = [
     (NO_SUCH_APP, "No single installed app has this name."),
     (PROTECTED, "You protect the app that is in front."),
     (PROTECTED_TO_OPEN, "You protect this app."),
+    (GUIDED, "Agents may only open the app that is in front."),
     (HIDDEN, "The iPhone does not say which app is in front."),
     (LOCKED, "The iPhone is locked."),
     (TOO_MANY, "The agent sent too many requests at once."),
@@ -2709,6 +2798,7 @@ mod tests {
             captures: HashMap::new(),
             looks: HashMap::new(),
             must_look: HashSet::new(),
+            guiding: Guiding::default(),
             numbers: 0,
             latest: None,
             dead: false,

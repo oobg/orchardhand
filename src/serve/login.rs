@@ -46,7 +46,7 @@ use super::{
 use crate::{
     aloud::warn,
     cli::{
-        setup::words::{Line, Words},
+        setup::words::{Language, Line, Words},
         way,
     },
     notices::{Feed, Kind as Notable},
@@ -1010,7 +1010,12 @@ fn show(page: &Page, id: &str) -> Response {
     let host = page.redirect.host_str().unwrap_or_default();
     let warnings: String = clients::warnings(&page.client.id, &page.redirect)
         .iter()
-        .map(|warning| format!("<p class=\"note\">{}</p>", escape(warning)))
+        .map(|warning| {
+            format!(
+                "<p class=\"note\">{}</p>",
+                escape(&warning.told_in(Language::English))
+            )
+        })
         .collect();
     let id = escape(id);
     let body = format!(
@@ -1061,7 +1066,12 @@ fn show_invitation(page: &Page, id: &str, why: Option<&str>) -> Response {
     });
     let warnings: String = clients::warnings(&page.client.id, &page.redirect)
         .iter()
-        .map(|warning| format!("<p class=\"note\">{}</p>", escape(warning)))
+        .map(|warning| {
+            format!(
+                "<p class=\"note\">{}</p>",
+                escape(&warning.told_in(Language::English))
+            )
+        })
         .collect();
     let body = format!(
         "<h1>Use an invitation for “{name}”</h1>{why}\

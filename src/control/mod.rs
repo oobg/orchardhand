@@ -655,6 +655,16 @@ pub enum Reason {
     /// For [`Control::avoiding`].
     #[error("this would touch a part of the screen that the owner keeps out of")]
     OffLimits,
+    /// Only while there are apps to keep out of.
+    #[error(
+        "a swipe from the top edge opens something of iOS over the app, and nobody can tell what that shows; begin at 0.08 of the height or lower"
+    )]
+    TopEdge,
+    /// The same at the other end.
+    #[error(
+        "a swipe from the bottom edge leaves the app or opens something of iOS over it, and nobody can tell what that shows; begin at 0.95 of the height or higher up"
+    )]
+    BottomEdge,
     #[error("it is still there")]
     StillThere,
     /// After [`Control::go`].
@@ -1000,6 +1010,41 @@ pub struct Swipe {
     pub time: Duration,
 }
 
+/// A swipe that begins higher than this may be one from the top edge. No reading says how
+/// high the status bar is: 0.05 of the height on an iPhone 13 Pro Max, and more on those
+/// with a Dynamic Island.
+const TOP_EDGE: f64 = 0.08;
+
+/// The same for the bottom edge. Without a Home button, the safe area there is 34 points
+/// high, which is up to 0.042 of the height. Where such a swipe has to begin was not
+/// measured.
+const BOTTOM_EDGE: f64 = 0.95;
+
+/// Why no finger may go down there while there are apps to keep out of.
+fn edge_at(from: Point) -> Option<Reason> {
+    match from.y() {
+        y if y < TOP_EDGE => Some(Reason::TopEdge),
+        y if y > BOTTOM_EDGE => Some(Reason::BottomEdge),
+        _ => None,
+    }
+}
+
+impl Swipe {
+    pub(crate) fn begins_at_an_edge(&self) -> Option<Reason> {
+        edge_at(self.from)
+    }
+}
+
+impl Gesture {
+    pub(crate) fn begins_at_an_edge(&self) -> Option<Reason> {
+        match &self.fingers {
+            // Both go down next to each other.
+            Moves::Two { around, .. } => edge_at(*around),
+            Moves::Paths(paths) => paths.iter().find_map(|(from, _)| edge_at(*from)),
+        }
+    }
+}
+
 /// Several fingers that go down, move and lift together.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Gesture {
@@ -1208,6 +1253,10 @@ pub enum Step {
         until: Option<Selector>,
         max_steps: u32,
     },
+    /// Its app and its look are those of the batch, whatever it says itself.
+    Swipe(Swipe),
+    /// The same.
+    Gesture(Gesture),
     /// From then on the batch expects this app. Works whatever is in front, except
     /// a lock screen.
     Open(Launch),
@@ -1255,6 +1304,7 @@ impl Step {
         match self {
             Self::Tap { .. } | Self::TapRead { .. } => true,
             Self::Type { .. } | Self::Scroll { .. } => true,
+            Self::Swipe(_) | Self::Gesture(_) => true,
             Self::Open(_) | Self::Go(_) => true,
             Self::Wait(..) | Self::Check(_) | Self::Pause(_) | Self::Capture => false,
             // Each of its steps is one of its own.
@@ -1275,6 +1325,8 @@ impl fmt::Debug for Step {
             Self::Scroll {
                 direction, until, ..
             } => write!(f, "Scroll({direction:?}, {until:?})"),
+            Self::Swipe(swipe) => write!(f, "{swipe:?}"),
+            Self::Gesture(gesture) => write!(f, "{gesture:?}"),
             Self::Open(app) => write!(f, "Open({app:?})"),
             Self::Go(go) => write!(f, "Go({go:?})"),
             Self::Wait(condition, time) => write!(f, "Wait({condition:?}, {time:?})"),

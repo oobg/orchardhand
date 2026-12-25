@@ -24,11 +24,13 @@ use orchardhand::{
         handover::{self, LetGo},
         invite::{self, Trust},
         journal, shortcut,
-        state::{Connection, Rights, Store, is_bundle_id},
+        state::{Asking, Connection, Rights, SETTINGS, Store, is_bundle_id},
         view, welcome,
     },
 };
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+
+mod heard;
 
 #[derive(Subcommand)]
 pub enum Manage {
@@ -147,6 +149,11 @@ pub enum Protected {
     /// Protect an app, e.g. com.example.bank
     Add {
         /// From `ohand apps`
+        bundle_id: String,
+    },
+    /// Let agents open the Settings app for you and read a part of it. They cannot change a setting
+    Guide {
+        /// Only com.apple.Preferences
         bundle_id: String,
     },
     /// Let agents use an app again
@@ -269,43 +276,26 @@ pub async fn run(command: Manage) -> Result<()> {
                 handover::owner_did(&store, "shortcut", "on");
                 println!("{key}");
                 let place = match invite::look(&store).map(|serving| serving.shortcut) {
-                    Ok(Ok(address)) => format!("The shortcut sends a POST to {address}"),
-                    Ok(Err(why)) => format!(
-                        "But {}. Solve that and start `ohand serve` again, which then prints the \
-                         address. The shortcut sends a POST to it",
-                        shortcut::closed(&why)
-                    ),
-                    Err(why) => format!(
-                        "{why}. It prints the address that ends in /take when it starts. The \
-                         shortcut sends a POST to it"
-                    ),
+                    Ok(Ok(address)) => Ok(address),
+                    Ok(Err(why)) => Err(heard::Why::Closed(shortcut::closed(&why))),
+                    Err(why) => Err(heard::Why::NoServer(why)),
                 };
-                eprintln!(
-                    "\nThis key can only take control. It is shown once, and any key from before \
-                     no longer works.\n{place}, and the header\n  \
-                     Authorization: Bearer <key>\nDo not share the shortcut, because the key is in \
-                     it."
-                );
+                let place = place.as_ref().map(|address| &**address);
+                eprintln!("{}", heard::shortcut(place, language()));
             } else if shortcut::turn_off(&store)? {
                 handover::owner_did(&store, "shortcut", "off");
-                println!("The shortcut no longer works.");
+                println!("{}", heard::shortcut_off(true, language()));
             } else {
-                println!("There was no key.");
+                println!("{}", heard::shortcut_off(false, language()));
             }
         }
         Manage::View { close: true } => {
-            if view::close(&store)? {
-                println!("Every page closes now. `ohand view` prints a new address.");
-            } else {
-                println!("`ohand serve` is not running, so no page is open.");
-            }
+            let had_server = view::close(&store)?;
+            println!("{}", heard::view_closed(had_server, language()));
         }
         Manage::View { close: false } => {
             println!("{}", view::address(&store)?);
-            eprintln!(
-                "Open it in a browser on this computer within 2 minutes. It works once. Whoever \
-                 has that page can see the iPhone and return control to the agents."
-            );
+            eprintln!("{}", heard::view(language()));
         }
         Manage::Protected(command) => protected(&store, command)?,
         Manage::Hook(command) => hook(&store, command)?,
@@ -377,6 +367,11 @@ fn take(checked: bool) -> Result<()> {
     Err(Error::Invalid(terminal.text(&trouble.into())))
 }
 
+/// Of the owner, or English for an agent or a script.
+fn language() -> Language {
+    Terminal::of_a_command().language()
+}
+
 fn chosen(only: Option<Only>) -> Rights {
     Rights {
         read: !matches!(only, Some(Only::Control)),
@@ -401,17 +396,9 @@ fn invite(store: &Store, name: &str, only: Option<Only>) -> Result<()> {
     let rights = chosen(only);
     let message = invite::invite(store, name, rights)?;
     print!("{}", message.text);
-    eprintln!(
-        "\nGive this text to one agent. Whoever has it can do this with your iPhone: {rights}. It \
-         works once and for 10 minutes. After that, `ohand connections` shows the agent as \
-         \"{}\". To end the invitation earlier, run `ohand disconnect --all`.",
-        name
-    );
+    eprintln!("{}", heard::invited(name, rights, language()));
     if message.trust == Trust::Nothing {
-        eprintln!(
-            "warning: the server uses plain HTTP, so another program that takes its address could \
-             get this invitation."
-        );
+        eprintln!("{}", heard::plain_http(language()));
     }
     Ok(())
 }
@@ -420,10 +407,7 @@ fn certificate(store: &Store, command: Option<Certificate>) -> Result<()> {
     if let Some(Certificate::Replace { allow_host }) = command {
         let gone = certificate::replace(store, allow_host)?;
         handover::owner_did(store, "certificate", "replaced");
-        println!(
-            "The certificate has a new key, also for a server that is running. Disconnected: \
-             {gone}. Agents need a new invitation: `ohand invite`."
-        );
+        println!("{}", heard::certificate_replaced(gone, language()));
         return Ok(());
     }
     let public = certificate::public(store)?;
@@ -431,8 +415,8 @@ fn certificate(store: &Store, command: Option<Certificate>) -> Result<()> {
         fs::File::create_new(&file)
             .and_then(|mut new| new.write_all(public.pem.as_bytes()))
             .map_err(|e| Error::Invalid(format!("cannot save {}: {e}", file.display())))?;
-        println!("Saved to {}.", file.display());
-        println!("Give it to the agent yourself. It must not fetch it from the server.");
+        let file = file.display().to_string();
+        println!("{}", heard::certificate_saved(&file, language()));
         return Ok(());
     }
     match invite::look(store) {
@@ -466,17 +450,9 @@ async fn approve(store: &Store, number: &str, only: Option<Only>) -> Result<()> 
     if rights == Rights::default() {
         return Err(Error::Invalid("the app did not ask for this".into()));
     }
-    println!("App:         {}", asking.name);
-    println!("App ID:      {}", asking.client_id);
-    println!("Returns to:  {}", asking.returns_to);
-    println!("Opened on:   {}", way::devices(&[asking.device]).await[0]);
-    println!("It may:      {rights}");
-    println!();
-    for warning in approval_warnings(asking) {
-        println!("! {warning}");
-    }
-    println!("! Allow it only if you opened this page yourself, on the device above.");
-    print!("\nAllow this app to use your iPhone? [y/N] ");
+    let language = Terminal::of_a_command().language();
+    let device = &way::devices(&[asking.device]).await[0];
+    print!("{}", about_app(asking, rights, device, language));
     let mut answer = String::new();
     std::io::stdout()
         .flush()
@@ -487,15 +463,57 @@ async fn approve(store: &Store, number: &str, only: Option<Only>) -> Result<()> 
     if !store.update(|s| s.answer(store.now(), number, asking, given))? {
         return Err(gone());
     }
-    println!("{}", if yes { "Allowed." } else { "Refused." });
+    println!(
+        "{}",
+        match (yes, language) {
+            (true, Language::English) => "Allowed.",
+            (false, Language::English) => "Refused.",
+            (true, Language::Korean) => "허용했습니다.",
+            (false, Language::Korean) => "거절했습니다.",
+        }
+    );
     Ok(())
+}
+
+/// Everything before the answer, with the question last.
+fn about_app(asking: &Asking, rights: Rights, device: &Device, language: Language) -> String {
+    let (name, id, returns_to) = (&asking.name, &asking.client_id, &asking.returns_to);
+    let warnings = approval_warnings(asking, language);
+    let device = device.told_in(language);
+    match language {
+        Language::English => {
+            let warnings: String = warnings.iter().map(|w| format!("! {w}\n")).collect();
+            format!(
+                "App:         {name}\nApp ID:      {id}\nReturns to:  {returns_to}\n\
+                 Opened on:   {device}\nIt may:      {rights}\n\n{warnings}\
+                 ! Allow it only if you opened this page yourself, on the device above.\n\n\
+                 Allow this app to use your iPhone? [y/N] "
+            )
+        }
+        Language::Korean => {
+            let warnings: String = warnings.iter().map(|w| format!("주의: {w}\n")).collect();
+            format!(
+                "앱의 이름은 {name}입니다.\n앱 ID는 {id}입니다.\n\
+                 접근 권한을 받는 주소는 {returns_to}입니다.\n이 페이지를 연 기기는 {device}입니다.\n\
+                 허용하면 이 앱은 {}.\n\n{warnings}\
+                 주의: 위에 나온 기기에서 이 페이지를 직접 열었을 때만 허용하세요.\n\n\
+                 이 앱이 아이폰을 쓰게 할까요? 허용하려면 y를, 거절하려면 n을 입력하고 Return을 누르세요. ",
+                rights.in_korean()
+            )
+        }
+    }
 }
 
 fn protected(store: &Store, command: Protected) -> Result<()> {
     match command {
         Protected::List => {
-            for id in store.read()?.protected {
-                println!("{id}");
+            let state = store.read()?;
+            for id in &state.protected {
+                let note = match state.may_open(id) {
+                    true => "  (agents may open it)",
+                    false => "",
+                };
+                println!("{id}{note}");
             }
         }
         Protected::Add { bundle_id } => {
@@ -504,7 +522,18 @@ fn protected(store: &Store, command: Protected) -> Result<()> {
                     "give the app's bundle ID, e.g. com.example.bank".into(),
                 ));
             }
-            store.update(|s| s.protected.insert(bundle_id))?;
+            store.update(|s| s.protect(bundle_id))?;
+        }
+        Protected::Guide { bundle_id } => {
+            if !bundle_id.eq_ignore_ascii_case(SETTINGS) {
+                return Err(Error::Invalid(format!(
+                    "only the Settings app can be opened this way: {SETTINGS}"
+                )));
+            }
+            store.update(|s| s.guide(SETTINGS))?;
+            println!(
+                "Agents may open Settings for you now, and read a part of it. They cannot change a setting."
+            );
         }
         Protected::Remove { bundle_id } => {
             let removed = store.update(|s| {
@@ -515,10 +544,7 @@ fn protected(store: &Store, command: Protected) -> Result<()> {
                             .into(),
                     ));
                 }
-                let before = s.protected.len();
-                s.protected
-                    .retain(|id| !id.eq_ignore_ascii_case(&bundle_id));
-                Ok(before != s.protected.len())
+                Ok(s.unprotect(&bundle_id))
             })??;
             if !removed {
                 return Err(Error::Invalid("this app is not protected".into()));
@@ -536,21 +562,17 @@ fn hook(store: &Store, command: Hook) -> Result<()> {
                 println!("{}  {}  {:?}", hook.id, hook.on.name(), hook.command);
             }
             if hooks.is_empty() {
-                println!("There is no hook.");
+                println!("{}", heard::no_hook(language()));
             }
         }
         Hook::Add { event, command } => {
             let hook = hooks::add(store.dir(), event, command)?;
             handover::owner_did(store, "hook.added", event.name());
-            println!(
-                "Hook {} runs {:?} at every {}, while `ohand serve` or the connection of the \
-                 commands is open.",
-                hook.id,
-                hook.command,
-                event.name()
-            );
+            let command = format!("{:?}", hook.command);
+            let added = heard::hook_added(hook.id, &command, event.name(), language());
+            println!("{added}");
             if !event.is_known() {
-                eprintln!("warning: ohand cannot notice {} yet.", event.name());
+                eprintln!("{}", heard::hook_unknown(event.name(), language()));
             }
         }
         Hook::Remove { number } => {
@@ -669,6 +691,41 @@ mod tests {
             told(&connection, true, Language::Korean),
             "에이전트의 이름은 Helper입니다. 다른 아이폰을 볼 수만 있습니다. 2시간 전에 \
              laptop에서 초대로 연결했습니다. ID는 ab12입니다."
+        );
+    }
+
+    #[test]
+    fn an_app_that_asks_is_told_whole_in_both_languages() {
+        let asking = Asking {
+            name: "Helper".into(),
+            client_id: "https://app.example/client.json".into(),
+            returns_to: "https://other.example/back".into(),
+            page: String::new(),
+            rights: Rights::ALL,
+            device: [100, 64, 0, 2].into(),
+            until: 0,
+            given: None,
+        };
+        let device = Device::Own("laptop".into());
+        let told = |language| about_app(&asking, Rights::ALL, &device, language);
+        for language in [Language::English, Language::Korean] {
+            let text = told(language);
+            for part in [
+                "Helper",
+                "app.example/client.json",
+                "other.example/back",
+                "laptop",
+            ] {
+                assert!(text.contains(part), "{part}: {text}");
+            }
+            // The app has another site, nobody checked its name, and who opened the page.
+            let warnings = text.lines().filter(|l| l.starts_with(['!', '주'])).count();
+            assert_eq!(warnings, 3, "{text}");
+        }
+        let korean = told(Language::Korean);
+        assert!(
+            korean.contains("허용하면 이 앱은 화면을 보고 조작할 수 있습니다."),
+            "{korean}"
         );
     }
 }

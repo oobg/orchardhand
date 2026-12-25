@@ -41,7 +41,7 @@ use crate::{
         steps::Kept as Drafted,
     },
     control::{self, keys::Layout},
-    elements::{Kind as ElementKind, Named, Part},
+    elements::{Kind as ElementKind, Language, Named, Part},
     notices::{Feed, Kind, Told},
     phone::Point,
 };
@@ -268,6 +268,10 @@ struct ReadScreen {
     /// Only read the section with this name in the outline.
     #[serde(default)]
     section: Option<String>,
+    /// Only say in a few sentences which app it is, what may be the title and what can be done,
+    /// in English (en) or Korean (ko). For a user who does not see the screen.
+    #[serde(default)]
+    summary: Option<Language>,
     /// Only list at most 12 things to tap, with numbers for `pick` in iphone_tap. Say in a
     /// few words what you want to do.
     #[serde(default)]
@@ -898,17 +902,24 @@ impl Tools {
         Parameters(read): Parameters<ReadScreen>,
     ) -> CallToolResult {
         if let Some(goal) = read.choices {
-            if read.ids || read.sizes || read.outline || read.section.is_some() {
-                let why = "choices cannot be used with ids, sizes, outline or section";
+            let is_more = read.ids || read.sizes || read.outline || read.section.is_some();
+            if is_more || read.summary.is_some() {
+                let why = "choices cannot be used with ids, sizes, outline, section or summary";
                 return CallToolResult::error(vec![ContentBlock::text(why)]);
             }
             let order = Order::Choices { goal };
             return self.submit(&parts, left, order, false).await;
         }
-        let part = match (read.section, read.outline) {
-            (Some(name), _) => Part::Section(name),
-            (None, true) => Part::Outline,
-            (None, false) => Part::All,
+        let is_more = read.ids || read.sizes || read.outline || read.section.is_some();
+        if read.summary.is_some() && is_more {
+            let why = "summary cannot be used with ids, sizes, outline or section";
+            return CallToolResult::error(vec![ContentBlock::text(why)]);
+        }
+        let part = match (read.summary, read.section, read.outline) {
+            (Some(language), _, _) => Part::Summary(language),
+            (None, Some(name), _) => Part::Section(name),
+            (None, None, true) => Part::Outline,
+            (None, None, false) => Part::All,
         };
         let order = Order::Read {
             ids: read.ids,
