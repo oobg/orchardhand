@@ -100,7 +100,7 @@ const SIGN_IN: &[&str] = &[
 ];
 
 /// An app and a scheme that the owner allows for it.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct Allowed {
     pub app: String,
     pub scheme: String,

@@ -1759,8 +1759,10 @@ impl Session {
         };
         self.seen = None;
         self.under_switcher().await;
-        let going = self.asking().open(launch);
-        let mut report = timer.time("input", self.watched(going)).await;
+        let control = self.asking();
+        let mut report = timer
+            .time("input", self.watched(control.open(launch)))
+            .await;
         if self.switcher.is_open() {
             report.0.capture = None;
             if report.0.outcome == Outcome::Sent && report.0.reason.is_none() {

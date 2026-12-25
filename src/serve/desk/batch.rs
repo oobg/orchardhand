@@ -85,6 +85,7 @@ impl std::fmt::Debug for Move {
             Self::Scroll(direction) => write!(f, "Scroll({direction:?})"),
             Self::Type { text, .. } => write!(f, "Type({} characters)", text.chars().count()),
             Self::Open(app) => write!(f, "Open({app:?})"),
+            Self::Follow(app, link) => write!(f, "Follow({app:?}, {link:?})"),
             Self::Home => write!(f, "Home"),
             Self::Back => write!(f, "Back"),
             Self::WaitFor { app, at_most } => write!(f, "WaitFor({app:?}, {at_most:?})"),
