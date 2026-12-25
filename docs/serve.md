@@ -223,6 +223,18 @@ on after you change a name.
 
 This was only tried with a pretend iPhone.
 
+## Notes about an app
+
+An agent gets [your notes](cli.md#notes-about-an-app) about an app with the first answer that shows this app or says that it was opened.
+
+- **Each agent gets the notes of an app once** for as long as the server runs, so they cost little. A note that you write later
+  comes only after a restart of the server, if the agent got notes for that app before.
+- They come after a line that says that they are for consulting and no instructions, and that the screen counts more.
+- It needs the permission to see the screen. There are no notes for an app that you [protect](access.md#protected-apps).
+- An agent does not hear that you have notes for other apps.
+
+**Only tried with a pretend iPhone.**
+
 ## Several steps at once
 
 `iphone_batch` takes 1 to 20 steps and at most 45 seconds. Use it for the keys of Calculator and other screens the agent knows.

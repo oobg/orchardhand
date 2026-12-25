@@ -61,16 +61,22 @@ If there is a Tailscale interface, you need no proxy. Go on with step 2, and lea
 
 ## 2. Agent: build `ohand`
 
-You need Rust 1.89 or later and a C compiler, but no root and no `usbmuxd`.
+You need [Rust](https://rustup.rs) 1.89 or later, `gcc`, `make`, `perl` and `git`. Building and running `ohand` needs no root and
+no `usbmuxd`. If one of these programs is missing and you may not install it, tell the owner which one.
 
 ```sh
 git clone https://github.com/oobg/orchardhand
 cd orchardhand
-cargo build --release
-./target/release/ohand --help
+scripts/install.sh --no-setup        # builds it, which can take many minutes
+export PATH="$HOME/.local/bin:$PATH"
+ohand --help
 ```
 
-Keep the folder on the disk that stays when the VM is replaced. Then stop and tell the owner that you are ready for
+`--no-setup` is needed, because the setup waits for a person. If the script says that it put `ohand` in another folder, use that
+one in the `export` line. If a later command says that there is no `ohand`, run that line again, because a new shell forgets it.
+
+If only some folders stay when the VM is replaced, tell the owner. `ohand`, its saved connection and the pairing file
+in your home folder would be lost, and then the iPhone has to be paired again. Then stop and tell the owner that you are ready for
 the pairing.
 
 ## 3. Owner: decide, then pair the iPhone with the VM
@@ -218,7 +224,7 @@ does not use the saved proxy. If it works in such a VM is not checked.
 ## 5. Agent: work fast and without mistakes
 
 The first command opens a connection, and a process in the background keeps it open for the next ones. It ends after 30
-minutes without a command. The examples leave out the path of `ohand`.
+minutes without a command.
 
 **Look, then act.** Each tap relies on the last picture, which can be up to 60 seconds old.
 

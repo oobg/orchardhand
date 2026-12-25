@@ -61,9 +61,11 @@ half a second, or in `--time SECONDS`. With `--hold SECONDS` the finger rests at
 how icons and the rows of some lists are moved. Both together last up to 10 seconds. `ohand grid swipe` has the same
 options. Holding first was only tried with a pretend iPhone.
 
-While apps are protected, a finger of `swipe`, `pinch` and `rotate` has to go down at 0.08 of the height or lower, also in
-`run`. A swipe from the top edge opens something of iOS over the app, and `ohand` cannot tell what that shows. So nothing is sent,
-and the reason is `top_edge`. `swipe up` and `swipe down` are not affected. This was tried with a pretend iPhone only.
+While apps are protected, a finger of `swipe`, `pinch` and `rotate` has to go down between 0.08 and 0.95 of the height, also
+in `run`. A swipe from the top or bottom edge opens something of iOS over the app, and `ohand` cannot tell what that shows. So
+nothing is sent, and the reason is `top_edge` or `bottom_edge`. The lowest part of a tab bar and of the row of apps at the
+bottom of the Home Screen is in that edge, so begin a drag in the upper half of an icon there. Taps, `home`, `swipe up` and
+`swipe down` are not affected. This was tried with a pretend iPhone only.
 
 `pinch X Y --zoom 2` opens two fingers around a point to twice as far apart, and `--zoom 0.5` closes them to half.
 It goes from 0.2 to 5. `rotate X Y --by 90` turns two fingers clockwise around a point. Both take half a second, or
@@ -701,6 +703,27 @@ An agent that uses `ohand serve` can make a draft of its own task with `iphone_d
   so do not take it for a fact.
 - At most 8 drafts of an agent wait for you, counted for each connection. Then it has to ask you to accept or remove some.
 - Each tap has to be a request of its own. Steps in `iphone_batch` are not kept.
+
+**Only tried with a pretend iPhone.**
+
+### Notes about an app
+
+A note is one short fact about one app. An agent gets it when it uses the app, so that it does not have to find that out again:
+
+```sh
+ohand note add com.example.chat "Search is behind the icon at the top right"   # shows it and asks you
+ohand note list
+ohand note remove n3f9a
+```
+
+- **Only you write, bring back and remove notes.** Nothing is noted by itself, and nothing comes from the screen. Agents
+  cannot change them. Like for presets, this is a rule and no lock.
+- **Do not write anything private.** Every agent that may see the screen gets the notes of an app that it uses, and so does the
+  service behind the agent. See [what agents get](serve.md#notes-about-an-app).
+- A note is one line of at most 200 characters, without characters that nobody can see. That leaves out some emoji too.
+- You can have 5 notes for one app and 50 in total. When it is full, a new one is not saved, and you decide which one to remove.
+- A note is put away when no agent used its app for 90 days, like [a preset](#your-own-presets). `ohand note list --away` shows
+  what was put away, and `ohand note restore NAME` brings one back.
 
 **Only tried with a pretend iPhone.**
 

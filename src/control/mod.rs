@@ -660,6 +660,11 @@ pub enum Reason {
         "a swipe from the top edge opens something of iOS over the app, and nobody can tell what that shows; begin at 0.08 of the height or lower"
     )]
     TopEdge,
+    /// The same at the other end.
+    #[error(
+        "a swipe from the bottom edge leaves the app or opens something of iOS over it, and nobody can tell what that shows; begin at 0.95 of the height or higher up"
+    )]
+    BottomEdge,
     #[error("it is still there")]
     StillThere,
     /// After [`Control::go`].
@@ -1010,17 +1015,32 @@ pub struct Swipe {
 /// with a Dynamic Island.
 const TOP_EDGE: f64 = 0.08;
 
+/// The same for the bottom edge. Without a Home button, the safe area there is 34 points
+/// high, which is up to 0.042 of the height. Where such a swipe has to begin was not
+/// measured.
+const BOTTOM_EDGE: f64 = 0.95;
+
+/// Why no finger may go down there while there are apps to keep out of.
+fn edge_at(from: Point) -> Option<Reason> {
+    match from.y() {
+        y if y < TOP_EDGE => Some(Reason::TopEdge),
+        y if y > BOTTOM_EDGE => Some(Reason::BottomEdge),
+        _ => None,
+    }
+}
+
 impl Swipe {
-    pub(crate) fn begins_at_the_top(&self) -> bool {
-        self.from.y() < TOP_EDGE
+    pub(crate) fn begins_at_an_edge(&self) -> Option<Reason> {
+        edge_at(self.from)
     }
 }
 
 impl Gesture {
-    pub(crate) fn begins_at_the_top(&self) -> bool {
+    pub(crate) fn begins_at_an_edge(&self) -> Option<Reason> {
         match &self.fingers {
-            Moves::Two { around, .. } => around.y() < TOP_EDGE,
-            Moves::Paths(paths) => paths.iter().any(|(from, _)| from.y() < TOP_EDGE),
+            // Both go down next to each other.
+            Moves::Two { around, .. } => edge_at(*around),
+            Moves::Paths(paths) => paths.iter().find_map(|(from, _)| edge_at(*from)),
         }
     }
 }

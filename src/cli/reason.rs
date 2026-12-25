@@ -89,6 +89,9 @@ codes! {
     TopEdge "top_edge"
         "A swipe from the top edge opens something of iOS over the app, and ohand cannot tell what that shows. While apps are protected, nothing is sent."
         "Begin at 0.08 of the height or lower. To scroll, use `ohand swipe up` or `ohand swipe down`.";
+    BottomEdge "bottom_edge"
+        "A swipe from the bottom edge leaves the app or opens something of iOS over it, and ohand cannot tell what that shows. While apps are protected, nothing is sent."
+        "Begin at 0.95 of the height or higher up. To scroll, use `ohand swipe up`, and to leave the app, use `ohand home`.";
     OutsideZone "outside_zone"
         "What you named is on the screen, but not in the zone of --in. Nothing touched it."
         "Look with `ohand screen`. It may be another one with the same name, or the app moved it.";
