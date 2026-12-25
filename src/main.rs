@@ -13,7 +13,10 @@ use orchardhand::{
     cli::{
         self, help, keeper,
         saved::{self, Address, write_new},
-        setup::{self, World, words::Line},
+        setup::{
+            self, World,
+            words::{Language, Line},
+        },
         status::{self, Status},
         terminal::Terminal,
         versions,
@@ -579,6 +582,8 @@ async fn status(target: &Target, verbose: bool, json: bool) -> ExitCode {
             Ok(text) => println!("{text}"),
             Err(e) => return fail(&e),
         }
+    } else if Terminal::of_a_command().language() == Language::Korean {
+        println!("{}", found.in_korean().join("\n"));
     } else {
         let lines = found.lines();
         match &headline {
