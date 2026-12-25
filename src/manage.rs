@@ -190,6 +190,7 @@ pub async fn run(command: Manage) -> Result<()> {
             let invite = welcome::Invite {
                 name: name.into(),
                 rights: chosen(only),
+                starts: false,
             };
             if !welcome::let_in_until_stopped(&store, invite).await? {
                 return Err(Error::Invalid("no agent was let in".into()));

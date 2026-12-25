@@ -290,6 +290,9 @@ pub struct Welcome {
     guesses: u8,
     pub name: String,
     pub rights: Rights,
+    /// The agent is told to do something small at once, which the owner knows.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub starts: bool,
     pub until: u64,
     pub step: Step,
     /// The page was there, with the right code.
@@ -592,7 +595,13 @@ impl State {
 
     /// Takes control for a page on the iPhone that makes one invitation. Returns what
     /// [`State::take`] does, and what opens the page.
-    fn welcome(&mut self, now: u64, name: String, rights: Rights) -> (u64, bool, Keys) {
+    fn welcome(
+        &mut self,
+        now: u64,
+        name: String,
+        rights: Rights,
+        starts: bool,
+    ) -> (u64, bool, Keys) {
         let (take, gives_back) = self.take();
         let code = six_digits();
         let link = BASE64_URL_SAFE_NO_PAD.encode(random::<16>());
@@ -602,6 +611,8 @@ impl State {
             guesses: GUESSES,
             name,
             rights,
+            // It has to see what it does.
+            starts: starts && rights == Rights::ALL,
             until: now + WELCOME_LIFE,
             step: Step::Waiting,
             is_open: false,
@@ -1391,6 +1402,7 @@ impl Store {
         iphone: &str,
         name: String,
         rights: Rights,
+        starts: bool,
     ) -> Result<(u64, bool, Keys)> {
         let (now, marks) = (self.now(), self.marks()?);
         let begun = self.update(|state| {
@@ -1398,7 +1410,7 @@ impl Store {
                 state.end_welcome(Step::Over);
                 state.count(&marks);
                 state.taken |= marks.are_there();
-                state.welcome(now, name, rights)
+                state.welcome(now, name, rights, starts)
             })
         })?;
         begun.ok_or_else(invite::another_server)

@@ -119,22 +119,29 @@ async fn page(
     Extension(Asks(asks)): Extension<Asks>,
     headers: HeaderMap,
 ) -> Response {
-    let rights = store.read().ok().and_then(|state| {
+    let going_on = store.read().ok().and_then(|state| {
         let going_on = state.welcomed().filter(|w| w.is_going_on());
-        going_on.map(|w| w.rights)
+        going_on.map(|w| (w.rights, w.starts))
     });
+    let (rights, starts) = going_on.unwrap_or((Rights::ALL, false));
     let is_korean = prefers_korean(only(&headers, header::ACCEPT_LANGUAGE).unwrap_or_default());
     let words = if is_korean { KOREAN } else { ENGLISH };
-    let may = match rights.unwrap_or(Rights::ALL) {
+    let may = match rights {
         Rights { control: false, .. } => words.may_see,
         Rights { read: false, .. } => words.may_control,
         _ => words.may_both,
     };
     let mut page = include_str!("welcome/page.html").to_owned();
     let by_asking = asks.map_or(String::new(), |site| words.by_asking.replace("SITE", &site));
+    let (starts, try_it) = match starts {
+        true => (format!("<p>{}</p>", words.starts), words.started),
+        false => (String::new(), words.try_it),
+    };
     for (name, value) in [
         ("lang", words.lang),
         ("rights", may),
+        ("starts", &starts),
+        ("try_it", try_it),
         ("by_asking", &by_asking),
     ]
     .into_iter()
@@ -172,6 +179,10 @@ struct Words {
     may_see: &'static str,
     may_control: &'static str,
     may_both: &'static str,
+    /// For an invitation that lets the agent do something at once.
+    starts: &'static str,
+    started: &'static str,
+    try_it: &'static str,
     /// With SITE where the address goes.
     by_asking: &'static str,
     rest: &'static [(&'static str, &'static str)],
@@ -182,6 +193,10 @@ const ENGLISH: Words = Words {
     may_see: "It can see this iPhone’s screen.",
     may_control: "It can control this iPhone.",
     may_both: "It can see this iPhone’s screen and control it.",
+    starts: "After you paste the invitation or allow it, your agent opens the Calculator here and \
+             presses 7.",
+    started: "You can close this page. Your agent now opens the Calculator and presses 7.",
+    try_it: "You can close this page. Try asking your agent to open the Calculator.",
     by_asking: "An agent on another computer of yours can ask by itself. Keep this page open and \
                 tell the agent to open SITE.",
     rest: &[
@@ -203,10 +218,6 @@ const ENGLISH: Words = Words {
         ),
         ("elsewhere", "The invitation is made"),
         ("connected", "Your agent is connected"),
-        (
-            "try_it",
-            "You can close this page. Try asking your agent to open the Calculator.",
-        ),
         ("over", "This invitation is over"),
         (
             "again",
@@ -254,6 +265,9 @@ const KOREAN: Words = Words {
     may_see: "에이전트가 이 아이폰의 화면을 볼 수 있게 됩니다.",
     may_control: "에이전트가 이 아이폰을 조작할 수 있게 됩니다.",
     may_both: "에이전트가 이 아이폰의 화면을 보고 조작할 수 있게 됩니다.",
+    starts: "초대를 붙여 넣거나 허용하면 에이전트가 이 아이폰에서 계산기를 열고 7을 누릅니다.",
+    started: "이 페이지는 닫아도 됩니다. 이제 에이전트가 계산기를 열고 7을 누릅니다.",
+    try_it: "이 페이지는 닫아도 됩니다. 에이전트에게 계산기를 열어 달라고 해 보세요.",
     by_asking: "내 다른 컴퓨터에 있는 에이전트는 스스로 물어볼 수 있습니다. 이 페이지를 열어 둔 채 \
                 에이전트에게 SITE 을(를) 열라고 하세요.",
     rest: &[
@@ -272,10 +286,6 @@ const KOREAN: Words = Words {
         ("then", "에이전트가 연결되면 이 페이지가 저절로 바뀝니다."),
         ("elsewhere", "초대를 만들었습니다"),
         ("connected", "에이전트가 연결됐습니다"),
-        (
-            "try_it",
-            "이 페이지는 닫아도 됩니다. 에이전트에게 계산기를 열어 달라고 해 보세요.",
-        ),
         ("over", "이 초대는 끝났습니다"),
         (
             "again",
@@ -377,7 +387,8 @@ async fn make(State(store): State<Store>, Extension(_): Extension<Site>, code: S
 /// The text of the one invitation. `None` when there was one before, or it is over.
 fn write(store: &Store, rights: Rights) -> Result<Option<String>> {
     let serving = look(store).map_err(|why| Error::Invalid(why.into()))?;
-    let (message, code) = invite::write(store, &serving, rights)?;
+    let starts = store.read()?.welcomed().is_some_and(|w| w.starts);
+    let (message, code) = invite::write(store, &serving, rights, starts)?;
     if !store.update(|s| s.invite_welcomed(store.now(), code))? {
         return Ok(None);
     }
@@ -410,6 +421,8 @@ pub struct Invite {
     /// What the owner calls the agent.
     pub name: String,
     pub rights: Rights,
+    /// The agent tries the iPhone as soon as it is connected, if it may see and control it.
+    pub starts: bool,
 }
 
 /// Why the page is not on the iPhone.
@@ -516,7 +529,7 @@ pub(super) async fn let_in_with(
     let mut going = Going {
         store,
         owner,
-        inviting: handover::take_to_invite(store, iphone, name, invite.rights)?,
+        inviting: handover::take_to_invite(store, iphone, name, invite.rights, invite.starts)?,
         has_stopped: false,
         keeps: false,
     };
@@ -532,6 +545,9 @@ pub(super) async fn let_in_with(
     going.has_stopped = true;
     let Inviting { take, keys, .. } = &going.inviting;
     owner.say(&may(invite.rights).into());
+    if invite.starts && invite.rights == Rights::ALL {
+        owner.say(&Line::WillTry.into());
+    }
     if has_others {
         owner.say(&Line::OthersWait.into());
     }

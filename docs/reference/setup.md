@@ -24,6 +24,9 @@ It goes through these steps:
 6. It looks at the screen once. The picture is not kept.
 7. In a terminal, it starts the server for agents in this window, and [invites your agent](../access.md#invite-an-agent).
    You make the invitation yourself, on the iPhone or by typing `c`. Setup never makes one unasked.
+   The first one also tells the agent to open the Calculator and press 7, once, right after it connects. Setup and the page
+   on the iPhone say so before you paste it. The usual rules hold for this: protected apps, and whether you have control. An
+   invitation from `ohand invite` never does that.
 8. When your agent has used the iPhone for the first time, it asks whether the server should start by itself when you log in.
    The answer is no unless you type `y`. Without that, the server runs as long as the window is open.
 
