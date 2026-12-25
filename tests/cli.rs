@@ -1287,6 +1287,11 @@ async fn next_to_a_question_about_ending_something_cancel_needs_its_name() {
         (&["Cancel your ride?"], cancel, false),
         (&["Cancel this appointment?"], cancel, false),
         (&["Cancel Subscription", "Are you sure?"], cancel, false),
+        (
+            &["Cancel subscription", "You will lose access on May 1."],
+            cancel,
+            false,
+        ),
         (&["구독 취소", "정말 진행할까요?"], cancel, false),
         (&["구독 취소", "5월 1일부터 쓸 수 없습니다."], cancel, false),
         (&["계좌를 닫을까요?"], close, false),
