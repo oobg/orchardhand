@@ -50,8 +50,8 @@ use super::{
     state::{Store, hash, same, secret},
 };
 use crate::{
-    aloud::warn,
-    cli::setup::words::Line,
+    aloud::{warn, warn_once},
+    cli::setup::words::{Line, Words},
     phone::{Error, Result},
 };
 
@@ -329,7 +329,9 @@ pub async fn open(store: Store, desk: Desk, screen: Option<Arc<dyn Screen>>) -> 
             () = curtain.follow(&desk) => {}
             result = axum::serve(listener, router(page)) => {
                 if let Err(e) = result {
-                    complain!("warning: `ohand view` stopped working: {e}");
+                    warn_once(Words::because(Line::NoView, &e), || {
+                        complain!("warning: `ohand view` stopped working: {e}");
+                    });
                 }
             }
         }

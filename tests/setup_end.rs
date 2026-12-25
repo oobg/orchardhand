@@ -10,7 +10,7 @@ use std::{
 
 use orchardhand::{
     cli::setup::{
-        end::{Home, finish},
+        end::{FirstUse, Home, finish},
         words::{Line, Words},
     },
     phone::{Error, Result},
@@ -40,7 +40,7 @@ struct Pretend {
     cannot_install: Option<&'static str>,
     is_new: bool,
     /// It is disconnected before it did anything.
-    is_cut: Cell<bool>,
+    is_cut: Cell<Option<FirstUse>>,
     said: RefCell<Vec<Line>>,
     /// What happened, apart from words.
     did: RefCell<Vec<&'static str>>,
@@ -163,16 +163,16 @@ impl Home for Pretend {
         }
     }
 
-    async fn first_use(&self, invitation: &str) -> bool {
+    async fn first_use(&self, invitation: &str) -> FirstUse {
         assert_eq!(invitation, "one");
-        if self.is_cut.take() {
-            return false;
+        if let Some(cut) = self.is_cut.take() {
+            return cut;
         }
         if self.never_used {
             pending::<()>().await;
         }
         sleep(Duration::from_secs(1)).await;
-        true
+        FirstUse::Done
     }
 
     fn can_be_at_login(&self) -> bool {
@@ -412,17 +412,23 @@ async fn the_server_goes_on_when_it_cannot_start_at_login() {
     }
 }
 
-/// For example because its invitation came a second time.
+/// For example because its invitation came a second time, or it never finished its login.
 #[tokio::test(start_paused = true)]
 async fn invites_again_when_the_agent_was_disconnected() {
-    let home = Pretend::there().answering([""]);
-    home.is_cut.set(true);
-    home.let_in.borrow_mut().push_back(Ok(Some("one".into())));
-    assert_eq!(home.run(false).await, None);
-    let said = home.said.take();
-    let first = [Line::AskIt, Line::WhileOpen, Line::InviteAgain];
-    assert_eq!(said[..3], first);
-    assert_eq!(said[3..], MET);
+    for (cut, why) in [
+        (FirstUse::Ended, None),
+        (FirstUse::NeverCame, Some(Line::NeverCame)),
+    ] {
+        let home = Pretend::there().answering([""]);
+        home.is_cut.set(Some(cut));
+        home.let_in.borrow_mut().push_back(Ok(Some("one".into())));
+        assert_eq!(home.run(false).await, None);
+        let mut expected = vec![Line::AskIt, Line::WhileOpen];
+        expected.extend(why);
+        expected.push(Line::InviteAgain);
+        expected.extend(MET);
+        assert_eq!(home.said.take(), expected);
+    }
 }
 
 #[tokio::test(start_paused = true)]
