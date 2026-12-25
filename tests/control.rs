@@ -6754,7 +6754,7 @@ async fn a_text_only_goes_into_the_field_that_was_tapped() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_keyboard_that_an_earlier_tap_brought_up_stops_the_next_point() {
+async fn a_keyboard_that_an_earlier_tap_moved_stops_the_next_point() {
     let text = || enter("가", Field::Focused);
     let batch = || vec![on_field(1, Press::Once), on_field(0, Press::Once), text()];
     let (phone, control, seen) = form().await;
@@ -6770,6 +6770,19 @@ async fn a_keyboard_that_an_earlier_tap_brought_up_stops_the_next_point() {
     let report = control.batch(seen_steps(seen, batch())).await;
     assert_eq!(report.stopped, None);
     assert_eq!(held(&phone), ["가", "", ""]);
+
+    // The first tap closes the one that was there.
+    let (phone, control, _) = form().await;
+    at(&phone).focus(2);
+    let seen = Some(control.capture().await.unwrap().id);
+    at(&phone).after_touches = Some((1, |p| {
+        p.leave_form();
+        p.keyboard = None;
+    }));
+    let closing = vec![point_at_the_top(), on_field(0, Press::Once), text()];
+    let report = control.batch(seen_steps(seen, closing)).await;
+    assert_no_key(&phone, &report, 1, &Reason::FieldUnclear);
+    assert_eq!(taps(&phone), 1);
 
     // The first tap brings up none.
     let (phone, control, seen) = form().await;

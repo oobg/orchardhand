@@ -149,8 +149,8 @@ impl<C: Connect> Worker<C> {
     }
 
     /// The field that a tap on this point gives the keyboard to. After an input, `is_later`,
-    /// its page may still be on the way. A keyboard that came up since the caller looked,
-    /// when there was none (`had_keys`), has moved the fields.
+    /// its page may still be on the way. A keyboard that came or went since the caller looked
+    /// (`had_keys` says whether there was one) has moved the fields.
     pub(super) async fn field_to_tap(
         &mut self,
         point: Point,
@@ -167,7 +167,7 @@ impl<C: Connect> Worker<C> {
             self.go_on()?;
             let reading = self.start_reading()?;
             let missing = match self.wait_for_filled(reading).await? {
-                Some(tree) if had_keys == Some(false) && tree.has_keys() => {
+                Some(tree) if had_keys.is_some_and(|had| had != tree.has_keys()) => {
                     return Err(Reason::FieldUnclear);
                 }
                 Some(tree) if !tree.elements.is_empty() => match tree.field_at(point) {

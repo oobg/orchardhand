@@ -211,7 +211,7 @@ The answer has a picture of the end, unless `show` is false. Only that one count
 - `type` waits until the field that was tapped has the cursor and the keyboard is on the screen, and stops when they do not
   come. When no field is at the point of the tap before it, nothing is tapped. It also stops at a field for a password or
   one whose name does not say what it is for, unless it is a search field, and when the field ends up with another text. Nothing is
-  tapped either when another field of the same type has the same name and left edge, or when an earlier tap brought up the
+  tapped either when another field of the same type has the same name and left edge, or when an earlier tap brought up or closed the
   keyboard. Send single taps and look at a picture before each text then. If the app moves the cursor to such a field
   later, nobody notices.
   Nothing is typed again. After it, a tap or a scroll needs a new screenshot. This was only tried with a pretend iPhone.
