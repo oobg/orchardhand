@@ -39,6 +39,8 @@ pub struct Stream {
     /// Closing these ports ends the stream.
     audio: UdpSocketHandle,
     video: UdpSocketHandle,
+    /// What the iPhone was told to call the receiver of the video.
+    pub id: u32,
 }
 
 impl Stream {
@@ -61,7 +63,8 @@ impl Stream {
         }
     }
 
-    /// Ask the iPhone for something about the video. Nothing depends on it.
+    /// Ask the iPhone for something about the video. Nothing depends on it. That it
+    /// listens on the port where the video comes from is not tested yet.
     pub async fn answer(&self, port: u16, data: Vec<u8>) {
         let _ = timeout(Duration::from_millis(100), self.video.send_to(port, data)).await;
     }
@@ -139,7 +142,8 @@ pub async fn start(
         ))
         .await
         .map_err(|e| refused("audio", &e))?;
-    let offer = build_screen_video_offer(&new_id(), &call_info, Uuid::new_v4().as_u128() as u32)
+    let id = Uuid::new_v4().as_u128() as u32;
+    let offer = build_screen_video_offer(&new_id(), &call_info, id)
         .map_err(|e| refused("video offer", &e))?;
     client
         .start_media_stream(build_start_video_parameters(
@@ -158,5 +162,6 @@ pub async fn start(
         client,
         audio,
         video,
+        id,
     })
 }

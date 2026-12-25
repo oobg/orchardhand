@@ -25,8 +25,6 @@ const MOST_BYTES: usize = 8 << 20;
 /// Between two requests for a key frame. It doubles while none comes.
 const ASK_FIRST: Duration = Duration::from_millis(500);
 const ASK_MAX: Duration = Duration::from_secs(8);
-/// Any number does that the iPhone does not use itself.
-const OUR_ID: u32 = 0x6f68_616e;
 const OUR_NAME: &str = "ohand";
 
 const START: [u8; 4] = [0, 0, 0, 1];
@@ -39,6 +37,8 @@ fn kind_of(byte: u8) -> u8 {
 
 pub struct Reel {
     film: Film,
+    /// Who asks, see [`crate::media::Stream::id`].
+    id: u32,
     clock: Clock,
     parameters: Parameters,
     order: Order,
@@ -55,9 +55,10 @@ pub struct Reel {
 }
 
 impl Reel {
-    pub fn new(film: Film) -> Self {
+    pub fn new(film: Film, id: u32) -> Self {
         Self {
             film,
+            id,
             clock: Clock::default(),
             parameters: Parameters::default(),
             order: Order::default(),
@@ -72,7 +73,7 @@ impl Reel {
     }
 
     /// Take a packet. Gives what to send back, a request for a key frame. Without
-    /// anybody who watches, it only remembers how to read the video.
+    /// anybody who watches, it only remembers how to decode the video.
     pub fn take(&mut self, datagram: &[u8], now: Instant) -> Option<Vec<u8>> {
         if is_rtcp(datagram) {
             return None;
@@ -83,8 +84,10 @@ impl Reel {
             self.starts_anew();
         }
         let made = self.clock.made(packet.timestamp, now);
+        // Also when the frame around them is not whole, like the very first one. They may
+        // come only once.
+        self.parameters.note(packet.payload);
         if !self.film.is_watched() {
-            self.parameters.note(packet.payload);
             self.starts_anew();
             self.wants_key = false;
             return None;
@@ -194,7 +197,7 @@ impl Reel {
         self.asked = Some((now, pause));
         self.requests = self.requests.wrapping_add(1);
         Some(build_keyframe_request(
-            OUR_ID,
+            self.id,
             OUR_NAME,
             sender,
             &[],
@@ -412,7 +415,7 @@ mod tests {
         fn new() -> (Self, Film) {
             let film = Film::default();
             let phone = Self {
-                reel: Reel::new(film.clone()),
+                reel: Reel::new(film.clone(), 77),
                 // They soon start over.
                 number: u16::MAX - 3,
                 time: u32::MAX - 4000,
@@ -522,6 +525,30 @@ mod tests {
             phone.plain(mark);
         }
         assert_eq!(phone.asked, 2, "nobody watches any more");
+    }
+
+    #[test]
+    fn who_watches_before_the_stream_opens_can_decode_it() {
+        let (mut phone, film) = Phone::new();
+        let mut viewer = film.watch();
+        phone.key(1, true);
+        phone.key(2, false);
+        phone.plain(3);
+        assert_eq!(frames(&mut viewer), [key(2)]);
+    }
+
+    #[test]
+    fn the_request_names_who_asks_and_whose_video_it_is() {
+        let (mut phone, film) = Phone::new();
+        let _viewer = film.watch();
+        let packet = phone.packet(&[PLAIN << 1, 1, 0]);
+        let request = phone.reel.take(&packet, phone.now).unwrap();
+        assert!(is_rtcp(&request));
+        assert_eq!(request[4..8], 77_u32.to_be_bytes());
+        // The last part is the request itself.
+        let part = &request[request.len() - 20..];
+        assert_eq!(part[4..8], 77_u32.to_be_bytes());
+        assert_eq!(part[12..16], 5_u32.to_be_bytes());
     }
 
     #[test]

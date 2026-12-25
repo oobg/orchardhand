@@ -1036,7 +1036,7 @@ impl LiveStream {
         let flickers = is_flickering.clone();
         let task = tokio::spawn(async move {
             let mut motion = Motion::default();
-            let mut reel = Reel::new(film);
+            let mut reel = Reel::new(film, stream.id);
             loop {
                 tokio::select! {
                     // Also ends when the phone that owns this is dropped.
