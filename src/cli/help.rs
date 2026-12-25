@@ -880,8 +880,18 @@ pub const MORE: &[More] = &[
         command: "preset list",
         notes: &[
             "For your own ones it says how often they worked and when they were used last. A ! marks one that did not fit the screen the last time, or that was not used for 30 days.",
+            "One that was not used for 90 days is put away, and --away lists those. Nothing is deleted.",
         ],
-        examples: &["ohand preset list"],
+        examples: &["ohand preset list", "ohand preset list --away"],
+        ..NONE
+    },
+    More {
+        command: "preset restore",
+        notes: &[
+            "Running a preset brings it back too.",
+            "When you let agents see it before, they see it again.",
+        ],
+        examples: &["ohand preset restore note"],
         ..NONE
     },
     More {
@@ -2024,7 +2034,7 @@ fn here(dir: &Path) -> Value {
                 .iter()
                 .map(|link| json!({"name": link.name, "about": link.about, "measured": null})),
         )
-        .chain(own::list(dir).into_iter().map(|(name, about)| {
+        .chain(own::in_use(dir).into_iter().map(|(name, about)| {
             // Nothing to measure.
             json!({"name": name, "about": about, "measured": null})
         }))
