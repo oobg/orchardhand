@@ -7,6 +7,10 @@
 
 use std::fmt;
 
+use zeroize::{DefaultIsZeroes, Zeroizing};
+
+use super::Reason;
+
 /// USB HID usages on the keyboard page. Apple lists them in `UIKeyboardHIDUsage`.
 const KEY_A: u8 = 0x04;
 const KEY_V: u8 = 0x19;
@@ -18,7 +22,7 @@ pub const LEFT_SHIFT: u8 = 0xE1;
 pub const LEFT_COMMAND: u8 = 0xE3;
 
 /// One key, pressed and let go while at most one modifier is held.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Stroke {
     pub modifier: Option<u8>,
     pub key: u8,
@@ -69,6 +73,9 @@ impl Stroke {
         }
     }
 }
+
+/// The strokes of a password are the password.
+impl DefaultIsZeroes for Stroke {}
 
 /// Which of the two keyboards the phone is using.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -214,6 +221,31 @@ pub(super) fn is_text(strokes: &[Stroke]) -> bool {
     true
 }
 
+/// The keys for a password. The keyboard is never changed for it, because nobody could see
+/// whether that worked. No error says which character is the reason.
+pub(super) fn for_password(
+    secret: impl ExactSizeIterator<Item = char>,
+    keyboard: Option<Layout>,
+) -> Result<Zeroizing<Vec<Stroke>>, Reason> {
+    // With room for all, because a list that grows leaves a copy behind.
+    let mut strokes = Zeroizing::new(Vec::with_capacity(secret.len()));
+    let mut needs_english = false;
+    for c in secret {
+        let (key, shift) = english_key(c).ok_or(Reason::KeyboardUnknown)?;
+        needs_english |= is_only_english(c);
+        strokes.push(stroke(key, shift));
+    }
+    if needs_english && keyboard != Some(Layout::English) {
+        return Err(Reason::KeyboardUnknown);
+    }
+    Ok(strokes)
+}
+
+/// Letters depend on the keyboard. So do these four: Korean keyboards put ₩ there.
+fn is_only_english(c: char) -> bool {
+    c.is_ascii_alphabetic() || "`~\\|".contains(c)
+}
+
 /// The keys for one character and the keyboard they need, if it matters.
 fn keys_for(c: char) -> Option<(Option<Layout>, Vec<Stroke>)> {
     if let Some(letters) = split_syllable(c) {
@@ -229,8 +261,7 @@ fn keys_for(c: char) -> Option<(Option<Layout>, Vec<Stroke>)> {
         return Some((Some(Layout::Korean), vec![key]));
     }
     let (key, shift) = english_key(c)?;
-    // Letters depend on the keyboard. So do these four: Korean keyboards put ₩ there.
-    let needs = (c.is_ascii_alphabetic() || "`~\\|".contains(c)).then_some(Layout::English);
+    let needs = is_only_english(c).then_some(Layout::English);
     Some((needs, vec![stroke(key, shift)]))
 }
 

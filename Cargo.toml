@@ -61,6 +61,7 @@ unicode-normalization = "0.1"
 url = "2"
 uuid = { version = "1", features = ["v4"] }
 x25519-dalek = { version = "3", features = ["static_secrets"] }
+zeroize = "1"
 
 # To end a hook with all it started, and for a closed terminal.
 [target.'cfg(unix)'.dependencies]

@@ -46,6 +46,10 @@ pub enum Request {
         /// For the next list. Without it, the goal of this one.
         goal: Option<String>,
     },
+    /// What one element says now. For whoever waits until that changes.
+    Glance {
+        named: Named,
+    },
     /// Accessibility problems on the screen, without the names on it.
     Check {
         json: bool,
@@ -128,6 +132,13 @@ pub enum Request {
         capture: Option<String>,
         show: bool,
     },
+    /// Types the password of an entry that the owner allowed. There is never a password in
+    /// here, only the name.
+    Login {
+        entry: String,
+        /// Press Return after it.
+        submit: bool,
+    },
     /// A bundle ID, or the name of an app.
     Open {
         app: String,
@@ -206,6 +217,7 @@ impl Request {
                 | Self::Read { .. }
                 | Self::Choices { .. }
                 | Self::Spot { .. }
+                | Self::Glance { .. }
                 | Self::Check { .. }
         )
     }
@@ -570,6 +582,8 @@ impl From<&Reason> for Why {
             Reason::NoField => Code::NoField,
             Reason::SecureField => Code::SecretField,
             Reason::NoWordsKept { .. } => Code::NoWordsKept,
+            Reason::PasswordField(_) => Code::NoPasswordField,
+            Reason::NoPasswordHere(_) => Code::NeverHere,
             Reason::FieldUnclear | Reason::SameFields => Code::FieldUnclear,
             Reason::KeyboardUnknown | Reason::NoScreen(_) => Code::ScreenUnreadable,
             Reason::CannotType(_) => Code::CannotType,
@@ -662,6 +676,26 @@ pub struct Installed {
     pub bundle_id: String,
 }
 
+/// One element, and the app that it is in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Glance {
+    pub app: Option<String>,
+    pub kind: Kind,
+    pub value: Option<String>,
+    pub on: Option<bool>,
+    pub enabled: Option<bool>,
+}
+
+impl Glance {
+    /// `on` and `off` are for a switch, and everything else is exactly what is shown.
+    pub fn says(&self, wanted: &str) -> bool {
+        let is_on = self.on.map(|on| if on { "on" } else { "off" });
+        // Someone could copy it from the text of the screen.
+        let is_shown = |value: &str| value == wanted || elements::written(value) == wanted;
+        is_on == Some(wanted) || self.value.as_deref().is_some_and(is_shown)
+    }
+}
+
 /// How many cells a grid has.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Size {
@@ -716,6 +750,9 @@ pub struct Answer {
     /// For [`Request::Spot`].
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub spot: Option<Spot>,
+    /// For [`Request::Glance`].
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub glance: Option<Glance>,
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub timing: Vec<Step>,
     /// What a preset relied on without being able to check it.
@@ -755,6 +792,7 @@ impl Answer {
             list: None,
             value: None,
             spot: None,
+            glance: None,
             timing: Vec::new(),
             calls: Vec::new(),
             unchecked: Vec::new(),

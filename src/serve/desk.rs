@@ -260,6 +260,7 @@ impl Order {
                 text: None,
                 unchanged: None,
                 taken_over: false,
+                opened: None,
             }),
         }
     }
@@ -284,8 +285,17 @@ pub enum Answer {
 #[derive(Debug, PartialEq)]
 pub struct Text {
     pub text: String,
+    /// The bundle ID of the app that it is from.
+    pub app: Option<String>,
     /// Nothing on the screen is left out.
     pub is_complete: bool,
+}
+
+impl Text {
+    fn of(self, front: &Front) -> Self {
+        let app = learn::app_of(front);
+        Self { app, ..self }
+    }
 }
 
 impl Answer {
@@ -348,6 +358,18 @@ impl Answer {
             || matches!(self, Self::Status(_, screen) if screen.says_something())
     }
 
+    /// The app that this shows, or that was opened. As the iPhone says, and never as the
+    /// agent asked.
+    pub fn app(&self) -> Option<&str> {
+        let opened = match self {
+            Self::Acted(acted) => acted.opened.as_deref(),
+            _ => None,
+        };
+        let shown = self.view().and_then(|view| view.app.as_deref());
+        let read = self.text().and_then(|text| text.app.as_deref());
+        shown.or(read).or(opened)
+    }
+
     fn text(&self) -> Option<&Text> {
         match self {
             Self::Text(text) => Some(text),
@@ -367,6 +389,7 @@ impl Answer {
             }
             Self::Acted(acted) => {
                 acted.unchanged = None;
+                acted.opened = None;
                 let had_text = acted.found.take().is_some() | acted.text.take().is_some();
                 has_picture = acted.view.is_some() || !had_text;
                 (&mut acted.view, &mut acted.detail)
@@ -393,8 +416,8 @@ impl Answer {
     fn view(&self) -> Option<&View> {
         match self {
             Self::View(view) => Some(view),
-            Self::Acted(acted) => acted.view.as_ref(),
-            Self::Batch(batch) => batch.view.as_ref(),
+            Self::Acted(acted) => acted.view.as_deref(),
+            Self::Batch(batch) => batch.view.as_deref(),
             _ => None,
         }
     }
@@ -421,13 +444,15 @@ pub struct Acted {
     pub detail: Option<String>,
     /// What the screen has instead of the one thing to tap. Only for the agent.
     pub found: Option<String>,
-    pub view: Option<View>,
+    pub view: Option<Box<View>>,
     /// Instead of the picture.
     pub text: Option<Box<Text>>,
     /// Why it may have had no effect. Only for agents that may look.
     pub unchanged: Option<Unchanged>,
     /// It was stopped or refused because the owner has taken control.
     pub taken_over: bool,
+    /// The app that was opened and is in front.
+    pub opened: Option<String>,
 }
 
 /// What tells that an input may have done nothing.
@@ -1821,7 +1846,7 @@ impl Hands<'_> {
         (ids, sizes): (bool, bool),
         part: &Part,
     ) -> Result<Answer, String> {
-        let (_, tree) = self.tree(run, ids, *part != Part::All).await?;
+        let (front, tree) = self.tree(run, ids, *part != Part::All).await?;
         self.saw(run, &tree);
         let text = elements::part(&tree, part, sizes).map_err(|none| match none {
             NoSection::Unknown => "no section has this name now. Ask for the outline",
@@ -1833,6 +1858,7 @@ impl Hands<'_> {
         run.told.replace(Some(tree.told.clone()));
         Ok(Answer::Text(Text {
             text,
+            app: learn::app_of(&front),
             // A dialog may be in another section.
             is_complete: *part == Part::All && tree.has_all_elements(),
         }))
@@ -1840,9 +1866,11 @@ impl Hands<'_> {
 
     async fn choices(&mut self, run: &Run<'_>, goal: &str) -> Result<Text, String> {
         // Most of the screen is left out.
-        let (_, tree) = self.tree(run, false, true).await?;
+        let (front, tree) = self.tree(run, false, true).await?;
         self.saw(run, &tree);
-        self.list(run, &tree, goal).map_err(|why| why.to_string())
+        let list = self.list(run, &tree, goal);
+        list.map(|list| list.of(&front))
+            .map_err(|why| why.to_string())
     }
 
     /// The agent gets this reading, or a part of it.
@@ -1863,6 +1891,7 @@ impl Hands<'_> {
                 "iphone_read_screen",
                 "its `name` in iphone_tap, or its `type` for a field without a name",
             ),
+            app: None,
             is_complete: false,
         })
     }
@@ -1911,12 +1940,13 @@ impl Hands<'_> {
         let is_same = looks.map(|(before, now)| before == now);
         if let Some(goal) = goal {
             let list = self.list(run, &tree, goal).map_err(|why| why.to_string())?;
-            return Ok((list, is_same));
+            return Ok((list.of(&front), is_same));
         }
         let text = elements::text(&tree);
         run.told.replace(Some(tree.told.clone()));
         let text = Text {
             text,
+            app: learn::app_of(&front),
             is_complete: tree.has_all_elements(),
         };
         Ok((text, is_same))
@@ -2509,6 +2539,7 @@ impl Hands<'_> {
             text: None,
             unchanged: None,
             taken_over: false,
+            opened: None,
         };
         if acted.is_partial {
             acted.add(PARTLY);
@@ -2526,6 +2557,7 @@ impl Hands<'_> {
         // From before it was gone.
         let early = self.may_be_in_switcher();
         if opened && report.reason.is_none() {
+            acted.opened = report.front.as_ref().and_then(learn::app_of);
             self.leave_switcher(report.front.as_ref()).await;
         }
         let may_look = self.access.permit(run.caller, Need::Look).is_ok();
@@ -2586,7 +2618,7 @@ impl Hands<'_> {
             ),
         };
         match view {
-            Ok(view) => acted.view = Some(view),
+            Ok(view) => acted.view = Some(Box::new(view)),
             Err(why) => acted.add(&format!("No picture: {why}")),
         }
         acted
@@ -2914,11 +2946,11 @@ mod tests {
     #[test]
     fn hides_every_picture_and_keeps_what_was_done() {
         let view = || {
-            Some(View {
+            Some(Box::new(View {
                 png: vec![1],
                 capture: 1,
                 app: None,
-            })
+            }))
         };
         let acted = |view| {
             Answer::Acted(Acted {
@@ -2929,10 +2961,12 @@ mod tests {
                 view,
                 text: Some(Box::new(Text {
                     text: "a".into(),
+                    app: None,
                     is_complete: true,
                 })),
                 unchanged: None,
                 taken_over: false,
+                opened: None,
             })
         };
         let (mut acted, mut only_text) = (acted(view()), acted(None));
@@ -2943,6 +2977,7 @@ mod tests {
             view: view(),
             text: Some(Box::new(Text {
                 text: "a".into(),
+                app: None,
                 is_complete: true,
             })),
             ..Batched::failed(1, true, String::new())

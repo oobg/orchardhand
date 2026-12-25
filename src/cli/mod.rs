@@ -16,9 +16,11 @@ mod history;
 pub mod keeper;
 pub mod labs;
 pub(crate) mod links;
+pub mod logins;
 pub mod named;
 mod names;
 pub mod net;
+pub mod notes;
 pub mod own;
 pub(crate) mod picture;
 mod points;
@@ -26,6 +28,7 @@ pub(crate) mod preset;
 mod read_aloud;
 pub mod reason;
 pub mod revealed;
+mod room;
 pub mod rules;
 pub mod runs;
 pub mod saved;
@@ -44,6 +47,7 @@ pub(crate) mod times;
 pub mod update;
 mod uses;
 pub mod versions;
+mod waiting;
 pub mod way;
 pub mod wire;
 pub mod zones;
@@ -69,6 +73,7 @@ use crate::{
     notices::{self, Feed, Kind, Told},
     phone::{Error, Phone, Point, Result},
     serve::{handover, state::Store},
+    vault::OnePassword,
 };
 use alias::{Alias, Aliases};
 use answer::{Answer, Ending, Go, Key, Keyboard, Noticed, Press, Request, Wait, Way, Why};
@@ -81,12 +86,15 @@ use runs::Run;
 use saved::Address;
 use screen_state::ScreenState;
 use speak::{News, Speaker};
+use waiting::{End, Waited};
 use zones::{Area, Zone, Zones};
 
 /// Slow enough that a list does not glide far.
 const SWIPE_SECONDS: f64 = 0.5;
 /// How far apart two fingers are at most, as a part of the width of the screen.
 const WIDE: f64 = 0.6;
+/// How often a wait looks whether the owner took control.
+const RULES: Duration = Duration::from_millis(200);
 
 #[derive(Subcommand)]
 pub enum Command {
@@ -309,6 +317,22 @@ pub enum Command {
         #[command(flatten)]
         out: Out,
     },
+    /// Type a password that the owner allowed for the app in front, from 1Password
+    Login {
+        /// The entry, as `ohand vault list` shows it
+        entry: String,
+        /// Press Return after it, which sends it in most apps
+        #[arg(long = "return")]
+        submit: bool,
+        /// Print JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Allow entries of 1Password for `ohand login`, or take them back
+    Vault {
+        #[command(subcommand)]
+        action: VaultAction,
+    },
     /// Bring an app to the front
     Open {
         /// A bundle ID like com.apple.calculator, or the app's name. It may be written as it sounds in Korean: 노션
@@ -425,6 +449,11 @@ pub enum Command {
         #[command(subcommand)]
         action: SkillAction,
     },
+    /// Short facts about apps that agents get when they use the app, such as where search is
+    Note {
+        #[command(subcommand)]
+        action: NoteAction,
+    },
     /// What a Safari tab sends and receives, for listening. Shows no values
     Net {
         #[command(subcommand)]
@@ -453,7 +482,20 @@ pub enum Command {
     /// Wait until something happens
     Wait {
         /// What to wait for
-        event: Kind,
+        #[arg(required_unless_present_any = ["name", "kind"], conflicts_with_all = ["name", "kind"])]
+        event: Option<Kind>,
+        /// Wait until what has exactly this name in `ohand screen` changes
+        #[arg(long, value_name = "NAME")]
+        name: Option<String>,
+        /// Only something of this type. A search_field or a text_field needs no name
+        #[arg(long = "type", value_name = "TYPE")]
+        kind: Option<ElementKind>,
+        /// Which one, if several have that name: 1 is the first
+        #[arg(long, value_name = "N", requires = "name", conflicts_with = "event", value_parser = clap::value_parser!(u16).range(1..))]
+        number: Option<u16>,
+        /// Wait until it says exactly this. For a switch: on or off
+        #[arg(long, value_name = "VALUE", conflicts_with = "event")]
+        value: Option<String>,
         /// Give up after this long
         #[arg(long, value_name = "SECONDS", default_value_t = 60, value_parser = clap::value_parser!(u32).range(1..=86400))]
         timeout: u32,
@@ -551,6 +593,25 @@ pub enum GridAction {
         look: Look,
         #[command(flatten)]
         out: Out,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum VaultAction {
+    /// Allow one entry for one app. Only for the owner, and it asks a question
+    Allow {
+        /// The title of a login in 1Password, or its ID
+        entry: String,
+        /// The bundle ID of the app that it is for
+        #[arg(long, value_name = "ID")]
+        app: String,
+    },
+    /// List the entries that are allowed
+    List,
+    /// Take one back
+    Remove {
+        /// From `ohand vault list`
+        entry: String,
     },
 }
 
@@ -763,6 +824,38 @@ pub enum SkillAction {
     },
 }
 
+#[derive(Subcommand)]
+pub enum NoteAction {
+    /// Write one down. Only the owner does this
+    Add {
+        /// Bundle ID from `ohand apps`, or a short name of yours
+        app: String,
+        /// One short fact, in quotes
+        text: String,
+    },
+    /// List them
+    List {
+        /// Only the ones that were put away, because nobody used their app for 90 days
+        #[arg(long)]
+        away: bool,
+    },
+    /// Show one
+    Show {
+        /// From `ohand note list`
+        name: String,
+    },
+    /// Bring one back that was put away
+    Restore {
+        /// From `ohand note list --away`
+        name: String,
+    },
+    /// Remove one. Only the owner does this
+    Remove {
+        /// From `ohand note list`
+        name: String,
+    },
+}
+
 fn place(text: &str) -> std::result::Result<(String, (f64, f64)), String> {
     // A place can be named = itself.
     let parsed = text.rsplit_once('=').and_then(|(name, at)| {
@@ -841,12 +934,14 @@ impl Command {
                 | Self::Use { .. }
                 | Self::Shell
                 | Self::Labs { .. }
+                | Self::Vault { .. }
                 | Self::History { .. }
                 | Self::Update { .. }
                 | Self::Stop
                 | Self::Keep
                 | Self::Wait { .. }
                 | Self::Alias { .. }
+                | Self::Note { .. }
                 | Self::Stats { .. }
                 | Self::Forget
                 | Self::Runs { .. }
@@ -861,9 +956,11 @@ impl Command {
                 | Self::Keep
                 | Self::Wait { .. }
                 | Self::Alias { .. }
+                | Self::Note { .. }
                 | Self::Stats { .. }
                 | Self::Forget
                 | Self::Labs { .. }
+                | Self::Vault { .. }
                 | Self::Runs { .. }
                 | Self::History { .. }
                 | Self::Update { .. }
@@ -896,6 +993,10 @@ impl Command {
                 )
             }
             Self::Zone { action } => matches!(action, ZoneAction::Remove { .. }),
+            Self::Vault { action } => matches!(action, VaultAction::Allow { .. }),
+            Self::Note { action } => {
+                matches!(action, NoteAction::Add { .. } | NoteAction::Remove { .. })
+            }
             Self::Skill { action } => matches!(
                 action,
                 SkillAction::Accept { .. } | SkillAction::Edit { .. } | SkillAction::Remove { .. }
@@ -1034,6 +1135,21 @@ async fn carry_out(mut command: Command, given: Option<Address>) -> Result<ExitC
             println!("{text}");
             return Ok(ExitCode::SUCCESS);
         }
+        Command::Vault { action } => {
+            let said = match action {
+                VaultAction::Allow { entry, app } => {
+                    let person = own::person();
+                    logins::allow(&dir, &OnePassword, person.as_deref(), &entry, &app).await?
+                }
+                VaultAction::List => logins::describe(&dir)?,
+                VaultAction::Remove { entry } => {
+                    logins::remove(&dir, &entry)?;
+                    "It is not allowed any more.".into()
+                }
+            };
+            println!("{said}");
+            return Ok(ExitCode::SUCCESS);
+        }
         Command::Labs { action } => {
             let (name, on) = match action {
                 Some(LabsAction::On { name }) => (name, true),
@@ -1075,9 +1191,25 @@ async fn carry_out(mut command: Command, given: Option<Address>) -> Result<ExitC
             return Ok(ExitCode::SUCCESS);
         }
         Command::Wait {
-            event,
+            event: None,
+            name,
+            kind,
+            number,
+            value,
             timeout,
             json,
+        } => {
+            let mut named = Named::chosen(name, kind).map_err(|e| Error::Invalid(e.into()))?;
+            named.number = number.map(usize::from);
+            let address = saved_or(find(given)?)?;
+            let at_most = Duration::from_secs(timeout.into());
+            return wait_for_element(&dir, &address, named, value, at_most, json).await;
+        }
+        Command::Wait {
+            event: Some(event),
+            timeout,
+            json,
+            ..
         } => {
             // Only the process with the connection knows.
             let address = match event {
@@ -1132,9 +1264,20 @@ async fn carry_out(mut command: Command, given: Option<Address>) -> Result<ExitC
                     .map_err(|e| Error::Invalid(format!("cannot print: {e}")))
             };
             if handover::is_served(&Store::open(&dir)?) {
-                eprintln!("`ohand serve` uses the iPhone, so this only shows who has control.");
+                eprintln!(
+                    "`ohand serve` uses the iPhone, so this only shows who has control. \
+                     `ohand activity` shows what agents did."
+                );
+                let store = Store::open(&dir)?;
+                let agents = async {
+                    if let Some(speaker) = &speaker {
+                        speaker.hear_agents(&store).await;
+                    }
+                    std::future::pending::<()>().await;
+                };
                 tokio::select! {
                     ended = follow(&dir, each) => ended?,
+                    () = agents => {}
                     _ = tokio::signal::ctrl_c() => {}
                 }
                 return Ok(ExitCode::SUCCESS);
@@ -1176,6 +1319,7 @@ async fn carry_out(mut command: Command, given: Option<Address>) -> Result<ExitC
         Command::Alias { action } => return change_aliases(&dir, action),
         Command::Grid { action } => return use_grid(&dir, action, || find(given)).await,
         Command::Skill { action } => return use_skill(&dir, action).await,
+        Command::Note { action } => return use_notes(&dir, action).await,
         Command::Point { action } => return use_points(&dir, action, || find(given)).await,
         Command::Zone { action } => return use_zones(&dir, action, || find(given)).await,
         Command::Preset { action } => return use_preset(&dir, action, || find(given)).await,
@@ -1808,6 +1952,40 @@ async fn use_skill(dir: &Path, action: SkillAction) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
+async fn use_notes(dir: &Path, action: NoteAction) -> Result<ExitCode> {
+    match action {
+        NoteAction::Add { app, text } => {
+            let app = Aliases::load(dir)?.app(&app);
+            let person = own::person();
+            match notes::add(dir, &app, &text, person.as_deref()).await? {
+                Some(name) => println!("Saved as {name}."),
+                None => println!("Nothing was saved."),
+            }
+        }
+        NoteAction::List { away } => {
+            for (name, about) in notes::list(dir, away)? {
+                println!("{name}  {about}");
+            }
+            if !away && let Some(hint) = notes::hint(dir)? {
+                println!("{hint}");
+            }
+        }
+        NoteAction::Show { name } => println!("{}", notes::show(dir, &name)?),
+        NoteAction::Restore { name } => {
+            notes::restore(dir, &name)?;
+            println!("It is back in the list, and agents get it again.");
+        }
+        NoteAction::Remove { name } => {
+            if notes::remove(dir, &name, own::person().as_deref()).await? {
+                println!("Removed.");
+            } else {
+                println!("Nothing was removed.");
+            }
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
 async fn use_preset(
     dir: &Path,
     action: PresetAction,
@@ -2186,6 +2364,75 @@ async fn wait(
     Ok(ExitCode::from(code))
 }
 
+/// Only looks. What it says never has the value or another text from the screen.
+async fn wait_for_element(
+    dir: &Path,
+    address: &Address,
+    named: Named,
+    value: Option<String>,
+    at_most: Duration,
+    as_json: bool,
+) -> Result<ExitCode> {
+    let mut rules = Rules::in_folder(dir.to_owned());
+    let (tell, news) = tokio::sync::watch::channel(());
+    let request = Request::Glance { named };
+    let say = |message: &str| eprintln!("{message}");
+    let look = async || {
+        let answer = keeper::ask(dir, address, &request, &say, &|| {}).await;
+        let answer = answer.map_err(|e| Why::new(Code::Iphone, e.to_string()))?;
+        match (answer.glance, answer.reason) {
+            (Some(glance), _) => Ok(glance),
+            (None, Some(why)) => Err(why),
+            (None, None) => Err(Why::new(Code::BadData, "the answer says nothing")),
+        }
+    };
+    let waited = match rules.arrive() {
+        Err(why) => Waited::stopped(why),
+        Ok(asked) => {
+            // From now on, taking control ends it, even if the owner returned it by then.
+            rules.asked_at(asked);
+            let ended = async {
+                loop {
+                    if let Err(why) = rules.permit() {
+                        return why;
+                    }
+                    tokio::time::sleep(RULES).await;
+                }
+            };
+            let waited = tokio::select! {
+                biased;
+                why = ended => Waited::stopped(why),
+                _ = tokio::signal::ctrl_c() => {
+                    Waited::stopped(Why::new(Code::Stopped, "you stopped it"))
+                }
+                waited = waiting::until_changed(value.as_deref(), at_most, news, look) => waited,
+                () = keeper::follow_moves(dir, address, tell) => unreachable!("never ends"),
+            };
+            rules.permit().map_or_else(Waited::stopped, |_| waited)
+        }
+    };
+    let code = ExitCode::from(waited.exit_code());
+    if as_json {
+        println!("{}", json(&waited)?);
+        return Ok(code);
+    }
+    let why = waited
+        .reason
+        .map(|why| format!("{} ({})", why.message, why.code));
+    let why = why.unwrap_or_default();
+    match waited.outcome {
+        End::Changed => println!("changed"),
+        End::Already => println!("already"),
+        End::TimedOut => println!(
+            "timed_out: no change was noticed in {} s",
+            at_most.as_secs()
+        ),
+        End::Left => println!("left: {why}. It may have changed before"),
+        End::Stopped => eprintln!("error: {why}"),
+    }
+    Ok(code)
+}
+
 /// For people. A kind that this version does not know still gets a line.
 fn event_line(event: &serde_json::Value) -> String {
     let text = |key: &str| match &event[key] {
@@ -2488,6 +2735,18 @@ fn request(command: Command) -> Result<Asked> {
             };
             (request, look.image, out)
         }
+        Command::Login {
+            entry,
+            submit,
+            json,
+        } => {
+            // Without `--timing`, which would say how long the password is.
+            let out = Out {
+                json,
+                ..Out::default()
+            };
+            (Request::Login { entry, submit }, None, out)
+        }
         Command::Open { app, image, out } => {
             let show = image.is_some();
             (Request::Open { app, show }, image, out)
@@ -2529,6 +2788,7 @@ fn request(command: Command) -> Result<Asked> {
         | Command::Wait { .. }
         | Command::Net { .. }
         | Command::Labs { .. }
+        | Command::Vault { .. }
         | Command::History { .. }
         | Command::Update { .. }
         | Command::Alias { .. }
@@ -2540,6 +2800,7 @@ fn request(command: Command) -> Result<Asked> {
         | Command::Runs { .. }
         | Command::Preset { .. }
         | Command::Skill { .. }
+        | Command::Note { .. }
         | Command::Grid { .. }
         | Command::Stop
         | Command::Keep => {
