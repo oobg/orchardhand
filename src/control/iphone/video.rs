@@ -168,7 +168,7 @@ impl Reel {
         }
         if let Some(frame) = &mut self.frame {
             frame.made = frame.made.min(piece.made);
-            frame.came = frame.came.min(piece.came);
+            frame.came = frame.came.max(piece.came);
             frame.is_whole &= frame.add(&piece.payload).is_some();
         }
     }
@@ -391,7 +391,7 @@ fn several(payload: &[u8]) -> Option<Vec<&[u8]>> {
 struct Frame {
     timestamp: u32,
     made: Option<Instant>,
-    /// When its first packet came.
+    /// When its last packet came.
     came: Instant,
     is_whole: bool,
     units: Vec<Vec<u8>>,

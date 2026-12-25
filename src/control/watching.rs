@@ -27,7 +27,7 @@ pub struct VideoFrame {
     /// the fastest packet of the stream took. `None` when nobody can tell at all. It is
     /// too early when the timestamps of the iPhone are off.
     pub made: Option<Instant>,
-    /// When the first of it came. It was made before, whatever the timestamps say.
+    /// When the last of it came. It was made before, whatever the timestamps say.
     pub came: Instant,
 }
 

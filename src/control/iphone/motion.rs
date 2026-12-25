@@ -111,8 +111,8 @@ impl Motion {
     pub fn asks_for_key(&mut self, now: Instant) -> Option<Scene> {
         let before = self.scene;
         self.asked = Some(now);
+        self.is_unsure = true;
         if self.scene.is_still {
-            self.is_unsure = true;
             self.scene = Scene {
                 is_still: false,
                 changed: Some(now),
@@ -365,6 +365,22 @@ mod tests {
             assert!(screen.motion.scene.is_still);
             assert!(screen.motion.scene.changed > Some(changed));
         }
+    }
+
+    #[test]
+    fn a_change_while_the_screen_moves_already_is_not_missed_either() {
+        let mut screen = Screen::still();
+        screen.shows(&PLAIN, &TAP);
+        let began = screen.motion.scene.changed;
+        assert!(!screen.motion.scene.is_still);
+        assert_eq!(screen.motion.asks_for_key(screen.now), None);
+        screen.shows(&KEY, &[30_000]);
+        screen.shows(&PLAIN, &TAP);
+        let changed = screen.now;
+        screen.shows(&PLAIN, &STILL);
+        assert!(screen.motion.scene.is_still);
+        assert!(screen.motion.scene.changed > Some(changed));
+        assert!(screen.motion.scene.changed > began);
     }
 
     #[test]
