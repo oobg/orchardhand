@@ -668,7 +668,7 @@ impl<C: Connect> Worker<C> {
                 press,
                 wait,
             };
-            let result = self.tap_read(tap, choose).await;
+            let result = self.tap_read(tap, choose, None).await;
             let chosen = {
                 let mut chosen = chosen.lock().unwrap_or_else(PoisonError::into_inner);
                 std::mem::replace(&mut *chosen, Chosen::Nothing)

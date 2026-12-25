@@ -298,6 +298,19 @@ async fn a_place_of_another_app_is_refused_before_the_first_step() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_place_is_not_tapped_in_another_app_that_a_step_led_to() {
+    let (folder, phone) = setup(&[("New", BUTTON, 180.0)]).await;
+    for app in ["com.example.other", "com.example.mine"] {
+        assert_ok(&run(&folder, &["open", app]).await);
+    }
+    point(&folder, "a.new", "New").await;
+    // The other one has something with the same name.
+    let (answer, _) = steps(&folder, "back\ntap @a.new").await;
+    assert_eq!(answer["reason"]["code"], "wrong_app", "{answer}");
+    assert_eq!((&answer["done"], phone.taps()), (&1.into(), 0));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_run_stops_at_a_place_that_is_not_clear() {
     let rows = [("New", BUTTON, 180.0), ("Add", BUTTON, 380.0)];
     let (folder, phone) = setup(&rows).await;
