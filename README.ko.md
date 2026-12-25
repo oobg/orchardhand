@@ -11,6 +11,7 @@
 orchardhand는 AI 에이전트가 실제 아이폰의 화면을 보고, 누르고, 글자를 입력하게 해 주는 도구예요. 컴퓨터에서 `ohand`
 명령으로 iOS 27 아이폰을 조작하고, 연결은 기기끼리 잇는 사설 네트워크인 [Tailscale](https://tailscale.com)로 해요.
 아이폰에는 Tailscale 앱만 있으면 되고, 전용 앱은 필요 없어요. Mac이나 유료 Apple 개발자 계정이 없어도 괜찮아요.
+iPhone 18 시리즈는 아직 지원하지 않아요.
 
 ```sh
 ohand open com.apple.calculator
@@ -44,6 +45,7 @@ ohand tap 0.5 0.25               # 화면 왼쪽 위에서부터 잰 비율
   읽을 수 있는데, 이 앱도 실제 아이폰에서는 아직 확인하지 않았어요.
 - 사람이 [아이폰 단축어](docs/access.md#from-the-iphone)로 에이전트를 멈추고 조작 권한 가져오기
 - 사람이 조작 권한을 가져가거나 돌려줄 때 [알아차리고, 정해 둔 프로그램 실행하기](docs/reference/events.md#wait-and-hooks)
+- 정해 둔 작업을 [일정한 간격에 한 번만](docs/cli.md#routines-that-run-by-the-clock) 실행하기
 - Safari 탭이 주고받는 [네트워크 요청 보기](docs/network.md)
 
 눌러도 가끔 반응이 없으니, 누를 때마다 화면을 확인하세요. 첫 `ohand` 명령은 아이폰을 Wi-Fi에 연결하고 실행하세요. 셀룰러
@@ -56,12 +58,17 @@ ohand tap 0.5 0.25               # 화면 왼쪽 위에서부터 잰 비율
 ```sh
 git clone https://github.com/oobg/orchardhand
 cd orchardhand
-scripts/install.sh               # Windows: scripts\install.ps1
+scripts/install.sh
 ```
 
-- **Windows:** 빌드하려면 [Strawberry Perl](https://strawberryperl.com)이 필요해요. 케이블을 사용할 때는 Apple Devices
-  앱도 설치하세요.
-- **Linux:** 빌드하려면 `perl`이 필요해요. 케이블을 사용할 때는 `usbmuxd`도 설치하세요.
+Windows에서는 마지막 줄 대신 이 명령을 실행하세요. 이 스크립트만 실행하도록 허용하고, 설정은 바꾸지 않아요.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\install.ps1
+```
+
+빌드하려면 Perl과 C 컴파일러도 필요해요. [시스템별로 설치할 것](docs/start/install.md#what-you-need)을 확인하세요. 케이블을
+사용할 때는 Windows에 Apple Devices 앱을, Linux에 `usbmuxd`를 설치하세요.
 
 에이전트가 설치할 때는 `scripts/install.sh --no-setup`을 사용하세요. 이 옵션이 없으면 사람이 할 일을 기다리느라
 명령이 끝나지 않을 수 있어요. [설치 자세히 보기](docs/start/install.md)
@@ -100,6 +107,10 @@ ohand setup
 ## 문서
 
 [전체 문서 목록](docs/README.md)에 시작하기부터 기여 방법까지 순서대로 있어요. 아직 영어로만 볼 수 있어요.
+
+## 이름
+
+orchard(과수원)와 farmhand(농장 일꾼)를 합친 말로, 과수원 일을 대신해 주는 손이라는 뜻이에요.
 
 ## 라이선스
 

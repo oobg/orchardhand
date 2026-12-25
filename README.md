@@ -9,7 +9,8 @@
 <p align="center">Give your AI agent a real iPhone. Let it see, tap, and type.</p>
 
 `ohand` controls an iPhone with iOS 27 from a computer, over Tailscale. The iPhone needs the Tailscale app but no
-special one for `ohand`, and you need neither a Mac nor a paid Apple developer account.
+special one for `ohand`, and you need neither a Mac nor a paid Apple developer account. The iPhone 18 family is not
+supported yet.
 
 ```sh
 ohand open com.apple.calculator
@@ -48,10 +49,16 @@ There are no downloads yet. This builds `ohand` with [Rust](https://rustup.rs) 1
 ```sh
 git clone https://github.com/oobg/orchardhand
 cd orchardhand
-scripts/install.sh               # Windows: scripts\install.ps1
+scripts/install.sh
 ```
 
-Building also needs Perl: [Strawberry Perl](https://strawberryperl.com) on Windows, `perl` on Linux.
+On Windows, the last line is this one. It lets only this script run, and changes no setting:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\install.ps1
+```
+
+Building also needs Perl and a C compiler. [What to install on each system](docs/start/install.md#what-you-need)
 For the cable, Windows also needs Apple's Apple Devices app, and Linux needs `usbmuxd`.
 
 An agent that installs `ohand` needs `scripts/install.sh --no-setup`, because the setup waits for a person. [More about the
