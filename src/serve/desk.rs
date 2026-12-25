@@ -414,7 +414,8 @@ impl Job {
 
 /// What waits for the iPhone, whoever asked for it.
 enum Turn {
-    Agent(Job),
+    /// Boxed, because it is large.
+    Agent(Box<Job>),
     Command(command::Ask),
 }
 
@@ -659,7 +660,7 @@ impl Desk {
                         // Control may be back since, which is told before this runs.
                         worker.notice_take().await;
                         match turn {
-                            Turn::Agent(job) => worker.handle(job, &close).await,
+                            Turn::Agent(job) => worker.handle(*job, &close).await,
                             Turn::Command(ask) => worker.command(ask, &close).await,
                         }
                     }
@@ -808,7 +809,7 @@ impl Desk {
             run,
             _place: place,
         };
-        let (turn, why) = match self.jobs.try_send(Turn::Agent(job)) {
+        let (turn, why) = match self.jobs.try_send(Turn::Agent(Box::new(job))) {
             Ok(()) => return Ok(answer),
             Err(mpsc::error::TrySendError::Full(turn)) => {
                 (turn, "too many requests are waiting for the iPhone")
