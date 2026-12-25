@@ -32,7 +32,9 @@ impl<C: Connect> Worker<C> {
         if self.careful {
             return 0;
         }
-        steps.iter().take_while(is_quick).count()
+        let count = steps.iter().take_while(is_quick).count();
+        // The tap before a text is looked at more closely.
+        count - usize::from(count > 0 && batch::leads_to_text(&steps[count..]))
     }
 
     /// Run the steps `first..end`. Whatever ends them early is in the report.

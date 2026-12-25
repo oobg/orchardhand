@@ -66,14 +66,10 @@ then starts the setup. You can also start it yourself, at any time:
 ohand setup
 ```
 
-It says one thing at a time, in English or Korean, and goes on by itself when you have done it:
+It connects your iPhone and invites your agent. It says one thing at a time, in English or Korean, and goes on by itself when
+you have done it. **[First start](docs/start/first-start.md) has all steps on one page.**
 
-1. It pairs the iPhone and finds it in Tailscale.
-2. It checks Developer Mode and looks at the screen once.
-3. It starts the server for agents and helps you invite your agent.
-
-The setup was tested only with a pretend iPhone so far. If it gets stuck, [connect the iPhone by
-hand](docs/start/connect.md). [Everything the setup does](docs/reference/setup.md)
+The setup was tested only with a pretend iPhone so far.
 
 To try the server for agents without an iPhone, start Tailscale and run `ohand serve --fake`. Then run `ohand invite`
 and [give the text to your agent](docs/access.md#invite-an-agent).
