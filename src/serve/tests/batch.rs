@@ -1289,7 +1289,8 @@ async fn an_agent_hears_when_the_screen_looks_the_same_after_a_batch() {
     assert!(!stopped.to_string().contains(SAME), "{stopped}");
 
     // With the texts.
-    let with_text = |steps: Value| async {
+    let server = &server;
+    let with_text = |steps: Value| async move {
         let capture = server.look().await;
         result(server.call("iphone_read_screen", json!({}))).await;
         let batch = json!({ "steps": steps, "capture": capture, "answer": "text" });
