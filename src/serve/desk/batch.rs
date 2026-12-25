@@ -438,6 +438,7 @@ impl Hands<'_> {
         };
         if batched.outcome != Outcome::NotSent {
             self.captures.clear();
+            self.looks.clear();
         }
         let left = |(step, report): (&Move, &Report)| {
             step.leaves(&front) && report.outcome == Outcome::Sent && report.reason.is_none()

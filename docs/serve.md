@@ -71,7 +71,7 @@ not supported.
 | `iphone_status` | says whether the iPhone can be controlled, and [what was last known about its screen](reference/state.md#for-agents). That is no capture |
 | `iphone_names` | lists [short names](#short-names-and-presets) for apps, and presets |
 | `iphone_screenshot` | takes a picture and gives it a number, the capture |
-| `iphone_read_screen` | lists the [texts and buttons](cli.md#read-the-screen) on the screen. It is no capture. `"ids": true` works like `--ids`, and `outline` and `section` [like there](cli.md#section-by-section). `choices` gives a [short list](#short-lists) |
+| `iphone_read_screen` | lists the [texts and buttons](cli.md#read-the-screen) on the screen. It is no capture. `"ids": true` works like `--ids`, and `outline` and `section` [like there](cli.md#section-by-section). `"sizes": true` adds the width and height of everything in points. `choices` gives a [short list](#short-lists) |
 | `iphone_tap` | taps, double-taps or presses for one second, at a point, [by name](#tap-by-name) or by a number from a [short list](#short-lists) |
 | `iphone_scroll` | scrolls up or down by about a third of the screen |
 | `iphone_open_app` | opens an app by its bundle ID, exact name or short name |
@@ -93,7 +93,7 @@ When a tap or text brought another app to the front, the answer has no text and 
 than half as much to send, which helps on a slow connection. Small text may be hard to read.
 
 With protected apps, a picture only counts if nothing moved while it was taken, and is tried up to 3 times. So there is
-none of a screen that keeps moving, such as a film. The answer then says why. Text from the screen follows the same rule.
+none of a screen that keeps moving, such as a film. The answer then says why, and that the agent can try again. Text from the screen follows the same rule.
 Of a screen that keeps moving it has what two readings in a row had in common, and says `changing_parts_left_out` when
 something is missing. While nothing watches the screen, text is read twice and only what is the same is given, which is no
 sure proof that nothing else was there.
@@ -151,9 +151,19 @@ An action reports its `outcome`.
 | Value | Meaning | Safe to try again |
 | --- | --- | --- |
 | `sent` | handed to the iPhone, which does not confirm the effect. Look at the screen | - |
-| `partly_sent` | for text: letters went out, but the field does not hold all of the text, or something else. `detail` says more | no. Look, and correct the text |
+| `partly_sent` | for text: letters went out, but the field does not hold all of the text, or something else. `detail` says more | no. Look. If all of the text is there, go on. If not, correct only what is different |
 | `not_sent` | nothing happened on the iPhone | yes |
 | `unknown` | it may have happened, for example because the connection was lost or you took control | look first |
+
+When a tap, scroll or text was `sent` and the screen looks the same as when the agent last looked, `detail` says so.
+Then the action may have done nothing. This compares a picture with the picture before, and after a tap also a text with
+the text before, and only when nobody sent another input in between. A text does not show everything, such as the number
+on Calculator's display. A clock that went on makes two pictures different, so an answer
+without this sentence does not mean that something happened. After a tap `detail` can also say that nothing on the screen
+moved within a second. A batch says neither.
+
+iOS may correct words after they were typed, such as names and commands. Agents are told to look at the text before they
+send it.
 
 If you took control, the answer also has `"reason": "taken_over"`.
 
@@ -176,11 +186,11 @@ says what was tapped, typed or shown.
 | `total` | from the arrival of the request until the answer was ready. What the agent measures beyond that is the network |
 | `queue` | waiting for other requests |
 | `front` | asking the iPhone which app is in front |
-| `ready` | getting the iPhone ready for touches or keys |
+| `ready` | getting the iPhone ready for touches or keys, and letting go of the keyboard |
 | `input` | touches, keys and opening an app |
-| `wait` | pauses, for example between two taps |
+| `wait` | pauses, for example between two taps or until the screen is still |
 | `picture`, `shrink` | taking a picture, and making it smaller |
-| `other` | anything else, such as the list of apps |
+| `other` | mostly reading the screen, also to see where text goes. The list of apps counts here too |
 
 Opening an app also gets the iPhone ready for what comes next, at the same time. So it can take part in `ready`, and the
 sign that the screen is shared appears on the iPhone when an app opens.

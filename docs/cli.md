@@ -139,8 +139,8 @@ screen 1f0c22ab-1 | app "Notes" | 390x844 pt | orientation=? | complete | 2 elem
 
 - `@195,120` is the place to tap in points. `ohand tap` takes fractions, so divide by the size in the second line: `ohand
   tap 0.5 0.142`.
-- `value=withheld` may be a password, so `ohand` never prints what is in there. `name=withheld` is
-  a name with such a value in it. Without `--ids`, this also hides what is in the fields of web pages.
+- `value=withheld` may be a password, so `ohand` never prints what is in there. That is so for every text field in an
+  app, because the iPhone does not say which of them takes a password. `name=withheld` is a name with such a value in it. Without `--ids`, this also hides what is in the fields of web pages.
 - `INCOMPLETE missing=elements` in the second line means that something on the screen is missing in the list.
 - `--ids` also waits for the names that developers gave the elements. That takes up to about 3 seconds longer, and some
   apps never send them. **The number on Calculator's display is only there**, like `id="StandardInputView;value:56"`.

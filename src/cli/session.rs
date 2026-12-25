@@ -620,7 +620,7 @@ impl Session {
         answer.text = Some(if json {
             elements::json(&tree)
         } else {
-            elements::part(&tree, part).map_err(|none| match none {
+            elements::part(&tree, part, false).map_err(|none| match none {
                 NoSection::Unknown => Why::new(
                     Code::Invalid,
                     "no section has this name now; see them with `ohand screen --outline`",

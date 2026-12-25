@@ -1371,9 +1371,15 @@ async fn an_agent_hears_with_the_status_what_is_known_about_the_screen() {
     let phone = Fake::default();
     let both = both(phone.clone()).await;
     let status = async || result(both.server.call("iphone_status", json!({}))).await;
-    let first = status().await;
+    let mut first = status().await;
+    // The server is there before the connection to the iPhone is.
+    let began = std::time::Instant::now();
+    while first["structuredContent"]["status"] != "ready" {
+        assert!(began.elapsed() < Duration::from_secs(30), "{first}");
+        sleep(Duration::from_millis(20)).await;
+        first = status().await;
+    }
     let screen = &first["structuredContent"]["screen"];
-    assert_eq!(first["structuredContent"]["status"], "ready");
     assert_eq!(screen["app"], "com.example.orchard");
     assert_eq!(screen["covered_by"], "unknown");
     result(both.server.call("iphone_read_screen", json!({}))).await;
