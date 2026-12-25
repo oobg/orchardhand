@@ -2173,6 +2173,54 @@ fn no_command_goes_around_tailscale() {
 }
 
 #[test]
+fn a_new_address_names_the_parts_that_are_off_limits_only_at_the_old_one() {
+    use orchardhand::cli::{
+        saved::{self, Address},
+        zones::{Area, Zone, Zones},
+    };
+    let folder = Folder::new();
+    let file = folder.0.join("pairing.plist");
+    saved::write_new(&file, b"x").unwrap();
+    let choose = |host: &str| {
+        let out = run(
+            &folder,
+            &["use", host, "--pairing-file", file.to_str().unwrap()],
+        );
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let add = |host: &str, name: &str, is_off_limits| {
+        let address = Address::new(host.parse().unwrap(), 1, &file).unwrap();
+        let area = Area {
+            left: 0.1,
+            top: 0.1,
+            right: 0.2,
+            bottom: 0.2,
+            is_off_limits,
+        };
+        let app = "com.example.shop".into();
+        Zones::change(&folder.0, |zones| {
+            zones.add(&address, name, Zone { app, area })
+        })
+        .unwrap();
+    };
+    let (old, new) = ("100.64.0.1", "100.64.0.2");
+    choose(old);
+    add(old, "feed", false);
+    assert!(!choose(new).contains("off limits"));
+    choose(old);
+    add(old, "buy", true);
+    // The same address again.
+    assert!(!choose(old).contains("off limits"));
+    let said = choose(new);
+    assert!(said.contains("buy in com.example.shop"), "{said}");
+    assert!(!said.contains("feed"), "{said}");
+    choose(old);
+    add(new, "buy", true);
+    assert!(!choose(new).contains("off limits"));
+}
+
+#[test]
 fn a_saved_proxy_counts_for_the_same_address_until_it_is_forgotten() {
     let folder = Folder::new();
     let file = folder.0.join("pairing.plist");

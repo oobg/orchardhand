@@ -377,6 +377,8 @@ ohand zone remove feed
 - A new one counts at once, also for what runs already. Only the owner removes it, because `ohand zone remove` asks at a
   terminal. Like all [rules of the owner](#the-owners-rules), it does not stop a program that runs as your user.
 - Quick taps of a `run` on such a part of any app wait until it is certain which app is in front.
+- Zones stay with the address of the iPhone. When you save another address, `ohand use` and `ohand setup` name the parts
+  that were off limits before and are not there. If it is the same iPhone, set them again.
 - While the file with the zones is damaged, nothing is touched at all, also on the Home Screen.
 - It does not count with `--runner` or `--fake`.
 
