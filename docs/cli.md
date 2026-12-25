@@ -622,11 +622,15 @@ otherwise says how to do it by hand. It does the same where the iPhone was saved
 2. It gets the file and its attestation from the release, and checks that **the release workflow of this repository built
    exactly this file, under this name, for this version**. The signature, the certificate and the entry in the public log
    of Sigstore have to be right. If anything is not, nothing changes. A checksum alone would not tell who made the file.
-3. You have control meanwhile, so agents do nothing. Input that was running stops first.
+3. You have control meanwhile, so agents do nothing. Input that was running stops first. When the old version comes back
+   and this cannot take control again, it goes on and tells you that agents may use the iPhone meanwhile.
 4. It replaces the program, and starts the server again if that starts at login. A server in another terminal has to be
    ended by you before.
 5. Once the new version runs, agents get control back, because the server only connects to the iPhone then. It has to
    reach the iPhone within two minutes. **Otherwise the old version comes back.**
+
+If an update was cut off, for example because the computer lost its power, the next one keeps the old version until the
+installed one works, and says where it is.
 
 The keys that it trusts are part of `ohand`. When Sigstore changes them, an old version may refuse a good release. Then use
 the install script.

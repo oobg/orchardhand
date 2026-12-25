@@ -1422,11 +1422,19 @@ impl Store {
     pub(super) fn take(&self) -> Result<Taken> {
         let had_control = self.read().is_ok_and(|state| state.is_taken());
         match self.update_within(TAKING, |state| state.take()) {
-            Ok(_) => Ok(Taken {
-                count: self.read().ok().map(|state| state.takes()),
-                is_new: !had_control,
-                trouble: None,
-            }),
+            Ok((takes, is_new)) => {
+                let is_new = is_new && !had_control;
+                Ok(Taken {
+                    count: self.read().ok().map(|state| state.takes()),
+                    is_new,
+                    // Not what is read afterwards: the owner may have taken it since.
+                    known: is_new.then(|| Known {
+                        marks: Marks::default(),
+                        takes,
+                    }),
+                    trouble: None,
+                })
+            }
             Err(why) => self.take_by_mark(why),
         }
     }
@@ -1439,6 +1447,7 @@ impl Store {
         Ok(Taken {
             count: self.read().ok().map(|state| state.takes()),
             is_new: !had_control,
+            known: None,
             trouble: Some(why),
         })
     }
@@ -1593,6 +1602,9 @@ impl Store {
 pub(super) struct Taken {
     pub count: Option<u64>,
     pub is_new: bool,
+    /// Only this take, to return it. `None` when the owner had control already, or when
+    /// only a mark says that they have it.
+    pub known: Option<Known>,
     pub trouble: Option<Error>,
 }
 
