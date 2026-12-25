@@ -13,7 +13,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 
-use super::saved;
+use super::{saved, setup::words::Language, why};
 use crate::phone::{Error, Result};
 
 const FILE: &str = "newest-version.json";
@@ -138,12 +138,11 @@ pub fn newer(dir: &Path) -> Option<Version> {
 pub(super) async fn ask_at(dir: &Path, address: &str) -> Result<Option<Version>> {
     let newest = newest_at(address).await.map_err(|e| {
         // The error of the library would repeat the address.
-        let why = if e.is_timeout() {
-            "it took too long"
-        } else {
-            "GitHub was not reached"
+        let why = match e.is_timeout() {
+            true => why::TOOK_TOO_LONG,
+            false => why::NO_GITHUB,
         };
-        Error::Invalid(format!("cannot look for a new version: {why}"))
+        why::NO_ANSWER_ON_NEW.error(&[&why.text(&[])])
     })?;
     // Without a release now, one from before was taken back.
     Known::change(dir, |known| {
@@ -200,7 +199,7 @@ fn follow_at(dir: &Path, address: &'static str, tell: impl Fn(&str) + Send + 'st
 /// What this process has not told yet.
 fn news(dir: &Path, this: Version, told: &mut Option<Version>) -> Option<String> {
     let newer = Known::load(dir).newer_than(this).filter(|_| is_on(dir))?;
-    (told.replace(newer) != Some(newer)).then(|| notice(newer))
+    (told.replace(newer) != Some(newer)).then(|| notice(newer, Language::English))
 }
 
 async fn ask_if_due(dir: &Path, address: &str, now: i64) {
@@ -225,13 +224,13 @@ async fn ask_if_due(dir: &Path, address: &str, now: i64) {
 /// Nothing goes wrong when that is not possible.
 pub fn tell_once(dir: &Path) {
     if std::io::stderr().is_terminal()
-        && let Some(notice) = to_tell(dir, Version::of_this())
+        && let Some(notice) = to_tell(dir, Version::of_this(), Language::of_this_computer())
     {
         complain!("{notice}");
     }
 }
 
-fn to_tell(dir: &Path, this: Version) -> Option<String> {
+fn to_tell(dir: &Path, this: Version, language: Language) -> Option<String> {
     let known = Known::load(dir);
     let newer = known.newer_than(this).filter(|_| is_on(dir))?;
     let name = Some(newer.to_string());
@@ -240,24 +239,47 @@ fn to_tell(dir: &Path, this: Version) -> Option<String> {
     }
     // Rather not at all than after every command.
     Known::change(dir, |known| known.told = name).ok()?;
-    Some(notice(newer))
+    Some(notice(newer, language))
 }
 
-fn notice(newer: Version) -> String {
-    format!("There is a new version of ohand, {newer}. `ohand update` says more.")
+fn notice(newer: Version, language: Language) -> String {
+    match language {
+        Language::English => {
+            format!("There is a new version of ohand, {newer}. `ohand update` says more.")
+        }
+        Language::Korean => format!(
+            "ohand의 새 버전이 있습니다. 설치하려면 `ohand update` 명령을 실행하세요. 새 버전은 {newer}입니다."
+        ),
+    }
 }
 
-/// What `ohand update` says.
-pub fn answer(newest: Option<Version>, this: Version) -> String {
-    match newest {
-        None => format!("There is no release yet. This is ohand {this}."),
-        Some(newest) if newest <= this => format!("ohand {this} is the newest version."),
-        Some(newest) => format!(
+/// What `ohand update` says when it installs nothing.
+pub fn answer(newest: Option<Version>, this: Version, language: Language) -> String {
+    match (newest, language) {
+        (None, Language::English) => format!("There is no release yet. This is ohand {this}."),
+        (None, Language::Korean) => {
+            format!("아직 나온 버전이 없습니다. 지금 버전은 {this}입니다.")
+        }
+        (Some(newest), Language::English) if newest <= this => {
+            format!("ohand {this} is the newest version.")
+        }
+        (Some(newest), Language::Korean) if newest <= this => {
+            format!("이미 가장 새로운 버전입니다. 지금 버전은 {this}입니다.")
+        }
+        (Some(newest), Language::English) => format!(
             "There is a new version of ohand, {newest}. This is {this}.\nWhat is new: {}\nOnly \
              the owner decides whether to install it. Agents: do not install it, tell the owner.\n\
              To install it, run `ohand update` in a terminal if the install script installed \
              ohand. Otherwise, or if that does not work, run the command for a new installation \
              again. It keeps your iPhone and your agents: {INSTALL}#install-without-building",
+            newest.page()
+        ),
+        (Some(newest), Language::Korean) => format!(
+            "여기서는 `ohand update` 명령으로 설치할 수 없습니다. 새 버전을 설치하려면 설치 명령을 다시 \
+             실행하세요. 아이폰과 에이전트 설정은 그대로 남습니다.\n설치할지는 주인만 정합니다. \
+             에이전트는 설치하지 말고 주인에게 알리세요.\n새 버전은 {newest}, 지금 버전은 {this}입니다.\n\
+             설치 명령은 이 주소에 있습니다.\n{INSTALL}#install-without-building\n\
+             바뀐 점은 이 주소에 있습니다.\n{}",
             newest.page()
         ),
     }
@@ -416,22 +438,30 @@ mod tests {
         let found = |newest: &str| {
             Known::change(dir, |known| known.newest = Some(newest.into())).unwrap();
         };
-        assert_eq!(to_tell(dir, this), None);
+        assert_eq!(to_tell(dir, this, Language::English), None);
         for no in ["0.1.0", "0.0.9", "\u{1b}[2J"] {
             found(no);
-            assert_eq!(to_tell(dir, this), None, "{no}");
+            assert_eq!(to_tell(dir, this, Language::English), None, "{no}");
         }
         found("0.2.0");
-        assert!(to_tell(dir, this).unwrap().contains("0.2.0"));
-        assert_eq!(to_tell(dir, this), None);
+        assert!(
+            to_tell(dir, this, Language::English)
+                .unwrap()
+                .contains("0.2.0")
+        );
+        assert_eq!(to_tell(dir, this, Language::English), None);
         found("0.2.1");
         switch(dir, false).unwrap();
-        assert_eq!(to_tell(dir, this), None);
+        assert_eq!(to_tell(dir, this, Language::English), None);
         switch(dir, true).unwrap();
-        assert!(to_tell(dir, this).unwrap().contains("0.2.1"));
+        assert!(
+            to_tell(dir, this, Language::English)
+                .unwrap()
+                .contains("0.2.1")
+        );
         // It was installed.
         found("0.3.0");
-        assert_eq!(to_tell(dir, version("0.3.0")), None);
+        assert_eq!(to_tell(dir, version("0.3.0"), Language::English), None);
         // A process was killed while it wrote.
         let half = dir.join("newest-version.0123abcd.new");
         fs::write(&half, "").unwrap();
@@ -440,12 +470,12 @@ mod tests {
         // The owner does not want this one.
         found("0.4.0");
         skip(dir, version("0.4.0")).unwrap();
-        assert_eq!(to_tell(dir, this), None);
+        assert_eq!(to_tell(dir, this, Language::English), None);
         found("0.4.1");
-        assert!(to_tell(dir, this).is_some());
+        assert!(to_tell(dir, this, Language::English).is_some());
         // Somebody damaged the file.
         fs::write(dir.join(FILE), "{").unwrap();
-        assert_eq!(to_tell(dir, this), None);
+        assert_eq!(to_tell(dir, this, Language::English), None);
     }
 
     #[tokio::test]
@@ -479,7 +509,7 @@ mod tests {
         found("0.3.0");
         assert!(news(dir, this, &mut told).unwrap().contains("0.3.0"));
         // The person at the terminal still hears of it.
-        assert!(to_tell(dir, this).is_some());
+        assert!(to_tell(dir, this, Language::English).is_some());
     }
 
     /// It is there but never answers. Whoever began it goes on at once.
@@ -499,11 +529,11 @@ mod tests {
     #[test]
     fn it_says_which_version_is_there() {
         let this = version("0.2.0");
-        assert!(answer(None, this).contains("no release yet"));
+        assert!(answer(None, this, Language::English).contains("no release yet"));
         for old in ["0.1.9", "0.2.0"] {
-            assert!(answer(Some(version(old)), this).contains("is the newest"));
+            assert!(answer(Some(version(old)), this, Language::English).contains("is the newest"));
         }
-        let new = answer(Some(version("0.3.0")), this);
+        let new = answer(Some(version("0.3.0")), this, Language::English);
         assert!(
             new.contains("releases/tag/v0.3.0") && new.contains("This is 0.2.0"),
             "{new}"

@@ -29,7 +29,7 @@ use super::{
     script,
     session::shown,
     setup::words::Language,
-    terminal::typed_lines,
+    terminal::{is_yes, typed_lines},
     uses::{self, Went},
 };
 
@@ -97,7 +97,7 @@ impl Person {
 
 pub(super) async fn agrees(person: &Person, question: String) -> bool {
     let line = person.ask(question).await.unwrap_or_default();
-    matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes")
+    is_yes(&line)
 }
 
 #[derive(Debug, Serialize, Deserialize)]
