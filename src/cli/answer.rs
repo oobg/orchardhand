@@ -62,6 +62,15 @@ pub enum Request {
         wait: Wait,
         show: bool,
     },
+    /// Like [`Request::Tap`], at a point this far to the right of a saved place and below it.
+    TapBeside {
+        spot: Spot,
+        by: (f64, f64),
+        press: Press,
+        wait: Wait,
+        capture: Option<String>,
+        show: bool,
+    },
     Tap {
         x: f64,
         y: f64,
@@ -122,6 +131,11 @@ pub enum Move {
     TapNamed {
         name: String,
         kind: Option<Kind>,
+        press: Press,
+    },
+    /// The same for a saved place.
+    TapSpot {
+        spot: Spot,
         press: Press,
     },
     Swipe {
@@ -413,6 +427,7 @@ impl From<&Unclear> for Why {
             Unclear::NotFound | Unclear::NoField | Unclear::NoSuchNumber(_) => Code::NotFound,
             Unclear::Ambiguous(_) | Unclear::SeveralFields => Code::Ambiguous,
             Unclear::NotTappable => Code::NotTappable,
+            Unclear::OtherApp => Code::WrongApp,
             Unclear::Risky => Code::Risky,
         };
         Self::new(code, unclear.to_string())

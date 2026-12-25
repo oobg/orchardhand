@@ -378,7 +378,7 @@ swipe up
 - It stops at the first step that fails, or when another app comes to the front.
 - To tap or swipe, it needs a picture from just before, like a single input. That also counts for taps after an `open`.
   Without taps and swipes, it can begin with `open`, `home`, `back` or `recents` and no picture. It also needs none when
-  the first step is a `tap --name` and no step has a point, a swipe or `--keyboard`.
+  the first step is a `tap --name` or a [saved place](#named-places) and no step has a point, a swipe or `--keyboard`.
 - `tap --name NAME` with an optional `--type` taps the only thing with that name. The screen is read right before, for up
   to 5 seconds until it is there, so this also works after a `type`. When nothing or more than one thing fits, the run
   stops there. A name that may not be undone, such as `Send` or `Delete`, also stops it (`risky`). So does one like `OK`,
@@ -481,7 +481,14 @@ the places on this iPhone, and `ohand point remove calc.7` removes one.
 - **Outside of Calculator, a key with one digit cannot be saved**, because it may belong to a passcode or a payment.
 - A name has a group, a dot and a place. The place can be one sign, such as `calc.+`. It belongs to one app.
 - `@screen.center` is always there. It is a point, so it needs a picture like any other.
-- It does not work in `run` or in presets yet. Nothing is measured, so there is no `ohand calibrate`.
+- `ohand tap "@calc.7 + (0, 0.05)"` taps beside a place: this far to the right and down, as fractions of the screen, and
+  with a minus to the left and up. It is for something without a name of its own. The place is looked for by its name
+  first, but what is beside it is not known. So this is a point as well: it needs a picture from just before it, and
+  everything that refuses a tap at a point refuses this one too. It does not work in `run` yet.
+- [`run`](#several-steps) takes places too: `tap @calc.7`. Each one is found by its name right before its tap, and the
+  names that stop a run also stop it here (`risky`). When the steps before it open another app than the one of the place,
+  the run is refused before the first step (`wrong_app`).
+- It does not work in presets or for agents yet. Nothing is measured, so there is no `ohand calibrate`.
 
 Tried with a pretend iPhone only.
 
