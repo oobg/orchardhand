@@ -280,6 +280,7 @@ screen was moving anyway, nobody can tell, and it only says `sent`. None of this
 - `ohand events` in a second terminal shows every tap as it happens. With `--json` it prints one object per line. Skip
   objects whose `type` you do not know. For `run`, each tap ends at `sent`, and `input.batch` tells whether the screen
   changed.
+- `ohand state` says what `ohand` [last knew about the screen](reference/state.md), without asking the iPhone.
 - `ohand events --speak` also [says it aloud](reference/events.md#spoken) on the computer.
 - `ohand wait control.returned` waits until the owner gives control back. See [Events](reference/events.md).
 - `--timing` also lists every call to the iPhone, such as `app in front`, `get ready` and `touch`, and when it began.
@@ -568,7 +569,7 @@ ohand do calc "12+3" --image result.png
 - Entries older than 7 days are deleted by the next command that uses the iPhone, or when you look. Above 1 MB, the oldest go first.
 - If it cannot be written, the command works as usual and prints a warning. It waits at most 0.2 seconds for that.
 - `--json` prints one object per line. `v` changes when a field changes its meaning, and `ms` includes connecting.
-- `status`, `events`, `wait`, `net` and commands with `--runner` are not in it, nor is what agents do through `ohand serve`. For that, see
+- `status`, `state`, `events`, `wait`, `net` and commands with `--runner` are not in it, nor is what agents do through `ohand serve`. For that, see
   [`ohand activity`](access.md#commands). Agents have no tool to read the history.
 
 ## New versions
@@ -594,8 +595,8 @@ The first command starts a background process that keeps one connection open, be
 refuses it on cellular data.
 
 - It listens on a local socket that only your user can open, never on a network port.
-- It ends after 30 minutes without a command, or with `ohand stop`. `ohand events` does not keep it running. When the
-  connection is lost for good, it ends sooner, and the next command connects again.
+- It ends after 30 minutes without a command, or with `ohand stop`. `ohand events` and `ohand state` do not keep it
+  running. When the connection is lost for good, it ends sooner, and the next command connects again.
 - Nothing starts it when the computer starts.
 - It remembers the last picture. A new process starts without one.
 - Ctrl-C on a command stops its input and lifts the finger. The result is `unknown` then.

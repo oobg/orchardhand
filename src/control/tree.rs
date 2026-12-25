@@ -383,6 +383,67 @@ impl RawTree {
     }
 }
 
+/// What a reading says about the screen as a whole, without anything that is on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Surface {
+    /// See [`Tree::is_of_an_app`].
+    pub is_of_an_app: bool,
+    /// `None` when the reading may have left it out.
+    pub keyboard: Option<Keys>,
+}
+
+/// The keyboard on the screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Keys {
+    /// There is none.
+    None,
+    Known(Layout),
+    /// Another one, such as numbers.
+    Other,
+}
+
+impl RawTree {
+    /// `None` when it has nothing, as some readings do for no known reason.
+    pub(crate) fn surface(&self) -> Option<Surface> {
+        if self.elements.is_empty() {
+            return None;
+        }
+        let is_key = |e: &RawElement| Kind::of(e.traits.unwrap_or_default()) == Kind::Key;
+        let keyboard = match self.elements.iter().any(is_key) {
+            true => Some(self.keyboard().map_or(Keys::Other, Keys::Known)),
+            false => (!self.has_gaps).then_some(Keys::None),
+        };
+        Some(Surface {
+            is_of_an_app: names_an_app(self.app_name.as_deref()),
+            keyboard,
+        })
+    }
+}
+
+impl Tree {
+    /// The same for what a caller got.
+    pub(crate) fn surface(&self) -> Option<Surface> {
+        if self.elements.is_empty() {
+            return None;
+        }
+        let keys = || self.elements.iter().filter(|e| e.kind == Kind::Key);
+        let has_all = self.has_all_elements() && !self.warnings.contains(&LEFT_OUT);
+        let layout = Layout::with_keys(|letter| {
+            let mut names = keys().filter_map(|e| e.name.as_deref());
+            names.any(|name| name.eq_ignore_ascii_case(letter))
+        });
+        let keyboard = match (layout, keys().next()) {
+            (Some(layout), _) => Some(Keys::Known(layout)),
+            (None, Some(_)) => has_all.then_some(Keys::Other),
+            (None, None) => has_all.then_some(Keys::None),
+        };
+        Some(Surface {
+            is_of_an_app: self.is_of_an_app(),
+            keyboard,
+        })
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct RawElement {
     pub name: Option<String>,
