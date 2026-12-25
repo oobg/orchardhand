@@ -68,11 +68,18 @@ const ASKING: usize = 60;
 const NEW_CLIENTS_FROM_ONE_DEVICE: usize = 10;
 const MAX_CLIENTS: usize = 100;
 
+/// The only app that agents may open while it is protected, see [`State::guide`].
+pub const SETTINGS: &str = "com.apple.Preferences";
+
+pub(crate) fn is_guided(guided: &BTreeSet<String>, bundle_id: &str) -> bool {
+    bundle_id.eq_ignore_ascii_case(SETTINGS) && has(guided, bundle_id)
+}
+
 /// Apps that are protected until the owner removes them.
 pub(crate) const RECOMMENDED: &[&str] = &[
     // Passwords and settings
     "com.apple.Passwords",
-    "com.apple.Preferences",
+    SETTINGS,
     "com.1password.1password",
     "com.8bit.bitwarden",
     "com.dashlane.dashlanephonefinal",
@@ -456,6 +463,10 @@ pub struct State {
     #[serde(default, skip_serializing, rename = "trust_captures")]
     _trust_captures: IgnoredAny,
     pub protected: BTreeSet<String>,
+    /// Protected apps that agents may still open for the owner. They can neither see nor
+    /// use them. Older versions do not know it, so it is only there when needed.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    guided: BTreeSet<String>,
     /// Goes up when the owner disconnects everyone. Whatever was approved before
     /// is worth nothing then.
     generation: u64,
@@ -486,6 +497,7 @@ impl Default for State {
             counted: BTreeSet::new(),
             _trust_captures: IgnoredAny,
             protected: RECOMMENDED.iter().map(|id| (*id).to_owned()).collect(),
+            guided: BTreeSet::new(),
             generation: 0,
             asking: BTreeMap::new(),
             invitations: BTreeMap::new(),
@@ -496,6 +508,17 @@ impl Default for State {
             elsewhere: BTreeMap::new(),
         }
     }
+}
+
+/// iOS does not tell capital letters in a bundle ID apart.
+pub fn has(apps: &BTreeSet<String>, bundle_id: &str) -> bool {
+    apps.iter().any(|id| id.eq_ignore_ascii_case(bundle_id))
+}
+
+fn remove(apps: &mut BTreeSet<String>, bundle_id: &str) -> bool {
+    let before = apps.len();
+    apps.retain(|id| !id.eq_ignore_ascii_case(bundle_id));
+    before != apps.len()
 }
 
 /// What it means for the agents that were connected.
@@ -575,9 +598,32 @@ impl State {
     }
 
     pub fn is_protected(&self, bundle_id: &str) -> bool {
-        self.protected
-            .iter()
-            .any(|id| id.eq_ignore_ascii_case(bundle_id))
+        has(&self.protected, bundle_id)
+    }
+
+    /// Whether agents may open it. For a protected app that is all they may do, and it is
+    /// only possible for Settings, whatever the file says.
+    pub fn may_open(&self, bundle_id: &str) -> bool {
+        !self.is_protected(bundle_id) || is_guided(&self.guided, bundle_id)
+    }
+
+    /// Agents can do nothing with it from now on, not even open it.
+    pub fn protect(&mut self, bundle_id: String) {
+        remove(&mut self.guided, &bundle_id);
+        self.protected.insert(bundle_id);
+    }
+
+    /// Agents may open it for the owner from now on, and nothing else.
+    pub fn guide(&mut self, bundle_id: &str) {
+        self.unprotect(bundle_id);
+        self.protected.insert(bundle_id.to_owned());
+        self.guided.insert(bundle_id.to_owned());
+    }
+
+    /// `false` when it was not protected.
+    pub fn unprotect(&mut self, bundle_id: &str) -> bool {
+        remove(&mut self.guided, bundle_id);
+        remove(&mut self.protected, bundle_id)
     }
 
     /// Whether the owner has control.
@@ -1658,6 +1704,17 @@ mod tests {
             until: APPROVAL_LIFE,
             given: None,
         }
+    }
+
+    #[test]
+    fn only_settings_can_be_opened_while_it_is_protected() {
+        let mut state = State::default();
+        for app in [SETTINGS, "com.apple.Passwords"] {
+            state.guide(app);
+        }
+        let state: State = serde_json::from_slice(&serde_json::to_vec(&state).unwrap()).unwrap();
+        assert!(state.is_protected(SETTINGS) && state.may_open("com.apple.preferences"));
+        assert!(!state.may_open("com.apple.Passwords"));
     }
 
     #[test]
