@@ -156,17 +156,10 @@ impl Tailscale {
             only_tailscale(self.host, route_to(self.host, self.port))?;
         }
         let connecting = Native::over_network(self.host, self.port, &self.pairing_file, self.proxy);
-        let failed = |why: String| {
-            Fault::Failed(format!(
-                "{why}. After a restart, unlock the iPhone once. On cellular data iOS refuses new connections, so it may need Wi-Fi"
-            ))
-        };
         let mut native = match timeout(CONNECT, connecting).await {
             Ok(Ok(native)) => native,
-            // Neither a restart nor Wi-Fi explains these.
-            Ok(Err(crate::phone::Error::Invalid(why))) => return Err(Fault::Failed(why)),
-            Ok(Err(e)) => return Err(failed(e.to_string())),
-            Err(_) => return Err(failed("the iPhone did not answer".into())),
+            Ok(Err(e)) => return Err(Fault::Failed(e.to_string())),
+            Err(_) => return Err(Fault::Failed("the iPhone did not answer".into())),
         };
         native
             .prepare_and_say(say)

@@ -17,10 +17,12 @@ pub use find::{
 };
 
 mod outline;
+mod row;
 mod slider;
 mod summary;
 
 pub use outline::{NoSection, Part, part};
+pub use row::{KEYS, Row};
 pub use slider::{Slider, Unfit, slider};
 pub use summary::Language;
 

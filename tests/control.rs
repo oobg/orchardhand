@@ -465,6 +465,12 @@ struct Page {
     behind: String,
     /// The app replaces this in what was written.
     replaces: Option<(&'static str, &'static str)>,
+    /// iOS writes the last word like this when a space follows it right away.
+    corrects: Option<(&'static str, &'static str)>,
+    /// The cursor moved right after the last letter.
+    has_moved: bool,
+    /// The next press of the right arrow key does nothing.
+    loses_right: bool,
     /// Since the last change of the keyboard.
     strokes: Vec<keys::Stroke>,
     modifiers: Vec<u8>,
@@ -514,6 +520,28 @@ impl Page {
                 self.finish(keyboard);
             }
             return;
+        }
+        let is_left = usage == keys::Stroke::LEFT.key;
+        if is_left || usage == keys::Stroke::RIGHT.key {
+            self.finish(keyboard);
+            self.has_moved = true;
+            if is_left && let Some(c) = self.done.pop() {
+                self.behind.insert(0, c);
+            } else if !is_left && !std::mem::take(&mut self.loses_right) && !self.behind.is_empty()
+            {
+                self.done.push(self.behind.remove(0));
+            }
+            return;
+        }
+        let has_moved = std::mem::take(&mut self.has_moved);
+        if let Some((word, other)) = self.corrects
+            && usage == keys::Stroke::SPACE.key
+            && !has_moved
+        {
+            self.finish(keyboard);
+            if let Some(before) = self.done.strip_suffix(word) {
+                self.done = before.to_owned() + other;
+            }
         }
         let has_shift = self.modifiers.contains(&keys::LEFT_SHIFT);
         let is_letter = (0x04..=0x1D).contains(&usage);
@@ -2566,6 +2594,174 @@ async fn what_the_app_changes_on_its_own_is_told_apart_from_wrong_text() {
     }
 }
 
+fn presses(phone: &Shared, stroke: keys::Stroke) -> usize {
+    let pressed = Event::Key(stroke.key, true);
+    at(phone).events.iter().filter(|e| **e == pressed).count()
+}
+
+fn keeping(text: &str, seen: ShotId) -> Type {
+    Type {
+        method: Method::KeepWords,
+        ..vouched(text, Layout::English, seen)
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn words_are_only_kept_where_nothing_is_suggested() {
+    let named = |name: &str| Page {
+        name: Some(name.into()),
+        ..Page::default()
+    };
+    let of_kind = |is_search, is_password| Page {
+        is_search,
+        is_password,
+        ..message("")
+    };
+    let with_id = Page {
+        identifier: Some("URLField".into()),
+        ..message("")
+    };
+    let suggests = Some(Reason::NoWordsKept { suggests: true });
+    let unclear = Some(Reason::NoWordsKept { suggests: false });
+    let secret = Some(Reason::SecureField);
+    for (page, reason) in [
+        (of_kind(true, false), &suggests),
+        (named("Address"), &suggests),
+        (named("주소 또는 검색어"), &suggests),
+        (named("To:"), &suggests),
+        (with_id, &suggests),
+        (named("Address, Straße"), &suggests),
+        (named("Straße"), &unclear),
+        (named("Text field"), &unclear),
+        (Page::default(), &unclear),
+        (of_kind(false, true), &secret),
+        (named("Password"), &secret),
+        (named("Add to note"), &None),
+        (named("메시지"), &None),
+    ] {
+        let name = page.name.clone();
+        let (phone, control, seen) = on_a_page(page, Layout::English).await;
+        let report = control.type_text(keeping("use grep now", seen)).await;
+        assert_eq!(&report.reason, reason, "{name:?}");
+        assert_eq!(key_downs(&phone).is_empty(), reason.is_some(), "{name:?}");
+        let sent = report.outcome == Outcome::Sent;
+        assert_eq!(sent, reason.is_none(), "{name:?}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn kept_words_go_where_the_cursor_is() {
+    let page = |loses_right| Page {
+        done: "before ".into(),
+        behind: " after".into(),
+        loses_right,
+        ..message("")
+    };
+    let (phone, control, seen) = on_a_page(page(false), Layout::English).await;
+    let report = control.type_text(keeping("use grep, now", seen)).await;
+    // The field held something before.
+    let added = Some(Reason::TextAdded);
+    assert_eq!((report.outcome, report.reason), (Outcome::Sent, added));
+    assert_eq!(written(&phone), "before use grep, now after");
+
+    // The rest of the text is one letter off then, and it says so.
+    let (phone, control, seen) = on_a_page(page(true), Layout::English).await;
+    let report = control.type_text(keeping("use grep, now", seen)).await;
+    assert_ne!(written(&phone), "before use grep, now after");
+    assert!(report.is_partial(), "{:?}", report.reason);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_cut_between_the_two_keys_of_a_word_is_told() {
+    let (phone, control, seen) = on_a_page(message(""), Layout::English).await;
+    let typing = tokio::spawn({
+        let control = control.clone();
+        async move { control.type_text(keeping("use grep now", seen)).await }
+    });
+    wait_while!(
+        presses(&phone, keys::Stroke::LEFT) == 0,
+        Duration::from_millis(1)
+    );
+    control.hand_over("taken_over").await;
+    let report = typing.await.unwrap();
+    assert_eq!(presses(&phone, keys::Stroke::RIGHT), 0);
+    assert_eq!(report.outcome, Outcome::Unknown);
+    assert!(report.cursor_left);
+    let said: Vec<_> = report.left_behind().collect();
+    assert!(said.iter().any(|said| said.contains("cursor")), "{said:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn words_are_kept_from_auto_correction_only_when_asked() {
+    for (method, text, start, corrects, reason) in [
+        (
+            Method::Keys,
+            "use grep now",
+            Layout::English,
+            ("grep", "Greg"),
+            Some(Reason::WordsChanged(vec![2])),
+        ),
+        (
+            Method::KeepWords,
+            "use grep now",
+            Layout::English,
+            ("grep", "Greg"),
+            None,
+        ),
+        (
+            Method::KeepWords,
+            "내일 뵈요 ok",
+            Layout::Korean,
+            ("뵈요", "봬요"),
+            None,
+        ),
+    ] {
+        let page = Page {
+            corrects: Some(corrects),
+            ..message("")
+        };
+        let (phone, control, seen) = on_a_page(page, start).await;
+        let text = Type {
+            method,
+            ..vouched(text, start, seen)
+        };
+        let report = control.type_text(text.clone()).await;
+        assert_eq!((report.outcome, &report.reason), (Outcome::Sent, &reason));
+        assert_eq!(written(&phone) == text.text, reason.is_none());
+        let words = text.text.split(' ').count();
+        let kept = if method == Method::KeepWords {
+            words - 1
+        } else {
+            0
+        };
+        for arrow in [keys::Stroke::LEFT, keys::Stroke::RIGHT] {
+            assert_eq!(presses(&phone, arrow), kept, "{method:?}");
+        }
+    }
+}
+
+/// The first letters after a change of the keyboard may be deleted again. Then the cursor
+/// has to be right behind them.
+#[tokio::test(start_paused = true)]
+async fn keeping_words_does_not_get_in_the_way_of_a_lost_change_of_the_keyboard() {
+    for (switches, lost) in [(true, 1), (false, 0)] {
+        for text in ["가나 abc 다", "가 ohands 나", "가 letters 나"] {
+            let (phone, control, seen) = on_a_page(message(""), Layout::Korean).await;
+            at(&phone).caps_switches = switches;
+            at(&phone).caps_lost = lost;
+            let report = control
+                .type_text(Type {
+                    method: Method::KeepWords,
+                    ..vouched(text, Layout::Korean, seen)
+                })
+                .await;
+            assert_eq!(written(&phone), text);
+            assert_eq!((report.outcome, report.reason), (Outcome::Sent, None));
+            assert!(backspaces(&phone) > 0);
+        }
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_field_that_already_held_something_is_told_without_saying_what() {
     let selected = Page {
@@ -4614,6 +4810,21 @@ async fn what_cannot_be_judged_is_never_called_seen_or_unchanged() {
         let told = told(&mut events).await;
         assert_eq!(states(&told, report.input), [State::Queued, State::Sent]);
     }
+}
+
+/// A batch without a tap has no time of its own finger, and must not take an older one.
+#[tokio::test(start_paused = true)]
+async fn a_batch_without_a_tap_does_not_tell_the_time_of_an_earlier_one() {
+    let phone = phone();
+    let control = start(&phone);
+    control.tap(middle()).await;
+    sleep(Duration::from_secs(30)).await;
+    let mut events = control.events();
+    let report = control.batch(steps([Step::Open(launch(APP))])).await;
+    assert!(report.stopped.is_none(), "{report:?}");
+    let told = told(&mut events).await;
+    let sent = told.iter().find(|e| e.state == Some(State::Sent)).unwrap();
+    assert!(sent.since_ms.unwrap() < 30_000, "{sent:?}");
 }
 
 /// The change of one tap must never be told as that of the next.
@@ -10141,4 +10352,24 @@ async fn a_tap_by_name_keeps_out_of_other_apps_and_of_what_is_covered() {
         aim: Aim::Missing,
     });
     assert_eq!(stop(&report), (1, Outcome::NotSent, what));
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_app_switcher_that_was_refused_is_not_open() {
+    let phone = phone();
+    let all = start(&phone);
+    let report = no_more_than(0, &all).go(Go::Recents, vec![]).await;
+    assert_not_sent(&report, &phone);
+    let read = all.read_tree(keep_out(WEB)).await;
+    assert!(read.is_ok(), "{read:?}");
+}
+
+/// Half of the double press may have opened it.
+#[tokio::test(start_paused = true)]
+async fn an_app_switcher_that_was_refused_halfway_may_be_open() {
+    let phone = phone();
+    let all = start(&phone);
+    no_more_than(1, &all).go(Go::Recents, vec![]).await;
+    let read = all.read_tree(keep_out(WEB)).await;
+    assert!(matches!(read, Err(Unread::Refused(_))), "{read:?}");
 }

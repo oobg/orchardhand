@@ -148,3 +148,4 @@ first, and showed "Not Secure" for plain HTTP.
 - The exact moment the connection comes back around the first unlock
 - Fetching a new signature from Apple's server and mounting without a cable, with Developer Mode on and no saved signature. The signature itself was fetched without a cable
 - A restart where there is only cellular
+- Moving a slider in a language that is written from right to left. `ohand` takes the left end for 0 percent, which may be wrong there

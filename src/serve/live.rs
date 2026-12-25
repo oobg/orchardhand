@@ -5,13 +5,14 @@
 //! requests that never reached it. Typed text is not here, only its length.
 
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use serde::Serialize;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+use tokio::time::Instant;
 
 use super::{
     access::Caller,
@@ -29,8 +30,10 @@ const KEPT: usize = 60;
 /// How many kinds of refusals are kept.
 const KEPT_REFUSALS: usize = 20;
 /// How long to leave the iPhone alone after it did not say what its apps are
-/// called.
+/// called. It gets longer each time.
 const ASK_AGAIN: Duration = Duration::from_secs(30);
+/// Then it is about a quarter of an hour.
+const MOST_DOUBLED: u32 = 5;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Event {
@@ -100,13 +103,36 @@ struct Inner {
 
 /// What the installed apps are called. Asked for only once somebody watches.
 #[derive(Default)]
-enum Names {
+struct Names {
+    /// By bundle ID. `None` before the first answer.
+    known: Option<BTreeMap<String, String>>,
+    /// Apps in the events that the last list did not have.
+    nameless: BTreeSet<String>,
+    asking: Asking,
+    /// When it asked last, and how often in a row there was no answer.
+    ended: Option<Instant>,
+    failures: u32,
+}
+
+#[derive(Default, PartialEq)]
+enum Asking {
     #[default]
-    NotNeeded,
+    No,
     Wanted,
     Asked,
-    Failed(Instant),
-    Known(BTreeMap<String, String>),
+}
+
+impl Names {
+    fn lacks(&self, id: &str) -> bool {
+        let has = |known: &BTreeMap<_, _>| known.contains_key(id);
+        !self.known.as_ref().is_some_and(has) && !self.nameless.contains(id)
+    }
+
+    fn may_ask(&self) -> bool {
+        let doubled = self.failures.saturating_sub(1).min(MOST_DOUBLED);
+        let pause = ASK_AGAIN * 2_u32.pow(doubled);
+        self.asking == Asking::No && self.ended.is_none_or(|at| at.elapsed() >= pause)
+    }
 }
 
 impl Inner {
@@ -133,6 +159,14 @@ impl Inner {
             self.refused.remove(0);
         }
         self.refused.push(event);
+    }
+
+    /// The bundle IDs in all events.
+    fn apps(&self) -> impl Iterator<Item = &String> {
+        let ended = self.events.iter().chain(&self.refused);
+        ended
+            .chain(self.open.values())
+            .filter_map(|event| event.app.as_ref())
     }
 
     fn send(&mut self, mut event: Event) {
@@ -198,7 +232,7 @@ impl Live {
             Request::Key { .. } | Request::Go { .. } => event("input.key"),
             // Not the address.
             Request::Open { .. } | Request::Link { .. } => event("input.open"),
-            Request::Type { text, .. } => Event {
+            Request::Type { text, .. } | Request::TypeRead { text, .. } => Event {
                 length: Some(text.chars().count()),
                 ..event("input.text")
             },
@@ -206,6 +240,11 @@ impl Live {
             Request::Login { .. } => event("input.text"),
             Request::Batch { steps, .. } => Event {
                 steps: Some(steps.len()),
+                ..event("input.batch")
+            },
+            // Not which ones.
+            Request::Keys { row, .. } => Event {
+                steps: Some(row.presses.len()),
                 ..event("input.batch")
             },
             Request::Apps
@@ -377,41 +416,49 @@ impl Live {
     /// Somebody would like to see names.
     pub fn want_names(&self) {
         let mut inner = self.inner();
-        let ask = match &inner.names {
-            Names::NotNeeded => true,
-            Names::Failed(at) => at.elapsed() >= ASK_AGAIN,
-            Names::Wanted | Names::Asked | Names::Known(_) => false,
-        };
-        if ask {
-            inner.names = Names::Wanted;
+        let names = &inner.names;
+        if names.may_ask() && (names.known.is_none() || inner.apps().any(|id| names.lacks(id))) {
+            inner.names.asking = Asking::Wanted;
         }
     }
 
     /// Whether to ask the iPhone for the names now. True only once.
     pub fn should_ask_names(&self) -> bool {
         let mut inner = self.inner();
-        let wanted = matches!(inner.names, Names::Wanted);
+        let wanted = inner.names.asking == Asking::Wanted;
         if wanted {
-            inner.names = Names::Asked;
+            inner.names.asking = Asking::Asked;
         }
         wanted
     }
 
     /// The iPhone's answer, or `None` if it did not give one.
     pub fn name_apps(&self, apps: Option<Vec<App>>) {
-        self.inner().names = match apps {
-            Some(apps) => {
-                let names = apps.into_iter().map(|app| (app.bundle_id, app.name));
-                Names::Known(names.collect())
-            }
-            None => Names::Failed(Instant::now()),
+        let mut inner = self.inner();
+        inner.names.asking = Asking::No;
+        inner.names.ended = Some(Instant::now());
+        let Some(apps) = apps else {
+            inner.names.failures = inner.names.failures.saturating_add(1);
+            return;
+        };
+        let names: BTreeMap<_, _> = apps
+            .into_iter()
+            .map(|app| (app.bundle_id, app.name))
+            .collect();
+        let nameless = inner.apps().filter(|id| !names.contains_key(*id)).cloned();
+        let nameless = nameless.collect();
+        inner.names = Names {
+            known: Some(names),
+            nameless,
+            failures: 0,
+            ..std::mem::take(&mut inner.names)
         };
     }
 
     /// The names of the apps in these events, by bundle ID.
     pub fn names(&self, events: &[Event]) -> BTreeMap<String, String> {
         let inner = self.inner();
-        let Names::Known(names) = &inner.names else {
+        let Some(names) = &inner.names.known else {
             return BTreeMap::new();
         };
         let ids = events.iter().filter_map(|event| event.app.as_ref());

@@ -624,6 +624,11 @@ pub enum Reason {
     UsedScreen,
     #[error("the element is no longer where it was")]
     Moved,
+    /// For [`Control::tap_row`].
+    #[error(
+        "the keys were not in the same places afterwards, so it is not clear which ones were pressed"
+    )]
+    KeysMoved,
     #[error("something else covers the element")]
     Covered,
     /// The iPhone does not say which of the two is on top.
@@ -642,6 +647,14 @@ pub enum Reason {
         "it is not certain that the text would go into the right field, or that this one is not for a password; look at it first"
     )]
     FieldUnclear,
+    /// For [`Method::KeepWords`].
+    #[error(
+        "{}, so nothing was typed; type without keeping words, and compare the field with the text", not_kept(*.suggests)
+    )]
+    NoWordsKept {
+        /// It is for a search or an address. Otherwise nobody can tell.
+        suggests: bool,
+    },
     /// For [`Field::Focused`] in a batch.
     #[error(
         "several fields here have the same name and place, so nothing was tapped; send one tap on its own, look at a picture, and then type"
@@ -854,6 +867,9 @@ pub struct Report {
     /// Typing was stopped, and the other keyboard may be up now or the capitals may be
     /// locked.
     pub keyboard_left: bool,
+    /// Typing was stopped between the two keys that keep a word, so the cursor may be one
+    /// letter further back.
+    pub cursor_left: bool,
     /// Letters that came out wrong were being deleted when typing stopped, so some of
     /// the text in the field may be gone.
     pub text_deleted: bool,
@@ -861,6 +877,16 @@ pub struct Report {
     pub restarted: Option<bool>,
     /// For opening an app: its bundle ID.
     pub opened: Option<String>,
+}
+
+fn not_kept(suggests: bool) -> &'static str {
+    match suggests {
+        true => {
+            "this field is for a search or an address, and the keys that keep a word can take what \
+             is suggested there"
+        }
+        false => "it is not certain that this is an ordinary text field",
+    }
 }
 
 /// For example "words 2, 5 and 6".
@@ -902,12 +928,16 @@ impl Report {
                 self.keyboard_left,
                 "The other keyboard may be up now, or the capitals may be locked",
             ),
+            (
+                self.cursor_left,
+                "The cursor may be before the last letter of the text",
+            ),
         ]
         .into_iter()
         .filter_map(|(is_so, words)| is_so.then_some(words))
     }
 
-    fn new(outcome: Outcome, reason: Option<Reason>) -> Self {
+    pub(crate) fn new(outcome: Outcome, reason: Option<Reason>) -> Self {
         Self {
             outcome,
             input: None,
@@ -925,6 +955,7 @@ impl Report {
             typed: None,
             letters_follow: false,
             keyboard_left: false,
+            cursor_left: false,
             text_deleted: false,
             restarted: None,
             opened: None,
@@ -1015,6 +1046,25 @@ pub struct SwipeRead {
     pub wait: Wait,
 }
 
+/// For [`Control::type_read`].
+#[derive(Clone)]
+pub struct TypeRead {
+    pub how: Read,
+    /// As in [`SwipeRead::seen`].
+    pub seen: String,
+    pub text: String,
+    /// See [`Method::KeepWords`].
+    pub keep_words: bool,
+    pub wait: Wait,
+}
+
+impl fmt::Debug for TypeRead {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Not the text.
+        f.debug_struct("TypeRead").finish_non_exhaustive()
+    }
+}
+
 /// Chooses what a [`Step::TapRead`] taps, by its [`tree::Element::id`].
 #[derive(Clone)]
 pub struct Picker(Arc<PickFn>);
@@ -1043,6 +1093,40 @@ pub enum Unpicked {
 }
 
 type Pick = Box<dyn FnMut(&Tree) -> Result<String, String> + Send>;
+
+/// For [`Control::tap_row`].
+#[derive(Debug, Clone)]
+pub struct TapRow {
+    pub how: Read,
+    /// Like [`TapRead::expect`].
+    pub expect: Option<Expect>,
+    /// How many taps it has.
+    pub count: usize,
+    /// Like [`Batch::halt`].
+    pub halt: Halt,
+}
+
+/// When a row of taps is chosen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum When {
+    /// On the screen that is tapped.
+    Before,
+    /// On the screen after all taps, to see that everything is still in its place.
+    After,
+}
+
+type PickRow = Box<dyn FnMut(&Tree, When) -> Result<Vec<String>, String> + Send>;
+
+/// How a row of taps ended.
+#[derive(Debug, Clone)]
+pub struct RowReport {
+    /// Each tap is a step.
+    pub taps: BatchReport,
+    /// Every tap went out, but it is not certain that each one was on what it was for.
+    pub unsure: Option<Reason>,
+    /// How long each part took.
+    pub times: Vec<(&'static str, Duration)>,
+}
 
 /// When a tap comes back to the caller. The checks before it are always the same,
 /// and [`Control::events`] tells how it goes on.
@@ -1215,9 +1299,20 @@ pub enum Field {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Method {
     Keys,
+    /// Keys too, and Left and Right after each word that something follows, so that
+    /// auto-correction leaves the word alone. In a field that suggests how the text goes
+    /// on, such as the address of a web page, these keys take the suggestion. So the field
+    /// is always read first, as for [`Field::Focused`], and only an ordinary one will do.
+    KeepWords,
     /// Replaces the clipboard, and iOS asks the owner to allow it. Only for
     /// callers who chose it, for text that has no keys.
     Paste,
+}
+
+impl Method {
+    fn has_keys(self) -> bool {
+        self != Self::Paste
+    }
 }
 
 #[derive(Clone)]
@@ -1599,6 +1694,8 @@ enum Ask {
     TapRead(TapRead, Pick, Arc<Track>, oneshot::Sender<Report>),
     SlideRead(SlideRead, Pick, oneshot::Sender<Report>),
     SwipeRead(SwipeRead, oneshot::Sender<Report>),
+    TapRow(TapRow, PickRow, Tracks, oneshot::Sender<RowReport>),
+    TypeRead(TypeRead, oneshot::Sender<Report>),
     Scroll(Scroll, oneshot::Sender<Report>),
     Swipe(Swipe, oneshot::Sender<Report>),
     Gesture(Gesture, oneshot::Sender<Report>),
@@ -1629,8 +1726,8 @@ impl Ask {
             Self::Open(..) | Self::Tap(..) | Self::TapRead(..) => true,
             Self::Scroll(..) | Self::Swipe(..) | Self::SlideRead(..) | Self::SwipeRead(..) => true,
             Self::Gesture(..) => true,
-            Self::Go(..) | Self::Key(..) | Self::Type(..) | Self::Batch(..) => true,
-            Self::Password(..) => true,
+            Self::Go(..) | Self::Key(..) | Self::Type(..) | Self::TypeRead(..) => true,
+            Self::Batch(..) | Self::TapRow(..) | Self::Password(..) => true,
             Self::Front(_) | Self::FrontAndPower(_) | Self::Apps(_) | Self::Resolve(..) => false,
             Self::Look(..) | Self::Tree(..) | Self::Capture(..) | Self::PasswordField(..) => false,
         }
@@ -1762,6 +1859,8 @@ pub struct HandOver {
 
 /// How long [`Control::hand_over`] waits for [`HandOver::at_rest`].
 const REST: Duration = Duration::from_secs(3);
+/// How long [`Control::app_meant`] waits for the list of apps.
+const MEANT: Duration = Duration::from_secs(5);
 
 #[derive(Clone)]
 pub struct Control {
@@ -1944,6 +2043,21 @@ impl Control {
             .unwrap_or_else(|(_, e)| Err(e))
     }
 
+    /// The app that was meant when opening `asked` was refused, because its name looks
+    /// like a bundle ID. Only the exact name of one app counts. Whoever asks has to check
+    /// the rules for it again.
+    pub async fn app_meant(&self, asked: &str, report: &Report) -> Option<String> {
+        let was_refused = report.outcome == Outcome::NotSent
+            && matches!(report.reason, Some(Reason::Phone(Fault::Failed(_))));
+        if !was_refused || !worker::is_bundle_id(asked) || self.are_apps_silent() {
+            return None;
+        }
+        let apps = tokio::time::timeout(MEANT, self.apps()).await.ok()?.ok()?;
+        let mut named = apps.iter().filter(|a| a.name.eq_ignore_ascii_case(asked));
+        let one = named.next().filter(|app| app.bundle_id != asked)?;
+        named.next().is_none().then(|| one.bundle_id.clone())
+    }
+
     /// Read the screen as text, waiting at most `wait` for the phone.
     pub async fn look(&self, ticket: Option<Ticket>, wait: Duration) -> Result<Look, Reason> {
         self.ask(|tx| Ask::Look(ticket, wait, tx))
@@ -2101,6 +2215,13 @@ impl Control {
         self.input(|tx| Ask::SwipeRead(swipe, tx)).await
     }
 
+    /// Types without a capture, only into the field that had the cursor when the caller read
+    /// the screen, and never into one that may be for a password. Otherwise like
+    /// [`Control::swipe_read`].
+    pub async fn type_read(&self, typed: TypeRead) -> Report {
+        self.input(|tx| Ask::TypeRead(typed, tx)).await
+    }
+
     pub async fn scroll(&self, scroll: Scroll) -> Report {
         self.input(|tx| Ask::Scroll(scroll, tx)).await
     }
@@ -2185,6 +2306,37 @@ impl Control {
         }
     }
 
+    /// Reads the screen once, and taps what `pick` chooses there one after the other. The
+    /// first reading has the same rules as in [`Control::tap_read`], and the taps have
+    /// those of quick taps in a [`Batch`]. Then the screen is read again, and `pick` has
+    /// to find everything in the same place.
+    ///
+    /// Only for something that stays where it is while it is tapped, such as the keys of a
+    /// calculator.
+    pub async fn tap_row(
+        &self,
+        row: TapRow,
+        pick: impl FnMut(&Tree, When) -> Result<Vec<String>, String> + Send + 'static,
+    ) -> RowReport {
+        let expect = row.expect.as_ref();
+        let batch = Track::queue(&self.hub, EventKind::Batch, expect, None);
+        let input = Some(batch.input);
+        let tap = || Some(Track::queue(&self.hub, EventKind::Tap, None, None));
+        let most = row.count.min(Limits::default().batch_steps);
+        let tracks = Tracks {
+            batch: Some(batch),
+            steps: (0..most).map(|_| tap()).collect(),
+        };
+        let pick = Box::new(pick);
+        self.ask(|tx| Ask::TapRow(row, pick, tracks, tx))
+            .await
+            .unwrap_or_else(|(begun, reason)| RowReport {
+                taps: batch_failed(input, failed(begun, reason)),
+                unsure: None,
+                times: Vec::new(),
+            })
+    }
+
     /// Several steps without coming back to the caller in between.
     pub async fn batch(&self, batch: Batch) -> BatchReport {
         let tracks = self.queue_batch(&batch);
@@ -2255,15 +2407,24 @@ impl Control {
 }
 
 fn batch_failed(input: Option<u64>, report: Report) -> BatchReport {
+    let stopped = Stopped {
+        step: 0,
+        more_sent: 0,
+        report,
+    };
+    BatchReport {
+        stopped: Some(stopped),
+        ..batch_begun(input)
+    }
+}
+
+/// The report of a batch before its first step.
+fn batch_begun(input: Option<u64>) -> BatchReport {
     BatchReport {
         input,
         done: Vec::new(),
         rounds: Vec::new(),
-        stopped: Some(Stopped {
-            step: 0,
-            more_sent: 0,
-            report,
-        }),
+        stopped: None,
         change: Change::NotCompared,
         front: None,
         screen: None,
