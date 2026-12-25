@@ -77,6 +77,7 @@ not supported.
 | `iphone_open_app` | opens an app by its bundle ID, exact name or short name |
 | `iphone_enter_text` | types Korean, English, digits and symbols with a keyboard |
 | `iphone_draft_skill` | makes a [draft of a preset](cli.md#drafts-of-an-agent) from what the agent just did |
+| `iphone_propose_note` | proposes a [note about an app](cli.md#notes-of-an-agent) that you have to accept |
 | `iphone_batch` | does [several steps](#several-steps-at-once) in one request |
 | `iphone_wait_event` | [waits until something happens](reference/events.md#wait-and-hooks), at most 45 seconds, also while you have control |
 

@@ -1075,6 +1075,72 @@ async fn an_agent_gets_the_notes_of_an_app_once_when_it_uses_it() {
     }
 }
 
+#[tokio::test]
+async fn an_agent_proposes_a_note_only_for_an_app_that_it_used() {
+    const FACT: &str = "Search is behind the icon at the top right";
+    let both = both(with_a_person()).await;
+    let store = &both.server.store;
+    let dir = store.dir().to_owned();
+    let agent = |rights| connect(store, rights, &both.server.site.resource()).1;
+    let call = async |tokens: &Tokens, tool: &str, arguments: Value| {
+        let sent = both.server.call_as(Some(&tokens.access), tool, arguments);
+        let answer = result(sent).await;
+        (answer["content"].to_string(), answer["isError"] != true)
+    };
+    let note = |app, text: &str| json!({ "app": app, "note": text });
+    let propose = "iphone_propose_note";
+    let (one, two) = (agent(Rights::ALL), agent(Rights::ALL));
+
+    let never = call(&one, propose, note(APP, FACT)).await;
+    assert!(!never.1 && never.0.contains("was in front"), "{never:?}");
+    call(&one, "iphone_screenshot", json!({})).await;
+    assert_eq!(call(&two, propose, note(APP, FACT)).await, never);
+    assert_eq!(
+        call(&one, propose, note("com.example.other", FACT)).await,
+        never
+    );
+    let private = call(&one, propose, note(APP, "Mail mina@example.com")).await;
+    assert!(!private.1 && !private.0.contains("mina"), "{private:?}");
+    let (said, is_made) = call(&one, propose, note(APP, FACT)).await;
+    assert!(is_made && said.contains("ohand note accept n"), "{said}");
+
+    // Nobody gets it, and nobody hears that it waits.
+    let id = notes::list_drafts(&dir).unwrap().remove(0).0;
+    for (tool, arguments) in [
+        ("iphone_screenshot", json!({})),
+        ("iphone_names", json!({})),
+    ] {
+        let said = call(&two, tool, arguments).await.0;
+        assert!(!said.contains("Search is") && !said.contains(&id), "{said}");
+    }
+    let person: Box<own::Person> = Box::new(|_| Box::pin(async { Some("y".to_owned()) }));
+    assert!(notes::accept(&dir, &id, Some(&*person)).await.unwrap());
+    let said = call(&two, "iphone_screenshot", json!({})).await.0;
+    assert!(said.contains(FACT), "{said}");
+
+    // Protecting the app looks like never having used it.
+    store
+        .update(|state| state.protected.insert(APP.into()))
+        .unwrap();
+    assert_eq!(call(&one, propose, note(APP, FACT)).await, never);
+
+    // It takes both permissions.
+    let looks = agent(Rights {
+        read: true,
+        control: false,
+    });
+    let refused = both
+        .server
+        .call_as(Some(&looks.access), propose, note(APP, FACT));
+    assert_eq!(refused.send().await.unwrap().status().as_u16(), 403);
+    let blind = agent(Rights {
+        read: false,
+        control: true,
+    });
+    assert!(!call(&blind, propose, note(APP, FACT)).await.1);
+    assert!(notes::list_drafts(&dir).unwrap().is_empty());
+}
+
 /// It can show protected apps, whoever opened it.
 #[tokio::test]
 async fn an_app_switcher_that_a_command_opened_is_hidden_from_agents() {

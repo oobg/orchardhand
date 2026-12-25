@@ -767,6 +767,11 @@ pub enum NoteAction {
         /// From `ohand note list`
         name: String,
     },
+    /// Make a draft of an agent a note. Only the owner does this
+    Accept {
+        /// From `ohand note list`
+        name: String,
+    },
     /// Bring one back that was put away
     Restore {
         /// From `ohand note list --away`
@@ -907,7 +912,10 @@ impl Command {
             }
             Self::Zone { action } => matches!(action, ZoneAction::Remove { .. }),
             Self::Note { action } => {
-                matches!(action, NoteAction::Add { .. } | NoteAction::Remove { .. })
+                matches!(
+                    action,
+                    NoteAction::Add { .. } | NoteAction::Accept { .. } | NoteAction::Remove { .. }
+                )
             }
             Self::Skill { action } => matches!(
                 action,
@@ -1807,7 +1815,12 @@ async fn use_notes(dir: &Path, action: NoteAction) -> Result<ExitCode> {
             }
         }
         NoteAction::List { away } => {
-            for (name, about) in notes::list(dir, away)? {
+            let drafts = if away {
+                Vec::new()
+            } else {
+                notes::list_drafts(dir)?
+            };
+            for (name, about) in drafts.into_iter().chain(notes::list(dir, away)?) {
                 println!("{name}  {about}");
             }
             if !away && let Some(hint) = notes::hint(dir)? {
@@ -1815,6 +1828,13 @@ async fn use_notes(dir: &Path, action: NoteAction) -> Result<ExitCode> {
             }
         }
         NoteAction::Show { name } => println!("{}", notes::show(dir, &name)?),
+        NoteAction::Accept { name } => {
+            if notes::accept(dir, &name, own::person().as_deref()).await? {
+                println!("Saved. Agents get it when they use the app.");
+            } else {
+                println!("Nothing was saved. The draft is still there.");
+            }
+        }
         NoteAction::Restore { name } => {
             notes::restore(dir, &name)?;
             println!("It is back in the list, and agents get it again.");

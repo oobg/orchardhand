@@ -10,8 +10,11 @@ use super::{
     access::{Access, Caller, Need},
     state::Store,
 };
-use crate::cli::notes;
+use crate::cli::{notes, own::By};
 
+const NOT_USED: &str = "you can only write about an app that was in front in one of your answers. Give \
+                        the bundle ID that the answer had";
+const NOT_SAVED: &str = "the note could not be saved on the user's computer";
 /// How often it is written down that the notes of an app are of use.
 const AGAIN: Duration = Duration::from_secs(60 * 60);
 
@@ -24,6 +27,8 @@ struct Known {
     /// The apps by connection.
     told: HashMap<String, HashSet<String>>,
     used: HashMap<String, Instant>,
+    /// The apps that each agent used, also without notes.
+    seen: HashMap<String, HashSet<String>>,
 }
 
 impl Notes {
@@ -37,6 +42,43 @@ impl Notes {
         telling.await.ok()?
     }
 
+    /// Keeps what an agent found out about an app for the owner, who decides. Gives back the
+    /// name of the draft. Only about an app that this agent has used.
+    pub fn propose(
+        &self,
+        store: &Store,
+        caller: &Caller,
+        app: &str,
+        text: &str,
+    ) -> Result<String, String> {
+        store.permit(caller, Need::Look)?;
+        store.permit(caller, Need::Act)?;
+        let app = app.to_ascii_lowercase();
+        let mut known = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if !has(&known.seen, caller, &app) {
+            return Err(NOT_USED.into());
+        }
+        if store.is_protected(&app)? {
+            // It hears the same as for an app that it never used.
+            if let Some(seen) = known.seen.get_mut(&caller.connection) {
+                seen.remove(&app);
+            }
+            return Err(NOT_USED.into());
+        }
+        notes::check_new_by(store.dir(), text, &caller.connection).map_err(|e| e.to_string())?;
+        let by = By {
+            connection: caller.connection.clone(),
+            agent: caller.app.clone(),
+        };
+        let id = notes::propose(store.dir(), &app, text, by).map_err(|e| {
+            // It can name files of this computer, which is nothing for an agent.
+            complain!("warning: a note of an agent was not saved: {e}");
+            NOT_SAVED.to_owned()
+        })?;
+        store.record(caller, "iphone_propose_note", "ok");
+        Ok(id)
+    }
+
     fn now(&self, store: &Store, caller: &Caller, app: &str) -> Option<String> {
         // The owner may have changed the rules since the iPhone was asked.
         store.permit(caller, Need::Look).ok()?;
@@ -44,8 +86,16 @@ impl Notes {
             return None;
         }
         let mut known = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let is_told = |told: &HashSet<String>| told.contains(app);
-        let is_told = known.told.get(&caller.connection).is_some_and(is_told);
+        if !has(&known.seen, caller, app) {
+            let connections: HashSet<_> = known.seen.keys().cloned().collect();
+            for gone in store.ended(&connections) {
+                known.seen.remove(&gone);
+                known.told.remove(&gone);
+            }
+            let seen = known.seen.entry(caller.connection.clone()).or_default();
+            seen.insert(app.into());
+        }
+        let is_told = has(&known.told, caller, app);
         let is_noted = known.used.get(app).is_some_and(|at| at.elapsed() < AGAIN);
         if is_told && is_noted {
             return None;
@@ -62,14 +112,15 @@ impl Notes {
         if is_told {
             return None;
         }
-        let connections: HashSet<_> = known.told.keys().cloned().collect();
-        for gone in store.ended(&connections) {
-            known.told.remove(&gone);
-        }
         let told = known.told.entry(caller.connection.clone()).or_default();
         told.insert(app.into());
         Some(text(app, &notes))
     }
+}
+
+fn has(apps: &HashMap<String, HashSet<String>>, caller: &Caller, app: &str) -> bool {
+    let apps = apps.get(&caller.connection);
+    apps.is_some_and(|apps| apps.contains(app))
 }
 
 fn text(app: &str, notes: &[(String, String)]) -> String {

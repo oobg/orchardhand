@@ -27,9 +27,9 @@ use crate::{
 /// The drafts are saved like presets, in a folder of their own.
 const FOLDER: &str = "drafts";
 /// Of each agent, until the owner accepts or removes them.
-const MOST_OF_AGENT: usize = 8;
+pub(super) const MOST_OF_AGENT: usize = 8;
 
-fn folder(dir: &Path) -> PathBuf {
+pub(super) fn folder(dir: &Path) -> PathBuf {
     dir.join(FOLDER)
 }
 
@@ -93,7 +93,7 @@ pub fn check_new_by(dir: &Path, name: &str, connection: &str) -> Result<()> {
 }
 
 /// Never without a word on who says so, and nothing in it can change a terminal.
-fn maker(by: &By) -> String {
+pub(super) fn maker(by: &By) -> String {
     const MOST: usize = 60;
     let seen = by.agent.chars().filter(|c| !is_hidden(*c));
     let name: String = seen.take(MOST).collect();

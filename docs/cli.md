@@ -668,14 +668,31 @@ ohand note list
 ohand note remove n3f9a
 ```
 
-- **Only you write, bring back and remove notes.** Nothing is noted by itself, and nothing comes from the screen. Agents
-  cannot change them. Like for presets, this is a rule and no lock.
+- **Only you write, accept, bring back and remove notes.** Nothing is noted by itself. Agents can propose one, and cannot change
+  any. Like for presets, this is a rule and no lock.
 - **Do not write anything private.** Every agent that may see the screen gets the notes of an app that it uses, and so does the
   service behind the agent. See [what agents get](serve.md#notes-about-an-app).
 - A note is one line of at most 200 characters, without characters that nobody can see. That leaves out some emoji too.
 - You can have 5 notes for one app and 50 in total. When it is full, a new one is not saved, and you decide which one to remove.
 - A note is put away when no agent used its app for 90 days, like [a preset](#your-own-presets). `ohand note list --away` shows
   what was put away, and `ohand note restore NAME` brings one back.
+
+#### Notes of an agent
+
+An agent that uses `ohand serve` can propose a note with `iphone_propose_note`. It is a draft, and no agent gets it before you accept it:
+
+```sh
+ohand note list            # drafts come first
+ohand note accept n3f9a    # shows the whole text and asks you
+ohand note remove n3f9a    # a draft goes at once
+```
+
+- **Read the text before you accept it.** The agent wrote it, and it could repeat what a page told it to write. `ohand` refuses `@`,
+  web addresses and numbers with 4 digits or more. It cannot tell whether a note is true, or has the name of a person, a
+  message or something that was typed. You see that, and characters that nobody can see are written out.
+- An agent can only propose a note about an app that was in front in one of its answers since the server started. It needs both
+  permissions, to see and to control. For an app that you protect, it hears the same as for one that it never used.
+- At most 8 notes of an agent wait for you, counted for each connection. It hears of no other drafts.
 
 **Only tried with a pretend iPhone.**
 

@@ -1020,13 +1020,23 @@ pub const MORE: &[More] = &[
         ..NONE
     },
     More {
+        command: "note accept",
+        notes: &[
+            "It shows the whole text and asks a question, so it needs a person at a terminal.",
+        ],
+        examples: &["ohand note accept n3f9a"],
+        ..NONE
+    },
+    More {
         command: "note restore",
         examples: &["ohand note restore n3f9a"],
         ..NONE
     },
     More {
         command: "note remove",
-        notes: &["It asks a question, so it needs a person at a terminal."],
+        notes: &[
+            "A draft goes at once. A note asks a question, so it needs a person at a terminal.",
+        ],
         examples: &["ohand note remove n3f9a"],
         ..NONE
     },
