@@ -71,12 +71,13 @@ async fn work(desk: Desk, caller: Caller) {
             at: Point::new(x, y).expect("it is on the screen"),
             press: Press::Long(Duration::from_millis(900)),
             capture,
-            show: false,
+            then: Then::Nothing,
         };
         let text = Order::Type {
             text: "apples".into(),
             keyboard: Layout::English,
             capture,
+            then: Then::Picture,
         };
         let step = |x| Move::Tap {
             at: Point::new(x, 0.33).expect("it is on the screen"),

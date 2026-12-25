@@ -727,6 +727,9 @@ pub enum Wait {
     Seen,
     /// After a check of the app in front and one look at the screen. For keypads.
     Checked,
+    /// Like `Settled`, but without a picture when the screen cannot be read. For whoever
+    /// reads it next, with [`Read::is_result`].
+    Drawn,
     /// Like `Checked`, and once the screen has stopped changing.
     Settled,
 }
@@ -1573,7 +1576,7 @@ impl Control {
         self.type_text_and(text, Wait::Settled).await
     }
 
-    /// With anything but [`Wait::Settled`], come back after a check of the app in
+    /// With anything but [`Wait::Settled`] and [`Wait::Drawn`], come back after a check of the app in
     /// front and without a look at the screen, unless the text needs one. The
     /// keyboard stays connected for a while, so that the next text goes out at once.
     /// Until then the one on screen is hidden, and when it comes back, captures from
