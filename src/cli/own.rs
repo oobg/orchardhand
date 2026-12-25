@@ -90,7 +90,7 @@ impl Person {
         self.language
     }
 
-    pub(super) async fn ask(&self, question: String) -> Option<String> {
+    pub(crate) async fn ask(&self, question: String) -> Option<String> {
         (self.ask)(question).await
     }
 }

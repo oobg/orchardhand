@@ -573,6 +573,7 @@ fn protected(store: &Store, command: Protected) -> Result<()> {
 }
 
 async fn links(dir: &std::path::Path, command: Links) -> Result<()> {
+    let terminal = Terminal::of_a_command();
     let named = |app: &str, scheme: &str| {
         Allowed::new(app, scheme).map_err(|refused| match refused {
             app_link::Refused::App => why::NEEDS_BUNDLE_ID.error(&[]),
@@ -583,20 +584,25 @@ async fn links(dir: &std::path::Path, command: Links) -> Result<()> {
     };
     match command {
         Links::List => {
-            for one in &app_link::saved::list(dir)? {
+            let allowed = app_link::saved::list(dir)?;
+            for one in &allowed {
                 println!("{}  {}", one.app, one.scheme);
+            }
+            if allowed.is_empty() {
+                terminal.say(&Line::NoLinks.into());
             }
         }
         Links::Allow { bundle_id, scheme } => {
             let one = named(&bundle_id, &scheme)?;
-            app_link::saved::allow(dir, one, own::person().as_deref(), language()).await?;
-            println!("{}", heard::link_allowed(language()));
+            app_link::saved::allow(dir, one, own::person().as_ref()).await?;
+            println!("{}", heard::link_allowed(terminal.language()));
         }
         Links::Remove { bundle_id, scheme } => {
             let one = named(&bundle_id, &scheme)?;
             if !app_link::saved::remove(dir, &one)? {
                 return Err(why::LINK_NOT_ALLOWED.error(&[]));
             }
+            terminal.say(&Words::with(Line::LinkTakenBack, one.app));
         }
     }
     Ok(())

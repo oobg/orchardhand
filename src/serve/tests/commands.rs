@@ -937,9 +937,11 @@ async fn every_way(both: &Both, app: &str, link: &str) -> Vec<(bool, String)> {
 }
 
 async fn allow_links(dir: &std::path::Path, app: &str) {
-    let person: Box<own::Person> = Box::new(|_| Box::pin(async { Some("yes".into()) }));
+    let person = own::Person::new(Language::English, |_| {
+        Box::pin(async { Some("yes".into()) })
+    });
     let one = Allowed::new(app, "notes-example").unwrap();
-    let done = app_link::saved::allow(dir, one, Some(&person), Language::English);
+    let done = app_link::saved::allow(dir, one, Some(&person));
     done.await.unwrap();
 }
 

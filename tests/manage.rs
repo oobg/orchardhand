@@ -204,7 +204,7 @@ fn changes_the_protected_apps() {
 #[test]
 fn allows_links_of_one_kind_in_one_app() {
     let owner = Owner::new();
-    assert_eq!(owner.ok("links list"), "");
+    assert!(owner.ok("links list").starts_with("You allow no links."));
     for (line, why) in [
         // Nobody is there who could answer the question.
         (
@@ -229,8 +229,9 @@ fn allows_links_of_one_kind_in_one_app() {
     std::fs::write(&file, one).unwrap();
     let list = owner.ok("links list");
     assert!(list.contains("com.example.notes  notes-example"), "{list}");
-    owner.ok("links remove com.example.Notes notes-example");
-    assert_eq!(owner.ok("links list"), "");
+    let said = owner.ok("links remove com.example.Notes notes-example");
+    assert!(said.contains("no longer open these links"), "{said}");
+    assert!(owner.ok("links list").starts_with("You allow no links."));
     std::fs::write(&file, "{").unwrap();
     let (ok, text) = owner.run("links list");
     assert!(!ok && text.contains("damaged"), "{text}");

@@ -61,16 +61,11 @@ fn change<T>(dir: &Path, change: impl FnOnce(&mut BTreeSet<Allowed>) -> T) -> Re
 
 /// Lets agents open links of this kind in this app from now on. Only a person at a terminal
 /// can say so.
-pub async fn allow(
-    dir: &Path,
-    one: Allowed,
-    person: Option<&Person>,
-    language: Language,
-) -> Result<()> {
+pub async fn allow(dir: &Path, one: Allowed, person: Option<&Person>) -> Result<()> {
     let person = person.ok_or_else(|| why::LINK_NEEDS_PERSON.error(&[]))?;
     // Not only after the question.
     list(dir)?;
-    let answer = person(question(&one, language)).await;
+    let answer = person.ask(question(&one, person.language())).await;
     if answer.as_deref().map(str::trim) != Some("yes") {
         return Err(why::LINK_DECLINED.error(&[]));
     }
@@ -144,10 +139,10 @@ mod tests {
         Allowed::new(app, "notes-example").unwrap()
     }
 
-    fn says(answer: Option<&'static str>) -> (Box<Person>, Arc<Mutex<Vec<String>>>) {
+    fn says(language: Language, answer: Option<&'static str>) -> (Person, Arc<Mutex<Vec<String>>>) {
         let asked = Arc::new(Mutex::new(Vec::new()));
         let heard = asked.clone();
-        let person: Box<Person> = Box::new(move |question| {
+        let person = Person::new(language, move |question| {
             heard.lock().unwrap().push(question);
             Box::pin(async move { answer.map(str::to_owned) })
         });
@@ -158,10 +153,10 @@ mod tests {
     async fn only_a_person_who_types_yes_allows_a_link() {
         let folder = Folder::new();
         let dir = &folder.0;
-        assert!(allow(dir, notes(NOTES), None, English).await.is_err());
+        assert!(allow(dir, notes(NOTES), None).await.is_err());
         for answer in [None, Some(""), Some("y"), Some("no"), Some("네")] {
-            let (person, asked) = says(answer);
-            let done = allow(dir, notes(NOTES), Some(&person), English).await;
+            let (person, asked) = says(English, answer);
+            let done = allow(dir, notes(NOTES), Some(&person)).await;
             assert!(done.is_err(), "{answer:?}");
             assert_eq!(asked.lock().unwrap().len(), 1);
         }
@@ -170,10 +165,8 @@ mod tests {
             (English, ["all connected agents", "by itself"]),
             (Korean, ["모든 에이전트", "저절로"]),
         ] {
-            let (person, asked) = says(Some(" yes "));
-            allow(dir, notes(NOTES), Some(&person), language)
-                .await
-                .unwrap();
+            let (person, asked) = says(language, Some(" yes "));
+            allow(dir, notes(NOTES), Some(&person)).await.unwrap();
             let asked = asked.lock().unwrap().join("\n");
             for word in words.iter().chain(&[NOTES, "notes-example:"]) {
                 assert!(asked.contains(word), "{asked}");
@@ -186,11 +179,9 @@ mod tests {
     async fn capital_letters_make_no_other_app() {
         let folder = Folder::new();
         let dir = &folder.0;
-        let (person, _) = says(Some("yes"));
+        let (person, _) = says(English, Some("yes"));
         for app in [NOTES, "com.example.Notes"] {
-            allow(dir, notes(app), Some(&person), English)
-                .await
-                .unwrap();
+            allow(dir, notes(app), Some(&person)).await.unwrap();
         }
         assert_eq!(list(dir).unwrap().len(), 1);
         assert!(remove(dir, &notes("COM.example.notes")).unwrap());
@@ -211,7 +202,7 @@ mod tests {
         let folder = Folder::new();
         let dir = &folder.0;
         fs::create_dir_all(dir).unwrap();
-        let (person, asked) = says(Some("yes"));
+        let (person, asked) = says(English, Some("yes"));
         for data in [
             "",
             "{}",
@@ -223,7 +214,7 @@ mod tests {
             assert_eq!(read(dir), Err(Refused::Damaged), "{data}");
             let said = list(dir).unwrap_err().to_string();
             assert!(said.contains(FILE) && said.contains("no links"), "{said}");
-            let done = allow(dir, notes(NOTES), Some(&person), English).await;
+            let done = allow(dir, notes(NOTES), Some(&person)).await;
             assert!(done.is_err() && remove(dir, &notes(NOTES)).is_err());
             // It stays as it is, for the owner to repair.
             assert_eq!(fs::read_to_string(dir.join(FILE)).unwrap(), data);
