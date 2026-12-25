@@ -7,7 +7,7 @@ use super::{calls::Call, reason::Code};
 use crate::{
     check::{Language, Refusal},
     control::{self, Front, Outcome, Reason, tree::Unread},
-    elements::{Choice, Kind, List, Named, Part, Spot, Unclear},
+    elements::{self, Choice, Kind, List, Named, NoPick, Part, Spot, Unclear},
 };
 
 /// `capture` names the picture the caller has just looked at. Without it, the
@@ -153,6 +153,18 @@ impl Request {
                 | Self::Spot { .. }
                 | Self::Check { .. }
         )
+    }
+
+    /// What can be refused before it waits for the iPhone.
+    pub fn check_size(&self) -> Result<(), Why> {
+        let goal = match self {
+            Self::Choices { goal } => goal,
+            Self::Pick {
+                goal: Some(goal), ..
+            } => goal,
+            _ => return Ok(()),
+        };
+        elements::check_goal(goal).map_err(|why| Why::new(Code::Invalid, why))
     }
 
     /// Turning the screen off shows and sends nothing, so the owner can always do
@@ -367,14 +379,35 @@ impl From<&Unread> for Why {
     }
 }
 
+impl From<NoPick> for Why {
+    fn from(none: NoPick) -> Self {
+        let (code, why) = match none {
+            NoPick::NoneOfThese => (
+                Code::Invalid,
+                "0 is none of these, so nothing was tapped; see the whole screen with `ohand screen`",
+            ),
+            NoPick::OldScreen => (
+                Code::OldScreen,
+                "no list of this screen is known any more; ask for a new one with `ohand choices`",
+            ),
+            NoPick::NoSuchNumber => (Code::NotFound, "that list does not have this number"),
+            NoPick::NeedsName => (
+                Code::NeedsName,
+                "this may do something that is hard to undo, so a number is not enough",
+            ),
+        };
+        Self::new(code, why)
+    }
+}
+
 impl From<&Unclear> for Why {
     fn from(unclear: &Unclear) -> Self {
         let code = match unclear {
             Unclear::NoName => Code::Invalid,
             Unclear::NoApp => Code::Covered,
             Unclear::Incomplete => Code::Incomplete,
-            Unclear::NotFound | Unclear::NoSuchNumber(_) => Code::NotFound,
-            Unclear::Ambiguous(_) => Code::Ambiguous,
+            Unclear::NotFound | Unclear::NoField | Unclear::NoSuchNumber(_) => Code::NotFound,
+            Unclear::Ambiguous(_) | Unclear::SeveralFields => Code::Ambiguous,
             Unclear::NotTappable => Code::NotTappable,
             Unclear::OtherApp => Code::WrongApp,
             Unclear::Risky => Code::Risky,

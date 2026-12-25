@@ -24,6 +24,7 @@ pub mod reason;
 pub mod rules;
 pub mod runs;
 pub mod saved;
+pub mod screen_state;
 mod script;
 pub mod session;
 pub mod setup;
@@ -122,15 +123,16 @@ pub enum Command {
     /// something by its name
     Tap {
         /// How far from the left, from 0 to 1, or a place such as @calc.7
-        #[arg(required_unless_present = "name", value_name = "X")]
+        #[arg(required_unless_present_any = ["name", "kind"], value_name = "X")]
         at: Option<Target>,
         /// How far from the top, from 0 to 1
         y: Option<f64>,
         /// Tap what has exactly this name in `ohand screen`. Needs no picture
         #[arg(long, value_name = "NAME", conflicts_with_all = ["at", "y", "capture"])]
         name: Option<String>,
-        /// Only something of this type, like in `ohand screen`
-        #[arg(long = "type", value_name = "TYPE", requires = "name", conflicts_with_all = ["at", "y"])]
+        /// Only something of this type, like in `ohand screen`. Without a name, the only
+        /// search_field or text_field there
+        #[arg(long = "type", value_name = "TYPE", conflicts_with_all = ["at", "y", "capture"])]
         kind: Option<ElementKind>,
         /// Which one, if several have that name: 1 is the first
         #[arg(long, value_name = "N", requires = "name", conflicts_with_all = ["at", "y"], value_parser = clap::value_parser!(u16).range(1..))]
@@ -138,7 +140,7 @@ pub enum Command {
         /// The number after "screen" in what `ohand screen` printed. Taps only if the
         /// screen still says the same. Without it, the same name in another dialog that
         /// opened since is tapped
-        #[arg(long, value_name = "SCREEN", requires = "name", conflicts_with_all = ["at", "y"])]
+        #[arg(long, value_name = "SCREEN", conflicts_with_all = ["at", "y"])]
         screen: Option<String>,
         /// Tap twice
         #[arg(long, conflicts_with = "hold")]
@@ -162,7 +164,7 @@ pub enum Command {
     /// A short numbered list of what can be tapped on the screen
     Choices {
         /// What you want to do. Names with the same words come first
-        #[arg(long, value_name = "TEXT", default_value = "")]
+        #[arg(long, value_name = "TEXT", default_value = "", value_parser = goal)]
         goal: String,
         #[command(flatten)]
         out: Out,
@@ -176,7 +178,7 @@ pub enum Command {
         #[arg(long)]
         look: bool,
         /// What you want to do next, for that list. Without it, the same as before
-        #[arg(long, value_name = "TEXT", requires = "look")]
+        #[arg(long, value_name = "TEXT", requires = "look", value_parser = goal)]
         goal: Option<String>,
         #[command(flatten)]
         out: Out,
@@ -339,6 +341,13 @@ pub enum Command {
         /// and who has control. Never says the name of an app or typed text
         #[arg(long)]
         speak: bool,
+    },
+    /// Say what `ohand` last knew about the screen, without asking the iPhone. Only a
+    /// hint, because it may have changed since
+    State {
+        /// Print JSON
+        #[arg(long)]
+        json: bool,
     },
     /// Wait until something happens
     Wait {
@@ -598,6 +607,10 @@ fn place(text: &str) -> std::result::Result<(String, (f64, f64)), String> {
     parsed.ok_or_else(|| "write it like 7=0.15,0.56".into())
 }
 
+fn goal(text: &str) -> std::result::Result<String, String> {
+    crate::elements::check_goal(text).map(|()| text.to_owned())
+}
+
 fn choice(text: &str) -> std::result::Result<(String, usize), String> {
     let parsed = text.rsplit_once(':').and_then(|(screen, number)| {
         let number = number.parse().ok()?;
@@ -830,6 +843,18 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
             timeout,
             json,
         } => return wait(&dir, event, timeout, json).await,
+        Command::State { json: as_json } => {
+            let state = keeper::state(&dir, &saved_or(find(given)?)?).await?;
+            match &state.reason {
+                _ if as_json => println!("{}", json(&state)?),
+                Some(why) => eprintln!("error: {}", why.message),
+                None => println!("{}", state.text()),
+            }
+            return Ok(match state.reason {
+                Some(_) => ExitCode::FAILURE,
+                None => ExitCode::SUCCESS,
+            });
+        }
         Command::Events { json, speak } => {
             let speaker = speak.then(Speaker::start).transpose()?;
             let each = |event: &serde_json::Value| {
@@ -1435,6 +1460,16 @@ async fn use_preset(
                 number = measured.number()
             );
         }
+        PresetAction::Check { name } if !preset::is_built_in(&name) => {
+            let began = Instant::now();
+            let preset = own::Own::load(dir, &name)?;
+            let looked = own::look(dir, &saved_or(find()?)?, &preset).await;
+            let answer = looked.map(|(answer, steps)| {
+                print!("{}", steps.unwrap_or_default());
+                answer
+            });
+            return finish(dir, "preset", answer, None, Out::default(), began);
+        }
         PresetAction::Check { name } => {
             let began = Instant::now();
             let preset = preset::load(&name)?;
@@ -1782,18 +1817,17 @@ fn request(command: Command) -> Result<Asked> {
             let press = Press::from_options(double, hold);
             let show = look.image.is_some();
             let request = match (at, y, name) {
-                (_, _, Some(name)) => Request::TapNamed {
+                (None, _, name) => Request::TapNamed {
                     named: Named {
-                        name,
-                        kind,
                         number: number.map(usize::from),
                         screen,
+                        ..Named::chosen(name, kind).map_err(|why| Error::Invalid(why.into()))?
                     },
                     press,
                     wait,
                     show,
                 },
-                (Some(Target::Across(x)), Some(y), None) => Request::Tap {
+                (Some(Target::Across(x)), Some(y), _) => Request::Tap {
                     x,
                     y,
                     press,
@@ -1801,7 +1835,7 @@ fn request(command: Command) -> Result<Asked> {
                     capture: look.capture,
                     show,
                 },
-                (Some(Target::Center), None, None) => Request::Tap {
+                (Some(Target::Center), None, _) => Request::Tap {
                     x: 0.5,
                     y: 0.5,
                     press,
@@ -1809,7 +1843,7 @@ fn request(command: Command) -> Result<Asked> {
                     capture: look.capture,
                     show,
                 },
-                (Some(Target::Place(_)), None, None) => {
+                (Some(Target::Place(_)), None, _) => {
                     return Err(Error::Invalid("a place does not work here".into()));
                 }
                 _ => {
@@ -1892,6 +1926,7 @@ fn request(command: Command) -> Result<Asked> {
         | Command::Use { .. }
         | Command::Shell
         | Command::Events { .. }
+        | Command::State { .. }
         | Command::Wait { .. }
         | Command::Net { .. }
         | Command::Labs { .. }
@@ -2134,7 +2169,14 @@ pub(crate) fn describe(answer: &Answer) -> String {
         text += &format!("\nThe screen now: {}", screen.trim_end());
     }
     if let Some(list) = &answer.list {
-        text += &format!("\n{}", list.text().trim_end());
+        text += &format!(
+            "\n{}",
+            list.text(
+                "`ohand screen`",
+                "`ohand tap --name`, or `--type` for a field without a name",
+            )
+            .trim_end()
+        );
     }
     text
 }

@@ -27,7 +27,7 @@ use orchardhand::{
 
 use tokio::{
     sync::{oneshot, watch},
-    task::{JoinHandle, spawn_blocking},
+    task::JoinHandle,
     time::{Instant, sleep, timeout},
 };
 
@@ -605,11 +605,12 @@ pub async fn keep_claimed(
     keeping
 }
 
+/// Ends the command when nobody waits for it any more. Otherwise a test could wait for it
+/// forever at its end.
 pub async fn run(folder: &Folder, args: &[&str]) -> Output {
-    let mut command = ohand(folder);
-    command.args(args);
-    let output = spawn_blocking(move || command.output().unwrap());
-    timeout(Duration::from_secs(30), output)
+    let mut command = tokio::process::Command::from(ohand(folder));
+    command.args(args).kill_on_drop(true);
+    timeout(Duration::from_secs(30), command.output())
         .await
         .expect("the command hangs")
         .unwrap()

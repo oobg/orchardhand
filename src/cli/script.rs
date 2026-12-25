@@ -109,13 +109,13 @@ pub fn step_command() -> clap::Command {
 enum StepCommand {
     /// Tap a point, a saved place such as @calc.7, or what has exactly this name in `ohand screen`
     Tap {
-        #[arg(required_unless_present = "name", value_name = "X")]
+        #[arg(required_unless_present_any = ["name", "kind"], value_name = "X")]
         at: Option<Target>,
         y: Option<f64>,
         #[arg(long, value_name = "NAME", conflicts_with_all = ["at", "y"])]
         name: Option<String>,
-        /// Only something of this type
-        #[arg(long = "type", value_name = "TYPE", requires = "name", conflicts_with_all = ["at", "y"])]
+        /// Only something of this type. Without a name, the only search_field or text_field there
+        #[arg(long = "type", value_name = "TYPE", conflicts_with_all = ["at", "y"])]
         kind: Option<ElementKind>,
         #[arg(long, conflicts_with = "hold")]
         double: bool,
@@ -132,8 +132,8 @@ enum StepCommand {
         /// Only if the field with this name has the cursor
         #[arg(long, value_name = "NAME", conflicts_with = "keyboard")]
         name: Option<String>,
-        /// Only a field of this type
-        #[arg(long = "type", value_name = "TYPE", requires = "name")]
+        /// Only a field of this type. Without a name, the only one there
+        #[arg(long = "type", value_name = "TYPE", conflicts_with = "keyboard")]
         kind: Option<ElementKind>,
     },
     /// Bring an app to the front
@@ -163,6 +163,9 @@ pub fn steps(
         let Some(StepLine { step }) = step else {
             continue;
         };
+        let chosen = |name, kind| {
+            Named::chosen(name, kind).map_err(|why| Error::Invalid(format!("line {number}: {why}")))
+        };
         let step = match step {
             StepCommand::Tap {
                 at,
@@ -173,19 +176,22 @@ pub fn steps(
                 hold,
             } => {
                 let press = Press::from_options(double, hold);
-                match (name, at, y) {
-                    (Some(name), ..) => Move::TapNamed { name, kind, press },
-                    (None, Some(Target::Across(x)), Some(y)) => Move::Tap { x, y, press },
-                    (None, Some(Target::Center), None) => Move::Tap {
+                match (at, y) {
+                    (Some(Target::Across(x)), Some(y)) => Move::Tap { x, y, press },
+                    (Some(Target::Center), None) => Move::Tap {
                         x: 0.5,
                         y: 0.5,
                         press,
                     },
-                    (None, Some(Target::Place(name)), None) => Move::TapSpot {
+                    (Some(Target::Place(name)), None) => Move::TapSpot {
                         spot: place(&name)
                             .map_err(|e| Error::Invalid(format!("line {number}: {e}")))?,
                         press,
                     },
+                    (None, None) => {
+                        let Named { name, kind, .. } = chosen(name, kind)?;
+                        Move::TapNamed { name, kind, press }
+                    }
                     _ => {
                         return Err(Error::Invalid(format!(
                             "line {number}: give a point, a place or a name"
@@ -202,7 +208,10 @@ pub fn steps(
             } => Move::Type {
                 text,
                 keyboard,
-                into: name.map(|name| Named::only(name, kind)),
+                into: match (&name, kind) {
+                    (None, None) => None,
+                    _ => Some(chosen(name, kind)?),
+                },
             },
             StepCommand::Open { app } => Move::Open { app },
             StepCommand::Home => Move::Go { to: Go::Home },
@@ -274,7 +283,8 @@ mod tests {
             "tap @screen.center 0.5",
             "tap @screen.top",
             "type hi --name To --keyboard english",
-            "type hi --type text_field",
+            "type hi --type button",
+            "type hi --type text_field --keyboard english",
         ] {
             let error = steps(&format!("swipe up\n{bad}"))
                 .err()

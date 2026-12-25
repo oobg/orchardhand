@@ -822,8 +822,12 @@ async fn connected(state: &super::state::State, welcome: &Welcome) -> Said {
         return Line::AgentConnected.into();
     };
     let device = way::devices(&[ip]).await.into_iter().next();
-    let device = device.unwrap_or(Device::Unknown(ip));
-    Said::with(Line::AgentConnectedFrom, device.to_string())
+    let device = match device.unwrap_or(Device::Unknown(ip)) {
+        // The owner has just given it the text, and a proxy would only confuse.
+        Device::This => "this computer".into(),
+        device => device.to_string(),
+    };
+    Said::with(Line::AgentConnectedFrom, device)
 }
 
 struct Real<'a> {
