@@ -18,12 +18,14 @@ use tokio::{
 
 use super::{
     App, Ask, Avoid, Basis, Button, Candidate, Change, Changes, Connect, Device, Direction, Expect,
-    Fault, Field, Fingers, Front, Fronts, Gesture, Go, Halt, Input, Job, Key, KeyPress, Launch,
-    Limits, Link, Listing, Look, MAX_FINGERS, MOST_SCREENS, Method, Moves, Outcome, Permit, Pick,
-    Power, Powering, Press, Reason, Report, SCREENS_KEPT, Scene, Scroll, Scrolled, Shot, ShotId,
-    Swipe, Tap, TapRead, Target, Ticket, Touch, Tracks, TreeReading, Turn, Type, Typed, Wait,
+    Fault, Field, Fingers, Front, Fronts, Gesture, Go, Halt, Input, Job, Key, KeyPress, KnownApps,
+    Launch, Limits, Link, Listing, Look, MAX_FINGERS, MOST_SCREENS, Method, Moves, Outcome, Permit,
+    Pick, Power, Powering, Press, Reason, Report, SCREENS_KEPT, Scene, Scroll, Scrolled, Shot,
+    ShotId, Swipe, Tap, TapRead, Target, Ticket, Touch, Tracks, TreeReading, Turn, Type, Typed,
+    Wait,
     event::{Evidence, Hub, Kind as EventKind, State, Track},
     keys::{self, Layout, Stroke, Verdict},
+    pace::Pace,
     screen::{Element, Mark, RawScreen, Screen, Selector},
     tree::{self, RawTree, Read, Says, Told, Tree, Unread},
 };
@@ -175,6 +177,7 @@ mod batch;
 mod checking;
 mod quick;
 mod slide;
+mod swipe;
 mod told;
 mod typing;
 
@@ -203,6 +206,11 @@ type Question = JoinHandle<Result<Front, Fault>>;
 /// How long a list of apps may take in all before the end of a connection cancels it.
 /// On a phone it took less than a second.
 const LAST_LISTING: Duration = Duration::from_secs(2);
+
+/// How long to leave the phone alone after a list of apps that was cut off. It doubles
+/// up to the second. Until then a caller hears that there is no answer about apps.
+const APPS_AGAIN: Duration = Duration::from_secs(30);
+const APPS_AGAIN_MOST: Duration = Duration::from_secs(300);
 
 /// From there until the connection is closed.
 const HEARS_CANCEL: Duration = Duration::from_millis(100);
@@ -289,6 +297,18 @@ struct Known {
     /// it has to be read again before anything is chosen from it.
     shows: Option<Says>,
     is_quick: bool,
+    /// Something was sent since. Nobody has to see that a list did not move.
+    is_used: bool,
+}
+
+impl Known {
+    fn expect(&self) -> Result<Expect, Reason> {
+        match &self.front {
+            Some(Front::App(app)) => Ok(Expect::App(app.clone())),
+            Some(Front::Home) => Ok(Expect::Home),
+            _ => Err(Reason::NoExpectedApp),
+        }
+    }
 }
 
 /// A reading that a caller may get if `is_sure`.
@@ -358,6 +378,9 @@ pub(super) struct Worker<C: Connect> {
     listing: Option<ListingApps>,
     /// See [`Control::are_apps_silent`].
     apps_silent: Arc<AtomicBool>,
+    /// When the apps may be asked for again.
+    apps_pace: Pace,
+    known_apps: KnownApps,
 
     /// Counts readings. A mark or ticket from another reading is never accepted.
     readings: u64,
@@ -487,6 +510,8 @@ impl<C: Connect> Worker<C> {
             quiet_since: None,
             listing: None,
             apps_silent: Arc::default(),
+            apps_pace: Pace::new(APPS_AGAIN, APPS_AGAIN_MOST),
+            known_apps: Arc::default(),
             readings: 0,
             captures: 0,
             shot: None,
@@ -538,6 +563,10 @@ impl<C: Connect> Worker<C> {
 
     pub fn apps_silent(&self) -> Arc<AtomicBool> {
         self.apps_silent.clone()
+    }
+
+    pub fn known_apps(&self) -> KnownApps {
+        self.known_apps.clone()
     }
 
     pub async fn run(mut self, mut jobs: mpsc::Receiver<Job>, mut rests: Rests) {
@@ -696,7 +725,16 @@ impl<C: Connect> Worker<C> {
         if let Some(listing) = self.listing.take() {
             // The old connection has been silent for long or is gone. It is not read
             // from while there is another one.
-            listing.end(Duration::ZERO).await;
+            if listing.end(Duration::ZERO).await {
+                self.apps_pace.gave_up();
+            }
+        }
+        if let Some(device) = &mut self.device {
+            // Two connections must not both show the screen and listen, least of all on
+            // a phone that is slow.
+            (self.armed_at, self.guard) = (None, None);
+            let _ = timeout(self.limits.call, device.clear()).await;
+            self.unplugged();
         }
         let link = self.link.clone();
         let replacing = self.device.is_some();
@@ -935,6 +973,10 @@ impl<C: Connect> Worker<C> {
                 let result = self.slide_read(slide, pick).await;
                 self.finish(result, tx).await;
             }
+            Ask::SwipeRead(swipe, tx) => {
+                let result = self.swipe_read(swipe).await;
+                self.finish(result, tx).await;
+            }
             Ask::Scroll(scroll, tx) => {
                 self.name(scroll.seen);
                 let result = self.scroll(scroll, After::Settled).await;
@@ -1007,6 +1049,9 @@ impl<C: Connect> Worker<C> {
         self.checking = None;
         self.input_at = Some(Instant::now());
         self.shot = None;
+        for known in &mut self.screens {
+            known.is_used = true;
+        }
         self.last_input = Some(Instant::now());
         if let Some(batch) = &self.tracks.batch {
             // However it ends from here, it is not safe to repeat.
@@ -2375,12 +2420,7 @@ impl<C: Connect> Worker<C> {
                     .iter()
                     .find(|kept| kept.id == *id && kept.reader == tap.how.reader);
                 let kept = kept.ok_or(Reason::OldMark)?;
-                let of = match &kept.front {
-                    Some(Front::App(app)) => Expect::App(app.clone()),
-                    Some(Front::Home) => Expect::Home,
-                    _ => return Err(Reason::NoExpectedApp),
-                };
-                Some((of, kept.shows.clone(), kept.is_quick))
+                Some((kept.expect()?, kept.shows.clone(), kept.is_quick))
             }
         };
         let mut how = tap.how;
@@ -2419,14 +2459,7 @@ impl<C: Connect> Worker<C> {
             let said = shown.said.take().filter(|_| path.is_none());
             self.get_ready(&expect, tap.press, said.as_ref()).await?;
             let is_last = readings == TAP_READINGS;
-            let may_tap = match self.since(&shown) {
-                Since::Same => true,
-                // Two readings said the same.
-                Since::Unknown => readings > 1,
-                // Every reading had a change in it, so something keeps moving.
-                Since::Changed(at) => is_last && at < shown.arrived,
-            };
-            if may_tap {
+            if self.may_go(&shown, readings) {
                 self.basis = Some(Basis::Tree);
                 let after = after_tap(tap.wait);
                 if let Some(path) = path {
@@ -2502,6 +2535,7 @@ impl<C: Connect> Worker<C> {
             front,
             shows: Some(tree.shows()),
             is_quick: tree.is_quick(),
+            is_used: false,
         });
     }
 
@@ -2544,6 +2578,17 @@ impl<C: Connect> Worker<C> {
             changes,
             said,
         })
+    }
+
+    /// Whether the screen surely is what the last of this many readings showed.
+    fn may_go(&mut self, shown: &Shown, readings: u32) -> bool {
+        match self.since(shown) {
+            Since::Same => true,
+            // Two readings said the same.
+            Since::Unknown => readings > 1,
+            // Every reading had a change in it, so something keeps moving.
+            Since::Changed(at) => readings == TAP_READINGS && at < shown.arrived,
+        }
     }
 
     fn since(&mut self, shown: &Shown) -> Since {
@@ -2731,23 +2776,7 @@ impl<C: Connect> Worker<C> {
         self.uncovered(before)?;
         self.arm_touch(expect).await?;
         self.stay_in(expect);
-        let (from, to) = match direction {
-            Direction::Down => SWIPE,
-            Direction::Up => (SWIPE.1, SWIPE.0),
-        };
-        let path = (0..=SWIPE_FRAMES)
-            .map(|i| {
-                let y = from + (to - from) * f64::from(i) / f64::from(SWIPE_FRAMES);
-                let rest = if i == SWIPE_FRAMES {
-                    SWIPE_REST
-                } else {
-                    SWIPE_FRAME
-                };
-                Point::new(0.5, y).map(|p| (p, rest))
-            })
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| Reason::Invalid(e.to_string()))?;
-        self.gesture(expect, &path).await?;
+        self.swipe_once(expect, direction).await?;
         self.aftermath(expect, before, after).await
     }
 
@@ -3269,8 +3298,13 @@ impl<C: Connect> Worker<C> {
     async fn apps(&mut self) -> Result<Vec<App>, Reason> {
         let limit = self.limits.quiet;
         let is_over = |old: &mut ListingApps| old.task.is_finished() || old.began.elapsed() > limit;
-        if let Some(old) = self.listing.take_if(is_over) {
-            old.end(Duration::ZERO).await;
+        if let Some(old) = self.listing.take_if(is_over)
+            && old.end(Duration::ZERO).await
+        {
+            self.apps_pace.gave_up();
+        }
+        if self.device.is_some() && self.listing.is_none() && self.apps_pace.is_resting() {
+            return Err(self.without_answer(Reason::AppsUnlisted, None).await);
         }
         let listing = match (&mut self.listing, &mut self.device) {
             (Some(running), Some(_)) => running,
@@ -3289,7 +3323,7 @@ impl<C: Connect> Worker<C> {
         let answer = match answer {
             Ok(answer) => answer,
             Err(_) => {
-                let why = self.without_answer(None).await;
+                let why = self.without_answer(Reason::AppsUnlisted, None).await;
                 let has_come = |listing: &mut ListingApps| listing.task.is_finished();
                 let Some(mut late) = self.listing.take_if(has_come) else {
                     return Err(why);
@@ -3299,23 +3333,33 @@ impl<C: Connect> Worker<C> {
                 (&mut late.task).await
             }
         };
-        self.listing = None;
+        let took = self.listing.take().map(|listing| listing.began.elapsed());
         let apps = answer.unwrap_or(Err(Fault::Slow));
+        if let (Ok(_), Some(took)) = (&apps, took) {
+            self.apps_pace.answered(took);
+        }
+        if let Ok(apps) = &apps {
+            let mut known = self.known_apps.lock().unwrap_or_else(|e| e.into_inner());
+            *known = Arc::new(apps.clone());
+        }
         self.note(&apps);
         apps.map_err(Reason::Phone)
     }
 
     /// A request about apps got no answer in time. Another question tells whether the
-    /// phone is silent about everything. `opening`: the app that was asked for. When it
-    /// is in front after all, only the answer is missing.
-    async fn without_answer(&mut self, opening: Option<&Expect>) -> Reason {
+    /// phone is silent about everything, and only if not, `why` is the reason. `opening`:
+    /// the app that was asked for. When it is in front after all, only the answer is
+    /// missing.
+    async fn without_answer(&mut self, why: Reason, opening: Option<&Expect>) -> Reason {
         match ask!(self, self.limits.call, ask_front()) {
             Ok(front)
                 if front != Front::Locked
                     && !opening.is_some_and(|app| is_expected(&front, app)) =>
             {
-                self.apps_silent.store(true, Ordering::Release);
-                Reason::AppsSilent
+                if why == Reason::AppsSilent {
+                    self.apps_silent.store(true, Ordering::Release);
+                }
+                why
             }
             Err(fault @ Fault::Lost(_)) => Reason::Phone(fault),
             Ok(_) | Err(_) => Reason::Phone(Fault::Slow),
@@ -3327,8 +3371,17 @@ impl<C: Connect> Worker<C> {
         if is_bundle_id(&app) {
             return Ok(app);
         }
-        let mut apps = self.apps().await?;
-        apps.retain(|a| a.name == app);
+        let named = |apps: &[App]| -> Vec<App> {
+            let same = apps.iter().filter(|a| a.name == app);
+            same.cloned().collect()
+        };
+        // The list can stay silent while apps open, so it is only asked for a new name.
+        let known = self.known_apps.lock();
+        let known = known.unwrap_or_else(|e| e.into_inner()).clone();
+        if let [one] = &named(&known)[..] {
+            return Ok(one.bundle_id.clone());
+        }
+        let apps = named(&self.apps().await?);
         match apps.as_slice() {
             [one] => Ok(one.bundle_id.clone()),
             _ => Err(Reason::AppChoice(apps)),
@@ -3385,11 +3438,14 @@ impl<C: Connect> Worker<C> {
         let began = Instant::now();
         let launched = ask!(self, self.limits.open, launch(&app));
         note_apps(&self.apps_silent, &launched);
-        // The phone opens apps, so a list that is still missing will not come.
+        // The phone opens apps, so a list that is still missing will not come. That says
+        // nothing about the next one.
         let (is_open, limit) = (launched.is_ok(), self.limits.open);
         let stuck = |old: &mut ListingApps| is_open && old.began.elapsed() > limit;
-        if let Some(old) = self.listing.take_if(stuck) {
-            old.end(Duration::ZERO).await;
+        if let Some(old) = self.listing.take_if(stuck)
+            && old.end(Duration::ZERO).await
+        {
+            self.apps_pace.gave_up();
         }
         // A refusal means that nothing happened. Without an answer, it may have.
         if !matches!(launched, Err(Fault::Failed(_) | Fault::Unsupported)) {
@@ -3402,7 +3458,7 @@ impl<C: Connect> Worker<C> {
             && self.unwanted().is_none()
         {
             let opening = (!is_expected(&front, &expect)).then_some(&expect);
-            return Err(self.without_answer(opening).await);
+            return Err(self.without_answer(Reason::AppsSilent, opening).await);
         }
         launched.map_err(Reason::Phone)?;
         self.last_app = None;
