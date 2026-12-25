@@ -3722,16 +3722,29 @@ async fn a_wrong_code_writes_nothing() {
     assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
 }
 
-/// How long to look for a frame that should not come.
-const SOON: Duration = Duration::from_millis(1500);
+/// How long to look for a frame that should not come. Any other comes by then.
+const SOON: Duration = Duration::from_millis(3500);
 /// And for one that should. Only a mistake takes that long.
 const EVER: Duration = Duration::from_secs(20);
 
 /// The first frame that the page gets, if there is one by then.
 async fn frame(window: &Window, longest: Duration) -> Option<u8> {
     let mut video = window.get("/video").send().await.unwrap();
-    let first = timeout(longest, video.chunk());
-    Some(first.await.ok()?.unwrap().unwrap()[0])
+    let first = async { first_frame(&mut video).await[0] };
+    timeout(longest, first).await.ok()
+}
+
+/// What comes after the signs of life, which have a length of zero.
+async fn first_frame(video: &mut reqwest::Response) -> Vec<u8> {
+    let mut data = Vec::new();
+    while data.len() < 5 || data.starts_with(&[0; 5]) {
+        if data.starts_with(&[0; 5]) {
+            data.drain(..5);
+        } else {
+            data.extend(video.chunk().await.unwrap().unwrap());
+        }
+    }
+    data
 }
 
 #[tokio::test]
@@ -3753,12 +3766,12 @@ async fn protected_apps_are_not_on_the_page() {
             _ => "protected",
         };
         window.phone.show(front);
-        let seen = (still().await.as_u16(), frame(&window, SOON).await);
-        assert_eq!(seen, (404, None));
-        let (now, _) = tokio::join!(
+        let (still, frame, now) = tokio::join!(
+            still(),
+            frame(&window, SOON),
             window.until(|now| now["hidden"] == why),
-            frame(&window, SOON)
         );
+        assert_eq!((still.as_u16(), frame), (404, None));
         assert_eq!(now["has_picture"], true);
     }
     window.phone.show(Front::Home);
@@ -3769,7 +3782,7 @@ async fn protected_apps_are_not_on_the_page() {
 
     // It comes to the front while someone watches.
     let mut video = window.get("/video").send().await.unwrap();
-    video.chunk().await.unwrap().unwrap();
+    first_frame(&mut video).await;
     window.phone.show(Front::App(bank()));
     window.until(|now| now["hidden"] == "protected").await;
     // What was sent before that may still be on its way.
@@ -3780,15 +3793,43 @@ async fn protected_apps_are_not_on_the_page() {
 }
 
 #[tokio::test]
+async fn the_page_asks_the_iphone_nothing_and_shows_a_slow_one_too() {
+    let window = window().await;
+    window.phone.set_pace(crate::fake::Pace {
+        front: Duration::from_millis(1500),
+        ready: Duration::ZERO,
+        touch: Duration::ZERO,
+        launch: Duration::ZERO,
+        picture: Duration::ZERO,
+        change: Duration::ZERO,
+        settle: Duration::ZERO,
+    });
+    assert!(!window.store.read().unwrap().protected.is_empty());
+    let asked = window.phone.questions();
+    let began = std::time::Instant::now();
+    assert_eq!(frame(&window, EVER).await, Some(1));
+    // It could be of another app until the iPhone would have told.
+    assert!(began.elapsed() >= window.desk.late_news());
+    window.until(|now| now["is_late"] == true).await;
+    assert_eq!(window.phone.questions(), asked);
+
+    window.store.update(|s| s.protected.clear()).unwrap();
+    let began = std::time::Instant::now();
+    assert_eq!(frame(&window, EVER).await, Some(1));
+    assert!(began.elapsed() < window.desk.late_news());
+    window.until(|now| now["is_late"] == false).await;
+}
+
+#[tokio::test]
 async fn the_page_does_not_show_an_app_switcher_that_was_left_open() {
     let (phone, store) = (Fake::default(), temporary());
     let desk = after_recents(&phone, &store).await;
-    wait_while!(desk.may_show().await == Err(Hidden::NotConnected));
-    assert_eq!(desk.may_show().await, Err(Hidden::Switcher));
+    let may_show = |front| desk.may_show(Some(&front));
+    wait_while!(may_show(Front::Home) == Err(Hidden::NotConnected));
     // Another app in front does not mean that the cards are gone from the screen.
     for front in [Front::Home, Front::App("com.example.next".into())] {
-        phone.show(front);
-        assert_eq!(desk.may_show().await, Err(Hidden::Switcher));
+        phone.show(front.clone());
+        assert_eq!(may_show(front), Err(Hidden::Switcher));
     }
 
     let (id, _) = connect(&store, Rights::ALL, "test");
@@ -3798,7 +3839,7 @@ async fn the_page_does_not_show_an_app_switcher_that_was_left_open() {
     };
     let began = std::time::Instant::now();
     let shown = async {
-        while desk.may_show().await.is_err() {
+        while may_show(Front::Home).is_err() {
             sleep(Duration::from_millis(10)).await;
         }
         began.elapsed()
@@ -3866,10 +3907,7 @@ async fn the_page_says_when_something_may_still_be_held_down() {
 async fn the_picture_comes_as_video_and_as_an_image() {
     let window = window().await;
     let mut video = window.get("/video").send().await.unwrap();
-    let mut data = Vec::new();
-    while data.len() < 5 {
-        data.extend(video.chunk().await.unwrap().unwrap());
-    }
+    let mut data = first_frame(&mut video).await;
     assert_eq!(data[0], 1, "it starts with a key frame");
     let length = u32::from_be_bytes(data[1..5].try_into().unwrap()) as usize;
     while data.len() < 5 + length {
