@@ -179,7 +179,7 @@ impl Live {
         }
         let event = match request {
             // Not its name, which is on the screen.
-            Request::TapNamed { .. } => event("input.tap"),
+            Request::TapNamed { .. } | Request::Pick { .. } => event("input.tap"),
             Request::Tap { x, y, .. } => Event {
                 point: Some(Place {
                     x: *x,
@@ -199,9 +199,11 @@ impl Live {
                 steps: Some(steps.len()),
                 ..event("input.batch")
             },
-            Request::Apps | Request::Screen | Request::Read { .. } | Request::Check { .. } => {
-                event("input.other")
-            }
+            Request::Apps
+            | Request::Screen
+            | Request::Read { .. }
+            | Request::Choices { .. }
+            | Request::Check { .. } => event("input.other"),
         };
         let is_command = true;
         Some(self.queue(

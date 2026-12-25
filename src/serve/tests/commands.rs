@@ -247,12 +247,13 @@ fn named(name: &str, screen: Option<&str>) -> Request {
 /// The number in a text of a screen.
 fn number(text: &str) -> String {
     let screen = text.split("screen ").nth(1).unwrap();
-    screen.split(' ').next().unwrap().into()
+    screen.split_whitespace().next().unwrap().into()
 }
 
 /// What a person or a program gets, without what is different each time.
 fn told(mut answer: Told) -> String {
-    let text = answer.text.take().unwrap_or_default();
+    let list = answer.list.take().map(|list| list.text());
+    let text = answer.text.take().or(list).unwrap_or_default();
     answer.input = None;
     answer.timing.clear();
     answer.calls.clear();
@@ -327,6 +328,9 @@ async fn a_command_gets_the_same_answer_through_the_server() {
             part(Part::Outline),
             part(Part::Section("start".into())),
             part(Part::Section("no such one".into())),
+            Request::Choices {
+                goal: "plan".into(),
+            },
             named("Secret plan", None),
             named("Secret plan", Some("1-1")),
             named("7", None),
@@ -353,8 +357,26 @@ async fn a_command_gets_the_same_answer_through_the_server() {
                 assert!(with.contains("Secret plan") && with.contains("withheld"));
             }
         }
-        // Another screen since then.
         if is_tapped {
+            // The number of a list, and the next list.
+            let choices = Request::Choices {
+                goal: "plan".into(),
+            };
+            let pick = |list: Told| Request::Pick {
+                screen: list.list.unwrap().screen,
+                number: 1,
+                press: Press::Once,
+                look: true,
+                goal: None,
+            };
+            let with = pick(both.ask(choices.clone()).await);
+            let with = both.ask(with).await;
+            let without = pick(session.handle(&choices, &|_| {}).await);
+            let without = session.handle(&without, &|_| {}).await;
+            assert_eq!(with.outcome, Ending::Sent, "{with:?}");
+            assert!(with.list.is_some());
+            assert_eq!(told(with), told(without));
+            // Another screen since then.
             let from = [
                 both.ask(read(false, false)).await,
                 session.handle(&read(false, false), &|_| {}).await,
@@ -371,6 +393,18 @@ async fn a_command_gets_the_same_answer_through_the_server() {
             assert_eq!(code(&with), "screen_changed");
             let said = crate::cli::describe(&with);
             let next = "from the screen below, with its number in --screen.\nThe screen now: ";
+            assert!(said.contains(next), "{said}");
+            assert_eq!(told(with), told(without));
+            let with = pick(both.ask(choices.clone()).await);
+            let without = pick(session.handle(&choices, &|_| {}).await);
+            for phone in [&both.server.phone, &alone] {
+                phone.shows(tree.clone());
+            }
+            let with = both.ask(with).await;
+            let without = session.handle(&without, &|_| {}).await;
+            assert_eq!(code(&with), "screen_changed");
+            let said = crate::cli::describe(&with);
+            let next = "Next: Choose again from the list below, with its screen and number.\n(text";
             assert!(said.contains(next), "{said}");
             assert_eq!(told(with), told(without));
         }

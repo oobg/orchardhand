@@ -67,6 +67,31 @@ pub struct Named {
     pub screen: Option<String>,
 }
 
+impl Named {
+    /// What finds this element on this screen.
+    pub(super) fn of(tree: &Tree, element: &Element) -> Self {
+        let mut named = Self {
+            name: element.name.clone().unwrap_or_default(),
+            kind: Some(element.kind.into()),
+            number: None,
+            screen: Some(tree.screen_id.clone()),
+        };
+        let same: Vec<_> = tree.elements.iter().filter(|e| named.fits(e)).collect();
+        if same.len() > 1 {
+            let place = same.iter().position(|e| e.id == element.id);
+            named.number = place.map(|i| i + 1);
+        }
+        named
+    }
+
+    fn fits(&self, element: &Element) -> bool {
+        // Someone could copy it from the text of the screen.
+        let is_called = |name: &str| name == self.name || written(name) == self.name;
+        element.name.as_deref().is_some_and(is_called)
+            && self.kind.is_none_or(|kind| kind == element.kind.into())
+    }
+}
+
 /// One of several that fit. The name is the one that was asked for.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Choice {
@@ -155,24 +180,24 @@ pub fn picker(
     (pick, why)
 }
 
-/// The element, only when there is no doubt which one it is.
-pub fn find<'a>(tree: &'a Tree, wanted: &Named) -> Result<&'a Element, Unclear> {
-    if wanted.name.trim().is_empty() {
-        return Err(Unclear::NoName);
-    }
+/// Whether something on this screen may be chosen by its name.
+pub(super) fn check(tree: &Tree) -> Result<(), Unclear> {
     if !tree.is_of_an_app() {
         return Err(Unclear::NoApp);
     }
     if !tree.complete {
         return Err(Unclear::Incomplete);
     }
-    let fits = |e: &&Element| {
-        // Someone could copy it from the text of the screen.
-        let is_called = |name: &str| name == wanted.name || written(name) == wanted.name;
-        e.name.as_deref().is_some_and(is_called)
-            && wanted.kind.is_none_or(|kind| kind == e.kind.into())
-    };
-    let found: Vec<&Element> = tree.elements.iter().filter(fits).collect();
+    Ok(())
+}
+
+/// The element, only when there is no doubt which one it is.
+pub fn find<'a>(tree: &'a Tree, wanted: &Named) -> Result<&'a Element, Unclear> {
+    if wanted.name.trim().is_empty() {
+        return Err(Unclear::NoName);
+    }
+    check(tree)?;
+    let found: Vec<&Element> = tree.elements.iter().filter(|e| wanted.fits(e)).collect();
     let element = match (found.as_slice(), wanted.number) {
         ([], _) => return Err(Unclear::NotFound),
         ([one], None) => *one,
