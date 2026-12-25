@@ -25,7 +25,7 @@ use orchardhand::{
         handover::{self, LetGo},
         invite::{self, Trust},
         journal, shortcut,
-        state::{Asking, Connection, Rights, Store, is_bundle_id},
+        state::{Asking, Connection, Rights, SETTINGS, Store, is_bundle_id},
         view, welcome,
     },
 };
@@ -150,6 +150,11 @@ pub enum Protected {
     /// Protect an app, e.g. com.example.bank
     Add {
         /// From `ohand apps`
+        bundle_id: String,
+    },
+    /// Let agents open the Settings app for you. They can neither see nor use it
+    Guide {
+        /// Only com.apple.Preferences
         bundle_id: String,
     },
     /// Let agents use an app again
@@ -499,25 +504,36 @@ fn about_app(asking: &Asking, rights: Rights, device: &Device, language: Languag
 fn protected(store: &Store, command: Protected) -> Result<()> {
     match command {
         Protected::List => {
-            for id in store.read()?.protected {
-                println!("{id}");
+            let state = store.read()?;
+            for id in &state.protected {
+                let note = match state.may_open(id) {
+                    true => "  (agents may open it)",
+                    false => "",
+                };
+                println!("{id}{note}");
             }
         }
         Protected::Add { bundle_id } => {
             if !is_bundle_id(&bundle_id) {
                 return Err(why::NEEDS_BUNDLE_ID.error(&[]));
             }
-            store.update(|s| s.protected.insert(bundle_id))?;
+            store.update(|s| s.protect(bundle_id))?;
+        }
+        Protected::Guide { bundle_id } => {
+            if !bundle_id.eq_ignore_ascii_case(SETTINGS) {
+                return Err(Error::Invalid(format!(
+                    "only the Settings app can be opened this way: {SETTINGS}"
+                )));
+            }
+            store.update(|s| s.guide(SETTINGS))?;
+            println!("Agents may open Settings for you now. They can neither see nor use it.");
         }
         Protected::Remove { bundle_id } => {
             let removed = store.update(|s| {
                 if bundle_id.eq_ignore_ascii_case(shortcut::APP) && shortcut::is_on(store) {
                     return Err(why::SHORTCUT_ON.error(&[]));
                 }
-                let before = s.protected.len();
-                s.protected
-                    .retain(|id| !id.eq_ignore_ascii_case(&bundle_id));
-                Ok(before != s.protected.len())
+                Ok(s.unprotect(&bundle_id))
             })??;
             if !removed {
                 return Err(why::NOT_PROTECTED.error(&[]));

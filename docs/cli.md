@@ -61,6 +61,10 @@ half a second, or in `--time SECONDS`. With `--hold SECONDS` the finger rests at
 how icons and the rows of some lists are moved. Both together last up to 10 seconds. `ohand grid swipe` has the same
 options. Holding first was only tried with a pretend iPhone.
 
+While apps are protected, a finger of `swipe`, `pinch` and `rotate` has to go down at 0.08 of the height or lower, also in
+`run`. A swipe from the top edge opens something of iOS over the app, and `ohand` cannot tell what that shows. So nothing is sent,
+and the reason is `top_edge`. `swipe up` and `swipe down` are not affected. This was tried with a pretend iPhone only.
+
 `pinch X Y --zoom 2` opens two fingers around a point to twice as far apart, and `--zoom 0.5` closes them to half.
 It goes from 0.2 to 5. `rotate X Y --by 90` turns two fingers clockwise around a point. Both take half a second, or
 `--time SECONDS`. If they are cut short, both fingers are lifted and the result is `unknown`.
@@ -186,8 +190,14 @@ The whole screen has 6 elements. Its number is 1f0c22ab-3.
   keyboard are left out.
 - It leaves out most of the screen, so read all of it with `ohand screen` before something that matters.
 - For agents, `iphone_read_screen` takes `"summary": "ko"`.
+- `ohand screen --summary --speak` also reads it aloud, in the language of the computer. It says so when the screen could
+  not be read, and leaves out the number of the screen. Control-C stops it. With `spd-say`, the sentence is finished first.
+- **Everybody near the computer hears it.** Withheld values are never in it.
+- When there is Korean in it, it uses a Korean voice. Without one it says that Korean words are left out. On Linux it
+  does not notice that. Other languages are not looked after.
+- With `spd-say`, other users of the same computer can see the words while they are said.
 
-It was only tried with a pretend iPhone, and not with a screen reader.
+It was only tried with a pretend iPhone, and not with a screen reader. The voices of Linux and Windows were not tried.
 
 ### Section by section
 
@@ -619,6 +629,14 @@ ohand do family "I am on my way"
   Nothing is tapped for it, and the run stays stopped. There is no proposal for a `see` step, for one with `--ask`, for names
   that may ask you, such as Send, Pay or Delete, or for a new name with another number or with a word that you typed. If you say
   no, nothing of the new name is kept.
+- **A preset that was not used for 90 days is put away.** It leaves the list, and agents no longer see it. Nothing is deleted.
+  `ohand preset list --away` shows what was put away, and `ohand preset restore NAME` brings one back. Running it brings it back
+  too. Agents then see it again if you let them before. The 90 days count from the last run, whatever came of it, or from
+  when you saved or changed it, if that is later. After `ohand history clear` they begin again. While the history is off, nobody
+  knows what is used, so nothing is put away.
+- **You can have 10 presets for one app and 40 in total**, without those that were put away. When it is full, a new one is not
+  saved. `ohand` names the ones that were not used for the longest time, and you decide which one to remove. It never removes or
+  merges any by itself. Running a preset that was put away works also when the list is full.
 - The steps are in the folder `presets` in the folder of `ohand`. They work on every iPhone that shows the same names, so
   not in another language. They do not run in `ohand shell`.
 
@@ -846,7 +864,8 @@ The commands follow the same file as `ohand serve`.
   use the command line too. A running input stops, and `ohand take` says whether the iPhone confirmed that nothing is held
   down. It works without `ohand serve`. What was asked for or seen before does not count after `ohand give`.
 - While a protected app is in front, there is no picture and no input. `home` and `open` still work, so that you can leave
-  it. `open` refuses to open a protected app.
+  it. `open` refuses to open a protected app, except Settings when the owner
+  [allows that](access.md#protected-apps).
 - A locked iPhone gets no input.
 - `key lock` turns the screen off whatever is in front, also after `ohand take` or when the rules cannot be read.
 - If the iPhone does not say which app is in front, there is no picture and no input. `open` and `home` still work.
