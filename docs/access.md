@@ -225,13 +225,16 @@ control back. This was not tried with a real screen reader yet.
 - When the iPhone cannot be reached, the page says [why and what to do](reference/status.md#causes). It never shows an
   address.
 - The iPhone sends its screen for as long as the page is open, also while no agent works. That needs battery and data.
-- While you have control, the iPhone sends no picture.
+- While you have control, the iPhone sends no picture, and the page gets nothing that came before and was not sent yet.
 - A browser that cannot decode HEVC, such as Firefox, shows no picture of a real iPhone. Of the pretend one, it gets a
   still picture every few seconds.
 - The page is only on `127.0.0.1`. Other devices, including those in your tailnet, cannot open it.
 - An open page works for 12 hours, or until you run `ohand view --close` or the server stops.
 - **Protected apps are not on the page either**, because an agent on the same computer could see it. The same goes when the
   app in front is not clear, and after `ohand recents` until agents [get pictures again](serve.md).
+- **Run `ohand take` before you type a password by hand.** Otherwise the page can show it, with the keyboard and the keys
+  that you press.
+- Notifications of a protected app can be on the page, as banners over other apps and on the lock screen.
 - **While you protect any app, the picture is about 2 to 3 seconds late.** An iPhone can take 2 seconds to tell that
   another app is in front, so `ohand` waits that long before it shows a picture. Without protected apps it does not wait.
   After another app came to the front, its picture starts about 3 seconds later than that.

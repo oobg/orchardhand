@@ -26,6 +26,7 @@ use crate::{
         App, Asks, Direction, Front, Outcome, Power, Press,
         keys::Layout,
         tree::{Orientation, RawElement, RawTree},
+        watching::{Film, VideoFrame},
     },
     elements::{Named, Part},
     fake::{Fake, SLOW, Trouble},
@@ -4049,10 +4050,14 @@ struct Window {
 
 /// The page of a pretend iPhone, opened by its owner.
 async fn window() -> Window {
-    let (phone, store) = (Fake::default(), temporary());
+    let phone = Fake::default();
+    window_with(phone.clone(), Arc::new(phone)).await
+}
+
+async fn window_with(phone: Fake, screen: Arc<dyn view::Screen>) -> Window {
+    let store = temporary();
     let desk = desk_for(&phone, store.clone());
     let serving = handover::serve(&store).unwrap();
-    let screen = Arc::new(phone.clone());
     let view = view::open(store.clone(), desk.clone(), Some(screen));
     let view = view.await.unwrap();
     let address = view::address(&store).unwrap();
@@ -4408,7 +4413,7 @@ async fn frame(window: &Window, longest: Duration) -> Option<u8> {
 /// What comes after the signs of life, which have a length of zero.
 async fn first_frame(video: &mut reqwest::Response) -> Vec<u8> {
     let mut data = Vec::new();
-    while data.len() < 5 || data.starts_with(&[0; 5]) {
+    while data.len() < 6 || data.starts_with(&[0; 5]) {
         if data.starts_with(&[0; 5]) {
             data.drain(..5);
         } else {
@@ -4416,6 +4421,47 @@ async fn first_frame(video: &mut reqwest::Response) -> Vec<u8> {
         }
     }
     data
+}
+
+#[tokio::test]
+async fn nothing_goes_to_the_page_once_the_owner_took_the_iphone_back() {
+    let film = Film::default();
+    let window = window_with(Fake::default(), Arc::new(film.clone())).await;
+    window.store.update(|s| s.protected = [].into()).unwrap();
+    let show = |number: u8| {
+        film.show(VideoFrame {
+            is_key: true,
+            data: [number].into(),
+            made: None,
+            came: tokio::time::Instant::now(),
+        });
+    };
+    let mut video = window.get("/video").send().await.unwrap();
+    let begins = async {
+        loop {
+            show(1);
+            if let Ok(first) = timeout(Duration::from_millis(100), first_frame(&mut video)).await {
+                break first;
+            }
+        }
+    };
+    assert_eq!(timeout(EVER, begins).await.unwrap()[5], 1);
+    // What was sent already may still come.
+    let rest = async { while video.chunk().await.unwrap().is_some() {} };
+    let _ = timeout(Duration::from_millis(300), rest).await;
+
+    // Before the page can look, one that came and one that comes.
+    show(2);
+    film.pause(true);
+    show(3);
+    let none = timeout(Duration::from_secs(1), first_frame(&mut video)).await;
+    assert!(none.is_err(), "{none:?}");
+    window.until(|now| now["hidden"] == "taken").await;
+    film.pause(false);
+    window.until(|now| now["hidden"].is_null()).await;
+    show(4);
+    let next = timeout(EVER, first_frame(&mut video)).await.unwrap();
+    assert_eq!(next[5..], [4]);
 }
 
 #[tokio::test]

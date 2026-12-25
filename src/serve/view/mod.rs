@@ -607,7 +607,7 @@ impl Page {
         let allows = |seen: &Seen| seen.fine.allows(Some(made), made);
         let is_known = |seen: &Seen| allows(seen).is_some();
         let seen = seen.wait_for(is_known).await.ok()?;
-        (allows(&seen) == Some(true)).then_some(png)
+        (allows(&seen) == Some(true) && !screen.is_paused()).then_some(png)
     }
 
     fn now(&self) -> Now {
@@ -737,6 +737,13 @@ async fn video(State(page): State<Page>, Extension(token): Extension<Token>) -> 
                 if !is_fine || needs_key && !frame.is_key {
                     needs_key = true;
                     continue;
+                }
+                // The look may be from before the owner took the iPhone back. Nothing may
+                // wait between this and the first byte.
+                if screen.is_paused() {
+                    held.clear();
+                    needs_key = true;
+                    break;
                 }
                 needs_key = false;
                 let length = u32::try_from(frame.data.len()).map_err(io::Error::other)?;

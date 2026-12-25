@@ -4,7 +4,10 @@
 //! everybody who watches gets the same frames of it. It stays open while somebody
 //! watches, but not while the owner uses the iPhone. Nothing is kept.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{
+    Arc, Mutex, PoisonError,
+    atomic::{AtomicBool, Ordering},
+};
 
 use tokio::{
     sync::{broadcast, watch},
@@ -39,6 +42,8 @@ pub struct Film {
     begun: Arc<watch::Sender<u64>>,
     fronts: Arc<Mutex<Option<Fronts>>>,
     wanted: Arc<watch::Sender<Wanted>>,
+    /// Frames were left out, and what comes next needs them.
+    has_gap: Arc<AtomicBool>,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -56,6 +61,7 @@ impl Default for Film {
             begun: Arc::default(),
             fronts: Arc::default(),
             wanted: Arc::default(),
+            has_gap: Arc::default(),
         }
     }
 }
@@ -89,6 +95,9 @@ impl Film {
     pub fn pause(&self, is_paused: bool) {
         self.wanted
             .send_modify(|wanted| wanted.is_paused = is_paused);
+        if !is_paused && self.has_gap.load(Ordering::SeqCst) {
+            self.wants_key();
+        }
     }
 
     /// Tells whenever [`Film::is_wanted`] may have changed.
@@ -112,7 +121,19 @@ impl Film {
         *self.begun.borrow()
     }
 
+    /// Leaves out what comes while the owner uses the iPhone, and then everything until
+    /// the next key frame.
     pub fn show(&self, frame: VideoFrame) {
+        if self.is_paused() {
+            self.has_gap.store(true, Ordering::SeqCst);
+            return;
+        }
+        if self.has_gap.load(Ordering::SeqCst) {
+            if !frame.is_key {
+                return;
+            }
+            self.has_gap.store(false, Ordering::SeqCst);
+        }
         // Fails when nobody watches.
         let _ = self.frames.send(frame);
     }
@@ -143,5 +164,38 @@ impl Drop for Viewer {
         self.frames = broadcast::Sender::new(1).subscribe();
         let left = Some(Instant::now());
         self.film.wanted.send_modify(|wanted| wanted.left = left);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nobody_gets_what_came_while_the_owner_used_the_iphone() {
+        let film = Film::default();
+        let mut viewer = film.watch();
+        let show = |is_key, number| {
+            film.show(VideoFrame {
+                is_key,
+                data: [number].into(),
+                made: None,
+                came: Instant::now(),
+            });
+        };
+        show(true, 1);
+        film.pause(true);
+        show(true, 2);
+        let begun = film.begun();
+        film.pause(false);
+        assert!(film.begun() > begun, "it needs a new key frame");
+        show(false, 3);
+        show(true, 4);
+        show(false, 5);
+        let got = std::iter::from_fn(|| viewer.frames.try_recv().ok());
+        assert_eq!(
+            got.map(|frame| frame.data[0]).collect::<Vec<_>>(),
+            [1, 4, 5]
+        );
     }
 }
