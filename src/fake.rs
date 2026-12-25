@@ -12,8 +12,8 @@ use tokio::sync::{broadcast, watch};
 
 use crate::{
     control::{
-        App, Asking, Button, Changes, Connect, Device, Fault, Front, Input, Launch, Listing,
-        Reading, Say, Scene, Touch, TreeReading,
+        App, Asking, Button, Changes, Connect, Device, Fault, Front, Fronts, Heard, Input, Launch,
+        Listing, Reading, Say, Scene, Touch, TreeReading,
         tree::{RawElement, RawTree, Unread},
     },
     phone::Point,
@@ -121,6 +121,8 @@ struct State {
     is_dark: bool,
     /// It only changes at once, when something is opened.
     screen: watch::Sender<Scene>,
+    /// Tells on its own what is in front.
+    heard: Option<watch::Sender<Option<Heard>>>,
     /// Happen once.
     before_input: Option<Then>,
     during_input: Option<Then>,
@@ -179,6 +181,7 @@ impl Default for Fake {
                 is_still: true,
                 changed: None,
             }),
+            heard: None,
             before_input: None,
             during_input: None,
             after_reading: None,
@@ -290,6 +293,36 @@ impl Fake {
 
     pub fn show(&self, front: Front) {
         self.state().front = front;
+    }
+
+    /// From now on it tells on its own what is in front, like a real one.
+    #[cfg(test)]
+    pub fn tells(&self) {
+        self.state().heard = Some(watch::Sender::new(None));
+        let phone = Arc::downgrade(&self.0);
+        tokio::spawn(async move {
+            while let Some(phone) = phone.upgrade().map(Self) {
+                phone.tell();
+                drop(phone);
+                tokio::time::sleep(FRAME / 5).await;
+            }
+        });
+    }
+
+    #[cfg(test)]
+    fn tell(&self) {
+        let state = self.state();
+        let Some(heard) = &state.heard else {
+            return;
+        };
+        let (now, front) = (tokio::time::Instant::now(), state.front.clone());
+        let last = heard.borrow().clone().filter(|last| last.front == front);
+        heard.send_replace(Some(Heard {
+            front,
+            since: last.map_or(now, |last| last.since),
+            asked: now,
+            moving_since: None,
+        }));
     }
 
     /// Does this once while the iPhone gets ready for the next touch or key. By then
@@ -615,6 +648,15 @@ impl Device for Fake {
 
     fn changes(&mut self) -> Option<Changes> {
         Some(self.state().screen.subscribe())
+    }
+
+    fn is_flickering(&mut self) -> bool {
+        false
+    }
+
+    fn fronts(&mut self) -> Option<Fronts> {
+        let state = self.state();
+        state.heard.as_ref().map(watch::Sender::subscribe)
     }
 
     fn has_emoji_keyboard(&self) -> bool {

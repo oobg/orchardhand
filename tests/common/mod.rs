@@ -18,8 +18,8 @@ use orchardhand::{
         saved::{Address, write_private},
     },
     control::{
-        App, Asking, Button, Changes, Connect, Device, Fault, Front, Input, Launch, Listing, Power,
-        Powering, Reading, Say, Scene, Touch, TreeReading,
+        App, Asking, Button, Changes, Connect, Device, Fault, Front, Fronts, Input, Launch,
+        Listing, Power, Powering, Reading, Say, Scene, Touch, TreeReading,
         keys::{Layout, Stroke, play},
         tree::{RawElement, RawTree, Unread},
     },
@@ -419,6 +419,10 @@ impl Device for Fake {
         Some(self.at().changes.subscribe())
     }
 
+    fn is_flickering(&mut self) -> bool {
+        false
+    }
+
     async fn touch(&mut self, touch: Touch) -> Result<(), Fault> {
         let time = {
             let mut phone = self.at();
@@ -465,6 +469,10 @@ impl Device for Fake {
             *field.value.get_or_insert_default() += &play(&strokes, Layout::English);
         }
         Ok(())
+    }
+
+    fn fronts(&mut self) -> Option<Fronts> {
+        None
     }
 
     fn has_emoji_keyboard(&self) -> bool {
