@@ -339,6 +339,27 @@ ohand grid swipe H28 H8 --time 1             # drags from one cell to the other
 - The lines are only in your file. `ohand screen` right before gives the same screen without them.
 - `ohand run` does not know cells yet, and agents of `ohand serve` have no tool for them.
 
+### Zones
+
+A zone is a part of an app with a name, such as the list in the middle. A swipe inside of it does not move what is around
+it.
+
+```sh
+ohand grid screen --image now.png     # with the app in front
+ohand zone set feed B6:O30            # from the first cell to the last, both included
+ohand swipe up --in feed
+ohand zone list                       # the zones on this iPhone, in percent of the screen
+ohand zone remove feed
+```
+
+- A zone belongs to the app of the picture and to this iPhone. Several apps can have one with the same name, and
+  `--in feed` takes that of the app in front. If it has none, nothing is sent (`wrong_app`).
+- The finger stays inside the zone and away from the edges of the screen, where iOS would take it. It goes as far as
+  `swipe up` does, or less in a low zone. A zone that is too small for that is refused.
+- It is saved as a part of the screen. When the app moves its list, set the zone again.
+- Like every swipe, it needs a picture from just before. Everything that refuses a swipe refuses this one too.
+- `ohand run` and agents of `ohand serve` do not know zones yet. This was tried with a pretend iPhone only.
+
 ## Several steps
 
 `ohand shell` reads one command per line, without the word `ohand`. It is not a shell on the iPhone, and it runs no

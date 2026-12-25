@@ -410,10 +410,12 @@ pub const MORE: &[More] = &[
         notes: &[
             "`up` moves the finger up, so it shows what is further down.",
             "To drag sideways, give two points: X1 Y1 X2 Y2.",
+            "--in swipes inside of a zone, so it scrolls that part and not the page around it. Name one with `ohand zone set`.",
             "To move an icon or a row of a list, rest the finger on it first with --hold. That time and --time are up to 10 seconds together.",
         ],
         examples: &[
             "ohand swipe up --image now.png",
+            "ohand swipe up --in feed",
             "ohand swipe 0.9 0.5 0.1 0.5 --image now.png",
             "ohand swipe 0.5 0.7 0.5 0.4 --time 1",
             "ohand swipe 0.2 0.3 0.8 0.3 --hold 1 --time 1",
@@ -717,6 +719,35 @@ pub const MORE: &[More] = &[
     More {
         command: "point remove",
         examples: &["ohand point remove calc.7"],
+        ..NONE
+    },
+    More {
+        command: "zone",
+        group: "Your own names",
+        examples: &["ohand zone list"],
+        ..NONE
+    },
+    More {
+        command: "zone set",
+        notes: &[
+            "Needs a picture from `ohand grid screen` of the app. The last grid counts. Both cells are part of the zone.",
+            "It belongs to that app, so several apps can have one with the same name.",
+            "It is saved as a part of the screen, so it stays there when the app changes.",
+        ],
+        examples: &["ohand zone set feed B6:O30"],
+        ..NONE
+    },
+    More {
+        command: "zone list",
+        examples: &["ohand zone list"],
+        ..NONE
+    },
+    More {
+        command: "zone remove",
+        examples: &[
+            "ohand zone remove feed",
+            "ohand zone remove feed --app com.apple.news",
+        ],
         ..NONE
     },
     More {
