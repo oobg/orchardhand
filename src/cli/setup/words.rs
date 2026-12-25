@@ -700,7 +700,7 @@ lines! {
         "Nothing was saved. The draft is still there."
         "아무것도 저장하지 않았습니다. 초안은 그대로 있습니다.";
     PresetShown
-        "Agents see its name and its app now. `{ohand} preset hide {detail}` takes that back."
+        "Agents see its name and its app now. To take that back, run `{ohand} preset hide {detail}`."
         "이제 에이전트가 프리셋의 이름과 앱을 봅니다. 다시 숨기려면 `{ohand} preset hide {detail}` 명령을 실행하세요.";
     PresetNotShown
         "Agents do not see it."
