@@ -763,6 +763,10 @@ pub(crate) fn is_hidden(c: char) -> bool {
             | '\u{e0000}'..='\u{e0fff}'
             // Line separators and the empty braille pattern.
             | '\u{2028}' | '\u{2029}' | '\u{2800}'
+            // Notes between lines, and signs of old scripts and of music that
+            // most fonts do not draw.
+            | '\u{fff9}'..='\u{fffb}' | '\u{70f}' | '\u{1107f}'
+            | '\u{13430}'..='\u{1343f}' | '\u{16fe4}' | '\u{1d159}'
         )
 }
 
