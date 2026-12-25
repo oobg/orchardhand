@@ -88,13 +88,16 @@ pub fn kind(request: &Request) -> &'static str {
         Request::Choices { .. } => "choices",
         Request::Pick { .. } => "pick",
         Request::Spot { .. } => "point",
-        Request::Tap { .. } | Request::TapNamed { .. } | Request::TapSpot { .. } => "tap",
+        Request::Tap { .. }
+        | Request::TapNamed { .. }
+        | Request::TapSpot { .. }
+        | Request::TapBeside { .. } => "tap",
         Request::Check { .. } => "check",
         Request::Swipe { .. } => "swipe",
         Request::Slide { .. } => "slide",
         Request::Key { .. } => "key",
         Request::Type { .. } => "type",
-        Request::Open { .. } => "open",
+        Request::Open { .. } | Request::Link { .. } => "open",
         Request::Go { to: Go::Home, .. } => "home",
         Request::Go { to: Go::Back, .. } => "back",
         Request::Go {
