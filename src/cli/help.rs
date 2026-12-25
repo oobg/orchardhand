@@ -213,12 +213,14 @@ pub const MORE: &[More] = &[
             "It shows no names, because they can be private. To see one, look in `ohand screen` for the same place: 195 across and 120 down is @195,120 there.",
             "In JSON, each of the `findings` has a `level` (problem, confirm or advice), a `rule` and its `elements`. `reason` is only there when nothing could be checked.",
             "To compare, save a report first, and later open the same screen in the same state. Things are matched by kind, size and place, so a person has to judge what changed.",
+            "The files for people say for each thing where it is, what happens to a person, how to fix it, which WCAG rule is closest and whether a person has to judge it. Only JSON can be compared later.",
             "Nothing found does not mean that the app is easy to use. The answer always lists what was not checked.",
             "Tried with a pretend iPhone only.",
         ],
         examples: &[
             "ohand check",
             "ohand check --save before.json",
+            "ohand check --save report.html",
             "ohand check --compare before.json",
             "ohand check --json",
         ],
@@ -306,6 +308,7 @@ pub const MORE: &[More] = &[
             "version",
             "tab",
             "seconds",
+            "started",
             "ended",
             "heard",
             "requests",
@@ -394,6 +397,7 @@ pub const MORE: &[More] = &[
             "Add --screen with the number of the screen you chose from. Without it, an OK of another dialog that opened since you looked is tapped. After `screen_changed` the answer has the new screen, so choose again from that.",
             "It works with the iPhone upright, and does not notice a dialog for a permission that covers the app.",
             "Aim at the middle of a button.",
+            "--in taps only when what you named is inside of that zone. It never chooses one of several for you. Name a zone with `ohand zone set`.",
             "--hold takes up to 10 seconds.",
         ],
         examples: &[
@@ -404,6 +408,7 @@ pub const MORE: &[More] = &[
             "ohand tap --name 7 --type key",
             "ohand tap --name Reply --number 2",
             "ohand tap --type search_field",
+            "ohand tap --name Open --in feed",
             "ohand tap @calc.7",
             "ohand tap \"@calc.7 + (0, 0.05)\"",
         ],
@@ -770,8 +775,12 @@ pub const MORE: &[More] = &[
             "Needs a picture from `ohand grid screen` of the app. The last grid counts. Both cells are part of the zone.",
             "It belongs to that app, so several apps can have one with the same name.",
             "It is saved as a part of the screen, so it stays there when the app changes.",
+            "With --off-limits, no finger may touch it any more: no tap, also by name, and no swipe or slider through it, in `ohand run`, presets and for agents too. Keys still work. Only the owner removes it.",
         ],
-        examples: &["ohand zone set feed B6:O30"],
+        examples: &[
+            "ohand zone set feed B6:O30",
+            "ohand zone set buy A32:P35 --off-limits",
+        ],
         ..NONE
     },
     More {

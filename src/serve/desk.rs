@@ -48,7 +48,7 @@ use crate::{
         setup::words::Line,
         steps::{Kept, Steps},
         switcher::{Memory, Watched},
-        times,
+        times, zones,
     },
     control::{
         Connect, Control, Direction, Expect, Fault, Field, Front, Halt, Launch, Limits, Link,
@@ -877,23 +877,30 @@ impl Desk {
         self.switcher.state(rules)
     }
 
-    /// Whether the screen may be shown right now. It waits for its turn behind an
-    /// input that is running.
-    pub async fn may_show(&self) -> Result<(), Hidden> {
-        let control = self.started.get().ok_or(Hidden::NotConnected)?;
-        let front = control.front().await.map_err(|_| Hidden::NoAnswer)?;
-        if self.switcher.is_open() && protects_any(&*self.access) {
+    /// Whether the screen may be shown while this is in front. `None` when the iPhone
+    /// has not told. It asks nothing.
+    pub fn may_show(&self, front: Option<&Front>) -> Result<Shows, Hidden> {
+        self.started.get().ok_or(Hidden::NotConnected)?;
+        if !protects_any(&*self.access) {
+            return Ok(Shows::Everything);
+        }
+        if self.switcher.is_open() {
             return Err(Hidden::Switcher);
         }
-        match front {
-            Front::App(id) => match self.access.is_protected(&id) {
-                Ok(false) => Ok(()),
+        match front.ok_or(Hidden::NoAnswer)? {
+            Front::App(id) => match self.access.is_protected(id) {
+                Ok(false) => Ok(Shows::ThisApp),
                 Ok(true) => Err(Hidden::Protected),
                 Err(_) => Err(Hidden::Unclear),
             },
-            Front::Home | Front::Locked => Ok(()),
+            Front::Home | Front::Locked => Ok(Shows::ThisApp),
             Front::Hidden | Front::Unclear(_) => Err(Hidden::Unclear),
         }
+    }
+
+    /// How late the iPhone may tell of another app.
+    pub fn late_news(&self) -> Duration {
+        self.limits.news
     }
 
     /// How many requests wait for their turn.
@@ -1109,6 +1116,15 @@ impl Switcher {
     fn is_open(&self) -> bool {
         self.memory.is_open()
     }
+}
+
+/// What the owner's page may show.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shows {
+    /// No app is protected.
+    Everything,
+    /// Only what is in front now.
+    ThisApp,
 }
 
 /// Why the owner's page may not show the screen. Agents on the same computer could
@@ -1578,6 +1594,7 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
             let phone = Measured::new(phone, calls.clone());
             let control = Control::start(phone, self.limits.clone());
             self.session = self.home.take().map(|(folder, address)| {
+                control.avoiding(zones::off_limits(folder.clone(), &address));
                 // Agents and commands use the same connection, so this hears both.
                 let observer = calls.observer().clone();
                 tokio::spawn(times::follow(

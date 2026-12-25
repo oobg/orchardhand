@@ -138,6 +138,8 @@ impl State {
         Frame {
             is_key: true,
             data: self.picture().0.into(),
+            came: std::time::Instant::now(),
+            made: Some(std::time::Instant::now()),
         }
     }
 
@@ -146,6 +148,7 @@ impl State {
             self.screen.send_replace(Scene {
                 is_still: self.trouble != Trouble::Playing,
                 changed: Some(tokio::time::Instant::now()),
+                ..Scene::default()
             });
         }
     }
@@ -180,6 +183,7 @@ impl Default for Fake {
             screen: watch::Sender::new(Scene {
                 is_still: true,
                 changed: None,
+                ..Scene::default()
             }),
             heard: None,
             before_input: None,
@@ -251,6 +255,7 @@ impl Fake {
             screen.send_replace(Scene {
                 is_still: false,
                 changed: Some(at),
+                ..Scene::default()
             });
             tokio::time::sleep(pace.settle).await;
             screen.send_if_modified(|scene| {
@@ -297,7 +302,6 @@ impl Fake {
     }
 
     /// From now on it tells on its own what is in front, like a real one.
-    #[cfg(test)]
     pub fn tells(&self) {
         self.state().heard = Some(watch::Sender::new(None));
         let phone = Arc::downgrade(&self.0);
@@ -310,7 +314,6 @@ impl Fake {
         });
     }
 
-    #[cfg(test)]
     fn tell(&self) {
         let state = self.state();
         let Some(heard) = &state.heard else {
@@ -486,6 +489,17 @@ impl Screen for Fake {
             }
         });
         watching
+    }
+
+    /// Every frame is one.
+    fn wants_key(&self) {}
+
+    fn fronts(&self) -> Option<Fronts> {
+        let is_telling = self.state().heard.is_some();
+        if !is_telling {
+            self.tells();
+        }
+        self.state().heard.as_ref().map(watch::Sender::subscribe)
     }
 
     fn still(&self) -> Option<Vec<u8>> {

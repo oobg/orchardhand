@@ -372,25 +372,19 @@ pub(super) async fn run(
             (false, done)
         }
         NetAction::Compare { before, now, json } => {
-            let done = match allowed(&rules) {
-                Ok(_) => {
-                    let before = read_saved(&before)?;
-                    match now.map(|now| read_saved(&now)).transpose()? {
-                        Some(now) => Ok(now),
-                        None => kept(dir).map(|now| now.to_share()),
-                    }
-                    .map(|now| network::compare(&before, &now))
-                }
-                Err(why) => Err(why),
-            };
-            let done = match done {
-                Ok(Err(why)) => {
-                    return Err(Error::Invalid(format!("nothing was compared: {why}")));
-                }
-                Ok(Ok(compared)) if json => Ok(compared.json() + "\n"),
-                Ok(Ok(compared)) => Ok(compared.plain()),
-                Err(why) => Err(why),
-            };
+            let done = allowed(&rules).and_then(|_| {
+                let before = read_saved(&before)?;
+                let now = match now {
+                    Some(now) => read_saved(&now)?,
+                    None => kept(dir)?.to_share(),
+                };
+                let compared = network::compare(&before, &now)
+                    .map_err(|why| cannot_compare(format!("nothing was compared: {why}")))?;
+                Ok(match json {
+                    true => compared.json() + "\n",
+                    false => compared.plain(),
+                })
+            });
             (json, done)
         }
     };
@@ -570,11 +564,15 @@ fn save(report: &Report, file: &Path, form: Form) -> Result<String> {
     ))
 }
 
+fn cannot_compare(why: String) -> Why {
+    Why::new(Code::CannotCompare, why)
+}
+
 /// A file from [`save`]. It may come from somewhere else, so it is cleaned again.
-fn read_saved(file: &Path) -> Result<Report> {
+fn read_saved(file: &Path) -> std::result::Result<Report, Why> {
     // Far more than a recording can have.
     const MOST: u64 = 64 * 1024 * 1024;
-    let broken = |why: String| Error::Invalid(format!("cannot use {}: {why}", file.display()));
+    let broken = |why: String| cannot_compare(format!("cannot use {}: {why}", file.display()));
     let mut text = Vec::new();
     fs::File::open(file)
         .and_then(|file| io::Read::read_to_end(&mut io::Read::take(file, MOST), &mut text))
@@ -826,7 +824,8 @@ mod tests {
         assert_eq!(before, report.to_share());
         let same = network::compare(&before, &report.to_share()).unwrap();
         assert_eq!((same.same, same.new.len()), (4, 0));
-        assert!(read_saved(&dir.join("a.har")).is_err());
+        let why = read_saved(&dir.join("a.har")).unwrap_err();
+        assert_eq!(why.code, "cannot_compare");
         assert!(read_saved(&dir.join("a.txt")).is_err());
     }
 

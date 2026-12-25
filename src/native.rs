@@ -394,7 +394,7 @@ async fn discover(adapter: &mut AdapterHandle, port: u16) -> Result<RsdHandshake
 
 /// Every connection to an iPhone over a network begins here, so nothing can go
 /// around Tailscale.
-async fn dial(host: IpAddr, port: u16, proxy: Option<LocalProxy>) -> Result<TcpStream> {
+pub(crate) async fn dial(host: IpAddr, port: u16, proxy: Option<LocalProxy>) -> Result<TcpStream> {
     if let Some(proxy) = proxy {
         return proxy.connect(host, port).await;
     }

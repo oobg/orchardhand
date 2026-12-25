@@ -1,7 +1,11 @@
 //! Parts of a screen with a name, such as the list in the middle of an app. The owner or an
 //! agent names them by the cells of a grid, and each belongs to one app on one iPhone.
 
-use std::{collections::BTreeMap, fs, io, path::Path};
+use std::{
+    collections::BTreeMap,
+    fs, io,
+    path::{Path, PathBuf},
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -10,7 +14,11 @@ use super::{
     answer::Way,
     saved::{self, Address},
 };
-use crate::phone::{Error, Result};
+use crate::{
+    control::{Expect, Reason},
+    elements::Bounds,
+    phone::{Error, Point, Result},
+};
 
 const FILE: &str = "zones.json";
 const VERSION: u32 = 1;
@@ -31,6 +39,9 @@ pub struct Area {
     pub top: f64,
     pub right: f64,
     pub bottom: f64,
+    /// No finger may touch it.
+    #[serde(default)]
+    pub is_off_limits: bool,
 }
 
 /// A zone and the app that it belongs to.
@@ -44,6 +55,36 @@ impl Area {
     fn is_sound(&self) -> bool {
         let is_inside = |from: f64, to: f64| 0.0 <= from && from < to && to <= 1.0;
         is_inside(self.left, self.right) && is_inside(self.top, self.bottom)
+    }
+
+    /// Whether a finger on this way is in it at any time, also between two points.
+    fn is_touched(&self, way: &[Point]) -> bool {
+        let is_in = |at: &Point| {
+            (self.left..=self.right).contains(&at.x()) && (self.top..=self.bottom).contains(&at.y())
+        };
+        way.iter().any(is_in) || way.windows(2).any(|ends| self.is_crossed(ends[0], ends[1]))
+    }
+
+    /// Cuts off what is left of it, right of it, above it and below it. If something of the
+    /// line is left, that is inside.
+    fn is_crossed(&self, from: Point, to: Point) -> bool {
+        let (mut enters, mut leaves) = (0.0_f64, 1.0_f64);
+        for (from, to, least, most) in [
+            (from.x(), to.x(), self.left, self.right),
+            (from.y(), to.y(), self.top, self.bottom),
+        ] {
+            let way = to - from;
+            if way == 0.0 {
+                if !(least..=most).contains(&from) {
+                    return false;
+                }
+                continue;
+            }
+            let (one, other) = ((least - from) / way, (most - from) / way);
+            enters = enters.max(one.min(other));
+            leaves = leaves.min(one.max(other));
+        }
+        enters <= leaves
     }
 
     /// Where a finger goes that stays in it and away from the edges of the screen. `None`
@@ -120,17 +161,40 @@ impl Zones {
         Ok(saved)
     }
 
+    /// Whether one of these may not be touched, so that only the owner removes it.
+    pub fn is_off_limits(&self, address: &Address, name: &str, app: Option<&str>) -> bool {
+        let is_meant = |id: &str, known: &str| known == name && app.is_none_or(|app| app == id);
+        let mut zones = self.list(address);
+        zones.any(|(id, known, area)| is_meant(id, known) && area.is_off_limits)
+    }
+
     /// Replaces the one that this app had under this name.
     pub fn add(&mut self, address: &Address, name: &str, zone: Zone) -> Result<()> {
         check_name(name)?;
         let apps = self.phones.entry(address.host.to_string()).or_default();
         let zones = apps.entry(zone.app).or_default();
+        if zones.get(name).is_some_and(|area| area.is_off_limits) {
+            return Err(Error::Invalid(
+                "this name belongs to a part that nothing may touch. Choose another name, or \
+                 let the owner remove it first with `ohand zone remove`"
+                    .into(),
+            ));
+        }
         zones.insert(name.into(), zone.area);
         Ok(())
     }
 
-    /// Of this app, or of all.
-    pub fn remove(&mut self, address: &Address, name: &str, app: Option<&str>) -> Result<()> {
+    /// Of this app, or of all. What nothing may touch stays, unless the owner has agreed.
+    pub fn remove(
+        &mut self,
+        address: &Address,
+        name: &str,
+        app: Option<&str>,
+        has_agreed: bool,
+    ) -> Result<()> {
+        if !has_agreed && self.is_off_limits(address, name, app) {
+            return Err(only_the_owner());
+        }
         let mut found = false;
         if let Some(apps) = self.phones.get_mut(&address.host.to_string()) {
             for (_, zones) in apps
@@ -154,6 +218,17 @@ impl Zones {
         })
     }
 
+    /// The same, for a tap that has to be in one of them.
+    pub fn bounds(&self, address: &Address, name: &str) -> Result<Vec<Bounds>> {
+        let zones = self.named(address, name)?.into_iter();
+        let bounds = zones.map(|Zone { app, area }| Bounds {
+            app,
+            from: (area.left, area.top),
+            to: (area.right, area.bottom),
+        });
+        Ok(bounds.collect())
+    }
+
     /// In every app that has one of this name.
     pub fn named(&self, address: &Address, name: &str) -> Result<Vec<Zone>> {
         let named = self.list(address).filter(|(_, known, _)| *known == name);
@@ -168,6 +243,44 @@ impl Zones {
         }
         Ok(zones)
     }
+}
+
+/// For [`crate::control::Control::avoiding`]. Reads the zones again every time, so that a new
+/// one counts at once. Nothing is touched while they cannot be read.
+pub fn off_limits(
+    dir: PathBuf,
+    address: &Address,
+) -> impl Fn(Option<&Expect>, &[Point]) -> std::result::Result<(), Reason> + Send + Sync + 'static {
+    let address = address.clone();
+    move |front, way| {
+        // Agents of the server hear this too, so it does not say where the file is.
+        let zones = Zones::load(&dir).map_err(|_| {
+            Reason::Refused(
+                "the owner's zones cannot be read, so nothing is touched. `ohand zone list` says why"
+                    .into(),
+            )
+        })?;
+        let is_there = |id: &str| match front {
+            Some(Expect::App(app)) => id.eq_ignore_ascii_case(app),
+            Some(Expect::Home) => false,
+            None => true,
+        };
+        let is_touched = |(id, _, area): (&str, &str, &Area)| {
+            area.is_off_limits && is_there(id) && area.is_touched(way)
+        };
+        match zones.list(&address).any(is_touched) {
+            true => Err(Reason::OffLimits),
+            false => Ok(()),
+        }
+    }
+}
+
+pub fn only_the_owner() -> Error {
+    Error::Invalid(
+        "only the owner removes a part that nothing may touch, at a terminal, because this asks a \
+         question"
+            .into(),
+    )
 }
 
 fn unknown(name: &str) -> Error {
@@ -187,6 +300,34 @@ mod tests {
             top,
             right,
             bottom,
+            is_off_limits: false,
+        }
+    }
+
+    #[test]
+    fn a_way_through_an_area_touches_it() {
+        let area = area(0.4, 0.4, 0.6, 0.5);
+        let way = |points: &[(f64, f64)]| -> Vec<Point> {
+            let points = points.iter();
+            points.map(|(x, y)| Point::new(*x, *y).unwrap()).collect()
+        };
+        for touching in [
+            &[(0.5, 0.45)][..],
+            &[(0.4, 0.4)],
+            &[(0.5, 0.9), (0.5, 0.1)],
+            &[(0.1, 0.45), (0.9, 0.45)],
+            &[(0.3, 0.35), (0.5, 0.55)],
+            &[(0.5, 0.9), (0.5, 0.5)],
+        ] {
+            assert!(area.is_touched(&way(touching)), "{touching:?}");
+        }
+        for beside in [
+            &[(0.5, 0.51)][..],
+            &[(0.39, 0.1), (0.39, 0.9)],
+            &[(0.5, 0.9), (0.5, 0.6)],
+            &[(0.3, 0.5), (0.45, 0.7)],
+        ] {
+            assert!(!area.is_touched(&way(beside)), "{beside:?}");
         }
     }
 
@@ -244,10 +385,21 @@ mod tests {
         }
         assert_eq!(zones.named(&mine, "feed").unwrap().len(), 2);
         assert!(zones.named(&other, "feed").is_err());
-        zones.remove(&mine, "feed", Some("a.b")).unwrap();
-        assert!(zones.remove(&mine, "feed", Some("a.b")).is_err());
+        zones.remove(&mine, "feed", Some("a.b"), false).unwrap();
+        assert!(zones.remove(&mine, "feed", Some("a.b"), false).is_err());
         assert_eq!(zones.named(&mine, "feed").unwrap()[0].app, "a.c");
-        zones.remove(&mine, "feed", None).unwrap();
+        zones.remove(&mine, "feed", None, false).unwrap();
+        assert_eq!(zones.list(&mine).count(), 0);
+        // Only when the owner has agreed.
+        let area = Area {
+            is_off_limits: true,
+            ..half
+        };
+        let app = "a.b".into();
+        zones.add(&mine, "buy", Zone { app, area }).unwrap();
+        assert!(zones.remove(&mine, "buy", None, false).is_err());
+        assert_eq!(zones.list(&mine).count(), 1);
+        zones.remove(&mine, "buy", None, true).unwrap();
         assert_eq!(zones.list(&mine).count(), 0);
     }
 }

@@ -219,7 +219,8 @@ for people who cannot.
 - **After typing, or after `unknown`, choose from a new reading.** After `unknown`, no earlier number counts.
 - The iPhone does not say which of two things is on top. When something else is in the same place, nothing is tapped
   (`overlapped`), and the answer has the type and the frame of what is there. A button or a key is still tapped inside a much
-  larger text field, inside the group around the keyboard, and over a part of a list that goes on off the screen.
+  larger text field, inside the group around the keyboard, and over a part of a list that goes on off the screen. So are the
+  bars of Safari over a web page.
 - If another app comes to the front in between, or the owner protects the app or takes control, nothing is tapped.
 - A dialog that asks for a permission is not noticed.
 - It takes about 4 seconds, and longer when the screen is read again. After `unknown`, run `ohand screen` first.
@@ -348,6 +349,7 @@ it.
 ohand grid screen --image now.png     # with the app in front
 ohand zone set feed B6:O30            # from the first cell to the last, both included
 ohand swipe up --in feed
+ohand tap --name Open --in feed       # only if it is in there
 ohand zone list                       # the zones on this iPhone, in percent of the screen
 ohand zone remove feed
 ```
@@ -358,7 +360,25 @@ ohand zone remove feed
   `swipe up` does, or less in a low zone. A zone that is too small for that is refused.
 - It is saved as a part of the screen. When the app moves its list, set the zone again.
 - Like every swipe, it needs a picture from just before. Everything that refuses a swipe refuses this one too.
-- `ohand run` and agents of `ohand serve` do not know zones yet. This was tried with a pretend iPhone only.
+- A tap by name or by a saved place can be limited to a zone, also as a step of `ohand run`. When the point that it would
+  tap is not in there, nothing is sent (`outside_zone`). When several have the name, you still choose by number, or by
+  type. A point such as `0.5 0.3` cannot have a zone.
+- `ohand run` does not swipe in zones yet, and presets do not know them. Agents of `ohand serve` only know those that are
+  off limits. This was tried with a pretend iPhone only.
+
+`ohand zone set buy A32:P35 --off-limits` names a part that no finger may touch, such as the row with a buy button:
+
+- It counts for every finger that `ohand` puts on the iPhone while that app is in front: taps at a point, by name and by a
+  saved place, swipes and sliders that go through it, `run`, presets, and agents of `ohand serve`. Nothing goes down, and
+  the reason is `off_limits`.
+- **It is about places and not about what a button does.** When the app scrolls or changes, the button may be somewhere
+  else. Make the part a little larger than the button, and protect the app if nobody should use it. Keys such as Return
+  still work.
+- A new one counts at once, also for what runs already. Only the owner removes it, because `ohand zone remove` asks at a
+  terminal. Like all [rules of the owner](#the-owners-rules), it does not stop a program that runs as your user.
+- Quick taps of a `run` on such a part of any app wait until it is certain which app is in front.
+- While the file with the zones is damaged, nothing is touched at all, also on the Home Screen.
+- It does not count with `--runner` or `--fake`.
 
 ## Several steps
 

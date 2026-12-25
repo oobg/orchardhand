@@ -118,6 +118,7 @@ impl Phone {
         self.changes.send_replace(Scene {
             is_still: false,
             changed: None,
+            ..Scene::default()
         });
     }
 
@@ -126,6 +127,7 @@ impl Phone {
         self.changes.send_replace(Scene {
             is_still: false,
             changed: Some(Instant::now()),
+            ..Scene::default()
         });
     }
 
@@ -133,6 +135,7 @@ impl Phone {
         self.changes.send_replace(Scene {
             is_still: true,
             changed: Some(Instant::now()),
+            ..Scene::default()
         });
     }
 }
@@ -186,6 +189,7 @@ impl Fake {
             changes: watch::Sender::new(Scene {
                 is_still: true,
                 changed: None,
+                ..Scene::default()
             }),
         })))
     }
@@ -223,6 +227,7 @@ impl Fake {
                 phone.changes.send_replace(Scene {
                     is_still: false,
                     changed: Some(Instant::now()),
+                    ..Scene::default()
                 });
             } else if phone.changes.borrow().is_still {
                 phone.stops_moving();
@@ -348,6 +353,7 @@ impl Device for Fake {
                         phone.changes.send_replace(Scene {
                             is_still: true,
                             changed: Some(Instant::now()),
+                            ..Scene::default()
                         });
                         for frame in tree.elements.iter_mut().filter_map(|e| e.frame.as_mut()) {
                             frame[1] += phone.trees as f64;
@@ -455,6 +461,7 @@ impl Device for Fake {
                     changes.send_replace(Scene {
                         is_still: true,
                         changed: Some(Instant::now()),
+                        ..Scene::default()
                     });
                 });
             }
@@ -633,4 +640,17 @@ pub async fn run(folder: &Folder, args: &[&str]) -> Output {
 
 pub fn text(output: &[u8]) -> String {
     String::from_utf8_lossy(output).into_owned()
+}
+
+/// A gray screen that can be read as a picture.
+pub fn screen(gray: u8) -> Vec<u8> {
+    let (width, height) = (600, 1300);
+    let mut png = Vec::new();
+    let mut encoder = png::Encoder::new(&mut png, width, height);
+    encoder.set_color(png::ColorType::Grayscale);
+    let mut writer = encoder.write_header().unwrap();
+    let data = vec![gray; (width * height) as usize];
+    writer.write_image_data(&data).unwrap();
+    writer.finish().unwrap();
+    png
 }

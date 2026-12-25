@@ -28,13 +28,13 @@ They work before or after the command. Without any, `ohand` uses the iPhone save
 | `devices`, `use`, `screen`, [`check`](../check.md), `tap`, `swipe`, `key`, `type`, `home`, `back`, `recents`, `open`, `apps`, `events`, [`wait`](events.md#wait-and-hooks), `shell`, `run`, `runs`, `alias`, `preset`, `do`, `stop` | [Control the iPhone from a terminal](../cli.md). Over Tailscale only, not over the cable | Real iPhone, [in part](../cli.md) | `screen`, `tap` and `type` with a pretend one |
 | [`skill draft\|list\|show\|accept\|remove`](../cli.md#keep-a-task-that-worked) | Turns the steps of a task that worked into a draft, which the owner can make a preset | Pretend iPhone | Not supported |
 | [`grid screen`, `grid tap <CELL>`, `grid swipe <FROM> <TO>`](../cli.md#a-grid-over-the-picture) | Tap and swipe by the cells of a grid, on screens that only a picture shows | Pretend iPhone | Not supported |
-| [`zone set <NAME> <CELLS>`, `zone list`, `zone remove <NAME>`](../cli.md#zones) | Names a part of an app, so that `swipe up --in <NAME>` scrolls only there | Pretend iPhone | Not supported |
+| [`zone set <NAME> <CELLS>`, `zone list`, `zone remove <NAME>`](../cli.md#zones) | Names a part of an app, so that `swipe up --in <NAME>` scrolls only there and `tap --name <TEXT> --in <NAME>` taps only there | Pretend iPhone | Not supported |
 | [`slide --name <NAME> --to <PERCENT>`](../cli.md#move-a-slider) | Moves a slider and reads its value again | Pretend iPhone | Not supported |
 | [`state [--json]`](state.md) | Says what `ohand` last knew about the screen, without asking the iPhone | Pretend iPhone | Not supported |
 | [`history [clear\|off\|on]`](../cli.md#history) | Shows how the last commands ended and how long they took. `--limit` and `--json` change what it prints | No iPhone needed | Not noted |
 | [`update [off\|on]`](../cli.md#new-versions) | Says whether there is a new version, and installs it when the owner answers so in a terminal | No iPhone needed | |
 | [`stats [off\|on]`, `forget`](learned-times.md) | Shows how long each app usually takes on the saved iPhone, or deletes that | No iPhone needed | Not measured |
-| `net tabs`, `net listen <TAB>`, `net show [REQUEST]` | [What a Safari tab sends and receives](../network.md), without values. Over Tailscale only | Pretend iPhone | Not supported |
+| `net tabs`, `net listen <TAB>`, `net show [REQUEST]`, `net save <FILE>`, `net compare <BEFORE> [NOW]` | [What a Safari tab sends and receives](../network.md), without values. Over Tailscale only | Pretend iPhone | Not supported |
 | `labs [on\|off <NAME>]` | Lists [features to try](../cli.md#labs) before they are finished. The list is empty for now | No iPhone needed | |
 | `lock` | Turns the screen off. Only you can unlock it | Real iPhone | Not supported |
 | `pair <FILE> [--cable]` | Makes a pairing file over Wi-Fi with a 6-digit code, or over the cable. Refuses an existing file | Real iPhone | |

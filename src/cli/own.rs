@@ -59,7 +59,7 @@ const NEEDS: &str = "it may not be undone, so a person has to agree at a termina
 pub type Person =
     dyn Fn(String) -> Pin<Box<dyn Future<Output = Option<String>> + Send>> + Send + Sync;
 
-async fn agrees(person: &Person, question: String) -> bool {
+pub(super) async fn agrees(person: &Person, question: String) -> bool {
     let line = person(question).await.unwrap_or_default();
     matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes")
 }

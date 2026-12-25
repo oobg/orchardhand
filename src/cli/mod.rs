@@ -58,10 +58,10 @@ use tokio_util::{sync::CancellationToken, task::AbortOnDropHandle};
 
 use crate::{
     check::{
-        Language, Report,
+        Format, Language, Report,
         compare::{self, Unlike},
     },
-    elements::{Kind as ElementKind, Named, Part, Spot},
+    elements::{Bounds, Kind as ElementKind, Named, Part, Spot},
     notices::{self, Feed, Kind, Told},
     phone::{Error, Phone, Point, Result},
     serve::{handover, state::Store},
@@ -76,7 +76,7 @@ use rules::Rules;
 use runs::Run;
 use saved::Address;
 use speak::{News, Speaker};
-use zones::{Zone, Zones};
+use zones::{Area, Zone, Zones};
 
 /// Slow enough that a list does not glide far.
 const SWIPE_SECONDS: f64 = 0.5;
@@ -98,7 +98,8 @@ pub enum Command {
     },
     /// Look for accessibility problems on the screen, such as buttons without a name
     Check {
-        /// Also save the report as JSON in a new file, for --compare. It has no names
+        /// Also save the report in a new file, without names. As JSON for --compare, or to pass
+        /// on as text (.txt), a table (.html) or a bug report (.md)
         #[arg(long, value_name = "FILE")]
         save: Option<PathBuf>,
         /// Say what is new, still there or not found any more since this report
@@ -149,6 +150,9 @@ pub enum Command {
         /// opened since is tapped
         #[arg(long, value_name = "SCREEN", conflicts_with_all = ["at", "y"])]
         screen: Option<String>,
+        /// Only if it is inside of this zone from `ohand zone`. Not for a point
+        #[arg(long = "in", value_name = "ZONE", conflicts_with = "y")]
+        zone: Option<String>,
         /// Tap twice
         #[arg(long, conflicts_with = "hold")]
         double: bool,
@@ -533,6 +537,9 @@ pub enum ZoneAction {
         /// Refuse it if the last grid has another number of columns
         #[arg(long, value_name = "COLUMNS")]
         size: Option<u16>,
+        /// No finger may touch it from now on, whatever asks for it
+        #[arg(long)]
+        off_limits: bool,
     },
     /// List the zones on this iPhone, in percent of the screen
     List,
@@ -715,6 +722,7 @@ impl Command {
                     ..
                 }
                 | Self::Tap { name: Some(_), .. }
+                | Self::Tap { zone: Some(_), .. }
                 | Self::Tap {
                     at: Some(Target::Place(_) | Target::Beside(..)),
                     ..
@@ -785,6 +793,7 @@ impl Command {
                     PresetAction::Save { .. } | PresetAction::Remove { .. }
                 )
             }
+            Self::Zone { action } => matches!(action, ZoneAction::Remove { .. }),
             Self::Skill { action } => matches!(
                 action,
                 SkillAction::Accept { .. } | SkillAction::Remove { .. }
@@ -835,7 +844,7 @@ pub fn run(command: Command, given: Option<Address>) -> ExitCode {
     })
 }
 
-async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode> {
+async fn carry_out(mut command: Command, given: Option<Address>) -> Result<ExitCode> {
     let dir = saved::folder()?;
     let find = |given: Option<Address>| match given {
         Some(address) => Ok(Some(address)),
@@ -845,7 +854,11 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
         Command::Run { name, once_per, .. } => name.clone().map(|name| (name, *once_per)),
         _ => None,
     };
-    let (request, image, out) = match command {
+    let inside = match &mut command {
+        Command::Tap { zone, .. } => zone.take(),
+        _ => None,
+    };
+    let (mut request, image, out) = match command {
         Command::Use { .. } => {
             let address = given.ok_or_else(|| Error::Invalid("give --pairing-file".into()))?;
             let is_served = choose(&dir, &address).await?;
@@ -1003,7 +1016,7 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
         Command::Grid { action } => return use_grid(&dir, action, || find(given)).await,
         Command::Skill { action } => return use_skill(&dir, action).await,
         Command::Point { action } => return use_points(&dir, action, || find(given)).await,
-        Command::Zone { action } => return use_zones(&dir, action, || find(given)),
+        Command::Zone { action } => return use_zones(&dir, action, || find(given)).await,
         Command::Preset { action } => return use_preset(&dir, action, || find(given)).await,
         Command::Do {
             name,
@@ -1119,7 +1132,11 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
                 };
                 points.get(address, name)
             };
-            let (mut request, image) = batch(&file, look, place)?;
+            let zone = |name: &str| {
+                let address = saved_or(find(given.clone())?)?;
+                Zones::load(&dir)?.bounds(&address, name)
+            };
+            let (mut request, image) = batch(&file, look, place, zone)?;
             use_aliases(&dir, &mut request)?;
             (request, image, out)
         }
@@ -1132,6 +1149,9 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
     // Before anything is sent.
     refuse_terminal(image.as_deref())?;
     let address = saved_or(find(given)?)?;
+    if let Some(zone) = inside {
+        request = request.inside(Zones::load(&dir)?.bounds(&address, &zone)?)?;
+    }
     let began = Instant::now();
     let answer = match named {
         Some((name, once_per)) => run_named(&dir, &address, &request, &name, once_per).await,
@@ -1368,16 +1388,24 @@ async fn use_points(
     Ok(ExitCode::SUCCESS)
 }
 
-fn use_zones(
+async fn use_zones(
     dir: &Path,
     action: ZoneAction,
     address: impl FnOnce() -> Result<Option<Address>>,
 ) -> Result<ExitCode> {
     let address = saved_or(address()?)?;
     match action {
-        ZoneAction::Set { name, cells, size } => {
+        ZoneAction::Set {
+            name,
+            cells,
+            size,
+            off_limits,
+        } => {
             let made = Grid::wanted(dir, size, None).and_then(|grid| {
-                let area = grid.area(&cells)?;
+                let area = Area {
+                    is_off_limits: off_limits,
+                    ..grid.area(&cells)?
+                };
                 Ok((grid.app, area))
             });
             let (app, area) = made.map_err(|why| Error::Invalid(why.message))?;
@@ -1394,22 +1422,43 @@ fn use_zones(
                 area,
             };
             Zones::change(dir, |zones| zones.add(&address, &name, zone))?;
-            println!("Saved {name} for {app}. Use it like this: ohand swipe up --in {name}");
+            if off_limits {
+                println!("Saved. No finger of ohand touches this part of {app} from now on.");
+            } else {
+                println!("Saved {name} for {app}. Use it like this: ohand swipe up --in {name}");
+            }
         }
         ZoneAction::List => {
             for (app, name, area) in Zones::load(dir)?.list(&address) {
                 let percent = |part: f64| (part * 100.0).round();
                 println!(
-                    "{name}  {app}  {}-{}% across, {}-{}% down",
+                    "{name}  {app}  {}-{}% across, {}-{}% down{}",
                     percent(area.left),
                     percent(area.right),
                     percent(area.top),
-                    percent(area.bottom)
+                    percent(area.bottom),
+                    if area.is_off_limits {
+                        ", off limits"
+                    } else {
+                        ""
+                    }
                 );
             }
         }
         ZoneAction::Remove { name, app } => {
-            Zones::change(dir, |zones| zones.remove(&address, &name, app.as_deref()))?;
+            let asks = Zones::load(dir)?.is_off_limits(&address, &name, app.as_deref());
+            if asks {
+                let person = own::person().ok_or_else(zones::only_the_owner)?;
+                let question = format!("Let fingers touch {name} again? [y/N] ");
+                if !own::agrees(&person, question).await {
+                    println!("Nothing was removed.");
+                    return Ok(ExitCode::SUCCESS);
+                }
+            }
+            // It may have become off limits since then.
+            Zones::change(dir, |zones| {
+                zones.remove(&address, &name, app.as_deref(), asks)
+            })?;
             println!("Removed.");
         }
     }
@@ -1938,8 +1987,9 @@ fn batch(
     file: &Path,
     look: Look,
     place: impl FnMut(&str) -> Result<Spot>,
+    zone: impl FnMut(&str) -> Result<Vec<Bounds>>,
 ) -> Result<(Request, Option<PathBuf>)> {
-    let steps = script::steps(&read_file(file)?, place)?;
+    let steps = script::steps(&read_file(file)?, place, zone)?;
     let request = Request::Batch {
         steps: steps.into_iter().map(|(_, step)| step).collect(),
         capture: look.capture,
@@ -1990,6 +2040,10 @@ fn request(command: Command) -> Result<Asked> {
             (request, None, out)
         }
         Command::Check { out, .. } => (Request::Check { json: out.json }, None, out),
+        // Whoever knows the zones has taken it out before.
+        Command::Tap { zone: Some(_), .. } => {
+            return Err(Error::Invalid("a zone does not work here".into()));
+        }
         Command::Tap {
             at,
             y,
@@ -1997,6 +2051,7 @@ fn request(command: Command) -> Result<Asked> {
             kind,
             number,
             screen,
+            zone: _,
             double,
             hold,
             wait,
@@ -2123,7 +2178,8 @@ fn request(command: Command) -> Result<Asked> {
             file, look, out, ..
         } => {
             let no_place = |_: &str| Err(Error::Invalid("a place does not work here".into()));
-            let (request, image) = batch(&file, look, no_place)?;
+            let no_zone = |_: &str| Err(Error::Invalid("a zone does not work here".into()));
+            let (request, image) = batch(&file, look, no_place, no_zone)?;
             (request, image, out)
         }
         Command::Devices { .. }
@@ -2215,7 +2271,12 @@ fn use_report(
                 "nothing was saved, because part of the screen did not arrive. Try again".into(),
             ));
         }
-        saved::write_new(file, text.as_bytes())
+        let format = Format::of(file.extension().and_then(|ending| ending.to_str()));
+        let content = match format {
+            Format::Json => text.to_owned(),
+            _ => now.file(format, Language::English),
+        };
+        saved::write_new(file, content.as_bytes())
             .map_err(|e| Error::Invalid(format!("cannot save {}: {e}", file.display())))?;
     }
     Ok(match before {

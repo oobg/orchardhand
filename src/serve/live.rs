@@ -181,6 +181,7 @@ impl Live {
             // Not its name, which is on the screen.
             Request::TapNamed { .. }
             | Request::TapSpot { .. }
+            | Request::TapInside { .. }
             | Request::TapBeside { .. }
             | Request::Pick { .. } => event("input.tap"),
             Request::Tap { x, y, .. } => Event {
