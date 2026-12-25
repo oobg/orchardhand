@@ -114,6 +114,13 @@ pub enum Request {
         capture: Option<String>,
         show: bool,
     },
+    /// Types the password of an entry that the owner allowed. There is never a password in
+    /// here, only the name.
+    Login {
+        entry: String,
+        /// Press Return after it.
+        submit: bool,
+    },
     /// A bundle ID, or the name of an app.
     Open {
         app: String,
@@ -554,6 +561,8 @@ impl From<&Reason> for Why {
             Reason::AppNotChecked => Code::AppNotChecked,
             Reason::NoField => Code::NoField,
             Reason::SecureField => Code::SecretField,
+            Reason::PasswordField(_) => Code::NoPasswordField,
+            Reason::NoPasswordHere(_) => Code::NeverHere,
             Reason::FieldUnclear | Reason::SameFields => Code::FieldUnclear,
             Reason::KeyboardUnknown | Reason::NoScreen(_) => Code::ScreenUnreadable,
             Reason::CannotType(_) => Code::CannotType,

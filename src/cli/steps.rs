@@ -376,6 +376,7 @@ impl Trail {
             Request::TapInside { .. } => self.other("a preset does not know your zones"),
             Request::Swipe { .. } => self.other(SWIPED),
             Request::Slide { .. } => self.other("a preset cannot move a slider"),
+            Request::Login { .. } => self.other("a preset never types a password"),
             Request::Go { to: Go::Home, .. }
             | Request::Key {
                 key: Key::Home | Key::Lock,

@@ -573,7 +573,7 @@ pub const MORE: &[More] = &[
         notes: &[
             "Tap the field first and look: the keyboard has to be on the screen.",
             "Without --keyboard, ohand looks for the field and its keyboard itself. If it cannot be sure, for example that the field is not for a password, nothing is typed.",
-            "Then look, and name the keyboard that is on the screen now. By naming it you also say that the field is not for a password. Never type passwords.",
+            "Then look, and name the keyboard that is on the screen now. By naming it you also say that the field is not for a password. Never type passwords with this: see `ohand login`.",
             "It adds to what the field holds already, and it does not send or submit.",
             "Emoji and other characters without a key are refused with cannot_type.",
             "While the emoji keyboard is open, nothing is typed and it ends with screen_unreadable. Close that keyboard first.",
@@ -584,6 +584,22 @@ pub const MORE: &[More] = &[
             "ohand type \"hello\" --image now.png",
             "ohand type \"안녕하세요\" --keyboard korean --image now.png",
         ],
+    },
+    More {
+        command: "login",
+        group: "Touch and type",
+        time: "a few seconds, or as long as the owner needs to agree in 1Password",
+        fields: &["app", "reason", "next"],
+        notes: &[
+            "The owner allows one entry for one app with `ohand vault allow`. 1Password may still ask the owner on this computer.",
+            "Open the app and tap its password field first. There has to be exactly one on the screen, empty and with the cursor. The app has to say that it is for a password, which not every app does.",
+            "ohand types the password key by key, once, and never repeats it. The same entry works again after 10 minutes. After a try that was cut off, the owner has to allow it again.",
+            "sent means that the keys went out. It does not say that the app accepted them, so look afterwards.",
+            "It never prints the password. But nothing is held back after typing: a picture, a reading or the time it took can show how long the password is, or the password itself when the app shows it. Do not try to find it out.",
+            "Never for apps from Apple, browsers, web pages, banks, payments, wallets or the Apple account. Not while `ohand serve` runs.",
+        ],
+        examples: &["ohand login Shop", "ohand login Shop --return"],
+        ..NONE
     },
     More {
         command: "key",
@@ -966,6 +982,32 @@ pub const MORE: &[More] = &[
             "A draft goes at once. A preset asks a question, so it needs a person at a terminal.",
         ],
         examples: &["ohand skill remove note"],
+        ..NONE
+    },
+    More {
+        command: "vault",
+        group: "Your own names",
+        examples: &["ohand vault list"],
+        ..NONE
+    },
+    More {
+        command: "vault allow",
+        notes: &[
+            "Only the owner runs this, at a terminal, because it asks a question. An agent must not.",
+            "It needs the 1Password command `op`. ohand saves where the entry is, and never its password.",
+            "From then on, everyone who can run ohand here can have it typed into that app. It can show on the iPhone afterwards, so an agent may see it.",
+        ],
+        examples: &["ohand vault allow Shop --app com.example.shop"],
+        ..NONE
+    },
+    More {
+        command: "vault list",
+        examples: &["ohand vault list"],
+        ..NONE
+    },
+    More {
+        command: "vault remove",
+        examples: &["ohand vault remove Shop"],
         ..NONE
     },
     More {
@@ -1439,7 +1481,8 @@ It can: take pictures of the screen, list its texts and buttons, tap, swipe, typ
 back to the app before, and run several steps at once.
 
 It cannot:
-- unlock the iPhone, type passwords, or confirm payments. Leave these to the owner
+- unlock the iPhone or confirm payments. Leave these to the owner
+- type passwords, except one that the owner allowed for the app in front, with `ohand login`
 - read the data of other apps, install apps, or run a shell on the iPhone
 - turn, zoom or pinch. It works with the iPhone upright
 ";

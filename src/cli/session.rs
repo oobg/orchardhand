@@ -19,7 +19,9 @@ use super::{
     },
     calls::{Calls, Measured},
     devices::Found,
-    links, names, picture,
+    links,
+    logins::{self, Went},
+    names, picture,
     reason::Code,
     rules::{Policy, Rules},
     status::{self, Health},
@@ -40,6 +42,7 @@ use crate::{
     elements::{self, Lists, Named, NoSection, Part, Slider, Spot, Unclear, Wanted, WhyNot},
     phone::Point,
     serve::state::is_bundle_id,
+    vault::{OnePassword, Vault},
 };
 
 /// How often a running input looks whether the owner took control.
@@ -105,6 +108,9 @@ pub struct Session {
     /// The last lists of what can be tapped.
     lists: Lists,
     steps: Steps,
+    /// Where `ohand login` gets passwords. `None` while the server shares the connection,
+    /// because its page shows the screen all the time.
+    vault: Option<Arc<dyn Vault>>,
 }
 
 /// An app that was looked up by name.
@@ -176,7 +182,15 @@ impl Session {
         let switcher = Memory::new(Some(rules.folder().to_owned()));
         let connect = Watched::new(connect, switcher.watch.clone());
         let control = Control::start(Measured::new(connect, calls.clone()), limits);
-        Self::over(control, calls, rules, switcher, fresh, Steps::default())
+        let session = Self::over(control, calls, rules, switcher, fresh, Steps::default());
+        session.with_vault(Arc::new(OnePassword::default()))
+    }
+
+    /// Takes passwords from there instead.
+    #[must_use]
+    pub fn with_vault(self, vault: Arc<dyn Vault>) -> Self {
+        let vault = Some(vault);
+        Self { vault, ..self }
     }
 
     /// On a connection that others use too. `calls` and `switcher` have to hear of
@@ -204,6 +218,7 @@ impl Session {
             lists: Lists::default(),
             halt: Halt::default(),
             steps,
+            vault: None,
         }
     }
 
@@ -309,6 +324,11 @@ impl Session {
         self.steps.note(|trail| trail.command(request, &answer));
         answer.timing = timer.0;
         answer.calls = self.calls.since(start);
+        if let Request::Login { .. } = request {
+            // One call for each key would say how long the password is.
+            answer.timing.clear();
+            answer.calls.clear();
+        }
         answer
     }
 
@@ -376,6 +396,7 @@ impl Session {
                 let wanted = Wanted::Named(named.clone());
                 self.tap_named(wanted, *press, *wait, *show, timer).await
             }
+            Request::Login { entry, submit } => self.log_in(entry, *submit, timer).await,
             Request::Slide { named, to } => self.slide(named, f64::from(*to), timer).await,
             Request::Spot { named } => self.spot(named, timer).await,
             Request::TapSpot {
@@ -1578,6 +1599,75 @@ impl Session {
         }
         answer.found_by_sound = by_sound;
         Ok(answer)
+    }
+
+    /// Types the password of an entry into the app that the owner allowed it for. It is only
+    /// asked for once there is a field for it, and nothing here is tried twice.
+    async fn log_in(
+        &mut self,
+        entry: &str,
+        submit: bool,
+        timer: &mut Timer,
+    ) -> Result<Answer, Why> {
+        let vault = self.vault.clone().ok_or_else(|| {
+            Why::new(
+                Code::NeverHere,
+                "`ohand login` does not work while `ohand serve` runs yet",
+            )
+        })?;
+        let dir = self.rules.folder().to_owned();
+        let allowed = logins::find(&dir, entry)?;
+        self.recheck_switcher(timer).await;
+        let front = self.front().await?;
+        if front != Front::App(allowed.app.clone()) {
+            return Err(match front {
+                Front::Locked => Why::new(Code::Locked, "the iPhone is locked"),
+                _ => Why::new(
+                    Code::WrongApp,
+                    "the app that the owner allowed this entry for is not in front",
+                ),
+            });
+        }
+        let expect = Expect::App(allowed.app.clone());
+        let control = self.asking();
+        let field = control.password_field(expect.clone()).await;
+        field.map_err(|reason| Why::from(&reason))?;
+        let place = allowed.place();
+        let secret = self.while_permitted(vault.password(&place)).await?;
+        let secret = secret.map_err(|e| Why::new(Code::VaultFailed, e.to_string()))?;
+        // The owner may have taken it back meanwhile.
+        logins::begin(&dir, &allowed)?;
+        self.seen = None;
+        let typing = control.type_password(expect, secret, submit);
+        let (report, stopped) = self.watched(typing).await;
+        let went = match report.outcome {
+            Outcome::Sent => Some(Went::Out),
+            Outcome::NotSent => Some(Went::Nowhere),
+            // It counts as cut off.
+            Outcome::Unknown => None,
+        };
+        let noted = went.map_or(Ok(()), |went| logins::ended(&dir, &allowed, went));
+        let mut answer = self.conclude((report, stopped), false, timer).await;
+        // Whether something changed on the screen says nothing about the login.
+        answer.state = None;
+        if let Err(e) = noted
+            && answer.reason.is_none()
+        {
+            answer.reason = Some(Why::new(Code::RulesUnreadable, e.to_string()));
+        }
+        Ok(answer)
+    }
+
+    /// Gives up on what sends nothing once the owner changes the rules.
+    async fn while_permitted<T>(&self, work: impl Future<Output = T>) -> Result<T, Why> {
+        tokio::pin!(work);
+        loop {
+            tokio::select! {
+                biased;
+                done = &mut work => return self.still_permitted().map(|_| done),
+                () = sleep(WATCH) => { self.still_permitted()?; }
+            }
+        }
     }
 
     /// Runs an input, and stops it when the owner changes the rules meanwhile.

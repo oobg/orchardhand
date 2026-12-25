@@ -1,6 +1,8 @@
 //! Keys in quick succession. The phone is asked what is in front before, while and
 //! after they go out, but no key waits for an answer.
 
+use zeroize::Zeroize;
+
 use super::*;
 
 /// Before Return or a shortcut, the right app was in front this recently.
@@ -201,12 +203,16 @@ impl<C: Connect> Worker<C> {
         };
         // From here on, news about another app stops the keys at once.
         self.stay_in(expect);
-        let plan = Schedule::of(strokes, &self.limits);
+        let mut plan = Schedule::of(strokes, &self.limits);
         let mut down = Vec::new();
         let mut behind = Duration::ZERO;
         let mut result = self
             .send_keys(expect, &plan.frames, is_text, known, &mut down, &mut behind)
             .await;
+        // They may be a password.
+        for frame in &mut plan.frames {
+            frame.down.zeroize();
+        }
         let written = Instant::now() + behind;
         self.keys_until = Some(written + self.limits.key_rest);
         if !down.is_empty() {

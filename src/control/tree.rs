@@ -25,6 +25,7 @@ use super::{Front, Layout, Reason};
 use crate::{
     check::{comparable, is_hidden},
     phone::Point,
+    vault,
 };
 
 const FORMAT: &str = "ohand.tree";
@@ -137,6 +138,14 @@ pub(super) enum Focus {
     Password,
     /// No field, or more than one.
     Unclear,
+}
+
+/// A field that the iPhone itself marks as one for a password. What it holds is left out.
+#[derive(PartialEq)]
+pub(super) struct PasswordField {
+    name: Option<String>,
+    /// Left edge and width. The keyboard may move the rest.
+    across: [f64; 2],
 }
 
 /// What it holds is only to compare. It never leaves the control module.
@@ -400,6 +409,66 @@ impl RawTree {
         let mut field = FocusedField::from(field.clone());
         field.is_only_one = self.has_one_like(&field);
         Focus::Field(field)
+    }
+
+    /// The one empty password field of an app, if a password may go into it and it has the
+    /// cursor. When anything is not certain, there is none.
+    pub(super) fn password_field(&self) -> Result<PasswordField, Reason> {
+        let not = |why| Err(Reason::PasswordField(why));
+        if self.elements.is_empty() {
+            return Err(Reason::KeyboardUnknown);
+        }
+        if !names_an_app(self.app_name.as_deref()) {
+            return Err(Reason::CoveredBySystem);
+        }
+        if self.orientation == Some(Orientation::Landscape) {
+            return Err(Reason::Landscape);
+        }
+        if let Some(why) = self.app_name.as_deref().and_then(vault::refuses_name) {
+            return Err(Reason::NoPasswordHere(why));
+        }
+        let mut says = (self.elements.iter()).flat_map(|e| [&e.name, &e.value, &e.identifier]);
+        if says.any(|text| text.as_deref().is_some_and(vault::names_apple_account)) {
+            return Err(Reason::NoPasswordHere(
+                "the screen is about the Apple account, and its password is never typed",
+            ));
+        }
+        if self.has_gaps {
+            return Err(Reason::Incomplete);
+        }
+        let traits = |e: &RawElement| e.traits.unwrap_or_default();
+        let is_password = |e: &&RawElement| Kind::of(traits(e)) == Kind::PasswordField;
+        let mut fields = self.elements.iter().filter(is_password);
+        let (first, second) = (fields.next(), fields.next());
+        let Some(field) = first else {
+            return not("no field on the screen says that it is for a password");
+        };
+        if second.is_some() {
+            return not("there is more than one password field on the screen");
+        }
+        if traits(field) & WEB != 0 {
+            return Err(Reason::NoPasswordHere(
+                "the password field is on a web page, and nobody can tell for certain which site asks",
+            ));
+        }
+        let is_focused =
+            |e: &&RawElement| traits(e) & FOCUSED != 0 && Kind::of(traits(e)).is_field();
+        let mut focused = self.elements.iter().filter(is_focused);
+        if !focused.next().is_some_and(|e| std::ptr::eq(e, field)) || focused.next().is_some() {
+            return not("the password field does not have the cursor; tap it first");
+        }
+        // An empty one may give its name.
+        let holds = field.value.as_deref().unwrap_or_default();
+        if !holds.is_empty() && field.name.as_deref() != Some(holds) {
+            return not("the password field may hold something already; empty it first");
+        }
+        let Some([x, _, width, _]) = field.frame else {
+            return Err(Reason::Incomplete);
+        };
+        Ok(PasswordField {
+            name: field.name.clone(),
+            across: [x, width],
+        })
     }
 
     /// Whether a keyboard is on the screen.

@@ -15,6 +15,7 @@ mod history;
 pub mod keeper;
 pub mod labs;
 pub(crate) mod links;
+pub mod logins;
 pub mod named;
 mod names;
 pub mod net;
@@ -65,6 +66,7 @@ use crate::{
     notices::{self, Feed, Kind, Told},
     phone::{Error, Phone, Point, Result},
     serve::{handover, state::Store},
+    vault::OnePassword,
 };
 use alias::{Alias, Aliases};
 use answer::{Answer, Ending, Go, Key, Keyboard, Noticed, Press, Request, Wait, Way, Why};
@@ -284,6 +286,22 @@ pub enum Command {
         look: Look,
         #[command(flatten)]
         out: Out,
+    },
+    /// Type a password that the owner allowed for the app in front, from 1Password
+    Login {
+        /// The entry, as `ohand vault list` shows it
+        entry: String,
+        /// Press Return after it, which sends it in most apps
+        #[arg(long = "return")]
+        submit: bool,
+        /// Print JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Allow entries of 1Password for `ohand login`, or take them back
+    Vault {
+        #[command(subcommand)]
+        action: VaultAction,
     },
     /// Bring an app to the front
     Open {
@@ -527,6 +545,25 @@ pub enum GridAction {
         look: Look,
         #[command(flatten)]
         out: Out,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum VaultAction {
+    /// Allow one entry for one app. Only for the owner, and it asks a question
+    Allow {
+        /// The title of a login in 1Password, or its ID
+        entry: String,
+        /// The bundle ID of the app that it is for
+        #[arg(long, value_name = "ID")]
+        app: String,
+    },
+    /// List the entries that are allowed
+    List,
+    /// Take one back
+    Remove {
+        /// From `ohand vault list`
+        entry: String,
     },
 }
 
@@ -790,6 +827,7 @@ impl Command {
                 | Self::Use { .. }
                 | Self::Shell
                 | Self::Labs { .. }
+                | Self::Vault { .. }
                 | Self::History { .. }
                 | Self::Update { .. }
                 | Self::Stop
@@ -813,6 +851,7 @@ impl Command {
                 | Self::Stats { .. }
                 | Self::Forget
                 | Self::Labs { .. }
+                | Self::Vault { .. }
                 | Self::Runs { .. }
                 | Self::History { .. }
                 | Self::Update { .. }
@@ -843,6 +882,7 @@ impl Command {
                 )
             }
             Self::Zone { action } => matches!(action, ZoneAction::Remove { .. }),
+            Self::Vault { action } => matches!(action, VaultAction::Allow { .. }),
             Self::Skill { action } => matches!(
                 action,
                 SkillAction::Accept { .. } | SkillAction::Edit { .. } | SkillAction::Remove { .. }
@@ -953,6 +993,22 @@ async fn carry_out(mut command: Command, given: Option<Address>) -> Result<ExitC
                 "No connection was open."
             };
             println!("{text}");
+            return Ok(ExitCode::SUCCESS);
+        }
+        Command::Vault { action } => {
+            let said = match action {
+                VaultAction::Allow { entry, app } => {
+                    let vault = OnePassword::default();
+                    let person = own::person();
+                    logins::allow(&dir, &vault, person.as_deref(), &entry, &app).await?
+                }
+                VaultAction::List => logins::describe(&dir)?,
+                VaultAction::Remove { entry } => {
+                    logins::remove(&dir, &entry)?;
+                    "It is not allowed any more.".into()
+                }
+            };
+            println!("{said}");
             return Ok(ExitCode::SUCCESS);
         }
         Command::Labs { action } => {
@@ -2347,6 +2403,18 @@ fn request(command: Command) -> Result<Asked> {
             };
             (request, look.image, out)
         }
+        Command::Login {
+            entry,
+            submit,
+            json,
+        } => {
+            // Without `--timing`, which would say how long the password is.
+            let out = Out {
+                json,
+                ..Out::default()
+            };
+            (Request::Login { entry, submit }, None, out)
+        }
         Command::Open { app, image, out } => {
             let show = image.is_some();
             (Request::Open { app, show }, image, out)
@@ -2388,6 +2456,7 @@ fn request(command: Command) -> Result<Asked> {
         | Command::Wait { .. }
         | Command::Net { .. }
         | Command::Labs { .. }
+        | Command::Vault { .. }
         | Command::History { .. }
         | Command::Update { .. }
         | Command::Alias { .. }

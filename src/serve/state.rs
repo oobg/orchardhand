@@ -69,7 +69,7 @@ const NEW_CLIENTS_FROM_ONE_DEVICE: usize = 10;
 const MAX_CLIENTS: usize = 100;
 
 /// Apps that are protected until the owner removes them.
-const RECOMMENDED: &[&str] = &[
+pub(crate) const RECOMMENDED: &[&str] = &[
     // Passwords and settings
     "com.apple.Passwords",
     "com.apple.Preferences",

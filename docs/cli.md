@@ -93,7 +93,7 @@ used.
 screen, and types nothing unless both are there. A field for a password or a code is refused (`secret_field`), and so is
 one whose name does not say what it is for, such as "Text field" (`field_unclear`). A search field needs no name. It also waits for the identifier that
 the app gave the field, which can take 3 seconds, and types nothing when none come (`field_unclear`). **An app can have a password field that does not say so, and an empty one
-then looks like any other.** Never type passwords. If `ohand` cannot be sure, look at the picture and add
+then looks like any other.** Never type passwords with it: see [passwords](#passwords). If `ohand` cannot be sure, look at the picture and add
 `--keyboard korean` or `--keyboard english`, the one that is on the screen now. By naming it you also say that the field
 is not a password. Typing without `--keyboard` was only tried with a pretend iPhone. While it runs, other users of this computer can see `type "text"` in the list of processes, and your shell
 keeps it in its history. For anything private, use `type -`, which reads the text from standard input.
@@ -387,6 +387,48 @@ ohand zone remove feed
   that were off limits before and are not there. If it is the same iPhone, set them again.
 - While the file with the zones is damaged, nothing is touched at all, also on the Home Screen.
 - It does not count with `--runner` or `--fake`.
+
+## Passwords
+
+`ohand login` types a password from 1Password into the app in front. It was only tried with a stand-in for `op` and a
+pretend iPhone.
+
+1. You allow one entry for one app, in a terminal. This asks a question, and an agent must not do it:
+
+   ```sh
+   ohand vault allow Shop --app com.example.shop
+   ```
+
+2. You or an agent open the app, tap its password field, and run:
+
+   ```sh
+   ohand login Shop            # add --return to send it
+   ```
+
+`ohand vault list` shows what you allowed, and `ohand vault remove Shop` takes it back.
+
+**An agent may see the password.** `ohand` does not print it, and gives out no screen while it types. After that, nothing
+is held back: pictures, readings and inputs go on as usual. So they can show how long the password is, or the password
+itself when the app shows it. The time that the command takes also says how long it is.
+
+- **There has to be exactly one password field**, empty and with the cursor, and the iPhone has to say that it is one.
+  Otherwise nothing is typed (`no_password_field`). One app from Apple was seen to say so. Apps from others are not known
+  yet.
+- **One try.** `ohand` never repeats it. The same entry works again after 10 minutes, and after a try that was cut off
+  only when you allow it again (`tried_already`).
+- **Never** for apps from Apple, such as Settings, for browsers and web pages, or for apps for banking, payments, wallets,
+  passwords and sign-in codes, whatever you allowed (`never_here`). `ohand` knows these by a list and by words in their
+  names, so it can miss one.
+- A screen with words like "Apple Account" is refused. It is not known whether a reading can tell every window of iOS from
+  the app below it.
+- Only characters of an English keyboard, up to 256 of them, and with letters only while that keyboard is on the screen.
+- It works for commands on this computer only, and not while `ohand serve` runs. Agents on the MCP server have no such tool.
+- `ohand` starts `op` in the background process, so 1Password may ask you once more than in your terminal. If you sign in
+  with a variable such as `OP_SERVICE_ACCOUNT_TOKEN`, that process has to have it: run `ohand stop` first.
+- The password is never in arguments, variables, files, records or messages of `ohand`, which overwrites its own copies
+  after use. It cannot overwrite those in the buffers of the connection to the iPhone.
+- **A program that runs as your user can get around this**, as with [the other rules](#the-owners-rules): it can change
+  the list, or ask `op` itself.
 
 ## Several steps
 

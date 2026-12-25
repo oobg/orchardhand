@@ -71,6 +71,7 @@ with a pretend one. On a real iPhone, the MCP server can see and control every a
 | Using a runner | Screen contents and inputs over HTTP. Only Tailscale encrypts them on the way |
 
 `ohand` does not ask before it downloads the image or requests a signature. It never asks for an Apple account, a
-password or a passcode.
+password or a passcode. Only [`ohand login`](cli.md#passwords) gets a password, from 1Password, for an app that you allowed.
+**An agent may see it afterwards**, when the app shows it.
 
 The details and test results behind this page are in [Access and authentication](security.md).
