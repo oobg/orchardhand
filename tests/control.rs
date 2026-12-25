@@ -3961,7 +3961,7 @@ async fn quick_taps_wait_where_another_app_has_a_part_that_is_off_limits() {
                     ..many_points(&phone, &control, 8).await
                 };
                 let opens = async {
-                    wait_while!(taps(&phone) < lifted, Duration::from_millis(1));
+                    wait_while!(swipes(&phone) < lifted, Duration::from_millis(1));
                     sleep(Duration::from_millis(late)).await;
                     at(&phone).front = Front::App(OTHER.into());
                 };
