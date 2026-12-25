@@ -2,7 +2,7 @@
 //! iPhone's Wi-Fi. See [`far`](crate::pair::far).
 
 use std::{
-    io::{self, BufRead as _, Read as _},
+    io::{self, BufRead},
     net::IpAddr,
     path::{Path, PathBuf},
     time::Duration,
@@ -193,8 +193,12 @@ pub fn invitation(text: &str) -> Result<Invitation> {
     if text != "-" {
         return text.parse();
     }
+    first_line(io::stdin().lock())
+}
+
+fn first_line(from: impl BufRead) -> Result<Invitation> {
     let mut line = String::new();
-    let read = io::stdin().lock().take(4096).read_line(&mut line);
+    let read = from.take(4096).read_line(&mut line);
     read.map_err(|e| Error::Invalid(format!("cannot read the text: {e}")))?;
     line.parse()
 }
@@ -209,4 +213,21 @@ pub fn check_new(file: PathBuf) -> Result<PathBuf> {
         return Err(Error::Invalid(format!("cannot save {}", file.display())));
     }
     Ok(file)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn standard_input_is_one_line_with_the_whole_text() {
+        let part = "A".repeat(43);
+        let text = format!("100.64.0.1:7718/{part}/{part}");
+        for end in ["", "\n", "\r\n", "\nsomething else\n"] {
+            let read = first_line(format!("{text}{end}").as_bytes());
+            assert_eq!(read.unwrap().text(), text);
+        }
+        assert!(first_line(&b"\n"[..]).is_err());
+        assert!(first_line(" ".repeat(9999).as_bytes()).is_err());
+    }
 }

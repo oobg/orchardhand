@@ -224,10 +224,10 @@ pub(super) fn number(binding: &[u8; 32], near: &[u8; 32], far: &[u8; 32]) -> u8 
     10 + (part % 90) as u8
 }
 
-/// How it stands with the iPhone when it ended early. Once there was a code, the last
-/// message may have arrived although nobody here heard of it.
-pub(super) fn outcome(had_code: bool) -> String {
-    match had_code {
+/// How it stands with the iPhone when it ended early. Once an iPhone got an answer,
+/// the last one may have arrived although nobody here heard of it.
+pub(super) fn outcome(answered: bool) -> String {
+    match answered {
         false => "Nothing was paired".into(),
         true => format!(
             "The iPhone may have been paired all the same, so look for {NAME} in its list of \

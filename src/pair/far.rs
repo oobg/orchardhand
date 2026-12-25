@@ -4,7 +4,16 @@
 //! here and never leaves this computer. This one only connects to the other, so it needs
 //! no open port and can be behind a proxy.
 
-use std::{cell::Cell, collections::HashMap, fmt, io, net::IpAddr, time::Duration};
+use std::{
+    collections::HashMap,
+    fmt, io,
+    net::IpAddr,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 
 use idevice::remote_pairing::{PairableHostInfo, RpPairingFile};
 use rustls::pki_types::ServerName;
@@ -97,8 +106,8 @@ fn lost() -> Error {
     error(Why::Other, false)
 }
 
-fn error(why: Why, had_code: bool) -> Error {
-    let outcome = outcome(had_code);
+fn error(why: Why, answered: bool) -> Error {
+    let outcome = outcome(answered);
     match why {
         Why::OtherVersion => Error::Invalid(format!(
             "the computer near the iPhone has another version of ohand. {outcome}"
@@ -159,6 +168,7 @@ pub(super) async fn over(
     let mut near = Near {
         from: heard,
         to: say,
+        answered: Arc::default(),
         _tasks: tasks,
     };
 
@@ -208,14 +218,7 @@ pub(super) async fn over(
         total: Some(Duration::from_secs(seconds).min(until - Instant::now())),
         ..PATIENT
     };
-    let had_code = Cell::new(false);
-    let tell = |what: Told| {
-        if let Told::Event(Event::Code(_)) = what {
-            had_code.set(true);
-        }
-        tell(what);
-    };
-    let result = pair(&mut near, &host, pairing, &limits, &tell).await;
+    let result = pair(&mut near, &host, pairing, &limits, tell).await;
     match result {
         Ok(pairing) => {
             // Heard for sure, before anything here can end.
@@ -230,7 +233,7 @@ pub(super) async fn over(
         Err(why) => {
             near.say(ToNear::Failed(why));
             near.goodbye().await;
-            Err(error(why, had_code.get()))
+            Err(error(why, near.answered.load(Ordering::Relaxed)))
         }
     }
 }
@@ -256,6 +259,8 @@ struct Near {
     from: mpsc::Receiver<ToFar>,
     /// Never more than one pairing says.
     to: mpsc::UnboundedSender<ToNear>,
+    /// Whether an iPhone got an answer.
+    answered: Arc<AtomicBool>,
     /// They read and write.
     _tasks: JoinSet<()>,
 }
@@ -381,7 +386,8 @@ async fn pass_on(
                 }
                 let (ours, theirs) = duplex(ROOM);
                 let (from, to) = split(ours);
-                let answering = passing.spawn(answer(from, phone, near.to.clone()));
+                let answering =
+                    passing.spawn(answer(from, phone, near.to.clone(), near.answered.clone()));
                 open.insert(phone, (to, answering));
                 // Without a place it is let go of at once.
                 let _ = came.try_send((theirs, device));
@@ -410,8 +416,14 @@ async fn pass_on(
 }
 
 /// Brings the answers for one iPhone to the other computer.
-async fn answer(mut from: ReadHalf<DuplexStream>, phone: u32, to: mpsc::UnboundedSender<ToNear>) {
+async fn answer(
+    mut from: ReadHalf<DuplexStream>,
+    phone: u32,
+    to: mpsc::UnboundedSender<ToNear>,
+    answered: Arc<AtomicBool>,
+) {
     while let Ok(message) = read_message(&mut from).await {
+        answered.store(true, Ordering::Relaxed);
         if to.send(ToNear::Said { phone, message }).is_err() {
             return;
         }
