@@ -74,8 +74,9 @@ pub fn all(store: &Store) -> Result<BTreeMap<String, u64>> {
         }
         Ok(numbers.agents)
     };
-    let known = known(store)?;
+    let mut known = known(store)?;
     let state = store.read()?;
+    known.retain(|id, _| state.all_connections().any(|(there, _)| there == id));
     // Mostly nobody is new, and then nobody has to wait for the lock.
     if state
         .all_connections()
