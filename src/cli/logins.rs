@@ -11,13 +11,15 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 pub use super::own::Person;
-use super::{answer::Why, reason::Code, saved};
+use super::{answer::Why, reason::Code, saved, setup::words::Language};
 use crate::{
     check::is_hidden,
     phone::{Error, Result},
     serve::state::is_bundle_id,
     vault::{self, Entry, Failure, Place, Vault},
 };
+
+mod heard;
 
 const FILE: &str = "vault.json";
 const VERSION: u32 = 1;
@@ -234,6 +236,7 @@ pub async fn allow(
     person: Option<&Person>,
     wanted: &str,
     app: &str,
+    language: Language,
 ) -> Result<String> {
     let person = person.ok_or_else(|| {
         Error::Invalid(
@@ -260,31 +263,25 @@ pub async fn allow(
             "`ohand login` never types the password of the Apple account".into(),
         ));
     }
-    let replaces = before.map(|before| {
-        format!(
-            "This replaces what you allowed as {name} before, for {}.\n",
-            before.app
-        )
-    });
     let unlocks = unlocked(&saved, &name, &entry.place);
-    let unlocks = (!unlocks.is_empty()).then(|| {
-        format!(
-            "This is the same login as {}, which can then be typed again at once too.\n",
-            unlocks.join(" and ")
-        )
-    });
-    let question = format!(
-        "From now on, everyone who can run ohand here may have the password of\n  {}, in the vault {}, {}\ntyped into {app}, without another question. The password can show on the iPhone afterwards.\nohand gets it with {}, and with no other program.\n{}{}To allow it, type yes: ",
-        plain(&entry.title),
-        plain(&entry.vault),
-        for_sites(&entry.sites),
-        plain(&program.to_string_lossy()),
-        replaces.unwrap_or_default(),
-        unlocks.unwrap_or_default(),
-    );
+    let sites: Vec<_> = vault::hosts(&entry.sites)
+        .iter()
+        .map(|s| plain(s))
+        .collect();
+    let question = heard::Asked {
+        title: &plain(&entry.title),
+        vault: &plain(&entry.vault),
+        sites: &sites,
+        app,
+        program: &plain(&program.to_string_lossy()),
+        name: &name,
+        before: before.map(|before| &*before.app),
+        unlocks: &unlocks,
+    };
+    let question = question.question(language);
     let answer = person(question).await;
     if answer.as_deref().map(str::trim) != Some("yes") {
-        return Err(Error::Invalid("nothing was allowed".into()));
+        return Err(Error::Invalid(heard::declined(language).into()));
     }
     let new = Allowed {
         entry: name.clone(),
@@ -311,9 +308,7 @@ pub async fn allow(
     if !is_kept {
         return Err(Error::Invalid(format!("there are {MOST} entries already")));
     }
-    Ok(format!(
-        "Allowed. `ohand login` types {name} into {app}. Take it back with `ohand vault remove`."
-    ))
+    Ok(heard::allowed(&name, app, language))
 }
 
 /// The other names of this item that wait until it may be typed again.
@@ -338,47 +333,32 @@ fn choose<'a>(entries: &'a [Entry], wanted: &str) -> Result<&'a Entry> {
     }
 }
 
-/// Where the entry is for, so that the owner notices the wrong one.
-fn for_sites(sites: &[String]) -> String {
-    const MOST: usize = 3;
-    let hosts = vault::hosts(sites);
-    let shown = hosts.iter().take(MOST).map(|host| plain(host));
-    let shown = shown.collect::<Vec<_>>().join(", ");
-    match hosts.len() {
-        0 => "without a site".into(),
-        1..=MOST => format!("for {shown}"),
-        all => format!("for {shown} and {} more", all - MOST),
-    }
-}
-
 /// Nothing in a title may write lines of its own.
 fn plain(text: &str) -> String {
     let is_safe = |c: &char| !c.is_control() && !is_hidden(*c);
     text.chars().filter(is_safe).collect()
 }
 
-/// For people. `None` when nothing is allowed.
-pub fn describe(dir: &Path) -> Result<String> {
+/// For people.
+pub fn describe(dir: &Path, language: Language) -> Result<String> {
     let saved = load(dir)?;
-    let line = |a: &Allowed| format!("{}  {}", plain(&a.entry), a.app);
+    let line = |a: &Allowed| heard::listed(&plain(&a.entry), &a.app, language);
     let lines: Vec<_> = saved.allowed.iter().map(line).collect();
     Ok(match lines.is_empty() {
-        true => "No entry is allowed.".into(),
+        true => heard::none_listed(language).into(),
         false => lines.join("\n"),
     })
 }
 
 /// Taking one back needs no question.
-pub fn remove(dir: &Path, entry: &str) -> Result<()> {
+pub fn remove(dir: &Path, entry: &str, language: Language) -> Result<&'static str> {
     let is_gone = change(dir, |saved| {
         let before = saved.allowed.len();
         saved.allowed.retain(|a| a.entry != entry);
         saved.allowed.len() < before
     })?;
     match is_gone {
-        true => Ok(()),
-        false => Err(Error::Invalid(
-            "no entry with this name is allowed; `ohand vault list` lists them".into(),
-        )),
+        true => Ok(heard::removed(language)),
+        false => Err(Error::Invalid(heard::not_there(language).into())),
     }
 }

@@ -19,6 +19,7 @@ use orchardhand::{
         logins,
         rules::Rules,
         session::Session,
+        setup::words::Language::{English, Korean},
     },
     control::{
         Front, Limits,
@@ -137,7 +138,15 @@ async fn allow_as(answer: Option<&str>, dir: &Path, entry: &str, app: &str) -> R
         let answer = answer.clone();
         Box::pin(async move { answer })
     });
-    let done = logins::allow(dir, &Pretend::default(), Some(&*person), entry, app).await;
+    let done = logins::allow(
+        dir,
+        &Pretend::default(),
+        Some(&*person),
+        entry,
+        app,
+        English,
+    )
+    .await;
     done.map(drop).map_err(|e| e.to_string())
 }
 
@@ -149,7 +158,15 @@ async fn question(dir: &Path, entry: &str, app: &str) -> String {
         *said.lock().unwrap() = question;
         Box::pin(async { Some("yes".into()) })
     });
-    let done = logins::allow(dir, &Pretend::default(), Some(&*person), entry, app).await;
+    let done = logins::allow(
+        dir,
+        &Pretend::default(),
+        Some(&*person),
+        entry,
+        app,
+        English,
+    )
+    .await;
     done.unwrap();
     asked.lock().unwrap().clone()
 }
@@ -373,7 +390,7 @@ async fn only_the_allowed_app_gets_it() {
     });
     let answer = answer.await;
     all.assert_refused(&answer, "not_allowed");
-    logins::remove(&all.folder.0, "Shop").unwrap();
+    logins::remove(&all.folder.0, "Shop", English).unwrap();
     let answer = all.log_in().await;
     all.assert_refused(&answer, "not_allowed");
 }
@@ -398,7 +415,7 @@ async fn what_changes_while_the_owner_agrees_counts() {
             match what {
                 "app" => phone.at().front = Front::App("com.example.other".into()),
                 "field" => phone.at().tree = Some(page(vec![element("Name", FIELD, 100.0)])),
-                "entry" => logins::remove(&dir, "Shop").unwrap(),
+                "entry" => drop(logins::remove(&dir, "Shop", English).unwrap()),
                 _ => {
                     let store = orchardhand::serve::state::Store::open(&dir).unwrap();
                     store.update(|state| state.take()).unwrap();
@@ -567,7 +584,7 @@ async fn another_name_of_an_item_gives_no_other_try() {
     for _ in 0..2 {
         let again = all.ask(other()).await;
         assert_eq!(again.reason.unwrap().code, "tried_already");
-        let _ = logins::remove(&all.folder.0, "Shop");
+        let _ = logins::remove(&all.folder.0, "Shop", English);
     }
     assert_eq!(all.phone.at().keys, keys);
 }
@@ -672,17 +689,17 @@ async fn the_question_says_what_it_is_about() {
     }
     let replaces = format!("This replaces what you allowed as Shop before, for {APP}.");
     let has = |at: usize, part: &str| questions[at].contains(part);
-    assert!(has(0, "for shop.example\n") && has(0, "/opt/pretend/op"));
+    assert!(has(0, "It is for shop.example.\n") && has(0, "/opt/pretend/op"));
     assert!(!has(0, "me:") && !has(0, "token"), "no secret of the site");
     assert!(!has(0, "This replaces") && has(1, &replaces));
-    assert!(has(2, "without a site") && !has(2, "This replaces"));
+    assert!(has(2, "It has no site.") && !has(2, "This replaces"));
 }
 
 #[tokio::test]
 async fn only_the_owner_allows_an_entry() {
     let folder = Folder::new();
     let dir = &folder.0;
-    let nobody = logins::allow(dir, &Pretend::default(), None, "Shop", APP).await;
+    let nobody = logins::allow(dir, &Pretend::default(), None, "Shop", APP, English).await;
     assert!(nobody.unwrap_err().to_string().contains("only the owner"));
     for (answer, entry, app) in [
         (Some("no"), "Shop", APP),
@@ -699,11 +716,14 @@ async fn only_the_owner_allows_an_entry() {
         let done = allow_as(answer, dir, entry, app).await;
         assert!(done.is_err(), "{answer:?} {entry} {app}");
     }
-    assert_eq!(logins::describe(dir).unwrap(), "No entry is allowed.");
+    assert_eq!(
+        logins::describe(dir, English).unwrap(),
+        "No entry is allowed."
+    );
     // By its ID when the title is not enough.
     allow_as(Some("yes"), dir, "two2", APP).await.unwrap();
     allow(dir).await;
-    let list = logins::describe(dir).unwrap();
+    let list = logins::describe(dir, English).unwrap();
     assert!(list.contains(&format!("Shop  {APP}")) && list.contains("two2"));
 
     // Without a terminal, the command itself refuses too.
@@ -717,6 +737,31 @@ async fn only_the_owner_allows_an_entry() {
     let out = out.unwrap();
     assert_eq!(out.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&out.stderr).contains("only the owner"));
+}
+
+#[tokio::test]
+async fn the_owner_can_hear_it_in_korean_and_still_types_yes() {
+    let folder = Folder::new();
+    let dir = &folder.0;
+    for (answer, is_allowed) in [("예", false), ("네", false), ("yes", true)] {
+        let person: Box<logins::Person> = Box::new(move |question| {
+            assert!(question.contains("항목 이름은 Shop입니다.\n"));
+            assert!(question.contains("yes"));
+            Box::pin(async move { Some(answer.into()) })
+        });
+        let vault = Pretend::default();
+        let done = logins::allow(dir, &vault, Some(&*person), "Shop", APP, Korean).await;
+        assert_eq!(done.is_ok(), is_allowed, "{answer}");
+        let said = done.unwrap_or_else(|e| e.to_string());
+        assert_eq!(said.contains("허락했습니다."), is_allowed, "{said}");
+    }
+    let list = logins::describe(dir, Korean).unwrap();
+    assert!(list.starts_with("Shop 항목") && list.contains(APP));
+    logins::remove(dir, "Shop", Korean).unwrap();
+    assert_eq!(
+        logins::describe(dir, Korean).unwrap(),
+        "허락한 항목이 없습니다."
+    );
 }
 
 #[tokio::test]

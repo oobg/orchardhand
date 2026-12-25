@@ -438,6 +438,9 @@ pretend iPhone.
 
 `ohand vault list` shows what you allowed, and `ohand vault remove Shop` takes it back.
 
+In a terminal on a computer that is set to Korean, these three commands speak Korean. The answer is still `yes`. Most
+reasons for a failure are in English.
+
 **An agent may see the password.** `ohand` does not print it, and gives out no screen while it types. After that, nothing
 is held back: pictures, readings and inputs go on as usual. So they can show how long the password is, or the password
 itself when the app shows it. The time that the command takes also says how long it is.
