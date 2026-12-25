@@ -145,10 +145,22 @@ impl Inputs {
         std::future::pending().await
     }
 
+    /// What was told already and not read yet, such as a tap right before the end.
+    async fn read_rest(&mut self) {
+        tokio::select! {
+            biased;
+            () = self.listen() => {}
+            () = std::future::ready(()) => {}
+        }
+    }
+
     fn take(&mut self, event: &Event) {
         self.has_gap |= self.last.is_some_and(|last| event.seq > last + 1);
         self.last = Some(event.seq);
+        // It may have waited until somebody read it.
+        let waited = event.at.elapsed().unwrap_or_default();
         let now = Instant::now();
+        let now = now.checked_sub(waited).unwrap_or(now);
         match (event.kind, event.state) {
             (Kind::Tap, Some(State::Sent)) => {
                 self.open = None;
@@ -274,6 +286,7 @@ pub(super) async fn answer(
                 report = inspector.watch(*tab, asked, began, &mut left, refused) => report,
                 () = inputs.listen() => unreachable!("it never ends"),
             };
+            inputs.read_rest().await;
             report.map(|mut report| {
                 inputs.tie(&mut report, began_at, steps);
                 report.json()
@@ -645,12 +658,13 @@ mod tests {
             saved::Address,
         },
         control::{
-            Connect, Fault, Front, Limits, Say, event,
+            self, Connect, Fault, Front, Limits, Say, event,
             tree::{Orientation, RawElement, RawTree},
         },
         elements::Named,
         fake::Fake,
         network::tests::{Heard, services, services_with_more},
+        phone::Point,
         serve::state::State,
     };
 
@@ -901,7 +915,7 @@ mod tests {
                 inputs.take(&Event {
                     v: 1,
                     seq,
-                    at: UNIX_EPOCH,
+                    at: SystemTime::now(),
                     kind: *kind,
                     input: None,
                     state: (*kind == Kind::Tap).then_some(event::State::Sent),
@@ -927,6 +941,32 @@ mod tests {
         assert_eq!(sent(&[start, tap, done, start]), [true, false]);
         let failed = (Kind::CommandFailed, "");
         assert_eq!(sent(&[start, tap, done, start, failed]), [true]);
+    }
+
+    #[tokio::test]
+    async fn a_tap_right_before_the_end_is_not_lost() {
+        let phone = Fake::default();
+        phone.show(Front::App(network::SAFARI.into()));
+        let control = Control::start(phone, Limits::default());
+        let seen = control.capture().await.unwrap().id;
+        let mut inputs = Inputs::of(&control);
+        let tap = control::Tap {
+            expect: Some(control::Expect::App(network::SAFARI.into())),
+            seen: Some(seen),
+            target: control::Target::Point(Point::new(0.5, 0.5).unwrap()),
+            press: control::Press::Once,
+            wait: control::Wait::Sent,
+        };
+        let report = control.tap(tap).await;
+        assert_eq!(report.outcome, control::Outcome::Sent, "{report:?}");
+        let tapped = Instant::now();
+        sleep(Duration::from_millis(50)).await;
+        // Nobody listened so far.
+        inputs.read_rest().await;
+        let [(at, What::Tap(_))] = inputs.sent[..] else {
+            panic!("{} inputs", inputs.sent.len());
+        };
+        assert!(at <= tapped, "it counts from when it was read");
     }
 
     #[tokio::test(flavor = "multi_thread")]
