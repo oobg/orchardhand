@@ -226,7 +226,7 @@ fn note(dir: &Path, address: &Address, sample: &Sample, began: SystemTime) -> Re
     times.apps.retain(|app| !policy.protects(&app.app));
     times.add(&sample.app, sample.what, sample.took);
     saved::sweep(&dir.join(FILE));
-    saved::replace(&dir.join(FILE), &times)
+    saved::replace_record(&dir.join(FILE), &times)
 }
 
 fn rules(dir: &Path) -> Result<Policy> {
@@ -249,7 +249,7 @@ pub fn list(dir: &Path) -> Result<Vec<App>> {
     let before = times.apps.len();
     times.apps.retain(|app| !policy.protects(&app.app));
     if times.apps.len() < before {
-        saved::replace(&dir.join(FILE), &times)?;
+        saved::replace_record(&dir.join(FILE), &times)?;
     }
     Ok(times.apps)
 }
