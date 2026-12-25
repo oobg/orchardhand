@@ -83,6 +83,9 @@ codes! {
     OffLimits "off_limits"
         "The finger would touch a part of this app that the owner keeps out of. Nothing touched it."
         "Do not look for a way around it. Tell the owner, who sees these parts with `ohand zone list`.";
+    OutsideZone "outside_zone"
+        "What you named is on the screen, but not in the zone of --in. Nothing touched it."
+        "Look with `ohand screen`. It may be another one with the same name, or the app moved it.";
     Locked "locked"
         "The iPhone is locked."
         "Ask the owner to unlock it. ohand never does.";
@@ -227,6 +230,9 @@ codes! {
     NoSuchTap "no_such_tap"
         "The last recording has no tap with this number or name. Only taps by `ohand` in Safari are known."
         "Run `ohand net show`, which lists the taps, and use a number from there.";
+    CannotCompare "cannot_compare"
+        "A file is no recording from `ohand net save`, or one of the recordings heard nothing."
+        "Read the message. Save a recording with `ohand net save before.json`, then compare with that file.";
     NoSlider "no_slider"
         "What has this name does not lie flat like a slider, or does not say its value in percent."
         "Look at a picture, then drag it: `ohand swipe X1 Y1 X2 Y2 --time 1`.";

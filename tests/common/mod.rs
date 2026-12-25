@@ -118,6 +118,7 @@ impl Phone {
         self.changes.send_replace(Scene {
             is_still: false,
             changed: None,
+            ..Scene::default()
         });
     }
 
@@ -126,6 +127,7 @@ impl Phone {
         self.changes.send_replace(Scene {
             is_still: false,
             changed: Some(Instant::now()),
+            ..Scene::default()
         });
     }
 
@@ -133,6 +135,7 @@ impl Phone {
         self.changes.send_replace(Scene {
             is_still: true,
             changed: Some(Instant::now()),
+            ..Scene::default()
         });
     }
 }
@@ -186,6 +189,7 @@ impl Fake {
             changes: watch::Sender::new(Scene {
                 is_still: true,
                 changed: None,
+                ..Scene::default()
             }),
         })))
     }
@@ -223,6 +227,7 @@ impl Fake {
                 phone.changes.send_replace(Scene {
                     is_still: false,
                     changed: Some(Instant::now()),
+                    ..Scene::default()
                 });
             } else if phone.changes.borrow().is_still {
                 phone.stops_moving();
@@ -348,6 +353,7 @@ impl Device for Fake {
                         phone.changes.send_replace(Scene {
                             is_still: true,
                             changed: Some(Instant::now()),
+                            ..Scene::default()
                         });
                         for frame in tree.elements.iter_mut().filter_map(|e| e.frame.as_mut()) {
                             frame[1] += phone.trees as f64;
@@ -455,6 +461,7 @@ impl Device for Fake {
                     changes.send_replace(Scene {
                         is_still: true,
                         changed: Some(Instant::now()),
+                        ..Scene::default()
                     });
                 });
             }

@@ -349,6 +349,7 @@ it.
 ohand grid screen --image now.png     # with the app in front
 ohand zone set feed B6:O30            # from the first cell to the last, both included
 ohand swipe up --in feed
+ohand tap --name Open --in feed       # only if it is in there
 ohand zone list                       # the zones on this iPhone, in percent of the screen
 ohand zone remove feed
 ```
@@ -359,8 +360,11 @@ ohand zone remove feed
   `swipe up` does, or less in a low zone. A zone that is too small for that is refused.
 - It is saved as a part of the screen. When the app moves its list, set the zone again.
 - Like every swipe, it needs a picture from just before. Everything that refuses a swipe refuses this one too.
-- `ohand run` and agents of `ohand serve` do not know zones yet, except those that are off limits. This was tried with a
-  pretend iPhone only.
+- A tap by name or by a saved place can be limited to a zone, also as a step of `ohand run`. When the point that it would
+  tap is not in there, nothing is sent (`outside_zone`). When several have the name, you still choose by number, or by
+  type. A point such as `0.5 0.3` cannot have a zone.
+- `ohand run` does not swipe in zones yet, and presets do not know them. Agents of `ohand serve` only know those that are
+  off limits. This was tried with a pretend iPhone only.
 
 `ohand zone set buy A32:P35 --off-limits` names a part that no finger may touch, such as the row with a buy button:
 
@@ -559,6 +563,11 @@ ohand do family "I am on my way"
 - **`ohand preset check family` compares and presses nothing.** Open the app first. It looks at the screen once and says for each
   step up to the first tap or text whether it fits, and which ones would ask you. The later steps are on pages that it has not
   seen, so it says that they cannot be told from this screen. That the first steps fit does not mean that the preset works.
+- **`ohand do family "On my way" --walk` also says how far somebody gets who only has what a screen reader gets.** It taps
+  and asks you like without `--walk`. For each step it says whether the thing is there by its name and how many elements
+  come before it. Where it cannot go on, it says whether the name is there as something else, and how many things of that
+  type have no name. After a tap it asks when a screen reader gets the same as before. It cannot tell where a screen reader is
+  after something opens, or whether the app only shows another page than the preset expects.
 - When some steps are done already, the result is `partial`, with their number in `done`.
 - The steps are in the folder `presets` in the folder of `ohand`. They work on every iPhone that shows the same names, so
   not in another language. They do not run in `ohand shell`.

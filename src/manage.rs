@@ -10,7 +10,12 @@ use std::{
 
 use clap::{Subcommand, ValueEnum};
 use orchardhand::{
-    cli::way,
+    cli::{
+        saved,
+        setup::words::{Language, Line, Words},
+        terminal::Terminal,
+        way::{self, Device},
+    },
     hooks,
     notices::Kind,
     phone::{Error, Result},
@@ -19,7 +24,7 @@ use orchardhand::{
         handover::{self, LetGo},
         invite::{self, Trust},
         journal, shortcut,
-        state::{Rights, SETTINGS, Store, is_bundle_id},
+        state::{Connection, Rights, SETTINGS, Store, is_bundle_id},
         view, welcome,
     },
 };
@@ -205,21 +210,33 @@ pub async fn run(command: Manage) -> Result<()> {
         Manage::Connections => {
             let mut state = store.read()?;
             state.forget_expired(now);
+            let terminal = Terminal::of_a_command();
             if state.is_taken() {
-                println!("You have control. `ohand give` returns it to the agents.");
+                terminal.say(&Line::KeptOut.into());
             }
             let elsewhere = state.elsewhere.values().flatten();
-            let all = state.connections.iter().map(|c| (c, ""));
-            let known = state
-                .connections
-                .values()
-                .chain(elsewhere.clone().map(|c| c.1));
-            let from: Vec<_> = known.filter_map(|c| c.device).collect();
+            let all = state.connections.iter().map(|c| (c, false));
+            let all: Vec<_> = all.chain(elsewhere.map(|c| (c, true))).collect();
+            let from: Vec<_> = all.iter().filter_map(|((_, c), _)| c.device).collect();
             let mut from = way::devices(&from).await.into_iter();
-            for ((id, connection), of) in all.chain(elsewhere.map(|c| (c, "  other iPhone"))) {
+            for ((id, connection), is_elsewhere) in &all {
                 let device = connection.device.and_then(|_| from.next());
+                if std::io::stdout().is_terminal() {
+                    let about = About {
+                        id,
+                        connection,
+                        device: device.as_ref(),
+                        is_elsewhere: *is_elsewhere,
+                        age: Duration::from_secs(now.saturating_sub(connection.created)),
+                    };
+                    terminal.say(&Words::of(Line::OneAgent, |language| {
+                        about.told_in(language)
+                    }));
+                    continue;
+                }
                 let from = device.map_or(String::new(), |device| format!("  from {device}"));
                 let invited = connection.invitation.as_ref().map_or("", |_| "  invited");
+                let of = if *is_elsewhere { "  other iPhone" } else { "" };
                 println!(
                     "{id}  {}  {}  since {}{from}{invited}{of}",
                     rights(connection.rights),
@@ -228,7 +245,10 @@ pub async fn run(command: Manage) -> Result<()> {
                 );
             }
             if state.connections.is_empty() {
-                println!("No agent is connected to this iPhone.");
+                terminal.say(&Line::NoAgent.into());
+            }
+            if !all.is_empty() && std::io::stdout().is_terminal() {
+                terminal.say(&Line::ToDisconnect.into());
             }
         }
         Manage::Disconnect { id, .. } => {
@@ -239,7 +259,12 @@ pub async fn run(command: Manage) -> Result<()> {
             if gone == 0 && id.is_some() {
                 return Err(Error::Invalid("there is no connection with this ID".into()));
             }
-            println!("Disconnected: {gone}");
+            let terminal = Terminal::of_a_command();
+            if std::io::stdout().is_terminal() {
+                terminal.say(&Words::with(Line::AgentsGone, gone.to_string()));
+            } else {
+                println!("Disconnected: {gone}");
+            }
         }
         Manage::Take { checked } => take(checked)?,
         Manage::Give => give()?,
@@ -312,11 +337,11 @@ pub async fn run(command: Manage) -> Result<()> {
 }
 
 fn give() -> Result<()> {
+    let terminal = Terminal::of_a_command();
     if handover::give_in(&Store::default_dir()?)? {
-        println!("Agents have control. They have to look at the screen again first.");
-        println!("An agent that may not see the screen can open apps right away.");
+        terminal.say(&Line::GaveIt.into());
     } else {
-        println!("Agents already have control.");
+        terminal.say(&Line::GaveBefore.into());
     }
     Ok(())
 }
@@ -331,58 +356,30 @@ fn take(checked: bool) -> Result<()> {
     }
     let (store, take) = handover::take_in(&dir)?;
     let store = &store;
-    println!("You have control. Agents can do nothing until `ohand give`.");
+    let terminal = Terminal::of_a_command();
+    terminal.say(&Line::TookIt.into());
     if let Some(why) = &take.trouble {
-        eprintln!("warning: before `ohand give` works again, solve this: {why}");
+        eprintln!("{}", terminal.text(&Words::because(Line::GiveNeeds, why)));
     }
     if checked {
         handover::owner_did(store, "control.checked", "ok");
     }
-    let waits = || println!("Waiting until everything has stopped.");
-    match handover::wait_and_tell(store, &take, STOPPING, waits) {
-        LetGo::NoServer => println!(
-            "No server and no background process was running, so nothing had to stop. A command \
-             with `--runner` that is running goes on until it ends."
-        ),
+    let waits = || terminal.say(&Line::WaitsForStop.into());
+    let trouble = match handover::wait_and_tell(store, &take, STOPPING, waits) {
+        LetGo::NoServer => {
+            terminal.say(&Line::NothingRan.into());
+            return Ok(());
+        }
         LetGo::Released => {
-            println!(
-                "Everything that waited is cancelled, and nothing is held down. An input that was \
-                 running may have arrived."
-            );
+            terminal.say(&Line::AllStopped.into());
+            return Ok(());
         }
-        LetGo::NoAnswerFromCommands => {
-            return Err(Error::Invalid(
-                "the background process of the commands did not say that everything stopped. \
-                 Check the iPhone's screen, and run `ohand stop` if needed"
-                    .into(),
-            ));
-        }
-        LetGo::NotConfirmed => {
-            return Err(Error::Invalid(
-                "agents are stopped, but the iPhone did not confirm that the last finger or \
-                 key was lifted. Only the person who has the iPhone can clear this. Agents: do \
-                 not clear it, ask the owner. Owner: look at the iPhone itself, and once nothing \
-                 is pressed, run `ohand take --checked`. If you cannot see the screen, restart \
-                 the iPhone first"
-                    .into(),
-            ));
-        }
-        LetGo::Unknown => {
-            return Err(Error::Invalid(
-                "you have control, but the settings cannot be read, so this cannot tell whether \
-                 everything has stopped. Look at the iPhone itself"
-                    .into(),
-            ));
-        }
-        LetGo::NoAnswer => {
-            return Err(Error::Invalid(
-                "the server did not say that everything stopped. Check the iPhone's screen, and \
-                 stop `ohand serve` if needed"
-                    .into(),
-            ));
-        }
-    }
-    Ok(())
+        LetGo::NoAnswerFromCommands => Line::CommandsSilent,
+        LetGo::NotConfirmed => Line::NotLifted,
+        LetGo::Unknown => Line::StopUnknown,
+        LetGo::NoAnswer => Line::ServerSilent,
+    };
+    Err(Error::Invalid(terminal.text(&trouble.into())))
 }
 
 fn chosen(only: Option<Only>) -> Rights {
@@ -584,6 +581,61 @@ fn hook(store: &Store, command: Hook) -> Result<()> {
     Ok(())
 }
 
+/// One agent, for whoever hears the list.
+struct About<'a> {
+    id: &'a str,
+    connection: &'a Connection,
+    device: Option<&'a Device>,
+    is_elsewhere: bool,
+    age: Duration,
+}
+
+impl About<'_> {
+    /// Goes on after its name was announced, and ends with the ID.
+    fn told_in(&self, language: Language) -> String {
+        let (name, id) = (&self.connection.name, self.id);
+        let Rights { read, control } = self.connection.rights;
+        let when = saved::ago_in(self.age, language);
+        let device = self.device.map(|device| device.told_in(language));
+        match language {
+            Language::English => {
+                let may = match (read, control) {
+                    (true, true) => "see and control",
+                    (true, false) => "only see",
+                    _ => "control, but not see,",
+                };
+                let which = if self.is_elsewhere { "another" } else { "this" };
+                let from = device.map_or(String::new(), |device| format!(", from {device}"));
+                let how = match self.connection.invitation {
+                    Some(_) => "invited",
+                    None => "approved",
+                };
+                format!(
+                    "{name}. It may {may} {which} iPhone. It was {how} {when}{from}. Its ID is {id}"
+                )
+            }
+            Language::Korean => {
+                let may = match (read, control) {
+                    (true, true) => "보고 조작할 수 있습니다",
+                    (true, false) => "볼 수만 있습니다",
+                    _ => "조작할 수 있지만 볼 수는 없습니다",
+                };
+                let which = if self.is_elsewhere {
+                    "다른 아이폰"
+                } else {
+                    "이 아이폰"
+                };
+                let from = device.map_or(String::new(), |device| format!("{device}에서 "));
+                let how = match self.connection.invitation {
+                    Some(_) => "초대로 연결했습니다",
+                    None => "허락을 받아 연결했습니다",
+                };
+                format!("{name}입니다. {which}을 {may}. {when} {from}{how}. ID는 {id}")
+            }
+        }
+    }
+}
+
 fn rights(rights: Rights) -> &'static str {
     match (rights.read, rights.control) {
         (true, true) => "see+control",
@@ -598,4 +650,43 @@ fn date(seconds: u64) -> String {
         .and_then(|s| OffsetDateTime::from_unix_timestamp(s).ok())
         .and_then(|t| t.format(&Rfc3339).ok())
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use orchardhand::serve::state::State;
+
+    use super::*;
+
+    #[test]
+    fn an_agent_is_told_in_whole_sentences() {
+        let mut state = State::default();
+        let name = "Helper".to_owned();
+        let (id, _) = state.connect(100, name, "client".into(), Rights::ALL, "here".into());
+        let device = Device::Own("laptop".into());
+        let mut connection = state.connections[&id].clone();
+        let told = |connection: &Connection, is_elsewhere, language| {
+            let about = About {
+                id: "ab12",
+                connection,
+                device: Some(&device),
+                is_elsewhere,
+                age: Duration::from_secs(7200),
+            };
+            let words = Words::of(Line::OneAgent, |language| about.told_in(language));
+            words.told_in(language, "ohand")
+        };
+        assert_eq!(
+            told(&connection, false, Language::English),
+            "This agent is called Helper. It may see and control this iPhone. It was approved 2 \
+             hours ago, from laptop. Its ID is ab12."
+        );
+        connection.invitation = Some("text".into());
+        connection.rights.control = false;
+        assert_eq!(
+            told(&connection, true, Language::Korean),
+            "에이전트의 이름은 Helper입니다. 다른 아이폰을 볼 수만 있습니다. 2시간 전에 \
+             laptop에서 초대로 연결했습니다. ID는 ab12입니다."
+        );
+    }
 }
