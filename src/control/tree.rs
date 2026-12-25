@@ -651,6 +651,9 @@ const KEYBOARD: usize = 10;
 const SUGGESTIONS: f64 = 80.0;
 /// So many points of a list have to be off the screen. An effect may go a little over it.
 const CUT_OFF: f64 = 20.0;
+/// Its pages scroll below its own bars, and cannot come over them. In another app, a page
+/// may lie over the buttons of the app.
+const SAFARI: &str = "com.apple.mobilesafari";
 /// Frames may miss each other by so many points. On an iPhone, the last row of keys ended a
 /// third of a point below what is around all keys.
 const ROUNDING: f64 = 1.0;
@@ -714,6 +717,13 @@ impl fmt::Debug for RawTree {
         f.debug_struct("RawTree")
             .field("elements", &self.elements.len())
             .finish_non_exhaustive()
+    }
+}
+
+impl Element {
+    /// Whether it is a part of a web page.
+    fn is_web(&self) -> bool {
+        self.raw.bits.iter().any(|bit| 1 << bit == WEB)
     }
 }
 
@@ -924,6 +934,10 @@ impl Tree {
     /// Whether `other` is surely below something that is tapped, although both are in the
     /// same place.
     fn is_under(&self, other: &Element, tapped: &Element) -> bool {
+        let is_in_safari = self.app.bundle_id.as_deref() == Some(SAFARI);
+        if is_in_safari && other.is_web() && !tapped.is_web() {
+            return true;
+        }
         let is_control = matches!(tapped.kind, Kind::Button | Kind::Key);
         let (Some(below), Some(above)) = (other.frame, tapped.frame) else {
             return false;
@@ -1984,6 +1998,38 @@ mod tests {
             assert!(with(placed(&[], name, frame)).is_err(), "{frame:?}");
         }
         assert!(taps_last(vec![placed(&[], None, around), enter()]).is_err());
+    }
+
+    /// As measured on a page that goes on below the bar at the bottom.
+    #[test]
+    fn a_web_page_is_below_the_bars_of_safari_and_nowhere_else() {
+        const WEB: u32 = 17;
+        let page = || placed(&[BUTTON, WEB], Some("Ask"), [16.0, 854.0, 396.0, 64.0]);
+        let bar = |bits: &[u32]| placed(bits, Some("Address"), [168.0, 858.0, 92.0, 20.3]);
+        let taps = |app: Option<&str>, elements: Vec<RawElement>| {
+            let raw = RawTree {
+                size: Some((428.0, 926.0)),
+                orientation: Some(Orientation::Portrait),
+                ..raw(elements)
+            };
+            let front = app.map(|app| Front::App(app.into()));
+            let tree = Tree::new(raw, false, front.as_ref());
+            tree.point_of(tree.elements.last().unwrap()).is_ok()
+        };
+        for bits in [[FIELD], [BUTTON]] {
+            assert!(taps(Some(SAFARI), vec![page(), bar(&bits)]));
+            assert!(!taps(Some("com.example.browser"), vec![page(), bar(&bits)]));
+        }
+        // Not what is on the page itself, also when it looks like a bar, and nothing else of
+        // Safari.
+        assert!(!taps(Some(SAFARI), vec![page(), bar(&[BUTTON, WEB])]));
+        assert!(!taps(Some(SAFARI), vec![page(), bar(&[FIELD, WEB])]));
+        // Only the iPhone says that it is Safari, and here it did not.
+        assert!(!taps(None, vec![page(), bar(&[FIELD])]));
+        let below = placed(&[BUTTON, WEB], Some("Ask"), [16.0, 836.0, 396.0, 64.0]);
+        assert!(!taps(Some(SAFARI), vec![bar(&[BUTTON]), below]));
+        let own = placed(&[BUTTON], Some("Ask"), [16.0, 854.0, 396.0, 64.0]);
+        assert!(!taps(Some(SAFARI), vec![own, bar(&[FIELD])]));
     }
 
     /// As measured in the list of tabs in Safari.
