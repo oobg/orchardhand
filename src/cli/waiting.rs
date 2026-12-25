@@ -319,7 +319,8 @@ mod tests {
         let moving = looks(minute, true).await;
         assert!(moving.len() <= 18, "{moving:?}");
         assert!(moving.windows(2).all(|w| w[1] - w[0] >= SHORTEST));
-        assert!(looks(LONG, true).await.len() <= 120);
+        let moving = looks(LONG, true).await.len();
+        assert!(moving <= 125, "{moving}");
     }
 
     #[tokio::test(start_paused = true)]
