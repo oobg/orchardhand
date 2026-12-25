@@ -430,7 +430,9 @@ mod tests {
             let korean = told_in(&error, Language::Korean);
             assert!(!korean.contains("명령을 하지 못했습니다"), "{korean}");
             assert!(!korean.contains(['{', '}']), "{korean}");
-            for part in &parts[..count] {
+            // The name of a file in a release says nothing to whoever only listens.
+            let left_out = usize::from([CANNOT_GET, NOT_PROVEN].contains(why));
+            for part in &parts[left_out..count] {
                 assert!(korean.contains(part), "{korean}");
             }
             let end = match why.korean.strip_suffix('}') {
