@@ -17,11 +17,11 @@ use tokio::{
 };
 
 use super::{
-    Ask, Basis, Button, Candidate, Change, Changes, Connect, Device, Direction, Expect, Fault,
-    Field, Front, Go, Halt, Input, Job, Key, KeyPress, Launch, Limits, Link, Look, MOST_SCREENS,
-    Method, Outcome, Permit, Pick, Power, Powering, Press, Reason, Report, SCREENS_KEPT, Scene,
-    Scroll, Scrolled, Shot, ShotId, Swipe, Tap, TapRead, Target, Ticket, Touch, Tracks,
-    TreeReading, Turn, Type, Typed, Wait,
+    App, Ask, Basis, Button, Candidate, Change, Changes, Connect, Device, Direction, Expect, Fault,
+    Field, Front, Go, Halt, Input, Job, Key, KeyPress, Launch, Limits, Link, Listing, Look,
+    MOST_SCREENS, Method, Outcome, Permit, Pick, Power, Powering, Press, Reason, Report,
+    SCREENS_KEPT, Scene, Scroll, Scrolled, Shot, ShotId, Swipe, Tap, TapRead, Target, Ticket,
+    Touch, Tracks, TreeReading, Turn, Type, Typed, Wait,
     event::{Evidence, State, Track},
     keys::{self, Layout, Stroke, Verdict},
     screen::{Element, Mark, RawScreen, Screen, Selector},
@@ -182,6 +182,57 @@ impl Drop for Pending {
 /// nobody waits any more it still runs to its end, because cutting it off costs
 /// the open service.
 type Question = JoinHandle<Result<Front, Fault>>;
+
+/// How long a list of apps may take in all before the end of a connection cancels it.
+/// On a phone it took less than a second.
+const LAST_LISTING: Duration = Duration::from_secs(2);
+
+/// From there until the connection is closed.
+const HEARS_CANCEL: Duration = Duration::from_millis(100);
+
+/// The apps are being read. This goes on when nobody waits any more, because on one
+/// phone nothing about apps was answered any more after a connection ended in the
+/// middle of it.
+struct ListingApps {
+    began: Instant,
+    task: JoinHandle<Result<Vec<App>, Fault>>,
+}
+
+impl ListingApps {
+    fn begin(listing: Listing, silent: Arc<AtomicBool>) -> Self {
+        let task = tokio::spawn(async move {
+            let apps = listing.await;
+            note_apps(&silent, &apps);
+            apps
+        });
+        let began = Instant::now();
+        Self { began, task }
+    }
+
+    /// Waits this long for its end, and then cancels it. Nothing of it runs after this.
+    /// True when it was cancelled.
+    async fn end(mut self, wait: Duration) -> bool {
+        let is_late = timeout(wait, &mut self.task).await.is_err();
+        if is_late {
+            self.task.abort();
+            let _ = (&mut self.task).await;
+        }
+        is_late
+    }
+}
+
+impl Drop for ListingApps {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+/// Any answer shows that the phone still talks about its apps, also a refusal.
+fn note_apps<T>(silent: &AtomicBool, answer: &Result<T, Fault>) {
+    if !matches!(answer, Err(Fault::Slow | Fault::Lost(_))) {
+        silent.store(false, Ordering::Release);
+    }
+}
 /// The answer once it has come, for everyone who needs it.
 type Answered = watch::Receiver<Option<Result<Front, Fault>>>;
 
@@ -278,6 +329,9 @@ pub(super) struct Worker<C: Connect> {
     handed_over: bool,
     /// When the connection stopped answering.
     quiet_since: Option<Instant>,
+    listing: Option<ListingApps>,
+    /// See [`Control::are_apps_silent`].
+    apps_silent: Arc<AtomicBool>,
 
     /// Counts readings. A mark or ticket from another reading is never accepted.
     readings: u64,
@@ -381,6 +435,8 @@ impl<C: Connect> Worker<C> {
             text_deleted: false,
             handed_over: false,
             quiet_since: None,
+            listing: None,
+            apps_silent: Arc::default(),
             readings: 0,
             captures: 0,
             shot: None,
@@ -419,11 +475,23 @@ impl<C: Connect> Worker<C> {
         }
     }
 
+    pub fn apps_silent(&self) -> Arc<AtomicBool> {
+        self.apps_silent.clone()
+    }
+
     pub async fn run(mut self, mut jobs: mpsc::Receiver<Job>, mut rests: Rests) {
         // Every layer that is not in a box adds its future to the stack of all others.
         Box::pin(self.serve(&mut jobs, &mut rests)).await;
         // Callers are only told that this has ended once the stream is closed.
         self.release().await;
+        if let Some(listing) = self.listing.take()
+            && let left = LAST_LISTING.saturating_sub(listing.began.elapsed())
+            && listing.end(left).await
+        {
+            // The phone hears of it in the background, which has to come before the end
+            // of the connection.
+            sleep(HEARS_CANCEL).await;
+        }
         if let Some(mut device) = self.device.take() {
             let _ = timeout(self.limits.call, device.finish()).await;
         }
@@ -564,6 +632,11 @@ impl<C: Connect> Worker<C> {
         if self.device.is_none() && self.failures == 0 {
             self.link.send_replace(Link::Connecting);
         }
+        if let Some(listing) = self.listing.take() {
+            // The old connection has been silent for long or is gone. It is not read
+            // from while there is another one.
+            listing.end(Duration::ZERO).await;
+        }
         let link = self.link.clone();
         let replacing = self.device.is_some();
         let say = move |message: &str| {
@@ -595,6 +668,7 @@ impl<C: Connect> Worker<C> {
         match result {
             Ok(device) => {
                 self.device = Some(device);
+                self.apps_silent.store(false, Ordering::Release);
                 self.unreadable = false;
                 self.caps_switches = None;
                 self.careful = false;
@@ -736,8 +810,7 @@ impl<C: Connect> Worker<C> {
                 let _ = tx.send(front.map(|front| (front, power.unwrap_or_else(nothing))));
             }
             Ask::Apps(tx) => {
-                let apps =
-                    ask!(self, self.limits.open, apps()).map_err(|e| self.why(Reason::Phone(e)));
+                let apps = self.apps().await.map_err(|e| self.why(e));
                 let _ = tx.send(apps);
             }
             Ask::Resolve(app, tx) => {
@@ -2755,12 +2828,69 @@ impl<C: Connect> Worker<C> {
 
     // --- Apps ---
 
+    /// Joins a reading that is still running, so that there is never a second one.
+    async fn apps(&mut self) -> Result<Vec<App>, Reason> {
+        let limit = self.limits.quiet;
+        let is_over = |old: &mut ListingApps| old.task.is_finished() || old.began.elapsed() > limit;
+        if let Some(old) = self.listing.take_if(is_over) {
+            old.end(Duration::ZERO).await;
+        }
+        let listing = match (&mut self.listing, &mut self.device) {
+            (Some(running), Some(_)) => running,
+            (none, Some(device)) => {
+                none.insert(ListingApps::begin(device.apps(), self.apps_silent.clone()))
+            }
+            (_, None) => return Err(Reason::Phone(Fault::Lost("not connected".into()))),
+        };
+        let answer = tokio::select! {
+            biased;
+            () = over(self.turn.clone(), self.closing.clone()) => {
+                return Err(Reason::Phone(Fault::Slow));
+            }
+            answer = timeout(self.limits.open, &mut listing.task) => answer,
+        };
+        let answer = match answer {
+            Ok(answer) => answer,
+            Err(_) => {
+                let why = self.without_answer(None).await;
+                let has_come = |listing: &mut ListingApps| listing.task.is_finished();
+                let Some(mut late) = self.listing.take_if(has_come) else {
+                    return Err(why);
+                };
+                // It came during that question.
+                self.apps_silent.store(false, Ordering::Release);
+                (&mut late.task).await
+            }
+        };
+        self.listing = None;
+        let apps = answer.unwrap_or(Err(Fault::Slow));
+        self.note(&apps);
+        apps.map_err(Reason::Phone)
+    }
+
+    /// A request about apps got no answer in time. Another question tells whether the
+    /// phone is silent about everything. `opening`: the app that was asked for. When it
+    /// is in front after all, only the answer is missing.
+    async fn without_answer(&mut self, opening: Option<&Expect>) -> Reason {
+        match ask!(self, self.limits.call, ask_front()) {
+            Ok(front)
+                if front != Front::Locked
+                    && !opening.is_some_and(|app| is_expected(&front, app)) =>
+            {
+                self.apps_silent.store(true, Ordering::Release);
+                Reason::AppsSilent
+            }
+            Err(fault @ Fault::Lost(_)) => Reason::Phone(fault),
+            Ok(_) | Err(_) => Reason::Phone(Fault::Slow),
+        }
+    }
+
     /// The bundle ID for an app name. An ID is returned as it is.
     async fn resolve(&mut self, app: String) -> Result<String, Reason> {
         if is_bundle_id(&app) {
             return Ok(app);
         }
-        let mut apps = ask!(self, self.limits.open, apps()).map_err(Reason::Phone)?;
+        let mut apps = self.apps().await?;
         apps.retain(|a| a.name == app);
         match apps.as_slice() {
             [one] => Ok(one.bundle_id.clone()),
@@ -2805,10 +2935,27 @@ impl<C: Connect> Worker<C> {
         self.still_wanted()?;
         self.permitted()?;
         self.may_send();
+        let began = Instant::now();
         let launched = ask!(self, self.limits.open, launch(&app));
+        note_apps(&self.apps_silent, &launched);
+        // The phone opens apps, so a list that is still missing will not come.
+        let (is_open, limit) = (launched.is_ok(), self.limits.open);
+        let stuck = |old: &mut ListingApps| is_open && old.began.elapsed() > limit;
+        if let Some(old) = self.listing.take_if(stuck) {
+            old.end(Duration::ZERO).await;
+        }
         // A refusal means that nothing happened. Without an answer, it may have.
         if !matches!(launched, Err(Fault::Failed(_) | Fault::Unsupported)) {
             self.begin_input();
+        }
+        if launched == Err(Fault::Slow)
+            && began.elapsed() >= self.limits.open
+            // Closing the app switcher comes first and can take the time.
+            && self.switcher.is_none()
+            && self.unwanted().is_none()
+        {
+            let opening = (!is_expected(&front, &expect)).then_some(&expect);
+            return Err(self.without_answer(opening).await);
         }
         launched.map_err(Reason::Phone)?;
         self.last_app = None;

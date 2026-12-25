@@ -29,9 +29,9 @@ use super::{
 use crate::{
     check,
     control::{
-        self, Batch, BatchReport, Change, Connect, Control, Direction, Expect, Field, Front, Halt,
-        KeyPress, Launch, Limits, Link, Method, Outcome, Reason, Report, Say, Scroll, Shot, ShotId,
-        SlideRead, Swipe, Tap, TapRead, Target,
+        self, APPS_SILENT, Batch, BatchReport, Change, Connect, Control, Direction, Expect, Field,
+        Front, Halt, KeyPress, Launch, Limits, Link, Method, Outcome, Reason, Report, Say, Scroll,
+        Shot, ShotId, SlideRead, Swipe, Tap, TapRead, Target,
         keys::Layout,
         tree::{Frame, Read, Tree, Unread},
     },
@@ -1530,6 +1530,10 @@ pub(crate) async fn describe(control: &Control) -> Found {
                 found.locked = health.locked;
                 found.battery = health.power.percent;
                 found.charging = health.power.charging;
+                let is_usable = found.locked != Some(true) && found.developer_mode != Some(false);
+                if is_usable && control.are_apps_silent() {
+                    found.error = Some(APPS_SILENT.into());
+                }
             }
         }
         Link::Connecting => found.error = Some("connecting".into()),

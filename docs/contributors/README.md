@@ -36,6 +36,15 @@ Do not read the source, tests, commits or diffs of similar tools. If you already
 `scripts/check-docs.py` finds broken relative links and headings, and pages that the index does not lead to. It does not
 open other websites.
 
+## Make a release
+
+1. Change the version in `Cargo.toml` and `Cargo.lock` with a pull request.
+2. Wait until every check of that commit on `main` has passed. **Only tag such a commit**, because the release builds run no
+   tests.
+3. Push a tag with the same version, such as `v0.1.0`. This builds the files and makes a draft release with them.
+4. Look at the draft and publish it. **Do not mark it as a pre-release.** The install scripts get the latest release, and
+   GitHub leaves pre-releases out of that.
+
 ## Where to write what
 
 | Folder | For |

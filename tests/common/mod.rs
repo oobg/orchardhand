@@ -18,7 +18,7 @@ use orchardhand::{
         saved::{Address, write_private},
     },
     control::{
-        App, Asking, Button, Changes, Connect, Device, Fault, Front, Input, Launch, Power,
+        App, Asking, Button, Changes, Connect, Device, Fault, Front, Input, Launch, Listing, Power,
         Powering, Reading, Say, Scene, Touch, TreeReading,
         keys::{Layout, Stroke, play},
         tree::{RawElement, RawTree, Unread},
@@ -54,9 +54,15 @@ pub struct Phone {
     /// The iPhone never says that a finger was lifted.
     pub keeps_finger: bool,
     pub connections: usize,
+    /// What the next connection waits for, and how long.
+    pub waits: Option<(&'static str, Duration)>,
     pub captures: usize,
     /// How often its screen was read as text.
     pub trees: usize,
+    /// How often its apps were asked for, how long that takes, and how often it was done.
+    pub lists: usize,
+    pub list_time: Duration,
+    pub listed: usize,
     /// How long that takes.
     pub tree_time: Duration,
     pub no_tree: Option<Unread>,
@@ -145,8 +151,12 @@ impl Fake {
             breaks: false,
             keeps_finger: false,
             connections: 0,
+            waits: None,
             captures: 0,
             trees: 0,
+            lists: 0,
+            list_time: Duration::ZERO,
+            listed: 0,
             tree_time: Duration::ZERO,
             no_tree: None,
             tree: None,
@@ -268,7 +278,12 @@ fn elements(quick: bool) -> RawTree {
 impl Connect for Fake {
     type Device = Self;
 
-    async fn connect(&mut self, _: Say<'_>) -> Result<Self, Fault> {
+    async fn connect(&mut self, say: Say<'_>) -> Result<Self, Fault> {
+        let waits = self.at().waits.take();
+        if let Some((what, time)) = waits {
+            say(what);
+            sleep(time).await;
+        }
         let mut phone = self.at();
         phone.connections += 1;
         if !phone.reachable {
@@ -358,7 +373,7 @@ impl Device for Fake {
         Ok(phone.picture.clone())
     }
 
-    async fn apps(&mut self) -> Result<Vec<App>, Fault> {
+    fn apps(&mut self) -> Listing {
         let app = |name: &str, id: &str| App {
             name: name.into(),
             bundle_id: id.into(),
@@ -372,7 +387,17 @@ impl Device for Fake {
             app("Bank", BANK),
             app(ODD, "com.example.odd"),
         ]);
-        Ok(apps)
+        let phone = self.clone();
+        Box::pin(async move {
+            let time = {
+                let mut phone = phone.at();
+                phone.lists += 1;
+                phone.list_time
+            };
+            sleep(time).await;
+            phone.at().listed += 1;
+            Ok(apps)
+        })
     }
 
     async fn launch(&mut self, app: &Launch) -> Result<(), Fault> {
