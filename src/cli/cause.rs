@@ -116,9 +116,9 @@ causes! {
         "아이폰이 잠겨 있습니다."
         "아이폰의 잠금을 직접 푸세요. ohand는 잠금을 풀지 않습니다.";
     AppsSilent "apps_silent"
-        "The iPhone answers, but not when it is asked for its apps or to open one."
+        "The iPhone answers, but not when it is asked to open an app."
         "Ask the owner to restart the iPhone and unlock it once, which helped the one time that this was seen."
-        "아이폰이 답은 하지만, 앱 목록을 묻거나 앱을 열어 달라고 하면 답하지 않습니다."
+        "아이폰이 답은 하지만, 앱을 열어 달라고 하면 답하지 않습니다."
         "아이폰을 다시 시작하고 잠금을 한 번 푸세요. 이런 일을 한 번 봤는데, 그때는 이렇게 해서 됐습니다.";
     DeveloperImage "developer_image"
         "The developer services of the iPhone did not start."

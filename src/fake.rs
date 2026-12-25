@@ -586,6 +586,8 @@ impl Device for Fake {
         })
     }
 
+    async fn clear(&mut self) {}
+
     async fn finish(&mut self) {}
 
     async fn capture(&mut self) -> Result<Vec<u8>, Fault> {

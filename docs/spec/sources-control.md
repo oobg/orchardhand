@@ -11,7 +11,7 @@
 | The section on [restarts](../observations.md#restart) in the observations | Only one connection to the image service at a time, the signature that stays, the refusal while locked, 71 seconds |
 | `src/`, `tests/` and `runner/` of commit 84289b0 | Connecting over Tailscale, the screen stream, the clipboard, and that carriers use `100.64.0.0/10` too |
 | [idevice](https://github.com/jkcoxson/idevice) 49e95846 | Touch reports, making and removing a virtual keyboard, listing and opening apps, captures, asking for the running processes, reading lockdown values, checking and mounting the image, how errors of the image service are converted (`lib.rs`), that dropping a stream closes it in the background (its library `jktcp`), showing the Developer Mode menu (`amfi.rs`), the note that input only works with a screen stream, the English key codes and the drag interval in `tools/src/hid.rs` |
-| jktcp 0.1.8 | A service connection breaks after 5 retransmissions, and the tunnel stays |
+| jktcp 0.1.8 | A service connection breaks after 5 retransmissions, and the tunnel stays. Its task does what it is told one after the other and writes the end of a service to the tunnel before its next answer (`handle.rs`, `adapter.rs`) |
 
 The layout of the 2-set Korean keyboard and the arithmetic of Unicode Hangul syllables come from general knowledge of public standards (KS X 5002, Unicode section 3.12). Tests check them against `dkssud` → `안녕` ("hello") and `wifi` → `쟈랴` (no word) from the observations.
 
@@ -268,13 +268,14 @@ The second tap has to go out within 250 ms after the first, but over a relayed c
 
 On one iPhone (iOS 27.2.1), listing and opening apps stopped getting answers, also over new connections, while the app in front, captures and input still worked. It began after two connections had been open for a moment and one of them was closed while it read the list of apps. Whether that was the cause is not known. Restarting the iPhone fixed it, once. ([#94](https://github.com/oobg/orchardhand/issues/94))
 
-- When a list or an open gets no answer within `Limits::open`, the module asks once what is in front. If that is answered and the iPhone is not locked, the reason is `AppsSilent`. An app that came to the front after all does not count.
+- The list is read with `AppServiceClient::stream_apps` of idevice (`core_device/app_service.rs`), up to its end. On an iPhone 13 (iOS 27.2.1), `list_apps` with the same options got no answer in 30 seconds, and the stream gave 83 apps in 0.3 seconds.
+- When an open gets no answer within `Limits::open`, the module asks once what is in front. If that is answered and the iPhone is not locked, the reason is `AppsSilent`. For a list it is `AppsUnlisted`, and opening by bundle ID is still tried. An app that came to the front after all does not count.
 - `Control::are_apps_silent` remembers it until anything about apps is answered, or until there is a new connection.
 - A list of apps is not cut off when its caller leaves, the time runs out, or the owner stops everything. It goes on in the background, and the next request joins it. Nobody waits for it when stopping or taking control.
 - `Control::close` cancels it once it has taken 2 seconds in all, before the connection is closed. A new connection in place of a silent one also begins only after it was cancelled.
 - After 3 minutes without an end, or when an app was opened meanwhile and it has taken longer than `Limits::open`, the next request cancels it and begins again.
 
-All of this was only tested with a pretend iPhone. A process that is killed closes its connection without waiting.
+Apart from the stream, all of this was only tested with a pretend iPhone. A process that is killed closes its connection without waiting.
 
 ## Moving between apps
 
