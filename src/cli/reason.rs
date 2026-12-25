@@ -53,6 +53,9 @@ codes! {
     Risky "risky"
         "The button or key may send something, or do something that cannot be undone, so a run does not press it. Nothing after it was sent."
         "Look with `ohand screen --image now.png`, and check what the steps before did. Then tap it with `ohand tap`, if the owner wants that.";
+    DigitKey "digit_key"
+        "Outside of Calculator, a key with one digit may belong to a passcode or a payment, so ohand does not press it. Nothing after it was sent."
+        "Ask the person who has the iPhone to tap it. Do not press it in another way.";
     AppChanged "app_changed"
         "Another app came to the front while the picture was taken or the screen was read."
         "Repeat the command.";

@@ -10,6 +10,7 @@ use std::{
     time::Duration,
 };
 
+use rmcp::schemars::{self, JsonSchema};
 use serde::{Deserialize, Serialize};
 use tokio::{process::Command, time::timeout};
 
@@ -30,7 +31,7 @@ pub const THROUGH_RELAY: &str = "The iPhone is reached through a Tailscale relay
     slow. It may be faster with the iPhone on the same Wi-Fi as this computer, or when the \
     firewall lets UDP of Tailscale through.";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
     Direct,

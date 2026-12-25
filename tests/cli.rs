@@ -3002,7 +3002,7 @@ async fn a_run_stops_at_a_name_that_is_unclear_or_risky() {
         holds("보내기")(tree);
         tree.elements[2].traits = Some(1 << 18);
     };
-    let cases: [(Change, &str, Option<&str>); 32] = [
+    let cases: [(Change, &str, Option<&str>); 36] = [
         // What a button shows beside its name.
         (&holds("Delete"), "Save", Some("risky")),
         (&holds("보내기"), "Save", Some("risky")),
@@ -3060,7 +3060,12 @@ async fn a_run_stops_at_a_name_that_is_unclear_or_risky() {
         (&with("Notes", "Go", button), "Go", None),
         (&with_keyboard, "Go", Some("risky")),
         (&|_| {}, "Save", None),
-        (&|_| {}, "7", Some("ambiguous")),
+        (&|_| {}, "12", Some("ambiguous")),
+        // Such a key may belong to a code. A longer name does not.
+        (&with("Notes", "8", button), "8", Some("digit_key")),
+        (&with("Notes", "８", key), "８", Some("digit_key")),
+        (&with("Notes", "3 items", button), "3 items", None),
+        (&holds("3"), "Save", None),
         (&|_| {}, "Nowhere", Some("not_found")),
         (&|_| {}, "Off", Some("not_tappable")),
         (&send, "Send", Some("risky")),
@@ -3069,12 +3074,18 @@ async fn a_run_stops_at_a_name_that_is_unclear_or_risky() {
     ];
     for (change, name, code) in cases {
         let (phone, folder) = with_keypad();
-        change(phone.at().tree.as_mut().unwrap());
+        {
+            let mut at = phone.at();
+            let tree = at.tree.as_mut().unwrap();
+            tree.elements[0].name = Some("12".into());
+            tree.elements[1].name = Some("12".into());
+            change(tree);
+        }
         let mut session = start(&phone, &folder);
         let steps = vec![
-            name_step("7", Some(Kind::Button)),
+            name_step("12", Some(Kind::Button)),
             name_step(name, None),
-            name_step("7", Some(Kind::Button)),
+            name_step("12", Some(Kind::Button)),
         ];
         let answer = ask(&mut session, batch(steps)).await;
         let got = answer.reason.as_ref().map(|why| why.code.as_str());
@@ -3085,6 +3096,6 @@ async fn a_run_stops_at_a_name_that_is_unclear_or_risky() {
         };
         assert_eq!((answer.outcome, answer.done), ends, "{name}");
         assert_eq!(phone.taps(), taps, "{name}");
-        assert_eq!(answer.choices.len(), if name == "7" { 2 } else { 0 });
+        assert_eq!(answer.choices.len(), if name == "12" { 2 } else { 0 });
     }
 }

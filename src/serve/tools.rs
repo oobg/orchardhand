@@ -24,6 +24,7 @@ use super::{
     desk::{
         Acted, Answer, Batched, Desk, Move, Order, Places, TOO_MANY, Text, Then, Unchanged, View,
     },
+    health::Health,
     names::{self, Names},
     notes::Notes,
     state::{Rights, Store},
@@ -96,6 +97,7 @@ enum Reason {
 struct Status {
     /// `ready`, or why it cannot be controlled.
     status: String,
+    iphone: Health,
     /// Only a hint, `age_ms` old. It does not count as a look for your next input.
     screen: ScreenState,
 }
@@ -706,6 +708,10 @@ struct BatchReport {
     /// The steps that an if_name or repeat_until_name left out, counted from 1.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     left_out: Vec<usize>,
+    /// How long each step took, in milliseconds and in order. Rounds count together, and
+    /// quick taps overlap. null when it did not begin or its end is not known.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    step_ms: Vec<Option<u64>>,
     /// How often each repeat_until_name did all of its steps, if it did.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     repeated: Vec<Repeated>,
@@ -826,8 +832,9 @@ pub struct Tools {
 #[tool_router]
 impl Tools {
     #[tool(
-        description = "Check whether the iPhone can be controlled right now, and what was last known \
-                       about its screen.",
+        description = "Check whether the iPhone can be controlled right now, what would stop a task \
+                       (`stops`), and what was last known about its screen. It wakes and changes \
+                       nothing. Before a task that nobody watches, call it first.",
         annotations(
             title = "iPhone status",
             read_only_hint = true,
@@ -1026,14 +1033,15 @@ impl Tools {
     }
 
     #[tool(
-        description = "Do several steps in one request, without looking in between. For keypads, \
+        description = "Do several steps in one request, without looking in between. For the keys of Calculator, \
                        for tapping a field and typing into it, and for other screens you know. It takes at most 45 seconds. It ends at the \
                        first step that fails, at an app that is not expected or is protected, at \
                        the lock screen, and when the user takes control. Nothing is repeated or taken \
                        back. The answer says how many steps were done and why it stopped. Up to 3 \
                        quick taps can still reach an app that suddenly comes to the front. Do not \
                        send, pay, delete or confirm anything in a batch: look at the screen first \
-                       and do that in a request of its own.",
+                       and do that in a request of its own. Outside of Calculator, a key \
+                       with one digit is left to the user: ask them to tap it on the iPhone.",
         annotations(title = "Several steps", read_only_hint = false, idempotent_hint = false),
         output_schema = rmcp::handler::server::tool::schema_for_type::<BatchReport>()
     )]
@@ -1325,10 +1333,15 @@ impl Tools {
             None => None,
         };
         let mut result = match answer {
-            Answer::Status(status, screen) => {
-                let said = [status.clone(), serde_json::json!(screen).to_string()];
+            Answer::Status(status, screen, iphone) => {
+                let said = [
+                    status.clone(),
+                    serde_json::json!(screen).to_string(),
+                    serde_json::json!(iphone).to_string(),
+                ];
                 let answer = Status {
                     status,
+                    iphone: *iphone,
                     screen: *screen,
                 };
                 let mut result = CallToolResult::structured(serde_json::json!(answer));
@@ -1441,6 +1454,10 @@ fn batch_report(batch: Batched, time: Times) -> CallToolResult {
         reason: batch.taken_over.then_some(Reason::TakenOver),
         done: batch.acted(),
         left_out: batch.left_out.iter().map(|step| step + 1).collect(),
+        step_ms: {
+            let ms = |took: Duration| u64::try_from(took.as_millis()).unwrap_or(u64::MAX);
+            batch.took.iter().map(|took| took.map(ms)).collect()
+        },
         repeated: {
             let rounds = batch.rounds.iter();
             rounds

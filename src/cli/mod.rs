@@ -49,6 +49,7 @@ mod uses;
 pub mod versions;
 mod waiting;
 pub mod way;
+pub mod why;
 pub mod wire;
 pub mod zones;
 
@@ -1015,7 +1016,7 @@ pub fn run(command: Command, given: Option<Address>) -> ExitCode {
                 .unwrap_or_else(|e| Err(Error::Invalid(format!("ohand broke down: {e}"))))
         });
     done.unwrap_or_else(|e| {
-        eprintln!("error: {e}");
+        why::say(&e);
         ExitCode::FAILURE
     })
 }

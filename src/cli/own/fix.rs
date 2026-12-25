@@ -122,6 +122,7 @@ impl Own {
         let mut lines = self.lines.clone();
         lines[at] = line;
         let new = Self::new(self.app.clone(), lines).ok()?;
+        new.check_keys().ok()?;
         let new = new.made_by(self.by.clone());
         let same_wish = new.steps[at].wants() == (self.steps[at].wants().0, name);
         let same_asks = |at| new.asks_at(at) == self.asks_at(at);

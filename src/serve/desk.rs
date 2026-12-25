@@ -14,6 +14,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet, VecDeque},
     hash::{BuildHasher as _, RandomState},
+    net::IpAddr,
     path::PathBuf,
     sync::{
         Arc, LazyLock, Mutex, MutexGuard, OnceLock,
@@ -31,6 +32,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::{
     access::{Access, Caller, DISCONNECTED, NO_PERMISSION, Need, TAKEN, check_kept_out},
+    health::Health,
     live::{Live, Working},
     state::is_bundle_id,
     timing::{Clock, Timed, Times},
@@ -44,11 +46,14 @@ use crate::{
         runs,
         saved::Address,
         screen_state::ScreenState,
-        session::Session,
+        session::{Session, describe_with_front},
         setup::words::Line,
+        status::with_side,
         steps::{Kept, Steps},
         switcher::{Memory, Watched},
-        times, zones,
+        times,
+        way::{self, Way},
+        zones,
     },
     control::{
         Connect, Control, Direction, Expect, Fault, Field, Front, Halt, Launch, Limits, Link,
@@ -269,7 +274,7 @@ impl Order {
 #[derive(Debug, PartialEq)]
 pub enum Answer {
     /// Whether it can be controlled, and what is known about the screen.
-    Status(String, Box<ScreenState>),
+    Status(String, Box<ScreenState>, Box<Health>),
     View(View),
     /// The elements on the screen as text. No capture, so an input at a point still
     /// needs a picture.
@@ -355,7 +360,7 @@ impl Answer {
         self.shows()
             || self.shows_text()
             || matches!(self, Self::Batch(batch) if !batch.pictures.is_empty())
-            || matches!(self, Self::Status(_, screen) if screen.says_something())
+            || matches!(self, Self::Status(_, screen, _) if screen.says_something())
     }
 
     /// The app that this shows, or that was opened. As the iPhone says, and never as the
@@ -794,6 +799,7 @@ impl Desk {
         let started = Arc::<OnceLock<_>>::default();
         let start = started.clone();
         let switcher = Memory::new(home.as_ref().map(|(folder, _)| folder.clone()));
+        let reach = home.as_ref().map(|(_, address)| Reach::of(address));
         let known = limits.clone();
         let shared = switcher.clone();
         let steps = Steps::default();
@@ -830,6 +836,7 @@ impl Desk {
                         started: start,
                         switcher: Switcher::new(shared),
                         home,
+                        reach,
                         session: None,
                         steps: noted,
                         tasks: Tasks::default(),
@@ -1101,6 +1108,7 @@ struct Worker<F> {
     clock: Clock,
     /// Until it is used.
     home: Option<(PathBuf, Address)>,
+    reach: Option<Reach>,
     /// Carries out the commands, on the same control module.
     session: Option<Session>,
     /// Of the commands.
@@ -1500,6 +1508,7 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
             locks: &self.locks,
             halting: &self.halting,
             tasks: &mut self.tasks,
+            reach: self.reach,
         };
         let mut work = Box::pin(hands.work(&run, reply));
         let answer = tokio::select! {
@@ -1741,17 +1750,44 @@ struct Hands<'a> {
     locks: &'a mpsc::Receiver<Turn>,
     halting: &'a Halting,
     tasks: &'a mut Tasks,
+    reach: Option<Reach>,
+}
+
+/// What Tailscale is asked about.
+#[derive(Clone, Copy)]
+enum Reach {
+    Tailscale(IpAddr),
+    Proxy,
+}
+
+impl Reach {
+    fn of(address: &Address) -> Self {
+        match address.proxy {
+            Some(_) => Self::Proxy,
+            None => Self::Tailscale(address.host),
+        }
+    }
+
+    async fn way(self) -> Way {
+        match self {
+            Self::Tailscale(host) => way::find(host).await,
+            Self::Proxy => Way {
+                kind: Some(way::Kind::Proxy),
+                ..Way::default()
+            },
+        }
+    }
 }
 
 impl Hands<'_> {
     async fn work(&mut self, run: &Run<'_>, reply: &Reply) -> Answer {
         let result = match run.order {
             Order::Status => {
-                let status = self.status(run).await;
+                let (status, health) = self.status(run).await;
                 let screen = self.switcher.memory.known();
                 // Asked for once more before the answer goes out.
                 run.apps.borrow_mut().extend(screen.names().map(Into::into));
-                Ok(Answer::Status(status, Box::new(screen)))
+                Ok(Answer::Status(status, Box::new(screen), Box::new(health)))
             }
             Order::Screenshot => self.screenshot(run).await.map(Answer::View),
             Order::Read { ids, sizes, part } => self.read(run, (*ids, *sizes), part).await,
@@ -1769,22 +1805,50 @@ impl Hands<'_> {
         result.unwrap_or_else(|why| run.order.failed(false, why))
     }
 
-    async fn status(&mut self, run: &Run<'_>) -> String {
-        let not_yet = match self.phone.link() {
-            Link::Up | Link::Quiet => None,
-            Link::Connecting => Some("connecting to the iPhone".to_owned()),
-            Link::Preparing(what) => Some(format!("connected, but not ready: {what}")),
-            Link::Down { error, .. } => Some(format!("not connected, trying again: {error}")),
+    /// Asks only what is in front and for the battery, and never for the list of apps.
+    async fn status(&mut self, run: &Run<'_>) -> (String, Health) {
+        let mut way = Box::pin(async {
+            match self.reach {
+                Some(reach) => reach.way().await,
+                None => Way::default(),
+            }
+        });
+        let phone = self.phone;
+        let ((found, front), known) = with_side(describe_with_front(phone), &mut way).await;
+        let way = match known {
+            Some(way) => way,
+            // Then it can say why, and nobody waits for the iPhone.
+            None if !found.connected => way.await,
+            None => Way::default(),
         };
-        match not_yet {
-            Some(why) => why,
-            None => match self.front(run).await {
-                Ok(Front::Locked) => LOCKED.into(),
-                Ok(_) if self.phone.are_apps_silent() => explain(&Reason::AppsSilent),
-                Ok(_) => "ready".into(),
-                Err(why) => why,
-            },
-        }
+        let is_connected = found.connected;
+        let answered = self.clock.answered().map(|at| at.elapsed());
+        let health = Health::new(found, way, answered);
+        let cause = health
+            .cause
+            .as_ref()
+            .map_or("not connected", |why| why.message);
+        let status = match front {
+            None if is_connected => format!("connected, but not ready: {cause}"),
+            None => format!("not connected: {cause}"),
+            Some(Err(reason)) => {
+                *self.dead = reason == Reason::Stopped;
+                match is_connected {
+                    true => explain(&reason),
+                    false => format!("not connected: {cause}"),
+                }
+            }
+            Some(Ok(front)) => {
+                self.switcher.saw(&front);
+                match self.may_use(run, front) {
+                    Ok(Front::Locked) => LOCKED.into(),
+                    Ok(_) if phone.are_apps_silent() => explain(&Reason::AppsSilent),
+                    Ok(_) => "ready".into(),
+                    Err(why) => why,
+                }
+            }
+        };
+        (status, health)
     }
 
     /// What is in front, unless it is or could be a protected app.
@@ -2943,6 +3007,7 @@ mod tests {
             dead: false,
             clock: Clock::default(),
             home: None,
+            reach: None,
             session: None,
             steps: Steps::default(),
             tasks: Tasks::default(),
