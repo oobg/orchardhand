@@ -1302,3 +1302,32 @@ async fn the_owner_stops_everything_while_another_process_keeps_the_lock() {
         }
     }
 }
+
+/// What an agent does counts for `ohand state` too.
+#[tokio::test]
+async fn the_server_says_what_it_last_knew_about_the_screen() {
+    let phone = Fake::default();
+    let both = both(phone.clone()).await;
+    let state = || async { keeper::state(&both.dir, &both.address).await.unwrap() };
+    let done = keeper::ask(
+        &both.dir,
+        &both.address,
+        &read(false, false),
+        &|_| {},
+        &|| {},
+    )
+    .await;
+    assert_eq!(done.unwrap().outcome, Ending::Ok);
+    let asked = phone.questions();
+    let now = serde_json::to_value(state().await).unwrap();
+    assert_eq!(now["place"], "app");
+    assert_eq!(now["app"], "com.example.orchard");
+    assert_eq!(now["covered_by"], Value::Null);
+    assert_eq!(phone.questions(), asked);
+
+    let store = Store::open(&both.dir).unwrap();
+    handover::take(&store).unwrap();
+    let now = serde_json::to_value(state().await).unwrap();
+    assert_eq!(now["app"], "unknown");
+    assert_eq!(now["reason"]["code"], "taken_over");
+}

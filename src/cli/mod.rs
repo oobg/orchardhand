@@ -25,6 +25,7 @@ pub mod reason;
 pub mod rules;
 pub mod runs;
 pub mod saved;
+pub mod screen_state;
 mod script;
 pub mod session;
 pub mod setup;
@@ -344,6 +345,13 @@ pub enum Command {
         /// and who has control. Never says the name of an app or typed text
         #[arg(long)]
         speak: bool,
+    },
+    /// Say what `ohand` last knew about the screen, without asking the iPhone. Only a
+    /// hint, because it may have changed since
+    State {
+        /// Print JSON
+        #[arg(long)]
+        json: bool,
     },
     /// Wait until something happens
     Wait {
@@ -869,6 +877,18 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
             timeout,
             json,
         } => return wait(&dir, event, timeout, json).await,
+        Command::State { json: as_json } => {
+            let state = keeper::state(&dir, &saved_or(find(given)?)?).await?;
+            match &state.reason {
+                _ if as_json => println!("{}", json(&state)?),
+                Some(why) => eprintln!("error: {}", why.message),
+                None => println!("{}", state.text()),
+            }
+            return Ok(match state.reason {
+                Some(_) => ExitCode::FAILURE,
+                None => ExitCode::SUCCESS,
+            });
+        }
         Command::Events { json, speak } => {
             let speaker = speak.then(Speaker::start).transpose()?;
             let each = |event: &serde_json::Value| {
@@ -1912,6 +1932,7 @@ fn request(command: Command) -> Result<Asked> {
         | Command::Use { .. }
         | Command::Shell
         | Command::Events { .. }
+        | Command::State { .. }
         | Command::Wait { .. }
         | Command::Net { .. }
         | Command::Labs { .. }

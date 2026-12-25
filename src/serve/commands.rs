@@ -108,6 +108,7 @@ impl Door {
             ToKeeper::Describe => FromKeeper::Described(self.describe().await),
             ToKeeper::Work { address, .. }
             | ToKeeper::Watch { address, .. }
+            | ToKeeper::State { address, .. }
             | ToKeeper::Net { address, .. }
             | ToKeeper::Check { address, .. }
                 if is_other(&address) =>
@@ -115,6 +116,7 @@ impl Door {
                 refused(OTHER_IPHONE)
             }
             ToKeeper::Check { .. } => FromKeeper::Described(self.describe().await),
+            ToKeeper::State { .. } => FromKeeper::State(Box::new(self.desk.screen(&self.rules))),
             ToKeeper::Work { request, asked, .. } => {
                 return self.work(client, request, asked).await;
             }

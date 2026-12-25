@@ -32,8 +32,12 @@ approve anything. The invitation lets in **one agent, once, within 10 minutes**.
   a new invitation. The old logins count again when the server runs for the old iPhone.
 - **An invitation that comes back ends the login it gave**, because two parties had it. Make a new one then.
 - `ohand serve` says when an invitation is used or comes back. [Hooks](reference/events.md#wait-and-hooks) can tell you too.
-- `ohand connections` shows the name of the invitation and the device that used it. Tailscale gives its
-  name and owner. `ohand` shows the address when Tailscale does not know it.
+- `ohand connections` shows the name of the invitation and the device that used it. Tailscale on this computer gives its
+  name and owner. That is only for you to read: it allows nothing, and agents never get it. When Tailscale does not know
+  the device or does not answer, `ohand` shows the address and says so. Behind a proxy, a subnet router or an exit node
+  it cannot tell which device it is, and says that too.
+- `ohand serve` names the device in the terminal when an invitation is used. Without a terminal it writes only the
+  address, so that no names are in the log.
 - `ohand invite --only see` or `--only control` gives only one of the [permissions](#connect-an-agent-without-an-invitation).
 - `ohand invite --name <name>` sets the name in `ohand connections` and the activity log.
 - `ohand disconnect --all` also ends invitations that nobody has used.

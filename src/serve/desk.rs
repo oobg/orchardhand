@@ -41,6 +41,7 @@ use crate::{
         rules::Rules,
         runs,
         saved::Address,
+        screen_state::ScreenState,
         session::Session,
         setup::words::Line,
         steps::Steps,
@@ -687,6 +688,11 @@ impl Desk {
     /// The control module, once it is started.
     pub(super) fn control(&self) -> Option<Control> {
         self.started.get().cloned()
+    }
+
+    /// What is known about the screen, for a command on this computer.
+    pub(super) fn screen(&self, rules: &Rules) -> ScreenState {
+        self.switcher.state(rules)
     }
 
     /// Whether the screen may be shown right now. It waits for its turn behind an
@@ -1556,6 +1562,7 @@ impl Hands<'_> {
                 Order::Tap { .. } | Order::TapNamed { .. } | Order::Type { .. }
             ),
         };
+        let asked = self.switcher.memory.asks();
         let tree = self.phone.read_tree(how).await;
         if tree.is_ok() {
             // Only now the control module has heard of them.
@@ -1573,6 +1580,7 @@ impl Hands<'_> {
         if after != before {
             return Err(CHANGED_WHILE_READING.into());
         }
+        self.switcher.memory.was_told(&tree, asked);
         Ok((after, tree))
     }
 

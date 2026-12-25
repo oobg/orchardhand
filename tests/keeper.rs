@@ -10,7 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use common::{Fake, Folder, PNG, ohand};
+use common::{Fake, Folder, PNG, ohand, run};
 use orchardhand::cli::{
     answer::Request,
     keeper,
@@ -52,16 +52,6 @@ async fn keep(folder: &Folder, phone: &Fake, idle: Duration) -> JoinHandle<std::
         keeper::describe(&folder.0).await.is_none()
     });
     keeping
-}
-
-async fn run(folder: &Folder, args: &[&str]) -> Output {
-    let mut command = ohand(folder);
-    command.args(args);
-    let output = spawn_blocking(move || command.output().unwrap());
-    timeout(Duration::from_secs(30), output)
-        .await
-        .expect("the command hangs")
-        .unwrap()
 }
 
 fn text(output: &[u8]) -> String {
@@ -1262,6 +1252,40 @@ async fn a_process_that_is_killed_during_a_press_leaves_a_doubt() {
     assert!(keeping.await.unwrap_err().is_cancelled());
     held.wait().unwrap();
     stays_unconfirmed(&folder).await;
+}
+
+/// This test program as the process with the connection, so that it can be killed.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "another test runs it as a process of its own"]
+async fn is_a_process_with_a_connection() {
+    let Some(dir) = std::env::var_os("OHAND_TEST_KEEPS") else {
+        return;
+    };
+    // The other test removes it.
+    let folder = std::mem::ManuallyDrop::new(Folder(dir.into()));
+    let _ = keep(&folder, &Fake::new(), LONG).await.await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_command_ends_when_the_process_with_the_connection_is_killed() {
+    let folder = Folder::new();
+    let mut keeping = tokio::process::Command::new(std::env::current_exe().unwrap())
+        .args(["is_a_process_with_a_connection", "--exact", "--ignored"])
+        .env("OHAND_TEST_KEEPS", &folder.0)
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    wait_while!(keeper::describe(&folder.0).await.is_none());
+    let picture = folder.0.join("now.png");
+    let screen = ["screen", "--image", picture.to_str().unwrap()];
+    assert!(run(&folder, &screen).await.status.success());
+    let kills = async {
+        wait_while!(!handover::may_be_held(&folder.0));
+        keeping.kill().await.unwrap();
+    };
+    let hold = ["tap", "0.5", "0.5", "--hold", "8"];
+    let (held, ()) = tokio::join!(run(&folder, &hold), kills);
+    assert!(!held.status.success(), "{}", text(&held.stdout));
 }
 
 #[tokio::test(flavor = "multi_thread")]
