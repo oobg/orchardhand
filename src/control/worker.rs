@@ -1665,6 +1665,22 @@ impl<C: Connect> Worker<C> {
         Ok(front)
     }
 
+    /// The same, and gets ready for a touch meanwhile. That only saves time later,
+    /// so it may fail here.
+    async fn confirm_and_arm(&mut self) -> Result<Front, Reason> {
+        self.still_wanted()?;
+        let asked = Instant::now();
+        let mut question = self.question()?;
+        let _ = self.watch_screen().await;
+        match self.answer(&mut question, self.limits.call).await? {
+            Some(Ok(front)) => {
+                self.saw(front.clone(), asked);
+                Ok(front)
+            }
+            _ => self.confirm().await,
+        }
+    }
+
     fn scene(&mut self) -> Option<Scene> {
         let changes = self.device.as_mut().and_then(Device::changes)?;
         let scene = *changes.borrow();
@@ -2709,8 +2725,14 @@ impl<C: Connect> Worker<C> {
         launched.map_err(Reason::Phone)?;
         self.last_app = None;
         let until = Instant::now() + self.limits.settle;
+        let mut early = app.ready && self.armed_at.is_none();
         loop {
-            let front = self.confirm().await?;
+            let was_early = std::mem::take(&mut early);
+            let front = if was_early {
+                self.confirm_and_arm().await?
+            } else {
+                self.confirm().await?
+            };
             if front == Front::Hidden {
                 // The phone did accept it, and only a capture can show the result.
                 let _ = self.hold(BEFORE_CAPTURE).await;
@@ -2724,6 +2746,10 @@ impl<C: Connect> Worker<C> {
                 return Ok(report);
             }
             let arrived = is_expected(&front, &expect);
+            // Getting ready can take longer than the app, and this was asked before.
+            if was_early && !arrived {
+                continue;
+            }
             if arrived || Instant::now() >= until {
                 let mut report = if arrived {
                     self.switcher = None;

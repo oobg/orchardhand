@@ -479,7 +479,7 @@ async fn run(target: Target, command: Command) -> Result<()> {
             };
             if fake {
                 let fake = Fake::default();
-                return serve::run(options(Some(Arc::new(fake.clone())))?, || fake).await;
+                return serve::run(options(Some(Arc::new(fake.clone())))?, |_| fake).await;
             }
             let iphone = target.to_serve()?;
             return serve::begin::with_iphone(options(None)?, iphone).await;

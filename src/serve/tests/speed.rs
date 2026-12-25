@@ -69,6 +69,7 @@ async fn table(title: &str, pace: Pace, protects: bool) -> String {
         "status",
         "open",
         "screenshot",
+        "small",
         "batch",
         "batch again",
         "tap",
@@ -77,6 +78,7 @@ async fn table(title: &str, pace: Pace, protects: bool) -> String {
             "status" => ("iphone_status", json!({})),
             "open" => ("iphone_open_app", open_app()),
             "screenshot" => ("iphone_screenshot", json!({})),
+            "small" => ("iphone_screenshot", json!({ "small": true })),
             "tap" => {
                 let capture = server.look().await;
                 let tap = json!({ "x": 0.5, "y": 0.5, "capture": capture });
@@ -161,6 +163,60 @@ async fn a_picture_is_small_enough_to_send_quickly() {
     let number = |at: usize| u32::from_be_bytes(png[at..at + 4].try_into().unwrap());
     assert_eq!((number(16), number(20)), (603, 1311));
     assert!(png.len() < crate::fake::full_size().len());
+    // One pixel for each point.
+    let small = result(server.call("iphone_screenshot", json!({ "small": true }))).await;
+    let small = small["content"][0]["data"].as_str().unwrap();
+    assert!(small.len() < BASE64_STANDARD.encode(&png).len() * 2 / 3);
+    let png = BASE64_STANDARD.decode(small).unwrap();
+    let number = |at: usize| u32::from_be_bytes(png[at..at + 4].try_into().unwrap());
+    assert_eq!((number(16), number(20)), (402, 874));
+}
+
+/// What comes after an app was opened does not have to wait for it.
+#[tokio::test]
+async fn gets_ready_while_an_app_opens() {
+    let pace = Pace {
+        front: ms(300),
+        ready: ms(300),
+        ..AT_ONCE
+    };
+    for is_protecting in [true, false] {
+        let server = start(Fake::at_pace(pace)).await;
+        if !is_protecting {
+            server.store.update(|s| s.protected.clear()).unwrap();
+        }
+        let time = |answer: &Value, part: &str| {
+            let ms = &answer["structuredContent"]["time"][part];
+            ms.as_u64().unwrap_or_default()
+        };
+        let asked = server.phone.questions();
+        let open = result(server.call("iphone_open_app", open_app())).await;
+        let asked = server.phone.questions() - asked;
+        // One of the questions was asked while it got ready.
+        let took = time(&open, "front") + time(&open, "ready");
+        assert!(took < 300 * asked as u64 + 200, "{asked}: {took}");
+        let capture = open["structuredContent"]["capture"].as_u64().unwrap();
+        let batch = result(server.call("iphone_batch", seven_taps(capture, false))).await;
+        assert_eq!(batch["structuredContent"]["outcome"], "sent");
+        assert!(time(&batch, "ready") < 200);
+    }
+}
+
+/// Getting ready shows on the iPhone, so it only happens for something.
+#[tokio::test]
+async fn an_app_at_the_end_of_a_batch_is_opened_without_getting_ready() {
+    for (show, more) in [(false, false), (true, false), (false, true)] {
+        let server = start(Fake::default()).await;
+        server.store.update(|s| s.protected.clear()).unwrap();
+        let mut steps = vec![json!({ "action": "open_app", "app": APP })];
+        if more {
+            steps.push(json!({ "action": "pause", "seconds": 0.1 }));
+        }
+        let batch = json!({ "steps": steps, "show": show });
+        let done = result(server.call("iphone_batch", batch)).await;
+        assert_eq!(done["structuredContent"]["outcome"], "sent", "{done}");
+        assert_eq!(server.phone.is_ready(), show || more, "{show} {more}");
+    }
 }
 
 /// Each of these takes about a second on a real iPhone.

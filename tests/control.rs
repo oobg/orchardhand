@@ -138,6 +138,8 @@ struct Phone {
     apps: Vec<App>,
     launched: Vec<String>,
     launch_works: bool,
+    /// An app comes to the front this long after it was opened.
+    launch_delay: Duration,
     /// The app switcher is open. The app from before still counts as in front.
     switcher: bool,
     under_switcher: Front,
@@ -313,6 +315,8 @@ struct Page {
     done: String,
     /// The first key replaces or deletes it.
     selected: String,
+    /// So many of the next readings are empty.
+    unread: usize,
     /// What is behind the cursor.
     behind: String,
     /// The app replaces this in what was written.
@@ -461,6 +465,10 @@ impl Device for Line {
             if let Some((_, change)) = p.during_later_tree.take_if(|(at, _)| *at == read) {
                 change(&mut p);
             }
+            if let Some(page) = p.page.as_mut().filter(|page| page.unread > 0) {
+                page.unread -= 1;
+                return Ok(RawTree::default());
+            }
             let mut tree = p.tree.clone();
             if let Ok(tree) = &mut tree {
                 tree.has_ids &= !quick;
@@ -508,9 +516,16 @@ impl Device for Line {
         self.may_die();
         let mut p = self.0.lock().unwrap();
         p.launched.push(app.app.clone());
-        if p.launch_works {
+        if p.launch_works && p.launch_delay.is_zero() {
             p.front = Front::App(app.app.clone());
             p.switcher = false;
+        } else if p.launch_works {
+            let (phone, front, delay) =
+                (self.0.clone(), Front::App(app.app.clone()), p.launch_delay);
+            tokio::spawn(async move {
+                sleep(delay).await;
+                phone.lock().unwrap().front = front;
+            });
         }
         Ok(())
     }
@@ -684,6 +699,7 @@ fn phone() -> Shared {
         apps: Vec::new(),
         launched: Vec::new(),
         launch_works: true,
+        launch_delay: Duration::ZERO,
         switcher: false,
         under_switcher: Front::Home,
     }))
@@ -1816,6 +1832,27 @@ async fn a_field_that_shows_only_dots_gets_no_key_whatever_its_name() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn an_empty_screen_for_a_moment_does_not_stop_typing() {
+    let hide: Then = |p| p.page.as_mut().unwrap().unread = 4;
+    // Before the first key, after the first letters and at the end.
+    for reading in 0..=2 {
+        let (phone, control, seen) = on_a_page(Page::default(), Layout::Korean).await;
+        at(&phone).read_delay = Duration::from_millis(200);
+        match reading {
+            0 => hide(&mut at(&phone)),
+            reading => at(&phone).during_later_tree = Some((reading + 1, hide)),
+        }
+        let report = control
+            .type_text(vouched("가 a 나", Layout::Korean, seen))
+            .await;
+        assert_eq!((report.outcome, report.reason), (Outcome::Sent, None));
+        assert_eq!(report.typed.unwrap().verdict, Verdict::Exact);
+        assert_eq!(written(&phone), "가 a 나");
+        assert_eq!(at(&phone).page.as_ref().unwrap().unread, 0);
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn deleting_stops_when_a_syllable_comes_apart_in_another_way() {
     let (phone, control, seen) = on_a_page(Page::holding("앞"), Layout::Korean).await;
     at(&phone).page.as_mut().unwrap().behind = " 뒤".into();
@@ -2266,6 +2303,32 @@ fn launch(app: &str) -> Launch {
     Launch {
         app: app.into(),
         ..Launch::default()
+    }
+}
+
+/// The time that an app has to come to the front does not end with getting ready.
+#[tokio::test(start_paused = true)]
+async fn an_app_that_came_while_it_got_ready_is_in_front() {
+    for seconds in [0, 1, 4, 6, 12] {
+        let phone = phone();
+        at(&phone).launch_delay = Duration::from_millis(500);
+        at(&phone).arm_delay = Duration::from_secs(seconds);
+        let control = start(&phone);
+        let open = |app| Launch {
+            ready: true,
+            ..launch(app)
+        };
+        let report = control.open(open("com.example.maps")).await;
+        assert_eq!(report.outcome, Outcome::Sent, "{seconds}: {report:?}");
+        assert_eq!(report.reason, None);
+        assert_eq!(at(&phone).times_armed, 1);
+
+        // One that does not come is still not called open.
+        let phone = self::phone();
+        at(&phone).launch_works = false;
+        at(&phone).arm_delay = Duration::from_secs(seconds);
+        let report = start(&phone).open(open("com.example.maps")).await;
+        assert_eq!(report.outcome, Outcome::Unknown, "{seconds}: {report:?}");
     }
 }
 

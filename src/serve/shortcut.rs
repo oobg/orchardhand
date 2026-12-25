@@ -36,7 +36,7 @@ use super::{
     only, only_at,
     state::{Store, hash, same, secret},
     tailnet::{TailnetOnly, allow},
-    welcome,
+    welcome::{self, ask},
 };
 use crate::phone::{Error, Result};
 
@@ -106,9 +106,9 @@ impl Works {
         if !is_on(store) {
             return None;
         }
-        let why_not = match invite::serving(store) {
-            Some(serving) => serving.shortcut.err(),
-            None => Some("`ohand serve` is not running".into()),
+        let why_not = match invite::look(store) {
+            Ok(serving) => serving.shortcut.err(),
+            Err(why) => Some(why.into()),
         };
         Some(Self {
             works: why_not.is_none(),
@@ -123,6 +123,10 @@ pub struct Door {
     pub(super) listener: TailnetOnly,
     /// The address, and then the names of this computer.
     sites: Vec<Site>,
+    iphone: IpAddr,
+    /// Where other computers of the owner ask to be let in, with its addresses.
+    asks: Option<(TailnetOnly, Vec<Site>)>,
+    pub(super) look: ask::Look,
 }
 
 impl Door {
@@ -151,15 +155,43 @@ impl Door {
         iphone: IpAddr,
         names: &[String],
     ) -> io::Result<Self> {
+        let sites = |address: SocketAddr| {
+            let port = address.port();
+            let hosts = std::iter::once(address.to_string());
+            let names = names.iter().map(move |name| format!("{name}:{port}"));
+            let sites = hosts.chain(names);
+            sites
+                .map(|host| Site(format!("http://{host}")))
+                .collect::<Vec<_>>()
+        };
         let listener = TcpListener::bind(address).await?;
-        let address = listener.local_addr()?;
-        let hosts = std::iter::once(address.to_string());
-        let names = names
-            .iter()
-            .map(|name| format!("{name}:{}", address.port()));
-        let sites = hosts.chain(names);
+        let own = sites(listener.local_addr()?);
+        // Nothing else depends on it. 0 is any free port.
+        let next = match address.port() {
+            0 => Some(0),
+            port => port.checked_add(1),
+        };
+        let asks = match next {
+            Some(port) => TcpListener::bind(SocketAddr::new(address.ip(), port)).await,
+            None => Err(io::ErrorKind::AddrNotAvailable.into()),
+        };
+        let asks = asks.ok().and_then(|listener| {
+            let sites = sites(listener.local_addr().ok()?);
+            let only = None;
+            Some((
+                TailnetOnly {
+                    listener,
+                    allow,
+                    only,
+                },
+                sites,
+            ))
+        });
         Ok(Self {
-            sites: sites.map(|host| Site(format!("http://{host}"))).collect(),
+            sites: own,
+            iphone,
+            asks,
+            look: ask::look,
             listener: TailnetOnly {
                 listener,
                 allow,
@@ -172,6 +204,12 @@ impl Door {
         format!("{}{PATH}", self.sites[0].0)
     }
 
+    /// Where another computer of the owner can ask to be let in.
+    #[cfg(test)]
+    pub fn asking(&self) -> String {
+        self.asks.as_ref().unwrap().1[0].0.clone()
+    }
+
     /// Where the page is.
     pub fn pages(&self) -> Vec<String> {
         self.sites.iter().map(|site| site.0.clone()).collect()
@@ -179,9 +217,18 @@ impl Door {
 
     pub async fn serve(self, store: Store, stop: CancellationToken) {
         // Not at the address for agents, where other devices could ask for the page.
-        let app = routes(store.clone()).merge(welcome::routes(store.clone()));
+        let place = self.asks.as_ref().and_then(|(_, sites)| sites.last());
+        let place = place.map(|site| site.0.clone());
+        let app = routes(store.clone()).merge(welcome::routes(store.clone(), place));
         let app = only_at(self.sites, app);
-        connections::serve(self.listener, None, app, stop).await;
+        let asks = async {
+            if let Some((listener, sites)) = self.asks {
+                let app = only_at(sites, ask::routes(store.clone(), self.iphone, self.look));
+                connections::serve(listener, None, app, stop.clone()).await;
+            }
+        };
+        let page = connections::serve(self.listener, None, app, stop.clone());
+        tokio::join!(page, asks);
     }
 }
 

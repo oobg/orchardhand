@@ -20,6 +20,14 @@
     <p id="wrong" class="warn" role="alert"></p>
     <button>{title}</button>
   </form>
+  <div id="asks" hidden>
+    <h2 id="asking" tabindex="-1">{asks}</h2>
+    <p>{computer} <strong id="who"></strong><br>{owner} <strong id="whose"></strong><br>{number} <strong id="number"></strong></p>
+    <p>{compare}</p>
+    <button id="allow" type="button">{allow}</button>
+    <button id="refuse" type="button" class="other">{refuse}</button>
+  </div>
+  <p id="answered" role="status"></p>
 </section>
 <section id="invited" hidden>
   <h1 id="to-copy" tabindex="-1">{to_copy}</h1>
@@ -33,6 +41,7 @@
 <section id="elsewhere" hidden>
   <h1 tabindex="-1">{elsewhere}</h1>
   <p>{then}</p>
+  <p id="not-connected" hidden>{not_connected}</p>
 </section>
 <section id="connected" hidden>
   <h1 tabindex="-1">{connected}</h1>
@@ -47,11 +56,12 @@
 <p class="quiet">{encrypted}</p>
 <details><summary>{more}</summary>
 <p>{details}</p>
+<p>{by_asking}</p>
 </details>
 </div>
 <p id="say" class="spoken" role="status"></p>
 </main>
 <script>{script}</script>
-<template id="words" data-wrong="{wrong}" data-by-hand="{by_hand}" data-lost="{lost}" data-again="{copy_again}"></template>
+<template id="words" data-wrong="{wrong}" data-by-hand="{by_hand}" data-lost="{lost}" data-again="{copy_again}" data-allowed="{allowed}" data-refused="{refused}" data-gone="{gone}"></template>
 </body>
 </html>

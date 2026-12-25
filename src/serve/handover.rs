@@ -35,6 +35,8 @@ const COMMANDS_LOCK: &str = "phone.lock";
 pub(crate) const LOOKING_LOCK: &str = "looking.lock";
 /// Held by `ohand invite` for as long as it runs. More than one can hold it.
 const INVITING_LOCK: &str = "inviting.lock";
+/// How long another program may keep that lock.
+const INVITING: Duration = Duration::from_secs(3);
 const POLL: Duration = Duration::from_millis(50);
 
 #[derive(Serialize, Deserialize)]
@@ -76,9 +78,27 @@ pub enum LetGo {
     Unknown,
 }
 
-/// Shows that a server runs, until it is dropped. Two servers would answer for
-/// each other, so there can be only one for each folder.
-pub fn serve(store: &Store) -> Result<fs::File> {
+/// Shows that a server runs, until it is dropped.
+pub struct Running(fs::File);
+
+#[cfg(all(test, unix))]
+impl Running {
+    /// The same open file, as a program has it that this process starts.
+    pub fn shared(&self) -> fs::File {
+        self.0.try_clone().unwrap()
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        // Closing the file is not enough: a program that this process starts at the same
+        // moment has it open as well, until it runs.
+        let _ = self.0.unlock();
+    }
+}
+
+/// Two servers would answer for each other, so there can be only one for each folder.
+pub fn serve(store: &Store) -> Result<Running> {
     let failed = |e: io::Error| Error::Invalid(format!("not started: cannot lock: {e}"));
     let file = open(store).map_err(failed)?;
     // `ohand take` holds the lock for a moment when it looks.
@@ -91,7 +111,7 @@ pub fn serve(store: &Store) -> Result<fs::File> {
                 for old in [FILE, invite::FILE] {
                     forget(store, old)?;
                 }
-                return Ok(file);
+                return Ok(Running(file));
             }
             Err(fs::TryLockError::WouldBlock) => {}
             Err(fs::TryLockError::Error(e)) => return Err(failed(e)),
@@ -285,13 +305,33 @@ pub(super) struct Inviting {
 
 /// Gives control to the owner for as long as an invitation of an agent takes. Unlike
 /// [`take`], this needs the settings, because the invitation is in them.
-pub(super) fn take_to_invite(store: &Store, name: String, rights: Rights) -> Result<Inviting> {
+/// Only while the state is for `iphone`.
+pub(super) fn take_to_invite(
+    store: &Store,
+    iphone: &str,
+    name: String,
+    rights: Rights,
+) -> Result<Inviting> {
     let failed = |e: io::Error| Error::Invalid(format!("nobody was invited: cannot lock: {e}"));
     let runs = open_named(store, INVITING_LOCK).map_err(failed)?;
     // Before the invitation is there. The server holds it only while it looks.
-    runs.lock_shared().map_err(failed)?;
+    let begin = Instant::now();
+    loop {
+        match runs.try_lock_shared() {
+            Ok(()) => break,
+            Err(fs::TryLockError::WouldBlock) if begin.elapsed() < INVITING => sleep(POLL),
+            Err(fs::TryLockError::WouldBlock) => {
+                return Err(Error::Invalid(format!(
+                    "nobody was invited, because another program keeps {} locked. End it and try \
+                     again",
+                    store.dir().join(INVITING_LOCK).display()
+                )));
+            }
+            Err(fs::TryLockError::Error(e)) => return Err(failed(e)),
+        }
+    }
     let earlier = read(store).map(|answer| answer.id);
-    let (count, is_new, keys) = store.welcome(name, rights)?;
+    let (count, is_new, keys) = store.welcome(iphone, name, rights)?;
     let taken = Taken {
         count: Some(count),
         is_new,
@@ -302,6 +342,20 @@ pub(super) fn take_to_invite(store: &Store, name: String, rights: Rights) -> Res
         keys,
         _runs: runs,
     })
+}
+
+/// Ends the invitation, and the owner keeps control. If it had ended already, control may
+/// be with the agents. And while the settings cannot be changed, the server would return
+/// it once the command is gone. So this takes it again then, which does not need them.
+pub(super) fn keep(store: &Store, inviting: &Inviting) -> Result<()> {
+    let count = inviting.take.count;
+    if !store
+        .update(|s| s.keep_from_welcome(count))
+        .unwrap_or(false)
+    {
+        take(store)?;
+    }
+    Ok(())
 }
 
 /// Whether a command that invites an agent runs. Also when nobody can tell.

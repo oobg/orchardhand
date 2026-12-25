@@ -124,10 +124,11 @@ impl Security {
 }
 
 /// Serve until Ctrl-C or a stop signal. The connection that `phone` makes is
-/// opened at once, unless the owner has control, and stays open.
+/// opened at once, unless the owner has control, and stays open. It gets the iPhone's
+/// public key.
 pub async fn run<C: Connect>(
     options: Options,
-    phone: impl FnOnce() -> C + Send + 'static,
+    phone: impl FnOnce(String) -> C + Send + 'static,
 ) -> Result<()> {
     let failed =
         |what: &str, e: std::io::Error| Error::Invalid(format!("not started: {what}: {e}"));
@@ -163,11 +164,17 @@ pub async fn run<C: Connect>(
     let store = options.store;
     let _serving = handover::serve(&store)?;
     // At once, so that nobody is invited to the address of the last server.
-    let left_out = store.update(|s| s.serves(&iphone))?;
+    let state::Served { left_out, adopted } = store.update(|s| s.serves(&iphone))?;
     if left_out > 0 {
         say!(
             "This is another iPhone than before. The {left_out} connected with the other one need \
              a new invitation for this one."
+        );
+    }
+    if adopted > 0 {
+        say!(
+            "ohand did not note for which iPhone {adopted} connected agents are, so they count for \
+             this one. If they are for another one, run `ohand disconnect --all`."
         );
     }
     let page = door.as_ref().map(|d| d.pages()).map_err(Clone::clone);
@@ -189,7 +196,8 @@ pub async fn run<C: Connect>(
         Some((folder, _)) => folder.clone(),
         None => store.dir().join("pretend"),
     };
-    let desk = Desk::open(phone, Arc::new(store.clone()), limits, home)
+    let key = iphone.clone();
+    let desk = Desk::open(move || phone(key), Arc::new(store.clone()), limits, home)
         .map_err(|e| failed("cannot start the iPhone thread", e))?;
 
     // Their pages ended with the last server.
