@@ -182,8 +182,11 @@ enum Command {
     },
     /// Show how to use ohand
     Help {
-        /// A command, or `agent` for everything on one page, or `results`
+        /// A command, or `agent` for what an agent has to know, or `results`
         topic: Vec<String>,
+        /// With `agent`: everything on one page, about 90 KB
+        #[arg(long, conflicts_with = "json")]
+        all: bool,
         /// Print the same content as JSON
         #[arg(long)]
         json: bool,
@@ -265,10 +268,18 @@ fn start(
 ) -> ExitCode {
     let command = command.unwrap_or(Command::Help {
         topic: Vec::new(),
+        all: false,
         json: false,
     });
     let command = match command {
-        Command::Help { topic, json } => {
+        Command::Help {
+            mut topic,
+            all,
+            json,
+        } => {
+            if all {
+                topic.push("--all".into());
+            }
             return match show_help(root, &topic, json) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(e) => {
@@ -894,10 +905,49 @@ mod tests {
     }
 
     #[test]
+    fn the_list_in_the_docs_has_every_command() {
+        // Git can give Windows other ends of lines.
+        let page = include_str!("../docs/reference/commands.md").replace("\r\n", "\n");
+        let from = page.find("\n## Commands\n").unwrap();
+        let list = &page[from..from + page[from..].find("\n\n`start` has").unwrap()];
+        // What stands between backticks, such as `skill draft\|list`.
+        let named: Vec<Vec<&str>> = list
+            .split('`')
+            .skip(1)
+            .step_by(2)
+            .map(|code| {
+                let words = code.split(|c: char| !c.is_ascii_lowercase() && c != '-');
+                words.filter(|word| !word.is_empty()).collect()
+            })
+            .collect();
+        for (name, _) in help::commands(&root()) {
+            let (command, below) = name.split_once(' ').unwrap_or((&name, ""));
+            let mut spans = named
+                .iter()
+                .filter(|words| words.first() == Some(&command))
+                .peekable();
+            assert!(spans.peek().is_some(), "{name} is not in commands.md");
+            // Where some of those below it are named, all are.
+            let mut spans = spans.filter(|words| words.len() > 1).peekable();
+            let is_there = spans.peek().is_none() || spans.any(|words| words.contains(&below));
+            assert!(below.is_empty() || is_there, "{name} is not in commands.md");
+        }
+    }
+
+    #[test]
     fn every_example_is_a_command_that_exists() {
         let dir = std::env::temp_dir().join("ohand-no-such-folder");
         let (root, mut found) = (root(), 0);
-        for topic in ["", "agent", "results", "alias", "preset", "labs", "run"] {
+        for topic in [
+            "",
+            "agent",
+            "agent --all",
+            "results",
+            "alias",
+            "preset",
+            "labs",
+            "run",
+        ] {
             let words: Vec<String> = topic.split_whitespace().map(String::from).collect();
             for line in examples(&help::text(&root, &dir, &words).unwrap()) {
                 let parsed = parse(&root, &line).unwrap_or_else(|e| panic!("{line}: {e}"));
@@ -916,6 +966,34 @@ mod tests {
     }
 
     #[test]
+    fn an_agent_gets_a_short_page_with_every_command() {
+        let dir = std::env::temp_dir().join("ohand-no-such-folder");
+        let root = root();
+        let page = |words: &[&str]| {
+            let words: Vec<_> = words.iter().map(|word| (*word).to_owned()).collect();
+            help::text(&root, &dir, &words).unwrap()
+        };
+        let short = page(&["agent"]);
+        assert!(short.len() < 20_000, "{} bytes", short.len());
+        for (name, _) in help::commands(&root) {
+            let start = format!("  {name} ");
+            assert!(short.lines().any(|line| line.starts_with(&start)), "{name}");
+        }
+        let place = |title: &str| short.find(&format!("\n## {title}\n")).expect(title);
+        for first in ["Is it ready?", "Rules", "Look, act, check", "Problems"] {
+            assert!(place(first) < place("Commands"), "{first}");
+        }
+        // Nothing invites an agent to let itself in.
+        for owners in ["approve", "invite", "give", "protected guide"] {
+            let line = short
+                .lines()
+                .find(|line| line.starts_with(&format!("  {owners} ")));
+            assert!(line.unwrap().ends_with("(only the owner)"), "{owners}");
+        }
+        assert!(page(&["agent", "--all"]).contains("\n## Presets\n"));
+    }
+
+    #[test]
     fn a_mistyped_command_names_the_nearest_one() {
         let near = |word| help::unknown(&root(), word).to_string();
         for (word, wanted) in [
@@ -923,9 +1001,12 @@ mod tests {
             ("opne", "open"),
             ("screens", "screen"),
             ("alais", "alias"),
+            ("tkae", "take"),
         ] {
             assert!(near(word).contains(&format!("`ohand {wanted}`?")), "{word}");
         }
+        // It would stop every agent.
+        assert!(!near("tree").contains("ohand take"));
         assert!(!near("photograph").contains("Did you mean"));
     }
 }

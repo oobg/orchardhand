@@ -1255,7 +1255,7 @@ pub(super) fn goes_on(step: &Report) -> bool {
     step.outcome != Outcome::Unknown
         && matches!(
             step.reason,
-            None | Some(Reason::AppNotChecked | Reason::Restyled)
+            None | Some(Reason::AppNotChecked | Reason::Restyled | Reason::TextAdded)
         )
         && step
             .typed

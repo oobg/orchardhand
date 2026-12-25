@@ -149,6 +149,8 @@ pub struct Batched {
     pub view: Option<Box<View>>,
     /// Instead of the picture.
     pub text: Option<Box<Text>>,
+    /// The screen at the end is as it was before. Only when all steps were done.
+    pub unchanged: Option<Unchanged>,
     /// It was stopped or refused because the owner has taken control.
     pub taken_over: bool,
 }
@@ -189,6 +191,7 @@ impl Batched {
             pictures: Vec::new(),
             view: None,
             text: None,
+            unchanged: None,
             taken_over: false,
         }
     }
@@ -360,7 +363,9 @@ impl Gate for Guard {
         let is_done = report.outcome != Outcome::Unknown
             && matches!(
                 report.reason,
-                None | Some(Reason::AppNotChecked | Reason::Restyled | Reason::LeftOut)
+                None | Some(
+                    Reason::AppNotChecked | Reason::Restyled | Reason::TextAdded | Reason::LeftOut
+                )
             );
         if report.reason == Some(Reason::LeftOut) {
             counts.left_out.push(step);
@@ -591,12 +596,29 @@ impl Hands<'_> {
             rounds: std::mem::take(&mut report.rounds),
             of: steps.len(),
             stopped,
-            detail: run.held.get().then(|| HELD.to_owned()),
+            detail: match (run.held.get(), report.added_to()) {
+                (true, _) => Some(HELD.to_owned()),
+                (false, Some(step)) => Some(format!("Step {}: {}", step + 1, Reason::TextAdded)),
+                (false, None) => None,
+            },
             pictures: Vec::new(),
             view: None,
             text: None,
+            unchanged: None,
             taken_over: false,
         };
+        // Other steps, such as opening an app that is there already, may change nothing.
+        let mut done = steps.iter().take(batched.done).enumerate();
+        let has_acted = done.any(|(i, step)| step.needs_look() && !batched.left_out.contains(&i));
+        if batched.stopped.is_none() && has_acted {
+            let look = self.looks.get(&run.caller.connection);
+            let mut look = look.copied().unwrap_or_default();
+            if steps.iter().any(|step| matches!(step, Move::Type { .. })) {
+                // What is in most fields is withheld, so a text says the same then.
+                look.text = None;
+            }
+            run.before.set(look);
+        }
         if batched.outcome != Outcome::NotSent {
             self.captures.clear();
             self.looks.clear();
@@ -653,7 +675,11 @@ impl Hands<'_> {
         };
         if may_look && !is_locking && is_worth_a_look {
             match self.read_result(run, None, goal).await {
-                Ok((text, _)) => batched.text = Some(Box::new(text)),
+                Ok((text, is_same)) => {
+                    batched.text = Some(Box::new(text));
+                    let is_same = is_same == Some(true);
+                    batched.unchanged = is_same.then_some(Unchanged::SameText);
+                }
                 Err(why) => {
                     let before = batched.detail.take();
                     let before = before.map_or(String::new(), |d| format!("{d}. "));

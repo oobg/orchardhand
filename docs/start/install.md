@@ -3,6 +3,7 @@
 ## What you need
 
 - An iPhone with iOS 27 or later. We tried an iPhone Air and an iPhone 13 Pro Max, both with iOS 27.2.1.
+  The iPhone 18 family is not supported yet.
 - A computer with macOS, Windows or Linux. Only macOS was tried with an iPhone.
 - [Tailscale](https://tailscale.com) on both the computer and the iPhone.
 - The same Wi-Fi for both, once, to pair them. A cable works too.
@@ -30,8 +31,13 @@ On Windows the program is `target\release\ohand.exe`.
 
 ```sh
 scripts/install.sh               # macOS and Linux
-scripts\install.ps1              # Windows
 ```
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\install.ps1   # Windows
+```
+
+Without the first part, Windows usually refuses to run scripts. It counts for this command only and changes no setting.
 
 This builds `ohand` and puts it in `.local/bin`, `bin` or `.cargo/bin` in your home folder, the first of them that is in
 your `PATH` already. Then you can call it as `ohand`, as the other pages do. If none is, it goes to `~/.local/bin`, or
