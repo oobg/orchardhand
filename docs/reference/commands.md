@@ -33,7 +33,7 @@ They work before or after the command. Without any, `ohand` uses the iPhone save
 | [`history [clear\|off\|on]`](../cli.md#history) | Shows how the last commands ended and how long they took. `--limit` and `--json` change what it prints | No iPhone needed | Not noted |
 | [`update [off\|on]`](../cli.md#new-versions) | Says whether there is a new version. It installs nothing | No iPhone needed | |
 | [`stats [off\|on]`, `forget`](learned-times.md) | Shows how long each app usually takes on the saved iPhone, or deletes that | No iPhone needed | Not measured |
-| `net tabs`, `net listen <TAB>`, `net show [REQUEST]` | [What a Safari tab sends and receives](../network.md), without values. Over Tailscale only | Pretend iPhone | Not supported |
+| `net tabs`, `net listen <TAB>`, `net show [REQUEST]`, `net save <FILE>`, `net compare <BEFORE> [NOW]` | [What a Safari tab sends and receives](../network.md), without values. Over Tailscale only | Pretend iPhone | Not supported |
 | `labs [on\|off <NAME>]` | Lists [features to try](../cli.md#labs) before they are finished. The list is empty for now | No iPhone needed | |
 | `lock` | Turns the screen off. Only you can unlock it | Real iPhone | Not supported |
 | `pair <FILE> [--cable]` | Makes a pairing file over Wi-Fi with a 6-digit code, or over the cable. Refuses an existing file | Real iPhone | |
