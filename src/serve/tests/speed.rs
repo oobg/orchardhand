@@ -202,6 +202,40 @@ async fn gets_ready_while_an_app_opens() {
     }
 }
 
+/// The same as for a picture: not while the screen still changes.
+#[tokio::test]
+async fn text_after_a_tap_is_read_when_the_screen_is_still() {
+    let pace = Pace {
+        change: ms(300),
+        settle: ms(300),
+        ..AT_ONCE
+    };
+    let phone = Fake::at_pace(pace);
+    phone.shows(keypad_tree());
+    let server = start(phone).await;
+    let screen = read_now(&server).await;
+    // What it says once it is drawn.
+    let mut later = keypad_tree();
+    later.elements[2].name = Some("Later".into());
+    let (tap, ()) = tokio::join!(
+        result(server.call(
+            "iphone_tap",
+            json!({ "name": "Secret plan", "screen": screen, "answer": "text" })
+        )),
+        async {
+            while !server.phone.actions().iter().any(|a| a.starts_with("up")) {
+                sleep(ms(2)).await;
+            }
+            sleep(ms(350)).await;
+            server.phone.shows(later);
+        }
+    );
+    let text = read_after(&tap).unwrap_or_else(|| panic!("{tap}"));
+    assert!(text.contains("Later"), "{text}");
+    // Also when it was read a second time.
+    assert_belongs_to_who_asked(&server, &tap, "Later").await;
+}
+
 /// Getting ready shows on the iPhone, so it only happens for something.
 #[tokio::test]
 async fn an_app_at_the_end_of_a_batch_is_opened_without_getting_ready() {

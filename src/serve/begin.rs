@@ -1,7 +1,8 @@
-//! The last part of the setup, once the iPhone is saved: a server that runs, and
-//! the text that lets the first agent in.
+//! The server for the saved iPhone, for the end of `ohand setup`: in the same process,
+//! or run by the system from now on.
 
 use std::{
+    future::Future,
     io,
     path::{Path, PathBuf},
     process::Stdio,
@@ -10,15 +11,18 @@ use std::{
 
 use tokio::{io::AsyncWriteExt, process::Command, time::sleep};
 
+pub use super::invite::another_iphone;
 use super::{
     DEFAULT_PORT, Options, Security, handover,
-    invite::{Message, another_iphone, invite_to, look, serving},
-    run,
-    state::{Rights, Store},
+    invite::{look, serving},
+    run_until,
+    state::Store,
 };
 use crate::{
-    cli::{keeper, saved::Address},
+    aloud,
+    cli::{keeper, saved::Address, setup::words::Words},
     control::{Connect, Fault, Say, Services, iphone::Tailscale},
+    ending::asked_to_end,
     identity::Pairing,
     phone::{Error, Result},
 };
@@ -30,93 +34,112 @@ const STARTING: Duration = Duration::from_secs(60);
 const POLL: Duration = Duration::from_millis(200);
 const SCRIPT: &[u8] = include_bytes!("../../scripts/install.sh");
 
-/// Who keeps the server running.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Start {
-    /// The system, from now on and after every login.
-    AtLogin,
-    /// This process, until Ctrl-C.
-    Here,
+/// Whether a server runs, and is ready for agents.
+pub enum Running {
+    No,
+    /// For the saved iPhone.
+    Yes,
+    ForAnother,
 }
 
-pub fn is_running(store: &Store) -> bool {
-    handover::is_served(store)
+pub fn running(store: &Store) -> Result<Running> {
+    let Some(serving) = serving(store) else {
+        return Ok(Running::No);
+    };
+    Ok(match serving.iphone == saved(store)?.1 {
+        true => Running::Yes,
+        false => Running::ForAnother,
+    })
 }
 
-/// Starts the server for the saved iPhone, unless one runs, and makes an
-/// invitation. `tell` gets it once. It may ask the owner something, because the
-/// server does not wait for it. With [`Start::Here`] this returns when the server
-/// ends.
-pub async fn begin(
-    store: Store,
-    start: Start,
-    tell: impl FnOnce(Message) + Send + 'static,
-) -> Result<()> {
+fn saved(store: &Store) -> Result<(Address, String)> {
     let iphone = Address::load(store.dir())?.ok_or_else(|| {
         Error::Invalid("no iPhone is saved yet. Pair one, then save it with `ohand use`".into())
     })?;
-    let saved = Pairing::read(&iphone.pairing_file)?.iphone();
-    let is_for_it = || serving(&store).is_some_and(|serving| serving.iphone == saved);
-    if !is_for_it() {
-        match start {
-            Start::Here if is_running(&store) => return Err(another_iphone()),
-            Start::Here => return here(store, iphone, &saved, tell).await,
-            Start::AtLogin => at_login().await?,
-        }
-    }
-    let is_there = async {
-        while !is_for_it() {
-            sleep(POLL).await;
-        }
-    };
-    if tokio::time::timeout(STARTING, is_there).await.is_err() {
-        return Err(match look(&store) {
-            Ok(_) => another_iphone(),
-            Err(why) if is_running(&store) => Error::Invalid(why.into()),
-            Err(_) => {
-                Error::Invalid("the server did not start. Run `ohand serve` to see why".into())
-            }
-        });
-    }
-    tell(invite_to(&store, Some(&saved), NAME, Rights::ALL)?);
-    Ok(())
+    let name = Pairing::read(&iphone.pairing_file)?.iphone();
+    Ok((iphone, name))
 }
 
-async fn here(
+/// Serves the saved iPhone in this process, until `end`. Only what goes wrong is said,
+/// through `say`.
+pub async fn here(
     store: Store,
-    iphone: Address,
-    saved: &str,
-    tell: impl FnOnce(Message) + Send + 'static,
+    say: impl Fn(&Words) + Send + 'static,
+    end: impl Future<Output = ()>,
 ) -> Result<()> {
+    let (iphone, _) = saved(&store)?;
     let options = Options {
         port: DEFAULT_PORT,
         address: None,
         names: Vec::new(),
         security: Security::Own,
-        store: store.clone(),
+        store,
         commands: None,
         screen: None,
     };
-    let server = with_iphone(options, iphone);
-    let invited = async {
-        while serving(&store).is_none() {
+    aloud::through(say);
+    let ended = with_iphone_until(options, iphone, end).await;
+    aloud::no_more();
+    ended
+}
+
+/// Agents that came before anybody noted for which iPhone cannot use the saved one.
+pub fn leave_unknown_agents(store: &Store) -> Result<()> {
+    let (_, iphone) = saved(store)?;
+    store.update(|s| s.starts_anew(&iphone))
+}
+
+/// Waits until the server for the saved iPhone is ready.
+pub async fn is_ready(store: &Store) -> Result<()> {
+    let ready = async {
+        loop {
+            if let Running::Yes = running(store)? {
+                return Ok(());
+            }
             sleep(POLL).await;
         }
-        match invite_to(&store, Some(saved), NAME, Rights::ALL) {
-            // Not a task of tokio, which would wait for its end after Ctrl-C.
-            Ok(message) => drop(std::thread::spawn(|| tell(message))),
-            Err(e) => complain!("warning: {e}. The server runs. Try `ohand invite`"),
-        }
-        std::future::pending::<()>().await;
     };
-    tokio::select! {
-        ended = server => ended,
-        () = invited => unreachable!("never ends"),
-    }
+    let late = |_| {
+        Err(match look(store) {
+            Ok(_) => another_iphone(),
+            // It is still starting, or another version.
+            Err(why) if handover::is_served(store) => Error::Invalid(why.into()),
+            Err(_) => {
+                Error::Invalid("the server did not start. Run `ohand serve` to see why".into())
+            }
+        })
+    };
+    tokio::time::timeout(STARTING, ready)
+        .await
+        .unwrap_or_else(late)
+}
+
+/// The system runs the server from now on and after every login.
+pub async fn at_login(store: &Store) -> Result<()> {
+    set_at_login(AtLogin::On).await?;
+    is_ready(store).await
+}
+
+/// Why [`at_login`] would not work. Changes nothing.
+pub async fn try_at_login() -> Result<()> {
+    set_at_login(AtLogin::Try).await
+}
+
+/// Ends that. A server that it started ends too, and nothing is installed.
+pub async fn not_at_login() -> Result<()> {
+    set_at_login(AtLogin::Off).await
 }
 
 /// Serves an iPhone on Tailscale until Ctrl-C, and keeps the commands away from it.
 pub async fn with_iphone(options: Options, iphone: Address) -> Result<()> {
+    with_iphone_until(options, iphone, asked_to_end()).await
+}
+
+async fn with_iphone_until(
+    options: Options,
+    iphone: Address,
+    end: impl Future<Output = ()>,
+) -> Result<()> {
     let options = Options {
         commands: Some(iphone.clone()),
         ..options
@@ -129,7 +152,7 @@ pub async fn with_iphone(options: Options, iphone: Address) -> Result<()> {
         let phone = tailscale(iphone);
         Same { phone, file, key }
     };
-    run(options, phone).await
+    run_until(options, phone, end).await
 }
 
 /// Never connects to another iPhone than the server started with, because the agents
@@ -178,84 +201,117 @@ pub(super) fn tailscale(iphone: Address) -> Tailscale {
     }
 }
 
+/// Whether a server at login would use the settings folder of this command.
+pub fn can_be_at_login() -> bool {
+    std::env::var_os("OHAND_STATE_DIR").is_none()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AtLogin {
+    Try,
+    On,
+    Off,
+}
+
+/// The scripts say this about a program that they did not install.
+pub const OTHER_PROGRAM: &str = "was not installed by this script";
+
 /// The script that installs ohand also knows how to start it at login, and how to
 /// remove all of that again.
-async fn at_login() -> Result<()> {
-    if std::env::var_os("OHAND_STATE_DIR").is_some() {
+async fn set_at_login(at_login: AtLogin) -> Result<()> {
+    if !can_be_at_login() {
         return Err(Error::Invalid(
             "a server that starts at login uses the usual settings folder. Leave OHAND_STATE_DIR \
              out"
             .into(),
         ));
     }
-    let program = std::env::current_exe().map_err(|e| cannot_install(&e))?;
-    install(&program, true).await
-}
-
-fn cannot_install(e: &io::Error) -> Error {
-    Error::Invalid(format!("cannot install ohand: {e}"))
-}
-
-/// Installs this program for the current user. What the script says goes to the
-/// owner.
-pub async fn install(program: &Path, at_login: bool) -> Result<()> {
+    let failed = |e: io::Error| Error::Invalid(format!("cannot install ohand: {e}"));
+    let program = std::env::current_exe().map_err(failed)?;
     let done = if cfg!(windows) {
-        with_powershell(program, at_login).await
+        with_powershell(&program, at_login).await
     } else {
-        with_bash(program, at_login).await
+        run_script(&mut bash(&program, at_login), SCRIPT).await
     };
-    match done.map_err(|e| cannot_install(&e))? {
-        true => Ok(()),
-        false => Err(Error::Invalid(
-            "ohand was not installed, for the reason above".into(),
-        )),
-    }
+    done.map_err(failed)?.map_err(|why| {
+        Error::Invalid(match at_login {
+            AtLogin::On => format!("ohand was not installed: {why}"),
+            AtLogin::Try | AtLogin::Off => why,
+        })
+    })
 }
 
-async fn with_bash(program: &Path, at_login: bool) -> io::Result<bool> {
-    run_script(&mut bash(program, at_login), SCRIPT).await
-}
-
-fn bash(program: &Path, at_login: bool) -> Command {
+fn bash(program: &Path, at_login: AtLogin) -> Command {
     let mut command = Command::new("bash");
+    command.args(["-s", "--"]);
     // Setup itself may be what runs this.
-    command
-        .args(["-s", "--", "--no-setup", "--from"])
-        .arg(program);
-    command.args(at_login.then_some("--autostart"));
+    match at_login {
+        AtLogin::Try => command
+            .args(["--check", "--autostart", "--from"])
+            .arg(program),
+        AtLogin::On => command
+            .args(["--no-setup", "--autostart", "--from"])
+            .arg(program),
+        AtLogin::Off => command.arg("--remove-autostart"),
+    };
     command
 }
 
-/// Without a file, which someone else could change.
-async fn run_script(command: &mut Command, text: &[u8]) -> io::Result<bool> {
+/// Without a file, which someone else could change. What the script says is only
+/// returned when it failed.
+async fn run_script(
+    command: &mut Command,
+    text: &[u8],
+) -> io::Result<std::result::Result<(), String>> {
+    command.stdout(Stdio::null()).stderr(Stdio::piped());
     let mut script = command.stdin(Stdio::piped()).spawn()?;
-    let mut written = Ok(());
-    if let Some(mut input) = script.stdin.take() {
-        written = input.write_all(text).await;
-    }
-    let is_done = script.wait().await?.success();
+    let input = script.stdin.take();
+    let write = async {
+        match input {
+            Some(mut input) => input.write_all(text).await,
+            None => Ok(()),
+        }
+    };
+    let (written, ended) = tokio::join!(write, script.wait_with_output());
+    let ended = said(&ended?);
     // One that ended early has said why. That it read no further says nothing.
-    if is_done {
+    if ended.is_ok() {
         written?;
     }
-    Ok(is_done)
+    Ok(ended)
 }
 
-async fn with_powershell(program: &Path, at_login: bool) -> io::Result<bool> {
+fn said(ended: &std::process::Output) -> std::result::Result<(), String> {
+    if ended.status.success() {
+        return Ok(());
+    }
+    let said = String::from_utf8_lossy(&ended.stderr);
+    let last = said.lines().map(str::trim).rfind(|line| !line.is_empty());
+    let last = last.unwrap_or("the script did not say why");
+    Err(last.trim_start_matches("error: ").to_owned())
+}
+
+async fn with_powershell(
+    program: &Path,
+    at_login: AtLogin,
+) -> io::Result<std::result::Result<(), String>> {
     let name = format!("ohand-install-{}.ps1", uuid::Uuid::new_v4());
     let file = std::env::temp_dir().join(name);
     crate::cli::saved::write_new(&file, include_bytes!("../../scripts/install.ps1"))?;
-    let ended = Command::new("powershell.exe")
+    let mut command = Command::new("powershell.exe");
+    command
         .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
-        .arg(&file)
-        .args(["-NoSetup", "-From"])
-        .arg(program)
-        .args(at_login.then_some("-Autostart"))
-        .stdin(Stdio::null())
-        .status()
-        .await;
+        .arg(&file);
+    match at_login {
+        AtLogin::Try => command.args(["-Check", "-Autostart", "-From"]).arg(program),
+        AtLogin::On => command
+            .args(["-NoSetup", "-Autostart", "-From"])
+            .arg(program),
+        AtLogin::Off => command.arg("-RemoveAutostart"),
+    };
+    let ended = command.stdin(Stdio::null()).output().await;
     let _ = std::fs::remove_file(&file);
-    Ok(ended?.success())
+    Ok(said(&ended?))
 }
 
 #[cfg(test)]
@@ -297,33 +353,39 @@ mod tests {
         long.resize(1 << 20, b'#');
         let mut command = Command::new("bash");
         let done = run_script(command.arg("-s"), &long).await;
-        assert!(!done.unwrap());
+        assert!(done.unwrap().is_err());
     }
 
+    /// Nothing starts with the computer here: the script gets a home folder of its own.
     #[cfg(unix)]
     #[tokio::test]
-    async fn installs_itself_without_a_checkout() {
+    async fn looks_first_and_removes_without_installing() {
         let folder = temporary();
         let folder = folder.dir();
-        let program = folder.join("a new ohand");
+        let (home, bin) = (folder.join("home"), folder.join("home/.cargo/bin"));
+        std::fs::create_dir_all(&bin).unwrap();
+        let program = bin.join("ohand");
         std::fs::write(&program, "#!/bin/sh\necho 'ohand 1'\n").unwrap();
         std::fs::set_permissions(
             &program,
             std::os::unix::fs::PermissionsExt::from_mode(0o700),
         )
         .unwrap();
-        let bin = folder.join("home/bin");
-        let mut command = bash(&program, false);
-        command
-            .env("HOME", folder.join("home"))
-            .env("OHAND_INSTALL_DIR", &bin)
-            .env_remove("XDG_CONFIG_HOME")
-            .stdout(Stdio::null());
-        // Again, as after an update.
-        for _ in 0..2 {
-            assert!(run_script(&mut command, SCRIPT).await.unwrap());
-            let installed = std::fs::read(bin.join("ohand")).unwrap();
-            assert_eq!(installed, std::fs::read(&program).unwrap());
-        }
+        let run = async |at_login| {
+            let mut command = bash(&program, at_login);
+            let path = std::env::var("PATH").unwrap();
+            command
+                .env("HOME", &home)
+                .env("PATH", format!("{}:{path}", bin.display()))
+                .env_remove("OHAND_INSTALL_DIR")
+                .env_remove("XDG_CONFIG_HOME");
+            run_script(&mut command, SCRIPT).await.unwrap()
+        };
+        // As cargo puts it there.
+        let why = run(AtLogin::Try).await.unwrap_err();
+        assert!(why.contains(OTHER_PROGRAM), "{why}");
+        assert_eq!(run(AtLogin::Off).await, Ok(()));
+        let found = || std::fs::read_dir(&home).unwrap().count();
+        assert_eq!(found(), 1, "it installed something");
     }
 }

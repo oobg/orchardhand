@@ -1,7 +1,10 @@
-//! Every sentence of `ohand setup`, in each language, side by side.
+//! Every sentence of `ohand setup` and `ohand invite`, in each language, side by side.
 //!
-//! They are meant to be heard: whole sentences, one or two at a time, and never a key.
-//! Only the question which iPhone it is names devices, as Tailscale does.
+//! They are meant to be heard: whole sentences, one or two at a time, and never a key
+//! or the text of an invitation. Only a few name a device, where
+//! the owner has to know which one.
+
+use std::path::{Path, PathBuf};
 
 /// Follows the settings of this computer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,7 +26,8 @@ const MENUS: &[(&str, &str, &str)] = &[
 
 macro_rules! lines {
     ($($name:ident $english:literal $korean:literal;)*) => {
-        /// What setup can say. `{detail}` is filled in later.
+        /// What setup can say. `{detail}` is filled in later. `{ohand}` is only in the
+        /// commands to run, because a whole path is long to hear.
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
         pub enum Line { $($name,)* }
 
@@ -48,11 +52,11 @@ lines! {
         "I will notice when that is done."
         "다 되면 제가 알아차립니다.";
     RunAgain
-        "Then run `ohand setup` again. It goes on from here."
-        "그다음 `ohand setup` 명령을 다시 실행하세요. 여기서부터 이어집니다.";
+        "Then run `{ohand} setup` again. It goes on from here."
+        "그다음 `{ohand} setup` 명령을 다시 실행하세요. 여기서부터 이어집니다.";
     Stopped
-        "Stopped. Run `ohand setup` to go on from here."
-        "멈췄습니다. `ohand setup` 명령을 실행하면 여기서부터 이어집니다.";
+        "Stopped. Run `{ohand} setup` to go on from here."
+        "멈췄습니다. `{ohand} setup` 명령을 실행하면 여기서부터 이어집니다.";
 
     // Tailscale.
     TailscaleMissing
@@ -124,8 +128,8 @@ lines! {
         "The digits did not match many times, so I stopped. If that was not you, somebody else on this Wi-Fi may be trying. To go on, press Return."
         "숫자가 여러 번 맞지 않아 멈췄습니다. 직접 넣은 것이 아니면 같은 와이파이의 다른 사람이 시도하고 있을 수 있습니다. 이어 가려면 Return을 누르세요.";
     ManyWrongAlone
-        "The digits did not match many times, so I stopped. If that was not you, somebody else on this Wi-Fi may be trying. To try again, run `ohand setup`."
-        "숫자가 여러 번 맞지 않아 멈췄습니다. 직접 넣은 것이 아니면 같은 와이파이의 다른 사람이 시도하고 있을 수 있습니다. 다시 하려면 `ohand setup` 명령을 실행하세요.";
+        "The digits did not match many times, so I stopped. If that was not you, somebody else on this Wi-Fi may be trying. To try again, run `{ohand} setup`."
+        "숫자가 여러 번 맞지 않아 멈췄습니다. 직접 넣은 것이 아니면 같은 와이파이의 다른 사람이 시도하고 있을 수 있습니다. 다시 하려면 `{ohand} setup` 명령을 실행하세요.";
     DigitsTooOld
         "Those digits are too old now. Choose \"Pair with orchardhand\" on the iPhone again for new ones."
         "그 숫자는 시간이 지나 쓸 수 없습니다. 아이폰에서 \"Pair with orchardhand\" 단추를 다시 누르면 새 숫자가 나옵니다.";
@@ -169,8 +173,8 @@ lines! {
         "Paired. You will not need digits again."
         "페어링했습니다. 숫자는 다시 넣지 않아도 됩니다.";
     NotTyped
-        "If you did not type digits just now, press Control-C and run `ohand setup --pair-again`."
-        "방금 숫자를 넣은 적이 없으면 Control-C를 누르고 `ohand setup --pair-again` 명령을 실행하세요.";
+        "If you did not type digits just now, press Control-C and run `{ohand} setup --pair-again`."
+        "방금 숫자를 넣은 적이 없으면 Control-C를 누르고 `{ohand} setup --pair-again` 명령을 실행하세요.";
     AlreadyPaired
         "Your iPhone is already paired."
         "아이폰은 이미 페어링되어 있습니다.";
@@ -178,11 +182,11 @@ lines! {
         "The iPhone no longer accepts the pairing from before, so I make a new one."
         "아이폰이 예전 페어링을 받아 주지 않아 새로 페어링합니다.";
     PairingRefused
-        "The iPhone refused this pairing. Only if you removed the pairing on the iPhone or erased it, run `ohand setup --pair-again`."
-        "아이폰이 이 페어링을 거절했습니다. 아이폰에서 페어링을 지웠거나 아이폰을 초기화했을 때만 `ohand setup --pair-again` 명령을 실행하세요.";
+        "The iPhone refused this pairing. Only if you removed the pairing on the iPhone or erased it, run `{ohand} setup --pair-again`."
+        "아이폰이 이 페어링을 거절했습니다. 아이폰에서 페어링을 지웠거나 아이폰을 초기화했을 때만 `{ohand} setup --pair-again` 명령을 실행하세요.";
     PairingFile
-        "The saved pairing cannot be used. {detail} To pair again, run `ohand setup --pair-again`."
-        "저장된 페어링을 쓸 수 없습니다. 이유는 영어로 이렇습니다. {detail} 새로 페어링하려면 `ohand setup --pair-again` 명령을 실행하세요.";
+        "The saved pairing cannot be used. {detail} To pair again, run `{ohand} setup --pair-again`."
+        "저장된 페어링을 쓸 수 없습니다. 이유는 영어로 이렇습니다. {detail} 새로 페어링하려면 `{ohand} setup --pair-again` 명령을 실행하세요.";
     ManyIphones
         "Several of your iPhones are in Tailscale. Which one did you pair? Type its number and press Return."
         "Tailscale에 아이폰이 여러 대 있습니다. 어느 것을 페어링했나요? 번호를 넣고 Return을 누르세요.";
@@ -199,17 +203,26 @@ lines! {
         "To choose another iPhone, type 0 and press Return."
         "다른 아이폰을 고르려면 0을 넣고 Return을 누르세요.";
     ManyAlone
-        "Several of your iPhones are in Tailscale, and I do not try them all. Run `ohand setup` in a terminal to choose one."
-        "Tailscale에 아이폰이 여러 대 있어서 모두 접속해 보지는 않습니다. 터미널에서 `ohand setup` 명령을 실행해 하나를 고르세요.";
+        "Several of your iPhones are in Tailscale, and I do not try them all. To choose one, run `{ohand} setup --iphone NAME` with one of these names. {detail}"
+        "Tailscale에 아이폰이 여러 대 있어서 모두 접속해 보지는 않습니다. 다음 이름 가운데 하나를 NAME 자리에 넣어 `{ohand} setup --iphone NAME` 명령을 실행하세요. {detail}";
+    NoSuchIphone
+        "None of your iPhones in Tailscale has the name that you gave. These are online. {detail}"
+        "Tailscale에 그 이름의 아이폰이 없습니다. 지금 켜져 있는 것은 이렇습니다. {detail}";
+    OtherSaved
+        "Your saved iPhone is called {detail}, and that is not the name that you gave. Nothing was changed. To connect another iPhone, add --pair-again to the same command."
+        "저장된 아이폰의 이름은 {detail}입니다. 넣은 이름과 다릅니다. 바뀐 것은 없습니다. 다른 아이폰을 연결하려면 같은 명령에 --pair-again을 붙이세요.";
+    SavedUnnamed
+        "ohand cannot tell the name of your saved iPhone now, so it did not connect. Nothing was changed. To use the saved one, leave out --iphone."
+        "지금은 저장된 아이폰의 이름을 알 수 없어서 연결하지 않았습니다. 바뀐 것은 없습니다. 저장된 아이폰을 쓰려면 --iphone을 빼세요.";
     OtherIphone
-        "The iPhone that you paired is not in Tailscale yet. Open the Tailscale app on that one and turn it on. If you never typed digits, press Control-C and run `ohand setup --pair-again`."
-        "페어링한 아이폰이 아직 Tailscale에 없습니다. 그 아이폰에서 Tailscale 앱을 열고 켜세요. 숫자를 넣은 적이 없으면 Control-C를 누르고 `ohand setup --pair-again` 명령을 실행하세요.";
+        "The iPhone that you paired is not in Tailscale yet. Open the Tailscale app on that one and turn it on. If you never typed digits, press Control-C and run `{ohand} setup --pair-again`."
+        "페어링한 아이폰이 아직 Tailscale에 없습니다. 그 아이폰에서 Tailscale 앱을 열고 켜세요. 숫자를 넣은 적이 없으면 Control-C를 누르고 `{ohand} setup --pair-again` 명령을 실행하세요.";
     PairingFromBefore
         "The iPhone that you paired last is not in Tailscale. I go on with the one from before."
         "마지막에 페어링한 아이폰이 Tailscale에 없습니다. 전에 쓰던 아이폰으로 이어 가겠습니다.";
     OtherDevice
-        "Something else answered in place of your iPhone, so I stopped. Only if you erased the iPhone, run `ohand setup --pair-again`."
-        "아이폰이 아닌 다른 기기가 대신 답해서 멈췄습니다. 아이폰을 초기화했을 때만 `ohand setup --pair-again` 명령을 실행하세요.";
+        "Something else answered in place of your iPhone, so I stopped. Only if you erased the iPhone, run `{ohand} setup --pair-again`."
+        "아이폰이 아닌 다른 기기가 대신 답해서 멈췄습니다. 아이폰을 초기화했을 때만 `{ohand} setup --pair-again` 명령을 실행하세요.";
 
     // Connecting.
     Connecting
@@ -261,11 +274,11 @@ lines! {
         "Setup cannot go on. {detail}"
         "더 이어 갈 수 없습니다. 이유는 영어로 이렇습니다. {detail}";
     Taken
-        "You have control of the iPhone. To go on, run `ohand give` in another window."
-        "지금 아이폰의 제어권은 사용자에게 있습니다. 이어 가려면 다른 창에서 `ohand give` 명령을 실행하세요.";
+        "You have control of the iPhone. To go on, run `{ohand} give` in another window."
+        "지금 아이폰의 제어권은 사용자에게 있습니다. 이어 가려면 다른 창에서 `{ohand} give` 명령을 실행하세요.";
     Served
-        "A running `ohand serve` uses the iPhone. Stop `ohand serve` first. Nothing was changed."
-        "실행 중인 `ohand serve`가 아이폰을 쓰고 있습니다. 먼저 `ohand serve`를 멈추세요. 바뀐 것은 없습니다.";
+        "A server of ohand is running and uses the iPhone. Stop it first. Nothing was changed."
+        "ohand 서버가 실행 중이고 아이폰을 쓰고 있습니다. 먼저 그 서버를 멈추세요. 바뀐 것은 없습니다.";
     AlreadyServed
         "ohand is already running for this iPhone, so nothing was checked."
         "이 아이폰을 위한 ohand가 이미 실행 중이어서 따로 확인하지 않았습니다.";
@@ -278,19 +291,197 @@ lines! {
         "The file with the saved iPhone is damaged, so I cannot tell if you had set up a proxy. If you need one, press Control-C, and use `ohand use` with --proxy instead. To go on without a proxy, press Return."
         "저장된 아이폰 파일이 망가져 프록시를 쓰셨는지 알 수 없습니다. 필요하면 Control-C를 누르고, 대신 `ohand use` 명령에 --proxy를 붙여 쓰세요. 프록시 없이 이어 가려면 Return을 누르세요.";
     NeedAProxyAlone
-        "The file with the saved iPhone is damaged, so I cannot tell if you had set up a proxy, and I did not connect. If you need one, use `ohand use` with --proxy. To go on without a proxy, run `ohand setup` in a terminal."
-        "저장된 아이폰 파일이 망가져 프록시를 쓰셨는지 알 수 없어 연결하지 않았습니다. 필요하면 `ohand use` 명령에 --proxy를 붙여 쓰세요. 프록시 없이 이어 가려면 터미널에서 `ohand setup` 명령을 실행하세요.";
+        "The file with the saved iPhone is damaged, so I cannot tell if you had set up a proxy, and I did not connect. If you need one, use `ohand use` with --proxy. To go on without a proxy, run `{ohand} setup` in a terminal."
+        "저장된 아이폰 파일이 망가져 프록시를 쓰셨는지 알 수 없어 연결하지 않았습니다. 필요하면 `ohand use` 명령에 --proxy를 붙여 쓰세요. 프록시 없이 이어 가려면 터미널에서 `{ohand} setup` 명령을 실행하세요.";
     NotAnswered
-        "Nobody answered, so I did not connect. Run `ohand setup` again in a terminal to go on."
-        "답이 없어 연결하지 않았습니다. 이어 가려면 터미널에서 `ohand setup` 명령을 다시 실행하세요.";
+        "Nobody answered, so I did not connect. Run `{ohand} setup` again in a terminal to go on."
+        "답이 없어 연결하지 않았습니다. 이어 가려면 터미널에서 `{ohand} setup` 명령을 다시 실행하세요.";
 
-    // The end, until setup can start the server and invite an agent (#111).
-    TryIt
-        "To try it, run `ohand open com.apple.calculator`."
-        "시험해 보려면 `ohand open com.apple.calculator` 명령을 실행하세요.";
-    LetAgentsIn
-        "To let an agent on another computer use it, read `ohand help serve`."
-        "다른 컴퓨터의 에이전트가 쓰게 하려면 `ohand help serve` 명령으로 도움말을 읽으세요.";
+    // Letting an agent in.
+    MayBoth
+        "Now let your agent in. It may see the iPhone and control it."
+        "이제 에이전트를 초대합니다. 에이전트가 아이폰을 보고 조작할 수 있게 됩니다.";
+    MaySee
+        "Now let your agent in. It may see the iPhone, but not control it."
+        "이제 에이전트를 초대합니다. 에이전트가 아이폰을 볼 수 있지만 조작하지는 못합니다.";
+    MayControl
+        "Now let your agent in. It may control the iPhone, but not see it."
+        "이제 에이전트를 초대합니다. 에이전트가 아이폰을 조작할 수 있지만 보지는 못합니다.";
+    OthersWait
+        "Until it is connected, your other agents cannot use the iPhone."
+        "연결될 때까지 다른 에이전트는 아이폰을 쓸 수 없습니다.";
+    PressReturn
+        "Unlock the iPhone and press Return here. The invitation opens on the iPhone."
+        "아이폰의 잠금을 풀고 여기서 Return을 누르세요. 아이폰에 초대 화면이 열립니다.";
+    OtherWays
+        "To do it another way, type one letter and press Return. The letter c copies the invitation here, a tells you a short address, and q shows a QR code."
+        "다른 방법을 쓰려면 글자 하나를 넣고 Return을 누르세요. c는 초대를 여기서 복사하고, a는 짧은 주소를 알려 주고, q는 QR 코드를 보여 줍니다.";
+    NoPage
+        "The iPhone cannot open the invitation. {detail} To copy it here, type c and press Return."
+        "아이폰에서 초대 화면을 열 수 없습니다. 이유는 영어로 이렇습니다. {detail} 여기서 복사하려면 c를 넣고 Return을 누르세요.";
+    Opening
+        "Opening the invitation on the iPhone."
+        "아이폰에 초대 화면을 여는 중입니다.";
+    IsOpen
+        "The invitation is open on the iPhone. Choose Invite an agent there, then Copy, and paste it to your agent."
+        "아이폰에 초대 화면이 열렸습니다. 거기서 에이전트 초대하기, 복사하기를 차례로 누르고 에이전트에게 붙여 넣으세요.";
+    PageLocked
+        "The iPhone is locked. Unlock it, and the invitation opens."
+        "아이폰이 잠겨 있습니다. 잠금을 풀면 초대 화면이 열립니다.";
+    NotOpen
+        "The invitation did not open on the iPhone. {detail} To copy it here instead, type c and press Return. To try again, only press Return."
+        "아이폰에 초대 화면이 열리지 않았습니다. 이유는 영어로 이렇습니다. {detail} 대신 여기서 복사하려면 c를 넣고 Return을 누르세요. 다시 열어 보려면 Return만 누르세요.";
+    Invited
+        "The invitation is made on the iPhone. Choose Copy there, and paste it to your agent."
+        "아이폰에서 초대를 만들었습니다. 거기서 복사하기를 누르고 에이전트에게 붙여 넣으세요.";
+    Copied
+        "Copied. Paste it to your agent. It works once, for 10 minutes."
+        "복사했습니다. 에이전트에게 붙여 넣으세요. 10분 동안 한 번만 쓸 수 있습니다.";
+    GiveText
+        "This computer has no clipboard. Give your agent the text below. It works once, for 10 minutes."
+        "이 컴퓨터에서는 복사할 수 없습니다. 아래 글을 에이전트에게 주세요. 10분 동안 한 번만 쓸 수 있습니다.";
+    OnlyOnce
+        "The invitation is made already, and I give its text only once. To start again, press Control-C and run `{ohand} invite`."
+        "초대는 이미 만들었고, 글은 한 번만 드립니다. 다시 시작하려면 Control-C를 누르고 `{ohand} invite` 명령을 실행하세요.";
+    ShortAddress
+        "On the iPhone, open {detail} in Safari."
+        "아이폰의 Safari에서 {detail} 주소를 여세요.";
+    PageDigits
+        "Then type these six digits there: {detail}. To hear the address letter by letter, type s and press Return."
+        "그다음 거기에 이 숫자 여섯 개를 넣으세요. {detail}. 주소를 한 글자씩 들으려면 s를 넣고 Return을 누르세요.";
+    Spelled
+        "Letter by letter, the address is {detail}."
+        "주소를 한 글자씩 말하면 {detail}.";
+    QrBelow
+        "Point the camera of the iPhone at the QR code below."
+        "아이폰의 카메라로 아래 QR 코드를 비추세요.";
+    AgentConnected
+        "Your agent is connected."
+        "에이전트가 연결됐습니다.";
+    AgentConnectedFrom
+        "Your agent is connected. It runs on {detail}."
+        "에이전트가 연결됐습니다. 에이전트가 있는 곳은 {detail}.";
+    AskIt
+        "Ask it to open the Calculator and press 7."
+        "계산기를 열고 7을 눌러 달라고 해 보세요.";
+    YouHaveControl
+        "You still have control of the iPhone. To let your agent use it, run `{ohand} give`."
+        "아이폰의 제어권은 아직 사용자에게 있습니다. 에이전트가 쓰게 하려면 `{ohand} give` 명령을 실행하세요.";
+    NobodyCameIn
+        "The invitation is over, and nobody used it."
+        "초대가 끝났고, 아무도 쓰지 않았습니다.";
+    GuessedOut
+        "The invitation is over, because a wrong code was entered on the iPhone five times."
+        "아이폰에서 틀린 숫자를 다섯 번 넣어 초대가 끝났습니다.";
+    ServerEnded
+        "The server of ohand ended, so the invitation is over."
+        "ohand 서버가 끝나서 초대도 끝났습니다.";
+    Asks
+        "An agent on another computer of yours asks to be let in. The computer is called {detail}."
+        "내 다른 컴퓨터의 에이전트가 초대해 달라고 합니다. 그 컴퓨터의 이름은 {detail}입니다.";
+    AsksWith
+        "Its number is {detail}. Allow it on the iPhone only if your agent shows the same number."
+        "숫자는 {detail}입니다. 에이전트가 같은 숫자를 보여 줄 때만 아이폰에서 허용하세요.";
+    AsksNoMore
+        "The other computer does not ask any more."
+        "다른 컴퓨터가 더는 묻지 않습니다.";
+    Allowed
+        "You allowed it. The agent on your other computer gets the invitation. If it does not connect, press Control-C here and run the same command again."
+        "허용했습니다. 다른 컴퓨터의 에이전트가 초대를 받습니다. 연결되지 않으면 여기서 Control-C를 누르고 같은 명령을 다시 실행하세요.";
+    MayNotHaveStopped
+        "Agents have control again, but it is not known whether the one that used the iPhone stopped before. Look at the iPhone."
+        "에이전트가 다시 아이폰을 쓸 수 있습니다. 다만 전에 아이폰을 쓰던 에이전트가 멈췄는지는 알 수 없습니다. 아이폰을 확인하세요.";
+    AgentStays
+        "Stopped. Your agent stays connected. To disconnect it, run `{ohand} connections`, and then `{ohand} disconnect` with the ID from there."
+        "멈췄습니다. 에이전트는 계속 연결돼 있습니다. 끊으려면 `{ohand} connections` 명령을 실행하고, 거기에 나온 ID를 넣어 `{ohand} disconnect` 명령을 실행하세요.";
+    InviteStopped
+        "Stopped. The invitation is worth nothing now."
+        "멈췄습니다. 이 초대는 이제 쓸 수 없습니다.";
+
+    // The end of setup.
+    HasAgent
+        "An agent has been let in before. To let in another one, run `{ohand} invite`."
+        "전에 초대한 에이전트가 있습니다. 다른 에이전트를 초대하려면 `{ohand} invite` 명령을 실행하세요.";
+    MayStay
+        "Agents were let in before, but ohand did not note for which iPhone. May they use this one? For yes, type y and press Return. For no, only press Return, and they are disconnected."
+        "전에 초대한 에이전트가 있는데, 어느 아이폰을 쓰게 했는지는 기록이 없습니다. 이 아이폰을 쓰게 할까요? 그렇게 하려면 y를 넣고 Return을 누르세요. 아니면 Return만 누르세요. 그러면 그 에이전트의 연결을 끊습니다.";
+    LeftOut
+        "Agents that were let in before cannot use this iPhone. Each one needs a new invitation."
+        "전에 초대한 에이전트는 이 아이폰을 쓸 수 없습니다. 쓰게 하려면 다시 초대하세요.";
+    InviteAgain
+        "For a new invitation, press Return."
+        "새로 초대하려면 Return을 누르세요.";
+    NotInvited
+        "Nobody was invited. {detail}"
+        "초대하지 못했습니다. 이유는 영어로 이렇습니다. {detail}";
+    WhileOpen
+        "Your agent can use the iPhone while this window is open."
+        "이 창이 열려 있는 동안 에이전트가 아이폰을 쓸 수 있습니다.";
+    AllSet
+        "Your agent just used your iPhone, so you are all set. To take the iPhone back at any time, run `{ohand} take`."
+        "에이전트가 방금 아이폰을 썼습니다. 준비가 끝났습니다. 언제든 아이폰을 되찾으려면 `{ohand} take` 명령을 실행하세요.";
+    AtLogin
+        "Start ohand by itself when you log in to this computer? Then you can close this window. For yes, type y and press Return. For no, only press Return."
+        "이 컴퓨터에 로그인하면 ohand가 저절로 시작되게 할까요? 그러면 이 창을 닫아도 됩니다. 그렇게 하려면 y를 넣고 Return을 누르세요. 아니면 Return만 누르세요.";
+    CannotStartAtLogin
+        "ohand cannot start by itself yet, and nothing was changed. {detail} When that is solved, run `{ohand} setup --at-login`."
+        "아직 ohand가 저절로 시작되게 할 수 없습니다. 바뀐 것은 없습니다. 이유는 영어로 이렇습니다. {detail} 해결한 뒤 `{ohand} setup --at-login` 명령을 실행하세요.";
+    OtherProgram
+        "ohand cannot start by itself yet, and nothing was changed. This ohand was not put there by the install script, for example because cargo installed it. Move it away, install ohand with the script, and run its setup with --at-login."
+        "아직 ohand가 저절로 시작되게 할 수 없습니다. 바뀐 것은 없습니다. 지금 있는 ohand는 설치 스크립트로 넣은 것이 아닙니다. cargo로 설치했을 때 그렇습니다. 그것을 다른 곳으로 옮기고, 설치 스크립트로 다시 설치한 뒤, setup에 --at-login을 붙여 실행하세요.";
+    KeepOpen
+        "Then keep this window open. To stop ohand, press Control-C."
+        "그러면 이 창을 열어 두세요. ohand를 멈추려면 Control-C를 누르세요.";
+    StartsAtLogin
+        "ohand runs now, and starts by itself when you log in. You can close this window. To turn that off, run `{ohand} setup --not-at-login`."
+        "ohand가 실행 중이고, 로그인하면 저절로 시작됩니다. 이 창은 닫아도 됩니다. 끄려면 `{ohand} setup --not-at-login` 명령을 실행하세요.";
+    NotAtLogin
+        "ohand could not be made to start by itself. {detail} To let your agent go on, run `{ohand} serve` and keep that window open."
+        "ohand가 저절로 시작되게 하지 못했습니다. 이유는 영어로 이렇습니다. {detail} 에이전트가 계속 쓰게 하려면 `{ohand} serve` 명령을 실행하고 그 창을 열어 두세요.";
+    LoginUnchanged
+        "A server for this iPhone runs already, so nothing was changed about the login. If it does not start by itself yet, stop it and run `{ohand} setup --at-login` again."
+        "이 아이폰의 서버가 이미 실행 중이라서 로그인 설정은 바꾸지 않았습니다. 아직 저절로 시작되지 않는다면, 서버를 멈추고 `{ohand} setup --at-login` 명령을 다시 실행하세요.";
+    NoLongerAtLogin
+        "ohand does not start by itself now."
+        "이제 ohand가 저절로 시작되지 않습니다.";
+
+    // What the server has to say meanwhile.
+    Reused
+        "The invitation for {detail} came a second time, so its agent was disconnected. If the agent did not do that itself, someone else has the text."
+        "{detail}에게 준 초대가 두 번 들어와서 그 에이전트의 연결을 끊었습니다. 에이전트가 직접 한 일이 아니라면 다른 사람이 초대 글을 가지고 있습니다.";
+    InvitationUsed
+        "An invitation was used just now, from {detail}. If that was not your agent, run `{ohand} connections`, and then `{ohand} disconnect` with the ID from there."
+        "방금 {detail}에서 초대를 썼습니다. 내 에이전트가 아니라면 `{ohand} connections` 명령을 실행하고, 거기에 나온 ID를 넣어 `{ohand} disconnect` 명령을 실행하세요.";
+    MayBeHeld
+        "The iPhone did not confirm that the finger or key was lifted. Look at its screen."
+        "아이폰에서 손가락이나 키를 뗐는지 확인되지 않았습니다. 아이폰 화면을 확인하세요.";
+    StillKeptOut
+        "Agents may still be kept out. To let them in again, run `{ohand} give`."
+        "에이전트가 아직 아이폰을 쓰지 못할 수 있습니다. 다시 쓰게 하려면 `{ohand} give` 명령을 실행하세요.";
+    RefusedAway
+        "Something outside your Tailscale network tried to connect, and was refused."
+        "내 Tailscale 네트워크 밖에서 온 연결을 거절했습니다.";
+    RefusedOther
+        "Something that is not your iPhone tried to open the page for the iPhone, and was refused."
+        "아이폰이 아닌 기기가 아이폰용 페이지를 열려고 해서 거절했습니다.";
+    NotLogged
+        "The activity log cannot be written now, so what agents do may be missing there."
+        "지금 활동 기록을 쓸 수 없습니다. 에이전트가 한 일이 기록에 빠질 수 있습니다.";
+    ControlUnchanged
+        "The page in the browser could not change who has control. Run `{ohand} take` to take the iPhone back."
+        "브라우저 페이지에서 제어권을 바꾸지 못했습니다. 아이폰을 되찾으려면 `{ohand} take` 명령을 실행하세요.";
+    NotServed
+        "ohand stopped. {detail} To start it again, run `{ohand} serve`."
+        "ohand가 멈췄습니다. 이유는 영어로 이렇습니다. {detail} 다시 시작하려면 `{ohand} serve` 명령을 실행하세요.";
+    Ended
+        "ohand stopped. To start it again, run `{ohand} serve`."
+        "ohand가 멈췄습니다. 다시 시작하려면 `{ohand} serve` 명령을 실행하세요.";
+    StartIt
+        "To let an agent use it, run `{ohand} serve`. Then run `{ohand} invite` in another window."
+        "에이전트가 쓰게 하려면 `{ohand} serve` 명령을 실행하세요. 그다음 다른 창에서 `{ohand} invite` 명령을 실행하세요.";
+    InviteLater
+        "To let an agent use it, run `{ohand} invite` in a terminal."
+        "에이전트가 쓰게 하려면 터미널에서 `{ohand} invite` 명령을 실행하세요.";
 }
 
 /// One line, ready to be said in any language.
@@ -313,7 +504,8 @@ impl Words {
         Self { line, detail }
     }
 
-    pub fn told_in(&self, language: Language) -> String {
+    /// `ohand` is how the owner has to call this program.
+    pub fn told_in(&self, language: Language, ohand: &str) -> String {
         let mut text = self.line.text(language).to_owned();
         for (place, english, korean) in MENUS {
             let name = match language {
@@ -323,9 +515,55 @@ impl Words {
             };
             text = text.replace(place, &name);
         }
-        // Last, so that nothing in it is taken for a place.
+        // Last, so that nothing in them is taken for a place.
+        let text = text.replace("{ohand}", ohand);
         text.replace("{detail}", self.detail.as_deref().unwrap_or_default())
     }
+}
+
+/// How to call this program in a terminal: by name, or by its path if its name is
+/// not known there or means another one.
+pub fn this_program() -> String {
+    let home = std::env::home_dir().filter(|_| !cfg!(windows));
+    std::env::current_exe()
+        .ok()
+        .and_then(|program| {
+            let folders = std::env::var_os("PATH").unwrap_or_default();
+            path_of(&program, std::env::split_paths(&folders), home.as_deref())
+        })
+        .unwrap_or_else(|| "ohand".into())
+}
+
+/// `None` when the name is enough.
+fn path_of(
+    program: &Path,
+    folders: impl IntoIterator<Item = PathBuf>,
+    home: Option<&Path>,
+) -> Option<String> {
+    let name = format!("ohand{}", std::env::consts::EXE_SUFFIX);
+    let first = folders
+        .into_iter()
+        .map(|folder| folder.join(&name))
+        .find(|file| file.is_file());
+    let real = |file: &Path| file.canonicalize().ok();
+    if first.is_some_and(|first| real(&first).is_some_and(|first| Some(first) == real(program))) {
+        return None;
+    }
+    let is_plain = |text: &str| {
+        let mut all = text.chars();
+        all.all(|c| c.is_alphanumeric() || "/\\:._-".contains(c))
+    };
+    // Shorter to hear.
+    let in_home = home.and_then(|home| program.strip_prefix(home).ok()?.to_str());
+    if let Some(rest) = in_home.filter(|rest| is_plain(rest)) {
+        return Some(format!("~/{rest}"));
+    }
+    let path = program.to_str()?;
+    Some(match is_plain(path) {
+        true => path.into(),
+        false if cfg!(windows) => format!("& '{}'", path.replace('\'', "''")),
+        false => format!("'{}'", path.replace('\'', r"'\''")),
+    })
 }
 
 impl Language {
@@ -413,7 +651,7 @@ mod tests {
     fn every_line_is_for_the_ear() {
         for language in [Language::English, Language::Korean] {
             for line in Line::ALL {
-                let said = Words::with(*line, "Why.").told_in(language);
+                let said = Words::with(*line, "Why.").told_in(language, "ohand");
                 assert!(said.ends_with(['.', '?']), "{said}");
                 for odd in ["{", "}", "|", ">", "\n", "  ", "(", "—", ";"] {
                     // Only the English name of a menu is in brackets.
@@ -429,8 +667,63 @@ mod tests {
         let words = Words::with(Line::Failed, "Read {settings}.");
         assert!(
             words
-                .told_in(Language::English)
+                .told_in(Language::English, "ohand")
                 .ends_with("Read {settings}.")
+        );
+    }
+
+    #[test]
+    fn the_path_is_only_in_commands_that_have_to_be_run() {
+        let told = |line: Line| Words::from(line).told_in(Language::English, "~/bin/ohand");
+        assert_eq!(
+            told(Line::Stopped),
+            "Stopped. Run `~/bin/ohand setup` to go on from here."
+        );
+        for line in Line::ALL {
+            for language in [Language::English, Language::Korean] {
+                let text = line.text(language);
+                // This one is only named, for later.
+                let others = text.replace("`ohand use`", "");
+                assert!(!others.contains("`ohand "), "{text}");
+                for (at, _) in text.match_indices("{ohand}") {
+                    assert!(text[..at].ends_with('`'), "{text}");
+                    assert!(text.contains("un `") || text.contains("실행하"), "{text}");
+                }
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn calls_the_program_by_its_name_only_where_that_works() {
+        let home = crate::serve::state::temporary();
+        let home = home.dir().canonicalize().unwrap();
+        let file = |folder: &str| {
+            let folder = home.join(folder);
+            std::fs::create_dir_all(&folder).unwrap();
+            let file = folder.join("ohand");
+            std::fs::write(&file, folder.to_str().unwrap()).unwrap();
+            file
+        };
+        let (mine, odd, other) = (file("bin"), file("it's odd"), file("other"));
+        let links = home.join("links");
+        std::fs::create_dir_all(&links).unwrap();
+        std::os::unix::fs::symlink(&mine, links.join("ohand")).unwrap();
+        let folder = |file: &Path| file.parent().unwrap().to_owned();
+        let told = |program: &Path, folders: &[PathBuf]| {
+            path_of(program, folders.iter().cloned(), Some(&home))
+        };
+        assert_eq!(told(&mine, &[home.join("none"), folder(&mine)]), None);
+        assert_eq!(told(&mine, &[links]), None);
+        assert_eq!(told(&mine, &[]).unwrap(), "~/bin/ohand");
+        // Another one comes first.
+        let both = [folder(&other), folder(&mine)];
+        assert_eq!(told(&mine, &both).unwrap(), "~/bin/ohand");
+        let quoted = format!("'{}'", odd.to_str().unwrap().replace('\'', r"'\''"));
+        assert_eq!(told(&odd, &[]).unwrap(), quoted);
+        assert_eq!(
+            path_of(&mine, [], None).as_deref(),
+            mine.to_str().filter(|path| !path.contains(' '))
         );
     }
 

@@ -42,7 +42,11 @@ use super::{
         Store, Tokens, TooMany, Uninvited, hash, same, secret,
     },
 };
-use crate::notices::{Feed, Kind as Notable};
+use crate::{
+    aloud::warn,
+    cli::setup::words::{Line, Words},
+    notices::{Feed, Kind as Notable},
+};
 
 /// How long an app has to pick up its tokens.
 const CODE_LIFE: u64 = 60;
@@ -509,7 +513,7 @@ async fn invited(
         Ok(Some(Ok(accepted))) => {
             let (kind, name) = (Kind::Login, &accepted.name);
             journal::write(&login.store, kind, "-", name, "invitation", "used");
-            login.tell_used(name, device);
+            login.tell_used(name, &accepted.invitation, device);
             page.invited = Some(accepted);
             see_other(&format!("/authorize/wait?page={id}"))
         }
@@ -598,11 +602,22 @@ impl Login {
     }
 
     /// The owner did not see it happen.
-    fn tell_used(&self, name: &str, device: IpAddr) {
-        say!(
-            "The invitation for {name:?} was used from {device}. If that was not your agent, run \
-             `ohand connections` and `ohand disconnect <ID>`."
-        );
+    fn tell_used(&self, name: &str, invitation: &str, device: IpAddr) {
+        // The setup follows the one that it made itself.
+        let is_followed = crate::aloud::is_quiet()
+            && self.store.read().is_ok_and(|state| {
+                let welcome = state.welcomed();
+                welcome.is_some_and(|w| w.invitation.as_deref() == Some(invitation))
+            });
+        if !is_followed {
+            let words = Words::with(Line::InvitationUsed, device.to_string());
+            warn(words, || {
+                say!(
+                    "The invitation for {name:?} was used from {device}. If that was not your \
+                     agent, run `ohand connections` and `ohand disconnect <ID>`."
+                );
+            });
+        }
         self.feed.tell(Notable::Invited);
     }
 
@@ -617,11 +632,13 @@ impl Login {
                 if is_news {
                     let kind = Kind::Login;
                     journal::write(&self.store, kind, "-", &name, "invitation", "disconnected");
-                    say!(
-                        "The invitation for {name:?} came a second time, so its agent is \
-                         disconnected. If the agent did not do that itself, someone else has the \
-                         text."
-                    );
+                    warn(Words::with(Line::Reused, &name), || {
+                        say!(
+                            "The invitation for {name:?} came a second time, so its agent is \
+                             disconnected. If the agent did not do that itself, someone else has \
+                             the text."
+                        );
+                    });
                     self.feed.tell(Notable::Reused);
                 } else {
                     let kind = Kind::Other;
@@ -675,14 +692,14 @@ impl Login {
             } = s.accept(now, code, wanted)?;
             let client_id = client_id.to_owned();
             let connected = s.connect(now, name.clone(), client_id, rights, site.resource());
-            s.came(&connected.0, device, Some(invitation));
-            Ok((name, connected))
+            s.came(&connected.0, device, Some(invitation.clone()));
+            Ok((name, invitation, connected))
         });
         match accepted {
-            Ok(Ok((name, (id, tokens)))) => {
+            Ok(Ok((name, invitation, (id, tokens)))) => {
                 let kind = Kind::Login;
                 journal::write(&self.store, kind, &id, &name, "invitation", "connected");
-                self.tell_used(&name, device);
+                self.tell_used(&name, &invitation, device);
                 Ok(tokens)
             }
             Ok(Err(why)) => refuse("invalid_grant", self.uninvited(why)),

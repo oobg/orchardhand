@@ -117,6 +117,7 @@ struct State {
     /// Happen once.
     before_input: Option<Then>,
     during_input: Option<Then>,
+    after_reading: Option<Then>,
 }
 
 impl State {
@@ -170,6 +171,7 @@ impl Default for Fake {
             }),
             before_input: None,
             during_input: None,
+            after_reading: None,
         })))
     }
 }
@@ -279,6 +281,12 @@ impl Fake {
     #[cfg(test)]
     pub fn during_input(&self, act: impl FnOnce() + Send + 'static) {
         self.state().during_input = Some(Box::new(act));
+    }
+
+    /// Does this once, when the next list of elements was read and is about to arrive.
+    #[cfg(test)]
+    pub fn after_reading(&self, act: impl FnOnce() + Send + 'static) {
+        self.state().after_reading = Some(Box::new(act));
     }
 
     #[cfg(test)]
@@ -474,11 +482,15 @@ impl Device for Fake {
         }
         let trouble = state.trouble;
         let tree = state.tree.clone();
+        let then = state.after_reading.take();
         Box::pin(async move {
             match trouble {
                 Trouble::NoText => return Err(Unread::ServiceMissing),
                 Trouble::Slow => tokio::time::sleep(SLOW).await,
                 _ => {}
+            }
+            if let Some(then) = then {
+                then();
             }
             Ok(tree.unwrap_or_else(|| elements(quick)))
         })

@@ -59,6 +59,11 @@ try {
     Assert ([bool] (Get-Task)) 'an update lost the autostart'
     & $install -From $Ohand -InstallDir $dir -Autostart    # keeps its arguments
     Assert ((Get-Task).Actions[0].Arguments -eq $task.Actions[0].Arguments) 'changed the arguments'
+    & $install -RemoveAutostart
+    Assert (-not (Get-Task)) 'still registered'
+    Assert (Test-Path $bin) 'removed the program too'
+    & $install -RemoveAutostart                 # again
+    & $install -From $Ohand -InstallDir $dir -Autostart -ServeArgs '--fake'
     & $install -From $Ohand -InstallDir $dir -NoAutostart
     Assert (-not (Get-Task)) 'still registered'
     & $install -From $Ohand -InstallDir $dir -Autostart -ServeArgs '--fake'
@@ -72,6 +77,8 @@ try {
     $action = New-ScheduledTaskAction -Execute 'notepad.exe'
     Register-ScheduledTask -TaskName orchardhand -Action $action | Out-Null
     Assert-Refused { & $install -From $Ohand -InstallDir $dir -Autostart -ServeArgs '--fake' } 'a task it does not own'
+    Assert-Refused { & $install -RemoveAutostart } 'removing a task it does not own'
+    & $install -Check -From $Ohand -InstallDir $dir
     Assert (-not (Test-Path $dir)) 'installed only a part'
     & $install -From $Ohand -InstallDir $dir
     & $install -From $Ohand -NoAutostart        # it knows where
@@ -79,6 +86,30 @@ try {
     Assert (-not (Test-Path $dir)) 'did not find what it installed'
     Assert ((Get-Task).Actions[0].Execute -eq 'notepad.exe') 'touched a task it does not own'
     Unregister-ScheduledTask -TaskName orchardhand -Confirm:$false
+
+    # In a folder of the user that is in PATH already.
+    $before = $env:USERPROFILE, $env:Path
+    try {
+        $env:USERPROFILE = Join-Path $tmp 'user'
+        $usual = Join-Path $env:USERPROFILE '.cargo\bin'
+        New-Item -ItemType Directory $usual | Out-Null
+        $env:Path = "$usual\;$env:Path"
+        $said = (& $install -From $Ohand) -join "`n"
+        Assert (Test-Path "$usual\ohand.exe") 'did not use a folder in PATH'
+        Assert ($said -notlike '*to run it by name*') 'it is in PATH already'
+        & $install -Uninstall
+        Assert (Test-Path $usual) 'removed a folder it does not own'
+        # Not where everyone could put another program.
+        & icacls $usual /grant '*S-1-1-0:(OI)(CI)M' | Out-Null
+        & $install -From $Ohand | Out-Null
+        Assert (-not (Test-Path "$usual\ohand.exe")) 'used a folder that everyone can change'
+        & $install -Uninstall
+    } finally { $env:USERPROFILE, $env:Path = $before }
+    # The line to copy is one that PowerShell can read.
+    $said = @(& $install -From $Ohand -InstallDir "$tmp\it's here")
+    Assert ($said[-1] -like "*SetEnvironmentVariable*it''s here*") "no line to copy: $($said[-1])"
+    [scriptblock]::Create($said[-1]) | Out-Null
+    & $install -Uninstall
 
     # From a release, here a folder.
     $release = Join-Path $tmp 'a release'
@@ -111,6 +142,7 @@ try {
     Set-Content $bin 'someone else'
     Assert-Refused { & $install -Uninstall -InstallDir $dir } 'removing a file it does not own'
     Assert-Refused { & $install -From $Ohand -InstallDir $dir } 'replacing a file it does not own'
+    Assert-Refused { & $install -Check -Autostart -From $Ohand -InstallDir $dir } 'looking at a file it does not own'
     Assert (Test-Path $bin) 'removed a file it does not own'
     Write-Output "ok: PowerShell $($PSVersionTable.PSVersion)"
 } finally {
