@@ -2662,8 +2662,8 @@ async fn a_run_taps_by_name_and_types_without_a_picture() {
     let answer = ask(&mut session, batch(steps())).await;
     assert_eq!(answer.outcome, Ending::Sent, "{:?}", answer.reason);
     assert_eq!(phone.taps(), 1);
-    // Only the one that every text ends with.
-    assert_eq!(phone.at().captures, 1);
+    // Not even after the text, because nobody asked to see the screen.
+    assert_eq!(phone.at().captures, 0);
     assert_eq!(phone.at().keys, 2);
 
     // Only a field with the name that the text gives.
