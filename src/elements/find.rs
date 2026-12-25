@@ -596,22 +596,22 @@ mod tests {
         assert_eq!(find(&one, &by_type(Kind::SearchField)).unwrap().id, "e1");
         assert_eq!(find(&one, &by_type(Kind::TextField)).unwrap().id, "e3");
         // What is in it is no name.
-        assert_eq!(find(&one, &named("검색")), Err(Unclear::NotFound));
-        assert_eq!(find(&one, &named("")), Err(Unclear::NoName));
+        assert_eq!(find(&one, &named("검색")).err(), Some(Unclear::NotFound));
+        assert_eq!(find(&one, &named("")).err(), Some(Unclear::NoName));
         let numbered = Named {
             number: Some(1),
             ..by_type(Kind::SearchField)
         };
-        assert_eq!(find(&one, &numbered), Err(Unclear::NoName));
+        assert_eq!(find(&one, &numbered).err(), Some(Unclear::NoName));
         for kind in [Kind::Button, Kind::PasswordField, Kind::Key] {
             assert_eq!(Named::by_type(kind), None);
         }
 
         let two = screen(vec![search("", "검색"), search("Contacts", "")]).await;
         let search = by_type(Kind::SearchField);
-        assert_eq!(find(&two, &search), Err(Unclear::SeveralFields));
+        assert_eq!(find(&two, &search).err(), Some(Unclear::SeveralFields));
         let none = screen(vec![]).await;
-        assert_eq!(find(&none, &search), Err(Unclear::NoField));
+        assert_eq!(find(&none, &search).err(), Some(Unclear::NoField));
     }
 
     #[tokio::test]
