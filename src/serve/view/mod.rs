@@ -59,7 +59,7 @@ use crate::{
     phone::{Error, Result},
 };
 
-const FILE: &str = "view.json";
+pub(super) const FILE: &str = "view.json";
 /// Seconds that a new address waits to be opened.
 const CODE_LIFE: u64 = 120;
 /// A browser without video asks for a picture every 3 seconds. Without this, the

@@ -5499,3 +5499,20 @@ async fn a_server_that_stops_does_not_wait_for_those_who_wait() {
         .unwrap()
         .unwrap();
 }
+
+#[tokio::test]
+async fn the_page_of_the_last_server_gets_no_new_address() {
+    let window = window().await;
+    let Window {
+        _view,
+        _serving,
+        store,
+        ..
+    } = window;
+    let old = view::address(&store).unwrap();
+    drop(_view);
+    drop(_serving);
+    let _next = handover::serve(&store).unwrap();
+    let now = view::address(&store);
+    assert!(now.is_err(), "old {old}, now {now:?}");
+}
