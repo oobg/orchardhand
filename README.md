@@ -1,3 +1,5 @@
+[한국어](README.ko.md)
+
 <p align="center">
   <img src="assets/logo.png" alt="orchardhand logo" width="180">
 </p>
@@ -6,8 +8,8 @@
 
 <p align="center">Give your AI agent a real iPhone. Let it see, tap, and type.</p>
 
-`ohand` controls an iPhone with iOS 27 from a computer, over a cable or Tailscale. Nothing is installed on the iPhone,
-and you need neither a Mac nor a paid Apple developer account.
+`ohand` controls an iPhone with iOS 27 from a computer, over Tailscale. The iPhone needs the Tailscale app but no
+special one for `ohand`, and you need neither a Mac nor a paid Apple developer account.
 
 ```sh
 ohand open com.apple.calculator
