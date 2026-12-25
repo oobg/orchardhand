@@ -228,8 +228,6 @@ pub enum Wanted {
 }
 
 impl Wanted {
-    /// Its name and type have to be there. Only when several have them, the one that is
-    /// where this was is meant.
     fn find<'a>(&self, tree: &'a Tree) -> Result<&'a Element, Unclear> {
         match self {
             Self::Named(named) => find(tree, named),
