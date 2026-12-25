@@ -1147,11 +1147,10 @@ async fn an_agent_proposes_a_note_only_for_an_app_that_it_used() {
     };
     let note = |app, text: &str| json!({ "app": app, "note": text });
     let propose = "iphone_propose_note";
-    let one = agent(Rights::ALL);
+    let (maker, one) = connect(store, Rights::ALL, &both.server.site.resource());
     store
         .update(|state| {
-            let maker = state.connections.values_mut().next().unwrap();
-            maker.name = MAKER.into();
+            state.connections.get_mut(&maker).unwrap().name = MAKER.into();
         })
         .unwrap();
     let two = agent(Rights::ALL);
