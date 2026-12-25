@@ -12,7 +12,7 @@
 pub mod access;
 pub mod begin;
 pub mod certificate;
-mod clients;
+pub(crate) mod clients;
 mod commands;
 mod connections;
 pub mod desk;
@@ -70,7 +70,7 @@ use crate::{
     aloud::{warn, warn_once},
     cli::{
         saved::Address,
-        setup::words::{Line, Words},
+        setup::words::{Language, Line, Words},
         way,
         wire::Listener,
     },
@@ -258,10 +258,7 @@ pub async fn run_until<C: Connect>(
     let stop = CancellationToken::new();
     let _stop_on_return = stop.clone().drop_guard();
     // Apart from what stops an input. Ends when this returns.
-    let mut hooks = JoinSet::new();
-    let feed = Feed::new(store.dir(), stop.clone());
-    hooks.spawn(hooks::run(store.dir().to_owned(), feed.listen()));
-    hooks.spawn(feed.clone().follow());
+    let (feed, _telling) = hooks::open_feed(store.dir(), desk.screen_memory(), stop.clone());
     let mut commands = JoinSet::new();
     if let Some(address) = options.commands {
         match Listener::open(store.dir()) {
@@ -276,7 +273,6 @@ pub async fn run_until<C: Connect>(
             }),
         }
     }
-    hooks.spawn(feed.clone().follow_screen(desk.screen_memory()));
     let app = app(sites, desk.clone(), store.clone(), feed, runs);
     let owner = async {
         let door = async {
@@ -333,10 +329,11 @@ fn ended(result: Result<()>, released: bool) -> Result<()> {
 }
 
 /// What the owner should know before approving this app.
-pub fn approval_warnings(asking: &state::Asking) -> Vec<String> {
-    url::Url::parse(&asking.returns_to)
+pub fn approval_warnings(asking: &state::Asking, language: Language) -> Vec<String> {
+    let warnings = url::Url::parse(&asking.returns_to)
         .map(|redirect| clients::warnings(&asking.client_id, &redirect))
-        .unwrap_or_default()
+        .unwrap_or_default();
+    warnings.iter().map(|w| w.told_in(language)).collect()
 }
 
 /// Every address and name of this server. A public certificate is for names only.

@@ -6,12 +6,12 @@
 //! is missing and ends.
 
 pub mod end;
+pub mod telling;
 pub mod words;
 
 use std::{
     cell::{Cell, RefCell},
     fs,
-    future::pending,
     net::IpAddr,
     path::{Path, PathBuf},
     pin::pin,
@@ -40,6 +40,7 @@ use crate::{
     phone::{Error, Result},
     serve::{handover, state::Store},
 };
+use telling::Telling;
 use words::{Line, Words};
 
 /// Between two looks at what this computer knows by itself. The iPhone hears nothing
@@ -53,15 +54,6 @@ const LONGEST_PAUSE: Duration = Duration::from_secs(40);
 const REMIND: Duration = Duration::from_secs(2 * 60);
 /// How long a pairing waits when nobody is there who could stop it.
 const ALONE: Duration = Duration::from_secs(5 * 60);
-/// So often digits are said although nobody typed the ones before.
-const UNUSED: u32 = 3;
-/// What to say while no iPhone comes to pair, and how long after the line before.
-const HINTS: [(Duration, Line); 3] = [
-    (Duration::from_secs(60), Line::OtherWifi),
-    (Duration::from_secs(30), Line::DeveloperModeFirst),
-    (Duration::from_secs(90), Line::DeveloperModeMissing),
-];
-
 /// What setup needs from outside. The tests put a pretend iPhone in its place.
 pub trait World {
     fn say(&self, words: &Words);
@@ -727,98 +719,17 @@ impl<W: World> Flow<'_, W> {
     /// `None` when the digits were wrong too often.
     async fn pair_once(&self) -> Step<Option<PathBuf>> {
         let is_there = self.world.is_there();
-        let has_pairings = last_number(self.dir) > 0 || Address::file(self.dir).exists();
-        let was_shown = Cell::new(false);
-        let is_here = Cell::new(false);
-        // Since somebody typed digits. Some devices come and go all the time.
-        let unused = Cell::new(0);
-        let stopped = RefCell::new(Vec::new());
-        let typed = || {
-            unused.set(0);
-            stopped.borrow_mut().clear();
-        };
-        let stop = |line: Line| match stopped.borrow().contains(&line) {
-            true => drop(self.now.replace(vec![line.into()])),
-            false => self.ask(line.into()),
-        };
-        let stop = |line: Line| {
-            stop(line);
-            stopped.borrow_mut().push(line);
-        };
-        let tell = |event: Event| match event {
-            Event::Listening => {
-                let mut how = vec![Line::SameWifi, Line::Choose];
-                // The iPhone knows this computer by the same name.
-                if has_pairings {
-                    how.push(Line::PairedBefore);
-                }
-                how.push(Line::PasscodeOnIphone);
-                let how: Vec<_> = how.into_iter().map(Words::from).collect();
-                how.iter().for_each(|words| self.world.say(words));
-                self.now.replace(how);
-            }
-            Event::Code(code) => {
-                is_here.set(false);
-                // The commas make a screen reader rest after each digit.
-                let digits = pair::spread(&code, ", ");
-                let line = match was_shown.replace(true) {
-                    true => Line::DigitsChanged,
-                    false if is_there => Line::Digits,
-                    false => Line::DigitsAlone,
-                };
-                unused.set(unused.get() + 1);
-                match unused.get() {
-                    // Without a terminal, there is no Return.
-                    n if n <= UNUSED || !is_there => {
-                        self.world.say(&Words::with(line, &digits));
-                    }
-                    n if n == UNUSED + 1 => self.world.say(&Line::DigitsOnReturn.into()),
-                    _ => {}
-                }
-                self.now
-                    .replace(vec![Words::with(Line::DigitsAgain, digits)]);
-            }
-            Event::Came => {
-                is_here.set(true);
-                stop(match is_there {
-                    true => Line::Came,
-                    false => Line::CameAlone,
-                });
-            }
-            // The next digits say so.
-            Event::Again => {}
-            Event::WrongCode => {
-                typed();
-                self.ask(Line::WrongDigits.into());
-            }
-            Event::WrongCodes(pause) => {
-                typed();
-                let seconds = pause.as_secs().to_string();
-                self.ask(Words::with(Line::ThreeWrong, seconds));
-            }
-            Event::GoesOn => self.ask(Line::ChooseAgain.into()),
-            Event::TooOld => self.ask(Line::DigitsTooOld.into()),
-            Event::Ended => stop(Line::Cancelled),
-            // An iPhone may only have a look at first, and then nothing went wrong.
-            Event::NotStarted | Event::CannotStart(_) if !is_here.replace(false) => {}
-            Event::NotStarted | Event::CannotStart(_) => stop(Line::NotStarted),
-        };
+        let has_pairings = has_pairings(self.dir);
+        let say = |words: &Words| self.world.say(words);
+        let telling = Telling::new(&say, &self.now, is_there, has_pairings);
+        let tell = |event| telling.tell(event);
         let total = (!is_there).then_some(ALONE);
-        let leave = Notify::new();
-        // Whoever is there may not be the owner's iPhone.
-        let let_go = || {
-            if !is_here.replace(false) {
-                return false;
-            }
-            leave.notify_waiters();
-            stopped.borrow_mut().retain(|line| *line != Line::Came);
-            self.ask(Line::LetGo.into());
-            true
-        };
-        let pairing = self.world.pair(total, &leave, &tell);
+        let once = |line| self.once(line);
+        let show = async |trust: &dyn Fn()| self.world.show_developer_mode(trust).await;
+        let pairing = self.world.pair(total, &telling.leave, &tell);
         let paired = tokio::select! {
-            paired = self.during_or(pairing, let_go) => paired,
-            () = self.give_hints(&was_shown, &is_here) => unreachable!("never ends"),
+            paired = self.during_or(pairing, || telling.let_go()) => paired,
+            () = telling.give_hints(&once, show) => unreachable!("never ends"),
         };
         // The digits are of no use anymore.
         self.now.take();
@@ -847,41 +758,6 @@ impl<W: World> Flow<'_, W> {
         // They know that now.
         self.told.borrow_mut().push(Line::AlreadyPaired);
         Ok(Some(file))
-    }
-
-    /// While no iPhone came that got a code. Never ends.
-    async fn give_hints(&self, was_shown: &Cell<bool>, is_here: &Cell<bool>) {
-        for (after, line) in HINTS {
-            sleep(after).await;
-            // Its owner may be typing its passcode.
-            while is_here.get() {
-                sleep(TICK).await;
-            }
-            // Whoever got a code has found the way.
-            if was_shown.get() {
-                pending::<()>().await;
-            }
-            self.once(line);
-        }
-        let trust = || self.once(Line::Trust);
-        while !was_shown.get() {
-            if is_here.get() {
-                sleep(TICK).await;
-                continue;
-            }
-            match self.world.show_developer_mode(&trust).await {
-                Some(Ok(())) => {
-                    self.once(Line::Shown);
-                    break;
-                }
-                Some(Err(_)) => {
-                    self.once(Line::CableAgain);
-                    sleep(FIRST_PAUSE).await;
-                }
-                None => sleep(TICK).await,
-            }
-        }
-        pending().await
     }
 
     /// The iPhone there if it proves to be the paired one, or why not if anything but
@@ -1021,6 +897,11 @@ fn last_number(dir: &Path) -> u32 {
         .filter_map(|file| number(file.file_name().to_str()?))
         .max()
         .unwrap_or(0)
+}
+
+/// Whether an iPhone may list this computer from before.
+pub(super) fn has_pairings(dir: &Path) -> bool {
+    last_number(dir) > 0 || Address::file(dir).exists()
 }
 
 /// The last pairing, if setup ended before it could save the iPhone.

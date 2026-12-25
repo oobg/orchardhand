@@ -933,6 +933,32 @@ async fn two_fingers_go_out_with_a_picture_and_are_lifted_together() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_run_takes_a_drag_and_two_fingers() {
+    let (phone, folder) = with_keypad();
+    let mut session = start(&phone, &folder);
+    let drag = Path::Points {
+        from: (0.2, 0.7),
+        to: (0.8, 0.3),
+        seconds: 0.3,
+        hold: 0.5,
+    };
+    let Request::Swipe { path: zoom, .. } = two_fingers(0.3, 0.6, 0.0) else {
+        unreachable!()
+    };
+    let moves = || [&drag, &zoom].map(|path| Move::Swipe { path: path.clone() });
+    // They are at a point, so somebody has to have seen the screen.
+    let unseen = ask(&mut session, batch(moves().into())).await;
+    assert_refused(&unseen, "no_capture");
+    ask(&mut session, Request::Screen).await;
+    let answer = ask(&mut session, batch(moves().into())).await;
+    assert_eq!(answer.outcome, Ending::Sent, "{:?}", answer.reason);
+    let touches = phone.at().touches.clone();
+    let is_two = |touch: &&Touch| matches!(touch, Touch::Several(_));
+    assert!(matches!(touches[0], Touch::Down(at) if (at.x(), at.y()) == (0.2, 0.7)));
+    assert!(touches.iter().filter(is_two).count() > 10);
+}
+
+#[tokio::test(start_paused = true)]
 async fn the_app_in_front_is_only_asked_for_by_the_reading_itself() {
     let (phone, folder) = with_keypad();
     let mut session = start(&phone, &folder);

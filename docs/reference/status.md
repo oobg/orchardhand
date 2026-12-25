@@ -13,6 +13,9 @@ Developer image: mounted
 Last failure: 2 hours ago. The iPhone did not answer in time. It may be asleep, off, or without a network.
 ```
 
+In a terminal on a computer that is set to Korean, it says the same in Korean sentences, all on standard output. Agents and scripts get the
+English lines.
+
 What nobody could tell is `unknown`, and `null` in JSON. The answer does not wait for less important facts: the battery
 and the way get 0.15 seconds after the rest is there, and then stay unknown.
 

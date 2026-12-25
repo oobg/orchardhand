@@ -49,7 +49,6 @@ use crate::{
     control::{Connect, Control, Limits, Link, Services, event::Kind as Told, iphone::Tailscale},
     ending::asked_to_end,
     hooks,
-    notices::Feed,
     phone::{Error, Result},
     serve::{desk, handover, state::Store},
 };
@@ -213,12 +212,9 @@ pub async fn keep_claimed<C: Connect>(
         keeper.has_stopped(takes, true);
     }
     // Apart from what stops an input. Ends when this returns.
-    let mut hooks = JoinSet::new();
-    let feed = Feed::new(dir, CancellationToken::new());
-    hooks.spawn(hooks::run(dir.to_owned(), feed.listen()));
-    hooks.spawn(feed.clone().follow());
-    hooks.spawn(feed.follow_screen(keeper.screen.clone()));
-    hooks.spawn(learning);
+    let stop = CancellationToken::new();
+    let (_feed, mut telling) = hooks::open_feed(dir, keeper.screen.clone(), stop);
+    telling.spawn(learning);
     let mut follow_owner = Box::pin(keeper.follow_owner());
     let mut follow_link = std::pin::pin!(keeper.follow_link());
     let mut clients = JoinSet::new();

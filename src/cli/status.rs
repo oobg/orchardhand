@@ -11,6 +11,7 @@ use super::{
     cause::{Cause, LastFailure},
     devices::Found,
     saved,
+    setup::words::Language,
     way::{Kind, Peer, Way},
 };
 use crate::{
@@ -298,6 +299,109 @@ impl Status {
         }
         lines
     }
+
+    /// The same for an owner who reads Korean, in whole sentences.
+    pub fn in_korean(&self) -> Vec<String> {
+        let mut lines = Vec::new();
+        let known = self.reason.as_ref().map(|why| {
+            let cause = Cause::ALL.iter().find(|cause| cause.as_str() == why.code);
+            (*cause.unwrap_or(&Cause::Unknown), &why.message)
+        });
+        let detail = |why: &str| format!("자세한 이유는 영어로 이렇습니다. {why}");
+        match known {
+            None if self.connected => lines.push("아이폰을 조작할 준비가 됐습니다.".into()),
+            None => lines.push("아이폰에 연결돼 있지 않습니다.".into()),
+            Some((cause, message)) => {
+                lines.push(match self.connected {
+                    true => "아이폰에 연결돼 있지만 지금은 조작할 수 없습니다.".into(),
+                    false => "아이폰에 연결할 수 없습니다.".into(),
+                });
+                lines.push(cause.in_korean().0.into());
+                if message != cause.means() {
+                    lines.push(detail(message));
+                }
+            }
+        }
+        if self.connected {
+            let way = match self.way {
+                Some(Kind::Direct) => "Tailscale로 직접 연결돼 있습니다.",
+                Some(Kind::Relay) => "Tailscale의 중계 서버를 거쳐 연결돼 있어서 느릴 수 있습니다.",
+                Some(Kind::Proxy) => {
+                    "프록시를 거쳐 연결돼 있습니다. 프록시부터 아이폰까지 어떻게 가는지는 알 수 없습니다."
+                }
+                Some(Kind::Cable) => "케이블로 연결돼 있습니다.",
+                Some(Kind::Runner) => "러너로 연결돼 있습니다.",
+                None => {
+                    "Tailscale로 연결돼 있습니다. 직접 연결인지 중계 서버를 거치는지는 알 수 없습니다."
+                }
+            };
+            lines.push(way.into());
+            // What is said above is not said again.
+            let is_cause = |cause: Cause| known.is_some_and(|(found, _)| found == cause);
+            if !is_cause(Cause::Locked) {
+                lines.push(
+                    match self.locked {
+                        Some(true) => "아이폰이 잠겨 있습니다.",
+                        Some(false) => "아이폰의 잠금이 풀려 있습니다.",
+                        None => "아이폰이 잠겨 있는지는 알 수 없습니다.",
+                    }
+                    .into(),
+                );
+            }
+            let charging = match self.charging {
+                Some(true) => "충전 중입니다.",
+                Some(false) => "충전 중이 아닙니다.",
+                None => "충전 중인지는 알 수 없습니다.",
+            };
+            lines.push(match self.battery {
+                Some(percent) => format!("배터리는 {percent}퍼센트이고, {charging}"),
+                None => format!("배터리가 얼마나 남았는지는 알 수 없고, {charging}"),
+            });
+            if !is_cause(Cause::DeveloperMode) {
+                lines.push(
+                    match self.developer_mode {
+                        Some(true) => "개발자 모드가 켜져 있습니다.",
+                        Some(false) => "개발자 모드가 꺼져 있습니다.",
+                        None => "개발자 모드가 켜져 있는지는 알 수 없습니다.",
+                    }
+                    .into(),
+                );
+            }
+            lines.push(
+                match self.developer_image {
+                    Some(true) => "조작에 필요한 개발자 이미지가 준비돼 있습니다.",
+                    Some(false) => "조작에 필요한 개발자 이미지가 없습니다.",
+                    None => "조작에 필요한 개발자 이미지가 준비됐는지는 알 수 없습니다.",
+                }
+                .into(),
+            );
+        } else if self.online == Some(true) {
+            lines.push("Tailscale에서는 아이폰이 온라인이라고 합니다.".into());
+        }
+        if let Some(last) = self.last_failure {
+            let when = saved::ago_in(last.age(), Language::Korean);
+            let means = last.code.in_korean().0;
+            lines.push(format!("마지막 실패는 {when} 있었습니다. {means}"));
+        }
+        lines
+            .extend(known.map(|(cause, _)| format!("이제 이렇게 하세요. {}", cause.in_korean().1)));
+        if let Some(shortcut) = &self.shortcut {
+            lines.push(match &shortcut.why_not {
+                None => "아이폰의 단축어로 에이전트를 멈출 수 있습니다.".into(),
+                Some(why) => format!(
+                    "주의하세요. 지금은 아이폰의 단축어로 에이전트를 멈출 수 없습니다. 단축어가 다르게 말해도 \
+                     믿지 마세요. {}",
+                    detail(why)
+                ),
+            });
+        }
+        if let Some(version) = &self.new_version {
+            lines.push(format!(
+                "새 버전 {version}이 나왔습니다. 어떻게 받는지 보려면 `ohand update` 명령을 실행하세요."
+            ));
+        }
+        lines
+    }
 }
 
 #[cfg(test)]
@@ -377,6 +481,62 @@ mod tests {
             (90000, "1 day ago"),
         ] {
             assert_eq!(saved::ago(Duration::from_secs(seconds)), words);
+        }
+    }
+
+    #[test]
+    fn says_all_of_it_in_korean_sentences() {
+        let ready = Status {
+            connected: true,
+            way: Some(Kind::Direct),
+            locked: Some(false),
+            battery: Some(80),
+            charging: Some(false),
+            developer_mode: Some(true),
+            developer_image: Some(true),
+            ..Status::default()
+        };
+        assert_eq!(
+            ready.in_korean(),
+            [
+                "아이폰을 조작할 준비가 됐습니다.",
+                "Tailscale로 직접 연결돼 있습니다.",
+                "아이폰의 잠금이 풀려 있습니다.",
+                "배터리는 80퍼센트이고, 충전 중이 아닙니다.",
+                "개발자 모드가 켜져 있습니다.",
+                "조작에 필요한 개발자 이미지가 준비돼 있습니다.",
+            ]
+        );
+        for cause in Cause::ALL {
+            let status = Status {
+                reason: Some(Why {
+                    code: cause.as_str().into(),
+                    message: "it said so".into(),
+                }),
+                next: Some(cause.next()),
+                last_failure: Some(LastFailure {
+                    code: *cause,
+                    at: 0,
+                }),
+                ..Status::default()
+            };
+            let said = status.in_korean();
+            let (means, next) = cause.in_korean();
+            assert_eq!(said[..2], ["아이폰에 연결할 수 없습니다.", means]);
+            assert_eq!(said[2], "자세한 이유는 영어로 이렇습니다. it said so");
+            assert!(said.last().unwrap().ends_with(next));
+            for text in [means, next] {
+                let ends = ["다.", "요."];
+                assert!(ends.iter().any(|end| text.ends_with(end)), "{text}");
+                // Both languages name the same commands.
+                let commands = |text: &str| text.matches('`').count();
+                let english = if text == means {
+                    cause.means()
+                } else {
+                    cause.next()
+                };
+                assert_eq!(commands(text), commands(english), "{text}");
+            }
         }
     }
 }
