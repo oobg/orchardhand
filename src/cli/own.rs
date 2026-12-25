@@ -27,6 +27,7 @@ use super::{
     saved::{self, Address},
     script,
     session::shown,
+    terminal::typed_lines,
 };
 
 use crate::{
@@ -504,10 +505,7 @@ pub fn person() -> Option<Box<Person>> {
             let (told, answer) = tokio::sync::oneshot::channel();
             // Waiting for a line cannot be stopped, so it gets a thread of its own.
             std::thread::spawn(move || {
-                let mut line = String::new();
-                let read = std::io::stdin().read_line(&mut line);
-                // Nothing at all is the end of the input.
-                let _ = told.send(read.is_ok_and(|n| n > 0).then_some(line));
+                let _ = told.send(typed_lines(std::io::stdin().lock()).next());
             });
             tokio::select! {
                 line = answer => line.ok().flatten(),

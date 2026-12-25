@@ -3068,6 +3068,33 @@ async fn the_next_element_is_tapped_as_soon_as_it_is_there_and_still() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_step_that_finds_nothing_names_nothing_of_an_app_to_keep_out_of() {
+    for front in [
+        Front::App("com.example.bank".into()),
+        Front::Unclear("two at once".into()),
+    ] {
+        let phone = phone();
+        at(&phone).front = front;
+        let wait = Step::Wait(
+            Condition::Shown(Selector::name("없음")),
+            Duration::from_secs(1),
+        );
+        let batch = Batch {
+            expect: None,
+            keep_out: vec!["com.example.bank".into()],
+            ..steps([wait])
+        };
+        let report = start(&phone).batch(batch).await;
+        assert!(report.screen.is_none());
+        let stopped = report.stopped.unwrap().report;
+        assert!(stopped.screen.is_none());
+        if let Some(Reason::NotFound { on_screen }) = &stopped.reason {
+            assert!(on_screen.is_empty());
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn an_element_that_never_comes_ends_the_batch() {
     let phone = phone();
     let control = start(&phone);
@@ -6274,6 +6301,20 @@ fn telling_late(phone: &Shared, late: Duration) {
     });
 }
 
+/// It tells of this app from now on, whatever is in front.
+fn telling_as(phone: &Shared, front: Front) {
+    let heard = watch::Sender::new(None);
+    tell(&heard, front.clone());
+    at(phone).heard = Some(heard);
+    let phone = phone.clone();
+    tokio::spawn(async move {
+        loop {
+            sleep(Duration::from_millis(100)).await;
+            tell(at(&phone).heard.as_ref().unwrap(), front.clone());
+        }
+    });
+}
+
 /// Something else comes to the front, and the phone says so at once.
 fn switch_to(phone: &Shared, front: Front) -> Instant {
     let mut p = at(phone);
@@ -6821,6 +6862,12 @@ async fn an_answer_that_is_behind_the_news_is_asked_again() {
         at(&p).front = Front::App(BANK.into());
     });
     assert_eq!(control.front().await, Ok(bank));
+    // They still differ after a while.
+    let phone = self::phone();
+    let control = start(&phone);
+    assert_eq!(control.front().await, Ok(here_front()));
+    telling_as(&phone, Front::App(BANK.into()));
+    assert!(matches!(control.front().await, Ok(Front::Unclear(_))));
 }
 
 #[tokio::test(start_paused = true)]
