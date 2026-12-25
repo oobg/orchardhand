@@ -25,14 +25,16 @@ use tokio::{
     task::JoinSet,
     time::timeout,
 };
+use tokio_util::sync::CancellationToken;
 
 use crate::{
     aloud::warn_once,
     cli::{
         saved,
         setup::words::{Line, Words},
+        switcher::Memory,
     },
-    notices::{Kind, Notice},
+    notices::{Feed, Kind, Notice},
     phone::{Error, Result},
 };
 
@@ -56,6 +58,23 @@ pub struct Hook {
 struct Hooks {
     last: u64,
     hooks: Vec<Hook>,
+}
+
+/// The one place that everyone hears about an iPhone from, in whichever process has the
+/// connection: the hooks, waiting agents, and whoever else listens to the feed. It tells by
+/// itself when control changes hands and when something else is known about the screen. That
+/// and the hooks end when the set is dropped.
+pub(crate) fn open_feed(
+    dir: &Path,
+    screen: Memory,
+    stop: CancellationToken,
+) -> (Feed, JoinSet<()>) {
+    let feed = Feed::new(dir, stop);
+    let mut telling = JoinSet::new();
+    telling.spawn(run(dir.to_owned(), feed.listen()));
+    telling.spawn(feed.clone().follow());
+    telling.spawn(feed.clone().follow_screen(screen));
+    (feed, telling)
 }
 
 fn load(dir: &Path) -> Result<Hooks> {
@@ -159,7 +178,7 @@ fn is_program(file: &Path) -> bool {
 
 /// Runs the hooks for every notice. When this is dropped, those that still run are
 /// ended.
-pub async fn run(dir: PathBuf, notices: Receiver<Notice>) {
+async fn run(dir: PathBuf, notices: Receiver<Notice>) {
     run_for(dir, notices, LONGEST).await;
 }
 
@@ -429,10 +448,15 @@ pub(crate) mod tests {
     use std::time::Instant;
 
     use tokio::time::sleep;
-    use tokio_util::{sync::CancellationToken, task::AbortOnDropHandle};
+    use tokio_util::task::AbortOnDropHandle;
 
     use super::*;
-    use crate::{notices::Feed, serve::state::temporary};
+    use crate::{
+        cli::switcher::Watched,
+        control::{Control, Limits},
+        fake::Fake,
+        serve::state::temporary,
+    };
 
     const HELPER: &str = "hooks::tests::is_a_hook";
 
@@ -565,6 +589,37 @@ pub(crate) mod tests {
             (&"control.lost".into(), &2.into())
         );
         assert!(!taken.exists());
+    }
+
+    #[tokio::test]
+    async fn hooks_and_listeners_hear_the_same_events() {
+        let store = temporary();
+        let dir = store.dir().to_owned();
+        let kinds = [Kind::ScreenState, Kind::Taken];
+        let files = kinds.map(|kind| dir.join(kind.name()));
+        for (kind, file) in kinds.iter().zip(&files) {
+            add(&dir, *kind, hook("copy", file)).unwrap();
+        }
+        let screen = Memory::new(Some(dir.clone()));
+        let (feed, telling) = open_feed(&dir, screen.clone(), CancellationToken::new());
+        let mut heard = [feed.listen(), feed.listen()];
+        // Its first look has to be before the change.
+        sleep(Duration::from_millis(50)).await;
+        let phone = Watched::new(Fake::default(), screen.watch.clone());
+        let control = Control::start(phone, Limits::default());
+        control.front().await.unwrap();
+        for (kind, file) in kinds.iter().zip(&files) {
+            if *kind == Kind::Taken {
+                store.update(|s| s.take()).unwrap();
+            }
+            let text = until(|| fs::read_to_string(file).ok().filter(|t| t.ends_with('\n'))).await;
+            let event: serde_json::Value = serde_json::from_str(&text).unwrap();
+            for heard in &mut heard {
+                assert_eq!(serde_json::json!(heard.recv().await.unwrap()), event);
+            }
+        }
+        drop(telling);
+        until(|| (feed.listeners() == heard.len()).then_some(())).await;
     }
 
     #[tokio::test]

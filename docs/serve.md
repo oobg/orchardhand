@@ -208,6 +208,13 @@ The [short names](cli.md#short-names) from `ohand alias` also work for agents, w
 on after you change a name.
 
 - Agents cannot run a preset yet. You run it with `ohand do`.
+- **They see none of [your own presets](cli.md#your-own-presets) until you choose it** for each one, with
+  `ohand preset reveal NAME` in the terminal. Then every agent that you let in sees its name, its app and how many values it
+  takes, and so does the service behind the agent. It does not see the steps. `ohand preset hide NAME` takes it back for the next
+  request, but an agent may remember what it saw.
+- The choice stays when you change the steps. It ends when you remove the preset or save it for another app.
+- An agent that makes a draft with the name of a preset that it cannot see does not hear about that preset. You choose then
+  which of the two to remove.
 - It leaves out what you [protect](access.md#protected-apps), and names for commands, because those can hold text that
   you type.
 - It also leaves out a name that stands for the name of an app instead of a bundle ID, because nobody can tell then
