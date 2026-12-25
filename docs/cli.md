@@ -18,8 +18,9 @@
 | `adb shell` | `ohand shell`, for the commands here only |
 | `adb kill-server` | `ohand stop` |
 
-`ohand help` has first steps and examples, also without this page. Agents start with `ohand help agent`, which holds
-everything on one page, or with `ohand help --json`. After a refusal, the line `Next:`, or `next` in JSON, says what to do.
+`ohand help` has first steps and examples, also without this page. Agents start with `ohand help agent`.
+`ohand help agent --all` holds everything on one page, and `ohand help --json` the same for programs. After a refusal, the
+line `Next:`, or `next` in JSON, says what to do.
 
 > **Tried on one real iPhone**, over Tailscale: `devices`, `apps`, `open`, `home`, `back`, `recents`, `screen`, `tap`,
 > `swipe`, `key return`, `type`, `run`, `events` and `stop`. The other keys were only tried with a pretend one.
