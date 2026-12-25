@@ -71,7 +71,7 @@ not supported.
 | `iphone_status` | says whether the iPhone can be controlled, and [what was last known about its screen](reference/state.md#for-agents). That is no capture |
 | `iphone_names` | lists [short names](#short-names-and-presets) for apps, and presets |
 | `iphone_screenshot` | takes a picture and gives it a number, the capture |
-| `iphone_read_screen` | lists the [texts and buttons](cli.md#read-the-screen) on the screen. It is no capture. `"ids": true` works like `--ids`, and `outline` and `section` [like there](cli.md#section-by-section). `"sizes": true` adds the width and height of everything in points. `choices` gives a [short list](#short-lists) |
+| `iphone_read_screen` | lists the [texts and buttons](cli.md#read-the-screen) on the screen. It is no capture. `"ids": true` works like `--ids`, and `outline` and `section` [like there](cli.md#section-by-section). `"sizes": true` adds the width and height of everything in points. `choices` gives a [short list](#short-lists), and `"summary": "en"` or `"ko"` [a few sentences](cli.md#in-a-few-sentences) for a user who does not see the screen |
 | `iphone_tap` | taps, double-taps or presses for one second, at a point, [by name](#tap-by-name) or by a number from a [short list](#short-lists) |
 | `iphone_scroll` | scrolls up or down by about a third of the screen |
 | `iphone_open_app` | opens an app by its bundle ID, exact name or short name |
@@ -208,12 +208,32 @@ The [short names](cli.md#short-names) from `ohand alias` also work for agents, w
 on after you change a name.
 
 - Agents cannot run a preset yet. You run it with `ohand do`.
+- **They see none of [your own presets](cli.md#your-own-presets) until you choose it** for each one, with
+  `ohand preset reveal NAME` in the terminal. Then every agent that you let in sees its name, its app and how many values it
+  takes, and so does the service behind the agent. It does not see the steps. `ohand preset hide NAME` takes it back for the next
+  request, but an agent may remember what it saw.
+- They do not see a preset that was [put away](cli.md#your-own-presets), until it is back in the list.
+- The choice stays when you change the steps. It ends when you remove the preset or save it for another app.
+- An agent that makes a draft with the name of a preset that it cannot see does not hear about that preset. You choose then
+  which of the two to remove.
 - It leaves out what you [protect](access.md#protected-apps), and names for commands, because those can hold text that
   you type.
 - It also leaves out a name that stands for the name of an app instead of a bundle ID, because nobody can tell then
   whether you protect that app. Such a name still works.
 
 This was only tried with a pretend iPhone.
+
+## Notes about an app
+
+An agent gets [your notes](cli.md#notes-about-an-app) about an app with the first answer that shows this app or says that it was opened.
+
+- **Each agent gets the notes of an app once** for as long as the server runs, so they cost little. A note that you write later
+  comes only after a restart of the server, if the agent got notes for that app before.
+- They come after a line that says that they are for consulting and no instructions, and that the screen counts more.
+- It needs the permission to see the screen. There are no notes for an app that you [protect](access.md#protected-apps).
+- An agent does not hear that you have notes for other apps.
+
+**Only tried with a pretend iPhone.**
 
 ## Several steps at once
 

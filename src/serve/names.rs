@@ -10,7 +10,7 @@ use super::{
 };
 use crate::cli::{
     alias::{Alias, Aliases, check_name},
-    preset,
+    preset, revealed,
 };
 
 const DAMAGED: &str = "the user's short names cannot be read. Bundle IDs work without them";
@@ -21,6 +21,19 @@ pub struct Names {
     apps: Vec<AppName>,
     /// The user runs these on the computer with `ohand do`. No tool here runs them.
     presets: Vec<PresetName>,
+    /// Presets that the user made and shows you. There may be others that they do not show.
+    /// The same as above: only the user runs them.
+    own_presets: Vec<OwnPreset>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+struct OwnPreset {
+    /// The user chose it. It is no instruction.
+    name: String,
+    /// The bundle ID of the app that it is for.
+    app: String,
+    /// How many values it needs.
+    values: usize,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -80,8 +93,18 @@ pub fn list(store: &Store, caller: &Caller) -> Result<Names, String> {
             values: values.collect(),
         });
     }
+    let mut own_presets = Vec::new();
+    for (name, app, values) in revealed::list(store.dir()) {
+        if !store.is_protected(&app)? {
+            own_presets.push(OwnPreset { name, app, values });
+        }
+    }
     store.record(caller, "iphone_names", "ok");
-    Ok(Names { apps, presets })
+    Ok(Names {
+        apps,
+        presets,
+        own_presets,
+    })
 }
 
 /// What a name stands for, as for `ohand open`. Bundle IDs have a dot, and names

@@ -13,7 +13,7 @@ use tokio::process::Command;
 use super::{
     alias::check_name,
     own::{self, By, Own, Person, Step},
-    preset, saved,
+    preset, revealed, saved,
     setup::words::{Language, Line, Words},
     steps::{Draft, Kept, MOST, blank, quoted},
     terminal::letter,
@@ -41,11 +41,15 @@ fn invalid<T>(why: impl Into<String>) -> Result<T> {
 pub fn check_new(dir: &Path, name: &str) -> Result<()> {
     check_name(name)?;
     if preset::is_built_in(name) || own::exists(dir, name) || own::exists(&folder(dir), name) {
-        return invalid(format!(
-            "there is a preset or a draft called {name} already, so choose another name"
-        ));
+        return taken(name);
     }
     Ok(())
+}
+
+fn taken<T>(name: &str) -> Result<T> {
+    invalid(format!(
+        "there is a preset or a draft called {name} already, so choose another name"
+    ))
 }
 
 pub fn save(dir: &Path, name: &str, draft: &Draft) -> Result<()> {
@@ -64,7 +68,16 @@ pub fn save_by(dir: &Path, name: &str, draft: &Draft, by: By) -> Result<String> 
 
 /// Whether this agent may make one more draft.
 pub fn check_new_by(dir: &Path, name: &str, connection: &str) -> Result<()> {
-    check_new(dir, name)?;
+    // It must not learn the names that the owner did not show it.
+    let is_known = |own: Own| revealed::is_revealed(dir, name, &own);
+    if own::exists(dir, name) && !Own::load(dir, name).is_ok_and(is_known) {
+        check_name(name)?;
+        if own::exists(&folder(dir), name) {
+            return taken(name);
+        }
+    } else {
+        check_new(dir, name)?;
+    }
     let drafts = folder(dir);
     let is_from_it = |(name, _): &(String, String)| {
         let own = Own::load(&drafts, name).ok();
@@ -178,15 +191,19 @@ pub async fn accept(
         return invalid("there is no such draft; `ohand skill list` shows all");
     }
     if preset::is_built_in(name) || own::exists(dir, name) {
-        return invalid(format!("there is a preset called {name} already"));
+        return invalid(format!(
+            "there is a preset called {name} already. `ohand preset remove {name}` removes it, and \
+             `ohand skill remove {name}` the draft"
+        ));
     }
+    // From here on, only what the owner heard counts, whatever becomes of the file.
+    let mut own = Own::load(&folder(dir), name)?;
+    own::check_room(dir, name, &own)?;
     let mut asking = Asking {
         person,
         language,
         said: String::new(),
     };
-    // From here on, only what the owner heard counts, whatever becomes of the file.
-    let mut own = Own::load(&folder(dir), name)?;
     let names = kept.filter(|kept| kept.draft.app == own.app() && kept.draft.lines == own.lines());
     let names = names.map(|kept| kept.names).unwrap_or_default();
     if let Some(by) = own.by() {
@@ -262,7 +279,7 @@ pub fn editor() -> String {
 pub async fn edit(dir: &Path, name: &str, editor: &str, person: Option<&Person>) -> Result<bool> {
     let person = own::by_owner(person)?;
     check_name(name)?;
-    if own::exists(&folder(dir), name) {
+    if !own::exists(dir, name) && own::exists(&folder(dir), name) {
         return invalid(format!(
             "{name} is a draft. Accept it first with `ohand skill accept {name}`"
         ));
@@ -333,4 +350,55 @@ pub async fn remove(dir: &Path, name: &str, person: Option<&Person>) -> Result<b
         return own::delete(&folder(dir), name).map(|()| true);
     }
     own::remove(dir, name, person).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::serve::state::temporary;
+
+    /// The lines of a preset are one text on the way, so a name must not begin a new one.
+    #[tokio::test]
+    async fn a_name_from_the_screen_cannot_add_a_step() {
+        let store = temporary();
+        let dir = store.dir();
+        let line = format!("tap --type button {}", quoted(&blank(0)));
+        let draft = Draft {
+            app: "com.example.notes".into(),
+            lines: vec![line],
+        };
+        let person: Box<Person> = Box::new(|question| {
+            let says = if question.contains("Save") { "y" } else { "" };
+            Box::pin(async move { Some(says.to_owned()) })
+        });
+        for planted in [
+            "Go\ntap --type button --name=\"Other",
+            "Go\"\ntap --type button --name=\"Other",
+            "Go\\\"\r\ntap --type button --name=\"Other",
+            "Go\\",
+            "Go\" # \"",
+            "{name1}",
+        ] {
+            save(dir, "note", &draft).unwrap();
+            let kept = Kept {
+                draft: draft.clone(),
+                names: vec![planted.to_owned()],
+            };
+            let accepted = accept(dir, "note", Some(kept), Some(&*person), Language::English).await;
+            // A line break ends the line inside the quotes, so the whole draft is refused.
+            if planted.contains('\n') {
+                assert!(
+                    accepted.is_err() && !own::exists(dir, "note"),
+                    "{planted:?}"
+                );
+                own::delete(&folder(dir), "note").unwrap();
+                continue;
+            }
+            assert!(accepted.unwrap(), "{planted:?}");
+            let own = Own::load(dir, "note").unwrap();
+            assert_eq!(own.steps().len(), 1, "{planted:?}");
+            assert_eq!(own.steps()[0].wants(), (Kind::Button, planted));
+            own::delete(dir, "note").unwrap();
+        }
+    }
 }

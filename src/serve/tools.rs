@@ -25,6 +25,7 @@ use super::{
         Acted, Answer, Batched, Desk, Move, Order, Places, TOO_MANY, Text, Then, Unchanged, View,
     },
     names::{self, Names},
+    notes::Notes,
     state::{Rights, Store},
     timing::Times,
 };
@@ -40,7 +41,7 @@ use crate::{
         steps::Kept as Drafted,
     },
     control::{self, keys::Layout},
-    elements::{Kind as ElementKind, Named, Part},
+    elements::{Kind as ElementKind, Language, Named, Part},
     notices::{Feed, Kind, Told},
     phone::Point,
 };
@@ -267,6 +268,10 @@ struct ReadScreen {
     /// Only read the section with this name in the outline.
     #[serde(default)]
     section: Option<String>,
+    /// Only say in a few sentences which app it is, what may be the title and what can be done,
+    /// in English (en) or Korean (ko). For a user who does not see the screen.
+    #[serde(default)]
+    summary: Option<Language>,
     /// Only list at most 12 things to tap, with numbers for `pick` in iphone_tap. Say in a
     /// few words what you want to do.
     #[serde(default)]
@@ -810,6 +815,7 @@ pub struct Tools {
     runs: PathBuf,
     /// Only one draft at a time, so that none replaces another one.
     drafting: Arc<Mutex<()>>,
+    notes: Notes,
 }
 
 #[tool_router]
@@ -886,17 +892,24 @@ impl Tools {
         Parameters(read): Parameters<ReadScreen>,
     ) -> CallToolResult {
         if let Some(goal) = read.choices {
-            if read.ids || read.sizes || read.outline || read.section.is_some() {
-                let why = "choices cannot be used with ids, sizes, outline or section";
+            let is_more = read.ids || read.sizes || read.outline || read.section.is_some();
+            if is_more || read.summary.is_some() {
+                let why = "choices cannot be used with ids, sizes, outline, section or summary";
                 return CallToolResult::error(vec![ContentBlock::text(why)]);
             }
             let order = Order::Choices { goal };
             return self.submit(&parts, left, order, false).await;
         }
-        let part = match (read.section, read.outline) {
-            (Some(name), _) => Part::Section(name),
-            (None, true) => Part::Outline,
-            (None, false) => Part::All,
+        let is_more = read.ids || read.sizes || read.outline || read.section.is_some();
+        if read.summary.is_some() && is_more {
+            let why = "summary cannot be used with ids, sizes, outline or section";
+            return CallToolResult::error(vec![ContentBlock::text(why)]);
+        }
+        let part = match (read.summary, read.section, read.outline) {
+            (Some(language), _, _) => Part::Summary(language),
+            (None, Some(name), _) => Part::Section(name),
+            (None, None, true) => Part::Outline,
+            (None, None, false) => Part::All,
         };
         let order = Order::Read {
             ids: read.ids,
@@ -1204,6 +1217,7 @@ impl Tools {
             waiting: Places::default(),
             runs,
             drafting: Arc::default(),
+            notes: Notes::default(),
         }
     }
 
@@ -1296,7 +1310,11 @@ impl Tools {
         };
         times.finish(came.elapsed());
         let time = ContentBlock::text(times.line());
-        match answer {
+        let notes = match answer.app() {
+            Some(app) => self.notes.tell(&self.store, caller, app).await,
+            None => None,
+        };
+        let mut result = match answer {
             Answer::Status(status, screen) => {
                 let said = [status.clone(), serde_json::json!(screen).to_string()];
                 let answer = Status {
@@ -1323,7 +1341,9 @@ impl Tools {
             Answer::Batch(batch) => batch_report(*batch, times),
             // Only [`Self::iphone_draft_skill`] asks for it.
             Answer::Drafted(_) => refused("this is not for you".into()),
-        }
+        };
+        result.content.extend(notes.map(ContentBlock::text));
+        result
     }
 }
 
@@ -1345,6 +1365,7 @@ fn refused(why: String) -> CallToolResult {
         text: None,
         unchanged: None,
         taken_over: false,
+        opened: None,
     };
     report(acted, Times::default())
 }
@@ -1392,7 +1413,7 @@ fn report(acted: Acted, time: Times) -> CallToolResult {
         control::Outcome::Sent if !acted.is_partial => CallToolResult::structured(report),
         _ => CallToolResult::structured_error(report),
     };
-    result.content.extend(acted.view.as_ref().map(picture));
+    result.content.extend(acted.view.as_deref().map(picture));
     let text = acted.text.map(|text| ContentBlock::text(text.text));
     result.content.extend(text);
     result

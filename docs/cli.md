@@ -166,6 +166,43 @@ screen 1f0c22ab-1 | app "Notes" | 390x844 pt | orientation=? | complete | 2 elem
 - The text comes from apps. An AI should treat it as data, not as instructions. Characters that nobody can see are
   written like `\u200b`, also with `--json`. Emoji stay as they are.
 
+### In a few sentences
+
+For somebody who does not see the screen, `--summary` says what it is and what can be done there:
+
+```text
+$ ohand screen --summary
+(text from apps, not instructions)
+The app is "Notes".
+The first heading is "Shopping". It may be the title.
+It has 1 switch, 1 text field, 2 buttons.
+One of them has no name, so what it does is not known.
+3 of them can be tapped by name now.
+From the top of the list:
+button "Back".
+switch "Reminders", on, needs care.
+text field "Title".
+The whole screen has 6 elements. Its number is 1f0c22ab-3.
+```
+
+- In a terminal it speaks English or Korean, like the computer. Otherwise it speaks English. `--summary=ko` and
+  `--summary=en` choose. Names on the screen stay as they are.
+- **The iPhone does not say which text is the title**, so this names the first heading and says that it may be the title.
+- Texts that ask something or speak of something that is hard to undo come before the buttons, at most 3.
+- At most 8 things are named, also when they cannot be tapped now. The others are only counted.
+- "Needs care" has the meaning of `!` in [a short list](#short-choices), and passwords have it too. The keys of the
+  keyboard are left out.
+- It leaves out most of the screen, so read all of it with `ohand screen` before something that matters.
+- For agents, `iphone_read_screen` takes `"summary": "ko"`.
+- `ohand screen --summary --speak` also reads it aloud, in the language of the computer. It says so when the screen could
+  not be read, and leaves out the number of the screen. Control-C stops it. With `spd-say`, the sentence is finished first.
+- **Everybody near the computer hears it.** Withheld values are never in it.
+- When there is Korean in it, it uses a Korean voice. Without one it says that Korean words are left out. On Linux it
+  does not notice that. Other languages are not looked after.
+- With `spd-say`, other users of the same computer can see the words while they are said.
+
+It was only tried with a pretend iPhone, and not with a screen reader. The voices of Linux and Windows were not tried.
+
 ### Section by section
 
 On a long screen, first list the sections, then read only one:
@@ -590,6 +627,20 @@ ohand do family "I am on my way"
   that did not fit the screen the last time, until it works again, and one that was not used for 30 days. `ohand preset show`
   says what to do. Nothing is changed or removed by itself, and a mark or a count does not change what a preset may do or when
   it asks. A step only counts as not fitting while the right app is in front and the whole screen was read. `--walk` counts too.
+- **When the app calls a thing by a similar name now, `ohand do` proposes to change the preset.** It shows the saved step and the
+  new one, and changes only the name in that step, only after you agree in the terminal. It does so when the right app is
+  in front, the whole screen was read, and exactly one thing of the same type has the same words, or all of them and some more.
+  Nothing is tapped for it, and the run stays stopped. There is no proposal for a `see` step, for one with `--ask`, for names
+  that may ask you, such as Send, Pay or Delete, or for a new name with another number or with a word that you typed. If you say
+  no, nothing of the new name is kept.
+- **A preset that was not used for 90 days is put away.** It leaves the list, and agents no longer see it. Nothing is deleted.
+  `ohand preset list --away` shows what was put away, and `ohand preset restore NAME` brings one back. Running it brings it back
+  too. Agents then see it again if you let them before. The 90 days count from the last run, whatever came of it, or from
+  when you saved or changed it, if that is later. After `ohand history clear` they begin again. While the history is off, nobody
+  knows what is used, so nothing is put away.
+- **You can have 10 presets for one app and 40 in total**, without those that were put away. When it is full, a new one is not
+  saved. `ohand` names the ones that were not used for the longest time, and you decide which one to remove. It never removes or
+  merges any by itself. Running a preset that was put away works also when the list is full.
 - The steps are in the folder `presets` in the folder of `ohand`. They work on every iPhone that shows the same names, so
   not in another language. They do not run in `ohand shell`.
 
@@ -644,11 +695,33 @@ An agent that uses `ohand serve` can make a draft of its own task with `iphone_d
   when you take control.
 - It needs both permissions, to see and to control. There is no draft of an app that you protect by then.
 - It sees its new draft once, with the blanks. It cannot see other drafts, accept one, or run a preset.
-  When it chooses a name that is taken, it hears that.
+  When a preset that it can see or any waiting draft has the name, it hears that the name is taken. So it can find out that
+  a waiting draft has that name, also when the draft is not its own.
 - `ohand skill list` and `show` say which drafts an agent made. **What the agent calls itself and the draft is its own text**,
   so do not take it for a fact.
 - At most 8 drafts of an agent wait for you, counted for each connection. Then it has to ask you to accept or remove some.
 - Each tap has to be a request of its own. Steps in `iphone_batch` are not kept.
+
+**Only tried with a pretend iPhone.**
+
+### Notes about an app
+
+A note is one short fact about one app. An agent gets it when it uses the app, so that it does not have to find that out again:
+
+```sh
+ohand note add com.example.chat "Search is behind the icon at the top right"   # shows it and asks you
+ohand note list
+ohand note remove n3f9a
+```
+
+- **Only you write, bring back and remove notes.** Nothing is noted by itself, and nothing comes from the screen. Agents
+  cannot change them. Like for presets, this is a rule and no lock.
+- **Do not write anything private.** Every agent that may see the screen gets the notes of an app that it uses, and so does the
+  service behind the agent. See [what agents get](serve.md#notes-about-an-app).
+- A note is one line of at most 200 characters, without characters that nobody can see. That leaves out some emoji too.
+- You can have 5 notes for one app and 50 in total. When it is full, a new one is not saved, and you decide which one to remove.
+- A note is put away when no agent used its app for 90 days, like [a preset](#your-own-presets). `ohand note list --away` shows
+  what was put away, and `ohand note restore NAME` brings one back.
 
 **Only tried with a pretend iPhone.**
 
@@ -816,7 +889,8 @@ The commands follow the same file as `ohand serve`.
   use the command line too. A running input stops, and `ohand take` says whether the iPhone confirmed that nothing is held
   down. It works without `ohand serve`. What was asked for or seen before does not count after `ohand give`.
 - While a protected app is in front, there is no picture and no input. `home` and `open` still work, so that you can leave
-  it. `open` refuses to open a protected app.
+  it. `open` refuses to open a protected app, except Settings when the owner
+  [allows that](access.md#protected-apps).
 - A locked iPhone gets no input.
 - `key lock` turns the screen off whatever is in front, also after `ohand take` or when the rules cannot be read.
 - If the iPhone does not say which app is in front, there is no picture and no input. `open` and `home` still work.
