@@ -684,6 +684,8 @@ async fn a_draft_of_an_agent_has_no_text_that_it_typed() {
     let mut tree = keypad_tree();
     tree.elements[2].name = Some("Message".into());
     tree.elements[2].traits = Some(1 << 18 | 1 << 21);
+    let mut written = tree.clone();
+    written.elements[2].value = Some("see you".into());
     phone.shows(tree);
     let both = both(phone).await;
     let one = &both.server.tokens;
@@ -691,8 +693,18 @@ async fn a_draft_of_an_agent_has_no_text_that_it_typed() {
     let text = json!({
         "text": "see you", "keyboard": "english", "capture": both.server.look().await,
     });
-    let typed = both.server.outcome("iphone_enter_text", text).await;
-    assert_eq!(typed.0, "sent");
+    let typed = async {
+        let typed = both.server.outcome("iphone_enter_text", text).await;
+        assert_eq!(typed.0, "sent");
+    };
+    let writes = async {
+        let is_key = |action: &String| action.starts_with("key");
+        while !both.server.phone.actions().iter().any(is_key) {
+            sleep(Duration::from_millis(5)).await;
+        }
+        both.server.phone.shows(written);
+    };
+    tokio::join!(typed, writes);
     let (said, is_made) = both.drafts(one, "plan").await;
     assert!(is_made && said.contains("{text1}"), "{said}");
     let shown = skill::show(&both.dir, "plan").unwrap();
