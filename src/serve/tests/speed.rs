@@ -276,6 +276,16 @@ async fn asks_what_is_in_front_only_as_often_as_needed() {
     assert_eq!(server.outcome("iphone_tap", tap).await.0, "not_sent");
 }
 
+#[tokio::test]
+async fn a_reading_asks_what_is_in_front_only_by_itself() {
+    let server = start(keypad()).await;
+    server.look().await;
+    let before = server.phone.questions();
+    read_now(&server).await;
+    // Right before it and right after it.
+    assert_eq!(server.phone.questions() - before, 2);
+}
+
 /// The iPhone tells about another app much sooner than it answers.
 #[tokio::test]
 async fn news_of_another_app_stops_a_batch_through_the_server() {
