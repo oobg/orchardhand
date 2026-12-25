@@ -38,6 +38,7 @@ use super::{
     saved::{self, Address},
     screen_state::ScreenState,
     session::Session,
+    steps::{Draft, Kept, Steps},
     switcher::Memory,
     times,
     way::{self, Kind},
@@ -189,6 +190,7 @@ pub async fn keep_claimed<C: Connect>(
         last_used: StdMutex::new(Instant::now()),
         services,
         rules,
+        steps: session.steps(),
         session: Mutex::new(session),
         inputs: Mutex::new(()),
         stopped_for: StdMutex::default(),
@@ -211,7 +213,7 @@ pub async fn keep_claimed<C: Connect>(
     hooks.spawn(hooks::run(dir.to_owned(), feed.listen()));
     hooks.spawn(feed.follow());
     hooks.spawn(learning);
-    let mut follow_owner = std::pin::pin!(keeper.follow_owner());
+    let mut follow_owner = Box::pin(keeper.follow_owner());
     let mut follow_link = std::pin::pin!(keeper.follow_link());
     let mut clients = JoinSet::new();
     let mut told_to_end = std::pin::pin!(asked_to_end());
@@ -254,6 +256,9 @@ pub async fn keep_claimed<C: Connect>(
             () = &mut follow_link => {}
         }
     }
+    // Nobody runs it any more. If it was just letting go for the owner, it would keep its
+    // place at the locks that everything below needs.
+    drop(follow_owner);
     // Without a connection it ends as soon as the last command has left.
     keeper.note_failure();
     // Dropping a request stops its input and lets go of what is held down.
@@ -283,6 +288,7 @@ struct Keeper {
     services: Option<Services>,
     rules: Rules,
     session: Mutex<Session>,
+    steps: Steps,
     /// Held by a request that the owner can end by taking control. Turning the
     /// screen off is none.
     inputs: Mutex<()>,
@@ -502,6 +508,11 @@ impl Keeper {
                 FromKeeper::HandingOver(None)
             }
             ToKeeper::Net { ask, .. } => return self.net(client, &ask).await,
+            ToKeeper::Draft { name, .. } => match self.steps.draft(&name) {
+                Ok(draft) => FromKeeper::Drafted(draft),
+                Err(why) => FromKeeper::Refused(why),
+            },
+            ToKeeper::LeftOut { name, .. } => FromKeeper::LeftOut(self.steps.kept(&name)),
             // Only means something after another message.
             ToKeeper::Enough => return,
             ToKeeper::Watch { .. } => {
@@ -1108,24 +1119,62 @@ pub async fn check(dir: &Path, address: &Address) -> Result<Option<Found>> {
 /// What the process that has the connection last knew about the screen. Starts none, and
 /// then nothing is known.
 pub async fn state(dir: &Path, address: &Address) -> Result<ScreenState> {
-    let nothing = || ScreenState::nothing(Rules::in_folder(dir.to_owned()).permit().err());
-    let Ok(mut keeper) = wire::connect(dir).await else {
-        return Ok(nothing());
-    };
     let message = ToKeeper::State {
         version: wire::VERSION.into(),
         address: address.clone(),
     };
+    match recall(dir, &message).await? {
+        Some(FromKeeper::State(state)) => Ok(*state),
+        Some(FromKeeper::OtherIphone) => Err(other_iphone()),
+        // None runs, it is ending, or it is another version, which the next command replaces.
+        _ => Ok(ScreenState::nothing(
+            Rules::in_folder(dir.to_owned()).permit().err(),
+        )),
+    }
+}
+
+/// Asks for something that is only in the memory of the process with the connection, and does
+/// not start one. `None` when there is none, or one of another version.
+async fn recall(dir: &Path, message: &ToKeeper) -> Result<Option<FromKeeper>> {
+    let Ok(mut keeper) = wire::connect(dir).await else {
+        return Ok(None);
+    };
     let asked = async {
-        wire::send(&mut keeper, &message, &[]).await?;
+        wire::send(&mut keeper, message, &[]).await?;
         wire::receive(&mut keeper).await
     };
     match timeout(HEARING, asked).await {
-        Ok(Ok((FromKeeper::State(state), _))) => Ok(*state),
-        Ok(Ok((FromKeeper::OtherIphone, _))) => Err(other_iphone()),
         Ok(Ok((FromKeeper::Refused(why), _))) => Err(Error::Invalid(why)),
-        // It is ending, or another version, which the next command replaces.
-        _ => Ok(nothing()),
+        Ok(Ok((FromKeeper::OtherVersion, _))) | Ok(Err(_)) | Err(_) => Ok(None),
+        Ok(Ok((answer, _))) => Ok(Some(answer)),
+    }
+}
+
+/// A draft of the steps so far.
+pub async fn draft(dir: &Path, name: &str) -> Result<Draft> {
+    let message = ToKeeper::Draft {
+        version: wire::VERSION.into(),
+        name: name.into(),
+    };
+    match recall(dir, &message).await? {
+        Some(FromKeeper::Drafted(draft)) => Ok(draft),
+        _ => Err(Error::Invalid(
+            "nothing remembers any steps. They are forgotten when the connection was closed. Do \
+             the task again, from `ohand open` on, and make the draft right after it"
+                .into(),
+        )),
+    }
+}
+
+/// The names that a draft left out, if they are still known. Only for the owner.
+pub async fn left_out(dir: &Path, name: &str) -> Option<Kept> {
+    let message = ToKeeper::LeftOut {
+        version: wire::VERSION.into(),
+        name: name.into(),
+    };
+    match recall(dir, &message).await {
+        Ok(Some(FromKeeper::LeftOut(kept))) => kept,
+        _ => None,
     }
 }
 

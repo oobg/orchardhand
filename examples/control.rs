@@ -299,6 +299,7 @@ async fn run(control: &Control, words: &[&str], line: &str, last: &mut Seen) {
                 seen,
                 from,
                 to,
+                hold: Duration::ZERO,
                 time: Duration::from_millis(ms),
             };
             control.swipe(swipe).await

@@ -197,6 +197,7 @@ async fn it_knows_only_what_was_good_enough_for_an_answer() {
         let first = phone.at().trees;
         phone.at().tree_time = Duration::from_millis(400);
         phone.at().tree = Some(titled("One", screen("Notes", &[])));
+        phone.at().moves();
         let changes = async {
             for (n, tree) in [(1, titled("Two", screen("Notes", &[]))), (2, last)] {
                 while phone.at().trees < first + n + 1 {
