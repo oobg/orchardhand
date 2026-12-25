@@ -222,7 +222,8 @@ for people who cannot.
 - **Only what you were shown is compared with that screen.** If just a `withheld` value is another one by now, you are not told.
 - **After typing, or after `unknown`, choose from a new reading.** After `unknown`, no earlier number counts.
 - The iPhone does not say which of two things is on top. When something else is in the same place, nothing is tapped
-  (`overlapped`), and the answer has the type and the frame of what is there. A button or a key is still tapped inside a much
+  (`overlapped`), and the answer has the type and the frame of what is there. Only the point of the tap counts. The answer
+  also says if the iPhone gave that point, or only the middle, which says nothing about what is on top. A button or a key is still tapped inside a much
   larger text field, inside the group around the keyboard, and over a part of a list that goes on off the screen. So are the
   bars of Safari over a web page.
 - If another app comes to the front in between, or the owner protects the app or takes control, nothing is tapped.
