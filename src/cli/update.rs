@@ -181,6 +181,8 @@ impl Here {
         terminal.show("Getting it and checking who built it.");
         let work = Work::new(&self.dir)?;
         let next = fetch(DOWNLOADS, new, &Signer::of_release(new), &work.0).await?;
+        // Something may have begun while that took its time.
+        self.wait_for_task(terminal).await?;
         self.swap(new, &next, had_iphone, &work, terminal).await
     }
 
@@ -281,7 +283,8 @@ impl Here {
                 say!("Wait a moment. Ending now would leave it halfway.");
             }
         }));
-        let mut control = Control::take(&store)?;
+        let mut control = Control::default();
+        control.take(&store)?;
         terminal.show(&format!(
             "Installing {new}. Agents do nothing on the iPhone until it runs."
         ));
@@ -289,21 +292,23 @@ impl Here {
             .replace(next, Some(new), had_iphone, is_served, &store, &mut control)
             .await;
         let ended = match tried {
-            Ok(()) => Ok(format!("ohand {new} is installed and works.")),
+            Ok(Seen::Works) => Ok(format!("ohand {new} is installed and works.")),
+            Ok(Seen::Nothing) => Ok(format!(
+                "ohand {new} is installed. Nobody knows yet whether it reaches the iPhone, because \
+                 the server does not connect while you have control."
+            )),
             Err(why) if is_same(&self.program, &old) => Err(Error::Invalid(format!(
                 "{why}. This version is still there"
             ))),
             Err(why) => {
                 terminal.show("The new version does not work here. Putting the old one back.");
                 // Without it, the old one comes back all the same.
-                if let Ok(again) = Control::take(&store) {
-                    control.join(again);
-                }
+                let _ = control.take(&store);
                 let back = self
                     .replace(&old, None, had_iphone, is_served, &store, &mut control)
                     .await;
                 Err(match back {
-                    Ok(()) => Error::Invalid(format!(
+                    Ok(_) => Error::Invalid(format!(
                         "{new} does not work here, so ohand {} is back: {why}",
                         self.this
                     )),
@@ -323,8 +328,11 @@ impl Here {
                 })
             }
         };
-        if control.give(&store).is_err() {
-            terminal.show("You still have control. `ohand give` returns it to the agents.");
+        control.give(&store);
+        if control.is_left(&store) {
+            terminal.show(
+                "You still have control. Look at the iPhone, and return control with `ohand give`.",
+            );
         }
         ended.map(|text| terminal.show(&text))
     }
@@ -339,7 +347,7 @@ impl Here {
         is_served: bool,
         store: &Store,
         control: &mut Control,
-    ) -> Result<()> {
+    ) -> Result<Seen> {
         keeper::stop_unless_served(&self.dir).await?;
         let server = is_served.then(|| Before::of(store));
         self.put(program).await?;
@@ -357,15 +365,17 @@ impl Here {
             }
             sleep(PAUSE).await;
         }
-        // Not when the owner took it meanwhile, on the iPhone for example. Then a server
-        // cannot connect, and that says nothing against the new version.
-        if control.give(store).is_err() && is_served && store.read()?.is_taken() {
-            return Ok(());
+        control.give(store);
+        // The owner may have taken it meanwhile, on the iPhone for example, or it could not
+        // be returned. Then a server cannot connect, and that says nothing against the new
+        // version.
+        if is_served && store.read()?.is_taken() {
+            return Ok(Seen::Nothing);
         }
-        match had_iphone {
-            true => self.reaches_iphone().await,
-            false => Ok(()),
+        if had_iphone {
+            self.reaches_iphone().await?;
         }
+        Ok(Seen::Works)
     }
 
     async fn put(&self, program: &Path) -> Result<()> {
@@ -422,16 +432,32 @@ fn is_same(one: &Path, other: &Path) -> bool {
     matches!((fs::read(one), fs::read(other)), (Ok(one), Ok(other)) if one == other)
 }
 
+/// What is known about a program that was put there.
+#[derive(Debug, PartialEq)]
+enum Seen {
+    Works,
+    /// The owner has control, so a server does not connect.
+    Nothing,
+}
+
 /// The owner has control while the program is replaced, so that no agent does anything
 /// in between.
-struct Control(Option<handover::Returns>);
+#[derive(Default)]
+struct Control {
+    /// Whether it was ever taken here.
+    was_taken: bool,
+    returns: Option<handover::Returns>,
+}
 
 impl Control {
-    fn take(store: &Store) -> Result<Self> {
+    /// Nothing when the owner has it already. When it is not certain that everything
+    /// stopped, only the owner returns it.
+    fn take(&mut self, store: &Store) -> Result<()> {
         if store.read()?.is_taken() {
-            return Ok(Self(None));
+            return Ok(());
         }
         let take = handover::take(store)?;
+        self.was_taken = true;
         let returns = handover::returns(store)?;
         let let_go = match &take.trouble {
             None => handover::wait(store, &take, LETTING_GO),
@@ -444,23 +470,20 @@ impl Control {
                     .into(),
             ));
         }
-        Ok(Self(Some(returns)))
+        self.returns = Some(returns);
+        Ok(())
     }
 
-    /// What is taken again replaces what was returned.
-    fn join(&mut self, again: Self) {
-        if again.0.is_some() {
-            *self = again;
-        }
+    /// Only what was taken here. It stays with the owner when they took it meanwhile, or
+    /// when a new version wrote settings that this one cannot read. The next call tries
+    /// again, so [`Self::is_left`] says in the end what became of it.
+    fn give(&mut self, store: &Store) {
+        self.returns.take_if(|returns| returns.give(store).is_ok());
     }
 
-    /// Only what was taken here, and once. Fails when the owner took it meanwhile, or when
-    /// a new version wrote settings that this one cannot read.
-    fn give(&mut self, store: &Store) -> Result<()> {
-        match self.0.take() {
-            Some(returns) => returns.give(store).map(drop),
-            None => Ok(()),
-        }
+    /// Whether the owner has control after it was taken here. Also when nobody can tell.
+    fn is_left(&self, store: &Store) -> bool {
+        self.was_taken && store.read().map_or(true, |state| state.is_taken())
     }
 }
 
@@ -823,6 +846,57 @@ mod tests {
             let done = home.here.swap(new, &next, true, &work, &terminal);
             done.await.unwrap();
             assert!(home.store.read().unwrap().is_taken());
+        }
+
+        /// What a server does that starts again: it writes its file.
+        fn serves(home: &Home) -> String {
+            let file = home.store.dir().join("serving.json");
+            says("2.0.0", FAILS).replace(
+                "--version)",
+                &format!("--version) : > '{}';", file.display()),
+            )
+        }
+
+        #[tokio::test]
+        async fn a_server_that_may_not_connect_says_nothing_about_the_version() {
+            let home = Home::with(&says("1.0.0", CONNECTS)).await;
+            let mut control = Control::default();
+            control.take(&home.store).unwrap();
+            let _server = handover::serve(&home.store).unwrap();
+            // On the iPhone, for example. Only the owner returns that.
+            handover::take(&home.store).unwrap();
+            let next = home.program("next", &serves(&home));
+            let new = Some(version("2.0.0"));
+            let seen = home
+                .here
+                .replace(&next, new, true, true, &home.store, &mut control);
+            assert_eq!(seen.await.unwrap(), Seen::Nothing);
+            control.give(&home.store);
+            assert!(control.is_left(&home.store));
+            // And once they did, it has to work.
+            handover::give(&home.store).unwrap();
+            assert!(!control.is_left(&home.store));
+            fs::remove_file(home.store.dir().join("serving.json")).unwrap();
+            let seen = home
+                .here
+                .replace(&next, new, true, true, &home.store, &mut control);
+            assert!(seen.await.unwrap_err().to_string().contains("no way"));
+        }
+
+        #[tokio::test]
+        async fn control_that_could_not_be_returned_is_tried_again() {
+            let store = temporary();
+            let mut control = Control::default();
+            assert!(!control.is_left(&store));
+            control.take(&store).unwrap();
+            let state = store.dir().join("state.json");
+            let good = fs::read(&state).unwrap();
+            fs::write(&state, "{").unwrap();
+            control.give(&store);
+            assert!(control.is_left(&store));
+            fs::write(&state, good).unwrap();
+            control.give(&store);
+            assert!(!control.is_left(&store));
         }
 
         #[tokio::test]
