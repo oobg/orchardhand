@@ -989,7 +989,7 @@ async fn go_through(
                 note(dir, name, own, &answer, running.differed);
                 if let (Some(fix), Some(person)) = (running.fix, person) {
                     match fix.propose(dir, name, own, person).await {
-                        Ok(true) => complain!("{name} was changed. Run it again to use it."),
+                        Ok(true) => complain!("{name} was changed. Nothing more was done."),
                         Ok(false) => complain!("{name} stays as it was."),
                         Err(why) => complain!("warning: cannot change {name}: {why}"),
                     }
