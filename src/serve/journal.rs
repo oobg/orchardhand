@@ -59,6 +59,8 @@ pub struct Entry {
 impl Entry {
     fn repeats(&self, earlier: &Self) -> bool {
         self.connection == earlier.connection
+            // Several invitations have no connection yet, and only differ in this.
+            && self.app == earlier.app
             && self.action == earlier.action
             && self.result == earlier.result
     }
@@ -379,6 +381,20 @@ mod tests {
                 (999, "a tap".into(), 499),
                 (1000, "b look".into(), 1),
             ]
+        );
+        // Neither has a connection, but these are two invitations.
+        for name in ["One", "Two", "One"] {
+            let app = name.into();
+            let one = Entry {
+                app,
+                ..entry(1001, "-", "invitation")
+            };
+            add(&store, Kind::Other, one, 1000).unwrap();
+        }
+        let two = read(&store, 2).unwrap().into_iter();
+        assert_eq!(
+            two.map(|e| (e.app, e.times)).collect::<Vec<_>>(),
+            [("Two".into(), 1), ("One".into(), 2)]
         );
         // Later it is a new entry.
         write(Kind::Other, 999 + 10 * MINUTE + 1, "a", "tap");

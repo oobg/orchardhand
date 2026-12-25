@@ -4,6 +4,7 @@
 //! this never talks to an iPhone. What the tree does not say is not judged, and
 //! the report says so.
 
+pub mod compare;
 mod english;
 
 use std::{
@@ -17,6 +18,7 @@ use unicode_normalization::UnicodeNormalization;
 
 use crate::serve::state::is_bundle_id;
 
+const FORMAT: &str = "ohand.check";
 /// The version of the report. It changes when a field changes its meaning.
 pub const VERSION: u32 = 1;
 /// Apple's minimum size for a control on iPhone, in points.
@@ -115,7 +117,7 @@ impl Refusal {
 
     pub fn json(&self) -> String {
         visible_json(&serde_json::json!({
-            "format": "ohand.check",
+            "format": FORMAT,
             "version": VERSION,
             "error": { "code": self.code(), "message": self.plain(Language::English) },
         }))
@@ -132,15 +134,17 @@ pub enum Language {
     English,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Report {
-    format: &'static str,
+    format: String,
     version: u32,
     pub screen_id: String,
     pub captured_at: String,
     pub app: App,
     /// Whether the whole screen arrived. If not, nothing on it was judged.
     pub complete: bool,
+    /// What was looked for, so that a later version with more rules can be compared.
+    pub rules: Vec<Rule>,
     pub elements: usize,
     /// In points, if the iPhone said it.
     pub screen: Option<Size>,
@@ -148,13 +152,12 @@ pub struct Report {
     /// order is judged for the others.
     pub controls: usize,
     /// How many have a place in the reading order.
-    #[serde(skip)]
-    placed: usize,
+    pub placed: usize,
     /// The most serious first, then in the order of the screen.
     pub findings: Vec<Finding>,
     pub not_judged: Vec<NotJudged>,
     /// What no tree can show.
-    pub not_checked: [Unchecked; 5],
+    pub not_checked: Vec<Unchecked>,
     /// Whether [`Report::without_names`] took the names out.
     pub names_left_out: bool,
     /// Passed on from the tree.
@@ -167,7 +170,7 @@ pub struct App {
     pub bundle_id: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Finding {
     pub level: Level,
     pub rule: Rule,
@@ -176,7 +179,7 @@ pub struct Finding {
     pub elements: Vec<Found>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Level {
     /// Probably a problem.
@@ -187,7 +190,7 @@ pub enum Level {
     Advice,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Rule {
     NoName,
@@ -197,7 +200,7 @@ pub enum Rule {
 }
 
 /// An element of the report. Its value is left out on purpose.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Found {
     #[serde(rename = "ref")]
     pub id: String,
@@ -213,26 +216,26 @@ pub struct Found {
     pub at: Option<Place>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Place {
     pub x: f64,
     pub y: f64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Size {
     pub width: f64,
     pub height: f64,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NotJudged {
     pub why: Why,
     /// Empty when it is about the whole screen.
     pub elements: Vec<Found>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Why {
     /// Part of the screen did not arrive.
@@ -250,7 +253,7 @@ pub enum Why {
     KeySize,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Unchecked {
     Contrast,
@@ -313,19 +316,25 @@ impl Report {
             (Vec::new(), vec![whole])
         };
         Self {
-            format: "ohand.check",
+            format: FORMAT.into(),
             version: VERSION,
             screen_id: tree.screen_id,
             captured_at: tree.captured_at,
             app: tree.app,
             complete,
+            rules: vec![
+                Rule::NoName,
+                Rule::SmallTarget,
+                Rule::SameName,
+                Rule::ReadingOrder,
+            ],
             elements: tree.elements.len(),
             screen,
             controls: tree.elements.iter().filter(|e| e.kind.takes_taps()).count(),
             placed: placed(&tree.elements, screen).count(),
             findings,
             not_judged,
-            not_checked: [
+            not_checked: vec![
                 Unchecked::Contrast,
                 Unchecked::CutOffText,
                 Unchecked::PicturesWithoutDescription,
@@ -350,8 +359,7 @@ impl Report {
 
     /// How many elements at least one check could not judge.
     pub fn not_fully_judged(&self) -> usize {
-        let open = self.not_judged.iter().flat_map(|n| &n.elements);
-        open.map(|e| &e.id).collect::<HashSet<_>>().len()
+        not_fully_judged(&self.not_judged)
     }
 
     /// Whether something could be read too late or too early. One element cannot.
@@ -387,6 +395,11 @@ impl Report {
     pub fn json(&self) -> String {
         visible_json(self)
     }
+}
+
+fn not_fully_judged(open: &[NotJudged]) -> usize {
+    let open = open.iter().flat_map(|n| &n.elements);
+    open.map(|e| &e.id).collect::<HashSet<_>>().len()
 }
 
 fn judge(elements: &[Element], screen: Option<Size>) -> (Vec<Finding>, Vec<NotJudged>) {

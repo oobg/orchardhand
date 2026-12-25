@@ -78,8 +78,8 @@ tailscale ip -4 <name of the iPhone>
 
 You move between the computer and the iPhone here. Read this step to the end first.
 
-**After you choose `orchardhand` on the iPhone, you have 2 minutes to enter the code.** The whole step has to be done
-within 5 minutes. If the time runs out, nothing is saved, and you start again.
+**When the code is there, you have 2 minutes to enter it.** You have to choose the button within 5 minutes after you started
+the command. If the time runs out, nothing is saved, and you start again.
 
 1. On the iPhone, open Settings, "Privacy & Security", and then "Developer Mode". Stay there. The list of devices should
    be on that page. Not checked.
@@ -91,16 +91,18 @@ within 5 minutes. If the time runs out, nothing is saved, and you start again.
 
    It prints a few lines. The last one is "Waiting for 5 minutes. Press Control-C to cancel." If the computer asks
    whether the terminal may find devices on the local network, allow it. Not checked.
-3. On the iPhone, swipe right until you hear "orchardhand", then double-tap. Choose no other name. Worked without
-   VoiceOver.
-4. On the computer, read the new last line. It begins with "Code:", then come six digits with spaces between them, so
+3. On the iPhone, swipe right until you hear "Pair with orchardhand", then double-tap. It was in English on a Korean iPhone too. Only
+   "orchardhand", in the list of paired devices, is an old pairing. Leave that alone. Worked without VoiceOver.
+4. The iPhone asks if you want to pair with orchardhand. Confirm it. If it then asks for the passcode of the iPhone, enter
+   it on the iPhone, never on the computer. Worked without VoiceOver.
+5. On the computer, read the new last line. It begins with "Code:", then come six digits with spaces between them, so
    that you hear them one by one. Not checked.
-5. On the iPhone, enter the six digits. With VoiceOver, find a digit and double-tap it, or use the way of typing that
+6. On the iPhone, enter the six digits. With VoiceOver, find a digit and double-tap it, or use the way of typing that
    you have set. Not checked: if the iPhone goes on by itself after the sixth digit, and if it says that the code was
    right.
-6. On the computer, read the last line:
+7. On the computer, read the last line:
    - **"Saved. Anyone with this file can control the iPhone, so keep it private."** It worked.
-   - **"That code was wrong. Choose orchardhand on the iPhone again to get a new one."** Go back to 3 and use the new
+   - **"That code was wrong. Choose "Pair with orchardhand" on the iPhone again to get a new one."** Go back to 3 and use the new
      code. After three wrong codes, the command ends.
    - **"nobody typed the code in time, nothing was paired"**. Start again at 2.
    - **"the iPhone ended the pairing before it was finished"**. Start again at 2.
