@@ -63,6 +63,14 @@ pub enum Move {
         then: usize,
         other: usize,
     },
+    /// Again and again the `body` steps after this, until something like this is on the
+    /// screen.
+    Until {
+        wanted: Named,
+        at_most: Duration,
+        times: u32,
+        body: usize,
+    },
 }
 
 impl std::fmt::Debug for Move {
@@ -83,6 +91,7 @@ impl std::fmt::Debug for Move {
             Self::Pause(time) => write!(f, "Pause({time:?})"),
             Self::Picture => write!(f, "Picture"),
             Self::If { then, other, .. } => write!(f, "If({then}, {other})"),
+            Self::Until { times, body, .. } => write!(f, "Until({times}, {body})"),
         }
     }
 }
@@ -96,6 +105,7 @@ impl Move {
                 | Self::Pause(_)
                 | Self::Picture
                 | Self::If { .. }
+                | Self::Until { .. }
         )
     }
 
@@ -125,6 +135,8 @@ pub struct Batched {
     pub done: usize,
     /// The steps among them that a condition left out, counted from 0.
     pub left_out: Vec<usize>,
+    /// How many whole rounds each [`Move::Until`] had, if any, with its number from 0.
+    pub rounds: Vec<(usize, u32)>,
     pub of: usize,
     /// `None` when all of them were done.
     pub stopped: Option<Stopped>,
@@ -162,6 +174,7 @@ impl Batched {
             outcome,
             done: 0,
             left_out: Vec::new(),
+            rounds: Vec::new(),
             of,
             stopped: Some(Stopped {
                 step: 0,
@@ -191,9 +204,15 @@ impl Batched {
     }
 }
 
-fn overall(steps: &[Move], done: usize, left_out: &[usize], stopped: Option<&Stopped>) -> Outcome {
+/// `again`: something was done in an earlier round.
+fn overall(
+    steps: &[Move],
+    done: usize,
+    (left_out, again): (&[usize], bool),
+    stopped: Option<&Stopped>,
+) -> Outcome {
     let mut done = steps.iter().take(done).enumerate();
-    let has_sent = done.any(|(i, step)| step.is_input() && !left_out.contains(&i));
+    let has_sent = again || done.any(|(i, step)| step.is_input() && !left_out.contains(&i));
     match stopped.map(|s| s.outcome) {
         Some(Outcome::Unknown) => Outcome::Unknown,
         None | Some(Outcome::NotSent) if !has_sent => Outcome::NotSent,
@@ -206,6 +225,8 @@ struct Counts {
     begun: usize,
     done: usize,
     left_out: Vec<usize>,
+    /// A step came again, so something was sent.
+    again: bool,
     /// How the step ended that was not done.
     failed: Option<Outcome>,
 }
@@ -236,7 +257,12 @@ impl Progress {
             why: why.clone(),
         };
         Batched {
-            outcome: overall(steps, done, &counts.left_out, Some(&stopped)),
+            outcome: overall(
+                steps,
+                done,
+                (&counts.left_out, counts.again),
+                Some(&stopped),
+            ),
             done,
             left_out: counts.left_out.clone(),
             stopped: Some(stopped),
@@ -271,6 +297,7 @@ impl Guard {
                 | Step::Type { into: Some(_), .. }
                 | Step::Wait(Condition::Read(_), _)
                 | Step::If { .. }
+                | Step::Until { .. }
         );
         if looks {
             self.access.permit(&self.caller, Need::Look)?;
@@ -290,7 +317,12 @@ impl Gate for Guard {
         Box::pin(async move {
             Apart::before(&self.watch, next.action).await;
             self.check(&next)?;
-            self.progress.counts().begun = next.step + 1;
+            let mut counts = self.progress.counts();
+            if next.step < counts.done {
+                counts.done = next.step;
+                counts.again = true;
+            }
+            counts.begun = next.step + 1;
             Ok(())
         })
     }
@@ -339,6 +371,7 @@ impl Hands<'_> {
                     | Move::Type { into: Some(_), .. }
                     | Move::WaitForNamed { .. }
                     | Move::If { .. }
+                    | Move::Until { .. }
             )
         };
         // Whether there is such a name says what is on the screen.
@@ -352,7 +385,10 @@ impl Hands<'_> {
         let keep_out = self.access.protected()?;
         *run.keep_out.borrow_mut() = Some(keep_out.clone());
         let looks = |s: &Move| {
-            let reads = matches!(s, Move::WaitForNamed { .. } | Move::If { .. });
+            let reads = matches!(
+                s,
+                Move::WaitForNamed { .. } | Move::If { .. } | Move::Until { .. }
+            );
             s.needs_look() || reads || *s == Move::Picture
         };
         // Only a tap or scroll checks that the right app is in front before anything
@@ -465,7 +501,7 @@ impl Hands<'_> {
             why: {
                 let is_wait = matches!(
                     steps.get(s.step),
-                    Some(Move::WaitForNamed { .. } | Move::If { .. })
+                    Some(Move::WaitForNamed { .. } | Move::If { .. } | Move::Until { .. })
                 );
                 let mut why = match &s.report.reason {
                     None => "nobody could check this step".into(),
@@ -494,9 +530,15 @@ impl Hands<'_> {
             .map(|(i, _)| i)
             .collect();
         let mut batched = Batched {
-            outcome: overall(steps, done, &left_out, stopped.as_ref()),
+            outcome: overall(
+                steps,
+                done,
+                (&left_out, !report.rounds.is_empty()),
+                stopped.as_ref(),
+            ),
             done,
             left_out,
+            rounds: std::mem::take(&mut report.rounds),
             of: steps.len(),
             stopped,
             detail: run.held.get().then(|| HELD.to_owned()),
@@ -606,6 +648,21 @@ impl Hands<'_> {
                     time: *at_most,
                     then: *then,
                     other: *other,
+                };
+                return Ok((step, Some(why)));
+            }
+            Move::Until {
+                wanted,
+                at_most,
+                times,
+                body,
+            } => {
+                let (pick, why) = elements::shown_for_batch(wanted.clone());
+                let step = Step::Until {
+                    pick,
+                    time: *at_most,
+                    times: *times,
+                    body: *body,
                 };
                 return Ok((step, Some(why)));
             }

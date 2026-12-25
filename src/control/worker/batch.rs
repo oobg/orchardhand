@@ -68,7 +68,8 @@ impl Path {
     }
 }
 
-/// The two rows of steps of a [`Step::If`].
+/// The two rows of steps of a [`Step::If`], or the one of a [`Step::Until`] with an empty
+/// one after it.
 struct Rows {
     /// Where the second one starts.
     other: usize,
@@ -77,9 +78,22 @@ struct Rows {
     after_first: Path,
 }
 
+/// The [`Step::Until`] that is not over yet.
+struct Turns {
+    /// Where it is, and where its steps end.
+    at: usize,
+    end: usize,
+    since: Instant,
+    rounds: u32,
+    /// How its steps ended in the last round.
+    last: Vec<Report>,
+}
+
 /// What earlier steps leave for later ones.
 pub(super) struct Run {
     pub expect: Option<Expect>,
+    /// The number of the step, from 0.
+    at: usize,
     pub last: bool,
     /// The last step shows the screen to the caller.
     pub show: bool,
@@ -90,8 +104,9 @@ pub(super) struct Run {
     pub before_text: bool,
     /// The field that such a tap was on.
     pub tapped: Option<Tapped>,
-    /// What the last [`Step::If`] saw.
+    /// What the last [`Step::If`] or [`Step::Until`] saw.
     holds: Option<bool>,
+    turns: Option<Turns>,
 }
 
 impl Run {
@@ -120,16 +135,19 @@ impl<C: Connect> Worker<C> {
                 .expect
                 .clone()
                 .or_else(|| self.last_app.clone().map(Expect::App)),
+            at: 0,
             last: false,
             show: batch.show,
             sent: false,
             before_text: false,
             tapped: None,
             holds: None,
+            turns: None,
         };
         let mut report = BatchReport {
             input: self.tracks.batch.as_ref().map(|track| track.input),
             done: Vec::new(),
+            rounds: Vec::new(),
             stopped: None,
             change: Change::NotCompared,
             front: None,
@@ -149,7 +167,20 @@ impl<C: Connect> Worker<C> {
         let count = batch.steps.len();
         let mut i = 0;
         let mut left_out: Range<usize> = 0..0;
-        while i < count && report.stopped.is_none() {
+        while report.stopped.is_none() {
+            if let Some(turns) = run.turns.as_mut().filter(|turns| turns.end == i) {
+                // Look again. Each step only has one track.
+                turns.rounds += 1;
+                turns.last = report.done.split_off(turns.at + 1);
+                report.done.pop();
+                let tracks = self.tracks.steps.iter_mut();
+                let again = tracks.take(turns.end).skip(turns.at);
+                again.for_each(|track| *track = None);
+                i = turns.at;
+            }
+            if i >= count {
+                break;
+            }
             if left_out.contains(&i) {
                 let step = Report::new(Outcome::NotSent, Some(Reason::LeftOut));
                 if let Some(gate) = &batch.gate {
@@ -160,17 +191,20 @@ impl<C: Connect> Worker<C> {
                 continue;
             }
             // What comes after steps that are left out does not follow on this one.
-            let end = Some(left_out.start).filter(|at| *at > i).unwrap_or(count);
+            let row_ends = [Some(left_out.start), run.turns.as_ref().map(|t| t.end)];
+            let row_ends = row_ends.into_iter().flatten().filter(|at| *at > i);
+            let end = row_ends.min().unwrap_or(count);
             let quick = self.quick_steps(&batch.steps[i..end]);
             if quick > 1 {
-                run.last = i + quick == count;
+                run.last = i + quick == count && run.turns.is_none();
                 // Boxed, because the futures of all steps together are large.
                 Box::pin(self.quick(&mut batch, (i, i + quick), &mut run, &mut report)).await;
                 i = report.done.len();
                 continue;
             }
-            run.last = i + 1 == count;
+            run.last = i + 1 == count && run.turns.is_none();
             run.before_text = needs_field(&batch.steps[i + 1..end]);
+            run.at = i;
             let mut step = batch.steps[i].clone();
             self.start_input();
             self.track = self.tracks.steps.get(i).cloned().flatten();
@@ -187,13 +221,26 @@ impl<C: Connect> Worker<C> {
                 gate.after(i, &step);
             }
             run.sent |= self.touched;
-            if let (Step::If { then, other, .. }, Some(holds)) = (&batch.steps[i], run.holds.take())
-            {
-                let middle = i + 1 + then;
-                left_out = match holds {
-                    true => middle..middle + other,
-                    false => i + 1..middle,
-                };
+            let mut again = Vec::new();
+            match (&batch.steps[i], run.holds.take()) {
+                (Step::If { then, other, .. }, Some(holds)) => {
+                    let middle = i + 1 + then;
+                    left_out = match holds {
+                        true => middle..middle + other,
+                        false => i + 1..middle,
+                    };
+                }
+                (Step::Until { body, .. }, Some(true)) => {
+                    let turns = run.turns.take().filter(|turns| turns.rounds > 0);
+                    match turns {
+                        Some(turns) => {
+                            report.rounds.push((i, turns.rounds));
+                            again = turns.last;
+                        }
+                        None => left_out = i + 1..i + 1 + body,
+                    }
+                }
+                _ => {}
             }
             if goes_on(&step) {
                 report.done.push(step);
@@ -205,6 +252,16 @@ impl<C: Connect> Worker<C> {
                 });
             }
             i += 1;
+            for step in again {
+                if let Some(gate) = &batch.gate {
+                    gate.after(i, &step);
+                }
+                report.done.push(step);
+                i += 1;
+            }
+        }
+        if let Some(turns) = run.turns.take().filter(|turns| turns.rounds > 0) {
+            report.rounds.push((turns.at, turns.rounds));
         }
         self.end_tracks(&mut report, run.sent).await;
         if batch.show {
@@ -317,6 +374,33 @@ impl<C: Connect> Worker<C> {
                     after_first: path,
                 });
             }
+            if let Step::Until { times, body, .. } = step {
+                let end = i + 1 + body;
+                let inside = steps.get(i + 1..end).unwrap_or_default();
+                let has_switcher = |s: &Step| matches!(s, Step::Go(Go::Recents));
+                if rows.is_some()
+                    || inside.is_empty()
+                    || *times == 0
+                    || inside.iter().any(has_switcher)
+                {
+                    let why = "the steps to repeat come right after their condition. None of them can be another condition or open the app switcher";
+                    return Err((i, Reason::Invalid(why.into())));
+                }
+                // Each step can also come after all of them.
+                let before = Path {
+                    sent: true,
+                    has_moved: path.has_moved || inside.iter().any(is_for_focused),
+                    last: LastInput::Other,
+                    ..path
+                };
+                path = before;
+                rows = Some(Rows {
+                    other: end,
+                    end,
+                    before,
+                    after_first: before,
+                });
+            }
             // A look during the batch does not count, because the caller has not
             // seen it. Leaving an app needs none.
             let is_harmless = match step {
@@ -426,7 +510,7 @@ impl<C: Connect> Worker<C> {
             Step::Check(condition) => self.check_condition(condition),
             Step::Pause(time) => check_time(*time),
             Step::Capture => Ok(()),
-            Step::If { time, .. } => check_time(*time),
+            Step::If { time, .. } | Step::Until { time, .. } => check_time(*time),
         }
     }
 
@@ -623,6 +707,30 @@ impl<C: Connect> Worker<C> {
             Step::If { pick, time, .. } => {
                 let (holds, report) = self.look_for(&pick, time, run).await?;
                 run.holds = Some(holds);
+                Ok(report)
+            }
+            Step::Until {
+                pick,
+                time,
+                times,
+                body,
+            } => {
+                let (holds, report) = self.look_for(&pick, Duration::ZERO, run).await?;
+                run.holds = Some(holds);
+                if holds {
+                    return Ok(report);
+                }
+                let at = run.at;
+                let turns = run.turns.get_or_insert_with(|| Turns {
+                    at,
+                    end: at + 1 + body,
+                    since: Instant::now(),
+                    rounds: 0,
+                    last: Vec::new(),
+                });
+                if turns.rounds >= times || turns.since.elapsed() >= time {
+                    return Err(not_there());
+                }
                 Ok(report)
             }
         }

@@ -830,6 +830,123 @@ async fn a_condition_changes_no_rule_for_its_steps() {
     assert!(answer.to_string().contains("unknown variant"), "{answer}");
 }
 
+#[tokio::test]
+async fn a_batch_repeats_steps_until_a_name_comes_up() {
+    let scroll = json!({ "action": "scroll", "direction": "down" });
+    let until = |name: &str, times: u32| json!({ "action": "repeat_until_name", "name": name, "steps": [scroll], "times": times });
+    let scrolls = |server: &Server| {
+        let actions = server.phone.actions();
+        actions.iter().filter(|a| a.starts_with("down")).count()
+    };
+    let server = start(keypad()).await;
+    let answer = server
+        .batch(json!([until("Secret plan", 5), act("home")]))
+        .await;
+    let report = &answer["structuredContent"];
+    assert_eq!(report["outcome"], "sent", "{answer}");
+    assert_eq!(
+        (&report["left_out"], &report["repeated"], &report["done"]),
+        (&json!([2]), &Value::Null, &2.into())
+    );
+    assert_eq!(scrolls(&server), 0);
+    server.phone.show(app_in_front(APP));
+
+    // It comes with the third scroll.
+    let comes = async {
+        while scrolls(&server) < 3 {
+            sleep(Duration::from_millis(1)).await;
+        }
+        let mut next = keypad_tree();
+        next.elements[2].name = Some("Next page".into());
+        server.phone.shows(next);
+        std::future::pending::<()>().await;
+    };
+    let steps = json!([until("Next page", 10), name_step("Next page")]);
+    let answer = tokio::select! {
+        answer = server.batch(steps) => answer,
+        () = comes => unreachable!(),
+    };
+    let report = &answer["structuredContent"];
+    assert_eq!(
+        (&report["outcome"], &report["done"]),
+        (&"sent".into(), &3.into())
+    );
+    let times = scrolls(&server) - 1;
+    assert!((3..=4).contains(&times), "{times}");
+    assert_eq!(report["repeated"], json!([{ "step": 1, "times": times }]));
+
+    let before = scrolls(&server);
+    let answer = server
+        .batch(json!([until("Nowhere", 2), act("home")]))
+        .await;
+    let report = &answer["structuredContent"];
+    assert_eq!(report["outcome"], "partly_sent", "{answer}");
+    assert_eq!(
+        (&report["stopped"]["step"], &report["done"]),
+        (&1.into(), &0.into())
+    );
+    assert_eq!(report["repeated"], json!([{ "step": 1, "times": 2 }]));
+    assert_eq!(scrolls(&server) - before, 2);
+}
+
+#[tokio::test]
+async fn repeating_has_limits_and_the_same_rules() {
+    let phone = Fake::default();
+    let mut tree = keypad_tree();
+    tree.elements[2].name = Some("Delete".into());
+    phone.shows(tree);
+    let server = start(phone).await;
+    let until = |steps: Value, more: Value| {
+        let mut step = json!({ "action": "repeat_until_name", "name": "Nowhere", "steps": steps });
+        let more = more.as_object().unwrap().clone();
+        step.as_object_mut().unwrap().extend(more);
+        json!([step])
+    };
+    for (steps, step, why) in [
+        (
+            until(json!([name_step("Delete")]), json!({})),
+            2,
+            "may not be undone",
+        ),
+        (until(json!([tap(0.5)]), json!({})), 2, "tap by name"),
+        (until(json!([act("picture")]), json!({})), 2, "no picture"),
+        (until(json!([]), json!({})), 1, "give the steps"),
+        (
+            until(json!([act("home")]), json!({ "times": 11 })),
+            1,
+            "times",
+        ),
+        (
+            until(json!([act("home")]), json!({ "times": 0 })),
+            1,
+            "times",
+        ),
+        (
+            until(json!([act("home")]), json!({ "seconds": 41 })),
+            1,
+            "seconds",
+        ),
+        (
+            until(json!([act("home")]), json!({ "seconds": 0 })),
+            1,
+            "did not come up",
+        ),
+        (
+            until(json!([type_step("a")]), json!({})),
+            2,
+            "right before a text",
+        ),
+    ] {
+        let answer = server.batch(steps).await;
+        let stopped = &answer["structuredContent"]["stopped"];
+        assert_eq!(stopped["step"], step, "{answer}");
+        let reason = stopped["reason"].as_str().unwrap();
+        assert!(reason.contains(why), "{reason}");
+        assert_eq!(answer["structuredContent"]["outcome"], "not_sent");
+    }
+    assert_eq!(server.phone.actions(), [""; 0]);
+}
+
 /// Does this a moment after the first input.
 async fn after_an_input(server: &Server, then: impl FnOnce(&Fake)) {
     while server.phone.actions().is_empty() {

@@ -424,21 +424,23 @@ enum Step {
     Picture,
 }
 
-/// One step, or a condition with steps of its own.
+/// One step, or one with steps of its own.
 #[derive(JsonSchema)]
 #[serde(untagged)]
 enum Line {
     Step(Step),
     If(If),
+    Repeat(Repeat),
 }
 
 impl<'de> Deserialize<'de> for Line {
     /// Unlike what serde makes of it, this says what is wrong with a step.
     fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
         let step = serde_json::Value::deserialize(from)?;
-        let line = match step["action"] == "if_name" {
-            true => serde_json::from_value(step).map(Self::If),
-            false => serde_json::from_value(step).map(Self::Step),
+        let line = match step["action"].as_str() {
+            Some("if_name") => serde_json::from_value(step).map(Self::If),
+            Some("repeat_until_name") => serde_json::from_value(step).map(Self::Repeat),
+            _ => serde_json::from_value(step).map(Self::Step),
         };
         line.map_err(serde::de::Error::custom)
     }
@@ -476,6 +478,71 @@ enum IfName {
     IfName,
 }
 
+/// Do `steps` again and again, such as scrolling, until something with this name is on the
+/// screen. It looks before each round. The batch stops when it does not come up. It counts
+/// as one step, followed by those of `steps`.
+#[derive(Deserialize, JsonSchema)]
+struct Repeat {
+    #[serde(rename = "action")]
+    #[allow(dead_code, reason = "only for the schema")]
+    action: RepeatUntilName,
+    /// Exactly its name, like in iphone_read_screen.
+    #[serde(default)]
+    name: Option<String>,
+    /// Only something of this type. Without `name`, any search_field or text_field.
+    #[serde(default, rename = "type")]
+    kind: Option<ElementKind>,
+    /// No tap at a point and no picture here.
+    steps: Vec<Step>,
+    /// How many rounds at most, up to 10.
+    #[serde(default = "some_rounds")]
+    times: u32,
+    /// No new round begins after this long, at most 40.
+    #[serde(default = "a_while")]
+    seconds: f64,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum RepeatUntilName {
+    RepeatUntilName,
+}
+
+fn some_rounds() -> u32 {
+    5
+}
+
+fn a_while() -> f64 {
+    20.0
+}
+
+impl Repeat {
+    fn plan(self, moves: &mut Vec<Move>) -> Result<(), String> {
+        if self.steps.is_empty() {
+            return Err("give the steps to repeat".into());
+        }
+        if !(1..=10).contains(&self.times) {
+            return Err("times must be between 1 and 10".into());
+        }
+        let time = Duration::try_from_secs_f64(self.seconds).ok();
+        let time = time.filter(|time| *time <= Duration::from_secs(40));
+        moves.push(Move::Until {
+            wanted: Named::chosen(self.name, self.kind)?,
+            at_most: time.ok_or("seconds must be between 0 and 40")?,
+            times: self.times,
+            body: self.steps.len(),
+        });
+        for step in self.steps {
+            let step = step.plan()?;
+            if matches!(step, Move::Tap { .. } | Move::Picture) {
+                return Err("only tap by name in steps that are repeated, and take no picture there. Nobody has seen what is at a point by then".into());
+            }
+            moves.push(step);
+        }
+        Ok(())
+    }
+}
+
 impl Line {
     /// In a row, as they are counted. An error has the number of its step from 0.
     fn plan(self, moves: &mut Vec<Move>) -> Result<(), String> {
@@ -484,6 +551,7 @@ impl Line {
                 moves.push(step.plan()?);
                 return Ok(());
             }
+            Self::Repeat(line) => return line.plan(moves),
             Self::If(line) => line,
         };
         if line.then.is_empty() && line.other.is_empty() {
@@ -569,7 +637,7 @@ impl Step {
 
 #[derive(Deserialize, JsonSchema)]
 struct Batch {
-    /// Between 1 and 20, done in this order. Those of an if_name count too.
+    /// Between 1 and 20, done in this order. Those inside another one count too.
     steps: Vec<Line>,
     /// The number of your newest screenshot. Needed when a step taps, types or
     /// scrolls.
@@ -621,9 +689,12 @@ struct BatchReport {
     reason: Option<Reason>,
     /// How many steps were done.
     done: usize,
-    /// The steps that an if_name left out, counted from 1.
+    /// The steps that an if_name or repeat_until_name left out, counted from 1.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     left_out: Vec<usize>,
+    /// How often each repeat_until_name did all of its steps, if it did.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    repeated: Vec<Repeated>,
     /// The step that ended the batch early.
     #[serde(skip_serializing_if = "Option::is_none")]
     stopped: Option<StoppedStep>,
@@ -641,6 +712,13 @@ struct BatchReport {
     app: Option<String>,
     /// Where the time went.
     time: Times,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+struct Repeated {
+    /// Counted from 1.
+    step: usize,
+    times: u32,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -1247,6 +1325,15 @@ fn batch_report(batch: Batched, time: Times) -> CallToolResult {
         reason: batch.taken_over.then_some(Reason::TakenOver),
         done: batch.acted(),
         left_out: batch.left_out.iter().map(|step| step + 1).collect(),
+        repeated: {
+            let rounds = batch.rounds.iter();
+            rounds
+                .map(|&(at, times)| Repeated {
+                    step: at + 1,
+                    times,
+                })
+                .collect()
+        },
         stopped: batch.stopped.map(|stopped| StoppedStep {
             step: stopped.step + 1,
             outcome: stopped.outcome.into(),
