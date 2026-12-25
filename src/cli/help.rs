@@ -234,6 +234,28 @@ pub const MORE: &[More] = &[
         ..NONE
     },
     More {
+        command: "state",
+        group: "Look",
+        time: "at once",
+        fields: &[
+            "at",
+            "age_ms",
+            "place",
+            "app",
+            "covered_by",
+            "keyboard",
+            "sure",
+            "reason",
+        ],
+        notes: &[
+            "Only a hint from what other commands read, `age_ms` ago. Look at the screen before you rely on it.",
+            "What nobody knows is `unknown`. Null means that there is none, for example no keyboard. An app that the owner protects is `hidden`.",
+            "`covered_by` is `system` when something of iOS such as Control Center is on top of the app. Nobody can tell which.",
+        ],
+        examples: &["ohand state", "ohand state --json"],
+        ..NONE
+    },
+    More {
         command: "wait",
         group: "Look",
         time: "until it happens, at most --timeout",

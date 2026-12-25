@@ -14,6 +14,7 @@ use super::{
     devices::Found,
     net::Ask,
     saved::Address,
+    screen_state::ScreenState,
 };
 
 /// Changes with the source, so that another build of `ohand` replaces the process in the
@@ -39,6 +40,11 @@ pub enum ToKeeper {
     },
     /// Asks for everything that happens to inputs from now on.
     Watch {
+        version: String,
+        address: Address,
+    },
+    /// Asks what is known about the screen. Nothing is asked of the iPhone.
+    State {
         version: String,
         address: Address,
     },
@@ -92,6 +98,7 @@ pub enum FromKeeper {
     /// Trying again does not help. Says what the person can do.
     Refused(String),
     Described(Found),
+    State(Box<ScreenState>),
     Stopping,
 }
 

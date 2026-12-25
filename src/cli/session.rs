@@ -238,6 +238,10 @@ impl Session {
         self.control.asking_first(may_begin)
     }
 
+    pub(super) fn screen_memory(&self) -> Memory {
+        self.switcher.clone()
+    }
+
     /// For what may happen while a request is running.
     pub(super) fn control(&self) -> Control {
         self.control.clone()

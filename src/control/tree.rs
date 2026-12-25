@@ -214,6 +214,43 @@ impl RawTree {
     }
 }
 
+/// What a reading says about the screen as a whole, without anything that is on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Surface {
+    /// See [`Tree::is_of_an_app`].
+    pub is_of_an_app: bool,
+    /// `None` when the reading may have left it out.
+    pub keyboard: Option<Keys>,
+}
+
+/// The keyboard on the screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Keys {
+    /// There is none.
+    None,
+    Known(Layout),
+    /// Another one, such as numbers.
+    Other,
+}
+
+impl RawTree {
+    /// `None` when it has nothing, as some readings do for no known reason.
+    pub(crate) fn surface(&self) -> Option<Surface> {
+        if self.elements.is_empty() {
+            return None;
+        }
+        let is_key = |e: &RawElement| Kind::of(e.traits.unwrap_or_default()) == Kind::Key;
+        let keyboard = match self.elements.iter().any(is_key) {
+            true => Some(self.keyboard().map_or(Keys::Other, Keys::Known)),
+            false => (!self.has_gaps).then_some(Keys::None),
+        };
+        Some(Surface {
+            is_of_an_app: names_an_app(self.app_name.as_deref()),
+            keyboard,
+        })
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct RawElement {
     pub name: Option<String>,
@@ -383,6 +420,11 @@ pub(super) struct Says(Vec<u64>);
 /// starts.
 static KEY: LazyLock<RandomState> = LazyLock::new(RandomState::new);
 
+fn names_an_app(name: Option<&str>) -> bool {
+    let name = name.unwrap_or_default();
+    !name.chars().all(|c| c.is_whitespace() || is_hidden(c))
+}
+
 fn sealed(kind: Kind, name: Option<&str>, value: Option<&str>) -> u64 {
     // A clock goes on by itself. What is in a field does not.
     let value = value.map(|text| match kind {
@@ -495,8 +537,7 @@ impl Tree {
     /// Center and the app switcher, a phone gave a name of only a space, also while it
     /// still said that the app below was in front.
     pub(crate) fn is_of_an_app(&self) -> bool {
-        let name = self.app.name.as_deref().unwrap_or_default();
-        !name.chars().all(|c| c.is_whitespace() || is_hidden(c))
+        names_an_app(self.app.name.as_deref())
     }
 
     /// Whether [`Control::tap_read`](super::Control::tap_read) takes this for the same

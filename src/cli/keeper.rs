@@ -36,7 +36,9 @@ use super::{
     reason::Code,
     rules::Rules,
     saved::{self, Address},
+    screen_state::ScreenState,
     session::Session,
+    switcher::Memory,
     times,
     wire::{self, Client, FromKeeper, Listener, Server, ToKeeper},
 };
@@ -180,6 +182,7 @@ pub async fn keep_claimed<C: Connect>(
     let keeper = Arc::new(Keeper {
         address,
         control: session.control(),
+        screen: session.screen_memory(),
         services,
         rules,
         session: Mutex::new(session),
@@ -267,6 +270,7 @@ pub async fn keep_claimed<C: Connect>(
 struct Keeper {
     address: Address,
     control: Control,
+    screen: Memory,
     /// For what the control module does not cover.
     services: Option<Services>,
     rules: Rules,
@@ -450,6 +454,7 @@ impl Keeper {
             }
             ToKeeper::Work { address, .. }
             | ToKeeper::Watch { address, .. }
+            | ToKeeper::State { address, .. }
             | ToKeeper::Net { address, .. }
             | ToKeeper::Check { address, .. }
                 if address != self.address =>
@@ -457,6 +462,7 @@ impl Keeper {
                 FromKeeper::OtherIphone
             }
             ToKeeper::Check { .. } => FromKeeper::Described(self.describe().await),
+            ToKeeper::State { .. } => FromKeeper::State(Box::new(self.screen.state(&self.rules))),
             ToKeeper::Work { request, asked, .. } => {
                 let _working = Counted::new(&self.working);
                 return self.work(client, &request, asked).await;
@@ -1024,6 +1030,30 @@ pub async fn check(dir: &Path, address: &Address) -> Result<Option<Found>> {
             stop(dir).await?;
             Ok(None)
         }
+    }
+}
+
+/// What the process that has the connection last knew about the screen. Starts none, and
+/// then nothing is known.
+pub async fn state(dir: &Path, address: &Address) -> Result<ScreenState> {
+    let nothing = || ScreenState::nothing(Rules::in_folder(dir.to_owned()).permit().err());
+    let Ok(mut keeper) = wire::connect(dir).await else {
+        return Ok(nothing());
+    };
+    let message = ToKeeper::State {
+        version: wire::VERSION.into(),
+        address: address.clone(),
+    };
+    let asked = async {
+        wire::send(&mut keeper, &message, &[]).await?;
+        wire::receive(&mut keeper).await
+    };
+    match timeout(HEARING, asked).await {
+        Ok(Ok((FromKeeper::State(state), _))) => Ok(*state),
+        Ok(Ok((FromKeeper::OtherIphone, _))) => Err(other_iphone()),
+        Ok(Ok((FromKeeper::Refused(why), _))) => Err(Error::Invalid(why)),
+        // It is ending, or another version, which the next command replaces.
+        _ => Ok(nothing()),
     }
 }
 

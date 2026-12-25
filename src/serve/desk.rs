@@ -41,6 +41,7 @@ use crate::{
         rules::Rules,
         runs,
         saved::Address,
+        screen_state::ScreenState,
         session::Session,
         setup::words::Line,
         switcher::{Memory, Watched},
@@ -668,6 +669,11 @@ impl Desk {
     /// The control module, once it is started.
     pub(super) fn control(&self) -> Option<Control> {
         self.started.get().cloned()
+    }
+
+    /// What is known about the screen, for a command on this computer.
+    pub(super) fn screen(&self, rules: &Rules) -> ScreenState {
+        self.switcher.state(rules)
     }
 
     /// Whether the screen may be shown right now. It waits for its turn behind an
