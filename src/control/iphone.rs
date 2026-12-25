@@ -57,8 +57,8 @@ pub(crate) use video::Reel;
 use video::Reel;
 
 use super::{
-    App, Asking, Button, Changes, Connect, Device, Fault, Fingers, Front, Fronts, Input, Launch,
-    Listing, Power, Powering, Reading, Say, Scene, Services, Touch, TreeReading,
+    App, Asking, Asks, Button, Changes, Connect, Device, Fault, Fingers, Front, Fronts, Input,
+    Launch, Listing, Power, Powering, Reading, Say, Scene, Services, Touch, TreeReading,
     pace::{OneByOne, Pace},
     tree::{Orientation, RawTree, Unread},
     watching::Film,
@@ -150,7 +150,7 @@ impl Tailscale {
         self
     }
 
-    async fn open(&self, say: Say<'_>) -> Result<IPhone, Fault> {
+    async fn open(&mut self, say: Say<'_>) -> Result<IPhone, Fault> {
         // The proxy itself refuses every address that is not Tailscale's.
         if self.proxy.is_none() {
             only_tailscale(self.host, route_to(self.host, self.port))?;
@@ -174,6 +174,11 @@ impl Tailscale {
             .map_err(|e| Fault::Failed(e.to_string()))?;
         *self.latest.lock().unwrap_or_else(PoisonError::into_inner) =
             Some((native.adapter.clone(), native.rsd.clone()));
+        // The old connection is closed before anybody reads over this one, and with it
+        // whatever still ran there.
+        if self.turns.are_stuck() {
+            self.turns = tree::Turns::default();
+        }
         Ok(IPhone::new(
             native.adapter,
             native.rsd,
@@ -914,6 +919,10 @@ impl Device for IPhone {
         })
     }
 
+    fn is_reading_stuck(&self) -> bool {
+        self.turns.are_stuck()
+    }
+
     fn has_emoji_keyboard(&self) -> bool {
         self.has_emoji_keyboard.load(Ordering::Relaxed)
     }
@@ -1254,6 +1263,10 @@ fn front_among<'a>(
     apps.retain(|p| {
         !system_screens.contains(&p.name) && !p.is_emoji_keyboard() && !draws_widgets(p)
     });
+    // The app under it is in front as well.
+    if let Some(asks) = apps.iter().find_map(|p| p.asks()) {
+        return Front::asked(asks);
+    }
     match apps.as_slice() {
         // Some app shows that page, and the iPhone did not say which.
         [] if !pages.is_empty() => Front::Unclear("a web page without its app".into()),
@@ -1283,6 +1296,18 @@ fn shows_web_pages(p: &Dictionary) -> bool {
 }
 
 impl Shown {
+    /// Only what the name makes certain. The process of a question whether an app may use
+    /// the location was seen on iOS 27.2.1.
+    fn asks(&self) -> Option<Asks> {
+        if !self.name.contains("AuthPromptPlugin") {
+            None
+        } else if self.name.starts_with("CoreLocation") {
+            Some(Asks::Location)
+        } else {
+            Some(Asks::Something)
+        }
+    }
+
     /// An app could have the same name, but it has a bundle ID too.
     fn is_emoji_keyboard(&self) -> bool {
         self.name == EMOJI_KEYBOARD && self.bundle_id.is_none()
@@ -1460,6 +1485,20 @@ mod tests {
         assert_eq!(front(&home(), Some(false)), Front::Home);
         let calculator = with("Calculator", app);
         assert_eq!(front(&calculator, Some(false)), Front::App(app.into()));
+        // What a phone answered when it asked about the location, over an app and over the
+        // Home Screen.
+        let asks = "CoreLocationVanillaWhenInUseAuthPromptPlugin";
+        for under in [home(), calculator.clone()] {
+            for id in ["", "com.example.prompt"] {
+                let list = [under.clone(), vec![process(asks, id, Some(true))]].concat();
+                let front = front(&list, Some(false));
+                assert_eq!(front.asks(), Some(Asks::Location), "{front:?}");
+            }
+        }
+        let other = front(&with("OtherAuthPromptPlugin", ""), Some(false));
+        assert_eq!(other.asks(), Some(Asks::Something));
+        let two = [calculator.clone(), with("Clock", "com.apple.mobiletimer")].concat();
+        assert_eq!(front(&two, Some(false)).asks(), None);
         // What a phone answered with a widget on its Home Screen, and with the
         // emoji keyboard open.
         for (name, id) in [

@@ -45,8 +45,8 @@ const POINT: [i64; 2] = [1, 112];
 const ID: [i64; 1] = [25];
 const TRAITS: [i64; 1] = [77];
 
-/// Lets one reading run at a time. Shared by all connections to one iPhone,
-/// because a new connection cannot end what an old one left running.
+/// Lets one reading run at a time. Shared by all connections to one iPhone. Once a
+/// reading may have been left running, only a new connection reads again, with new turns.
 #[derive(Clone, Default)]
 pub struct Turns(Arc<Mutex<State>>);
 
@@ -58,6 +58,11 @@ struct State {
 }
 
 impl Turns {
+    /// Nobody confirmed the end of the last reading.
+    pub fn are_stuck(&self) -> bool {
+        self.0.try_lock().is_ok_and(|state| state.left_running)
+    }
+
     /// Wait for a reading that nobody wants any more, and allow no other.
     pub async fn close(&self) {
         self.0.lock().await.closed = true;
@@ -663,6 +668,7 @@ mod tests {
         assert!(!tree.unwrap().has_ended);
         let next = read_from(Phone::Whole, &log, &turns, false).await;
         assert_eq!(next.unwrap_err(), Unread::CleanupUnconfirmed);
+        assert!(turns.are_stuck() && !Turns::default().are_stuck());
         assert_eq!(*log.lock().unwrap(), [true, false]);
     }
 

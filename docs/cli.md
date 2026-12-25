@@ -128,6 +128,9 @@ looks at the keyboard on the screen, which takes about 7 seconds. This was teste
 With a third language, the wrong keyboard may come up, and the check at the end then says that the text is wrong.
 
 At the end `type` reads the field and compares it with the text. What the field holds is never shown or kept.
+When `ohand key return` comes right after it, the field is read once more. If the app has changed it meanwhile, such as an
+address that a browser completes, Return is not pressed and the reason is `changed_since`. Look at a picture then, and
+repeat it if the field is right.
 An app may move the field meanwhile, for example to show a preview of a link. `type` goes on only when the moved field
 holds the text so far, and otherwise stops with `field_changed`.
 
@@ -135,6 +138,7 @@ holds the text so far, and otherwise stops with `field_changed`.
 | --- | --- |
 | `sent`, no reason | The field holds the text |
 | `sent`, `restyled` | The iPhone or the app changed quotes, dots or dashes, or how a sentence starts |
+| `sent`, `text_added` | The field already held something, and the text went in there too. If only the text should be there, empty the field first |
 | `partial`, `words_changed` | Auto-correction or the app changed some words, such as `Greg` for `grep`. The message says which ones, counted from 1, but not what is there now. Correct them before you send the text |
 | `sent`, `not_confirmed` | The field could not be read, or the text is the same as the hint of the empty field. Look at a picture |
 | `partial`, `other_text` or `spaces_missing` | The field holds something else, and `type` may have stopped early. Look at a picture and correct it |
@@ -282,7 +286,8 @@ for people who cannot.
   (`overlapped`), and the answer has the type and the frame of what is there. Only the point of the tap counts. The answer
   also says if the iPhone gave that point, or only the middle, which says nothing about what is on top. A button or a key is still tapped inside a much
   larger text field, inside the group around the keyboard, and over a part of a list that goes on off the screen. So are the
-  bars of Safari over a web page.
+  bars of Safari over a web page. A field for at most a few lines is tapped although a plain text lies in it, such as
+  "Message" in a chat, because a text takes no taps. All of the text has to be inside the field.
 - If another app comes to the front in between, or the owner protects the app or takes control, nothing is tapped.
 - A dialog that asks for a permission is not noticed.
 - It takes about 4 seconds, and longer when the screen is read again. After `unknown`, run `ohand screen` first.

@@ -57,7 +57,7 @@ use crate::{
         zones,
     },
     control::{
-        Connect, Control, Direction, Expect, Fault, Field, Front, Halt, Launch, Limits, Link,
+        Asks, Connect, Control, Direction, Expect, Fault, Field, Front, Halt, Launch, Limits, Link,
         Method, Outcome, Press, Reason, Report, Scroll, Shot, ShotId, Tap, TapRead, Target, Type,
         Wait, event,
         keys::Layout,
@@ -1227,6 +1227,18 @@ const HIDDEN: &str = "blocked: this iPhone does not say which app is in front, s
 that the user protects. Ask the user to turn on Developer Mode";
 const UNCLEAR: &str = "blocked: it is not clear which app is in front, and it could be one that \
 the user protects. Try again in a moment. If it stays so, ask the user to go to the Home Screen";
+const ASKS_LOCATION: &str = "blocked: iOS asks something about the location. Ask the user to answer \
+it on the iPhone. Until then nothing can be seen or pressed in any app";
+const ASKS: &str = "blocked: iOS asks something. Ask the user to answer it on the iPhone. Until then \
+nothing can be seen or pressed in any app";
+/// Why nothing can be done while it is not clear which app is in front.
+fn unclear(front: &Front) -> &'static str {
+    match front.asks() {
+        Some(Asks::Location) => ASKS_LOCATION,
+        Some(Asks::Something) => ASKS,
+        None => UNCLEAR,
+    }
+}
 const PROTECTED: &str =
     "blocked: the user protects the app that is in front. Ask the user to do this step";
 const GUIDED: &str = "the user protects this app, and lets you only show them the way in it. iphone_read_screen lists \
@@ -1939,7 +1951,7 @@ impl Hands<'_> {
             }
             Front::Home | Front::Locked => Ok(front),
             Front::Hidden => Err(HIDDEN.into()),
-            Front::Unclear(_) => Err(UNCLEAR.into()),
+            Front::Unclear(_) => Err(unclear(&front).into()),
         }
     }
 
@@ -2704,7 +2716,7 @@ impl Hands<'_> {
         match reason {
             Reason::WrongApp { actual, .. } | Reason::NotInFront(actual) => match actual {
                 Front::Locked => LOCKED.into(),
-                Front::Unclear(_) => UNCLEAR.into(),
+                Front::Unclear(_) => unclear(actual).into(),
                 Front::App(app) if self.access.is_protected(app).unwrap_or(true) => {
                     let may_open = self.access.may_open(app).unwrap_or(false);
                     if may_open { GUIDED } else { PROTECTED }.into()
@@ -2880,7 +2892,7 @@ const NO_EARLIER_APP: &str = "no earlier app is known. Open the one you mean ins
 pub(super) const TOO_MANY: &str = "too many of your requests are waiting. Send one after the other";
 
 /// Reasons that tell the agent what to do, and what the owner reads instead.
-const FOR_OWNER: [(&str, &str); 28] = [
+const FOR_OWNER: [(&str, &str); 30] = [
     (DISCONNECTED, "You disconnected this agent."),
     (
         NO_PERMISSION,
@@ -2931,6 +2943,8 @@ const FOR_OWNER: [(&str, &str); 28] = [
     ),
     (HIDDEN, "The iPhone does not say which app is in front."),
     (UNCLEAR, "It is not clear which app is in front."),
+    (ASKS_LOCATION, "iOS asked something about the location."),
+    (ASKS, "iOS asked something."),
     (
         NOT_IN_FRONT,
         "The app was opened, but something else is in front.",
