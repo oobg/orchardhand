@@ -171,6 +171,20 @@ impl Rights {
         }
     }
 
+    /// The end of a sentence about an app.
+    pub fn in_korean(self) -> &'static str {
+        match (self.read, self.control) {
+            (true, true) => {
+                "화면을 보고 조작할 수 있습니다. 누르기, 넘기기, 글자 입력, 앱 열기를 할 수 있습니다"
+            }
+            (true, false) => "화면을 볼 수 있습니다",
+            (false, true) => {
+                "아이폰을 조작할 수 있습니다. 누르기, 넘기기, 글자 입력, 앱 열기를 할 수 있습니다"
+            }
+            (false, false) => "아무것도 할 수 없습니다",
+        }
+    }
+
     pub fn within(self, other: Self) -> bool {
         (!self.read || other.read) && (!self.control || other.control)
     }
