@@ -59,6 +59,14 @@ pub trait Ask: Send + 'static {
     /// The processes in front, by their number.
     fn list(&self) -> impl Future<Output = Option<HashMap<i64, Shown>>> + Send;
     fn is_locked(&self) -> impl Future<Output = Option<bool>> + Send;
+    /// Somebody else is getting the list right now, and would have to wait for another.
+    fn is_busy(&self) -> bool {
+        false
+    }
+    /// The last list that somebody else got, and when it was asked for.
+    fn last_list(&self) -> Option<(Instant, HashMap<i64, Shown>)> {
+        None
+    }
     /// What counts as in front when these are shown.
     fn front(&self, shown: &HashMap<i64, Shown>) -> Front;
 }
@@ -255,7 +263,22 @@ impl<A: Ask> Session<'_, A> {
                 // is missed between the list and the first of them.
                 let now = Instant::now();
                 let is_calm = self.shown.is_none() || self.last_change + AFTER_CHANGE <= now;
-                if listing.is_none() && (self.shown.is_none() || compare_at <= now) && is_calm {
+                let is_due = compare_at <= now && is_calm;
+                // A list from an input is as good, and saves the next input a wait.
+                let calm_from = self.last_change + AFTER_CHANGE;
+                if self.shown.is_some()
+                    && listing.is_none()
+                    && is_due
+                    && let Some((asked, list)) = ask.last_list()
+                    && asked >= calm_from
+                    && asked + COMPARE > now
+                {
+                    self.shown = Some(list);
+                    self.tell();
+                    compare_at = asked + COMPARE;
+                }
+                let is_due = compare_at <= now && is_calm && !ask.is_busy();
+                if listing.is_none() && (self.shown.is_none() || is_due) {
                     changes_before = self.changes;
                     listing = Some(Box::pin(ask.list()));
                 }
@@ -458,6 +481,9 @@ mod tests {
         list: HashMap<i64, Shown>,
         is_locked: bool,
         lists_asked: usize,
+        /// From somebody else.
+        last_list: Option<(Instant, HashMap<i64, Shown>)>,
+        is_busy: bool,
     }
 
     #[derive(Clone)]
@@ -476,6 +502,14 @@ mod tests {
 
         async fn is_locked(&self) -> Option<bool> {
             Some(self.0.lock().unwrap().is_locked)
+        }
+
+        fn is_busy(&self) -> bool {
+            self.0.lock().unwrap().is_busy
+        }
+
+        fn last_list(&self) -> Option<(Instant, HashMap<i64, Shown>)> {
+            self.0.lock().unwrap().last_list.clone()
         }
 
         fn front(&self, shown: &HashMap<i64, Shown>) -> Front {
@@ -684,6 +718,35 @@ mod tests {
         s.phone.0.lock().unwrap().list.remove(&3);
         sleep(COMPARE + BEAT * 2).await;
         assert_eq!(s.front(), Front::Home);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_list_that_an_input_got_saves_another_one() {
+        let s = setup().await;
+        let asked = || s.phone.0.lock().unwrap().lists_asked;
+        let before = asked();
+        // It has the change that no message told.
+        sleep(COMPARE - BEAT * 2).await;
+        let mut list = s.phone.0.lock().unwrap().list.clone();
+        list.remove(&3);
+        s.phone.0.lock().unwrap().last_list = Some((Instant::now(), list));
+        sleep(BEAT * 5).await;
+        assert_eq!((s.front(), asked()), (Front::Home, before));
+        // It is old by then, and somebody else is getting one.
+        s.phone.0.lock().unwrap().is_busy = true;
+        sleep(COMPARE * 2).await;
+        assert_eq!(asked(), before);
+        s.phone.0.lock().unwrap().is_busy = false;
+        sleep(BEAT * 3).await;
+        assert_eq!((s.front(), asked()), (app(NOTES), before + 1));
+        // One from before a change does not undo it.
+        let old = (Instant::now(), s.phone.0.lock().unwrap().list.clone());
+        s.phone.0.lock().unwrap().last_list = Some(old);
+        s.hear(change(4, WEB, 8)).await;
+        s.hear(change(3, NOTES, 4)).await;
+        sleep(COMPARE).await;
+        assert_eq!(s.front(), app(NOTES), "the phone's list, asked again");
+        assert_eq!(asked(), before + 2);
     }
 
     #[tokio::test(start_paused = true)]

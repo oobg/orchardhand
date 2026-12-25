@@ -217,6 +217,7 @@ pub struct IPhone {
     rsd: RsdHandshake,
     system_screens: Vec<String>,
     questions: Arc<Mutex<Questions>>,
+    last_list: LastList,
     /// Asks for the battery, apart from what inputs depend on.
     power: Arc<Mutex<Option<LockdownClient>>>,
     turns: tree::Turns,
@@ -282,9 +283,11 @@ impl IPhone {
             processes: None,
             settings: None,
             has_emoji_keyboard: Arc::default(),
+            last_list: Arc::default(),
         };
         Self {
             has_emoji_keyboard: questions.has_emoji_keyboard.clone(),
+            last_list: questions.last_list.clone(),
             adapter,
             rsd,
             system_screens,
@@ -320,6 +323,7 @@ impl IPhone {
                 system_screens: self.system_screens.clone(),
                 settings: Mutex::default(),
                 has_emoji_keyboard: self.has_emoji_keyboard.clone(),
+                last_list: self.last_list.clone(),
             },
         ));
     }
@@ -571,10 +575,15 @@ struct Questions {
     settings: Option<LockdownClient>,
     /// As of the last answer.
     has_emoji_keyboard: Arc<AtomicBool>,
+    last_list: LastList,
 }
+
+/// When it was asked for, and what it had in front.
+type LastList = Arc<std::sync::Mutex<Option<(Instant, HashMap<i64, Shown>)>>>;
 
 impl Questions {
     async fn front(&mut self) -> Result<Front, Fault> {
+        let asked = Instant::now();
         let service = RemoteServerClient::<Socket>::rsd_service_name();
         let has_list = self.rsd.services.contains_key(&*service);
         // Both at once, because each takes a trip to the iPhone and back.
@@ -600,6 +609,9 @@ impl Questions {
         let has_emoji = processes_in_front(&list)
             .is_some_and(|shown| shown.iter().any(Shown::is_emoji_keyboard));
         self.has_emoji_keyboard.store(has_emoji, Ordering::Relaxed);
+        if let Some(shown) = shown_in(&list) {
+            *self.last_list.lock().unwrap_or_else(|e| e.into_inner()) = Some((asked, shown));
+        }
         Ok(front_of(&list, locked, &self.system_screens))
     }
 
@@ -617,18 +629,33 @@ struct Sidelines {
     system_screens: Vec<String>,
     settings: Mutex<Option<LockdownClient>>,
     has_emoji_keyboard: Arc<AtomicBool>,
+    last_list: LastList,
+}
+
+/// The processes in front, by their number.
+fn shown_in(list: &[Dictionary]) -> Option<HashMap<i64, Shown>> {
+    let shown = list.iter().filter(|p| is_in_front(p) == Some(true));
+    shown
+        .map(|p| {
+            let number = p.get("pid").and_then(Value::as_signed_integer)?;
+            Some((number, shown_from(p)))
+        })
+        .collect()
 }
 
 impl listen::Ask for Sidelines {
     async fn list(&self) -> Option<HashMap<i64, Shown>> {
         let list = self.questions.lock().await.process_list().await.ok()?;
-        let shown = list.iter().filter(|p| is_in_front(p) == Some(true));
-        shown
-            .map(|p| {
-                let number = p.get("pid").and_then(Value::as_signed_integer)?;
-                Some((number, shown_from(p)))
-            })
-            .collect()
+        shown_in(&list)
+    }
+
+    fn is_busy(&self) -> bool {
+        self.questions.try_lock().is_err()
+    }
+
+    fn last_list(&self) -> Option<(Instant, HashMap<i64, Shown>)> {
+        let last = self.last_list.lock();
+        last.unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     async fn is_locked(&self) -> Option<bool> {
