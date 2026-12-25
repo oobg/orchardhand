@@ -117,18 +117,18 @@ pub async fn is_ready(store: &Store) -> Result<()> {
 
 /// The system runs the server from now on and after every login.
 pub async fn at_login(store: &Store) -> Result<()> {
-    at_login_is(Change::AtLogin).await?;
+    at_login_is(Change::AtLogin(&this_program()?)).await?;
     is_ready(store).await
 }
 
 /// Why [`at_login`] would not work. Changes nothing.
 pub async fn try_at_login() -> Result<()> {
-    at_login_is(Change::TryAtLogin).await
+    at_login_is(Change::TryAtLogin(&this_program()?)).await
 }
 
 /// Ends that. A server that it started ends too, and nothing is installed.
 pub async fn not_at_login() -> Result<()> {
-    at_login_is(|_| Change::NotAtLogin).await
+    at_login_is(Change::NotAtLogin).await
 }
 
 /// Serves an iPhone on Tailscale until Ctrl-C, and keeps the commands away from it.
@@ -232,7 +232,15 @@ pub const OTHER_PROGRAM: &str = "was not installed by this script";
 
 /// The script that installs ohand also knows how to start it at login, and how to
 /// remove all of that again.
-async fn at_login_is(wanted: impl Fn(&Path) -> Change<'_>) -> Result<()> {
+fn cannot_install(e: io::Error) -> Error {
+    Error::Invalid(format!("cannot install ohand: {e}"))
+}
+
+fn this_program() -> Result<PathBuf> {
+    std::env::current_exe().map_err(cannot_install)
+}
+
+async fn at_login_is(wanted: Change<'_>) -> Result<()> {
     if !can_be_at_login() {
         return Err(Error::Invalid(
             "a server that starts at login uses the usual settings folder. Leave OHAND_STATE_DIR \
@@ -240,10 +248,8 @@ async fn at_login_is(wanted: impl Fn(&Path) -> Change<'_>) -> Result<()> {
             .into(),
         ));
     }
-    let failed = |e: io::Error| Error::Invalid(format!("cannot install ohand: {e}"));
-    let program = std::env::current_exe().map_err(failed)?;
-    let wanted = wanted(&program);
-    script(wanted, &[]).await.map_err(failed)?.map_err(|why| {
+    let done = script(wanted, &[]).await.map_err(cannot_install)?;
+    done.map_err(|why| {
         Error::Invalid(match wanted {
             Change::AtLogin(_) => format!("ohand was not installed: {why}"),
             _ => why,

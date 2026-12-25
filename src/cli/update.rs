@@ -819,7 +819,8 @@ mod tests {
             let next = home.program("next", &says("2.0.0", CONNECTS));
             let work = Work::new(&home.here.dir).unwrap();
             let new = version("2.0.0");
-            let done = home.here.swap(new, &next, true, &work, &Terminal::new());
+            let terminal = Terminal::new();
+            let done = home.here.swap(new, &next, true, &work, &terminal);
             done.await.unwrap();
             assert!(home.store.read().unwrap().is_taken());
         }
@@ -840,10 +841,12 @@ mod tests {
             let home = Home::with(&says("1.0.0", FAILS)).await;
             // Without a saved one there is nothing to try.
             assert!(!home.here.has_iphone().await.unwrap());
+            let pairing = home.store.dir().join("pairing.plist");
+            saved::write_new(&pairing, b"").unwrap();
             Address {
                 host: "100.64.0.1".parse().unwrap(),
                 port: 1,
-                pairing_file: "x".into(),
+                pairing_file: pairing,
                 proxy: None,
             }
             .save(home.store.dir())

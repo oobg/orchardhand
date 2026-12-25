@@ -97,7 +97,7 @@ impl Known {
 
     fn newer_than(&self, this: Version) -> Option<Version> {
         let newest: Version = self.newest.as_ref()?.parse().ok()?;
-        let newest = Some(newest).filter(|_| self.skipped != self.newest)?;
+        let newest = (self.skipped != self.newest).then_some(newest)?;
         (newest > this).then_some(newest)
     }
 

@@ -73,7 +73,6 @@ use rules::Rules;
 use runs::Run;
 use saved::Address;
 use speak::{News, Speaker};
-use versions::Version;
 
 /// Slow enough that a list does not glide far.
 const SWIPE_SECONDS: f64 = 0.5;
@@ -854,15 +853,14 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
             json,
         } => return show_history(&dir, action, limit, json),
         Command::Update { action } => {
-            let said = match action {
+            let said: &str = match action {
                 Some(UpdateAction::Off) => {
                     versions::switch(&dir, false)?;
                     "ohand does not look for new versions any more. `ohand update` still does."
-                        .into()
                 }
                 Some(UpdateAction::On) => {
                     versions::switch(&dir, true)?;
-                    "ohand looks for a new version once a day.".into()
+                    "ohand looks for a new version once a day."
                 }
                 None => {
                     update::run(&dir, &terminal::Terminal::new()).await?;

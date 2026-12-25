@@ -758,6 +758,7 @@ async fn a_new_server_connects_once_control_is_returned() {
     };
     timeout(Duration::from_secs(30), connects).await.unwrap();
     assert!(look().await.reason.is_none());
+    assert_eq!(both.ask(Request::Screen).await.outcome, Ending::Ok);
     let busy = async {
         in_use(&both.server.phone).await;
         look().await
