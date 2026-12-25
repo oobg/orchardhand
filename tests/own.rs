@@ -780,3 +780,66 @@ async fn a_check_follows_the_rules_of_a_reading() {
     );
     assert!(!said.contains("1. tap"), "{said}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_walk_says_where_a_screen_reader_cannot_go_on() {
+    use own::walk::{Reached, plain, walk};
+    let on = Setup::new(&[
+        page(&[("Notes", TEXT), ("New", BUTTON)]),
+        page(&[("Body", FIELD), ("", BUTTON), ("Save", TEXT)]),
+    ])
+    .await;
+    let steps = "tap --type button --name New\ntap --type button --name Save";
+    let own = Own::read(APP, steps).unwrap();
+    let (answer, walked) = walk(&on.folder.0, &on.address, &own, &[], None)
+        .await
+        .unwrap();
+    // It ends like the same preset without this.
+    assert_eq!((answer.outcome, answer.done), (Ending::Partial, Some(1)));
+    assert_eq!((code(&answer), on.phone.taps()), ("screen_differs", 1));
+    let reached: Vec<_> = walked.iter().map(|it| it.reached).collect();
+    assert_eq!(reached, [Reached::Yes, Reached::No]);
+    assert_eq!((walked[0].before, walked[0].changed), (Some(1), Some(true)));
+    assert_eq!(walked[1].without_name, 1);
+    let said = plain(&walked);
+    assert!(said.contains("This name is there as text"), "{said}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_walk_asks_and_refuses_like_the_preset() {
+    use own::walk::{Reached, walk};
+    let on = Setup::new(&[
+        page(&[("Chat", TEXT), ("Send", BUTTON)]),
+        page(&[("Chat", TEXT), ("Send", BUTTON)]),
+    ])
+    .await;
+    let own = Own::read(APP, "tap --type button --name Send").unwrap();
+    let go = async |person: Option<bool>| {
+        let person = person.map(|says| on.person(says));
+        walk(&on.folder.0, &on.address, &own, &[], person.as_deref())
+            .await
+            .unwrap()
+    };
+    let (answer, walked) = go(None).await;
+    assert_eq!((code(&answer), on.phone.taps()), ("needs_person", 0));
+    assert_eq!(walked[0].reached, Reached::NotKnown);
+    let (answer, walked) = go(Some(false)).await;
+    assert_eq!((answer.outcome, on.phone.taps()), (Ending::NotSent, 0));
+    assert_eq!(walked[0].reached, Reached::NotKnown);
+    let (answer, walked) = go(Some(true)).await;
+    assert_eq!((answer.outcome, on.phone.taps()), (Ending::Sent, 1));
+    // The screen says the same as before, which is worth a question.
+    assert_eq!(walked[0].changed, Some(false));
+
+    on.phone.at().front = Front::App(BANK.into());
+    let taps = on.phone.taps();
+    let bank = Own::read(BANK, "tap --type button --name New").unwrap();
+    let (answer, walked) = walk(&on.folder.0, &on.address, &bank, &[], None)
+        .await
+        .unwrap();
+    assert_eq!(answer.outcome, Ending::NotSent);
+    assert_eq!(
+        (walked[0].reached, on.phone.taps()),
+        (Reached::NotKnown, taps)
+    );
+}
