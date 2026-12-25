@@ -219,6 +219,11 @@ impl Status {
             }
             _ => self.last_failure = LastFailure::load(dir),
         }
+        self.with_stops()
+    }
+
+    /// Also says why nothing can be done although there is a connection.
+    pub fn with_stops(mut self) -> Self {
         // With a connection these keep every input out all the same.
         let stops = match (self.locked, self.developer_mode) {
             (Some(true), _) => Some(Cause::Locked),

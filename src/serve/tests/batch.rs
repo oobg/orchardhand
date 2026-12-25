@@ -745,6 +745,12 @@ async fn a_batch_does_only_the_steps_that_fit_the_screen() {
             (&report["left_out"], &report["done"]),
             (&left_out, &done.into())
         );
+        let times = report["step_ms"].as_array().unwrap();
+        for (i, time) in times.iter().enumerate() {
+            let is_left_out = left_out.as_array().unwrap().contains(&json!(i + 1));
+            assert_eq!(time.is_null(), is_left_out, "{times:?}");
+        }
+        assert_eq!(times.len(), 8);
         let downs: Vec<_> = server.phone.actions();
         let downs = downs.iter().filter_map(|a| a.strip_prefix("down "));
         let at: Vec<_> = downs.filter_map(|at| at.strip_suffix(" 0.5")).collect();
@@ -1161,15 +1167,23 @@ async fn an_agent_chooses_a_field_without_a_name_by_its_type() {
 
 #[tokio::test]
 async fn a_batch_taps_by_name_and_says_only_what_fits() {
-    let server = start(keypad()).await;
-    let button = json!({ "action": "tap", "name": "7", "type": "button" });
+    let rows = || {
+        let mut tree = keypad_tree();
+        tree.elements[0].name = Some("12".into());
+        tree.elements[1].name = Some("12".into());
+        tree
+    };
+    let phone = Fake::default();
+    phone.shows(rows());
+    let server = start(phone).await;
+    let button = json!({ "action": "tap", "name": "12", "type": "button" });
     let answer = server
         .batch(json!([button, name_step("Secret plan")]))
         .await;
     assert_eq!(answer["structuredContent"]["outcome"], "sent", "{answer}");
     let before = server.phone.actions().len();
     assert_eq!(before, 4);
-    for (name, why) in [("7", "Give the type"), ("Nowhere", "exactly this name")] {
+    for (name, why) in [("12", "Give the type"), ("Nowhere", "exactly this name")] {
         let answer = server.batch(json!([name_step(name)])).await;
         let stopped = &answer["structuredContent"]["stopped"];
         assert_eq!(stopped["outcome"], "not_sent", "{answer}");
@@ -1179,14 +1193,16 @@ async fn a_batch_taps_by_name_and_says_only_what_fits() {
         );
         assert!(!answer.to_string().contains("Secret"));
     }
-    let mut tree = keypad_tree();
-    tree.elements[2].name = Some("Delete".into());
-    server.phone.shows(tree);
-    let answer = server.batch(json!([name_step("Delete")])).await;
-    let why = answer["structuredContent"]["stopped"]["reason"]
-        .as_str()
-        .unwrap();
-    assert!(why.contains("may not be undone"), "{answer}");
+    for (name, said) in [("Delete", "may not be undone"), ("8", "Ask the person")] {
+        let mut tree = rows();
+        tree.elements[2].name = Some(name.into());
+        server.phone.shows(tree);
+        let answer = server.batch(json!([name_step(name)])).await;
+        let why = answer["structuredContent"]["stopped"]["reason"]
+            .as_str()
+            .unwrap();
+        assert!(why.contains(said), "{answer}");
+    }
     assert_eq!(server.phone.actions().len(), before);
 
     let capture = server.look().await;
@@ -1203,7 +1219,7 @@ async fn a_batch_taps_by_name_and_says_only_what_fits() {
             "{answer}"
         );
     }
-    let without = json!({ "steps": [name_step("7")] });
+    let without = json!({ "steps": [name_step("12")] });
     let answer = result(server.call("iphone_batch", without)).await;
     assert_eq!(answer["structuredContent"]["outcome"], "not_sent");
     assert_eq!(server.phone.actions().len(), before);
@@ -1232,6 +1248,25 @@ async fn a_name_in_a_batch_needs_the_permission_to_look() {
         assert_eq!(why, access::NO_PERMISSION, "{answer}");
     }
     assert_eq!(server.phone.actions(), [""; 0]);
+}
+
+#[tokio::test]
+async fn a_batch_says_how_long_each_step_took() {
+    let server = start(keypad()).await;
+    let steps = json!([
+        name_step("Secret plan"),
+        wait_step("Nowhere", 0.5),
+        tap(0.5)
+    ]);
+    let answer = server.batch(steps).await;
+    let report = &answer["structuredContent"];
+    let times = &report["step_ms"];
+    assert!(times[0].is_u64() && times[2].is_null(), "{answer}");
+    let (waited, total) = (times[1].as_u64().unwrap(), &report["time"]["total"]);
+    assert!(
+        (500..=total.as_u64().unwrap()).contains(&waited),
+        "{answer}"
+    );
 }
 
 #[tokio::test]
