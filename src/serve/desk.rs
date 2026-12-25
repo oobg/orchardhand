@@ -988,6 +988,21 @@ impl Desk {
         done
     }
 
+    /// Refuses at once what would be refused anyway, so that it takes no name.
+    pub fn check(&self, caller: &Caller, order: &Order) -> Result<(), Answer> {
+        let refused = |why: &str, taken| Err(refuse(&*self.access, caller, order, why, taken));
+        match self.access.takes() {
+            Ok((_, false)) => {}
+            Ok((_, true)) => return refused(TAKEN, true),
+            Err(why) => return refused(&why, false),
+        }
+        let allowed = self.access.permit(caller, Need::Act);
+        match allowed.and_then(|()| order.check_size()) {
+            Ok(()) => Ok(()),
+            Err(why) => refused(&why, false),
+        }
+    }
+
     fn patience(&self) -> Duration {
         self.limits.queue * PATIENCE
     }

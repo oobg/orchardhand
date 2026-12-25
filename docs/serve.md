@@ -268,8 +268,20 @@ A `type` needs its tap in the same row of steps.
 begins after `seconds` (20 unless given, up to 40). The batch stops there when the name has not come up. `repeated` in the answer says how many whole rounds
 there were. Its steps only tap by name and take no picture. `done` counts each of them once.
 
-A batch can also have a `name`, such as `"morning"`. Then nothing is sent while another batch of this agent with the same
-name waits or runs. [`ohand runs`](cli.md#routines-that-run-by-the-clock) lists these runs.
+A batch can also have a `name`, such as `"morning"`. Then nothing is sent while another run with the same name waits or
+runs. With `once_per`, such as `"12h"`, nothing is sent either when a run with this name may have done something in that
+time. It can be up to 30 days. These are the names and the rules of
+[`ohand run --name --once-per`](cli.md#routines-that-run-by-the-clock), so your runs, those of this agent and those of
+other agents all count. The agent hears that a run was not its own, but not whose it was. `reason` says why nothing was
+sent:
+
+| `reason` | Meaning |
+| --- | --- |
+| `already_running` | a run with this name waits or runs |
+| `already_done` | it was sent in this time, so there is nothing to do |
+| `run_unclear` | it ended in `unknown` or `partial`, so it may have done something. Look on the iPhone at what the routine changes, and at `ohand runs`. When it is still needed, the agent can send it without `once_per` |
+
+A batch that is refused, for example because you have control, does not use up its name.
 
 The answer has a picture of the end, or what `answer` says. Only that picture counts as a look for the next input at a point.
 
