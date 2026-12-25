@@ -645,3 +645,16 @@ pub async fn run(folder: &Folder, args: &[&str]) -> Output {
 pub fn text(output: &[u8]) -> String {
     String::from_utf8_lossy(output).into_owned()
 }
+
+/// A gray screen that can be read as a picture.
+pub fn screen(gray: u8) -> Vec<u8> {
+    let (width, height) = (600, 1300);
+    let mut png = Vec::new();
+    let mut encoder = png::Encoder::new(&mut png, width, height);
+    encoder.set_color(png::ColorType::Grayscale);
+    let mut writer = encoder.write_header().unwrap();
+    let data = vec![gray; (width * height) as usize];
+    writer.write_image_data(&data).unwrap();
+    writer.finish().unwrap();
+    png
+}

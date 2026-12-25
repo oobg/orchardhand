@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use super::{
     alias::{Alias, Aliases},
     answer::Ending,
-    labs, own, preset,
+    labs, links, own, preset,
     reason::Code,
     rules::Rules,
     saved::Address,
@@ -309,6 +309,7 @@ pub const MORE: &[More] = &[
             "ended",
             "heard",
             "requests",
+            "taps",
             "cookies",
             "counts",
             "notes",
@@ -332,8 +333,50 @@ pub const MORE: &[More] = &[
         command: "net show",
         notes: &[
             "Shows the last recording again, without the iPhone. With a number, all about that request.",
+            "With --tap, what was called after a tap that `ohand` made in Safari while it listened. Only their order in time ties them together.",
         ],
-        examples: &["ohand net show", "ohand net show 2"],
+        examples: &[
+            "ohand net show",
+            "ohand net show 2",
+            "ohand net show --tap Pay",
+        ],
+        ..NONE
+    },
+    More {
+        command: "net save",
+        notes: &[
+            "Saves the last recording without cookies, values, the title of the page and unknown parts of paths. Only you can read the file, and it stays until you delete it.",
+            "Names of fields can still be private, so read the file before you pass it on.",
+        ],
+        examples: &[
+            "ohand net save bug.html",
+            "ohand net save bug.har",
+            "ohand net save before.json",
+        ],
+        ..NONE
+    },
+    More {
+        command: "net compare",
+        fields: &[
+            "format",
+            "version",
+            "new",
+            "missing",
+            "other_result",
+            "slower",
+            "other_count",
+            "same",
+            "notes",
+            "error",
+            "next",
+        ],
+        notes: &[
+            "Compares requests by method and address, without the query. Slower means at least 200 milliseconds and half as long again.",
+        ],
+        examples: &[
+            "ohand net compare before.json",
+            "ohand net compare before.json after.json --json",
+        ],
         ..NONE
     },
     More {
@@ -362,6 +405,7 @@ pub const MORE: &[More] = &[
             "ohand tap --name Reply --number 2",
             "ohand tap --type search_field",
             "ohand tap @calc.7",
+            "ohand tap \"@calc.7 + (0, 0.05)\"",
         ],
     },
     More {
@@ -403,10 +447,12 @@ pub const MORE: &[More] = &[
         notes: &[
             "`up` moves the finger up, so it shows what is further down.",
             "To drag sideways, give two points: X1 Y1 X2 Y2.",
+            "--in swipes inside of a zone, so it scrolls that part and not the page around it. Name one with `ohand zone set`.",
             "To move an icon or a row of a list, rest the finger on it first with --hold. That time and --time are up to 10 seconds together.",
         ],
         examples: &[
             "ohand swipe up --image now.png",
+            "ohand swipe up --in feed",
             "ohand swipe 0.9 0.5 0.1 0.5 --image now.png",
             "ohand swipe 0.5 0.7 0.5 0.4 --time 1",
             "ohand swipe 0.2 0.3 0.8 0.3 --hold 1 --time 1",
@@ -492,7 +538,7 @@ pub const MORE: &[More] = &[
             "Emoji and other characters without a key are refused with cannot_type.",
             "While the emoji keyboard is open, nothing is typed and it ends with screen_unreadable. Close that keyboard first.",
             "After a stop, letters that were already sent may still appear for a moment.",
-            "Afterwards ohand compares the field with the text, and never shows what the field holds. Without a reason in the result, the text is there. For not_confirmed, other_text or spaces_missing look at the picture.",
+            "Afterwards ohand compares the field with the text, and never shows what the field holds. Without a reason in the result, the text is there. For not_confirmed, other_text, words_changed or spaces_missing look at the picture.",
         ],
         examples: &[
             "ohand type \"hello\" --image now.png",
@@ -591,8 +637,9 @@ pub const MORE: &[More] = &[
             "Use it when you know every step and need not look in between.",
             "All lines are read before the first step goes out.",
             "It has 2 minutes. While `ohand serve` runs, waits and text that alone take longer are refused before the first step.",
-            "It needs no picture when it begins with open, home, back or recents and has no tap or swipe. Nor when it begins with tap --name and has no point, swipe or --keyboard.",
+            "It needs no picture when it begins with open, home, back or recents and has no tap or swipe. Nor when it begins with tap --name or a place and has no point, swipe or --keyboard.",
             "tap --name reads the screen right before, so it also works after a type. It stops when not exactly one thing fits, and at names like Send, Delete or OK.",
+            "tap @calc.7 taps a place from `ohand point`. It is found by its name like with tap --name, and stops the run at the same names. A place of another app than the one that the steps open is refused before the first step.",
             "For the only search field on the screen, tap --type search_field works without a name. type --type search_field types only if it has the cursor.",
             "For a button that opens a field, name the field: type --name To \"Kim\" types only if that field has the cursor.",
             "Put type first, or right after the tap on its field, and then without --keyboard. It waits for the cursor and the keyboard. If the field ends up with another text, the run stops.",
@@ -645,10 +692,15 @@ pub const MORE: &[More] = &[
         ],
         notes: &[
             "`calc` has to be measured on this iPhone first. See `ohand help preset`.",
+            "`web`, `maps` and `weather` open an app and press nothing. `sent` means that the app is in front, not that the page has loaded.",
             "A preset of the owner reads the screen before each step. When it does not fit, nothing more is pressed, and the answer says at which step and what is there.",
             "needs_person means that a step may not be undone. Only a person at a terminal can agree to it. It can come in the middle, when only the screen says so.",
         ],
-        examples: &["ohand do calc \"12+3\" --image now.png"],
+        examples: &[
+            "ohand do calc \"12+3\" --image now.png",
+            "ohand do web example.com --image now.png",
+            "ohand do maps \"coffee\"",
+        ],
         ..NONE
     },
     More {
@@ -704,6 +756,39 @@ pub const MORE: &[More] = &[
     More {
         command: "point remove",
         examples: &["ohand point remove calc.7"],
+        ..NONE
+    },
+    More {
+        command: "zone",
+        group: "Your own names",
+        examples: &["ohand zone list"],
+        ..NONE
+    },
+    More {
+        command: "zone set",
+        notes: &[
+            "Needs a picture from `ohand grid screen` of the app. The last grid counts. Both cells are part of the zone.",
+            "It belongs to that app, so several apps can have one with the same name.",
+            "It is saved as a part of the screen, so it stays there when the app changes.",
+            "With --off-limits, no finger may touch it any more: no tap, also by name, and no swipe or slider through it, in `ohand run`, presets and for agents too. Keys still work. Only the owner removes it.",
+        ],
+        examples: &[
+            "ohand zone set feed B6:O30",
+            "ohand zone set buy A32:P35 --off-limits",
+        ],
+        ..NONE
+    },
+    More {
+        command: "zone list",
+        examples: &["ohand zone list"],
+        ..NONE
+    },
+    More {
+        command: "zone remove",
+        examples: &[
+            "ohand zone remove feed",
+            "ohand zone remove feed --app com.apple.news",
+        ],
         ..NONE
     },
     More {
@@ -849,10 +934,12 @@ pub const MORE: &[More] = &[
         command: "update",
         group: "Help",
         notes: &[
-            "Asks GitHub for the newest release and installs nothing. While ohand is in use, it asks by itself once a day and says so once for each new version, at the end of a command in a terminal. `ohand status` says it too.",
+            "Asks GitHub for the newest release. In a terminal, the owner can then install it, skip it, or end the daily question. This works for an ohand that the install script installed. Otherwise the answer says how to do it by hand.",
+            "Before anything is replaced, it proves that the release workflow of this project built exactly this file for this version. While it is replaced, agents can do nothing. When the new version does not start or no longer reaches the iPhone, the old one comes back.",
+            "While ohand is in use, it asks by itself once a day and says so once for each new version, at the end of a command in a terminal. `ohand status` says it too.",
             "The request does not say your version, and nothing about you, this computer or the iPhone. GitHub sees your address, as with every download.",
             "`ohand update off` ends the daily question, and `ohand update on` begins it again.",
-            "Agents: only tell the owner that there is a new version. Whether to install it is up to the owner.",
+            "Agents: only tell the owner that there is a new version. Never answer the question yourself.",
         ],
         examples: &["ohand update"],
         ..NONE
@@ -1861,6 +1948,11 @@ fn here(dir: &Path) -> Value {
             });
             json!({"name": name, "about": about, "measured": measured})
         })
+        .chain(
+            links::ALL
+                .iter()
+                .map(|link| json!({"name": link.name, "about": link.about, "measured": null})),
+        )
         .chain(own::list(dir).into_iter().map(|(name, about)| {
             // Nothing to measure.
             json!({"name": name, "about": about, "measured": null})

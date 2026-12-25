@@ -48,10 +48,37 @@ try {
     try { & $install -From $Ohand -InstallDir $dir } finally { $held.Close() }
     Assert ((Get-FileHash $Ohand).Hash -eq (Get-FileHash $bin).Hash) 'did not replace a program in use'
 
+    # As `ohand update` does it. The old version runs until the end, and puts itself back.
+    & $install -Check -Replaces $bin
+    Assert-Refused { & $install -Check -Replaces $Ohand } 'a program that it did not install'
+    Assert-Refused { & $install -HasAutostart } 'an autostart that is not there'
+    Add-Type -Namespace Test -Name Kernel -MemberDefinition @'
+[DllImport("kernel32", CharSet = CharSet.Unicode)] public static extern IntPtr LoadLibraryEx(string file, IntPtr none, uint how);
+[DllImport("kernel32")] public static extern bool FreeLibrary(IntPtr library);
+'@
+    $runs = [Test.Kernel]::LoadLibraryEx($bin, [IntPtr]::Zero, 0x20) # like a program that runs
+    Assert ($runs -ne [IntPtr]::Zero) 'could not hold the program'
+    & $install -NoSetup -Replaces $bin -From $Ohand
+    & $install -NoSetup -Replaces $bin -From $Ohand
+    Assert ((Get-FileHash $Ohand).Hash -eq (Get-FileHash $bin).Hash) 'did not put it back'
+    [Test.Kernel]::FreeLibrary($runs) | Out-Null
+    & $install -From $Ohand -InstallDir $dir
+    Assert (@(Get-ChildItem -Force $dir).Count -eq 1) 'left an old version behind'
+
+    # The record cannot get its place once the program has.
+    $newer = Join-Path $tmp 'newer.exe'
+    [IO.File]::WriteAllBytes($newer, [IO.File]::ReadAllBytes($Ohand) + [byte[]] (0))
+    $held = [IO.File]::Open($record, 'Open', 'Read', 'Read')
+    try { Assert-Refused { & $install -From $newer -InstallDir $dir } 'a program that it cannot record' } finally { $held.Close() }
+    Assert ((Get-FileHash $Ohand).Hash -eq (Get-FileHash $bin).Hash) 'did not put it back without a record'
+    Assert (@(Get-ChildItem -Force $dir).Count -eq 1) 'left something behind without a record'
+    & $install -Check -Replaces $bin
+
     $odd = 'C:\a "b" c\'
     & $install -From $Ohand -InstallDir $dir -Autostart -ServeArgs '--fake', '--pairing-file', $odd
     $task = Get-Task
     Assert ([bool] $task) 'autostart is not registered'
+    & $install -HasAutostart
     Assert ($task.Principal.RunLevel -eq 'Limited') 'runs with administrator rights'
     Assert ($task.Actions[0].Execute -eq $bin) 'runs another program'
     Assert ($task.Actions[0].Arguments -eq '"serve" "--fake" "--pairing-file" "C:\a \"b\" c\\"') "arguments: $($task.Actions[0].Arguments)"
