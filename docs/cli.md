@@ -192,7 +192,8 @@ for people who cannot.
 - The name has to be exactly like in `ohand screen`. `--type` takes the words from there, such as `button`.
 - **For a field without a name, give only its type**: `--type search_field` or `--type text_field`. The search in Settings
   is like that. It works only when the screen has exactly one field of that type, whatever it is called. What `ohand
-  screen` shows as its value, such as "Search", is no name, because it may also be what somebody typed.
+  screen` shows as its value, such as "Search", is no name, because it may also be what somebody typed. Presets and
+  [named places](#named-places) still need a name. This was tried with a pretend iPhone only.
 - **Only when exactly one thing has the name, it is tapped.** Otherwise nothing is, and the reason is `not_found` or
   `ambiguous`. The answer then lists those that have it, in `choices` with `--json`. Choose one with `--number`, which
   counts in the order of the list.
@@ -513,7 +514,8 @@ ohand do family "On my way"
   ends the task. If you take control or an agent uses the iPhone in between, the steps are forgotten.
 - A tap at a [named place](#named-places) such as `@chat.new` counts as a tap by name. `@screen.center` is a point.
 - **There is no draft if one step cannot be kept.** `ohand` says which step and why, without its name. That is so for a tap
-  at a point, a swipe, a key, a step in `ohand run`, a double tap, one of several things with the same name, text without
+  at a point, a swipe, a key, a step in `ohand run`, a double tap, one of several things with the same name, a field without
+  a name, text without
   `--keyboard` or into a field that was not tapped by name, another app, and a step that may not have arrived.
 - **A button like OK, Next or Done makes no draft either.** A preset needs the question that it answers, and a draft keeps no
   text of the screen. Write that preset yourself.
