@@ -1,0 +1,322 @@
+//! Pair with an iPhone on the Wi-Fi of another computer.
+//!
+//! That computer passes the messages on, see [`near`](super::near). The key is made
+//! here and never leaves this computer. This one only connects to the other, so it needs
+//! no open port and can be behind a proxy.
+
+use std::{collections::HashMap, io, time::Duration};
+
+use idevice::remote_pairing::{PairableHostInfo, RpPairingFile};
+use rustls::pki_types::ServerName;
+use tokio::{
+    io::{AsyncRead, AsyncWrite, AsyncWriteExt, DuplexStream, ReadHalf, WriteHalf, duplex, split},
+    sync::{Mutex, Notify, mpsc},
+    task::JoinSet,
+    time::timeout,
+};
+use tokio_rustls::TlsConnector;
+use uuid::Uuid;
+
+pub use super::link::Invitation;
+use super::{
+    Door, Event, Limits, MODEL, NAME, NOBODY, PATIENT, TOO_MANY, accept,
+    link::{
+        GREETING, ToFar, ToNear, VERSION, Why, client, read_message, receive, send, write_message,
+    },
+};
+use crate::{
+    identity::Pairing,
+    native::dial,
+    phone::{Error, Result},
+    proxy::LocalProxy,
+};
+
+/// More than one message of the pairing.
+const ROOM: usize = 64 * 1024;
+/// For what is still on its way when it ends.
+const GOODBYE: Duration = Duration::from_secs(5);
+
+/// What happens here meanwhile.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Told {
+    /// The owner compares it with the one that the other computer says.
+    Number(u8),
+    Event(Event),
+}
+
+/// Pairs through the computer that made the invitation. It works once. When this returns
+/// a pairing, the last message may still have been lost on the way to the iPhone, so
+/// connect once before you say that it works.
+pub async fn through(
+    invitation: &Invitation,
+    proxy: Option<LocalProxy>,
+    tell: &dyn Fn(Told),
+) -> Result<Pairing> {
+    let address = invitation.address;
+    let stream = dial(address.ip(), address.port(), proxy)
+        .await
+        .map_err(|e| {
+            // It is the usual way to an iPhone, and this is none.
+            let why = e.to_string().replace("the iPhone", "that computer");
+            Error::Connect(format!(
+                "cannot reach the computer near the iPhone: {why}. Check that it still waits"
+            ))
+        })?;
+    over(stream, invitation, tell).await
+}
+
+fn lost() -> Error {
+    Error::Connect(
+        "the computer near the iPhone ended it, or the connection was lost. Nothing was paired"
+            .into(),
+    )
+}
+
+fn error(why: Why) -> Error {
+    let nothing = "Nothing was paired";
+    match why {
+        Why::OtherVersion => Error::Invalid(format!(
+            "the computer near the iPhone has another version of ohand. {nothing}"
+        )),
+        Why::NotInvited | Why::UsedTwice => Error::Invalid(format!(
+            "this text is no longer good, or it was used twice. {nothing}. Ask the owner for a \
+             new one"
+        )),
+        Why::Refused => Error::Invalid(format!("the owner did not allow it. {nothing}")),
+        Why::NotAnnounced => Error::Connect(format!(
+            "the computer near the iPhone could not announce itself on its Wi-Fi. {nothing}"
+        )),
+        Why::Nobody => Error::Connect(format!(
+            "{NOBODY}. Check that it is on the same Wi-Fi as the computer that helps"
+        )),
+        Why::TooManyWrong => Error::Invalid(format!("{TOO_MANY}. {nothing}")),
+        Why::Other => lost(),
+    }
+}
+
+/// The same over a connection that is there already.
+pub(super) async fn over(
+    stream: impl AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    invitation: &Invitation,
+    tell: &dyn Fn(Told),
+) -> Result<Pairing> {
+    let tls = TlsConnector::from(client(invitation.certificate)?);
+    let name = ServerName::from(invitation.address.ip());
+    let stream = timeout(GREETING, tls.connect(name, stream))
+        .await
+        .map_err(|_| lost())?
+        .map_err(|e| match e.kind() {
+            io::ErrorKind::InvalidData => Error::Invalid(
+                "whatever answered is not the computer that made this text, so nothing was sent \
+                 to it"
+                    .into(),
+            ),
+            _ => lost(),
+        })?;
+    let (from, mut to) = split(stream);
+    let hello = ToNear::Hello {
+        version: VERSION,
+        secret: invitation.secret.clone(),
+    };
+    send(&mut to, &hello).await.map_err(|_| lost())?;
+
+    // Apart from the rest, because neither can stop in the middle. Both end with this.
+    let mut tasks = JoinSet::new();
+    let (said, heard) = mpsc::channel(4);
+    tasks.spawn(read(from, said));
+    let (say, saying) = mpsc::unbounded_channel();
+    tasks.spawn(write(to, saying));
+    let mut near = Near {
+        from: heard,
+        to: say,
+    };
+
+    let ToFar::Ask { number } = near.hear().await? else {
+        return Err(lost());
+    };
+    tell(Told::Number(number));
+    let ToFar::Allowed { seconds } = near.hear().await? else {
+        return Err(lost());
+    };
+    // See `wait` for the name.
+    let pairing = RpPairingFile::generate(&Uuid::new_v4().to_string());
+    let host = PairableHostInfo::generate(NAME, MODEL);
+    let id = &pairing.identifier;
+    let mut records = host.mdns_txt_records(id).into_iter();
+    let tag = records.find(|(key, _)| key == "authTag");
+    near.say(ToNear::Announce {
+        identifier: id.clone(),
+        tag: tag.map(|(_, tag)| tag).unwrap_or_default(),
+    });
+    let ToFar::Listening = near.hear().await? else {
+        return Err(lost());
+    };
+    tell(Told::Event(Event::Listening));
+
+    let limits = Limits {
+        total: Some(Duration::from_secs(seconds)),
+        ..PATIENT
+    };
+    let result = pair(&mut near, &host, pairing, &limits, tell).await;
+    near.say(match &result {
+        Ok(_) => ToNear::Paired,
+        Err(why) => ToNear::Failed(*why),
+    });
+    // The other one has everything when it answers.
+    let _ = timeout(GOODBYE, near.from.recv()).await;
+    result.map_err(error)
+}
+
+async fn read(mut from: impl AsyncRead + Unpin, said: mpsc::Sender<ToFar>) {
+    while let Ok(what) = receive(&mut from).await {
+        if said.send(what).await.is_err() {
+            return;
+        }
+    }
+}
+
+async fn write(mut to: impl AsyncWrite + Unpin, mut saying: mpsc::UnboundedReceiver<ToNear>) {
+    while let Some(what) = saying.recv().await {
+        if send(&mut to, &what).await.is_err() {
+            return;
+        }
+    }
+}
+
+/// The computer near the iPhone.
+struct Near {
+    from: mpsc::Receiver<ToFar>,
+    /// Never more than one pairing says.
+    to: mpsc::UnboundedSender<ToNear>,
+}
+
+impl Near {
+    async fn hear(&mut self) -> Result<ToFar> {
+        match self.from.recv().await {
+            Some(ToFar::No(why)) => Err(error(why)),
+            Some(said) => Ok(said),
+            None => Err(lost()),
+        }
+    }
+
+    /// Whether it arrives shows when the next thing is heard.
+    fn say(&self, what: ToNear) {
+        let _ = self.to.send(what);
+    }
+}
+
+/// The iPhones that came to the other computer.
+struct Passed(Mutex<mpsc::UnboundedReceiver<(DuplexStream, u32)>>);
+
+impl Door for Passed {
+    type Stream = DuplexStream;
+    type Who = u32;
+
+    async fn next(&self) -> (DuplexStream, u32) {
+        match self.0.lock().await.recv().await {
+            Some(phone) => phone,
+            // Whoever sends them says why it ended.
+            None => std::future::pending().await,
+        }
+    }
+
+    /// The other computer has looked.
+    async fn is_iphone(&self, _: &DuplexStream, _: Duration) -> bool {
+        true
+    }
+}
+
+async fn pair(
+    near: &mut Near,
+    host: &PairableHostInfo,
+    pairing: RpPairingFile,
+    limits: &Limits,
+    tell: &dyn Fn(Told),
+) -> std::result::Result<Pairing, Why> {
+    let to = near.to.clone();
+    let told = |event: Event| {
+        // The other computer repeats no words from elsewhere.
+        let safe = match &event {
+            Event::CannotStart(_) => Event::NotStarted,
+            event => event.clone(),
+        };
+        let _ = to.send(ToNear::Event(safe));
+        tell(Told::Event(event));
+    };
+    let (came, phones) = mpsc::unbounded_channel();
+    let mut passing = JoinSet::new();
+    let result = {
+        let door = Passed(Mutex::new(phones));
+        let leave = Notify::new();
+        let pairing = accept(&door, host, pairing, &told, &leave, limits);
+        let ending = pass_on(near, &came, &mut passing);
+        let (mut pairing, ending) = (Box::pin(pairing), std::pin::pin!(ending));
+        tokio::select! {
+            biased;
+            result = &mut pairing => result.map_err(|e| {
+                let said = e.to_string();
+                match () {
+                    () if said.contains(NOBODY) => Why::Nobody,
+                    () if said.contains(TOO_MANY) => Why::TooManyWrong,
+                    () => Why::Other,
+                }
+            }),
+            // The iPhone may have the last message already, and then this must not be lost.
+            why = ending => match timeout(Duration::from_secs(1), &mut pairing).await {
+                Ok(Ok(pairing)) => Ok(pairing),
+                _ => Err(why),
+            },
+        }
+    };
+    // So that all that was said is on its way before the end is.
+    drop(came);
+    let _ = timeout(GOODBYE, async {
+        while passing.join_next().await.is_some() {}
+    })
+    .await;
+    result
+}
+
+/// Brings what the iPhones say to the pairing, until the other computer ends it.
+async fn pass_on(
+    near: &mut Near,
+    came: &mpsc::UnboundedSender<(DuplexStream, u32)>,
+    passing: &mut JoinSet<()>,
+) -> Why {
+    let mut open: HashMap<u32, WriteHalf<DuplexStream>> = HashMap::new();
+    loop {
+        match near.from.recv().await {
+            Some(ToFar::Came { phone, device }) => {
+                let (ours, theirs) = duplex(ROOM);
+                let (from, to) = split(ours);
+                open.insert(phone, to);
+                passing.spawn(answer(from, phone, near.to.clone()));
+                let _ = came.send((theirs, device));
+            }
+            Some(ToFar::Said { phone, message }) => {
+                if let Some(to) = open.get_mut(&phone)
+                    && write_message(to, &message).await.is_err()
+                {
+                    open.remove(&phone);
+                }
+            }
+            Some(ToFar::Gone { phone }) => {
+                if let Some(mut to) = open.remove(&phone) {
+                    let _ = to.shutdown().await;
+                }
+            }
+            Some(ToFar::No(why)) => return why,
+            _ => return Why::Other,
+        }
+    }
+}
+
+/// Brings the answers for one iPhone to the other computer.
+async fn answer(mut from: ReadHalf<DuplexStream>, phone: u32, to: mpsc::UnboundedSender<ToNear>) {
+    while let Ok(message) = read_message(&mut from).await {
+        if to.send(ToNear::Said { phone, message }).is_err() {
+            return;
+        }
+    }
+    let _ = to.send(ToNear::Gone { phone });
+}
