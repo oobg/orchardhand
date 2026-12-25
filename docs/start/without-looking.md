@@ -3,6 +3,10 @@
 This page is for one person alone, with VoiceOver on the iPhone and a screen reader on the computer. It has no
 pictures, and no step depends on color or on a place on the screen.
 
+**The short way is [First start](first-start.md) with `ohand setup`.** It says one or two sentences at a time and what to do on the
+iPhone, waits until that is done, and helps you invite your agent. Press Return to hear the present step again. Not checked:
+the setup with a screen reader or a real iPhone. The rest of this page is the way by hand.
+
 Some steps end with a note:
 
 - "Not checked" means that nobody has done this step with VoiceOver on a real iPhone.

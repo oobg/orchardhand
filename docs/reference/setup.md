@@ -7,7 +7,7 @@ missing.
 ohand setup
 ```
 
-After the first [installation](../start/install.md#install) in a terminal it begins by itself.
+This page has every detail. [First start](../start/first-start.md) has only what you do. After the first [installation](../start/install.md#install) in a terminal it begins by itself.
 
 It goes through these steps:
 
@@ -17,10 +17,15 @@ It goes through these steps:
    6 digits from the computer. Both have to be on the same Wi-Fi for this.
 4. The iPhone that was paired is found in Tailscale and saved, as with `ohand use`. If several of your iPhones or iPads
    are online, setup shows their names and asks which one it is. From then on it connects only to one that you chose, also
-   when only one is left. If only one is online from the start, it does not ask. The one you choose has
-   to prove that it is the paired one. Without a terminal, setup ends there. The same check finds a saved iPhone that came back with a new address.
+   when only one is left. If only one is online from the start, it does not ask. The one you choose has to prove that it
+   is the paired one. Without a terminal, setup ends there and says the names. `ohand setup --iphone NAME` names the one
+   in advance. If another one is saved already, setup says so and stops. The same check finds a saved iPhone that came back with a new address.
 5. Developer Mode is on and Apple's developer image is there.
 6. It looks at the screen once. The picture is not kept.
+7. In a terminal, it starts the server for agents in this window, and [invites your agent](../access.md#invite-an-agent).
+   You make the invitation yourself, on the iPhone or by typing `c`. Setup never makes one unasked.
+8. When your agent has used the iPhone for the first time, it asks whether the server should start by itself when you log in.
+   The answer is no unless you type `y`. Without that, the server runs as long as the window is open.
 
 When you have to do something, it says one thing, and where it is on the iPhone. You do not have to come back to the
 computer: it notices when that is done, and goes on. Press Return to hear the present thing again, for example the digits.
@@ -47,7 +52,20 @@ waits up to 5 minutes.
 It speaks English or Korean, like the computer. To choose, set `LC_ALL`, for example `LC_ALL=en_US.UTF-8 ohand setup`.
 Reasons that come from other parts of `ohand` are in English in both.
 
-It does not start a server or invite an agent yet ([#111](https://github.com/oobg/orchardhand/issues/111)).
+If a server for this iPhone runs already, setup uses that one and does not ask about the login. `--at-login` changes
+nothing then, and setup says so. If an agent was let in before, it invites no other one. Use `ohand invite` for that.
+Control-C then ends only the setup: an agent that is connected stays connected, and setup says how to disconnect it.
+
+Agents that were let in before `ohand` noted for which iPhone may use this one only if you say so. Setup asks once, and the
+answer is no unless you type `y`. For an iPhone that was paired just now, or without a terminal, it does not ask and
+disconnects them.
+
+While the server runs in this window, setup also says what you have to know about it, in your language. For example, an
+invitation that came a second time, or a finger that may still be down on the iPhone.
+
+Without a terminal it starts no server and invites nobody. `ohand setup --at-login` starts the server now and at every
+login without asking, also without a terminal. `ohand setup --not-at-login` ends that. It installs nothing and leaves
+`ohand` as it is.
 
 ## What it keeps
 
@@ -66,7 +84,10 @@ If the file with the saved iPhone is damaged, this repairs it. `ohand` then cann
 and connects without one. If that ends before the iPhone was found, the next run asks first. Without a terminal it stops
 there.
 
-It needs no administrator rights, changes no settings, and starts nothing with the computer.
+It needs no administrator rights and changes no settings. Only after your `y`, or with `--at-login`, the server starts with
+your login. For that, setup installs `ohand` as [the install script](../serve.md#install) does. It first
+looks whether that will work. If not, for example because `cargo install` put `ohand` there, the server in the window goes
+on and setup says why.
 
 ## What it cannot do
 

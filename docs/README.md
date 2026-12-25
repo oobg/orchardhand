@@ -1,12 +1,13 @@
 # orchardhand documentation
 
-New here? Read the pages under Start in order.
+New here? **[First start](start/first-start.md)** is the only page that you need.
 
 ## Start
 
-1. [Requirements and installation](start/install.md)
-2. [Connect an iPhone](start/connect.md)
-3. [First commands](start/first-commands.md)
+1. [First start](start/first-start.md): from nothing to an agent that uses your iPhone
+2. [Requirements and installation](start/install.md), with all options
+3. [Connect an iPhone by hand](start/connect.md), without the setup
+4. [First commands](start/first-commands.md), to control the iPhone yourself
 
 With VoiceOver: [Set up without looking at the screen](start/without-looking.md)
 
@@ -34,7 +35,6 @@ With VoiceOver: [Set up without looking at the screen](start/without-looking.md)
 4. [Events](reference/events.md), and how to [wait for one or run a program](reference/events.md#wait-and-hooks)
 5. [`ohand status`](reference/status.md): why the iPhone cannot be controlled, and what to do
 6. [Learned times](reference/learned-times.md): what `ohand stats` stores, and how it will be used
-7. [`ohand setup`](reference/setup.md): connect your iPhone, one step at a time
 
 ## Safety
 

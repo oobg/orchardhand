@@ -160,6 +160,8 @@ keyboard: 35 of 48 elements (6 button, 29 key), from e14 to e48
 $ ohand screen --section Anna
 ```
 
+- **When the list and one section would be as long as the whole screen, `--outline` gives the whole screen**, and says so
+  in the last line. Short screens and screens without headings are like that.
 - A section begins at a heading and goes on until the next one. `start` is what comes before the first heading. An app
   without headings has only that.
 - `keyboard` is the keyboard on the screen, while a field has the cursor.
@@ -196,7 +198,7 @@ for people who cannot.
   percentage may go on, unless it is in a field. A change that the screen stream missed, and a change after the last reading, are not noticed.
 - **Say which screen you chose from:** `ohand tap --name OK --screen 7f3a9c21-12`. The number is in the first line of
   `ohand screen`. Then an `OK` of another dialog, which came since, is not tapped. **Without `--screen`, it is tapped**, because `ohand` only knows the screen from
-  right before the tap. The last 8 screens are known
+  right before the tap. The last 8 screens are known, or fewer when many use the iPhone
   (`old_screen`). The same app has to be in front (`wrong_app`).
 - **Only what you were shown is compared with that screen.** If just a `withheld` value is another one by now, you are not told.
 - **After typing, or after `unknown`, choose from a new reading.** After `unknown`, no earlier number counts.
@@ -243,9 +245,12 @@ $ ohand pick 1f0c22ab-1:1 --look
   everything in Settings, and single digits outside of Calculator, which may be keys for a code. Ask the owner first.
   - A button like "Next" has it when a text on the screen speaks of such a thing.
   - **When a question does, such as "Delete all photos?", every button has it** except those that only leave, such as
-    "Cancel" and "Close". They have it too when the screen asks whether to cancel or close something.
+    "Cancel" and "Close". They have it too when the screen asks whether to cancel or close something, or warns that this
+    cannot be undone.
+  - Nobody can tell a dialog from the rest of a screen for sure, so this also happens on ordinary screens, such as a chat
+    with a question in it. "Search" and "Menu" do not have it there, unless a text speaks of them.
   - This goes by words in Korean and English, and everything in other scripts is marked. **It can miss one**, for example a
-    button with a harmless name, so it does not replace the owner's decision.
+    button with a harmless name or with that of a picture, such as "arrow.up", so it does not replace the owner's decision.
 - Things without a name, or with something else in the same place, are not in the list.
 - Otherwise the rules of [tapping by name](#tap-by-name) apply. The server for agents does not have this yet.
 
@@ -318,9 +323,12 @@ swipe up
 - `tap --name NAME` with an optional `--type` taps the only thing with that name. The screen is read right before, for up
   to 5 seconds until it is there, so this also works after a `type`. When nothing or more than one thing fits, the run
   stops there. A name that may not be undone, such as `Send` or `Delete`, also stops it (`risky`). So does one like `OK`,
-  and one like `Next` while such a word is on the screen. `Cancel` or `Stop` stops it while the screen asks about ending
-  something, such as a subscription. Of the keyboard, `return`, `Go` and others that send a text stop it too, but not
-  `Search`. Press them after the run. **No list knows every name**, so look at such a button yourself.
+  and one like `Next` while such a word is on the screen. What a button shows as its value counts like its name. `Cancel`
+  or `Stop` stops it while the screen asks about ending something, such as a subscription, or warns that this cannot be
+  undone. So does `No` or `Don't Keep` beside a question about keeping something. Of the keyboard, `return`, `Go` and
+  others that send a text stop it too, but not `Search`. Press them after the run.
+- **No list knows every name.** A run also taps a risky button when its name is not in the list, or is only that of a
+  picture, such as `arrow.up`. Look at such a button yourself.
 - `type` can be the first step, or come right after the `tap` on its field, then without `--keyboard`. It waits up to 5
   seconds until that field has the cursor and the keyboard is there. If not, or if another field has the cursor, the run
   stops there and nothing is typed. It also stops when the field ends up with another text. In a run, `type` deletes nothing: to find out whether Caps
@@ -328,14 +336,14 @@ swipe up
 - The `tap` before a `type` has to be on a field. When no field is at that point, nothing is tapped (`field_unclear`).
   The same when another field of the same type has the same name and left edge. Then send one `tap` on its own, look at a
   picture and use `type`, for each field. If the app moves the cursor to such a field later, nobody notices.
-- A `tap` at a point before a `type` has to be the first step, or come after `open`, `home` or `back` with only `wait`
-  between them. After any other step the field may be in another place, so such a run is refused before the first step
-  goes out. Tap by name instead. Or end the run before that `tap`, look at a new picture, and send the rest then.
-- Look at a picture first where an app opens with its keyboard already up.
+- A `tap` at a point before a `type` has to be the first step. After any other step the field may be in another place, also
+  after `open`, because an app can open with its keyboard up. Such a run is refused before the first step goes out. Tap by
+  name instead. Or end the run before that `tap`, look at a new picture, and send the rest then.
 - For a button that opens a field, name the field: `type --name To "Kim"` types only if the field with that name has the
-  cursor. An app that does not send the identifiers of its fields gets no text either (`field_unclear`).
-- After a `tap` and a `type`, a further `tap` at a point or `swipe` needs a new picture, for the same reason. A `tap` by
-  name does not. A field that is behind the keyboard is not tapped, and the run does not scroll to it. Such
+  cursor. An app that does not send the identifiers of its fields gets no text either (`field_unclear`). The same when
+  the screen has two fields of the same type and name after the tap.
+- After a `tap` and a `type`, a further `tap` at a point or `swipe` needs a new picture, because the keyboard moves the
+  screen. A `tap` by name does not. A field that is behind the keyboard is not tapped, and the run does not scroll to it. Such
   steps are refused before the first one goes out. After `open`, `home` or `back` they are allowed again.
 - Put anything that is hard to undo, such as sending or paying, in a command of its own.
 
@@ -427,7 +435,8 @@ ohand do family "I am on my way"
   a word about money, sending, deleting, or ending or changing an account, a price, or letters of another language. Words
   that many apps always show, like `Comments`, only count there in a question. These words count in English and Korean.
 - **Names like `Cancel`, `Close` and `Stop` ask when the screen or a `see` right before them asks about just that**, such
-  as "Cancel your subscription?". `Cancel` next to "Delete this chat?" does not ask.
+  as "Cancel your subscription?". `Cancel` next to "Delete this chat?" does not ask. They also ask beside a
+  warning that this cannot be undone, and `No` does beside a question about keeping something.
 - **`ohand` does not know every such name**, and none in other languages: `Enviar` looks harmless to it. So saving lists
   the buttons that are tapped without asking you. Give the numbers of those that should ask each time, or write `--ask`
   after `tap` in the file.

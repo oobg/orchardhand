@@ -70,7 +70,8 @@ pub fn choices(tree: &Tree, goal: &str) -> Result<(List, Vec<Named>), Unclear> {
         .filter(|e| is_plain(e))
         .flat_map(texts_of)
         .collect();
-    let dangerous = risk::dangerous_texts(&texts(tree).collect::<Vec<_>>(), &plain);
+    let all: Vec<&str> = texts(tree).collect();
+    let dangerous = risk::dangerous_texts(&all, &plain);
     let around = [&plain[..], &dangerous].concat();
     let is_risky = |e: &Element| {
         app == Some(SETTINGS)
@@ -81,11 +82,12 @@ pub fn choices(tree: &Tree, goal: &str) -> Result<(List, Vec<Named>), Unclear> {
             || !dangerous.is_empty() && !risk::only_leaves(name_of(e), &around)
             // Nothing to judge by.
             || !name_of(e).contains(char::is_alphanumeric)
-            || match risk::asks(name_of(e)) {
+            || risk::ends_what_is_asked(name_of(e), &all, &plain).is_some()
+            || labels_of(e).any(|label| match risk::asks(label) {
                 Asks::Always => true,
                 Asks::NearRisk => has_risk,
                 Asks::Never => false,
-            }
+            })
     };
     let mut found: Vec<&Element> = tree
         .elements
@@ -206,6 +208,13 @@ pub(super) fn texts(tree: &Tree) -> impl Iterator<Item = &str> {
 pub(super) fn texts_of(element: &Element) -> impl Iterator<Item = &str> {
     let both = [element.name.as_deref(), element.value.as_deref()];
     both.into_iter().flatten()
+}
+
+/// The name, and the value when it can say what a tap does. What a field holds cannot.
+pub(super) fn labels_of(element: &Element) -> impl Iterator<Item = &str> {
+    let value = element.value.as_deref();
+    let value = value.filter(|text| !element.kind.is_field() && !text.trim().is_empty());
+    element.name.as_deref().into_iter().chain(value)
 }
 
 /// No button, field or picture.

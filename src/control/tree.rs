@@ -7,8 +7,8 @@ use std::{
     fmt,
     hash::{BuildHasher, RandomState},
     sync::{
-        LazyLock,
-        atomic::{AtomicU64, Ordering},
+        Arc, LazyLock,
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -45,9 +45,17 @@ pub struct Read {
     /// about half a second. The values of fields on web pages are withheld then,
     /// because only the identifier may say that one takes a password.
     pub quick: bool,
+    /// Who reads, when several use the same iPhone. A screen can only be named by the one
+    /// who read it, and each has some of their own. With a name here, that begins with
+    /// [`Told::set`] on [`Tree::told`].
+    pub reader: String,
+    /// Readers who will not come back, so that nothing is kept for them.
+    pub gone: Vec<String>,
     /// Whoever asked gets only a part of it. So after an input with an unknown result,
     /// they have not seen what it did.
     pub is_part: bool,
+    /// To see what the last input did. Reads once more when the screen changed again.
+    pub is_result: bool,
 }
 
 /// Why there is no tree.
@@ -150,14 +158,12 @@ pub(super) struct Tapped {
     pub(super) field: FocusedField,
     /// It was the only one on the screen with this name.
     pub(super) by_name: bool,
-    /// Its identifier is known, and does not speak of a password.
-    pub(super) is_checked: bool,
 }
 
 impl Tapped {
     /// For a tap on this element of a screen, by its name. An error says why no text can
     /// go there.
-    pub(super) fn on(tree: &Tree, element: &Element) -> Result<Self, Reason> {
+    pub(super) fn on(element: &Element) -> Result<Self, Reason> {
         if element.kind == Kind::PasswordField {
             return Err(Reason::SecureField);
         }
@@ -178,13 +184,9 @@ impl Tapped {
             None => return Err(Reason::FieldUnclear),
             Some(false) => {}
         }
-        let is_missing = tree.not_requested.contains(&"identifier")
-            || tree.missing.contains(&"identifier")
-            || element.withheld.contains(&"identifier");
         Ok(Self {
             field,
             by_name: true,
-            is_checked: !is_missing,
         })
     }
 
@@ -194,6 +196,17 @@ impl Tapped {
             true => (self.field.kind, &self.field.name) == (now.kind, &now.name),
             false => now.is_tapped(&self.field),
         }
+    }
+
+    /// Whether another field with this name came after the tap. Then nobody can tell which
+    /// one has the keyboard.
+    pub(super) fn has_twin(&self, tree: &RawTree) -> bool {
+        let fields = tree
+            .elements
+            .iter()
+            .filter(|e| Kind::of(e.traits.unwrap_or_default()).is_field());
+        let same = fields.filter(|e| self.is(&FocusedField::from((*e).clone())));
+        self.by_name && same.count() > 1
     }
 }
 
@@ -375,6 +388,27 @@ pub struct RawElement {
     pub is_odd: bool,
 }
 
+/// Whether the reader got to know what was read.
+#[derive(Debug, Clone, Default)]
+pub struct Told(Arc<AtomicBool>);
+
+impl Told {
+    pub fn set(&self) {
+        self.0.store(true, Ordering::Release);
+    }
+
+    pub(super) fn is_set(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+}
+
+/// It says nothing about the screen.
+impl PartialEq for Told {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
 #[derive(Clone, PartialEq, Serialize)]
 pub struct Tree {
     format: &'static str,
@@ -391,6 +425,8 @@ pub struct Tree {
     pub app: App,
     pub screen: Size,
     pub elements: Vec<Element>,
+    #[serde(skip)]
+    pub told: Told,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize)]
@@ -605,6 +641,7 @@ impl Tree {
         }
         let arrived = raw.arrived.unwrap_or_else(OffsetDateTime::now_utc);
         Self {
+            told: Told::default(),
             format: FORMAT,
             version: VERSION,
             screen_id: next_screen(),
@@ -903,7 +940,7 @@ const FOCUSED: u64 = 1 << 21;
 const WEB: u64 = 1 << 17;
 
 impl Kind {
-    fn is_field(self) -> bool {
+    pub(crate) fn is_field(self) -> bool {
         matches!(
             self,
             Self::PasswordField | Self::SearchField | Self::TextField

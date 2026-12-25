@@ -23,7 +23,11 @@ use super::{
     invite, journal, private,
     state::{Keys, Known, Marks, Rights, STATE, State, Store, Taken},
 };
-use crate::phone::{Error, Result};
+use crate::{
+    aloud::warn,
+    cli::setup::words::Line,
+    phone::{Error, Result},
+};
 
 const FILE: &str = "handover.json";
 /// The mark. It holds the random ID of who left it.
@@ -198,7 +202,9 @@ pub(crate) fn mark_held(dir: &Path, holder: Uuid) {
         .and_then(|mut file| file.write_all(holder.to_string().as_bytes()));
     match mark {
         Err(e) if e.kind() != io::ErrorKind::AlreadyExists => {
-            complain!("warning: cannot remember that a finger may be down: {e}");
+            warn(Line::MayBeHeld, || {
+                complain!("warning: cannot remember that a finger may be down: {e}");
+            });
         }
         _ => {}
     }
@@ -251,7 +257,9 @@ pub fn answer(store: &Store, take: u64, released: bool) {
         })
     };
     if let Err(e) = save() {
-        complain!("warning: cannot tell `ohand take` that everything stopped: {e}");
+        warn(Line::TakeUnsure, || {
+            complain!("warning: cannot tell `ohand take` that everything stopped: {e}");
+        });
     }
 }
 

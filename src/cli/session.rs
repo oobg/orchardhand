@@ -35,7 +35,7 @@ use crate::{
         keys::Layout,
         tree::{Read, Tree, Unread},
     },
-    elements::{self, Given, List, Named, NoSection, Part, Unclear, WhyNot},
+    elements::{self, List, Named, NoSection, Part, Unclear, WhyNot},
     phone::Point,
     serve::state::is_bundle_id,
 };
@@ -57,6 +57,9 @@ const CHANGED_WHILE_READING: &str = "the app in front changed while the screen w
 const PREPARING: Duration = Duration::from_secs(20 * 60);
 /// An app needs a moment to draw itself.
 const OPENING: Duration = Duration::from_secs(1);
+
+/// All commands together. No connection of an agent has this ID.
+const READER: &str = "-";
 
 /// How long the steps of a command may take, also while `ohand serve` runs. Its own
 /// limit is for agents, which give up sooner.
@@ -96,8 +99,6 @@ pub struct Session {
     policy: Option<Policy>,
     /// Ends a batch before its next step.
     halt: Halt,
-    /// The screens that were read out here.
-    given: Given,
     /// The last lists of what can be tapped.
     lists: VecDeque<Listed>,
 }
@@ -204,7 +205,6 @@ impl Session {
             policy: None,
             lists: VecDeque::new(),
             halt: Halt::default(),
-            given: Given::default(),
         }
     }
 
@@ -228,10 +228,13 @@ impl Session {
         self.calls.observer().clone()
     }
 
-    /// Asks for the owner's permission again right before every input.
+    /// Asks for all of the owner's rules again right before every input.
     fn asking(&self) -> Control {
-        let rules = self.rules.clone();
-        let may_begin = move || rules.permit().map(|_| ()).map_err(|why| why.message);
+        let (rules, before) = (self.rules.clone(), self.policy.clone());
+        let may_begin = move || {
+            let still = still_permitted(&rules, before.as_ref());
+            still.map(|_| ()).map_err(|why| why.message)
+        };
         self.control.asking_first(may_begin)
     }
 
@@ -487,16 +490,8 @@ impl Session {
         }
     }
 
-    /// The rules, unless the owner made them stricter since the request began.
     fn still_permitted(&self) -> Result<Policy, Why> {
-        let now = self.rules.permit()?;
-        match &self.policy {
-            Some(before) if now.protects_more_than(before) => Err(Why::new(
-                Code::Protected,
-                "the owner protected another app meanwhile. Look again before you go on",
-            )),
-            _ => Ok(now),
-        }
+        still_permitted(&self.rules, self.policy.as_ref())
     }
 
     fn allowed(&self, front: &Front) -> Result<(), Why> {
@@ -589,6 +584,7 @@ impl Session {
                 ),
             })?
         });
+        tree.told.set();
         Ok(answer)
     }
 
@@ -607,6 +603,7 @@ impl Session {
         let report = check::check(&tree.json(), policy.protected());
         let report = report.map_err(|refusal| Why::from(&refusal))?;
         let report = report.without_names();
+        tree.told.set();
         let mut answer = Answer::new(Ending::Ok, None);
         answer.app = name_of(&front);
         answer.text = Some(if json {
@@ -630,7 +627,9 @@ impl Session {
         let how = Read {
             keep_out: self.still_permitted()?.protected(),
             quick: !ids,
+            reader: READER.into(),
             is_part,
+            ..Read::default()
         };
         let control = self.control.clone();
         let reading = self.watched(control.read_tree(how));
@@ -650,7 +649,6 @@ impl Session {
             return Err(Why::new(Code::AppChanged, CHANGED_WHILE_READING));
         }
         let tree = tree.map_err(|unread| Why::from(&unread))?;
-        self.given.add(&tree);
         Ok((after, tree))
     }
 
@@ -830,6 +828,7 @@ impl Session {
         let mut answer = Answer::new(Ending::Ok, None);
         answer.app = name_of(&front);
         answer.list = Some(self.list(&tree, goal)?);
+        tree.told.set();
         Ok(answer)
     }
 
@@ -906,13 +905,11 @@ impl Session {
         self.recheck_switcher(timer).await;
         let front = timer.time("front", self.front()).await?;
         let expect = expected(&front).ok_or_else(|| Why::from(&Unread::Locked))?;
-        if !self.given.has(named.screen.as_deref()) {
-            return Err(Why::from(&Reason::OldMark));
-        }
         let tap = TapRead {
             how: Read {
                 keep_out: self.still_permitted()?.protected(),
                 quick: true,
+                reader: READER.into(),
                 ..Read::default()
             },
             seen: named.screen.clone(),
@@ -930,12 +927,10 @@ impl Session {
         let is_unclear = matches!(done.0.reason, Some(Reason::NotPicked(_)));
         let why = unclear().filter(|_| is_unclear && done.1.is_none());
         let changed = done.0.tree.take().filter(|_| done.1.is_none());
-        if changed.is_some() {
+        if let Some(tree) = &changed {
             self.still_permitted()?;
             self.front().await?;
-        }
-        if let Some(tree) = &changed {
-            self.given.add(tree);
+            tree.told.set();
         }
         if let Some(why) = &why {
             self.still_permitted()?;
@@ -1343,7 +1338,11 @@ impl Session {
         show: bool,
         timer: &mut Timer,
     ) -> Answer {
-        let why = stopped.or_else(|| report.reason.as_ref().map(Why::from));
+        // The control module knows only the words.
+        let refused = matches!(report.reason, Some(Reason::Refused(_)));
+        let refused = refused.then(|| self.still_permitted().err()).flatten();
+        let why = stopped.or(refused);
+        let why = why.or_else(|| report.reason.as_ref().map(Why::from));
         let why = why.map(|mut why| {
             for left in report.left_behind() {
                 why.message += ". ";
@@ -1624,4 +1623,15 @@ fn press_of(press: Press) -> Result<control::Press, Why> {
             })?)
         }
     })
+}
+/// The rules, unless the owner made them stricter since the request began.
+fn still_permitted(rules: &Rules, before: Option<&Policy>) -> Result<Policy, Why> {
+    let now = rules.permit()?;
+    match before {
+        Some(before) if now.protects_more_than(before) => Err(Why::new(
+            Code::Protected,
+            "the owner protected another app meanwhile. Look again before you go on",
+        )),
+        _ => Ok(now),
+    }
 }

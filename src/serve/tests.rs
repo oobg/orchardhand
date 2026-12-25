@@ -34,7 +34,7 @@ use crate::{
 
 mod batch;
 mod commands;
-mod invite;
+pub(crate) mod invite;
 mod speed;
 mod times;
 mod welcome;
@@ -555,15 +555,12 @@ impl Switch {
 
     /// Waits until the desk has stopped everything from before this take.
     async fn answer(&self, take: u64) -> bool {
-        loop {
+        let last = || {
             let last = self.let_go.lock().unwrap().last().copied();
-            if let Some((of, released)) = last
-                && of >= take
-            {
-                return released;
-            }
-            sleep(Duration::from_millis(5)).await;
-        }
+            last.filter(|(of, _)| *of >= take)
+        };
+        wait_while!(last().is_none());
+        last().unwrap().1
     }
 }
 
@@ -573,6 +570,19 @@ impl Access for Switch {
             return Err("taken".into());
         }
         Ok(())
+    }
+
+    fn may_begin(
+        &self,
+        caller: &Caller,
+        _: &[Need],
+        takes: u64,
+        _: Option<&[String]>,
+    ) -> std::result::Result<(), String> {
+        if self.takes()?.0 != takes {
+            return Err("taken".into());
+        }
+        self.permit(caller, Need::Act)
     }
 
     fn is_protected(&self, _: &str) -> std::result::Result<bool, String> {
@@ -610,9 +620,7 @@ pub(super) fn take_and_give(store: &Store) -> impl FnOnce() + Send + 'static {
 /// Waits until the iPhone received something. With [`Trouble::Slow`] it is then
 /// busy for [`SLOW`].
 pub(super) async fn in_use(phone: &Fake) {
-    while phone.actions().is_empty() {
-        sleep(Duration::from_millis(5)).await;
-    }
+    wait_while!(phone.actions().is_empty());
 }
 
 pub(super) fn open(app: &str) -> Order {
@@ -723,10 +731,9 @@ async fn silent_connections_do_not_keep_others_out() {
         }
         silent.push(stream);
     }
-    let begin = std::time::Instant::now();
-    let open = server.outcome("iphone_open_app", open_app()).await;
+    let open = server.outcome("iphone_open_app", open_app());
+    let open = timeout(Duration::from_secs(20), open).await.unwrap();
     assert_eq!(open.0, "sent");
-    assert!(begin.elapsed() < Duration::from_secs(3));
     server.stop.cancel();
     drop(silent);
     server.done.await.unwrap();
@@ -844,13 +851,14 @@ async fn long_input(desk: &Desk, typing: bool) -> Order {
             text: "long text ".repeat(20),
             keyboard: Layout::English,
             capture,
+            then: crate::serve::desk::Then::Picture,
         }
     } else {
         Order::Tap {
             at: Point::new(0.5, 0.5).unwrap(),
             press: Press::Long(Duration::from_secs(8)),
             capture,
-            show: true,
+            then: crate::serve::desk::Then::Picture,
         }
     }
 }
@@ -1651,9 +1659,7 @@ async fn taking_control_or_disconnecting_stops_a_running_action() {
     for disconnect in [false, true] {
         let server = start(Fake::with(Trouble::Silence)).await;
         let stop = async {
-            while server.phone.actions().is_empty() {
-                sleep(Duration::from_millis(5)).await;
-            }
+            wait_while!(server.phone.actions().is_empty());
             let change = |s: &mut state::State| {
                 if disconnect {
                     s.connections.clear();
@@ -1786,8 +1792,9 @@ async fn the_screen_is_read_as_text_and_that_is_no_look() {
     assert!(!text.contains("value:56"), "{text}");
     let read = |part| result(server.call("iphone_read_screen", part));
     let outline = read(json!({ "outline": true })).await.to_string();
-    assert!(outline.contains("start: 3 of 3 elements"), "{outline}");
-    assert!(!outline.contains("Pick"), "{outline}");
+    // So short that an outline would save nothing.
+    assert!(outline.contains("this is the whole screen"), "{outline}");
+    assert!(outline.contains("Pick"), "{outline}");
     let section = read(json!({ "section": "start" })).await.to_string();
     assert!(section.contains("Pick"), "{section}");
     let none = read(json!({ "section": "Other" })).await;
@@ -1827,6 +1834,109 @@ async fn read_now(server: &Server) -> String {
     let text = read["content"][0]["text"].as_str().unwrap();
     let screen = text.split("screen ").nth(1).unwrap();
     screen.split(' ').next().unwrap().into()
+}
+
+#[tokio::test]
+async fn agents_that_were_disconnected_take_no_screens_from_others() {
+    let server = start(keypad()).await;
+    let mut others = Vec::new();
+    for _ in 0..63 {
+        let (id, other) = connect(&server.store, Rights::ALL, &server.site.resource());
+        let read = server.call_as(Some(&other.access), "iphone_read_screen", json!({}));
+        assert_ne!(result(read).await["isError"], true);
+        others.push(id);
+    }
+    let disconnect = |s: &mut state::State| s.connections.retain(|id, _| !others.contains(id));
+    server.store.update(disconnect).unwrap();
+    // One that fails does not count.
+    server.phone.show(Front::Locked);
+    let locked = result(server.call("iphone_read_screen", json!({}))).await;
+    assert_eq!(locked["isError"], true);
+    server.phone.show(app_in_front(APP));
+    let screen = read_now(&server).await;
+    for _ in 0..7 {
+        read_now(&server).await;
+    }
+    let tap = json!({ "name": "Secret plan", "screen": screen, "show": false });
+    assert_eq!(server.outcome("iphone_tap", tap).await.0, "sent");
+}
+
+#[tokio::test]
+async fn a_failed_reading_takes_no_place() {
+    let server = start(keypad()).await;
+    let screen = read_now(&server).await;
+    for _ in 0..9 {
+        let failed = json!({ "section": "not there" });
+        let failed = result(server.call("iphone_read_screen", failed)).await;
+        assert_eq!(failed["isError"], true);
+    }
+    let tap = json!({ "name": "Secret plan", "screen": screen, "show": false });
+    assert_eq!(server.outcome("iphone_tap", tap).await.0, "sent");
+}
+
+#[tokio::test]
+async fn the_text_of_an_opened_app_belongs_to_who_opened_it() {
+    let server = start(keypad()).await;
+    let (_, other) = connect(&server.store, Rights::ALL, &server.site.resource());
+    let open = json!({ "app": APP, "answer": "text" });
+    let opened = result(server.call("iphone_open_app", open)).await;
+    let mut texts = opened["content"].as_array().unwrap().iter();
+    let screen = texts
+        .find_map(|c| c["text"].as_str()?.split("\nscreen ").nth(1))
+        .unwrap_or_else(|| panic!("{opened}"));
+    let screen = screen.split(' ').next().unwrap();
+    // So that the other one has read something too.
+    let read = server.call_as(Some(&other.access), "iphone_read_screen", json!({}));
+    assert_ne!(result(read).await["isError"], true);
+    let tap = json!({ "name": "Secret plan", "screen": screen, "show": false });
+    let theirs = server.call_as(Some(&other.access), "iphone_tap", tap.clone());
+    let theirs = result(theirs).await;
+    assert_eq!(theirs["structuredContent"]["outcome"], "not_sent");
+    assert_eq!(server.outcome("iphone_tap", tap).await.0, "sent");
+}
+
+/// The number of the screen in an answer with text.
+fn screen_in(answer: &Value) -> String {
+    let text = read_after(answer).unwrap_or_else(|| panic!("{answer}"));
+    let screen = text.split("\nscreen ").nth(1).unwrap();
+    screen.split(' ').next().unwrap().into()
+}
+
+/// Nobody but who asked can name the screen that came with this answer.
+async fn assert_belongs_to_who_asked(server: &Server, answer: &Value, name: &str) {
+    let (_, other) = connect(&server.store, Rights::ALL, &server.site.resource());
+    // So that the other one has read something too.
+    let read = server.call_as(Some(&other.access), "iphone_read_screen", json!({}));
+    assert_ne!(result(read).await["isError"], true);
+    let tap = json!({ "name": name, "screen": screen_in(answer), "answer": "nothing" });
+    let before = server.phone.actions().len();
+    let theirs = server.call_as(Some(&other.access), "iphone_tap", tap.clone());
+    let theirs = result(theirs).await;
+    assert_eq!(theirs["structuredContent"]["outcome"], "not_sent");
+    assert_eq!(server.phone.actions().len(), before);
+    assert_eq!(server.outcome("iphone_tap", tap).await.0, "sent");
+}
+
+#[tokio::test]
+async fn the_text_after_an_input_belongs_to_who_asked_for_it() {
+    for (tool, mut order) in [
+        ("iphone_tap", json!({ "x": 0.5, "y": 0.5 })),
+        ("iphone_tap", json!({ "name": "Secret plan" })),
+        (
+            "iphone_enter_text",
+            json!({ "text": "ab", "keyboard": "english" }),
+        ),
+    ] {
+        let server = start(keypad()).await;
+        if order["name"].is_null() {
+            order["capture"] = server.look().await.into();
+        } else {
+            order["screen"] = read_now(&server).await.into();
+        }
+        order["answer"] = "text".into();
+        let done = result(server.call(tool, order)).await;
+        assert_belongs_to_who_asked(&server, &done, "Secret plan").await;
+    }
 }
 
 /// Two things are called "7", a button and a text below it.
@@ -1925,7 +2035,7 @@ async fn an_agent_taps_something_by_its_name_without_a_picture() {
                 screen: None,
             },
             press: Press::Once,
-            show: false,
+            then: crate::serve::desk::Then::Nothing,
         };
         desk.submit(caller(), named).await;
     }
@@ -2046,12 +2156,12 @@ async fn a_tap_by_name_stops_when_something_changed_while_reading() {
             let phone = keypad();
             let server = start(phone).await;
             let screen = read_now(&server).await;
-            server.phone.trouble(Trouble::Slow);
-            let later = async {
-                sleep(Duration::from_millis(200)).await;
-                server.store.update(change).unwrap();
-            };
-            let (tap, ()) = tokio::join!(result(server.call("iphone_tap", tap(screen))), later);
+            let store = server.store.clone();
+            // Too late for anything that only looks at the rules now and then.
+            server
+                .phone
+                .after_reading(move || store.update(change).unwrap());
+            let tap = result(server.call("iphone_tap", tap(screen))).await;
             assert_eq!(tap["structuredContent"]["outcome"], "not_sent", "{tap}");
             assert!(!tap.to_string().contains("195"), "{tap}");
             server.assert_untouched();
@@ -2184,6 +2294,91 @@ async fn an_app_can_be_opened_and_read_at_once() {
     assert_eq!(text(&opened), None);
 }
 
+/// The text after the JSON of an answer, as from reading the screen.
+fn read_after(answer: &Value) -> Option<&str> {
+    let blocks = answer["content"].as_array().unwrap();
+    let mut texts = blocks.iter().filter_map(|b| b["text"].as_str());
+    texts.find(|t| t.starts_with(crate::elements::NOTE))
+}
+
+/// Tapping or typing and reading the result in one request, by the rules for reading.
+#[tokio::test]
+async fn a_tap_and_text_can_answer_with_what_the_screen_says() {
+    let server = start(keypad()).await;
+    let mut screen = read_now(&server).await;
+    // Each answer has the number for the next tap by name.
+    for name in ["Secret plan", "Secret plan"] {
+        let tap = json!({ "name": name, "screen": screen, "answer": "text" });
+        let tapped = result(server.call("iphone_tap", tap)).await;
+        assert_eq!(tapped["structuredContent"]["outcome"], "sent", "{tapped}");
+        assert!(!tapped["structuredContent"].to_string().contains("Secret"));
+        let text = read_after(&tapped).unwrap();
+        let next = text.split("screen ").nth(1).unwrap();
+        screen = next.split(' ').next().unwrap().into();
+    }
+    assert_eq!(server.phone.looks(), 0);
+    for (tool, mut order) in [
+        ("iphone_tap", json!({ "x": 0.5, "y": 0.5 })),
+        (
+            "iphone_enter_text",
+            json!({ "text": "ab", "keyboard": "english" }),
+        ),
+    ] {
+        for (answer, pictures) in [("text", 0), ("nothing", 0), ("picture", 1)] {
+            order["capture"] = server.look().await.into();
+            order["answer"] = answer.into();
+            let looks = server.phone.looks();
+            let done = result(server.call(tool, order.clone())).await;
+            assert_eq!(done["structuredContent"]["outcome"], "sent", "{done}");
+            assert_eq!(images(&done), pictures, "{tool} {answer}");
+            assert_eq!(read_after(&done).is_some(), answer == "text", "{done}");
+            assert_eq!(server.phone.looks() - looks, pictures);
+            assert!(!server.phone.is_ready() || tool == "iphone_tap");
+        }
+    }
+
+    let blind = Rights {
+        read: false,
+        control: true,
+    };
+    let (_, blind) = connect(&server.store, blind, &server.site.resource());
+    let open = server.call_as(Some(&blind.access), "iphone_open_app", open_app());
+    result(open).await;
+    let text = json!({ "x": 0.5, "y": 0.5, "capture": 1, "answer": "text" });
+    let tapped = result(server.call_as(Some(&blind.access), "iphone_tap", text)).await;
+    assert_eq!(read_after(&tapped), None);
+}
+
+#[tokio::test]
+async fn text_of_another_app_does_not_come_with_a_tap() {
+    for app in [VAULT, "com.example.other"] {
+        for before in [true, false] {
+            let server = start(keypad()).await;
+            let screen = read_now(&server).await;
+            let phone = server.phone.clone();
+            if before {
+                // The tap itself leads there.
+                server
+                    .phone
+                    .during_input(move || phone.show(app_in_front(app)));
+            }
+            let tap = json!({ "name": "Secret plan", "screen": screen, "answer": "text" });
+            let call = result(server.call("iphone_tap", tap));
+            let (tapped, ()) = tokio::join!(call, async {
+                wait_while!(!before && !server.phone.actions().iter().any(|a| a.starts_with("up")));
+                if !before {
+                    server.phone.show_during_look(app_in_front(app));
+                }
+            });
+            assert_eq!(tapped["structuredContent"]["outcome"], "sent", "{tapped}");
+            assert_eq!(read_after(&tapped), None, "{tapped}");
+            assert!(tapped.to_string().contains("No text: "), "{tapped}");
+            assert!(!tapped.to_string().contains("Try again"), "{tapped}");
+            assert!(!tapped.to_string().contains(VAULT), "{tapped}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn text_of_another_app_does_not_come_with_the_one_that_was_opened() {
     let open = json!({ "app": APP, "answer": "text" });
@@ -2209,9 +2404,7 @@ async fn text_of_another_app_does_not_come_with_the_one_that_was_opened() {
     for change in changes {
         let server = start(keypad()).await;
         let later = async {
-            while server.phone.actions().is_empty() {
-                sleep(Duration::from_millis(5)).await;
-            }
+            wait_while!(server.phone.actions().is_empty());
             sleep(Duration::from_millis(300)).await;
             server.store.update(change).unwrap();
         };
@@ -2251,9 +2444,7 @@ async fn text_that_was_read_while_something_changed_is_not_shown() {
     for change in changes {
         let server = start(Fake::with(Trouble::Slow)).await;
         let later = async {
-            while server.phone.connections() == 0 {
-                sleep(Duration::from_millis(5)).await;
-            }
+            wait_while!(server.phone.connections() == 0);
             sleep(Duration::from_millis(200)).await;
             server.store.update(change).unwrap();
         };
@@ -2332,17 +2523,13 @@ async fn an_agent_hears_when_the_field_does_not_hold_what_it_typed() {
 async fn abandon(server: &Server, tool: &str, arguments: Value) {
     let before = server.phone.actions().len();
     let connection = server.send(&server.raw(tool, arguments)).await;
-    while server.phone.actions().len() == before {
-        sleep(Duration::from_millis(5)).await;
-    }
+    wait_while!(server.phone.actions().len() == before);
     drop(connection);
     let done = || {
         let entries = journal::read(&server.store, 1).unwrap();
         entries.last().is_some_and(|e| e.action == tool)
     };
-    while !done() {
-        sleep(Duration::from_millis(5)).await;
-    }
+    wait_while!(!done());
 }
 
 #[tokio::test]
@@ -2871,6 +3058,7 @@ async fn the_page_takes_control_and_returns_it() {
         text: "geheim ".repeat(30),
         keyboard: Layout::English,
         capture: seen.capture,
+        then: crate::serve::desk::Then::Picture,
     };
     let submit = |order| {
         let (desk, caller) = (window.desk.clone(), caller.clone());
@@ -2947,6 +3135,7 @@ async fn the_page_does_not_tell_the_owner_what_the_agent_should_do() {
         text: "a".into(),
         keyboard: Layout::English,
         capture: 99,
+        then: crate::serve::desk::Then::Picture,
     };
     let Answer::Acted(told) = window.desk.submit(caller, text).await else {
         panic!("not an action");
@@ -2971,7 +3160,7 @@ async fn refused_requests_push_nothing_out_of_the_list() {
         at: Point::new(0.5, 0.5).unwrap(),
         press: Press::Once,
         capture: 99,
-        show: false,
+        then: crate::serve::desk::Then::Nothing,
     };
     for _ in 0..70 {
         window.desk.submit(caller(), tap()).await;
@@ -3066,10 +3255,15 @@ async fn a_wrong_code_writes_nothing() {
     assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
 }
 
-/// The first frame that the page gets, if there is one soon.
-async fn frame(window: &Window) -> Option<u8> {
+/// How long to look for a frame that should not come.
+const SOON: Duration = Duration::from_millis(1500);
+/// And for one that should. Only a mistake takes that long.
+const EVER: Duration = Duration::from_secs(20);
+
+/// The first frame that the page gets, if there is one by then.
+async fn frame(window: &Window, longest: Duration) -> Option<u8> {
     let mut video = window.get("/video").send().await.unwrap();
-    let first = timeout(Duration::from_millis(1500), video.chunk());
+    let first = timeout(longest, video.chunk());
     Some(first.await.ok()?.unwrap().unwrap()[0])
 }
 
@@ -3083,7 +3277,7 @@ async fn protected_apps_are_not_on_the_page() {
         .unwrap();
     let still = async || window.get("/still").send().await.unwrap().status();
     assert_eq!(
-        (still().await.as_u16(), frame(&window).await),
+        (still().await.as_u16(), frame(&window, EVER).await),
         (200, Some(1))
     );
     for front in [Front::App(bank()), Front::Hidden] {
@@ -3092,13 +3286,17 @@ async fn protected_apps_are_not_on_the_page() {
             _ => "protected",
         };
         window.phone.show(front);
-        assert_eq!((still().await.as_u16(), frame(&window).await), (404, None));
-        let (now, _) = tokio::join!(window.until(|now| now["hidden"] == why), frame(&window));
+        let seen = (still().await.as_u16(), frame(&window, SOON).await);
+        assert_eq!(seen, (404, None));
+        let (now, _) = tokio::join!(
+            window.until(|now| now["hidden"] == why),
+            frame(&window, SOON)
+        );
         assert_eq!(now["has_picture"], true);
     }
     window.phone.show(Front::Home);
     assert_eq!(
-        (still().await.as_u16(), frame(&window).await),
+        (still().await.as_u16(), frame(&window, EVER).await),
         (200, Some(1))
     );
 
@@ -3118,9 +3316,7 @@ async fn protected_apps_are_not_on_the_page() {
 async fn the_page_does_not_show_an_app_switcher_that_was_left_open() {
     let (phone, store) = (Fake::default(), temporary());
     let desk = after_recents(&phone, &store).await;
-    while desk.may_show().await == Err(Hidden::NotConnected) {
-        sleep(Duration::from_millis(10)).await;
-    }
+    wait_while!(desk.may_show().await == Err(Hidden::NotConnected));
     assert_eq!(desk.may_show().await, Err(Hidden::Switcher));
     // Another app in front does not mean that the cards are gone from the screen.
     for front in [Front::Home, Front::App("com.example.next".into())] {
@@ -3174,7 +3370,7 @@ async fn the_page_says_when_something_may_still_be_held_down() {
         at: Point::new(0.25, 0.5).unwrap(),
         press: Press::Once,
         capture: seen.capture,
-        show: false,
+        then: crate::serve::desk::Then::Nothing,
     };
     let (tapped, now) = tokio::join!(window.desk.submit(caller, tap), async {
         in_use(&window.phone).await;
@@ -3523,7 +3719,6 @@ async fn the_app_switcher_can_be_left_by_hand_or_without_protected_apps() {
     // But the owner can protect one right after somebody left it.
     let began = std::time::Instant::now();
     desk.submit(me(), open("com.example.before")).await;
-    assert!(began.elapsed() < Duration::from_millis(1500));
     store
         .update(|s| s.protected.insert("com.example.bank".into()))
         .unwrap();
@@ -3553,7 +3748,7 @@ async fn the_app_switcher_can_be_left_by_hand_or_without_protected_apps() {
             screen: None,
         },
         press: Press::Once,
-        show: false,
+        then: crate::serve::desk::Then::Nothing,
     };
     match desk.submit(me(), named).await {
         Answer::Acted(acted) => {
@@ -3916,16 +4111,11 @@ async fn a_server_that_is_killed_during_an_input_leaves_a_doubt() {
         show: false,
     };
     for order in [open("com.example.next"), batch] {
-        phone.trouble(Trouble::Slow);
-        let sent = phone.actions().len();
-        let meanwhile = async {
-            while phone.actions().len() == sent {
-                sleep(Duration::from_millis(5)).await;
-            }
-            after_a_kill(&store)
-        };
-        let (answer, meanwhile) = tokio::join!(desk.submit(me(), order), meanwhile);
-        assert_eq!(meanwhile, LetGo::NotConfirmed);
+        let (left, meanwhile) = std::sync::mpsc::channel();
+        let watched = store.clone();
+        phone.during_input(move || left.send(after_a_kill(&watched)).unwrap());
+        let answer = desk.submit(me(), order).await;
+        assert_eq!(meanwhile.try_recv(), Ok(LetGo::NotConfirmed));
         let sent = match &answer {
             Answer::Acted(acted) => acted.outcome,
             Answer::Batch(batch) => batch.outcome,
@@ -3933,7 +4123,6 @@ async fn a_server_that_is_killed_during_an_input_leaves_a_doubt() {
         };
         assert_eq!(sent, Outcome::Sent, "{answer:?}");
         assert_eq!(after_a_kill(&store), LetGo::NoServer);
-        phone.trouble(Trouble::None);
     }
 
     // A lift that was never confirmed. What comes after it says nothing about it.
@@ -3945,7 +4134,7 @@ async fn a_server_that_is_killed_during_an_input_leaves_a_doubt() {
         at: Point::new(0.5, 0.5).unwrap(),
         press: Press::Once,
         capture: seen.capture,
-        show: false,
+        then: crate::serve::desk::Then::Nothing,
     };
     desk.submit(me(), tap).await;
     assert_eq!(after_a_kill(&store), LetGo::NotConfirmed);

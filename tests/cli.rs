@@ -1,5 +1,6 @@
 //! The commands' own rules, against a pretend iPhone.
 
+#[macro_use]
 mod common;
 
 use std::time::Duration;
@@ -226,9 +227,7 @@ async fn taking_control_refuses_new_requests_and_stops_a_running_one() {
     let mut session = start(&phone, &folder);
     ask(&mut session, Request::Screen).await;
     let take = async {
-        while phone.taps() == 0 {
-            sleep(Duration::from_millis(10)).await;
-        }
+        wait_while!(phone.taps() == 0);
         folder.rules(true);
     };
     let (answer, ()) = tokio::join!(ask(&mut session, pressing(Press::Seconds(5.0))), take);
@@ -568,9 +567,7 @@ async fn text_is_shown_once_an_app_that_kept_moving_is_still() {
     // It covers the app switcher and goes on moving, like a film.
     phone.at().covers_after = None;
     let opening = async {
-        while phone.at().launched.is_empty() {
-            sleep(Duration::from_millis(5)).await;
-        }
+        wait_while!(phone.at().launched.is_empty());
         phone.at().plays();
     };
     tokio::join!(ask(&mut session, open(APP)), opening);
@@ -1294,6 +1291,13 @@ async fn next_to_a_question_about_ending_something_cancel_needs_its_name() {
         ),
         (&["구독 취소", "정말 진행할까요?"], cancel, false),
         (&["구독 취소", "5월 1일부터 쓸 수 없습니다."], cancel, false),
+        (&["예매를 취소합니다", "계속할까요?"], cancel, false),
+        (&["Canceling your plan", "Continue?"], cancel, false),
+        (
+            &["Canceling your plan", "Do you want to proceed?"],
+            cancel,
+            false,
+        ),
         (&["계좌를 닫을까요?"], close, false),
         (&["계정을 닫으시겠습니까?"], close, false),
         (&["Do you want to stop your membership?"], &["Stop"], false),
@@ -1332,6 +1336,111 @@ async fn next_to_a_question_about_ending_something_cancel_needs_its_name() {
         for item in &list.items {
             assert_eq!(item.needs_name, !is_free, "{texts:?} {}", item.name);
         }
+    }
+}
+
+const B: u64 = 1;
+const L: u64 = 1 << 1;
+const T: u64 = 1 << 6;
+const F: u64 = 1 << 18;
+
+/// The names that need no word. Each thing has a name, what it is, and where it begins
+/// from the left and from above, and its width.
+async fn free(things: &[(&str, u64, [f64; 3])]) -> Vec<String> {
+    let (phone, folder) = with_keypad();
+    let mut session = start(&phone, &folder);
+    let names: Vec<_> = things.iter().map(|thing| thing.0).collect();
+    let mut tree = menu(&names);
+    for (element, (_, traits, [x, y, width])) in tree.elements.iter_mut().zip(things) {
+        element.traits = Some(*traits);
+        element.frame = Some([*x, *y, *width, 30.0]);
+    }
+    phone.at().tree = Some(tree);
+    let list = list(&mut session, "").await;
+    let free = list.items.into_iter().filter(|item| !item.needs_name);
+    free.map(|item| item.name).collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_answer_needs_its_name_wherever_it_stands() {
+    let wide = [20.0, 100.0, 350.0];
+    for place in [
+        wide,
+        // Side by side, and in the corner.
+        [20.0, 100.0, 170.0],
+        [200.0, 100.0, 170.0],
+        [20.0, 50.0, 60.0],
+        [20.0, 300.0, 350.0],
+        [20.0, 400.0, 350.0],
+    ] {
+        for name in [
+            "Save", "Add", "Go ahead", "Next", "Continue", "Done", "Home",
+        ] {
+            let question = ("Delete all photos?", T, [20.0, 300.0, 350.0]);
+            let answer = (name, B, place);
+            assert!(free(&[answer, question]).await.is_empty(), "{answer:?}");
+            assert!(free(&[question, answer]).await.is_empty(), "{answer:?}");
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_question_counts_whatever_kind_of_thing_it_is() {
+    let row = |y| [20.0, y, 350.0];
+    for kind in [B, L, T, F] {
+        for (question, answers) in [
+            ("Cancel your subscription?", ["Cancel", "Keep it"]),
+            ("Delete all photos?", ["Go ahead", "Sure thing"]),
+            ("모두 삭제할까요?", ["좋습니다", "그래요"]),
+        ] {
+            let mut things = vec![(question, kind, row(100.0))];
+            things.extend(answers.iter().map(|name| (*name, B, row(200.0))));
+            let free = free(&things).await;
+            let is_answer = |name: &String| answers.contains(&name.as_str());
+            assert!(!free.iter().any(is_answer), "{kind} {question}: {free:?}");
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_search_and_a_menu_are_no_answer_unless_the_question_speaks_of_them() {
+    let row = |y| [20.0, y, 350.0];
+    let names = [
+        "뒤로",
+        "검색",
+        "메뉴",
+        "메뉴 열기",
+        "Search",
+        "Menu",
+        "Open menu",
+    ];
+    let rows = names
+        .iter()
+        .zip([10.0, 50.0, 90.0, 130.0, 170.0, 210.0, 250.0]);
+    let bar: Vec<_> = rows.map(|(name, y)| (*name, B, row(y))).collect();
+    let with = |question| [&bar[..], &[(question, T, row(400.0))]].concat();
+    assert_eq!(free(&with("환불은 어떻게 하나요?")).await, names);
+    for (question, left) in [
+        (
+            "검색 기록을 모두 삭제할까요?",
+            &["뒤로", "메뉴", "메뉴 열기", "Menu", "Open menu"][..],
+        ),
+        (
+            "Delete your searches?",
+            &["뒤로", "메뉴", "메뉴 열기", "Menu", "Open menu"],
+        ),
+        ("이 메뉴를 삭제할까요?", &["뒤로", "검색", "Search"]),
+        ("Delete this menu?", &["뒤로", "검색", "Search"]),
+    ] {
+        assert_eq!(free(&with(question)).await, left, "{question}");
+    }
+    // Only the whole name counts.
+    for name in ["Search and delete", "검색 후 삭제", "메뉴 비우기", "Menu 2"] {
+        let question = ("Delete all photos?", T, row(400.0));
+        assert!(
+            free(&[(name, B, row(100.0)), question]).await.is_empty(),
+            "{name}"
+        );
     }
 }
 
@@ -1449,6 +1558,26 @@ async fn nobody_is_told_that_something_withheld_changed() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn what_the_owner_does_while_the_screen_is_read_counts_for_the_tap() {
+    for (paused, apps, code) in [
+        (true, &[BANK][..], "taken_over"),
+        (false, &[BANK, APP], "protected"),
+    ] {
+        let (phone, folder) = with_keypad();
+        let mut session = start(&phone, &folder);
+        let owner = Folder(folder.0.clone());
+        phone.at().after_tree = Some(Box::new(move || {
+            owner.protect(paused, apps);
+            std::mem::forget(owner);
+        }));
+        let answer = ask(&mut session, named("Save", None, None)).await;
+        assert_eq!(answer.outcome, Ending::NotSent);
+        assert_eq!(answer.reason.unwrap().code, code);
+        assert_eq!(phone.taps(), 0);
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn nothing_is_tapped_by_name_where_the_owner_does_not_want_it() {
     for (front, code) in [
         (Front::App(BANK.into()), "protected"),
@@ -1497,9 +1626,7 @@ async fn nothing_is_tapped_by_name_where_the_owner_does_not_want_it() {
             phone.at().tree_time = Duration::from_secs(1);
             let before = phone.at().trees;
             let change = async {
-                while phone.at().trees == before {
-                    sleep(Duration::from_millis(10)).await;
-                }
+                wait_while!(phone.at().trees == before);
                 match is_taken {
                     true => folder.rules(true),
                     false => folder.protect(false, &[APP]),
@@ -1652,9 +1779,7 @@ async fn pausing_stops_the_remaining_steps() {
     ask(&mut session, Request::Screen).await;
     let steps = vec![tap_step(), Move::Wait { seconds: 30.0 }, tap_step()];
     let take = async {
-        while phone.taps() == 0 {
-            sleep(Duration::from_millis(10)).await;
-        }
+        wait_while!(phone.taps() == 0);
         sleep(Duration::from_secs(5)).await;
         folder.rules(true);
     };
@@ -2267,7 +2392,39 @@ async fn a_run_stops_at_a_name_that_is_unclear_or_risky() {
         key.frame = Some([20.0, 760.0, 30.0, 40.0]);
         tree.elements.push(key);
     };
-    let cases: [(Change, &str, Option<&str>); 23] = [
+    let holds =
+        |value: &'static str| move |tree: &mut RawTree| tree.elements[2].value = Some(value.into());
+    let field = |tree: &mut RawTree| {
+        holds("보내기")(tree);
+        tree.elements[2].traits = Some(1 << 18);
+    };
+    let cases: [(Change, &str, Option<&str>); 32] = [
+        // What a button shows beside its name.
+        (&holds("Delete"), "Save", Some("risky")),
+        (&holds("보내기"), "Save", Some("risky")),
+        (&holds("On"), "Save", None),
+        (&field, "Save", None),
+        (
+            &with("취소하면 되돌릴 수 없습니다.", "취소", button),
+            "취소",
+            Some("risky"),
+        ),
+        (
+            &with("예약 취소, 정말 진행할까요?", "다음", button),
+            "다음",
+            Some("risky"),
+        ),
+        (
+            &with("채팅방에서 나갈까요?", "계속", button),
+            "계속",
+            Some("risky"),
+        ),
+        (
+            &with("구독을 유지할까요?", "아니요", button),
+            "아니요",
+            Some("risky"),
+        ),
+        (&with("Delete this chat?", "No", button), "No", None),
         (
             &with(SUBSCRIPTION, "Cancel", button),
             "Cancel",

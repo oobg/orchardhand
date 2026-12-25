@@ -59,9 +59,23 @@ try {
     Assert ([bool] (Get-Task)) 'an update lost the autostart'
     & $install -From $Ohand -InstallDir $dir -Autostart    # keeps its arguments
     Assert ((Get-Task).Actions[0].Arguments -eq $task.Actions[0].Arguments) 'changed the arguments'
+    & $install -RemoveAutostart
+    Assert (-not (Get-Task)) 'still registered'
+    Assert (Test-Path $bin) 'removed the program too'
+    & $install -RemoveAutostart                 # again
+    & $install -From $Ohand -InstallDir $dir -Autostart -ServeArgs '--fake'
     & $install -From $Ohand -InstallDir $dir -NoAutostart
     Assert (-not (Get-Task)) 'still registered'
     & $install -From $Ohand -InstallDir $dir -Autostart -ServeArgs '--fake'
+    # An update goes on where others can change the folder, but says so.
+    $said = @(& $install -Check -From $Ohand -InstallDir $dir 3>&1) -join "`n"
+    Assert ($said -notlike '*other users can change*') "warned about a safe folder: $said"
+    & icacls $dir /grant '*S-1-1-0:(OI)(CI)M' | Out-Null
+    foreach ($check in $true, $false) {
+        $said = @(& $install -Check:$check -From $Ohand -InstallDir $dir 3>&1) -join "`n"
+        Assert ($said -like '*other users can change*') "no warning, -Check is $check`: $said"
+    }
+    Assert ([bool] (Get-Task)) 'the update lost the autostart'
     & $install -Uninstall -InstallDir $dir
     & $install -Uninstall -InstallDir $dir      # again
     Assert (-not (Get-Task)) 'still registered after uninstall'
@@ -72,6 +86,8 @@ try {
     $action = New-ScheduledTaskAction -Execute 'notepad.exe'
     Register-ScheduledTask -TaskName orchardhand -Action $action | Out-Null
     Assert-Refused { & $install -From $Ohand -InstallDir $dir -Autostart -ServeArgs '--fake' } 'a task it does not own'
+    Assert-Refused { & $install -RemoveAutostart } 'removing a task it does not own'
+    & $install -Check -From $Ohand -InstallDir $dir
     Assert (-not (Test-Path $dir)) 'installed only a part'
     & $install -From $Ohand -InstallDir $dir
     & $install -From $Ohand -NoAutostart        # it knows where
@@ -79,6 +95,63 @@ try {
     Assert (-not (Test-Path $dir)) 'did not find what it installed'
     Assert ((Get-Task).Actions[0].Execute -eq 'notepad.exe') 'touched a task it does not own'
     Unregister-ScheduledTask -TaskName orchardhand -Confirm:$false
+
+    # In a folder of the user that is in PATH already.
+    $before = $env:USERPROFILE, $env:Path
+    try {
+        $env:USERPROFILE = Join-Path $tmp 'user'
+        $usual = Join-Path $env:USERPROFILE '.cargo\bin'
+        New-Item -ItemType Directory $usual | Out-Null
+        $env:Path = "$usual\;$env:Path"
+        $said = (& $install -From $Ohand) -join "`n"
+        Assert (Test-Path "$usual\ohand.exe") 'did not use a folder in PATH'
+        Assert ($said -notlike '*to run it by name*') 'it is in PATH already'
+        & $install -Uninstall
+        Assert (Test-Path $usual) 'removed a folder it does not own'
+        # Not where everyone could put another program.
+        & icacls $usual /grant '*S-1-1-0:(OI)(CI)M' | Out-Null
+        & $install -From $Ohand | Out-Null
+        Assert (-not (Test-Path "$usual\ohand.exe")) 'used a folder that everyone can change'
+        & $install -Uninstall
+        # Nor where everyone could replace the folder itself.
+        & icacls $usual /remove '*S-1-1-0' | Out-Null
+        $above = Split-Path -Parent $usual
+        & icacls $above /grant '*S-1-1-0:(DC)' | Out-Null
+        & $install -From $Ohand | Out-Null
+        Assert (-not (Test-Path "$usual\ohand.exe")) 'used a folder that everyone can replace'
+        & $install -Uninstall
+        & icacls $above /remove '*S-1-1-0' | Out-Null
+        & $install -From $Ohand | Out-Null
+        Assert (Test-Path "$usual\ohand.exe") 'did not use a folder that is safe again'
+        & $install -Uninstall
+    } finally { $env:USERPROFILE, $env:Path = $before }
+
+    # Nothing starts by itself from such a folder, whoever chose it.
+    function Assert-Shared([string] $Folder, [string] $What) {
+        $why = ''
+        try { & $install -Check -Autostart -From $Ohand -InstallDir $Folder | Out-Null } catch { $why = "$_" }
+        Assert ($why -like 'Other users can change*') "$What`: $why"
+    }
+    $far = Join-Path $tmp 'far'
+    $link = Join-Path $tmp 'link'
+    New-Item -ItemType Directory "$far\bin" | Out-Null
+    New-Item -ItemType Junction -Path $link -Value "$far\bin" | Out-Null
+    & $install -Check -Autostart -From $Ohand -InstallDir $link
+    & icacls $far /grant '*S-1-1-0:(DC)' | Out-Null
+    Assert-Shared "$far\bin" 'a folder above'
+    Assert-Shared $link 'a link'
+    & icacls $far /remove '*S-1-1-0' | Out-Null
+    & $install -Check -Autostart -From $Ohand -InstallDir $link
+    # Only administrators can give a folder to someone else, here to the guests.
+    & icacls "$far\bin" /setowner '*S-1-5-32-546' | Out-Null
+    if ($LASTEXITCODE -eq 0) { Assert-Shared "$far\bin" 'the folder of someone else' }
+    [IO.Directory]::Delete($link)
+
+    # The line to copy is one that PowerShell can read.
+    $said = @(& $install -From $Ohand -InstallDir "$tmp\it's here")
+    Assert ($said[-1] -like "*SetEnvironmentVariable*it''s here*") "no line to copy: $($said[-1])"
+    [scriptblock]::Create($said[-1]) | Out-Null
+    & $install -Uninstall
 
     # From a release, here a folder.
     $release = Join-Path $tmp 'a release'
@@ -111,6 +184,7 @@ try {
     Set-Content $bin 'someone else'
     Assert-Refused { & $install -Uninstall -InstallDir $dir } 'removing a file it does not own'
     Assert-Refused { & $install -From $Ohand -InstallDir $dir } 'replacing a file it does not own'
+    Assert-Refused { & $install -Check -Autostart -From $Ohand -InstallDir $dir } 'looking at a file it does not own'
     Assert (Test-Path $bin) 'removed a file it does not own'
     Write-Output "ok: PowerShell $($PSVersionTable.PSVersion)"
 } finally {

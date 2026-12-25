@@ -15,6 +15,8 @@ ohand serve
 ohand invite                                     # in another terminal: a text for your agent
 ```
 
+[`ohand setup`](reference/setup.md) does all of this step by step, also for a real iPhone.
+
 The server prints its address, such as `https://100.64.0.1:7717/mcp`. Give the text from `ohand invite` to your agent.
 It has the address, the certificate and an [invitation](access.md#invite-an-agent) that works once.
 
@@ -80,11 +82,12 @@ not supported.
 A tap at a point, a scroll and text name the capture the agent decided on. It must be the agent's newest one, less than 60 seconds old,
 and the same app must still be in front. Each capture is good for one input. Any input, also from another agent, and
 `ohand take` make earlier captures invalid. A screenshot by another agent does not. Most actions answer with a new
-capture. `iphone_tap` and `iphone_batch` with `"show": false` skip it, which is faster when the agent does not need to look.
+capture. `iphone_batch` with `"show": false` skips it, which is faster when the agent does not need to look.
 
-`iphone_open_app` answers with what `answer` says: `"picture"` (the default), `"text"` or `"nothing"`. The text is the one
-of `iphone_read_screen`, by the same rules and with the number of the screen, so a [tap by name](#tap-by-name) can follow
-without another request. The iPhone then does not have to share its screen. A point still needs a capture.
+`iphone_open_app`, `iphone_tap` and `iphone_enter_text` answer with what `answer` says: `"picture"` (the default), `"text"` or
+`"nothing"`. The text is the one of `iphone_read_screen`, by the same rules and with the number of the screen, so a
+[tap by name](#tap-by-name) can follow without another request. It is read when the screen is still, or after a second.
+When a tap or text brought another app to the front, the answer has no text and says so. A point still needs a capture.
 
 `"small": true` on any action with a picture gives one with a third of the iPhone's width and height, not half. It is less
 than half as much to send, which helps on a slow connection. Small text may be hard to read.
@@ -212,8 +215,8 @@ The answer has a picture of the end, unless `show` is false. Only that one count
   come. When no field is at the point of the tap before it, nothing is tapped. It also stops at a field for a password or
   one whose name does not say what it is for, unless it is a search field, and when the field ends up with another text. Nothing is
   tapped either when another field of the same type has the same name and left edge.
-  A tap at a point before a text has to be the first step, or come after `open`, `home` or `back` with only waits
-  between them. Otherwise the batch is refused before the first step. Tap by name instead, or send single taps and look at a picture before each text then. If the app moves the cursor to such a field
+  A tap at a point before a text has to be the first step. After any other step, also `open`, the batch is refused before
+  the first step. Tap by name instead, or end it there and look at a new picture. If the app moves the cursor to such a field
   later, nobody notices.
   Nothing is typed again. After it, a tap at a point or a scroll needs a new screenshot. This was only tried with a pretend iPhone.
 - Permissions, your [control](access.md#take-control) and protected apps are checked before every step. Taking control
@@ -223,7 +226,9 @@ The answer has a picture of the end, unless `show` is false. Only that one count
 - If the agent leaves, no further step starts, and it has to take a new screenshot.
 - `tap` with a `name` reads the screen right before, so it also works after a `type`, when points are refused. It needs the
   permission to see the screen. It taps only when exactly one thing fits, and stops the batch at a name that may not be
-  undone, such as `Send`, at `Cancel` while the screen asks about cancelling something, and at keys that send a text, such as `return`. `Search` is allowed. No list knows every name. For a button that opens a field, give `type` the `name` of that field.
+  undone, such as `Send`, at `Cancel` while the screen asks about cancelling something or warns that this cannot be undone,
+  at `No` beside a question about keeping something, and at keys that send a text, such as `return`. `Search` is allowed.
+  No list knows every name, and a button can have only the name of a picture, such as `arrow.up`. Those are tapped. For a button that opens a field, give `type` the `name` of that field.
   This was only tried with a pretend iPhone.
 - The activity log has one entry for each batch, with the number of steps that were done.
 
@@ -236,19 +241,22 @@ files for the three systems as `ohand-*`.
 scripts/install.sh                          # build and install, or update
 scripts/install.sh --from ./ohand
 scripts/install.sh --autostart               # needs an iPhone saved with ohand use
-scripts/install.sh --no-autostart
+scripts/install.sh --remove-autostart
 scripts/install.sh --uninstall
 ```
 
 ```powershell
 scripts\install.ps1
 scripts\install.ps1 -From .\ohand.exe -Autostart
-scripts\install.ps1 -NoAutostart
+scripts\install.ps1 -RemoveAutostart
 scripts\install.ps1 -Uninstall
 ```
 
-- It installs for your user only: `~/.local/bin` on macOS and Linux,
-  `%LOCALAPPDATA%\Programs\orchardhand` on Windows. It needs no administrator rights and does not change PATH.
+- It installs for your user only: in `.local/bin`, `bin` or `.cargo/bin` of your home folder if that is in PATH already,
+  and otherwise in `~/.local/bin`, or `%LOCALAPPDATA%\Programs\orchardhand` on Windows. It needs no administrator rights
+  and does not change PATH. A folder that other users can change is left out.
+- `--autostart` (`-Autostart`) refuses such a folder, also when you chose it. It looks at the folders above it and where
+  links point, up to your home folder. An update of an autostart that is there goes on, with a warning.
 - The scripts record what they installed, in `~/.config/orchardhand/installed` or
   `%LOCALAPPDATA%\Programs\orchardhand.install.json`. They never run, replace or remove a program, service or task with
   the same name that they did not install, or that was changed since.
@@ -259,10 +267,13 @@ scripts\install.ps1 -Uninstall
 - Autostart runs `ohand serve` with the given arguments when you log in. It does not see environment variables such as
   `OHAND_HOST`, so give every value as an argument.
 - Running it again updates `ohand` and keeps the autostart. If that fails, the old version stays.
+- `--remove-autostart` (`-RemoveAutostart`) installs nothing and only ends the autostart. `--no-autostart` (`-NoAutostart`)
+  updates `ohand` too.
+- `--check` (`-Check`) with the other options changes nothing. It fails with the reason why the rest would not work.
 - `--autostart` keeps the arguments of an autostart that is there. `--autostart -- ARGS` replaces them.
 - Without Tailscale, macOS and Linux try again every 30 seconds, Windows every 5 minutes.
 - On a Linux server, `loginctl enable-linger` keeps it running after you log out. The script does not do this for you.
 - On Windows the `ohand serve` window stays visible. If you close it, the server starts again within 5 minutes. Use
-  `-NoAutostart` to turn it off.
+  `-RemoveAutostart` to turn it off.
 - Uninstalling keeps pairing files, the developer image, and [connections and the activity
   log](access.md#where-it-is-stored).

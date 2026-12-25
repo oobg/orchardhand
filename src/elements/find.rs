@@ -233,9 +233,8 @@ pub fn picker_for_batch(wanted: Named) -> (Picker, WhyNot) {
     let kept = why.clone();
     let pick = Picker::new(move |tree| {
         let found = find(tree, &wanted).and_then(|element| {
-            let own = element.name.as_deref().unwrap_or_default();
             // It can be written in another way on the screen.
-            let mut names = [&*wanted.name, own].into_iter();
+            let mut names = std::iter::once(&*wanted.name).chain(choices::labels_of(element));
             match names.any(|name| is_risky(tree, element, name)) {
                 true => Err(Unclear::Risky),
                 false => Ok(element.id.clone()),
@@ -264,7 +263,7 @@ fn is_risky(tree: &Tree, element: &Element, name: &str) -> bool {
     let plain = tree.elements.iter().filter(|e| choices::is_plain(e));
     let plain: Vec<_> = plain.flat_map(choices::texts_of).collect();
     submits
-        || risk::asks_on(name, texts.iter().copied())
+        || risk::asks_on(name, &texts, &plain)
         || risk::ends_what_is_asked(name, &texts, &plain).is_some()
 }
 

@@ -946,6 +946,10 @@ mod tests {
         let cancel = "tap --type button --name Cancel";
         assert!(asks(&(see("Cancel your subscription?") + cancel)));
         assert!(!asks(&(see("Delete this chat?") + cancel)));
+        assert!(asks(&(see("Cancelling cannot be undone.") + cancel)));
+        let no = "tap --type button --name No";
+        assert!(asks(&(see("Keep your subscription?") + no)));
+        assert!(!asks(&(see("Delete this chat?") + no)));
     }
 
     #[test]

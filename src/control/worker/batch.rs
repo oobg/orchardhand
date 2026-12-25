@@ -204,7 +204,6 @@ impl<C: Connect> Worker<C> {
         let mut in_switcher = false;
         let mut last_input: Option<&Step> = None;
         let mut has_moved = false;
-        let mut is_new_page = false;
         for (i, step) in steps.iter().enumerate() {
             // A look during the batch does not count, because the caller has not
             // seen it. Leaving an app needs none.
@@ -223,12 +222,11 @@ impl<C: Connect> Worker<C> {
             self.check_step(step, sent, most_time)
                 .map_err(|reason| (i, reason))?;
             if leaves {
-                (has_moved, is_new_page) = (false, true);
+                has_moved = false;
             }
-            // Any other step may have moved the fields, also when the keyboard stays the same.
-            let is_known = i == 0 || is_new_page;
-            if !is_known && is_point(step) && needs_field(&steps[i + 1..]) {
-                let why = "a step before this tap may have moved the field that the text is for; tap it by its name, or end the batch before this tap, look at the screen, and send the rest then";
+            // Any step may have moved the fields. An app can also open with its keyboard up.
+            if i > 0 && is_point(step) && needs_field(&steps[i + 1..]) {
+                let why = "a tap at a point can lead to a text only as the first step, because a step before it may have moved the field; tap the field by its name, or end the batch before this tap, look at the screen, and send the rest then";
                 return Err((i, Reason::Invalid(why.into())));
             }
             let is_blind = is_point(step) || matches!(step, Step::Scroll { .. });
@@ -249,7 +247,6 @@ impl<C: Connect> Worker<C> {
             }
             if step.is_input() {
                 sent = true;
-                is_new_page = leaves;
                 last_input = Some(step);
             }
         }
@@ -403,7 +400,6 @@ impl<C: Connect> Worker<C> {
                     run.tapped = Some(Tapped {
                         field,
                         by_name: false,
-                        is_checked: false,
                     });
                 }
                 let tap = Tap {
@@ -636,7 +632,7 @@ impl<C: Connect> Worker<C> {
                 let field = || {
                     let id = picked.as_ref().ok()?;
                     let element = tree.elements.iter().find(|e| e.id == *id)?;
-                    Some(Tapped::on(tree, element))
+                    Some(Tapped::on(element))
                 };
                 let now = match (&picked, before_text) {
                     (Err(Unpicked::Never), _) => Chosen::Never,
