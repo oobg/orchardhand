@@ -119,7 +119,7 @@ impl<C: Connect> Worker<C> {
     /// Before Return, right after a text: an app may have completed it since. When the field
     /// cannot be read, what the caller saw has to do, as after anything else.
     pub(super) async fn still_holds(&mut self, written: &Written) -> Result<(), Reason> {
-        let reading = self.start_reading()?;
+        let reading = self.start_reading(true)?;
         let Some(tree) = self.wait_for_tree(reading).await? else {
             return Ok(());
         };
