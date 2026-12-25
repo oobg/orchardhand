@@ -156,6 +156,8 @@ keyboard: 35 of 48 elements (6 button, 29 key), from e14 to e48
 $ ohand screen --section Anna
 ```
 
+- **When the list and one section would be as long as the whole screen, `--outline` gives the whole screen**, and says so
+  in the last line. Short screens and screens without headings are like that.
 - A section begins at a heading and goes on until the next one. `start` is what comes before the first heading. An app
   without headings has only that.
 - `keyboard` is the keyboard on the screen, while a field has the cursor.
