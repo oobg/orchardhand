@@ -625,6 +625,7 @@ impl From<&Reason> for Why {
             Reason::OldMark => Code::OldScreen,
             Reason::Incomplete => Code::Incomplete,
             Reason::AppsSilent => Code::AppsSilent,
+            Reason::AppsUnlisted => Code::AppsUnlisted,
             Reason::Phone(_) => Code::Iphone,
             _ => Code::Refused,
         };

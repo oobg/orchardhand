@@ -219,8 +219,11 @@ codes! {
         "The iPhone answered with an error, or the connection broke."
         "Read the message. Look with `ohand screen --image now.png` before you go on. It also connects again.";
     AppsSilent "apps_silent"
-        "The iPhone answers, but not when it is asked for its apps or to open one."
+        "The iPhone answers, but not when it is asked to open an app."
         "Ask the owner to restart the iPhone and unlock it once. That helped the one time that this was seen.";
+    AppsUnlisted "apps_unlisted"
+        "The iPhone does not say which apps it has. Opening them can work all the same."
+        "Open the app by its bundle ID, such as `ohand open com.apple.calculator`.";
     NetFailed "net_failed"
         "`ohand net` could not read what Safari sends and receives."
         "Read the message. Safari has to be open, and the Web Inspector has to be on in its settings. Only the owner turns that on.";

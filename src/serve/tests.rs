@@ -485,7 +485,10 @@ async fn says_that_only_apps_get_no_answer() {
     assert!(opened.to_string().contains("Restarting"), "{opened}");
     let status = result(server.call("iphone_status", json!({}))).await;
     let said = status["content"][0]["text"].as_str().unwrap();
-    assert!(said.contains("not when it is asked for its apps"), "{said}");
+    assert!(
+        said.contains("not when it is asked to open an app"),
+        "{said}"
+    );
     server.phone.trouble(Trouble::None);
     server.look().await;
     let open = json!({ "app": "com.example.other" });

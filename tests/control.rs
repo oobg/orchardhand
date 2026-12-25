@@ -1599,13 +1599,13 @@ async fn an_iphone_that_is_silent_only_about_apps_is_noticed() {
     let control = start(&phone);
     at(&phone).apps_silent = true;
     for _ in 0..2 {
-        assert_eq!(control.apps().await, Err(Reason::AppsSilent));
-        assert!(control.are_apps_silent());
+        assert_eq!(control.apps().await, Err(Reason::AppsUnlisted));
+        assert!(!control.are_apps_silent(), "apps may still open");
         assert_eq!(control.link(), Link::Up);
     }
     let by_name = control.open(launch("Maps")).await;
     assert_eq!(by_name.outcome, Outcome::NotSent);
-    assert_eq!(by_name.reason, Some(Reason::AppsSilent));
+    assert_eq!(by_name.reason, Some(Reason::AppsUnlisted));
     // The rest works.
     assert_eq!(control.front().await, Ok(Front::App(APP.into())));
     assert_eq!(control.tap(middle()).await.outcome, Outcome::Sent);
@@ -1672,7 +1672,7 @@ async fn a_list_of_apps_is_not_cut_off_when_nobody_waits() {
     leave_listing(&phone, &control).await;
     // The next one joins it, and other requests run meanwhile.
     assert_eq!(control.tap(middle()).await.outcome, Outcome::Sent);
-    assert_eq!(control.apps().await, Err(Reason::AppsSilent));
+    assert_eq!(control.apps().await, Err(Reason::AppsUnlisted));
     assert!(control.apps().await.is_ok());
     assert!(!control.are_apps_silent());
     assert_eq!(at(&phone).lists, [1, 1, 0]);
@@ -1739,7 +1739,7 @@ async fn closing_waits_for_a_list_of_apps_only_for_a_moment() {
     let control = start(&phone);
     look(&control).await;
     at(&phone).apps_silent = true;
-    assert_eq!(control.apps().await, Err(Reason::AppsSilent));
+    assert_eq!(control.apps().await, Err(Reason::AppsUnlisted));
     let began = Instant::now();
     assert!(control.close().await);
     assert!(began.elapsed() < Duration::from_millis(200));
@@ -1772,13 +1772,46 @@ async fn a_list_that_never_comes_does_not_block_a_later_one() {
     let control = start(&phone);
     look(&control).await;
     at(&phone).list_delay = Duration::from_secs(3600);
-    assert_eq!(control.apps().await, Err(Reason::AppsSilent));
+    assert_eq!(control.apps().await, Err(Reason::AppsUnlisted));
     at(&phone).list_delay = Duration::ZERO;
-    // An app that opens shows that the phone would have answered.
+    // Apps open all the same, and the next list is not asked for at once.
     let report = control.open(launch("com.example.maps")).await;
     assert_eq!(report.outcome, Outcome::Sent);
+    assert_eq!(control.apps().await, Err(Reason::AppsUnlisted));
+    sleep(31 * SECOND).await;
     assert!(control.apps().await.is_ok());
     assert_eq!(at(&phone).lists, [2, 1, 1]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_name_from_an_earlier_list_opens_without_another() {
+    let phone = phone();
+    let app = |name: &str, id: &str| App {
+        name: name.into(),
+        bundle_id: id.into(),
+    };
+    at(&phone).apps = vec![
+        app("Maps", "com.example.maps"),
+        app("Twin", "com.example.a"),
+        app("Twin", "com.example.b"),
+    ];
+    let control = start(&phone);
+    assert!(control.known_apps().is_empty());
+    assert!(control.apps().await.is_ok());
+    assert_eq!(control.known_apps().len(), 3);
+    at(&phone).list_delay = Duration::from_secs(3600);
+    let began = Instant::now();
+    let report = control.open(launch("Maps")).await;
+    assert_eq!(report.outcome, Outcome::Sent);
+    assert!(began.elapsed() < 5 * SECOND);
+    assert_eq!(at(&phone).lists, [1, 1, 0]);
+    // Two of that name, and one that nobody knows.
+    for name in ["Twin", "New"] {
+        let report = control.open(launch(name)).await;
+        assert_eq!(report.outcome, Outcome::NotSent);
+        assert_eq!(report.reason, Some(Reason::AppsUnlisted), "{name}");
+    }
+    assert_eq!(at(&phone).launched, ["com.example.maps"]);
 }
 
 #[tokio::test(start_paused = true)]
@@ -1790,7 +1823,7 @@ async fn a_list_that_was_cut_off_is_asked_for_again_later_each_time() {
     while begun.len() < 5 {
         let before = at(&phone).lists[0];
         // Refused in either case, without a second list next to the first.
-        assert_eq!(control.apps().await, Err(Reason::AppsSilent));
+        assert_eq!(control.apps().await, Err(Reason::AppsUnlisted));
         let [all, came, cut] = at(&phone).lists;
         assert!(all - came - cut <= 1);
         if all > before {
