@@ -743,7 +743,10 @@ pub const MORE: &[More] = &[
     More {
         command: "preset check",
         time: "2 to 4 s",
-        examples: &["ohand preset check calc"],
+        notes: &[
+            "Open the app first. For one of your own, this compares the steps up to the first tap or text and says for each whether it fits. The later ones cannot be told from this screen.",
+        ],
+        examples: &["ohand preset check calc", "ohand preset check note"],
         ..NONE
     },
     More {
