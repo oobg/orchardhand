@@ -7,6 +7,8 @@ let code = location.hash.slice(1);
 if (!/^[\w-]{22}$/.test(code)) code = "";
 history.replaceState(null, "", location.pathname);
 let text = "", step = "waiting", asking = false, pressed = false, copied = false, timer;
+// What was typed and asked about, and the question that is on its way.
+let tried = "", looking = Promise.resolve();
 // The request on the page, and whether its buttons work yet.
 let plea = null, ready = false, done, soon;
 
@@ -16,9 +18,9 @@ $("code").required = !code;
 
 const words = () => $("words").dataset;
 
-async function send(path, body, type) {
+async function send(path, body = code || digits(), type) {
   const headers = type ? { "Content-Type": type } : {};
-  const response = await fetch(path, { method: "POST", body: body || code || digits(), headers, cache: "no-store" });
+  const response = await fetch(path, { method: "POST", body, headers, cache: "no-store" });
   return { ok: response.ok, status: response.status, said: response.ok ? await response.json() : null };
 }
 
@@ -110,16 +112,25 @@ function later() {
 }
 
 // What it hears while the button works is old, and the button hears more.
-async function look() {
+function look() {
+  if (!asking) looking = learn();
+}
+
+async function learn() {
   clearTimeout(timer);
-  if (asking || pressed || document.hidden || !(code || digits().length === 6 && step !== "waiting")) return;
+  const typed = digits();
+  // Wrong digits use up a guess, so nothing asks about them again by itself.
+  if (pressed || document.hidden || !code && (typed.length !== 6 || typed === tried)) return;
+  if (!code) tried = typed;
   asking = true;
   try {
-    const { ok, status, said } = await send("/step");
+    const { ok, status, said } = await send("/step", code || typed);
     if (!pressed) {
       $("lost").textContent = "";
-      if (ok) news(said);
-      else if (status === 403) refused();
+      if (ok) {
+        code ||= typed;
+        news(said);
+      } else if (status === 403) refused();
     }
   } catch {
     $("lost").textContent = words().lost;
@@ -127,6 +138,12 @@ async function look() {
   asking = false;
   later();
 }
+
+// The page counts as open from the last digit on, so that a computer can ask.
+$("code").addEventListener("input", () => {
+  if (digits().length < 6) tried = "";
+  look();
+});
 
 // After a wrong key in the address, the digits are asked for.
 function refused() {
@@ -141,6 +158,11 @@ function refused() {
 
 $("ask").addEventListener("submit", async (event) => {
   event.preventDefault();
+  if (!code) {
+    // The same digits would count twice.
+    await looking;
+    if (!digits()) return;
+  }
   if (pressed) return;
   pressed = true;
   $("wrong").textContent = "";
