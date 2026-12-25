@@ -447,7 +447,15 @@ pub async fn let_in_until_stopped(store: &Store, invite: Invite) -> Result<bool>
         () = asked_to_end() => None,
     };
     if done.is_none() {
-        terminal.say(&Line::InviteStopped.into());
+        // The agent may have come at the last moment.
+        let welcomed = store
+            .read()
+            .ok()
+            .and_then(|state| Some(state.welcomed()?.step));
+        terminal.say(&match welcomed {
+            Some(Step::Connected) => Line::AgentStays.into(),
+            _ => Line::InviteStopped.into(),
+        });
     }
     Ok(done.unwrap_or(false))
 }
@@ -473,7 +481,7 @@ impl<O: Owner> Drop for Going<'_, O> {
         // Read again, because a take may be in a mark.
         match ended.and_then(|_| self.store.read()) {
             Err(_) => {
-                complain!("warning: agents may still be kept out. `ohand give` lets them in again");
+                self.owner.say(&Line::StillKeptOut.into());
             }
             // As with Ctrl-C while this still waits for it.
             Ok(state) if !self.has_stopped && !state.is_taken() => {

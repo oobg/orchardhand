@@ -16,6 +16,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use super::{private, state::Store};
+use crate::{aloud::warn_once, cli::setup::words::Line};
 
 /// Of each file.
 const MAX_SIZE: usize = 1024 * 1024;
@@ -146,7 +147,9 @@ pub fn write(store: &Store, kind: Kind, connection: &str, app: &str, action: &st
         times: 1,
     };
     if let Err(e) = add(store, kind, entry.clone(), MAX_SIZE) {
-        complain!("warning: cannot write the activity log: {e}");
+        warn_once(Line::NotLogged, || {
+            complain!("warning: cannot write the activity log: {e}");
+        });
         if let Some(waiting) = held_back(store).of(kind) {
             waiting.add(entry);
         }

@@ -516,6 +516,19 @@ impl State {
         }
     }
 
+    /// The server may run for this iPhone soon, and whoever came before anybody noted for
+    /// which iPhone has to be invited again.
+    pub fn starts_anew(&mut self, iphone: &str) {
+        if self.iphone.is_none() {
+            self.iphone = Some(iphone.to_owned());
+            self.generation += 1;
+            self.connections.clear();
+            self.asking.clear();
+            self.end_welcome(Step::Over);
+            self.invitations.clear();
+        }
+    }
+
     /// Whether it is noted for which iPhone the connections are.
     pub fn knows_its_iphone(&self) -> bool {
         self.iphone.is_some()

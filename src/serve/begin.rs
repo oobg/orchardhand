@@ -6,7 +6,6 @@ use std::{
     io,
     path::{Path, PathBuf},
     process::Stdio,
-    sync::atomic::Ordering::Relaxed,
     time::Duration,
 };
 
@@ -20,7 +19,8 @@ use super::{
     state::Store,
 };
 use crate::{
-    cli::{keeper, saved::Address},
+    aloud,
+    cli::{keeper, saved::Address, setup::words::Words},
     control::{Connect, Fault, Say, Services, iphone::Tailscale},
     ending::asked_to_end,
     identity::Pairing,
@@ -60,8 +60,13 @@ fn saved(store: &Store) -> Result<(Address, String)> {
     Ok((iphone, name))
 }
 
-/// Serves the saved iPhone in this process, until `end`. Says only what goes wrong.
-pub async fn here(store: Store, end: impl Future<Output = ()>) -> Result<()> {
+/// Serves the saved iPhone in this process, until `end`. Only what goes wrong is said,
+/// through `say`.
+pub async fn here(
+    store: Store,
+    say: impl Fn(&Words) + Send + 'static,
+    end: impl Future<Output = ()>,
+) -> Result<()> {
     let (iphone, _) = saved(&store)?;
     let options = Options {
         port: DEFAULT_PORT,
@@ -72,15 +77,16 @@ pub async fn here(store: Store, end: impl Future<Output = ()>) -> Result<()> {
         commands: None,
         screen: None,
     };
-    crate::IS_QUIET.store(true, Relaxed);
+    aloud::through(say);
     let ended = with_iphone_until(options, iphone, end).await;
-    crate::IS_QUIET.store(false, Relaxed);
+    aloud::no_more();
     ended
 }
 
-/// From now on, everything that the server of [`here`] says is printed again.
-pub fn talk_again() {
-    crate::IS_QUIET.store(false, Relaxed);
+/// Agents that came before anybody noted for which iPhone cannot use the saved one.
+pub fn leave_unknown_agents(store: &Store) -> Result<()> {
+    let (_, iphone) = saved(store)?;
+    store.update(|s| s.starts_anew(&iphone))
 }
 
 /// Waits until the server for the saved iPhone is ready.
@@ -114,7 +120,12 @@ pub async fn at_login(store: &Store) -> Result<()> {
     is_ready(store).await
 }
 
-/// Ends that. A server that it started ends too.
+/// Why [`at_login`] would not work. Changes nothing.
+pub async fn try_at_login() -> Result<()> {
+    set_at_login(AtLogin::Try).await
+}
+
+/// Ends that. A server that it started ends too, and nothing is installed.
 pub async fn not_at_login() -> Result<()> {
     set_at_login(AtLogin::Off).await
 }
@@ -197,9 +208,13 @@ pub fn can_be_at_login() -> bool {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AtLogin {
+    Try,
     On,
     Off,
 }
+
+/// The scripts say this about a program that they did not install.
+pub const OTHER_PROGRAM: &str = "was not installed by this script";
 
 /// The script that installs ohand also knows how to start it at login, and how to
 /// remove all of that again.
@@ -218,20 +233,27 @@ async fn set_at_login(at_login: AtLogin) -> Result<()> {
     } else {
         run_script(&mut bash(&program, at_login), SCRIPT).await
     };
-    done.map_err(failed)?
-        .map_err(|why| Error::Invalid(format!("ohand was not installed: {why}")))
+    done.map_err(failed)?.map_err(|why| {
+        Error::Invalid(match at_login {
+            AtLogin::On => format!("ohand was not installed: {why}"),
+            AtLogin::Try | AtLogin::Off => why,
+        })
+    })
 }
 
 fn bash(program: &Path, at_login: AtLogin) -> Command {
     let mut command = Command::new("bash");
+    command.args(["-s", "--"]);
     // Setup itself may be what runs this.
-    command
-        .args(["-s", "--", "--no-setup", "--from"])
-        .arg(program)
-        .arg(match at_login {
-            AtLogin::On => "--autostart",
-            AtLogin::Off => "--no-autostart",
-        });
+    match at_login {
+        AtLogin::Try => command
+            .args(["--check", "--autostart", "--from"])
+            .arg(program),
+        AtLogin::On => command
+            .args(["--no-setup", "--autostart", "--from"])
+            .arg(program),
+        AtLogin::Off => command.arg("--remove-autostart"),
+    };
     command
 }
 
@@ -276,18 +298,18 @@ async fn with_powershell(
     let name = format!("ohand-install-{}.ps1", uuid::Uuid::new_v4());
     let file = std::env::temp_dir().join(name);
     crate::cli::saved::write_new(&file, include_bytes!("../../scripts/install.ps1"))?;
-    let ended = Command::new("powershell.exe")
+    let mut command = Command::new("powershell.exe");
+    command
         .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
-        .arg(&file)
-        .args(["-NoSetup", "-From"])
-        .arg(program)
-        .arg(match at_login {
-            AtLogin::On => "-Autostart",
-            AtLogin::Off => "-NoAutostart",
-        })
-        .stdin(Stdio::null())
-        .output()
-        .await;
+        .arg(&file);
+    match at_login {
+        AtLogin::Try => command.args(["-Check", "-Autostart", "-From"]).arg(program),
+        AtLogin::On => command
+            .args(["-NoSetup", "-Autostart", "-From"])
+            .arg(program),
+        AtLogin::Off => command.arg("-RemoveAutostart"),
+    };
+    let ended = command.stdin(Stdio::null()).output().await;
     let _ = std::fs::remove_file(&file);
     Ok(said(&ended?))
 }
@@ -334,30 +356,36 @@ mod tests {
         assert!(done.unwrap().is_err());
     }
 
+    /// Nothing starts with the computer here: the script gets a home folder of its own.
     #[cfg(unix)]
     #[tokio::test]
-    async fn installs_itself_without_a_checkout() {
+    async fn looks_first_and_removes_without_installing() {
         let folder = temporary();
         let folder = folder.dir();
-        let program = folder.join("a new ohand");
+        let (home, bin) = (folder.join("home"), folder.join("home/.cargo/bin"));
+        std::fs::create_dir_all(&bin).unwrap();
+        let program = bin.join("ohand");
         std::fs::write(&program, "#!/bin/sh\necho 'ohand 1'\n").unwrap();
         std::fs::set_permissions(
             &program,
             std::os::unix::fs::PermissionsExt::from_mode(0o700),
         )
         .unwrap();
-        let bin = folder.join("home/bin");
-        let mut command = bash(&program, AtLogin::Off);
-        command
-            .env("HOME", folder.join("home"))
-            .env("OHAND_INSTALL_DIR", &bin)
-            .env_remove("XDG_CONFIG_HOME")
-            .stdout(Stdio::null());
-        // Again, as after an update.
-        for _ in 0..2 {
-            assert!(run_script(&mut command, SCRIPT).await.unwrap().is_ok());
-            let installed = std::fs::read(bin.join("ohand")).unwrap();
-            assert_eq!(installed, std::fs::read(&program).unwrap());
-        }
+        let run = async |at_login| {
+            let mut command = bash(&program, at_login);
+            let path = std::env::var("PATH").unwrap();
+            command
+                .env("HOME", &home)
+                .env("PATH", format!("{}:{path}", bin.display()))
+                .env_remove("OHAND_INSTALL_DIR")
+                .env_remove("XDG_CONFIG_HOME");
+            run_script(&mut command, SCRIPT).await.unwrap()
+        };
+        // As cargo puts it there.
+        let why = run(AtLogin::Try).await.unwrap_err();
+        assert!(why.contains(OTHER_PROGRAM), "{why}");
+        assert_eq!(run(AtLogin::Off).await, Ok(()));
+        let found = || std::fs::read_dir(&home).unwrap().count();
+        assert_eq!(found(), 1, "it installed something");
     }
 }

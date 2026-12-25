@@ -23,7 +23,9 @@ struct Pretend {
     is_there: bool,
     /// Some other ohand serves the iPhone.
     is_served: bool,
-    has_agent: bool,
+    has_agent: Cell<bool>,
+    /// One comes while it is invited.
+    comes: bool,
     is_elsewhere: bool,
     adopts: bool,
     /// How letting an agent in ends, one after the other.
@@ -34,6 +36,11 @@ struct Pretend {
     ends_after: Option<Duration>,
     server_fails: bool,
     login_fails: bool,
+    /// Why the installer would refuse.
+    cannot_install: Option<&'static str>,
+    is_new: bool,
+    /// It is disconnected before it did anything.
+    is_cut: Cell<bool>,
     said: RefCell<Vec<Line>>,
     /// What happened, apart from words.
     did: RefCell<Vec<&'static str>>,
@@ -63,7 +70,11 @@ impl Pretend {
     /// `None` when it still runs after an hour.
     async fn run(&self, at_login: bool) -> Option<bool> {
         self.began.set(Some(Instant::now()));
-        let done = timeout(Duration::from_secs(3600), finish(self, at_login)).await;
+        let done = timeout(
+            Duration::from_secs(3600),
+            finish(self, at_login, self.is_new),
+        )
+        .await;
         done.ok().map(|done| done.unwrap())
     }
 
@@ -109,11 +120,17 @@ impl Home for Pretend {
     }
 
     fn has_agent(&self) -> Result<bool> {
-        Ok(self.has_agent)
+        Ok(self.has_agent.get())
     }
 
     fn adopts_agents(&self) -> Result<bool> {
         Ok(self.adopts)
+    }
+
+    fn leaves_agents(&self) -> Result<()> {
+        self.did("leave");
+        self.has_agent.set(false);
+        Ok(())
     }
 
     async fn serve(&self, end: impl Future<Output = ()>) -> Result<()> {
@@ -137,26 +154,33 @@ impl Home for Pretend {
     async fn let_in(&self) -> Result<Option<String>> {
         sleep(Duration::from_secs(1)).await;
         let next = self.let_in.borrow_mut().pop_front();
+        if self.comes {
+            self.has_agent.set(true);
+        }
         match next {
             Some(done) => done,
             None => pending().await,
         }
     }
 
-    async fn first_use(&self, invitation: &str) {
+    async fn first_use(&self, invitation: &str) -> bool {
         assert_eq!(invitation, "one");
+        if self.is_cut.take() {
+            return false;
+        }
         if self.never_used {
             pending::<()>().await;
         }
         sleep(Duration::from_secs(1)).await;
-    }
-
-    fn talk_again(&self) {
-        self.did("talk");
+        true
     }
 
     fn can_be_at_login(&self) -> bool {
         !self.login_fails || self.is_there
+    }
+
+    async fn try_at_login(&self) -> Result<()> {
+        self.cannot_install.map_or(Ok(()), |why| Err(error(why)))
     }
 
     async fn at_login(&self) -> Result<()> {
@@ -189,7 +213,7 @@ async fn only_a_yes_starts_it_at_login() {
         let said = home.said.take();
         assert_eq!(said[..4], MET);
         assert_eq!(said[4..], [Line::KeepOpen, Line::Ended], "{no}");
-        assert_eq!(home.did.take(), ["serve", "talk", "let go"]);
+        assert_eq!(home.did.take(), ["serve", "let go"]);
     }
     for yes in ["y", "Y", " yes", "ㅛ", "네"] {
         let home = Pretend::there().answering([yes]);
@@ -265,7 +289,7 @@ async fn a_running_server_is_used_and_left_alone() {
     assert_eq!(home.run(false).await, Some(true));
     assert_eq!(home.said.take(), [Line::AskIt, Line::AllSet]);
     let home = served(Pretend {
-        has_agent: true,
+        has_agent: Cell::new(true),
         ..Pretend::there()
     });
     assert_eq!(home.run(false).await, Some(true));
@@ -274,7 +298,7 @@ async fn a_running_server_is_used_and_left_alone() {
     for (is_there, then) in [(true, Line::HasAgent), (false, Line::InviteLater)] {
         let home = served(Pretend {
             is_there,
-            has_agent: true,
+            has_agent: Cell::new(true),
             ..Pretend::default()
         });
         assert_eq!(home.run(true).await, Some(true));
@@ -284,12 +308,20 @@ async fn a_running_server_is_used_and_left_alone() {
     let home = served(Pretend::there().ending_after(0));
     assert_eq!(home.run(false).await, Some(true));
     assert_eq!(home.said.take(), [Line::InviteStopped]);
+    // It came already, and the server goes on without this command.
+    let home = served(Pretend {
+        comes: true,
+        never_used: true,
+        ..Pretend::there().ending_after(60)
+    });
+    assert_eq!(home.run(false).await, Some(true));
+    assert_eq!(home.said.take(), [Line::AskIt, Line::AgentStays]);
 
     let home = Pretend {
         is_elsewhere: true,
         ..Pretend::there()
     };
-    let why = finish(&home, false).await.unwrap_err().to_string();
+    let why = finish(&home, false, false).await.unwrap_err().to_string();
     assert!(why.contains("another iPhone"), "{why}");
 }
 
@@ -297,7 +329,7 @@ async fn a_running_server_is_used_and_left_alone() {
 #[tokio::test(start_paused = true)]
 async fn an_agent_from_before_needs_no_invitation() {
     let home = Pretend {
-        has_agent: true,
+        has_agent: Cell::new(true),
         ..Pretend::there().answering(["y"])
     };
     assert_eq!(home.run(false).await, Some(true));
@@ -310,26 +342,87 @@ async fn an_agent_from_before_needs_no_invitation() {
     assert_eq!(home.said.take(), expected);
 }
 
-/// The server does it as soon as it starts, and only once.
+/// The server would take them over as soon as it starts.
 #[tokio::test(start_paused = true)]
-async fn says_before_the_server_starts_that_it_takes_agents_over() {
-    for (is_there, at_login, says) in [
+async fn agents_of_an_unknown_iphone_stay_only_after_a_yes() {
+    for (is_new, answer, asks, stays) in [
+        (false, "", true, false),
+        (false, "n", true, false),
+        (false, "y", true, true),
+        // None of them was let in for an iPhone that is new.
+        (true, "y", false, false),
+    ] {
+        let home = Pretend {
+            adopts: true,
+            has_agent: Cell::new(true),
+            is_new,
+            ..Pretend::there().answering([answer]).ending_after(60)
+        };
+        home.run(false).await;
+        let said = home.said.take();
+        assert_eq!(said.contains(&Line::MayStay), asks, "{answer}");
+        assert_eq!(said.contains(&Line::LeftOut), !stays, "{answer}");
+        assert_eq!(said.contains(&Line::HasAgent), stays, "{answer}");
+        let did = home.did.take();
+        assert_eq!(did[0], if stays { "serve" } else { "leave" });
+    }
+    // Nobody can answer, so nobody stays. If no server starts, nothing is decided.
+    for (at_login, is_new, leaves) in [
         (true, false, true),
         (false, true, true),
-        // No server starts here.
         (false, false, false),
     ] {
         let home = Pretend {
-            is_there,
             adopts: true,
-            has_agent: true,
-            server_fails: true,
+            is_new,
             ..Pretend::default()
         };
-        home.run(at_login).await;
-        let first = home.said.take()[0];
-        assert_eq!(first == Line::AdoptsAgents, says, "{is_there} {at_login}");
+        assert_eq!(home.run(at_login).await, Some(true));
+        assert_eq!(home.said.take().contains(&Line::LeftOut), leaves);
     }
+    // Ctrl-C at the question decides nothing either.
+    let home = Pretend {
+        adopts: true,
+        ..Pretend::there().ending_after(5)
+    };
+    assert_eq!(home.run(false).await, Some(false));
+    assert_eq!(home.said.take(), [Line::MayStay, Line::Stopped]);
+    assert!(home.did.take().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_server_goes_on_when_it_cannot_start_at_login() {
+    for (why, line) in [
+        ("no systemd", Line::CannotStartAtLogin),
+        (
+            "/x/ohand was not installed by this script, or was changed since",
+            Line::OtherProgram,
+        ),
+    ] {
+        for at_login in [false, true] {
+            let home = Pretend {
+                cannot_install: Some(why),
+                ..Pretend::there().answering(["y"]).ending_after(3000)
+            };
+            assert_eq!(home.run(at_login).await, Some(true));
+            let said = home.said.take();
+            assert_eq!(said[said.len() - 3..], [line, Line::KeepOpen, Line::Ended]);
+            assert_eq!(home.did.take(), ["serve", "let go"]);
+        }
+    }
+}
+
+/// For example because its invitation came a second time.
+#[tokio::test(start_paused = true)]
+async fn invites_again_when_the_agent_was_disconnected() {
+    let home = Pretend::there().answering([""]);
+    home.is_cut.set(true);
+    home.let_in.borrow_mut().push_back(Ok(Some("one".into())));
+    assert_eq!(home.run(false).await, None);
+    let said = home.said.take();
+    let first = [Line::AskIt, Line::WhileOpen, Line::InviteAgain];
+    assert_eq!(said[..3], first);
+    assert_eq!(said[3..], MET);
 }
 
 #[tokio::test(start_paused = true)]

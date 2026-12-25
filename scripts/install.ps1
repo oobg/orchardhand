@@ -40,9 +40,13 @@ param(
     [Parameter(ParameterSetName = 'Install')] [switch] $NoAutostart,
     # Never begin "ohand setup" afterwards.
     [Parameter(ParameterSetName = 'Install')] [switch] $NoSetup,
+    # Only say why the rest would not work.
+    [Parameter(ParameterSetName = 'Install')] [switch] $Check,
+    # Only stop running it at sign-in.
+    [Parameter(ParameterSetName = 'RemoveAutostart', Mandatory)] [switch] $RemoveAutostart,
     [Parameter(ParameterSetName = 'Uninstall', Mandatory)] [switch] $Uninstall,
     # Default: where it is installed, or .local\bin, bin or .cargo\bin in the user's
-    # folder if that is in PATH already, or %LOCALAPPDATA%\Programs\orchardhand.
+    # folder if that is in PATH already and only theirs to change, or %LOCALAPPDATA%\Programs\orchardhand.
     [string] $InstallDir
 )
 Set-StrictMode -Version 2
@@ -64,9 +68,23 @@ function Test-InPath([string] $Folder) {
     return @($env:Path -split ';' | ForEach-Object { $_.TrimEnd('\') }) -contains $Folder.TrimEnd('\')
 }
 
+# Whether other users can change what is in this folder.
+function Test-Shared([string] $Folder) {
+    # Writing, adding, deleting, or changing who may do that. Also for "everything".
+    $changes = 0x2 -bor 0x4 -bor 0x40 -bor 0x10000 -bor 0x40000 -bor 0x80000 -bor 0x10000000 -bor 0x40000000
+    # The user, Windows itself, administrators, and whoever makes a file.
+    $trusted = @([Security.Principal.WindowsIdentity]::GetCurrent().User.Value, 'S-1-5-18', 'S-1-5-32-544', 'S-1-3-0', 'S-1-3-4',
+        'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464')
+    $rules = (Get-Acl -LiteralPath $Folder).GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])
+    return @($rules | Where-Object {
+        $_.AccessControlType -eq 'Allow' -and ([int] $_.FileSystemRights -band $changes) -and
+            $trusted -notcontains $_.IdentityReference.Value
+    }).Count -gt 0
+}
+
 if (-not $InstallDir) {
     $InstallDir = if ($Installed) { Split-Path -Parent $Installed.Program } else {
-        $found = $Usual | Where-Object { (Test-InPath $_) -and (Test-Path -LiteralPath $_ -PathType Container) } |
+        $found = $Usual | Where-Object { (Test-InPath $_) -and (Test-Path -LiteralPath $_ -PathType Container) -and -not (Test-Shared $_) } |
             Select-Object -First 1
         if ($found) { $found } else { Join-Path $Programs 'orchardhand' }
     }
@@ -177,6 +195,18 @@ function Register-Autostart {
         -Description $TaskAbout | Out-Null
 }
 
+if ($RemoveAutostart) {
+    if (Get-Autostart) {
+        Remove-Autostart
+        Write-Output 'ohand does not start when you sign in any more.'
+    } elseif (Get-Task) {
+        throw "The task $TaskName was not made by this script, or was changed since. Remove it yourself if it is not needed."
+    } else {
+        Write-Output 'ohand does not start when you sign in.'
+    }
+    return
+}
+
 if ($Autostart -and $NoAutostart) { throw 'Use either -Autostart or -NoAutostart.' }
 if ($Download -and $From) { throw 'Use either -Download or -From.' }
 if ($ServeArgs.Count -and -not $Autostart) { throw '-ServeArgs needs -Autostart.' }
@@ -216,6 +246,8 @@ if ($Uninstall) {
     Write-Output 'Removed ohand. Pairing files and downloads were not touched.'
     return
 }
+
+if ($Check) { return }
 
 # Copying and checking comes before replacing, so that a failure leaves the old
 # version in place.

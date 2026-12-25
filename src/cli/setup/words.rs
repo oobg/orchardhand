@@ -1,8 +1,8 @@
 //! Every sentence of `ohand setup` and `ohand invite`, in each language, side by side.
 //!
 //! They are meant to be heard: whole sentences, one or two at a time, and never a key
-//! or the text of an invitation. Only three name a device: which iPhone it is, the
-//! address that the owner types on the iPhone, and where a new agent is.
+//! or the text of an invitation. Only a few name a device, where
+//! the owner has to know which one.
 
 use std::path::{Path, PathBuf};
 
@@ -208,6 +208,12 @@ lines! {
     NoSuchIphone
         "None of your iPhones in Tailscale has the name that you gave. These are online. {detail}"
         "Tailscale에 그 이름의 아이폰이 없습니다. 지금 켜져 있는 것은 이렇습니다. {detail}";
+    OtherSaved
+        "Your saved iPhone is called {detail}, and that is not the name that you gave. Nothing was changed. To connect another iPhone, add --pair-again to the same command."
+        "저장된 아이폰의 이름은 {detail}입니다. 넣은 이름과 다릅니다. 바뀐 것은 없습니다. 다른 아이폰을 연결하려면 같은 명령에 --pair-again을 붙이세요.";
+    SavedUnnamed
+        "ohand cannot tell the name of your saved iPhone now, so it did not connect. Nothing was changed. To use the saved one, leave out --iphone."
+        "지금은 저장된 아이폰의 이름을 알 수 없어서 연결하지 않았습니다. 바뀐 것은 없습니다. 저장된 아이폰을 쓰려면 --iphone을 빼세요.";
     OtherIphone
         "The iPhone that you paired is not in Tailscale yet. Open the Tailscale app on that one and turn it on. If you never typed digits, press Control-C and run `{ohand} setup --pair-again`."
         "페어링한 아이폰이 아직 Tailscale에 없습니다. 그 아이폰에서 Tailscale 앱을 열고 켜세요. 숫자를 넣은 적이 없으면 Control-C를 누르고 `{ohand} setup --pair-again` 명령을 실행하세요.";
@@ -376,6 +382,9 @@ lines! {
     MayNotHaveStopped
         "Agents have control again, but it is not known whether the one that used the iPhone stopped before. Look at the iPhone."
         "에이전트가 다시 아이폰을 쓸 수 있습니다. 다만 전에 아이폰을 쓰던 에이전트가 멈췄는지는 알 수 없습니다. 아이폰을 확인하세요.";
+    AgentStays
+        "Stopped. Your agent stays connected. To disconnect it, run `{ohand} connections`, and then `{ohand} disconnect` with the ID from there."
+        "멈췄습니다. 에이전트는 계속 연결돼 있습니다. 끊으려면 `{ohand} connections` 명령을 실행하고, 거기에 나온 ID를 넣어 `{ohand} disconnect` 명령을 실행하세요.";
     InviteStopped
         "Stopped. The invitation is worth nothing now."
         "멈췄습니다. 이 초대는 이제 쓸 수 없습니다.";
@@ -384,9 +393,12 @@ lines! {
     HasAgent
         "An agent has been let in before. To let in another one, run `{ohand} invite`."
         "전에 초대한 에이전트가 있습니다. 다른 에이전트를 초대하려면 `{ohand} invite` 명령을 실행하세요.";
-    AdoptsAgents
-        "Agents were let in before, but ohand did not note for which iPhone. They will count for this one. If they are for another one, run `{ohand} disconnect --all`."
-        "전에 초대한 에이전트가 있는데, 어느 아이폰을 쓰게 했는지는 기록이 없습니다. 이제 이 아이폰을 쓸 수 있게 됩니다. 다른 아이폰을 쓰던 에이전트라면 `{ohand} disconnect --all` 명령을 실행하세요.";
+    MayStay
+        "Agents were let in before, but ohand did not note for which iPhone. May they use this one? For yes, type y and press Return. For no, only press Return, and they are disconnected."
+        "전에 초대한 에이전트가 있는데, 어느 아이폰을 쓰게 했는지는 기록이 없습니다. 이 아이폰을 쓰게 할까요? 그렇게 하려면 y를 넣고 Return을 누르세요. 아니면 Return만 누르세요. 그러면 그 에이전트의 연결을 끊습니다.";
+    LeftOut
+        "Agents that were let in before cannot use this iPhone. Each one needs a new invitation."
+        "전에 초대한 에이전트는 이 아이폰을 쓸 수 없습니다. 쓰게 하려면 다시 초대하세요.";
     InviteAgain
         "For a new invitation, press Return."
         "새로 초대하려면 Return을 누르세요.";
@@ -402,6 +414,12 @@ lines! {
     AtLogin
         "Start ohand by itself when you log in to this computer? Then you can close this window. For yes, type y and press Return. For no, only press Return."
         "이 컴퓨터에 로그인하면 ohand가 저절로 시작되게 할까요? 그러면 이 창을 닫아도 됩니다. 그렇게 하려면 y를 넣고 Return을 누르세요. 아니면 Return만 누르세요.";
+    CannotStartAtLogin
+        "ohand cannot start by itself yet, and nothing was changed. {detail} When that is solved, run `{ohand} setup --at-login`."
+        "아직 ohand가 저절로 시작되게 할 수 없습니다. 바뀐 것은 없습니다. 이유는 영어로 이렇습니다. {detail} 해결한 뒤 `{ohand} setup --at-login` 명령을 실행하세요.";
+    OtherProgram
+        "ohand cannot start by itself yet, and nothing was changed. This ohand was not put there by the install script, for example because cargo installed it. Move it away, install ohand with the script, and run its setup with --at-login."
+        "아직 ohand가 저절로 시작되게 할 수 없습니다. 바뀐 것은 없습니다. 지금 있는 ohand는 설치 스크립트로 넣은 것이 아닙니다. cargo로 설치했을 때 그렇습니다. 그것을 다른 곳으로 옮기고, 설치 스크립트로 다시 설치한 뒤, setup에 --at-login을 붙여 실행하세요.";
     KeepOpen
         "Then keep this window open. To stop ohand, press Control-C."
         "그러면 이 창을 열어 두세요. ohand를 멈추려면 Control-C를 누르세요.";
@@ -415,8 +433,34 @@ lines! {
         "A server for this iPhone runs already, so nothing was changed about the login. If it does not start by itself yet, stop it and run `{ohand} setup --at-login` again."
         "이 아이폰의 서버가 이미 실행 중이라서 로그인 설정은 바꾸지 않았습니다. 아직 저절로 시작되지 않는다면, 서버를 멈추고 `{ohand} setup --at-login` 명령을 다시 실행하세요.";
     NoLongerAtLogin
-        "ohand no longer starts by itself."
+        "ohand does not start by itself now."
         "이제 ohand가 저절로 시작되지 않습니다.";
+
+    // What the server has to say meanwhile.
+    Reused
+        "The invitation for {detail} came a second time, so its agent was disconnected. If the agent did not do that itself, someone else has the text."
+        "{detail}에게 준 초대가 두 번 들어와서 그 에이전트의 연결을 끊었습니다. 에이전트가 직접 한 일이 아니라면 다른 사람이 초대 글을 가지고 있습니다.";
+    InvitationUsed
+        "An invitation was used just now, from {detail}. If that was not your agent, run `{ohand} connections`, and then `{ohand} disconnect` with the ID from there."
+        "방금 {detail}에서 초대를 썼습니다. 내 에이전트가 아니라면 `{ohand} connections` 명령을 실행하고, 거기에 나온 ID를 넣어 `{ohand} disconnect` 명령을 실행하세요.";
+    MayBeHeld
+        "The iPhone did not confirm that the finger or key was lifted. Look at its screen."
+        "아이폰에서 손가락이나 키를 뗐는지 확인되지 않았습니다. 아이폰 화면을 확인하세요.";
+    StillKeptOut
+        "Agents may still be kept out. To let them in again, run `{ohand} give`."
+        "에이전트가 아직 아이폰을 쓰지 못할 수 있습니다. 다시 쓰게 하려면 `{ohand} give` 명령을 실행하세요.";
+    RefusedAway
+        "Something outside your Tailscale network tried to connect, and was refused."
+        "내 Tailscale 네트워크 밖에서 온 연결을 거절했습니다.";
+    RefusedOther
+        "Something that is not your iPhone tried to open the page for the iPhone, and was refused."
+        "아이폰이 아닌 기기가 아이폰용 페이지를 열려고 해서 거절했습니다.";
+    NotLogged
+        "The activity log cannot be written now, so what agents do may be missing there."
+        "지금 활동 기록을 쓸 수 없습니다. 에이전트가 한 일이 기록에 빠질 수 있습니다.";
+    ControlUnchanged
+        "The page in the browser could not change who has control. Run `{ohand} take` to take the iPhone back."
+        "브라우저 페이지에서 제어권을 바꾸지 못했습니다. 아이폰을 되찾으려면 `{ohand} take` 명령을 실행하세요.";
     NotServed
         "ohand stopped. {detail} To start it again, run `{ohand} serve`."
         "ohand가 멈췄습니다. 이유는 영어로 이렇습니다. {detail} 다시 시작하려면 `{ohand} serve` 명령을 실행하세요.";

@@ -122,17 +122,24 @@ fn todo<T>(line: Line, watch: Watch) -> Step<T> {
     Err(Stop::Todo(line.into(), watch))
 }
 
+/// The iPhone to go on with.
+pub struct Ready {
+    pub address: Address,
+    /// It was paired just now.
+    pub is_new: bool,
+}
+
 /// The iPhone that is ready now, or `None` when something is left to do. That was
-/// said then. `again` makes a new pairing and leaves the old file alone.
+/// said then.
 ///
-/// With `again`, it makes a new pairing. `iphone` is the name of the only one that it may
+/// With `again`, it makes a new pairing and leaves the old file alone. `iphone` is the name of the only one that it may
 /// look at when it has to find the paired one, as Tailscale calls it.
 pub async fn run(
     dir: &Path,
     again: bool,
     iphone: Option<&str>,
     world: &impl World,
-) -> Result<Option<Address>> {
+) -> Result<Option<Ready>> {
     let _only_one = saved::lock(dir, "setup")?;
     let is_damaged = saved::is_damaged(dir)?;
     if is_damaged && again {
@@ -167,7 +174,10 @@ pub async fn run(
         tailnet: RefCell::default(),
         pause: Cell::new(FIRST_PAUSE),
     };
-    flow.run().await
+    Ok(flow.run().await?.map(|address| Ready {
+        address,
+        is_new: flow.is_new.get(),
+    }))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -391,6 +401,7 @@ impl<W: World> Flow<'_, W> {
         };
         // Tailscale here knows nothing of what is behind a proxy.
         if let Some(address) = saved.as_ref().filter(|address| address.proxy.is_some()) {
+            self.unnamed()?;
             return self.look(address).await;
         }
         let fresh = self.tailnet.take();
@@ -403,11 +414,17 @@ impl<W: World> Flow<'_, W> {
             (Tailnet::On(iphones), _) => iphones,
             (Tailnet::Off, _) => return todo(Line::TailscaleOff, Watch::Tailnet),
             // It can still work, for example when only the command is missing.
-            (Tailnet::Unknown, Some(address)) => return self.look(address).await,
+            (Tailnet::Unknown, Some(address)) => {
+                self.unnamed()?;
+                return self.look(address).await;
+            }
             (Tailnet::Unknown, None) => return todo(Line::TailscaleMissing, Watch::Tailnet),
         };
         let at = saved.as_ref().map(|address| address.host);
         let known = iphones.iter().find(|iphone| Some(iphone.address) == at);
+        if let Some(iphone) = known.filter(|iphone| !self.is_wanted(iphone)) {
+            return Err(Stop::End(Words::with(Line::OtherSaved, &iphone.name)));
+        }
         if known.is_some_and(|iphone| iphone.online) {
             self.came_back();
             self.once(Line::AlreadyPaired);
@@ -500,6 +517,21 @@ impl<W: World> Flow<'_, W> {
         self.look(&address).await
     }
 
+    /// Whether the owner named this one, or none.
+    fn is_wanted(&self, iphone: &Iphone) -> bool {
+        self.wanted
+            .is_none_or(|wanted| iphone.name.eq_ignore_ascii_case(wanted))
+    }
+
+    /// Nobody can tell the name of the saved iPhone, so it may not be the one that the
+    /// owner named.
+    fn unnamed(&self) -> Step<()> {
+        match self.wanted {
+            Some(_) => Err(Stop::End(Line::SavedUnnamed.into())),
+            None => Ok(()),
+        }
+    }
+
     /// None of those in Tailscale is the paired one.
     fn not_there(&self, is_known: bool) -> Step<Address> {
         if is_known {
@@ -517,9 +549,8 @@ impl<W: World> Flow<'_, W> {
             let names: Vec<_> = online.iter().map(|i| i.name.as_str()).collect();
             names.join(", ") + "."
         };
-        if let Some(wanted) = self.wanted {
-            let is_it = |i: &&&Iphone| i.name.eq_ignore_ascii_case(wanted);
-            let Some(iphone) = online.iter().find(is_it) else {
+        if self.wanted.is_some() {
+            let Some(iphone) = online.iter().find(|iphone| self.is_wanted(iphone)) else {
                 return Err(Stop::End(Words::with(Line::NoSuchIphone, names())));
             };
             return Ok(
@@ -627,7 +658,14 @@ impl<W: World> Flow<'_, W> {
         let Ok(Some(saved)) = Address::load(self.dir) else {
             return Ok(None);
         };
-        if saved.proxy.is_some() || saved.pairing_file == newest {
+        let is_named = || match &*self.tailnet.borrow() {
+            Some(Tailnet::On(all)) => all
+                .iter()
+                .any(|iphone| iphone.address == saved.host && self.is_wanted(iphone)),
+            _ => false,
+        };
+        let is_wanted = self.wanted.is_none() || is_named();
+        if saved.proxy.is_some() || saved.pairing_file == newest || !is_wanted {
             return Ok(None);
         }
         let is_there = self.during(self.world.prove(&saved)).await.is_ok();

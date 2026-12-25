@@ -150,6 +150,7 @@ impl Pretend {
     /// `false` also when it still waits after an hour.
     async fn run_with(&self, folder: &Folder, again: bool) -> bool {
         self.said.borrow_mut().clear();
+        let before = self.pairs.get();
         let done = timeout(
             seconds(3600),
             setup::run(&folder.0, again, self.named, self),
@@ -168,8 +169,9 @@ impl Pretend {
                 assert_no_key(folder, &line);
             }
         }
-        if let Some(address) = &done {
-            assert!(address.is_saved_in(&folder.0));
+        if let Some(ready) = &done {
+            assert_eq!(ready.is_new, self.pairs.get() > before);
+            assert!(ready.address.is_saved_in(&folder.0));
         }
         done.is_some()
     }
@@ -1064,6 +1066,31 @@ async fn looks_only_at_the_iphone_that_was_named() {
             assert_eq!(world.lines().last(), Some(&last));
             assert!(world.heard("iphone-one, iphone-two."));
         }
+    }
+}
+
+/// The saved one is not used in its place, also when nobody can tell its name.
+#[tokio::test(start_paused = true)]
+async fn another_name_than_that_of_the_saved_iphone_ends_it() {
+    let both = || Tailnet::On(vec![iphone(FIRST), iphone(SECOND)]);
+    for (tailnet, named, last) in [
+        (both(), "iphone-two", Some(Line::OtherSaved)),
+        (both(), "iphone-nine", Some(Line::OtherSaved)),
+        (Tailnet::Unknown, "iphone-one", Some(Line::SavedUnnamed)),
+        (both(), "IPHONE-one", None),
+    ] {
+        let folder = Folder::new();
+        save(&folder, FIRST);
+        let world = Pretend {
+            named: Some(named),
+            ..Pretend::new(tailnet).there()
+        };
+        assert_eq!(world.run(&folder).await, last.is_none(), "{named}");
+        if last.is_some() {
+            assert_eq!(world.lines().last().copied(), last);
+            assert_eq!((world.looks.get(), world.proofs.borrow().len()), (0, 0));
+        }
+        assert_eq!(saved(&folder).host, FIRST);
     }
 }
 

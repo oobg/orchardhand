@@ -19,7 +19,7 @@ It goes through these steps:
    are online, setup shows their names and asks which one it is. From then on it connects only to one that you chose, also
    when only one is left. If only one is online from the start, it does not ask. The one you choose has to prove that it
    is the paired one. Without a terminal, setup ends there and says the names. `ohand setup --iphone NAME` names the one
-   in advance. The same check finds a saved iPhone that came back with a new address.
+   in advance. If another one is saved already, setup says so and stops. The same check finds a saved iPhone that came back with a new address.
 5. Developer Mode is on and Apple's developer image is there.
 6. It looks at the screen once. The picture is not kept.
 7. In a terminal, it starts the server for agents in this window, and [invites your agent](../access.md#invite-an-agent).
@@ -54,9 +54,18 @@ Reasons that come from other parts of `ohand` are in English in both.
 
 If a server for this iPhone runs already, setup uses that one and does not ask about the login. `--at-login` changes
 nothing then, and setup says so. If an agent was let in before, it invites no other one. Use `ohand invite` for that.
+Control-C then ends only the setup: an agent that is connected stays connected, and setup says how to disconnect it.
+
+Agents that were let in before `ohand` noted for which iPhone may use this one only if you say so. Setup asks once, and the
+answer is no unless you type `y`. For an iPhone that was paired just now, or without a terminal, it does not ask and
+disconnects them.
+
+While the server runs in this window, setup also says what you have to know about it, in your language. For example, an
+invitation that came a second time, or a finger that may still be down on the iPhone.
 
 Without a terminal it starts no server and invites nobody. `ohand setup --at-login` starts the server now and at every
-login without asking, also without a terminal. `ohand setup --not-at-login` ends that.
+login without asking, also without a terminal. `ohand setup --not-at-login` ends that. It installs nothing and leaves
+`ohand` as it is.
 
 ## What it keeps
 
@@ -76,7 +85,9 @@ and connects without one. If that ends before the iPhone was found, the next run
 there.
 
 It needs no administrator rights and changes no settings. Only after your `y`, or with `--at-login`, the server starts with
-your login. For that, setup installs `ohand` as [the install script](../serve.md#install) does.
+your login. For that, setup installs `ohand` as [the install script](../serve.md#install) does. It first
+looks whether that will work. If not, for example because `cargo install` put `ohand` there, the server in the window goes
+on and setup says why.
 
 ## What it cannot do
 
