@@ -1178,6 +1178,10 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
         {
             control.hand_back();
         }
+        // It began while the owner had control. From now on it is like any other server.
+        if !taken && self.control.is_none() {
+            self.control();
+        }
     }
 
     async fn stop_for(&mut self, takes: u64, taken: bool) {
