@@ -38,6 +38,7 @@ use crate::{
     aloud::warn,
     cli::{
         calls::{Calls, Measured},
+        picture,
         rules::Rules,
         runs,
         saved::Address,
@@ -270,7 +271,7 @@ pub struct Text {
 
 impl Answer {
     /// Every picture that goes to the agent.
-    pub fn pictures(&mut self) -> Vec<&mut Vec<u8>> {
+    fn pictures(&mut self) -> Vec<&mut Vec<u8>> {
         match self {
             Self::View(view) => vec![&mut view.png],
             Self::Acted(acted) => acted.view.iter_mut().map(|v| &mut v.png).collect(),
@@ -281,6 +282,23 @@ impl Answer {
                     .collect()
             }
             Self::Status(..) | Self::Text(_) | Self::Failed(_) => Vec::new(),
+        }
+    }
+
+    /// Makes them smaller, all at once, on threads that may be busy for a while. One that
+    /// cannot be read stays as it is.
+    async fn shrink(&mut self, longest: usize) {
+        let running: Vec<_> = self
+            .pictures()
+            .into_iter()
+            .map(|png| {
+                let from = std::mem::take(png);
+                let work = move || picture::shrink(&from, longest).unwrap_or(from);
+                (png, tokio::task::spawn_blocking(work))
+            })
+            .collect();
+        for (png, small) in running {
+            *png = small.await.unwrap_or_default();
         }
     }
 
@@ -412,6 +430,8 @@ struct Job {
     came: Instant,
     /// Its number among the events, unless it only looks.
     input: Option<u64>,
+    /// How long a side of its pictures may be.
+    longest: Option<usize>,
     /// A batch with a name keeps others with that name away.
     run: Option<mpsc::UnboundedSender<runs::State>>,
     _place: Place,
@@ -778,7 +798,7 @@ impl Desk {
     }
 
     pub async fn submit(&self, caller: Caller, order: Order) -> Answer {
-        self.submit_timed(caller, order, None).await.0
+        self.submit_timed(caller, order, None, None).await.0
     }
 
     /// Also says where the time went until the answer was ready. The name of `run`
@@ -787,12 +807,13 @@ impl Desk {
         &self,
         caller: Caller,
         order: Order,
+        longest: Option<usize>,
         run: Option<runs::Kept>,
     ) -> (Answer, Times) {
         let input = self.live.queued(&caller, &order);
         let lost = order.failed(true, "the server stopped while working on this");
         let (run, written) = run.map(|run| (run.news, run.written)).unzip();
-        let done = match self.enter(caller, order, input, run) {
+        let done = match self.enter(caller, order, (input, longest), run) {
             Ok(answer) => answer.await.unwrap_or_else(|_| (lost, Times::default())),
             Err(refused) => {
                 self.live.ended(input, &refused);
@@ -811,7 +832,7 @@ impl Desk {
         &self,
         caller: Caller,
         order: Order,
-        input: Option<u64>,
+        (input, longest): (Option<u64>, Option<usize>),
         run: Option<mpsc::UnboundedSender<runs::State>>,
     ) -> Result<oneshot::Receiver<(Answer, Times)>, Answer> {
         let takes = match self.access.takes() {
@@ -834,6 +855,7 @@ impl Desk {
             takes,
             came: Instant::now(),
             input,
+            longest,
             run,
             _place: place,
         };
@@ -1324,6 +1346,11 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
         if marked.get() && is_known && !held.get() {
             access.input_ended();
         }
+        if let Some(longest) = job.longest {
+            let _shrinking = self.clock.shrinking();
+            answer.shrink(longest).await;
+        }
+        // The last look at the rules. From here on nothing takes long.
         if answer.shows_anything()
             && let Err(why) = check_allowed(&*access, caller, Need::Look, takes)
                 .and_then(|()| check_protected(&*access, &apps.borrow()))
@@ -1366,8 +1393,7 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
                 told.set();
             }
         }
-        // Only now, because writing can take a while. The answer follows right after the
-        // last look at the rules.
+        // Only now, because writing can take a while.
         access.record(&caller, action, &result);
         if held.get() {
             warn(Line::MayBeHeld, || {
@@ -2431,6 +2457,7 @@ mod tests {
             takes: 0,
             came: Instant::now(),
             input: None,
+            longest: None,
             run: None,
             _place: Places::default().take("test").unwrap(),
         };
@@ -2462,6 +2489,7 @@ mod tests {
             takes: 0,
             came: Instant::now(),
             input: None,
+            longest: None,
             run: None,
             _place: Places::default().take("test").unwrap(),
         };
@@ -2485,6 +2513,7 @@ mod tests {
             takes: 0,
             came: Instant::now(),
             input: None,
+            longest: None,
             run: None,
             _place: Places::default().take("test").unwrap(),
         };
