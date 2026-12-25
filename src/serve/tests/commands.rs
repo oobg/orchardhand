@@ -944,7 +944,7 @@ async fn an_agent_with_the_name_of_the_commands_is_told_apart() {
     };
     let order = crate::serve::desk::Order::Open {
         app: APP.into(),
-        show: false,
+        then: crate::serve::desk::Then::Nothing,
     };
     both.desk.submit(caller, order).await;
     let events = both.desk.live().events();

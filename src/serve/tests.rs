@@ -618,7 +618,7 @@ pub(super) async fn in_use(phone: &Fake) {
 pub(super) fn open(app: &str) -> Order {
     Order::Open {
         app: app.into(),
-        show: true,
+        then: crate::serve::desk::Then::Picture,
     }
 }
 
@@ -2129,6 +2129,98 @@ async fn reading_the_whole_screen_counts_as_looking_for_a_tap_by_name() {
     assert_eq!(server.outcome("iphone_tap", tap).await.0, "sent");
 }
 
+/// Opening an app and reading it in one request, by the rules for reading.
+#[tokio::test]
+async fn an_app_can_be_opened_and_read_at_once() {
+    let server = start(keypad()).await;
+    let open = |answer: &str| json!({ "app": APP, "answer": answer });
+    let text = |answer: &Value| {
+        let blocks = answer["content"].as_array().unwrap();
+        let mut texts = blocks.iter().filter_map(|b| b["text"].as_str());
+        texts
+            .find(|t| t.starts_with(crate::elements::NOTE))
+            .map(str::to_owned)
+    };
+    let tap = |screen: &str| json!({ "name": "Secret plan", "screen": screen, "show": false });
+    let opened = result(server.call("iphone_open_app", open("text"))).await;
+    assert_eq!(opened["structuredContent"]["outcome"], "sent", "{opened}");
+    assert_eq!(images(&opened), 0);
+    assert!(!opened["structuredContent"].to_string().contains("Secret"));
+    let said = text(&opened).unwrap();
+    let screen = said
+        .split("screen ")
+        .nth(1)
+        .unwrap()
+        .split(' ')
+        .next()
+        .unwrap();
+    assert_eq!(server.outcome("iphone_tap", tap(screen)).await.0, "sent");
+    assert_eq!(server.phone.looks(), 0);
+    let point = json!({ "x": 0.5, "y": 0.5, "capture": 1 });
+    assert_eq!(server.outcome("iphone_tap", point).await.0, "not_sent");
+    let log = std::fs::read_to_string(server.store.dir().join("actions.jsonl")).unwrap();
+    assert!(!log.contains("Secret"), "{log}");
+
+    // The other answers, and how agents asked before.
+    for (order, pictures) in [
+        (open("nothing"), 0),
+        (json!({ "app": APP, "show": false }), 0),
+        (open("picture"), 1),
+        (json!({ "app": APP }), 1),
+    ] {
+        let opened = result(server.call("iphone_open_app", order)).await;
+        assert_eq!((images(&opened), text(&opened)), (pictures, None));
+    }
+
+    // Without the permission to look.
+    let blind = Rights {
+        read: false,
+        control: true,
+    };
+    let (_, blind) = connect(&server.store, blind, &server.site.resource());
+    let call = server.call_as(Some(&blind.access), "iphone_open_app", open("text"));
+    let opened = result(call).await;
+    assert_eq!(opened["structuredContent"]["outcome"], "sent");
+    assert_eq!(text(&opened), None);
+}
+
+#[tokio::test]
+async fn text_of_another_app_does_not_come_with_the_one_that_was_opened() {
+    let open = json!({ "app": APP, "answer": "text" });
+    for app in [VAULT, "com.example.other"] {
+        let server = start(keypad()).await;
+        server.phone.show_during_look(app_in_front(app));
+        let opened = result(server.call("iphone_open_app", open.clone())).await;
+        assert_eq!(opened["structuredContent"]["outcome"], "sent", "{opened}");
+        assert!(opened.to_string().contains("No text: "), "{opened}");
+        assert!(!opened.to_string().contains("Secret"), "{opened}");
+        assert!(!opened.to_string().contains(VAULT), "{opened}");
+    }
+    // The owner takes control, disconnects the agent or protects the app meanwhile.
+    let changes: [fn(&mut state::State); 3] = [
+        |s| {
+            s.take();
+        },
+        |s| s.connections.clear(),
+        |s| {
+            s.protected.insert(APP.into());
+        },
+    ];
+    for change in changes {
+        let server = start(keypad()).await;
+        let later = async {
+            while server.phone.actions().is_empty() {
+                sleep(Duration::from_millis(5)).await;
+            }
+            sleep(Duration::from_millis(300)).await;
+            server.store.update(change).unwrap();
+        };
+        let call = result(server.call("iphone_open_app", open.clone()));
+        let (opened, ()) = tokio::join!(call, later);
+        assert!(!opened.to_string().contains("Secret"), "{opened}");
+    }
+}
+
 #[tokio::test]
 async fn text_that_was_read_while_something_changed_is_not_shown() {
     // Another app came to the front meanwhile, protected or not.
@@ -3474,7 +3566,7 @@ async fn the_app_switcher_can_be_left_by_hand_or_without_protected_apps() {
     phone.trouble(Trouble::None);
     phone.stops_moving();
     let text = desk.submit(me(), read()).await;
-    assert!(matches!(text, Answer::Text { .. }), "{text:?}");
+    assert!(matches!(text, Answer::Text(_)), "{text:?}");
     let last = desk.submit(me(), Order::Screenshot).await;
     assert!(is_view(&last), "{last:?}");
 }
