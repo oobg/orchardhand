@@ -76,6 +76,123 @@ unset OHAND_INSTALL_DIR
 "$install" --from "$ohand"
 [ -e "$HOME/.local/bin/ohand" ] || fail "did not use the default folder"
 "$install" --uninstall
+# In a folder of the home folder that is in PATH already.
+mkdir -p "$HOME/bin" "$HOME/.cargo/bin" "$tmp/tools"
+for found in "$HOME/bin" "$HOME/.cargo/bin/"; do
+  PATH="$tmp/tools:$HOME/some tool/bin:$found:$PATH" "$install" --from "$ohand" > "$tmp/out"
+  [ -e "${found%/}/ohand" ] || fail "did not use $found"
+  if grep -q PATH "$tmp/out"; then fail "it is in PATH already: $(cat "$tmp/out")"; fi
+  "$install" --from "$ohand"                # stays there, whatever PATH is now
+  [ ! -e "$HOME/.local/bin/ohand" ] || fail "installed it twice"
+  "$install" --uninstall
+done
+# Not where other users could put another program.
+for shared in "$HOME/bin" "$HOME/.cargo"; do
+  chmod 777 "$shared"
+  PATH="$HOME/bin:$HOME/.cargo/bin:$PATH" "$install" --from "$ohand" > "$tmp/out"
+  [ ! -e "$shared/ohand" ] && [ ! -e "$shared/bin/ohand" ] || fail "used $shared, which everyone can change"
+  "$install" --uninstall
+done
+mkdir -p "$HOME/.local/bin"
+chmod 777 "$HOME/.local"
+refused "$install" --from "$ohand"
+grep -q 'other users' "$tmp/out" || fail "another reason: $(cat "$tmp/out")"
+chmod 755 "$HOME/bin" "$HOME/.cargo" "$HOME/.local"
+# Nothing starts by itself from such a folder, whoever chose it. Also when it is a folder
+# above it, or one where a link points.
+mkdir -p "$tmp/far/tools/bin" "$HOME/links" "$HOME/chosen"
+ln -s "$tmp/far/tools/bin" "$HOME/links/one"
+ln -s links/one "$HOME/linked"
+finds_shared() {
+  OHAND_INSTALL_DIR="$1" "$install" --check --autostart --from "$ohand" > "$tmp/out" 2>&1 || true
+  grep -q 'other users' "$tmp/out"
+}
+for dir in "$HOME/chosen" "$HOME/linked" "$HOME/chosen/new"; do
+  if finds_shared "$dir"; then fail "$dir is only for this user"; fi
+done
+chmod 777 "$HOME/chosen"
+for dir in "$HOME/chosen" "$HOME/chosen/new"; do
+  finds_shared "$dir" || fail "would start from $dir, which everyone can change"
+done
+for shared in "$tmp/far/tools/bin" "$tmp/far/tools" "$tmp/far" "$HOME/links"; do
+  chmod 777 "$shared"
+  finds_shared "$HOME/linked" || fail "would start from a link through $shared"
+  PATH="$HOME/linked:$PATH" OHAND_INSTALL_DIR="$HOME/linked" "$install" --from "$ohand" # without a login
+  OHAND_INSTALL_DIR="$HOME/linked" "$install" --uninstall
+  chmod 755 "$shared"
+done
+# In a folder like /tmp, only the owner of a folder can replace it.
+chmod 1777 "$tmp/far"
+if finds_shared "$HOME/linked"; then fail "nobody else can change it"; fi
+# A link to a link, with a slash at the end.
+ln -s one/ "$HOME/links/two"
+chmod 777 "$tmp/far/tools"
+finds_shared "$HOME/links/two/" || fail "did not follow a link that ends with a slash"
+chmod 755 "$tmp/far/tools"
+if finds_shared "$HOME/links/two/"; then fail "nobody else can change it"; fi
+if [ "$(uname -s)" = Darwin ]; then
+  for shared in "$tmp/far/tools/bin" "$tmp/far/tools"; do
+    for mine in 'group:everyone deny delete' 'group:everyone allow list,search' "user:$(id -un) allow add_file,delete_child"; do
+      /bin/chmod +a "$mine" "$shared"
+      if finds_shared "$HOME/linked"; then fail "refused $mine"; fi
+    done
+    for theirs in 'group:everyone allow add_file,delete_child' 'group:everyone allow writesecurity'; do
+      /bin/chmod +a "$theirs" "$shared"
+      finds_shared "$HOME/linked" || fail "accepted $theirs"
+      /bin/chmod -a "$theirs" "$shared"
+    done
+    /bin/chmod -N "$shared"
+  done
+fi
+# An update goes on where others can change the folder of an autostart, but says so. The
+# programs that would register it are pretended.
+mkdir -p "$tmp/stubs" "$tmp/other home/chosen"
+for name in launchctl systemctl; do
+  printf '#!/bin/sh\nexit 0\n' > "$tmp/stubs/$name"
+  chmod +x "$tmp/stubs/$name"
+done
+elsewhere() {
+  HOME="$tmp/other home" OHAND_INSTALL_DIR="$tmp/other home/chosen" PATH="$tmp/stubs:$PATH" \
+    "$install" "$@" > "$tmp/out" 2>&1 || fail "$* failed: $(cat "$tmp/out")"
+}
+warned() { [ "$(grep -c '^warning: .*other users' "$tmp/out")" = 1 ]; }
+elsewhere --from "$ohand" --autostart -- --fake
+elsewhere --from "$ohand"
+if warned; then fail "warned about a safe folder"; fi
+chmod 777 "$tmp/other home/chosen"
+for option in --check --no-setup; do
+  elsewhere "$option" --from "$ohand"
+  warned || fail "no warning with $option: $(cat "$tmp/out")"
+done
+elsewhere --from "$ohand" --no-autostart
+if warned; then fail "warned without an autostart"; fi
+elsewhere --uninstall
+rm "$HOME/linked"
+rm -r "$tmp/far" "$HOME/links" "$HOME/chosen"
+# Looking first changes nothing.
+before=$(find "$HOME" | sort)
+"$install" --check --from "$ohand"
+"$install" --remove-autostart && fail "removed the autostart of someone else"
+echo 'cargo put it there' > "$HOME/bin/ohand"
+refused env PATH="$HOME/bin:$PATH" "$install" --check --autostart --from "$ohand"
+grep -q 'was not installed by this script' "$tmp/out" || fail "another reason: $(cat "$tmp/out")"
+rm "$HOME/bin/ohand"
+[ "$(find "$HOME" | sort)" = "$before" ] || fail "looking changed something"
+# The line to copy works, also after a file that does not end with a line break.
+printf 'before=1' > "$HOME/.bashrc"
+printf 'before=1' > "$HOME/.profile"
+SHELL=/bin/bash "$install" --from "$ohand" > "$tmp/out"
+[ "$(cat "$HOME/.bashrc")" = 'before=1' ] || fail "changed the settings of the shell"
+line=$(tail -n 1 "$tmp/out")
+[[ "$line" == *'>> ~/'* ]] || fail "no line to copy: $line"
+bash -c "$line"
+# shellcheck disable=SC2016 # for the other bash
+[ "$(bash -c '. "$1"; echo "$before"; command -v ohand' - "$HOME/${line##*~/}")" = "1
+$HOME/.local/bin/ohand" ] || fail "the line does not work: $line"
+SHELL=/usr/bin/fish "$install" --from "$ohand" > "$tmp/out"
+grep -q '^  fish_add_path /' "$tmp/out" || fail "no line for fish: $(cat "$tmp/out")"
+"$install" --uninstall
+rm "$HOME/.bashrc" "$HOME/.profile"
 export OHAND_INSTALL_DIR="$tmp/home dir/bin"
 echo "ok: install, update, refuse, remove"
 
@@ -140,7 +257,8 @@ while True:
 sys.exit(os.waitpid(pid, 0)[1] >> 8)
 PY
 }
-"$install" --from "$tmp/pretend" | grep -qF "To connect your iPhone, run: $(printf %q "$bin") setup" || fail "did not say what is next"
+"$install" --from "$tmp/pretend" > "$tmp/out"
+grep -qF "To connect your iPhone, run: $(printf %q "$bin") setup" "$tmp/out" || fail "did not say what is next"
 "$install" --uninstall
 [ -z "$(began)" ] || fail "began setup without a terminal"
 in_terminal "$install" --from "$tmp/pretend"   # works although setup fails

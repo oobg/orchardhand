@@ -20,14 +20,14 @@ pub mod handover;
 pub mod invite;
 pub mod journal;
 pub mod live;
-mod login;
+pub(crate) mod login;
 mod names;
 pub(crate) mod private;
 pub mod shortcut;
 pub mod state;
 pub mod tailnet;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 mod timing;
 mod tls;
 mod tools;
@@ -67,7 +67,13 @@ use self::{
     tools::Tools,
 };
 use crate::{
-    cli::{saved::Address, way, wire::Listener},
+    aloud::{warn, warn_once},
+    cli::{
+        saved::Address,
+        setup::words::{Line, Words},
+        way,
+        wire::Listener,
+    },
     control::{Connect, Limits},
     ending::asked_to_end,
     hooks,
@@ -130,6 +136,15 @@ pub async fn run<C: Connect>(
     options: Options,
     phone: impl FnOnce(String) -> C + Send + 'static,
 ) -> Result<()> {
+    run_until(options, phone, asked_to_end()).await
+}
+
+/// [`run`], and also lets go of everything when `end` is there.
+pub async fn run_until<C: Connect>(
+    options: Options,
+    phone: impl FnOnce(String) -> C + Send + 'static,
+    end: impl Future<Output = ()>,
+) -> Result<()> {
     let failed =
         |what: &str, e: std::io::Error| Error::Invalid(format!("not started: {what}: {e}"));
     let look = || tailnet::local_addresses().map_err(|e| failed("cannot list networks", e));
@@ -172,6 +187,7 @@ pub async fn run<C: Connect>(
         );
     }
     if adopted > 0 {
+        // The setup asked before.
         say!(
             "ohand did not note for which iPhone {adopted} connected agents are, so they count for \
              this one. If they are for another one, run `ohand disconnect --all`."
@@ -214,7 +230,9 @@ pub async fn run<C: Connect>(
     match &shortcut {
         _ if !shortcut::is_on(&store) => {}
         Ok(address) => say!("The shortcut on the iPhone uses {address}"),
-        Err(why) => complain!("warning: {}", shortcut::closed(why)),
+        Err(why) => warn(Words::because(Line::ShortcutClosed, why), || {
+            complain!("warning: {}", shortcut::closed(why));
+        }),
     }
     // Agents do not need it, so they do not have to wait for it.
     let _view = match view::open(store.clone(), desk.clone(), options.screen).await {
@@ -223,7 +241,9 @@ pub async fn run<C: Connect>(
             Some(view)
         }
         Err(e) => {
-            complain!("warning: `ohand view` does not work: {e}");
+            warn_once(Words::because(Line::NoView, &e), || {
+                complain!("warning: `ohand view` does not work: {e}");
+            });
             None
         }
     };
@@ -251,7 +271,9 @@ pub async fn run<C: Connect>(
                     commands::serve(listener, desk, &dir, address, stop).await;
                 });
             }
-            Err(e) => complain!("warning: commands do not work while the server runs: {e}"),
+            Err(e) => warn(Words::because(Line::NoCommands, &e), || {
+                complain!("warning: commands do not work while the server runs: {e}");
+            }),
         }
     }
     let app = app(sites, desk.clone(), store.clone(), feed, runs);
@@ -272,7 +294,7 @@ pub async fn run<C: Connect>(
             has_ended = true;
             Ok(())
         }
-        () = asked_to_end() => Ok(()),
+        () = end => Ok(()),
         () = desk.stopped() => Err(Error::Invalid("stopped: the iPhone thread failed".into())),
         () = address_lost(ip) => Err(Error::Invalid(
             "stopped: this computer lost its Tailscale address. Turn Tailscale on and start again"

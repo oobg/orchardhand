@@ -98,10 +98,24 @@ jobs:
           "$((Get-FileHash $file).Hash.ToLower())  $($file.Name)" | Set-Content -Encoding ascii out\SHA256SUMS
           $env:OHAND_DOWNLOADS = "$pwd\out"
           $script = [scriptblock]::Create((Get-Content -Raw scripts\install.ps1))
+          # It can go to a folder that has other programs, such as cargo.exe.
+          function Get-Others {
+            $usual = '.local\bin', 'bin', '.cargo\bin' | ForEach-Object { Join-Path $env:USERPROFILE $_ }
+            $files = $usual | Where-Object { Test-Path $_ } | ForEach-Object { Get-ChildItem -Force -File $_ }
+            $files | Where-Object { $_.Name -ne 'ohand.exe' } |
+              ForEach-Object { "$($_.FullName) $((Get-FileHash -LiteralPath $_.FullName).Hash)" }
+          }
+          $others = @(Get-Others)
           & $script
-          & "$env:LOCALAPPDATA\Programs\orchardhand\ohand.exe" --version
+          $record = "$env:LOCALAPPDATA\Programs\orchardhand.install.json"
+          $program = (Get-Content -Raw $record | ConvertFrom-Json).Program
+          & $program --version
           if ($LASTEXITCODE -ne 0) { throw 'it does not run' }
           & $script -Uninstall
+          if (Test-Path -LiteralPath $program) { throw "$program is still there" }
+          if (Test-Path -LiteralPath $record) { throw 'its record is still there' }
+          if ((@(Get-Others) -join "`n") -cne ($others -join "`n")) { throw 'other files were changed' }
+          "$program is gone, and $($others.Count) other files are as they were"
 
   draft:
     needs: build

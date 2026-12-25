@@ -26,10 +26,12 @@ use super::{
     timing::Times,
 };
 use crate::{
+    aloud::warn_once,
     cli::{
         alias::check_name,
         picture,
         runs::{Agent, Kept, Run},
+        setup::words::{Line, Words},
     },
     control::{self, keys::Layout},
     elements::{Kind as ElementKind, Named, Part},
@@ -899,7 +901,9 @@ impl Tools {
             Ok(Ok(Err(why))) => Err(why.message),
             // It can name files of this computer, which is nothing for an agent.
             Ok(Err(e)) => {
-                complain!("warning: a batch with a name was refused: {e}");
+                warn_once(Words::because(Line::ListRefused, &e), || {
+                    complain!("warning: a batch with a name was refused: {e}");
+                });
                 Err(NO_LIST.into())
             }
             Err(_) => Err(NO_LIST.into()),

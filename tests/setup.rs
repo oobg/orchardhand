@@ -64,6 +64,8 @@ struct Pretend {
     at: IpAddr,
     /// What the others say.
     others: &'static str,
+    /// With `--iphone`.
+    named: Option<&'static str>,
     /// What the paired iPhone says instead of proving itself.
     unproven: RefCell<VecDeque<&'static str>>,
     /// Why there is no picture, one after the other.
@@ -99,6 +101,7 @@ impl Pretend {
             tailnets: RefCell::new([tailnet].into()),
             at: FIRST,
             others: OTHER,
+            named: None,
             unproven: RefCell::default(),
             refuses: RefCell::default(),
             locked: Cell::new(0),
@@ -147,11 +150,16 @@ impl Pretend {
     /// `false` also when it still waits after an hour.
     async fn run_with(&self, folder: &Folder, again: bool) -> bool {
         self.said.borrow_mut().clear();
-        let done = timeout(seconds(3600), setup::run(&folder.0, again, self)).await;
+        let before = self.pairs.get();
+        let done = timeout(
+            seconds(3600),
+            setup::run(&folder.0, again, self.named, self),
+        )
+        .await;
         let done = done.map_or(None, |done| done.unwrap());
         for words in self.said.borrow().iter() {
             for language in [Language::English, Language::Korean] {
-                let line = words.told_in(language);
+                let line = words.told_in(language, "ohand");
                 assert!(
                     !line.contains("100.") && line.ends_with(['.', '?']),
                     "{line}"
@@ -161,8 +169,9 @@ impl Pretend {
                 assert_no_key(folder, &line);
             }
         }
-        if let Some(address) = &done {
-            assert!(address.is_saved_in(&folder.0));
+        if let Some(ready) = &done {
+            assert_eq!(ready.is_new, self.pairs.get() > before);
+            assert!(ready.address.is_saved_in(&folder.0));
         }
         done.is_some()
     }
@@ -171,7 +180,7 @@ impl Pretend {
         self.said
             .borrow()
             .iter()
-            .any(|line| line.told_in(Language::English).contains(words))
+            .any(|line| line.told_in(Language::English, "ohand").contains(words))
     }
 
     fn lines(&self) -> Vec<Line> {
@@ -482,7 +491,7 @@ async fn return_says_the_present_thing_again() {
     let said = world.said.borrow();
     let said: Vec<_> = said[1..]
         .iter()
-        .map(|w| w.told_in(Language::English))
+        .map(|w| w.told_in(Language::English, "ohand"))
         .collect();
     let begins = [
         "Now pair",
@@ -1037,6 +1046,54 @@ async fn asks_which_iphone_it_is_when_there_are_several() {
     assert!(world.proofs.borrow().is_empty());
 }
 
+/// Also without a terminal, and no other one is asked for its proof.
+#[tokio::test(start_paused = true)]
+async fn looks_only_at_the_iphone_that_was_named() {
+    let both = || Tailnet::On(vec![iphone(FIRST), iphone(SECOND)]);
+    for (named, proofs, last) in [
+        ("iPhone-two", vec![SECOND], None),
+        ("iphone-nine", vec![], Some(Line::NoSuchIphone)),
+    ] {
+        let folder = Folder::new();
+        let world = Pretend {
+            at: SECOND,
+            named: Some(named),
+            ..Pretend::new(both())
+        };
+        assert_eq!(world.run(&folder).await, last.is_none(), "{named}");
+        assert_eq!(*world.proofs.borrow(), proofs);
+        if let Some(last) = last {
+            assert_eq!(world.lines().last(), Some(&last));
+            assert!(world.heard("iphone-one, iphone-two."));
+        }
+    }
+}
+
+/// The saved one is not used in its place, also when nobody can tell its name.
+#[tokio::test(start_paused = true)]
+async fn another_name_than_that_of_the_saved_iphone_ends_it() {
+    let both = || Tailnet::On(vec![iphone(FIRST), iphone(SECOND)]);
+    for (tailnet, named, last) in [
+        (both(), "iphone-two", Some(Line::OtherSaved)),
+        (both(), "iphone-nine", Some(Line::OtherSaved)),
+        (Tailnet::Unknown, "iphone-one", Some(Line::SavedUnnamed)),
+        (both(), "IPHONE-one", None),
+    ] {
+        let folder = Folder::new();
+        save(&folder, FIRST);
+        let world = Pretend {
+            named: Some(named),
+            ..Pretend::new(tailnet).there()
+        };
+        assert_eq!(world.run(&folder).await, last.is_none(), "{named}");
+        if last.is_some() {
+            assert_eq!(world.lines().last().copied(), last);
+            assert_eq!((world.looks.get(), world.proofs.borrow().len()), (0, 0));
+        }
+        assert_eq!(saved(&folder).host, FIRST);
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_new_address_needs_no_new_pairing() {
     let folder = Folder::new();
@@ -1144,7 +1201,7 @@ async fn a_damaged_file_does_not_keep_anyone_from_pairing_again() {
     let folder = Folder::new();
     fs::create_dir(folder.0.join("iphone.json")).unwrap();
     let world = Pretend::ready();
-    assert!(setup::run(&folder.0, true, &world).await.is_err());
+    assert!(setup::run(&folder.0, true, None, &world).await.is_err());
     assert_eq!(world.pairs.get(), 0);
 }
 
@@ -1157,7 +1214,7 @@ async fn says_that_a_server_is_in_the_way_before_the_code() {
     lock.lock().unwrap();
     let world = Pretend::ready();
     assert!(!world.run_with(&folder, true).await);
-    assert!(world.heard("Stop `ohand serve` first"), "{:?}", world.said);
+    assert!(world.heard("Stop it first"), "{:?}", world.said);
     assert_eq!((world.pairs.get(), files(&folder)), (0, before));
     // Someone stops it meanwhile.
     let world = world.there();
@@ -1364,9 +1421,10 @@ mod program {
         tailscale(&folder, r#"{"BackendState":"Stopped"}"#);
         let out = setup(&folder, &[]).await;
         assert_eq!(out.status.code(), Some(1));
-        assert!(
-            text(&out.stdout).ends_with("Then run `ohand setup` again. It goes on from here.\n")
-        );
+        // By its path, because the program of the tests is not in PATH.
+        let program = env!("CARGO_BIN_EXE_ohand").replace(&std::env::var("HOME").unwrap(), "~");
+        let last = format!("Then run `{program} setup` again. It goes on from here.\n");
+        assert!(text(&out.stdout).ends_with(&last), "{}", text(&out.stdout));
         for name in ["OHAND_PROXY", "OHAND_HOST", "OHAND_PAIRING_FILE"] {
             let mut elsewhere = ohand(&folder);
             let out = elsewhere.env(name, "127.0.0.1:1").arg("setup").output();

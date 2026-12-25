@@ -1,5 +1,9 @@
 //! The commands for the owner, run as separate programs on one state folder.
 
+#[macro_use]
+#[path = "common/wait.rs"]
+mod wait;
+
 use std::{
     io::{BufRead, BufReader, Write},
     net::IpAddr,
@@ -119,9 +123,7 @@ fn taking_control_says_what_the_server_did() {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn();
-        while store.read().unwrap().takes() == takes {
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        wait_while!(sync: store.read().unwrap().takes() == takes);
         handover::answer(&store, takes + 1, released);
         let output = take.unwrap().wait_with_output().unwrap();
         assert_eq!(output.status.success(), released);

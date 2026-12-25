@@ -41,8 +41,10 @@ use keys::{Layout, Verdict};
 use screen::{Element, Frame, Kind, RawScreen, Screen, Selector};
 use tree::{RawTree, Read, Tree, Unread};
 
-/// How many screens a caller can still name, because somebody read them.
-pub(crate) const SCREENS_KEPT: usize = 8;
+/// How many screens each reader can still name.
+const SCREENS_KEPT: usize = 8;
+/// And all of them together.
+const MOST_SCREENS: usize = 64;
 
 /// What is in front on the phone.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1452,10 +1454,11 @@ impl Control {
         }
     }
 
-    /// Requests through this handle ask this right before a finger or button goes down
-    /// and before an app is opened, each time. An error means that it does not happen,
-    /// and becomes [`Reason::Refused`]. Lifting is never asked about. Keys of a keyboard
-    /// are not either, so those still need [`Control::stop`].
+    /// Requests through this handle ask this right before a finger or button goes down,
+    /// before the first of several keys, and before an app is opened, each time. An error
+    /// means that it does not happen, and becomes [`Reason::Refused`]. Lifting is never
+    /// asked about. Between keys it is not asked again, so those still need
+    /// [`Control::stop`].
     ///
     /// It runs on the worker, so it has to be quick.
     #[must_use]

@@ -15,6 +15,8 @@ ohand serve
 ohand invite                                     # in another terminal: a text for your agent
 ```
 
+[`ohand setup`](reference/setup.md) does all of this step by step, also for a real iPhone.
+
 The server prints its address, such as `https://100.64.0.1:7717/mcp`. Give the text from `ohand invite` to your agent.
 It has the address, the certificate and an [invitation](access.md#invite-an-agent) that works once.
 
@@ -240,19 +242,22 @@ files for the three systems as `ohand-*`.
 scripts/install.sh                          # build and install, or update
 scripts/install.sh --from ./ohand
 scripts/install.sh --autostart               # needs an iPhone saved with ohand use
-scripts/install.sh --no-autostart
+scripts/install.sh --remove-autostart
 scripts/install.sh --uninstall
 ```
 
 ```powershell
 scripts\install.ps1
 scripts\install.ps1 -From .\ohand.exe -Autostart
-scripts\install.ps1 -NoAutostart
+scripts\install.ps1 -RemoveAutostart
 scripts\install.ps1 -Uninstall
 ```
 
-- It installs for your user only: `~/.local/bin` on macOS and Linux,
-  `%LOCALAPPDATA%\Programs\orchardhand` on Windows. It needs no administrator rights and does not change PATH.
+- It installs for your user only: in `.local/bin`, `bin` or `.cargo/bin` of your home folder if that is in PATH already,
+  and otherwise in `~/.local/bin`, or `%LOCALAPPDATA%\Programs\orchardhand` on Windows. It needs no administrator rights
+  and does not change PATH. A folder that other users can change is left out.
+- `--autostart` (`-Autostart`) refuses such a folder, also when you chose it. It looks at the folders above it and where
+  links point, up to your home folder. An update of an autostart that is there goes on, with a warning.
 - The scripts record what they installed, in `~/.config/orchardhand/installed` or
   `%LOCALAPPDATA%\Programs\orchardhand.install.json`. They never run, replace or remove a program, service or task with
   the same name that they did not install, or that was changed since.
@@ -263,10 +268,13 @@ scripts\install.ps1 -Uninstall
 - Autostart runs `ohand serve` with the given arguments when you log in. It does not see environment variables such as
   `OHAND_HOST`, so give every value as an argument.
 - Running it again updates `ohand` and keeps the autostart. If that fails, the old version stays.
+- `--remove-autostart` (`-RemoveAutostart`) installs nothing and only ends the autostart. `--no-autostart` (`-NoAutostart`)
+  updates `ohand` too.
+- `--check` (`-Check`) with the other options changes nothing. It fails with the reason why the rest would not work.
 - `--autostart` keeps the arguments of an autostart that is there. `--autostart -- ARGS` replaces them.
 - Without Tailscale, macOS and Linux try again every 30 seconds, Windows every 5 minutes.
 - On a Linux server, `loginctl enable-linger` keeps it running after you log out. The script does not do this for you.
 - On Windows the `ohand serve` window stays visible. If you close it, the server starts again within 5 minutes. Use
-  `-NoAutostart` to turn it off.
+  `-RemoveAutostart` to turn it off.
 - Uninstalling keeps pairing files, the developer image, and [connections and the activity
   log](access.md#where-it-is-stored).
