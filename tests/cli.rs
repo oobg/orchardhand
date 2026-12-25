@@ -897,6 +897,38 @@ const READ: Request = Request::Read {
     part: Part::All,
 };
 
+#[tokio::test(start_paused = true)]
+async fn while_apps_are_protected_what_covers_an_app_is_not_read_out() {
+    let (phone, folder) = with_keypad();
+    let mut session = start(&phone, &folder);
+    let outline = || Request::Read {
+        json: false,
+        ids: false,
+        part: Part::Outline,
+    };
+    for name in [Some(" ".into()), Some("\u{200b}".into()), None] {
+        phone.at().tree = Some(RawTree {
+            app_name: name,
+            ..keypad()
+        });
+        phone.at().front = Front::App(APP.into());
+        for request in [READ, outline()] {
+            let answer = ask(&mut session, request).await;
+            assert!(answer.text.is_none(), "{answer:?}");
+            assert_eq!(answer.reason.unwrap().code.as_str(), "covered");
+        }
+        // That is how the Home Screen always looks.
+        phone.at().front = Front::Home;
+        let answer = ask(&mut session, READ).await;
+        assert!(answer.text.unwrap().contains("Save"));
+    }
+    // Nothing is held back for nobody.
+    folder.protect(false, &[]);
+    phone.at().front = Front::App(APP.into());
+    let answer = ask(&mut session, READ).await;
+    assert!(answer.text.unwrap().contains("Save"));
+}
+
 /// Two things are called "7", a button and a text below it.
 fn keypad() -> RawTree {
     let element = |name: &str, y, traits| RawElement {

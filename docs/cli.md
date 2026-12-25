@@ -158,6 +158,8 @@ screen 1f0c22ab-1 | app "Notes" | 390x844 pt | orientation=? | complete | 2 elem
   not.
 - The rules for protected apps and for the app switcher are the same as for pictures. Of a screen that keeps moving, text
   has what two readings in a row had in common.
+- While apps are protected, there is no text when something of iOS covers the app, such as Control Center or an alert
+  (`covered`). Go home or open an app then. The Home Screen can always be read.
 - `--json` prints everything in [this format](spec/screen-tree-format.md). Without `--ids`, it has `identifier` in
   `not_requested`. If the screen could not be read, the answer has
   a `reason` like that of any other command.

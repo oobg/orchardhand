@@ -534,7 +534,7 @@ pub enum Reason {
     /// The text leaves out what is in front. [`Reason::front`] has it.
     #[error("{}", if *actual == Front::Locked { "the iPhone is locked" } else { "the expected app is not in front" })]
     WrongApp { expected: Expect, actual: Front },
-    #[error("Control Center or something else of the system covers the app")]
+    #[error("Control Center or something else of iOS covers the app; go home or open an app")]
     CoveredBySystem,
     #[error(
         "the screen does not say if Control Center covers the app; capture it, look, and name that capture in the request"

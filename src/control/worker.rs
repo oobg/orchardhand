@@ -1278,6 +1278,11 @@ impl<C: Connect> Worker<C> {
         }
         let front = (after == before).then_some(after);
         let tree = Tree::new(raw, how.quick, front.as_ref());
+        // Something of iOS is over the app then, and it may show other apps.
+        let is_app = matches!(front, Some(Front::App(_)));
+        if !is_open && is_app && !tree.elements.is_empty() && !tree.is_of_an_app() {
+            return Err(Unread::Refused(Reason::CoveredBySystem));
+        }
         Ok((tree, front, ended, said))
     }
 
