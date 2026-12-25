@@ -316,10 +316,10 @@ pub fn unreachable_by(why: &Why) -> Option<Cause> {
 fn next(outcome: Ending, code: &str) -> Option<&'static str> {
     match outcome {
         Ending::Unknown => Some(
-            "Do not repeat the command. Run `ohand screen --image now.png` and see what it did.",
+            "Do not repeat the command. Run `ohand screen` and see what it did, or add --image now.png for a picture.",
         ),
         Ending::Partial if code != Code::OtherValue.as_str() => Some(
-            "Do not run all steps again. Run `ohand screen --image now.png`, then do only the rest.",
+            "Do not run all steps again. Run `ohand screen`, or add --image now.png for a picture. Then do only the rest.",
         ),
         _ => {
             let code = Code::ALL.iter().find(|known| known.as_str() == code)?;
