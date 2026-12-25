@@ -5056,7 +5056,7 @@ async fn with_apps_to_keep_out_of_no_finger_starts_at_the_top_edge() {
             let stopped = start(&phone).batch(batch).await.stopped;
             let reason = stopped.and_then(|stopped| stopped.report.reason);
             assert_eq!(reason, expected, "{y} {step:?}");
-            assert_eq!(taps(&phone) == 0, !goes);
+            assert_eq!(at(&phone).events.is_empty(), !goes);
         }
     }
     // To end there is fine, and so is a scroll.

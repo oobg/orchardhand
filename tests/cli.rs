@@ -716,11 +716,12 @@ async fn while_apps_are_protected_nothing_is_dragged_from_the_top_edge() {
         capture: None,
         show: false,
     };
-    ask(&mut session, Request::Screen).await;
     for path in [from(0.01), zoom] {
-        assert_refused(&ask(&mut session, alone(&path)).await, "top_edge");
-        let run = batch(vec![Move::Swipe { path }]);
+        ask(&mut session, Request::Screen).await;
+        let run = batch(vec![Move::Swipe { path: path.clone() }]);
         assert_refused(&ask(&mut session, run).await, "top_edge");
+        ask(&mut session, Request::Screen).await;
+        assert_refused(&ask(&mut session, alone(&path)).await, "top_edge");
     }
     assert!(phone.at().touches.is_empty());
     // The picture is still good for a swipe that begins lower.
