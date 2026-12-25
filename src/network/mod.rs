@@ -8,6 +8,7 @@
 mod hide;
 mod log;
 mod report;
+mod taps;
 #[cfg(test)]
 pub(crate) mod tests;
 mod wire;
@@ -24,6 +25,7 @@ use uuid::Uuid;
 pub use self::report::{
     Body, Cookie, Counts, Ended, FORMAT, Header, Report, Request, SLOW, State, VERSION,
 };
+pub use self::taps::{AFTER_TAP, Input, Tap};
 use self::{
     hide::{Hider, site},
     log::{BodyAnswer, Cookies, Log},
@@ -441,6 +443,7 @@ impl Page<'_> {
 
         said();
         let began = Instant::now();
+        self.log.began = Some(began);
         let until = began + self.asked.time;
         let mut ended = loop {
             let incoming = tokio::select! {
@@ -798,6 +801,7 @@ impl Page<'_> {
             ended,
             heard: log.heard,
             requests,
+            taps: Vec::new(),
             cookies: self.cookies.take(),
             counts,
             notes,

@@ -19,7 +19,7 @@ use super::{
     },
     calls::{Calls, Measured},
     devices::Found,
-    names, picture,
+    links, names, picture,
     reason::Code,
     rules::{Policy, Rules},
     status::{self, Health},
@@ -334,7 +334,14 @@ impl Session {
             Request::Screen => self.screen(timer).await,
             Request::Read { json, ids, part } => self.read(*json, *ids, part, timer).await,
             Request::Check { json } => self.check(*json, timer).await,
-            Request::Open { app, show } => self.open(app, *show, timer).await,
+            Request::Open { app, show } => self.open(app, None, *show, timer).await,
+            Request::Link { app, url, show } => {
+                if !is_bundle_id(app) {
+                    return Err(Why::new(Code::Invalid, "this needs a bundle ID"));
+                }
+                let url = links::read(url).map_err(|e| Why::new(Code::Invalid, e.to_string()))?;
+                self.open(app, Some(url.as_str()), *show, timer).await
+            }
             Request::Batch {
                 steps,
                 capture,
@@ -622,7 +629,7 @@ impl Session {
         answer.text = Some(if json {
             elements::json(&tree)
         } else {
-            elements::part(&tree, part).map_err(|none| match none {
+            elements::part(&tree, part, false).map_err(|none| match none {
                 NoSection::Unknown => Why::new(
                     Code::Invalid,
                     "no section has this name now; see them with `ohand screen --outline`",
@@ -1116,6 +1123,7 @@ impl Session {
         let mut done = timer
             .time("input", self.watched(control.tap_read(tap, pick)))
             .await;
+        self.steps.tapped(done.0.input);
         // Says what is on the screen, so it only comes back while the rules hold.
         let is_unclear = matches!(done.0.reason, Some(Reason::NotPicked(_)));
         let why = unclear().filter(|_| is_unclear && done.1.is_none());
@@ -1458,7 +1466,13 @@ impl Session {
         Ok(answer)
     }
 
-    async fn open(&mut self, app: &str, show: bool, timer: &mut Timer) -> Result<Answer, Why> {
+    async fn open(
+        &mut self,
+        app: &str,
+        link: Option<&str>,
+        show: bool,
+        timer: &mut Timer,
+    ) -> Result<Answer, Why> {
         let mut found = timer.time("find app", self.locate(&[app], true)).await?;
         let Located {
             bundle_id,
@@ -1467,8 +1481,9 @@ impl Session {
         if self.rules.permit()?.protects(&bundle_id) {
             return Err(Why::new(Code::Protected, "the owner protects this app"));
         }
-        let launch = Launch {
+        let mut launch = Launch {
             app: bundle_id,
+            link: link.map(Into::into),
             ..Launch::default()
         };
         let control = self.asking();
@@ -1486,6 +1501,8 @@ impl Session {
             let going = control.go(control::Go::Home, keep_out.unwrap_or_default());
             let home = timer.time("home", self.watched(going)).await;
             if home.0.outcome == Outcome::Sent && home.1.is_none() {
+                // It has the address already.
+                launch.link = None;
                 tries = "the app was opened twice, the second time from the Home Screen,";
                 report = timer
                     .time("input again", self.watched(control.open(launch)))

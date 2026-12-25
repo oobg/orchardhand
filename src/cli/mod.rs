@@ -14,6 +14,7 @@ pub mod help;
 mod history;
 pub mod keeper;
 pub mod labs;
+pub(crate) mod links;
 pub mod named;
 mod names;
 pub mod net;
@@ -1612,6 +1613,9 @@ async fn use_preset(
             for (name, about) in preset::list()? {
                 println!("{name}  {about}");
             }
+            for link in &links::ALL {
+                println!("{}  {}", link.name, link.about);
+            }
             for (name, about) in own::list(dir) {
                 println!("{name}  {about}");
             }
@@ -1619,7 +1623,13 @@ async fn use_preset(
         PresetAction::Show { name } if !preset::is_built_in(&name) => {
             println!("{}", own::Own::load(dir, &name)?.describe());
         }
-        PresetAction::Show { name } => println!("{}", preset::load(&name)?.describe()),
+        PresetAction::Show { name } => println!(
+            "{}",
+            match links::find(&name) {
+                Some(link) => link.describe(),
+                None => preset::load(&name)?.describe(),
+            }
+        ),
         PresetAction::Save { name, file, app } => {
             let made = own::Own::read(&app, &read_file(&file)?)?;
             if own::save(dir, &name, made, own::person().as_deref()).await? {
@@ -1744,6 +1754,9 @@ async fn run_preset(
     if !preset::is_built_in(name) {
         let own = own::Own::load(dir, name)?;
         return own::run(dir, address, &own, values, show, own::person().as_deref()).await;
+    }
+    if let Some(link) = links::find(name) {
+        return ask(dir, address, &link.request(values, show)?).await;
     }
     let preset = preset::load(name)?;
     let measured = Measured::load(dir, name, &preset, address)?;

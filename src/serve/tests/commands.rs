@@ -5,7 +5,7 @@ use crate::{
     cli::{
         answer::{Answer as Told, Ending, Go, Key, Move as Step, Press, Request, Wait},
         devices::Found,
-        keeper,
+        keeper, links,
         saved::{self, Address},
         session::Session,
         wire::{self, FromKeeper, Listener, ToKeeper},
@@ -518,6 +518,46 @@ async fn a_task_of_the_commands_becomes_a_draft_unless_an_agent_comes_between() 
         panic!("the names of the draft are gone");
     };
     assert_eq!(kept.names, ["Mina Park"]);
+}
+
+#[tokio::test]
+async fn a_preset_opens_a_page_only_where_the_owner_allows_it() {
+    let both = both(Fake::default()).await;
+    let made = |name: &str, value: &str| {
+        let link = links::find(name).unwrap();
+        link.request(&[value.into()], false).unwrap()
+    };
+    let opened = both.ask(made("web", "example.com/a")).await;
+    assert_eq!(opened.outcome, Ending::Sent, "{opened:?}");
+    let safari = "com.apple.mobilesafari";
+    let page = format!("open {safari} https://example.com/a");
+    assert_eq!(both.server.phone.actions(), std::slice::from_ref(&page));
+
+    // Whoever wrote the request, only a page is opened.
+    for url in ["tel://123", "https://name:secret@example.com/"] {
+        let odd = Request::Link {
+            app: safari.into(),
+            url: url.into(),
+            show: false,
+        };
+        assert_eq!(both.ask(odd).await.outcome, Ending::NotSent, "{url}");
+    }
+    both.server
+        .store
+        .update(|state| state.protected.insert(safari.into()))
+        .unwrap();
+    let refused = both.ask(made("web", "example.com/b")).await;
+    assert_eq!(refused.outcome, Ending::NotSent);
+    handover::take(&both.server.store).unwrap();
+    let refused = both.ask(made("maps", "coffee")).await;
+    assert_eq!(refused.outcome, Ending::NotSent);
+    assert_eq!(both.server.phone.actions(), [page]);
+    // The address is in no log.
+    let log = std::fs::read_dir(&both.dir).unwrap().flatten();
+    for file in log.filter(|file| file.path().is_file()) {
+        let data = std::fs::read(file.path()).unwrap_or_default();
+        assert!(!String::from_utf8_lossy(&data).contains("example.com/a"));
+    }
 }
 
 /// It can show protected apps, whoever opened it.
@@ -1400,9 +1440,15 @@ async fn an_agent_hears_with_the_status_what_is_known_about_the_screen() {
     let phone = Fake::default();
     let both = both(phone.clone()).await;
     let status = async || result(both.server.call("iphone_status", json!({}))).await;
-    let first = status().await;
+    let mut first = status().await;
+    // The server is there before the connection to the iPhone is.
+    let began = std::time::Instant::now();
+    while first["structuredContent"]["status"] != "ready" {
+        assert!(began.elapsed() < Duration::from_secs(30), "{first}");
+        sleep(Duration::from_millis(20)).await;
+        first = status().await;
+    }
     let screen = &first["structuredContent"]["screen"];
-    assert_eq!(first["structuredContent"]["status"], "ready");
     assert_eq!(screen["app"], "com.example.orchard");
     assert_eq!(screen["covered_by"], "unknown");
     result(both.server.call("iphone_read_screen", json!({}))).await;
