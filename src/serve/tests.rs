@@ -1895,11 +1895,14 @@ async fn the_text_of_an_opened_app_belongs_to_who_opened_it() {
     assert_eq!(server.outcome("iphone_tap", tap).await.0, "sent");
 }
 
-/// The number of the screen in an answer with text.
+/// The number of the screen in an answer that has a text or a short list.
 fn screen_in(answer: &Value) -> String {
-    let text = read_after(answer).unwrap_or_else(|| panic!("{answer}"));
-    let screen = text.split("\nscreen ").nth(1).unwrap();
-    screen.split(' ').next().unwrap().into()
+    let content = answer["content"].as_array().unwrap().iter();
+    let texts = content.map(|part| &part["text"]);
+    let mut texts = texts.chain([&answer["structuredContent"]["detail"]]);
+    let screen = texts.find_map(|text| text.as_str()?.split("\nscreen ").nth(1));
+    let screen = screen.unwrap_or_else(|| panic!("no screen in {answer}"));
+    screen.split_whitespace().next().unwrap().into()
 }
 
 /// Nobody but who asked can name the screen that came with this answer.
@@ -2084,16 +2087,6 @@ fn recipes_tree(first: &str) -> RawTree {
     tree.elements[1].name = Some("Delete".into());
     tree.elements[1].traits = Some(1);
     tree
-}
-
-/// The number of the screen in a short list, or in an answer that has one.
-fn screen_in(answer: &Value) -> String {
-    let content = answer["content"].as_array().unwrap().iter();
-    let texts = content.map(|part| &part["text"]);
-    let mut texts = texts.chain([&answer["structuredContent"]["detail"]]);
-    let screen = texts.find_map(|text| text.as_str()?.split("\nscreen ").nth(1));
-    let screen = screen.unwrap_or_else(|| panic!("no list in {answer}"));
-    screen.split_whitespace().next().unwrap().into()
 }
 
 async fn choices(server: &Server, goal: &str) -> Value {
