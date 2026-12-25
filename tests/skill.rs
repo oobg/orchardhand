@@ -122,11 +122,11 @@ fn says(answers: &[&str]) -> (Heard, Box<Person>) {
     let asked = heard.clone();
     let answers: Vec<String> = answers.iter().rev().map(|line| (*line).into()).collect();
     let answers = Mutex::new(answers);
-    let person: Box<Person> = Box::new(move |question| {
+    let person: Box<Person> = Box::new(Person::new(Language::English, move |question| {
         asked.lock().unwrap().push(question);
         let line = answers.lock().unwrap().pop();
         Box::pin(async move { line })
-    });
+    }));
     (heard, person)
 }
 
@@ -138,8 +138,7 @@ async fn accept(folder: &Folder, is_known: bool, answers: &[&str]) -> (bool, Vec
         false => None,
     };
     assert_eq!(kept.is_some(), is_known);
-    let language = Language::English;
-    let accepted = skill::accept(&folder.0, "write", kept, Some(&*person), language).await;
+    let accepted = skill::accept(&folder.0, "write", kept, Some(&*person)).await;
     let heard = heard.lock().unwrap().clone();
     (accepted.unwrap(), heard)
 }
@@ -324,7 +323,7 @@ async fn only_the_owner_changes_the_steps_in_an_editor() {
         let heard = asked.clone();
         let person = person.map(|says| {
             let says = says.to_owned();
-            let person: Box<Person> = Box::new(move |question| {
+            let person: Box<Person> = Box::new(Person::new(Language::English, move |question| {
                 *heard.lock().unwrap() += &question;
                 // Nothing for the list of quiet buttons.
                 let says = if question.contains("[y/N]") {
@@ -333,7 +332,7 @@ async fn only_the_owner_changes_the_steps_in_an_editor() {
                     String::new()
                 };
                 Box::pin(async move { Some(says) })
-            });
+            }));
             person
         });
         let done = skill::edit(dir, "note", editor.to_str().unwrap(), person.as_deref()).await;
@@ -368,6 +367,15 @@ async fn only_the_owner_changes_the_steps_in_an_editor() {
         why.contains(&kept) && why.contains("preset save note"),
         "{why}"
     );
+    assert_eq!(steps(), before);
+    std::fs::remove_file(dir.join(kept)).unwrap();
+    // Also what is no UTF-8, such as Korean from an old editor.
+    writes(r#"printf 'tap --name \307\317\n' > "$1""#);
+    let why = edits(Some("y")).await.0.unwrap_err();
+    let kept = left().pop().expect("what was written is gone");
+    assert!(why.contains(&kept) && why.contains("UTF-8"), "{why}");
+    let wrote = std::fs::read(dir.join(&kept)).unwrap();
+    assert_eq!(wrote, b"tap --name \xc7\xcf\n");
     assert_eq!(steps(), before);
     std::fs::remove_file(dir.join(kept)).unwrap();
 

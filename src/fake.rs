@@ -13,8 +13,8 @@ use tokio::sync::{broadcast, watch};
 use crate::{
     control::{
         App, Asking, Button, Changes, Connect, Device, Fault, Front, Fronts, Heard, Input, Launch,
-        Listing, Reading, Say, Scene, Touch, TreeReading,
-        tree::{RawElement, RawTree, Unread},
+        Listing, Power, Powering, Reading, Say, Scene, Touch, TreeReading,
+        tree::{Orientation, RawElement, RawTree, Unread},
     },
     phone::Point,
     serve::view::{Frame, Screen},
@@ -109,7 +109,12 @@ struct State {
     actions: Vec<String>,
     /// When the Home button went down.
     homes: Vec<std::time::Instant>,
+    /// See [`Fake::has_an_app_with_a_dot`].
+    dotted: bool,
+    /// How often it was asked for its apps.
+    listings: usize,
     connections: usize,
+    power: Power,
     looks: usize,
     /// How often it began to get ready.
     preparations: usize,
@@ -172,7 +177,10 @@ impl Default for Fake {
             flashes: false,
             actions: Vec::new(),
             homes: Vec::new(),
+            dotted: false,
+            listings: 0,
             connections: 0,
+            power: Power::default(),
             looks: 0,
             preparations: 0,
             is_preparing: false,
@@ -276,6 +284,17 @@ impl Fake {
         self.state().ready
     }
 
+    /// The app `Example.com`, which has the ID `com.example.dotted`. The name is no ID, so
+    /// the iPhone refuses to open that.
+    pub fn has_an_app_with_a_dot(&self) {
+        self.state().dotted = true;
+    }
+
+    /// How often it was asked for its apps.
+    pub fn listings(&self) -> usize {
+        self.state().listings
+    }
+
     /// When each press of the Home button arrived.
     pub fn homes(&self) -> Vec<std::time::Instant> {
         self.state().homes.clone()
@@ -300,6 +319,10 @@ impl Fake {
     #[cfg(test)]
     pub fn front_now(&self) -> Front {
         self.state().front.clone()
+    }
+
+    pub fn power(&self, power: Power) {
+        self.state().power = power;
     }
 
     pub fn show(&self, front: Front) {
@@ -464,6 +487,7 @@ fn elements(quick: bool) -> RawTree {
     };
     RawTree {
         size: Some((390.0, 844.0)),
+        orientation: Some(Orientation::Portrait),
         app_name: Some("Orchard".into()),
         elements: vec![
             element("Pick", None, 100.0, 1),
@@ -526,6 +550,11 @@ impl Connect for Fake {
 }
 
 impl Device for Fake {
+    fn ask_power(&mut self) -> Powering {
+        let power = self.state().power;
+        Box::pin(async move { power })
+    }
+
     fn ask_front(&mut self) -> Asking {
         let (pace, asking) = {
             let mut state = self.state();
@@ -579,6 +608,8 @@ impl Device for Fake {
         })
     }
 
+    async fn clear(&mut self) {}
+
     async fn finish(&mut self) {}
 
     async fn capture(&mut self) -> Result<Vec<u8>, Fault> {
@@ -603,15 +634,19 @@ impl Device for Fake {
     }
 
     fn apps(&mut self) -> Listing {
+        self.state().listings += 1;
         let is_silent = self.state().trouble == Trouble::Apps;
         let app = |name: &str, bundle_id: &str| App {
             name: name.into(),
             bundle_id: bundle_id.into(),
         };
-        let apps = vec![
+        let mut apps = vec![
             app("Orchard", "com.example.orchard"),
             app("Passwords", "com.apple.Passwords"),
         ];
+        if self.state().dotted {
+            apps.push(app("Example.com", "com.example.dotted"));
+        }
         Box::pin(async move {
             if is_silent {
                 std::future::pending::<()>().await;
@@ -622,6 +657,9 @@ impl Device for Fake {
 
     async fn launch(&mut self, app: &Launch) -> Result<(), Fault> {
         self.before_action()?;
+        if self.state().dotted && app.app == "Example.com" {
+            return Err(Fault::Failed("the iPhone refused to open the app".into()));
+        }
         if self.state().trouble == Trouble::Apps {
             std::future::pending::<()>().await;
         }
@@ -681,6 +719,10 @@ impl Device for Fake {
     fn fronts(&mut self) -> Option<Fronts> {
         let state = self.state();
         state.heard.as_ref().map(watch::Sender::subscribe)
+    }
+
+    fn is_reading_stuck(&self) -> bool {
+        false
     }
 
     fn has_emoji_keyboard(&self) -> bool {

@@ -18,12 +18,14 @@ use tokio::{
 
 use super::{
     App, Ask, Avoid, Basis, Button, Candidate, Change, Changes, Connect, Device, Direction, Expect,
-    Fault, Field, Fingers, Front, Fronts, Gesture, Go, Halt, Input, Job, Key, KeyPress, Launch,
-    Limits, Link, Listing, Look, MAX_FINGERS, MOST_SCREENS, Method, Moves, Outcome, Permit, Pick,
-    Power, Powering, Press, Reason, Report, SCREENS_KEPT, Scene, Scroll, Scrolled, Shot, ShotId,
-    Swipe, Tap, TapRead, Target, Ticket, Touch, Tracks, TreeReading, Turn, Type, Typed, Wait,
+    Fault, Field, Fingers, Front, Fronts, Gesture, Go, Halt, Input, Job, Key, KeyPress, KnownApps,
+    Launch, Limits, Link, Listing, Look, MAX_FINGERS, MOST_SCREENS, Method, Moves, Outcome, Permit,
+    Pick, Power, Powering, Press, Reason, Report, SCREENS_KEPT, Scene, Scroll, Scrolled, Shot,
+    ShotId, Swipe, Tap, TapRead, Target, Ticket, Touch, Tracks, TreeReading, Turn, Type, Typed,
+    Wait,
     event::{Evidence, Hub, Kind as EventKind, State, Track},
     keys::{self, Layout, Stroke, Verdict},
+    pace::Pace,
     screen::{Element, Mark, RawScreen, Screen, Selector},
     tree::{self, RawTree, Read, Says, Told, Tree, Unread},
 };
@@ -176,6 +178,7 @@ mod by_reading;
 mod checking;
 mod password;
 mod quick;
+mod row;
 mod slide;
 mod told;
 mod typing;
@@ -205,6 +208,15 @@ type Question = JoinHandle<Result<Front, Fault>>;
 /// How long a list of apps may take in all before the end of a connection cancels it.
 /// On a phone it took less than a second.
 const LAST_LISTING: Duration = Duration::from_secs(2);
+
+/// How long to leave the phone alone after a list of apps that was cut off. It doubles
+/// up to the second. Until then a caller hears that there is no answer about apps.
+const APPS_AGAIN: Duration = Duration::from_secs(30);
+const APPS_AGAIN_MOST: Duration = Duration::from_secs(300);
+
+/// When the new connection for a reading gives no more readings either, callers hear why
+/// for so long, before there is another one.
+const RENEWED: Duration = Duration::from_secs(60);
 
 /// From there until the connection is closed.
 const HEARS_CANCEL: Duration = Duration::from_millis(100);
@@ -364,16 +376,25 @@ pub(super) struct Worker<C: Connect> {
     keys_until: Option<Instant>,
     /// Typing was stopped, and the phone may still be writing.
     letters_follow: bool,
+    /// See [`Report::cursor_left`].
+    cursor_left: bool,
     /// A key that changes the keyboard went down, and nobody has seen what it did.
     keyboard_left: bool,
     text_deleted: bool,
+    /// The field of the last text, until the next input.
+    written: Option<checking::Written>,
     /// The owner had the iPhone since the last request.
     handed_over: bool,
     /// When the connection stopped answering.
     quiet_since: Option<Instant>,
+    /// When the last one was replaced because it gave no more readings.
+    renewed: Option<Instant>,
     listing: Option<ListingApps>,
     /// See [`Control::are_apps_silent`].
     apps_silent: Arc<AtomicBool>,
+    /// When the apps may be asked for again.
+    apps_pace: Pace,
+    known_apps: KnownApps,
 
     /// Counts readings. A mark or ticket from another reading is never accepted.
     readings: u64,
@@ -459,6 +480,9 @@ pub(super) struct Worker<C: Connect> {
     asking: Arc<Mutex<()>>,
     /// When the last of these questions went out.
     question_sent: Arc<OnceLock<Instant>>,
+    /// The right app, and when the question about it was asked that came after the last
+    /// input. Only for a reading that begins right then.
+    just_seen: Option<(Front, Instant)>,
     /// The last answer that is not from the news. [`Worker::read_tree`] takes it.
     answered: Option<told::Answer>,
     /// From the first tap of a batch, and whether the screen was still then.
@@ -497,12 +521,17 @@ impl<C: Connect> Worker<C> {
             has_keyboard: false,
             keys_until: None,
             letters_follow: false,
+            cursor_left: false,
             keyboard_left: false,
+            written: None,
             text_deleted: false,
             handed_over: false,
             quiet_since: None,
+            renewed: None,
             listing: None,
             apps_silent: Arc::default(),
+            apps_pace: Pace::new(APPS_AGAIN, APPS_AGAIN_MOST),
+            known_apps: Arc::default(),
             readings: 0,
             captures: 0,
             shot: None,
@@ -546,6 +575,7 @@ impl<C: Connect> Worker<C> {
             answer_ms: Arc::default(),
             asking: Arc::default(),
             question_sent: Arc::default(),
+            just_seen: None,
             answered: None,
             batch_watch: None,
             lacks_ids: false,
@@ -554,6 +584,10 @@ impl<C: Connect> Worker<C> {
 
     pub fn apps_silent(&self) -> Arc<AtomicBool> {
         self.apps_silent.clone()
+    }
+
+    pub fn known_apps(&self) -> KnownApps {
+        self.known_apps.clone()
     }
 
     pub async fn run(mut self, mut jobs: mpsc::Receiver<Job>, mut rests: Rests) {
@@ -589,6 +623,13 @@ impl<C: Connect> Worker<C> {
                 self.handed_over = true;
                 let _ = tx.send(self.release().await);
             }
+            if self.needs_another() {
+                self.renewed = Some(Instant::now());
+                if !Box::pin(self.connect_again(jobs, rests)).await {
+                    return;
+                }
+                continue;
+            }
             if self.device.is_some()
                 && let Some(job) = self.waiting.pop_front()
             {
@@ -619,6 +660,16 @@ impl<C: Connect> Worker<C> {
     }
 
     // --- Connection ---
+
+    /// The next request reads the screen, and only a new connection still can. Never while
+    /// something is held down, and not again when the last one did not help for long.
+    fn needs_another(&self) -> bool {
+        let job = self.waiting.front();
+        job.is_some_and(|job| job.ask.may_begin_anew() && !job.turn.has_left())
+            && self.device.as_ref().is_some_and(Device::is_reading_stuck)
+            && self.held.is_empty()
+            && self.renewed.is_none_or(|at| at.elapsed() >= RENEWED)
+    }
 
     fn wake_at(&self) -> Instant {
         if self.device.is_none() {
@@ -706,13 +757,28 @@ impl<C: Connect> Worker<C> {
             let _ = call!(self, self.limits.call, ask_front());
             return true;
         }
+        self.connect_again(jobs, rests).await
+    }
+
+    /// An old connection stays until the new one works. The answer is that of
+    /// [`Self::maintain`].
+    async fn connect_again(&mut self, jobs: &mut mpsc::Receiver<Job>, rests: &mut Rests) -> bool {
         if self.device.is_none() && self.failures == 0 {
             self.link.send_replace(Link::Connecting);
         }
         if let Some(listing) = self.listing.take() {
             // The old connection has been silent for long or is gone. It is not read
             // from while there is another one.
-            listing.end(Duration::ZERO).await;
+            if listing.end(Duration::ZERO).await {
+                self.apps_pace.gave_up();
+            }
+        }
+        if let Some(device) = &mut self.device {
+            // Two connections must not both show the screen and listen, least of all on
+            // a phone that is slow.
+            (self.armed_at, self.guard) = (None, None);
+            let _ = timeout(self.limits.call, device.clear()).await;
+            self.unplugged();
         }
         let link = self.link.clone();
         let replacing = self.device.is_some();
@@ -774,7 +840,9 @@ impl<C: Connect> Worker<C> {
         self.front = None;
         self.checking = None;
         self.told = None;
+        self.just_seen = None;
         self.answered = None;
+        self.written = None;
     }
 
     /// False when it took too long, so that something may still be open.
@@ -877,6 +945,9 @@ impl<C: Connect> Worker<C> {
             self.distrust();
         }
         let was_unsure = self.look_after.is_some();
+        if job.ask.is_input() && !matches!(job.ask, Ask::Key(..)) {
+            self.written = None;
+        }
         if job.ask.is_input() && !self.held.is_empty() && self.unwanted().is_none() {
             // Refused later if this does not work.
             self.lift_held().await;
@@ -950,6 +1021,10 @@ impl<C: Connect> Worker<C> {
             Ask::SlideRead(slide, pick, tx) => {
                 let result = self.slide_read(slide, pick).await;
                 self.finish(result, tx).await;
+            }
+            Ask::TapRow(row, pick, tracks, tx) => {
+                self.tracks = tracks;
+                Box::pin(self.tap_row(row, pick, tx)).await;
             }
             Ask::SwipeRead(swipe, tx) => {
                 let result = self.swipe_read(swipe).await;
@@ -1028,6 +1103,7 @@ impl<C: Connect> Worker<C> {
     /// Forget what the input before this one did.
     fn start_input(&mut self) {
         self.touched = false;
+        self.just_seen = None;
         self.basis = None;
         self.guard = None;
     }
@@ -1039,6 +1115,7 @@ impl<C: Connect> Worker<C> {
         self.touched = true;
         self.may_send();
         self.told = None;
+        self.just_seen = None;
         self.answered = None;
         self.checking = None;
         self.input_at = Some(Instant::now());
@@ -1101,6 +1178,7 @@ impl<C: Connect> Worker<C> {
         }
         report.letters_follow = std::mem::take(&mut self.letters_follow);
         report.keyboard_left = std::mem::take(&mut self.keyboard_left);
+        report.cursor_left = std::mem::take(&mut self.cursor_left);
         report.text_deleted = std::mem::take(&mut self.text_deleted);
         if report.outcome == Outcome::Unknown {
             self.distrust();
@@ -1285,22 +1363,39 @@ impl<C: Connect> Worker<C> {
     ) -> Result<(Tree, Option<Front>, Instant, Option<told::Said>), Unread> {
         let quick = how.quick;
         let (raw, front, ended, said) = self.read_raw(how, None).await?;
-        Ok((Tree::new(raw, quick, front.as_ref()), front, ended, said))
+        let tree = Tree::new(raw, quick, front.as_ref());
+        self.refuse_app_list(&tree)?;
+        Ok((tree, front, ended, said))
     }
 
-    /// `known` was just said to be in front. The phone is asked after the reading in any case.
+    /// Opened by a finger, where nobody told us. It shows other apps.
+    fn refuse_app_list(&self, tree: &Tree) -> Result<(), Unread> {
+        match !self.keep_out.is_empty() && tree.is_app_list() {
+            true => Err(Unread::Refused(Reason::AppSwitcher)),
+            false => Ok(()),
+        }
+    }
+
+    /// `known` was said to be in front when it was asked then. The phone is asked after the
+    /// reading in any case. Whoever calls this looks for a list of apps in it.
     async fn read_raw(
         &mut self,
         how: Read,
-        known: Option<Front>,
+        known: Option<(Front, Instant)>,
     ) -> Result<(RawTree, Option<Front>, Instant, Option<told::Said>), Unread> {
         let is_open = how.keep_out.is_empty();
         self.keep_out = how.keep_out;
         self.may_show().map_err(Unread::Refused)?;
-        let began = Instant::now();
-        let before = match known {
-            Some(front) => front,
-            None => self.front_or_unclear().await.map_err(Unread::Refused)?,
+        // Whatever came since that question shows after the reading.
+        let just_seen = self.just_seen.take();
+        let just_seen = just_seen.filter(|(_, asked)| asked.elapsed() <= WHILE_OPENING);
+        let (before, began) = match known.or(just_seen) {
+            Some(seen) => seen,
+            None => {
+                let began = Instant::now();
+                let before = self.front_or_unclear().await.map_err(Unread::Refused)?;
+                (before, began)
+            }
         };
         if before == Front::Locked {
             return Err(Unread::Locked);
@@ -2838,6 +2933,7 @@ impl<C: Connect> Worker<C> {
     // --- Keys and buttons ---
 
     async fn press_key(&mut self, press: KeyPress, after: After) -> Result<Report, Reason> {
+        let written = self.written.take();
         let stroke = match press.key {
             Key::Button(Button::Home) => return self.leave(Leave::Home).await,
             Key::Button(Button::Lock) => return self.leave(Leave::Lock).await,
@@ -2859,6 +2955,9 @@ impl<C: Connect> Worker<C> {
         let expect = self.expected(press.expect)?;
         let before = self.read_screen().await.ok();
         self.uncovered(before.as_ref())?;
+        if let (Key::Return, Some(written)) = (press.key, &written) {
+            self.still_holds(written).await?;
+        }
         let result = async {
             let known = self.arm_keys(&expect).await?;
             self.press_all(&expect, &[stroke], Some(known)).await
@@ -2998,11 +3097,17 @@ impl<C: Connect> Worker<C> {
 
     async fn recents(&mut self) -> Result<Report, Reason> {
         let watched = self.watch();
+        let before = (self.switcher.clone(), self.hides_switcher);
         // Opened again, it is the same one.
         self.hides_switcher =
             !self.keep_out.is_empty() || self.switcher.is_some() && self.hides_switcher;
         self.switcher = self.front.as_ref().map(|(front, _)| front.clone());
-        self.push_home(DOUBLE_PRESS_HOLD).await?;
+        let first = self.push_home(DOUBLE_PRESS_HOLD).await;
+        // Once anything may have gone out, it counts as open.
+        if first.is_err() && !self.touched {
+            (self.switcher, self.hides_switcher) = before;
+        }
+        first?;
         self.hold(DOUBLE_PRESS_GAP).await?;
         self.push(Button::Home, DOUBLE_PRESS_HOLD).await?;
         self.last_app = None;
@@ -3129,10 +3234,15 @@ impl<C: Connect> Worker<C> {
     /// `found` is the field for [`Field::Focused`] in a batch, where nothing is deleted.
     async fn type_text(
         &mut self,
-        request: Type,
+        mut request: Type,
         after: After,
         found: Option<Found>,
     ) -> Result<Report, Reason> {
+        let keeps = request.method == Method::KeepWords;
+        if keeps {
+            // Whoever looked cannot tell what the field is for.
+            request.field = Field::Focused;
+        }
         let expect = self.expected(request.expect.clone())?;
         check_text(&request)?;
         let vouched = request.field != Field::Read;
@@ -3146,8 +3256,26 @@ impl<C: Connect> Worker<C> {
                         first = found.first;
                         found.ready
                     }
-                    None => self.find_field(&expect, &request.text, None, None).await?,
+                    None => {
+                        let found = self.find_field(&expect, &request.text, None, None).await;
+                        found.map_err(|why| match why {
+                            Reason::FieldUnclear | Reason::KeyboardUnknown if keeps => {
+                                Reason::NoWordsKept { suggests: false }
+                            }
+                            why => why,
+                        })?
+                    }
                 };
+                if keeps {
+                    match field.may_suggest() {
+                        Some(false) => {}
+                        suggests => {
+                            return Err(Reason::NoWordsKept {
+                                suggests: suggests.is_some(),
+                            });
+                        }
+                    }
+                }
                 focused = Some(field);
                 (None, layout)
             }
@@ -3171,8 +3299,9 @@ impl<C: Connect> Worker<C> {
                 (field.value.clone(), screen.keyboard())
             }
         };
-        let has_keys = request.method == Method::Keys && !request.text.is_empty();
-        let mut planned = Planned::new(if has_keys { &request.text } else { "" }, layout)?;
+        let has_keys = request.method.has_keys() && !request.text.is_empty();
+        let keys = if has_keys { &*request.text } else { "" };
+        let mut planned = Planned::new(keys, layout, request.method)?;
         // Before the first key, so that a text that is refused changes nothing.
         let mut slow = planned.strokes.clone();
         if self.caps_switches != Some(true) {
@@ -3197,7 +3326,7 @@ impl<C: Connect> Worker<C> {
         };
         let mut known = Some(known);
         let has_emoji = self.device.as_ref().is_some_and(Device::has_emoji_keyboard);
-        if has_emoji && request.method == Method::Keys && layout.is_some() {
+        if has_emoji && request.method.has_keys() && layout.is_some() {
             self.release().await;
             return Err(Reason::KeyboardUnknown);
         }
@@ -3217,7 +3346,7 @@ impl<C: Connect> Worker<C> {
                 None => self.arm_for(&expect, wanted).await?,
             };
             (known, field) = (Some(now), there);
-            planned = Planned::new(&request.text, up)?;
+            planned = Planned::new(&request.text, up, request.method)?;
         }
         if field.is_none() && planned.has_switch() && self.caps_switches.is_none() {
             let up = self.try_caps_lock(&expect, None).await?;
@@ -3225,7 +3354,7 @@ impl<C: Connect> Worker<C> {
             let (now, there) = self.arm_and_look(&expect).await?;
             (known, field) = (Some(now), there);
             if up.is_some() {
-                planned = Planned::new(&request.text, up)?;
+                planned = Planned::new(&request.text, up, request.method)?;
             }
         }
         // What it held is gone then.
@@ -3291,6 +3420,11 @@ impl<C: Connect> Worker<C> {
             _ => keys::judge(before.as_deref(), after.as_deref(), &request.text),
         };
         report.reason = match &verdict {
+            Verdict::Exact | Verdict::Restyled
+                if vouched && self.written.as_ref().is_some_and(|w| w.is_added) =>
+            {
+                Some(Reason::TextAdded)
+            }
             Verdict::Exact => None,
             // Here the caller gets to see what the field holds.
             Verdict::Different | Verdict::Restyled if !vouched => None,
@@ -3343,8 +3477,13 @@ impl<C: Connect> Worker<C> {
     async fn apps(&mut self) -> Result<Vec<App>, Reason> {
         let limit = self.limits.quiet;
         let is_over = |old: &mut ListingApps| old.task.is_finished() || old.began.elapsed() > limit;
-        if let Some(old) = self.listing.take_if(is_over) {
-            old.end(Duration::ZERO).await;
+        if let Some(old) = self.listing.take_if(is_over)
+            && old.end(Duration::ZERO).await
+        {
+            self.apps_pace.gave_up();
+        }
+        if self.device.is_some() && self.listing.is_none() && self.apps_pace.is_resting() {
+            return Err(self.without_answer(Reason::AppsUnlisted, None).await);
         }
         let listing = match (&mut self.listing, &mut self.device) {
             (Some(running), Some(_)) => running,
@@ -3363,7 +3502,7 @@ impl<C: Connect> Worker<C> {
         let answer = match answer {
             Ok(answer) => answer,
             Err(_) => {
-                let why = self.without_answer(None).await;
+                let why = self.without_answer(Reason::AppsUnlisted, None).await;
                 let has_come = |listing: &mut ListingApps| listing.task.is_finished();
                 let Some(mut late) = self.listing.take_if(has_come) else {
                     return Err(why);
@@ -3373,23 +3512,33 @@ impl<C: Connect> Worker<C> {
                 (&mut late.task).await
             }
         };
-        self.listing = None;
+        let took = self.listing.take().map(|listing| listing.began.elapsed());
         let apps = answer.unwrap_or(Err(Fault::Slow));
+        if let (Ok(_), Some(took)) = (&apps, took) {
+            self.apps_pace.answered(took);
+        }
+        if let Ok(apps) = &apps {
+            let mut known = self.known_apps.lock().unwrap_or_else(|e| e.into_inner());
+            *known = Arc::new(apps.clone());
+        }
         self.note(&apps);
         apps.map_err(Reason::Phone)
     }
 
     /// A request about apps got no answer in time. Another question tells whether the
-    /// phone is silent about everything. `opening`: the app that was asked for. When it
-    /// is in front after all, only the answer is missing.
-    async fn without_answer(&mut self, opening: Option<&Expect>) -> Reason {
+    /// phone is silent about everything, and only if not, `why` is the reason. `opening`:
+    /// the app that was asked for. When it is in front after all, only the answer is
+    /// missing.
+    async fn without_answer(&mut self, why: Reason, opening: Option<&Expect>) -> Reason {
         match ask!(self, self.limits.call, ask_front()) {
             Ok(front)
                 if front != Front::Locked
                     && !opening.is_some_and(|app| is_expected(&front, app)) =>
             {
-                self.apps_silent.store(true, Ordering::Release);
-                Reason::AppsSilent
+                if why == Reason::AppsSilent {
+                    self.apps_silent.store(true, Ordering::Release);
+                }
+                why
             }
             Err(fault @ Fault::Lost(_)) => Reason::Phone(fault),
             Ok(_) | Err(_) => Reason::Phone(Fault::Slow),
@@ -3401,8 +3550,17 @@ impl<C: Connect> Worker<C> {
         if is_bundle_id(&app) {
             return Ok(app);
         }
-        let mut apps = self.apps().await?;
-        apps.retain(|a| a.name == app);
+        let named = |apps: &[App]| -> Vec<App> {
+            let same = apps.iter().filter(|a| a.name == app);
+            same.cloned().collect()
+        };
+        // The list can stay silent while apps open, so it is only asked for a new name.
+        let known = self.known_apps.lock();
+        let known = known.unwrap_or_else(|e| e.into_inner()).clone();
+        if let [one] = &named(&known)[..] {
+            return Ok(one.bundle_id.clone());
+        }
+        let apps = named(&self.apps().await?);
         match apps.as_slice() {
             [one] => Ok(one.bundle_id.clone()),
             _ => Err(Reason::AppChoice(apps)),
@@ -3459,11 +3617,14 @@ impl<C: Connect> Worker<C> {
         let began = Instant::now();
         let launched = ask!(self, self.limits.open, launch(&app));
         note_apps(&self.apps_silent, &launched);
-        // The phone opens apps, so a list that is still missing will not come.
+        // The phone opens apps, so a list that is still missing will not come. That says
+        // nothing about the next one.
         let (is_open, limit) = (launched.is_ok(), self.limits.open);
         let stuck = |old: &mut ListingApps| is_open && old.began.elapsed() > limit;
-        if let Some(old) = self.listing.take_if(stuck) {
-            old.end(Duration::ZERO).await;
+        if let Some(old) = self.listing.take_if(stuck)
+            && old.end(Duration::ZERO).await
+        {
+            self.apps_pace.gave_up();
         }
         // A refusal means that nothing happened. Without an answer, it may have.
         if !matches!(launched, Err(Fault::Failed(_) | Fault::Unsupported)) {
@@ -3476,7 +3637,7 @@ impl<C: Connect> Worker<C> {
             && self.unwanted().is_none()
         {
             let opening = (!is_expected(&front, &expect)).then_some(&expect);
-            return Err(self.without_answer(opening).await);
+            return Err(self.without_answer(Reason::AppsSilent, opening).await);
         }
         launched.map_err(Reason::Phone)?;
         self.last_app = None;
@@ -3716,12 +3877,12 @@ fn check_text(request: &Type) -> Result<(), Reason> {
             "emptying a field and pressing Return need the screen to be read".into(),
         ));
     }
-    if request.method != Method::Keys && request.field == Field::Focused {
+    if !request.method.has_keys() && request.field == Field::Focused {
         return Err(Reason::Invalid(
             "only keys go into a field that nobody has seen".into(),
         ));
     }
-    if request.method == Method::Keys {
+    if request.method.has_keys() {
         keys::plan(&request.text, Some(Layout::English)).map_err(Reason::CannotType)?;
     }
     Ok(())
@@ -3742,7 +3903,7 @@ fn is_expected(front: &Front, expect: &Expect) -> bool {
     }
 }
 
-fn is_bundle_id(app: &str) -> bool {
+pub(super) fn is_bundle_id(app: &str) -> bool {
     app.contains('.')
         && app
             .chars()

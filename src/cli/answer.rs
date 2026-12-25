@@ -1,19 +1,19 @@
 //! What a command asks for and what comes back. Both can be sent to another
 //! process as they are.
 
-use rmcp::schemars::{self, JsonSchema};
 use serde::{Deserialize, Serialize};
 
 use super::{calls::Call, reason::Code, zones::Zone};
 use crate::{
     check::{Language, Refusal},
-    control::{self, Front, Outcome, Reason, tree::Unread},
+    control::{self, Asks, Front, Outcome, Reason, tree::Unread},
     elements::{
-        self, Bounds, Choice, Kind, List, Named, NoPick, Part, Spot, Unclear, Unfit, Wanted,
+        self, Bounds, Choice, Kind, List, Named, NoPick, Part, Row, Spot, Unclear, Unfit, Wanted,
     },
     phone,
 };
 
+const ON_THE_IPHONE: &str = "Answer it on the iPhone. Until then nothing can be shown or pressed";
 const ONLY_NAMED_INSIDE: &str =
     "--in needs --name or a place such as @calc.7, because a point is in one place already";
 
@@ -112,6 +112,7 @@ pub enum Request {
     TypeRead {
         text: String,
         screen: String,
+        keep_words: bool,
         show: bool,
     },
     Swipe {
@@ -127,6 +128,7 @@ pub enum Request {
     Type {
         text: String,
         keyboard: Option<Keyboard>,
+        keep_words: bool,
         capture: Option<String>,
         show: bool,
     },
@@ -150,6 +152,12 @@ pub enum Request {
     },
     Go {
         to: Go,
+        show: bool,
+    },
+    /// Presses keys of a calculator one after the other, with one reading before the first
+    /// and one after the last.
+    Keys {
+        row: Row,
         show: bool,
     },
     /// Several steps without coming back in between.
@@ -454,7 +462,7 @@ impl From<Outcome> for Ending {
 }
 
 /// `code` is for programs and stays the same. `message` is for people.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Why {
     pub code: String,
     pub message: String,
@@ -529,6 +537,7 @@ impl From<&Unclear> for Why {
             Unclear::OtherApp | Unclear::NoZone => Code::WrongApp,
             Unclear::Outside => Code::OutsideZone,
             Unclear::Risky => Code::Risky,
+            Unclear::OfACode => Code::DigitKey,
         };
         Self::new(code, unclear.to_string())
     }
@@ -565,6 +574,12 @@ impl From<&Reason> for Why {
                     "the last picture is too old or was already used",
                 );
             }
+            Reason::NotInFront(front) | Reason::WrongApp { actual: front, .. }
+                if front.asks().is_some() =>
+            {
+                let asks = front.asks().map_or("", Asks::as_str);
+                return Self::new(Code::IosAsks, format!("{asks} {ON_THE_IPHONE}"));
+            }
             Reason::WrongApp {
                 actual: Front::Locked,
                 ..
@@ -577,8 +592,11 @@ impl From<&Reason> for Why {
             }
             Reason::AppHidden => Code::AppHidden,
             Reason::AppNotChecked => Code::AppNotChecked,
+            // The caller looks for what is different.
+            Reason::KeysMoved => Code::ScreenDiffers,
             Reason::NoField => Code::NoField,
             Reason::SecureField => Code::SecretField,
+            Reason::NoWordsKept { .. } => Code::NoWordsKept,
             Reason::PasswordField(_) => Code::NoPasswordField,
             Reason::NoPasswordHere(_) => Code::NeverHere,
             Reason::FieldUnclear | Reason::SameFields => Code::FieldUnclear,
@@ -603,6 +621,8 @@ impl From<&Reason> for Why {
             Reason::OtherText => Code::OtherText,
             Reason::SpacesMissing => Code::SpacesMissing,
             Reason::Restyled => Code::Restyled,
+            Reason::TextAdded => Code::TextAdded,
+            Reason::ChangedSince => Code::ChangedSince,
             Reason::WordsChanged(_) => Code::WordsChanged,
             Reason::FieldChanged => Code::FieldChanged,
             Reason::CapsHeld => Code::CapsHeld,
@@ -639,7 +659,7 @@ impl From<&Reason> for Why {
                      nothing new is sent. `ohand` keeps trying to lift it; try again in a moment",
                 );
             }
-            Reason::OutOfTime | Reason::TooSlow => Code::Timeout,
+            Reason::OutOfTime | Reason::TooLittleTime | Reason::TooSlow => Code::Timeout,
             Reason::Interrupted | Reason::StoppedBecause(_) | Reason::Halted => Code::Stopped,
             Reason::Disabled | Reason::OffScreen => Code::NotTappable,
             Reason::OrientationUnknown => Code::OrientationUnknown,
@@ -652,6 +672,7 @@ impl From<&Reason> for Why {
             Reason::OldMark | Reason::UsedScreen => Code::OldScreen,
             Reason::Incomplete => Code::Incomplete,
             Reason::AppsSilent => Code::AppsSilent,
+            Reason::AppsUnlisted => Code::AppsUnlisted,
             Reason::Phone(_) => Code::Iphone,
             _ => Code::Refused,
         };
@@ -752,9 +773,6 @@ pub struct Answer {
     pub glance: Option<Glance>,
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub timing: Vec<Step>,
-    /// What a preset relied on without being able to check it.
-    #[serde(skip_serializing_if = "Vec::is_empty", default)]
-    pub unchecked: Vec<String>,
     /// The calls to the iPhone behind these times.
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub calls: Vec<Call>,
@@ -792,7 +810,6 @@ impl Answer {
             glance: None,
             timing: Vec::new(),
             calls: Vec::new(),
-            unchecked: Vec::new(),
             found_by_sound: None,
             png: None,
             text: None,

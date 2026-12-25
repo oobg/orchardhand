@@ -19,6 +19,7 @@ use orchardhand::{
         logins,
         rules::Rules,
         session::Session,
+        setup::words::Language::{English, Korean},
     },
     control::{
         Front, Limits,
@@ -133,12 +134,25 @@ fn sign_in() -> RawTree {
 
 async fn allow_as(answer: Option<&str>, dir: &Path, entry: &str, app: &str) -> Result<(), String> {
     let answer = answer.map(str::to_owned);
-    let person: Box<logins::Person> = Box::new(move |_| {
+    let person = logins::Person::new(English, move |_| {
         let answer = answer.clone();
         Box::pin(async move { answer })
     });
-    let done = logins::allow(dir, &Pretend::default(), Some(&*person), entry, app).await;
+    let done = logins::allow(dir, &Pretend::default(), Some(&person), entry, app, English).await;
     done.map(drop).map_err(|e| e.to_string())
+}
+
+/// The owner agrees. Gives what they were asked.
+async fn question(dir: &Path, entry: &str, app: &str) -> String {
+    let asked = Arc::new(std::sync::Mutex::new(String::new()));
+    let said = asked.clone();
+    let person = logins::Person::new(English, move |question| {
+        *said.lock().unwrap() = question;
+        Box::pin(async { Some("yes".into()) })
+    });
+    let done = logins::allow(dir, &Pretend::default(), Some(&person), entry, app, English).await;
+    done.unwrap();
+    asked.lock().unwrap().clone()
 }
 
 async fn allow(dir: &Path) {
@@ -224,6 +238,32 @@ async fn the_password_goes_into_the_field_and_nowhere_else() {
     for part in [PASSWORD, "Xq7", "Zebra"] {
         assert!(!said.contains(part));
     }
+}
+
+#[cfg(unix)]
+#[tokio::test(start_paused = true)]
+async fn a_process_with_a_password_leaves_no_core_dump() {
+    let limit = || {
+        let mut limit = libc::rlimit {
+            rlim_cur: 1,
+            rlim_max: 1,
+        };
+        // SAFETY: it only writes to this one.
+        assert_eq!(unsafe { libc::getrlimit(libc::RLIMIT_CORE, &mut limit) }, 0);
+        limit
+    };
+    // So that the login has something to lower, where the system allows one.
+    let mut before = limit();
+    before.rlim_cur = before.rlim_max;
+    // SAFETY: it only reads this one.
+    unsafe { libc::setrlimit(libc::RLIMIT_CORE, &before) };
+    let mut all = Setting::new().await;
+    assert_eq!(all.log_in().await.outcome, Ending::Sent);
+    assert_eq!(limit().rlim_cur, 0);
+    assert_eq!(limit().rlim_max, before.rlim_max);
+    #[cfg(target_os = "linux")]
+    // SAFETY: it only reads a mark of this process.
+    assert_eq!(unsafe { libc::prctl(libc::PR_GET_DUMPABLE, 0, 0, 0, 0) }, 0);
 }
 
 #[tokio::test(start_paused = true)]
@@ -334,7 +374,7 @@ async fn only_the_allowed_app_gets_it() {
     });
     let answer = answer.await;
     all.assert_refused(&answer, "not_allowed");
-    logins::remove(&all.folder.0, "Shop").unwrap();
+    logins::remove(&all.folder.0, "Shop", English).unwrap();
     let answer = all.log_in().await;
     all.assert_refused(&answer, "not_allowed");
 }
@@ -359,7 +399,7 @@ async fn what_changes_while_the_owner_agrees_counts() {
             match what {
                 "app" => phone.at().front = Front::App("com.example.other".into()),
                 "field" => phone.at().tree = Some(page(vec![element("Name", FIELD, 100.0)])),
-                "entry" => logins::remove(&dir, "Shop").unwrap(),
+                "entry" => drop(logins::remove(&dir, "Shop", English).unwrap()),
                 _ => {
                     let store = orchardhand::serve::state::Store::open(&dir).unwrap();
                     store.update(|state| state.take()).unwrap();
@@ -528,7 +568,7 @@ async fn another_name_of_an_item_gives_no_other_try() {
     for _ in 0..2 {
         let again = all.ask(other()).await;
         assert_eq!(again.reason.unwrap().code, "tried_already");
-        let _ = logins::remove(&all.folder.0, "Shop");
+        let _ = logins::remove(&all.folder.0, "Shop", English);
     }
     assert_eq!(all.phone.at().keys, keys);
 }
@@ -553,8 +593,12 @@ async fn the_vault_can_refuse() {
     let answer = all.log_in().await;
     all.assert_refused(&answer, "tried_already");
     assert_eq!(all.vault.asked.load(Ordering::SeqCst), 1);
-    // The owner can allow it at once, for all names.
-    allow(&all.folder.0).await;
+    // The owner can allow it at once, for all names, and hears which.
+    let names = "the same login as shop1, which can then be typed again at once too.";
+    let asked = question(&all.folder.0, "Shop", APP).await;
+    assert!(asked.contains(names), "{asked}");
+    let asked = question(&all.folder.0, "Shop", APP).await;
+    assert!(!asked.contains("same login"), "nothing waits any more");
     assert!(logins::find(&all.folder.0, "shop1").is_ok());
     let answer = all.log_in().await;
     all.assert_refused(&answer, "vault_failed");
@@ -623,32 +667,23 @@ async fn letters_need_the_english_keyboard() {
 #[tokio::test]
 async fn the_question_says_what_it_is_about() {
     let folder = Folder::new();
-    let asked = Arc::new(std::sync::Mutex::new(String::new()));
     let mut questions = Vec::new();
     for (entry, app) in [("Shop", APP), ("Shop", "com.example.other"), ("two1", APP)] {
-        let said = asked.clone();
-        let person: Box<logins::Person> = Box::new(move |question| {
-            *said.lock().unwrap() = question;
-            Box::pin(async { Some("yes".into()) })
-        });
-        let vault = Pretend::default();
-        let done = logins::allow(&folder.0, &vault, Some(&*person), entry, app).await;
-        done.unwrap();
-        questions.push(asked.lock().unwrap().clone());
+        questions.push(question(&folder.0, entry, app).await);
     }
     let replaces = format!("This replaces what you allowed as Shop before, for {APP}.");
     let has = |at: usize, part: &str| questions[at].contains(part);
-    assert!(has(0, "for shop.example\n") && has(0, "/opt/pretend/op"));
+    assert!(has(0, "It is for shop.example.\n") && has(0, "/opt/pretend/op"));
     assert!(!has(0, "me:") && !has(0, "token"), "no secret of the site");
     assert!(!has(0, "This replaces") && has(1, &replaces));
-    assert!(has(2, "without a site") && !has(2, "This replaces"));
+    assert!(has(2, "It has no site.") && !has(2, "This replaces"));
 }
 
 #[tokio::test]
 async fn only_the_owner_allows_an_entry() {
     let folder = Folder::new();
     let dir = &folder.0;
-    let nobody = logins::allow(dir, &Pretend::default(), None, "Shop", APP).await;
+    let nobody = logins::allow(dir, &Pretend::default(), None, "Shop", APP, English).await;
     assert!(nobody.unwrap_err().to_string().contains("only the owner"));
     for (answer, entry, app) in [
         (Some("no"), "Shop", APP),
@@ -665,11 +700,14 @@ async fn only_the_owner_allows_an_entry() {
         let done = allow_as(answer, dir, entry, app).await;
         assert!(done.is_err(), "{answer:?} {entry} {app}");
     }
-    assert_eq!(logins::describe(dir).unwrap(), "No entry is allowed.");
+    assert_eq!(
+        logins::describe(dir, English).unwrap(),
+        "No entry is allowed."
+    );
     // By its ID when the title is not enough.
     allow_as(Some("yes"), dir, "two2", APP).await.unwrap();
     allow(dir).await;
-    let list = logins::describe(dir).unwrap();
+    let list = logins::describe(dir, English).unwrap();
     assert!(list.contains(&format!("Shop  {APP}")) && list.contains("two2"));
 
     // Without a terminal, the command itself refuses too.
@@ -683,6 +721,31 @@ async fn only_the_owner_allows_an_entry() {
     let out = out.unwrap();
     assert_eq!(out.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&out.stderr).contains("only the owner"));
+}
+
+#[tokio::test]
+async fn the_owner_can_hear_it_in_korean_and_still_types_yes() {
+    let folder = Folder::new();
+    let dir = &folder.0;
+    for (answer, is_allowed) in [("예", false), ("네", false), ("yes", true)] {
+        let person = logins::Person::new(Korean, move |question| {
+            assert!(question.contains("항목 이름은 Shop입니다.\n"));
+            assert!(question.contains("yes"));
+            Box::pin(async move { Some(answer.into()) })
+        });
+        let vault = Pretend::default();
+        let done = logins::allow(dir, &vault, Some(&person), "Shop", APP, Korean).await;
+        assert_eq!(done.is_ok(), is_allowed, "{answer}");
+        let said = done.unwrap_or_else(|e| e.to_string());
+        assert_eq!(said.contains("허락했습니다."), is_allowed, "{said}");
+    }
+    let list = logins::describe(dir, Korean).unwrap();
+    assert!(list.starts_with("Shop 항목") && list.contains(APP));
+    logins::remove(dir, "Shop", Korean).unwrap();
+    assert_eq!(
+        logins::describe(dir, Korean).unwrap(),
+        "허락한 항목이 없습니다."
+    );
 }
 
 #[tokio::test]

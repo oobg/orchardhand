@@ -41,7 +41,10 @@ impl<C: Connect> Worker<C> {
             seen: None,
             text: typed.text,
             field: Field::Focused,
-            method: Method::Keys,
+            method: match typed.keep_words {
+                true => Method::KeepWords,
+                false => Method::Keys,
+            },
             clear: false,
             submit: false,
         };
@@ -199,6 +202,7 @@ impl<C: Connect> Worker<C> {
             true => Tree::new(raw.without_identifiers(), true, front.as_ref()),
             false => Tree::new(raw.clone(), false, front.as_ref()),
         };
+        self.refuse_app_list(&tree).map_err(unread_to_tap)?;
         let expect = &mut Some(expect.clone());
         let shown = self.fit_to_tap((tree, front, said), (began, changes), expect)?;
         Ok((shown, raw))
@@ -218,7 +222,7 @@ impl<C: Connect> Worker<C> {
 fn found_in(raw: RawTree, text: &str, how: &Read) -> Option<Found> {
     let rest = raw.rest()?;
     let (field, keyboard) = raw.ready_field().ok()?;
-    Planned::new(text, keyboard).ok()?;
+    Planned::new(text, keyboard, Method::Keys).ok()?;
     Some(Found {
         ready: (field, keyboard),
         first: Some(First {

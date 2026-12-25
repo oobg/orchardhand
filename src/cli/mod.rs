@@ -25,7 +25,7 @@ pub mod own;
 pub(crate) mod picture;
 mod points;
 pub(crate) mod preset;
-mod read_aloud;
+pub mod read_aloud;
 pub mod reason;
 pub mod revealed;
 mod room;
@@ -49,6 +49,7 @@ mod uses;
 pub mod versions;
 mod waiting;
 pub mod way;
+pub mod why;
 pub mod wire;
 pub mod zones;
 
@@ -69,9 +70,11 @@ use crate::{
         Format, Language, Report,
         compare::{self, Unlike},
     },
+    control::Limits,
     elements::{self, Bounds, Kind as ElementKind, Named, Part, Spot},
     notices::{self, Feed, Kind, Told},
     phone::{Error, Phone, Point, Result},
+    plain,
     serve::{handover, state::Store},
     vault::OnePassword,
 };
@@ -79,13 +82,14 @@ use alias::{Alias, Aliases};
 use answer::{Answer, Ending, Go, Key, Keyboard, Noticed, Press, Request, Wait, Way, Why};
 use grid::Grid;
 use points::{Points, Target};
-use preset::{Measured, Preset};
 use reason::Code;
 use rules::Rules;
 use runs::Run;
 use saved::Address;
 use screen_state::ScreenState;
+use setup::words::{Line, Words};
 use speak::{News, Speaker};
+use terminal::Terminal;
 use waiting::{End, Waited};
 use zones::{Area, Zone, Zones};
 
@@ -309,6 +313,9 @@ pub enum Command {
         /// only if the screen still says the same, and only into the field that is focused there
         #[arg(long, value_name = "SCREEN", conflicts_with_all = ["keyboard", "capture"])]
         screen: Option<String>,
+        /// Keep auto-correction away from the words, with two more keys for each. Not for a search or an address
+        #[arg(long)]
+        keep_words: bool,
         #[command(flatten)]
         look: Look,
         #[command(flatten)]
@@ -768,20 +775,6 @@ pub enum PresetAction {
         /// From `ohand preset list`
         name: String,
     },
-    /// Find out where its places are on this iPhone. Opens the app, presses nothing
-    Measure {
-        /// From `ohand preset list`
-        name: String,
-        /// Save a picture with a cross on every place that would be pressed
-        #[arg(long, value_name = "FILE", required_unless_present = "accept")]
-        image: Option<PathBuf>,
-        /// Move a cross, such as 7=0.15,0.56
-        #[arg(long = "at", value_name = "PLACE=X,Y", value_parser = place, allow_hyphen_values = true)]
-        moved: Vec<(String, (f64, f64))>,
-        /// You have looked at the picture with this number, and every cross is where it should be
-        #[arg(long, value_name = "NUMBER", conflicts_with_all = ["image", "moved"])]
-        accept: Option<String>,
-    },
     /// Compare the screen that is in front now. Presses and opens nothing
     Check {
         /// From `ohand preset list`
@@ -841,6 +834,11 @@ pub enum NoteAction {
         /// From `ohand note list`
         name: String,
     },
+    /// Make a draft of an agent a note. Only the owner does this
+    Accept {
+        /// From `ohand note list`
+        name: String,
+    },
     /// Bring one back that was put away
     Restore {
         /// From `ohand note list --away`
@@ -851,15 +849,6 @@ pub enum NoteAction {
         /// From `ohand note list`
         name: String,
     },
-}
-
-fn place(text: &str) -> std::result::Result<(String, (f64, f64)), String> {
-    // A place can be named = itself.
-    let parsed = text.rsplit_once('=').and_then(|(name, at)| {
-        let (x, y) = at.split_once(',')?;
-        Some((name.to_owned(), (x.parse().ok()?, y.parse().ok()?)))
-    });
-    parsed.ok_or_else(|| "write it like 7=0.15,0.56".into())
 }
 
 fn goal(text: &str) -> std::result::Result<String, String> {
@@ -992,7 +981,10 @@ impl Command {
             Self::Zone { action } => matches!(action, ZoneAction::Remove { .. }),
             Self::Vault { action } => matches!(action, VaultAction::Allow { .. }),
             Self::Note { action } => {
-                matches!(action, NoteAction::Add { .. } | NoteAction::Remove { .. })
+                matches!(
+                    action,
+                    NoteAction::Add { .. } | NoteAction::Accept { .. } | NoteAction::Remove { .. }
+                )
             }
             Self::Skill { action } => matches!(
                 action,
@@ -1039,7 +1031,7 @@ pub fn run(command: Command, given: Option<Address>) -> ExitCode {
                 .unwrap_or_else(|e| Err(Error::Invalid(format!("ohand broke down: {e}"))))
         });
     done.unwrap_or_else(|e| {
-        eprintln!("error: {e}");
+        why::say(&e);
         ExitCode::FAILURE
     })
 }
@@ -1133,16 +1125,16 @@ async fn carry_out(mut command: Command, given: Option<Address>) -> Result<ExitC
             return Ok(ExitCode::SUCCESS);
         }
         Command::Vault { action } => {
+            // An agent or a script gets English.
+            let language = terminal::Terminal::of_a_command().language();
             let said = match action {
                 VaultAction::Allow { entry, app } => {
                     let person = own::person();
-                    logins::allow(&dir, &OnePassword, person.as_deref(), &entry, &app).await?
+                    logins::allow(&dir, &OnePassword, person.as_ref(), &entry, &app, language)
+                        .await?
                 }
-                VaultAction::List => logins::describe(&dir)?,
-                VaultAction::Remove { entry } => {
-                    logins::remove(&dir, &entry)?;
-                    "It is not allowed any more.".into()
-                }
+                VaultAction::List => logins::describe(&dir, language)?,
+                VaultAction::Remove { entry } => logins::remove(&dir, &entry, language)?.into(),
             };
             println!("{said}");
             return Ok(ExitCode::SUCCESS);
@@ -1176,7 +1168,7 @@ async fn carry_out(mut command: Command, given: Option<Address>) -> Result<ExitC
                     "ohand looks for a new version once a day."
                 }
                 None => {
-                    update::run(&dir, &terminal::Terminal::new()).await?;
+                    update::run(&dir, &Terminal::new()).await?;
                     return Ok(ExitCode::SUCCESS);
                 }
             };
@@ -1454,14 +1446,21 @@ async fn carry_out(mut command: Command, given: Option<Address>) -> Result<ExitC
     };
     // Before anything is sent.
     refuse_terminal(image.as_deref())?;
-    let address = saved_or(find(given)?)?;
-    if let Some(zone) = inside {
-        request = request.inside(Zones::load(&dir)?.bounds(&address, &zone)?)?;
-    }
+    let waits = OnlyWaits::of(&request);
+    let by = match waits {
+        Some(waits) if !waits.show => By::Itself(waits),
+        waits => {
+            let address = saved_or(find(given)?)?;
+            if let Some(zone) = inside {
+                request = request.inside(Zones::load(&dir)?.bounds(&address, &zone)?)?;
+            }
+            By::Iphone(address, waits)
+        }
+    };
     let began = Instant::now();
     let answer = match named {
-        Some((name, once_per)) => run_named(&dir, &address, &request, &name, once_per).await,
-        None => ask(&dir, &address, &request).await,
+        Some((name, once_per)) => run_named(&dir, &by, &request, &name, once_per).await,
+        None => by.carry_out(&dir, &request, &|| {}).await,
     };
     let kind = history::kind(&request);
     finish(&dir, kind, answer, image.as_deref(), out, began)
@@ -1572,10 +1571,90 @@ fn show_times(dir: &Path, action: Option<StatsAction>, as_json: bool) -> Result<
     Ok(ExitCode::SUCCESS)
 }
 
+/// A run whose steps do nothing but wait. The iPhone has no part in that.
+struct OnlyWaits {
+    steps: usize,
+    seconds: f64,
+    /// They want a picture after it.
+    show: bool,
+}
+
+impl OnlyWaits {
+    fn of(request: &Request) -> Option<Self> {
+        let Request::Batch { steps, show, .. } = request else {
+            return None;
+        };
+        let each = steps.iter().map(|step| match step {
+            answer::Move::Wait { seconds } => Some(*seconds),
+            _ => None,
+        });
+        Some(Self {
+            steps: steps.len(),
+            seconds: each.sum::<Option<f64>>()?,
+            show: *show,
+        })
+    }
+
+    /// With the limits of every run.
+    async fn wait(&self, began: &(dyn Fn() + Sync)) -> Answer {
+        let refused = |code, why: String| Answer::new(Ending::NotSent, Some(Why::new(code, why)));
+        let (steps, most) = (Limits::default().batch_steps, session::batch_time());
+        if self.steps > steps {
+            let why = format!("a batch has between 1 and {steps} steps");
+            return refused(Code::Invalid, why);
+        }
+        if self.seconds > most.as_secs_f64() {
+            let why = format!("a batch can take at most {} seconds", most.as_secs());
+            return refused(Code::Invalid, why);
+        }
+        began();
+        tokio::select! {
+            () = tokio::time::sleep(Duration::from_secs_f64(self.seconds)) => {}
+            // Nothing was sent, so it can be repeated.
+            _ = tokio::signal::ctrl_c() => {
+                return refused(Code::Stopped, "you stopped it".into());
+            }
+        }
+        let mut answer = Answer::new(Ending::Ok, None);
+        answer.done = Some(self.steps);
+        answer
+    }
+}
+
+/// Who carries out a request.
+enum By {
+    /// First it may only wait, and then a picture is asked for.
+    Iphone(Address, Option<OnlyWaits>),
+    Itself(OnlyWaits),
+}
+
+impl By {
+    async fn carry_out(
+        &self,
+        dir: &Path,
+        request: &Request,
+        began: &(dyn Fn() + Sync),
+    ) -> Result<Answer> {
+        match self {
+            Self::Itself(waits) => Ok(waits.wait(began).await),
+            Self::Iphone(address, None) => ask_and(dir, address, request, began).await,
+            Self::Iphone(address, Some(waits)) => {
+                let waited = waits.wait(began).await;
+                if waited.outcome != Ending::Ok {
+                    return Ok(waited);
+                }
+                let mut answer = ask(dir, address, &Request::Screen).await?;
+                answer.done = waited.done;
+                Ok(answer)
+            }
+        }
+    }
+}
+
 /// Only when no run with this name stands in the way.
 async fn run_named(
     dir: &Path,
-    address: &Address,
+    by: &By,
     request: &Request,
     name: &str,
     once_per: Option<std::time::Duration>,
@@ -1585,7 +1664,7 @@ async fn run_named(
         Err(why) => return Ok(Answer::refused(request, why)),
     };
     let held = || run.lock().unwrap_or_else(PoisonError::into_inner);
-    let answer = ask_and(dir, address, request, &|| held().begins()).await;
+    let answer = by.carry_out(dir, request, &|| held().begins()).await;
     // Without an answer, dropping it says how far it came.
     if let Ok(answer) = &answer {
         let run = run.into_inner().unwrap_or_else(PoisonError::into_inner);
@@ -1605,12 +1684,16 @@ async fn ask_and(
     began: &(dyn Fn() + Sync),
 ) -> Result<Answer> {
     let say = |message: &str| eprintln!("{message}");
+    let stop = CancellationToken::new();
+    let asked = keeper::ask_until(&stop, dir, address, request, &say, began);
+    let stops = async {
+        let _ = tokio::signal::ctrl_c().await;
+        stop.cancel();
+        std::future::pending().await
+    };
     tokio::select! {
-        answer = keeper::ask(dir, address, request, &say, began) => answer,
-        // Leaving is enough to stop the request.
-        _ = tokio::signal::ctrl_c() => {
-            Ok(keeper::interrupted(request, Why::new(Code::Stopped, "you stopped it")))
-        }
+        answer = asked => answer,
+        () = stops => unreachable!("never ends"),
     }
 }
 
@@ -1694,7 +1777,7 @@ async fn use_points(
         }
         PointAction::List => {
             for (place, spot) in Points::load(dir)?.list(&address) {
-                println!("@{place}  {}", spot.app);
+                println!("@{place}{}{}", plain::gap(), spot.app);
             }
         }
         PointAction::Remove { place } => {
@@ -1749,8 +1832,9 @@ async fn use_zones(
         ZoneAction::List => {
             for (app, name, area) in Zones::load(dir)?.list(&address) {
                 let percent = |part: f64| (part * 100.0).round();
+                let gap = plain::gap();
                 println!(
-                    "{name}  {app}  {}-{}% across, {}-{}% down{}",
+                    "{name}{gap}{app}{gap}{}-{}% across, {}-{}% down{}",
                     percent(area.left),
                     percent(area.right),
                     percent(area.top),
@@ -1764,12 +1848,13 @@ async fn use_zones(
             }
         }
         ZoneAction::Remove { name, app } => {
+            let terminal = Terminal::of_a_command();
             let asks = Zones::load(dir)?.is_off_limits(&address, &name, app.as_deref());
             if asks {
                 let person = own::person().ok_or_else(zones::only_the_owner)?;
-                let question = format!("Let fingers touch {name} again? [y/N] ");
+                let question = own::touch_again(&name, person.language());
                 if !own::agrees(&person, question).await {
-                    println!("Nothing was removed.");
+                    terminal.say(&Line::NothingRemoved.into());
                     return Ok(ExitCode::SUCCESS);
                 }
             }
@@ -1777,7 +1862,7 @@ async fn use_zones(
             Zones::change(dir, |zones| {
                 zones.remove(&address, &name, app.as_deref(), asks)
             })?;
-            println!("Removed.");
+            terminal.say(&Line::Removed.into());
         }
     }
     Ok(ExitCode::SUCCESS)
@@ -1804,12 +1889,17 @@ fn change_aliases(dir: &Path, action: AliasAction) -> Result<ExitCode> {
         }
         AliasAction::List => {
             for (name, alias, built_in) in Aliases::load(dir)?.list() {
+                let gap = plain::gap();
                 let what = match alias {
-                    Alias::App(app) => format!("app  {app}"),
-                    Alias::Command(line) => format!("command  {line}"),
+                    Alias::App(app) => format!("app{gap}{app}"),
+                    Alias::Command(line) => format!("command{gap}{line}"),
                 };
-                let note = if built_in { "  (built in)" } else { "" };
-                println!("{name}  {what}{note}");
+                let note = if built_in {
+                    format!("{gap}(built in)")
+                } else {
+                    String::new()
+                };
+                println!("{name}{gap}{what}{note}");
             }
         }
         AliasAction::Remove { name } => {
@@ -1908,7 +1998,7 @@ async fn use_skill(dir: &Path, action: SkillAction) -> Result<ExitCode> {
         }
         SkillAction::List => {
             for (name, about) in skill::list(dir) {
-                println!("{name}  {about}");
+                println!("{name}{}{about}", plain::gap());
             }
             if let Some(hint) = own::hint(dir) {
                 println!("{hint}");
@@ -1922,31 +2012,33 @@ async fn use_skill(dir: &Path, action: SkillAction) -> Result<ExitCode> {
                 Some(_) => keeper::left_out(dir, &name).await,
                 None => None,
             };
-            use setup::words::{Language, Line, Words};
-            let language = Language::of_this_computer();
-            let words = match skill::accept(dir, &name, kept, person.as_deref(), language).await? {
+            let is_saved = skill::accept(dir, &name, kept, person.as_ref()).await?;
+            Terminal::of_a_command().say(&match is_saved {
                 true => Words::with(Line::DraftSaved, name),
                 false => Line::DraftNotSaved.into(),
-            };
-            println!("{}", words.told_in(language, &setup::words::this_program()));
+            });
         }
         SkillAction::Edit { name } => {
             let person = own::person();
-            if skill::edit(dir, &name, &skill::editor(), person.as_deref()).await? {
-                println!("Saved. `ohand do {name}` runs it.");
-            } else {
-                println!("Nothing was changed.");
-            }
+            let is_saved = skill::edit(dir, &name, &skill::editor(), person.as_ref()).await?;
+            Terminal::of_a_command().say(&match is_saved {
+                true => Words::with(Line::DraftSaved, name),
+                false => Line::NothingChanged.into(),
+            });
         }
         SkillAction::Remove { name } => {
-            if skill::remove(dir, &name, own::person().as_deref()).await? {
-                println!("Removed.");
-            } else {
-                println!("Nothing was removed.");
-            }
+            say_removed(skill::remove(dir, &name, own::person().as_ref()).await?);
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+fn say_removed(is_removed: bool) {
+    let line = match is_removed {
+        true => Line::Removed,
+        false => Line::NothingRemoved,
+    };
+    Terminal::of_a_command().say(&line.into());
 }
 
 async fn use_notes(dir: &Path, action: NoteAction) -> Result<ExitCode> {
@@ -1954,30 +2046,44 @@ async fn use_notes(dir: &Path, action: NoteAction) -> Result<ExitCode> {
         NoteAction::Add { app, text } => {
             let app = Aliases::load(dir)?.app(&app);
             let person = own::person();
-            match notes::add(dir, &app, &text, person.as_deref()).await? {
-                Some(name) => println!("Saved as {name}."),
-                None => println!("Nothing was saved."),
-            }
+            let saved = notes::add(dir, &app, &text, person.as_ref()).await?;
+            Terminal::of_a_command().say(&match saved {
+                Some(name) => Words::with(Line::NoteSaved, name),
+                None => Line::NothingSaved.into(),
+            });
         }
         NoteAction::List { away } => {
-            for (name, about) in notes::list(dir, away)? {
-                println!("{name}  {about}");
+            let drafts = match away {
+                true => Ok(Vec::new()),
+                false => notes::list_drafts(dir),
+            };
+            let notes = notes::list(dir, away);
+            // One damaged file does not hide the other.
+            for (name, about) in drafts.iter().chain(&notes).flatten() {
+                println!("{name}{}{about}", plain::gap());
             }
-            if !away && let Some(hint) = notes::hint(dir)? {
+            if !away && let Ok(Some(hint)) = notes::hint(dir) {
                 println!("{hint}");
             }
+            if let (Err(why), Err(_)) = (&drafts, &notes) {
+                complain!("{why}");
+            }
+            notes.and(drafts)?;
         }
         NoteAction::Show { name } => println!("{}", notes::show(dir, &name)?),
+        NoteAction::Accept { name } => {
+            let saved = notes::accept(dir, &name, own::person().as_ref()).await?;
+            Terminal::of_a_command().say(&match saved {
+                Some(name) => Words::with(Line::NoteAccepted, name),
+                None => Line::DraftNotSaved.into(),
+            });
+        }
         NoteAction::Restore { name } => {
             notes::restore(dir, &name)?;
             println!("It is back in the list, and agents get it again.");
         }
         NoteAction::Remove { name } => {
-            if notes::remove(dir, &name, own::person().as_deref()).await? {
-                println!("Removed.");
-            } else {
-                println!("Nothing was removed.");
-            }
+            say_removed(notes::remove(dir, &name, own::person().as_ref()).await?);
         }
     }
     Ok(ExitCode::SUCCESS)
@@ -1991,7 +2097,7 @@ async fn use_preset(
     match action {
         PresetAction::List { away: true } => {
             for (name, about) in own::list_away(dir) {
-                println!("{name}  {about}");
+                println!("{name}{}{about}", plain::gap());
             }
         }
         PresetAction::Restore { name } => match own::restore(dir, &name)? {
@@ -2000,13 +2106,13 @@ async fn use_preset(
         },
         PresetAction::List { away: false } => {
             for (name, about) in preset::list()? {
-                println!("{name}  {about}");
+                println!("{name}{}{about}", plain::gap());
             }
             for link in &links::ALL {
-                println!("{}  {}", link.name, link.about);
+                println!("{}{}{}", link.name, plain::gap(), link.about);
             }
             for (name, about) in own::list_with_uses(dir) {
-                println!("{name}  {about}");
+                println!("{name}{}{about}", plain::gap());
             }
             if let Some(hint) = own::hint(dir) {
                 println!("{hint}");
@@ -2024,65 +2130,25 @@ async fn use_preset(
         ),
         PresetAction::Save { name, file, app } => {
             let made = own::Own::read(&app, &read_file(&file)?)?;
-            if own::save(dir, &name, made, own::person().as_deref()).await? {
-                println!("Saved. `ohand do {name}` runs it.");
-            } else {
-                println!("Nothing was saved.");
-            }
+            let is_saved = own::save(dir, &name, made, own::person().as_ref()).await?;
+            Terminal::of_a_command().say(&match is_saved {
+                true => Words::with(Line::DraftSaved, name),
+                false => Line::NothingSaved.into(),
+            });
         }
         PresetAction::Remove { name } => {
-            if own::remove(dir, &name, own::person().as_deref()).await? {
-                println!("Removed.");
-            } else {
-                println!("Nothing was removed.");
-            }
+            say_removed(own::remove(dir, &name, own::person().as_ref()).await?);
         }
         PresetAction::Reveal { name } => {
-            if revealed::reveal(dir, &name, own::person().as_deref()).await? {
-                println!(
-                    "Agents see its name and its app now. `ohand preset hide {name}` takes that back."
-                );
-            } else {
-                println!("Agents do not see it.");
-            }
+            let is_shown = revealed::reveal(dir, &name, own::person().as_ref()).await?;
+            Terminal::of_a_command().say(&match is_shown {
+                true => Words::with(Line::PresetShown, name),
+                false => Line::PresetNotShown.into(),
+            });
         }
         PresetAction::Hide { name } => {
             revealed::hide(dir, &name)?;
-            println!("Agents do not see it any more. What they saw before, they may remember.");
-        }
-        PresetAction::Measure {
-            name,
-            accept: Some(number),
-            ..
-        } => {
-            let preset = preset::load(&name)?;
-            Measured::accept(dir, &name, &preset, &saved_or(find()?)?, &number)?;
-            println!("`ohand do {name}` can be used now.");
-        }
-        PresetAction::Measure {
-            name, image, moved, ..
-        } => {
-            let began = Instant::now();
-            refuse_terminal(image.as_deref())?;
-            let preset = preset::load(&name)?;
-            let address = saved_or(find()?)?;
-            let screen = opened(dir, &address, &preset).await;
-            history::note(dir, "preset", screen.as_ref().ok(), began.elapsed()).finish();
-            let screen = screen?;
-            let Some(png) = &screen.png else {
-                return present(&screen, None, Out::default(), began);
-            };
-            let (measured, marked) = Measured::new(&preset, &address, png, &moved)?;
-            if let Some(file) = image {
-                saved::write_private(&file, &marked)
-                    .map_err(|e| Error::Invalid(format!("cannot save the picture: {e}")))?;
-            }
-            measured.save(dir, &name)?;
-            println!(
-                "Look at the picture. Its number is {number}. If every cross is on its button, run: \
-                 ohand preset measure {name} --accept {number}",
-                number = measured.number()
-            );
+            Terminal::of_a_command().say(&Line::PresetHidden.into());
         }
         PresetAction::Check { name } if !preset::is_built_in(&name) => {
             let began = Instant::now();
@@ -2097,58 +2163,18 @@ async fn use_preset(
         PresetAction::Check { name } => {
             let began = Instant::now();
             let preset = preset::load(&name)?;
-            let address = saved_or(find()?)?;
-            let measured = Measured::load(dir, &name, &preset, &address)?;
-            let mut screen = ask(dir, &address, &Request::Screen).await;
-            if let Ok(screen) = &mut screen {
-                compare(&preset, &measured, screen, Ending::Failed);
-            }
-            return finish(dir, "preset", screen, None, Out::default(), began);
+            let looked = preset::look(dir, &saved_or(find()?)?, &preset).await;
+            let answer = looked.map(|(answer, keys)| {
+                print!("{}", keys.unwrap_or_default());
+                answer
+            });
+            return finish(dir, "preset", answer, None, Out::default(), began);
         }
     }
     Ok(ExitCode::SUCCESS)
 }
 
-/// Opens the app of a preset and takes a picture.
-async fn opened(dir: &Path, address: &Address, preset: &Preset) -> Result<Answer> {
-    let open = Request::Open {
-        app: preset.app.clone(),
-        show: false,
-    };
-    let opened = ask(dir, address, &open).await?;
-    if opened.outcome != Ending::Sent || opened.reason.is_some() {
-        return Ok(opened);
-    }
-    let mut screen = ask(dir, address, &Request::Screen).await?;
-    screen.timing.splice(0..0, opened.timing);
-    Ok(screen)
-}
-
-/// Turns the answer into a refusal, unless the screen is the one that was
-/// measured.
-fn compare(preset: &Preset, measured: &Measured, screen: &mut Answer, refused: Ending) -> bool {
-    let Some(png) = &screen.png else {
-        return false;
-    };
-    let why = if screen.app.as_ref() != Some(&preset.app) {
-        Some("another app is in front".into())
-    } else {
-        measured.differs(png)
-    };
-    screen.unchecked = preset::UNCHECKED.map(String::from).to_vec();
-    if let Some(why) = why {
-        screen.outcome = refused;
-        screen.reason = Some(Why::new(
-            Code::ScreenDiffers,
-            format!("nothing was pressed: {why}. If the app is right, measure the preset again"),
-        ));
-        return false;
-    }
-    true
-}
-
-/// Every part is a request of its own with the usual checks, and the presses
-/// name the picture that was compared.
+/// Every part is a request of its own with the usual checks.
 async fn run_preset(
     dir: &Path,
     address: &Address,
@@ -2158,39 +2184,12 @@ async fn run_preset(
 ) -> Result<Answer> {
     if !preset::is_built_in(name) {
         let own = own::Own::load(dir, name)?;
-        return own::run(dir, address, &own, values, show, own::person().as_deref()).await;
+        return own::run(dir, address, &own, values, show, own::person().as_ref()).await;
     }
     if let Some(link) = links::find(name) {
         return ask(dir, address, &link.request(values, show)?).await;
     }
-    let preset = preset::load(name)?;
-    let measured = Measured::load(dir, name, &preset, address)?;
-    // Before anything is sent.
-    let steps = preset.moves(values, &measured)?;
-    let mut screen = opened(dir, address, &preset).await?;
-    let began = Instant::now();
-    if !compare(&preset, &measured, &mut screen, Ending::NotSent) {
-        if screen.outcome == Ending::Failed {
-            screen.outcome = Ending::NotSent;
-        }
-        // It was only for the comparison.
-        screen.png = None;
-        return Ok(screen);
-    }
-    let compared = answer::Step {
-        step: "compare".into(),
-        ms: u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX),
-    };
-    let presses = Request::Batch {
-        steps,
-        capture: screen.capture,
-        show,
-    };
-    let mut answer = ask(dir, address, &presses).await?;
-    let before = screen.timing.into_iter().chain([compared]);
-    answer.timing.splice(0..0, before);
-    answer.unchecked = screen.unchecked;
-    Ok(answer)
+    preset::run(dir, address, &preset::load(name)?, values, show).await
 }
 
 async fn walk_preset(
@@ -2207,8 +2206,7 @@ async fn walk_preset(
     }
     let own = own::Own::load(dir, name)?;
     let person = own::person();
-    let (mut answer, walked) =
-        own::walk::walk(dir, address, &own, values, person.as_deref()).await?;
+    let (mut answer, walked) = own::walk::walk(dir, address, &own, values, person.as_ref()).await?;
     answer.text = Some(if as_json {
         let broken = |e: serde_json::Error| Error::Invalid(e.to_string());
         let mut value = serde_json::to_value(&answer).map_err(broken)?;
@@ -2348,7 +2346,7 @@ async fn wait(
         (notices::Outcome::Came, Some(event)) => (event_line(&serde_json::json!(event)), 0),
         // Nobody saw when.
         (notices::Outcome::Came, None) => (name.to_owned(), 0),
-        (notices::Outcome::Already, _) => (format!("{name}  (already)"), 0),
+        (notices::Outcome::Already, _) => (format!("{name}{}(already)", plain::gap()), 0),
         (notices::Outcome::TimedOut, _) => (
             format!("timed_out: no {name} was noticed in {seconds} s"),
             6,
@@ -2485,6 +2483,7 @@ pub async fn run_on(mut phone: impl Phone, command: Command) -> Result<()> {
         } => phone.tap(Point::new(x, y)?).await,
         Request::Type {
             text,
+            keep_words: false,
             capture: None,
             ..
         } => phone.type_text(&text).await,
@@ -2708,16 +2707,23 @@ fn request(command: Command) -> Result<Asked> {
             text,
             keyboard,
             screen,
+            keep_words,
             look,
             out,
         } => {
             let text = if text == "-" { read_text()? } else { text };
             let show = look.image.is_some();
             let request = match screen {
-                Some(screen) => Request::TypeRead { text, screen, show },
+                Some(screen) => Request::TypeRead {
+                    text,
+                    screen,
+                    keep_words,
+                    show,
+                },
                 None => Request::Type {
                     text,
                     keyboard,
+                    keep_words,
                     capture: look.capture,
                     show,
                 },
@@ -3003,8 +3009,7 @@ fn next_of(answer: &Answer) -> Option<String> {
     if answer.list.is_some() && answer.outcome == Ending::NotSent {
         return Some(reason::PICK_AGAIN.into());
     }
-    let code = answer.reason.as_ref().map_or("", |why| &why.code);
-    let next = reason::next(answer.outcome, code)?;
+    let next = reason::next_for(answer.outcome, answer.reason.as_ref())?;
     // Cells only count in a picture with a grid.
     Some(match answer.grid {
         Some(_) => next.replace("`ohand screen ", "`ohand grid screen "),
@@ -3024,9 +3029,12 @@ fn forget_picture(file: &Path) -> bool {
 
 pub(crate) fn describe(answer: &Answer) -> String {
     if let Some(apps) = &answer.apps {
-        let lines = apps.iter().map(|a| format!("{}  {}", a.bundle_id, a.name));
+        let lines = apps
+            .iter()
+            .map(|a| format!("{}{}{}", a.bundle_id, plain::gap(), a.name));
         return lines.collect::<Vec<_>>().join("\n");
     }
+    let gap = plain::gap();
     let mut text = match answer.outcome {
         Ending::Ok => "ok",
         Ending::Failed => "failed",
@@ -3037,36 +3045,33 @@ pub(crate) fn describe(answer: &Answer) -> String {
     }
     .to_owned();
     if let Some(done) = answer.done {
-        text += &format!("  steps done: {done}");
+        text += &format!("{gap}steps done: {done}");
     }
     match answer.state {
-        Some(Noticed::Seen) => text += "  the screen changed",
-        Some(Noticed::NoChange) => text += "  no change was noticed",
+        Some(Noticed::Seen) => text += &format!("{gap}the screen changed"),
+        Some(Noticed::NoChange) => text += &format!("{gap}no change was noticed"),
         None => {}
     }
     if let Some(value) = answer.value {
-        text += &format!("  value: {value}%");
+        text += &format!("{gap}value: {value}%");
     }
     if let Some(app) = &answer.app {
-        text += &format!("  app: {app}");
+        text += &format!("{gap}app: {app}");
     }
     if let Some(capture) = &answer.capture {
-        text += &format!("  capture: {capture}");
+        text += &format!("{gap}capture: {capture}");
     }
     if let Some(answer::Size { columns, rows }) = answer.grid {
-        text += &format!("  grid: {columns} x {rows}");
+        text += &format!("{gap}grid: {columns} x {rows}");
     }
     if let Some(why) = &answer.reason {
-        text += &format!("  {}: {}", why.code, why.message);
+        text += &format!("{gap}{}: {}", why.code, why.message);
     }
     if let Some(name) = &answer.found_by_sound {
-        text += &format!("  found by sound: {name}");
-    }
-    if !answer.unchecked.is_empty() {
-        text += &format!("  not checked: {}", answer.unchecked.join(", "));
+        text += &format!("{gap}found by sound: {name}");
     }
     if let Some(next) = next_of(answer) {
-        text += &format!("\nNext: {next}");
+        text += &format!("\nNext: {}", cause::by_line(&next));
     }
     if let Some(screen) = &answer.screen {
         text += &format!("\nThe screen now: {}", screen.trim_end());
@@ -3085,18 +3090,21 @@ pub(crate) fn describe(answer: &Answer) -> String {
 }
 
 fn show_timing(answer: &Answer, began: Instant) {
+    let gap = plain::gap();
     for step in &answer.timing {
-        eprintln!("{:>8} ms  {}", step.ms, step.step);
+        eprintln!("{} ms{gap}{}", plain::right(step.ms, 8), step.step);
     }
     show_total(began);
     if !answer.calls.is_empty() {
         eprintln!("Calls to the iPhone, which can overlap:");
     }
     for call in &answer.calls {
-        eprintln!("{:>8} ms  {}, from {} ms", call.ms, call.call, call.at_ms);
+        let ms = plain::right(call.ms, 8);
+        eprintln!("{ms} ms{gap}{}, from {} ms", call.call, call.at_ms);
     }
 }
 
 fn show_total(began: Instant) {
-    eprintln!("{:>8} ms  total", began.elapsed().as_millis());
+    let ms = plain::right(began.elapsed().as_millis(), 8);
+    eprintln!("{ms} ms{}total", plain::gap());
 }

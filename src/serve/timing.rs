@@ -3,13 +3,12 @@
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use rmcp::schemars::{self, JsonSchema};
 use serde::Serialize;
 use tokio::time::{Duration, Instant};
 
 use crate::control::{
-    Asking, Button, Changes, Connect, Device, Fault, Fronts, Input, Launch, Listing, Reading, Say,
-    Touch, TreeReading, watching::Film,
+    Asking, Button, Changes, Connect, Device, Fault, Fronts, Input, Launch, Listing, Powering,
+    Reading, Say, Touch, TreeReading, watching::Film,
 };
 
 /// What the iPhone is doing for a request. When two happen at once, the first in
@@ -24,42 +23,38 @@ enum Phase {
     Other,
 }
 
-/// Milliseconds. The parts add up to the total, apart from rounding.
-#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+/// Milliseconds. The parts add up to the total, apart from rounding. An agent only gets the
+/// total, because nothing it does depends on the parts.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize)]
 pub struct Times {
     /// From the arrival of the request until its answer was ready. The rest of what
     /// you measure is the network.
     pub total: u64,
     /// Until it was its turn.
-    #[serde(skip_serializing_if = "is_zero")]
+    #[serde(skip)]
     pub queue: u64,
     /// Asking the iPhone which app is in front.
-    #[serde(skip_serializing_if = "is_zero")]
+    #[serde(skip)]
     pub front: u64,
     /// Getting the iPhone ready for touches or keys.
-    #[serde(skip_serializing_if = "is_zero")]
+    #[serde(skip)]
     pub ready: u64,
     /// Touches, keys and opening apps.
-    #[serde(skip_serializing_if = "is_zero")]
+    #[serde(skip)]
     pub input: u64,
     /// Pauses, such as between two taps or until the screen is still.
-    #[serde(skip_serializing_if = "is_zero")]
+    #[serde(skip)]
     pub wait: u64,
     /// Taking pictures.
-    #[serde(skip_serializing_if = "is_zero")]
+    #[serde(skip)]
     pub picture: u64,
     /// Making pictures smaller.
-    #[serde(skip_serializing_if = "is_zero")]
+    #[serde(skip)]
     pub shrink: u64,
     /// Everything else that the iPhone was asked: mostly reading the screen, also to see where
     /// text goes, and the list of apps.
-    #[serde(skip_serializing_if = "is_zero")]
+    #[serde(skip)]
     pub other: u64,
-}
-
-#[expect(clippy::trivially_copy_pass_by_ref, reason = "serde wants it so")]
-fn is_zero(ms: &u64) -> bool {
-    *ms == 0
 }
 
 fn ms(time: Duration) -> u64 {
@@ -74,22 +69,7 @@ impl Times {
 
     /// For answers that are only text.
     pub fn line(&self) -> String {
-        let parts = [
-            ("queue", self.queue),
-            ("front", self.front),
-            ("ready", self.ready),
-            ("input", self.input),
-            ("wait", self.wait),
-            ("picture", self.picture),
-            ("shrink", self.shrink),
-            ("other", self.other),
-        ];
-        let parts = parts.iter().filter(|(_, ms)| *ms > 0);
-        let parts: Vec<_> = parts.map(|(name, ms)| format!("{name} {ms}")).collect();
-        match parts.as_slice() {
-            [] => format!("Time: {} ms", self.total),
-            parts => format!("Time: {} ms ({})", self.total, parts.join(", ")),
-        }
+        format!("Time: {} ms", self.total)
     }
 }
 
@@ -99,6 +79,8 @@ struct Log {
     is_on: bool,
     spans: Vec<(Phase, Instant, Instant)>,
     launched: Option<Instant>,
+    /// When the iPhone last answered, also between requests.
+    answered: Option<Instant>,
 }
 
 /// Hears from [`Timed`] what the iPhone is asked to do.
@@ -114,6 +96,7 @@ impl Clock {
     pub fn start(&self) {
         *self.log() = Log {
             is_on: true,
+            answered: self.answered(),
             ..Log::default()
         };
     }
@@ -121,6 +104,18 @@ impl Clock {
     /// When this request last opened an app.
     pub fn launched(&self) -> Option<Instant> {
         self.log().launched
+    }
+
+    /// When the iPhone last answered anything, for whomever it was asked.
+    pub fn answered(&self) -> Option<Instant> {
+        self.log().answered
+    }
+
+    fn hears<T>(&self, answer: Result<T, Fault>) -> Result<T, Fault> {
+        if answer.is_ok() {
+            self.log().answered = Some(Instant::now());
+        }
+        answer
     }
 
     /// Ends the request that came at `came` and had its turn at `began`.
@@ -241,9 +236,14 @@ impl<D: Device> Device for Timed<D> {
         let answer = self.inner.ask_front();
         let running = self.clock.begin(Phase::Front);
         Box::pin(async move {
-            let _running = running;
-            answer.await
+            let running = running;
+            running.clock.hears(answer.await)
         })
+    }
+
+    /// Nobody waits for it, so it takes no time.
+    fn ask_power(&mut self) -> Powering {
+        self.inner.ask_power()
     }
 
     fn read(&mut self) -> Reading {
@@ -264,13 +264,17 @@ impl<D: Device> Device for Timed<D> {
         })
     }
 
+    async fn clear(&mut self) {
+        self.inner.clear().await;
+    }
+
     async fn finish(&mut self) {
         self.inner.finish().await;
     }
 
     async fn capture(&mut self) -> Result<Vec<u8>, Fault> {
         let _running = self.clock.begin(Phase::Picture);
-        self.inner.capture().await
+        self.clock.hears(self.inner.capture().await)
     }
 
     fn apps(&mut self) -> Listing {
@@ -327,6 +331,10 @@ impl<D: Device> Device for Timed<D> {
             self.held = None;
         }
         result
+    }
+
+    fn is_reading_stuck(&self) -> bool {
+        self.inner.is_reading_stuck()
     }
 
     fn has_emoji_keyboard(&self) -> bool {
@@ -390,9 +398,11 @@ mod tests {
             other: 0,
         };
         assert_eq!(times, expected);
+        // An agent only gets the total.
+        assert_eq!(times.line(), "Time: 1500 ms");
         assert_eq!(
-            times.line(),
-            "Time: 1500 ms (queue 100, front 300, ready 300, input 50, wait 180, picture 500, shrink 70)"
+            serde_json::json!(times),
+            serde_json::json!({ "total": 1500 })
         );
         assert_eq!(Times::default().line(), "Time: 0 ms");
     }

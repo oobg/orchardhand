@@ -5,186 +5,302 @@ mod common;
 use std::time::Duration;
 
 use common::{BANK, Fake, Folder, keep, run, text};
-use orchardhand::control::{Front, Touch};
+use orchardhand::control::{
+    Front, Touch,
+    tree::{Orientation, RawElement, RawTree},
+};
 
 const LONG: Duration = Duration::from_secs(600);
 const CALC: &str = "com.apple.calculator";
-const COLUMNS: [f64; 4] = [0.146, 0.382, 0.617, 0.853];
-const ROWS: [f64; 5] = [0.4526, 0.5602, 0.6677, 0.7748, 0.8824];
+const SIZE: (f64, f64) = (400.0, 800.0);
+const BUTTON: u64 = 1;
+const KEY: u64 = 1 << 5;
+const TEXT: u64 = 1 << 6;
+/// The names of the keys, row by row. The ones of the signs are not from an iPhone.
+const ENGLISH: [[&str; 4]; 5] = [
+    ["Delete", "All Clear", "Percent", "Divide"],
+    ["7", "8", "9", "Multiply"],
+    ["4", "5", "6", "Subtract"],
+    ["1", "2", "3", "Add"],
+    ["Calculator", "0", "Point", "Equals"],
+];
+const KOREAN: [[&str; 4]; 5] = [
+    ["삭제", "모두 지우기", "퍼센트", "나누기"],
+    ["7", "8", "9", "곱하기"],
+    ["4", "5", "6", "빼기"],
+    ["1", "2", "3", "더하기"],
+    ["계산기", "0", "점", "등호"],
+];
 
-/// A keypad on which every button looks different, moved down by `shift` pixels.
-/// `clear` changes the label of the button that clears.
-fn keypad(width: usize, height: usize, shift: usize, clear: bool) -> Vec<u8> {
-    draw(width, height, shift as f64 / height as f64, clear)
-}
-
-fn keypad_at(width: usize, height: usize, shift: f64) -> Vec<u8> {
-    draw(width, height, shift, false)
-}
-
-fn draw(width: usize, height: usize, shift: f64, clear: bool) -> Vec<u8> {
-    let mut data = vec![0; width * height * 3];
-    let mut fill = |x: usize, y: usize, size: usize, value: u8| {
-        for y in y..(y + size).min(height) {
-            let line = y * width * 3;
-            data[line + x.min(width) * 3..line + (x + size).min(width) * 3].fill(value);
-        }
+/// Buttons in the first row, and keys below it.
+fn keypad(names: [[&str; 4]; 5]) -> RawTree {
+    let key = |row: usize, column: usize| RawElement {
+        name: Some(names[row][column].into()),
+        frame: Some([
+            100.0 * column as f64,
+            300.0 + 100.0 * row as f64,
+            80.0,
+            80.0,
+        ]),
+        traits: Some(if row == 0 && column < 2 { BUTTON } else { KEY }),
+        ..RawElement::default()
     };
-    for (row, y) in ROWS.iter().enumerate() {
-        for (column, x) in COLUMNS.iter().enumerate() {
-            let (left, top) = (
-                (x * width as f64) as usize - 50,
-                ((y + shift) * height as f64) as usize - 50,
-            );
-            fill(left, top, 100, 60);
-            // The bits of the number are its label.
-            let mut label = row * 4 + column + 1;
-            if clear && label == 2 {
-                label = 31;
-            }
-            for bit in (0..5).filter(|bit| label >> bit & 1 == 1) {
-                fill(left + 15 + bit % 3 * 25, top + 20 + bit / 3 * 35, 20, 250);
-            }
+    let keys = (0..5).flat_map(|row| (0..4).map(move |column| key(row, column)));
+    RawTree {
+        size: Some(SIZE),
+        orientation: Some(Orientation::Portrait),
+        app_name: Some("Calculator".into()),
+        elements: keys.collect(),
+        has_ended: true,
+        ..RawTree::default()
+    }
+}
+
+/// Row and column of everything that was tapped.
+fn tapped(phone: &Fake) -> Vec<(usize, usize)> {
+    let touches = phone.at().touches.clone();
+    let downs = touches.iter().filter_map(|touch| match touch {
+        Touch::Down(at) => Some((
+            ((at.y() * SIZE.1 - 300.0) / 100.0) as usize,
+            (at.x() * SIZE.0 / 100.0) as usize,
+        )),
+        _ => None,
+    });
+    downs.collect()
+}
+
+async fn calc(folder: &Folder, values: &[&str]) -> (serde_json::Value, Option<i32>) {
+    let out = run(folder, &[&["do", "calc"], values, &["--json"]].concat()).await;
+    let sum = format!("\"{}\"", values.concat());
+    assert!(!text(&out.stdout).contains(&sum), "{values:?}");
+    let answer = serde_json::from_slice(&out.stdout);
+    (answer.unwrap_or_default(), out.status.code())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_calculator_finds_its_keys_by_their_names() {
+    for names in [ENGLISH, KOREAN] {
+        let (phone, folder) = (Fake::new(), Folder::new());
+        let _keeping = keep(&folder, &phone, LONG).await;
+        phone.at().tree = Some(keypad(names));
+        let (answer, code) = calc(&folder, &["12+3"]).await;
+        assert_eq!(code, Some(0), "{answer}");
+        assert_eq!(
+            (&answer["outcome"], &answer["done"]),
+            (&"sent".into(), &6.into())
+        );
+        // One before the keys and one after them.
+        assert_eq!(phone.at().trees, 2);
+        // Clear, 1, 2, +, 3 and =.
+        let wanted = [(0, 1), (3, 0), (3, 1), (3, 3), (3, 2), (4, 3)];
+        assert_eq!(tapped(&phone), wanted);
+        let check = run(&folder, &["preset", "check", "calc"]).await;
+        let said = text(&check.stdout);
+        assert!(check.status.success(), "{said}");
+        let clear = format!("clear: button \"{}\"", names[0][1]);
+        assert!(
+            said.contains(&clear) && said.contains("7: key \"7\""),
+            "{said}"
+        );
+        assert_eq!(phone.taps(), wanted.len(), "a check presses nothing");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_key_that_clears_may_change_its_name() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let _keeping = keep(&folder, &phone, LONG).await;
+    let mut names = ENGLISH;
+    names[0][1] = "Clear";
+    phone.at().tree = Some(keypad(names));
+    let turning = phone.clone();
+    tokio::spawn(async move {
+        while turning.taps() == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
         }
-    }
-    let mut png = Vec::new();
-    let mut encoder = png::Encoder::new(&mut png, width as u32, height as u32);
-    encoder.set_color(png::ColorType::Rgb);
-    let mut writer = encoder.write_header().unwrap();
-    writer.write_image_data(&data).unwrap();
-    writer.finish().unwrap();
-    png
+        turning.at().tree = Some(keypad(ENGLISH));
+    });
+    let (answer, code) = calc(&folder, &["7"]).await;
+    assert_eq!(code, Some(0), "{answer}");
+    assert_eq!(tapped(&phone), [(0, 1), (0, 1), (1, 0), (4, 3)]);
 }
 
-fn screen() -> Vec<u8> {
-    keypad(600, 1300, 0, false)
-}
-
-/// Gives the number of the picture.
-async fn measure(folder: &Folder) -> String {
-    let marked = folder.0.join("marked.png");
-    let args = [
-        "preset",
-        "measure",
-        "calc",
-        "--image",
-        marked.to_str().unwrap(),
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_is_pressed_unless_every_key_is_there_once() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let _keeping = keep(&folder, &phone, LONG).await;
+    let change = |change: &dyn Fn(&mut RawTree)| {
+        let mut page = keypad(ENGLISH);
+        change(&mut page);
+        page
+    };
+    let more = |name: &str, traits: u64| RawElement {
+        name: Some(name.into()),
+        frame: Some([0.0, 100.0, 80.0, 80.0]),
+        traits: Some(traits),
+        ..RawElement::default()
+    };
+    let pages = [
+        (
+            "not there",
+            change(&|page| page.elements.iter_mut().for_each(|key| key.name = None)),
+        ),
+        (
+            "= is not there",
+            change(&|page| page.elements[19].name = Some("Enter".into())),
+        ),
+        (
+            "7 is not there",
+            change(&|page| page.elements[4].traits = Some(TEXT)),
+        ),
+        (
+            "+ is there 2 times",
+            change(&|page| page.elements.push(more("Plus", KEY))),
+        ),
+        (
+            "clear is there 2 times",
+            change(&|page| page.elements.push(more("Clear", BUTTON))),
+        ),
+        ("did not arrive", change(&|page| page.has_gaps = true)),
     ];
-    let out = run(folder, &args).await;
-    assert!(out.status.success(), "{}", text(&out.stderr));
-    assert_ne!(std::fs::read(marked).unwrap(), screen());
-    number(&out)
-}
-
-fn number(measured: &std::process::Output) -> String {
-    let said = text(&measured.stdout);
-    let number = said.trim().rsplit(' ').next().unwrap();
-    assert!(number.len() == 4 && number.parse::<u32>().is_ok(), "{said}");
-    number.into()
-}
-
-async fn accept(folder: &Folder, number: &str) {
-    let out = run(folder, &["preset", "measure", "calc", "--accept", number]).await;
-    assert!(out.status.success(), "{}", text(&out.stderr));
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn the_calculator_is_measured_once_and_then_pressed() {
-    let (phone, folder) = (Fake::new(), Folder::new());
-    let _keeping = keep(&folder, &phone, LONG).await;
-    phone.at().picture = screen();
-    let sum = ["do", "calc", "12+3", "--json"];
-    let mut numbers = Vec::new();
-    for _ in 0..3 {
-        let out = run(&folder, &sum).await;
-        assert_eq!(out.status.code(), Some(1));
-        assert!(text(&out.stderr).contains("not measured"));
-        // Nobody has looked at the marks yet.
-        numbers.push(measure(&folder).await);
-    }
-    // Another program may have measured since somebody looked.
-    assert_ne!(numbers[1], numbers[2]);
-    let old = ["preset", "measure", "calc", "--accept", &numbers[1]];
-    let out = run(&folder, &old).await;
-    assert!(text(&out.stderr).contains("newest picture"));
-    assert_eq!(run(&folder, &sum).await.status.code(), Some(1));
-    assert_eq!(phone.taps(), 0, "measuring presses nothing");
-    accept(&folder, &numbers[2]).await;
-    let check = run(&folder, &["preset", "check", "calc"]).await;
-    assert!(check.status.success(), "{}", text(&check.stdout));
-
-    // The label of the clear button may change.
-    phone.at().picture = keypad(600, 1300, 0, true);
-    let out = run(&folder, &sum).await;
-    let answer: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(
-        (&answer["outcome"], &answer["done"]),
-        (&"sent".into(), &7.into())
-    );
-    assert_eq!(answer["unchecked"][0], "text size");
-    assert!(!text(&out.stdout).contains("12+3"));
-    let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
-    let pressed: Vec<(usize, usize)> = phone
-        .at()
-        .touches
-        .iter()
-        .filter_map(|touch| match touch {
-            Touch::Down(at) => Some((
-                ROWS.iter().position(|y| near(*y, at.y())).unwrap(),
-                COLUMNS.iter().position(|x| near(*x, at.x())).unwrap(),
-            )),
-            _ => None,
-        })
-        .collect();
-    // Clear twice, 1, 2, +, 3 and =.
-    let wanted = [(0, 1), (0, 1), (3, 0), (3, 1), (3, 3), (3, 2), (4, 3)];
-    assert_eq!(pressed, wanted);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn nothing_is_pressed_when_the_screen_differs_or_the_value_is_wrong() {
-    let (phone, folder) = (Fake::new(), Folder::new());
-    let _keeping = keep(&folder, &phone, LONG).await;
-    phone.at().picture = screen();
-    let number = measure(&folder).await;
-    accept(&folder, &number).await;
-    for (what, picture) in [
-        ("moved", keypad(600, 1300, 30, false)),
-        ("larger", keypad(700, 1500, 0, false)),
-        ("turned", keypad(1300, 600, 0, false)),
-    ] {
-        phone.at().picture = picture;
-        let out = run(&folder, &["do", "calc", "1+1"]).await;
-        assert_eq!(out.status.code(), Some(3), "{what}");
-        assert!(text(&out.stdout).contains("screen_differs"), "{what}");
+    for (why, page) in pages {
+        phone.at().tree = Some(page);
+        let (answer, code) = calc(&folder, &["1+1"]).await;
+        assert_eq!(code, Some(3), "{why}: {answer}");
+        assert_eq!(answer["outcome"], "not_sent", "{why}");
+        assert_eq!(
+            answer["reason"]["code"], "screen_differs",
+            "{why}: {answer}"
+        );
+        let message = answer["reason"]["message"].as_str().unwrap();
+        assert!(message.contains(why), "{why}: {message}");
         let out = run(&folder, &["preset", "check", "calc"]).await;
-        assert_eq!(out.status.code(), Some(1), "{what}");
+        assert_eq!(out.status.code(), Some(1), "{why}");
+        assert!(text(&out.stdout).contains(why), "{why}");
     }
-    phone.at().picture = screen();
-    let launched = phone.at().launched.len();
+    assert_eq!(phone.taps(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_goes_out_for_a_wrong_value_or_in_another_app() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let _keeping = keep(&folder, &phone, LONG).await;
+    phone.at().tree = Some(keypad(ENGLISH));
     for values in [&["secret"][..], &[], &["1", "2"], &["1+1+1+1+1+1+1+1+1+1"]] {
         let out = run(&folder, &[&["do", "calc"], values].concat()).await;
         assert_eq!(out.status.code(), Some(1), "{values:?}");
         assert!(!text(&out.stderr).contains("secret"));
     }
-    assert_eq!(
-        phone.at().launched.len(),
-        launched,
-        "found before the app was opened"
-    );
-    // Check does not open the app.
-    phone.at().front = Front::Home;
+    assert!(phone.at().launched.is_empty(), "found before it was opened");
+    // Another app with the same keys. Check does not open the Calculator.
+    phone.at().front = Front::App("com.example.notes".into());
     let out = run(&folder, &["preset", "check", "calc"]).await;
-    assert!(text(&out.stdout).contains("another app"));
+    assert_eq!(out.status.code(), Some(1));
+    let said = text(&out.stdout);
+    assert!(
+        said.contains("another app") && !said.contains("Equals"),
+        "{said}"
+    );
     folder.rules(true);
     let out = run(&folder, &["do", "calc", "1+1"]).await;
     assert_eq!(out.status.code(), Some(3));
-    assert_eq!((phone.taps(), phone.at().launched.len()), (0, launched));
+    assert_eq!((phone.taps(), phone.at().launched.len()), (0, 0));
 }
 
-/// How places look tells large digits apart, but not Save and Delete.
+/// Changes the pretend iPhone as soon as it got this many taps.
+fn after(phone: &Fake, taps: usize, change: impl FnOnce(&Fake) + Send + 'static) {
+    let phone = phone.clone();
+    tokio::spawn(async move {
+        while phone.taps() < taps {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        change(&phone);
+    });
+}
+
 #[tokio::test(flavor = "multi_thread")]
-async fn only_built_in_presets_press_places() {
+async fn it_is_unknown_when_the_keys_are_not_in_their_places_afterwards() {
+    let gone: fn(&mut RawTree) = |page| page.elements.truncate(4);
+    let moved: fn(&mut RawTree) = |page| {
+        let keys = page.elements.iter_mut();
+        keys.for_each(|key| key.frame = key.frame.map(|[x, y, w, h]| [x, y - 100.0, w, h]));
+    };
+    let turned: fn(&mut RawTree) = |page| page.elements.swap(12, 13);
+    for change in [gone, moved, turned] {
+        let (phone, folder) = (Fake::new(), Folder::new());
+        let _keeping = keep(&folder, &phone, LONG).await;
+        phone.at().tree = Some(keypad(ENGLISH));
+        after(&phone, 3, move |phone| {
+            let mut page = keypad(ENGLISH);
+            let frames: Vec<_> = page.elements.iter().map(|key| key.frame).collect();
+            change(&mut page);
+            // Two keys that changed places, and not only their order in the list.
+            if page.elements.len() == frames.len() && page.elements[12].name != Some("1".into()) {
+                page.elements[12].frame = frames[12];
+                page.elements[13].frame = frames[13];
+            }
+            phone.at().tree = Some(page);
+        });
+        let (answer, code) = calc(&folder, &["12"]).await;
+        assert_eq!(code, Some(4), "{answer}");
+        assert_eq!(answer["outcome"], "unknown");
+        assert_eq!(answer["reason"]["code"], "screen_differs", "{answer}");
+        assert_eq!(phone.taps(), 4);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn it_stops_when_another_app_comes() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let _keeping = keep(&folder, &phone, LONG).await;
+    phone.at().tree = Some(keypad(ENGLISH));
+    after(&phone, 2, |phone| {
+        phone.at().front = Front::App("com.example.notes".into());
+    });
+    let (answer, code) = calc(&folder, &["1+1+1+1+1+1"]).await;
+    assert!(matches!(code, Some(4 | 5)), "{answer}");
+    let most = 2 + orchardhand::control::Limits::default().quick_taps;
+    assert!(phone.taps() <= most, "{} taps", phone.taps());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn it_is_unknown_when_another_app_comes_after_the_last_key() {
+    for other in ["com.example.notes", BANK] {
+        let (phone, folder) = (Fake::new(), Folder::new());
+        let _keeping = keep(&folder, &phone, LONG).await;
+        phone.at().tree = Some(keypad(ENGLISH));
+        // The last question says Calculator, and then the other app has the same keys.
+        after(&phone, 3, move |phone| {
+            phone.at().front_after_tree = Some(Front::App(other.into()));
+        });
+        let (answer, code) = calc(&folder, &["12"]).await;
+        assert_eq!(code, Some(4), "{answer}");
+        assert_eq!(answer["outcome"], "unknown", "{answer}");
+        assert_eq!(phone.taps(), 4);
+        assert!(!answer.to_string().contains(other), "{answer}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_is_pressed_when_something_is_over_a_key() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let _keeping = keep(&folder, &phone, LONG).await;
+    let mut page = keypad(ENGLISH);
+    page.elements.push(RawElement {
+        name: Some("Something".into()),
+        frame: Some([200.0, 600.0, 80.0, 80.0]),
+        traits: Some(BUTTON),
+        ..RawElement::default()
+    });
+    phone.at().tree = Some(page);
+    let (answer, code) = calc(&folder, &["12+3"]).await;
+    assert_eq!(code, Some(3), "{answer}");
+    assert_eq!(answer["reason"]["code"], "overlapped", "{answer}");
+    assert_eq!(phone.taps(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_does_not_become_a_built_in_preset() {
     let (phone, folder) = (Fake::new(), Folder::new());
     let _keeping = keep(&folder, &phone, LONG).await;
     let calc = include_str!("../src/cli/presets/calc.json");
@@ -195,7 +311,6 @@ async fn only_built_in_presets_press_places() {
     for command in [
         &["do", "mine", "1"][..],
         &["preset", "show", "mine"],
-        &["preset", "measure", "mine", "--image", "x.png"],
         &["preset", "remove", "calc"],
     ] {
         let out = run(&folder, command).await;
@@ -348,56 +463,4 @@ async fn aliases_stand_for_apps_and_commands() {
     assert!(run(&folder, &add).await.status.success());
     let out = run(&folder, &["open", "b"]).await;
     assert!(text(&out.stdout).contains("protected"));
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn other_screen_sizes_are_measured_on_their_own() {
-    // An old small screen, a common one and a large one. The keys are 5% higher
-    // than on the iPhone that the preset comes from.
-    for (width, height) in [(750, 1334), (1206, 2622), (1320, 2868)] {
-        let (phone, folder) = (Fake::new(), Folder::new());
-        let _keeping = keep(&folder, &phone, LONG).await;
-        let picture = keypad_at(width, height, -0.05);
-        phone.at().picture = picture;
-        let marked = folder.0.join("marked.png");
-        let mut args: Vec<String> = ["preset", "measure", "calc", "--image"]
-            .map(String::from)
-            .to_vec();
-        args.push(marked.to_str().unwrap().into());
-        let names = [
-            ["", "clear", "%", "/"],
-            ["7", "8", "9", "*"],
-            ["4", "5", "6", "-"],
-            ["1", "2", "3", "+"],
-            ["", "0", ".", "="],
-        ];
-        for (row, y) in names.iter().zip(ROWS) {
-            for (name, x) in row.iter().zip(COLUMNS).filter(|(name, _)| !name.is_empty()) {
-                args.extend(["--at".into(), format!("{name}={x},{}", y - 0.05)]);
-            }
-        }
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        let out = run(&folder, &args).await;
-        assert!(out.status.success(), "{width}: {}", text(&out.stderr));
-        accept(&folder, &number(&out)).await;
-        let out = run(&folder, &["do", "calc", "7"]).await;
-        assert!(out.status.success(), "{width}: {}", text(&out.stdout));
-        let touches = phone.at().touches.clone();
-        let last = |back: usize| {
-            let downs: Vec<_> = touches
-                .iter()
-                .filter_map(|t| match t {
-                    Touch::Down(at) => Some((at.x(), at.y())),
-                    _ => None,
-                })
-                .collect();
-            downs[downs.len() - 1 - back]
-        };
-        for (at, wanted) in [
-            (last(1), (COLUMNS[0], ROWS[1] - 0.05)),
-            (last(0), (COLUMNS[3], ROWS[4] - 0.05)),
-        ] {
-            assert!((at.0 - wanted.0).abs() < 1e-9 && (at.1 - wanted.1).abs() < 1e-9);
-        }
-    }
 }

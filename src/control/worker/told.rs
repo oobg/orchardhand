@@ -174,14 +174,14 @@ impl<C: Connect> Worker<C> {
 
     /// What was just said to be in front, if nothing went out since. Only to begin a reading,
     /// because the phone is asked again after it.
-    pub(super) fn front_in_hand(&self) -> Option<Front> {
+    pub(super) fn front_in_hand(&self) -> Option<(Front, Instant)> {
         let both = [&self.told, &self.front].into_iter().flatten();
         let (front, asked) = both.max_by_key(|(_, asked)| *asked)?;
         let is_after = self
             .last_input
             .is_none_or(|at| at + self.limits.news <= *asked);
         let is_clear = matches!(front, Front::App(_) | Front::Home);
-        (is_after && is_clear && asked.elapsed() <= WHILE_OPENING).then(|| front.clone())
+        (is_after && is_clear && asked.elapsed() <= WHILE_OPENING).then(|| (front.clone(), *asked))
     }
 
     fn was_answered(&mut self, front: &Front) {

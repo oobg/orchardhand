@@ -163,6 +163,10 @@ impl<D: Device> Device for Measured<D> {
         })
     }
 
+    async fn clear(&mut self) {
+        self.inner.clear().await;
+    }
+
     async fn finish(&mut self) {
         self.inner.finish().await;
     }
@@ -231,6 +235,10 @@ impl<D: Device> Device for Measured<D> {
 
     fn fronts(&mut self) -> Option<Fronts> {
         self.inner.fronts()
+    }
+
+    fn is_reading_stuck(&self) -> bool {
+        self.inner.is_reading_stuck()
     }
 
     fn has_emoji_keyboard(&self) -> bool {
