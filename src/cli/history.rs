@@ -265,6 +265,9 @@ pub fn clear(dir: &Path) -> Result<()> {
 /// Turning it off also deletes it, because nothing would remove what is too old.
 pub fn switch(dir: &Path, on: bool) -> Result<()> {
     if on {
+        if !is_on(dir) {
+            uses::begin(dir)?;
+        }
         return remove(&[dir.join(OFF)]);
     }
     let _lock = saved::lock(dir, FILE)?;
