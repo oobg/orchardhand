@@ -211,6 +211,10 @@ impl<D: Device> Device for Measured<D> {
         changes
     }
 
+    fn works(&mut self, is_busy: bool) {
+        self.inner.works(is_busy);
+    }
+
     fn is_flickering(&mut self) -> bool {
         self.inner.is_flickering()
     }

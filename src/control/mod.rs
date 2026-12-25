@@ -187,6 +187,10 @@ pub trait Device: Send + 'static {
     fn fronts(&mut self) -> Option<Fronts> {
         None
     }
+    /// Somebody asked for something, or it is done. Meanwhile, nothing that is only for
+    /// a viewer may get in its way. A device around another one has to pass this on, or
+    /// input is slower.
+    fn works(&mut self, _is_busy: bool) {}
     fn touch(&mut self, touch: Touch) -> impl Future<Output = Result<(), Fault>> + Send;
     fn key(&mut self, usage: u8, down: bool) -> impl Future<Output = Result<(), Fault>> + Send;
     /// The emoji keyboard was open at the last answer about the app in front. Keys

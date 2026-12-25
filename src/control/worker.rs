@@ -603,7 +603,9 @@ impl<C: Connect> Worker<C> {
                 && let Some(job) = self.waiting.pop_front()
             {
                 if job.turn.start() {
+                    self.device.iter_mut().for_each(|d| d.works(true));
                     Box::pin(self.work(job)).await;
+                    self.device.iter_mut().for_each(|d| d.works(false));
                 }
                 continue;
             }

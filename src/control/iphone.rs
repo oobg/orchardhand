@@ -10,6 +10,7 @@ mod archive;
 mod dtx;
 mod listen;
 mod motion;
+mod quiet;
 mod video;
 
 use std::{
@@ -48,6 +49,7 @@ use tokio::{
 
 use listen::{Listener, Shown};
 use motion::Motion;
+use quiet::Quiet;
 #[cfg(test)]
 pub(crate) use video::Reel;
 #[cfg(not(test))]
@@ -91,11 +93,6 @@ const EMOJI_KEYBOARD: &str = "StickerPickerService";
 const KEYBOARD_READY: Duration = Duration::from_millis(300);
 /// Without video for this long, the stream that input depends on may have ended.
 const STREAM_TIMEOUT: Duration = Duration::from_secs(10);
-/// After an input, the frames may have to tell for this long whether it changed
-/// anything, longer than [`super::Limits::change`]. A key frame would look like a change.
-const TELLS: Duration = Duration::from_millis(1500);
-/// The same while a finger or key is down.
-const HELD: Duration = Duration::from_secs(10);
 
 /// Connects to one paired iPhone over Tailscale and never any other way.
 pub struct Tailscale {
@@ -258,8 +255,7 @@ pub struct IPhone {
     listener: Option<Listener>,
     has_emoji_keyboard: Arc<AtomicBool>,
     film: Film,
-    /// From when on no input needs to know what it changed.
-    quiet: watch::Sender<Instant>,
+    quiet: watch::Sender<Quiet>,
 }
 
 /// A keyboard that iOS believes is plugged in. Keys sent without one ignore the
@@ -317,7 +313,7 @@ impl IPhone {
         };
         Self {
             film,
-            quiet: watch::Sender::new(Instant::now()),
+            quiet: watch::Sender::new(Quiet::new(Instant::now())),
             has_emoji_keyboard: questions.has_emoji_keyboard.clone(),
             last_list: questions.last_list.clone(),
             adapter,
@@ -866,12 +862,17 @@ impl IPhone {
     }
 
     fn acts(&self, is_down: bool) {
-        let quiet = if is_down { HELD } else { TELLS };
-        self.quiet.send_replace(Instant::now() + quiet);
+        self.quiet
+            .send_modify(|quiet| quiet.acts(is_down, Instant::now()));
     }
 }
 
 impl Device for IPhone {
+    fn works(&mut self, is_busy: bool) {
+        self.quiet
+            .send_modify(|quiet| quiet.works(is_busy, Instant::now()));
+    }
+
     fn ask_front(&mut self) -> Asking {
         let questions = self.questions.clone();
         Box::pin(async move { questions.lock().await.front().await })
@@ -1075,7 +1076,7 @@ struct LiveStream {
 }
 
 impl LiveStream {
-    fn keep(stream: media::Stream, film: Film, quiet: watch::Receiver<Instant>) -> Self {
+    fn keep(stream: media::Stream, film: Film, quiet: watch::Receiver<Quiet>) -> Self {
         let (stop, mut stopped) = oneshot::channel();
         let last_packet = Arc::new(watch::Sender::new(Instant::now()));
         let seen = last_packet.clone();
@@ -1101,7 +1102,7 @@ impl LiveStream {
                             if let Some(scene) = scene {
                                 changed.send_replace(scene);
                             }
-                            let may_ask = now >= *quiet.borrow();
+                            let may_ask = quiet.borrow().may_ask(now);
                             if let Some(request) = reel.take(&data, now, may_ask) {
                                 if let Some(scene) = motion.asks_for_key(now) {
                                     changed.send_replace(scene);

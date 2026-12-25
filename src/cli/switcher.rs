@@ -546,6 +546,10 @@ impl<D: Device> Device for Watched<D> {
         self.inner.changes()
     }
 
+    fn works(&mut self, is_busy: bool) {
+        self.inner.works(is_busy);
+    }
+
     fn is_flickering(&mut self) -> bool {
         let is_flickering = self.inner.is_flickering();
         if is_flickering {
