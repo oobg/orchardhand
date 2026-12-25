@@ -1,13 +1,14 @@
 //! What a command asks for and what comes back. Both can be sent to another
 //! process as they are.
 
+use rmcp::schemars::{self, JsonSchema};
 use serde::{Deserialize, Serialize};
 
 use super::{calls::Call, reason::Code, zones::Zone};
 use crate::{
     check::{Language, Refusal},
     control::{self, Front, Outcome, Reason, tree::Unread},
-    elements::{self, Choice, Kind, List, Named, NoPick, Part, Spot, Unclear},
+    elements::{self, Choice, Kind, List, Named, NoPick, Part, Spot, Unclear, Unfit},
 };
 
 /// `capture` names the picture the caller has just looked at. Without it, the
@@ -68,6 +69,12 @@ pub enum Request {
         wait: Wait,
         capture: Option<String>,
         show: bool,
+    },
+    /// Moves a slider and reads its value again.
+    Slide {
+        named: Named,
+        /// In percent.
+        to: u8,
     },
     Swipe {
         path: Path,
@@ -334,7 +341,7 @@ impl From<Outcome> for Ending {
 }
 
 /// `code` is for programs and stays the same. `message` is for people.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Why {
     pub code: String,
     pub message: String,
@@ -409,6 +416,18 @@ impl From<&Unclear> for Why {
             Unclear::Risky => Code::Risky,
         };
         Self::new(code, unclear.to_string())
+    }
+}
+
+impl From<&Unfit> for Why {
+    fn from(unfit: &Unfit) -> Self {
+        let code = match unfit {
+            Unfit::Unclear(unclear) => return Self::from(unclear),
+            Unfit::NoSlider => Code::NoSlider,
+            Unfit::Settings | Unfit::Question | Unfit::Risky => Code::OwnersSlider,
+            Unfit::Another => Code::ScreenChanged,
+        };
+        Self::new(code, unfit.to_string())
     }
 }
 
@@ -581,6 +600,9 @@ pub struct Answer {
     /// What can be tapped now.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub list: Option<List>,
+    /// What a slider says now, in percent.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub value: Option<f64>,
     /// For [`Request::Spot`].
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub spot: Option<Spot>,
@@ -621,6 +643,7 @@ impl Answer {
             choices: Vec::new(),
             screen: None,
             list: None,
+            value: None,
             spot: None,
             timing: Vec::new(),
             calls: Vec::new(),

@@ -33,11 +33,11 @@ use crate::{
     control::{
         self, APPS_SILENT, Batch, BatchReport, Change, Connect, Control, Direction, Expect, Field,
         Front, Halt, KeyPress, Launch, Limits, Link, Method, Outcome, Reason, Report, Say, Scroll,
-        Shot, ShotId, Swipe, Tap, TapRead, Target,
+        Shot, ShotId, SlideRead, Swipe, Tap, TapRead, Target,
         keys::Layout,
-        tree::{Read, Tree, Unread},
+        tree::{Frame, Read, Tree, Unread},
     },
-    elements::{self, Lists, Named, NoSection, Part, Unclear, Wanted, WhyNot},
+    elements::{self, Lists, Named, NoSection, Part, Slider, Unclear, Wanted, WhyNot},
     phone::Point,
     serve::state::is_bundle_id,
 };
@@ -52,6 +52,8 @@ const CONNECTING: Duration = Duration::from_secs(45);
 const SOON: Duration = Duration::from_secs(5);
 const SWITCHER: &str = "the app switcher may be open; open an app first, and another one if that is not enough. \
                         Going home only counts when an app was in front before";
+/// The first move of a slider, and two to correct it.
+const SLIDES: usize = 3;
 const CHANGED_WHILE_READING: &str = "the app in front changed while the screen was read";
 /// Restoring the developer image can wait for the owner to unlock the iPhone.
 const PREPARING: Duration = Duration::from_secs(20 * 60);
@@ -366,6 +368,7 @@ impl Session {
                 let wanted = Wanted::Named(named.clone());
                 self.tap_named(wanted, *press, *wait, *show, timer).await
             }
+            Request::Slide { named, to } => self.slide(named, f64::from(*to), timer).await,
             Request::Spot { named } => self.spot(named, timer).await,
             Request::TapSpot {
                 spot,
@@ -886,6 +889,99 @@ impl Session {
         let (mut answer, changed) = self.tap_chosen(wanted, press, wait, show, timer).await?;
         answer.screen = changed.map(|tree| elements::text(&tree));
         Ok(answer)
+    }
+
+    /// Ends well only when the slider says the value. All rules count again for every
+    /// move and every reading.
+    async fn slide(&mut self, named: &Named, to: f64, timer: &mut Timer) -> Result<Answer, Why> {
+        self.recheck_switcher(timer).await;
+        let front = timer.time("front", self.front()).await?;
+        let expect = expected(&front).ok_or_else(|| Why::from(&Unread::Locked))?;
+        let mut first: Option<Slider> = None;
+        let mut moves = 0;
+        loop {
+            let goal = (moves < SLIDES).then_some(to);
+            let before = first.map(|slider| slider.frame);
+            let step = self.slide_once(named, goal, before, &expect, timer).await;
+            let (done, slider) = match step {
+                Ok(step) => step,
+                Err(why) if moves == 0 => return Err(why),
+                Err(why) => return Ok(lost(why)),
+            };
+            first = first.or(slider);
+            if let Some(done) = done {
+                self.seen = None;
+                let is_known = done.0.outcome == Outcome::Sent && done.1.is_none();
+                if !is_known {
+                    let mut answer = self.conclude(done, false, timer).await;
+                    answer.outcome = Ending::Unknown;
+                    return Ok(answer);
+                }
+                moves += 1;
+                continue;
+            }
+            let Some(now) = slider else {
+                return Ok(lost(Why::new(Code::ValueUnknown, "no slider was found")));
+            };
+            let is_there = now.is_at(to);
+            let mut answer = match (is_there, moves) {
+                (true, 0) => Answer::new(Ending::Ok, None),
+                (true, _) => Answer::new(Ending::Sent, None),
+                (false, _) => {
+                    let why = format!("the slider says {}% and not {to}%", now.value);
+                    Answer::new(Ending::Partial, Some(Why::new(Code::OtherValue, why)))
+                }
+            };
+            answer.value = Some(now.value);
+            answer.app = name_of(&front);
+            return Ok(answer);
+        }
+    }
+
+    /// Moves it once, or only reads it without `to` or when it is there. An error means
+    /// that nothing was sent.
+    async fn slide_once(
+        &mut self,
+        named: &Named,
+        to: Option<f64>,
+        before: Option<Frame>,
+        expect: &Expect,
+        timer: &mut Timer,
+    ) -> Result<(Option<(Report, Option<Why>)>, Option<Slider>), Why> {
+        let slide = SlideRead {
+            how: Read {
+                keep_out: self.still_permitted()?.protected(),
+                quick: true,
+                reader: READER.into(),
+                ..Read::default()
+            },
+            expect: Some(expect.clone()),
+            to: to.unwrap_or_default(),
+        };
+        let (pick, found) = elements::slider(named.clone(), to, before);
+        let control = self.asking();
+        let done = timer
+            .time("input", self.watched(control.slide_read(slide, pick)))
+            .await;
+        let found = found();
+        if done.0.outcome != Outcome::NotSent {
+            return Ok((Some(done), found.slider));
+        }
+        // What it says is on the screen, so it only comes back while the rules hold.
+        self.still_permitted()?;
+        self.front().await?;
+        match (done, found.unfit) {
+            ((_, Some(why)), _) => Err(why),
+            ((_, None), Some(unfit)) => Err(Why::from(&unfit)),
+            ((report, None), None) => match &report.reason {
+                Some(Reason::NotPicked(_)) => Ok((None, found.slider)),
+                Some(reason @ Reason::NoScreen(_)) => {
+                    Err(Why::new(Code::NoData, reason.to_string()))
+                }
+                Some(reason) => Err(Why::from(reason)),
+                None => Err(Why::new(Code::ValueUnknown, "the slider was not moved")),
+            },
+        }
     }
 
     async fn spot(&mut self, named: &Named, timer: &mut Timer) -> Result<Answer, Why> {
@@ -1565,6 +1661,15 @@ fn wait_of(wait: Wait, show: bool) -> control::Wait {
         Wait::Sent => control::Wait::Sent,
         Wait::Seen => control::Wait::Seen,
     }
+}
+
+/// The slider was moved, and then nothing could be read.
+fn lost(why: Why) -> Answer {
+    let message = format!(
+        "the slider was moved, but its value is not known now: {}",
+        why.message
+    );
+    Answer::new(Ending::Unknown, Some(Why { message, ..why }))
 }
 
 /// `None` when it is locked.
