@@ -2467,6 +2467,7 @@ impl Hands<'_> {
         };
         run.ended.set(Some(report.outcome));
         run.left_behind.replace(report.left_behind().collect());
+        let is_opened = opened.is_some();
         task.note(|trail| learn::ended(trail, run.order, &report, opened));
         if run.stopping.get() {
             return Err("it was stopped".into());
@@ -2474,13 +2475,12 @@ impl Hands<'_> {
         let is_still = is_still_after(&mut events, report.input).await;
         match (report.outcome, grants) {
             (Outcome::NotSent, Some(grants)) => self.guiding.go_on(grants),
-            (Outcome::Sent, None) if opened.is_some() && !in_guided => {
+            (Outcome::Sent, None) if is_opened && !in_guided => {
                 self.guiding.opened(&run.caller.connection)
             }
             _ => {}
         }
         let mut acted = self.outcome(run, report, &front, &then, is_still).await;
-        let is_opened = matches!(run.order, Order::Open { .. });
         if guided.is_some() && (is_opened || hides_picture) && acted.outcome == Outcome::Sent {
             acted.add(GUIDED);
         }
