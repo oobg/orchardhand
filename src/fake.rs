@@ -775,7 +775,10 @@ impl Device for Fake {
                 // It writes nothing on its own.
                 return Ok(());
             }
-            self.act(format!("key {usage}")).await
+            self.takes(|pace| pace.touch).await;
+            self.act(format!("key {usage}")).await?;
+            self.moves();
+            Ok(())
         } else {
             self.state().keys.remove(&usage);
             Ok(())

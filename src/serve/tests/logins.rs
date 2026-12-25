@@ -246,10 +246,10 @@ async fn while_asked(end: impl AsyncFnOnce(&Both)) -> (Both, Told) {
     (both, answer)
 }
 
-/// The same after the first key, when all keys together take ten seconds.
+/// The same after the first key, when all keys together take five seconds.
 async fn while_typed(end: impl AsyncFnOnce(&Both)) -> (Both, Told) {
     let both = ready(Pretend::new(Duration::ZERO)).await;
-    slow_keys(&both.server.phone, Duration::from_secs(1));
+    slow_keys(&both.server.phone, Duration::from_millis(500));
     let (answer, ()) = tokio::join!(both.ask(login()), async {
         in_use(&both.server.phone).await;
         let began = std::time::Instant::now();
@@ -572,7 +572,7 @@ async fn an_entry_that_is_taken_back_types_no_more_within_a_moment() {
     assert!(after <= typed + 1, "{typed} {after}");
 }
 
-/// Counts the messages until the login has its answer, and those of a second after it.
+/// Counts the messages while the login runs, and those until a second after its answer.
 async fn told_meanwhile(both: &Both, message: ToKeeper) -> (usize, usize) {
     let mut client = wire::connect(&both.dir).await.unwrap();
     wire::send(&mut client, &message, &[]).await.unwrap();
@@ -586,16 +586,21 @@ async fn told_meanwhile(both: &Both, message: ToKeeper) -> (usize, usize) {
     while next(Duration::from_millis(300)).await {}
     let login = both.ask(login());
     tokio::pin!(login);
-    let mut during = 0;
+    let (mut during, mut after) = (0, 0);
     let answer = loop {
         tokio::select! {
             biased;
             answer = &mut login => break answer,
-            is_told = next(Duration::from_secs(60)) => during += usize::from(is_told),
+            is_told = next(Duration::from_secs(60)) => {
+                assert!(is_told, "it hung up");
+                match both.desk.logins().is_running() {
+                    true => during += 1,
+                    false => after += 1,
+                }
+            }
         }
     };
     assert_eq!(answer.outcome, Ending::Sent, "{answer:?}");
-    let mut after = 0;
     while next(Duration::from_secs(1)).await {
         after += 1;
     }
@@ -609,11 +614,18 @@ async fn whoever_follows_the_screen_hears_of_a_login_once_it_is_over() {
     both.ask(Request::Screen).await;
     let (version, address) = (wire::VERSION.to_owned(), both.address.clone());
     let (during, after) = told_meanwhile(&both, ToKeeper::Moves { version, address }).await;
-    assert!(during + after <= 2, "{during} {after}");
+    assert!(during == 0 && after <= 2, "{during} {after}");
     allow(&both.dir).await;
+    // Then the state says more, and the first key changes that.
+    let read = Request::Read {
+        json: false,
+        ids: false,
+        part: super::Part::All,
+    };
+    assert!(both.ask(read).await.reason.is_none());
     let (version, address) = (wire::VERSION.to_owned(), both.address.clone());
     let (during, after) = told_meanwhile(&both, ToKeeper::Follow { version, address }).await;
-    assert!(during + after <= 2, "{during} {after}");
+    assert!(during == 0 && after <= 2, "{during} {after}");
 }
 
 #[tokio::test]
