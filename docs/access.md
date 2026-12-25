@@ -61,7 +61,8 @@ The agent asks, and you allow it on the iPhone. Nobody has to carry a text to th
 
 1. Run `ohand invite` and open the page on the iPhone, as above. Keep the page open.
 2. Tell the agent to open the address under **More**, such as `http://my-mac:7719`. It says how to ask.
-3. The page shows the computer's name, its owner and a number. Press **Allow** only if the agent shows the same number.
+3. The page shows the computer's name, its owner and a number. The terminal says the name and the number too. Press
+   **Allow** only if the agent shows the same number.
 
 - **Being your computer allows nothing.** Only your button does. The agent then gets the usual invitation.
 - Only a Mac, Windows or Linux computer that Tailscale lists as yours can ask. A tagged device, someone else's device, the computer that runs

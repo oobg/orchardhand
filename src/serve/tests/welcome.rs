@@ -956,6 +956,47 @@ async fn the_terminal_says_why_it_is_over() {
     assert_eq!(home.step(), Step::Over);
 }
 
+/// The owner need not look at the iPhone to know who asks.
+#[tokio::test]
+async fn the_terminal_says_which_computer_asks() {
+    let home = home().await;
+    let (someone, types) = Someone::new(&home);
+    let on_the_iphone = async {
+        types.send("a").unwrap();
+        someone.hears(Line::PageDigits).await;
+        let code = someone.code();
+        home.send("/step", &code).await;
+        someone.hears(Line::IsOpen).await;
+        let (_, first) = home.asks().await;
+        someone.hears(Line::AsksWith).await;
+        let number = first["number"].as_str().unwrap();
+        let said = format!("Its number is {}, {}.", &number[..1], &number[1..]);
+        assert!(someone.said().contains("is called laptop."));
+        assert!(someone.said().contains(&said), "{}", someone.said());
+        types.send("").unwrap();
+        while someone.count(Line::Asks) < 2 {
+            sleep(Duration::from_millis(10)).await;
+        }
+        // Whoever asked went away, and asks again.
+        home.server.store.wait(121);
+        someone.hears(Line::AsksNoMore).await;
+        let (_, asked) = home.asks().await;
+        while someone.count(Line::Asks) < 3 {
+            sleep(Duration::from_millis(10)).await;
+        }
+        let shown = home.send("/step", &code).await.1;
+        let id = &shown["asks"]["id"];
+        let waits = home.hears(asked["key"].as_str().unwrap());
+        let (text, _) = tokio::join!(waits, home.decides(&code, id, true));
+        someone.hears(Line::Allowed).await;
+        assert_eq!(home.log_in(&text.1).await.0, 200);
+    };
+    let (invited, ()) = tokio::join!(someone.is_invited(), on_the_iphone);
+    assert!(invited.unwrap());
+    assert_eq!(someone.count(Line::AsksNoMore), 1);
+    assert_eq!(someone.count(Line::Invited), 0);
+}
+
 /// As with Ctrl-C, while the agent from before did not stop yet.
 #[tokio::test]
 async fn says_when_it_is_not_known_whether_the_agent_stopped() {

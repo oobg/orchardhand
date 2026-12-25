@@ -376,6 +376,15 @@ lines! {
     ServerEnded
         "The server of ohand ended, so the invitation is over."
         "ohand 서버가 끝나서 초대도 끝났습니다.";
+    Asks
+        "An agent on another computer of yours asks to be let in. The computer is called {detail}."
+        "내 다른 컴퓨터의 에이전트가 초대해 달라고 합니다. 그 컴퓨터의 이름은 {detail}입니다.";
+    AsksWith
+        "Its number is {detail}. Allow it on the iPhone only if your agent shows the same number."
+        "숫자는 {detail}입니다. 에이전트가 같은 숫자를 보여 줄 때만 아이폰에서 허용하세요.";
+    AsksNoMore
+        "The other computer does not ask any more."
+        "다른 컴퓨터가 더는 묻지 않습니다.";
     Allowed
         "You allowed it. The agent on your other computer gets the invitation. If it does not connect, press Control-C here and run the same command again."
         "허용했습니다. 다른 컴퓨터의 에이전트가 초대를 받습니다. 연결되지 않으면 여기서 Control-C를 누르고 같은 명령을 다시 실행하세요.";

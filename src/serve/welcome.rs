@@ -35,7 +35,7 @@ use super::{
     invite::{self, look},
     login::Site,
     only,
-    state::{Keys, Rights, Step, Store, Welcome},
+    state::{Keys, Plea, Rights, Step, Store, Welcome},
 };
 use crate::{
     cli::{
@@ -52,6 +52,7 @@ use crate::{
     ending::asked_to_end,
     identity::Pairing,
     native::Native,
+    pair::spread,
     phone::{Error, Result},
 };
 
@@ -622,6 +623,8 @@ impl<O: Owner> Talk<'_, O> {
         let mut listens = true;
         let mut is_locked = false;
         let mut before = (Step::Waiting, false);
+        // Which other computer asks, as the page shows it.
+        let mut asks: Option<String> = None;
         loop {
             let line = tokio::select! {
                 line = self.owner.line(), if listens => {
@@ -678,6 +681,16 @@ impl<O: Owner> Talk<'_, O> {
                 }
                 before = now;
             }
+            let waits = welcome.step == Step::Waiting && !welcome.is_answer();
+            let plea = welcome.plea(self.store.now()).filter(|_| waits);
+            if plea.map(|plea| &plea.id) != asks.as_ref() {
+                match plea {
+                    Some(plea) => self.say_who_asks(plea),
+                    None if waits => self.say(Line::AsksNoMore),
+                    None => {}
+                }
+                asks = plea.map(|plea| plea.id.clone());
+            }
             if until.is_some_and(|until| until < Instant::now()) {
                 until = None;
                 self.say_not_open("the iPhone did not load it");
@@ -712,10 +725,22 @@ impl<O: Owner> Talk<'_, O> {
                     }
                 }
                 ("", _) if before.0 == Step::Invited => self.say(invited(welcome)),
-                ("", _) if before.1 => self.say(Line::IsOpen),
+                ("", _) if before.1 => match plea {
+                    Some(plea) => self.say_who_asks(plea),
+                    None => self.say(Line::IsOpen),
+                },
                 _ => self.say_ways(),
             }
         }
+    }
+
+    /// For an owner who does not look at the iPhone.
+    fn say_who_asks(&self, plea: &Plea) {
+        let name = plea.computer.name.chars().filter(|c| !c.is_control());
+        let name: String = name.collect();
+        self.owner.say(&Said::with(Line::Asks, name));
+        let number = spread(&plea.number, ", ");
+        self.owner.say(&Said::with(Line::AsksWith, number));
     }
 
     fn open_later<'b>(&'b self, url: &'b str) -> Opening<'b> {
@@ -738,8 +763,7 @@ impl<O: Owner> Talk<'_, O> {
         // Safari adds it by itself.
         let short = self.shortest().trim_start_matches("http://");
         self.owner.say(&Said::with(Line::ShortAddress, short));
-        let digits: Vec<String> = self.keys.code.chars().map(String::from).collect();
-        let digits = digits.join(", ");
+        let digits = spread(&self.keys.code, ", ");
         self.owner.say(&Said::with(Line::PageDigits, digits));
     }
 
