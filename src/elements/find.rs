@@ -403,6 +403,12 @@ pub fn field_for_batch(wanted: Named) -> Picker {
     })
 }
 
+/// What finds the element with this number on this screen again.
+pub(crate) fn named(tree: &Tree, id: &str) -> Option<Named> {
+    let element = tree.elements.iter().find(|e| e.id == id)?;
+    Some(Named::of(tree, element))
+}
+
 /// Whether something on this screen may be chosen by its name.
 pub(super) fn check(tree: &Tree) -> Result<(), Unclear> {
     if !tree.is_of_an_app() {

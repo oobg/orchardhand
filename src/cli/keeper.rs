@@ -37,6 +37,7 @@ use super::{
     rules::Rules,
     saved::{self, Address},
     session::Session,
+    steps::{Draft, Kept, Steps},
     times,
     way::{self, Kind},
     wire::{self, Client, FromKeeper, Listener, Server, ToKeeper},
@@ -185,6 +186,7 @@ pub async fn keep_claimed<C: Connect>(
         control: session.control(),
         services,
         rules,
+        steps: session.steps(),
         session: Mutex::new(session),
         inputs: Mutex::new(()),
         stopped_for: StdMutex::default(),
@@ -280,6 +282,7 @@ struct Keeper {
     services: Option<Services>,
     rules: Rules,
     session: Mutex<Session>,
+    steps: Steps,
     /// Held by a request that the owner can end by taking control. Turning the
     /// screen off is none.
     inputs: Mutex<()>,
@@ -480,6 +483,11 @@ impl Keeper {
                 FromKeeper::HandingOver(None)
             }
             ToKeeper::Net { ask, .. } => return self.net(client, &ask).await,
+            ToKeeper::Draft { name, .. } => match self.steps.draft(&name) {
+                Ok(draft) => FromKeeper::Drafted(draft),
+                Err(why) => FromKeeper::Refused(why),
+            },
+            ToKeeper::LeftOut { name, .. } => FromKeeper::LeftOut(self.steps.kept(&name)),
             // Only means something after another message.
             ToKeeper::Enough => return,
             ToKeeper::Watch { .. } => {
@@ -1080,6 +1088,51 @@ pub async fn check(dir: &Path, address: &Address) -> Result<Option<Found>> {
             stop(dir).await?;
             Ok(None)
         }
+    }
+}
+
+/// Asks for something that is only in the memory of the process with the connection, and does
+/// not start one. `None` when there is none, or one of another version.
+async fn recall(dir: &Path, message: &ToKeeper) -> Result<Option<FromKeeper>> {
+    let Ok(mut keeper) = wire::connect(dir).await else {
+        return Ok(None);
+    };
+    let asked = async {
+        wire::send(&mut keeper, message, &[]).await?;
+        wire::receive(&mut keeper).await
+    };
+    match timeout(HEARING, asked).await {
+        Ok(Ok((FromKeeper::Refused(why), _))) => Err(Error::Invalid(why)),
+        Ok(Ok((FromKeeper::OtherVersion, _))) | Ok(Err(_)) | Err(_) => Ok(None),
+        Ok(Ok((answer, _))) => Ok(Some(answer)),
+    }
+}
+
+/// A draft of the steps so far.
+pub async fn draft(dir: &Path, name: &str) -> Result<Draft> {
+    let message = ToKeeper::Draft {
+        version: wire::VERSION.into(),
+        name: name.into(),
+    };
+    match recall(dir, &message).await? {
+        Some(FromKeeper::Drafted(draft)) => Ok(draft),
+        _ => Err(Error::Invalid(
+            "nothing remembers any steps. They are forgotten when the connection was closed. Do \
+             the task again, from `ohand open` on, and make the draft right after it"
+                .into(),
+        )),
+    }
+}
+
+/// The names that a draft left out, if they are still known. Only for the owner.
+pub async fn left_out(dir: &Path, name: &str) -> Option<Kept> {
+    let message = ToKeeper::LeftOut {
+        version: wire::VERSION.into(),
+        name: name.into(),
+    };
+    match recall(dir, &message).await {
+        Ok(Some(FromKeeper::LeftOut(kept))) => kept,
+        _ => None,
     }
 }
 
