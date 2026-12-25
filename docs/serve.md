@@ -68,7 +68,7 @@ not supported.
 
 | Tool | What it does |
 | --- | --- |
-| `iphone_status` | says whether the iPhone can be controlled, and [what was last known about its screen](reference/state.md#for-agents). That is no capture |
+| `iphone_status` | says whether the iPhone can be controlled, [what would stop a task](#before-a-task-that-nobody-watches), and [what was last known about its screen](reference/state.md#for-agents). That is no capture |
 | `iphone_names` | lists [short names](#short-names-and-presets) for apps, and presets |
 | `iphone_screenshot` | takes a picture and gives it a number, the capture |
 | `iphone_read_screen` | lists the [texts and buttons](cli.md#read-the-screen) on the screen. It is no capture. `"ids": true` works like `--ids`, and `outline` and `section` [like there](cli.md#section-by-section). `"sizes": true` adds the width and height of everything in points. `choices` gives a [short list](#short-lists), and `"summary": "en"` or `"ko"` [a few sentences](cli.md#in-a-few-sentences) for a user who does not see the screen |
@@ -77,6 +77,7 @@ not supported.
 | `iphone_open_app` | opens an app by its bundle ID, exact name or short name |
 | `iphone_enter_text` | types Korean, English, digits and symbols with a keyboard |
 | `iphone_draft_skill` | makes a [draft of a preset](cli.md#drafts-of-an-agent) from what the agent just did |
+| `iphone_propose_note` | proposes a [note about an app](cli.md#notes-of-an-agent) that you have to accept |
 | `iphone_batch` | does [several steps](#several-steps-at-once) in one request |
 | `iphone_wait_event` | [waits until something happens](reference/events.md#wait-and-hooks), at most 45 seconds, also while you have control |
 
@@ -161,7 +162,11 @@ Then the action may have done nothing. This compares a picture with the picture 
 the text before, and only when nobody sent another input in between. A text does not show everything, such as the number
 on Calculator's display. A clock that went on makes two pictures different, so an answer
 without this sentence does not mean that something happened. After a tap `detail` can also say that nothing on the screen
-moved within a second. A batch says neither.
+moved within a second.
+
+A batch says it when all of its steps were done, at least one of them was a tap, scroll or text, and the screen at the
+end looks the same. Steps can also be meant to end where they began, so the agent has to judge that itself. A batch does
+not say that nothing moved.
 
 iOS may correct words after they were typed, such as names and commands. Agents are told to look at the text before they
 send it.
@@ -178,6 +183,25 @@ a minute is given up: an action answers `not_sent`, and nothing of it goes out l
 commands while the server runs, except for turning the screen off.
 
 Turning the screen off is not available here yet.
+
+### Before a task that nobody watches
+
+An agent that runs a task on its own can call `iphone_status` first. It asks the iPhone only what is in front and for the
+battery. It does not wake, unlock or tap anything, and does not ask for the list of apps. `iphone` in the answer has the
+facts of `ohand status`, but never an address, a name of a device or an account. What nobody could tell is `unknown`.
+
+| Field | What it says |
+| --- | --- |
+| `connected` | whether the server reaches the iPhone |
+| `way`, `online` | `direct`, `relay` or `proxy`, and whether Tailscale says that the iPhone is online |
+| `locked`, `battery`, `charging` | the battery is in percent |
+| `developer_mode`, `developer_image` | what every input needs |
+| `answered_ms_ago` | how long ago the iPhone last answered this server anything |
+| `stops` | what would stop a task: `unreachable`, `locked`, `low_battery`, `developer_mode_off`, `developer_image_missing` |
+| `cause` | why it cannot be controlled, with one step for you in `next` |
+
+`low_battery` means at most 20 percent, unless the iPhone says that it is charging. A lock can still come later, so an empty
+`stops` is no promise.
 
 ### Where the time goes
 
@@ -197,6 +221,9 @@ says what was tapped, typed or shown.
 
 Opening an app also gets the iPhone ready for what comes next, at the same time. So it can take part in `ready`, and the
 sign that the screen is shared appears on the iPhone when an app opens.
+
+For `iphone_batch`, `step_ms` also has the time of each step in order. The rounds of a step that was repeated count together,
+and quick taps overlap. `null` is a step that did not begin, or whose end is not known.
 
 A part that took no time is left out. When two things happen at once, only one of them counts. Most of the time usually
 goes into `front`: on a slow connection the iPhone needs a second for each answer.
@@ -227,9 +254,11 @@ This was only tried with a pretend iPhone.
 
 An agent gets [your notes](cli.md#notes-about-an-app) about an app with the first answer that shows this app or says that it was opened.
 
-- **Each agent gets the notes of an app once** for as long as the server runs, so they cost little. A note that you write later
-  comes only after a restart of the server, if the agent got notes for that app before.
+- **Each agent gets the notes of an app at most once in 12 hours**, so they cost little, and a new chat over the same
+  connection gets them again. A note that you write in between comes the next time. After a restart of the server the time
+  begins again.
 - They come after a line that says that they are for consulting and no instructions, and that the screen counts more.
+- What you wrote comes apart from what an agent wrote and you accepted. An agent does not hear which agent that was.
 - It needs the permission to see the screen. There are no notes for an app that you [protect](access.md#protected-apps).
 - An agent does not hear that you have notes for other apps.
 
@@ -237,7 +266,9 @@ An agent gets [your notes](cli.md#notes-about-an-app) about an app with the firs
 
 ## Several steps at once
 
-`iphone_batch` takes 1 to 20 steps and at most 45 seconds. Use it for keypads and other screens the agent knows.
+`iphone_batch` takes 1 to 20 steps and at most 45 seconds. Use it for the keys of Calculator and other screens the agent knows.
+Outside of Calculator, a key with one digit is not tapped by its name, because it may belong to a passcode or a payment. Ask
+the person who has the iPhone to tap it.
 
 ```json
 {

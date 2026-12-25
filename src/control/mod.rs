@@ -11,6 +11,7 @@
 pub mod event;
 pub mod iphone;
 pub mod keys;
+mod pace;
 pub mod screen;
 pub mod tree;
 pub mod watching;
@@ -36,7 +37,7 @@ use tokio::{
 /// Tells callers why connecting takes long, for example that the owner has to
 /// unlock the phone.
 pub use crate::image_restore::Say;
-use crate::phone::Point;
+use crate::{phone::Point, vault::Secret};
 use event::{Events, Hub, Kind as EventKind, Track};
 use keys::{Layout, Verdict};
 use screen::{Element, Frame, Kind, RawScreen, Screen, Selector};
@@ -219,7 +220,12 @@ pub trait Device: Send + 'static {
     /// The screen in the form that callers get. A reading that is dropped has to
     /// clean up by itself.
     fn read_tree(&mut self, quick: bool) -> TreeReading;
-    /// The last call. Come back once nothing is left running on the phone.
+    /// End everything that the phone does for this connection, but keep the connection
+    /// itself, which may recover. Comes back soon, also when the phone is silent. A
+    /// device around another one has to pass this on.
+    fn clear(&mut self) -> impl Future<Output = ()> + Send;
+    /// The last call. Come back once nothing is left running on the phone and it was
+    /// told so.
     fn finish(&mut self) -> impl Future<Output = ()> + Send;
     /// The screen as a PNG.
     fn capture(&mut self) -> impl Future<Output = Result<Vec<u8>, Fault>> + Send;
@@ -270,6 +276,7 @@ pub struct Power {
     pub charging: Option<bool>,
 }
 
+type KnownApps = Arc<std::sync::Mutex<Arc<Vec<App>>>>;
 pub type Powering = Pin<Box<dyn Future<Output = Power> + Send>>;
 pub type Listing = Pin<Box<dyn Future<Output = Result<Vec<App>, Fault>> + Send>>;
 pub type Asking = Pin<Box<dyn Future<Output = Result<Front, Fault>> + Send>>;
@@ -352,7 +359,7 @@ pub struct Limits {
     pub ping: Duration,
     /// A connection can go quiet for a minute and recover, and on cellular a new
     /// one is refused. So only look for a new one after this long, and keep the
-    /// old one until the new one works.
+    /// old one until the new one works. Nothing runs in it meanwhile.
     pub quiet: Duration,
     /// Opening an app, listing apps, or getting ready for input.
     pub open: Duration,
@@ -598,6 +605,12 @@ pub enum Reason {
         "several fields here have the same name and place, so nothing was tapped; send one tap on its own, look at a picture, and then type"
     )]
     SameFields,
+    /// For [`Control::type_password`]. The words are always the same.
+    #[error("{0}")]
+    PasswordField(&'static str),
+    /// The same, for what may never get a password.
+    #[error("{0}")]
+    NoPasswordHere(&'static str),
     #[error("the current keyboard is not known, and the text depends on it")]
     KeyboardUnknown,
     #[error("cannot type this text: {0}")]
@@ -684,20 +697,34 @@ pub enum Reason {
     Halted,
     #[error("ran out of time")]
     OutOfTime,
+    #[error("too little time is left to type all of it, so none of it was typed")]
+    TooLittleTime,
     #[error("the screen could not be read: {0}")]
     NoScreen(Fault),
     #[error("{APPS_SILENT}. Restarting the iPhone helped the one time that this was seen")]
     AppsSilent,
+    /// Opening an app by its bundle ID can work all the same.
+    #[error(
+        "the iPhone does not say which apps it has; give the bundle ID of the app, such as com.apple.calculator"
+    )]
+    AppsUnlisted,
     #[error("{0}")]
     Phone(Fault),
 }
 
-/// Seen on one phone: listing and opening apps got no answer, also over a new
-/// connection, while everything else worked.
-pub const APPS_SILENT: &str =
-    "the iPhone answers, but not when it is asked for its apps or to open one";
+/// Seen on one phone: opening apps got no answer, also over a new connection, while
+/// everything else worked. The list of apps can be silent alone.
+pub const APPS_SILENT: &str = "the iPhone answers, but not when it is asked to open an app";
 
 impl Reason {
+    /// Whether waiting for the screen to change does not help.
+    fn is_final(&self) -> bool {
+        matches!(
+            self,
+            Self::NoPasswordHere(_) | Self::Interrupted | Self::CallerLeft | Self::OutOfTime
+        )
+    }
+
     /// What was in front instead. It may name a private app, so the text of the
     /// error leaves it out and the caller decides who gets to see it.
     pub fn front(&self) -> Option<&Front> {
@@ -1521,6 +1548,8 @@ enum Ask {
     Go(Go, Vec<String>, oneshot::Sender<Report>),
     Key(KeyPress, Wait, oneshot::Sender<Report>),
     Type(Type, Wait, oneshot::Sender<Report>),
+    PasswordField(Expect, oneshot::Sender<Result<(), Reason>>),
+    Password(Expect, Secret, bool, oneshot::Sender<Report>),
     Batch(Batch, Tracks, oneshot::Sender<BatchReport>),
 }
 
@@ -1531,8 +1560,9 @@ impl Ask {
             Self::Scroll(..) | Self::Swipe(..) | Self::SlideRead(..) | Self::SwipeRead(..) => true,
             Self::Gesture(..) => true,
             Self::Go(..) | Self::Key(..) | Self::Type(..) | Self::Batch(..) => true,
+            Self::Password(..) => true,
             Self::Front(_) | Self::FrontAndPower(_) | Self::Apps(_) | Self::Resolve(..) => false,
-            Self::Look(..) | Self::Tree(..) | Self::Capture(..) => false,
+            Self::Look(..) | Self::Tree(..) | Self::Capture(..) | Self::PasswordField(..) => false,
         }
     }
 }
@@ -1674,6 +1704,7 @@ pub struct Control {
     /// Not part of `jobs`, which may be full, and whose callers may leave.
     rests: mpsc::UnboundedSender<oneshot::Sender<bool>>,
     apps_silent: Arc<AtomicBool>,
+    known_apps: KnownApps,
     hub: Arc<Hub>,
     keep_out: Vec<String>,
     permit: Option<Permit>,
@@ -1693,7 +1724,7 @@ impl Control {
         let film = connect.film();
         let (free, news) = (released.clone(), hub.clone());
         let worker = worker::Worker::new(connect, limits, link_tx, closing, free, news);
-        let apps_silent = worker.apps_silent();
+        let (apps_silent, known_apps) = (worker.apps_silent(), worker.known_apps());
         let avoid = worker.avoid();
         let (rests, resting) = mpsc::unbounded_channel();
         tokio::spawn(worker.run(waiting, resting));
@@ -1706,6 +1737,7 @@ impl Control {
             released,
             rests,
             apps_silent,
+            known_apps,
             hub,
             keep_out: Vec::new(),
             permit: None,
@@ -1744,11 +1776,19 @@ impl Control {
         self.link.borrow().clone()
     }
 
-    /// The last request about apps got no answer in time, while the iPhone still said
+    /// The last request to open an app got no answer in time, while the iPhone still said
     /// what is in front. False again after any answer about apps, and over a new
-    /// connection until it is noticed there.
+    /// connection until it is noticed there. A list of apps without an answer does not
+    /// count, because apps opened all the same.
     pub fn are_apps_silent(&self) -> bool {
         self.apps_silent.load(Ordering::Acquire)
+    }
+
+    /// The apps of the last list that came, also over an earlier connection. Empty before
+    /// the first.
+    pub fn known_apps(&self) -> Arc<Vec<App>> {
+        let known = self.known_apps.lock();
+        known.unwrap_or_else(PoisonError::into_inner).clone()
     }
 
     /// Stop every request made so far, running or waiting, and come back once no
@@ -2036,6 +2076,22 @@ impl Control {
     /// before are no longer accepted.
     pub async fn type_text_and(&self, text: Type, wait: Wait) -> Report {
         self.input(|tx| Ask::Type(text, wait, tx)).await
+    }
+
+    /// Whether the app shows exactly one password field, which has the keyboard and is
+    /// empty. Nothing is typed.
+    pub async fn password_field(&self, app: Expect) -> Result<(), Reason> {
+        self.ask(|tx| Ask::PasswordField(app, tx))
+            .await
+            .unwrap_or_else(|(_, e)| Err(e))
+    }
+
+    /// Types it into that field, once, and Return after it with `submit`. No other request
+    /// runs until the last key is up, so nobody gets to see the screen meanwhile. The
+    /// report never says how many keys there were, or what the field holds.
+    pub async fn type_password(&self, app: Expect, secret: Secret, submit: bool) -> Report {
+        self.input(|tx| Ask::Password(app, secret, submit, tx))
+            .await
     }
 
     fn queue_batch(&self, batch: &Batch) -> Tracks {

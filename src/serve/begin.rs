@@ -104,7 +104,7 @@ pub async fn is_ready(store: &Store) -> Result<()> {
         Err(match look(store) {
             Ok(_) => another_iphone(),
             // It is still starting, or another version.
-            Err(why) if handover::is_served(store) => Error::Invalid(why.into()),
+            Err(why) if handover::is_served(store) => Error::Invalid(why),
             Err(_) => {
                 Error::Invalid("the server did not start. Run `ohand serve` to see why".into())
             }

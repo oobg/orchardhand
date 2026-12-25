@@ -24,6 +24,7 @@ use std::{
     time::Duration,
 };
 
+use futures_util::TryStreamExt;
 use idevice::{
     IdeviceError, ReadWrite, RsdService,
     core_device::{
@@ -46,6 +47,7 @@ use tokio::{
     sync::{Mutex, oneshot, watch},
     time::{Instant, sleep, timeout},
 };
+use zeroize::Zeroizing;
 
 use listen::{Listener, Shown};
 use motion::Motion;
@@ -57,6 +59,7 @@ use video::Reel;
 use super::{
     App, Asking, Button, Changes, Connect, Device, Fault, Fingers, Front, Fronts, Input, Launch,
     Listing, Power, Powering, Reading, Say, Scene, Services, Touch, TreeReading,
+    pace::{OneByOne, Pace},
     tree::{Orientation, RawTree, Unread},
     watching::Film,
 };
@@ -236,7 +239,7 @@ pub struct IPhone {
     adapter: AdapterHandle,
     rsd: RsdHandshake,
     system_screens: Vec<String>,
-    questions: Arc<Mutex<Questions>>,
+    questions: OneByOne<Questions>,
     last_list: LastList,
     /// Asks for the battery, apart from what inputs depend on.
     power: Arc<Mutex<Option<LockdownClient>>>,
@@ -265,7 +268,8 @@ struct Keyboard {
     /// What was connected right after this keyboard, which the library does not
     /// tell apart.
     listed: Vec<u64>,
-    held: Vec<u8>,
+    /// Overwritten when they are dropped, because they may be a password.
+    held: Zeroizing<Vec<u8>>,
 }
 
 /// The app service without the library's parsing, which drops unknown fields.
@@ -318,7 +322,7 @@ impl IPhone {
             adapter,
             rsd,
             system_screens,
-            questions: Arc::new(Mutex::new(questions)),
+            questions: OneByOne::new(questions, Pace::new(LIST_AGAIN, LIST_AGAIN_MOST)),
             power: Arc::default(),
             turns,
             apps: Arc::default(),
@@ -333,7 +337,8 @@ impl IPhone {
 
     /// Start to hear about the app in front, unless that is under way already.
     fn listen(&mut self) {
-        if self.listener.as_ref().is_some_and(Listener::is_live) {
+        // It needs the list of processes first. Until it runs, every input asks.
+        if self.listener.as_ref().is_some_and(Listener::is_live) || self.questions.is_resting() {
             return;
         }
         let Some(service) = self.rsd.services.get(listen::SERVICE) else {
@@ -375,7 +380,7 @@ impl IPhone {
 
     /// Show the field names and the processes in front, and nothing else.
     pub async fn describe_processes(&mut self) -> Result<ProcessReport, Fault> {
-        let list = self.questions.lock().await.process_list().await?;
+        let list = self.questions.ask(|q| Box::pin(q.process_list())).await?;
         let other = match self.try_app_service_list().await {
             Ok(other) => other,
             Err(e) => return Err(fault(&self.adapter, e).await),
@@ -444,7 +449,7 @@ impl IPhone {
                     client,
                     service,
                     listed: listed.iter().map(|s| s.service_id).collect(),
-                    held: Vec::new(),
+                    held: Zeroizing::default(),
                 });
                 sleep(KEYBOARD_READY).await;
             }
@@ -679,10 +684,15 @@ impl Questions {
     }
 }
 
+/// How long the listener leaves the phone alone after a list that took too long. It
+/// doubles up to the second.
+const LIST_AGAIN: Duration = Duration::from_secs(5);
+const LIST_AGAIN_MOST: Duration = Duration::from_secs(60);
+
 /// What the listener has to ask for. The lock has a connection of its own here, so
 /// that it never waits for the list.
 struct Sidelines {
-    questions: Arc<Mutex<Questions>>,
+    questions: OneByOne<Questions>,
     adapter: AdapterHandle,
     rsd: RsdHandshake,
     system_screens: Vec<String>,
@@ -704,7 +714,8 @@ fn shown_in(list: &[Dictionary]) -> Option<HashMap<i64, Shown>> {
 
 impl listen::Ask for Sidelines {
     async fn list(&self) -> Option<HashMap<i64, Shown>> {
-        let list = self.questions.lock().await.process_list().await.ok()?;
+        let list = self.questions.ask(|q| Box::pin(q.process_list())).await;
+        let list = list.ok()?;
         shown_in(&list)
     }
 
@@ -713,7 +724,11 @@ impl listen::Ask for Sidelines {
         let is_next_near = last
             .as_ref()
             .is_some_and(|got| got.answered.elapsed() < NEXT_QUESTION);
-        is_next_near || self.questions.try_lock().is_err()
+        is_next_near || self.questions.is_busy()
+    }
+
+    fn is_resting(&self) -> bool {
+        self.questions.is_resting()
     }
 
     fn last_list(&self) -> Option<(Instant, HashMap<i64, Shown>)> {
@@ -792,7 +807,12 @@ async fn try_apps(
         Some(client) => client,
         None => media::open_service(adapter, rsd).await?,
     };
-    let apps = client.list_apps(false, true, false, false, true).await?;
+    // On a phone, this came in 0.07 seconds while the list in one piece never did. It has
+    // to be read to its end before the service can be used again.
+    let apps: Vec<_> = client
+        .stream_apps(false, true, false, false, true)
+        .try_collect()
+        .await?;
     *service = Some(client);
     Ok(apps
         .into_iter()
@@ -867,7 +887,7 @@ impl IPhone {
 impl Device for IPhone {
     fn ask_front(&mut self) -> Asking {
         let questions = self.questions.clone();
-        Box::pin(async move { questions.lock().await.front().await })
+        Box::pin(async move { questions.ask(|q| Box::pin(q.front())).await })
     }
 
     /// Goes on when nobody waits any more, so that the service is open the next
@@ -916,8 +936,27 @@ impl Device for IPhone {
         }
     }
 
+    async fn clear(&mut self) {
+        (self.touches, self.buttons, self.images) = (None, None, None);
+        let (stream, listener) = (self.stream.take(), self.listener.take());
+        tokio::join!(self.unplug(), end(stream, listener));
+        // Unless they are in use. Then they end with that.
+        if let Ok(mut apps) = self.apps.try_lock() {
+            *apps = None;
+        }
+        if let Ok(mut power) = self.power.try_lock() {
+            *power = None;
+        }
+        let mut questions = self.questions.end().await;
+        (questions.processes, questions.settings) = (None, None);
+    }
+
     async fn finish(&mut self) {
+        self.clear().await;
         self.turns.close().await;
+        // Everything above was only told to the task that sends it. That does one thing
+        // after the other, so its next answer shows that all of it has gone out.
+        let _ = timeout(GONE_OUT, self.adapter.bind_udp(0)).await;
     }
 
     /// Inputs do not use the elements of a real screen yet. [`Device::read_tree`]
@@ -993,19 +1032,7 @@ impl Device for IPhone {
         self.touches = None;
         self.buttons = None;
         self.unplug().await;
-        let (stream, listener) = (self.stream.take(), self.listener.take());
-        tokio::join!(
-            async {
-                if let Some(stream) = stream {
-                    stream.stop().await;
-                }
-            },
-            async {
-                if let Some(listener) = listener {
-                    listener.stop().await;
-                }
-            },
-        );
+        end(self.stream.take(), self.listener.take()).await;
     }
 
     fn fronts(&mut self) -> Option<Fronts> {
@@ -1041,7 +1068,7 @@ impl Device for IPhone {
     async fn keys(&mut self, down: &[u8]) -> Result<(), Fault> {
         self.acts(!down.is_empty());
         if let Some(k) = self.keyboard.as_mut() {
-            k.held = down.to_vec();
+            k.held = Zeroizing::new(down.to_vec());
         }
         match self.report_keys().await {
             Ok(()) => Ok(()),
@@ -1069,6 +1096,40 @@ impl Device for IPhone {
         }
     }
 }
+
+/// The connection is closed even while something else still has a hold of it.
+impl Drop for IPhone {
+    fn drop(&mut self) {
+        // It is told at once, and only the answer would have to be waited for.
+        let mut adapter = self.adapter.clone();
+        let mut closing = std::pin::pin!(adapter.close());
+        let _ = closing
+            .as_mut()
+            .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()));
+    }
+}
+
+/// How long the last words may take to leave this computer.
+const GONE_OUT: Duration = Duration::from_secs(1);
+
+async fn end(stream: Option<LiveStream>, listener: Option<Listener>) {
+    tokio::join!(
+        async {
+            if let Some(stream) = stream {
+                stream.stop().await;
+            }
+        },
+        async {
+            if let Some(listener) = listener {
+                listener.stop().await;
+            }
+        },
+    );
+}
+
+/// How long the phone may take to confirm the end of the stream. After that, its service
+/// is closed without that.
+const STREAM_ENDS: Duration = Duration::from_secs(3);
 
 /// Keeps the one screen stream open. It notes when its packets come, and hands the
 /// frames to whoever watches.
@@ -1118,7 +1179,7 @@ impl LiveStream {
                     }
                 }
             }
-            stream.stop().await;
+            let _ = timeout(STREAM_ENDS, stream.stop()).await;
         });
         Self {
             stop,
@@ -1135,7 +1196,8 @@ impl LiveStream {
 
     async fn stop(self) {
         let _ = self.stop.send(());
-        let _ = timeout(Duration::from_secs(3), self.task).await;
+        // Ends by itself, so that no other stream starts next to it.
+        let _ = self.task.await;
     }
 }
 
@@ -1268,7 +1330,88 @@ fn field_names(list: &[Dictionary]) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::net::Ipv6Addr;
+
+    use idevice::tcp::{
+        adapter::Adapter,
+        packets::{Ipv6Packet, ProtocolNumber, TcpFlags, TcpPacket},
+    };
+    use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt, duplex};
+
     use super::*;
+
+    const HERE: Ipv6Addr = Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, 1);
+    const THERE: Ipv6Addr = Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, 2);
+
+    async fn packet(tunnel: &mut (impl AsyncRead + Unpin)) -> TcpPacket {
+        let mut packet = vec![0; 40];
+        tunnel.read_exact(&mut packet).await.unwrap();
+        let length = u16::from_be_bytes([packet[4], packet[5]]);
+        packet = vec![0; length.into()];
+        tunnel.read_exact(&mut packet).await.unwrap();
+        TcpPacket::parse(&packet).unwrap()
+    }
+
+    #[tokio::test]
+    async fn at_the_end_every_service_is_closed_before_the_tunnel() {
+        let (ours, mut theirs) = duplex(1 << 16);
+        let adapter = Adapter::new(Box::new(ours), HERE.into(), THERE.into()).to_async_handle();
+        let mut opener = adapter.clone();
+        let (service, ()) = tokio::join!(opener.connect(1234), async {
+            let hello = packet(&mut theirs).await;
+            let flags = TcpFlags {
+                syn: true,
+                ack: true,
+                ..TcpFlags::default()
+            };
+            let (from, to) = (THERE.into(), HERE.into());
+            let (port, next) = (hello.source_port, hello.sequence_number.wrapping_add(1));
+            let answer = TcpPacket::create(from, to, 1234, port, 7, next, flags, 60_000, &[], &[]);
+            let answer = Ipv6Packet::create(THERE, HERE, ProtocolNumber::Tcp, 64, &answer);
+            theirs.write_all(&answer).await.unwrap();
+        });
+        let service: Socket = Box::new(service.unwrap());
+        assert!(!packet(&mut theirs).await.flags.fin);
+
+        let rsd = RsdHandshake {
+            services: HashMap::new(),
+            protocol_version: 0,
+            properties: HashMap::new(),
+            uuid: String::new(),
+        };
+        let mut phone = IPhone::new(
+            adapter,
+            rsd,
+            vec![],
+            tree::Turns::default(),
+            Film::default(),
+        );
+        *phone.power.try_lock().unwrap() =
+            Some(LockdownClient::new(idevice::Idevice::new(service, "test")));
+        phone.finish().await;
+        // Without any wait: it has already gone out.
+        let mut sent = vec![0; 40];
+        let read = std::pin::pin!(theirs.read_exact(&mut sent));
+        assert!(right_now(read).is_some(), "the service was still open");
+        let length = usize::from(u16::from_be_bytes([sent[4], sent[5]]));
+        let mut last = vec![0; length];
+        theirs.read_exact(&mut last).await.unwrap();
+        assert!(TcpPacket::parse(&last).unwrap().flags.fin);
+
+        // Something else still holds on to the tunnel, and it ends all the same.
+        drop(phone);
+        let ends = timeout(Duration::from_secs(5), theirs.read(&mut sent)).await;
+        assert_eq!(ends.unwrap().unwrap(), 0);
+        assert!(opener.connect(1234).await.is_err());
+    }
+
+    fn right_now<T>(it: std::pin::Pin<&mut impl Future<Output = T>>) -> Option<T> {
+        let mut now = std::task::Context::from_waker(std::task::Waker::noop());
+        match it.poll(&mut now) {
+            std::task::Poll::Ready(it) => Some(it),
+            std::task::Poll::Pending => None,
+        }
+    }
 
     fn process(name: &str, id: &str, front: Option<bool>) -> Dictionary {
         let mut p = Dictionary::new();

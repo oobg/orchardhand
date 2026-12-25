@@ -113,6 +113,11 @@ impl Memory {
         }
     }
 
+    /// See [`Shown::moved`].
+    pub(crate) async fn moved(&self, since: Instant) {
+        self.watch.shown.moved(since).await;
+    }
+
     /// [`Self::state`] by the rules in its own folder. Without one, nothing is known.
     pub fn known(&self) -> ScreenState {
         let rules = self.folder.clone().map(Rules::in_folder);
@@ -524,6 +529,10 @@ impl<D: Device> Device for Watched<D> {
             }
             tree
         })
+    }
+
+    async fn clear(&mut self) {
+        self.inner.clear().await;
     }
 
     async fn finish(&mut self) {

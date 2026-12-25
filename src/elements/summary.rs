@@ -91,7 +91,15 @@ pub fn summary(tree: &Tree, language: Language) -> String {
             "화면의 일부가 오지 않았습니다. 여기 없는 것이 더 있을 수 있습니다.",
         ));
     }
-    lines.push(title(tree, language));
+    let is_part = crate::guide::is_part(tree);
+    if is_part {
+        lines.push(language.say(
+            "Only the rows that ohand knows are here, so the screen has more than this.",
+            "ohand가 아는 줄만 있습니다. 화면에는 이보다 많은 것이 있습니다.",
+        ));
+    } else {
+        lines.push(title(tree, language));
+    }
 
     let (questions, more) = choices::questions(tree, &choices::dangers(tree).1);
     for text in questions {
@@ -116,16 +124,17 @@ pub fn summary(tree: &Tree, language: Language) -> String {
     let controls: Vec<_> = controls.map(|(_, e)| e).collect();
     lines.extend(controls_of(tree, &controls, language));
     let count = tree.elements.len();
-    lines.push(say(
-        format!(
-            "The whole screen has {count} elements. Its number is {}.",
-            tree.screen_id
+    let id = &tree.screen_id;
+    lines.push(match is_part {
+        true => say(
+            format!("{count} are told here. The number of the screen is {id}."),
+            format!("알려 드린 줄은 {count}개이고, 화면 번호는 {id}입니다."),
         ),
-        format!(
-            "화면 전체의 요소는 {count}개이고, 화면 번호는 {}입니다.",
-            tree.screen_id
+        false => say(
+            format!("The whole screen has {count} elements. Its number is {id}."),
+            format!("화면 전체의 요소는 {count}개이고, 화면 번호는 {id}입니다."),
         ),
-    ));
+    });
     visible(&(lines.join("\n") + "\n"))
 }
 

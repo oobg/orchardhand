@@ -11,6 +11,7 @@ use orchardhand::{
         answer::{
             Answer, Ending, Go, Key, Keyboard, Move, Noticed, Path, Press, Request, Wait, Way,
         },
+        read_aloud::words,
         rules::Rules,
         session::Session,
     },
@@ -18,7 +19,7 @@ use orchardhand::{
         Button, Front, Limits, Touch,
         tree::{Orientation, RawElement, RawTree, Unread},
     },
-    elements::{Kind, List, NOTE, Named, Part},
+    elements::{Kind, Language, List, NOTE, Named, Part},
     serve::state::SETTINGS,
 };
 use tokio::time::sleep;
@@ -914,6 +915,50 @@ async fn settings_can_be_opened_and_read_in_part() {
     let refused = ask(&mut session, named("General", None, None)).await;
     assert_refused(&refused, "protected");
     assert_eq!(phone.taps(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_part_of_settings_is_only_that_part() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let mut session = start(&phone, &folder);
+    folder.guide(SETTINGS);
+    phone.at().tree = Some(settings());
+    phone.at().front = Front::App(SETTINGS.into());
+    let mut read = async |part| {
+        let request = Request::Read {
+            json: false,
+            ids: false,
+            part,
+        };
+        ask(&mut session, request).await
+    };
+    let answer = read(Part::Summary(Language::English)).await;
+    let aloud = words(Some(&answer), Language::English);
+    let summary = answer.text.unwrap();
+    assert!(summary.contains("It has 1 switch, 1 button."), "{summary}");
+    assert!(
+        summary.contains("Only the rows that ohand knows"),
+        "{summary}"
+    );
+    // Only the last sentence, with the number of the screen, is not read aloud.
+    assert!(aloud.contains("Only the rows that ohand knows"), "{aloud}");
+    let (rest, last) = summary.trim_end().rsplit_once('\n').unwrap();
+    // The voice also hears where text of the app begins and ends.
+    let is_mark = |line: &&str| line.starts_with("App text, ") || line.starts_with("Text ends, ");
+    let without: Vec<_> = aloud.lines().filter(|line| !is_mark(line)).collect();
+    assert_eq!(without.join("\n"), rest);
+    assert!(last.contains("The number of the screen is"), "{last}");
+    let outline = read(Part::Outline).await.text.unwrap();
+    assert!(outline.contains("the whole screen"), "{outline}");
+    let section = read(Part::Section("start".into())).await.text.unwrap();
+    assert!(section.contains("General"), "{section}");
+    for text in [summary, outline, section] {
+        assert!(!text.contains("Somebody"), "{text}");
+    }
+    // Not that it is on the screen and left out.
+    let none = read(Part::Section("Somebody".into())).await;
+    assert_eq!((none.outcome, none.text), (Ending::Failed, None));
+    assert_eq!(none.reason.unwrap().code, "invalid");
 }
 
 #[tokio::test(start_paused = true)]
@@ -2208,9 +2253,10 @@ fn the_help_is_the_same_everywhere_and_needs_no_iphone() {
         text(&run(&["help", "alias", "add"]).stdout).trim(),
         text(&run(&["alias", "add", "--help"]).stdout).trim()
     );
-    let guide = run(&["help", "agent"]);
+    assert!(run(&["help", "agent"]).status.success());
+    let guide = run(&["help", "agent", "--all"]);
     assert!(guide.status.success());
-    // Whatever a command can answer is in the guide.
+    // Whatever a command can answer is in the whole guide.
     for code in orchardhand::cli::reason::Code::ALL {
         assert!(
             text(&guide.stdout).contains(&format!("\n{}\n", code.as_str())),
@@ -2889,7 +2935,7 @@ async fn a_run_stops_at_a_name_that_is_unclear_or_risky() {
         holds("보내기")(tree);
         tree.elements[2].traits = Some(1 << 18);
     };
-    let cases: [(Change, &str, Option<&str>); 32] = [
+    let cases: [(Change, &str, Option<&str>); 36] = [
         // What a button shows beside its name.
         (&holds("Delete"), "Save", Some("risky")),
         (&holds("보내기"), "Save", Some("risky")),
@@ -2947,7 +2993,12 @@ async fn a_run_stops_at_a_name_that_is_unclear_or_risky() {
         (&with("Notes", "Go", button), "Go", None),
         (&with_keyboard, "Go", Some("risky")),
         (&|_| {}, "Save", None),
-        (&|_| {}, "7", Some("ambiguous")),
+        (&|_| {}, "12", Some("ambiguous")),
+        // Such a key may belong to a code. A longer name does not.
+        (&with("Notes", "8", button), "8", Some("digit_key")),
+        (&with("Notes", "８", key), "８", Some("digit_key")),
+        (&with("Notes", "3 items", button), "3 items", None),
+        (&holds("3"), "Save", None),
         (&|_| {}, "Nowhere", Some("not_found")),
         (&|_| {}, "Off", Some("not_tappable")),
         (&send, "Send", Some("risky")),
@@ -2956,12 +3007,18 @@ async fn a_run_stops_at_a_name_that_is_unclear_or_risky() {
     ];
     for (change, name, code) in cases {
         let (phone, folder) = with_keypad();
-        change(phone.at().tree.as_mut().unwrap());
+        {
+            let mut at = phone.at();
+            let tree = at.tree.as_mut().unwrap();
+            tree.elements[0].name = Some("12".into());
+            tree.elements[1].name = Some("12".into());
+            change(tree);
+        }
         let mut session = start(&phone, &folder);
         let steps = vec![
-            name_step("7", Some(Kind::Button)),
+            name_step("12", Some(Kind::Button)),
             name_step(name, None),
-            name_step("7", Some(Kind::Button)),
+            name_step("12", Some(Kind::Button)),
         ];
         let answer = ask(&mut session, batch(steps)).await;
         let got = answer.reason.as_ref().map(|why| why.code.as_str());
@@ -2972,6 +3029,6 @@ async fn a_run_stops_at_a_name_that_is_unclear_or_risky() {
         };
         assert_eq!((answer.outcome, answer.done), ends, "{name}");
         assert_eq!(phone.taps(), taps, "{name}");
-        assert_eq!(answer.choices.len(), if name == "7" { 2 } else { 0 });
+        assert_eq!(answer.choices.len(), if name == "12" { 2 } else { 0 });
     }
 }

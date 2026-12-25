@@ -25,7 +25,7 @@ use super::{
 };
 use crate::{
     aloud::warn,
-    cli::setup::words::Line,
+    cli::{setup::words::Line, why},
     phone::{Error, Result},
 };
 
@@ -333,11 +333,11 @@ pub(super) fn take_to_invite(
             Ok(()) => break,
             Err(fs::TryLockError::WouldBlock) if begin.elapsed() < INVITING => sleep(POLL),
             Err(fs::TryLockError::WouldBlock) => {
-                return Err(Error::Invalid(format!(
-                    "nobody was invited, because another program keeps {} locked. End it and try \
-                     again",
-                    store.dir().join(INVITING_LOCK).display()
-                )));
+                return Err(why::INVITING_LOCKED.error(&[&store
+                    .dir()
+                    .join(INVITING_LOCK)
+                    .display()
+                    .to_string()]));
             }
             Err(fs::TryLockError::Error(e)) => return Err(failed(e)),
         }
