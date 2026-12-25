@@ -558,12 +558,16 @@ impl Folder {
     }
 
     fn write(&self, state: &orchardhand::serve::state::State) {
-        let text = serde_json::to_vec(state).unwrap();
-        // Renamed into place, as `ohand` does it.
-        let new = self.0.join("state.new");
-        std::fs::write(&new, text).unwrap();
-        std::fs::rename(new, self.0.join("state.json")).unwrap();
+        write_state(&self.0, state);
     }
+}
+
+/// Renamed into place, as `ohand` does it. A process that runs could read half of a file
+/// that is written directly.
+pub fn write_state(dir: &std::path::Path, state: &orchardhand::serve::state::State) {
+    let new = dir.join("state.new");
+    std::fs::write(&new, serde_json::to_vec(state).unwrap()).unwrap();
+    std::fs::rename(new, dir.join("state.json")).unwrap();
 }
 
 /// Writes a pairing file for an iPhone that does not exist.
