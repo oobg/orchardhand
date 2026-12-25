@@ -616,7 +616,9 @@ async fn the_vault_can_refuse() {
     let asked = question(&all.folder.0, "Shop", APP).await;
     assert!(asked.contains(names), "{asked}");
     let asked = question(&all.folder.0, "Shop", APP).await;
-    assert!(!asked.contains("same login"), "nothing waits any more");
+    assert!(!asked.contains("again at once"), "nothing waits any more");
+    // They still share the one try.
+    assert!(asked.contains("also allowed as shop1"), "{asked}");
     assert!(logins::find(&all.folder.0, "shop1", None).is_ok());
     let answer = all.log_in().await;
     all.assert_refused(&answer, "vault_failed");

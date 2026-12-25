@@ -294,7 +294,6 @@ mod tests {
             }
             all.push(allowed("Mine", "com.example.shop", l));
             all.push(allowed_for_agent("Mine", "com.example.shop", l));
-            all.push(changed(l).into());
             all.extend([none_listed(l), removed(l)].map(String::from));
             all
         };
@@ -338,6 +337,7 @@ mod tests {
             listed("Shop", "com.example.shop", None, Korean),
             listed("Shop", "com.example.shop", Some(&whose(true)), Korean),
             declined(Korean).into(),
+            changed(Korean).into(),
             not_there(Korean).into(),
         ] {
             assert!(korean.ends_with('.'), "{korean}");
