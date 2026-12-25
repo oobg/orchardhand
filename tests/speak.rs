@@ -221,6 +221,51 @@ async fn a_broken_voice_is_told_once() {
     assert_eq!(warned.matches("does not work").count(), 1, "{warned}");
 }
 
+/// The printed lines stay as they are for programs.
+#[tokio::test(flavor = "multi_thread")]
+async fn speaks_korean_when_asked_and_english_without_such_a_voice() {
+    let speaks = async |voices: &str, wanted: &str| {
+        let (phone, folder) = (Fake::new(), Folder::new());
+        let _keeping = keep(&folder, &phone, LONG).await;
+        let mut command = listening(&folder);
+        let bin = folder.0.join("bin");
+        let script = format!(
+            "#!/bin/sh\nif [ \"$2\" = '?' ]; then echo '{voices}'; exit; fi\n\
+             echo \"$*\" >> '{}'\n",
+            folder.0.join("said").display()
+        );
+        for name in ["say", "spd-say"] {
+            let file = bin.join(name);
+            fs::write(&file, &script).unwrap();
+            fs::set_permissions(&file, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let (warnings, printed) = (folder.0.join("warnings"), folder.0.join("printed"));
+        command
+            .arg("--speak=ko")
+            .stderr(fs::File::create(&warnings).unwrap())
+            .stdout(fs::File::create(&printed).unwrap());
+        let _listener = Listener(command.spawn().unwrap());
+        until_heard(&folder, wanted, &["home"]).await;
+        let printed = fs::read_to_string(printed).unwrap();
+        assert!(printed.is_ascii() && !printed.is_empty(), "{printed}");
+        (said(&folder), fs::read_to_string(warnings).unwrap())
+    };
+    let (said, warned) = speaks("Yuna  ko_KR  # x", "했습니다.").await;
+    assert!(
+        said.contains("-v Yuna") || said.contains("--language ko"),
+        "{said}"
+    );
+    assert!(
+        !said.contains("one.") && warned.is_empty(),
+        "{said} {warned}"
+    );
+    if cfg!(target_os = "macos") {
+        let (said, warned) = speaks("Samantha  en_US  # x", "one.").await;
+        assert!(!said.contains("했습니다"), "{said}");
+        assert_eq!(warned.matches("no Korean").count(), 1, "{warned}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn says_which_voice_is_missing() {
     let folder = Folder::new();

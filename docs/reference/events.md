@@ -170,6 +170,9 @@ ohand events --speak
 The computer says "Working", "Done", "Partly done", "Failed", "Unclear", "Refused" with a reason, and who has control. It never says the
 name of an app or typed text.
 
+- In a terminal it speaks Korean when the computer is set to Korean, and else English. `--speak=ko` and `--speak=en`
+  choose. What it prints stays English, and so does `--json`.
+- Without a Korean voice it says so once in the terminal and speaks English. On Linux it cannot know that.
 - Commands never wait for the voice.
 - What ends within a second, or while the voice still speaks, is told together, like "3 done."
 - A refusal and a change of control cut in at once. The same refusal is not repeated within 5 seconds.

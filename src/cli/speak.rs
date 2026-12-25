@@ -15,8 +15,9 @@ use tokio::{
     time::{Instant, sleep, sleep_until},
 };
 
-use super::reason::Code;
+use super::{read_aloud, reason::Code};
 use crate::{
+    elements::Language,
     hooks,
     phone::{Error, Result},
     serve::state::Store,
@@ -30,6 +31,52 @@ const SAME: Duration = Duration::from_secs(5);
 /// No sentence here takes longer, so the voice hangs then.
 const LONGEST: Duration = Duration::from_secs(20);
 
+/// The same sentence in both languages.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Words {
+    pub english: &'static str,
+    pub korean: &'static str,
+}
+
+impl Words {
+    pub const fn new(english: &'static str, korean: &'static str) -> Self {
+        Self { english, korean }
+    }
+
+    fn told_in(self, language: Language) -> &'static str {
+        match language {
+            Language::English => self.english,
+            Language::Korean => self.korean,
+        }
+    }
+}
+
+const PROTECTED: Words = Words::new(
+    "Refused. You protect this app.",
+    "거절했습니다. 보호한 앱입니다.",
+);
+const TAKEN_OVER: Words = Words::new(
+    "Refused. You have control.",
+    "거절했습니다. 제어권은 나에게 있습니다.",
+);
+const LOCKED: Words = Words::new(
+    "Refused. The iPhone is locked.",
+    "거절했습니다. 아이폰이 잠겨 있습니다.",
+);
+const REFUSED: Words = Words::new("Refused.", "거절했습니다.");
+const TAKEN: Words = Words::new("You have control.", "제어권은 나에게 있습니다.");
+const RETURNED: Words = Words::new("You gave control back.", "제어권을 돌려줬습니다.");
+const LOST: Words = Words::new("The connection is lost.", "연결이 끊겼습니다.");
+pub const CLOSED: Words = Words::new("The connection was closed.", "연결을 닫았습니다.");
+
+const WINDOWS: &str = "Add-Type -AssemblyName System.Speech; \
+    $voice = New-Object System.Speech.Synthesis.SpeechSynthesizer; \
+    if ($env:OHAND_KOREAN) { \
+        $korean = $voice.GetInstalledVoices() | Where-Object { \
+            $_.Enabled -and $_.VoiceInfo.Culture.Name -like 'ko*' } | Select-Object -First 1; \
+        $voice.SelectVoice($korean.VoiceInfo.Name) }; \
+    $voice.Speak($env:OHAND_WORDS)";
+
 /// Something to say. The later ones are more important.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum News {
@@ -39,8 +86,8 @@ pub enum News {
     Failed,
     Unclear,
     Agent(Act, Ended),
-    Refused(&'static str),
-    Control(&'static str),
+    Refused(Words),
+    Control(Words),
 }
 
 impl News {
@@ -54,14 +101,14 @@ impl News {
             "command.failed" => Self::Failed,
             "command.unclear" => Self::Unclear,
             "command.refused" => Self::Refused(match code {
-                c if c == Code::Protected.as_str() => "Refused. You protect this app.",
-                c if c == Code::TakenOver.as_str() => "Refused. You have control.",
-                c if c == Code::Locked.as_str() => "Refused. The iPhone is locked.",
-                _ => "Refused.",
+                c if c == Code::Protected.as_str() => PROTECTED,
+                c if c == Code::TakenOver.as_str() => TAKEN_OVER,
+                c if c == Code::Locked.as_str() => LOCKED,
+                _ => REFUSED,
             }),
-            "control.taken" => Self::Control("You have control."),
-            "control.returned" => Self::Control("You gave control back."),
-            "control.lost" => Self::Control("The connection is lost."),
+            "control.taken" => Self::Control(TAKEN),
+            "control.returned" => Self::Control(RETURNED),
+            "control.lost" => Self::Control(LOST),
             _ => return None,
         })
     }
@@ -126,33 +173,51 @@ impl Gathered {
         }
     }
 
-    fn words(&self) -> String {
+    fn words(&self, language: Language) -> String {
         if self.ended() == 0 && self.agents.is_empty() {
-            return if self.began { "Working." } else { "" }.into();
+            let working = Words::new("Working.", "하고 있습니다.").told_in(language);
+            return if self.began { working } else { "" }.into();
         }
-        let count = |count: usize, word: &str| match count {
-            0 => None,
-            1 => Some(format!("{word}.")),
-            _ => Some(format!("{count} {}.", word.to_lowercase())),
+        let count = |count: usize, one: Words, korean: &str| match (count, language) {
+            (0, _) => None,
+            (1, _) => Some(one.told_in(language).to_owned()),
+            (_, Language::English) => Some(format!("{count} {}", one.english.to_lowercase())),
+            (_, Language::Korean) => Some(format!("{count}개{korean}")),
         };
         let all = [
-            count(self.done, "Done"),
-            count(self.partial, "Partly done"),
-            count(self.failed, "Failed"),
-            count(self.unclear, "Unclear"),
+            count(self.done, Words::new("Done.", "했습니다."), "를 했습니다."),
+            count(
+                self.partial,
+                Words::new("Partly done.", "일부만 했습니다."),
+                "는 일부만 했습니다.",
+            ),
+            count(
+                self.failed,
+                Words::new("Failed.", "실패했습니다."),
+                "가 실패했습니다.",
+            ),
+            count(
+                self.unclear,
+                Words::new("Unclear.", "됐는지 알 수 없습니다."),
+                "는 됐는지 알 수 없습니다.",
+            ),
         ];
         let mut all: Vec<_> = all.into_iter().flatten().collect();
-        all.extend(self.agents.words());
+        all.extend(self.agents.words(language));
         all.join(" ")
     }
 }
 
 /// Says the news until there are no more. Never holds up whoever sends them.
-pub async fn run(mut news: mpsc::UnboundedReceiver<News>, mut voice: impl Voice) {
+pub async fn run(
+    mut news: mpsc::UnboundedReceiver<News>,
+    mut voice: impl Voice,
+    language: Language,
+) {
     let mut gathered = Gathered::default();
     let mut urgent = VecDeque::new();
     let mut now: Option<(News, Instant)> = None;
-    let mut last_refusal: Option<(&'static str, Instant)> = None;
+    let mut last_refusal: Option<(Words, Instant)> = None;
     let mut is_open = true;
     let mut has_warned = false;
     let mut warn = |voice: &_| {
@@ -164,7 +229,7 @@ pub async fn run(mut news: mpsc::UnboundedReceiver<News>, mut voice: impl Voice)
         if now.is_none() {
             if let Some(next) = urgent.pop_front() {
                 if let News::Refused(words) | News::Control(words) = next {
-                    voice.say(words, true);
+                    voice.say(words.told_in(language), true);
                 }
                 now = Some((next, Instant::now()));
             } else if gathered
@@ -172,7 +237,7 @@ pub async fn run(mut news: mpsc::UnboundedReceiver<News>, mut voice: impl Voice)
                 .is_some_and(|due| due <= Instant::now() || !is_open)
             {
                 let gathered = std::mem::take(&mut gathered);
-                voice.say(&gathered.words(), gathered.is_important());
+                voice.say(&gathered.words(language), gathered.is_important());
                 now = Some((News::Done, Instant::now()));
             } else if !is_open {
                 return;
@@ -197,7 +262,7 @@ pub async fn run(mut news: mpsc::UnboundedReceiver<News>, mut voice: impl Voice)
                 }
                 Some(refusal @ News::Refused(words)) => {
                     gathered.was_refused();
-                    let is_known = |(last, at): (&str, Instant)| last == words && at.elapsed() < SAME;
+                    let is_known = |(last, at): (Words, Instant)| last == words && at.elapsed() < SAME;
                     if last_refusal.is_some_and(is_known) {
                         continue;
                     }
@@ -243,6 +308,9 @@ pub enum Kind {
 pub struct Program {
     pub(super) file: PathBuf,
     pub(super) kind: Kind,
+    /// The name of the Korean voice of macOS, when it speaks Korean.
+    korean: Option<String>,
+    language: Language,
     speaking: Option<Child>,
 }
 
@@ -263,6 +331,8 @@ impl Program {
             Some(Self {
                 file: hooks::find(name)?,
                 kind: *kind,
+                korean: None,
+                language: Language::English,
                 speaking: None,
             })
         });
@@ -273,6 +343,25 @@ impl Program {
                 names.join(", ")
             ))
         })
+    }
+
+    /// Speaks this language from now on, if it can. An English voice leaves Korean out
+    /// without a word.
+    pub async fn speak(&mut self, language: Language) -> bool {
+        let can = match (language, self.kind) {
+            (Language::English, _) => return true,
+            (Language::Korean, Kind::Say) => {
+                self.korean = read_aloud::korean_voice(self).await;
+                self.korean.is_some()
+            }
+            (Language::Korean, Kind::Windows) => read_aloud::has_korean_on_windows(self).await,
+            // They come with Korean, and nobody can ask them for sure.
+            (Language::Korean, Kind::Dispatcher | Kind::Espeak) => true,
+        };
+        if can {
+            self.language = language;
+        }
+        can
     }
 
     fn command(&self) -> Command {
@@ -295,24 +384,44 @@ impl Program {
 impl Voice for Program {
     fn say(&mut self, words: &str, important: bool) {
         let mut command = self.command();
+        let is_korean = self.language == Language::Korean;
         match self.kind {
-            Kind::Say | Kind::Espeak => command.arg(words),
+            Kind::Say => {
+                if let Some(name) = &self.korean {
+                    command.arg("-v").arg(name);
+                }
+                command.arg(words)
+            }
+            Kind::Espeak => {
+                if is_korean {
+                    command.args(["-v", "ko"]);
+                }
+                command.arg(words)
+            }
             // `message` is said to the end, even when a screen reader begins to speak.
             // `notification` is left out while something else speaks.
             Kind::Dispatcher => {
                 let priority = if important { "message" } else { "notification" };
-                command.args(["--wait", "--priority", priority, words])
+                command.args(["--wait", "--priority", priority]);
+                if is_korean {
+                    command.args(["--language", "ko"]);
+                }
+                command.arg(words)
             }
-            // The words are from this file and have no quotes.
-            Kind::Windows => command.args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                &format!(
-                    "Add-Type -AssemblyName System.Speech; \
-                     (New-Object System.Speech.Synthesis.SpeechSynthesizer).Speak('{words}')"
-                ),
-            ]),
+            // In the environment, where every letter arrives as it is.
+            Kind::Windows => {
+                if is_korean {
+                    command.env("OHAND_KOREAN", "1");
+                } else {
+                    command.env_remove("OHAND_KOREAN");
+                }
+                command.env("OHAND_WORDS", words).args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-Command",
+                    WINDOWS,
+                ])
+            }
         };
         self.speaking = command.spawn().ok();
     }
@@ -352,12 +461,16 @@ pub struct Speaker {
 }
 
 impl Speaker {
-    pub fn start() -> Result<Self> {
-        let voice = Program::find()?;
+    pub async fn start(language: Language) -> Result<Self> {
+        let mut voice = Program::find()?;
+        if !voice.speak(language).await {
+            eprintln!("{}", read_aloud::NO_KOREAN_VOICE);
+        }
+        let language = voice.language;
         let (news, coming) = mpsc::unbounded_channel();
         Ok(Self {
             news,
-            speaking: tokio::spawn(run(coming, voice)),
+            speaking: tokio::spawn(run(coming, voice, language)),
         })
     }
 
@@ -375,7 +488,10 @@ impl Speaker {
         };
         if let Err(e) = agents::follow(store, hear).await {
             eprintln!("warning: the activity log cannot be read, so agents are not heard: {e}");
-            hear(News::Control("What agents do cannot be told any more."));
+            hear(News::Control(Words::new(
+                "What agents do cannot be told any more.",
+                "에이전트가 하는 일을 더는 말할 수 없습니다.",
+            )));
         }
     }
 
@@ -441,14 +557,22 @@ mod tests {
         }
     }
 
-    const PROTECTED: News = News::Refused("Refused. You protect this app.");
-    const TAKEN: News = News::Control("You have control.");
+    const KEPT_OUT: News = News::Refused(PROTECTED);
+    const MINE: News = News::Control(TAKEN);
 
     /// The news at these milliseconds, and what was said.
     async fn hear(voice: Pretend, all: &[(u64, News)]) -> Vec<(String, bool)> {
+        hear_in(Language::English, voice, all).await
+    }
+
+    async fn hear_in(
+        language: Language,
+        voice: Pretend,
+        all: &[(u64, News)],
+    ) -> Vec<(String, bool)> {
         let (news, coming) = mpsc::unbounded_channel();
         let said = voice.said.clone();
-        let speaking = tokio::spawn(run(coming, voice));
+        let speaking = tokio::spawn(run(coming, voice, language));
         let began = Instant::now();
         for (at, one) in all {
             sleep_until(began + Duration::from_millis(*at)).await;
@@ -491,23 +615,23 @@ mod tests {
         let cut = |words: &str| (words.to_owned(), false);
         // "Done." begins after a second and is cut half a second later.
         for (news, words) in [
-            (PROTECTED, "Refused. You protect this app."),
-            (TAKEN, "You have control."),
+            (KEPT_OUT, "Refused. You protect this app."),
+            (MINE, "You have control."),
         ] {
             let said = hear(voice(), &[(0, News::Done), (1500, news)]).await;
             assert_eq!(said, [vec![cut("Done.")], whole(&[words])].concat());
         }
         // What is about to be said is out of date once the owner has control.
-        let said = hear(voice(), &[(0, News::Done), (500, TAKEN)]).await;
+        let said = hear(voice(), &[(0, News::Done), (500, MINE)]).await;
         assert_eq!(said, whole(&["You have control."]));
-        let said = hear(voice(), &[(0, PROTECTED), (500, TAKEN)]).await;
+        let said = hear(voice(), &[(0, KEPT_OUT), (500, MINE)]).await;
         assert!(!said[0].1);
         assert_eq!(said[1..], whole(&["You have control."]));
         // It began and did not get far, so nothing is working.
-        let said = hear(voice(), &[(0, News::Started), (100, PROTECTED)]).await;
+        let said = hear(voice(), &[(0, News::Started), (100, KEPT_OUT)]).await;
         assert_eq!(said, whole(&["Refused. You protect this app."]));
         // Who has control is said to the end.
-        let said = hear(voice(), &[(0, TAKEN), (500, PROTECTED)]).await;
+        let said = hear(voice(), &[(0, MINE), (500, KEPT_OUT)]).await;
         assert_eq!(
             said,
             whole(&["You have control.", "Refused. You protect this app."])
@@ -516,9 +640,9 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn the_same_refusal_is_not_repeated_all_the_time() {
-        let many: Vec<_> = (0..20).map(|i| (i * 200, PROTECTED)).collect();
+        let many: Vec<_> = (0..20).map(|i| (i * 200, KEPT_OUT)).collect();
         assert_eq!(hear(Pretend::default(), &many).await.len(), 1);
-        let twice = [(0, PROTECTED), (6000, PROTECTED)];
+        let twice = [(0, KEPT_OUT), (6000, KEPT_OUT)];
         assert_eq!(hear(Pretend::default(), &twice).await.len(), 2);
     }
 
@@ -543,7 +667,7 @@ mod tests {
             };
             let warned = voice.warned.clone();
             // Cutting it off is not a failure.
-            hear(voice, &[(0, News::Done), (1500, TAKEN), (9000, News::Done)]).await;
+            hear(voice, &[(0, News::Done), (1500, MINE), (9000, News::Done)]).await;
             assert_eq!(*warned.lock().unwrap(), times);
         }
     }
@@ -556,12 +680,32 @@ mod tests {
         };
         let all = [
             (0, News::Done),
-            (1500, PROTECTED),
-            (1600, TAKEN),
+            (1500, KEPT_OUT),
+            (1600, MINE),
             (1700, News::Done),
         ];
         let said = hear(voice, &all).await;
         assert_eq!(said, whole(&["Done.", "You have control.", "Done."]));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn korean_says_the_same() {
+        let all = [
+            (0, News::Done),
+            (10, News::Done),
+            (20, News::Failed),
+            (30, News::Unclear),
+            (40, News::Agent(Act::Tap, Ended::Sent)),
+            (4000, KEPT_OUT),
+            (9000, MINE),
+        ];
+        let said = hear_in(Language::Korean, Pretend::default(), &all).await;
+        let words = [
+            "2개를 했습니다. 실패했습니다. 됐는지 알 수 없습니다. 에이전트가 한 번 눌렀습니다.",
+            "거절했습니다. 보호한 앱입니다.",
+            "제어권은 나에게 있습니다.",
+        ];
+        assert_eq!(said, whole(&words));
     }
 
     #[tokio::test(start_paused = true)]
@@ -587,6 +731,8 @@ mod tests {
         let mut voice = Program {
             file,
             kind: Kind::Dispatcher,
+            korean: None,
+            language: Language::English,
             speaking: None,
         };
         assert!(!voice.can_stop());
@@ -594,11 +740,15 @@ mod tests {
             voice.say(words, important);
             assert!(voice.finished().await);
         }
+        assert!(voice.speak(Language::Korean).await);
+        voice.say("했습니다.", false);
+        assert!(voice.finished().await);
         voice.stop();
         drop(voice);
         assert_eq!(
             fs::read_to_string(given).unwrap(),
-            "--wait --priority notification Done.\n--wait --priority message You have control.\n"
+            "--wait --priority notification Done.\n--wait --priority message You have control.\n\
+             --wait --priority notification --language ko 했습니다.\n"
         );
         fs::remove_dir_all(dir).unwrap();
     }
@@ -607,12 +757,12 @@ mod tests {
     fn says_only_its_own_words() {
         let event = json!({"type": "command.refused", "app": "com.example.SECRET",
             "reason": "SECRET", "state": "SECRET"});
-        assert_eq!(News::of(&event), Some(News::Refused("Refused.")));
+        assert_eq!(News::of(&event), Some(News::Refused(REFUSED)));
         for kind in ["input.tap", "input.batch", "something.new"] {
             assert_eq!(News::of(&json!({ "type": kind })), None);
         }
         let known = json!({"type": "command.refused", "reason": "protected"});
-        assert_eq!(News::of(&known), Some(PROTECTED));
-        assert_eq!(News::of(&json!({"type": "control.taken"})), Some(TAKEN));
+        assert_eq!(News::of(&known), Some(KEPT_OUT));
+        assert_eq!(News::of(&json!({"type": "control.taken"})), Some(MINE));
     }
 }
