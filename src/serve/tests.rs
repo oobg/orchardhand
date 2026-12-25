@@ -2046,12 +2046,12 @@ async fn a_tap_by_name_stops_when_something_changed_while_reading() {
             let phone = keypad();
             let server = start(phone).await;
             let screen = read_now(&server).await;
-            server.phone.trouble(Trouble::Slow);
-            let later = async {
-                sleep(Duration::from_millis(200)).await;
-                server.store.update(change).unwrap();
-            };
-            let (tap, ()) = tokio::join!(result(server.call("iphone_tap", tap(screen))), later);
+            let store = server.store.clone();
+            // Too late for anything that only looks at the rules now and then.
+            server
+                .phone
+                .after_reading(move || store.update(change).unwrap());
+            let tap = result(server.call("iphone_tap", tap(screen))).await;
             assert_eq!(tap["structuredContent"]["outcome"], "not_sent", "{tap}");
             assert!(!tap.to_string().contains("195"), "{tap}");
             server.assert_untouched();

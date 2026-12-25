@@ -1481,10 +1481,18 @@ impl Hands<'_> {
         Ok(self.phone.keeping_out(apps))
     }
 
-    /// Asks for the owner's permission again right before every input.
+    /// Asks for all of the owner's rules again right before every input.
     fn asking(&self, run: &Run<'_>, control: &Control) -> Control {
         let (access, caller, takes) = (self.access.clone(), run.caller.clone(), run.takes);
-        control.asking_first(move || may_begin(&*access, &caller, takes))
+        let needs_look = matches!(run.order, Order::TapNamed { .. });
+        let kept_out = run.keep_out.borrow().clone();
+        control.asking_first(move || {
+            may_begin(&*access, &caller, takes)?;
+            if needs_look {
+                access.permit(&caller, Need::Look)?;
+            }
+            check_kept_out(&*access, kept_out.as_deref())
+        })
     }
 
     /// A picture, or what the agent may know about why there is none.
