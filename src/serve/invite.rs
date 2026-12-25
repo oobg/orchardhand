@@ -244,9 +244,12 @@ fn text(
     let _ = write!(
         text,
         "\n{}. Send MCP requests to the address with the header \"Authorization: Bearer \
-         <access_token>\". Without an MCP app, POST JSON-RPC such as tools/list, with \
+         <access_token>\". Without an MCP app, POST JSON-RPC with \
          \"Content-Type: application/json\" and \"Accept: application/json, \
-         text/event-stream\". The token lasts one hour. Before that, get new tokens from {site}/token with \
+         text/event-stream\". The answer is in the line that begins with \"data: \". tools/list says \
+         what each tool takes, and this calls one: \
+         {{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{{\"name\":\"iphone_status\",\"arguments\":{{}}}}}}. \
+         A picture comes as a PNG in base64, so save it to a file to look at it. The token lasts one hour. Before that, get new tokens from {site}/token with \
          grant_type=refresh_token, client_id={INVITED} and refresh_token=<refresh_token>. Both \
          tokens change each time, so save both.\n",
         next()
