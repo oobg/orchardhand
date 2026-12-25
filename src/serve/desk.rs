@@ -1409,6 +1409,7 @@ impl Hands<'_> {
             Some(why) => why,
             None => match self.front(run).await {
                 Ok(Front::Locked) => LOCKED.into(),
+                Ok(_) if self.phone.are_apps_silent() => explain(&Reason::AppsSilent),
                 Ok(_) => "ready".into(),
                 Err(why) => why,
             },
