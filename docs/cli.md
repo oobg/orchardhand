@@ -62,6 +62,17 @@ half a second, or in `--time SECONDS`. With `--hold SECONDS` the finger rests at
 how icons and the rows of some lists are moved. Both together last up to 10 seconds. `ohand grid swipe` has the same
 options. Holding first was only tried with a pretend iPhone.
 
+**Without a picture:** `ohand swipe up --screen 7f3a9c21-12` takes the number after "screen" in what `ohand screen`
+printed, also with `--summary`.
+
+- Right before the swipe, the screen is read again. Nothing is sent unless it is complete, the same app is in front and
+  its texts and buttons are the same as before. Whether they moved is not compared. If something is different, you get the new screen with its number.
+- A number is good for one swipe, and only until something else is sent. Then read the screen again.
+- It works only up and down, not on the Home Screen, and not when something of the system may be over the app.
+- Protected apps, parts that are off limits and `ohand take` count as for every swipe.
+
+This was only tried with a pretend iPhone.
+
 While apps are protected, a finger of `swipe`, `pinch` and `rotate` has to go down between 0.08 and 0.95 of the height, also
 in `run`. A swipe from the top or bottom edge opens something of iOS over the app, and `ohand` cannot tell what that shows. So
 nothing is sent, and the reason is `top_edge` or `bottom_edge`. The lowest part of a tab bar and of the row of apps at the
@@ -155,7 +166,7 @@ screen 1f0c22ab-1 | app "Notes" | 390x844 pt | orientation=? | complete | 2 elem
 - `INCOMPLETE missing=elements` in the second line means that something on the screen is missing in the list.
 - `--ids` also waits for the names that developers gave the elements. That takes up to about 3 seconds longer, and some
   apps never send them. **The number on Calculator's display is only there**, like `id="StandardInputView;value:56"`.
-- It is no picture, so a swipe or a tap at a point still needs one from `--image`. [A tap by name](#tap-by-name) does
+- It is no picture, so a tap at a point still needs one from `--image`. So does a swipe, unless you give it the number with `--screen`. [A tap by name](#tap-by-name) does
   not.
 - The rules for protected apps and for the app switcher are the same as for pictures. Of a screen that keeps moving, text
   has what two readings in a row had in common.
@@ -409,7 +420,7 @@ ohand zone remove feed
 - The finger stays inside the zone and away from the edges of the screen, where iOS would take it. It goes as far as
   `swipe up` does, or less in a low zone. A zone that is too small for that is refused.
 - It is saved as a part of the screen. When the app moves its list, set the zone again.
-- Like every swipe, it needs a picture from just before. Everything that refuses a swipe refuses this one too.
+- It needs a picture from just before, and does not take `--screen`. Everything that refuses a swipe refuses this one too.
 - A tap by name or by a saved place can be limited to a zone, also as a step of `ohand run`. When the point that it would
   tap is not in there, nothing is sent (`outside_zone`). When several have the name, you still choose by number, or by
   type. A point such as `0.5 0.3` cannot have a zone.
