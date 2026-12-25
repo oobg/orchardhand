@@ -22,6 +22,8 @@ const FAILURES: usize = 2;
 /// The most keys after the first change of the keyboard, before a look whether it
 /// did change.
 const FIRST_LETTERS: usize = 6;
+/// So many letters or digits of a text tell a field that has moved from another one.
+const SAYS_ENOUGH: usize = 3;
 
 /// The keys for a text and the keyboard they start on.
 #[derive(Clone)]
@@ -63,6 +65,14 @@ impl Planned {
         let next = after.iter().position(is_end).unwrap_or(after.len());
         Some((first, first + 1 + next.min(FIRST_LETTERS)))
     }
+}
+
+/// Whether a field holds the text, but for some words, signs or spaces that the app or iOS
+/// changed.
+fn is_corrected(before: &str, value: &str, text: &str) -> bool {
+    use Verdict::*;
+    let verdict = keys::judge(Some(before), Some(value), text);
+    matches!(verdict, Exact | Restyled | OtherWords(_) | MissingSpaces(_))
 }
 
 impl<C: Connect> Worker<C> {
@@ -235,7 +245,7 @@ impl<C: Connect> Worker<C> {
             let begun = &planned.strokes[..until];
             self.press_all(expect, begun, known.take()).await?;
             let so_far = keys::play(begun, start);
-            let Some(value) = self.wait_for_text(field, &so_far).await? else {
+            let Some(value) = self.wait_for_text(field, &so_far, false).await? else {
                 return Err(Reason::NotConfirmed);
             };
             match keys::did_switch(&field.value, &value, begun, first, start) {
@@ -265,7 +275,7 @@ impl<C: Connect> Worker<C> {
         if !rest.is_empty() {
             self.press_text(expect, &rest, known.take()).await?;
         }
-        let seen = self.wait_for_text(field, &text).await?;
+        let seen = self.wait_for_text(field, &text, true).await?;
         let seen = seen.as_deref();
         let Some(value) = seen.and_then(|value| field.compared(value, &text)) else {
             return Ok((Verdict::NotCompared, end));
@@ -306,7 +316,7 @@ impl<C: Connect> Worker<C> {
         let up = self.keyboard_on_screen().await?;
         let up = up.ok_or(Reason::KeyboardUnknown)?;
         self.arm_keys(expect).await?;
-        match self.wait_until(field, |_| true).await? {
+        match self.wait_until(field, |_| true, |_| false).await? {
             Some(_) => Ok(up),
             None => Err(Reason::NotConfirmed),
         }
@@ -338,7 +348,7 @@ impl<C: Connect> Worker<C> {
             self.press_all(expect, &[Stroke::BACKSPACE], None).await?;
             // Every time, because somebody may write or go to another field meanwhile.
             let is_done = |value: &str| find(value).is_some_and(|step| step != now);
-            let Some(value) = self.wait_until(field, is_done).await? else {
+            let Some(value) = self.wait_until(field, is_done, |_| false).await? else {
                 return Err(Reason::NotConfirmed);
             };
             match find(&value) {
@@ -353,39 +363,56 @@ impl<C: Connect> Worker<C> {
         Ok(true)
     }
 
+    /// What the app shows below a text can move its field. Then what it holds has to show
+    /// that it is still the same one: all of the text, or at the end, when nothing else
+    /// goes out, also one with a few corrections.
     async fn wait_for_text(
         &mut self,
         field: &FocusedField,
         text: &str,
+        is_end: bool,
     ) -> Result<Option<String>, Reason> {
+        // Without a name, what it held may have been a hint, which the first letter takes away.
+        let is_hint = |value: &str| field.may_hold_a_hint() && value != field.value;
         // The first letter may have replaced what was there.
         let is_done = |value: &str| {
             keys::holds(&field.value, value, text) || value != field.value && value == text
         };
-        self.wait_until(field, is_done).await
+        let is_nearly = |value: &str| {
+            is_corrected(&field.value, value, text)
+                || is_hint(value) && is_corrected("", value, text)
+        };
+        let says_enough = text.chars().filter(|c| c.is_alphanumeric()).count() >= SAYS_ENOUGH;
+        let is_ours = |value: &str| says_enough && (is_done(value) || is_end && is_nearly(value));
+        self.wait_until(field, is_done, is_ours).await
     }
 
     /// Read the field until it is as wanted or stays the same. Gives what it holds,
-    /// or `None` when it cannot be read.
+    /// or `None` when it cannot be read. A field that has moved has to be `is_ours` by
+    /// then; the last letters may still be on their way.
     async fn wait_until(
         &mut self,
         field: &FocusedField,
         is_done: impl Fn(&str) -> bool,
+        is_ours: impl Fn(&str) -> bool,
     ) -> Result<Option<String>, Reason> {
         let until = Instant::now() + APPEARS;
         let mut same: Option<(String, Instant)> = None;
+        let mut is_another = false;
         loop {
             let started = Instant::now();
             let reading = self.start_reading()?;
             match self.wait_for_tree(reading).await?.map(RawTree::focus) {
                 Some(Focus::Password) => return Err(Reason::SecureField),
                 Some(Focus::Field(now))
-                    if !now.is_same_field(field) && !now.is_only_one_like(field) =>
+                    if !now.is_same_field(field) && !now.may_have_moved_from(field) =>
                 {
                     return Err(Reason::FieldChanged);
                 }
                 Some(Focus::Field(now)) => {
-                    if is_done(&now.value) {
+                    let is_same = now.is_same_field(field) || now.is_only_one_like(field);
+                    is_another = !is_same && !is_ours(&now.value);
+                    if !is_another && is_done(&now.value) {
                         return Ok(Some(now.value));
                     }
                     let is_still = same.as_ref().is_some_and(|(value, _)| *value == now.value);
@@ -394,6 +421,9 @@ impl<C: Connect> Worker<C> {
                     } else if let Some((value, _)) =
                         same.take_if(|(_, since)| started >= *since + SETTLES)
                     {
+                        if is_another {
+                            return Err(Reason::FieldChanged);
+                        }
                         return Ok(Some(value));
                     }
                 }
@@ -401,7 +431,11 @@ impl<C: Connect> Worker<C> {
                 Some(Focus::Unclear) | None => same = None,
             }
             if Instant::now() >= until {
-                return Ok(None);
+                return if is_another {
+                    Err(Reason::FieldChanged)
+                } else {
+                    Ok(None)
+                };
             }
             self.hold(NOTICE).await?;
         }

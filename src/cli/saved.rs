@@ -9,6 +9,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
+use super::setup::words::Language;
 use crate::{
     phone::{Error, Result},
     proxy::LocalProxy,
@@ -39,6 +40,18 @@ pub fn ago(age: Duration) -> String {
     };
     let plural = if count == 1 { "" } else { "s" };
     format!("{count} {unit}{plural} ago")
+}
+
+/// The same in the owner's language.
+pub fn ago_in(age: Duration, language: Language) -> String {
+    let minutes = age.as_secs() / 60;
+    match (language, minutes) {
+        (Language::English, _) => ago(age),
+        (Language::Korean, 0) => "방금".into(),
+        (Language::Korean, 1..60) => format!("{minutes}분 전에"),
+        (Language::Korean, 60..1440) => format!("{}시간 전에", minutes / 60),
+        (Language::Korean, _) => format!("{}일 전에", minutes / 1440),
+    }
 }
 
 /// The same folder as `ohand serve` uses, so that both follow the same rules.

@@ -48,8 +48,12 @@ pub enum NoSection {
     Incomplete,
 }
 
-pub fn part(tree: &Tree, part: &Part) -> Result<String, NoSection> {
-    let whole = || super::text(tree);
+/// `sizes`: also say how large each element is, after its place.
+pub fn part(tree: &Tree, part: &Part, sizes: bool) -> Result<String, NoSection> {
+    let whole = || match sizes {
+        true => Page::of(tree, true).whole(),
+        false => super::text(tree),
+    };
     Ok(match part {
         Part::All => whole(),
         Part::Outline => outline(tree).unwrap_or_else(|| whole() + WHOLE),
@@ -63,7 +67,7 @@ pub fn part(tree: &Tree, part: &Part) -> Result<String, NoSection> {
                     NoSection::Unknown
                 });
             }
-            Page::of(tree).with(&found)
+            Page::of(tree, sizes).with(&found)
         }
     })
 }
@@ -71,7 +75,7 @@ pub fn part(tree: &Tree, part: &Part) -> Result<String, NoSection> {
 /// `None` when even the shortest section after it would make it as long as the whole
 /// screen, so that it could save nothing.
 fn outline(tree: &Tree) -> Option<String> {
-    let page = Page::of(tree);
+    let page = Page::of(tree, false);
     let sections = sections(&tree.elements);
     let outline = page.outline(&sections);
     let count = |text: &str| text.chars().count();
@@ -88,15 +92,27 @@ struct Page<'a> {
 }
 
 impl<'a> Page<'a> {
-    fn of(tree: &'a Tree) -> Self {
+    fn of(tree: &'a Tree, sizes: bool) -> Self {
         let short = tree.short();
         let mut above: Vec<String> = short.lines().map(Into::into).collect();
-        let elements = above.split_off(above.len() - tree.elements.len());
+        let mut elements = above.split_off(above.len() - tree.elements.len());
+        if sizes {
+            for (line, element) in elements.iter_mut().zip(&tree.elements) {
+                if let Some(frame) = element.frame {
+                    let _ = write!(line, " {:.0}x{:.0}", frame.width, frame.height);
+                }
+            }
+        }
         Self {
             tree,
             above: above.join("\n") + "\n",
             elements,
         }
+    }
+
+    fn whole(&self) -> String {
+        let text = format!("{}{}\n", self.above, self.elements.join("\n"));
+        format!("{NOTE}\n{}", visible(&text))
     }
 
     fn outline(&self, sections: &[Section<'_>]) -> String {
@@ -257,7 +273,7 @@ mod tests {
 
     /// Whether or not it is worth it.
     fn listed(tree: &Tree) -> String {
-        Page::of(tree).outline(&sections(&tree.elements))
+        Page::of(tree, false).outline(&sections(&tree.elements))
     }
 
     /// 26 letters with shift between them.
@@ -295,8 +311,8 @@ mod tests {
             ]
         );
         // Both, with the same numbers as in the whole list.
-        let wifi = part(&tree, &section("Wi-Fi")).unwrap();
-        let whole = part(&tree, &Part::All).unwrap();
+        let wifi = part(&tree, &section("Wi-Fi"), false).unwrap();
+        let whole = part(&tree, &Part::All, false).unwrap();
         let shown: Vec<_> = lines(&wifi)
             .into_iter()
             .filter(|l| l.starts_with('['))
@@ -310,11 +326,11 @@ mod tests {
         );
         // Like in the outline, or like the app wrote it.
         for name in ["Pay\\u200b\\n", "Pay\u{200b}\n"] {
-            assert_eq!(lines(&part(&tree, &section(name)).unwrap()).len(), 2);
+            assert_eq!(lines(&part(&tree, &section(name), false).unwrap()).len(), 2);
         }
         for name in ["wi-fi", "keyboard", ""] {
             assert_eq!(
-                part(&tree, &section(name)),
+                part(&tree, &section(name), false),
                 Err(NoSection::Unknown),
                 "{name}"
             );
@@ -338,11 +354,11 @@ mod tests {
         let mut were_long = Vec::new();
         for rows in 0..20 {
             let tree = tree(&screen(rows)).await;
-            let whole = part(&tree, &Part::All).unwrap();
-            let outline = part(&tree, &Part::Outline).unwrap();
+            let whole = part(&tree, &Part::All, false).unwrap();
+            let outline = part(&tree, &Part::Outline, false).unwrap();
             let is_long = outline == listed(&tree);
             if is_long {
-                let two = part(&tree, &section("Two")).unwrap();
+                let two = part(&tree, &section("Two"), false).unwrap();
                 assert!(length(&outline) + length(&two) < length(&whole));
             } else {
                 assert_eq!(outline, whole + WHOLE);
@@ -352,7 +368,7 @@ mod tests {
         assert!(!were_long[0] && were_long[19] && were_long.is_sorted());
         // One section is always the whole screen.
         let one = tree(&[row; 30]).await;
-        assert!(part(&one, &Part::Outline).unwrap().ends_with(WHOLE));
+        assert!(part(&one, &Part::Outline, false).unwrap().ends_with(WHOLE));
     }
 
     #[tokio::test]
@@ -388,7 +404,7 @@ mod tests {
     async fn only_what_is_surely_a_keyboard_is_called_one() {
         let has_one = async |screen: &[(&str, u64)]| {
             let tree = tree(screen).await;
-            part(&tree, &section(KEYBOARD)).is_ok()
+            part(&tree, &section(KEYBOARD), false).is_ok()
         };
         let chat = [
             &[("Chat", HEADING), ("Text", FIELD | FOCUSED)][..],

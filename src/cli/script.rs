@@ -7,9 +7,10 @@ use clap::{Parser, Subcommand};
 use super::{
     Command,
     answer::{Go, Keyboard, Move, Press, Way},
+    points::Target,
 };
 use crate::{
-    elements::{Kind as ElementKind, Named},
+    elements::{Kind as ElementKind, Named, Spot},
     phone::{Error, Result},
 };
 
@@ -106,16 +107,15 @@ pub fn step_command() -> clap::Command {
 
 #[derive(Subcommand)]
 enum StepCommand {
-    /// Tap a point, or what has exactly this name in `ohand screen`
+    /// Tap a point, a saved place such as @calc.7, or what has exactly this name in `ohand screen`
     Tap {
-        #[arg(required_unless_present_any = ["name", "kind"])]
-        x: Option<f64>,
-        #[arg(required_unless_present_any = ["name", "kind"])]
+        #[arg(required_unless_present_any = ["name", "kind"], value_name = "X")]
+        at: Option<Target>,
         y: Option<f64>,
-        #[arg(long, value_name = "NAME", conflicts_with_all = ["x", "y"])]
+        #[arg(long, value_name = "NAME", conflicts_with_all = ["at", "y"])]
         name: Option<String>,
         /// Only something of this type. Without a name, the only search_field or text_field there
-        #[arg(long = "type", value_name = "TYPE", conflicts_with_all = ["x", "y"])]
+        #[arg(long = "type", value_name = "TYPE", conflicts_with_all = ["at", "y"])]
         kind: Option<ElementKind>,
         #[arg(long, conflicts_with = "hold")]
         double: bool,
@@ -149,8 +149,12 @@ enum StepCommand {
 }
 
 /// Reads all lines before anything is done, so that a mistake in the last one
-/// does not stop halfway. Every step comes with the number of its line.
-pub fn steps(text: &str) -> Result<Vec<(usize, Move)>> {
+/// does not stop halfway. Every step comes with the number of its line. `place` finds
+/// what a saved place stands for.
+pub fn steps(
+    text: &str,
+    mut place: impl FnMut(&str) -> Result<Spot>,
+) -> Result<Vec<(usize, Move)>> {
     let mut steps = Vec::new();
     for (i, line) in text.lines().enumerate() {
         let number = i + 1;
@@ -164,7 +168,7 @@ pub fn steps(text: &str) -> Result<Vec<(usize, Move)>> {
         };
         let step = match step {
             StepCommand::Tap {
-                x,
+                at,
                 y,
                 name,
                 kind,
@@ -172,11 +176,31 @@ pub fn steps(text: &str) -> Result<Vec<(usize, Move)>> {
                 hold,
             } => {
                 let press = Press::from_options(double, hold);
-                match (x, y) {
-                    (Some(x), Some(y)) => Move::Tap { x, y, press },
-                    _ => {
+                match (at, y) {
+                    (Some(Target::Across(x)), Some(y)) => Move::Tap { x, y, press },
+                    (Some(Target::Center), None) => Move::Tap {
+                        x: 0.5,
+                        y: 0.5,
+                        press,
+                    },
+                    (Some(Target::Place(name)), None) => Move::TapSpot {
+                        spot: place(&name)
+                            .map_err(|e| Error::Invalid(format!("line {number}: {e}")))?,
+                        press,
+                    },
+                    (None, None) => {
                         let Named { name, kind, .. } = chosen(name, kind)?;
                         Move::TapNamed { name, kind, press }
+                    }
+                    (Some(Target::Beside(..)), None) => {
+                        return Err(Error::Invalid(format!(
+                            "line {number}: a point beside a place does not work in run yet"
+                        )));
+                    }
+                    _ => {
+                        return Err(Error::Invalid(format!(
+                            "line {number}: give a point, a place or a name"
+                        )));
                     }
                 }
             }
@@ -219,6 +243,12 @@ pub fn steps(text: &str) -> Result<Vec<(usize, Move)>> {
 mod tests {
     use super::*;
 
+    fn steps(text: &str) -> Result<Vec<(usize, Move)>> {
+        super::steps(text, |_| {
+            Err(Error::Invalid("there is no such place".into()))
+        })
+    }
+
     #[test]
     fn lines_are_split_like_in_a_shell() {
         let split = |line: &str| words(line).unwrap();
@@ -242,6 +272,7 @@ mod tests {
         assert_eq!(numbers, [1, 4, 5]);
         let named = "tap --name Save --type button --hold 1\ntype hi --name To --type text_field";
         assert!(steps(named).is_ok());
+        assert!(steps("tap @screen.center").is_ok());
         for bad in [
             "tap 0.5",
             "wait -1",
@@ -251,6 +282,11 @@ mod tests {
             "tap 0.5 0.5 --name Save",
             "tap --type button",
             "tap --name 7 --number 2",
+            "tap @a.b",
+            "tap @a.b 0.5",
+            "tap @a.b --name Save",
+            "tap @screen.center 0.5",
+            "tap @screen.top",
             "type hi --name To --keyboard english",
             "type hi --type button",
             "type hi --type text_field --keyboard english",
