@@ -231,7 +231,7 @@ pub async fn run(mut news: mpsc::UnboundedReceiver<News>, mut voice: impl Voice)
 // --- The voice of this computer ---
 
 #[derive(Clone, Copy)]
-enum Kind {
+pub enum Kind {
     /// macOS.
     Say,
     /// Speech Dispatcher, which screen readers on Linux use too.
@@ -241,8 +241,8 @@ enum Kind {
 }
 
 pub struct Program {
-    file: PathBuf,
-    kind: Kind,
+    pub(super) file: PathBuf,
+    pub(super) kind: Kind,
     speaking: Option<Child>,
 }
 

@@ -1890,6 +1890,21 @@ async fn the_screen_is_read_as_text_and_that_is_no_look() {
     assert!(section.contains("Pick"), "{section}");
     let none = read(json!({ "section": "Other" })).await;
     assert_eq!(none["isError"], true);
+    let summary = read(json!({ "summary": "ko" })).await.to_string();
+    assert!(
+        summary.contains("입니다") && summary.contains("Pick"),
+        "{summary}"
+    );
+    assert!(
+        !summary.contains("[e1]") && !summary.contains("hunter2"),
+        "{summary}"
+    );
+    for mixed in [
+        json!({ "summary": "en", "outline": true }),
+        json!({ "summary": "en", "choices": "" }),
+    ] {
+        assert_eq!(read(mixed).await["isError"], true);
+    }
     let partly = start(Fake::default()).await;
     partly.phone.shows(RawTree {
         elements: vec![RawElement::default()],
