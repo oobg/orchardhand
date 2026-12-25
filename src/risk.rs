@@ -309,7 +309,7 @@ const NOT: [&str; 4] = ["don", "dont", "never", "not"];
 const NOT_AFTER_KOREAN: [&str; 3] = ["안하", "안함", "않"];
 
 /// Keys that send no text and no form, besides those for one character.
-const KEYS: [&str; 6] = ["123", "abc", "search", "shift", "space", "검색"];
+const KEYS: [&str; 7] = ["123", "abc", "search", "shift", "space", "검색", "숫자"];
 /// Some iPhones may give these keys as buttons.
 const SUBMITS: [&str; 15] = [
     "enter",
@@ -720,8 +720,7 @@ pub enum Asks {
 pub fn asks(name: &str) -> Asks {
     let words = Words::of(name);
     // The short list too, so that no text can be risky next to a button but not on it.
-    let agrees = words.agree() || words.give_up();
-    if is_foreign(name) || words.are_risky() || is_risky(name) || agrees {
+    if is_foreign(name) || words.are_risky() || is_risky(name) || words.agree() {
         Asks::Always
     } else if words.depend() {
         Asks::NearRisk
@@ -808,6 +807,7 @@ pub fn first_risky<'a>(texts: impl IntoIterator<Item = &'a str>) -> Option<&'a s
 /// with these texts. See [`dangerous_texts`].
 pub fn asks_on(name: &str, texts: &[&str], plain: &[&str]) -> bool {
     match asks(name) {
+        _ if Words::of(name).give_up() => true,
         Asks::Always => true,
         Asks::NearRisk => {
             first_risky(texts.iter().copied()).is_some()
@@ -1070,14 +1070,19 @@ mod tests {
     #[test]
     fn only_keys_that_send_nothing_are_known_as_such() {
         for name in [
-            "a", "ㅁ", "7", ".", "space", "shift", "123", "Search", "검색",
+            "a", "ㅁ", "7", ".", "space", "shift", "123", "숫자", "Search", "검색",
         ] {
             assert!(!key_submits(name), "{name}");
         }
-        for name in SUBMITS
-            .into_iter()
-            .chain(["Next", "Done", "Emergency", "완료"])
-        {
+        let others = [
+            "Next",
+            "Done",
+            "Emergency",
+            "완료",
+            "Return 키",
+            "다음 키보드",
+        ];
+        for name in SUBMITS.into_iter().chain(others) {
             assert!(key_submits(name), "{name}");
         }
         assert!(is_like_submit("Go") && is_like_submit("보내기"));
