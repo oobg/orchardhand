@@ -4973,6 +4973,43 @@ async fn impossible_fingers_or_ones_for_another_app_are_refused() {
     assert_not_sent(&report, &phone);
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_batch_drags_and_moves_two_fingers_in_its_own_app() {
+    let phone = phone();
+    // Its own app counts, not one that the step names.
+    let elsewhere = Some(Expect::App("com.example.web".into()));
+    let drag = Swipe {
+        expect: elsewhere.clone(),
+        ..swipe((0.2, 0.7), (0.8, 0.3), 300)
+    };
+    let zoom = Gesture {
+        expect: elsewhere,
+        ..two(0.2, 0.6, 0.0)
+    };
+    let batch = steps([Step::Swipe(drag), Step::Gesture(zoom)]);
+    let report = start(&phone).batch(batch).await;
+    assert_eq!((report.done.len(), report.stopped), (2, None));
+    let p = at(&phone);
+    assert_eq!((p.events[0], p.events[1]), (Event::Down, Event::Move));
+    assert!(!p.fingers.last().unwrap().are_down);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_batch_with_an_impossible_gesture_sends_nothing() {
+    for wrong in [
+        Step::Gesture(two(0.4, 0.4, 0.0)),
+        Step::Swipe(swipe((0.5, 0.5), (0.5, 0.5), 300)),
+        Step::Swipe(swipe((0.2, 0.5), (0.5, 0.5), 11_000)),
+    ] {
+        let phone = phone();
+        let report = start(&phone).batch(steps([point(), wrong])).await;
+        let stopped = report.stopped.unwrap();
+        assert_eq!((stopped.step, report.done.len()), (1, 0));
+        assert!(matches!(stopped.report.reason, Some(Reason::Invalid(_))));
+        assert_eq!(taps(&phone), 0);
+    }
+}
+
 fn key(key: Key) -> KeyPress {
     KeyPress {
         key,

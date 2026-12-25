@@ -857,55 +857,19 @@ impl Session {
                     .time("input", self.watched(control.scroll(scroll)))
                     .await
             }
-            Request::Swipe {
-                path:
-                    Path::Points {
-                        from,
-                        to,
-                        seconds,
-                        hold,
-                    },
-                ..
-            } => {
-                let swipe = Swipe {
-                    expect,
-                    seen: shot,
-                    from: point(from.0, from.1)?,
-                    to: point(to.0, to.1)?,
-                    hold: seconds_of(*hold)?,
-                    time: seconds_of(*seconds)?,
-                };
-                timer
-                    .time("input", self.watched(control.swipe(swipe)))
-                    .await
-            }
-            Request::Swipe {
-                path:
-                    Path::Two {
-                        around,
-                        from,
-                        to,
-                        turn,
-                        seconds,
-                    },
-                ..
-            } => {
-                let gesture = Gesture {
-                    expect,
-                    seen: shot,
-                    fingers: Moves::Two {
-                        around: point(around.0, around.1)?,
-                        from: *from,
-                        to: *to,
-                        turn: *turn,
-                    },
-                    hold: Duration::ZERO,
-                    time: seconds_of(*seconds)?,
-                };
-                timer
-                    .time("input", self.watched(control.gesture(gesture)))
-                    .await
-            }
+            Request::Swipe { path, .. } => match fingers(path, expect, shot)? {
+                control::Step::Gesture(gesture) => {
+                    timer
+                        .time("input", self.watched(control.gesture(gesture)))
+                        .await
+                }
+                control::Step::Swipe(swipe) => {
+                    timer
+                        .time("input", self.watched(control.swipe(swipe)))
+                        .await
+                }
+                _ => return Err(Why::new(Code::Invalid, "this swipe does not work here")),
+            },
             Request::Key { key, .. } => {
                 let press = KeyPress {
                     key: (*key).into(),
@@ -1389,7 +1353,10 @@ impl Session {
         let mut seen = seen;
         if let Some(seen) = &mut seen {
             let points = moves.iter().map_while(|step| match step {
-                Move::Tap { x, y, .. } => Some(point(*x, *y)),
+                Move::Tap { x, y, .. }
+                | Move::Swipe {
+                    path: Path::Points { from: (x, y), .. } | Path::Two { around: (x, y), .. },
+                } => Some(point(*x, *y)),
                 _ => None,
             });
             let points = points.collect::<Result<Vec<_>, _>>()?;
@@ -1858,11 +1825,7 @@ fn step_of(step: &Move) -> Result<(control::Step, Option<WhyNot>), Why> {
             target: Target::Point(point(*x, *y)?),
             press: press_of(*press)?,
         },
-        Move::Swipe { way } => control::Step::Scroll {
-            direction: direction(*way),
-            until: None,
-            max_steps: 1,
-        },
+        Move::Swipe { path } => fingers(path, None, None)?,
         Move::Type {
             text,
             keyboard,
@@ -1882,6 +1845,56 @@ fn step_of(step: &Move) -> Result<(control::Step, Option<WhyNot>), Why> {
         Move::Wait { seconds } => control::Step::Pause(seconds_of(*seconds)?),
     };
     Ok((step, None))
+}
+
+/// The input for a swipe, a pinch or a rotation that is not in a zone.
+fn fingers(
+    path: &Path,
+    expect: Option<Expect>,
+    seen: Option<ShotId>,
+) -> Result<control::Step, Why> {
+    Ok(match path {
+        Path::Way(way) => control::Step::Scroll {
+            direction: direction(*way),
+            until: None,
+            max_steps: 1,
+        },
+        Path::In { .. } => {
+            let why = "a swipe in a zone does not work in run yet";
+            return Err(Why::new(Code::Invalid, why));
+        }
+        Path::Points {
+            from,
+            to,
+            seconds,
+            hold,
+        } => control::Step::Swipe(Swipe {
+            expect,
+            seen,
+            from: point(from.0, from.1)?,
+            to: point(to.0, to.1)?,
+            hold: seconds_of(*hold)?,
+            time: seconds_of(*seconds)?,
+        }),
+        Path::Two {
+            around,
+            from,
+            to,
+            turn,
+            seconds,
+        } => control::Step::Gesture(Gesture {
+            expect,
+            seen,
+            fingers: Moves::Two {
+                around: point(around.0, around.1)?,
+                from: *from,
+                to: *to,
+                turn: *turn,
+            },
+            hold: Duration::ZERO,
+            time: seconds_of(*seconds)?,
+        }),
+    })
 }
 
 fn tap_of(wanted: Wanted, press: Press) -> Result<(control::Step, Option<WhyNot>), Why> {

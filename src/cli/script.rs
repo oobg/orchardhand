@@ -5,8 +5,8 @@ use std::time::Duration;
 use clap::{Parser, Subcommand};
 
 use super::{
-    Command,
-    answer::{Go, Keyboard, Move, Press, Way},
+    Command, SWIPE_SECONDS,
+    answer::{Go, Keyboard, Move, Press},
     points::Target,
 };
 use crate::{
@@ -122,8 +122,34 @@ enum StepCommand {
         #[arg(long, value_name = "SECONDS")]
         hold: Option<f64>,
     },
-    /// Move a finger by about a third of the screen
-    Swipe { way: Way },
+    /// Move a finger by about a third of the screen, or from one point to another
+    Swipe {
+        #[arg(required = true, num_args = 1..=4, value_name = "up|down|X1 Y1 X2 Y2")]
+        path: Vec<String>,
+        #[arg(long, value_name = "SECONDS")]
+        time: Option<f64>,
+        /// Between two points: rest the finger this long before it moves, as for an icon
+        #[arg(long, value_name = "SECONDS")]
+        hold: Option<f64>,
+    },
+    /// Zoom with two fingers around a point
+    Pinch {
+        x: f64,
+        y: f64,
+        #[arg(long, value_name = "FACTOR", value_parser = super::zoom)]
+        zoom: f64,
+        #[arg(long, value_name = "SECONDS", default_value_t = SWIPE_SECONDS)]
+        time: f64,
+    },
+    /// Turn two fingers around a point
+    Rotate {
+        x: f64,
+        y: f64,
+        #[arg(long, value_name = "DEGREES", allow_negative_numbers = true)]
+        by: f64,
+        #[arg(long, value_name = "SECONDS", default_value_t = SWIPE_SECONDS)]
+        time: f64,
+    },
     /// Type into the field that the step before it tapped, or that has the keyboard already
     Type {
         text: String,
@@ -204,7 +230,16 @@ pub fn steps(
                     }
                 }
             }
-            StepCommand::Swipe { way } => Move::Swipe { way },
+            StepCommand::Swipe { path, time, hold } => Move::Swipe {
+                path: super::swipe_path(&path, time, hold)
+                    .map_err(|e| Error::Invalid(format!("line {number}: {e}")))?,
+            },
+            StepCommand::Pinch { x, y, zoom, time } => Move::Swipe {
+                path: super::pinch((x, y), zoom, time),
+            },
+            StepCommand::Rotate { x, y, by, time } => Move::Swipe {
+                path: super::rotation((x, y), by, time),
+            },
             StepCommand::Type {
                 text,
                 keyboard,
@@ -270,6 +305,9 @@ mod tests {
         let found = steps("open com.example.notes\n\n# then\nwait 0.5\ntap 0.5 0.5 --double\n");
         let numbers: Vec<usize> = found.unwrap().iter().map(|(n, _)| *n).collect();
         assert_eq!(numbers, [1, 4, 5]);
+        let drawn =
+            "swipe 0.2 0.7 0.8 0.3 --hold 1\npinch 0.5 0.5 --zoom 2\nrotate 0.5 0.5 --by -45";
+        assert!(steps(drawn).is_ok());
         let named = "tap --name Save --type button --hold 1\ntype hi --name To --type text_field";
         assert!(steps(named).is_ok());
         assert!(steps("tap @screen.center").is_ok());
@@ -278,6 +316,11 @@ mod tests {
             "wait -1",
             "stop",
             "tap 0.5 0.5 --image x",
+            "swipe",
+            "swipe 0.2 0.7 0.8",
+            "swipe up --time 1",
+            "pinch 0.5 0.5 --zoom 1",
+            "rotate 0.5 0.5",
             "tap",
             "tap 0.5 0.5 --name Save",
             "tap --type button",

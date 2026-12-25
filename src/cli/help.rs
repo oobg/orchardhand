@@ -668,7 +668,7 @@ pub const MORE: &[More] = &[
             "Use it when you know every step and need not look in between.",
             "All lines are read before the first step goes out.",
             "It has 2 minutes. While `ohand serve` runs, waits and text that alone take longer are refused before the first step.",
-            "It needs no picture when it begins with open, home, back or recents and has no tap or swipe. Nor when it begins with tap --name or a place and has no point, swipe or --keyboard.",
+            "It needs no picture when it begins with open, home, back or recents and has no tap, swipe, pinch or rotate. Nor when it begins with tap --name or a place and has no point, swipe or --keyboard.",
             "tap --name reads the screen right before, so it also works after a type. It stops when not exactly one thing fits, and at names like Send, Delete or OK.",
             "tap @calc.7 taps a place from `ohand point`. It is found by its name like with tap --name, and stops the run at the same names. A place of another app than the one that the steps open is refused before the first step.",
             "For the only search field on the screen, tap --type search_field works without a name. type --type search_field types only if it has the cursor.",

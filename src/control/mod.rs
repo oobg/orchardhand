@@ -1196,6 +1196,10 @@ pub enum Step {
         until: Option<Selector>,
         max_steps: u32,
     },
+    /// Its app and its look are those of the batch, whatever it says itself.
+    Swipe(Swipe),
+    /// The same.
+    Gesture(Gesture),
     /// From then on the batch expects this app. Works whatever is in front, except
     /// a lock screen.
     Open(Launch),
@@ -1223,6 +1227,7 @@ impl Step {
         match self {
             Self::Tap { .. } | Self::TapRead { .. } => true,
             Self::Type { .. } | Self::Scroll { .. } => true,
+            Self::Swipe(_) | Self::Gesture(_) => true,
             Self::Open(_) | Self::Go(_) => true,
             Self::Wait(..) | Self::Check(_) | Self::Pause(_) | Self::Capture => false,
         }
@@ -1241,6 +1246,8 @@ impl fmt::Debug for Step {
             Self::Scroll {
                 direction, until, ..
             } => write!(f, "Scroll({direction:?}, {until:?})"),
+            Self::Swipe(swipe) => write!(f, "{swipe:?}"),
+            Self::Gesture(gesture) => write!(f, "{gesture:?}"),
             Self::Open(app) => write!(f, "Open({app:?})"),
             Self::Go(go) => write!(f, "Go({go:?})"),
             Self::Wait(condition, time) => write!(f, "Wait({condition:?}, {time:?})"),

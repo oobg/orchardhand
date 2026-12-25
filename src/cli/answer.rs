@@ -144,8 +144,9 @@ pub enum Move {
         spot: Spot,
         press: Press,
     },
+    /// Not in a zone.
     Swipe {
-        way: Way,
+        path: Path,
     },
     Type {
         text: String,
