@@ -6792,6 +6792,148 @@ async fn a_keyboard_that_an_earlier_tap_moved_stops_the_next_point() {
     assert_eq!(held(&phone), ["가", "", ""]);
 }
 
+/// After it, the finger has lifted once.
+fn swipe_that(change: Then) -> impl Fn(&mut Phone) {
+    move |p| p.after_touches = Some((1, change))
+}
+
+fn close_keyboard(p: &mut Phone) {
+    p.leave_form();
+    p.keyboard = None;
+}
+
+#[tokio::test(start_paused = true)]
+async fn after_a_swipe_no_point_leads_to_a_text() {
+    let changes: [(bool, Then); 3] = [
+        (true, close_keyboard),
+        (false, |p| p.focus(2)),
+        // Only the fields move.
+        (false, |p| p.form.rotate_left(1)),
+    ];
+    let to_field = || [on_field(0, Press::Once), enter("가", Field::Focused)];
+    for (has_keyboard, change) in changes {
+        let (phone, control, _) = form().await;
+        if has_keyboard {
+            at(&phone).focus(2);
+        }
+        let seen = Some(control.capture().await.unwrap().id);
+        swipe_that(change)(&mut at(&phone));
+        let batch = [&[one_swipe(), Step::Pause(NAP)][..], &to_field()].concat();
+        let report = control.batch(seen_steps(seen, batch)).await;
+        let stopped = report.stopped.unwrap();
+        assert_eq!(
+            (stopped.step, stopped.report.outcome),
+            (2, Outcome::NotSent)
+        );
+        let Some(Reason::Invalid(why)) = stopped.report.reason else {
+            panic!("it has to say what to do instead");
+        };
+        assert!(why.contains("look again, and then send the tap and the text"));
+        assert!(at(&phone).events.is_empty(), "nothing may go out before");
+    }
+
+    // Another app starts over, until the next swipe.
+    for leave in [
+        Step::Open(launch(APP)),
+        Step::Go(Go::Home),
+        Step::Go(Go::Back),
+    ] {
+        for swipes_again in [false, true] {
+            let (phone, control, seen) = form().await;
+            let mut batch = vec![one_swipe(), leave.clone()];
+            batch.extend(swipes_again.then(one_swipe));
+            batch.extend(to_field());
+            let report = control.batch(seen_steps(seen, batch)).await;
+            let reason = report.stopped.and_then(|stopped| stopped.report.reason);
+            let is_refused = matches!(reason, Some(Reason::Invalid(_)));
+            assert_eq!(is_refused, swipes_again, "{leave:?}: {reason:?}");
+            assert_eq!(at(&phone).events.is_empty(), swipes_again);
+        }
+    }
+}
+
+const NAP: Duration = Duration::from_secs(1);
+
+#[tokio::test(start_paused = true)]
+async fn a_keyboard_that_goes_during_another_first_step_stops_the_next_point() {
+    let to_field = || [on_field(0, Press::Once), enter("가", Field::Focused)];
+    for goes in [true, false] {
+        // While it waits.
+        let (phone, control, _) = form().await;
+        at(&phone).focus(2);
+        // Without a change, the point is on the field that the picture shows there.
+        let (at_first, filled) = (on_field(0, Press::Once), ["", "가", ""]);
+        let seen = Some(control.capture().await.unwrap().id);
+        if goes {
+            let phone = phone.clone();
+            tokio::spawn(async move {
+                sleep(NAP).await;
+                close_keyboard(&mut at(&phone));
+            });
+        }
+        let batch = [Step::Pause(2 * NAP), at_first, enter("가", Field::Focused)];
+        let report = control.batch(seen_steps(seen, batch)).await;
+        if goes {
+            assert_no_key(&phone, &report, 1, &Reason::FieldUnclear);
+            assert_eq!(taps(&phone), 0);
+        } else {
+            assert_eq!(report.stopped, None);
+            assert_eq!(held(&phone), filled);
+        }
+
+        // After a text.
+        let (phone, control, _) = form().await;
+        at(&phone).focus(2);
+        let seen = Some(control.capture().await.unwrap().id);
+        if goes {
+            let phone = phone.clone();
+            tokio::spawn(async move {
+                while written(&phone) != "나" {
+                    sleep(Duration::from_millis(5)).await;
+                }
+                sleep(NAP).await;
+                close_keyboard(&mut at(&phone));
+            });
+        }
+        let first = [enter("나", Field::Focused), Step::Pause(5 * NAP)];
+        let batch = [&first[..], &to_field()].concat();
+        let report = control.batch(seen_steps(seen, batch)).await;
+        if goes {
+            let stopped = report.stopped.as_ref().unwrap();
+            let reason = stopped.report.reason.clone();
+            assert_eq!((stopped.step, reason), (2, Some(Reason::FieldUnclear)));
+            assert_eq!(
+                (taps(&phone), held(&phone)),
+                (0, vec!["".into(), "".into(), "나".into()])
+            );
+        } else {
+            assert_eq!(report.stopped, None);
+            assert_eq!(held(&phone), ["", "가", "나"]);
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_field_that_is_looked_for_may_have_moved_with_the_keyboard() {
+    let (phone, control, seen) = form().await;
+    {
+        let mut p = at(&phone);
+        p.readable = true;
+        // Where the keyboard of the first field moves it.
+        p.elements = vec![element(Kind::Field, "제목", 0.375)];
+    }
+    let batch = [
+        point_at_the_top(),
+        on_field(0, Press::Once),
+        enter("가", Field::Focused),
+        on("제목"),
+        enter("나", Field::Focused),
+    ];
+    let report = control.batch(seen_steps(seen, batch)).await;
+    assert_eq!(report.stopped, None);
+    assert_eq!(held(&phone), ["가", "나", ""]);
+}
+
 fn point_at_the_top() -> Step {
     Step::Tap {
         target: Target::Point(Point::new(0.5, 0.05).unwrap()),

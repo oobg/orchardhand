@@ -168,7 +168,8 @@ impl<C: Connect> Worker<C> {
             let reading = self.start_reading()?;
             let missing = match self.wait_for_filled(reading).await? {
                 Some(tree) if had_keys.is_some_and(|had| had != tree.has_keys()) => {
-                    return Err(Reason::FieldUnclear);
+                    // The one on the screen comes back a moment after our keys.
+                    Reason::FieldUnclear
                 }
                 Some(tree) if !tree.elements.is_empty() => match tree.field_at(point) {
                     Ok(field) => return Ok(field),

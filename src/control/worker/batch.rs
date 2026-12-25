@@ -16,7 +16,8 @@ pub(super) struct Run {
     pub sent: bool,
     /// The next input is a text for the field that this step gives the keyboard to.
     pub before_text: bool,
-    /// Whether a keyboard was up before the first tap, when a later one leads to a text.
+    /// Whether a keyboard was up when the caller looked, when a later tap leads to a text.
+    /// After another app was opened, before the first input there.
     pub had_keys: Option<bool>,
     /// The field that such a tap was on.
     pub tapped: Option<FocusedField>,
@@ -76,7 +77,9 @@ impl<C: Connect> Worker<C> {
         let count = batch.steps.len();
         let mut i = 0;
         while i < count && report.stopped.is_none() {
-            let looks_first = run.had_keys.is_none() && taps_before_a_field(&batch.steps[i..]);
+            // Right after an app was opened, its keyboard may still be on the way.
+            let may_look = run.had_keys.is_none() && (i == 0 || batch.steps[i].is_input());
+            let looks_first = may_look && taps_a_field_later(&batch.steps[i..]);
             let quick = match looks_first {
                 true => 0,
                 false => self.quick_steps(&batch.steps[i..]),
@@ -202,6 +205,7 @@ impl<C: Connect> Worker<C> {
         let mut in_switcher = false;
         let mut last_input: Option<&Step> = None;
         let mut has_moved = false;
+        let mut has_scrolled = false;
         for (i, step) in steps.iter().enumerate() {
             // A look during the batch does not count, because the caller has not
             // seen it. Leaving an app needs none.
@@ -220,16 +224,19 @@ impl<C: Connect> Worker<C> {
             self.check_step(step, sent, most_time)
                 .map_err(|reason| (i, reason))?;
             if leaves {
-                has_moved = false;
+                (has_moved, has_scrolled) = (false, false);
             }
-            let is_blind = match step {
-                Step::Tap { target, .. } => matches!(target, Target::Point(_)),
-                step => matches!(step, Step::Scroll { .. }),
-            };
+            let is_blind = is_point(step) || matches!(step, Step::Scroll { .. });
             if has_moved && is_blind {
                 let why = "the keyboard has moved the screen since a text was typed; look again before the next tap or swipe";
                 return Err((i, Reason::Invalid(why.into())));
             }
+            // The keyboard may be the same after a swipe that moved the fields.
+            if has_scrolled && is_point(step) && leads_to_text(&steps[i + 1..]) {
+                let why = "a swipe moves the fields, so a point may be on another one after it; send the steps up to the swipe, look again, and then send the tap and the text";
+                return Err((i, Reason::Invalid(why.into())));
+            }
+            has_scrolled |= matches!(step, Step::Scroll { .. });
             if is_for_focused(step) {
                 has_moved = match last_input {
                     None => false,
@@ -386,7 +393,9 @@ impl<C: Connect> Worker<C> {
                         (_, Some((screen, mark))) => target_point(screen, *mark)?,
                         _ => return Err(Reason::FieldUnclear),
                     };
-                    run.tapped = Some(self.field_to_tap(point, run.sent, run.had_keys).await?);
+                    // An element was just looked for, so it is where it is now.
+                    let had_keys = run.had_keys.filter(|_| found.is_none());
+                    run.tapped = Some(self.field_to_tap(point, run.sent, had_keys).await?);
                 }
                 let tap = Tap {
                     expect: Some(expect),
@@ -767,24 +776,19 @@ pub(super) fn goes_on(step: &Report) -> bool {
             .is_none_or(|typed| matches!(typed.verdict, Verdict::Exact | Verdict::Restyled))
 }
 
-/// Whether the first of these is a tap, and a later one at a point leads to a text. Not
-/// across apps, because nobody has seen those points together.
-fn taps_before_a_field(steps: &[Step]) -> bool {
-    let [Step::Tap { .. }, rest @ ..] = steps else {
+fn is_point(step: &Step) -> bool {
+    let Step::Tap { target, .. } = step else {
         return false;
     };
+    matches!(target, Target::Point(_))
+}
+
+/// Whether a tap at a point leads to a text, after the first of these. Not across apps,
+/// because nobody has seen those points together.
+fn taps_a_field_later(steps: &[Step]) -> bool {
     let leaves = |step: &Step| matches!(step, Step::Open(_) | Step::Go(_));
-    let end = rest.iter().position(leaves).unwrap_or(rest.len());
-    let is_point = |step: &Step| {
-        matches!(
-            step,
-            Step::Tap {
-                target: Target::Point(_),
-                ..
-            }
-        )
-    };
-    (0..end).any(|i| is_point(&rest[i]) && leads_to_text(&rest[i + 1..]))
+    let end = steps.iter().position(leaves).unwrap_or(steps.len());
+    (1..end).any(|i| is_point(&steps[i]) && leads_to_text(&steps[i + 1..]))
 }
 
 /// Whether the next input is a text for the field that has the keyboard then.
