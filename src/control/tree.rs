@@ -30,6 +30,7 @@ use crate::{
 const FORMAT: &str = "ohand.tree";
 const VERSION: u32 = 1;
 const UNCONFIRMED: &str = "cleanup_unconfirmed";
+const LEFT_OUT: &str = "changing_parts_left_out";
 /// More than this many elements are left out, and the tree says so.
 const MOST_ELEMENTS: usize = 3000;
 /// The short text cuts names and values after this many characters.
@@ -486,6 +487,26 @@ impl Tree {
         !self.missing.contains(&"elements")
     }
 
+    /// Keeps only what an earlier reading also had, and says whether that was all.
+    pub(super) fn keep_shared(&mut self, earlier: &Self) -> bool {
+        let all = self.elements.len();
+        if self.app.name == earlier.app.name {
+            let seen: HashSet<_> = earlier.elements.iter().map(Element::shown).collect();
+            self.elements.retain(|e| seen.contains(&e.shown()));
+        } else {
+            self.elements.clear();
+        }
+        if self.elements.len() == all {
+            return true;
+        }
+        let left: HashSet<_> = self.elements.iter().map(|e| e.id.clone()).collect();
+        for element in &mut self.elements {
+            element.parent.take_if(|parent| !left.contains(parent));
+        }
+        self.warnings.push(LEFT_OUT);
+        false
+    }
+
     /// The phone confirmed that it stopped reading its screen.
     pub(super) fn has_ended(&self) -> bool {
         !self.warnings.contains(&UNCONFIRMED)
@@ -513,12 +534,12 @@ impl Tree {
 
     /// The same for what callers get, so that no answer depends on the rest.
     pub(super) fn shows(&self) -> Says {
-        let shown = |e: &Element| {
+        let shows = |e: &Element| {
             let says = sealed(e.kind, e.name.as_deref(), e.value.as_deref());
             let is_withheld = e.value_status == ValueStatus::Withheld;
             KEY.hash_one((says, is_withheld, e.withheld.contains(&"name")))
         };
-        Says(self.elements.iter().map(shown).collect())
+        Says(self.elements.iter().map(shows).collect())
     }
 
     pub(super) fn is_quick(&self) -> bool {
@@ -587,6 +608,12 @@ impl Tree {
 }
 
 impl Element {
+    /// All of its text, but for a time or a percentage that goes on by itself.
+    fn shown(&self) -> (u64, Option<&str>) {
+        let says = sealed(self.kind, self.name.as_deref(), self.value.as_deref());
+        (says, self.identifier.as_deref())
+    }
+
     /// Whether this is the same as in an earlier reading, in the same place.
     pub(super) fn is_still(&self, old: &Self) -> bool {
         (self.kind, &self.name, &self.identifier) == (old.kind, &old.name, &old.identifier)
