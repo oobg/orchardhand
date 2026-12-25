@@ -4,7 +4,13 @@
 //! the only certificate that counts, and a secret that is good for one connection. So a
 //! proxy on the way learns nothing and cannot take part.
 
-use std::{io, net::SocketAddr, str::FromStr, sync::Arc, time::Duration};
+use std::{
+    io,
+    net::{IpAddr, SocketAddr},
+    str::FromStr,
+    sync::Arc,
+    time::Duration,
+};
 
 use base64::{Engine as _, prelude::BASE64_URL_SAFE_NO_PAD as B64};
 use rcgen::{CertificateParams, KeyPair, PKCS_ECDSA_P256_SHA256};
@@ -118,8 +124,21 @@ pub(super) enum ToNear {
     },
     /// For the owner.
     Event(Event),
+    /// From here on it cannot be taken back. What came of it follows.
     Paired,
+    Tried(Tried),
     Failed(Why),
+}
+
+/// What the agent's side could do with the new pairing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Tried {
+    /// It reached the iPhone by itself, without the other computer.
+    Connected,
+    /// It has the pairing, but did not reach the iPhone yet.
+    NotConnected,
+    /// The pairing is lost, but the iPhone still lists it.
+    NotSaved,
 }
 
 /// From the computer near the iPhone.
@@ -129,9 +148,10 @@ pub(super) enum ToFar {
     Ask {
         number: u8,
     },
-    /// And how long there is.
+    /// How long there is, and where the iPhone is in the tailnet, for afterwards.
     Allowed {
         seconds: u64,
+        iphone: IpAddr,
     },
     Listening,
     /// `device` is a number that says nothing about it.
@@ -147,6 +167,7 @@ pub(super) enum ToFar {
         phone: u32,
     },
     No(Why),
+    /// It heard the last thing.
     Bye,
 }
 

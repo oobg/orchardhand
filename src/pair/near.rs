@@ -16,14 +16,14 @@ use idevice::remote_pairing::{PAIRABLE_HOST_SERVICE_TYPE, PairableHostInfo};
 use tokio::{
     io::{AsyncRead, WriteHalf, split},
     net::{TcpListener, TcpStream, tcp::OwnedWriteHalf},
-    sync::mpsc,
+    sync::{Notify, mpsc},
     task::{AbortHandle, JoinSet},
     time::{Instant, sleep, timeout, timeout_at},
 };
 use tokio_rustls::{TlsAcceptor, server::TlsStream};
 use uuid::Uuid;
 
-pub use super::link::Invitation;
+pub use super::link::{Invitation, Tried};
 use super::{
     Announced, Event, LIMITS, MODEL, NAME, NOBODY, TOO_MANY, is_iphone, is_local_network,
     link::{
@@ -126,13 +126,18 @@ impl Near {
     /// Passes one pairing on. Ends with it, and in any case after [`LIFE`]. The agent
     /// shows the number that `allows` gets, so the owner can tell that it is the right
     /// one. The code in [`Event::Code`] is for the owner's ears and for nothing else.
+    ///
+    /// `iphone` is its address in the tailnet, where the agent finds it afterwards.
+    /// `leave` lets go of an iPhone that has no code yet, and the next one can come.
     pub async fn run(
         self,
+        iphone: IpAddr,
         allows: impl AsyncFnOnce(u8) -> bool,
+        leave: &Notify,
         tell: &dyn Fn(Event),
-    ) -> Result<()> {
+    ) -> Result<Paired> {
         let until = self.until;
-        timeout_at(until, self.pass_on(allows, tell))
+        timeout_at(until, self.pass_on(iphone, allows, leave, tell))
             .await
             .unwrap_or_else(|_| {
                 Err(Error::Connect(
@@ -143,9 +148,11 @@ impl Near {
 
     async fn pass_on(
         self,
+        iphone: IpAddr,
         allows: impl AsyncFnOnce(u8) -> bool,
+        leave: &Notify,
         tell: &dyn Fn(Event),
-    ) -> Result<()> {
+    ) -> Result<Paired> {
         let Self {
             mut agents,
             until,
@@ -154,8 +161,14 @@ impl Near {
             ..
         } = self;
         let mut agent = Agent::new(agents.next().await);
+        let about = About {
+            iphone,
+            until,
+            is_near,
+            announce,
+        };
         let ended = tokio::select! {
-            ended = agent.pass_on(allows, tell, until, is_near, &announce) => ended,
+            ended = agent.pass_on(&about, allows, leave, tell) => ended,
             // Two parties have the text. Nobody can tell which one is the owner's.
             mut other = agents.next() => {
                 let _ = send(&mut other, &ToFar::No(Why::UsedTwice)).await;
@@ -164,9 +177,38 @@ impl Near {
         };
         if let Err(why) = ended {
             agent.say(&ToFar::No(why)).await;
+            return Err(error(why));
         }
-        ended.map_err(error)
+        agent.say(&ToFar::Bye).await;
+        Ok(Paired { agent, until })
     }
+}
+
+/// The iPhone is paired with the agent's computer. Nothing is announced any more, and
+/// nobody else is let in.
+pub struct Paired {
+    agent: Agent,
+    until: Instant,
+}
+
+impl Paired {
+    /// What the agent's side could do with it. `None` when it did not say so in time.
+    pub async fn tried(mut self) -> Option<Tried> {
+        let said = timeout_at(self.until, self.agent.from.recv()).await;
+        let Ok(Some(ToNear::Tried(tried))) = said else {
+            return None;
+        };
+        self.agent.say(&ToFar::Bye).await;
+        Some(tried)
+    }
+}
+
+/// What stays the same for one pairing.
+struct About {
+    iphone: IpAddr,
+    until: Instant,
+    is_near: fn(IpAddr) -> bool,
+    announce: Announce,
 }
 
 /// For the owner.
@@ -292,11 +334,10 @@ impl Agent {
 
     async fn pass_on(
         &mut self,
+        about: &About,
         allows: impl AsyncFnOnce(u8) -> bool,
+        leave: &Notify,
         tell: &dyn Fn(Event),
-        until: Instant,
-        is_near: fn(IpAddr) -> bool,
-        announce: &Announce,
     ) -> std::result::Result<(), Why> {
         let [byte] = random();
         let number = 10 + byte % 90;
@@ -309,9 +350,10 @@ impl Agent {
         if !is_allowed {
             return Err(Why::Refused);
         }
-        let left = until - Instant::now();
+        let left = about.until - Instant::now();
         let seconds = left.saturating_sub(EARLY).as_secs();
-        self.say(&ToFar::Allowed { seconds }).await;
+        let iphone = about.iphone;
+        self.say(&ToFar::Allowed { seconds, iphone }).await;
 
         let Some(ToNear::Announce { identifier, tag }) = self.from.recv().await else {
             return Err(Why::Other);
@@ -320,10 +362,10 @@ impl Agent {
         let phones = TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)).await;
         let phones = phones.map_err(|_| Why::NotAnnounced)?;
         let port = phones.local_addr().map_err(|_| Why::NotAnnounced)?.port();
-        let announced = announce(&records, &id, port).map_err(|_| Why::NotAnnounced)?;
+        let announced = (about.announce)(&records, &id, port).map_err(|_| Why::NotAnnounced)?;
         self.say(&ToFar::Listening).await;
         tell(Event::Listening);
-        let ended = self.pair(&phones, is_near, tell).await;
+        let ended = self.pair(&phones, about.is_near, leave, tell).await;
         drop(phones);
         if let Some(announced) = announced {
             announced.stop().await;
@@ -335,6 +377,7 @@ impl Agent {
         &mut self,
         listener: &TcpListener,
         is_near: fn(IpAddr) -> bool,
+        leave: &Notify,
         tell: &dyn Fn(Event),
     ) -> std::result::Result<(), Why> {
         let mut tasks = JoinSet::new();
@@ -377,6 +420,11 @@ impl Agent {
                         return Err(Why::Other);
                     }
                 }
+                () = leave.notified() => {
+                    for (phone, _) in open.drain() {
+                        self.say(&ToFar::Gone { phone }).await;
+                    }
+                }
                 said = self.from.recv() => match said.ok_or(Why::Other)? {
                     ToNear::Said { phone, message } => {
                         if !is_answer(&message) {
@@ -395,12 +443,11 @@ impl Agent {
                         }
                         tell(event);
                     }
-                    ToNear::Paired => {
-                        self.say(&ToFar::Bye).await;
-                        return Ok(());
-                    }
+                    ToNear::Paired => return Ok(()),
                     ToNear::Failed(why) => return Err(why),
-                    ToNear::Hello { .. } | ToNear::Announce { .. } => return Err(Why::Other),
+                    ToNear::Hello { .. } | ToNear::Announce { .. } | ToNear::Tried(_) => {
+                        return Err(Why::Other);
+                    }
                 },
             }
         }
@@ -436,6 +483,7 @@ fn entry(identifier: &str, tag: &str) -> Option<(Vec<(String, String)>, String)>
 fn is_fine(event: &Event) -> bool {
     match event {
         Event::Code(code) => code.len() == 6 && code.bytes().all(|b| b.is_ascii_digit()),
+        Event::WrongCodes(pause) => *pause <= LIFE,
         Event::Listening | Event::CannotStart(_) => false,
         _ => true,
     }

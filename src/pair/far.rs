@@ -4,7 +4,7 @@
 //! here and never leaves this computer. This one only connects to the other, so it needs
 //! no open port and can be behind a proxy.
 
-use std::{collections::HashMap, io, time::Duration};
+use std::{collections::HashMap, io, net::IpAddr, time::Duration};
 
 use idevice::remote_pairing::{PairableHostInfo, RpPairingFile};
 use rustls::pki_types::ServerName;
@@ -17,7 +17,7 @@ use tokio::{
 use tokio_rustls::TlsConnector;
 use uuid::Uuid;
 
-pub use super::link::Invitation;
+pub use super::link::{Invitation, Tried};
 use super::{
     Door, Event, Limits, MODEL, NAME, NOBODY, PATIENT, TOO_MANY, accept,
     link::{
@@ -29,6 +29,7 @@ use crate::{
     native::dial,
     phone::{Error, Result},
     proxy::LocalProxy,
+    serve::tailnet,
 };
 
 /// More than one message of the pairing.
@@ -44,14 +45,30 @@ pub enum Told {
     Event(Event),
 }
 
-/// Pairs through the computer that made the invitation. It works once. When this returns
-/// a pairing, the last message may still have been lost on the way to the iPhone, so
-/// connect once before you say that it works.
+/// The iPhone is paired with this computer. Its last message may still have been lost on
+/// the way, so connect once before you say that it works.
+pub struct Paired {
+    pub pairing: Pairing,
+    /// Where the other computer sees the iPhone in the tailnet. Only connecting with the
+    /// pairing shows if it is the right one.
+    pub iphone: IpAddr,
+    near: Near,
+}
+
+impl Paired {
+    /// Tells the owner at the other computer what came of it.
+    pub async fn tell(&mut self, tried: Tried) {
+        self.near.say(ToNear::Tried(tried));
+        self.near.goodbye().await;
+    }
+}
+
+/// Pairs through the computer that made the invitation. It works once.
 pub async fn through(
     invitation: &Invitation,
     proxy: Option<LocalProxy>,
     tell: &dyn Fn(Told),
-) -> Result<Pairing> {
+) -> Result<Paired> {
     let address = invitation.address;
     let stream = dial(address.ip(), address.port(), proxy)
         .await
@@ -99,7 +116,7 @@ pub(super) async fn over(
     stream: impl AsyncRead + AsyncWrite + Unpin + Send + 'static,
     invitation: &Invitation,
     tell: &dyn Fn(Told),
-) -> Result<Pairing> {
+) -> Result<Paired> {
     let tls = TlsConnector::from(client(invitation.certificate)?);
     let name = ServerName::from(invitation.address.ip());
     let stream = timeout(GREETING, tls.connect(name, stream))
@@ -129,15 +146,23 @@ pub(super) async fn over(
     let mut near = Near {
         from: heard,
         to: say,
+        _tasks: tasks,
     };
 
     let ToFar::Ask { number } = near.hear().await? else {
         return Err(lost());
     };
     tell(Told::Number(number));
-    let ToFar::Allowed { seconds } = near.hear().await? else {
+    let ToFar::Allowed { seconds, iphone } = near.hear().await? else {
         return Err(lost());
     };
+    if !iphone.is_ipv4() || !tailnet::in_range(iphone) {
+        return Err(Error::Invalid(
+            "the computer near the iPhone gave an address that is not from Tailscale. Nothing \
+             was paired"
+                .into(),
+        ));
+    }
     // See `wait` for the name.
     let pairing = RpPairingFile::generate(&Uuid::new_v4().to_string());
     let host = PairableHostInfo::generate(NAME, MODEL);
@@ -158,13 +183,23 @@ pub(super) async fn over(
         ..PATIENT
     };
     let result = pair(&mut near, &host, pairing, &limits, tell).await;
-    near.say(match &result {
-        Ok(_) => ToNear::Paired,
-        Err(why) => ToNear::Failed(*why),
-    });
-    // The other one has everything when it answers.
-    let _ = timeout(GOODBYE, near.from.recv()).await;
-    result.map_err(error)
+    match result {
+        Ok(pairing) => {
+            // Heard for sure, before anything here can end.
+            near.say(ToNear::Paired);
+            near.goodbye().await;
+            Ok(Paired {
+                pairing,
+                iphone,
+                near,
+            })
+        }
+        Err(why) => {
+            near.say(ToNear::Failed(why));
+            near.goodbye().await;
+            Err(error(why))
+        }
+    }
 }
 
 async fn read(mut from: impl AsyncRead + Unpin, said: mpsc::Sender<ToFar>) {
@@ -188,6 +223,8 @@ struct Near {
     from: mpsc::Receiver<ToFar>,
     /// Never more than one pairing says.
     to: mpsc::UnboundedSender<ToNear>,
+    /// They read and write.
+    _tasks: JoinSet<()>,
 }
 
 impl Near {
@@ -197,6 +234,18 @@ impl Near {
             Some(said) => Ok(said),
             None => Err(lost()),
         }
+    }
+
+    /// The other one has everything when it answers this. Something else may still be on
+    /// its way before that.
+    async fn goodbye(&mut self) {
+        let _ = timeout(GOODBYE, async {
+            while !matches!(
+                self.from.recv().await,
+                Some(ToFar::Bye | ToFar::No(_)) | None
+            ) {}
+        })
+        .await;
     }
 
     /// Whether it arrives shows when the next thing is heard.

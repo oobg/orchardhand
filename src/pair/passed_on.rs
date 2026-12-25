@@ -21,14 +21,14 @@ use sha2::{Digest, Sha256, Sha512};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
-    sync::{mpsc, watch},
+    sync::{Notify, mpsc, watch},
     time::{sleep, timeout},
 };
 use tokio_rustls::{TlsAcceptor, TlsConnector, client::TlsStream};
 
 use super::{
     Event,
-    far::{self, Told},
+    far::{self, Told, Tried},
     link::{
         Invitation, SAID, ToFar, ToNear, VERSION, client, is_answer, is_from_pairing, receive, send,
     },
@@ -36,6 +36,11 @@ use super::{
     tests::{FakeIPhone, wrong},
 };
 use crate::{identity::Pairing, phone::Result};
+
+const IPHONE: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(100, 101, 102, 103));
+
+/// Nobody is let go.
+static STAY: Notify = Notify::const_new();
 
 type Entry = Arc<Mutex<Vec<(String, String)>>>;
 
@@ -81,7 +86,8 @@ async fn hear(stream: &mut TlsStream<TcpStream>) -> Value {
 }
 
 struct Ended {
-    near: Result<()>,
+    /// What the computer near the iPhone heard in the end.
+    near: Result<Option<Tried>>,
     far: Result<Pairing>,
     /// What the owner heard at the computer near the iPhone.
     heard: Vec<Event>,
@@ -91,6 +97,7 @@ struct Ended {
 
 /// All of it, with an owner who allows it when both computers say the same number.
 async fn with<F: Future<Output = ()>>(
+    tried: Option<Tried>,
     phone: impl FnOnce(u16, mpsc::UnboundedReceiver<String>) -> F,
 ) -> Ended {
     let (near, invitation, mut port, entry) = near(|_| true).await;
@@ -112,8 +119,16 @@ async fn with<F: Future<Output = ()>>(
     let allows = async |number: u8| numbers.recv().await == Some(number);
     let all = async {
         tokio::join!(
-            near.run(allows, &tell),
-            async { far::over(dial(&invitation).await, &invitation, &tell_agent).await },
+            async { Ok(near.run(IPHONE, allows, &STAY, &tell).await?.tried().await) },
+            async {
+                let mut paired =
+                    far::over(dial(&invitation).await, &invitation, &tell_agent).await?;
+                assert_eq!(paired.iphone, IPHONE);
+                if let Some(tried) = tried {
+                    paired.tell(tried).await;
+                }
+                Ok(paired.pairing)
+            },
             async {
                 let port = *port.wait_for(|port| *port != 0).await.unwrap();
                 phone(port, shown).await;
@@ -167,7 +182,7 @@ fn has(all: &[u8], part: &[u8]) -> bool {
 
 #[tokio::test]
 async fn the_key_is_made_far_away_and_the_helper_never_sees_it() {
-    let ended = with(|port, mut codes| async move {
+    let ended = with(Some(Tried::Connected), |port, mut codes| async move {
         // A wrong code, one that leaves, and then the right one.
         let mut phone = FakeIPhone::choose_computer(port).await;
         let code = codes.recv().await.unwrap();
@@ -182,7 +197,7 @@ async fn the_key_is_made_far_away_and_the_helper_never_sees_it() {
         assert!(phone.type_code(&code).await);
     })
     .await;
-    ended.near.unwrap();
+    assert_eq!(ended.near.unwrap(), Some(Tried::Connected));
     let pairing = ended.far.unwrap();
     let expected = |event: &Event| match event {
         Event::Code(_) => "code",
@@ -247,7 +262,7 @@ async fn the_key_is_made_far_away_and_the_helper_never_sees_it() {
 /// The first connection of the iPhone is dead, but nobody was told.
 #[tokio::test]
 async fn the_same_iphone_can_begin_anew_from_far_away() {
-    let ended = with(|port, mut codes| async move {
+    let ended = with(Some(Tried::NotSaved), |port, mut codes| async move {
         let _dead = FakeIPhone::choose_computer(port).await;
         codes.recv().await.unwrap();
         sleep(super::PATIENT.settled + Duration::from_millis(200)).await;
@@ -256,19 +271,81 @@ async fn the_same_iphone_can_begin_anew_from_far_away() {
         assert!(phone.type_code(&code).await);
     })
     .await;
-    ended.near.unwrap();
+    assert_eq!(ended.near.unwrap(), Some(Tried::NotSaved));
     ended.far.unwrap();
     assert!(ended.heard.contains(&Event::Again));
+}
+
+/// The iPhone is paired, so nobody may say that nothing was.
+#[tokio::test]
+async fn an_agent_that_goes_after_the_pairing_is_no_failure() {
+    let ended = with(None, |port, mut codes| async move {
+        let mut phone = FakeIPhone::choose_computer(port).await;
+        let code = codes.recv().await.unwrap();
+        assert!(phone.type_code(&code).await);
+    })
+    .await;
+    assert_eq!(ended.near.unwrap(), None);
+    ended.far.unwrap();
+}
+
+#[tokio::test]
+async fn the_owner_can_let_go_of_another_device() {
+    let (near, invitation, mut port, _) = near(|_| true).await;
+    let leave = Notify::new();
+    let (codes, mut shown) = mpsc::unbounded_channel();
+    let tell = |event| {
+        if let Event::Code(code) = event {
+            let _ = codes.send(code);
+        }
+    };
+    let phones = async {
+        let port = *port.wait_for(|port| *port != 0).await.unwrap();
+        // It keeps the place and does nothing.
+        let mut other = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        other.write_all(b"RPPairing").await.unwrap();
+        sleep(Duration::from_millis(500)).await;
+        leave.notify_waiters();
+        assert_eq!(other.read(&mut [0]).await.unwrap_or(0), 0);
+        let mut phone = FakeIPhone::choose_computer(port).await;
+        let code = shown.recv().await.unwrap();
+        assert!(phone.type_code(&code).await);
+    };
+    let all = async {
+        tokio::join!(
+            near.run(IPHONE, async |_| true, &leave, &tell),
+            async { far::over(dial(&invitation).await, &invitation, &|_| {}).await },
+            phones,
+        )
+    };
+    let (near, far, ()) = timeout(Duration::from_secs(20), all).await.unwrap();
+    assert!(near.is_ok() && far.is_ok());
+}
+
+/// Otherwise the text could send the agent to any address.
+#[tokio::test]
+async fn the_iphone_is_only_looked_for_in_the_tailnet() {
+    for elsewhere in ["127.0.0.1", "192.168.0.9", "8.8.8.8", "fd7a:115c:a1e0::9"] {
+        let (near, invitation, port, _) = near(|_| true).await;
+        let (near, far) = tokio::join!(
+            near.run(elsewhere.parse().unwrap(), async |_| true, &STAY, &|_| {}),
+            async { far::over(dial(&invitation).await, &invitation, &|_| {}).await },
+        );
+        let why = far.err().unwrap().to_string();
+        assert!(why.contains("not from Tailscale"), "{why}");
+        assert!(near.is_err());
+        assert_eq!(*port.borrow(), 0);
+    }
 }
 
 #[tokio::test]
 async fn nothing_is_announced_without_the_owner() {
     let (near, invitation, port, _) = near(|_| true).await;
     let (near, far) = tokio::join!(
-        near.run(async |_| false, &|_| {}),
+        near.run(IPHONE, async |_| false, &STAY, &|_| {}),
         far::over(dial(&invitation).await, &invitation, &|_| {}),
     );
-    assert!(near.unwrap_err().to_string().contains("did not allow"));
+    assert!(near.err().unwrap().to_string().contains("did not allow"));
     let why = far.err().unwrap().to_string();
     assert!(why.contains("did not allow"), "{why}");
     assert_eq!(*port.borrow(), 0);
@@ -301,8 +378,8 @@ async fn only_the_text_lets_in_and_only_once() {
         assert_eq!(hear(&mut again).await, twice);
         assert_eq!(hear(&mut agent).await, twice);
     };
-    let (ended, ()) = tokio::join!(near.run(owner, &|_| {}), others);
-    assert!(ended.unwrap_err().to_string().contains("used twice"));
+    let (ended, ()) = tokio::join!(near.run(IPHONE, owner, &STAY, &|_| {}), others);
+    assert!(ended.err().unwrap().to_string().contains("used twice"));
     assert_eq!(*port.borrow(), 0);
     let gone = TcpStream::connect(invitation.address).await;
     assert!(gone.is_err(), "it still listens");
@@ -327,6 +404,12 @@ async fn passes_on_nothing_but_a_pairing() {
             Some(json!({"Event": {"Code": "1\n2345"}})),
         ),
         (announce(id, &tag), Some(json!({"Event": "Listening"}))),
+        (
+            announce(id, &tag),
+            Some(json!({"Event": {"WrongCodes": {"secs": 601, "nanos": 0}}})),
+        ),
+        // Nothing is paired yet.
+        (announce(id, &tag), Some(json!({"Tried": "Connected"}))),
     ];
     for (announce, then) in cases {
         let (near, invitation, mut port, _) = near(|_| true).await;
@@ -353,7 +436,7 @@ async fn passes_on_nothing_but_a_pairing() {
             assert!(got.is_empty());
         };
         let tell = |event| heard.borrow_mut().push(event);
-        let (ended, ()) = tokio::join!(near.run(async |_| true, &tell), bad);
+        let (ended, ()) = tokio::join!(near.run(IPHONE, async |_| true, &STAY, &tell), bad);
         assert!(ended.is_err());
         let expected = then.map(|_| Event::Listening);
         assert_eq!(heard.into_inner(), Vec::from_iter(expected));
@@ -390,7 +473,10 @@ async fn other_devices_get_no_answer() {
     };
     let began = std::time::Instant::now();
     let (near, far, ()) = tokio::join!(
-        near.run(async |_| true, &|event| assert_eq!(event, Event::Listening)),
+        near.run(IPHONE, async |_| true, &STAY, &|event| assert_eq!(
+            event,
+            Event::Listening
+        )),
         far::over(dial(&invitation).await, &invitation, &|_| {}),
         phone,
     );
@@ -403,8 +489,9 @@ async fn other_devices_get_no_answer() {
 async fn the_time_is_over_even_when_nobody_came() {
     let (mut near, invitation, ..) = near(|_| true).await;
     near.ends_in(Duration::from_millis(100));
-    let ended = near.run(async |_| true, &|_| {}).await;
-    assert!(ended.unwrap_err().to_string().contains("the time is over"));
+    let ended = near.run(IPHONE, async |_| true, &STAY, &|_| {}).await;
+    let why = ended.err().unwrap().to_string();
+    assert!(why.contains("the time is over"), "{why}");
     assert!(TcpStream::connect(invitation.address).await.is_err());
 }
 
