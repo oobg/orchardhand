@@ -146,6 +146,8 @@ pub const MORE: &[More] = &[
             "reason",
             "next",
             "last_failure",
+            "shortcut",
+            "new_version",
         ],
         examples: &["ohand status", "ohand status --json"],
         ..NONE
@@ -409,6 +411,20 @@ pub const MORE: &[More] = &[
             "ohand swipe 0.5 0.7 0.5 0.4 --time 1",
             "ohand swipe 0.2 0.3 0.8 0.3 --hold 1 --time 1",
         ],
+    },
+    More {
+        command: "slide",
+        group: "Touch and type",
+        time: "about as long as two taps with --name, and longer when it has to be corrected",
+        fields: &["outcome", "reason", "value", "app"],
+        notes: &[
+            "Only for a slider that lies flat and says its value in percent. `ohand` reads the screen first, moves the slider, reads its value again and corrects it at most twice.",
+            "It only counts as done when the slider says the value. Otherwise the answer has the value that it says, or that it is not known, and the exit code is not 0.",
+            "Refused in the Settings app, under something like Control Center, for a slider that may do something that cannot be undone, while the screen asks about something like that, and beside a text that says what sliding does.",
+            "Only tried with a pretend iPhone.",
+        ],
+        examples: &["ohand slide --name Size --to 40"],
+        ..NONE
     },
     More {
         command: "grid",
@@ -831,6 +847,28 @@ pub const MORE: &[More] = &[
         ..NONE
     },
     More {
+        command: "update",
+        group: "Help",
+        notes: &[
+            "Asks GitHub for the newest release and installs nothing. While ohand is in use, it asks by itself once a day and says so once for each new version, at the end of a command in a terminal. `ohand status` says it too.",
+            "The request does not say your version, and nothing about you, this computer or the iPhone. GitHub sees your address, as with every download.",
+            "`ohand update off` ends the daily question, and `ohand update on` begins it again.",
+            "Agents: only tell the owner that there is a new version. Whether to install it is up to the owner.",
+        ],
+        examples: &["ohand update"],
+        ..NONE
+    },
+    More {
+        command: "update off",
+        examples: &["ohand update off"],
+        ..NONE
+    },
+    More {
+        command: "update on",
+        examples: &["ohand update on"],
+        ..NONE
+    },
+    More {
         command: "history",
         group: "Look",
         fields: &["v", "at", "command", "outcome", "reason", "ms"],
@@ -1071,6 +1109,11 @@ pub const FIELDS: &[(&str, &str, &str)] = &[
         "found_by_sound",
         "string",
         "The name of the app that `open` chose by its sound. If it is not the one you meant, use its bundle ID",
+    ),
+    (
+        "value",
+        "number",
+        "For `slide`: what the slider says now, in percent. Missing when it is not known",
     ),
     ("done", "integer", "How many steps were done"),
     ("apps", "array", "Objects with `name` and `bundle_id`"),

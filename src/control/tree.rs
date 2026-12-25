@@ -495,6 +495,10 @@ pub struct Tree {
     pub app: App,
     pub screen: Size,
     pub elements: Vec<Element>,
+    /// What was in front all the time while this was read, as the phone said right before
+    /// and after. `None` when that changed.
+    #[serde(skip)]
+    pub front: Option<Front>,
     #[serde(skip)]
     pub told: Told,
 }
@@ -544,6 +548,10 @@ pub struct Element {
     /// that is withheld here, or a password from elsewhere on the screen.
     pub withheld: Vec<&'static str>,
     pub raw: Bits,
+    /// How far along a slider is, from 0 to 100. Only for moving it, because the value
+    /// of what has no known type is withheld.
+    #[serde(skip)]
+    pub(crate) percent: Option<f64>,
     /// Made by [`sealed`], also of what is hidden from callers.
     #[serde(skip)]
     says: u64,
@@ -711,6 +719,7 @@ impl Tree {
         }
         let arrived = raw.arrived.unwrap_or_else(OffsetDateTime::now_utc);
         Self {
+            front: front.cloned(),
             told: Told::default(),
             format: FORMAT,
             version: VERSION,
@@ -902,6 +911,9 @@ impl Element {
             _ => false,
         };
         let says = sealed(kind, raw.name.as_deref(), raw.value.as_deref());
+        let is_slider = kind == Kind::Unknown && traits & ADJUSTABLE != 0 && !is_named_secret;
+        let percent = raw.value.as_deref().filter(|_| is_slider);
+        let percent = percent.and_then(percent_of);
         let (value, value_status, secret) = shown(kind, is_private, raw.value);
         let mut element = Self {
             id: format!("e{number}"),
@@ -933,6 +945,7 @@ impl Element {
             raw: Bits {
                 bits: (0..u64::BITS).filter(|b| traits >> b & 1 != 0).collect(),
             },
+            percent,
             says,
         };
         let secret = secret.filter(|secret| {
@@ -1031,7 +1044,28 @@ fn quoted(text: &str) -> String {
     quoted
 }
 
+/// Languages put the sign before or after the number, some with a space between.
+fn percent_of(text: &str) -> Option<f64> {
+    let is_left_out = |c: &char| c.is_whitespace() || is_hidden(*c);
+    let text: String = text.nfkc().filter(|c| !is_left_out(c)).collect();
+    let signs = ['%', '٪'];
+    let number = text
+        .strip_prefix(signs)
+        .or_else(|| text.strip_suffix(signs))?;
+    let is_part = |part: &str| !part.is_empty() && part.chars().all(|c| c.is_ascii_digit());
+    // With three digits after it, the sign may stand between thousands.
+    let mut parts = number.splitn(2, ['.', ',']);
+    if !parts.next().is_some_and(is_part)
+        || parts.next().is_some_and(|p| !is_part(p) || p.len() > 2)
+    {
+        return None;
+    }
+    let number: f64 = number.replace(',', ".").parse().ok()?;
+    (0.0..=100.0).contains(&number).then_some(number)
+}
+
 const DISABLED: u64 = 1 << 8;
+const ADJUSTABLE: u64 = 1 << 12;
 const FOCUSED: u64 = 1 << 21;
 const WEB: u64 = 1 << 17;
 
@@ -1719,6 +1753,43 @@ mod tests {
     }
 
     /// The part of the document's first example that has to come out the same.
+    #[test]
+    fn a_percentage_is_read_as_languages_write_it() {
+        for (text, percent) in [
+            ("40%", 40.0),
+            ("40 %", 40.0),
+            ("40\u{a0}%", 40.0),
+            ("%40", 40.0),
+            ("% 40", 40.0),
+            ("\u{200f}40\u{66a}", 40.0),
+            ("40％", 40.0),
+            ("0%", 0.0),
+            ("100%", 100.0),
+            ("37.5%", 37.5),
+            ("37,5 %", 37.5),
+        ] {
+            assert_eq!(percent_of(text), Some(percent), "{text}");
+        }
+        for text in [
+            "",
+            "%",
+            "40",
+            "%40%",
+            "101%",
+            "-1%",
+            "1,000%",
+            "1.2.3%",
+            ".5%",
+            "5.%",
+            "about 40%",
+            "40% of 3",
+            "NaN%",
+            "1e1%",
+        ] {
+            assert_eq!(percent_of(text), None, "{text}");
+        }
+    }
+
     #[test]
     fn the_settings_example_of_the_format_comes_out_as_written() {
         // Git may have written the file with the line ends of Windows.

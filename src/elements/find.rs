@@ -115,7 +115,7 @@ impl Named {
         self.name.is_empty() && is_field && self.number.is_none()
     }
 
-    fn fits(&self, element: &Element) -> bool {
+    pub(super) fn fits(&self, element: &Element) -> bool {
         if self.is_by_type() {
             return self.kind == Some(element.kind.into());
         }
@@ -437,12 +437,22 @@ pub(super) fn check(tree: &Tree) -> Result<(), Unclear> {
 
 /// The element, only when there is no doubt which one it is.
 pub fn find<'a>(tree: &'a Tree, wanted: &Named) -> Result<&'a Element, Unclear> {
+    find_among(tree, wanted, |_| true)
+}
+
+/// Like [`find`], but only what `counts` has this name.
+pub(super) fn find_among<'a>(
+    tree: &'a Tree,
+    wanted: &Named,
+    counts: impl Fn(&Element) -> bool,
+) -> Result<&'a Element, Unclear> {
     let by_type = wanted.is_by_type();
     if wanted.name.trim().is_empty() && !by_type {
         return Err(Unclear::NoName);
     }
     check(tree)?;
-    let found: Vec<&Element> = tree.elements.iter().filter(|e| wanted.fits(e)).collect();
+    let fits = |e: &&Element| wanted.fits(e) && counts(e);
+    let found: Vec<&Element> = tree.elements.iter().filter(fits).collect();
     let element = match (found.as_slice(), wanted.number) {
         ([], _) if by_type => return Err(Unclear::NoField),
         ([], _) => return Err(Unclear::NotFound),

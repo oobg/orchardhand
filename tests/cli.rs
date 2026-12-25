@@ -896,6 +896,26 @@ fn with_keypad() -> (Fake, Folder) {
 }
 
 #[tokio::test(start_paused = true)]
+async fn the_app_in_front_is_only_asked_for_by_the_reading_itself() {
+    let (phone, folder) = with_keypad();
+    let mut session = start(&phone, &folder);
+    let answer = ask(&mut session, READ).await;
+    assert_eq!(
+        (answer.outcome, answer.app.as_deref()),
+        (Ending::Ok, Some(APP))
+    );
+    let steps: Vec<_> = answer.timing.iter().map(|t| t.step.clone()).collect();
+    assert_eq!(steps, ["connect", "read"]);
+    // Another app during the reading, and one that is there already.
+    for (now, later) in [(APP, BANK), (BANK, APP), (BANK, BANK)] {
+        phone.at().front = Front::App(now.into());
+        phone.at().front_after_tree = Some(Front::App(later.into()));
+        let answer = ask(&mut session, READ).await;
+        assert_eq!((answer.outcome, answer.text), (Ending::Failed, None));
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn something_is_tapped_by_its_name_without_a_picture() {
     let (phone, folder) = with_keypad();
     let mut session = start(&phone, &folder);

@@ -48,6 +48,9 @@ lines! {
     Hello
         "Let's connect your iPhone. You can stop at any time with Control-C."
         "아이폰을 연결하겠습니다. 언제든 Control-C로 멈출 수 있습니다.";
+    LooksForNew
+        "Once a day I ask GitHub whether there is a new version of ohand. To turn that off, run `{ohand} update off`."
+        "하루에 한 번 GitHub에 ohand의 새 버전이 있는지 물어봅니다. 끄려면 `{ohand} update off` 명령을 실행하세요.";
     Noticing
         "I will notice when that is done."
         "다 되면 제가 알아차립니다.";
@@ -376,6 +379,9 @@ lines! {
     YouHaveControl
         "You still have control of the iPhone. To let your agent use it, run `{ohand} give`."
         "아이폰의 제어권은 아직 사용자에게 있습니다. 에이전트가 쓰게 하려면 `{ohand} give` 명령을 실행하세요.";
+    HearsNoMore
+        "I cannot hear what you type here any more. To go on, press Control-C and run the same command again."
+        "여기에 입력하는 글을 더는 받지 못합니다. 이어 가려면 Control-C를 누르고 같은 명령을 다시 실행하세요.";
     NobodyCameIn
         "The invitation is over, and nobody used it."
         "초대가 끝났고, 아무도 쓰지 않았습니다.";

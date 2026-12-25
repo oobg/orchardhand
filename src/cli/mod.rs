@@ -35,6 +35,7 @@ pub(crate) mod steps;
 pub(crate) mod switcher;
 pub mod terminal;
 pub(crate) mod times;
+pub mod versions;
 pub mod way;
 pub mod wire;
 
@@ -70,6 +71,7 @@ use rules::Rules;
 use runs::Run;
 use saved::Address;
 use speak::{News, Speaker};
+use versions::Version;
 
 /// Slow enough that a list does not glide far.
 const SWIPE_SECONDS: f64 = 0.5;
@@ -196,6 +198,20 @@ pub enum Command {
         hold: Option<f64>,
         #[command(flatten)]
         look: Look,
+        #[command(flatten)]
+        out: Out,
+    },
+    /// Move a slider to a value, found by its name, and read the value again
+    Slide {
+        /// What has exactly this name in `ohand screen`. Needs no picture
+        #[arg(long, value_name = "NAME")]
+        name: String,
+        /// Where it has to go, from 0 to 100
+        #[arg(long, value_name = "PERCENT", value_parser = clap::value_parser!(u8).range(0..=100))]
+        to: u8,
+        /// Which slider, if several have that name: 1 is the first
+        #[arg(long, value_name = "N", value_parser = clap::value_parser!(u16).range(1..))]
+        number: Option<u16>,
         #[command(flatten)]
         out: Out,
     },
@@ -365,6 +381,11 @@ pub enum Command {
         #[command(subcommand)]
         action: Option<LabsAction>,
     },
+    /// Say whether there is a new version of ohand
+    Update {
+        #[command(subcommand)]
+        action: Option<UpdateAction>,
+    },
     /// Show which commands ran, how they ended and how long they took
     History {
         #[command(subcommand)]
@@ -467,6 +488,14 @@ pub enum StatsAction {
     /// Delete the times and measure nothing any more
     Off,
     /// Measure again
+    On,
+}
+
+#[derive(Subcommand)]
+pub enum UpdateAction {
+    /// Do not look for new versions any more, unless you run ohand update
+    Off,
+    /// Look for a new version once a day again
     On,
 }
 
@@ -654,6 +683,7 @@ impl Command {
                     ..
                 }
                 | Self::Point { .. }
+                | Self::Slide { .. }
         )
     }
 
@@ -666,6 +696,7 @@ impl Command {
                 | Self::Shell
                 | Self::Labs { .. }
                 | Self::History { .. }
+                | Self::Update { .. }
                 | Self::Stop
                 | Self::Keep
                 | Self::Wait { .. }
@@ -689,6 +720,7 @@ impl Command {
                 | Self::Labs { .. }
                 | Self::Runs { .. }
                 | Self::History { .. }
+                | Self::Update { .. }
         )
     }
 
@@ -834,6 +866,22 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
             limit,
             json,
         } => return show_history(&dir, action, limit, json),
+        Command::Update { action } => {
+            let said = match action {
+                Some(UpdateAction::Off) => {
+                    versions::switch(&dir, false)?;
+                    "ohand does not look for new versions any more. `ohand update` still does."
+                        .into()
+                }
+                Some(UpdateAction::On) => {
+                    versions::switch(&dir, true)?;
+                    "ohand looks for a new version once a day.".into()
+                }
+                None => versions::answer(versions::ask(&dir).await?, Version::of_this()),
+            };
+            println!("{said}");
+            return Ok(ExitCode::SUCCESS);
+        }
         Command::Keep => {
             keeper::run().await?;
             return Ok(ExitCode::SUCCESS);
@@ -1571,7 +1619,7 @@ async fn shell(given: Option<Address>) -> Result<ExitCode> {
     let (lines, mut typed) = tokio::sync::mpsc::channel(1);
     // Waiting for a line cannot be stopped, so it gets a thread of its own.
     std::thread::spawn(move || {
-        for line in std::io::stdin().lines().map_while(std::io::Result::ok) {
+        for line in terminal::typed_lines(std::io::stdin().lock()) {
             if lines.blocking_send(line).is_err() {
                 break;
             }
@@ -1868,6 +1916,20 @@ fn request(command: Command) -> Result<Asked> {
             };
             (request, look.image, out)
         }
+        Command::Slide {
+            name,
+            to,
+            number,
+            out,
+        } => {
+            let named = Named {
+                name,
+                kind: None,
+                number: number.map(usize::from),
+                screen: None,
+            };
+            (Request::Slide { named, to }, None, out)
+        }
         Command::Key { key, look, out } => {
             let request = Request::Key {
                 key,
@@ -1931,6 +1993,7 @@ fn request(command: Command) -> Result<Asked> {
         | Command::Net { .. }
         | Command::Labs { .. }
         | Command::History { .. }
+        | Command::Update { .. }
         | Command::Alias { .. }
         | Command::Point { .. }
         | Command::Stats { .. }
@@ -2143,6 +2206,9 @@ pub(crate) fn describe(answer: &Answer) -> String {
         Some(Noticed::Seen) => text += "  the screen changed",
         Some(Noticed::NoChange) => text += "  no change was noticed",
         None => {}
+    }
+    if let Some(value) = answer.value {
+        text += &format!("  value: {value}%");
     }
     if let Some(app) = &answer.app {
         text += &format!("  app: {app}");
