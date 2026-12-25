@@ -6,7 +6,10 @@ use tokio::sync::{Mutex, mpsc};
 
 use super::*;
 use crate::{
-    cli::setup::words::{Language, Line, Words as Said},
+    cli::{
+        setup::words::{Language, Line, Words as Said},
+        way::Computer,
+    },
     notices::Kind as Notable,
     serve::{
         invite::note,
@@ -21,6 +24,8 @@ use crate::{
 struct Home {
     server: Server,
     page: String,
+    /// Where another computer asks.
+    asks: String,
     serving: Option<handover::Running>,
     /// What the command that invites holds.
     command: std::sync::Mutex<Option<handover::Inviting>>,
@@ -32,7 +37,12 @@ async fn home() -> Home {
     let me = server.address.ip();
     let names = ["my-mac".to_owned()];
     let door = Door::at(SocketAddr::new(me, 0), me, &names);
-    let door = door.await.unwrap();
+    let mut door = door.await.unwrap();
+    door.look = |_, _| {
+        let (name, owner) = ("laptop".into(), "me@example.com".into());
+        Box::pin(async { Some(Computer { name, owner }) })
+    };
+    let asks = door.asking();
     let sites = std::slice::from_ref(&server.site);
     let (page, none) = (door.pages(), Err("none".into()));
     let address = page[0].clone();
@@ -44,6 +54,7 @@ async fn home() -> Home {
     Home {
         server,
         page: address,
+        asks,
         serving: Some(serving),
         command: Default::default(),
     }
@@ -388,6 +399,12 @@ async fn the_owner_can_keep_control_after_an_invitation() {
         assert!(handover::give(store).unwrap());
         assert!(!home.is_taken());
     }
+    // It ended meanwhile, and the agents had control again.
+    home.begin();
+    handover::give(store).unwrap();
+    assert!(!home.is_taken());
+    handover::keep(store, home.command.lock().unwrap().as_ref().unwrap()).unwrap();
+    assert!(home.is_taken());
 }
 
 #[tokio::test]
@@ -468,6 +485,147 @@ async fn the_page_speaks_korean_and_english() {
         let left = markup.split_once("</style>").unwrap().1;
         assert!(!left.contains('{'), "every word is there: {left}");
     }
+}
+
+// --- Another computer asks ---
+
+impl Home {
+    async fn asks(&self) -> (u16, Value) {
+        let answer = http().post(format!("{}/ask", self.asks)).send();
+        let answer = answer.await.unwrap();
+        let status = answer.status().as_u16();
+        (status, answer.json().await.unwrap_or_default())
+    }
+
+    async fn hears(&self, key: &str) -> (u16, String) {
+        let answer = http().post(format!("{}/answer", self.asks));
+        let answer = answer.body(key.to_owned()).send().await.unwrap();
+        (answer.status().as_u16(), answer.text().await.unwrap())
+    }
+
+    /// The owner's button on the page.
+    async fn decides(&self, code: &str, number: &Value, allows: bool) -> (u16, Value) {
+        let answer = http().post(format!("{}/answer", self.page));
+        let answer = answer
+            .header("Origin", &self.page)
+            .json(&json!({ "code": code, "number": number, "allows": allows }));
+        let answer = answer.send().await.unwrap();
+        let status = answer.status().as_u16();
+        (status, answer.json().await.unwrap_or_default())
+    }
+}
+
+#[tokio::test]
+async fn another_computer_is_let_in_when_the_owner_allows_it() {
+    let home = home().await;
+    assert_eq!(home.asks().await.0, 409, "nobody invites");
+    let code = home.begin();
+    assert_eq!(home.asks().await.0, 409, "the page is not open yet");
+    assert_eq!(home.send("/step", &code).await.1["asks"], Value::Null);
+    let help = http().get(&home.asks).send().await.unwrap();
+    assert!(help.text().await.unwrap().contains("ohand invite"));
+
+    let (status, asked) = home.asks().await;
+    assert_eq!(status, 200);
+    let (number, key) = (&asked["number"], asked["key"].as_str().unwrap());
+    let shown = home.send("/step", &code).await.1;
+    assert_eq!(
+        shown["asks"],
+        json!({ "of": { "name": "laptop", "owner": "me@example.com" }, "number": number })
+    );
+    assert!(!shown.to_string().contains(key));
+    assert_eq!(home.asks().await.0, 429, "one at a time");
+    assert_eq!(home.hears("wrong").await.0, 410);
+    assert_eq!(home.step(), Step::Waiting, "nothing was made yet");
+
+    let other = if number == "11" { "22" } else { "11" };
+    let decided = home.decides(&code, &json!(other), true).await;
+    assert_eq!(decided, (200, json!({ "done": false })));
+    assert_eq!(home.decides("000", number, true).await.0, 403);
+    let waits = home.hears(key);
+    let allows = async {
+        sleep(Duration::from_millis(100)).await;
+        home.decides(&code, number, true).await
+    };
+    let ((status, text), decided) = tokio::join!(waits, allows);
+    assert_eq!(decided, (200, json!({ "done": true })));
+    assert_eq!(status, 200, "{text}");
+    assert_eq!(home.step(), Step::Invited);
+    assert_eq!(home.hears(key).await.0, 410, "only once");
+    assert_eq!(home.log_in(&text).await.0, 200);
+    assert_eq!(home.step(), Step::Connected);
+    for file in ["actions.jsonl", "activity.jsonl", "logins.jsonl"] {
+        let log = std::fs::read_to_string(home.server.store.dir().join(file));
+        assert!(!log.unwrap_or_default().contains("laptop"), "{file}");
+    }
+}
+
+#[tokio::test]
+async fn nobody_can_bother_the_owner() {
+    let home = home().await;
+    let code = home.begin();
+    home.send("/step", &code).await;
+    // Whoever left is not shown any more, and a late answer does nothing.
+    let (_, left) = home.asks().await;
+    home.server.store.wait(31);
+    assert_eq!(home.send("/step", &code).await.1["asks"], Value::Null);
+    let late = home.decides(&code, &left["number"], true).await.1;
+    assert_eq!(late["done"], false);
+    let (_, asked) = home.asks().await;
+    let refused = home.decides(&code, &asked["number"], false).await.1;
+    assert_eq!(refused["done"], true);
+    assert_eq!(home.hears(asked["key"].as_str().unwrap()).await.0, 410);
+    assert_eq!(home.asks().await.0, 403, "not again");
+
+    // From three computers, for the next one.
+    let ask = |last: u8, now: u64| {
+        let computer = Computer {
+            name: "one".into(),
+            owner: "me".into(),
+        };
+        let from = [100, 64, 0, last].into();
+        let store = &home.server.store;
+        let asked = store.update(|s| s.ask_welcome(now, from, computer));
+        asked.unwrap().map(drop)
+    };
+    let code = home.begin();
+    home.send("/step", &code).await;
+    let now = home.server.store.now();
+    for (last, after) in [(1, 0), (2, 40), (3, 80)] {
+        assert_eq!(ask(last, now + after), Ok(()));
+    }
+    assert_eq!(ask(4, now + 120), Err(state::NoAsk::Enough));
+}
+
+#[tokio::test]
+async fn asking_is_not_for_browsers_or_other_devices() {
+    let home = home().await;
+    let code = home.begin();
+    home.send("/step", &code).await;
+    for origin in ["http://evil.example", &home.asks, "null"] {
+        let asked = http().post(format!("{}/ask", home.asks));
+        let asked = asked.header("Origin", origin).send().await.unwrap();
+        assert_eq!(asked.status(), 403, "{origin}");
+    }
+    let rebound = http().post(format!("{}/ask", home.asks));
+    let rebound = rebound.header("Host", "evil.example").send().await;
+    assert_eq!(rebound.unwrap().status(), 403);
+    // The page and the shortcut are not here, and asking is not there.
+    for path in ["/step", "/invite", "/take"] {
+        let other = http().post(format!("{}{path}", home.asks)).send().await;
+        assert_eq!(other.unwrap().status(), 404, "{path}");
+    }
+    assert_eq!(home.send("/ask", &code).await.0, 404);
+
+    let me = home.server.address.ip();
+    let door = Door::at(SocketAddr::new(me, 0), me, &[]).await.unwrap();
+    let asks = door.asking();
+    tokio::spawn(door.serve(home.server.store.clone(), home.server.stop.clone()));
+    // Really asks Tailscale, and this computer itself may be a proxy.
+    let asked = http().post(format!("{asks}/ask")).send().await.unwrap();
+    assert_eq!(asked.status(), 403);
+    assert!(asked.text().await.unwrap().contains("ohand invite"));
+    assert_eq!(home.send("/step", &code).await.1["asks"], Value::Null);
 }
 
 // --- The terminal ---
@@ -737,6 +895,23 @@ async fn the_terminal_says_why_it_is_over() {
     assert_eq!(home.step(), Step::Over);
 }
 
+/// As with Ctrl-C, while the agent from before did not stop yet.
+#[tokio::test]
+async fn says_when_it_is_not_known_whether_the_agent_stopped() {
+    let home = home().await;
+    // Its lock stays, but it does not answer.
+    home.server.stop.cancel();
+    sleep(Duration::from_millis(300)).await;
+    let (someone, _types) = Someone::new(&home);
+    tokio::select! {
+        _ = someone.is_invited() => panic!("it goes on"),
+        () = sleep(Duration::from_millis(500)) => {}
+    }
+    assert!(!home.is_taken());
+    let said = someone.said();
+    assert!(said.contains("not known whether"), "{said}");
+}
+
 /// As with Ctrl-C.
 #[tokio::test]
 async fn stopping_the_command_ends_the_invitation() {
@@ -753,5 +928,6 @@ async fn stopping_the_command_ends_the_invitation() {
         } => text,
     };
     assert_eq!((home.step(), home.is_taken()), (Step::Over, false));
+    assert!(!someone.said().contains("not known"), "{}", someone.said());
     assert_eq!(home.log_in(&text).await.0, 400);
 }
