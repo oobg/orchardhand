@@ -3571,8 +3571,8 @@ async fn a_wrong_code_writes_nothing() {
     assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
 }
 
-/// How long to look for a frame that should not come.
-const SOON: Duration = Duration::from_millis(1500);
+/// How long to look for a frame that should not come. Any other comes by then.
+const SOON: Duration = Duration::from_millis(3500);
 /// And for one that should. Only a mistake takes that long.
 const EVER: Duration = Duration::from_secs(20);
 
@@ -3602,12 +3602,12 @@ async fn protected_apps_are_not_on_the_page() {
             _ => "protected",
         };
         window.phone.show(front);
-        let seen = (still().await.as_u16(), frame(&window, SOON).await);
-        assert_eq!(seen, (404, None));
-        let (now, _) = tokio::join!(
+        let (still, frame, now) = tokio::join!(
+            still(),
+            frame(&window, SOON),
             window.until(|now| now["hidden"] == why),
-            frame(&window, SOON)
         );
+        assert_eq!((still.as_u16(), frame), (404, None));
         assert_eq!(now["has_picture"], true);
     }
     window.phone.show(Front::Home);
@@ -3629,15 +3629,41 @@ async fn protected_apps_are_not_on_the_page() {
 }
 
 #[tokio::test]
+async fn the_page_asks_the_iphone_nothing_and_shows_a_slow_one_too() {
+    let window = window().await;
+    window.phone.set_pace(crate::fake::Pace {
+        front: Duration::from_millis(1500),
+        ready: Duration::ZERO,
+        touch: Duration::ZERO,
+        launch: Duration::ZERO,
+        picture: Duration::ZERO,
+        change: Duration::ZERO,
+        settle: Duration::ZERO,
+    });
+    assert!(!window.store.read().unwrap().protected.is_empty());
+    let asked = window.phone.questions();
+    let began = std::time::Instant::now();
+    assert_eq!(frame(&window, EVER).await, Some(1));
+    // It could be of another app until the iPhone would have told.
+    assert!(began.elapsed() >= window.desk.late_news());
+    assert_eq!(window.phone.questions(), asked);
+
+    window.store.update(|s| s.protected.clear()).unwrap();
+    let began = std::time::Instant::now();
+    assert_eq!(frame(&window, EVER).await, Some(1));
+    assert!(began.elapsed() < window.desk.late_news());
+}
+
+#[tokio::test]
 async fn the_page_does_not_show_an_app_switcher_that_was_left_open() {
     let (phone, store) = (Fake::default(), temporary());
     let desk = after_recents(&phone, &store).await;
-    wait_while!(desk.may_show().await == Err(Hidden::NotConnected));
-    assert_eq!(desk.may_show().await, Err(Hidden::Switcher));
+    let may_show = |front| desk.may_show(Some(&front));
+    wait_while!(may_show(Front::Home) == Err(Hidden::NotConnected));
     // Another app in front does not mean that the cards are gone from the screen.
     for front in [Front::Home, Front::App("com.example.next".into())] {
-        phone.show(front);
-        assert_eq!(desk.may_show().await, Err(Hidden::Switcher));
+        phone.show(front.clone());
+        assert_eq!(may_show(front), Err(Hidden::Switcher));
     }
 
     let (id, _) = connect(&store, Rights::ALL, "test");
@@ -3647,7 +3673,7 @@ async fn the_page_does_not_show_an_app_switcher_that_was_left_open() {
     };
     let began = std::time::Instant::now();
     let shown = async {
-        while desk.may_show().await.is_err() {
+        while may_show(Front::Home).is_err() {
             sleep(Duration::from_millis(10)).await;
         }
         began.elapsed()
