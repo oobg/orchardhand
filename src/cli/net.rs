@@ -412,14 +412,14 @@ pub(super) async fn run(
         forget(dir);
     }
     // Nothing was sent, so it only depends on the reason.
-    let next = reason::next(Ending::Failed, &why.code);
+    let next = reason::next_for(Ending::Failed, Some(&why));
     if as_json {
         let error = json!({"format": network::FORMAT, "version": network::VERSION, "error": why, "next": next});
         println!("{}", visible_json(&error));
     } else {
         eprintln!("error: {}", why.message);
         if let Some(next) = next {
-            eprintln!("Next: {next}");
+            eprintln!("Next: {}", super::cause::by_line(next));
         }
     }
     Ok(ExitCode::FAILURE)
