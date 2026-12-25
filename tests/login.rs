@@ -1,0 +1,694 @@
+//! `ohand login`, against a pretend vault and a pretend iPhone.
+
+#[macro_use]
+mod common;
+
+use std::{
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
+
+use common::{APP, BANK, Fake, Folder};
+use orchardhand::{
+    cli::{
+        answer::{Answer, Ending, Request},
+        logins,
+        rules::Rules,
+        session::Session,
+    },
+    control::{
+        Front, Limits,
+        tree::{RawElement, RawTree},
+    },
+    elements::Part,
+    vault::{Asked, Entry, Failure, Place, Secret, Vault},
+};
+use serde_json::Value;
+use tokio::time::sleep;
+use zeroize::Zeroizing;
+
+const PASSWORD: &str = "Xq7 ~Zebra";
+const CURSOR: u64 = 1 << 21;
+const FIELD: u64 = 1 << 18;
+const SECRET: u64 = FIELD | 1 << 24;
+const WEB: u64 = 1 << 17;
+
+/// Stands in for 1Password.
+#[derive(Default)]
+struct Pretend {
+    fails: Option<Failure>,
+    /// How long the owner takes to agree.
+    takes: Duration,
+    asked: AtomicUsize,
+}
+
+impl Vault for Pretend {
+    fn program(&self) -> Result<PathBuf, Failure> {
+        Ok("/opt/pretend/op".into())
+    }
+
+    fn password<'a>(&'a self, program: &'a Path, place: &'a Place) -> Asked<'a, Secret> {
+        Box::pin(async move {
+            self.asked.fetch_add(1, Ordering::SeqCst);
+            assert_eq!(program, Path::new("/opt/pretend/op"));
+            assert_eq!((&*place.vault, &*place.item), ("v1", "shop1"));
+            sleep(self.takes).await;
+            match self.fails {
+                Some(failure) => Err(failure),
+                None => Secret::new(Zeroizing::new(PASSWORD.into())),
+            }
+        })
+    }
+
+    fn entries<'a>(&'a self, _: &'a Path) -> Asked<'a, Vec<Entry>> {
+        let entry = |item: &str, title: &str, site: &str| Entry {
+            place: Place {
+                vault: "v1".into(),
+                item: item.into(),
+            },
+            title: title.into(),
+            vault: "Private".into(),
+            sites: vec![site.into()],
+        };
+        let entries = vec![
+            entry("shop1", "Shop", "https://me:word@shop.example/in?token=1"),
+            entry("two1", "Twice", ""),
+            entry("two2", "Twice", ""),
+            entry("apple1", "Mine", "https://appleid.apple.com"),
+        ];
+        Box::pin(async move { Ok(entries) })
+    }
+}
+
+fn element(name: &str, traits: u64, y: f64) -> RawElement {
+    RawElement {
+        name: Some(name.into()),
+        frame: Some([20.0, y, 350.0, 40.0]),
+        traits: Some(traits),
+        ..RawElement::default()
+    }
+}
+
+const QWERTY: [&str; 3] = ["qwertyuiop", "asdfghjkl", "zxcvbnm"];
+
+fn keyboard(rows: [&str; 3]) -> Vec<RawElement> {
+    let row = |(y, row): (usize, &str)| {
+        let keys = row.chars().enumerate().map(move |(x, key)| RawElement {
+            frame: Some([
+                (x * 36 + y * 10) as f64,
+                600.0 + (y * 50) as f64,
+                30.0,
+                40.0,
+            ]),
+            ..element(&key.to_string(), 1 << 33 | 1 << 5, 0.0)
+        });
+        keys.collect::<Vec<_>>()
+    };
+    rows.into_iter().enumerate().flat_map(row).collect()
+}
+
+/// A page with these, and an English keyboard.
+fn page(elements: Vec<RawElement>) -> RawTree {
+    let keys = keyboard(QWERTY);
+    RawTree {
+        size: Some((390.0, 844.0)),
+        app_name: Some("Notes".into()),
+        elements: elements.into_iter().chain(keys).collect(),
+        has_ids: true,
+        has_ended: true,
+        ..RawTree::default()
+    }
+}
+
+fn sign_in() -> RawTree {
+    page(vec![
+        element("Name", FIELD, 100.0),
+        element("Password", SECRET | CURSOR, 200.0),
+    ])
+}
+
+async fn allow_as(answer: Option<&str>, dir: &Path, entry: &str, app: &str) -> Result<(), String> {
+    let answer = answer.map(str::to_owned);
+    let person: Box<logins::Person> = Box::new(move |_| {
+        let answer = answer.clone();
+        Box::pin(async move { answer })
+    });
+    let done = logins::allow(dir, &Pretend::default(), Some(&*person), entry, app).await;
+    done.map(drop).map_err(|e| e.to_string())
+}
+
+async fn allow(dir: &Path) {
+    allow_as(Some("yes"), dir, "Shop", APP).await.unwrap();
+}
+
+struct Setting {
+    phone: Fake,
+    folder: Folder,
+    vault: Arc<Pretend>,
+    session: Session,
+}
+
+impl Setting {
+    /// The owner allowed it, and the app shows its page.
+    async fn with(vault: Pretend) -> Self {
+        let (phone, folder, vault) = (Fake::new(), Folder::new(), Arc::new(vault));
+        phone.at().tree = Some(sign_in());
+        allow(&folder.0).await;
+        let rules = Rules::in_folder(folder.0.clone());
+        let session = Session::start(phone.clone(), Limits::default(), rules);
+        Self {
+            session: session.with_vault(vault.clone()),
+            phone,
+            folder,
+            vault,
+        }
+    }
+
+    async fn new() -> Self {
+        Self::with(Pretend::default()).await
+    }
+
+    async fn ask(&mut self, request: Request) -> Answer {
+        self.session.handle(&request, &|_| {}).await
+    }
+
+    async fn log_in(&mut self) -> Answer {
+        self.ask(login(false)).await
+    }
+
+    /// What is in the password field.
+    fn typed(&self) -> String {
+        let phone = self.phone.at();
+        let elements = &phone.tree.as_ref().unwrap().elements;
+        let field = elements.iter().find(|e| e.traits == Some(SECRET | CURSOR));
+        field.and_then(|e| e.value.clone()).unwrap_or_default()
+    }
+
+    #[track_caller]
+    fn assert_refused(&self, answer: &Answer, code: &str) {
+        let got = answer.reason.as_ref().map(|why| why.code.as_str());
+        assert_eq!((answer.outcome, got), (Ending::NotSent, Some(code)));
+        assert_eq!(self.phone.at().keys, 0);
+    }
+}
+
+fn login(submit: bool) -> Request {
+    Request::Login {
+        entry: "Shop".into(),
+        submit,
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_password_goes_into_the_field_and_nowhere_else() {
+    let mut all = Setting::new().await;
+    let answer = all.log_in().await;
+    assert_eq!((answer.outcome, &answer.reason), (Ending::Sent, &None));
+    assert_eq!(all.typed(), PASSWORD);
+    assert_eq!(answer.app.as_deref(), Some(APP));
+    assert!(answer.timing.is_empty() && answer.calls.is_empty());
+
+    let mut said = serde_json::to_string(&answer).unwrap();
+    said += &serde_json::to_string(&login(false)).unwrap();
+    for file in std::fs::read_dir(&all.folder.0).unwrap() {
+        said += &String::from_utf8_lossy(&std::fs::read(file.unwrap().path()).unwrap());
+    }
+    assert!(
+        said.contains("shop1"),
+        "the list of what is allowed is in it"
+    );
+    for part in [PASSWORD, "Xq7", "Zebra"] {
+        assert!(!said.contains(part));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn return_is_only_pressed_when_asked_for() {
+    let mut keys = Vec::new();
+    for submit in [false, true] {
+        let mut all = Setting::new().await;
+        assert_eq!(all.ask(login(submit)).await.outcome, Ending::Sent);
+        keys.push(all.phone.at().keys);
+    }
+    assert_eq!(keys[1], keys[0] + 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn nothing_is_held_back_afterwards() {
+    let mut all = Setting::new().await;
+    all.log_in().await;
+    let read = Request::Read {
+        json: false,
+        ids: false,
+        part: Part::All,
+    };
+    for look in [Request::Screen, read] {
+        assert_eq!(all.ask(look).await.outcome, Ending::Ok);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn without_exactly_one_password_field_nothing_is_typed() {
+    let name = || element("Name", FIELD, 100.0);
+    let secret = |traits| element("Password", SECRET | traits, 200.0);
+    let held = |text: &str| RawElement {
+        value: Some(text.into()),
+        ..secret(CURSOR)
+    };
+    for (what, elements) in [
+        ("none", vec![name()]),
+        // It has the name, but the iPhone does not say what it is for.
+        ("no mark", vec![element("Password", FIELD | CURSOR, 200.0)]),
+        ("two", vec![secret(CURSOR), secret(0)]),
+        (
+            "the cursor is in another one",
+            vec![element("Name", FIELD | CURSOR, 100.0), secret(0)],
+        ),
+        ("no cursor", vec![name(), secret(0)]),
+        ("it holds something", vec![held("••••")]),
+    ] {
+        let mut all = Setting::new().await;
+        all.phone.at().tree = Some(page(elements));
+        let answer = all.log_in().await;
+        println!("{what}");
+        all.assert_refused(&answer, "no_password_field");
+        assert_eq!(all.vault.asked.load(Ordering::SeqCst), 0, "{what}");
+    }
+    // Some empty fields give their name.
+    let mut all = Setting::new().await;
+    all.phone.at().tree = Some(page(vec![held("Password")]));
+    assert_eq!(all.log_in().await.outcome, Ending::Sent);
+}
+
+#[tokio::test(start_paused = true)]
+async fn some_screens_never_get_a_password() {
+    let secret = |traits| element("Password", SECRET | CURSOR | traits, 200.0);
+    let named = |name: &str| RawTree {
+        app_name: Some(name.into()),
+        ..page(vec![secret(0)])
+    };
+    let apple = element("Sign in to your Apple Account", 1 << 6, 50.0);
+    for (tree, code) in [
+        (page(vec![secret(WEB)]), "never_here"),
+        (page(vec![apple, secret(0)]), "never_here"),
+        (named("Shop Pay"), "never_here"),
+        (named("우리은행"), "never_here"),
+        // Something of the system covers it.
+        (named(""), "covered"),
+        (
+            RawTree {
+                has_gaps: true,
+                ..page(vec![secret(0)])
+            },
+            "incomplete",
+        ),
+    ] {
+        let mut all = Setting::new().await;
+        all.phone.at().tree = Some(tree);
+        let answer = all.log_in().await;
+        all.assert_refused(&answer, code);
+        assert_eq!(all.vault.asked.load(Ordering::SeqCst), 0);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn only_the_allowed_app_gets_it() {
+    for (front, code) in [
+        (Front::App("com.example.other".into()), "wrong_app"),
+        (Front::Home, "wrong_app"),
+        (Front::Locked, "locked"),
+    ] {
+        let mut all = Setting::new().await;
+        all.phone.at().front = front;
+        let answer = all.log_in().await;
+        all.assert_refused(&answer, code);
+    }
+    let mut all = Setting::new().await;
+    let answer = all.ask(Request::Login {
+        entry: "Other".into(),
+        submit: false,
+    });
+    let answer = answer.await;
+    all.assert_refused(&answer, "not_allowed");
+    logins::remove(&all.folder.0, "Shop").unwrap();
+    let answer = all.log_in().await;
+    all.assert_refused(&answer, "not_allowed");
+}
+
+#[tokio::test(start_paused = true)]
+async fn what_changes_while_the_owner_agrees_counts() {
+    let slow = || Pretend {
+        takes: Duration::from_secs(5),
+        ..Pretend::default()
+    };
+    // Another app comes, the field goes, the owner takes it back or takes control.
+    for (what, code) in [
+        ("app", "wrong_app"),
+        ("field", "no_password_field"),
+        ("entry", "not_allowed"),
+        ("control", "taken_over"),
+    ] {
+        let mut all = Setting::with(slow()).await;
+        let (phone, dir) = (all.phone.clone(), all.folder.0.clone());
+        let change = async move {
+            sleep(Duration::from_secs(3)).await;
+            match what {
+                "app" => phone.at().front = Front::App("com.example.other".into()),
+                "field" => phone.at().tree = Some(page(vec![element("Name", FIELD, 100.0)])),
+                "entry" => logins::remove(&dir, "Shop").unwrap(),
+                _ => {
+                    let store = orchardhand::serve::state::Store::open(&dir).unwrap();
+                    store.update(|state| state.take()).unwrap();
+                }
+            }
+        };
+        let (answer, ()) = tokio::join!(all.log_in(), change);
+        println!("{what}");
+        all.assert_refused(&answer, code);
+        assert_eq!(all.vault.asked.load(Ordering::SeqCst), 1, "{what}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_entry_is_not_tried_again_at_once() {
+    let mut all = Setting::new().await;
+    assert_eq!(all.log_in().await.outcome, Ending::Sent);
+    let before = all.phone.at().keys;
+    let again = all.log_in().await;
+    assert_eq!(again.reason.unwrap().code, "tried_already");
+    assert_eq!(all.phone.at().keys, before);
+
+    // Ten minutes later it works, unless the last try was cut off.
+    let file = all.folder.0.join("vault.json");
+    for (is_cut, outcome) in [(false, Ending::Sent), (true, Ending::NotSent)] {
+        let mut saved: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        let it = &mut saved["allowed"][0];
+        assert_eq!(it["is_cut"], false);
+        it["tried"] = 1.into();
+        it["is_cut"] = is_cut.into();
+        std::fs::write(&file, saved.to_string()).unwrap();
+        all.phone.at().tree = Some(sign_in());
+        assert_eq!(all.log_in().await.outcome, outcome, "cut: {is_cut}");
+    }
+    // The owner allows it anew.
+    allow(&all.folder.0).await;
+    assert_eq!(all.log_in().await.outcome, Ending::Sent);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_try_that_is_cut_off_is_not_repeated() {
+    let mut all = Setting::new().await;
+    let (phone, dir) = (all.phone.clone(), all.folder.0.clone());
+    let take = async move {
+        wait_while!(phone.at().keys == 0);
+        let store = orchardhand::serve::state::Store::open(&dir).unwrap();
+        store.update(|state| state.take()).unwrap();
+    };
+    all.phone.at().touch_time = Duration::from_millis(300);
+    let (answer, ()) = tokio::join!(all.log_in(), take);
+    let code = answer.reason.as_ref().map(|why| why.code.as_str());
+    assert_eq!(
+        (answer.outcome, code),
+        (Ending::Unknown, Some("taken_over"))
+    );
+    assert!(all.typed().len() < PASSWORD.len(), "it stopped halfway");
+    // However long ago that was.
+    let file = all.folder.0.join("vault.json");
+    let mut saved: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    saved["allowed"][0]["tried"] = 1.into();
+    std::fs::write(&file, saved.to_string()).unwrap();
+    let entry = logins::find(&all.folder.0, "Shop");
+    assert_eq!(entry.unwrap_err().code, "tried_already");
+}
+
+/// What the app does once so many keys went out.
+async fn after_keys(phone: Fake, keys: usize, change: impl FnOnce(&mut RawTree)) {
+    wait_while!(phone.at().keys < keys);
+    change(phone.at().tree.as_mut().unwrap());
+}
+
+#[tokio::test(start_paused = true)]
+async fn it_stops_when_the_field_changes_between_keys() {
+    type Changes = fn(&mut RawTree);
+    let to_name: Changes = |tree| {
+        tree.elements[0].traits = Some(FIELD | CURSOR);
+        tree.elements[1].traits = Some(SECRET);
+    };
+    let cases: [(&str, Changes); 5] = [
+        ("the cursor goes to another field", to_name),
+        ("no cursor", |tree| tree.elements[1].traits = Some(SECRET)),
+        ("no mark", |tree| {
+            tree.elements[1].traits = Some(FIELD | CURSOR);
+        }),
+        ("another name", |tree| {
+            tree.elements[1].name = Some("New password".into());
+        }),
+        ("another place", |tree| {
+            tree.elements[1].frame = Some([60.0, 200.0, 310.0, 40.0]);
+        }),
+    ];
+    for (what, change) in cases {
+        // In the second group, so that the field held something before.
+        for submit in [false, true] {
+            let mut all = Setting::new().await;
+            let change = after_keys(all.phone.clone(), 7, change);
+            let (answer, ()) = tokio::join!(all.ask(login(submit)), change);
+            // The last key of the group is the last one of all: no other, and no Return.
+            println!("{what}, {:?}", answer.reason);
+            assert_eq!(answer.outcome, Ending::Unknown, "{what}");
+            assert_eq!(answer.reason.unwrap().code, "field_changed", "{what}");
+            assert_eq!(all.phone.at().keys, 10, "{what}");
+            let entry = logins::find(&all.folder.0, "Shop");
+            assert_eq!(entry.unwrap_err().code, "tried_already");
+        }
+    }
+    // A new page with the same field, which is empty.
+    let mut all = Setting::new().await;
+    let change = after_keys(all.phone.clone(), 10, |tree| tree.elements[1].value = None);
+    let (answer, ()) = tokio::join!(all.ask(login(true)), change);
+    assert_eq!(answer.outcome, Ending::Unknown);
+    assert_eq!(all.phone.at().keys, 10);
+    // In the first group, half of it is held back.
+    let mut all = Setting::new().await;
+    let change = after_keys(all.phone.clone(), 3, to_name);
+    let (answer, ()) = tokio::join!(all.ask(login(true)), change);
+    assert_eq!(answer.outcome, Ending::Unknown);
+    assert_eq!(all.phone.at().keys, 5);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_field_that_only_fills_is_the_same() {
+    let mut all = Setting::new().await;
+    let before = all.phone.at().trees;
+    // It hides what it holds, and a button to show it takes some of the width.
+    let fills = after_keys(all.phone.clone(), 3, |tree| {
+        tree.elements[1].value = Some("•••".into());
+        tree.elements[1].frame = Some([20.0, 150.0, 300.0, 40.0]);
+    });
+    let (answer, ()) = tokio::join!(all.ask(login(true)), fills);
+    assert_eq!(answer.outcome, Ending::Sent, "{:?}", answer.reason);
+    assert_eq!(all.phone.at().keys, PASSWORD.len() + 1);
+    // Before the vault is asked, before typing, with the keyboard, and after both groups.
+    assert_eq!(all.phone.at().trees - before, 5);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_reading_that_says_nothing_is_repeated_before_more_keys() {
+    let mut all = Setting::new().await;
+    let phone = all.phone.clone();
+    let gaps = async move {
+        wait_while!(phone.at().keys < 3);
+        phone.at().tree.as_mut().unwrap().has_gaps = true;
+        sleep(Duration::from_secs(2)).await;
+        assert_eq!(phone.at().keys, 5);
+        phone.at().tree.as_mut().unwrap().has_gaps = false;
+    };
+    let (answer, ()) = tokio::join!(all.log_in(), gaps);
+    assert_eq!(answer.outcome, Ending::Sent, "{:?}", answer.reason);
+    assert_eq!(all.typed(), PASSWORD);
+}
+
+#[tokio::test(start_paused = true)]
+async fn another_name_of_an_item_gives_no_other_try() {
+    let other = || Request::Login {
+        entry: "shop1".into(),
+        submit: false,
+    };
+    let mut all = Setting::new().await;
+    allow_as(Some("yes"), &all.folder.0, "shop1", APP)
+        .await
+        .unwrap();
+    assert_eq!(all.log_in().await.outcome, Ending::Sent);
+    let keys = all.phone.at().keys;
+    // Not even when the name that was used is gone.
+    for _ in 0..2 {
+        let again = all.ask(other()).await;
+        assert_eq!(again.reason.unwrap().code, "tried_already");
+        let _ = logins::remove(&all.folder.0, "Shop");
+    }
+    assert_eq!(all.phone.at().keys, keys);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_vault_can_refuse() {
+    let mut all = Setting::with(Pretend {
+        fails: Some(Failure::Refused),
+        ..Pretend::default()
+    })
+    .await;
+    allow_as(Some("yes"), &all.folder.0, "shop1", APP)
+        .await
+        .unwrap();
+    let answer = all.log_in().await;
+    all.assert_refused(&answer, "vault_failed");
+    // The owner is not asked again at once, under any name.
+    for name in ["Shop", "shop1"] {
+        let why = logins::find(&all.folder.0, name).unwrap_err();
+        assert_eq!(why.code, "tried_already");
+    }
+    let answer = all.log_in().await;
+    all.assert_refused(&answer, "tried_already");
+    assert_eq!(all.vault.asked.load(Ordering::SeqCst), 1);
+    // The owner can allow it at once, for all names.
+    allow(&all.folder.0).await;
+    assert!(logins::find(&all.folder.0, "shop1").is_ok());
+    let answer = all.log_in().await;
+    all.assert_refused(&answer, "vault_failed");
+    assert_eq!(all.vault.asked.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_owner_is_not_asked_again_after_no_answer() {
+    for (fails, code) in [
+        (Failure::Late, "tried_already"),
+        // Then nobody was asked.
+        (Failure::NotInstalled, "vault_failed"),
+    ] {
+        let vault = Pretend {
+            fails: Some(fails),
+            ..Pretend::default()
+        };
+        let mut all = Setting::with(vault).await;
+        let answer = all.log_in().await;
+        all.assert_refused(&answer, "vault_failed");
+        let answer = all.log_in().await;
+        all.assert_refused(&answer, code);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn letters_need_the_english_keyboard() {
+    for rows in [
+        [
+            "ㅂㅈㄷㄱㅅㅛㅕㅑㅐㅔ",
+            "ㅁㄴㅇㄹㅎㅗㅓㅏㅣ",
+            "ㅋㅌㅊㅍㅠㅜㅡ",
+        ],
+        ["azertyuiop", "qsdfghjklm", "wxcvbn"],
+        ["qwertzuiop", "asdfghjkl", "yxcvbnm"],
+        ["pyfgcrl", "aoeuidhtns", "qjkxbmwvz"],
+        ["qwertyuiop", "asdfghjklñ", "zxcvbnm"],
+        ["", "asd", ""],
+        ["", "", ""],
+    ] {
+        let mut all = Setting::new().await;
+        let mut tree = sign_in();
+        tree.elements.truncate(2);
+        tree.elements.extend(keyboard(rows));
+        all.phone.at().tree = Some(tree);
+        let answer = all.log_in().await;
+        println!("{rows:?}");
+        let code = match rows[1].is_empty() {
+            true => "no_password_field",
+            false => "screen_unreadable",
+        };
+        all.assert_refused(&answer, code);
+        assert!(logins::find(&all.folder.0, "Shop").is_ok());
+    }
+    // Shift changes how the keys look, not where they are.
+    let mut all = Setting::new().await;
+    let mut tree = sign_in();
+    tree.elements.truncate(2);
+    let capitals = QWERTY.map(str::to_uppercase);
+    tree.elements
+        .extend(keyboard(capitals.each_ref().map(|row| &**row)));
+    all.phone.at().tree = Some(tree);
+    assert_eq!(all.log_in().await.outcome, Ending::Sent);
+}
+
+#[tokio::test]
+async fn the_question_says_what_it_is_about() {
+    let folder = Folder::new();
+    let asked = Arc::new(std::sync::Mutex::new(String::new()));
+    let mut questions = Vec::new();
+    for (entry, app) in [("Shop", APP), ("Shop", "com.example.other"), ("two1", APP)] {
+        let said = asked.clone();
+        let person: Box<logins::Person> = Box::new(move |question| {
+            *said.lock().unwrap() = question;
+            Box::pin(async { Some("yes".into()) })
+        });
+        let vault = Pretend::default();
+        let done = logins::allow(&folder.0, &vault, Some(&*person), entry, app).await;
+        done.unwrap();
+        questions.push(asked.lock().unwrap().clone());
+    }
+    let replaces = format!("This replaces what you allowed as Shop before, for {APP}.");
+    let has = |at: usize, part: &str| questions[at].contains(part);
+    assert!(has(0, "for shop.example\n") && has(0, "/opt/pretend/op"));
+    assert!(!has(0, "me:") && !has(0, "token"), "no secret of the site");
+    assert!(!has(0, "This replaces") && has(1, &replaces));
+    assert!(has(2, "without a site") && !has(2, "This replaces"));
+}
+
+#[tokio::test]
+async fn only_the_owner_allows_an_entry() {
+    let folder = Folder::new();
+    let dir = &folder.0;
+    let nobody = logins::allow(dir, &Pretend::default(), None, "Shop", APP).await;
+    assert!(nobody.unwrap_err().to_string().contains("only the owner"));
+    for (answer, entry, app) in [
+        (Some("no"), "Shop", APP),
+        (Some("y"), "Shop", APP),
+        (None, "Shop", APP),
+        (Some("yes"), "shop", APP),
+        (Some("yes"), "Twice", APP),
+        (Some("yes"), "Mine", APP),
+        (Some("yes"), "Shop", "Notes"),
+        (Some("yes"), "Shop", BANK),
+        (Some("yes"), "Shop", "com.apple.Preferences"),
+        (Some("yes"), "Shop", "com.google.chrome.ios"),
+    ] {
+        let done = allow_as(answer, dir, entry, app).await;
+        assert!(done.is_err(), "{answer:?} {entry} {app}");
+    }
+    assert_eq!(logins::describe(dir).unwrap(), "No entry is allowed.");
+    // By its ID when the title is not enough.
+    allow_as(Some("yes"), dir, "two2", APP).await.unwrap();
+    allow(dir).await;
+    let list = logins::describe(dir).unwrap();
+    assert!(list.contains(&format!("Shop  {APP}")) && list.contains("two2"));
+
+    // Without a terminal, the command itself refuses too.
+    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_ohand"));
+    let command = command
+        .env("OHAND_STATE_DIR", dir)
+        .stdin(std::process::Stdio::null());
+    let out = command
+        .args(["vault", "allow", "Shop", "--app", APP])
+        .output();
+    let out = out.unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("only the owner"));
+}
+
+#[tokio::test]
+async fn a_damaged_list_allows_nothing() {
+    let folder = Folder::new();
+    std::fs::write(folder.0.join("vault.json"), "{}").unwrap();
+    let why = logins::find(&folder.0, "Shop").unwrap_err();
+    assert_eq!(why.code, "rules_unreadable");
+}
