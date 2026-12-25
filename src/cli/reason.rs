@@ -289,7 +289,6 @@ pub const PICK_AGAIN: &str = "Choose again from the list below, with its screen 
 /// When the answer already has the new screen.
 pub const CHOOSE_AGAIN: &str = "Choose again from the screen below, with its number in --screen.";
 
-/// What to do now. How it ended counts more than why.
 /// What to do after this. Why the iPhone cannot be reached is in the message, and
 /// nothing was sent then.
 pub fn next_for(outcome: Ending, why: Option<&Why>) -> Option<&'static str> {
@@ -313,6 +312,7 @@ pub fn unreachable_by(why: &Why) -> Option<Cause> {
     is_known.then_some(cause)
 }
 
+/// What to do now. How it ended counts more than why.
 fn next(outcome: Ending, code: &str) -> Option<&'static str> {
     match outcome {
         Ending::Unknown => Some(
