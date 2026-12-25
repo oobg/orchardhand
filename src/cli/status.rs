@@ -8,7 +8,7 @@ use tokio::time::timeout;
 
 use super::{
     answer::Why,
-    cause::{Cause, LastFailure},
+    cause::{Cause, LastFailure, by_line},
     devices::Found,
     saved,
     setup::words::Language,
@@ -140,7 +140,9 @@ impl Status {
             None if found.connected => status,
             None => status.because("not connected", &way),
         };
-        if let Some(why) = status.reason.as_mut().filter(|_| !found.connected) {
+        let says_so = |why: &Why| why.message.starts_with("cannot reach the iPhone");
+        let reason = status.reason.as_mut();
+        if let Some(why) = reason.filter(|why| !found.connected && !says_so(why)) {
             why.message = Error::Connect(why.message.clone()).to_string();
         }
         status.reached(way)
@@ -298,7 +300,7 @@ impl Status {
             let (when, means) = (saved::ago(last.age()), last.code.means());
             lines.push(format!("Last failure: {when}. {means}"));
         }
-        lines.extend(self.next.map(|next| format!("Next: {next}")));
+        lines.extend(self.next.map(|next| by_line(&format!("Next: {next}"))));
         if let Some(shortcut) = &self.shortcut {
             lines.push(match &shortcut.why_not {
                 None => "Shortcut on the iPhone: can take control".into(),
@@ -395,7 +397,9 @@ impl Status {
             lines.push(format!("마지막 실패는 {when} 있었습니다. {means}"));
         }
         lines
-            .extend(known.map(|(cause, _)| format!("이제 이렇게 하세요. {}", cause.in_korean().1)));
+            .extend(known.map(|(cause, _)| {
+                by_line(&format!("이제 이렇게 하세요. {}", cause.in_korean().1))
+            }));
         if let Some(shortcut) = &self.shortcut {
             lines.push(match &shortcut.why_not {
                 None => "아이폰의 단축어로 에이전트를 멈출 수 있습니다.".into(),
@@ -548,7 +552,7 @@ mod tests {
             let (means, next) = cause.in_korean();
             assert_eq!(said[..2], ["아이폰에 연결할 수 없습니다.", means]);
             assert_eq!(said[2], "자세한 이유는 영어로 이렇습니다. it said so");
-            assert!(said.last().unwrap().ends_with(next));
+            assert!(said.last().unwrap().ends_with(&by_line(next)));
             for text in [means, next] {
                 let ends = ["다.", "요."];
                 assert!(ends.iter().any(|end| text.ends_with(end)), "{text}");

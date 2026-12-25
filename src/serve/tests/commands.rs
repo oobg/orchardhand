@@ -1817,6 +1817,27 @@ async fn an_agent_with_the_name_of_the_commands_is_told_apart() {
     assert_eq!(who, [("commands".into(), true), ("commands".into(), false)]);
 }
 
+/// Only the answer of the server can say that nothing was sent.
+#[tokio::test]
+async fn a_command_that_is_stopped_before_its_turn_was_not_sent() {
+    let both = both(Fake::with(Trouble::Slow)).await;
+    let first = asks(&both.dir, &both.address, home());
+    super::in_use(&both.server.phone).await;
+    let stop = CancellationToken::new();
+    let (asked, says) = (home(), |_: &str| {});
+    let waits = keeper::ask_until(&stop, &both.dir, &both.address, &asked, &says, &|| {});
+    let stops = async {
+        wait_while!(both.desk.waiting() == 0);
+        stop.cancel();
+    };
+    let (answer, ()) = tokio::join!(waits, stops);
+    let answer = answer.unwrap();
+    assert_eq!(answer.outcome, Ending::NotSent, "{answer:?}");
+    assert!(!first.is_finished());
+    assert_eq!(first.await.unwrap().outcome, Ending::Sent);
+    assert_eq!(both.server.phone.homes().len(), 1);
+}
+
 // --- The server takes over from the background process ---
 
 type Keeping = tokio::task::JoinHandle<std::io::Result<()>>;

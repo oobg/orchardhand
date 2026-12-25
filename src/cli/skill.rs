@@ -17,6 +17,7 @@ use super::{
     setup::words::{Line, Words},
     steps::{Draft, Kept, MOST, blank, quoted},
     terminal::letter,
+    why,
 };
 use crate::{
     check::is_hidden,
@@ -294,21 +295,24 @@ pub async fn edit(dir: &Path, name: &str, editor: &str, person: Option<&Person>)
     );
     saved::write_new(&file, text.as_bytes())
         .map_err(|e| Error::Invalid(format!("cannot write a file to edit: {e}")))?;
-    let written = write_in(editor, &file).await;
-    let new = match written.map(|text| Own::read(own.app(), &text)) {
-        Ok(Ok(new)) => new,
+    if let Err(why) = write_in(editor, &file).await {
+        let _ = fs::remove_file(&file);
+        return Err(why);
+    }
+    // What cannot be read is not lost either.
+    let text = fs::read_to_string(&file).map_err(|e| {
+        why::EDITED_UNREADABLE.error(&[&file.display().to_string(), &e.to_string()])
+    })?;
+    let new = match Own::read(own.app(), &text) {
+        Ok(new) => new,
         // What they wrote is not lost.
-        Ok(Err(why)) => {
+        Err(why) => {
             return invalid(format!(
                 "nothing was changed. {why}. What you wrote is in {file}. Correct it there, and \
                  run: ohand preset save {name} \"{file}\" --app {app}",
                 file = file.display(),
                 app = own.app()
             ));
-        }
-        Err(why) => {
-            let _ = fs::remove_file(&file);
-            return Err(why);
         }
     };
     let _ = fs::remove_file(&file);
@@ -318,8 +322,8 @@ pub async fn edit(dir: &Path, name: &str, editor: &str, person: Option<&Person>)
     own::save(dir, name, new, Some(person)).await
 }
 
-/// What is in the file once the editor is closed.
-async fn write_in(editor: &str, file: &Path) -> Result<String> {
+/// Until the editor is closed.
+async fn write_in(editor: &str, file: &Path) -> Result<()> {
     let failed = |why: String| {
         Error::Invalid(format!(
             "nothing was changed, because {editor} {why}. EDITOR names another program"
@@ -340,7 +344,10 @@ async fn write_in(editor: &str, file: &Path) -> Result<String> {
     if !ended.success() {
         return Err(failed("ended with an error".into()));
     }
-    fs::read_to_string(file).map_err(|e| failed(format!("left no text: {e}")))
+    if !file.exists() {
+        return Err(failed("left no text".into()));
+    }
+    Ok(())
 }
 
 /// A draft does nothing, so nobody is asked about it. For a preset, the owner is.

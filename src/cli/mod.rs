@@ -70,6 +70,7 @@ use crate::{
         Format, Language, Report,
         compare::{self, Unlike},
     },
+    control::Limits,
     elements::{self, Bounds, Kind as ElementKind, Named, Part, Spot},
     notices::{self, Feed, Kind, Told},
     phone::{Error, Phone, Point, Result},
@@ -1437,14 +1438,21 @@ async fn carry_out(mut command: Command, given: Option<Address>) -> Result<ExitC
     };
     // Before anything is sent.
     refuse_terminal(image.as_deref())?;
-    let address = saved_or(find(given)?)?;
-    if let Some(zone) = inside {
-        request = request.inside(Zones::load(&dir)?.bounds(&address, &zone)?)?;
-    }
+    let waits = OnlyWaits::of(&request);
+    let by = match waits {
+        Some(waits) if !waits.show => By::Itself(waits),
+        waits => {
+            let address = saved_or(find(given)?)?;
+            if let Some(zone) = inside {
+                request = request.inside(Zones::load(&dir)?.bounds(&address, &zone)?)?;
+            }
+            By::Iphone(address, waits)
+        }
+    };
     let began = Instant::now();
     let answer = match named {
-        Some((name, once_per)) => run_named(&dir, &address, &request, &name, once_per).await,
-        None => ask(&dir, &address, &request).await,
+        Some((name, once_per)) => run_named(&dir, &by, &request, &name, once_per).await,
+        None => by.carry_out(&dir, &request, &|| {}).await,
     };
     let kind = history::kind(&request);
     finish(&dir, kind, answer, image.as_deref(), out, began)
@@ -1555,10 +1563,90 @@ fn show_times(dir: &Path, action: Option<StatsAction>, as_json: bool) -> Result<
     Ok(ExitCode::SUCCESS)
 }
 
+/// A run whose steps do nothing but wait. The iPhone has no part in that.
+struct OnlyWaits {
+    steps: usize,
+    seconds: f64,
+    /// They want a picture after it.
+    show: bool,
+}
+
+impl OnlyWaits {
+    fn of(request: &Request) -> Option<Self> {
+        let Request::Batch { steps, show, .. } = request else {
+            return None;
+        };
+        let each = steps.iter().map(|step| match step {
+            answer::Move::Wait { seconds } => Some(*seconds),
+            _ => None,
+        });
+        Some(Self {
+            steps: steps.len(),
+            seconds: each.sum::<Option<f64>>()?,
+            show: *show,
+        })
+    }
+
+    /// With the limits of every run.
+    async fn wait(&self, began: &(dyn Fn() + Sync)) -> Answer {
+        let refused = |code, why: String| Answer::new(Ending::NotSent, Some(Why::new(code, why)));
+        let (steps, most) = (Limits::default().batch_steps, session::batch_time());
+        if self.steps > steps {
+            let why = format!("a batch has between 1 and {steps} steps");
+            return refused(Code::Invalid, why);
+        }
+        if self.seconds > most.as_secs_f64() {
+            let why = format!("a batch can take at most {} seconds", most.as_secs());
+            return refused(Code::Invalid, why);
+        }
+        began();
+        tokio::select! {
+            () = tokio::time::sleep(Duration::from_secs_f64(self.seconds)) => {}
+            // Nothing was sent, so it can be repeated.
+            _ = tokio::signal::ctrl_c() => {
+                return refused(Code::Stopped, "you stopped it".into());
+            }
+        }
+        let mut answer = Answer::new(Ending::Ok, None);
+        answer.done = Some(self.steps);
+        answer
+    }
+}
+
+/// Who carries out a request.
+enum By {
+    /// First it may only wait, and then a picture is asked for.
+    Iphone(Address, Option<OnlyWaits>),
+    Itself(OnlyWaits),
+}
+
+impl By {
+    async fn carry_out(
+        &self,
+        dir: &Path,
+        request: &Request,
+        began: &(dyn Fn() + Sync),
+    ) -> Result<Answer> {
+        match self {
+            Self::Itself(waits) => Ok(waits.wait(began).await),
+            Self::Iphone(address, None) => ask_and(dir, address, request, began).await,
+            Self::Iphone(address, Some(waits)) => {
+                let waited = waits.wait(began).await;
+                if waited.outcome != Ending::Ok {
+                    return Ok(waited);
+                }
+                let mut answer = ask(dir, address, &Request::Screen).await?;
+                answer.done = waited.done;
+                Ok(answer)
+            }
+        }
+    }
+}
+
 /// Only when no run with this name stands in the way.
 async fn run_named(
     dir: &Path,
-    address: &Address,
+    by: &By,
     request: &Request,
     name: &str,
     once_per: Option<std::time::Duration>,
@@ -1568,7 +1656,7 @@ async fn run_named(
         Err(why) => return Ok(Answer::refused(request, why)),
     };
     let held = || run.lock().unwrap_or_else(PoisonError::into_inner);
-    let answer = ask_and(dir, address, request, &|| held().begins()).await;
+    let answer = by.carry_out(dir, request, &|| held().begins()).await;
     // Without an answer, dropping it says how far it came.
     if let Ok(answer) = &answer {
         let run = run.into_inner().unwrap_or_else(PoisonError::into_inner);
@@ -1588,12 +1676,16 @@ async fn ask_and(
     began: &(dyn Fn() + Sync),
 ) -> Result<Answer> {
     let say = |message: &str| eprintln!("{message}");
+    let stop = CancellationToken::new();
+    let asked = keeper::ask_until(&stop, dir, address, request, &say, began);
+    let stops = async {
+        let _ = tokio::signal::ctrl_c().await;
+        stop.cancel();
+        std::future::pending().await
+    };
     tokio::select! {
-        answer = keeper::ask(dir, address, request, &say, began) => answer,
-        // Leaving is enough to stop the request.
-        _ = tokio::signal::ctrl_c() => {
-            Ok(keeper::interrupted(request, Why::new(Code::Stopped, "you stopped it")))
-        }
+        answer = asked => answer,
+        () = stops => unreachable!("never ends"),
     }
 }
 
@@ -2889,8 +2981,7 @@ fn next_of(answer: &Answer) -> Option<String> {
     if answer.list.is_some() && answer.outcome == Ending::NotSent {
         return Some(reason::PICK_AGAIN.into());
     }
-    let code = answer.reason.as_ref().map_or("", |why| &why.code);
-    let next = reason::next(answer.outcome, code)?;
+    let next = reason::next_for(answer.outcome, answer.reason.as_ref())?;
     // Cells only count in a picture with a grid.
     Some(match answer.grid {
         Some(_) => next.replace("`ohand screen ", "`ohand grid screen "),
@@ -2949,7 +3040,7 @@ pub(crate) fn describe(answer: &Answer) -> String {
         text += &format!("  found by sound: {name}");
     }
     if let Some(next) = next_of(answer) {
-        text += &format!("\nNext: {next}");
+        text += &format!("\nNext: {}", cause::by_line(&next));
     }
     if let Some(screen) = &answer.screen {
         text += &format!("\nThe screen now: {}", screen.trim_end());

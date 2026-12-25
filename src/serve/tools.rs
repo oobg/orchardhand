@@ -34,8 +34,10 @@ use crate::{
     aloud::warn_once,
     cli::{
         alias::check_name,
+        answer::Why,
         own::By,
-        runs::{Agent, Kept, Run},
+        reason::Code,
+        runs::{self, Agent, Kept, Run},
         screen_state::ScreenState,
         setup::words::{Line, Words},
         skill,
@@ -92,6 +94,42 @@ enum Reason {
     /// The user took control. It is not sent later.
     TakenOver,
 }
+
+/// The same for a batch, which can have a name.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum BatchReason {
+    /// The user took control. It is not sent later.
+    TakenOver,
+    /// Another run with this name waits or runs.
+    AlreadyRunning,
+    /// A run with this name was sent within `once_per`. Nothing is left to do.
+    AlreadyDone,
+    /// The last run with this name, within `once_per`, may have done all or a part of its
+    /// steps. Ask the user before you send it again.
+    RunUnclear,
+}
+
+impl BatchReason {
+    /// The words of the commands name their options, so these are other ones.
+    fn of(why: Why) -> (Option<Self>, String) {
+        let is = |code: Code| why.code == code.as_str();
+        let (reason, next) = if is(Code::AlreadyRunning) {
+            (Self::AlreadyRunning, "Wait until it has ended")
+        } else if is(Code::AlreadyDone) {
+            (Self::AlreadyDone, "So there is nothing to do")
+        } else if is(Code::RunUnclear) {
+            (Self::RunUnclear, UNCLEAR)
+        } else {
+            return (None, why.message);
+        };
+        (Some(reason), format!("{}. {next}", why.message))
+    }
+}
+
+const UNCLEAR: &str = "It may have done all or a part of its steps, so it is not repeated. Ask the user to \
+     look on the iPhone at what this routine changes, and at `ohand runs` on their computer. Only \
+     when they say that it is still needed, send it without once_per";
 
 #[derive(Debug, Serialize, JsonSchema)]
 struct Status {
@@ -660,9 +698,15 @@ struct Batch {
     #[serde(default)]
     capture: Option<u64>,
     /// A name for this routine, such as "morning": up to 40 letters, digits, - and _.
-    /// Nothing is sent while another batch of yours with the same name waits or runs.
+    /// Nothing is sent while another run with the same name waits or runs, also one of the
+    /// user or of another agent.
     #[serde(default)]
     name: Option<String>,
+    /// Needs `name`. Also send nothing when a run with this name may have done something in
+    /// this time, such as "30m", "12h" or "1d", up to "30d". For a routine that may be asked
+    /// for twice.
+    #[serde(default)]
+    once_per: Option<String>,
     /// How to show the screen at the end. "picture" is the default, "nothing" the fastest.
     /// "text" is as from iphone_read_screen. "choices" is a short list for `pick` in
     /// iphone_tap.
@@ -702,7 +746,7 @@ struct BatchReport {
     outcome: BatchOutcome,
     /// Why it was stopped or refused, for the cases that programs have to know.
     #[serde(skip_serializing_if = "Option::is_none")]
-    reason: Option<Reason>,
+    reason: Option<BatchReason>,
     /// How many steps were done.
     done: usize,
     /// The steps that an if_name or repeat_until_name left out, counted from 1.
@@ -825,6 +869,19 @@ pub fn called(message: &[u8]) -> Option<(String, Rights)> {
 
 const NO_LIST: &str = "the list of runs on the user's computer cannot be used, so nothing was sent. \
      Leave out the name, or ask the user to run `ohand runs` there, which says why";
+
+/// Why a batch with a name does not begin.
+enum NoRun {
+    /// The name has nothing to do with it.
+    Refused(Box<Batched>),
+    Name(Option<BatchReason>, String),
+}
+
+impl From<String> for NoRun {
+    fn from(why: String) -> Self {
+        Self::Name(None, why)
+    }
+}
 
 #[derive(Clone)]
 pub struct Tools {
@@ -1069,27 +1126,31 @@ impl Tools {
                 if let Some(stopped) = &mut failed.stopped {
                     stopped.step = steps.len();
                 }
-                return batch_report(failed, Times::default());
+                return batch_report(failed, None, Times::default());
             }
         }
         let steps = steps
             .into_iter()
             .map(|step| self.named(step))
             .collect::<Vec<_>>();
-        let run = match batch.name {
-            Some(name) => match self.start_run(&parts, name).await {
-                Ok(run) => Some(run),
-                Err(why) => {
-                    let failed = Batched::failed(steps.len(), false, why);
-                    return batch_report(failed, Times::default());
-                }
-            },
-            None => None,
-        };
+        let of = steps.len();
         let order = Order::Batch {
             steps,
             capture: batch.capture,
             then: then(batch.answer, batch.goal, batch.show),
+        };
+        let run = match (batch.name, batch.once_per) {
+            (None, None) => None,
+            (name, once_per) => match self.start_run(&parts, &order, name, once_per).await {
+                Ok(run) => Some(run),
+                Err(NoRun::Refused(batch)) => {
+                    return batch_report(*batch, None, Times::default());
+                }
+                Err(NoRun::Name(reason, why)) => {
+                    let failed = Batched::failed(of, false, why);
+                    return batch_report(failed, reason, Times::default());
+                }
+            },
         };
         self.submit_run(&parts, left, order, batch.small, run).await
     }
@@ -1330,31 +1391,52 @@ impl Tools {
         })
     }
 
-    /// The same rule as for `ohand run --name`.
-    async fn start_run(&self, parts: &Parts, name: String) -> Result<Kept, String> {
+    /// The same rule as for `ohand run --name --once-per`.
+    async fn start_run(
+        &self,
+        parts: &Parts,
+        order: &Order,
+        name: Option<String>,
+        once_per: Option<String>,
+    ) -> Result<Kept, NoRun> {
         let Some(caller) = parts.extensions.get::<Caller>().cloned() else {
-            return Err(UNCHECKED.into());
+            return Err(UNCHECKED.to_owned().into());
         };
+        let name = name.ok_or_else(|| "once_per needs a name".to_owned())?;
         check_name(&name).map_err(|e| e.to_string())?;
+        let once_per = once_per.as_deref().map(runs::duration).transpose();
+        let once_per = once_per.map_err(|why| format!("once_per: {why}"))?;
+        if once_per.is_some_and(|time| time > runs::LONGEST_OF_AGENT) {
+            return Err("once_per can be up to 30d".to_owned().into());
+        }
+        // Whoever may not do it hears nothing about the name either.
+        match self.desk.check(&caller, order) {
+            Ok(()) => {}
+            Err(Answer::Batch(batch)) => return Err(NoRun::Refused(batch)),
+            Err(_) => return Err(UNCHECKED.to_owned().into()),
+        }
         let folder = self.runs.clone();
         let starting = tokio::task::spawn_blocking(move || {
             let agent = Agent {
                 connection: &caller.connection,
                 app: &caller.app,
             };
-            Run::start(&folder, Some(agent), &name, None)
+            Run::start(&folder, Some(agent), &name, once_per)
         });
         match starting.await {
             Ok(Ok(Ok(run))) => Ok(Kept::new(run)),
-            Ok(Ok(Err(why))) => Err(why.message),
+            Ok(Ok(Err(why))) => {
+                let (reason, why) = BatchReason::of(why);
+                Err(NoRun::Name(reason, why))
+            }
             // It can name files of this computer, which is nothing for an agent.
             Ok(Err(e)) => {
                 warn_once(Words::because(Line::ListRefused, &e), || {
                     complain!("warning: a batch with a name was refused: {e}");
                 });
-                Err(NO_LIST.into())
+                Err(NO_LIST.to_owned().into())
             }
-            Err(_) => Err(NO_LIST.into()),
+            Err(_) => Err(NO_LIST.to_owned().into()),
         }
     }
 
@@ -1411,7 +1493,7 @@ impl Tools {
                 CallToolResult::success(vec![picture(&view), ContentBlock::text(about), time])
             }
             Answer::Acted(acted) => report(acted, times),
-            Answer::Batch(batch) => batch_report(*batch, times),
+            Answer::Batch(batch) => batch_report(*batch, None, times),
             // Only [`Self::iphone_draft_skill`] asks for it.
             Answer::Drafted(_) => refused("this is not for you".into()),
         };
@@ -1511,7 +1593,8 @@ fn report(acted: Acted, time: Times) -> CallToolResult {
     result
 }
 
-fn batch_report(batch: Batched, time: Times) -> CallToolResult {
+/// `reason`: why its name kept it from beginning.
+fn batch_report(batch: Batched, reason: Option<BatchReason>, time: Times) -> CallToolResult {
     let is_whole = batch.stopped.is_none();
     let report = serde_json::json!(BatchReport {
         outcome: match batch.outcome {
@@ -1520,7 +1603,7 @@ fn batch_report(batch: Batched, time: Times) -> CallToolResult {
             control::Outcome::NotSent => BatchOutcome::NotSent,
             control::Outcome::Unknown => BatchOutcome::Unknown,
         },
-        reason: batch.taken_over.then_some(Reason::TakenOver),
+        reason: reason.or(batch.taken_over.then_some(BatchReason::TakenOver)),
         done: batch.acted(),
         left_out: batch.left_out.iter().map(|step| step + 1).collect(),
         step_ms: {
