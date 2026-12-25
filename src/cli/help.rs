@@ -549,6 +549,7 @@ pub const MORE: &[More] = &[
             "It has 2 minutes. While `ohand serve` runs, waits and text that alone take longer are refused before the first step.",
             "It needs no picture when it begins with open, home, back or recents and has no tap or swipe. Nor when it begins with tap --name and has no point, swipe or --keyboard.",
             "tap --name reads the screen right before, so it also works after a type. It stops when not exactly one thing fits, and at names like Send, Delete or OK.",
+            "For the only search field on the screen, tap --type search_field works without a name. type --type search_field types only if it has the cursor.",
             "For a button that opens a field, name the field: type --name To \"Kim\" types only if that field has the cursor.",
             "Put type first, or right after the tap on its field, and then without --keyboard. It waits for the cursor and the keyboard. If the field ends up with another text, the run stops.",
             "After a tap and a type, look before the next tap at a point or swipe, because the keyboard moves the screen. Or tap by name.",

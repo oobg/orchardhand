@@ -2386,6 +2386,16 @@ async fn a_search_field_without_a_name_is_chosen_by_its_type() {
         let nameless = list.items.iter().filter(|item| item.name.is_empty());
         let open: Vec<_> = nameless.map(|item| item.needs_name).collect();
         assert_eq!(open, vec![false; usize::from(code.is_none())], "{names:?}");
+        let text = list.text();
+        assert!(!text.contains("Search"), "{text}");
+        if code.is_none() {
+            let nameless = list.items.iter().find(|item| item.name.is_empty());
+            let number = nameless.unwrap().number;
+            let line = format!("{number} search_field \"\"\n");
+            assert!(text.contains(&line), "{text}");
+            let answer = ask(&mut session, pick(&list.screen, number, false)).await;
+            assert_eq!(answer.outcome, Ending::Sent, "{:?}", answer.reason);
+        }
         let answer = ask(&mut session, tap()).await;
         let got = answer.reason.as_ref().map(|why| why.code.as_str());
         assert_eq!(got, code, "{names:?}");
@@ -2397,7 +2407,7 @@ async fn a_search_field_without_a_name_is_chosen_by_its_type() {
         let answer = ask(&mut session, batch(vec![step])).await;
         let got = answer.reason.as_ref().map(|why| why.code.as_str());
         assert_eq!(got, code, "{names:?}");
-        assert_eq!(phone.taps(), if code.is_none() { 2 } else { 0 });
+        assert_eq!(phone.taps(), if code.is_none() { 3 } else { 0 });
     }
 
     // One whose name is left out, because a password is in it, may be called anything.
