@@ -958,7 +958,12 @@ async fn a_link_goes_only_to_an_app_that_the_owner_allows_it_for() {
     assert!(ways.iter().all(|(is_sent, _)| *is_sent), "{ways:?}");
     assert_eq!(both.server.phone.actions(), opened("com.apple.Maps", maps));
 
-    refused(NOTES, link, "ohand links allow com.example.notes notes-example").await;
+    refused(
+        NOTES,
+        link,
+        "ohand links allow com.example.notes notes-example",
+    )
+    .await;
     let allow = |app: &str| Allowed::new(app, "notes-example").unwrap();
     store
         .update(|state| state.links.insert(allow(NOTES)))

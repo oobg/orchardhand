@@ -163,9 +163,9 @@ impl fmt::Display for Refused {
                  to be written as %20"
             ),
             Self::Scheme => f.write_str("give the scheme, which is what is before the colon"),
-            Self::SignIn => f.write_str(
-                "a link that signs in, or has a user name or password, is never opened",
-            ),
+            Self::SignIn => {
+                f.write_str("a link that signs in, or has a user name or password, is never opened")
+            }
             Self::Never(scheme) => write!(
                 f,
                 "{scheme} links are never opened in this app. They can start something by \
@@ -399,7 +399,11 @@ mod tests {
             assert_eq!(why, Refused::Link);
             assert!(!format!("{why} {why:?}").contains("secret"));
         }
-        for link in ["notes-example://secret", "other-example://secret", "tel:secret"] {
+        for link in [
+            "notes-example://secret",
+            "other-example://secret",
+            "tel:secret",
+        ] {
             let told = format!("{:?}", check(NOTES, link, &allowed));
             assert!(!told.contains("secret"), "{told}");
         }

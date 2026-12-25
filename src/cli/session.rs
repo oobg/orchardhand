@@ -1681,10 +1681,7 @@ impl Session {
         }
         let is_guided = policy.protects(&bundle_id);
         if link.is_some() && !policy.may_follow_links(&bundle_id) {
-            return Err(Why::new(
-                Code::Protected,
-                NO_LINK,
-            ));
+            return Err(Why::new(Code::Protected, NO_LINK));
         }
         let mut launch = Launch {
             app: bundle_id,
