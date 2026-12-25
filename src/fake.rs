@@ -605,7 +605,11 @@ impl Device for Fake {
         if self.state().trouble == Trouble::Apps {
             std::future::pending::<()>().await;
         }
-        self.act(format!("open {}", app.app)).await?;
+        let link = app
+            .link
+            .as_ref()
+            .map_or(String::new(), |url| format!(" {url}"));
+        self.act(format!("open {}{link}", app.app)).await?;
         self.takes(|pace| pace.launch).await;
         let mut state = self.state();
         if state.front != Front::Hidden {

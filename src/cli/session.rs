@@ -18,6 +18,7 @@ use super::{
     },
     calls::{Calls, Measured},
     devices::Found,
+    links::is_web,
     names, picture,
     reason::Code,
     rules::{Policy, Rules},
@@ -329,7 +330,13 @@ impl Session {
             Request::Screen => self.screen(timer).await,
             Request::Read { json, ids, part } => self.read(*json, *ids, part, timer).await,
             Request::Check { json } => self.check(*json, timer).await,
-            Request::Open { app, show } => self.open(app, *show, timer).await,
+            Request::Open { app, show } => self.open(app, None, *show, timer).await,
+            Request::Link { app, url, show } => {
+                if !is_bundle_id(app) || !url::Url::parse(url).is_ok_and(|url| is_web(&url)) {
+                    return Err(Why::new(Code::Invalid, "this opens only pages"));
+                }
+                self.open(app, Some(url), *show, timer).await
+            }
             Request::Batch {
                 steps,
                 capture,
@@ -1296,7 +1303,13 @@ impl Session {
         Ok(answer)
     }
 
-    async fn open(&mut self, app: &str, show: bool, timer: &mut Timer) -> Result<Answer, Why> {
+    async fn open(
+        &mut self,
+        app: &str,
+        link: Option<&str>,
+        show: bool,
+        timer: &mut Timer,
+    ) -> Result<Answer, Why> {
         let mut found = timer.time("find app", self.locate(&[app], true)).await?;
         let Located {
             bundle_id,
@@ -1305,8 +1318,9 @@ impl Session {
         if self.rules.permit()?.protects(&bundle_id) {
             return Err(Why::new(Code::Protected, "the owner protects this app"));
         }
-        let launch = Launch {
+        let mut launch = Launch {
             app: bundle_id,
+            link: link.map(Into::into),
             ..Launch::default()
         };
         let control = self.asking();
@@ -1324,6 +1338,8 @@ impl Session {
             let going = control.go(control::Go::Home, keep_out.unwrap_or_default());
             let home = timer.time("home", self.watched(going)).await;
             if home.0.outcome == Outcome::Sent && home.1.is_none() {
+                // It has the address already.
+                launch.link = None;
                 tries = "the app was opened twice, the second time from the Home Screen,";
                 report = timer
                     .time("input again", self.watched(control.open(launch)))
