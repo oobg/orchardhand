@@ -183,8 +183,8 @@ codes! {
         "The text of the screen came in a form that ohand does not know."
         "Look at a picture instead: `ohand screen --image now.png`.";
     CleanupUnconfirmed "cleanup_unconfirmed"
-        "The iPhone did not confirm that the last reading of its screen ended, so ohand does not read it again."
-        "Look at pictures: `ohand screen --image now.png`. Tell the owner if the iPhone feels slow. A restart of it helps, then `ohand stop`.";
+        "The iPhone did not confirm that the last readings of its screen ended, also over a new connection, so ohand does not read it again for a minute."
+        "Look at pictures until then: `ohand screen --image now.png`. Tell the owner if the iPhone feels slow. A restart of it helps, then `ohand stop`.";
     CannotType "cannot_type"
         "No key makes one of these characters, such as an emoji."
         "Leave the character out, or ask the owner to type it.";

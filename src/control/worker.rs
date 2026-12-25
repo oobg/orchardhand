@@ -211,6 +211,10 @@ const LAST_LISTING: Duration = Duration::from_secs(2);
 const APPS_AGAIN: Duration = Duration::from_secs(30);
 const APPS_AGAIN_MOST: Duration = Duration::from_secs(300);
 
+/// When the new connection for a reading gives no more readings either, callers hear why
+/// for so long, before there is another one.
+const RENEWED: Duration = Duration::from_secs(60);
+
 /// From there until the connection is closed.
 const HEARS_CANCEL: Duration = Duration::from_millis(100);
 
@@ -362,6 +366,8 @@ pub(super) struct Worker<C: Connect> {
     handed_over: bool,
     /// When the connection stopped answering.
     quiet_since: Option<Instant>,
+    /// When the last one was replaced because it gave no more readings.
+    renewed: Option<Instant>,
     listing: Option<ListingApps>,
     /// See [`Control::are_apps_silent`].
     apps_silent: Arc<AtomicBool>,
@@ -495,6 +501,7 @@ impl<C: Connect> Worker<C> {
             text_deleted: false,
             handed_over: false,
             quiet_since: None,
+            renewed: None,
             listing: None,
             apps_silent: Arc::default(),
             apps_pace: Pace::new(APPS_AGAIN, APPS_AGAIN_MOST),
@@ -589,6 +596,13 @@ impl<C: Connect> Worker<C> {
                 self.handed_over = true;
                 let _ = tx.send(self.release().await);
             }
+            if self.needs_another() {
+                self.renewed = Some(Instant::now());
+                if !Box::pin(self.connect_again(jobs, rests)).await {
+                    return;
+                }
+                continue;
+            }
             if self.device.is_some()
                 && let Some(job) = self.waiting.pop_front()
             {
@@ -619,6 +633,16 @@ impl<C: Connect> Worker<C> {
     }
 
     // --- Connection ---
+
+    /// The next request reads the screen, and only a new connection still can. Never while
+    /// something is held down, and not again when the last one did not help for long.
+    fn needs_another(&self) -> bool {
+        let job = self.waiting.front();
+        job.is_some_and(|job| job.ask.may_begin_anew() && !job.turn.has_left())
+            && self.device.as_ref().is_some_and(Device::is_reading_stuck)
+            && self.held.is_empty()
+            && self.renewed.is_none_or(|at| at.elapsed() >= RENEWED)
+    }
 
     fn wake_at(&self) -> Instant {
         if self.device.is_none() {
@@ -706,6 +730,12 @@ impl<C: Connect> Worker<C> {
             let _ = call!(self, self.limits.call, ask_front());
             return true;
         }
+        self.connect_again(jobs, rests).await
+    }
+
+    /// An old connection stays until the new one works. The answer is that of
+    /// [`Self::maintain`].
+    async fn connect_again(&mut self, jobs: &mut mpsc::Receiver<Job>, rests: &mut Rests) -> bool {
         if self.device.is_none() && self.failures == 0 {
             self.link.send_replace(Link::Connecting);
         }

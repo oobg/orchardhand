@@ -173,6 +173,11 @@ impl Tailscale {
             .map_err(|e| Fault::Failed(e.to_string()))?;
         *self.latest.lock().unwrap_or_else(PoisonError::into_inner) =
             Some((native.adapter.clone(), native.rsd.clone()));
+        // The old connection is closed before anybody reads over this one, and with it
+        // whatever still ran there.
+        if self.turns.are_stuck() {
+            self.turns = tree::Turns::default();
+        }
         Ok(IPhone::new(
             native.adapter,
             native.rsd,
@@ -910,6 +915,10 @@ impl Device for IPhone {
                 _ => Power::default(),
             }
         })
+    }
+
+    fn is_reading_stuck(&self) -> bool {
+        self.turns.are_stuck()
     }
 
     fn has_emoji_keyboard(&self) -> bool {

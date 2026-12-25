@@ -498,6 +498,10 @@ impl Device for Fake {
         None
     }
 
+    fn is_reading_stuck(&self) -> bool {
+        false
+    }
+
     fn has_emoji_keyboard(&self) -> bool {
         false
     }

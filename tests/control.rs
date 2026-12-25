@@ -95,6 +95,10 @@ struct Phone {
     /// What reading the screen as text gives, and what happens meanwhile.
     tree: Result<RawTree, Unread>,
     trees_read: usize,
+    /// On so many connections from now on, the first reading never ends.
+    endless: usize,
+    /// It did not on this connection.
+    is_stuck: bool,
     during_tree: Option<Then>,
     during_second_tree: Option<Then>,
     /// At this one, counted from 1.
@@ -220,6 +224,7 @@ impl Connect for Fake {
         if p.refuse_all || p.refusals.pop_front().unwrap_or(false) {
             return Err(Fault::Failed("refused".into()));
         }
+        p.is_stuck = false;
         Ok(Line(self.0.clone()))
     }
 }
@@ -546,6 +551,10 @@ impl Page {
 }
 
 impl Device for Line {
+    fn is_reading_stuck(&self) -> bool {
+        self.0.lock().unwrap().is_stuck
+    }
+
     fn has_emoji_keyboard(&self) -> bool {
         self.0.lock().unwrap().emoji_keyboard
     }
@@ -608,6 +617,9 @@ impl Device for Line {
             let delay = phone.lock().unwrap().read_delay;
             sleep(delay).await;
             let mut p = phone.lock().unwrap();
+            if p.is_stuck {
+                return Err(Unread::CleanupUnconfirmed);
+            }
             p.trees_read += 1;
             if let Some(change) = p.during_tree.take() {
                 change(&mut p);
@@ -626,7 +638,11 @@ impl Device for Line {
                 return Ok(RawTree::default());
             }
             let mut tree = p.tree.clone();
+            if p.endless > 0 {
+                (p.endless, p.is_stuck) = (p.endless - 1, true);
+            }
             if let Ok(tree) = &mut tree {
+                tree.has_ended = !p.is_stuck;
                 tree.has_ids &= !quick;
                 match p.form.is_empty() {
                     true => {
@@ -876,6 +892,8 @@ fn phone() -> Shared {
             ..RawTree::default()
         }),
         trees_read: 0,
+        endless: 0,
+        is_stuck: false,
         during_tree: None,
         during_second_tree: None,
         during_later_tree: None,
@@ -7567,6 +7585,66 @@ async fn late_news_never_lets_a_picture_of_another_app_out() {
 }
 
 // --- Tapping what was just read ----------------------------------------------
+
+#[tokio::test(start_paused = true)]
+async fn after_a_reading_without_an_end_a_new_connection_reads_again_once() {
+    let phone = phone();
+    at(&phone).endless = 1;
+    let control = start(&phone);
+    let tree = control.read_tree(Read::default()).await.unwrap();
+    assert!(!tree.elements.is_empty());
+    let report = control.tap_read(reading(), first).await;
+    assert_eq!(report.outcome, Outcome::Sent, "{:?}", report.reason);
+    assert_eq!(at(&phone).connected_at.len(), 2);
+    // The new connection does not help either.
+    at(&phone).endless = 2;
+    sleep(Duration::from_secs(60)).await;
+    let stuck = async || control.read_tree(Read::default()).await.map(drop);
+    for expected in [Ok(()), Ok(()), Err(Unread::CleanupUnconfirmed)] {
+        assert_eq!(stuck().await, expected);
+        assert!(at(&phone).connected_at.len() <= 3);
+    }
+    // It is only tried again after a while.
+    sleep(Duration::from_secs(60)).await;
+    assert_eq!(stuck().await, Ok(()));
+    assert_eq!(at(&phone).connected_at.len(), 4);
+}
+
+#[tokio::test(start_paused = true)]
+async fn there_is_no_new_connection_for_a_reading_while_a_finger_may_be_down() {
+    let phone = phone();
+    let control = start(&phone);
+    let task = running(&control, long_press()).await;
+    at(&phone).deaf = true;
+    assert!(!control.stop().await);
+    task.await.unwrap();
+    at(&phone).is_stuck = true;
+    let how = Read::default;
+    let refused = control.read_tree(how()).await;
+    assert_eq!(refused.unwrap_err(), Unread::CleanupUnconfirmed);
+    assert_eq!(at(&phone).connected_at.len(), 1);
+    // Lifted first, and only then replaced.
+    at(&phone).deaf = false;
+    sleep(Duration::from_secs(5)).await;
+    assert_eq!(at(&phone).events.last(), Some(&Event::Up));
+    control.read_tree(how()).await.unwrap();
+    assert_eq!(at(&phone).connected_at.len(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn what_rests_on_a_picture_keeps_its_connection() {
+    let phone = phone();
+    let control = start(&phone);
+    let shot = control.capture().await.unwrap();
+    at(&phone).is_stuck = true;
+    let tap = Tap {
+        seen: Some(shot.id),
+        ..middle()
+    };
+    let report = control.tap(tap).await;
+    assert_eq!(report.outcome, Outcome::Sent, "{:?}", report.reason);
+    assert_eq!(at(&phone).connected_at.len(), 1);
+}
 
 fn reading() -> TapRead {
     TapRead {
