@@ -651,7 +651,8 @@ impl Session {
         timer: &mut Timer,
     ) -> Result<(Front, Tree), Why> {
         self.recheck_switcher(timer).await;
-        let before = timer.time("front", self.front()).await?;
+        // The reading itself makes sure of the app in front, but knows no app switcher.
+        self.allowed(&Front::Home)?;
         let how = Read {
             keep_out: self.still_permitted()?.protected(),
             quick: !ids,
@@ -665,19 +666,26 @@ impl Session {
         if let Some(why) = stopped {
             return Err(why);
         }
-        // When it was refused, what is in front now says more.
-        if let Err(unread) = &tree
-            && !matches!(unread, Unread::Refused(_))
-        {
-            return Err(Why::from(unread));
-        }
+        let changed = || Why::new(Code::AppChanged, CHANGED_WHILE_READING);
+        let tree = match tree {
+            Ok(tree) => tree,
+            Err(unread @ Unread::Refused(_)) => {
+                self.still_permitted()?;
+                // What is in front now says more.
+                timer.time("check", self.front()).await?;
+                return Err(match &unread {
+                    Unread::Refused(
+                        Reason::ScreenMoved | Reason::KeptOut(_) | Reason::NotInFront(_),
+                    ) => changed(),
+                    unread => Why::from(unread),
+                });
+            }
+            Err(unread) => return Err(Why::from(&unread)),
+        };
         self.still_permitted()?;
-        let after = timer.time("check", self.front()).await?;
-        if after != before {
-            return Err(Why::new(Code::AppChanged, CHANGED_WHILE_READING));
-        }
-        let tree = tree.map_err(|unread| Why::from(&unread))?;
-        Ok((after, tree))
+        let front = tree.front.clone().ok_or_else(changed)?;
+        self.allowed(&front)?;
+        Ok((front, tree))
     }
 
     /// Puts a picture into the answer, if the same allowed app was in front
