@@ -40,7 +40,7 @@ use super::{
     session::Session,
     steps::{Draft, Kept, Steps},
     switcher::Memory,
-    times,
+    times, versions,
     way::{self, Kind},
     wire::{self, Client, FromKeeper, Listener, Server, ToKeeper},
 };
@@ -752,9 +752,10 @@ pub async fn run() -> Result<()> {
     if let Some(proxy) = address.proxy {
         phone = phone.proxy(proxy);
     }
-    keep(&saved::folder()?, address, phone, IDLE)
-        .await
-        .map_err(failed)
+    let dir = saved::folder()?;
+    // Nobody hears this process. The next command at a terminal says it.
+    versions::follow(&dir, |_| {});
+    keep(&dir, address, phone, IDLE).await.map_err(failed)
 }
 
 // --- The commands ---

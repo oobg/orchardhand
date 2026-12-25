@@ -20,7 +20,7 @@ use super::{
 };
 use crate::{
     aloud,
-    cli::{keeper, saved::Address, setup::words::Words},
+    cli::{keeper, saved::Address, setup::words::Words, versions},
     control::{Connect, Fault, Say, Services, iphone::Tailscale},
     ending::asked_to_end,
     identity::Pairing,
@@ -146,6 +146,7 @@ async fn with_iphone_until(
     };
     // The commands and the server would both send inputs to the iPhone.
     let _claim = keeper::take_over(options.store.dir()).await?;
+    versions::follow(options.store.dir(), |notice| say!("{notice}"));
     let file = iphone.pairing_file.clone();
     let phone = move |key| {
         say!("Connecting to the iPhone now. If its developer image is missing, it is restored.");
