@@ -966,7 +966,7 @@ async fn a_part_of_settings_is_only_that_part() {
     let answer = read(Part::Summary(Language::English)).await;
     let aloud = words(Some(&answer), Language::English);
     let summary = answer.text.unwrap();
-    assert!(summary.contains("It has 1 switch, 1 button."), "{summary}");
+    assert!(summary.contains("It has 1 switch, 1 button; "), "{summary}");
     assert!(
         summary.contains("Only the rows that ohand knows"),
         "{summary}"

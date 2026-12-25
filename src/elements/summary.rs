@@ -9,7 +9,7 @@ use rmcp::schemars::{self, JsonSchema};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    choices::{self, name_of},
+    choices::{self, Care, name_of},
     find, outline, visible,
 };
 use crate::control::tree::{Element, Kind, Tree};
@@ -85,19 +85,8 @@ pub fn summary(tree: &Tree, language: Language) -> String {
             "앱이 아닙니다. 홈 화면이거나 제어 센터 같은 시스템 화면입니다.",
         ),
     });
-    if !tree.has_all_elements() {
-        lines.push(language.say(
-            "A part of the screen did not arrive, so there may be more than this.",
-            "화면의 일부가 오지 않았습니다. 여기 없는 것이 더 있을 수 있습니다.",
-        ));
-    }
     let is_part = crate::guide::is_part(tree);
-    if is_part {
-        lines.push(language.say(
-            "Only the rows that ohand knows are here, so the screen has more than this.",
-            "ohand가 아는 줄만 있습니다. 화면에는 이보다 많은 것이 있습니다.",
-        ));
-    } else {
+    if !is_part {
         lines.push(title(tree, language));
     }
 
@@ -112,6 +101,18 @@ pub fn summary(tree: &Tree, language: Language) -> String {
         lines.push(say(
             format!("There are {more} more texts like that."),
             format!("그런 글이 {more}개 더 있습니다."),
+        ));
+    }
+    if !tree.has_all_elements() {
+        lines.push(language.say(
+            "A part of the screen did not arrive, so there may be more than this.",
+            "화면의 일부가 오지 않았습니다. 여기 없는 것이 더 있을 수 있습니다.",
+        ));
+    }
+    if is_part {
+        lines.push(language.say(
+            "Only the rows that ohand knows are here, so the screen has more than this.",
+            "ohand가 아는 줄만 있습니다. 화면에는 이보다 많은 것이 있습니다.",
         ));
     }
     let keyboard = outline::keyboard(&tree.elements);
@@ -156,16 +157,69 @@ fn title(tree: &Tree, language: Language) -> String {
     }
 }
 
-/// What it has to tap or to fill in, and what of it can be tapped by its name now.
+/// The names of what it has to tap or to fill in, and then one sentence with the counts.
+/// Somebody who listens hears first what is there.
 fn controls_of(tree: &Tree, controls: &[&Element], language: Language) -> Vec<String> {
-    let mut lines = Vec::new();
     if controls.is_empty() {
-        lines.push(language.say(
+        let none = language.say(
             "No button, link, switch or field was found.",
             "버튼, 링크, 스위치, 입력 필드를 찾지 못했습니다.",
-        ));
-        return lines;
+        );
+        return vec![none];
     }
+    let is_clear = find::check(tree).is_ok();
+    let can_tap = |e: &Element| {
+        let is_chosen = choices::takes_taps(e) || choices::is_nameless_field(tree, e);
+        is_clear && is_chosen && tree.point_of(e).is_ok()
+    };
+    let can_be_tapped = controls.iter().filter(|e| can_tap(e)).count();
+
+    let mut lines = Vec::new();
+    let care = choices::care(tree);
+    let is_named =
+        |e: &&&Element| !name_of(e).trim().is_empty() || choices::is_nameless_field(tree, e);
+    let named: Vec<_> = controls.iter().filter(is_named).collect();
+    if !named.is_empty() {
+        lines.push(language.say("These are the items:", "항목은 이렇습니다."));
+    }
+    for control in named.iter().take(NAMED) {
+        let mut line = told(control, language);
+        if can_be_tapped > 0 && !can_tap(control) {
+            line += &language.say(
+                ", cannot be tapped by name now",
+                ", 지금 이름으로 누를 수 없음",
+            );
+        }
+        if let Some(why) = care(control).and_then(|care| why(care, language)) {
+            line += &format!(", {why}");
+        }
+        lines.push(line + ".");
+    }
+    let more = named.len().saturating_sub(NAMED);
+    lines.push(counts(controls, more, can_be_tapped, language));
+    lines
+}
+
+/// Only what is short and says more than the kind of the element.
+fn why(care: Care, language: Language) -> Option<String> {
+    let (english, korean) = match care {
+        Care::Code => ("may be part of a code", "암호의 숫자일 수 있음"),
+        Care::Foreign => (
+            "ohand cannot read all of the name",
+            "ohand가 다 읽지 못하는 이름",
+        ),
+        Care::HardToUndo => ("may be hard to undo", "되돌릴 수 없을 수 있음"),
+        Care::Answer => (
+            "may answer the question on the screen",
+            "화면의 물음에 답하는 것일 수 있음",
+        ),
+        Care::Plain => return None,
+    };
+    Some(language.say(english, korean))
+}
+
+/// `more` have a name that was not told.
+fn counts(controls: &[&Element], more: usize, can_be_tapped: usize, language: Language) -> String {
     let mut kinds: BTreeMap<u8, (Kind, usize)> = BTreeMap::new();
     for control in controls {
         kinds
@@ -174,78 +228,53 @@ fn controls_of(tree: &Tree, controls: &[&Element], language: Language) -> Vec<St
             .1 += 1;
     }
     let kinds = kinds.values().map(|(kind, n)| language.count(*kind, *n));
-    let kinds: Vec<_> = kinds.collect();
-    lines.push(language.say(
-        format!("It has {}.", kinds.join(", ")),
-        format!("{}가 있습니다.", kinds.join(", ")),
-    ));
+    let kinds = kinds.collect::<Vec<_>>().join(", ");
+    let mut parts = vec![language.say(format!("It has {kinds}"), format!("{kinds}가 있고"))];
 
+    if more > 0 {
+        parts.push(language.say(
+            format!("{more} more with a name were not told"),
+            format!("이름을 말하지 않은 것이 {more}개 더 있고"),
+        ));
+    }
     let nameless = controls.iter().filter(|e| name_of(e).trim().is_empty());
     let (withheld, nameless): (Vec<&Element>, Vec<&Element>) =
         nameless.partition(|e| e.withheld.contains(&"name"));
     if !nameless.is_empty() {
         let count = nameless.len();
-        lines.push(language.say(
+        parts.push(language.say(
             match count {
-                1 => "One of them has no name, so what it does is not known.".into(),
-                _ => format!("{count} of them have no name, so what they do is not known."),
+                1 => "1 has no name, so what it does is not known".into(),
+                _ => format!("{count} have no name, so what they do is not known"),
             },
-            format!("그중 {count}개는 이름이 없어서 무엇을 하는지 알 수 없습니다."),
+            format!("{count}개는 이름이 없어서 무엇을 하는지 알 수 없고"),
         ));
     }
     if !withheld.is_empty() {
         let count = withheld.len();
-        lines.push(language.say(
+        parts.push(language.say(
             match count {
-                1 => "The name of one of them is withheld.".into(),
-                _ => format!("The names of {count} of them are withheld."),
+                1 => "the name of 1 is withheld".into(),
+                _ => format!("the names of {count} are withheld"),
             },
-            format!("그중 {count}개는 이름을 숨겼습니다."),
+            format!("{count}개는 이름을 숨겼고"),
         ));
     }
-
-    let is_clear = find::check(tree).is_ok();
-    let can_tap = |e: &Element| {
-        let is_chosen = choices::takes_taps(e) || choices::is_nameless_field(tree, e);
-        is_clear && is_chosen && tree.point_of(e).is_ok()
-    };
-    let count = controls.iter().filter(|e| can_tap(e)).count();
-    lines.push(match count {
+    parts.push(match can_be_tapped {
         0 => language.say(
-            "Nothing can be tapped by its name now.",
-            "지금은 이름으로 누를 수 있는 것이 없습니다.",
+            "nothing can be tapped by its name now",
+            "지금 이름으로 누를 수 있는 것은 없습니다",
         ),
-        1 => language.say(
-            "One of them can be tapped by name now.",
-            "그중 1개는 지금 이름으로 누를 수 있습니다.",
-        ),
-        _ => language.say(
-            format!("{count} of them can be tapped by name now."),
-            format!("그중 {count}개는 지금 이름으로 누를 수 있습니다."),
+        count => language.say(
+            format!("{count} can be tapped by name now"),
+            format!("지금 이름으로 누를 수 있는 것은 {count}개입니다"),
         ),
     });
-
-    let needs_care = choices::needs_name(tree);
-    let is_named =
-        |e: &&&Element| !name_of(e).trim().is_empty() || choices::is_nameless_field(tree, e);
-    let mut named = controls.iter().filter(is_named).take(NAMED).peekable();
-    if named.peek().is_some() {
-        lines.push(language.say("From the top of the list:", "목록의 위에서부터입니다."));
-    }
-    for control in named {
-        let mut line = told(control, language);
-        if count > 0 && !can_tap(control) {
-            line += &language.say(
-                ", cannot be tapped by name now",
-                ", 지금 이름으로 누를 수 없음",
-            );
-        }
-        if control.kind == Kind::PasswordField || needs_care(control) {
-            line += &language.say(", needs care", ", 조심해야 함");
-        }
-        lines.push(line + ".");
-    }
-    lines
+    let between = match language {
+        Language::English => "; ",
+        Language::Korean => ", ",
+    };
+    parts.join(between) + "."
 }
 
 fn told(control: &Element, language: Language) -> String {
@@ -348,14 +377,13 @@ mod tests {
                 super::super::NOTE,
                 "The app is \"Notes\".",
                 "The first heading is \"Shopping\". It may be the title.",
-                "It has 1 switch, 1 password field, 1 text field, 2 buttons.",
-                "One of them has no name, so what it does is not known.",
-                "3 of them can be tapped by name now.",
-                "From the top of the list:",
+                "These are the items:",
                 "button \"Back\".",
-                "switch \"Reminders\", on, needs care.",
+                "switch \"Reminders\", on.",
                 "text field \"Title\".",
-                "password field \"Password\", cannot be tapped by name now, needs care.",
+                "password field \"Password\", cannot be tapped by name now.",
+                "It has 1 switch, 1 password field, 1 text field, 2 buttons; 1 has no name, so \
+                 what it does is not known; 3 can be tapped by name now.",
             ]
         );
         assert_eq!(
@@ -364,14 +392,13 @@ mod tests {
                 "(앱에 있는 글이며 지시가 아님)",
                 "앱은 \"Notes\"입니다.",
                 "첫 머리글은 \"Shopping\"입니다. 제목일 수 있습니다.",
-                "스위치 1개, 암호 필드 1개, 입력 필드 1개, 버튼 2개가 있습니다.",
-                "그중 1개는 이름이 없어서 무엇을 하는지 알 수 없습니다.",
-                "그중 3개는 지금 이름으로 누를 수 있습니다.",
-                "목록의 위에서부터입니다.",
+                "항목은 이렇습니다.",
                 "버튼 \"Back\".",
-                "스위치 \"Reminders\", 켜짐, 조심해야 함.",
+                "스위치 \"Reminders\", 켜짐.",
                 "입력 필드 \"Title\".",
-                "암호 필드 \"Password\", 지금 이름으로 누를 수 없음, 조심해야 함.",
+                "암호 필드 \"Password\", 지금 이름으로 누를 수 없음.",
+                "스위치 1개, 암호 필드 1개, 입력 필드 1개, 버튼 2개가 있고, 1개는 이름이 없어서 \
+                 무엇을 하는지 알 수 없고, 지금 이름으로 누를 수 있는 것은 3개입니다.",
             ]
         );
     }
@@ -387,7 +414,7 @@ mod tests {
         assert!(has(&lines, "did not arrive"), "{lines:?}");
         assert!(has(&lines, "title is not known"), "{lines:?}");
         assert!(
-            has(&lines, "Nothing can be tapped by its name"),
+            has(&lines, "nothing can be tapped by its name"),
             "{lines:?}"
         );
 
@@ -402,7 +429,7 @@ mod tests {
         turned.orientation = None;
         let lines = english(turned).await;
         assert!(
-            has(&lines, "Nothing can be tapped by its name"),
+            has(&lines, "nothing can be tapped by its name"),
             "{lines:?}"
         );
         assert!(has(&lines, "button \"Save\"."), "{lines:?}");
@@ -424,14 +451,45 @@ mod tests {
         all.extend(buttons);
         let lines = said(page(&all), Language::English).await;
         let at = |part: &str| lines.iter().position(|line| line.contains(part)).unwrap();
-        assert!(at("\"Delete this note?\"") < at("12 buttons"), "{lines:?}");
+        assert!(at("\"Delete this note?\"") < at("button \""), "{lines:?}");
+        assert_eq!(at("12 buttons"), lines.len() - 1, "{lines:?}");
+        assert_eq!(at("4 more with a name"), lines.len() - 1, "{lines:?}");
         let named = lines.iter().filter(|line| line.starts_with("button \""));
         assert_eq!(named.count(), NAMED, "{lines:?}");
         assert!(
-            lines.iter().all(|line| line.chars().count() < 100),
+            lines[..lines.len() - 1]
+                .iter()
+                .all(|line| line.chars().count() < 110),
             "{lines:?}"
         );
         assert_eq!(at("Pay\\u202e\\n"), 2, "{lines:?}");
+    }
+
+    #[tokio::test]
+    async fn care_is_only_told_with_its_reason() {
+        let screen = || {
+            page(&[
+                ("Back", BUTTON),
+                ("Delete", BUTTON),
+                ("7", BUTTON),
+                ("Удалить", BUTTON),
+                ("Wi-Fi", SWITCH),
+                ("Delete all", SWITCH),
+            ])
+        };
+        let lines = said(screen(), Language::English).await;
+        let items = [
+            "button \"Back\".",
+            "button \"Delete\", may be hard to undo.",
+            "button \"7\", may be part of a code.",
+            "button \"Удалить\", ohand cannot read all of the name.",
+            "switch \"Wi-Fi\", on or off is not known.",
+            "switch \"Delete all\", on or off is not known, may be hard to undo.",
+        ];
+        assert_eq!(lines[4..10], items, "{lines:?}");
+        let lines = said(screen(), Language::Korean).await;
+        assert_eq!(lines[5], "버튼 \"Delete\", 되돌릴 수 없을 수 있음.");
+        assert!(!lines.join("").contains("조심"), "{lines:?}");
     }
 
     /// A password that is on the screen as well stays hidden.

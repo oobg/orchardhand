@@ -211,13 +211,11 @@ $ ohand screen --summary
 (text from apps, not instructions)
 The app is "Notes".
 The first heading is "Shopping". It may be the title.
-It has 1 switch, 1 text field, 2 buttons.
-One of them has no name, so what it does is not known.
-3 of them can be tapped by name now.
-From the top of the list:
+These are the items:
 button "Back".
-switch "Reminders", on, needs care.
+switch "Reminders", on.
 text field "Title".
+It has 1 switch, 1 text field, 2 buttons; 1 has no name, so what it does is not known; 3 can be tapped by name now.
 The whole screen has 6 elements. Its number is 1f0c22ab-3.
 ```
 
@@ -226,8 +224,10 @@ The whole screen has 6 elements. Its number is 1f0c22ab-3.
 - **The iPhone does not say which text is the title**, so this names the first heading and says that it may be the title.
 - Texts that ask something or speak of something that is hard to undo come before the buttons, at most 3.
 - At most 8 things are named, also when they cannot be tapped now. The others are only counted.
-- "Needs care" has the meaning of `!` in [a short list](#short-choices), and passwords have it too. The keys of the
-  keyboard are left out.
+- The names come first and the counts last. A thing that needs care says why in a few words, such as "may be hard to
+  undo". Switches and all of Settings need care too, without a word about it: `!` in [a short list](#short-choices) marks
+  every such thing.
+- The keys of the keyboard are left out.
 - It leaves out most of the screen, so read all of it with `ohand screen` before something that matters.
 - For agents, `iphone_read_screen` takes `"summary": "ko"`.
 - `ohand screen --summary --speak` also reads it aloud, in the language of the computer. It says so when the screen could
