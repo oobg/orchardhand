@@ -16,8 +16,8 @@ pub(super) struct Run {
     pub sent: bool,
     /// The next input is a text for the field that this step gives the keyboard to.
     pub before_text: bool,
-    /// The field that such a tap should take the keyboard from.
-    pub left: Option<FocusedField>,
+    /// The field that such a tap was on.
+    pub tapped: Option<FocusedField>,
 }
 
 impl Run {
@@ -50,7 +50,7 @@ impl<C: Connect> Worker<C> {
             show: batch.show,
             sent: false,
             before_text: false,
-            left: None,
+            tapped: None,
         };
         let mut report = BatchReport {
             input: self.tracks.batch.as_ref().map(|track| track.input),
@@ -360,16 +360,24 @@ impl<C: Connect> Worker<C> {
         match step {
             Step::Tap { target, press } => {
                 let expect = run.expect()?;
-                run.left = match &target {
-                    Target::Point(point) if run.before_text => self.field_to_leave(*point).await?,
-                    _ => None,
-                };
                 let found = match &target {
                     Target::Element(selector) if run.sent => {
                         Some(self.wait_until_ready(selector, &expect).await?)
                     }
+                    Target::Element(selector) if run.before_text => {
+                        Some(self.locate(selector).await?)
+                    }
                     _ => None,
                 };
+                run.tapped = None;
+                if run.before_text {
+                    let point = match (&target, &found) {
+                        (Target::Point(point), _) => *point,
+                        (_, Some((screen, mark))) => target_point(screen, *mark)?,
+                        _ => return Err(Reason::FieldUnclear),
+                    };
+                    run.tapped = Some(self.field_to_tap(point, run.sent).await?);
+                }
                 let tap = Tap {
                     expect: Some(expect),
                     seen: None,
@@ -384,11 +392,11 @@ impl<C: Connect> Worker<C> {
                 if run.sent && field == Field::Read {
                     self.wait_for_keyboard(&expect).await?;
                 }
-                let left = run.left.take();
+                let tapped = run.tapped.take();
                 let request = typing(&step, Some(expect.clone())).ok_or(Reason::NoField)?;
                 let found = match field {
                     Field::Focused => Some(
-                        self.find_field(&expect, &request.text, left.as_ref())
+                        self.find_field(&expect, &request.text, tapped.as_ref())
                             .await?,
                     ),
                     _ => None,

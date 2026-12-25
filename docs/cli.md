@@ -81,8 +81,9 @@ used.
 
 `type` presses keys and never uses the clipboard. It looks for the field that has the cursor and for the keyboard on the
 screen, and types nothing unless both are there. A field for a password or a code is refused (`secret_field`), and so is
-one that does not say what it is for (`field_unclear`). **An app can have a password field that does not say so, and an
-empty one then looks like any other.** Never type passwords. If `ohand` cannot be sure, look at the picture and add
+one whose name does not say what it is for, such as "Text field" (`field_unclear`). It also waits for the identifier that
+the app gave the field, which can take 3 seconds. **An app can have a password field that does not say so, and an empty one
+then looks like any other.** Never type passwords. If `ohand` cannot be sure, look at the picture and add
 `--keyboard korean` or `--keyboard english`, the one that is on the screen now. By naming it you also say that the field
 is not a password. Typing without `--keyboard` was only tried with a pretend iPhone. While it runs, other users of this computer can see `type "text"` in the list of processes, and your shell
 keeps it in its history. For anything private, use `type -`, which reads the text from standard input.
@@ -272,9 +273,11 @@ swipe up
 - To tap or swipe, it needs a picture from just before, like a single input. That also counts for taps after an `open`.
   Without taps and swipes, it can begin with `open`, `home`, `back` or `recents` and no picture.
 - `type` can be the first step, or come right after the `tap` on its field, then without `--keyboard`. It waits up to 5
-  seconds until the field has the cursor and the keyboard is there. If not, the run stops there and nothing is typed. It
-  also stops when the field ends up with another text. In a run, `type` deletes nothing: to find out whether Caps
+  seconds until that field has the cursor and the keyboard is there. If not, or if another field has the cursor, the run
+  stops there and nothing is typed. It also stops when the field ends up with another text. In a run, `type` deletes nothing: to find out whether Caps
   Lock changes the keyboard, it looks at the keyboard on the screen before the text, which takes longer once.
+- The `tap` before a `type` has to be on a field. When no field is at that point, nothing is tapped (`field_unclear`).
+  Another field of the same type with the same name and left edge cannot be told from the one that was tapped.
 - After a `tap` and a `type`, a further `tap` or `swipe` needs a new picture, because the keyboard moves the screen. Such
   steps are refused before the first one goes out. After `open`, `home` or `back` they are allowed again.
 - Put anything that is hard to undo, such as sending or paying, in a command of its own.

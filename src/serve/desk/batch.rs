@@ -16,6 +16,8 @@ pub const NOTHING: &str = "nothing in this batch does anything. Use iphone_scree
 pub const NO_CAPTURE: &str =
     "a batch that taps, types or scrolls needs the number of your newest screenshot";
 
+const LOOK_BEFORE_TYPING: &str = "Do not type it again before you have looked at the screen";
+
 /// One step of a batch.
 #[derive(Clone, PartialEq)]
 pub enum Move {
@@ -100,6 +102,9 @@ pub struct Batched {
 /// The step after the ones that were done.
 #[derive(Debug, PartialEq)]
 pub struct Stopped {
+    /// Counted from 0. A step that is refused before the first one goes out need not be
+    /// the one after those that were done.
+    pub step: usize,
     pub outcome: Outcome,
     /// Taps after it that may have reached the iPhone too.
     pub more: usize,
@@ -118,6 +123,7 @@ impl Batched {
             done: 0,
             of,
             stopped: Some(Stopped {
+                step: 0,
                 outcome,
                 more: 0,
                 why,
@@ -174,6 +180,7 @@ impl Progress {
             Outcome::NotSent
         });
         let stopped = Stopped {
+            step: done,
             outcome,
             more: open.len().saturating_sub(1),
             why: why.clone(),
@@ -358,12 +365,22 @@ impl Hands<'_> {
         }
         let is_locking = self.halting.is_for_lock();
         let stopped = stopped.map(|s| Stopped {
+            step: s.step,
             outcome: s.report.outcome,
             more: s.more_sent,
-            why: match &s.report.reason {
-                None => "nobody could check this step".into(),
-                Some(Reason::Halted) if is_locking => SCREEN_OFF.into(),
-                Some(reason) => self.explain(reason),
+            why: {
+                let mut why = match &s.report.reason {
+                    None => "nobody could check this step".into(),
+                    Some(Reason::Halted) if is_locking => SCREEN_OFF.into(),
+                    Some(reason) => self.explain(reason),
+                };
+                let is_text = matches!(steps.get(s.step), Some(Move::Type(_)));
+                let went_out = is_text && s.report.outcome != Outcome::NotSent;
+                let look = went_out.then_some(LOOK_BEFORE_TYPING);
+                for left in s.report.left_behind().chain(look) {
+                    why = format!("{why}. {left}");
+                }
+                why
             },
         });
         let done = report.done.len();

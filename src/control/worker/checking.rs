@@ -63,13 +63,13 @@ impl Planned {
 }
 
 impl<C: Connect> Worker<C> {
-    /// Wait for a field that has the keyboard and can take the text. `left` had it
-    /// before a tap beside it, so that tap has not worked while it still does.
+    /// Wait for a field that has the keyboard and can take the text. While another
+    /// one than `tapped` has it, the tap before has not worked.
     pub(super) async fn find_field(
         &mut self,
         expect: &Expect,
         text: &str,
-        left: Option<&FocusedField>,
+        tapped: Option<&FocusedField>,
     ) -> Result<Ready, Reason> {
         self.may_show()?;
         // While keys come from a computer, the on-screen keyboard hides.
@@ -90,13 +90,17 @@ impl<C: Connect> Worker<C> {
             };
             failures = 0;
             let found = tree.ready_field().and_then(|(field, keyboard)| {
-                if left.is_some_and(|left| left.is_same_field(&field)) {
+                if tapped.is_some_and(|tapped| !field.is_tapped(tapped)) {
                     return Err(Reason::FieldUnclear);
                 }
                 Planned::new(text, keyboard).map(|_| (field, keyboard))
             });
             match found {
-                Ok(ready) => return Ok(ready),
+                Ok(ready) => match self.with_identifier(ready).await? {
+                    Some(ready) => return Ok(ready),
+                    None if Instant::now() >= until => return Err(Reason::FieldUnclear),
+                    None => self.hold(NOTICE).await?,
+                },
                 Err(missing) if Instant::now() >= until => {
                     // Another app says more than a missing field.
                     self.check_front(expect).await?;
@@ -107,17 +111,51 @@ impl<C: Connect> Worker<C> {
         }
     }
 
-    /// The field that a tap on this point should take the keyboard from.
-    pub(super) async fn field_to_leave(
+    /// Only the identifier of some fields says that they are for a password, and it comes
+    /// late, so this reads once more. `None` when another field has the keyboard by now.
+    async fn with_identifier(&mut self, (field, keyboard): Ready) -> Result<Option<Ready>, Reason> {
+        let lost = || Reason::Phone(Fault::Lost("not connected".into()));
+        let reading = self.device.as_mut().ok_or_else(lost)?.read_tree(false);
+        let tree = self.wait_for_tree(reading).await?;
+        let tree = tree.ok_or(Reason::KeyboardUnknown)?;
+        match tree.focus() {
+            Focus::Password => Err(Reason::SecureField),
+            Focus::Field(now) if now.is_same_field(&field) => match now.is_for_a_secret() {
+                Some(false) => Ok(Some((field, keyboard))),
+                Some(true) => Err(Reason::SecureField),
+                None => Err(Reason::FieldUnclear),
+            },
+            Focus::Field(_) | Focus::Unclear => Ok(None),
+        }
+    }
+
+    /// The field that a tap on this point gives the keyboard to. After an input, `is_later`,
+    /// its page may still be on the way.
+    pub(super) async fn field_to_tap(
         &mut self,
         point: Point,
-    ) -> Result<Option<FocusedField>, Reason> {
+        is_later: bool,
+    ) -> Result<FocusedField, Reason> {
         self.may_show()?;
         self.release().await;
-        let reading = self.start_reading()?;
-        match self.wait_for_filled(reading).await? {
-            Some(tree) if !tree.elements.is_empty() => Ok(tree.field_beside(point)),
-            _ => Err(Reason::KeyboardUnknown),
+        if is_later {
+            self.until_drawn(Instant::now() + BEFORE_CAPTURE).await?;
+        }
+        let until = Instant::now() + self.limits.settle;
+        loop {
+            self.go_on()?;
+            let reading = self.start_reading()?;
+            let missing = match self.wait_for_filled(reading).await? {
+                Some(tree) if !tree.elements.is_empty() => match tree.field_at(point) {
+                    Some(field) => return Ok(field),
+                    None => Reason::FieldUnclear,
+                },
+                _ => Reason::KeyboardUnknown,
+            };
+            if !is_later || Instant::now() >= until {
+                return Err(missing);
+            }
+            self.hold(NOTICE).await?;
         }
     }
 

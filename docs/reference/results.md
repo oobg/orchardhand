@@ -99,7 +99,7 @@ reopening an app has to wait.
 | `SecondTapUnsafe` | Nobody could tell in time that a second tap would go to the same screen |
 | `NoField` | No text field has the keyboard |
 | `SecureField` | The field hides its text, or it is for a password or a code. Its owner has to fill it in |
-| `FieldUnclear` | With `Field::Focused`: the screen does not say what the field is for, or the tap before did not reach it. Nothing was typed |
+| `FieldUnclear` | With `Field::Focused`: the name of the field does not say what it is for, no field was at the point of the tap before it, or another field has the keyboard. Nothing was typed |
 | `KeyboardUnknown` | The text depends on the keyboard, which is not known |
 | `CannotType` | The text has characters without keys. Nothing was typed |
 | `NotCleared` | The field could not be emptied |

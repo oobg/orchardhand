@@ -613,6 +613,11 @@ async fn a_batch_taps_a_field_and_types_into_it_and_keeps_no_text() {
         (&report["done"], &report["stopped"]["outcome"]),
         (&1.into(), &"sent".into())
     );
+    let why = report["stopped"]["reason"].as_str().unwrap();
+    assert!(
+        why.ends_with("Do not type it again before you have looked at the screen"),
+        "{why}"
+    );
     assert!(!server.phone.actions().contains(&"home".into()));
     assert!(!answer.to_string().contains(TEXT));
 
@@ -646,4 +651,23 @@ async fn taking_control_between_a_tap_and_a_text_leaves_the_text_out() {
     assert_eq!(answer["structuredContent"]["reason"], "taken_over");
     let keys = |action: &String| action.starts_with("key");
     assert!(!server.phone.actions().iter().any(keys), "{answer}");
+}
+
+#[tokio::test]
+async fn a_text_that_no_key_can_make_is_named_by_its_step_and_not_repeated() {
+    let server = start(Fake::default()).await;
+    server.phone.shows(message_field(""));
+    let answer = server.batch(json!([tap(0.1), type_step("ok 🙂")])).await;
+    let report = &answer["structuredContent"];
+    assert_eq!(report["outcome"], "not_sent", "{answer}");
+    assert_eq!(
+        (&report["done"], &report["stopped"]["step"]),
+        (&0.into(), &2.into())
+    );
+    let why = report["stopped"]["reason"].as_str().unwrap();
+    assert!(
+        why.contains("character 4") && !answer.to_string().contains('🙂'),
+        "{why}"
+    );
+    assert_eq!(server.phone.actions(), [""; 0]);
 }

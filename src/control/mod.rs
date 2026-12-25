@@ -448,7 +448,7 @@ pub enum Reason {
     SecureField,
     /// For [`Field::Focused`].
     #[error(
-        "it is not certain that this is the right field and not one for a password; look at it first"
+        "it is not certain that the text would go into the right field, or that this one is not for a password; look at it first"
     )]
     FieldUnclear,
     #[error("the current keyboard is not known, and the text depends on it")]

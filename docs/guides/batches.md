@@ -71,7 +71,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 **Steps cannot look for an element on a real iPhone yet.** There, a step or condition that needs one stops the batch.
 That leaves taps on points, moving between apps, pauses, and typing with `Field::Focused`. That one reads the text of the
-screen, and goes on only when the field shows the text. It was only tried with a pretend iPhone.
+screen. The tap before it has to be on a field, and only that field gets the text. Another one of the same type with the
+same name and left edge cannot be told from it. The batch goes on only when the field shows the text. It was only tried with a pretend iPhone.
 
 ## When it stops
 

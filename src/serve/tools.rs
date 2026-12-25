@@ -632,7 +632,11 @@ impl Tools {
             match step.plan() {
                 Ok(step) => steps.push(self.named(step)),
                 Err(why) => {
-                    return batch_report(Batched::failed(0, false, why), i, Times::default());
+                    let mut failed = Batched::failed(0, false, why);
+                    if let Some(stopped) = &mut failed.stopped {
+                        stopped.step = i;
+                    }
+                    return batch_report(failed, Times::default());
                 }
             }
         }
@@ -641,7 +645,7 @@ impl Tools {
                 Ok(run) => Some(run),
                 Err(why) => {
                     let failed = Batched::failed(steps.len(), false, why);
-                    return batch_report(failed, 0, Times::default());
+                    return batch_report(failed, Times::default());
                 }
             },
             None => None,
@@ -833,10 +837,7 @@ impl Tools {
                 CallToolResult::success(vec![picture(&view), ContentBlock::text(about), time])
             }
             Answer::Acted(acted) => report(acted, times),
-            Answer::Batch(batch) => {
-                let at = batch.done;
-                batch_report(*batch, at, times)
-            }
+            Answer::Batch(batch) => batch_report(*batch, times),
         }
     }
 }
@@ -901,8 +902,7 @@ fn report(acted: Acted, time: Times) -> CallToolResult {
     result
 }
 
-/// `at` is the step that stopped, counted from 0.
-fn batch_report(batch: Batched, at: usize, time: Times) -> CallToolResult {
+fn batch_report(batch: Batched, time: Times) -> CallToolResult {
     let is_whole = batch.stopped.is_none();
     let report = serde_json::json!(BatchReport {
         outcome: match batch.outcome {
@@ -914,7 +914,7 @@ fn batch_report(batch: Batched, at: usize, time: Times) -> CallToolResult {
         reason: batch.taken_over.then_some(Reason::TakenOver),
         done: batch.done,
         stopped: batch.stopped.map(|stopped| StoppedStep {
-            step: at + 1,
+            step: stopped.step + 1,
             outcome: stopped.outcome.into(),
             reason: stopped.why,
             more_uncertain: stopped.more,
