@@ -358,6 +358,9 @@ impl Hands<'_> {
             time: None,
             steps: plan,
         };
+        let task = self
+            .tasks
+            .begin(&**self.access, run.caller, run.takes, &front);
         run.give(&**self.access);
         if self.switcher.is_open() {
             self.switcher.begins();
@@ -381,6 +384,7 @@ impl Hands<'_> {
         let stopped = report.stopped.as_ref();
         let last = stopped.map_or(Outcome::Sent, |s| s.report.outcome);
         run.ended.set(Some(last));
+        task.note(|trail| learn::batch_ended(trail, steps, report.done.len(), last));
         if run.stopping.get() {
             return Err("it was stopped".into());
         }

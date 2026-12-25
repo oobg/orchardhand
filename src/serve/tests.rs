@@ -235,8 +235,9 @@ async fn result(request: reqwest::RequestBuilder) -> Value {
     message["result"].take()
 }
 
-const TOOLS: [&str; 10] = [
+const TOOLS: [&str; 11] = [
     "iphone_batch",
+    "iphone_draft_skill",
     "iphone_enter_text",
     "iphone_names",
     "iphone_open_app",
@@ -1881,7 +1882,11 @@ async fn the_screen_is_read_as_text_and_that_is_no_look() {
 
 /// The number of the screen that the agent reads now.
 async fn read_now(server: &Server) -> String {
-    let read = result(server.call("iphone_read_screen", json!({}))).await;
+    screen_of(&result(server.call("iphone_read_screen", json!({}))).await)
+}
+
+/// The number of the screen that an agent read.
+fn screen_of(read: &Value) -> String {
     let text = read["content"][0]["text"].as_str().unwrap();
     let screen = text.split("screen ").nth(1).unwrap();
     screen.split(' ').next().unwrap().into()

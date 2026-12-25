@@ -30,7 +30,7 @@ use crate::{
 
 /// As many as a preset may have.
 pub(super) const MOST: usize = 30;
-/// How many drafts are remembered with their names, and for how long.
+/// How many drafts of each maker are remembered with their names, and for how long.
 const DRAFTS: usize = 8;
 const LONGEST: Duration = Duration::from_secs(24 * 60 * 60);
 
@@ -236,6 +236,8 @@ pub(crate) struct Trail {
 }
 
 const UNCLEAR: &str = "nobody knows whether it arrived";
+pub(crate) const SWIPED: &str = "a preset cannot swipe";
+pub(crate) const IN_BATCH: &str = "it was in a batch";
 const ELSEWHERE: &str = "a preset stays in one app, and this step does not";
 
 impl Trail {
@@ -334,6 +336,16 @@ impl Trail {
         self.add(did);
     }
 
+    /// Nobody can tell whether it arrived, or only a part of it did.
+    pub fn unclear(&mut self) {
+        self.other(UNCLEAR);
+    }
+
+    /// It led to another app.
+    pub fn elsewhere(&mut self) {
+        self.other(ELSEWHERE);
+    }
+
     /// How a command ended.
     pub fn command(&mut self, request: &Request, answer: &Answer) {
         if !self.ends() || answer.outcome == Ending::NotSent {
@@ -355,7 +367,7 @@ impl Trail {
             Request::Tap { .. } => {
                 self.other("it tapped a place. Tap by name instead, with `ohand tap --name`");
             }
-            Request::Swipe { .. } => self.other("a preset cannot swipe"),
+            Request::Swipe { .. } => self.other(SWIPED),
             Request::Go { to: Go::Home, .. }
             | Request::Key {
                 key: Key::Home | Key::Lock,
@@ -377,22 +389,25 @@ impl Trail {
                 Move::Go { to: Go::Home } => self.left(),
                 Move::Go { .. } => self.other(ELSEWHERE),
                 Move::Wait { .. } => {}
-                Move::Swipe { .. } => self.other("a preset cannot swipe"),
+                Move::Swipe { .. } => self.other(SWIPED),
                 // A new kind of step may not go missing either.
-                _ => self.other("it was in a batch"),
+                _ => self.other(IN_BATCH),
             }
         }
     }
 
-    fn draft(&self) -> Result<Kept, String> {
+    /// The app of the task, by which the owner can protect it.
+    pub fn app(&self) -> Option<&str> {
+        self.app.as_deref()
+    }
+
+    /// `how` says how a task begins.
+    fn draft(&self, how: &str) -> Result<Kept, String> {
         if self.is_open {
             return Err("the last command still runs, or was stopped halfway".into());
         }
         let app = self.app.clone().filter(|_| !self.steps.is_empty());
-        let app = app.ok_or(
-            "there are no steps to keep. Begin a task with `ohand open`, tap with `ohand tap \
-             --name`, and make the draft right after the task",
-        )?;
+        let app = app.ok_or_else(|| format!("there are no steps to keep. {how}"))?;
         if self.steps.len() > MOST {
             return Err(format!(
                 "there were more than {MOST} steps since the app was opened"
@@ -475,11 +490,31 @@ pub struct Kept {
     pub(crate) names: Vec<String>,
 }
 
+/// It can end up in a log, so the names stay out.
+impl std::fmt::Debug for Kept {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let names = self.names.len();
+        write!(f, "Kept({:?}, {names} names)", self.draft)
+    }
+}
+
 #[derive(Default)]
 struct Inner {
     trail: Trail,
-    drafts: VecDeque<(String, Instant, Kept)>,
+    drafts: VecDeque<Remembered>,
 }
+
+/// A draft with its names.
+struct Remembered {
+    name: String,
+    /// The connection of the agent that made it. `None` for the commands.
+    maker: Option<String>,
+    since: Instant,
+    kept: Kept,
+}
+
+const BY_COMMAND: &str = "Begin a task with `ohand open`, tap with `ohand tap --name`, and make the \
+                          draft right after the task";
 
 /// What one user of the iPhone did, for everybody who has to know about it.
 #[derive(Clone, Default)]
@@ -494,26 +529,51 @@ impl Steps {
         what(&mut self.inner().trail);
     }
 
+    /// The app of the task.
+    pub fn app(&self) -> Option<String> {
+        self.inner().trail.app().map(Into::into)
+    }
+
     /// A draft of the steps so far, or why there can be none.
     pub fn draft(&self, name: &str) -> Result<Draft, String> {
-        let mut inner = self.inner();
-        let kept = inner.trail.draft()?;
+        let kept = self.kept_so_far(BY_COMMAND)?;
+        Ok(self.remember(name, None, kept))
+    }
+
+    /// The same without remembering it.
+    pub fn kept_so_far(&self, how: &str) -> Result<Kept, String> {
+        self.inner().trail.draft(how)
+    }
+
+    /// Keeps the names for the owner, who may accept the draft. One maker cannot push out
+    /// what another one made.
+    pub fn remember(&self, name: &str, maker: Option<&str>, kept: Kept) -> Draft {
         let draft = kept.draft.clone();
-        inner.drafts.retain(|(other, ..)| other != name);
-        inner.drafts.truncate(DRAFTS - 1);
-        inner.drafts.push_front((name.into(), Instant::now(), kept));
-        Ok(draft)
+        let mut inner = self.inner();
+        inner.drafts.push_front(Remembered {
+            name: name.into(),
+            maker: maker.map(Into::into),
+            since: Instant::now(),
+            kept,
+        });
+        let (mut at, mut of_maker) = (0, 0);
+        inner.drafts.retain(|draft| {
+            at += 1;
+            of_maker += usize::from(draft.maker.as_deref() == maker);
+            let is_new = at == 1;
+            let is_too_many = draft.maker.as_deref() == maker && of_maker > DRAFTS;
+            is_new || draft.name != name && !is_too_many && draft.since.elapsed() < LONGEST
+        });
+        draft
     }
 
     /// The draft of this name with the names in it, while it is remembered.
     pub fn kept(&self, name: &str) -> Option<Kept> {
         let mut inner = self.inner();
-        inner
-            .drafts
-            .retain(|(_, since, _)| since.elapsed() < LONGEST);
+        inner.drafts.retain(|draft| draft.since.elapsed() < LONGEST);
         let mut drafts = inner.drafts.iter();
-        let found = drafts.find(|(other, ..)| other == name);
-        found.map(|(_, _, kept)| kept.clone())
+        let found = drafts.find(|draft| draft.name == name);
+        found.map(|draft| draft.kept.clone())
     }
 }
 
@@ -566,7 +626,7 @@ mod tests {
         tap(&mut trail, Kind::Button, "Call Mina Park");
         tap(&mut trail, Kind::Button, PRIVATE);
         trail.left();
-        let kept = trail.draft().ok().unwrap();
+        let kept = trail.draft(BY_COMMAND).ok().unwrap();
         assert_eq!(
             kept.draft.lines,
             [
@@ -642,7 +702,7 @@ mod tests {
             let mut trail = opened();
             tap(&mut trail, Kind::Button, PRIVATE);
             more(&mut trail);
-            let said = trail.draft().err().unwrap_or_default();
+            let said = trail.draft(BY_COMMAND).err().unwrap_or_default();
             assert!(said.contains(why), "{at}: {said:?}");
             assert!(!said.contains("Mina"), "{said}");
         }
@@ -652,19 +712,25 @@ mod tests {
     fn a_draft_begins_where_the_app_was_opened() {
         let mut trail = Trail::default();
         tap(&mut trail, Kind::Button, "New");
-        assert!(trail.draft().is_err());
+        assert!(trail.draft(BY_COMMAND).is_err());
         trail.opened(Some(APP.into()));
-        assert!(trail.draft().is_err());
+        assert!(trail.draft(BY_COMMAND).is_err());
         tap(&mut trail, Kind::Button, "New");
         trail.opened(Some(APP.into()));
         tap(&mut trail, Kind::Button, "Edit");
-        assert_eq!(trail.draft().ok().unwrap().draft.lines.len(), 1);
+        assert_eq!(trail.draft(BY_COMMAND).ok().unwrap().draft.lines.len(), 1);
         for _ in 0..MOST {
             tap(&mut trail, Kind::Button, "Edit");
         }
-        assert!(trail.draft().err().unwrap().contains("more than 30"));
+        assert!(
+            trail
+                .draft(BY_COMMAND)
+                .err()
+                .unwrap()
+                .contains("more than 30")
+        );
         trail.forget();
-        assert!(trail.draft().is_err());
+        assert!(trail.draft(BY_COMMAND).is_err());
     }
 
     #[test]
