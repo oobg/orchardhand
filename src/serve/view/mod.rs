@@ -623,7 +623,6 @@ impl Page {
             connected: live.is_connected(),
             has_picture: self.screen.is_some(),
             has_stills: self.screen.as_ref().is_some_and(|s| s.has_stills()),
-            hidden: self.curtain.seen.borrow().hidden,
             is_late: matches!(seen.fine, Fine::Between(..)),
             hidden: seen.hidden,
             names: live.names(&events),
