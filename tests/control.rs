@@ -8123,7 +8123,14 @@ async fn an_app_that_comes_right_after_an_answer_is_not_tapped() {
 async fn questions_of_a_swipe(phone: &Shared, control: &Control) -> usize {
     let seen = control.read_tree(Read::default()).await.unwrap().screen_id;
     let before = at(phone).questions;
-    let report = swiped(control, &seen).await;
+    let swipe = SwipeRead {
+        how: Read::default(),
+        seen,
+        direction: Direction::Down,
+        // Others look several times what it did.
+        wait: Wait::Sent,
+    };
+    let report = control.swipe_read(swipe).await;
     assert_eq!(report.outcome, Outcome::Sent, "{:?}", report.reason);
     sleep(Duration::from_secs(3)).await;
     at(phone).questions - before - 1
