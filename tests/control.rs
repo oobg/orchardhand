@@ -23,7 +23,7 @@ use orchardhand::{
         event::{Event as Told, Events, Evidence, Kind as EventKind, State},
         keys::{self, Layout, Verdict},
         screen::{Element, Frame, Kind, RawScreen, Selector},
-        tree::{self, Orientation, Overlap, RawElement, RawTree, Read, Tree, Unread},
+        tree::{self, Aim, Orientation, Overlap, RawElement, RawTree, Read, Tree, Unread},
     },
     phone::Point,
 };
@@ -7734,6 +7734,7 @@ async fn nothing_else_may_be_where_the_tap_goes() {
             let what = Overlap {
                 kind: tree::Kind::Text,
                 frame: [0, 0, 400, 800],
+                aim: Aim::Missing,
             };
             assert_eq!(report.reason, is_there.then_some(Reason::Overlapped(what)));
             assert_eq!(at(&phone).events.is_empty(), is_there);
@@ -9326,6 +9327,7 @@ async fn a_tap_by_name_keeps_out_of_other_apps_and_of_what_is_covered() {
     let what = Reason::Overlapped(Overlap {
         kind: tree::Kind::Key,
         frame: [0, 200, 400, 400],
+        aim: Aim::Missing,
     });
     assert_eq!(stop(&report), (1, Outcome::NotSent, what));
 }
