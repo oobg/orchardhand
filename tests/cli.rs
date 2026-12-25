@@ -1699,6 +1699,8 @@ async fn after_an_unknown_tap_by_name_the_screen_has_to_be_read_first() {
         let again = ask(&mut session, named("Save", None, None)).await;
         assert_refused(&again, "look_first");
     }
+    let run = ask(&mut session, batch(vec![name_step("Save", None)])).await;
+    assert_refused(&run, "look_first");
     assert_eq!(phone.taps(), 0);
     ask(&mut session, READ).await;
     let answer = ask(&mut session, named("Save", None, None)).await;
@@ -2250,6 +2252,7 @@ fn message_field(name: &str) -> RawTree {
 #[tokio::test(start_paused = true)]
 async fn a_text_needs_no_keyboard_when_the_iphone_shows_its_field() {
     let text = || Move::Type {
+        into: None,
         text: "hi".into(),
         keyboard: None,
     };
@@ -2311,5 +2314,192 @@ async fn a_text_needs_no_keyboard_when_the_iphone_shows_its_field() {
             _ => Ending::Sent,
         };
         assert_eq!(answer.outcome, ending, "{code:?}");
+    }
+}
+
+fn name_step(name: &str, kind: Option<Kind>) -> Move {
+    Move::TapNamed {
+        name: name.into(),
+        kind,
+        press: Press::Once,
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_run_taps_by_name_and_types_without_a_picture() {
+    let field = || {
+        let mut tree = message_field("Message");
+        tree.orientation = Some(Orientation::Portrait);
+        tree.elements.push(RawElement {
+            name: Some("New".into()),
+            frame: Some([20.0, 100.0, 350.0, 40.0]),
+            traits: Some(1),
+            ..RawElement::default()
+        });
+        tree
+    };
+    let (phone, folder) = (Fake::new(), Folder::new());
+    phone.at().tree = Some(field());
+    let mut session = start(&phone, &folder);
+    let text = |into: Option<&str>| Move::Type {
+        text: "hi".into(),
+        keyboard: None,
+        into: into.map(|name| Named::only(name.into(), None)),
+    };
+    let steps = || vec![name_step("Message", None), text(None)];
+    let answer = ask(&mut session, batch(steps())).await;
+    assert_eq!(answer.outcome, Ending::Sent, "{:?}", answer.reason);
+    assert_eq!(phone.taps(), 1);
+    // Only the one that every text ends with.
+    assert_eq!(phone.at().captures, 1);
+    assert_eq!(phone.at().keys, 2);
+
+    // Only a field with the name that the text gives.
+    phone.at().tree = Some(field());
+    let other = vec![name_step("New", Some(Kind::Button)), text(Some("Subject"))];
+    let answer = ask(&mut session, batch(other)).await;
+    assert_eq!(answer.reason.unwrap().code.as_str(), "field_unclear");
+    let same = vec![name_step("New", Some(Kind::Button)), text(Some("Message"))];
+    let answer = ask(&mut session, batch(same)).await;
+    assert_eq!(answer.outcome, Ending::Sent, "{:?}", answer.reason);
+
+    // A point still needs one.
+    let point = vec![name_step("Message", None), tap_step()];
+    assert_refused(&ask(&mut session, batch(point)).await, "no_capture");
+    // The rules hold like for any other input.
+    phone.at().front = Front::App(BANK.into());
+    let taps = phone.taps();
+    let answer = ask(&mut session, batch(steps())).await;
+    assert_refused(&answer, "protected");
+    assert_eq!(phone.taps(), taps);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_run_stops_at_a_name_that_is_unclear_or_risky() {
+    let near = |tree: &mut RawTree| {
+        let mut element = tree.elements[2].clone();
+        element.name = Some("Pay $20 now".into());
+        element.frame = Some([20.0, 700.0, 350.0, 40.0]);
+        tree.elements.push(element);
+    };
+    let ok = |tree: &mut RawTree| tree.elements[2].name = Some("Continue".into());
+    let send = |tree: &mut RawTree| tree.elements[2].name = Some("Send".into());
+    type Change<'a> = &'a dyn Fn(&mut RawTree);
+    let both: Change = &|tree| {
+        ok(tree);
+        near(tree);
+    };
+    // A question, and a button or a key next to it.
+    let with = |question: &'static str, name: &'static str, traits: u64| {
+        move |tree: &mut RawTree| {
+            let mut text = tree.elements[2].clone();
+            text.name = Some(question.into());
+            text.traits = Some(1 << 6);
+            text.frame = Some([20.0, 700.0, 350.0, 40.0]);
+            tree.elements.push(text);
+            tree.elements[2].name = Some(name.into());
+            tree.elements[2].traits = Some(traits);
+        }
+    };
+    const SUBSCRIPTION: &str = "Cancel your subscription?";
+    let (button, key) = (1, 1 << 5);
+    let with_keyboard = |tree: &mut RawTree| {
+        with("Notes", "Go", button)(tree);
+        let mut key = tree.elements[2].clone();
+        key.name = Some("a".into());
+        key.traits = Some(1 << 5);
+        key.frame = Some([20.0, 760.0, 30.0, 40.0]);
+        tree.elements.push(key);
+    };
+    let holds =
+        |value: &'static str| move |tree: &mut RawTree| tree.elements[2].value = Some(value.into());
+    let field = |tree: &mut RawTree| {
+        holds("보내기")(tree);
+        tree.elements[2].traits = Some(1 << 18);
+    };
+    let cases: [(Change, &str, Option<&str>); 32] = [
+        // What a button shows beside its name.
+        (&holds("Delete"), "Save", Some("risky")),
+        (&holds("보내기"), "Save", Some("risky")),
+        (&holds("On"), "Save", None),
+        (&field, "Save", None),
+        (
+            &with("취소하면 되돌릴 수 없습니다.", "취소", button),
+            "취소",
+            Some("risky"),
+        ),
+        (
+            &with("예약 취소, 정말 진행할까요?", "다음", button),
+            "다음",
+            Some("risky"),
+        ),
+        (
+            &with("채팅방에서 나갈까요?", "계속", button),
+            "계속",
+            Some("risky"),
+        ),
+        (
+            &with("구독을 유지할까요?", "아니요", button),
+            "아니요",
+            Some("risky"),
+        ),
+        (&with("Delete this chat?", "No", button), "No", None),
+        (
+            &with(SUBSCRIPTION, "Cancel", button),
+            "Cancel",
+            Some("risky"),
+        ),
+        (
+            &with("구독을 취소할까요?", "취소", button),
+            "취소",
+            Some("risky"),
+        ),
+        (
+            &with("녹음을 중지할까요?", "중지", button),
+            "중지",
+            Some("risky"),
+        ),
+        // It only leaves the question.
+        (&with("Delete this chat?", "Cancel", button), "Cancel", None),
+        (&with("Notes", "Cancel", button), "Cancel", None),
+        // A batch is not as strict with other buttons as a pick by number.
+        (&with(SUBSCRIPTION, "Family", button), "Family", None),
+        (&with("Notes", "return", key), "return", Some("risky")),
+        (&with("Notes", "Go", key), "Go", Some("risky")),
+        (&with("Notes", "Join", key), "Join", Some("risky")),
+        (&with("Notes", "Route", key), "Route", Some("risky")),
+        (&with("Notes", "이동", key), "이동", Some("risky")),
+        (&with("Notes", "가입", key), "가입", Some("risky")),
+        (&with("Notes", "Search", key), "Search", None),
+        (&with("Notes", "검색", key), "검색", None),
+        (&with("Notes", "Go", button), "Go", None),
+        (&with_keyboard, "Go", Some("risky")),
+        (&|_| {}, "Save", None),
+        (&|_| {}, "7", Some("ambiguous")),
+        (&|_| {}, "Nowhere", Some("not_found")),
+        (&|_| {}, "Off", Some("not_tappable")),
+        (&send, "Send", Some("risky")),
+        (&ok, "Continue", None),
+        (both, "Continue", Some("risky")),
+    ];
+    for (change, name, code) in cases {
+        let (phone, folder) = with_keypad();
+        change(phone.at().tree.as_mut().unwrap());
+        let mut session = start(&phone, &folder);
+        let steps = vec![
+            name_step("7", Some(Kind::Button)),
+            name_step(name, None),
+            name_step("7", Some(Kind::Button)),
+        ];
+        let answer = ask(&mut session, batch(steps)).await;
+        let got = answer.reason.as_ref().map(|why| why.code.as_str());
+        assert_eq!(got, code, "{name}");
+        let (ends, taps) = match code {
+            None => ((Ending::Sent, Some(3)), 3),
+            Some(_) => ((Ending::Partial, Some(1)), 1),
+        };
+        assert_eq!((answer.outcome, answer.done), ends, "{name}");
+        assert_eq!(phone.taps(), taps, "{name}");
+        assert_eq!(answer.choices.len(), if name == "7" { 2 } else { 0 });
     }
 }

@@ -35,7 +35,7 @@ use crate::{
         keys::Layout,
         tree::{Read, Tree, Unread},
     },
-    elements::{self, Lists, Named, NoSection, Part, Unclear, Wanted},
+    elements::{self, Lists, Named, NoSection, Part, Unclear, Wanted, WhyNot},
     phone::Point,
     serve::state::is_bundle_id,
 };
@@ -1137,13 +1137,15 @@ impl Session {
             })
             .collect();
         let steps = moves.iter().map(step_of).collect::<Result<Vec<_>, _>>()?;
+        let (steps, whys): (Vec<_>, Vec<_>) = steps.into_iter().unzip();
         let recents = |step: &Move| matches!(step, Move::Go { to: Go::Recents });
         let touches = |step: &Move| {
             matches!(
                 step,
-                Move::Tap { .. } | Move::Swipe { .. } | Move::Type { .. }
+                Move::Tap { .. } | Move::TapNamed { .. } | Move::Swipe { .. } | Move::Type { .. }
             )
         };
+        self.recheck_switcher(timer).await;
         let switcher_from =
             match self.switcher.is_open() && !self.rules.permit()?.protected().is_empty() {
                 true => Some(0),
@@ -1157,7 +1159,9 @@ impl Session {
         }
         // Opening an app needs no picture, and later steps then expect that app.
         let opens = matches!(moves.first(), Some(Move::Open { .. } | Move::Go { .. }));
+        let by_name = capture.is_none() && is_by_name(&moves);
         let seen = match self.last_picture(capture) {
+            _ if by_name => None,
             Err(_) if opens && capture.is_none() => None,
             seen => Some(seen?),
         };
@@ -1172,6 +1176,10 @@ impl Session {
         }
         let expect = match &seen {
             Some(seen) if !opens => Some(self.app_in(seen)?),
+            None if by_name => {
+                let front = timer.time("front", self.front()).await?;
+                Some(expected(&front).ok_or_else(|| Why::from(&Unread::Locked))?)
+            }
             _ => None,
         };
         let batch = Batch {
@@ -1188,9 +1196,34 @@ impl Session {
         let before = self.under_switcher().await;
         let control = self.asking();
         self.seen = None;
-        let (mut report, stopped) = timer
+        let (mut report, mut stopped) = timer
             .time("input", self.watched(control.batch(batch)))
             .await;
+        let unclear = report.stopped.as_ref().and_then(|at| {
+            let is_unclear = matches!(at.report.reason, Some(Reason::NotPicked(_)));
+            whys.get(at.step)?.as_ref()?.take().filter(|_| is_unclear)
+        });
+        let mut choices = Vec::new();
+        if let (Some(unclear), None) = (unclear, &stopped) {
+            // Says what is on the screen, so it only comes back while the rules hold.
+            let may_say = match self.still_permitted() {
+                Ok(_) => self.front().await.map(|_| ()),
+                Err(why) => Err(why),
+            };
+            stopped = Some(match may_say {
+                Err(why) => why,
+                Ok(()) => {
+                    let why = Why {
+                        message: unclear.in_batch(),
+                        ..Why::from(&unclear)
+                    };
+                    if let Unclear::Ambiguous(several) = unclear {
+                        choices = several;
+                    }
+                    why
+                }
+            });
+        }
         if report.stopped.is_none() && self.has_left(&moves, &report.done, before) {
             // Without a picture of its own, a batch does not say what is in front.
             let named = report.done.iter().rev().find_map(|r| r.front.clone());
@@ -1244,6 +1277,7 @@ impl Session {
             answer.outcome = Ending::Partial;
         }
         answer.done = Some(done);
+        answer.choices = choices;
         Ok(answer)
     }
 
@@ -1521,8 +1555,33 @@ fn name_of(front: &Front) -> Option<String> {
     }
 }
 
-fn step_of(step: &Move) -> Result<control::Step, Why> {
-    Ok(match step {
+/// Whether nothing in it is at a point, and the text of the screen says whether the
+/// first step fits. Then nobody needs a picture.
+fn is_by_name(moves: &[Move]) -> bool {
+    let is_wait = |step: &&Move| matches!(step, Move::Wait { .. });
+    let first = moves.iter().find(|step| !is_wait(step));
+    let needs_picture = |step: &Move| {
+        matches!(
+            step,
+            Move::Tap { .. }
+                | Move::Swipe { .. }
+                | Move::Type {
+                    keyboard: Some(_),
+                    ..
+                }
+        )
+    };
+    matches!(first, Some(Move::TapNamed { .. })) && !moves.iter().any(needs_picture)
+}
+
+/// The second says why a tap by name chose nothing.
+fn step_of(step: &Move) -> Result<(control::Step, Option<WhyNot>), Why> {
+    let step = match step {
+        Move::TapNamed { name, kind, press } => {
+            let (pick, why) = elements::picker_for_batch(Named::only(name.clone(), *kind));
+            let press = press_of(*press)?;
+            return Ok((control::Step::TapRead { pick, press }, Some(why)));
+        }
         Move::Tap { x, y, press } => control::Step::Tap {
             target: Target::Point(point(*x, *y)?),
             press: press_of(*press)?,
@@ -1532,9 +1591,14 @@ fn step_of(step: &Move) -> Result<control::Step, Why> {
             until: None,
             max_steps: 1,
         },
-        Move::Type { text, keyboard } => control::Step::Type {
+        Move::Type {
+            text,
+            keyboard,
+            into,
+        } => control::Step::Type {
             text: text.clone(),
             field: field(*keyboard),
+            into: into.clone().map(elements::field_for_batch),
             clear: false,
             submit: false,
         },
@@ -1544,7 +1608,8 @@ fn step_of(step: &Move) -> Result<control::Step, Why> {
         }),
         Move::Go { to } => control::Step::Go((*to).into()),
         Move::Wait { seconds } => control::Step::Pause(seconds_of(*seconds)?),
-    })
+    };
+    Ok((step, None))
 }
 
 /// Naming the keyboard also says that the field is not a password. Without it, the text
