@@ -3659,12 +3659,14 @@ async fn the_page_asks_the_iphone_nothing_and_shows_a_slow_one_too() {
     assert_eq!(frame(&window, EVER).await, Some(1));
     // It could be of another app until the iPhone would have told.
     assert!(began.elapsed() >= window.desk.late_news());
+    window.until(|now| now["is_late"] == true).await;
     assert_eq!(window.phone.questions(), asked);
 
     window.store.update(|s| s.protected.clear()).unwrap();
     let began = std::time::Instant::now();
     assert_eq!(frame(&window, EVER).await, Some(1));
     assert!(began.elapsed() < window.desk.late_news());
+    window.until(|now| now["is_late"] == false).await;
 }
 
 #[tokio::test]

@@ -529,6 +529,8 @@ struct Now {
     waiting: usize,
     connected: Option<bool>,
     has_picture: bool,
+    /// The picture waits for news of another app.
+    is_late: bool,
     /// Why the picture is not shown right now.
     hidden: Option<Hidden>,
     /// Names of the apps in the events, by bundle ID.
@@ -573,6 +575,7 @@ impl Page {
         let live = self.desk.live();
         live.want_names();
         let events = live.events();
+        let seen = *self.curtain.seen.borrow();
         // Read once, so that the two below never contradict each other.
         let released = state
             .as_ref()
@@ -588,7 +591,8 @@ impl Page {
             waiting: self.desk.waiting(),
             connected: live.is_connected(),
             has_picture: self.screen.is_some(),
-            hidden: self.curtain.seen.borrow().hidden,
+            is_late: matches!(seen.fine, Fine::Between(..)),
+            hidden: seen.hidden,
             names: live.names(&events),
             events,
         }
