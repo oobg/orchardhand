@@ -131,6 +131,7 @@ async fn a_named_picture_has_to_be_the_last_one() {
         orchardhand::control::Touch::Down(at)
         | orchardhand::control::Touch::Move(at)
         | orchardhand::control::Touch::Up(at) => at.y(),
+        orchardhand::control::Touch::Several(fingers) => fingers.at()[0].y(),
     };
     assert!(y(&touches[0]) > y(&touches[5]));
 }
@@ -893,6 +894,68 @@ fn with_keypad() -> (Fake, Folder) {
     let phone = Fake::new();
     phone.at().tree = Some(keypad());
     (phone, Folder::new())
+}
+
+fn two_fingers(from: f64, to: f64, turn: f64) -> Request {
+    Request::Swipe {
+        path: Path::Two {
+            around: (0.5, 0.4),
+            from,
+            to,
+            turn,
+            seconds: 0.5,
+        },
+        capture: None,
+        show: false,
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn two_fingers_go_out_with_a_picture_and_are_lifted_together() {
+    for (from, to, turn) in [(0.3, 0.6, 0.0), (0.6, 0.3, 0.0), (0.6, 0.6, -45.0)] {
+        let (phone, folder) = with_keypad();
+        let mut session = start(&phone, &folder);
+        let unseen = ask(&mut session, two_fingers(from, to, turn)).await;
+        assert_refused(&unseen, "no_capture");
+        ask(&mut session, Request::Screen).await;
+        let answer = ask(&mut session, two_fingers(from, to, turn)).await;
+        assert_eq!(answer.outcome, Ending::Sent, "{:?}", answer.reason);
+        let touches = phone.at().touches.clone();
+        let fingers = touches.iter().map(|touch| match touch {
+            Touch::Several(fingers) => (fingers.at().len(), fingers.are_down),
+            other => panic!("{other:?}"),
+        });
+        let fingers: Vec<_> = fingers.collect();
+        let (last, down) = fingers.split_last().unwrap();
+        assert_eq!(*last, (2, false));
+        assert!(down.len() > 10 && down.iter().all(|f| *f == (2, true)));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_run_takes_a_drag_and_two_fingers() {
+    let (phone, folder) = with_keypad();
+    let mut session = start(&phone, &folder);
+    let drag = Path::Points {
+        from: (0.2, 0.7),
+        to: (0.8, 0.3),
+        seconds: 0.3,
+        hold: 0.5,
+    };
+    let Request::Swipe { path: zoom, .. } = two_fingers(0.3, 0.6, 0.0) else {
+        unreachable!()
+    };
+    let moves = || [&drag, &zoom].map(|path| Move::Swipe { path: path.clone() });
+    // They are at a point, so somebody has to have seen the screen.
+    let unseen = ask(&mut session, batch(moves().into())).await;
+    assert_refused(&unseen, "no_capture");
+    ask(&mut session, Request::Screen).await;
+    let answer = ask(&mut session, batch(moves().into())).await;
+    assert_eq!(answer.outcome, Ending::Sent, "{:?}", answer.reason);
+    let touches = phone.at().touches.clone();
+    let is_two = |touch: &&Touch| matches!(touch, Touch::Several(_));
+    assert!(matches!(touches[0], Touch::Down(at) if (at.x(), at.y()) == (0.2, 0.7)));
+    assert!(touches.iter().filter(is_two).count() > 10);
 }
 
 #[tokio::test(start_paused = true)]
@@ -2062,6 +2125,7 @@ fn a_runner_is_never_mixed_with_the_saved_iphone() {
     for args in [
         &["--runner", url, "shell"][..],
         &["--runner", url, "screen", "--outline"],
+        &["--runner", url, "screen", "--summary"],
         &["--runner", url, "screen", "--section", "start"],
     ] {
         refused(args, "does not work with a runner");

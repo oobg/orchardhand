@@ -13,6 +13,7 @@ use orchardhand::{
     cli::{
         answer::{Answer, Ending},
         own::{self, Own, Person},
+        revealed,
         saved::Address,
     },
     control::{
@@ -147,6 +148,141 @@ async fn every_step_is_done_on_the_page_that_it_names() {
     assert_eq!((answer.done, on.phone.taps()), (Some(6), 3));
     assert_eq!(on.phone.at().keys, 5);
     assert_eq!(on.phone.at().launched, [APP]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_owner_sees_which_preset_stopped_fitting() {
+    let steps = "tap --type button --name New";
+    let old = [page(&[("New", BUTTON), ("Mina Park", TEXT)])];
+    let on = Setup::new(&old).await;
+    let dir = &on.folder.0;
+    Own::read(APP, steps).unwrap().save(dir, "note").unwrap();
+    let file = dir.join("presets/note.json");
+    let saved = std::fs::read(&file).unwrap();
+    let does = async || {
+        let own = Own::load(dir, "note").unwrap();
+        own::run(dir, &on.address, &own, &[], false, None)
+            .await
+            .unwrap()
+    };
+    let listed = || own::list_with_uses(dir)[0].1.clone();
+    let before = listed();
+    assert!(
+        !before.contains("worked") && !before.contains('!'),
+        "{before}"
+    );
+    assert_eq!(does().await.outcome, Ending::Sent);
+    assert!(listed().contains("worked once"), "{}", listed());
+
+    // Neither an owner who has control nor another app says anything about the preset.
+    on.folder.rules(true);
+    assert_ne!(does().await.outcome, Ending::Sent);
+    on.folder.rules(false);
+    on.phone.at().front_after_tree = Some(Front::App("com.example.other".into()));
+    let answer = does().await;
+    assert_eq!(code(&answer), "screen_differs");
+    assert!(message(&answer).contains("another app"), "{answer:?}");
+    assert!(!listed().contains('!'), "{}", listed());
+    assert!(listed().contains("worked once"), "{}", listed());
+
+    on.phone.at().tree = Some(page(&[("Write", BUTTON), ("Mina Park", TEXT)]));
+    assert_eq!(code(&does().await), "screen_differs");
+    assert!(
+        listed().contains("! step 1 did not fit the last time"),
+        "{}",
+        listed()
+    );
+    let shown = own::show(dir, "note").unwrap();
+    assert!(shown.contains("The preset was not changed"), "{shown}");
+    // A walk does the same steps, so it counts too.
+    let own = Own::load(dir, "note").unwrap();
+    let (answer, _) = own::walk::walk(dir, &on.address, &own, &[], None)
+        .await
+        .unwrap();
+    assert_eq!(code(&answer), "screen_differs");
+    assert!(listed().contains("the last 2 times"), "{}", listed());
+    // Nothing of the screen is kept, and an older ohand can still read the preset.
+    let kept = std::fs::read_to_string(dir.join("preset-uses/note.json")).unwrap();
+    assert!(!kept.contains("Mina") && !kept.contains("Write"), "{kept}");
+    assert_eq!(std::fs::read(&file).unwrap(), saved);
+
+    let yes = on.person(true);
+    assert!(own::remove(dir, "note", Some(&*yes)).await.unwrap());
+    assert!(!dir.join("preset-uses/note.json").exists());
+}
+
+/// What is there now, what the owner says, and what the preset holds after it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_similar_name_is_only_saved_after_the_owner_agrees() {
+    let does = async |old: &str, there: &[(&str, u64)], says: Option<&[&str]>| {
+        let on = Setup::new(&[page(there)]).await;
+        let dir = &on.folder.0;
+        let steps = format!("tap --type button --name '{old}'\nsee --type text --name Done");
+        Own::read(APP, &steps).unwrap().save(dir, "note").unwrap();
+        let yes = on.person(true);
+        assert!(revealed::reveal(dir, "note", Some(&*yes)).await.unwrap());
+        let before = std::fs::read(dir.join("presets/note.json")).unwrap();
+        let own = Own::load(dir, "note").unwrap();
+        let person = says.map(|says| on.says(says));
+        let answer = own::run(dir, &on.address, &own, &[], false, person.as_deref())
+            .await
+            .unwrap();
+        assert_eq!(code(&answer), "screen_differs");
+        assert_eq!((answer.done, on.phone.taps()), (Some(0), 0));
+        let after = std::fs::read(dir.join("presets/note.json")).unwrap();
+        (on, before == after)
+    };
+    let new = [("New note", BUTTON), ("Mina Park", TEXT)];
+    let (agreed, refused, left, nobody, two) = tokio::join!(
+        does("New", &new, Some(&["y"])),
+        does("New", &new, Some(&[""])),
+        does("New", &new, Some(&[])),
+        does("New", &new, None),
+        does(
+            "New",
+            &[("New note", BUTTON), ("New chat", BUTTON)],
+            Some(&["y"])
+        ),
+    );
+    let (on, is_same) = agreed;
+    assert!(!is_same);
+    let question = on.last_question();
+    assert!(
+        question.contains("saved: tap --type button --name 'New'\n"),
+        "{question}"
+    );
+    assert!(
+        question.contains("now:   tap --type button --name=\"New note\"\n"),
+        "{question}"
+    );
+    let dir = &on.folder.0;
+    let shown = own::show(dir, "note").unwrap();
+    assert!(shown.contains("1. tap button \"New note\""), "{shown}");
+    assert!(shown.contains("2. see text \"Done\""), "{shown}");
+    assert!(shown.contains("Agents see its name"), "{shown}");
+    assert!(!shown.contains("did not fit"), "{shown}");
+
+    for (on, is_same) in [refused, left, nobody, two] {
+        assert!(is_same);
+        let kept = std::fs::read_to_string(on.folder.0.join("preset-uses/note.json")).unwrap();
+        assert!(!kept.contains("New") && !kept.contains("Mina"), "{kept}");
+    }
+
+    let pairs = [
+        ("Save", "Delete"),
+        ("Send", "Send money"),
+        ("Turn On", "Turn Off"),
+    ];
+    let does = &does;
+    let each =
+        pairs.map(|(old, there)| async move { does(old, &[(there, BUTTON)], Some(&["y"])).await });
+    let [a, b, c] = each;
+    let (a, b, c) = tokio::join!(a, b, c);
+    for (on, is_same) in [a, b, c] {
+        assert!(is_same);
+        // Only the one before the run.
+        assert_eq!(on.asked(), 1);
+    }
 }
 
 /// Pairs that a picture could not tell apart.

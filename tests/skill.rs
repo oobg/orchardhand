@@ -270,3 +270,82 @@ async fn taking_the_iphone_forgets_the_steps() {
     let said = text(&out.stderr);
     assert!(said.contains("no steps"), "{said}");
 }
+
+/// With an editor that writes what the test tells it.
+#[cfg(unix)]
+#[tokio::test]
+async fn only_the_owner_changes_the_steps_in_an_editor() {
+    use std::os::unix::fs::PermissionsExt;
+
+    use orchardhand::cli::own::Own;
+
+    let folder = Folder::new();
+    let dir = &folder.0;
+    let old = "tap --type button --name Search";
+    Own::read(APP, old).unwrap().save(dir, "note").unwrap();
+    let steps = || std::fs::read_to_string(dir.join("presets/note.json")).unwrap();
+    let before = steps();
+    let editor = dir.join("my editor");
+    let writes = |script: &str| {
+        std::fs::write(&editor, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(&editor, std::fs::Permissions::from_mode(0o700)).unwrap();
+    };
+    let edits = async |person: Option<&str>| {
+        let asked = Arc::new(Mutex::new(String::new()));
+        let heard = asked.clone();
+        let person = person.map(|says| {
+            let says = says.to_owned();
+            let person: Box<Person> = Box::new(move |question| {
+                *heard.lock().unwrap() += &question;
+                // Nothing for the list of quiet buttons.
+                let says = if question.contains("[y/N]") {
+                    says.clone()
+                } else {
+                    String::new()
+                };
+                Box::pin(async move { Some(says) })
+            });
+            person
+        });
+        let done = skill::edit(dir, "note", editor.to_str().unwrap(), person.as_deref()).await;
+        let asked = asked.lock().unwrap().clone();
+        (done.map_err(|e| e.to_string()), asked)
+    };
+    let left = || {
+        let files = std::fs::read_dir(dir).unwrap().flatten();
+        let names = files.map(|file| file.file_name().into_string().unwrap());
+        names
+            .filter(|name| name.starts_with("edit-"))
+            .collect::<Vec<_>>()
+    };
+
+    // Nobody is there, so not even the editor opens.
+    writes("touch \"$0.ran\"");
+    assert!(edits(None).await.0.unwrap_err().contains("only the owner"));
+    assert!(!dir.join("my editor.ran").exists());
+    // They change nothing, leave with an error, or do not agree.
+    writes("exit 0");
+    assert_eq!(edits(Some("y")).await, (Ok(false), String::new()));
+    writes("echo 'tap --type button --name Send' > \"$1\"; exit 1");
+    assert!(edits(Some("y")).await.0.unwrap_err().contains("ended with"));
+    writes("echo 'tap --type button --name Send' > \"$1\"");
+    assert_eq!(edits(Some("n")).await.0, Ok(false));
+    assert_eq!((steps(), left()), (before.clone(), vec![]));
+    // What is wrong stays in a file.
+    writes("echo 'tap 0.5 0.5' > \"$1\"");
+    let why = edits(Some("y")).await.0.unwrap_err();
+    let kept = left().pop().unwrap();
+    assert!(
+        why.contains(&kept) && why.contains("preset save note"),
+        "{why}"
+    );
+    assert_eq!(steps(), before);
+    std::fs::remove_file(dir.join(kept)).unwrap();
+
+    writes("sed 's/Search/Family/' \"$1\" > \"$1.new\" && mv \"$1.new\" \"$1\"");
+    let (done, asked) = edits(Some("y")).await;
+    assert_eq!(done, Ok(true));
+    assert!(asked.contains("Family") && asked.contains("Replace the preset note"));
+    assert!(steps().contains("Family") && !steps().contains("Search"));
+    assert!(left().is_empty());
+}
