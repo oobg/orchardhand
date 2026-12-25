@@ -27,6 +27,40 @@ const LONGEST: usize = 256;
 /// The list of all entries, without what is in them.
 const LONGEST_LIST: u64 = 16 * 1024 * 1024;
 
+/// Asks the system not to save the memory of this process when it crashes, from now on. That
+/// needs no other rights, and nothing depends on whether it works.
+pub(crate) fn leave_no_dump() {
+    #[cfg(unix)]
+    {
+        let mut limit = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: both only use this one, which is valid.
+        unsafe {
+            if libc::getrlimit(libc::RLIMIT_CORE, &mut limit) == 0 {
+                // The hooks of the owner start with the same limit, but they may raise it.
+                limit.rlim_cur = 0;
+                libc::setrlimit(libc::RLIMIT_CORE, &limit);
+            }
+        }
+    }
+    // The limit does not count where a program collects the dumps.
+    #[cfg(target_os = "linux")]
+    // SAFETY: this only changes a mark of this process.
+    unsafe {
+        libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0);
+    }
+    #[cfg(windows)]
+    // SAFETY: the same.
+    unsafe {
+        use windows_sys::Win32::System::ErrorReporting::{
+            WER_FAULT_REPORTING_FLAG_NOHEAP, WerSetFlags,
+        };
+        WerSetFlags(WER_FAULT_REPORTING_FLAG_NOHEAP);
+    }
+}
+
 /// A password. It is overwritten when it is dropped.
 pub struct Secret(Zeroizing<Vec<u8>>);
 
@@ -299,6 +333,134 @@ const BROWSERS: &[&str] = &[
     "org.torproject.onionbrowser",
 ];
 
+/// More apps for money and passwords, besides those that are protected from the start. Each ID was
+/// in the App Store.
+const MONEY_AND_PASSWORDS: &[&str] = &[
+    // Passwords and sign-in codes
+    "com.finnwea.Raivo",
+    "com.lamantine.stickypassword",
+    "com.lguplus.auth.ios",
+    "com.LogmeOnce.LogmeOnceApp",
+    "com.markmcguill.strongbox",
+    "com.nordpass.ios.app.password.manager",
+    "com.okta.mobile",
+    "com.psono.app",
+    "com.sibersystems.RoboForm",
+    "com.tuluobo.ios.OTPAuth",
+    "com.twofas.org",
+    "com.yubico.Authenticator",
+    "D4D2433BGC",
+    "de.cooperrs.Authenticator",
+    "de.pixel-paws.KeePass-Touch",
+    "in.sinew.Walletx",
+    "io.ente.auth",
+    // Exchanges, brokers and wallets
+    "app.phantom",
+    "co.mona.Monaco",
+    "com.acorns.investor",
+    "com.avuscapital.trading212",
+    "com.bitget.exchange.global",
+    "com.bitkeep.os",
+    "com.btckorea.bithumb",
+    "com.bybit.app",
+    "com.czzhao.binance",
+    "com.dunamu.upbit",
+    "com.etoro.openbook",
+    "com.etrade.mobileproiphone",
+    "com.fidelity.watchlist",
+    "com.gemini.ios",
+    "com.goodi.nsmts",
+    "com.interactivebrokers.globaltrader",
+    "com.interactivebrokers.mobiletws4iphone",
+    "com.kiwoom.heromts",
+    "com.Kiwoom.HeroSGlobal",
+    "com.korbit.exchange",
+    "com.kraken.invest.app",
+    "com.kraken.superwallet.app",
+    "com.kraken.trade.app",
+    "com.ledger.live",
+    "com.miraeasset.trade",
+    "com.moomoo.mm",
+    "com.okex.OKExAppstoreFull",
+    "com.okx.wallet",
+    "com.robinhood.release.Money",
+    "com.robinhood.release.Robinhood",
+    "com.samsungpop.ios.mpop",
+    "com.schwab.schwabmobile",
+    "com.sixdays.trust",
+    "com.stash.stash-invest",
+    "com.thinkorswim.iSwim",
+    "com.vanguard.app",
+    "com.webull.trade",
+    "crypto.com.exchange",
+    "exodus-movement.exodus",
+    "io.metamask.MetaMask",
+    "kr.co.coinone.officialapp",
+    "kr.co.gopax",
+    "net.bitstamp",
+    "org.toshi.distribution",
+    "us.binance.fiat",
+    // Banks, cards and money transfer
+    "co.uk.Nationwide.MobileBanking",
+    "com.1debit.ChimeProdApp",
+    "com.affirm.recharge",
+    "com.afterpay.afterpay-consumer-us",
+    "com.ally.MobileBanking",
+    "com.americanexpress.amexservice",
+    "com.bunq.ios",
+    "com.capitalone.enterprisemobilebanking",
+    "com.citigroup.citimobile",
+    "com.creditkarma.mobile",
+    "com.crossenf.cross-real",
+    "com.discoverfinancial.mobile",
+    "com.gmoneytrans",
+    "com.google.gwallet",
+    "com.hana.hanamembers",
+    "com.hanaskcard.paycli",
+    "com.hanpass.remit",
+    "com.hyundaicard.hcappcard",
+    "com.kbcard.cxh.appcard",
+    "com.kfcc.banking",
+    "com.klarna.app",
+    "com.kvp.mobileisp",
+    "com.lloydstsb.LloydsTSB",
+    "com.lottecard.appcard",
+    "com.mobiletoong.TravelWallet",
+    "com.moneygram.us",
+    "com.monitise.matm.Monitise-iPhone-NatWest-EN-GB",
+    "com.nhnent.TOASTPAY",
+    "com.okx.money",
+    "com.Payoneer.PayoneerDevAdHoc",
+    "com.paypal.merchant",
+    "com.pnc.pncmobile",
+    "com.remitly.remitly",
+    "com.ria.RIAMoneyTransfer",
+    "com.samsungCard.samsungCard",
+    "com.sentbe.ionic",
+    "com.shinhancard.MobilePay",
+    "com.skrill.ios.SkrillPayments",
+    "com.skrill.NETELLER",
+    "com.sofi.mobile",
+    "com.suhyup.pesmb",
+    "com.suhyup.psmb",
+    "com.taptapsend.TaptapSend",
+    "com.transferwise.Transferwise",
+    "com.usbank.icmobilebanking",
+    "com.westernunion.mtapp",
+    "com.wirebarley.ios",
+    "com.wooricard.wcard",
+    "com.worldremit.ios",
+    "com.xoom.app",
+    "de.no26.Number26",
+    "io.b2a.BankProd",
+    "kr.co.cu.onbank",
+    "uk.co.barclays.bmbappstore",
+    "uk.co.barclays.mybarclaycard",
+    "uk.co.hsbc.hsbcukmobilebanking",
+    "uk.co.santander.santanderUK",
+    "uk.co.starlingbank.Starling",
+];
+
 /// Whole words of an ID or a name that say that it is about money.
 const MONEY: &[&str] = &[
     "bank",
@@ -363,14 +525,15 @@ pub fn refuses_app(id: &str) -> Option<&'static str> {
             "`ohand login` never types into a browser, because nobody can tell for certain which site asks",
         );
     }
-    if state::RECOMMENDED.iter().any(is) || is_about_money(id) {
+    let mut known = state::RECOMMENDED.iter().chain(MONEY_AND_PASSWORDS);
+    if known.any(is) || is_about_money(id) {
         return Some(MONEY_REFUSED);
     }
     None
 }
 
 const MONEY_REFUSED: &str =
-    "`ohand login` never types into apps for banking, payments, passwords or sign-in codes";
+    "`ohand login` never types into apps for money, passwords or sign-in codes";
 
 /// The same by the name that the app has on the screen.
 pub(crate) fn refuses_name(name: &str) -> Option<&'static str> {
@@ -462,6 +625,9 @@ mod tests {
             "com.google.chrome.ios",
             "com.1password.1password",
             "com.chase",
+            "com.dunamu.upbit",
+            "com.transferwise.transferwise",
+            "com.markmcguill.strongbox",
             "com.example.mybank",
             "com.example.MobileBanking",
             "com.example.payapp",

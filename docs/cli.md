@@ -469,6 +469,9 @@ pretend iPhone.
 
 `ohand vault list` shows what you allowed, and `ohand vault remove Shop` takes it back.
 
+In a terminal on a computer that is set to Korean, these three commands speak Korean. The answer is still `yes`. Most
+reasons for a failure are in English.
+
 **An agent may see the password.** `ohand` does not print it, and gives out no screen while it types. After that, nothing
 is held back: pictures, readings and inputs go on as usual. So they can show how long the password is, or the password
 itself when the app shows it. The time that the command takes also says how long it is.
@@ -484,8 +487,9 @@ itself when the app shows it. The time that the command takes also says how long
   ended as `unknown` only when you allow it again (`tried_already`). Another name for the same item gives no other try.
 - **If 1Password gives no password**, for example because you refused or did not answer, `ohand` does not ask it for that
   item for 10 minutes, unless you allow the entry again.
-- **Never** for apps from Apple, such as Settings, for browsers and web pages, or for apps for banking, payments, wallets,
-  passwords and sign-in codes, whatever you allowed (`never_here`). `ohand` knows these by a list and by words in their
+- **Allowing an entry again** also ends the wait for the other names of the same item. The question names them.
+- **Never** for apps from Apple, such as Settings, for browsers and web pages, or for apps for banks, payments, money transfer,
+  exchanges, wallets, passwords and sign-in codes, whatever you allowed (`never_here`). `ohand` knows these by a list and by words in their
   names, so it can miss one.
 - A screen with words like "Apple Account" is refused. It is not known whether a reading can tell every window of iOS from
   the app below it.
@@ -499,6 +503,8 @@ itself when the app shows it. The time that the command takes also says how long
   with a variable such as `OP_SERVICE_ACCOUNT_TOKEN`, that process has to have it: run `ohand stop` first.
 - The password is never in arguments, variables, files, records or messages of `ohand`, which overwrites its own copies
   after use. It cannot overwrite those in the buffers of the connection to the iPhone.
+- Before it asks for a password, `ohand` asks the system not to save its memory when it crashes. On macOS and Linux that
+  means no core dump, and on Windows no heap in a crash report. An administrator can still have it saved.
 - **A program that runs as your user can get around this**, as with [the other rules](#the-owners-rules): it can change
   the list, or ask `op` itself.
 

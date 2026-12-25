@@ -1109,16 +1109,23 @@ async fn carry_out(mut command: Command, given: Option<Address>) -> Result<ExitC
             return Ok(ExitCode::SUCCESS);
         }
         Command::Vault { action } => {
+            // An agent or a script gets English.
+            let language = terminal::Terminal::of_a_command().language();
             let said = match action {
                 VaultAction::Allow { entry, app } => {
                     let person = own::person();
-                    logins::allow(&dir, &OnePassword, person.as_deref(), &entry, &app).await?
+                    logins::allow(
+                        &dir,
+                        &OnePassword,
+                        person.as_deref(),
+                        &entry,
+                        &app,
+                        language,
+                    )
+                    .await?
                 }
-                VaultAction::List => logins::describe(&dir)?,
-                VaultAction::Remove { entry } => {
-                    logins::remove(&dir, &entry)?;
-                    "It is not allowed any more.".into()
-                }
+                VaultAction::List => logins::describe(&dir, language)?,
+                VaultAction::Remove { entry } => logins::remove(&dir, &entry, language)?.into(),
             };
             println!("{said}");
             return Ok(ExitCode::SUCCESS);
