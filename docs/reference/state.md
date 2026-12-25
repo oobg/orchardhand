@@ -46,6 +46,6 @@ What nobody knows is `unknown`. `null` means that there is none.
 - A keyboard from another company may not be noticed.
 - `sure` is mostly `false`, because the screen is only watched while `ohand` is ready for input. A small change can be
   missed.
-- Like every command, it restarts the 30 minutes after which the connection closes.
+- It does not keep the connection open. That closes 30 minutes after the last other command, however often you ask.
 
 **How it was tested:** only with a pretend iPhone.

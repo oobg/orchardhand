@@ -183,6 +183,7 @@ pub async fn keep_claimed<C: Connect>(
         address,
         control: session.control(),
         screen: session.screen_memory(),
+        last_used: StdMutex::new(Instant::now()),
         services,
         rules,
         session: Mutex::new(session),
@@ -210,7 +211,6 @@ pub async fn keep_claimed<C: Connect>(
     let mut follow_owner = std::pin::pin!(keeper.follow_owner());
     let mut follow_link = std::pin::pin!(keeper.follow_link());
     let mut clients = JoinSet::new();
-    let mut last_used = Instant::now();
     let mut told_to_end = std::pin::pin!(asked_to_end());
     let mut handed_over = std::pin::pin!(keeper.handed_over());
     loop {
@@ -222,13 +222,15 @@ pub async fn keep_claimed<C: Connect>(
         };
         net::forget_old(dir);
         // Now and then, look whether the connection is still there.
-        let wake = (last_used + limit).min(Instant::now() + IDLE_OFFLINE / 2);
+        let now = Instant::now();
+        let wake = (*keeper.last_used() + limit).min(now + IDLE_OFFLINE / 2);
+        // It may be over while a client is still there.
+        let wake = wake.max(now + POLL);
         tokio::select! {
             client = listener.accept() => {
                 let keeper = keeper.clone();
                 let client = client?;
                 clients.spawn(async move { keeper.serve(client).await });
-                last_used = Instant::now();
             }
             Some(_) = clients.join_next() => {
                 // The next command connects at once, instead of waiting for the
@@ -236,10 +238,9 @@ pub async fn keep_claimed<C: Connect>(
                 if keeper.is_idle(clients.len()) && keeper.is_offline() {
                     break;
                 }
-                last_used = Instant::now();
             }
             () = sleep_until(wake) => {
-                if keeper.is_idle(clients.len()) && last_used.elapsed() >= limit {
+                if keeper.is_idle(clients.len()) && keeper.last_used().elapsed() >= limit {
                     break;
                 }
             }
@@ -271,6 +272,7 @@ struct Keeper {
     address: Address,
     control: Control,
     screen: Memory,
+    last_used: StdMutex<Instant>,
     /// For what the control module does not cover.
     services: Option<Services>,
     rules: Rules,
@@ -317,6 +319,13 @@ impl Drop for Counted<'_> {
 impl Keeper {
     fn is_offline(&self) -> bool {
         matches!(self.control.link(), Link::Down { .. })
+    }
+
+    /// When the last command came or left.
+    fn last_used(&self) -> std::sync::MutexGuard<'_, Instant> {
+        self.last_used
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     fn is_idle(&self, clients: usize) -> bool {
@@ -442,6 +451,16 @@ impl Keeper {
         let Some(message) = wire::understood(message) else {
             return self.make_way(client).await;
         };
+        // Nothing on the iPhone is used for that, so it may not keep the connection open.
+        if matches!(message, ToKeeper::State { .. }) {
+            return self.answer(client, message).await;
+        }
+        *self.last_used() = Instant::now();
+        self.answer(client, message).await;
+        *self.last_used() = Instant::now();
+    }
+
+    async fn answer(&self, mut client: Server, message: ToKeeper) {
         let reply = match message {
             ToKeeper::Stop => {
                 let _ = wire::send(&mut client, &FromKeeper::Stopping, &[]).await;

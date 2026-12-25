@@ -144,3 +144,20 @@ async fn it_does_not_wait_for_a_command_that_runs() {
         done = tokio::time::timeout(Duration::from_secs(30), answered) => done.unwrap(),
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn asking_again_and_again_does_not_keep_the_connection_open() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let keeping = keep(&folder, &phone, Duration::from_secs(3)).await;
+    assert!(run(&folder, &["screen"]).await.status.success());
+    let mut answers = 0;
+    let ends = async {
+        while !keeping.is_finished() {
+            answers += usize::from(state(&folder).await["app"] == APP);
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    let ended = tokio::time::timeout(Duration::from_secs(30), ends).await;
+    assert!(ended.is_ok(), "it still runs after {answers} answers");
+    assert!(answers > 1);
+}

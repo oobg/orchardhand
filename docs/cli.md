@@ -449,8 +449,8 @@ The first command starts a background process that keeps one connection open, be
 refuses it on cellular data.
 
 - It listens on a local socket that only your user can open, never on a network port.
-- It ends after 30 minutes without a command, or with `ohand stop`. `ohand events` does not keep it running. When the
-  connection is lost for good, it ends sooner, and the next command connects again.
+- It ends after 30 minutes without a command, or with `ohand stop`. `ohand events` and `ohand state` do not keep it
+  running. When the connection is lost for good, it ends sooner, and the next command connects again.
 - Nothing starts it when the computer starts.
 - It remembers the last picture. A new process starts without one.
 - Ctrl-C on a command stops its input and lifts the finger. The result is `unknown` then.
