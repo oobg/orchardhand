@@ -331,6 +331,8 @@ async fn a_finger_that_may_still_be_down_is_unknown() {
         (&"unknown".into(), Some(4)),
         "{answer}"
     );
+    // Nothing more was tried, so this is still about the first move.
+    assert_eq!(answer["reason"]["code"], "iphone");
     assert_eq!(phone.taps(), 1);
     phone.at().keeps_finger = false;
 }
