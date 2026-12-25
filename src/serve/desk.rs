@@ -32,7 +32,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::{
     access::{Access, Caller, DISCONNECTED, NO_PERMISSION, Need, TAKEN, check_kept_out},
-    health::Health,
+    health::{Health, Why},
     live::{Live, Working},
     state::is_bundle_id,
     timing::{Clock, Timed, Times},
@@ -41,6 +41,7 @@ use crate::{
     aloud::warn,
     cli::{
         calls::{Calls, Measured},
+        cause::Cause,
         picture,
         rules::Rules,
         runs,
@@ -78,9 +79,14 @@ pub(super) use command::{Coming, News};
 use guiding::Guiding;
 use learn::Tasks;
 
-/// Requests that wait or run, of all agents and of one connection.
-const QUEUE: usize = 32;
+/// Requests of all agents together. Those that were given up stay in it until it is their
+/// turn.
+const QUEUE: usize = 128;
+/// Requests of one connection that wait or run.
 const QUEUE_OF_ONE: usize = 4;
+/// How long the list of apps for the owner's page may take. Mostly it takes less than a
+/// second.
+const NAMES: Duration = Duration::from_secs(3);
 /// How often the longest wait of the control module's own queue a request waits here for
 /// its turn. That is a minute, in which a capture gets too old too.
 const PATIENCE: u32 = 2;
@@ -158,6 +164,7 @@ pub enum Order {
     Type {
         text: String,
         keyboard: Layout,
+        keep_words: bool,
         capture: u64,
         then: Then,
     },
@@ -526,6 +533,10 @@ impl Fate {
     fn decide(&self) -> bool {
         !self.0.swap(true, Ordering::SeqCst)
     }
+
+    fn is_decided(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
 }
 
 /// The answer, or `None` when its turn did not come in time.
@@ -564,8 +575,14 @@ struct Job {
     longest: Option<usize>,
     /// A batch with a name keeps others with that name away.
     run: Option<mpsc::UnboundedSender<runs::State>>,
-    _place: Place,
+    _place: SharedPlace,
 }
+
+/// Whoever gives a request up also frees its place, because its caller may try again.
+type SharedPlace = Arc<Mutex<Option<Place>>>;
+
+/// What a request in the queue waits for, and what it lets go of when it gives up.
+type Entered = (oneshot::Receiver<(Answer, Times)>, Fate, SharedPlace);
 
 impl Job {
     /// Gives the answer back when the agent has left. `times` is only there when it had
@@ -986,9 +1003,10 @@ impl Desk {
         let late = order.failed(false, WAITED);
         let (who, action, came) = (caller.clone(), order.name(), Instant::now());
         let done = match self.enter(caller, order, (input, longest), run) {
-            Ok((answer, fate)) => match in_time(answer, &fate, self.patience()).await {
+            Ok((answer, fate, place)) => match in_time(answer, &fate, self.patience()).await {
                 Some(answer) => answer.unwrap_or_else(|_| (lost, Times::default())),
                 None => {
+                    drop(place.lock().unwrap_or_else(|e| e.into_inner()).take());
                     self.live.ended(input, &late);
                     self.access.record(&who, action, &result_name(&late));
                     // A batch keeps its name until it would have had its turn.
@@ -1007,6 +1025,21 @@ impl Desk {
         done
     }
 
+    /// Refuses at once what would be refused anyway, so that it takes no name.
+    pub fn check(&self, caller: &Caller, order: &Order) -> Result<(), Answer> {
+        let refused = |why: &str, taken| Err(refuse(&*self.access, caller, order, why, taken));
+        match self.access.takes() {
+            Ok((_, false)) => {}
+            Ok((_, true)) => return refused(TAKEN, true),
+            Err(why) => return refused(&why, false),
+        }
+        let allowed = self.access.permit(caller, Need::Act);
+        match allowed.and_then(|()| order.check_size()) {
+            Ok(()) => Ok(()),
+            Err(why) => refused(&why, false),
+        }
+    }
+
     fn patience(&self) -> Duration {
         self.limits.queue * PATIENCE
     }
@@ -1018,7 +1051,7 @@ impl Desk {
         order: Order,
         (input, longest): (Option<u64>, Option<usize>),
         run: Option<mpsc::UnboundedSender<runs::State>>,
-    ) -> Result<(oneshot::Receiver<(Answer, Times)>, Fate), Answer> {
+    ) -> Result<Entered, Answer> {
         let takes = match self.access.takes() {
             Ok((takes, false)) => takes,
             // Not even into the queue, which may be busy letting go.
@@ -1033,6 +1066,7 @@ impl Desk {
         };
         let (reply, answer) = oneshot::channel();
         let fate = Fate::default();
+        let place = Arc::new(Mutex::new(Some(place)));
         let job = Job {
             caller,
             order,
@@ -1043,10 +1077,10 @@ impl Desk {
             input,
             longest,
             run,
-            _place: place,
+            _place: place.clone(),
         };
         let (turn, why) = match self.jobs.try_send(Turn::Agent(Box::new(job))) {
-            Ok(()) => return Ok((answer, fate)),
+            Ok(()) => return Ok((answer, fate, place)),
             Err(mpsc::error::TrySendError::Full(turn)) => {
                 (turn, "too many requests are waiting for the iPhone")
             }
@@ -1366,7 +1400,11 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
         };
         if self.live.should_ask_names() {
             let (control, live) = (control.clone(), self.live.clone());
-            tokio::spawn(async move { live.name_apps(control.apps().await.ok()) });
+            tokio::spawn(async move {
+                // Everyone else waits meanwhile. The control module goes on with the list.
+                let apps = timeout(NAMES, control.apps()).await;
+                live.name_apps(apps.ok().and_then(Result::ok));
+            });
         }
     }
 
@@ -1421,6 +1459,18 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
         self.access.let_go(takes, released);
     }
 
+    /// Before anything is remembered of a new connection. What the control module knows
+    /// too goes with the next reading, see [`Hands::tree`].
+    fn forget_gone(&mut self) {
+        let known = self.looked.keys().chain(self.captures.keys());
+        let known: HashSet<_> = known.chain(&self.must_look).cloned().collect();
+        for gone in self.access.ended(&known) {
+            self.looked.remove(&gone);
+            self.captures.remove(&gone);
+            self.must_look.remove(&gone);
+        }
+    }
+
     async fn handle(&mut self, job: Job, close: &CancellationToken) {
         let Job {
             caller,
@@ -1441,6 +1491,9 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
             let answer = refuse(&*access, caller, order, &why, taken);
             let _ = job.finish(&self.live, answer, None);
             return;
+        }
+        if !self.looked.contains_key(&caller.connection) {
+            self.forget_gone();
         }
         if let Some(run) = &job.run {
             let _ = run.send(runs::State::Running);
@@ -1847,7 +1900,7 @@ impl Hands<'_> {
         let cause = health
             .cause
             .as_ref()
-            .map_or("not connected", |why| why.message);
+            .map_or("not connected", |why| why.message.as_str());
         let status = match front {
             None if is_connected => format!("connected, but not ready: {cause}"),
             None => format!("not connected: {cause}"),
@@ -2364,7 +2417,7 @@ impl Hands<'_> {
             _ => None,
         };
         // Before asking what is in front, so that the answer is new when it is used.
-        let opened = match run.order {
+        let mut opened = match run.order {
             Order::Open { app, .. } => Some(self.app_called(app).await?),
             _ => None,
         };
@@ -2567,13 +2620,24 @@ impl Hands<'_> {
                 };
                 control.scroll(scroll).await
             }
-            (Order::Type { text, keyboard, .. }, _) => {
+            (
+                Order::Type {
+                    text,
+                    keyboard,
+                    keep_words,
+                    ..
+                },
+                _,
+            ) => {
                 let text = Type {
                     expect,
                     seen,
                     text,
                     field: Field::Vouched(keyboard),
-                    method: Method::Keys,
+                    method: match keep_words {
+                        true => Method::KeepWords,
+                        false => Method::Keys,
+                    },
                     clear: false,
                     submit: false,
                 };
@@ -2581,7 +2645,7 @@ impl Hands<'_> {
                 control.type_text_and(text, then.wait(Wait::Drawn)).await
             }
             (Order::Open { app, .. }, _) => {
-                let app = Launch {
+                let mut launch = Launch {
                     app: opened.clone().unwrap_or(app),
                     ready: then == Then::Picture,
                     ..Launch::default()
@@ -2589,7 +2653,24 @@ impl Hands<'_> {
                 if self.switcher.is_open() {
                     self.switcher.begins();
                 }
-                control.open(app).await
+                let report = control.open(launch.clone()).await;
+                match control.app_meant(&launch.app, &report).await {
+                    None => report,
+                    Some(id) => {
+                        if self.access.is_protected(&id).unwrap_or(true) {
+                            run.ended.set(Some(Outcome::NotSent));
+                            if let Some(grants) = grants {
+                                self.guiding.go_on(grants);
+                            }
+                            return Err(PROTECTED_TO_OPEN.into());
+                        }
+                        run.apps.borrow_mut().push(id.clone());
+                        self.live.aim(run.input, &id);
+                        opened = Some(id.clone());
+                        launch.app = id;
+                        control.open(launch).await
+                    }
+                }
             }
             _ => {
                 return Err("this is not an action".into());
@@ -2982,6 +3063,26 @@ fn explain(reason: &Reason) -> String {
         Reason::OldMark => OLD_SCREEN.into(),
         Reason::OrientationUnknown => NO_DIRECTION.into(),
         Reason::ScreenMoved => PICTURE_MOVED.into(),
+        Reason::NotConnected(why) => {
+            let cause = Cause::of(why);
+            let why = Why::from(cause);
+            // Only the agent has to wait for the others.
+            let whose = if cause.is_failure() {
+                "Tell the user: "
+            } else {
+                ""
+            };
+            format!(
+                "not connected to the iPhone. {} {whose}{}",
+                why.message, why.next
+            )
+        }
+        // This can also be about an input that may have arrived, so nothing is said
+        // about trying again.
+        Reason::Phone(Fault::Slow) => {
+            let next = Why::from(Cause::NoAnswer).next;
+            format!("{reason}. If this stays so, tell the user: {next}")
+        }
         reason => reason.to_string(),
     }
 }
@@ -2991,7 +3092,7 @@ mod tests {
     use super::{
         super::{
             handover::{self, LetGo},
-            state::Store,
+            state::{Rights, State, Store, temporary},
             tests::*,
         },
         *,
@@ -3090,7 +3191,7 @@ mod tests {
             input: None,
             longest: None,
             run: None,
-            _place: Places::default().take("test").unwrap(),
+            _place: SharedPlace::default(),
         };
         let close = CancellationToken::new();
         tokio::join!(worker.handle(job, &close), async {
@@ -3099,6 +3200,59 @@ mod tests {
         });
         worker.notice_take().await;
         assert_eq!(told(&mut events).await, [Kind::Taken]);
+    }
+
+    /// A server can run for months, and agents may come with a new connection each time.
+    #[tokio::test]
+    async fn nothing_is_kept_of_connections_that_ended() {
+        let store = temporary();
+        let phone = Fake::default();
+        let switch = Switch::default();
+        let (mut worker, _jobs) = worker(phone, &switch);
+        worker.access = Arc::new(store.clone());
+        worker.control();
+        worker.notice_take().await;
+        let connect = || {
+            let (now, name, resource) = (store.now(), "Test".to_owned(), "test".to_owned());
+            let connect =
+                |s: &mut State| s.connect(now, name, "test".into(), Rights::ALL, resource);
+            store.update(connect).unwrap().0
+        };
+        let close = CancellationToken::new();
+        let stays = connect();
+        for n in 0..5 {
+            let goes = connect();
+            for (id, leaves) in [(&stays, false), (&goes, n % 2 == 0)] {
+                let (reply, answer) = oneshot::channel();
+                let job = Job {
+                    caller: Caller {
+                        connection: id.clone(),
+                        app: "Test".into(),
+                    },
+                    order: Order::Screenshot,
+                    reply,
+                    fate: Fate::default(),
+                    takes: 0,
+                    came: Instant::now(),
+                    input: None,
+                    longest: None,
+                    run: None,
+                    _place: SharedPlace::default(),
+                };
+                worker.handle(job, &close).await;
+                assert!(matches!(answer.await.unwrap().0, Answer::View(_)));
+                if leaves {
+                    // As if it had left before it learned what its input did.
+                    worker.must_look.insert(id.clone());
+                }
+            }
+            store.update(|s| s.disconnect(&goes)).unwrap();
+        }
+        let is_left = |id: &String| *id == stays;
+        assert!(worker.looked.keys().filter(|id| !is_left(id)).count() <= 1);
+        assert!(worker.captures.keys().filter(|id| !is_left(id)).count() <= 1);
+        assert!(worker.must_look.len() <= 1);
+        assert!(worker.looked.contains_key(&stays), "it is still there");
     }
 
     #[tokio::test]
@@ -3124,7 +3278,7 @@ mod tests {
             input: None,
             longest: None,
             run: None,
-            _place: Places::default().take("test").unwrap(),
+            _place: SharedPlace::default(),
         };
         worker.handle(job, &CancellationToken::new()).await;
         assert_eq!(answer.await.unwrap().0, Answer::Failed("taken".into()));
@@ -3149,7 +3303,7 @@ mod tests {
             input: None,
             longest: None,
             run: None,
-            _place: Places::default().take("test").unwrap(),
+            _place: SharedPlace::default(),
         };
         worker.handle(job, &CancellationToken::new()).await;
         assert_eq!(phone.looks(), 1, "it was taken");

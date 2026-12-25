@@ -21,6 +21,9 @@ There are four ways to hear what happens, besides the Rust module:
 | `app.changed` | Another app came to the front | [Not yet](https://github.com/oobg/orchardhand/issues/75) |
 | `control.lost` | The iPhone could not be reached for 10 seconds. A shorter break is no event | Only by `ohand serve`, for its agents and for hooks. `ohand wait` [not yet](https://github.com/oobg/orchardhand/issues/75) |
 
+`iphone_wait_event` only lists the events that `ohand` notices today and that are not only for hooks. Asking for another one
+is answered at once with `unknown` and the reason.
+
 ```sh
 ohand wait control.returned --timeout 300
 ohand hook add control.taken -- say "You have the iPhone"

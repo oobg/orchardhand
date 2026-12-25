@@ -370,6 +370,7 @@ impl Trail {
             | Request::Pick { press, .. }
             | Request::TapSpot { press, .. } => self.tapped(*press),
             Request::Type { keyboard, .. } => self.typed(*keyboard),
+            Request::TypeRead { .. } => self.typed(None),
             Request::Tap { .. } | Request::TapBeside { .. } => {
                 self.other("it tapped a place. Tap by name instead, with `ohand tap --name`");
             }

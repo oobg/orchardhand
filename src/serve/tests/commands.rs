@@ -139,6 +139,7 @@ fn long_text() -> Request {
     Request::Type {
         text: "a".repeat(900),
         keyboard: Some(crate::cli::answer::Keyboard::English),
+        keep_words: false,
         capture: None,
         show: false,
     }
@@ -1421,6 +1422,7 @@ async fn commands_have_four_places_and_leave_the_others_to_agents() {
     let text = Request::Type {
         text: "a".repeat(100),
         keyboard: Some(crate::cli::answer::Keyboard::English),
+        keep_words: false,
         capture: None,
         show: false,
     };
@@ -1621,6 +1623,7 @@ async fn the_page_does_not_quote_what_a_command_was_given() {
     let typed = Request::Type {
         text: "hunter2 \u{1f351}".into(),
         keyboard: Some(crate::cli::answer::Keyboard::English),
+        keep_words: false,
         capture: None,
         show: false,
     };
@@ -1717,6 +1720,7 @@ async fn turning_the_screen_off_has_a_place_of_its_own_before_the_others() {
     let text = Request::Type {
         text: "a".repeat(100),
         keyboard: Some(crate::cli::answer::Keyboard::English),
+        keep_words: false,
         capture: None,
         show: false,
     };
@@ -1817,6 +1821,27 @@ async fn an_agent_with_the_name_of_the_commands_is_told_apart() {
     assert_eq!(who, [("commands".into(), true), ("commands".into(), false)]);
 }
 
+/// Only the answer of the server can say that nothing was sent.
+#[tokio::test]
+async fn a_command_that_is_stopped_before_its_turn_was_not_sent() {
+    let both = both(Fake::with(Trouble::Slow)).await;
+    let first = asks(&both.dir, &both.address, home());
+    super::in_use(&both.server.phone).await;
+    let stop = CancellationToken::new();
+    let (asked, says) = (home(), |_: &str| {});
+    let waits = keeper::ask_until(&stop, &both.dir, &both.address, &asked, &says, &|| {});
+    let stops = async {
+        wait_while!(both.desk.waiting() == 0);
+        stop.cancel();
+    };
+    let (answer, ()) = tokio::join!(waits, stops);
+    let answer = answer.unwrap();
+    assert_eq!(answer.outcome, Ending::NotSent, "{answer:?}");
+    assert!(!first.is_finished());
+    assert_eq!(first.await.unwrap().outcome, Ending::Sent);
+    assert_eq!(both.server.phone.homes().len(), 1);
+}
+
 // --- The server takes over from the background process ---
 
 type Keeping = tokio::task::JoinHandle<std::io::Result<()>>;
@@ -1852,6 +1877,7 @@ async fn a_server_that_starts_lets_a_command_end_and_gets_those_that_wait() {
     let text = Request::Type {
         text: "a".repeat(60),
         keyboard: Some(crate::cli::answer::Keyboard::English),
+        keep_words: false,
         capture: None,
         show: false,
     };

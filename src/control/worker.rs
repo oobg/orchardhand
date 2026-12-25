@@ -174,11 +174,12 @@ async fn over(turn: Option<Arc<Turn>>, closing: watch::Receiver<bool>) {
 
 // After the macros, because they are used there too.
 mod batch;
+mod by_reading;
 mod checking;
 mod password;
 mod quick;
+mod row;
 mod slide;
-mod swipe;
 mod told;
 mod typing;
 
@@ -304,6 +305,8 @@ struct Known {
     is_quick: bool,
     /// Something was sent since. Nobody has to see that a list did not move.
     is_used: bool,
+    /// Which element has the cursor.
+    cursor: Option<usize>,
 }
 
 impl Known {
@@ -373,6 +376,8 @@ pub(super) struct Worker<C: Connect> {
     keys_until: Option<Instant>,
     /// Typing was stopped, and the phone may still be writing.
     letters_follow: bool,
+    /// See [`Report::cursor_left`].
+    cursor_left: bool,
     /// A key that changes the keyboard went down, and nobody has seen what it did.
     keyboard_left: bool,
     text_deleted: bool,
@@ -475,6 +480,9 @@ pub(super) struct Worker<C: Connect> {
     asking: Arc<Mutex<()>>,
     /// When the last of these questions went out.
     question_sent: Arc<OnceLock<Instant>>,
+    /// The right app, and when the question about it was asked that came after the last
+    /// input. Only for a reading that begins right then.
+    just_seen: Option<(Front, Instant)>,
     /// The last answer that is not from the news. [`Worker::read_tree`] takes it.
     answered: Option<told::Answer>,
     /// From the first tap of a batch, and whether the screen was still then.
@@ -513,6 +521,7 @@ impl<C: Connect> Worker<C> {
             has_keyboard: false,
             keys_until: None,
             letters_follow: false,
+            cursor_left: false,
             keyboard_left: false,
             written: None,
             text_deleted: false,
@@ -566,6 +575,7 @@ impl<C: Connect> Worker<C> {
             answer_ms: Arc::default(),
             asking: Arc::default(),
             question_sent: Arc::default(),
+            just_seen: None,
             answered: None,
             batch_watch: None,
             lacks_ids: false,
@@ -830,6 +840,7 @@ impl<C: Connect> Worker<C> {
         self.front = None;
         self.checking = None;
         self.told = None;
+        self.just_seen = None;
         self.answered = None;
         self.written = None;
     }
@@ -1011,8 +1022,18 @@ impl<C: Connect> Worker<C> {
                 let result = self.slide_read(slide, pick).await;
                 self.finish(result, tx).await;
             }
+            Ask::TapRow(row, pick, tracks, tx) => {
+                self.tracks = tracks;
+                Box::pin(self.tap_row(row, pick, tx)).await;
+            }
             Ask::SwipeRead(swipe, tx) => {
                 let result = self.swipe_read(swipe).await;
+                self.finish(result, tx).await;
+            }
+            Ask::TypeRead(typed, tx) => {
+                let result = Box::pin(self.type_read(typed)).await;
+                let result = self.explain(result).await;
+                self.release().await;
                 self.finish(result, tx).await;
             }
             Ask::Scroll(scroll, tx) => {
@@ -1082,6 +1103,7 @@ impl<C: Connect> Worker<C> {
     /// Forget what the input before this one did.
     fn start_input(&mut self) {
         self.touched = false;
+        self.just_seen = None;
         self.basis = None;
         self.guard = None;
     }
@@ -1093,6 +1115,7 @@ impl<C: Connect> Worker<C> {
         self.touched = true;
         self.may_send();
         self.told = None;
+        self.just_seen = None;
         self.answered = None;
         self.checking = None;
         self.input_at = Some(Instant::now());
@@ -1155,6 +1178,7 @@ impl<C: Connect> Worker<C> {
         }
         report.letters_follow = std::mem::take(&mut self.letters_follow);
         report.keyboard_left = std::mem::take(&mut self.keyboard_left);
+        report.cursor_left = std::mem::take(&mut self.cursor_left);
         report.text_deleted = std::mem::take(&mut self.text_deleted);
         if report.outcome == Outcome::Unknown {
             self.distrust();
@@ -1340,8 +1364,18 @@ impl<C: Connect> Worker<C> {
         let is_open = how.keep_out.is_empty();
         self.keep_out = how.keep_out;
         self.may_show().map_err(Unread::Refused)?;
-        let began = Instant::now();
-        let before = match self.front_or_unclear().await.map_err(Unread::Refused)? {
+        // Whatever came since that question shows after the reading.
+        let just_seen = self.just_seen.take();
+        let just_seen = just_seen.filter(|(_, asked)| asked.elapsed() <= WHILE_OPENING);
+        let (before, began) = match just_seen {
+            Some(seen) => seen,
+            None => {
+                let began = Instant::now();
+                let before = self.front_or_unclear().await.map_err(Unread::Refused)?;
+                (before, began)
+            }
+        };
+        let before = match before {
             Front::Locked => return Err(Unread::Locked),
             front => front,
         };
@@ -2584,6 +2618,7 @@ impl<C: Connect> Worker<C> {
             shows: Some(tree.shows()),
             is_quick: tree.is_quick(),
             is_used: false,
+            cursor: tree.cursor(),
         });
     }
 
@@ -3037,11 +3072,17 @@ impl<C: Connect> Worker<C> {
 
     async fn recents(&mut self) -> Result<Report, Reason> {
         let watched = self.watch();
+        let before = (self.switcher.clone(), self.hides_switcher);
         // Opened again, it is the same one.
         self.hides_switcher =
             !self.keep_out.is_empty() || self.switcher.is_some() && self.hides_switcher;
         self.switcher = self.front.as_ref().map(|(front, _)| front.clone());
-        self.push_home(DOUBLE_PRESS_HOLD).await?;
+        let first = self.push_home(DOUBLE_PRESS_HOLD).await;
+        // Once anything may have gone out, it counts as open.
+        if first.is_err() && !self.touched {
+            (self.switcher, self.hides_switcher) = before;
+        }
+        first?;
         self.hold(DOUBLE_PRESS_GAP).await?;
         self.push(Button::Home, DOUBLE_PRESS_HOLD).await?;
         self.last_app = None;
@@ -3153,10 +3194,15 @@ impl<C: Connect> Worker<C> {
     /// `found` is the field for [`Field::Focused`] in a batch, where nothing is deleted.
     async fn type_text(
         &mut self,
-        request: Type,
+        mut request: Type,
         after: After,
         found: Option<checking::Ready>,
     ) -> Result<Report, Reason> {
+        let keeps = request.method == Method::KeepWords;
+        if keeps {
+            // Whoever looked cannot tell what the field is for.
+            request.field = Field::Focused;
+        }
         let expect = self.expected(request.expect.clone())?;
         check_text(&request)?;
         let vouched = request.field != Field::Read;
@@ -3166,8 +3212,26 @@ impl<C: Connect> Worker<C> {
             Field::Focused => {
                 let (field, layout) = match found {
                     Some(found) => found,
-                    None => self.find_field(&expect, &request.text, None, None).await?,
+                    None => {
+                        let found = self.find_field(&expect, &request.text, None, None).await;
+                        found.map_err(|why| match why {
+                            Reason::FieldUnclear | Reason::KeyboardUnknown if keeps => {
+                                Reason::NoWordsKept { suggests: false }
+                            }
+                            why => why,
+                        })?
+                    }
                 };
+                if keeps {
+                    match field.may_suggest() {
+                        Some(false) => {}
+                        suggests => {
+                            return Err(Reason::NoWordsKept {
+                                suggests: suggests.is_some(),
+                            });
+                        }
+                    }
+                }
                 focused = Some(field);
                 (None, layout)
             }
@@ -3191,8 +3255,9 @@ impl<C: Connect> Worker<C> {
                 (field.value.clone(), screen.keyboard())
             }
         };
-        let has_keys = request.method == Method::Keys && !request.text.is_empty();
-        let mut planned = Planned::new(if has_keys { &request.text } else { "" }, layout)?;
+        let has_keys = request.method.has_keys() && !request.text.is_empty();
+        let keys = if has_keys { &*request.text } else { "" };
+        let mut planned = Planned::new(keys, layout, request.method)?;
         // Before the first key, so that a text that is refused changes nothing.
         let mut slow = planned.strokes.clone();
         if self.caps_switches != Some(true) {
@@ -3208,7 +3273,7 @@ impl<C: Connect> Worker<C> {
         };
         let mut known = Some(known);
         let has_emoji = self.device.as_ref().is_some_and(Device::has_emoji_keyboard);
-        if has_emoji && request.method == Method::Keys && layout.is_some() {
+        if has_emoji && request.method.has_keys() && layout.is_some() {
             self.release().await;
             return Err(Reason::KeyboardUnknown);
         }
@@ -3224,7 +3289,7 @@ impl<C: Connect> Worker<C> {
             }
             let (now, there) = self.arm_for(&expect, wanted).await?;
             (known, field) = (Some(now), there);
-            planned = Planned::new(&request.text, up)?;
+            planned = Planned::new(&request.text, up, request.method)?;
         }
         if field.is_none() && planned.has_switch() && self.caps_switches.is_none() {
             let up = self.try_caps_lock(&expect).await?;
@@ -3232,7 +3297,7 @@ impl<C: Connect> Worker<C> {
             let (now, there) = self.arm_and_look(&expect).await?;
             (known, field) = (Some(now), there);
             if up.is_some() {
-                planned = Planned::new(&request.text, up)?;
+                planned = Planned::new(&request.text, up, request.method)?;
             }
         }
         // What it held is gone then.
@@ -3755,12 +3820,12 @@ fn check_text(request: &Type) -> Result<(), Reason> {
             "emptying a field and pressing Return need the screen to be read".into(),
         ));
     }
-    if request.method != Method::Keys && request.field == Field::Focused {
+    if !request.method.has_keys() && request.field == Field::Focused {
         return Err(Reason::Invalid(
             "only keys go into a field that nobody has seen".into(),
         ));
     }
-    if request.method == Method::Keys {
+    if request.method.has_keys() {
         keys::plan(&request.text, Some(Layout::English)).map_err(Reason::CannotType)?;
     }
     Ok(())
@@ -3781,7 +3846,7 @@ fn is_expected(front: &Front, expect: &Expect) -> bool {
     }
 }
 
-fn is_bundle_id(app: &str) -> bool {
+pub(super) fn is_bundle_id(app: &str) -> bool {
     app.contains('.')
         && app
             .chars()

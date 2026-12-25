@@ -1350,6 +1350,19 @@ async fn a_saved_iphone_stays_the_one() {
     assert!(saved(&folder) == proxied);
 }
 
+/// Without a Tailscale command, only the iPhone shows that Tailscale is on again.
+#[tokio::test(start_paused = true)]
+async fn goes_on_when_tailscale_is_on_again_but_has_no_command() {
+    let folder = Folder::new();
+    save(&folder, FIRST);
+    let world = Pretend::new(Tailnet::Unknown)
+        .there()
+        .refuse("not_connected", "Tailscale is not running here");
+    assert!(world.run(&folder).await);
+    assert!(world.heard("Tailscale is off on this computer"));
+    assert_eq!(world.looks.get(), 2);
+}
+
 #[tokio::test(start_paused = true)]
 async fn nothing_that_goes_wrong_replaces_a_pairing() {
     for (code, message, words) in [
