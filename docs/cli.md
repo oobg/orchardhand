@@ -5,7 +5,7 @@
 | adb | ohand |
 | --- | --- |
 | `adb devices` | `ohand devices` |
-| `adb connect` | `ohand use <Tailscale IP> --pairing-file <FILE>`, once |
+| `adb connect` | `ohand use <Tailscale IP or name> --pairing-file <FILE>`, once |
 | `input tap` | `ohand tap 0.5 0.25`, or `ohand tap --name Save` |
 | `input swipe` | `ohand swipe up`, or `ohand swipe 0.9 0.5 0.1 0.5` |
 | `input text` | `ohand type "hello" --keyboard english` |
@@ -29,7 +29,7 @@ everything on one page, or with `ohand help --json`. After a refusal, the line `
 
 ```sh
 ohand pair ~/iphone.plist                                  # once, on the same Wi-Fi
-ohand use <iPhone Tailscale IP> --pairing-file ~/iphone.plist
+ohand use <iPhone Tailscale IP or name> --pairing-file ~/iphone.plist
 ohand devices
 ```
 
@@ -37,6 +37,10 @@ ohand devices
 `ohand` refuses a pairing file that other users can open. `devices` changes nothing on the iPhone and never shows a
 whole identifier or the iPhone's address. A proxy that was saved for an address stays in use for it, until you save it
 again with `--direct`.
+
+The name is the one that Tailscale shows for the iPhone, without the part after the first dot. `use` looks it up once, in
+Tailscale on this computer, and saves the address. If several devices have the name, it asks you which one. Without a
+terminal it saves nothing then, and you give the address.
 
 ## Look, then act
 
@@ -210,7 +214,7 @@ for people who cannot.
 - If another app comes to the front in between, or the owner protects the app or takes control, nothing is tapped.
 - A dialog that asks for a permission is not noticed.
 - It takes about 4 seconds, and longer when the screen is read again. After `unknown`, run `ohand screen` first.
-- It does not work with `--runner`, nor as a step of `run`.
+- It does not work with `--runner`. As a step of [`run`](#several-steps) it has stricter rules.
 
 On a real iPhone, only the part that reads and taps was tried, with the keys of Calculator. This command was tried with a
 pretend one.
@@ -248,11 +252,12 @@ $ ohand pick 1f0c22ab-1:1 --look
   everything in Settings, and single digits outside of Calculator, which may be keys for a code. Ask the owner first.
   - A button like "Next" has it when a text on the screen speaks of such a thing.
   - **When a question does, such as "Delete all photos?", every button has it** except those that only leave, such as
-    "Cancel" and "Close". They have it too when the screen asks whether to cancel or close something.
+    "Cancel" and "Close". They have it too when the screen asks whether to cancel or close something, or warns that this
+    cannot be undone.
   - Nobody can tell a dialog from the rest of a screen for sure, so this also happens on ordinary screens, such as a chat
     with a question in it. "Search" and "Menu" do not have it there, unless a text speaks of them.
   - This goes by words in Korean and English, and everything in other scripts is marked. **It can miss one**, for example a
-    button with a harmless name, so it does not replace the owner's decision.
+    button with a harmless name or with that of a picture, such as "arrow.up", so it does not replace the owner's decision.
 - Things without a name, or with something else in the same place, are not in the list.
 - Otherwise the rules of [tapping by name](#tap-by-name) apply. The server for agents does not have this yet.
 
@@ -321,7 +326,17 @@ swipe up
 - All lines are read before the first step goes out.
 - It stops at the first step that fails, or when another app comes to the front.
 - To tap or swipe, it needs a picture from just before, like a single input. That also counts for taps after an `open`.
-  Without taps and swipes, it can begin with `open`, `home`, `back` or `recents` and no picture.
+  Without taps and swipes, it can begin with `open`, `home`, `back` or `recents` and no picture. It also needs none when
+  the first step is a `tap --name` and no step has a point, a swipe or `--keyboard`.
+- `tap --name NAME` with an optional `--type` taps the only thing with that name. The screen is read right before, for up
+  to 5 seconds until it is there, so this also works after a `type`. When nothing or more than one thing fits, the run
+  stops there. A name that may not be undone, such as `Send` or `Delete`, also stops it (`risky`). So does one like `OK`,
+  and one like `Next` while such a word is on the screen. What a button shows as its value counts like its name. `Cancel`
+  or `Stop` stops it while the screen asks about ending something, such as a subscription, or warns that this cannot be
+  undone. So does `No` beside a question about keeping, saving or renewing something, and `Don't Save` always does. Of the
+  keyboard, `return`, `Go` and others that send a text stop it too, but not `Search`. Press them after the run.
+- **No list knows every name.** A run also taps a risky button when its name is not in the list, or is only that of a
+  picture, such as `arrow.up`. Look at such a button yourself.
 - `type` can be the first step, or come right after the `tap` on its field, then without `--keyboard`. It waits up to 5
   seconds until that field has the cursor and the keyboard is there. If not, or if another field has the cursor, the run
   stops there and nothing is typed. It also stops when the field ends up with another text. In a run, `type` deletes nothing: to find out whether Caps
@@ -330,11 +345,28 @@ swipe up
   The same when another field of the same type has the same name and left edge. Then send one `tap` on its own, look at a
   picture and use `type`, for each field. If the app moves the cursor to such a field later, nobody notices.
 - A `tap` at a point before a `type` has to be the first step. After any other step the field may be in another place, also
-  after `open`, because an app can open with its keyboard up. Such a run is refused before the first step goes out. End
-  the run before that `tap`. Then tap the field [by its name](#tap-by-name), or look at a new picture and send the rest.
-- After a `tap` and a `type`, a further `tap` or `swipe` needs a new picture, because the keyboard moves the screen. Such
+  after `open`, because an app can open with its keyboard up. Such a run is refused before the first step goes out. Tap by
+  name instead. Or end the run before that `tap`, look at a new picture, and send the rest then.
+- For a button that opens a field, name the field: `type --name To "Kim"` types only if the field with that name has the
+  cursor. An app that does not send the identifiers of its fields gets no text either (`field_unclear`). The same when
+  the screen has two fields of the same type and name after the tap.
+- After a `tap` and a `type`, a further `tap` at a point or `swipe` needs a new picture, because the keyboard moves the
+  screen. A `tap` by name does not. A field that is behind the keyboard is not tapped, and the run does not scroll to it. Such
   steps are refused before the first one goes out. After `open`, `home` or `back` they are allowed again.
 - Put anything that is hard to undo, such as sending or paying, in a command of its own.
+
+This fills a form with three fields and needs no picture:
+
+```text
+tap --name To --type text_field
+type "Kim"
+tap --name Subject --type text_field
+type "Lunch"
+tap --name Message --type text_field
+type "At noon?"
+```
+
+Tapping by name in a run was only tried with a pretend iPhone.
 
 ### Routines that run by the clock
 
@@ -434,6 +466,9 @@ ohand do family "I am on my way"
 - **Names like `Next`, `Done`, `Change` and `Follow` ask when the screen or a `see` right before them says something risky:**
   a word about money, sending, deleting, or ending or changing an account, a price, or letters of another language. Words
   that many apps always show, like `Comments`, only count there in a question. These words count in English and Korean.
+- **Names like `Cancel`, `Close` and `Stop` ask when the screen or a `see` right before them asks about just that**, such
+  as "Cancel your subscription?". `Cancel` next to "Delete this chat?" does not ask. They also ask beside a
+  warning that this cannot be undone, and `No` does beside a question about keeping something.
 - **`ohand` does not know every such name**, and none in other languages: `Enviar` looks harmless to it. So saving lists
   the buttons that are tapped without asking you. Give the numbers of those that should ask each time, or write `--ask`
   after `tap` in the file.

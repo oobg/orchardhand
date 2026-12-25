@@ -7,6 +7,7 @@ use super::*;
 use crate::{
     cli::switcher::{Apart, Watch},
     control::{Batch, Condition, Gate, Go, Next, Step},
+    elements::{Kind as ElementKind, WhyNot},
 };
 
 /// Each picture is a few megabytes.
@@ -25,9 +26,18 @@ pub enum Move {
         at: Point,
         press: Press,
     },
+    /// What has this name on the screen right before it.
+    TapNamed {
+        name: String,
+        kind: Option<ElementKind>,
+        press: Press,
+    },
     Scroll(Direction),
-    /// Into the field that the tap before it gave the keyboard to.
-    Type(String),
+    /// Into the field that the tap before it was on, or into the one with this name.
+    Type {
+        text: String,
+        into: Option<Named>,
+    },
     /// A bundle ID or the exact name of an installed app.
     Open(String),
     Home,
@@ -47,8 +57,10 @@ impl std::fmt::Debug for Move {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Tap { at, press } => write!(f, "Tap({at:?}, {press:?})"),
+            // The name comes from the screen.
+            Self::TapNamed { press, .. } => write!(f, "TapNamed({press:?})"),
             Self::Scroll(direction) => write!(f, "Scroll({direction:?})"),
-            Self::Type(text) => write!(f, "Type({} characters)", text.chars().count()),
+            Self::Type { text, .. } => write!(f, "Type({} characters)", text.chars().count()),
             Self::Open(app) => write!(f, "Open({app:?})"),
             Self::Home => write!(f, "Home"),
             Self::Back => write!(f, "Back"),
@@ -77,7 +89,8 @@ impl Move {
 
     /// Whether the agent has to have seen where it goes.
     fn needs_look(&self) -> bool {
-        matches!(self, Self::Tap { .. } | Self::Scroll(_) | Self::Type(_))
+        let is_tap = matches!(self, Self::Tap { .. } | Self::TapNamed { .. });
+        is_tap || matches!(self, Self::Scroll(_) | Self::Type { .. })
     }
 }
 
@@ -213,7 +226,11 @@ impl std::fmt::Debug for Guard {
 impl Guard {
     fn check(&self, next: &Next<'_>) -> Result<(), String> {
         check_allowed(&*self.access, &self.caller, Need::Act, self.takes)?;
-        if matches!(next.action, Step::Capture) {
+        let looks = matches!(
+            next.action,
+            Step::Capture | Step::TapRead { .. } | Step::Type { into: Some(_), .. }
+        );
+        if looks {
             self.access.permit(&self.caller, Need::Look)?;
         }
         if let Some(Expect::App(app)) = next.app {
@@ -269,7 +286,10 @@ impl Hands<'_> {
         if pictures > PICTURES {
             return Err(format!("a batch can take at most {PICTURES} pictures"));
         }
-        if pictures > 0 {
+        let is_named =
+            |s: &Move| matches!(s, Move::TapNamed { .. } | Move::Type { into: Some(_), .. });
+        // Whether there is such a name says what is on the screen.
+        if pictures > 0 || steps.iter().any(is_named) {
             self.access.permit(run.caller, Need::Look)?;
         }
         if capture.is_none() && steps.iter().any(Move::needs_look) {
@@ -298,12 +318,14 @@ impl Hands<'_> {
             _ => Expect::Home,
         };
         let mut plan = Vec::with_capacity(steps.len());
+        let mut whys = Vec::with_capacity(steps.len());
         for (i, step) in steps.iter().enumerate() {
-            let mut step = self.plan(run, step).await?;
+            let (mut step, why) = self.plan(run, step).await?;
             if let Step::Open(app) = &mut step {
                 app.ready = show || i + 1 < steps.len();
             }
             plan.push(step);
+            whys.push(why);
         }
         let seen = match capture {
             Some(number) => Some(self.seen(run, number, &front).await?),
@@ -368,6 +390,18 @@ impl Hands<'_> {
             run.held.set(true);
         }
         let is_locking = self.halting.is_for_lock();
+        let unclear = stopped.and_then(|s| {
+            let is_unclear = matches!(s.report.reason, Some(Reason::NotPicked(_)));
+            whys.get(s.step)?.as_ref()?.take().filter(|_| is_unclear)
+        });
+        let unclear = match unclear {
+            None => None,
+            // Another app could have come to the front, or the owner changed the rules.
+            Some(unclear) => Some(match self.access.permit(run.caller, Need::Look) {
+                Ok(()) => self.front(run).await.map(|_| unclear.in_batch()),
+                Err(why) => Err(why),
+            }),
+        };
         let stopped = stopped.map(|s| Stopped {
             step: s.step,
             outcome: s.report.outcome,
@@ -376,9 +410,13 @@ impl Hands<'_> {
                 let mut why = match &s.report.reason {
                     None => "nobody could check this step".into(),
                     Some(Reason::Halted) if is_locking => SCREEN_OFF.into(),
-                    Some(reason) => self.explain(reason),
+                    Some(reason) => match &unclear {
+                        None => self.explain(reason),
+                        Some(Ok(why)) => format!("{NOT_ONE}: {why}"),
+                        Some(Err(why)) => format!("nothing was tapped: {why}"),
+                    },
                 };
-                let is_text = matches!(steps.get(s.step), Some(Move::Type(_)));
+                let is_text = matches!(steps.get(s.step), Some(Move::Type { .. }));
                 let went_out = is_text && s.report.outcome != Outcome::NotSent;
                 let look = went_out.then_some(LOOK_BEFORE_TYPING);
                 for left in s.report.left_behind().chain(look) {
@@ -456,8 +494,14 @@ impl Hands<'_> {
         })
     }
 
-    async fn plan(&mut self, run: &Run<'_>, step: &Move) -> Result<Step, String> {
-        Ok(match step {
+    /// The second says why a tap by name chose nothing.
+    async fn plan(&mut self, run: &Run<'_>, step: &Move) -> Result<(Step, Option<WhyNot>), String> {
+        let step = match step {
+            Move::TapNamed { name, kind, press } => {
+                let (pick, why) = elements::picker_for_batch(Named::only(name.clone(), *kind));
+                let press = *press;
+                return Ok((Step::TapRead { pick, press }, Some(why)));
+            }
             Move::Tap { at, press } => Step::Tap {
                 target: Target::Point(*at),
                 press: *press,
@@ -467,9 +511,10 @@ impl Hands<'_> {
                 until: None,
                 max_steps: 1,
             },
-            Move::Type(text) => Step::Type {
+            Move::Type { text, into } => Step::Type {
                 text: text.clone(),
                 field: Field::Focused,
+                into: into.clone().map(elements::field_for_batch),
                 clear: false,
                 submit: false,
             },
@@ -485,6 +530,7 @@ impl Hands<'_> {
             }
             Move::Pause(time) => Step::Pause(*time),
             Move::Picture => Step::Capture,
-        })
+        };
+        Ok((step, None))
     }
 }

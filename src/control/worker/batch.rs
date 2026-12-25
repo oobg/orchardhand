@@ -1,10 +1,21 @@
 //! Runs the steps of a [`Batch`] with the same rules as single requests.
 
+use std::sync::PoisonError;
+
 use super::*;
 use crate::control::{
-    Batch, BatchReport, Condition, Gate, Go, Next, Step, Stopped, event::Evidence,
-    tree::FocusedField,
+    Batch, BatchReport, Condition, Gate, Go, Next, Picker, Step, Stopped, Unpicked,
+    event::Evidence, tree::Tapped,
 };
+
+/// What a [`Picker`] found right before a text.
+enum Chosen {
+    Nothing,
+    Never,
+    Field(Tapped),
+    /// Something that the text cannot go into.
+    NoText(Reason),
+}
 
 /// What earlier steps leave for later ones.
 pub(super) struct Run {
@@ -14,10 +25,11 @@ pub(super) struct Run {
     pub show: bool,
     /// Something was sent, so the screen may still be changing.
     pub sent: bool,
-    /// The next input is a text for the field that this step gives the keyboard to.
+    /// The next input is a text for the field that this step is on. Not when the text
+    /// names its field, because then this may also be a button that opens it.
     pub before_text: bool,
     /// The field that such a tap was on.
-    pub tapped: Option<FocusedField>,
+    pub tapped: Option<Tapped>,
 }
 
 impl Run {
@@ -82,7 +94,7 @@ impl<C: Connect> Worker<C> {
                 continue;
             }
             run.last = i + 1 == count;
-            run.before_text = leads_to_text(&batch.steps[i + 1..]);
+            run.before_text = needs_field(&batch.steps[i + 1..]);
             let mut step = batch.steps[i].clone();
             self.start_input();
             self.track = self.tracks.steps.get(i).cloned().flatten();
@@ -213,7 +225,7 @@ impl<C: Connect> Worker<C> {
                 has_moved = false;
             }
             // Any step may have moved the fields. An app can also open with its keyboard up.
-            if i > 0 && is_point(step) && leads_to_text(&steps[i + 1..]) {
+            if i > 0 && is_point(step) && needs_field(&steps[i + 1..]) {
                 let why = "a tap at a point can lead to a text only as the first step, because a step before it may have moved the field; tap the field by its name, or end the batch before this tap, look at the screen, and send the rest then";
                 return Err((i, Reason::Invalid(why.into())));
             }
@@ -225,7 +237,7 @@ impl<C: Connect> Worker<C> {
             if is_for_focused(step) {
                 has_moved = match last_input {
                     None => false,
-                    Some(Step::Tap { .. }) => true,
+                    Some(Step::Tap { .. } | Step::TapRead { .. }) => true,
                     Some(_) => {
                         let why =
                             "tap the field right before a text, unless the text is the first input";
@@ -265,7 +277,13 @@ impl<C: Connect> Worker<C> {
                 }
                 check_press(*press)
             }
-            Step::Type { field, .. } => {
+            Step::TapRead { press, .. } => check_press(*press),
+            Step::Type { field, into, .. } => {
+                if into.is_some() && *field != Field::Focused {
+                    return Err(Reason::Invalid(
+                        "name either the field or the keyboard for a text, not both".into(),
+                    ));
+                }
                 if sent && matches!(field, Field::Vouched(_)) {
                     return Err(Reason::Invalid(
                         "nobody has seen the keyboard after another input; leave it out, and the field is read".into(),
@@ -378,7 +396,11 @@ impl<C: Connect> Worker<C> {
                         (_, Some((screen, mark))) => target_point(screen, *mark)?,
                         _ => return Err(Reason::FieldUnclear),
                     };
-                    run.tapped = Some(self.field_to_tap(point, run.sent).await?);
+                    let field = self.field_to_tap(point, run.sent).await?;
+                    run.tapped = Some(Tapped {
+                        field,
+                        by_name: false,
+                    });
                 }
                 let tap = Tap {
                     expect: Some(expect),
@@ -389,7 +411,19 @@ impl<C: Connect> Worker<C> {
                 };
                 self.tap(tap, run.after(), found).await
             }
-            Step::Type { field, .. } => {
+            Step::TapRead { pick, press } => {
+                let expect = run.expect()?;
+                let wait = match run.after() {
+                    After::Settled => Wait::Settled,
+                    _ => Wait::Checked,
+                };
+                run.tapped = None;
+                self.tap_when_there(&expect, &pick, (press, wait), run)
+                    .await
+            }
+            Step::Type {
+                field, ref into, ..
+            } => {
                 let expect = run.expect()?;
                 if run.sent && field == Field::Read {
                     self.wait_for_keyboard(&expect).await?;
@@ -398,7 +432,7 @@ impl<C: Connect> Worker<C> {
                 let request = typing(&step, Some(expect.clone())).ok_or(Reason::NoField)?;
                 let found = match field {
                     Field::Focused => Some(
-                        self.find_field(&expect, &request.text, tapped.as_ref())
+                        self.find_field(&expect, &request.text, tapped.as_ref(), into.as_ref())
                             .await?,
                     ),
                     _ => None,
@@ -566,6 +600,116 @@ impl<C: Connect> Worker<C> {
                 return Err(missing);
             }
             before = Some(screen);
+            self.rest(POLL).await?;
+        }
+    }
+
+    /// [`Self::tap_read`], once the screen has what `pick` looks for. After an input,
+    /// the page from before may still be there, so it waits for what that changes. Then
+    /// one reading is mostly enough.
+    async fn tap_when_there(
+        &mut self,
+        expect: &Expect,
+        pick: &Picker,
+        (press, wait): (Press, Wait),
+        run: &mut Run,
+    ) -> Result<Report, Reason> {
+        // The keyboard on the screen comes back only then, and moves everything.
+        self.release().await;
+        if run.sent {
+            self.until_drawn(Instant::now() + BEFORE_CAPTURE).await?;
+        }
+        let until = Instant::now() + self.limits.settle;
+        // One reading then also says whether the field is for a password.
+        let quick = !run.before_text;
+        let mut without_ids = 0;
+        loop {
+            self.go_on()?;
+            let chosen = Arc::new(std::sync::Mutex::new(Chosen::Nothing));
+            let (pick, kept, before_text) = (pick.clone(), chosen.clone(), run.before_text);
+            let choose = Box::new(move |tree: &Tree| {
+                let picked = pick.0(tree);
+                let field = || {
+                    let id = picked.as_ref().ok()?;
+                    let element = tree.elements.iter().find(|e| e.id == *id)?;
+                    Some(Tapped::on(element))
+                };
+                let now = match (&picked, before_text) {
+                    (Err(Unpicked::Never), _) => Chosen::Never,
+                    (Ok(_), true) => field().map_or(Chosen::Nothing, |field| match field {
+                        Ok(field) => Chosen::Field(field),
+                        Err(reason) => Chosen::NoText(reason),
+                    }),
+                    _ => Chosen::Nothing,
+                };
+                let is_wrong = matches!(now, Chosen::NoText(_));
+                *kept.lock().unwrap_or_else(PoisonError::into_inner) = now;
+                match picked {
+                    Ok(id) if !is_wrong => Ok(id),
+                    _ => Err("it is not clear what to tap".into()),
+                }
+            });
+            let tap = TapRead {
+                how: Read {
+                    // Reading takes over the list.
+                    keep_out: self.keep_out.clone(),
+                    quick,
+                    ..Read::default()
+                },
+                seen: None,
+                expect: Some(expect.clone()),
+                press,
+                wait,
+            };
+            let result = self.tap_read(tap, choose).await;
+            let chosen = {
+                let mut chosen = chosen.lock().unwrap_or_else(PoisonError::into_inner);
+                std::mem::replace(&mut *chosen, Chosen::Nothing)
+            };
+            let is_final = match chosen {
+                Chosen::Field(field) => {
+                    run.tapped = Some(field);
+                    false
+                }
+                Chosen::NoText(reason) if !self.touched => return Err(reason),
+                chosen => matches!(chosen, Chosen::Never),
+            };
+            let reason = match &result {
+                Ok(report) if report.outcome == Outcome::NotSent => report.reason.as_ref(),
+                Ok(_) => return result,
+                Err(reason) => Some(reason),
+            };
+            let may_pass = matches!(
+                reason,
+                Some(
+                    Reason::NotPicked(_)
+                        | Reason::Moved
+                        | Reason::ScreenMoved
+                        | Reason::Incomplete
+                        | Reason::CoveredBySystem
+                        // By a keyboard that is about to go, for example.
+                        | Reason::Covered
+                )
+            );
+            if matches!(reason, Some(Reason::Incomplete)) && self.lacks_ids {
+                without_ids += 1;
+                // Some apps never send them. Nobody knows then whether it is for a password.
+                if without_ids == 2 {
+                    return Err(Reason::FieldUnclear);
+                }
+            }
+            if self.touched || !may_pass || is_final || Instant::now() >= until {
+                // The new screen is only for those who may see it.
+                let no_tree = |report| Report {
+                    tree: None,
+                    ..report
+                };
+                return match result {
+                    // Its words are about a picture.
+                    Err(Reason::ScreenMoved) => Err(Reason::Moved),
+                    result => result.map(no_tree),
+                };
+            }
             self.rest(POLL).await?;
         }
     }
@@ -764,6 +908,12 @@ fn is_point(step: &Step) -> bool {
     matches!(target, Target::Point(_))
 }
 
+/// Whether the next input is a text that does not say which field it is for.
+fn needs_field(rest: &[Step]) -> bool {
+    let next = rest.iter().find(|step| step.is_input());
+    next.is_some_and(|step| is_for_focused(step) && matches!(step, Step::Type { into: None, .. }))
+}
+
 /// Whether the next input is a text for the field that has the keyboard then.
 pub(super) fn leads_to_text(rest: &[Step]) -> bool {
     let next = rest.iter().find(|step| step.is_input());
@@ -783,6 +933,7 @@ fn typing(step: &Step, expect: Option<Expect>) -> Option<Type> {
         field,
         clear,
         submit,
+        ..
     } = step
     else {
         return None;
