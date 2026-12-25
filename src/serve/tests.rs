@@ -23,7 +23,7 @@ use super::{
 };
 use crate::{
     control::{
-        App, Direction, Front, Outcome, Power, Press,
+        App, Asks, Direction, Front, Outcome, Power, Press,
         keys::Layout,
         tree::{Orientation, RawElement, RawTree},
     },
@@ -1953,6 +1953,14 @@ async fn protected_apps_can_be_neither_seen_nor_used() {
         let status = result(server.call("iphone_status", json!({}))).await;
         let status = status["content"][0]["text"].as_str().unwrap();
         assert!(status.contains("blocked") && !status.to_lowercase().contains("passwords"));
+    }
+
+    server.phone.show(Front::asked(Asks::Location));
+    assert_blocked(&server, capture).await;
+    for tool in ["iphone_status", "iphone_screenshot"] {
+        let told = result(server.call(tool, json!({}))).await.to_string();
+        assert!(told.contains("asks something about the location"), "{told}");
+        assert!(told.contains("answer it on the iPhone"), "{told}");
     }
 
     server.phone.show(app_in_front(APP));

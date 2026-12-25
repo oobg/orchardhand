@@ -159,7 +159,7 @@ impl PasswordField {
 }
 
 /// What it holds is only to compare. It never leaves the control module.
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 pub(super) struct FocusedField {
     kind: Kind,
     name: Option<String>,
@@ -1079,6 +1079,13 @@ impl Tree {
         names_an_app(self.app.name.as_deref())
     }
 
+    /// Whether this shows the list of open apps. On a phone, everything on it had this
+    /// trait, also in a quick reading. An app, the Home Screen and Control Center did not.
+    pub(super) fn is_app_list(&self) -> bool {
+        let is_card = |e: &Element| e.raw.bits.iter().any(|bit| 1 << bit == CARD);
+        !self.is_of_an_app() && self.elements.iter().any(is_card)
+    }
+
     /// Whether [`Control::tap_read`](super::Control::tap_read) takes this for the same
     /// screen, wherever its elements are.
     pub fn says_the_same(&self, other: &Self) -> bool {
@@ -1427,6 +1434,7 @@ const DISABLED: u64 = 1 << 8;
 const ADJUSTABLE: u64 = 1 << 12;
 const FOCUSED: u64 = 1 << 21;
 const WEB: u64 = 1 << 17;
+const CARD: u64 = 1 << 62;
 
 /// As in the JSON.
 impl std::fmt::Display for Kind {

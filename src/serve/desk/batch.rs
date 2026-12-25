@@ -363,7 +363,9 @@ impl Gate for Guard {
         let is_done = report.outcome != Outcome::Unknown
             && matches!(
                 report.reason,
-                None | Some(Reason::AppNotChecked | Reason::Restyled | Reason::LeftOut)
+                None | Some(
+                    Reason::AppNotChecked | Reason::Restyled | Reason::TextAdded | Reason::LeftOut
+                )
             );
         if report.reason == Some(Reason::LeftOut) {
             counts.left_out.push(step);
@@ -594,7 +596,11 @@ impl Hands<'_> {
             rounds: std::mem::take(&mut report.rounds),
             of: steps.len(),
             stopped,
-            detail: run.held.get().then(|| HELD.to_owned()),
+            detail: match (run.held.get(), report.added_to()) {
+                (true, _) => Some(HELD.to_owned()),
+                (false, Some(step)) => Some(format!("Step {}: {}", step + 1, Reason::TextAdded)),
+                (false, None) => None,
+            },
             pictures: Vec::new(),
             view: None,
             text: None,
