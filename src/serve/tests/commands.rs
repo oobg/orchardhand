@@ -505,12 +505,14 @@ async fn a_preset_opens_a_page_only_where_the_owner_allows_it() {
     assert_eq!(both.server.phone.actions(), std::slice::from_ref(&page));
 
     // Whoever wrote the request, only a page is opened.
-    let odd = Request::Link {
-        app: safari.into(),
-        url: "tel://123".into(),
-        show: false,
-    };
-    assert_eq!(both.ask(odd).await.outcome, Ending::NotSent);
+    for url in ["tel://123", "https://name:secret@example.com/"] {
+        let odd = Request::Link {
+            app: safari.into(),
+            url: url.into(),
+            show: false,
+        };
+        assert_eq!(both.ask(odd).await.outcome, Ending::NotSent, "{url}");
+    }
     both.server
         .store
         .update(|state| state.protected.insert(safari.into()))

@@ -201,9 +201,7 @@ pub fn load(name: &str) -> Result<Preset> {
     let (_, text) = BUILT_IN
         .iter()
         .find(|(known, _)| *known == name)
-        .ok_or_else(|| {
-            Error::Invalid("only built-in presets have places to measure, and this is none".into())
-        })?;
+        .ok_or_else(|| Error::Invalid("this preset has no places to measure".into()))?;
     Preset::read(text)
 }
 

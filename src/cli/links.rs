@@ -10,6 +10,8 @@ use crate::phone::{Error, Result};
 
 /// Longer ones are no address that somebody types.
 const LONGEST: usize = 2000;
+/// The same with every letter written as `%EA%B0%95`.
+const MOST: usize = 3 * LONGEST + 100;
 const SEARCH: &str = "https://maps.apple.com/";
 
 type Make = fn(&str) -> Result<Url>;
@@ -70,10 +72,22 @@ fn page(text: &str) -> Result<Url> {
     if !is_whole && !url.host_str().is_some_and(|host| host.contains('.')) {
         return invalid(WRONG);
     }
+    checked(url)
+}
+
+fn checked(url: Url) -> Result<Url> {
     if !url.username().is_empty() || url.password().is_some() {
         return invalid("an address with a user name or password is not opened");
     }
     Ok(url)
+}
+
+/// The same rules for an address that comes with a request, whoever wrote that.
+pub fn read(text: &str) -> Result<Url> {
+    match Url::parse(text).ok().filter(is_web) {
+        Some(url) if text.len() <= MOST => checked(url),
+        _ => invalid("this opens only web pages"),
+    }
 }
 
 fn search(text: &str) -> Result<Url> {

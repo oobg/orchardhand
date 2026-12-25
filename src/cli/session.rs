@@ -18,8 +18,7 @@ use super::{
     },
     calls::{Calls, Measured},
     devices::Found,
-    links::is_web,
-    names, picture,
+    links, names, picture,
     reason::Code,
     rules::{Policy, Rules},
     status::{self, Health},
@@ -334,10 +333,11 @@ impl Session {
             Request::Check { json } => self.check(*json, timer).await,
             Request::Open { app, show } => self.open(app, None, *show, timer).await,
             Request::Link { app, url, show } => {
-                if !is_bundle_id(app) || !url::Url::parse(url).is_ok_and(|url| is_web(&url)) {
-                    return Err(Why::new(Code::Invalid, "this opens only pages"));
+                if !is_bundle_id(app) {
+                    return Err(Why::new(Code::Invalid, "this needs a bundle ID"));
                 }
-                self.open(app, Some(url), *show, timer).await
+                let url = links::read(url).map_err(|e| Why::new(Code::Invalid, e.to_string()))?;
+                self.open(app, Some(url.as_str()), *show, timer).await
             }
             Request::Batch {
                 steps,
