@@ -261,8 +261,13 @@ pub const MORE: &[More] = &[
             "Only a hint from what other commands read, `age_ms` ago. Look at the screen before you rely on it.",
             "What nobody knows is `unknown`. Null means that there is none, for example no keyboard. An app that the owner protects is `hidden`.",
             "`covered_by` is `system` when something of iOS such as Control Center is on top of the app. Nobody can tell which.",
+            "--watch does not ask the iPhone either. It only tells what other commands find out.",
         ],
-        examples: &["ohand state", "ohand state --json"],
+        examples: &[
+            "ohand state",
+            "ohand state --json",
+            "ohand state --watch --json",
+        ],
         ..NONE
     },
     More {
@@ -274,7 +279,7 @@ pub const MORE: &[More] = &[
             "The outcome is `came`, `already` when it was so before, `timed_out` or `unknown`. The exit code is 0, 0, 6 and 4.",
             "`timed_out` and `unknown` do not mean that nothing changed. Look at the screen before you rely on it.",
             "Use `ohand wait control.returned` after a command said that the owner has control, instead of trying again.",
-            "So far ohand only notices `control.taken` and `control.returned`. The others end with `unknown` at once.",
+            "So far ohand only notices `control.taken`, `control.returned` and `screen.state`. The others end with `unknown` at once.",
             "`unknown` at the end means that the owner took control again in between, maybe after returning it for a moment.",
         ],
         examples: &[

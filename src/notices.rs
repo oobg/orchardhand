@@ -24,7 +24,7 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-use crate::cli::rules::Rules;
+use crate::cli::{rules::Rules, screen_state::ScreenState, switcher::Memory};
 
 /// How often to look who has control. Apart from the look that stops an input, so
 /// that nothing here can delay that.
@@ -41,6 +41,10 @@ pub enum Kind {
     #[serde(rename = "app.changed")]
     #[value(name = "app.changed")]
     AppChanged,
+    /// Something else is known about the screen. `ohand state` says what
+    #[serde(rename = "screen.state")]
+    #[value(name = "screen.state")]
+    ScreenState,
     /// The owner took control
     #[serde(rename = "control.taken")]
     #[value(name = "control.taken")]
@@ -66,8 +70,9 @@ pub enum Kind {
 }
 
 impl Kind {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::AppChanged,
+        Self::ScreenState,
         Self::Taken,
         Self::Returned,
         Self::Lost,
@@ -75,11 +80,12 @@ impl Kind {
         Self::Reused,
     ];
     /// What `ohand` finds out by itself.
-    const KNOWN: &[Self] = &[Self::Taken, Self::Returned];
+    const KNOWN: &[Self] = &[Self::ScreenState, Self::Taken, Self::Returned];
 
     pub fn name(self) -> &'static str {
         match self {
             Self::AppChanged => "app.changed",
+            Self::ScreenState => "screen.state",
             Self::Taken => "control.taken",
             Self::Returned => "control.returned",
             Self::Lost => "control.lost",
@@ -91,7 +97,7 @@ impl Kind {
     /// Whether it says something about the screen, which not every agent may see.
     pub fn is_about_the_screen(self) -> bool {
         match self {
-            Self::AppChanged => true,
+            Self::AppChanged | Self::ScreenState => true,
             Self::Taken | Self::Returned | Self::Lost | Self::Invited | Self::Reused => false,
         }
     }
@@ -273,13 +279,28 @@ impl Feed {
         }
     }
 
+    /// Tells when something else is known about the screen. Never ends. What nobody knows
+    /// for a moment, such as after an input, is no news.
+    pub(crate) async fn follow_screen(self, screen: Memory) {
+        let mut last = ScreenState::nothing(None);
+        let mut known = last.clone();
+        loop {
+            last = screen.other_than(&last, &self.rules).await;
+            if known.learns(&last) {
+                self.tell(Kind::ScreenState);
+            }
+        }
+    }
+
     /// Whether it is so now, and how often the owner took control. `None` for what is
     /// no lasting state.
     fn is_so(&self, kind: Kind) -> Result<Option<(bool, u64)>, Waited> {
         let awaited = match kind {
             Kind::Taken => true,
             Kind::Returned => false,
-            Kind::AppChanged | Kind::Lost | Kind::Invited | Kind::Reused => return Ok(None),
+            Kind::AppChanged | Kind::ScreenState | Kind::Lost | Kind::Invited | Kind::Reused => {
+                return Ok(None);
+            }
         };
         match self.rules.takes() {
             Ok((takes, taken)) => Ok(Some((taken == awaited, takes))),
