@@ -5,7 +5,6 @@
 //! know: pausing, protected apps, and which picture the caller has seen.
 
 use std::{
-    collections::VecDeque,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -35,15 +34,13 @@ use crate::{
         keys::Layout,
         tree::{Read, Tree, Unread},
     },
-    elements::{self, Given, List, Named, NoSection, Part, Unclear},
+    elements::{self, Given, Lists, Named, NoSection, Part, Unclear},
     phone::Point,
     serve::state::is_bundle_id,
 };
 
 /// How often a running input looks whether the owner took control.
 const WATCH: Duration = Duration::from_millis(100);
-/// As many as the screens that the control module knows.
-const LISTS_KEPT: usize = 8;
 const POLL: Duration = Duration::from_millis(20);
 /// How long `ohand status` waits for its turn, for example until a request that was
 /// given up has ended. After that the iPhone is in use, and not silent.
@@ -99,14 +96,7 @@ pub struct Session {
     /// The screens that were read out here.
     given: Given,
     /// The last lists of what can be tapped.
-    lists: VecDeque<Listed>,
-}
-
-/// What the numbers of a list mean.
-struct Listed {
-    list: List,
-    named: Vec<Named>,
-    goal: String,
+    lists: Lists,
 }
 
 /// An app that was looked up by name.
@@ -202,7 +192,7 @@ impl Session {
             switcher,
             pauses: None,
             policy: None,
-            lists: VecDeque::new(),
+            lists: Lists::default(),
             halt: Halt::default(),
             given: Given::default(),
         }
@@ -830,20 +820,8 @@ impl Session {
         let (front, tree) = self.tree(false, true, timer).await?;
         let mut answer = Answer::new(Ending::Ok, None);
         answer.app = name_of(&front);
-        answer.list = Some(self.list(&tree, goal)?);
+        answer.list = Some(self.lists.add(&tree, goal).map_err(|why| Why::from(&why))?);
         Ok(answer)
-    }
-
-    /// Makes a list and remembers what its numbers mean.
-    fn list(&mut self, tree: &Tree, goal: &str) -> Result<List, Why> {
-        let (list, named) = elements::choices(tree, goal).map_err(|why| Why::from(&why))?;
-        self.lists.truncate(LISTS_KEPT - 1);
-        self.lists.push_front(Listed {
-            list: list.clone(),
-            named,
-            goal: goal.into(),
-        });
-        Ok(list)
     }
 
     async fn pick(
@@ -853,37 +831,12 @@ impl Session {
         next: Option<Option<&str>>,
         timer: &mut Timer,
     ) -> Result<Answer, Why> {
-        if number == 0 {
-            return Err(Why::new(
-                Code::Invalid,
-                "0 is none of these, so nothing was tapped; see the whole screen with `ohand screen`",
-            ));
-        }
-        let listed = self.lists.iter().find(|l| l.list.screen == screen);
-        let listed = listed.ok_or_else(|| {
-            let why =
-                "no list of this screen is known any more; ask for a new one with `ohand choices`";
-            Why::new(Code::OldScreen, why)
-        })?;
-        let found = listed.list.items.get(number - 1);
-        let (Some(item), Some(named)) = (found, listed.named.get(number - 1)) else {
-            return Err(Why::new(
-                Code::NotFound,
-                "that list does not have this number",
-            ));
-        };
-        if item.needs_name {
-            return Err(Why::new(
-                Code::NeedsName,
-                "this may do something that is hard to undo, so a number is not enough",
-            ));
-        }
-        let (named, goal) = (named.clone(), listed.goal.clone());
+        let (named, goal) = self.lists.pick(screen, number)?;
         let goal = next.flatten().unwrap_or(&goal);
         let tapped = self.tap_chosen(&named, press, Wait::Seen, false, timer);
         let (mut answer, changed) = tapped.await?;
         if let Some(tree) = changed {
-            answer.list = self.list(&tree, goal).ok();
+            answer.list = self.lists.add(&tree, goal).ok();
         } else if next.is_some() && answer.outcome == Ending::Sent {
             // The tap stays sent whatever becomes of this.
             match self.choices(goal, timer).await {

@@ -11,7 +11,7 @@ use crate::{
 mod choices;
 mod find;
 
-pub use choices::{Item, List, choices};
+pub use choices::{Item, List, Lists, NoPick, choices};
 pub use find::{Choice, Kind, Named, Unclear, find, picker};
 
 /// The screens that one reader was given, by their numbers. Others who use the same

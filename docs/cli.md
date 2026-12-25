@@ -243,7 +243,7 @@ $ ohand pick 1f0c22ab-1:1 --look
   - This goes by words in Korean and English, and everything in other scripts is marked. **It can miss one**, for example a
     button with a harmless name, so it does not replace the owner's decision.
 - Things without a name, or with something else in the same place, are not in the list.
-- Otherwise the rules of [tapping by name](#tap-by-name) apply. The server for agents does not have this yet.
+- Otherwise the rules of [tapping by name](#tap-by-name) apply. [Agents of `ohand serve`](serve.md#short-lists) have the same.
 
 This was tried with a pretend iPhone only. How much time and text it saves, and how often agents choose wrong, was not
 measured.

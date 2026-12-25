@@ -7,7 +7,7 @@ use super::{calls::Call, reason::Code};
 use crate::{
     check::{Language, Refusal},
     control::{self, Front, Outcome, Reason, tree::Unread},
-    elements::{Choice, List, Named, Part, Unclear},
+    elements::{Choice, List, Named, NoPick, Part, Unclear},
 };
 
 /// `capture` names the picture the caller has just looked at. Without it, the
@@ -336,6 +336,27 @@ impl From<&Unread> for Why {
             Unread::CleanupUnconfirmed => Code::CleanupUnconfirmed,
         };
         Self::new(code, unread.to_string())
+    }
+}
+
+impl From<NoPick> for Why {
+    fn from(none: NoPick) -> Self {
+        let (code, why) = match none {
+            NoPick::NoneOfThese => (
+                Code::Invalid,
+                "0 is none of these, so nothing was tapped; see the whole screen with `ohand screen`",
+            ),
+            NoPick::OldScreen => (
+                Code::OldScreen,
+                "no list of this screen is known any more; ask for a new one with `ohand choices`",
+            ),
+            NoPick::NoSuchNumber => (Code::NotFound, "that list does not have this number"),
+            NoPick::NeedsName => (
+                Code::NeedsName,
+                "this may do something that is hard to undo, so a number is not enough",
+            ),
+        };
+        Self::new(code, why)
     }
 }
 

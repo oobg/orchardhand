@@ -51,7 +51,7 @@ use crate::{
         keys::Layout,
         tree::{Read, Tree, Unread},
     },
-    elements::{self, Given, Named, NoSection, Part},
+    elements::{self, Given, Lists, Named, NoPick, NoSection, Part, Unclear},
     phone::Point,
 };
 
@@ -79,11 +79,14 @@ const LET_GO: Duration = Duration::from_secs(15);
 const REST: Duration = Duration::from_secs(4);
 
 /// How the answer shows what is on the screen after an action.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Then {
     Picture,
     /// The same as [`Order::Read`] of the whole screen, without the identifiers.
     Text,
+    /// The same as [`Order::Choices`]. Without a goal, the one of the list that was
+    /// picked from.
+    Choices(Option<String>),
     Nothing,
 }
 
@@ -98,6 +101,10 @@ pub enum Order {
         ids: bool,
         part: Part,
     },
+    /// A short list of what can be tapped, with numbers.
+    Choices {
+        goal: String,
+    },
     Tap {
         at: Point,
         press: Press,
@@ -108,6 +115,13 @@ pub enum Order {
     /// is only for agents that may look.
     TapNamed {
         named: Named,
+        press: Press,
+        then: Then,
+    },
+    /// The same for a number from a short list that this agent got.
+    Pick {
+        screen: String,
+        number: usize,
         press: Press,
         then: Then,
     },
@@ -137,10 +151,10 @@ pub enum Order {
 
 impl Then {
     /// Until then the control module waits.
-    fn wait(self, quickest: Wait) -> Wait {
+    fn wait(&self, quickest: Wait) -> Wait {
         match self {
             Self::Picture => Wait::Settled,
-            Self::Text => Wait::Drawn,
+            Self::Text | Self::Choices(_) => Wait::Drawn,
             Self::Nothing => quickest,
         }
     }
@@ -148,13 +162,14 @@ impl Then {
 
 impl Order {
     /// What the agent asked to see of the result.
-    fn then(&self) -> Then {
+    fn then(&self) -> &Then {
         match self {
             Self::Open { then, .. }
             | Self::Tap { then, .. }
             | Self::TapNamed { then, .. }
-            | Self::Type { then, .. } => *then,
-            _ => Then::Picture,
+            | Self::Pick { then, .. }
+            | Self::Type { then, .. } => then,
+            _ => &Then::Picture,
         }
     }
 
@@ -163,8 +178,8 @@ impl Order {
         match self {
             Self::Status => "iphone_status",
             Self::Screenshot => "iphone_screenshot",
-            Self::Read { .. } => "iphone_read_screen",
-            Self::Tap { .. } | Self::TapNamed { .. } => "iphone_tap",
+            Self::Read { .. } | Self::Choices { .. } => "iphone_read_screen",
+            Self::Tap { .. } | Self::TapNamed { .. } | Self::Pick { .. } => "iphone_tap",
             Self::Scroll { .. } => "iphone_scroll",
             Self::Open { .. } => "iphone_open_app",
             Self::Type { .. } => "iphone_enter_text",
@@ -174,7 +189,9 @@ impl Order {
 
     fn need(&self) -> Need {
         match self {
-            Self::Status | Self::Screenshot | Self::Read { .. } => Need::Look,
+            Self::Status | Self::Screenshot | Self::Read { .. } | Self::Choices { .. } => {
+                Need::Look
+            }
             _ => Need::Act,
         }
     }
@@ -183,7 +200,9 @@ impl Order {
     fn check(&self, access: &dyn Access, caller: &Caller, takes: u64) -> Result<(), String> {
         check_allowed(access, caller, self.need(), takes)?;
         match self {
-            Self::TapNamed { .. } => check_allowed(access, caller, Need::Look, takes),
+            Self::TapNamed { .. } | Self::Pick { .. } => {
+                check_allowed(access, caller, Need::Look, takes)
+            }
             _ => Ok(()),
         }
     }
@@ -342,6 +361,15 @@ pub struct Acted {
     pub taken_over: bool,
 }
 
+/// Something that an agent chose from what it read.
+struct Chosen {
+    named: Named,
+    press: Press,
+    /// What a short list is for, if the screen changed before the tap. Without one, the
+    /// answer has everything.
+    again: Option<String>,
+}
+
 impl Acted {
     fn add(&mut self, detail: &str) {
         let before = self.detail.take();
@@ -384,7 +412,8 @@ impl Job {
 
 /// What waits for the iPhone, whoever asked for it.
 enum Turn {
-    Agent(Job),
+    /// Boxed, because it is large.
+    Agent(Box<Job>),
     Command(command::Ask),
 }
 
@@ -596,6 +625,7 @@ impl Desk {
                         handed_over: false,
                         looked: HashMap::new(),
                         given: HashMap::new(),
+                        lists: HashMap::new(),
                         limits,
                         control: None,
                         captures: HashMap::new(),
@@ -624,7 +654,7 @@ impl Desk {
                         // Control may be back since, which is told before this runs.
                         worker.notice_take().await;
                         match turn {
-                            Turn::Agent(job) => worker.handle(job, &close).await,
+                            Turn::Agent(job) => worker.handle(*job, &close).await,
                             Turn::Command(ask) => worker.command(ask, &close).await,
                         }
                     }
@@ -765,7 +795,7 @@ impl Desk {
             run,
             _place: place,
         };
-        let (turn, why) = match self.jobs.try_send(Turn::Agent(job)) {
+        let (turn, why) = match self.jobs.try_send(Turn::Agent(Box::new(job))) {
             Ok(()) => return Ok(answer),
             Err(mpsc::error::TrySendError::Full(turn)) => {
                 (turn, "too many requests are waiting for the iPhone")
@@ -808,6 +838,8 @@ struct Worker<F> {
     looked: HashMap<String, u64>,
     /// The screens that were read out to each connection.
     given: HashMap<String, Given>,
+    /// What the numbers of their short lists mean.
+    lists: HashMap<String, Lists>,
     limits: Limits,
     control: Option<Control>,
     /// By connection. Nobody sent an input since any of them.
@@ -1172,6 +1204,7 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
             captures: &mut self.captures,
             looked: &mut self.looked,
             given: &mut self.given,
+            lists: &mut self.lists,
             must_look: &self.must_look,
             numbers: &mut self.numbers,
             latest: &mut self.latest,
@@ -1362,6 +1395,7 @@ struct Hands<'a> {
     captures: &'a mut HashMap<String, Capture>,
     looked: &'a mut HashMap<String, u64>,
     given: &'a mut HashMap<String, Given>,
+    lists: &'a mut HashMap<String, Lists>,
     must_look: &'a HashSet<String>,
     numbers: &'a mut u64,
     latest: &'a mut Option<ShotId>,
@@ -1378,6 +1412,7 @@ impl Hands<'_> {
             Order::Status => Ok(Answer::Status(self.status(run).await)),
             Order::Screenshot => self.screenshot(run).await.map(Answer::View),
             Order::Read { ids, part } => self.read(run, *ids, part).await,
+            Order::Choices { goal } => self.choices(run, goal).await.map(Answer::Text),
             Order::Batch {
                 steps,
                 capture,
@@ -1467,20 +1502,65 @@ impl Hands<'_> {
         }))
     }
 
-    /// The same after an action, if `expected` is still in front.
-    async fn read_result(&mut self, run: &Run<'_>, expected: &Front) -> Result<Text, String> {
+    async fn choices(&mut self, run: &Run<'_>, goal: &str) -> Result<Text, String> {
+        // Most of the screen is left out.
+        let (_, tree) = self.tree(run, false, true).await?;
+        self.list(run, &tree, goal).map_err(|why| why.to_string())
+    }
+
+    /// Only this agent can use its numbers.
+    fn list(&mut self, run: &Run<'_>, tree: &Tree, goal: &str) -> Result<Text, Unclear> {
+        let lists = self.lists.entry(run.caller.connection.clone());
+        let list = lists.or_default().add(tree, goal)?;
+        self.give(run, tree);
+        Ok(Text {
+            text: list.text("iphone_read_screen", "its `name`"),
+            is_complete: false,
+        })
+    }
+
+    fn picked(
+        &self,
+        run: &Run<'_>,
+        screen: &str,
+        number: usize,
+    ) -> Result<(Named, String), String> {
+        let lists = self.lists.get(&run.caller.connection);
+        let picked = lists.map_or(Err(NoPick::OldScreen), |lists| lists.pick(screen, number));
+        picked.map_err(|none| {
+            match none {
+                NoPick::NoneOfThese => NONE_OF_THESE,
+                NoPick::OldScreen => OLD_SCREEN,
+                NoPick::NoSuchNumber => NO_SUCH_NUMBER,
+                NoPick::NeedsName => NEEDS_NAME,
+            }
+            .into()
+        })
+    }
+
+    /// Everything on the screen after an action, or a short list for `goal`, if `expected`
+    /// is still in front.
+    async fn read_result(
+        &mut self,
+        run: &Run<'_>,
+        expected: &Front,
+        goal: Option<&str>,
+    ) -> Result<Text, String> {
         let is_opened = matches!(run.order, Order::Open { .. });
         // An app shows a picture of its own at first.
         if let Some(launched) = self.clock.launched().filter(|_| is_opened) {
             sleep_until(launched + OPENING).await;
         }
-        let (front, tree) = match self.tree(run, false, false).await {
+        let (front, tree) = match self.tree(run, false, goal.is_some()).await {
             // Not to try the action again.
             Err(why) if why == CHANGED_WHILE_READING => return Err(OTHER_APP.into()),
             read => read?,
         };
         if front != *expected {
             return Err(OTHER_APP.into());
+        }
+        if let Some(goal) = goal {
+            return self.list(run, &tree, goal).map_err(|why| why.to_string());
         }
         let text = elements::text(&tree);
         self.give(run, &tree);
@@ -1513,7 +1593,10 @@ impl Hands<'_> {
             is_part,
             is_result: matches!(
                 run.order,
-                Order::Tap { .. } | Order::TapNamed { .. } | Order::Type { .. }
+                Order::Tap { .. }
+                    | Order::TapNamed { .. }
+                    | Order::Pick { .. }
+                    | Order::Type { .. }
             ),
         };
         let tree = self.phone.read_tree(how).await;
@@ -1695,6 +1778,35 @@ impl Hands<'_> {
         if self.must_look.contains(&run.caller.connection) {
             return Err(LEFT.into());
         }
+        let mut then = run.order.then().clone();
+        let chosen = match run.order.clone() {
+            Order::TapNamed { named, press, .. } => Some(Chosen {
+                named,
+                press,
+                again: match &then {
+                    Then::Choices(goal) => Some(goal.clone().unwrap_or_default()),
+                    _ => None,
+                },
+            }),
+            Order::Pick {
+                screen,
+                number,
+                press,
+                ..
+            } => {
+                let (named, before) = self.picked(run, &screen, number)?;
+                let goal = match &mut then {
+                    Then::Choices(goal) => goal.get_or_insert(before).clone(),
+                    _ => before,
+                };
+                Some(Chosen {
+                    named,
+                    press,
+                    again: Some(goal),
+                })
+            }
+            _ => None,
+        };
         // Before asking what is in front, so that the answer is new when it is used.
         let opened = match run.order {
             Order::Open { app, .. } => Some(self.app_to_open(run, app).await?),
@@ -1731,7 +1843,7 @@ impl Hands<'_> {
             Front::App(id) => Expect::App(id.clone()),
             _ => Expect::Home,
         });
-        if let Order::TapNamed { named, .. } = run.order {
+        if let Some(Chosen { named, .. }) = &chosen {
             if self.switcher.memory.watch.is_leaving() {
                 self.wait_for_switcher(&front).await;
             }
@@ -1750,10 +1862,8 @@ impl Hands<'_> {
         let control = self.asking(run, &self.apart(run)?);
         run.give(&**self.access);
         let mut found = None;
-        let report = match run.order.clone() {
-            Order::Tap {
-                at, press, then, ..
-            } => {
+        let report = match (run.order.clone(), chosen) {
+            (Order::Tap { at, press, .. }, _) => {
                 let tap = Tap {
                     expect,
                     seen,
@@ -1763,7 +1873,14 @@ impl Hands<'_> {
                 };
                 control.tap(tap).await
             }
-            Order::TapNamed { named, press, then } => {
+            (
+                _,
+                Some(Chosen {
+                    named,
+                    press,
+                    again,
+                }),
+            ) => {
                 let tap = TapRead {
                     how: Read {
                         keep_out: run.keep_out.borrow().clone().unwrap_or_default(),
@@ -1785,14 +1902,21 @@ impl Hands<'_> {
                 found = match (&report.reason, report.tree.take()) {
                     (Some(Reason::NotPicked(_)), _) => why().map(|why| (NOT_ONE, why.to_string())),
                     (_, Some(tree)) => {
-                        self.give(run, &tree);
-                        Some((CHOOSE_AGAIN, elements::text(&tree)))
+                        let list = again.and_then(|goal| self.list(run, &tree, &goal).ok());
+                        let text = match list {
+                            Some(list) => list.text,
+                            None => {
+                                self.give(run, &tree);
+                                elements::text(&tree)
+                            }
+                        };
+                        Some((CHOOSE_AGAIN, text))
                     }
                     _ => None,
                 };
                 report
             }
-            Order::Scroll { direction, .. } => {
+            (Order::Scroll { direction, .. }, _) => {
                 let scroll = Scroll {
                     expect,
                     seen,
@@ -1802,12 +1926,7 @@ impl Hands<'_> {
                 };
                 control.scroll(scroll).await
             }
-            Order::Type {
-                text,
-                keyboard,
-                then,
-                ..
-            } => {
+            (Order::Type { text, keyboard, .. }, _) => {
                 let text = Type {
                     expect,
                     seen,
@@ -1820,7 +1939,7 @@ impl Hands<'_> {
                 // Always lets go of the keyboard, which hides the one on the screen.
                 control.type_text_and(text, then.wait(Wait::Drawn)).await
             }
-            Order::Open { app, then } => {
+            (Order::Open { app, .. }, _) => {
                 let app = Launch {
                     app: opened.unwrap_or(app),
                     ready: then == Then::Picture,
@@ -1831,7 +1950,7 @@ impl Hands<'_> {
                 }
                 control.open(app).await
             }
-            Order::Status | Order::Screenshot | Order::Read { .. } | Order::Batch { .. } => {
+            _ => {
                 return Err("this is not an action".into());
             }
         };
@@ -1840,7 +1959,7 @@ impl Hands<'_> {
         if run.stopping.get() {
             return Err("it was stopped".into());
         }
-        let mut acted = self.outcome(run, report, &front).await;
+        let mut acted = self.outcome(run, report, &front, &then).await;
         if let Some((why, found)) = found {
             // A protected app could have come to the front.
             self.front(run).await?;
@@ -1921,7 +2040,13 @@ impl Hands<'_> {
 
     /// What the agent learns about an input, with a picture where possible.
     /// `before` was in front then.
-    async fn outcome(&mut self, run: &Run<'_>, report: Report, before: &Front) -> Acted {
+    async fn outcome(
+        &mut self,
+        run: &Run<'_>,
+        report: Report,
+        before: &Front,
+        then: &Then,
+    ) -> Acted {
         let why = report.reason.as_ref().map(|r| self.explain(r));
         let detail: Vec<_> = why
             .into_iter()
@@ -1951,13 +2076,19 @@ impl Hands<'_> {
             self.leave_switcher(report.front.as_ref()).await;
         }
         let may_look = self.access.permit(run.caller, Need::Look).is_ok();
-        let then = run.order.then();
-        if then != Then::Picture {
-            if then == Then::Text && may_look && report.outcome == Outcome::Sent {
+        let (goal, what) = match then {
+            Then::Picture => (None, None),
+            Then::Text => (None, Some("text")),
+            Then::Choices(goal) => (Some(goal.as_deref().unwrap_or_default()), Some("list")),
+            Then::Nothing => return acted,
+        };
+        if let Some(what) = what {
+            if may_look && report.outcome == Outcome::Sent {
                 let front = if opened { report.front.as_ref() } else { None };
-                match self.read_result(run, front.unwrap_or(before)).await {
+                let front = front.unwrap_or(before);
+                match self.read_result(run, front, goal).await {
                     Ok(text) => acted.text = Some(Box::new(text)),
-                    Err(why) => acted.add(&format!("No text: {why}")),
+                    Err(why) => acted.add(&format!("No {what}: {why}")),
                 }
             }
             return acted;
@@ -2020,6 +2151,10 @@ const CHOOSE_AGAIN: &str = "nothing was tapped, because the screen changed befor
 Choose again from the screen below, with its number";
 const OLD_SCREEN: &str = "nothing was tapped, because that screen is not one of the last 8 that were read. Read \
 it again and choose from that";
+const NONE_OF_THESE: &str = "0 is none of these, so nothing was tapped. Read the whole screen";
+const NO_SUCH_NUMBER: &str = "nothing was tapped, because that list does not have this number";
+const NEEDS_NAME: &str = "nothing was tapped, because this may be hard to undo, so a number is not enough. Ask the user \
+first, then tap it by its name";
 const OVERLAPPED: &str = "nothing was tapped, because something else on the screen is in the same place. Take a \
 screenshot and tap a point";
 const NO_SUCH_APP: &str = "no single installed app has this name. Give its bundle ID, such as \
@@ -2156,6 +2291,7 @@ mod tests {
             handed_over: false,
             looked: HashMap::new(),
             given: HashMap::new(),
+            lists: HashMap::new(),
             limits: Limits::default(),
             control: None,
             captures: HashMap::new(),

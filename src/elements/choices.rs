@@ -3,7 +3,10 @@
 //! A number alone never decides about anything that is hard to undo. Which names those
 //! are cannot be known for sure, so this leaves out too much rather than too little.
 
-use std::{cmp::Reverse, collections::HashMap};
+use std::{
+    cmp::Reverse,
+    collections::{HashMap, VecDeque},
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -56,6 +59,57 @@ pub struct Item {
     pub at: Option<(f64, f64)>,
     /// A number is not enough for this one.
     pub needs_name: bool,
+}
+
+/// As many as the screens that the control module knows of one reader.
+const LISTS_KEPT: usize = 8;
+
+/// The last lists that one reader got, and what their numbers mean.
+#[derive(Default)]
+pub struct Lists(VecDeque<Listed>);
+
+struct Listed {
+    list: List,
+    named: Vec<Named>,
+    goal: String,
+}
+
+/// Why a number does not say what to tap.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoPick {
+    /// It is 0.
+    NoneOfThese,
+    /// No list of this screen is known any more.
+    OldScreen,
+    NoSuchNumber,
+    /// This may be hard to undo.
+    NeedsName,
+}
+
+impl Lists {
+    pub fn add(&mut self, tree: &Tree, goal: &str) -> Result<List, Unclear> {
+        let (list, named) = choices(tree, goal)?;
+        self.0.truncate(LISTS_KEPT - 1);
+        self.0.push_front(Listed {
+            list: list.clone(),
+            named,
+            goal: goal.into(),
+        });
+        Ok(list)
+    }
+
+    /// What this number means, and what the list was for.
+    pub fn pick(&self, screen: &str, number: usize) -> Result<(Named, String), NoPick> {
+        let at = number.checked_sub(1).ok_or(NoPick::NoneOfThese)?;
+        let listed = self.0.iter().find(|l| l.list.screen == screen);
+        let listed = listed.ok_or(NoPick::OldScreen)?;
+        let found = listed.list.items.get(at).zip(listed.named.get(at));
+        let (item, named) = found.ok_or(NoPick::NoSuchNumber)?;
+        if item.needs_name {
+            return Err(NoPick::NeedsName);
+        }
+        Ok((named.clone(), listed.goal.clone()))
+    }
 }
 
 /// The best for `goal` first, and otherwise in the order of the screen. The second part
@@ -123,15 +177,16 @@ pub fn choices(tree: &Tree, goal: &str) -> Result<(List, Vec<Named>), Unclear> {
 }
 
 impl List {
-    /// One line for each.
-    pub fn text(&self) -> String {
+    /// One line for each. `read` and `tap` are how the reader gets the whole screen and
+    /// taps by a name.
+    pub fn text(&self, read: &str, tap: &str) -> String {
         let mut out = format!("{}\nscreen {}\n", super::NOTE, self.screen);
         for question in &self.questions {
             out += &format!("text \"{question}\"\n");
         }
         if self.more_questions > 0 {
             out += &format!(
-                "({} more texts like these: read them with `ohand screen`)\n",
+                "({} more texts like these: read them with {read})\n",
                 self.more_questions
             );
         }
@@ -153,12 +208,12 @@ impl List {
         out += "0 none of these\n";
         if self.more > 0 {
             out += &format!(
-                "({} elements are not in this list, such as texts and buttons without a name: see `ohand screen`)\n",
+                "({} elements are not in this list, such as texts and buttons without a name: see {read})\n",
                 self.more
             );
         }
         if self.items.iter().any(|item| item.needs_name) {
-            out += "(! a number is not enough: ask the owner, then use `ohand tap --name`)\n";
+            out += &format!("(! a number is not enough: ask the owner, then use {tap})\n");
         }
         out
     }

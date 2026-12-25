@@ -1095,7 +1095,7 @@ async fn a_number_from_a_short_list_is_tapped() {
     assert_eq!(names(&first), ["Recipes", "Weather", "Search", "Search"]);
     assert_eq!(first.items[0].at, None);
     assert_eq!(first.items[3].at, Some((195.0, 175.0)));
-    let text = first.text();
+    let text = first.text("`ohand screen`", "a name");
     assert!(text.starts_with(NOTE), "{text}");
     assert!(
         text.contains("\n1 \"Recipes\"\n") && text.contains("\n0 none"),
@@ -1212,7 +1212,12 @@ async fn a_list_says_what_a_button_answers() {
         assert_eq!(needs("Photos"), text.starts_with("Delete all"), "{text}");
         assert_eq!(list.questions, if is_shown { vec![text] } else { vec![] });
         let line = format!("\ntext \"{text}\"\n1");
-        assert_eq!(list.text().contains(&line), is_shown, "{}", list.text());
+        assert_eq!(
+            list.text("`ohand screen`", "a name").contains(&line),
+            is_shown,
+            "{}",
+            list.text("`ohand screen`", "a name")
+        );
         // Also the button without a name.
         assert_eq!(list.more, 5 - list.items.len());
     }
@@ -1223,7 +1228,11 @@ async fn a_list_says_what_a_button_answers() {
     phone.at().tree = Some(tree);
     let list = list(&mut session, "").await;
     let marked = |name| list.items.iter().any(|i| i.name == name && i.needs_name);
-    assert!(marked("Next") && marked("+"), "{}", list.text());
+    assert!(
+        marked("Next") && marked("+"),
+        "{}",
+        list.text("`ohand screen`", "a name")
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -1357,7 +1366,10 @@ async fn the_most_dangerous_texts_stand_first_and_the_others_are_counted() {
         ["Delete all photos?", "Your payment is ready", "Where to?"]
     );
     assert_eq!(list.more_questions, 2);
-    assert!(list.text().contains("(2 more texts like these"));
+    assert!(
+        list.text("`ohand screen`", "a name")
+            .contains("(2 more texts like these")
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -1402,7 +1414,11 @@ async fn a_list_is_short_and_has_only_what_can_be_tapped() {
     phone.at().tree = Some(menu(&many));
     let short = list(&mut session, "").await;
     assert_eq!((short.items.len(), short.more), (12, 3));
-    assert!(short.text().contains("\n(3 elements are not in this list"));
+    assert!(
+        short
+            .text("`ohand screen`", "a name")
+            .contains("\n(3 elements are not in this list")
+    );
     phone.at().front = Front::App(BANK.into());
     let choices = || Request::Choices {
         goal: String::new(),

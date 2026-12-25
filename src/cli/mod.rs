@@ -1875,7 +1875,10 @@ pub(crate) fn describe(answer: &Answer) -> String {
         text += &format!("\nThe screen now: {}", screen.trim_end());
     }
     if let Some(list) = &answer.list {
-        text += &format!("\n{}", list.text().trim_end());
+        text += &format!(
+            "\n{}",
+            list.text("`ohand screen`", "`ohand tap --name`").trim_end()
+        );
     }
     text
 }

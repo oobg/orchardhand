@@ -1962,6 +1962,207 @@ async fn a_tap_by_name_needs_both_permissions() {
     server.assert_untouched();
 }
 
+/// Two buttons to tap with a number, and one that needs its name.
+fn recipes(first: &str) -> Fake {
+    let phone = keypad();
+    phone.shows(recipes_tree(first));
+    phone
+}
+
+fn recipes_tree(first: &str) -> RawTree {
+    let mut tree = keypad_tree();
+    tree.elements[0].name = Some(first.into());
+    tree.elements[1].name = Some("Delete".into());
+    tree.elements[1].traits = Some(1);
+    tree
+}
+
+/// The number of the screen in a short list, or in an answer that has one.
+fn screen_in(answer: &Value) -> String {
+    let content = answer["content"].as_array().unwrap().iter();
+    let texts = content.map(|part| &part["text"]);
+    let mut texts = texts.chain([&answer["structuredContent"]["detail"]]);
+    let screen = texts.find_map(|text| text.as_str()?.split("\nscreen ").nth(1));
+    let screen = screen.unwrap_or_else(|| panic!("no list in {answer}"));
+    screen.split_whitespace().next().unwrap().into()
+}
+
+async fn choices(server: &Server, goal: &str) -> Value {
+    result(server.call("iphone_read_screen", json!({ "choices": goal }))).await
+}
+
+#[tokio::test]
+async fn an_agent_picks_by_number_and_gets_the_next_list() {
+    let server = start(recipes("Recipes")).await;
+    let list = choices(&server, "open the secret plan").await;
+    let text = list["content"][0]["text"].as_str().unwrap();
+    let expected = "\n1 \"Secret plan\"\n2 \"Recipes\"\n3! \"Delete\"\n0 none of these\n";
+    assert!(text.starts_with(crate::elements::NOTE), "{text}");
+    assert!(text.contains(expected), "{text}");
+    // It says how this agent goes on, not how the commands do.
+    assert!(!text.contains("ohand"), "{text}");
+
+    let screen = screen_in(&list);
+    let pick = json!({ "pick": 1, "screen": screen, "answer": "choices", "goal": "recipes" });
+    let picked = result(server.call("iphone_tap", pick)).await;
+    assert_eq!(picked["structuredContent"]["outcome"], "sent", "{picked}");
+    assert_eq!(images(&picked), 0);
+    // Only once, and as it is.
+    let content = picked["content"].as_array().unwrap();
+    let next = content.last().unwrap()["text"].as_str().unwrap();
+    assert!(next.contains("\n1 \"Recipes\"\n"), "{next}");
+    assert_eq!(picked.to_string().matches("none of these").count(), 1);
+    // The next one counts, and a tap by name can have a list too.
+    let screen = screen_in(&picked);
+    let tap = json!({ "name": "Delete", "screen": screen, "answer": "choices" });
+    let tapped = result(server.call("iphone_tap", tap)).await;
+    assert_eq!(tapped["structuredContent"]["outcome"], "sent", "{tapped}");
+    let pick = json!({ "pick": 1, "screen": screen_in(&tapped), "show": false });
+    let last = result(server.call("iphone_tap", pick)).await;
+    assert_eq!(last["structuredContent"]["outcome"], "sent", "{last}");
+    assert!(last["structuredContent"]["detail"].is_null(), "{last}");
+    let actions = server.phone.actions();
+    let downs: Vec<_> = actions.iter().filter(|a| a.starts_with("down")).collect();
+    assert_eq!(downs, ["down 0.5 0.5", "down 0.5 0.75", "down 0.5 0.25"]);
+    assert_eq!(server.phone.looks(), 0);
+    let log = std::fs::read_to_string(server.store.dir().join("actions.jsonl")).unwrap();
+    for private in ["Recipes", "Delete", "Secret", "recipes", "secret"] {
+        assert!(!log.contains(private), "{private}: {log}");
+    }
+}
+
+#[tokio::test]
+async fn every_action_can_answer_with_a_short_list() {
+    let server = start(recipes("Recipes")).await;
+    let list = |answer: &Value| read_after(answer).unwrap().to_owned();
+    let open = json!({ "app": APP, "answer": "choices", "goal": "recipes" });
+    let opened = result(server.call("iphone_open_app", open)).await;
+    assert!(list(&opened).contains("\n1 \"Recipes\"\n"), "{opened}");
+    // The goal stays the same.
+    let pick = json!({ "pick": 1, "screen": screen_in(&opened), "answer": "choices" });
+    let picked = result(server.call("iphone_tap", pick)).await;
+    assert_eq!(picked["structuredContent"]["outcome"], "sent", "{picked}");
+    assert!(list(&picked).contains("\n1 \"Recipes\"\n"), "{picked}");
+    assert_eq!(server.phone.looks(), 0);
+    for (tool, mut order) in [
+        ("iphone_tap", json!({ "x": 0.5, "y": 0.5 })),
+        (
+            "iphone_enter_text",
+            json!({ "text": "ab", "keyboard": "english" }),
+        ),
+    ] {
+        order["capture"] = server.look().await.into();
+        order["answer"] = "choices".into();
+        order["goal"] = "secret".into();
+        let done = result(server.call(tool, order)).await;
+        assert_eq!(done["structuredContent"]["outcome"], "sent", "{done}");
+        assert!(list(&done).contains("\n1 \"Secret plan\"\n"), "{done}");
+        assert_eq!(images(&done), 0);
+        let pick = json!({ "pick": 1, "screen": screen_in(&done), "answer": "nothing" });
+        assert_eq!(server.outcome("iphone_tap", pick).await.0, "sent", "{tool}");
+    }
+}
+
+#[tokio::test]
+async fn a_number_is_refused_when_it_is_not_enough() {
+    let server = start(recipes("Recipes")).await;
+    let (_, other) = connect(&server.store, Rights::ALL, &server.site.resource());
+    let screen = &screen_in(&choices(&server, "").await);
+    let read = &read_now(&server).await;
+    for (pick, why) in [
+        (json!({ "pick": 0, "screen": screen }), "none of these"),
+        (json!({ "pick": 2, "screen": screen }), "by its name"),
+        (json!({ "pick": 4, "screen": screen }), "this number"),
+        (json!({ "pick": 1, "screen": read }), "last 8"),
+        (json!({ "pick": 1, "screen": "no-1" }), "last 8"),
+        (json!({ "pick": 1 }), "iphone_read_screen"),
+        (
+            json!({ "pick": 1, "screen": screen, "name": "Recipes" }),
+            "either",
+        ),
+        (
+            json!({ "pick": 1, "screen": screen, "number": 1 }),
+            "either",
+        ),
+        (
+            json!({ "x": 0.5, "y": 0.5, "capture": 1, "pick": 1, "screen": screen }),
+            "either",
+        ),
+    ] {
+        let refused = result(server.call("iphone_tap", pick)).await;
+        assert_eq!(refused["structuredContent"]["outcome"], "not_sent");
+        assert!(refused.to_string().contains(why), "{why}: {refused}");
+    }
+    // Nobody can use the list of someone else, not even right after an own reading.
+    let read = server.call_as(Some(&other.access), "iphone_read_screen", json!({}));
+    assert_ne!(result(read).await["isError"], true);
+    let pick = json!({ "pick": 1, "screen": screen });
+    let theirs = result(server.call_as(Some(&other.access), "iphone_tap", pick)).await;
+    assert!(theirs.to_string().contains("last 8"), "{theirs}");
+    let mixed = json!({ "choices": "", "outline": true });
+    let mixed = result(server.call("iphone_read_screen", mixed)).await;
+    assert_eq!(mixed["isError"], true);
+    server.assert_untouched();
+}
+
+#[tokio::test]
+async fn a_changed_screen_gives_a_new_list_and_no_tap() {
+    let server = start(recipes("Recipes")).await;
+    let screen = &screen_in(&choices(&server, "weather").await);
+    server.phone.shows(recipes_tree("Weather today"));
+    let pick = json!({ "pick": 3, "screen": screen });
+    let changed = result(server.call("iphone_tap", pick)).await;
+    assert_eq!(changed["structuredContent"]["outcome"], "not_sent");
+    let detail = changed["structuredContent"]["detail"].as_str().unwrap();
+    // For the same goal as before.
+    assert!(detail.contains("\n1 \"Weather today\"\n"), "{detail}");
+    server.assert_untouched();
+    let pick = json!({ "pick": 1, "screen": screen_in(&changed), "show": false });
+    assert_eq!(server.outcome("iphone_tap", pick).await.0, "sent");
+}
+
+#[tokio::test]
+async fn the_next_list_follows_the_rules_for_looking() {
+    // A protected app came to the front, so the tap counts and the list stays away.
+    let server = start(recipes("Recipes")).await;
+    let screen = screen_in(&choices(&server, "").await);
+    let phone = server.phone.clone();
+    server
+        .phone
+        .during_input(move || phone.show(app_in_front(VAULT)));
+    let pick = json!({ "pick": 1, "screen": screen, "answer": "choices" });
+    let picked = result(server.call("iphone_tap", pick)).await;
+    assert_eq!(picked["structuredContent"]["outcome"], "sent", "{picked}");
+    for private in ["Secret", VAULT, "Recipes"] {
+        assert!(!picked.to_string().contains(private), "{picked}");
+    }
+    assert!(picked.to_string().contains("No list"), "{picked}");
+
+    // A list alone is no look after the user had control.
+    let server = start(recipes("Recipes")).await;
+    take_and_give(&server.store)();
+    let pick = json!({ "pick": 1, "screen": screen_in(&choices(&server, "").await) });
+    let refused = result(server.call("iphone_tap", pick)).await;
+    assert_eq!(refused["structuredContent"]["outcome"], "not_sent");
+    server.assert_untouched();
+    read_now(&server).await;
+    let pick = json!({ "pick": 1, "screen": screen_in(&choices(&server, "").await) });
+    assert_eq!(server.outcome("iphone_tap", pick).await.0, "sent");
+
+    // Both permissions are needed.
+    let rights = Rights {
+        read: false,
+        control: true,
+    };
+    let (_, blind) = connect(&server.store, rights, &server.site.resource());
+    let pick = json!({ "pick": 1, "screen": screen_in(&choices(&server, "").await) });
+    let before = server.phone.actions();
+    let refused = server.call_as(Some(&blind.access), "iphone_tap", pick);
+    let refused = result(refused).await;
+    assert_eq!(refused["structuredContent"]["outcome"], "not_sent");
+    assert_eq!(server.phone.actions(), before);
+}
+
 #[tokio::test]
 async fn nothing_on_the_home_screen_is_tapped_by_name() {
     let phone = keypad();

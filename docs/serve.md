@@ -69,8 +69,8 @@ not supported.
 | `iphone_status` | says whether the iPhone can be controlled |
 | `iphone_names` | lists [short names](#short-names-and-presets) for apps, and presets |
 | `iphone_screenshot` | takes a picture and gives it a number, the capture |
-| `iphone_read_screen` | lists the [texts and buttons](cli.md#read-the-screen) on the screen. It is no capture. `"ids": true` works like `--ids`, and `outline` and `section` [like there](cli.md#section-by-section) |
-| `iphone_tap` | taps, double-taps or presses for one second, at a point or [by name](#tap-by-name) |
+| `iphone_read_screen` | lists the [texts and buttons](cli.md#read-the-screen) on the screen. It is no capture. `"ids": true` works like `--ids`, and `outline` and `section` [like there](cli.md#section-by-section). `choices` gives a [short list](#short-lists) |
+| `iphone_tap` | taps, double-taps or presses for one second, at a point, [by name](#tap-by-name) or by a number from a [short list](#short-lists) |
 | `iphone_scroll` | scrolls up or down by about a third of the screen |
 | `iphone_open_app` | opens an app by its bundle ID, exact name or short name |
 | `iphone_enter_text` | types Korean, English, digits and symbols with a keyboard |
@@ -82,8 +82,8 @@ and the same app must still be in front. Each capture is good for one input. Any
 `ohand take` make earlier captures invalid. A screenshot by another agent does not. Most actions answer with a new
 capture. `iphone_batch` with `"show": false` skips it, which is faster when the agent does not need to look.
 
-`iphone_open_app`, `iphone_tap` and `iphone_enter_text` answer with what `answer` says: `"picture"` (the default), `"text"` or
-`"nothing"`. The text is the one of `iphone_read_screen`, by the same rules and with the number of the screen, so a
+`iphone_open_app`, `iphone_tap` and `iphone_enter_text` answer with what `answer` says: `"picture"` (the default), `"text"`,
+`"choices"` (a [short list](#short-lists)) or `"nothing"`. The text is the one of `iphone_read_screen`, by the same rules and with the number of the screen, so a
 [tap by name](#tap-by-name) can follow without another request. It is read when the screen is still, or after a second.
 When a tap or text brought another app to the front, the answer has no text and says so. A point still needs a capture.
 
@@ -108,6 +108,22 @@ answer lists them, and `number` chooses one. A change that the screen stream mis
 The agent needs both permissions, because the answer says what is on the screen. The activity log and the owner's page
 do not show the name. After an action that may have arrived, or after the owner had control, reading the whole screen
 with `iphone_read_screen` is enough before the next tap by name. `iphone_batch` takes only points.
+
+### Short lists
+
+For agents that should read little:
+
+1. `iphone_read_screen` with `{ "choices": "find a recipe" }` lists at most 12 things that can be tapped now, with
+   numbers.
+2. `iphone_tap` with `{ "pick": 1, "screen": "7f3a9c21-12", "answer": "choices" }` taps the first and answers with the
+   next list instead of a picture. `goal` says what that one is for. Without it, the goal stays the same.
+
+`"answer": "choices"` also works for a tap by name or at a point, and in `iphone_open_app` and `iphone_enter_text`.
+
+The [rules of `ohand choices` and `ohand pick`](cli.md#short-choices) apply. A number marked with `!` is refused. If the
+screen says something else by then, nothing is tapped, and the answer has a new list. Each agent can only use the numbers
+that it got itself. A list does not count as having looked at the screen, so after the owner had control the agent reads
+the whole screen first.
 
 If `ohand recents` left the [app switcher](cli.md) open before the server started, there is no picture and no input on
 one until an agent opens an app. The first picture then comes after 2 seconds or more, once the screen has changed and
