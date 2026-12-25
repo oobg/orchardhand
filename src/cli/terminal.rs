@@ -31,11 +31,16 @@ impl Terminal {
         self.show(&words.told_in(self.language, &self.ohand));
     }
 
+    /// Says the same way, for as long as the process runs.
+    pub fn voice(&self) -> impl Fn(&Words) + Send + 'static {
+        let (language, ohand) = (self.language, self.ohand.clone());
+        move |words| print(&words.told_in(language, &ohand))
+    }
+
     /// What is to be copied or seen, as it is. Nothing of `ohand` may fail because
     /// the terminal is gone.
     pub fn show(&self, text: &str) {
-        use std::io::Write as _;
-        let _ = writeln!(std::io::stdout(), "{text}");
+        print(text);
     }
 
     /// Whether someone can answer here.
@@ -61,6 +66,11 @@ impl Default for Terminal {
     fn default() -> Self {
         Self::new()
     }
+}
+
+fn print(text: &str) {
+    use std::io::Write as _;
+    let _ = writeln!(std::io::stdout(), "{text}");
 }
 
 fn read_lines() -> mpsc::UnboundedReceiver<String> {

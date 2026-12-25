@@ -116,6 +116,15 @@ fn logged(store: &Store) -> Vec<(String, String, String)> {
     all.map(|e| (e.app, e.action, e.result)).collect()
 }
 
+/// For [`crate::aloud`].
+pub(crate) async fn a_used_invitation_comes_back() {
+    let server = start(Fake::default()).await;
+    let _serving = serving(&server, Trust::Nothing);
+    let code = code(&server, Rights::ALL);
+    assert_eq!(server.token(&with_code(&code)).await.0, 200);
+    assert_eq!(server.token(&with_code(&code)).await.0, 400);
+}
+
 #[tokio::test]
 async fn an_invitation_lets_one_agent_in_without_an_approval() {
     let server = start(Fake::default()).await;

@@ -35,7 +35,7 @@ use super::{
     invite::{self, look},
     login::Site,
     only,
-    state::{Keys, Rights, Step, Store, Welcome},
+    state::{Keys, Plea, Rights, Step, Store, Welcome},
 };
 use crate::{
     cli::{
@@ -52,9 +52,11 @@ use crate::{
     ending::asked_to_end,
     identity::Pairing,
     native::Native,
+    pair::spread,
     phone::{Error, Result},
 };
 
+pub(super) mod ask;
 mod qr;
 
 const SAFARI: &str = "com.apple.mobilesafari";
@@ -68,15 +70,21 @@ const LOCKED: Duration = Duration::from_secs(3);
 
 // --- The page ---
 
-pub(super) fn routes(store: Store) -> Router {
+/// `asks` is where another computer of the owner can ask, if there is such a place.
+pub(super) fn routes(store: Store, asks: Option<String>) -> Router {
     Router::new()
         .route("/", get(page))
         .route("/step", post(step))
         .route("/invite", post(make))
+        .route("/answer", post(answer))
         // Not for other paths, which stay unknown.
         .route_layer(from_fn(guard))
+        .layer(Extension(Asks(asks)))
         .with_state(store)
 }
+
+#[derive(Clone)]
+struct Asks(Option<String>);
 
 /// `check_site` made sure of the `Host`. Here a request that does something also has
 /// to say that it comes from this page.
@@ -106,7 +114,11 @@ const STYLE: &str = include_str!("welcome/page.css");
 const SCRIPT: &str = include_str!("welcome/page.js");
 
 /// It says nothing that not every page of ohand says, and uses up nothing.
-async fn page(State(store): State<Store>, headers: HeaderMap) -> Response {
+async fn page(
+    State(store): State<Store>,
+    Extension(Asks(asks)): Extension<Asks>,
+    headers: HeaderMap,
+) -> Response {
     let rights = store.read().ok().and_then(|state| {
         let going_on = state.welcomed().filter(|w| w.is_going_on());
         going_on.map(|w| w.rights)
@@ -119,11 +131,16 @@ async fn page(State(store): State<Store>, headers: HeaderMap) -> Response {
         _ => words.may_both,
     };
     let mut page = include_str!("welcome/page.html").to_owned();
-    for (name, value) in [("lang", words.lang), ("rights", may)]
-        .into_iter()
-        .chain(words.rest.iter().copied())
-        // Last, because they have braces of their own.
-        .chain([("style", STYLE), ("script", SCRIPT)])
+    let by_asking = asks.map_or(String::new(), |site| words.by_asking.replace("SITE", &site));
+    for (name, value) in [
+        ("lang", words.lang),
+        ("rights", may),
+        ("by_asking", &by_asking),
+    ]
+    .into_iter()
+    .chain(words.rest.iter().copied())
+    // Last, because they have braces of their own.
+    .chain([("style", STYLE), ("script", SCRIPT)])
     {
         page = page.replace(&format!("{{{name}}}"), value);
     }
@@ -155,6 +172,8 @@ struct Words {
     may_see: &'static str,
     may_control: &'static str,
     may_both: &'static str,
+    /// With SITE where the address goes.
+    by_asking: &'static str,
     rest: &'static [(&'static str, &'static str)],
 }
 
@@ -163,6 +182,8 @@ const ENGLISH: Words = Words {
     may_see: "It can see this iPhone’s screen.",
     may_control: "It can control this iPhone.",
     may_both: "It can see this iPhone’s screen and control it.",
+    by_asking: "An agent on another computer of yours can ask by itself. Keep this page open and \
+                tell the agent to open SITE.",
     rest: &[
         ("title", "Invite an agent"),
         ("code", "Code from the computer"),
@@ -207,6 +228,24 @@ const ENGLISH: Words = Words {
              agent can use this iPhone.",
         ),
         ("no_script", "This page needs JavaScript."),
+        ("asks", "An agent on your computer asks"),
+        ("computer", "Computer:"),
+        ("owner", "Belongs to:"),
+        ("number", "Number:"),
+        (
+            "compare",
+            "Allow this only if your agent shows the same number.",
+        ),
+        ("allow", "Allow"),
+        ("refuse", "Refuse"),
+        ("allowed", "Allowed. The agent is getting its invitation."),
+        ("refused", "Refused."),
+        ("gone", "That agent is not waiting any more."),
+        (
+            "not_connected",
+            "If your agent does not connect, press Control-C on the computer, run “ohand invite” \
+             again, and let the agent ask again.",
+        ),
     ],
 };
 
@@ -215,6 +254,8 @@ const KOREAN: Words = Words {
     may_see: "에이전트가 이 아이폰의 화면을 볼 수 있게 됩니다.",
     may_control: "에이전트가 이 아이폰을 조작할 수 있게 됩니다.",
     may_both: "에이전트가 이 아이폰의 화면을 보고 조작할 수 있게 됩니다.",
+    by_asking: "내 다른 컴퓨터에 있는 에이전트는 스스로 물어볼 수 있습니다. 이 페이지를 열어 둔 채 \
+                에이전트에게 SITE 을(를) 열라고 하세요.",
     rest: &[
         ("title", "에이전트 초대하기"),
         ("code", "컴퓨터에 나온 코드"),
@@ -256,6 +297,21 @@ const KOREAN: Words = Words {
              아이폰을 쓸 수 없습니다.",
         ),
         ("no_script", "이 페이지에는 JavaScript가 필요합니다."),
+        ("asks", "내 컴퓨터의 에이전트가 묻습니다"),
+        ("computer", "컴퓨터:"),
+        ("owner", "주인:"),
+        ("number", "숫자:"),
+        ("compare", "에이전트가 같은 숫자를 보여 줄 때만 허용하세요."),
+        ("allow", "허용하기"),
+        ("refuse", "거절하기"),
+        ("allowed", "허용했습니다. 에이전트가 초대를 받는 중입니다."),
+        ("refused", "거절했습니다."),
+        ("gone", "그 에이전트는 더 기다리지 않습니다."),
+        (
+            "not_connected",
+            "에이전트가 연결되지 않으면 컴퓨터에서 Control-C를 누르고 ohand invite를 다시 실행한 뒤, \
+             에이전트에게 다시 물어보라고 하세요.",
+        ),
     ],
 };
 
@@ -265,10 +321,37 @@ async fn step(State(store): State<Store>, code: String) -> Response {
     let step = store.update(|s| {
         let welcome = s.welcomed_with(now, &code)?;
         welcome.is_open = true;
-        Some(welcome.step)
+        // Once it is allowed there is nothing left to answer.
+        let waits = welcome.step == Step::Waiting && !welcome.is_answer();
+        let plea = welcome.plea(now).filter(|_| waits);
+        let asks =
+            plea.map(|plea| json!({ "id": plea.id, "of": plea.computer, "number": plea.number }));
+        Some(json!({ "step": welcome.step, "asks": asks, "answered": welcome.is_answer() }))
     });
     match step {
-        Ok(Some(step)) => Json(json!({ "step": step })).into_response(),
+        Ok(Some(step)) => Json(step).into_response(),
+        Ok(None) => StatusCode::FORBIDDEN.into_response(),
+        Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct Answer {
+    code: String,
+    /// Of the one that the page shows.
+    id: String,
+    allows: bool,
+}
+
+/// The buttons for a computer that asks, see [`ask`].
+async fn answer(State(store): State<Store>, Json(answer): Json<Answer>) -> Response {
+    let now = store.now();
+    let done = store.update(|s| {
+        s.welcomed_with(now, &answer.code)?;
+        Some(s.answer_plea(now, &answer.id, answer.allows))
+    });
+    match done {
+        Ok(Some(is_there)) => Json(json!({ "done": is_there })).into_response(),
         Ok(None) => StatusCode::FORBIDDEN.into_response(),
         Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
     }
@@ -377,27 +460,47 @@ pub async fn let_in_until_stopped(store: &Store, invite: Invite) -> Result<bool>
         () = asked_to_end() => None,
     };
     if done.is_none() {
-        terminal.say(&Line::InviteStopped.into());
+        // The agent may have come at the last moment.
+        let welcomed = store
+            .read()
+            .ok()
+            .and_then(|state| Some(state.welcomed()?.step));
+        terminal.say(&match welcomed {
+            Some(Step::Connected) => Line::AgentStays.into(),
+            _ => Line::InviteStopped.into(),
+        });
     }
     Ok(done.unwrap_or(false))
 }
 
 /// Ends it and returns control to the agents, however this command ends.
-struct Going<'a> {
+struct Going<'a, O: Owner> {
     store: &'a Store,
+    owner: &'a O,
     inviting: Inviting,
+    /// Nothing from before is running or held down.
+    has_stopped: bool,
     /// The owner keeps control when this ends.
     keeps: bool,
 }
 
-impl Drop for Going<'_> {
+impl<O: Owner> Drop for Going<'_, O> {
     fn drop(&mut self) {
         if self.keeps {
             return;
         }
         let take = self.inviting.take.count;
-        if self.store.update(|s| s.end_welcome_of(take)).is_err() {
-            complain!("warning: agents may still be kept out. `ohand give` lets them in again");
+        let ended = self.store.update(|s| s.end_welcome_of(take));
+        // Read again, because a take may be in a mark.
+        match ended.and_then(|_| self.store.read()) {
+            Err(_) => {
+                self.owner.say(&Line::StillKeptOut.into());
+            }
+            // As with Ctrl-C while this still waits for it.
+            Ok(state) if !self.has_stopped && !state.is_taken() => {
+                self.owner.say(&Line::MayNotHaveStopped.into())
+            }
+            Ok(_) => {}
         }
     }
 }
@@ -412,7 +515,9 @@ pub(super) async fn let_in_with(
     let (iphone, name) = (&serving.iphone, invite.name.clone());
     let mut going = Going {
         store,
+        owner,
         inviting: handover::take_to_invite(store, iphone, name, invite.rights)?,
+        has_stopped: false,
         keeps: false,
     };
     if !stopped(store, &going.inviting.take).await {
@@ -424,6 +529,7 @@ pub(super) async fn let_in_with(
                 .into(),
         ));
     }
+    going.has_stopped = true;
     let Inviting { take, keys, .. } = &going.inviting;
     owner.say(&may(invite.rights).into());
     if has_others {
@@ -463,6 +569,13 @@ async fn stopped(store: &Store, take: &Take) -> bool {
             LetGo::NoAnswer if Instant::now() < until => sleep(POLL).await,
             _ => return false,
         }
+    }
+}
+
+fn invited(welcome: &Welcome) -> Line {
+    match welcome.is_answer() {
+        true => Line::Allowed,
+        false => Line::Invited,
     }
 }
 
@@ -510,6 +623,8 @@ impl<O: Owner> Talk<'_, O> {
         let mut listens = true;
         let mut is_locked = false;
         let mut before = (Step::Waiting, false);
+        // Which other computer asks, as the page shows it.
+        let mut asks: Option<String> = None;
         loop {
             let line = tokio::select! {
                 line = self.owner.line(), if listens => {
@@ -551,7 +666,7 @@ impl<O: Owner> Talk<'_, O> {
                 opening = None;
                 match welcome.step {
                     Step::Waiting => self.say(Line::IsOpen),
-                    Step::Invited => self.say(Line::Invited),
+                    Step::Invited => self.say(invited(welcome)),
                     Step::Connected => {
                         self.owner.say(&connected(&state, welcome).await);
                         return Ok(Some(welcome.invitation.clone().unwrap_or_default()));
@@ -565,6 +680,16 @@ impl<O: Owner> Talk<'_, O> {
                     }
                 }
                 before = now;
+            }
+            let waits = welcome.step == Step::Waiting && !welcome.is_answer();
+            let plea = welcome.plea(self.store.now()).filter(|_| waits);
+            if plea.map(|plea| &plea.id) != asks.as_ref() {
+                match plea {
+                    Some(plea) => self.say_who_asks(plea),
+                    None if waits => self.say(Line::AsksNoMore),
+                    None => {}
+                }
+                asks = plea.map(|plea| plea.id.clone());
             }
             if until.is_some_and(|until| until < Instant::now()) {
                 until = None;
@@ -599,11 +724,23 @@ impl<O: Owner> Talk<'_, O> {
                         opening = Some(Box::pin(self.owner.open(url)));
                     }
                 }
-                ("", _) if before.0 == Step::Invited => self.say(Line::Invited),
-                ("", _) if before.1 => self.say(Line::IsOpen),
+                ("", _) if before.0 == Step::Invited => self.say(invited(welcome)),
+                ("", _) if before.1 => match plea {
+                    Some(plea) => self.say_who_asks(plea),
+                    None => self.say(Line::IsOpen),
+                },
                 _ => self.say_ways(),
             }
         }
+    }
+
+    /// For an owner who does not look at the iPhone.
+    fn say_who_asks(&self, plea: &Plea) {
+        let name = plea.computer.name.chars().filter(|c| !c.is_control());
+        let name: String = name.collect();
+        self.owner.say(&Said::with(Line::Asks, name));
+        let number = spread(&plea.number, ", ");
+        self.owner.say(&Said::with(Line::AsksWith, number));
     }
 
     fn open_later<'b>(&'b self, url: &'b str) -> Opening<'b> {
@@ -626,8 +763,7 @@ impl<O: Owner> Talk<'_, O> {
         // Safari adds it by itself.
         let short = self.shortest().trim_start_matches("http://");
         self.owner.say(&Said::with(Line::ShortAddress, short));
-        let digits: Vec<String> = self.keys.code.chars().map(String::from).collect();
-        let digits = digits.join(", ");
+        let digits = spread(&self.keys.code, ", ");
         self.owner.say(&Said::with(Line::PageDigits, digits));
     }
 

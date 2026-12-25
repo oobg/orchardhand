@@ -86,6 +86,27 @@ for found in "$HOME/bin" "$HOME/.cargo/bin/"; do
   [ ! -e "$HOME/.local/bin/ohand" ] || fail "installed it twice"
   "$install" --uninstall
 done
+# Not where other users could put another program.
+for shared in "$HOME/bin" "$HOME/.cargo"; do
+  chmod 777 "$shared"
+  PATH="$HOME/bin:$HOME/.cargo/bin:$PATH" "$install" --from "$ohand" > "$tmp/out"
+  [ ! -e "$shared/ohand" ] && [ ! -e "$shared/bin/ohand" ] || fail "used $shared, which everyone can change"
+  "$install" --uninstall
+done
+mkdir -p "$HOME/.local/bin"
+chmod 777 "$HOME/.local"
+refused "$install" --from "$ohand"
+grep -q 'other users' "$tmp/out" || fail "another reason: $(cat "$tmp/out")"
+chmod 755 "$HOME/bin" "$HOME/.cargo" "$HOME/.local"
+# Looking first changes nothing.
+before=$(find "$HOME" | sort)
+"$install" --check --from "$ohand"
+"$install" --remove-autostart && fail "removed the autostart of someone else"
+echo 'cargo put it there' > "$HOME/bin/ohand"
+refused env PATH="$HOME/bin:$PATH" "$install" --check --autostart --from "$ohand"
+grep -q 'was not installed by this script' "$tmp/out" || fail "another reason: $(cat "$tmp/out")"
+rm "$HOME/bin/ohand"
+[ "$(find "$HOME" | sort)" = "$before" ] || fail "looking changed something"
 # The line to copy works, also after a file that does not end with a line break.
 printf 'before=1' > "$HOME/.bashrc"
 printf 'before=1' > "$HOME/.profile"

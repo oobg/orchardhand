@@ -685,14 +685,16 @@ async fn set_up(
         }
         done = Box::pin(setup::run(&dir, pair_again, iphone, &world)) => done?,
     };
-    if done.is_none() {
+    let Some(ready) = done else {
         return Ok(ExitCode::FAILURE);
-    }
+    };
     let home = setup::end::Real::new(&dir, &terminal)?;
-    Ok(match Box::pin(setup::end::finish(&home, at_login)).await? {
-        true => ExitCode::SUCCESS,
-        false => ExitCode::FAILURE,
-    })
+    Ok(
+        match Box::pin(setup::end::finish(&home, at_login, ready.is_new)).await? {
+            true => ExitCode::SUCCESS,
+            false => ExitCode::FAILURE,
+        },
+    )
 }
 
 #[tokio::main]

@@ -7,6 +7,8 @@ let code = location.hash.slice(1);
 if (!/^[\w-]{22}$/.test(code)) code = "";
 history.replaceState(null, "", location.pathname);
 let text = "", step = "waiting", asking = false, pressed = false, copied = false, timer;
+// The request on the page, and whether its buttons work yet.
+let plea = null, ready = false, done, soon;
 
 const digits = () => $("code").value.replace(/\D/g, "");
 if (code) $("digits").className = "known";
@@ -14,8 +16,9 @@ $("code").required = !code;
 
 const words = () => $("words").dataset;
 
-async function send(path) {
-  const response = await fetch(path, { method: "POST", body: code || digits(), cache: "no-store" });
+async function send(path, body, type) {
+  const headers = type ? { "Content-Type": type } : {};
+  const response = await fetch(path, { method: "POST", body: body || code || digits(), headers, cache: "no-store" });
   return { ok: response.ok, status: response.status, said: response.ok ? await response.json() : null };
 }
 
@@ -41,7 +44,58 @@ function forget() {
   $("text").value = "";
 }
 
+// It comes below the button, so that nothing moves under a finger.
+function asked(next) {
+  // Old news about one that has its answer.
+  if (next && next.id === done) return;
+  if ((next && next.id) === (plea && plea.id)) return;
+  const left = plea && !next;
+  const had = $("asks").contains(document.activeElement);
+  plea = next;
+  $("number").textContent = plea ? plea.number : "";
+  $("who").textContent = plea ? plea.of.name : "";
+  $("whose").textContent = plea ? plea.of.owner : "";
+  $("asks").hidden = !plea;
+  $("answered").textContent = left ? words().gone : "";
+  // Whoever was about to press a button meant the one before.
+  clearTimeout(soon);
+  works(false);
+  if (plea) {
+    soon = setTimeout(() => works(true), 1000);
+    // Screen readers read it, also when another one takes the place.
+    $("asking").blur();
+    $("asking").focus({ preventScroll: true });
+  } else if (had) heading().focus({ preventScroll: true });
+}
+
+function works(now) {
+  ready = now;
+  for (const id of ["allow", "refuse"]) $(id).setAttribute("aria-disabled", String(!now));
+}
+
+async function answer(allows) {
+  if (!plea || !ready || pressed) return;
+  const { id } = plea;
+  pressed = true;
+  try {
+    const { ok, said } = await send("/answer", JSON.stringify({ code: code || digits(), id, allows }), "application/json");
+    if (!ok) throw new Error("refused");
+    done = id;
+    asked(null);
+    $("answered").textContent = said.done ? (allows ? words().allowed : words().refused) : words().gone;
+  } catch {
+    $("lost").textContent = words().lost;
+  }
+  pressed = false;
+  later();
+}
+
+$("allow").addEventListener("click", () => answer(true));
+$("refuse").addEventListener("click", () => answer(false));
+
 function news(said) {
+  if (said.answered) $("not-connected").hidden = false;
+  asked(said.asks);
   if (said.step === "invited") {
     if (text) $("text").value = document.hidden ? "" : text;
     else show("elsewhere", true);

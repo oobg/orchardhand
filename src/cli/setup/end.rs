@@ -37,21 +37,25 @@ pub trait Home {
     /// It is not known for which iPhone some agent was let in. The next server takes it
     /// over for the saved one, without asking.
     fn adopts_agents(&self) -> Result<bool>;
+    /// Those need a new invitation.
+    fn leaves_agents(&self) -> Result<()>;
     /// Runs the server in this process until `end`, and lets go of the iPhone then.
     fn serve(&self, end: impl Future<Output = ()>) -> impl Future<Output = Result<()>>;
     fn is_ready(&self) -> impl Future<Output = Result<()>>;
     /// The hash of the invitation that an agent used.
     fn let_in(&self) -> impl Future<Output = Result<Option<String>>>;
-    /// Until the agent with this invitation did something on the iPhone.
-    fn first_use(&self, invitation: &str) -> impl Future<Output = ()>;
-    /// The server itself talks from now on.
-    fn talk_again(&self);
+    /// Until the agent with this invitation did something on the iPhone. `false` when it
+    /// was disconnected before.
+    fn first_use(&self, invitation: &str) -> impl Future<Output = bool>;
     fn can_be_at_login(&self) -> bool;
+    /// Why the server cannot start at login. This changes nothing.
+    fn try_at_login(&self) -> impl Future<Output = Result<()>>;
     fn at_login(&self) -> impl Future<Output = Result<()>>;
 }
 
-/// Returns whether the server was left running or ended as the owner wanted.
-pub async fn finish(home: &impl Home, at_login: bool) -> Result<bool> {
+/// Returns whether the server was left running or ended as the owner wanted. `is_new`:
+/// the iPhone was paired just now.
+pub async fn finish(home: &impl Home, at_login: bool, is_new: bool) -> Result<bool> {
     match home.running()? {
         Running::ForAnother => return Err(begin::another_iphone()),
         // Whoever started it decides when it ends.
@@ -66,19 +70,34 @@ pub async fn finish(home: &impl Home, at_login: bool) -> Result<bool> {
             } else {
                 tokio::select! {
                     () = first_agent(home, false) => {}
-                    () = home.asked_to_end() => home.say(&Line::InviteStopped.into()),
+                    () = home.asked_to_end() => home.say(&match home.has_agent()? {
+                        true => Line::AgentStays.into(),
+                        false => Line::InviteStopped.into(),
+                    }),
                 }
             }
             return Ok(true);
         }
         Running::No => {}
     }
+    if (is_new || at_login || home.is_there()) && home.adopts_agents()? {
+        let may_stay = tokio::select! {
+            may_stay = may_stay(home, is_new) => may_stay,
+            () = home.asked_to_end() => {
+                home.say(&Line::Stopped.into());
+                return Ok(false);
+            }
+        };
+        if !may_stay {
+            home.leaves_agents()?;
+            home.say(&Line::LeftOut.into());
+        }
+    }
     if !home.is_there() {
         if !at_login {
             home.say(&Line::StartIt.into());
             return Ok(true);
         }
-        say_adopted(home)?;
         let is_on = start_at_login(home).await;
         if is_on {
             home.say(&Line::InviteLater.into());
@@ -86,7 +105,6 @@ pub async fn finish(home: &impl Home, at_login: bool) -> Result<bool> {
         return Ok(is_on);
     }
 
-    say_adopted(home)?;
     let stop = CancellationToken::new();
     let mut server = pin!(home.serve(stop.cancelled()));
     let ended = |ended: Result<()>| {
@@ -114,7 +132,6 @@ pub async fn finish(home: &impl Home, at_login: bool) -> Result<bool> {
         }
         Some(Ok(false)) => {
             home.say(&Line::KeepOpen.into());
-            home.talk_again();
             tokio::select! {
                 done = &mut server => return ended(done),
                 () = home.asked_to_end() => stop.cancel(),
@@ -133,12 +150,19 @@ pub async fn finish(home: &impl Home, at_login: bool) -> Result<bool> {
     }
 }
 
-/// Before the server does it, because it does it only once.
-fn say_adopted(home: &impl Home) -> Result<()> {
-    if home.adopts_agents()? {
-        home.say(&Line::AdoptsAgents.into());
+/// Whether agents of an unknown iPhone may use this one. None of them was let in for one
+/// that is new.
+async fn may_stay(home: &impl Home, is_new: bool) -> bool {
+    if is_new || !home.is_there() {
+        return false;
     }
-    Ok(())
+    home.say(&Line::MayStay.into());
+    is_yes(home.answer().await)
+}
+
+fn is_yes(answer: Option<String>) -> bool {
+    let answer = answer.unwrap_or_default();
+    ["y", "yes", "예", "네"].contains(&letter(&answer).as_str())
 }
 
 fn because(line: Line, why: &crate::phone::Error) -> Words {
@@ -154,19 +178,43 @@ async fn talk(home: &impl Home, at_login: bool) -> Result<bool> {
     } else {
         first_agent(home, true).await;
     }
-    if at_login || !home.can_be_at_login() {
-        return Ok(at_login);
+    if !at_login {
+        if !home.can_be_at_login() {
+            return Ok(false);
+        }
+        home.say(&Line::AtLogin.into());
+        if !is_yes(home.answer().await) {
+            return Ok(false);
+        }
     }
-    home.say(&Line::AtLogin.into());
-    let answer = home.answer().await.unwrap_or_default();
-    Ok(["y", "yes", "예", "네"].contains(&letter(&answer).as_str()))
+    // While this one still runs, because it goes on when that does not work.
+    if let Err(why) = home.try_at_login().await {
+        home.say(&not_at_login(&why));
+        return Ok(false);
+    }
+    Ok(true)
+}
+
+fn not_at_login(why: &crate::phone::Error) -> Words {
+    match why.to_string().contains(begin::OTHER_PROGRAM) {
+        true => Line::OtherProgram.into(),
+        false => because(Line::CannotStartAtLogin, why),
+    }
 }
 
 /// Until it has used the iPhone.
 async fn first_agent(home: &impl Home, is_served_here: bool) {
-    let invitation = loop {
+    loop {
         match home.let_in().await {
-            Ok(Some(invitation)) => break invitation,
+            Ok(Some(invitation)) => {
+                home.say(&Line::AskIt.into());
+                if is_served_here {
+                    home.say(&Line::WhileOpen.into());
+                }
+                if home.first_use(&invitation).await {
+                    return home.say(&Line::AllSet.into());
+                }
+            }
             Ok(None) => {}
             Err(why) => home.say(&because(Line::NotInvited, &why)),
         }
@@ -175,13 +223,7 @@ async fn first_agent(home: &impl Home, is_served_here: bool) {
             // Nobody can press it anymore, but `ohand invite` still works.
             pending::<()>().await;
         }
-    };
-    home.say(&Line::AskIt.into());
-    if is_served_here {
-        home.say(&Line::WhileOpen.into());
     }
-    home.first_use(&invitation).await;
-    home.say(&Line::AllSet.into());
 }
 
 async fn start_at_login(home: &impl Home) -> bool {
@@ -242,8 +284,12 @@ impl Home for Real<'_> {
         Ok(!state.knows_its_iphone() && agents.any(|c| c.is_live(now)))
     }
 
+    fn leaves_agents(&self) -> Result<()> {
+        begin::leave_unknown_agents(&self.store)
+    }
+
     async fn serve(&self, end: impl Future<Output = ()>) -> Result<()> {
-        begin::here(self.store.clone(), end).await
+        begin::here(self.store.clone(), self.terminal.voice(), end).await
     }
 
     async fn is_ready(&self) -> Result<()> {
@@ -260,18 +306,26 @@ impl Home for Real<'_> {
         welcome::let_in(&self.store, invite, self.terminal).await
     }
 
-    async fn first_use(&self, invitation: &str) {
-        while !has_used(&self.store, invitation) {
+    async fn first_use(&self, invitation: &str) -> bool {
+        let mut came = false;
+        loop {
+            match agent(&self.store, invitation) {
+                Some(Agent::Used) => return true,
+                Some(Agent::Waits) => came = true,
+                Some(Agent::Away) if came => return false,
+                // An app that opened a login page may still be on its way.
+                Some(Agent::Away) | None => {}
+            }
             sleep(Duration::from_secs(1)).await;
         }
     }
 
-    fn talk_again(&self) {
-        begin::talk_again();
-    }
-
     fn can_be_at_login(&self) -> bool {
         begin::can_be_at_login()
+    }
+
+    async fn try_at_login(&self) -> Result<()> {
+        begin::try_at_login().await
     }
 
     async fn at_login(&self) -> Result<()> {
@@ -279,20 +333,27 @@ impl Home for Real<'_> {
     }
 }
 
-/// Whether the iPhone got something from the agent with this invitation.
-fn has_used(store: &Store, invitation: &str) -> bool {
-    let Ok(state) = store.read() else {
-        return false;
-    };
+#[derive(Debug, PartialEq)]
+enum Agent {
+    /// It has no connection.
+    Away,
+    Waits,
+    /// The iPhone got something from it.
+    Used,
+}
+
+/// The agent with this invitation. `None` when nobody can tell now.
+fn agent(store: &Store, invitation: &str) -> Option<Agent> {
+    let state = store.read().ok()?;
     let is_its = |c: &crate::serve::state::Connection| c.invitation.as_deref() == Some(invitation);
     let mut all = state.connections.iter();
-    // An app that opened a login page may still be on its way.
     let Some((id, _)) = all.find(|(_, c)| is_its(c)) else {
-        return false;
+        return Some(Agent::Away);
     };
     let entries = journal::read(store, 1000).unwrap_or_default();
     let mut entries = entries.iter();
-    entries.any(|entry| entry.connection == *id && entry.result.starts_with("sent"))
+    let used = entries.any(|entry| entry.connection == *id && entry.result.starts_with("sent"));
+    Some(if used { Agent::Used } else { Agent::Waits })
 }
 
 #[cfg(test)]
@@ -304,7 +365,7 @@ mod tests {
     };
 
     #[test]
-    fn says_once_that_agents_of_an_unknown_iphone_count_for_this_one() {
+    fn agents_of_an_unknown_iphone_can_be_left_out() {
         let terminal = Terminal::new();
         let store = temporary();
         let home = Real {
@@ -318,14 +379,21 @@ mod tests {
         };
         store.update(connect).unwrap();
         assert!(home.adopts_agents().unwrap());
-        assert_eq!(store.update(|s| s.serves("one").adopted).unwrap(), 1);
+        store.update(|s| s.starts_anew("one")).unwrap();
         assert!(!home.adopts_agents().unwrap());
+        assert!(!home.has_agent().unwrap());
+        // It says nothing about those that came for an iPhone that is known.
+        store.update(connect).unwrap();
+        store.update(|s| s.starts_anew("one")).unwrap();
+        let served = store.update(|s| s.serves("one")).unwrap();
+        assert_eq!(served, crate::serve::state::Served::default());
+        assert!(home.has_agent().unwrap());
     }
 
     #[test]
     fn only_an_input_of_the_new_agent_counts() {
         let store = temporary();
-        assert!(!has_used(&store, "one"));
+        assert_eq!(agent(&store, "one"), Some(Agent::Away));
         let connect = |s: &mut State| {
             let [name, client, here] = ["Agent", "client", "here"].map(String::from);
             let (id, _) = s.connect(store.now(), name, client, Rights::ALL, here);
@@ -335,9 +403,11 @@ mod tests {
         let id = store.update(connect).unwrap();
         for (connection, result) in [("other", "sent"), (&id, "ok"), (&id, "refused")] {
             journal::write(&store, Kind::Other, connection, "-", "tap", result);
-            assert!(!has_used(&store, "one"), "{connection} {result}");
+            let agent = agent(&store, "one");
+            assert_eq!(agent, Some(Agent::Waits), "{connection} {result}");
         }
         journal::write(&store, Kind::Action, &id, "-", "tap", "sent");
-        assert!(has_used(&store, "one") && !has_used(&store, "two"));
+        assert_eq!(agent(&store, "one"), Some(Agent::Used));
+        assert_eq!(agent(&store, "two"), Some(Agent::Away));
     }
 }

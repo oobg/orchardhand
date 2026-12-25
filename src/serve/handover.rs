@@ -23,7 +23,11 @@ use super::{
     invite, journal, private,
     state::{Keys, Known, Marks, Rights, STATE, State, Store, Taken},
 };
-use crate::phone::{Error, Result};
+use crate::{
+    aloud::warn,
+    cli::setup::words::Line,
+    phone::{Error, Result},
+};
 
 const FILE: &str = "handover.json";
 /// The mark. It holds the random ID of who left it.
@@ -198,7 +202,9 @@ pub(crate) fn mark_held(dir: &Path, holder: Uuid) {
         .and_then(|mut file| file.write_all(holder.to_string().as_bytes()));
     match mark {
         Err(e) if e.kind() != io::ErrorKind::AlreadyExists => {
-            complain!("warning: cannot remember that a finger may be down: {e}");
+            warn(Line::MayBeHeld, || {
+                complain!("warning: cannot remember that a finger may be down: {e}");
+            });
         }
         _ => {}
     }
@@ -344,12 +350,15 @@ pub(super) fn take_to_invite(
     })
 }
 
-/// Ends the invitation, and the owner keeps control. While the settings cannot be changed,
-/// the server would return it once the command is gone. So this takes it again then,
-/// which does not need them.
+/// Ends the invitation, and the owner keeps control. If it had ended already, control may
+/// be with the agents. And while the settings cannot be changed, the server would return
+/// it once the command is gone. So this takes it again then, which does not need them.
 pub(super) fn keep(store: &Store, inviting: &Inviting) -> Result<()> {
     let count = inviting.take.count;
-    if store.update(|s| s.keep_from_welcome(count)).is_err() {
+    if !store
+        .update(|s| s.keep_from_welcome(count))
+        .unwrap_or(false)
+    {
         take(store)?;
     }
     Ok(())

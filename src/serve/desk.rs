@@ -35,12 +35,14 @@ use super::{
     timing::{Clock, Timed, Times},
 };
 use crate::{
+    aloud::warn,
     cli::{
         calls::{Calls, Measured},
         rules::Rules,
         runs,
         saved::Address,
         session::Session,
+        setup::words::Line,
         switcher::{Memory, Watched},
         times,
     },
@@ -1206,7 +1208,9 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
         }
         if held.get() {
             result.push_str(" (may still be pressed)");
-            complain!("warning: {HELD}. Check its screen");
+            warn(Line::MayBeHeld, || {
+                complain!("warning: {HELD}. Check its screen")
+            });
         }
         access.record(caller, order.name(), &result);
         self.live.work(None);
@@ -1740,9 +1744,10 @@ impl Hands<'_> {
                 };
                 control.type_text(text).await
             }
-            Order::Open { app, .. } => {
+            Order::Open { app, show } => {
                 let app = Launch {
                     app: opened.unwrap_or(app),
+                    ready: show,
                     ..Launch::default()
                 };
                 if self.switcher.is_open() {
