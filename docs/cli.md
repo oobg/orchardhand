@@ -76,8 +76,11 @@ then read the screen: the field says `focused`, or "has the cursor" with `--summ
 - It types only into that field. When it does not have the cursor any more, or more than one has it, nothing is typed.
 - A field that may be for a password is always refused, and there is no `--keyboard` here to say otherwise.
 - `ohand` finds out itself which keyboard is there.
+- It reads the screen once before its keyboard is connected and once after, and types only if both say the same as what you
+  read, but for the keyboard on the screen. If the second one is different or not complete, it reads once more.
 
-Both were only tried with a pretend iPhone.
+On a real iPhone, a short text into a note took about 8 seconds, and 14 when `type` had to find out how the keyboard changes.
+Other apps were not tried. The swipe was only tried with a pretend iPhone.
 
 While apps are protected, a finger of `swipe`, `pinch` and `rotate` has to go down between 0.08 and 0.95 of the height, also
 in `run`. A swipe from the top or bottom edge opens something of iOS over the app, and `ohand` cannot tell what that shows. So

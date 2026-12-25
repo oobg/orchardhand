@@ -29,7 +29,7 @@ use super::{
 };
 use crate::phone::Point;
 
-use checking::Planned;
+use checking::{Armed, Found, Planned};
 
 const MAX_STEPS: u32 = 50;
 const MAX_LONG_PRESS: Duration = Duration::from_secs(10);
@@ -1283,14 +1283,28 @@ impl<C: Connect> Worker<C> {
         &mut self,
         how: Read,
     ) -> Result<(Tree, Option<Front>, Instant, Option<told::Said>), Unread> {
+        let quick = how.quick;
+        let (raw, front, ended, said) = self.read_raw(how, None).await?;
+        Ok((Tree::new(raw, quick, front.as_ref()), front, ended, said))
+    }
+
+    /// `known` was just said to be in front. The phone is asked after the reading in any case.
+    async fn read_raw(
+        &mut self,
+        how: Read,
+        known: Option<Front>,
+    ) -> Result<(RawTree, Option<Front>, Instant, Option<told::Said>), Unread> {
         let is_open = how.keep_out.is_empty();
         self.keep_out = how.keep_out;
         self.may_show().map_err(Unread::Refused)?;
         let began = Instant::now();
-        let before = match self.front_or_unclear().await.map_err(Unread::Refused)? {
-            Front::Locked => return Err(Unread::Locked),
-            front => front,
+        let before = match known {
+            Some(front) => front,
+            None => self.front_or_unclear().await.map_err(Unread::Refused)?,
         };
+        if before == Front::Locked {
+            return Err(Unread::Locked);
+        }
         self.may_read(&before, is_open).map_err(Unread::Refused)?;
         let lost = || Unread::Disconnected("not connected".into());
         let reading = self.device.as_mut().ok_or_else(lost)?.read_tree(how.quick);
@@ -1316,8 +1330,7 @@ impl<C: Connect> Worker<C> {
             return Err(Unread::Refused(Reason::ScreenMoved));
         }
         let front = (after == before).then_some(after);
-        let tree = Tree::new(raw, how.quick, front.as_ref());
-        Ok((tree, front, ended, said))
+        Ok((raw, front, ended, said))
     }
 
     /// With apps to keep out of, only what is certainly none of them is read.
@@ -2542,6 +2555,15 @@ impl<C: Connect> Worker<C> {
         let began = Instant::now();
         let read = self.read_tree(how.clone()).await;
         let (tree, front, _, said) = read.map_err(unread_to_tap)?;
+        self.fit_to_tap((tree, front, said), (began, changes), expect)
+    }
+
+    fn fit_to_tap(
+        &mut self,
+        (tree, front, said): (Tree, Option<Front>, Option<told::Said>),
+        (began, changes): (Instant, Option<Changes>),
+        expect: &mut Option<Expect>,
+    ) -> Result<Shown, Reason> {
         let arrived = Instant::now();
         // Otherwise nobody knows what was read.
         let front = front.ok_or(Reason::Moved)?;
@@ -3051,13 +3073,28 @@ impl<C: Connect> Worker<C> {
     /// by the letters on the screen before and after. Where it does not, it would
     /// lock the capitals, so a second press takes that back. Gives the keyboard that
     /// is up then, if the screen shows it.
-    async fn try_caps_lock(&mut self, expect: &Expect) -> Result<Option<Layout>, Reason> {
-        let Some(before) = self.keyboard_on_screen().await? else {
+    ///
+    /// `ready` is the keyboard that a reading has just shown, once ours is connected, and
+    /// when the right app was in front.
+    async fn try_caps_lock(
+        &mut self,
+        expect: &Expect,
+        ready: Option<(Layout, Instant)>,
+    ) -> Result<Option<Layout>, Reason> {
+        let before = match ready {
+            Some((before, _)) => Some(before),
+            None => self.keyboard_on_screen().await?,
+        };
+        let Some(before) = before else {
             return Ok(None);
         };
+        let mut known = ready.map(|(_, known)| known);
         let mut now = None;
         for _ in 0..2 {
-            let known = self.arm_keys(expect).await?;
+            let known = match known.take() {
+                Some(known) => known,
+                None => self.arm_keys(expect).await?,
+            };
             self.press_all(expect, &[Stroke::SWITCH], Some(known))
                 .await?;
             now = self.keyboard_on_screen().await?;
@@ -3094,17 +3131,21 @@ impl<C: Connect> Worker<C> {
         &mut self,
         request: Type,
         after: After,
-        found: Option<checking::Ready>,
+        found: Option<Found>,
     ) -> Result<Report, Reason> {
         let expect = self.expected(request.expect.clone())?;
         check_text(&request)?;
         let vouched = request.field != Field::Read;
         let mut focused = None;
         let is_in_batch = found.is_some();
+        let mut first = None;
         let (mut before, layout) = match request.field {
             Field::Focused => {
                 let (field, layout) = match found {
-                    Some(found) => found,
+                    Some(found) => {
+                        first = found.first;
+                        found.ready
+                    }
                     None => self.find_field(&expect, &request.text, None, None).await?,
                 };
                 focused = Some(field);
@@ -3139,11 +3180,22 @@ impl<C: Connect> Worker<C> {
             switches.for_each(|s| *s = Stroke::SLOW_SWITCH);
         }
         typing::check_length(&slow, &self.limits, self.deadline)?;
-        let (known, mut field) = match &focused {
+        let tries_switch = focused.is_some()
+            && is_in_batch
+            && planned.has_switch()
+            && self.caps_switches.is_none();
+        let (known, mut field) = match (&focused, &first) {
+            // The last look at the whole screen comes right before the letters.
+            (Some(wanted), Some(first)) if !tries_switch => {
+                match self.arm_on_same(&expect, wanted, first).await? {
+                    Armed::Ready(known, field) => (known, field),
+                    Armed::Moved(report) => return Ok(*report),
+                }
+            }
             // Nobody else has seen where the letters go.
-            Some(wanted) => self.arm_for(&expect, wanted).await?,
-            None if has_keys => self.arm_and_look(&expect).await?,
-            None => (self.arm_keys(&expect).await?, None),
+            (Some(wanted), _) => self.arm_for(&expect, wanted).await?,
+            (None, _) if has_keys => self.arm_and_look(&expect).await?,
+            (None, _) => (self.arm_keys(&expect).await?, None),
         };
         let mut known = Some(known);
         let has_emoji = self.device.as_ref().is_some_and(Device::has_emoji_keyboard);
@@ -3151,22 +3203,26 @@ impl<C: Connect> Worker<C> {
             self.release().await;
             return Err(Reason::KeyboardUnknown);
         }
-        if let Some(wanted) = &focused
-            && is_in_batch
-            && planned.has_switch()
-            && self.caps_switches.is_none()
-        {
+        if let Some(wanted) = focused.as_ref().filter(|_| tries_switch) {
             // Letters that show it might have to be deleted again.
-            let up = self.try_caps_lock(&expect).await?;
+            let ready = layout.zip(known);
+            let up = self.try_caps_lock(&expect, ready).await?;
             if self.caps_switches.is_none() {
                 return Err(Reason::KeyboardUnknown);
             }
-            let (now, there) = self.arm_for(&expect, wanted).await?;
+            let (now, there) = match &first {
+                Some(first) => match self.arm_on_same(&expect, wanted, first).await? {
+                    Armed::Ready(known, field) => (known, field),
+                    // No letter went out, but the keyboard may be another one now.
+                    Armed::Moved(_) => return Err(Reason::Moved),
+                },
+                None => self.arm_for(&expect, wanted).await?,
+            };
             (known, field) = (Some(now), there);
             planned = Planned::new(&request.text, up)?;
         }
         if field.is_none() && planned.has_switch() && self.caps_switches.is_none() {
-            let up = self.try_caps_lock(&expect).await?;
+            let up = self.try_caps_lock(&expect, None).await?;
             // That took a while, so look again where the letters go.
             let (now, there) = self.arm_and_look(&expect).await?;
             (known, field) = (Some(now), there);
