@@ -25,7 +25,7 @@ pub mod own;
 pub(crate) mod picture;
 mod points;
 pub(crate) mod preset;
-mod read_aloud;
+pub mod read_aloud;
 pub mod reason;
 pub mod revealed;
 mod room;

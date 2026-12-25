@@ -463,8 +463,8 @@ pub struct State {
     #[serde(default, skip_serializing, rename = "trust_captures")]
     _trust_captures: IgnoredAny,
     pub protected: BTreeSet<String>,
-    /// Protected apps that agents may still open for the owner. They can neither see nor
-    /// use them. Older versions do not know it, so it is only there when needed.
+    /// Protected apps that agents may still open for the owner. They only get what
+    /// [`crate::guide`] tells. Older versions do not know it, so it is only there when needed.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     guided: BTreeSet<String>,
     /// Goes up when the owner disconnects everyone. Whatever was approved before

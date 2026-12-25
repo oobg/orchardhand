@@ -14,7 +14,7 @@ use crate::{
     control::{
         App, Asking, Button, Changes, Connect, Device, Fault, Front, Fronts, Heard, Input, Launch,
         Listing, Reading, Say, Scene, Touch, TreeReading,
-        tree::{RawElement, RawTree, Unread},
+        tree::{Orientation, RawElement, RawTree, Unread},
     },
     phone::Point,
     serve::view::{Frame, Screen},
@@ -464,6 +464,7 @@ fn elements(quick: bool) -> RawTree {
     };
     RawTree {
         size: Some((390.0, 844.0)),
+        orientation: Some(Orientation::Portrait),
         app_name: Some("Orchard".into()),
         elements: vec![
             element("Pick", None, 100.0, 1),
