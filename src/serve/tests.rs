@@ -23,7 +23,7 @@ use super::{
 };
 use crate::{
     control::{
-        Direction, Front, Outcome, Power, Press,
+        App, Asks, Direction, Front, Outcome, Power, Press,
         keys::Layout,
         tree::{Orientation, RawElement, RawTree},
     },
@@ -267,6 +267,60 @@ fn names(list: &Value) -> Vec<&str> {
     let mut names: Vec<_> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
     names.sort_unstable();
     names
+}
+
+/// Every agent reads all of this before it does anything, in each new chat.
+#[tokio::test]
+async fn an_agent_does_not_have_to_read_much_before_it_begins() {
+    /// In characters. There is a little room for one or two more tools.
+    const TOOLS_AT_MOST: usize = 22_500;
+    const INSTRUCTIONS_AT_MOST: usize = 2_200;
+    let server = start(Fake::default()).await;
+    let ask = |method| result(server.modern(Some(&server.tokens.access), method, json!({})));
+    let found = ask("server/discover").await;
+    let instructions = found["instructions"].as_str().unwrap().chars().count();
+    let list = ask("tools/list").await;
+    let tools = list["tools"].as_array().unwrap();
+    let size = |tool: &Value| tool.to_string().chars().count();
+    let all: usize = tools.iter().map(size).sum();
+    let mut sizes: Vec<_> = tools
+        .iter()
+        .map(|t| (size(t), t["name"].as_str().unwrap()))
+        .collect();
+    sizes.sort_unstable_by(|a, b| b.cmp(a));
+    assert!(
+        all <= TOOLS_AT_MOST && instructions <= INSTRUCTIONS_AT_MOST,
+        "Agents have to read {all} characters of tools (at most {TOOLS_AT_MOST}) and {instructions} \
+         of instructions (at most {INSTRUCTIONS_AT_MOST}). Say it shorter: leave out what the \
+         answer says anyway, say what several tools have in common once in INSTRUCTIONS, and \
+         move what is only for people to docs/serve.md. Never shorten a safety rule. If a new tool \
+         needs the room, raise the number here and say so in the PR. The largest: {:?}",
+        &sizes[..5]
+    );
+    for tool in tools {
+        assert!(tool["outputSchema"].is_null(), "{tool}");
+        let input = tool["inputSchema"].to_string();
+        let is_there = |what: &str| input.contains(what);
+        assert!(
+            !is_there("$schema") && !is_there("\"format\":\""),
+            "{input}"
+        );
+        assert_eq!(tool["inputSchema"]["type"], "object");
+    }
+
+    // Only what ohand notices. Another one still gets an answer that says why.
+    let is_waiting = |tool: &&Value| tool["name"] == "iphone_wait_event";
+    let wait = tools.iter().find(is_waiting).unwrap();
+    let kinds = wait["inputSchema"]["$defs"]["Kind"]["oneOf"]
+        .as_array()
+        .unwrap();
+    let kinds: Vec<_> = kinds
+        .iter()
+        .map(|kind| kind["const"].as_str().unwrap())
+        .collect();
+    let known = crate::notices::Kind::ALL.into_iter();
+    let known = known.filter(|kind| kind.is_known() && !kind.is_for_hooks());
+    assert_eq!(kinds, known.map(|kind| kind.name()).collect::<Vec<_>>());
 }
 
 #[tokio::test]
@@ -565,6 +619,18 @@ async fn the_status_of_an_iphone_that_is_not_there_says_why_without_the_message(
         !status.to_string().contains("there is no iPhone"),
         "{status}"
     );
+    // An agent can pass this on. It never gets the message itself.
+    for (tool, arguments) in [
+        ("iphone_screenshot", json!({})),
+        ("iphone_open_app", open_app()),
+    ] {
+        let refused = result(server.call(tool, arguments)).await;
+        assert_eq!(refused["isError"], true);
+        let said = refused.to_string();
+        assert!(said.contains("Tell the user: "), "{said}");
+        assert!(said.contains("the computer that runs ohand"), "{said}");
+        assert!(!said.contains("there is no iPhone"), "{said}");
+    }
 }
 
 #[tokio::test]
@@ -638,6 +704,8 @@ pub(super) struct Switch {
     let_go: Arc<Mutex<Vec<(u64, bool)>>>,
     /// The owner takes control when that many more apps were checked.
     take_after: Arc<AtomicU64>,
+    /// That many checks later, whether an app is protected cannot be read once.
+    unreadable_after: Arc<AtomicU64>,
     log: Arc<Mutex<Vec<String>>>,
     /// The next entry of the log waits for this.
     before_log: Arc<Mutex<Option<std::sync::mpsc::Receiver<()>>>>,
@@ -693,6 +761,10 @@ impl Access for Switch {
         let left = self.take_after.load(Ordering::SeqCst);
         if left > 0 && self.take_after.fetch_sub(1, Ordering::SeqCst) == 1 {
             self.take();
+        }
+        let left = self.unreadable_after.load(Ordering::SeqCst);
+        if left > 0 && self.unreadable_after.fetch_sub(1, Ordering::SeqCst) == 1 {
+            return Err("unreadable".into());
         }
         Ok(false)
     }
@@ -758,6 +830,41 @@ async fn a_request_that_waits_too_long_is_given_up() {
     assert!(is_view(&desk.submit(caller(), Order::Screenshot).await));
     let actions = phone.actions().join(" ");
     assert!(!actions.contains("late"), "{actions}");
+    desk.close().await;
+}
+
+/// The answer says that it is safe to try again, so there has to be room for that.
+#[tokio::test]
+async fn requests_that_were_given_up_leave_their_place() {
+    let phone = Fake::with(Trouble::Silence);
+    let limits = Limits {
+        queue: Duration::from_secs(1),
+        ..quick()
+    };
+    let desk = {
+        let phone = phone.clone();
+        Desk::open(move || phone, Arc::new(Switch::default()), limits, None).unwrap()
+    };
+    let first = tokio::spawn({
+        let desk = desk.clone();
+        async move { desk.submit(caller(), open("com.example.first")).await }
+    });
+    in_use(&phone).await;
+    let ask = || desk.submit(caller(), open("com.example.late"));
+    let why = |answer| match answer {
+        Answer::Acted(acted) => acted.detail.unwrap(),
+        other => panic!("{other:?}"),
+    };
+    // With the one that runs, these are as many as one agent may have.
+    let (one, two, three) = tokio::join!(ask(), ask(), ask());
+    for late in [one, two, three] {
+        assert!(why(late).contains("safe to try again"));
+    }
+    assert!(!first.is_finished());
+    assert_eq!(desk.waiting(), 0, "nobody waits for them any more");
+    assert!(why(ask().await).contains("safe to try again"));
+    phone.trouble(Trouble::None);
+    first.await.unwrap();
     desk.close().await;
 }
 
@@ -1008,6 +1115,7 @@ async fn long_input(desk: &Desk, typing: bool) -> Order {
         Order::Type {
             text: "long text ".repeat(20),
             keyboard: Layout::English,
+            keep_words: false,
             capture,
             then: crate::serve::desk::Then::Picture,
         }
@@ -1913,6 +2021,14 @@ async fn protected_apps_can_be_neither_seen_nor_used() {
         let status = result(server.call("iphone_status", json!({}))).await;
         let status = status["content"][0]["text"].as_str().unwrap();
         assert!(status.contains("blocked") && !status.to_lowercase().contains("passwords"));
+    }
+
+    server.phone.show(Front::asked(Asks::Location));
+    assert_blocked(&server, capture).await;
+    for tool in ["iphone_status", "iphone_screenshot"] {
+        let told = result(server.call(tool, json!({}))).await.to_string();
+        assert!(told.contains("asks something about the location"), "{told}");
+        assert!(told.contains("answer it on the iPhone"), "{told}");
     }
 
     server.phone.show(app_in_front(APP));
@@ -3376,6 +3492,42 @@ async fn an_agent_hears_when_the_field_does_not_hold_what_it_typed() {
     assert!(!detail.contains("the same as when"), "{typed}");
 }
 
+#[tokio::test]
+async fn an_agent_can_keep_words_but_not_in_a_field_that_suggests() {
+    for (name, is_sent) in [("Message", true), ("Address", false)] {
+        let server = start(Fake::default()).await;
+        let element = |name: &str, traits| RawElement {
+            name: Some(name.into()),
+            frame: Some([20.0, 100.0, 300.0, 40.0]),
+            traits: Some(traits),
+            ..RawElement::default()
+        };
+        let mut elements = vec![element(name, 1 << 18 | 1 << 21)];
+        elements.extend(["a", "s", "d"].map(|key| element(key, 1 << 5)));
+        server.phone.shows(RawTree {
+            app_name: Some("Orchard".into()),
+            elements,
+            has_ids: true,
+            has_ended: true,
+            ..RawTree::default()
+        });
+        let text = json!({
+            "text": "hi you",
+            "keyboard": "english",
+            "capture": server.look().await,
+            "keep_words": true,
+        });
+        let before = server.phone.actions().len();
+        let typed = result(server.call("iphone_enter_text", text)).await;
+        assert_eq!(server.phone.actions().len() > before, is_sent, "{typed}");
+        let is_refused = typed["structuredContent"]["outcome"] == "not_sent";
+        assert_eq!(is_refused, !is_sent, "{typed}");
+        let detail = typed["structuredContent"]["detail"].as_str();
+        let says_why = detail.is_some_and(|said| said.contains("a search or an address"));
+        assert_eq!(says_why, !is_sent, "{typed}");
+    }
+}
+
 /// What an action says besides its outcome.
 fn detail(answer: &Value) -> &str {
     let report = &answer["structuredContent"];
@@ -4046,6 +4198,7 @@ async fn the_page_takes_control_and_returns_it() {
     let text = Order::Type {
         text: "geheim ".repeat(30),
         keyboard: Layout::English,
+        keep_words: false,
         capture: seen.capture,
         then: crate::serve::desk::Then::Picture,
     };
@@ -4123,6 +4276,7 @@ async fn the_page_does_not_tell_the_owner_what_the_agent_should_do() {
     let text = Order::Type {
         text: "a".into(),
         keyboard: Layout::English,
+        keep_words: false,
         capture: 99,
         then: crate::serve::desk::Then::Picture,
     };
@@ -4373,6 +4527,67 @@ async fn the_page_does_not_show_an_app_switcher_that_was_left_open() {
     assert!(shown.unwrap() >= Duration::from_millis(1500));
 }
 
+/// The page wants the names of the apps, and this iPhone never says them.
+#[tokio::test]
+async fn the_names_for_the_page_hold_nobody_up_for_long() {
+    let phone = Fake::with(Trouble::Apps);
+    let desk = desk_for(&phone, Switch::default());
+    assert!(is_view(&desk.submit(caller(), Order::Screenshot).await));
+    desk.live().want_names();
+    wait_while!(phone.listings() == 0);
+    let began = std::time::Instant::now();
+    assert!(is_view(&desk.submit(caller(), Order::Screenshot).await));
+    assert!(
+        began.elapsed() < Duration::from_secs(8),
+        "{:?}",
+        began.elapsed()
+    );
+    desk.close().await;
+}
+
+/// It was installed, or used for the first time, after the page got the names.
+#[tokio::test]
+async fn the_page_asks_again_for_an_app_without_a_name_but_not_all_the_time() {
+    let live = Live::default();
+    let app = |name: &str, id: &str| App {
+        name: name.into(),
+        bundle_id: id.into(),
+    };
+    let uses = |id: &str| {
+        let input = live.queued(&caller(), &open(id));
+        live.aim(input, id);
+    };
+    let asks = |live: &Live| {
+        live.want_names();
+        live.should_ask_names()
+    };
+    tokio::time::pause();
+    uses("com.example.old");
+    assert!(asks(&live));
+    live.name_apps(Some(vec![app("Old", "com.example.old")]));
+    tokio::time::advance(Duration::from_secs(3600)).await;
+    assert!(!asks(&live), "every name is known");
+
+    uses("com.example.new");
+    assert!(asks(&live));
+    assert_eq!(
+        live.names(&live.events()).len(),
+        1,
+        "the old names stay meanwhile"
+    );
+    let both = vec![app("Old", "com.example.old"), app("New", "com.example.new")];
+    live.name_apps(Some(both.clone()));
+    assert_eq!(live.names(&live.events())["com.example.new"], "New");
+
+    // Some apps of iOS are in no list.
+    uses("com.example.nameless");
+    tokio::time::advance(Duration::from_secs(60)).await;
+    assert!(asks(&live));
+    live.name_apps(Some(both));
+    tokio::time::advance(Duration::from_secs(3600)).await;
+    assert!(!asks(&live), "asking again would not help");
+}
+
 #[test]
 fn an_iphone_that_does_not_name_its_apps_is_not_asked_all_the_time() {
     let live = Live::default();
@@ -4518,6 +4733,63 @@ fn hides_switcher(answer: &Answer) {
         }
         other => panic!("{other:?}"),
     }
+}
+
+/// Its name looks like a bundle ID. The ID behind it follows the same rules as any other.
+#[tokio::test]
+async fn an_agent_opens_an_app_with_a_dot_in_its_name() {
+    let (phone, store) = (Fake::default(), temporary());
+    phone.has_an_app_with_a_dot();
+    let (id, _) = connect(&store, Rights::ALL, "test");
+    let me = || Caller {
+        connection: id.clone(),
+        app: "Test".into(),
+    };
+    let desk = desk_for(&phone, store.clone());
+    let answer = desk.submit(me(), open("Example.com")).await;
+    assert_eq!(outcome(&answer), Outcome::Sent, "{answer:?}");
+    assert_eq!(phone.actions(), ["open com.example.dotted"]);
+
+    let protect = |s: &mut state::State| s.protected.insert("com.example.dotted".into());
+    store.update(protect).unwrap();
+    phone.show(app_in_front(APP));
+    let Answer::Acted(refused) = desk.submit(me(), open("Example.com")).await else {
+        panic!()
+    };
+    assert_eq!(refused.outcome, Outcome::NotSent, "{refused:?}");
+    assert!(refused.detail.unwrap().contains("protect"));
+    assert_eq!(phone.actions().len(), 1);
+    desk.close().await;
+}
+
+/// Whatever fails after a batch was sent, nobody may hear that it was not.
+#[tokio::test]
+async fn a_batch_that_was_sent_says_so_also_when_its_picture_cannot_be_shown() {
+    let mut without_picture = 0;
+    for checks in 1..=12 {
+        let (phone, access) = (Fake::default(), Switch::default());
+        let desk = desk_for(&phone, access.clone());
+        access.unreadable_after.store(checks, Ordering::SeqCst);
+        let order = Order::Batch {
+            steps: vec![Move::Open("com.example.orchard".into()), Move::Picture],
+            capture: None,
+            then: Then::Nothing,
+        };
+        let answer = desk.submit(caller(), order).await;
+        let Answer::Batch(batch) = answer else {
+            panic!("{answer:?}")
+        };
+        if !phone.actions().is_empty() {
+            assert_ne!(batch.outcome, Outcome::NotSent, "{batch:?}");
+            let is_done = (batch.outcome, batch.done) == (Outcome::Sent, 2);
+            without_picture += usize::from(is_done && batch.pictures.is_empty());
+        }
+        desk.close().await;
+    }
+    assert!(
+        without_picture > 0,
+        "the check at the end was never reached"
+    );
 }
 
 fn is_view(answer: &Answer) -> bool {
@@ -5344,4 +5616,21 @@ async fn a_server_that_stops_does_not_wait_for_those_who_wait() {
         .await
         .unwrap()
         .unwrap();
+}
+
+#[tokio::test]
+async fn the_page_of_the_last_server_gets_no_new_address() {
+    let window = window().await;
+    let Window {
+        _view,
+        _serving,
+        store,
+        ..
+    } = window;
+    let old = view::address(&store).unwrap();
+    drop(_view);
+    drop(_serving);
+    let _next = handover::serve(&store).unwrap();
+    let now = view::address(&store);
+    assert!(now.is_err(), "old {old}, now {now:?}");
 }

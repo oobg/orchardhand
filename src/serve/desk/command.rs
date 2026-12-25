@@ -8,7 +8,7 @@ use super::*;
 use crate::aloud::warn;
 use crate::cli::{
     answer::{Answer as Told, Ending, Move as Step, Request, Why},
-    keeper::interrupted,
+    keeper::{TELLS, interrupted, waits_for},
     logins,
     reason::Code,
     rules::Rules,
@@ -115,8 +115,9 @@ pub(super) struct Ask {
 fn name(request: &Request) -> String {
     let kind = match request {
         // Not the text only to learn that it is one.
-        Request::Type { .. } => return "type".into(),
+        Request::Type { .. } | Request::TypeRead { .. } => return "type".into(),
         Request::Batch { .. } => return "batch".into(),
+        Request::Keys { .. } => return "keys".into(),
         Request::Glance { .. } => return "wait".into(),
         request => serde_json::to_value(request),
     };
@@ -271,6 +272,7 @@ impl Desk {
         };
         let login = matches!(request, Request::Login { .. }).then(|| self.logins.comes());
         let ends = login.as_ref().map(Login::ends);
+        let (came, mut is_told) = (tokio::time::Instant::now(), false);
         loop {
             let (reply, answer) = oneshot::channel();
             let fate = Fate::default();
@@ -303,17 +305,30 @@ impl Desk {
             } else {
                 self.patience()
             };
-            let ended_early = async {
-                until(ends.as_ref()).await;
-                // Once it has begun, it answers itself.
-                if !fate.decide() {
-                    std::future::pending::<()>().await;
+            let mut answer = std::pin::pin!(in_time(answer, &fate, most));
+            let answer = loop {
+                tokio::select! {
+                    biased;
+                    answer = &mut answer => break answer,
+                    () = coming.left.cancelled() => {
+                        if fate.decide() {
+                            return refused(left());
+                        }
+                        break answer.await;
+                    }
+                    // Once it has begun, it answers itself.
+                    () = until(ends.as_ref()), if !fate.is_decided() => {
+                        if fate.decide() {
+                            return refused(never_begun());
+                        }
+                    }
+                    () = sleep_until(came + TELLS), if !is_told && !fate.is_decided() => {
+                        is_told = true;
+                        // Without a connection, the one before is not started yet.
+                        let link = self.control().map_or(Link::Connecting, |c| c.link());
+                        let _ = coming.news.send(News::Say(waits_for(&link)));
+                    }
                 }
-            };
-            let answer = tokio::select! {
-                biased;
-                answer = in_time(answer, &fate, most) => answer,
-                () = ended_early => return refused(never_begun()),
             };
             let Some(answer) = answer else {
                 return refused(Why::new(Code::Busy, WAITED));

@@ -134,14 +134,14 @@ fn sign_in() -> RawTree {
 
 async fn allow_as(answer: Option<&str>, dir: &Path, entry: &str, app: &str) -> Result<(), String> {
     let answer = answer.map(str::to_owned);
-    let person: Box<logins::Person> = Box::new(move |_| {
+    let person = logins::Person::new(English, move |_| {
         let answer = answer.clone();
         Box::pin(async move { answer })
     });
     let done = logins::allow(
         dir,
         &Pretend::default(),
-        Some(&*person),
+        Some(&person),
         entry,
         app,
         None,
@@ -155,14 +155,14 @@ async fn allow_as(answer: Option<&str>, dir: &Path, entry: &str, app: &str) -> R
 async fn question(dir: &Path, entry: &str, app: &str) -> String {
     let asked = Arc::new(std::sync::Mutex::new(String::new()));
     let said = asked.clone();
-    let person: Box<logins::Person> = Box::new(move |question| {
+    let person = logins::Person::new(English, move |question| {
         *said.lock().unwrap() = question;
         Box::pin(async { Some("yes".into()) })
     });
     let done = logins::allow(
         dir,
         &Pretend::default(),
-        Some(&*person),
+        Some(&person),
         entry,
         app,
         None,
@@ -754,13 +754,13 @@ async fn the_owner_can_hear_it_in_korean_and_still_types_yes() {
     let folder = Folder::new();
     let dir = &folder.0;
     for (answer, is_allowed) in [("예", false), ("네", false), ("yes", true)] {
-        let person: Box<logins::Person> = Box::new(move |question| {
+        let person = logins::Person::new(Korean, move |question| {
             assert!(question.contains("항목 이름은 Shop입니다.\n"));
             assert!(question.contains("yes"));
             Box::pin(async move { Some(answer.into()) })
         });
         let vault = Pretend::default();
-        let done = logins::allow(dir, &vault, Some(&*person), "Shop", APP, None, Korean).await;
+        let done = logins::allow(dir, &vault, Some(&person), "Shop", APP, None, Korean).await;
         assert_eq!(done.is_ok(), is_allowed, "{answer}");
         let said = done.unwrap_or_else(|e| e.to_string());
         assert_eq!(said.contains("허락했습니다."), is_allowed, "{said}");

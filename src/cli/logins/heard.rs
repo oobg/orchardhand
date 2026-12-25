@@ -220,9 +220,10 @@ pub(super) fn declined(language: Language) -> &'static str {
 /// One name with its app.
 pub(super) fn listed(name: &str, app: &str, whose: Option<&Whose>, language: Language) -> String {
     let whose = whose.map(|whose| whose.told(language));
+    let gap = crate::plain::gap();
     match (language, whose) {
-        (English, None) => format!("{name}  {app}"),
-        (English, Some(whose)) => format!("{name}  {app}  only for {whose}"),
+        (English, None) => format!("{name}{gap}{app}"),
+        (English, Some(whose)) => format!("{name}{gap}{app}{gap}only for {whose}"),
         (Korean, None) => format!("{name} 항목의 비밀번호는 {app} 앱에 입력할 수 있습니다."),
         (Korean, Some(whose)) => {
             format!("{name} 항목의 비밀번호는 {whose}만 {app} 앱에 입력할 수 있습니다.")

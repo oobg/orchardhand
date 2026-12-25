@@ -4,7 +4,7 @@ use std::{ops::Range, sync::PoisonError};
 
 use super::*;
 use crate::control::{
-    Batch, BatchReport, Condition, Gate, Go, Next, Picker, Step, Stopped, Unpicked,
+    Batch, BatchReport, Condition, Gate, Go, Next, Picker, Step, Stopped, Unpicked, batch_begun,
     event::Evidence, tree::Tapped,
 };
 
@@ -107,9 +107,35 @@ pub(super) struct Run {
     /// What the last [`Step::If`] or [`Step::Until`] saw.
     holds: Option<bool>,
     turns: Option<Turns>,
+    /// Set when all steps are taps on points of one reading.
+    pub ground: Option<Ground>,
+}
+
+/// The reading that the points of a row of taps come from.
+#[derive(Clone, Copy)]
+pub(super) struct Ground {
+    /// When it began.
+    pub read: Instant,
+    /// When the right app was surely in front.
+    pub known: Instant,
 }
 
 impl Run {
+    pub fn on(ground: Ground, expect: Expect) -> Self {
+        Self {
+            expect: Some(expect),
+            at: 0,
+            last: true,
+            show: false,
+            sent: false,
+            before_text: false,
+            tapped: None,
+            holds: None,
+            turns: None,
+            ground: Some(ground),
+        }
+    }
+
     pub fn expect(&self) -> Result<Expect, Reason> {
         self.expect.clone().ok_or(Reason::NoExpectedApp)
     }
@@ -126,7 +152,8 @@ impl Run {
 impl<C: Connect> Worker<C> {
     pub(super) async fn batch(&mut self, mut batch: Batch, tx: oneshot::Sender<BatchReport>) {
         let time = batch.time.unwrap_or(self.limits.batch);
-        self.deadline = Instant::now() + time;
+        let began = Instant::now();
+        self.deadline = began + time;
         self.name(batch.seen);
         self.keep_out = std::mem::take(&mut batch.keep_out);
         self.halt = batch.halt.clone();
@@ -143,18 +170,10 @@ impl<C: Connect> Worker<C> {
             tapped: None,
             holds: None,
             turns: None,
+            ground: None,
         };
-        let mut report = BatchReport {
-            input: self.tracks.batch.as_ref().map(|track| track.input),
-            done: Vec::new(),
-            rounds: Vec::new(),
-            stopped: None,
-            change: Change::NotCompared,
-            front: None,
-            screen: None,
-            capture: None,
-            not_shown: None,
-        };
+        let input = self.tracks.batch.as_ref().map(|track| track.input);
+        let mut report = batch_begun(input);
         if let Err((step, reason)) = self.check_steps(&batch.steps, time) {
             report.stopped = Some(Stopped {
                 step,
@@ -263,7 +282,7 @@ impl<C: Connect> Worker<C> {
         if let Some(turns) = run.turns.take().filter(|turns| turns.rounds > 0) {
             report.rounds.push((turns.at, turns.rounds));
         }
-        self.end_tracks(&mut report, run.sent).await;
+        self.end_tracks(&mut report, began, run.sent).await;
         if batch.show {
             if let Err(reason) = self.show_now(&mut report, run.sent).await {
                 report.screen = None;
@@ -283,7 +302,12 @@ impl<C: Connect> Worker<C> {
     }
 
     /// Tell how the batch ended, and the taps that it did not finish.
-    async fn end_tracks(&mut self, report: &mut BatchReport, sent: bool) {
+    pub(super) async fn end_tracks(
+        &mut self,
+        report: &mut BatchReport,
+        began: Instant,
+        sent: bool,
+    ) {
         self.track = None;
         let tracks = std::mem::take(&mut self.tracks);
         if let Some(stopped) = &report.stopped {
@@ -306,7 +330,9 @@ impl<C: Connect> Worker<C> {
         if let Some(stopped) = stopped.filter(|s| s.outcome == Outcome::Unknown) {
             track.ended(stopped);
         } else {
-            let last_up = self.last_up.filter(|at| *at <= up).unwrap_or(up);
+            // Only of a finger in this batch.
+            let last_up = self.last_up.filter(|at| (began..=up).contains(at));
+            let last_up = last_up.unwrap_or(up);
             let reason = stopped.and_then(|s| s.reason.as_ref());
             track.sent(last_up, reason.map(ToString::to_string));
         }
@@ -498,7 +524,8 @@ impl<C: Connect> Worker<C> {
                 };
                 check_text(&request)?;
                 if sent && *field == Field::Focused {
-                    let planned = Planned::new(&request.text, Some(Layout::English))?;
+                    let planned =
+                        Planned::new(&request.text, Some(Layout::English), request.method)?;
                     typing::check_length(&planned.strokes, &self.limits, self.deadline)?;
                 }
                 Ok(())
@@ -1237,7 +1264,7 @@ pub(super) fn goes_on(step: &Report) -> bool {
     step.outcome != Outcome::Unknown
         && matches!(
             step.reason,
-            None | Some(Reason::AppNotChecked | Reason::Restyled)
+            None | Some(Reason::AppNotChecked | Reason::Restyled | Reason::TextAdded)
         )
         && step
             .typed

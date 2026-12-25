@@ -33,6 +33,7 @@ use crate::{
         event::{Events, Kind as EventKind, State},
     },
     phone::{Error, Result},
+    plain,
     serve::state::is_bundle_id,
 };
 
@@ -126,8 +127,9 @@ impl App {
         kinds.into_iter().filter_map(move |(what, times)| {
             let times = times?;
             Some(format!(
-                "{}  {what}: {:.0} ms, slow {:.0} ms, measured {}",
+                "{}{}{what}: {:.0} ms, slow {:.0} ms, measured {}",
                 self.app,
+                plain::gap(),
                 times.median_ms,
                 times.slow_ms,
                 match times.count {

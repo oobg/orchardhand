@@ -207,6 +207,31 @@ try {
     Assert (-not (Test-Path $dir)) 'installed something that was not checked'
     Remove-Item Env:OHAND_DOWNLOADS
 
+    # From a checkout, here with a cargo that has built already. An older file is where
+    # cargo puts it without a target.
+    $checkout = Join-Path $tmp 'a checkout'
+    $made = Join-Path $checkout 'target\some-target\release'
+    $tools = Join-Path $tmp 'cargo'
+    New-Item -ItemType Directory "$checkout\scripts", "$checkout\target\release", $made, $tools | Out-Null
+    Copy-Item $install "$checkout\scripts"
+    Set-Content "$checkout\Cargo.toml" 'name = "orchardhand"'
+    Set-Content "$checkout\target\release\ohand.exe" 'an old one'
+    Copy-Item $Ohand "$made\ohand.exe"
+    Set-Content -Encoding ascii "$tools\cargo.cmd" '@type "%~dp0said.json"'
+    $path = $env:Path
+    try {
+        $env:Path = "$tools;$path"
+        $artifact = @{ reason = 'compiler-artifact'; executable = "$made\ohand.exe" } | ConvertTo-Json -Compress
+        $end = '{"reason":"build-finished","success":true}'
+        Set-Content "$tools\said.json" '{"reason":"compiler-artifact","executable":null}', $artifact, $end
+        & "$checkout\scripts\install.ps1" -NoSetup -InstallDir $dir
+        Assert ((Get-FileHash $Ohand).Hash -eq (Get-FileHash $bin).Hash) 'did not install what was just built'
+        & $install -Uninstall
+        Set-Content "$tools\said.json" $end
+        Assert-Refused { & "$checkout\scripts\install.ps1" -NoSetup -InstallDir $dir } 'a build without a program'
+    } finally { $env:Path = $path }
+    Remove-Item -Recurse -Force $dir -ErrorAction SilentlyContinue
+
     New-Item -ItemType Directory $dir | Out-Null
     Set-Content $bin 'someone else'
     Assert-Refused { & $install -Uninstall -InstallDir $dir } 'removing a file it does not own'
