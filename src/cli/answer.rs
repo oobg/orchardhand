@@ -217,6 +217,9 @@ pub enum Path {
         from: (f64, f64),
         to: (f64, f64),
         seconds: f64,
+        /// How many seconds the finger rests before it moves.
+        #[serde(default)]
+        hold: f64,
     },
 }
 
@@ -482,7 +485,7 @@ impl From<&Reason> for Why {
             Reason::OrientationUnknown => Code::OrientationUnknown,
             Reason::CoveredBySystem => Code::Covered,
             Reason::Covered => Code::Overlapped,
-            Reason::Moved => Code::ScreenChanged,
+            Reason::Moved | Reason::KeptChanging => Code::ScreenChanged,
             Reason::OldMark => Code::OldScreen,
             Reason::Incomplete => Code::Incomplete,
             Reason::AppsSilent => Code::AppsSilent,

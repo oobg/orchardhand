@@ -670,6 +670,7 @@ async fn a_swipe_goes_from_one_point_to_the_other() {
             from: (0.9, 0.5),
             to,
             seconds: 0.5,
+            hold: 0.0,
         },
         capture: None,
         show: false,

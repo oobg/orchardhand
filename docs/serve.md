@@ -93,7 +93,10 @@ When a tap or text brought another app to the front, the answer has no text and 
 than half as much to send, which helps on a slow connection. Small text may be hard to read.
 
 With protected apps, a picture only counts if nothing moved while it was taken, and is tried up to 3 times. So there is
-none of a screen that keeps moving, such as a film. The answer then says why.
+none of a screen that keeps moving, such as a film. The answer then says why. Text from the screen follows the same rule.
+Of a screen that keeps moving it has what two readings in a row had in common, and says `changing_parts_left_out` when
+something is missing. While nothing watches the screen, text is read twice and only what is the same is given, which is no
+sure proof that nothing else was there.
 
 Pictures have half the width and height of the screen, so that they arrive sooner. Positions are parts of the screen and
 do not depend on that.

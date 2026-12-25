@@ -10,6 +10,7 @@ mod find;
 
 pub(crate) use choices::may_be_of_a_code;
 pub use choices::{Item, List, Lists, NoPick, choices};
+pub(crate) use find::named;
 pub use find::{Choice, Kind, Named, Spot, Unclear, Wanted, find, picker, spot};
 
 mod outline;
