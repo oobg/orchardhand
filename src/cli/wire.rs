@@ -14,6 +14,7 @@ use super::{
     devices::Found,
     net::Ask,
     saved::Address,
+    steps::{Draft, Kept},
 };
 
 /// Changes with the source, so that another build of `ohand` replaces the process in the
@@ -56,6 +57,16 @@ pub enum ToKeeper {
         version: String,
         address: Address,
     },
+    /// Makes a draft with this name of the steps so far. Works without the iPhone.
+    Draft {
+        version: String,
+        name: String,
+    },
+    /// The names that this draft left out. Only for the owner at a terminal.
+    LeftOut {
+        version: String,
+        name: String,
+    },
     /// Must stay the same in every version.
     Stop,
 }
@@ -92,6 +103,8 @@ pub enum FromKeeper {
     /// Trying again does not help. Says what the person can do.
     Refused(String),
     Described(Found),
+    Drafted(Draft),
+    LeftOut(Option<Kept>),
     Stopping,
 }
 

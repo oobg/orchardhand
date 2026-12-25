@@ -498,6 +498,11 @@ pub enum Reason {
     /// Only with apps to leave alone. Another app may have shown for a moment.
     #[error("the screen did not stay still, so the picture may show an app to leave alone")]
     ScreenMoved,
+    /// The same for a reading of the screen.
+    #[error(
+        "the screen kept changing while it was read, so it is not clear which app the text is from. Try again"
+    )]
+    KeptChanging,
     /// The app from before still counts as in front then.
     #[error("the app switcher may be open; open an app or go home first")]
     AppSwitcher,
@@ -786,7 +791,10 @@ pub struct Swipe {
     pub seen: Option<ShotId>,
     pub from: Point,
     pub to: Point,
-    /// From touching to lifting, up to 10 seconds. A short one lets a list glide on.
+    /// How long the finger rests before it moves. Something that can be moved needs that.
+    pub hold: Duration,
+    /// How long it moves until it lifts. A short time lets a list glide on. Together with
+    /// `hold` up to 10 seconds.
     pub time: Duration,
 }
 
