@@ -20,7 +20,7 @@ use orchardhand::{
         Go, Halt, HandOver, Heard, Input, Key, KeyPress, Launch, Limits, Link, Listing, Look,
         Method, Moves, Next, Outcome, Picker, Press, Reading, Reason, Report, Say, Scene, Scroll,
         ShotId, SlideRead, Step, Swipe, SwipeRead, Tap, TapRead, Target, Touch, TreeReading, Type,
-        Unpicked, Wait,
+        TypeRead, Unpicked, Wait,
         event::{Event as Told, Events, Evidence, Kind as EventKind, State},
         keys::{self, Layout, Verdict},
         screen::{Element, Frame, Kind, RawScreen, Selector},
@@ -105,6 +105,8 @@ struct Phone {
     during_later_tree: Option<(usize, Then)>,
     /// The keyboard that the screen shows as text, unless ours is connected.
     keyboard: Option<Layout>,
+    /// The keyboard comes with its frame and the words it suggests, as on a real iPhone.
+    has_board: bool,
     /// Caps Lock changes the keyboard. Else it locks the capitals.
     caps_switches: bool,
     caps_locked: bool,
@@ -685,6 +687,17 @@ impl Device for Line {
                     Some(Layout::English) => vec!["A", "S", "D"],
                     None => vec![],
                 };
+                let board = |name: Option<&str>, frame, bit| RawElement {
+                    name: name.map(Into::into),
+                    frame: Some(frame),
+                    traits: Some(bit),
+                    ..RawElement::default()
+                };
+                let has_board = p.has_board && !letters.is_empty();
+                if has_board {
+                    let word = board(Some("I"), [0.0, 580.0, 200.0, 40.0], 1);
+                    tree.elements.push(word);
+                }
                 tree.elements
                     .extend(letters.into_iter().map(|key| RawElement {
                         name: Some(key.into()),
@@ -692,6 +705,11 @@ impl Device for Line {
                         traits: Some(1 << 5),
                         ..RawElement::default()
                     }));
+                if has_board {
+                    let (width, height) = tree.size.unwrap();
+                    let frame = [0.0, 620.0, width, height - 620.0];
+                    tree.elements.push(board(None, frame, 0));
+                }
                 if quick {
                     tree.elements.iter_mut().for_each(|e| e.identifier = None);
                 }
@@ -927,6 +945,7 @@ fn phone() -> Shared {
         during_later_tree: None,
         keyboard: None,
         caps_switches: true,
+        has_board: false,
         caps_locked: false,
         caps_late: Duration::ZERO,
         caps_lost: 0,
@@ -10494,6 +10513,154 @@ async fn a_tap_by_name_keeps_out_of_other_apps_and_of_what_is_covered() {
         aim: Aim::Missing,
     });
     assert_eq!(stop(&report), (1, Outcome::NotSent, what));
+}
+
+/// The app of a chat was read: somebody to write to, and a field with the cursor.
+async fn before_a_text_by_reading(has_board: bool) -> (Shared, Control, TypeRead) {
+    let phone = phone();
+    {
+        let mut p = at(&phone);
+        p.readable = false;
+        p.has_board = has_board;
+        p.keyboard = Some(Layout::Korean);
+        p.page = Some(message(""));
+        let to = RawElement {
+            name: Some("받는 사람".into()),
+            value: Some("지우".into()),
+            frame: Some([20.0, 40.0, 300.0, 40.0]),
+            traits: Some(1 << 18),
+            ..RawElement::default()
+        };
+        p.tree = Ok(RawTree {
+            size: Some((400.0, 800.0)),
+            app_name: Some("Chat".into()),
+            elements: [says(&["지우와의 대화"]), vec![to]].concat(),
+            has_ids: true,
+            has_ended: true,
+            ..RawTree::default()
+        });
+    }
+    let control = start(&phone);
+    let how = Read {
+        quick: true,
+        ..Read::default()
+    };
+    let seen = control.read_tree(how.clone()).await.unwrap().screen_id;
+    let typed = TypeRead {
+        how,
+        seen,
+        text: "가".into(),
+        keep_words: false,
+        wait: Wait::Checked,
+    };
+    (phone, control, typed)
+}
+
+fn key_presses(phone: &Shared) -> usize {
+    let is_key = |e: &&Event| matches!(e, Event::Key(..));
+    at(phone).events.iter().filter(is_key).count()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_text_goes_out_after_two_readings_that_say_the_same() {
+    // The keyboard hides for ours, and everything else moves.
+    let moves: Then = |p| {
+        for frame in tree_of(p)
+            .elements
+            .iter_mut()
+            .filter_map(|e| e.frame.as_mut())
+        {
+            frame[1] += 50.0;
+        }
+    };
+    let is_cut: Then = |p| {
+        tree_of(p).has_gaps = true;
+        p.during_later_tree = Some((4, |p| tree_of(p).has_gaps = false));
+    };
+    let has_no_ids: Then = |p| {
+        tree_of(p).has_ids = false;
+        p.during_later_tree = Some((4, |p| tree_of(p).has_ids = true));
+    };
+    for (has_board, change, before_the_keys) in [
+        (true, None, 2),
+        (true, Some(moves), 2),
+        // Nothing tells that these keys are the keyboard, or the second one is not enough.
+        (false, None, 4),
+        (true, Some(is_cut), 4),
+        (true, Some(has_no_ids), 4),
+    ] {
+        let (phone, control, typed) = before_a_text_by_reading(has_board).await;
+        at(&phone).during_later_tree = change.map(|change| (3, change));
+        let report = control.type_read(typed).await;
+        assert_eq!((report.outcome, report.reason), (Outcome::Sent, None));
+        assert_eq!(written(&phone), "가");
+        // The first was for the caller, and the last saw the text.
+        assert_eq!(at(&phone).trees_read, 1 + before_the_keys + 1);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn no_letter_goes_out_when_something_changes_between_the_two_readings() {
+    let somebody_else: Then = |p| tree_of(p).elements[1].value = Some("하나".into());
+    let withheld: Then = |p| {
+        let elements = &mut tree_of(p).elements;
+        elements[1].name = Some("비밀번호".into());
+        elements[1].value = Some("other".into());
+    };
+    let title: Then = |p| tree_of(p).elements[0].name = Some("하나와의 대화".into());
+    let more: Then = |p| tree_of(p).elements.extend(says(&["확인"]));
+    let other_app: Then = |p| {
+        p.front = Front::App(WEB.into());
+        tree_of(p).app_name = Some("Web".into());
+    };
+    let other_field: Then = |p| {
+        tree_of(p).elements[1].traits = Some(1 << 18 | 1 << 21);
+        p.page = None;
+    };
+    let password: Then = |p| p.page.as_mut().unwrap().is_password = true;
+    for (at_reading, name, change) in [
+        (3, "somebody else", somebody_else),
+        (3, "a value that nobody gets", withheld),
+        (3, "the title", title),
+        (3, "something more", more),
+        (3, "another app", other_app),
+        (3, "another field", other_field),
+        (3, "a password", password),
+        (2, "the title before the first", title),
+        (2, "another app at first", other_app),
+    ] {
+        // The second text needs Caps Lock first, which is a key too.
+        for text in ["가", "가 a"] {
+            let (phone, control, mut typed) = before_a_text_by_reading(true).await;
+            typed.text = text.into();
+            at(&phone).during_later_tree = Some((at_reading, change));
+            let report = control.type_read(typed).await;
+            assert_eq!(report.outcome, Outcome::NotSent, "{name}");
+            assert_eq!(key_presses(&phone), 0, "{name}");
+            assert!(!at(&phone).has_keys, "{name}");
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_first_change_of_the_keyboard_needs_no_other_look_at_the_keyboard_before() {
+    let somebody_else: Then = |p| tree_of(p).elements[1].value = Some("하나".into());
+    for change in [None, Some(somebody_else)] {
+        let (phone, control, mut typed) = before_a_text_by_reading(true).await;
+        typed.text = "가 a".into();
+        // One before and one after the keyboard is connected, one for what Caps Lock did.
+        at(&phone).during_later_tree = change.map(|change| (5, change));
+        let report = control.type_read(typed).await;
+        if change.is_none() {
+            assert_eq!((report.outcome, report.reason), (Outcome::Sent, None));
+            assert_eq!(written(&phone), "가 a");
+            assert_eq!(at(&phone).trees_read, 6);
+        } else {
+            assert_eq!(report.outcome, Outcome::Unknown);
+            assert_eq!(report.reason, Some(Reason::Moved));
+            assert_eq!(written(&phone), "");
+        }
+    }
 }
 
 #[tokio::test(start_paused = true)]

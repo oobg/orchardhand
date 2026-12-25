@@ -671,10 +671,12 @@ impl<C: Connect> Worker<C> {
                 let tapped = run.tapped.take();
                 let request = typing(&step, Some(expect.clone())).ok_or(Reason::NoField)?;
                 let found = match field {
-                    Field::Focused => Some(
-                        self.find_field(&expect, &request.text, tapped.as_ref(), into.as_ref())
+                    Field::Focused => Some(Found {
+                        ready: self
+                            .find_field(&expect, &request.text, tapped.as_ref(), into.as_ref())
                             .await?,
-                    ),
+                        first: None,
+                    }),
                     _ => None,
                 };
                 let result = self.type_text(request, run.after(), found).await;
