@@ -57,7 +57,7 @@ fn check_digest(
     let root = root.map_err(|e| e.to_string())?;
     let verifier = Verifier::new(&root).map_err(|e| e.to_string())?;
     let policy = VerificationPolicy::new(signer.0.as_str(), ISSUER);
-    let digest = Sha256Hash::from_bytes(digest);
+    let digest = Sha256Hash::new(digest);
     let look = |line: &str| {
         let bundle = Bundle::from_json(line).map_err(|e| e.to_string())?;
         let checked = verifier.verify(digest, &bundle, &policy);
