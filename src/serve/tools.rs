@@ -707,6 +707,7 @@ struct BatchReport {
     /// The step that ended the batch early.
     #[serde(skip_serializing_if = "Option::is_none")]
     stopped: Option<StoppedStep>,
+    /// What you still have to check, or that the screen looks the same as before.
     #[serde(skip_serializing_if = "Option::is_none")]
     detail: Option<String>,
     /// The steps whose pictures come with this answer, in order.
@@ -1387,6 +1388,28 @@ fn tell(unchanged: Unchanged) -> &'static str {
     }
 }
 
+/// Steps may also be meant to end where they began.
+fn tell_of_batch(unchanged: Unchanged) -> &'static str {
+    match unchanged {
+        Unchanged::SameText => {
+            "The texts on the screen at the end are the same as when you last looked, so the steps may \
+             have done nothing. They do not show everything, so take a screenshot before you repeat them"
+        }
+        Unchanged::SamePicture | Unchanged::Still => {
+            "The screen at the end looks the same as when you last looked. If the steps should have \
+             changed it, they may have done nothing. Look again before you repeat them"
+        }
+    }
+}
+
+/// Both, as far as there are any.
+fn joined(detail: Option<String>, same: Option<&str>) -> Option<String> {
+    match (detail, same) {
+        (Some(detail), Some(same)) => Some(format!("{detail}. {same}")),
+        (detail, same) => detail.or(same.map(Into::into)),
+    }
+}
+
 fn report(acted: Acted, time: Times) -> CallToolResult {
     let detail = match (acted.detail, acted.found) {
         (Some(detail), Some(found)) => Some(format!("{detail}: {found}")),
@@ -1394,10 +1417,7 @@ fn report(acted: Acted, time: Times) -> CallToolResult {
     };
     // Of a text that came out different, more is known already.
     let unchanged = acted.unchanged.filter(|_| !acted.is_partial);
-    let detail = match (detail, unchanged.map(tell)) {
-        (Some(detail), Some(same)) => Some(format!("{detail}. {same}")),
-        (detail, same) => detail.or(same.map(Into::into)),
-    };
+    let detail = joined(detail, unchanged.map(tell));
     let report = serde_json::json!(Report {
         outcome: match acted.is_partial {
             true => Outcome::PartlySent,
@@ -1446,7 +1466,7 @@ fn batch_report(batch: Batched, time: Times) -> CallToolResult {
             reason: stopped.why,
             more_uncertain: stopped.more,
         }),
-        detail: batch.detail,
+        detail: joined(batch.detail, batch.unchanged.map(tell_of_batch)),
         pictures: batch.pictures.iter().map(|(step, _)| step + 1).collect(),
         capture: batch.view.as_ref().map(|v| v.capture),
         app: batch.view.as_ref().and_then(|v| v.app.clone()),

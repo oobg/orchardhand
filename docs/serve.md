@@ -161,7 +161,11 @@ Then the action may have done nothing. This compares a picture with the picture 
 the text before, and only when nobody sent another input in between. A text does not show everything, such as the number
 on Calculator's display. A clock that went on makes two pictures different, so an answer
 without this sentence does not mean that something happened. After a tap `detail` can also say that nothing on the screen
-moved within a second. A batch says neither.
+moved within a second.
+
+A batch says it when all of its steps were done, at least one of them was a tap, scroll or text, and the screen at the
+end looks the same. Steps can also be meant to end where they began, so the agent has to judge that itself. A batch does
+not say that nothing moved.
 
 iOS may correct words after they were typed, such as names and commands. Agents are told to look at the text before they
 send it.

@@ -1263,3 +1263,68 @@ async fn a_text_in_a_batch_can_name_its_field() {
         assert_eq!(answer["structuredContent"]["outcome"], outcome, "{answer}");
     }
 }
+
+#[tokio::test]
+async fn an_agent_hears_when_the_screen_looks_the_same_after_a_batch() {
+    const SAME: &str = "the same as when you last looked";
+    let server = start(keypad()).await;
+    let says_so = |answer: &Value| detail(answer).contains(SAME);
+    let done = server.batch(json!([tap(0.1), tap(0.2)])).await;
+    assert!(says_so(&done), "{done}");
+    let done = server.batch(json!([open_step(OTHER), tap(0.2)])).await;
+    assert!(says_so(&done), "{done}");
+
+    // These may well change nothing.
+    let done = server.batch(json!([act("home"), act("picture")])).await;
+    assert!(!says_so(&done), "{done}");
+    let left_out = json!({ "action": "if_name", "name": "Nowhere", "then": [tap(0.1)] });
+    let done = server.batch(json!([left_out, act("home")])).await;
+    assert_eq!(done["structuredContent"]["left_out"], json!([2]), "{done}");
+    assert!(!says_so(&done), "{done}");
+
+    // It is known already that this one did not do everything.
+    let stopped = server.batch(json!([tap(0.1), name_step("Nowhere")])).await;
+    let report = &stopped["structuredContent"];
+    assert_eq!(report["outcome"], "partly_sent", "{stopped}");
+    assert!(!stopped.to_string().contains(SAME), "{stopped}");
+
+    // With the texts.
+    let with_text = |steps: Value| async {
+        let capture = server.look().await;
+        result(server.call("iphone_read_screen", json!({}))).await;
+        let batch = json!({ "steps": steps, "capture": capture, "answer": "text" });
+        result(server.call("iphone_batch", batch)).await
+    };
+    let done = with_text(json!([tap(0.1)])).await;
+    assert!(says_so(&done), "{done}");
+    // What was typed is withheld, so the texts would say the same every time.
+    server.phone.shows(message_field("a"));
+    let before = server.phone.actions().len();
+    let writes = async {
+        // The tap goes down and up, and then the key.
+        while server.phone.actions().len() < before + 3 {
+            sleep(Duration::from_millis(5)).await;
+        }
+        server.phone.shows(message_field("as"));
+    };
+    let (done, ()) = tokio::join!(with_text(json!([tap(0.1), type_step("s")])), writes);
+    assert!(done.to_string().contains("withheld"), "{done}");
+    assert!(!says_so(&done), "{done}");
+
+    // Something else is there now.
+    let capture = server.look().await;
+    result(server.call("iphone_read_screen", json!({}))).await;
+    server.phone.shows(RawTree {
+        app_name: Some("Orchard".into()),
+        elements: vec![RawElement {
+            name: Some("Other".into()),
+            ..RawElement::default()
+        }],
+        has_ended: true,
+        ..RawTree::default()
+    });
+    let batch = json!({ "steps": [tap(0.1)], "capture": capture, "answer": "text" });
+    let done = result(server.call("iphone_batch", batch)).await;
+    assert!(done.to_string().contains("Other"), "{done}");
+    assert_eq!(detail(&done), "", "{done}");
+}
