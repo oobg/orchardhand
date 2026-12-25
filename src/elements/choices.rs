@@ -171,26 +171,57 @@ pub fn choices(tree: &Tree, goal: &str) -> Result<(List, Vec<Named>), Unclear> {
 /// Tells for each element whether a tap may do something that is hard to undo, so that a
 /// number is not enough for it.
 pub(super) fn needs_name(tree: &Tree) -> impl Fn(&Element) -> bool {
+    let care = care(tree);
+    move |e: &Element| care(e).is_some()
+}
+
+/// Why a number is not enough for an element.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Care {
+    /// It may be a key for a code.
+    Code,
+    /// Nobody here can read all of its name.
+    Foreign,
+    HardToUndo,
+    /// It may be the answer to a dangerous question.
+    Answer,
+    /// Its kind or its app is enough, or there is nothing to judge by.
+    Plain,
+}
+
+/// The reason that says the most.
+pub(super) fn care(tree: &Tree) -> impl Fn(&Element) -> Option<Care> {
     let app = tree.app.bundle_id.as_deref();
     let has_risk = has_risk(tree);
     let (plain, dangerous) = dangers(tree);
     let all: Vec<&str> = texts(tree).collect();
     let around = [&plain[..], &dangerous].concat();
     move |e: &Element| {
-        app == Some(SETTINGS)
+        let is_risky = || {
+            risk::ends_what_is_asked(name_of(e), &all, &plain).is_some()
+                || labels_of(e).any(|label| match risk::asks(label) {
+                    Asks::Always => true,
+                    Asks::NearRisk => has_risk,
+                    Asks::Never => false,
+                })
+        };
+        if may_be_of_a_code(app, name_of(e)) {
+            Some(Care::Code)
+        } else if labels_of(e).any(risk::is_foreign) {
+            Some(Care::Foreign)
+        } else if is_risky() {
+            Some(Care::HardToUndo)
+        } else if !dangerous.is_empty() && !risk::only_leaves(name_of(e), &around) {
+            Some(Care::Answer)
+        } else if app == Some(SETTINGS)
             || e.kind == tree::Kind::Switch
-            // It may be a key for a code.
-            || may_be_of_a_code(app, name_of(e))
-            // It may be the answer.
-            || !dangerous.is_empty() && !risk::only_leaves(name_of(e), &around)
-            // Nothing to judge by. A field only gets the keyboard.
+            // A field only gets the keyboard.
             || !name_of(e).contains(char::is_alphanumeric) && !is_nameless_field(tree, e)
-            || risk::ends_what_is_asked(name_of(e), &all, &plain).is_some()
-            || labels_of(e).any(|label| match risk::asks(label) {
-                Asks::Always => true,
-                Asks::NearRisk => has_risk,
-                Asks::Never => false,
-            })
+        {
+            Some(Care::Plain)
+        } else {
+            None
+        }
     }
 }
 
