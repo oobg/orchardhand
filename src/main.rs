@@ -371,17 +371,22 @@ impl Target {
     /// The iPhone that the command line names.
     fn address(&self, command: &cli::Command) -> Result<Option<Address>> {
         let host = match command {
-            cli::Command::Use { address, .. } => Some(*address),
+            cli::Command::Use { iphone, direct } => {
+                // Before anything is looked up or asked.
+                let file = self.pairing_file.as_ref().ok_or_else(no_pairing_file)?;
+                saved::check_private(file)?;
+                if self.proxy()?.is_some() && *direct {
+                    return Err(Error::Invalid("use either --direct or --proxy".into()));
+                }
+                Some(cli::named::find(iphone)?)
+            }
             _ => self.host,
         };
         match (host, &self.pairing_file) {
             (Some(host), Some(file)) => {
                 let address = Address::new(host, self.host_port, file)?;
                 let proxy = match command {
-                    cli::Command::Use { direct: true, .. } if self.proxy()?.is_none() => None,
-                    cli::Command::Use { direct: true, .. } => {
-                        return Err(Error::Invalid("use either --direct or --proxy".into()));
-                    }
+                    cli::Command::Use { direct: true, .. } => None,
                     _ => self.proxy_to(host)?,
                 };
                 Ok(Some(address.through(proxy)))

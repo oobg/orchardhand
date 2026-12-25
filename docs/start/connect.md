@@ -56,10 +56,10 @@ never overwrites a file.
 The file also holds the iPhone's public key. `ohand` checks it at every connection over the network and sends nothing
 else until it matches. **Files made before this check are refused**, so pair again to a new file.
 
-Turn on Tailscale on both devices and use the iPhone's Tailscale address:
+Turn on Tailscale on both devices and use the iPhone's Tailscale address, or its name in Tailscale:
 
 ```sh
-ohand use <iPhone Tailscale IP> --pairing-file ~/iphone.plist     # once, saves both
+ohand use <iPhone Tailscale IP or name> --pairing-file ~/iphone.plist   # once, saves both
 ohand status
 ```
 
