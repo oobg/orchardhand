@@ -5,6 +5,7 @@
 
 pub(crate) mod alias;
 pub mod answer;
+mod attested;
 pub mod calls;
 pub mod cause;
 pub mod devices;
@@ -34,6 +35,7 @@ pub(crate) mod steps;
 pub(crate) mod switcher;
 pub mod terminal;
 pub(crate) mod times;
+pub mod update;
 pub mod versions;
 pub mod way;
 pub mod wire;
@@ -850,7 +852,10 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
                     versions::switch(&dir, true)?;
                     "ohand looks for a new version once a day.".into()
                 }
-                None => versions::answer(versions::ask(&dir).await?, Version::of_this()),
+                None => {
+                    update::run(&dir, &terminal::Terminal::new()).await?;
+                    return Ok(ExitCode::SUCCESS);
+                }
             };
             println!("{said}");
             return Ok(ExitCode::SUCCESS);

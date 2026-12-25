@@ -76,6 +76,8 @@ struct Known {
     newest: Option<String>,
     /// The one that the owner was told about at a terminal.
     told: Option<String>,
+    /// The one that the owner does not want.
+    skipped: Option<String>,
 }
 
 impl Known {
@@ -94,6 +96,7 @@ impl Known {
 
     fn newer_than(&self, this: Version) -> Option<Version> {
         let newest: Version = self.newest.as_ref()?.parse().ok()?;
+        let newest = Some(newest).filter(|_| self.skipped != self.newest)?;
         (newest > this).then_some(newest)
     }
 
@@ -117,6 +120,11 @@ pub fn switch(dir: &Path, on: bool) -> Result<()> {
         Err(e) if e.kind() != ErrorKind::NotFound => Err(failed(e)),
         _ => Ok(()),
     }
+}
+
+/// Says nothing more about this one, only about those after it.
+pub fn skip(dir: &Path, version: Version) -> Result<()> {
+    Known::change(dir, |known| known.skipped = Some(version.to_string()))
 }
 
 /// A newer version that is known already.
@@ -247,7 +255,8 @@ pub fn answer(newest: Option<Version>, this: Version) -> String {
         Some(newest) if newest <= this => format!("ohand {this} is the newest version."),
         Some(newest) => format!(
             "There is a new version of ohand, {newest}. This is {this}.\nWhat is new: {}\nTo \
-             install it, run the command for a new installation again. It keeps your iPhone and \
+             install it, run the command for a new installation again, or `ohand update` in a \
+             terminal if ohand was installed that way. It keeps your iPhone and \
              your agents: {INSTALL}#install-without-building",
             newest.page()
         ),
@@ -415,6 +424,12 @@ mod tests {
         // It was installed.
         found("0.3.0");
         assert_eq!(to_tell(dir, version("0.3.0")), None);
+        // The owner does not want this one.
+        found("0.4.0");
+        skip(dir, version("0.4.0")).unwrap();
+        assert_eq!(to_tell(dir, this), None);
+        found("0.4.1");
+        assert!(to_tell(dir, this).is_some());
         // Somebody damaged the file.
         fs::write(dir.join(FILE), "{").unwrap();
         assert_eq!(to_tell(dir, this), None);
