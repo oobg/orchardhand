@@ -10,6 +10,7 @@ use std::{
 
 use clap::{Subcommand, ValueEnum};
 use orchardhand::{
+    app_link::{self, Allowed},
     cli::{
         saved,
         setup::words::{Language, Line, Words},
@@ -102,6 +103,9 @@ pub enum Manage {
     /// Apps that agents can neither see nor use
     #[command(subcommand)]
     Protected(Protected),
+    /// Links that agents may have an app open, such as notes-example://open
+    #[command(subcommand)]
+    Links(Links),
     /// Programs that run when something happens
     #[command(subcommand)]
     Hook(Hook),
@@ -160,6 +164,26 @@ pub enum Protected {
     Remove {
         /// From `ohand protected list`
         bundle_id: String,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum Links {
+    /// List the links that you allow, by app and scheme
+    List,
+    /// Let agents open links of one kind in one app
+    Allow {
+        /// The app's bundle ID, from `ohand apps`
+        bundle_id: String,
+        /// What is before the colon in the link
+        scheme: String,
+    },
+    /// No longer allow them
+    Remove {
+        /// From `ohand links list`
+        bundle_id: String,
+        /// From `ohand links list`
+        scheme: String,
     },
 }
 
@@ -298,6 +322,7 @@ pub async fn run(command: Manage) -> Result<()> {
             eprintln!("{}", heard::view(language()));
         }
         Manage::Protected(command) => protected(&store, command)?,
+        Manage::Links(command) => links(&store, command)?,
         Manage::Hook(command) => hook(&store, command)?,
         Manage::Activity { limit } => {
             let entries = journal::read(&store, limit)
@@ -548,6 +573,32 @@ fn protected(store: &Store, command: Protected) -> Result<()> {
             })??;
             if !removed {
                 return Err(Error::Invalid("this app is not protected".into()));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn links(store: &Store, command: Links) -> Result<()> {
+    let wrong = |why: app_link::Refused| Error::Invalid(why.to_string());
+    match command {
+        Links::List => {
+            for one in &store.read()?.links {
+                println!("{}  {}", one.app, one.scheme);
+            }
+        }
+        Links::Allow { bundle_id, scheme } => {
+            let one = Allowed::new(&bundle_id, &scheme).map_err(wrong)?;
+            store.update(|s| s.links.insert(one))?;
+            println!(
+                "Agents can open every link of this kind in this app now. Some links do something \
+                 at once, and the iPhone does not ask."
+            );
+        }
+        Links::Remove { bundle_id, scheme } => {
+            let one = Allowed::new(&bundle_id, &scheme).map_err(wrong)?;
+            if !store.update(|s| s.links.remove(&one))? {
+                return Err(Error::Invalid("this is not on the list".into()));
             }
         }
     }

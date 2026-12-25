@@ -21,7 +21,7 @@ use super::{
     devices::Found,
     links, names, picture,
     reason::Code,
-    rules::{Policy, Rules},
+    rules::{NO_LINK, Policy, Rules},
     status::{self, Health},
     steps::{Steps, Trail},
     switcher::{Apart, Memory, Watched},
@@ -339,6 +339,10 @@ impl Session {
             },
             Request::Check { json } => self.check(*json, timer).await,
             Request::Open { app, show } => self.open(app, None, *show, timer).await,
+            Request::Follow { app, link, show } => {
+                let link = self.rules.permit()?.check_link(app, link)?;
+                self.follow(app, link.into_link(), *show, timer).await
+            }
             Request::Link { app, url, show } => {
                 if !is_bundle_id(app) {
                     return Err(Why::new(Code::Invalid, "this needs a bundle ID"));
@@ -1473,10 +1477,19 @@ impl Session {
     ) -> Result<Answer, Why> {
         // Before the first step goes out.
         let named = moves.iter().filter_map(|step| match step {
-            Move::Open { app } => Some(app.as_str()),
+            Move::Open { app, .. } => Some(app.as_str()),
             _ => None,
         });
         let named: Vec<_> = named.collect();
+        for step in moves {
+            if let Move::Open {
+                app,
+                link: Some(link),
+            } = step
+            {
+                self.rules.permit()?.check_link(app, link)?;
+            }
+        }
         let mut found = match named[..] {
             [] => Vec::new(),
             // The next step would already press something in the wrong app.
@@ -1486,8 +1499,9 @@ impl Session {
         let moves: Vec<Move> = moves
             .iter()
             .map(|step| match step {
-                Move::Open { .. } => Move::Open {
+                Move::Open { link, .. } => Move::Open {
                     app: found.next().map(|app| app.bundle_id).unwrap_or_default(),
+                    link: link.clone(),
                 },
                 step => step.clone(),
             })
@@ -1669,7 +1683,7 @@ impl Session {
         if link.is_some() && !policy.may_follow_links(&bundle_id) {
             return Err(Why::new(
                 Code::Protected,
-                "the owner protects this app, and it may only be opened without a link",
+                NO_LINK,
             ));
         }
         let mut launch = Launch {
@@ -1729,6 +1743,38 @@ impl Session {
             ));
         }
         answer.found_by_sound = by_sound;
+        Ok(answer)
+    }
+
+    /// Opens an app with a link that was checked. It is sent once, whatever comes of it:
+    /// the second time could do something twice.
+    async fn follow(
+        &mut self,
+        app: &str,
+        link: String,
+        show: bool,
+        timer: &mut Timer,
+    ) -> Result<Answer, Why> {
+        let launch = Launch {
+            app: app.into(),
+            link: Some(link),
+            ..Launch::default()
+        };
+        self.seen = None;
+        self.under_switcher().await;
+        let going = self.asking().open(launch);
+        let mut report = timer.time("input", self.watched(going)).await;
+        if self.switcher.is_open() {
+            report.0.capture = None;
+            if report.0.outcome == Outcome::Sent && report.0.reason.is_none() {
+                self.leave_switcher(report.0.front.as_ref(), timer).await;
+            }
+        }
+        let is_behind = is_behind(&report);
+        let mut answer = self.conclude(report, show, timer).await;
+        if is_behind {
+            answer.reason = Some(Why::new(Code::NotInFront, LINK_BEHIND));
+        }
         Ok(answer)
     }
 
@@ -1917,6 +1963,9 @@ pub(super) fn shown(name: &str) -> String {
     name.replace(is_harmful, " ").trim().into()
 }
 
+const LINK_BEHIND: &str = "the link was sent once, and the app is not in front. The link may have led \
+                           to another app; look at it with `ohand screen --image` before anything else";
+
 /// Whether an app was opened and something else is in front.
 fn is_behind((report, stopped): &(Report, Option<Why>)) -> bool {
     let elsewhere = |front: &Front| matches!(front, Front::App(_) | Front::Home);
@@ -2038,8 +2087,9 @@ fn step_of(step: &Move) -> Result<(control::Step, Option<WhyNot>), Why> {
             clear: false,
             submit: false,
         },
-        Move::Open { app } => control::Step::Open(Launch {
+        Move::Open { app, link } => control::Step::Open(Launch {
             app: app.clone(),
+            link: link.clone(),
             ..Launch::default()
         }),
         Move::Go { to } => control::Step::Go((*to).into()),
@@ -2111,7 +2161,7 @@ fn misplaced(moves: &[Move], front: Option<&Expect>) -> bool {
         _ => None,
     };
     moves.iter().any(|step| match step {
-        Move::Open { app: opened } => {
+        Move::Open { app: opened, .. } => {
             app = Some(opened);
             false
         }

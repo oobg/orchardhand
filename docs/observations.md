@@ -143,6 +143,25 @@ On a real iPhone, `com.apple.coredevice.feature.launchapplication` opened a page
 So an accepted request does not mean that the page is open. Only the server of the page can tell. Safari asked nothing
 first, and showed "Not Secure" for plain HTTP.
 
+## A link in a named app
+
+On 2026-12-26, with an iPhone 13 Pro Max on iOS 27.2.1 over Tailscale, apps were opened with and without a `payloadURL`.
+
+| What was sent | Time | What happened |
+| --- | --- | --- |
+| Calculator, already running, no link | 0.9 to 1.6 seconds, 10 times | in front |
+| Calculator, already running, with a link | 0.9 to 1.6 seconds, 10 times | in front |
+| Calculator after quitting it, no link | 1.3 to 2.2 seconds, 10 times | in front |
+| Calculator after quitting it, with a link | 1.2 to 1.4 seconds, 10 times | in front |
+| A search link for Maps, in Maps | 1.7 to 2.2 seconds, 3 times | the word was on the screen in the next reading, 3 of 3 |
+| A link with a scheme that no app has | | accepted without an error, and the named app came to the front |
+| A link with the scheme of another app | | accepted without an error, and the named app came to the front, not the other one |
+
+- **A link is not faster than opening the app**, so opening an app stays as it was. The differences in the table come from the
+  order of the tries.
+- iOS asked nothing first, and the list of apps was not needed.
+- An icon on the Home Screen was not timed.
+
 ## Not tested
 
 - The exact moment the connection comes back around the first unlock

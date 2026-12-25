@@ -40,6 +40,8 @@ pub enum Move {
     },
     /// A bundle ID or the exact name of an installed app.
     Open(String),
+    /// The same with a link, and only with a bundle ID.
+    Follow(String, Given),
     Home,
     Back,
     /// Until this app is in front.
@@ -114,7 +116,7 @@ impl Move {
     /// when an app was in front before.
     fn leaves(&self, before: &Front) -> bool {
         match self {
-            Self::Open(_) | Self::Back => true,
+            Self::Open(_) | Self::Follow(..) | Self::Back => true,
             Self::Home => matches!(before, Front::App(_)),
             _ => false,
         }
@@ -704,6 +706,14 @@ impl Hands<'_> {
                 app: self.app_to_use(run, app).await?,
                 ..Launch::default()
             }),
+            Move::Follow(app, link) => {
+                let link = self.link_for(app, link)?;
+                Step::Open(Launch {
+                    app: self.app_to_use(run, app).await?,
+                    link: Some(link),
+                    ..Launch::default()
+                })
+            }
             Move::Home => Step::Go(Go::Home),
             Move::Back => Step::Go(Go::Back),
             Move::WaitFor { app, at_most } => {

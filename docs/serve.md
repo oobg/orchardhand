@@ -74,7 +74,7 @@ not supported.
 | `iphone_read_screen` | lists the [texts and buttons](cli.md#read-the-screen) on the screen. It is no capture. `"ids": true` works like `--ids`, and `outline` and `section` [like there](cli.md#section-by-section). `"sizes": true` adds the width and height of everything in points. `choices` gives a [short list](#short-lists), and `"summary": "en"` or `"ko"` [a few sentences](cli.md#in-a-few-sentences) for a user who does not see the screen |
 | `iphone_tap` | taps, double-taps or presses for one second, at a point, [by name](#tap-by-name) or by a number from a [short list](#short-lists) |
 | `iphone_scroll` | scrolls up or down by about a third of the screen |
-| `iphone_open_app` | opens an app by its bundle ID, exact name or short name |
+| `iphone_open_app` | opens an app by its bundle ID, exact name or short name, and with [a link](access.md#links) if you like |
 | `iphone_enter_text` | types Korean, English, digits and symbols with a keyboard |
 | `iphone_draft_skill` | makes a [draft of a preset](cli.md#drafts-of-an-agent) from what the agent just did |
 | `iphone_batch` | does [several steps](#several-steps-at-once) in one request |
@@ -254,7 +254,7 @@ An agent gets [your notes](cli.md#notes-about-an-app) about an app with the firs
 | --- | --- |
 | `tap`, `scroll` | the same as the single tools. The batch then needs `capture`. `tap` takes `x` and `y`, `name` with an optional `type`, or only the `type` of a field without a name |
 | `type` | types into the field that the step before it tapped, or into the one with this `name`. The batch then needs `capture` |
-| `open_app`, `home`, `back` | goes to an app, the Home Screen or the app before this one |
+| `open_app`, `home`, `back` | goes to an app, the Home Screen or the app before this one. `open_app` takes a `link` too |
 | `wait_for_app` | goes on as soon as this app is in front, and stops if it is not in time |
 | `wait_for_name` | goes on as soon as something with this `name`, `type` or both is on the screen, and stops after `seconds`: 5 unless given, at most 10. With 0 it only checks |
 | `if_name` | looks whether something with this `name`, `type` or both is on the screen, and does the steps in `then` or those in `else` |

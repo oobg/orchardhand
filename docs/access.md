@@ -128,6 +128,9 @@ ohand protected list
 ohand protected add com.example.bank
 ohand protected remove com.example.bank
 ohand protected guide com.apple.Preferences  # agents may open Settings, see below
+ohand links list                     # links that agents may have an app open, see below
+ohand links allow com.example.notes notes-example
+ohand links remove com.example.notes notes-example
 ohand hook add control.taken -- <program>  # run a program when it happens
 ohand activity                       # what agents did, and commands while the server runs
 ```
@@ -260,6 +263,21 @@ with the commands. You change the setting yourself. No other protected app can b
 - The rows were seen on iOS 27.2.1 in Korean. With another version, fewer of them may be there.
 - `ohand protected add com.apple.Preferences` closes it again. Run it with this version of `ohand`: an older one cannot
   read the rules while this is on, and refuses everything.
+
+### Links
+
+An agent can have an app open a link, such as `notes-example://open`. This is the same for the commands and over MCP.
+
+- From the start only a search in Maps is allowed. For everything else you allow one kind of link in one app:
+  `ohand links allow com.example.notes notes-example`. The kind is what is before the colon.
+- **That allows every link of this kind in this app.** Some do something at once, and the iPhone does not ask first.
+- Links that call, write, pay, install, sign in, run a shortcut or change a setting cannot be allowed. Web addresses cannot
+  either.
+- A protected app gets no link, also not Settings after `ohand protected guide`.
+- When a link is refused, the agent hears that you can allow it and with which command. It does not hear what else you allow.
+- An older version of `ohand` cannot read the rules while the list has something in it, and refuses everything.
+
+### When the app in front is not known
 
 - **If `ohand` cannot tell which app is in front, it blocks.** This happens when Developer Mode is off, so
   agents cannot control the iPhone then.

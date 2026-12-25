@@ -308,6 +308,9 @@ pub enum Command {
     Open {
         /// A bundle ID like com.apple.calculator, or the app's name. It may be written as it sounds in Korean: 노션
         app: String,
+        /// A link for this app to open, such as https://maps.apple.com/?q=coffee for com.apple.Maps. It needs the bundle ID
+        #[arg(long)]
+        link: Option<String>,
         /// Save a picture of the result, or use - for standard output
         #[arg(long, value_name = "FILE")]
         image: Option<PathBuf>,
@@ -1547,10 +1550,10 @@ pub fn aliased(words: &[String], root: &clap::Command) -> Result<Command> {
 /// IDs have a dot, and names never do.
 fn use_aliases(dir: &Path, request: &mut Request) -> Result<()> {
     let mut apps: Vec<&mut String> = match request {
-        Request::Open { app, .. } => vec![app],
+        Request::Open { app, .. } | Request::Follow { app, .. } => vec![app],
         Request::Batch { steps, .. } => {
             let each = steps.iter_mut().filter_map(|step| match step {
-                answer::Move::Open { app } => Some(app),
+                answer::Move::Open { app, .. } => Some(app),
                 _ => None,
             });
             each.collect()
@@ -2557,9 +2560,18 @@ fn request(command: Command) -> Result<Asked> {
             };
             (request, look.image, out)
         }
-        Command::Open { app, image, out } => {
+        Command::Open {
+            app,
+            link,
+            image,
+            out,
+        } => {
             let show = image.is_some();
-            (Request::Open { app, show }, image, out)
+            let request = match link {
+                Some(link) => Request::Follow { app, link, show },
+                None => Request::Open { app, show },
+            };
+            (request, image, out)
         }
         Command::Home { image, out } => {
             let request = Request::Go {

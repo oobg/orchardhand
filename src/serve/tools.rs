@@ -31,6 +31,7 @@ use super::{
 };
 use crate::{
     aloud::warn_once,
+    app_link::Given,
     cli::{
         alias::check_name,
         own::By,
@@ -305,6 +306,12 @@ struct Open {
     /// The app's bundle ID, such as com.apple.calculator, its exact name or a name
     /// from iphone_names.
     app: String,
+    /// A link for this app to open. Then `app` has to be the bundle ID. A search in
+    /// Maps works, for com.apple.Maps: https://maps.apple.com/?q=coffee. The user
+    /// allows other links. The iPhone does not say when an app ignores a link, so look.
+    #[serde(default)]
+    #[schemars(length(max = 2000))]
+    link: Option<String>,
     /// "picture" is the default, "nothing" the fastest. "text" is as from
     /// iphone_read_screen. "choices" is a short list for `pick` in iphone_tap.
     #[serde(default)]
@@ -397,6 +404,9 @@ enum Step {
     OpenApp {
         /// Its bundle ID, its exact name or a name from iphone_names.
         app: String,
+        /// A link for this app to open, as in iphone_open_app.
+        #[serde(default)]
+        link: Option<String>,
     },
     /// Go to the Home Screen.
     Home,
@@ -623,7 +633,10 @@ impl Step {
                 };
                 Move::Type { text, into }
             }
-            Self::OpenApp { app } => Move::Open(app),
+            Self::OpenApp { app, link } => match link {
+                Some(link) => Move::Follow(app, Given(link)),
+                None => Move::Open(app),
+            },
             Self::Home => Move::Home,
             Self::Back => Move::Back,
             Self::WaitForApp { app, seconds } => Move::WaitFor {
@@ -976,7 +989,8 @@ impl Tools {
     ) -> CallToolResult {
         let then = then(open.answer, open.goal, open.show);
         let app = names::app(&self.store, open.app);
-        let order = Order::Open { app, then };
+        let link = open.link.map(Given);
+        let order = Order::Open { app, link, then };
         self.submit(&parts, left, order, open.small).await
     }
 
@@ -1201,6 +1215,7 @@ impl Tools {
     fn named(&self, step: Move) -> Move {
         match step {
             Move::Open(app) => Move::Open(names::app(&self.store, app)),
+            Move::Follow(app, link) => Move::Follow(names::app(&self.store, app), link),
             Move::WaitFor { app, at_most } => Move::WaitFor {
                 app: names::app(&self.store, app),
                 at_most,

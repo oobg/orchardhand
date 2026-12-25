@@ -1180,7 +1180,8 @@ pub struct Launch {
     pub fresh: bool,
     pub arguments: Vec<String>,
     pub environment: BTreeMap<String, String>,
-    /// A web address for the app. That it was told does not mean that the page is there.
+    /// A link for the app, which [`crate::app_link`] checked. That the app was told does
+    /// not mean that it understood: iOS reports no error for a wrong one.
     pub link: Option<String>,
     /// A look or an input comes next. Gets ready for it while the app opens, which
     /// shows on the phone like an input does.

@@ -698,6 +698,7 @@ pub(super) async fn in_use(phone: &Fake) {
 pub(super) fn open(app: &str) -> Order {
     Order::Open {
         app: app.into(),
+        link: None,
         then: crate::serve::desk::Then::Picture,
     }
 }

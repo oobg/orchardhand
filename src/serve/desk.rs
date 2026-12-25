@@ -37,10 +37,11 @@ use super::{
 };
 use crate::{
     aloud::warn,
+    app_link::{self, Checked, Given},
     cli::{
         calls::{Calls, Measured},
         picture,
-        rules::Rules,
+        rules::{NO_LINK, Rules},
         runs,
         saved::Address,
         screen_state::ScreenState,
@@ -147,6 +148,8 @@ pub enum Order {
     Open {
         /// A bundle ID or the exact name of an installed app.
         app: String,
+        /// Only with a bundle ID.
+        link: Option<Given>,
         then: Then,
     },
     Type {
@@ -2223,9 +2226,12 @@ impl Hands<'_> {
             _ => None,
         };
         // Before asking what is in front, so that the answer is new when it is used.
-        let opened = match run.order {
-            Order::Open { app, .. } => Some(self.app_called(app).await?),
-            _ => None,
+        let (opened, link) = match run.order {
+            Order::Open { app, link, .. } => {
+                let link = link.as_ref().map(|link| self.link_for(app, link));
+                (Some(self.app_called(app).await?), link.transpose()?)
+            }
+            _ => (None, None),
         };
         // Agents may open it, and then neither see nor use it.
         let guided = match &opened {
@@ -2399,6 +2405,7 @@ impl Hands<'_> {
                 let app = Launch {
                     app: opened.clone().unwrap_or(app),
                     ready: then == Then::Picture,
+                    link,
                     ..Launch::default()
                 };
                 if self.switcher.is_open() {
@@ -2484,6 +2491,17 @@ impl Hands<'_> {
         }
         run.apps.borrow_mut().push(id.clone());
         Ok(id)
+    }
+
+    /// The link itself, if an agent may have it opened in this app.
+    fn link_for(&self, app: &str, link: &Given) -> Result<String, String> {
+        if self.access.is_protected(app)? {
+            return Err(NO_LINK.into());
+        }
+        let checked = app_link::check(app, &link.0, &self.access.links()?);
+        checked
+            .map(Checked::into_link)
+            .map_err(|why| why.to_string())
     }
 
     /// Like the function, but says when the other app in front is a protected one or

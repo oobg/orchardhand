@@ -2288,6 +2288,25 @@ async fn the_app_switcher_is_opened_but_never_shown() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_link_is_sent_only_once() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let mut session = start(&phone, &folder);
+    let follow = || Request::Follow {
+        app: "com.apple.Maps".into(),
+        link: "https://maps.apple.com/?q=coffee".into(),
+        show: false,
+    };
+    phone.at().front = Front::App("com.example.other".into());
+    phone.at().stuck = true;
+    let answer = ask(&mut session, follow()).await;
+    assert_eq!(answer.reason.unwrap().code, "not_in_front");
+    assert_eq!(answer.app.as_deref(), Some("com.example.other"));
+    // Not even the Home Screen in between, as when an app is opened without a link.
+    let phone = phone.at();
+    assert_eq!((phone.launched.len(), phone.buttons.len()), (1, 0));
+}
+
+#[tokio::test(start_paused = true)]
 async fn the_app_switcher_stays_hidden_until_something_else_is_in_front() {
     let (phone, folder) = (Fake::new(), Folder::new());
     let mut session = start(&phone, &folder);

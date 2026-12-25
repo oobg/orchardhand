@@ -629,9 +629,11 @@ pub const MORE: &[More] = &[
         notes: &[
             "Works from any app. The app continues where it was left, for a messenger in the last chat.",
             "sent without a reason means that the app is in front.",
+            "--link has the app open a link, and needs the app's bundle ID or an alias. A search in Maps works. Other links work when the owner allowed them for this app. The iPhone does not say when an app ignores a link, so look at the screen.",
         ],
         examples: &[
             "ohand open calculator --image now.png",
+            "ohand open com.apple.Maps --link 'https://maps.apple.com/?q=coffee' --image now.png",
             "ohand open com.apple.Preferences --image now.png",
         ],
         ..NONE
@@ -1246,6 +1248,34 @@ pub const MORE: &[More] = &[
         command: "protected remove",
         notes: &["Only the owner runs this."],
         examples: &["ohand protected remove com.example.bank"],
+        ..NONE
+    },
+    More {
+        command: "links",
+        group: "For the owner: agents that use the MCP server",
+        notes: &["Also counts for the commands here. Only the owner changes the list."],
+        examples: &["ohand links list"],
+        ..NONE
+    },
+    More {
+        command: "links list",
+        notes: &["A search in Maps is always allowed and not on the list."],
+        examples: &["ohand links list"],
+        ..NONE
+    },
+    More {
+        command: "links allow",
+        notes: &[
+            "Only the owner runs this. It allows every link of this kind in this app, and some do something at once.",
+            "Links that call, write, pay, install, sign in, run a shortcut or change a setting cannot be allowed, nor can web addresses.",
+        ],
+        examples: &["ohand links allow com.example.notes notes-example"],
+        ..NONE
+    },
+    More {
+        command: "links remove",
+        notes: &["Only the owner runs this."],
+        examples: &["ohand links remove com.example.notes notes-example"],
         ..NONE
     },
     More {

@@ -29,6 +29,7 @@ macro_rules! complain {
 mod wait;
 
 mod aloud;
+pub mod app_link;
 pub mod bounded;
 pub mod check;
 pub mod cli;

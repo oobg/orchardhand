@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::{
+    app_link::Allowed,
     cli::{
         answer::{Answer as Told, Ending, Go, Key, Move as Step, Press, Request, Wait},
         devices::Found,
@@ -903,6 +904,96 @@ async fn a_preset_opens_a_page_only_where_the_owner_allows_it() {
     }
 }
 
+/// The four ways in which an agent can have an app open a link: whether it was sent, and
+/// what was said.
+async fn every_way(both: &Both, app: &str, link: &str) -> Vec<(bool, String)> {
+    let mut all = Vec::new();
+    let one = Request::Follow {
+        app: app.into(),
+        link: link.into(),
+        show: false,
+    };
+    let step = Step::Open {
+        app: app.into(),
+        link: Some(link.into()),
+    };
+    let steps = Request::Batch {
+        steps: vec![step],
+        capture: None,
+        show: false,
+    };
+    for request in [one, steps] {
+        let told = both.ask(request).await;
+        all.push((told.outcome == Ending::Sent, format!("{told:?}")));
+    }
+    let one = json!({ "app": app, "link": link, "answer": "nothing" });
+    let step = json!({ "action": "open_app", "app": app, "link": link });
+    let steps = json!({ "steps": [step], "show": false });
+    for (tool, arguments) in [("iphone_open_app", one), ("iphone_batch", steps)] {
+        let told = result(both.server.call(tool, arguments)).await;
+        let is_sent = told["structuredContent"]["outcome"] == "sent";
+        all.push((is_sent, told.to_string()));
+    }
+    all
+}
+
+#[tokio::test]
+async fn a_link_goes_only_to_an_app_that_the_owner_allows_it_for() {
+    const NOTES: &str = "com.example.notes";
+    let both = both(Fake::default()).await;
+    let store = &both.server.store;
+    let link = "notes-example://open?name=private-word";
+    let opened = |app: &str, link: &str| vec![format!("open {app} {link}"); 4];
+    let refused = async |app: &str, link: &str, words: &str| {
+        let before = both.server.phone.actions();
+        for (is_sent, said) in every_way(&both, app, link).await {
+            assert!(!is_sent && said.contains(words), "{said}");
+            assert!(!said.contains("private-word"), "{said}");
+        }
+        assert_eq!(both.server.phone.actions(), before);
+    };
+
+    let maps = "https://maps.apple.com/?q=private-word";
+    let ways = every_way(&both, "com.apple.Maps", maps).await;
+    assert!(ways.iter().all(|(is_sent, _)| *is_sent), "{ways:?}");
+    assert_eq!(both.server.phone.actions(), opened("com.apple.Maps", maps));
+
+    refused(NOTES, link, "ohand links allow com.example.notes notes-example").await;
+    let allow = |app: &str| Allowed::new(app, "notes-example").unwrap();
+    store
+        .update(|state| state.links.insert(allow(NOTES)))
+        .unwrap();
+    let ways = every_way(&both, NOTES, link).await;
+    assert!(ways.iter().all(|(is_sent, _)| *is_sent), "{ways:?}");
+    let sent = both.server.phone.actions().split_off(4);
+    assert_eq!(sent, opened(NOTES, link));
+
+    // What else is allowed is not told.
+    refused("com.example.other", link, "Only the owner").await;
+    let (_, said) = every_way(&both, "com.example.other", link).await.remove(0);
+    assert!(!said.contains(NOTES), "{said}");
+    refused("Orchard", link, "bundle ID").await;
+    refused(NOTES, "tel:private-word", "never opened").await;
+    refused(NOTES, "https://example.com/private-word", "never opened").await;
+
+    store.update(|state| state.protect(NOTES.into())).unwrap();
+    refused(NOTES, link, "protects this app").await;
+    store.update(|state| state.guide(state::SETTINGS)).unwrap();
+    refused(state::SETTINGS, "notes-example://private-word", "protects").await;
+    store.update(|state| state.unprotect(NOTES)).unwrap();
+    handover::take(store).unwrap();
+    refused(NOTES, link, "control").await;
+
+    // The link is in no file and no event.
+    let events = serde_json::to_string(&both.desk.live().events()).unwrap();
+    assert!(!events.contains("private-word"), "{events}");
+    for file in std::fs::read_dir(&both.dir).unwrap().flatten() {
+        let data = std::fs::read(file.path()).unwrap_or_default();
+        let has = String::from_utf8_lossy(&data).contains("private-word");
+        assert!(!has, "{:?}", file.path());
+    }
+}
+
 #[tokio::test]
 async fn an_agent_sees_only_the_presets_that_the_owner_shows_it() {
     let both = both(with_a_person()).await;
@@ -1639,6 +1730,7 @@ async fn an_agent_with_the_name_of_the_commands_is_told_apart() {
     };
     let order = crate::serve::desk::Order::Open {
         app: APP.into(),
+        link: None,
         then: crate::serve::desk::Then::Nothing,
     };
     both.desk.submit(caller, order).await;

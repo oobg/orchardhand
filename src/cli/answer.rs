@@ -131,6 +131,12 @@ pub enum Request {
         url: String,
         show: bool,
     },
+    /// The same with a link, as an agent may give one. See [`crate::app_link`].
+    Follow {
+        app: String,
+        link: String,
+        show: bool,
+    },
     Go {
         to: Go,
         show: bool,
@@ -180,6 +186,8 @@ pub enum Move {
     },
     Open {
         app: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        link: Option<String>,
     },
     Go {
         to: Go,

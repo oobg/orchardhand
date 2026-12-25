@@ -3337,7 +3337,7 @@ impl<C: Connect> Worker<C> {
 
     async fn open(&mut self, mut app: Launch) -> Result<Report, Reason> {
         // Only bringing an app to the front does no harm when it is done again.
-        if app.restarts() {
+        if app.restarts() || app.link.is_some() {
             self.is_settled()?;
         } else if !self.held.is_empty() {
             return Err(Reason::StillDown);
@@ -3401,8 +3401,9 @@ impl<C: Connect> Worker<C> {
             && self.switcher.is_none()
             && self.unwanted().is_none()
         {
-            let opening = (!is_expected(&front, &expect)).then_some(&expect);
-            return Err(self.without_answer(opening).await);
+            // The app in front does not show that it got the link too.
+            let shows = !is_expected(&front, &expect) && app.link.is_none();
+            return Err(self.without_answer(shows.then_some(&expect)).await);
         }
         launched.map_err(Reason::Phone)?;
         self.last_app = None;
