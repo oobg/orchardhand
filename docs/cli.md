@@ -151,15 +151,16 @@ the text may be deleted. It never types into a field that hides its text, and it
 second press of Caps Lock gets lost, the capitals may stay locked, and `ohand` cannot see that.
 
 To keep words as they are, such as commands and names, add `--keep-words`. Then `type` presses Left and Right after each word, and
-auto-correction leaves the word alone. That is two more keys for each word, which took about 0.03 seconds on a real iPhone.
+auto-correction leaves the word alone. That is two more keys for each word: about 0.15 seconds for each on a real iPhone, measured once with 20 words.
 
 - It is only for an ordinary text or message field that `ohand` can read. For a search, an address, somebody to write to or a
   field without a clear name, nothing is typed and it ends with `no_words_kept`. In an address bar the same keys take the
   address that is suggested. `ohand` goes by names in English and Korean, so it may miss such a field in another language.
 - Numbers and signs get no extra keys, and neither does the last word when nothing follows it. Return may still change that word.
 - A capital at the start of a sentence can still come. The field is compared with the text as always.
-- On a real iPhone, the two keys were only tried in Notes, with an earlier version and a space after the word. **Not known:** a full stop
-  right after the word, and other apps. This option itself was only tried with a pretend iPhone.
+- Tried on a real iPhone with iOS 27, in Notes, with a space, a comma and a full stop after the word: `grep`, `perl` and `뵈요` stayed,
+  and were changed without the option. The address bar of Safari was refused. **Not known:** other apps. Search fields were only
+  tried with a pretend iPhone.
 - If typing stops between the two keys, the message says that the cursor may be before the last letter.
 - It is not available in `ohand run` and in presets.
 
