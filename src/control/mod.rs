@@ -1542,11 +1542,14 @@ impl Ask {
     /// It is worth a new connection when this one gives no more readings. Not for what
     /// may rest on something the caller saw, because that does not count any more then.
     fn may_begin_anew(&self) -> bool {
-        match self {
-            Self::Tree(..) | Self::TapRead(..) | Self::SlideRead(..) => true,
-            Self::Capture(..) | Self::Open(..) => true,
-            _ => false,
-        }
+        matches!(
+            self,
+            Self::Tree(..)
+                | Self::TapRead(..)
+                | Self::SlideRead(..)
+                | Self::Capture(..)
+                | Self::Open(..)
+        )
     }
 
     fn is_input(&self) -> bool {
