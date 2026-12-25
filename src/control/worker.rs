@@ -2897,22 +2897,22 @@ fn check_press(press: Press) -> Result<(), Reason> {
     }
 }
 
-/// Even steps, with the finger at the end for the last one.
+/// Even steps after the hold, with the finger at the end for the last one.
 fn path_of(swipe: &Swipe) -> Result<Vec<(Point, Duration)>, Reason> {
     let invalid = |why: String| Err(Reason::Invalid(why));
     if swipe.from == swipe.to {
         return invalid("a swipe needs two different points".into());
     }
-    if swipe.time < 2 * SWIPE_FRAME || swipe.time > MAX_LONG_PRESS {
+    if swipe.time < 2 * SWIPE_FRAME || swipe.time.saturating_add(swipe.hold) > MAX_LONG_PRESS {
         return invalid(format!(
-            "a swipe lasts between {} milliseconds and {} seconds",
+            "a swipe lasts between {} milliseconds and {} seconds, with the hold",
             (2 * SWIPE_FRAME).as_millis(),
             MAX_LONG_PRESS.as_secs()
         ));
     }
     let steps = (swipe.time.as_millis() / SWIPE_FRAME.as_millis()) as u32;
     let (from, to) = (swipe.from, swipe.to);
-    (0..steps)
+    let mut path = (0..steps)
         .map(|i| {
             let part = f64::from(i) / f64::from(steps - 1);
             let at = |a: f64, b: f64| (a + (b - a) * part).clamp(0.0, 1.0);
@@ -2920,7 +2920,9 @@ fn path_of(swipe: &Swipe) -> Result<Vec<(Point, Duration)>, Reason> {
                 .map(|point| (point, swipe.time / steps))
                 .map_err(|e| Reason::Invalid(e.to_string()))
         })
-        .collect()
+        .collect::<Result<Vec<_>, _>>()?;
+    path[0].1 += swipe.hold;
+    Ok(path)
 }
 
 fn check_scroll(until: Option<&Selector>, max_steps: u32) -> Result<(), Reason> {
