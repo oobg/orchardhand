@@ -1564,7 +1564,10 @@ impl Hands<'_> {
         let list = lists.or_default().add(tree, goal)?;
         run.told.replace(Some(tree.told.clone()));
         Ok(Text {
-            text: list.text("iphone_read_screen", "its `name`"),
+            text: list.text(
+                "iphone_read_screen",
+                "its `name` in iphone_tap, or its `type` for a field without a name",
+            ),
             is_complete: false,
         })
     }
@@ -2210,7 +2213,7 @@ many agents use the iPhone, fewer are known. Read it again and choose from that"
 const NONE_OF_THESE: &str = "0 is none of these, so nothing was tapped. Read the whole screen";
 const NO_SUCH_NUMBER: &str = "nothing was tapped, because that list does not have this number";
 const NEEDS_NAME: &str = "nothing was tapped, because this may be hard to undo, so a number is not enough. Ask the user \
-first, then tap it by its name";
+first, then tap it by its name, or by its type if it has none";
 const OVERLAPPED: &str = "nothing was tapped, because something else on the screen is in the same place. Take a \
 screenshot and tap a point";
 const NO_SUCH_APP: &str = "no single installed app has this name. Give its bundle ID, such as \

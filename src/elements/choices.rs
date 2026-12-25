@@ -148,8 +148,8 @@ pub fn choices(tree: &Tree, goal: &str) -> Result<(List, Vec<Named>), Unclear> {
             || may_be_of_a_code(app, name_of(e))
             // It may be the answer.
             || !dangerous.is_empty() && !risk::only_leaves(name_of(e), &around)
-            // Nothing to judge by.
-            || !name_of(e).contains(char::is_alphanumeric)
+            // Nothing to judge by. A field only gets the keyboard.
+            || !name_of(e).contains(char::is_alphanumeric) && !is_nameless_field(tree, e)
             || risk::ends_what_is_asked(name_of(e), &all, &plain).is_some()
             || labels_of(e).any(|label| match risk::asks(label) {
                 Asks::Always => true,
@@ -160,7 +160,8 @@ pub fn choices(tree: &Tree, goal: &str) -> Result<(List, Vec<Named>), Unclear> {
     let mut found: Vec<&Element> = tree
         .elements
         .iter()
-        .filter(|e| takes_taps(e) && tree.point_of(e).is_ok())
+        .filter(|e| takes_taps(e) || is_nameless_field(tree, e))
+        .filter(|e| tree.point_of(e).is_ok())
         .collect();
     let goal = words(goal);
     found.sort_by_cached_key(|e| Reverse(fit(name_of(e), &goal)));
@@ -247,6 +248,16 @@ fn takes_taps(element: &Element) -> bool {
         element.kind,
         Button | Key | Link | SearchField | Switch | TextField
     ) && !name_of(element).trim().is_empty()
+}
+
+/// A field that can be chosen by its type alone, because it is the only one. Its value is no
+/// name, because somebody may have typed it.
+fn is_nameless_field(tree: &Tree, element: &Element) -> bool {
+    let is_same = |e: &&Element| e.kind == element.kind;
+    name_of(element).is_empty()
+        && !element.withheld.contains(&"name")
+        && Named::by_type(element.kind.into()).is_some()
+        && tree.elements.iter().filter(is_same).count() == 1
 }
 
 /// Such a key may belong to a code, unless it is one of Calculator.

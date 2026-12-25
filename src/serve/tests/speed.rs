@@ -276,6 +276,39 @@ async fn asks_what_is_in_front_only_as_often_as_needed() {
     assert_eq!(server.outcome("iphone_tap", tap).await.0, "not_sent");
 }
 
+/// The iPhone tells about another app much sooner than it answers.
+#[tokio::test]
+async fn news_of_another_app_stops_a_batch_through_the_server() {
+    let slow = Pace {
+        front: ms(1500),
+        ..AT_ONCE
+    };
+    let taps_after = async |tells: bool| {
+        let server = start(Fake::at_pace(slow)).await;
+        if tells {
+            server.phone.tells();
+        }
+        let capture = server.look().await;
+        let lifts = || {
+            let actions = server.phone.actions();
+            actions.iter().filter(|a| a.starts_with("up")).count()
+        };
+        let other = async {
+            while lifts() < 1 {
+                tokio::time::sleep(ms(5)).await;
+            }
+            server.phone.show(app_in_front("com.example.other"));
+        };
+        let batch = result(server.call("iphone_batch", seven_taps(capture, false)));
+        let (done, ()) = tokio::join!(batch, other);
+        let text = done.to_string();
+        assert!(text.contains("no longer the one"), "{text}");
+        lifts() - 1
+    };
+    assert_eq!(taps_after(true).await, 0);
+    assert_eq!(taps_after(false).await, 2);
+}
+
 #[tokio::test]
 async fn an_input_is_refused_when_something_else_came_to_the_front() {
     let server = start(Fake::default()).await;

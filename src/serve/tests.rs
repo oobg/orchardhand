@@ -2154,6 +2154,10 @@ async fn an_agent_picks_by_number_and_gets_the_next_list() {
     assert!(text.contains(expected), "{text}");
     // It says how this agent goes on, not how the commands do.
     assert!(!text.contains("ohand"), "{text}");
+    assert!(
+        text.contains("its `type` for a field without a name"),
+        "{text}"
+    );
 
     let screen = screen_in(&list);
     let pick = json!({ "pick": 1, "screen": screen, "answer": "choices", "goal": "recipes" });
@@ -4117,10 +4121,7 @@ async fn an_answer_says_why_it_has_no_picture() {
     assert_eq!(open["structuredContent"]["outcome"], "sent");
     assert_eq!(images(&open), 0);
     let why = open["structuredContent"]["detail"].as_str().unwrap();
-    assert!(
-        why.contains("No picture: the screen did not stay still"),
-        "{why}"
-    );
+    assert!(why.contains("No picture: the screen moved"), "{why}");
 }
 
 #[tokio::test]

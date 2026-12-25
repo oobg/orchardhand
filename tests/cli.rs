@@ -2379,6 +2379,120 @@ async fn a_run_taps_by_name_and_types_without_a_picture() {
     assert_eq!(phone.taps(), taps);
 }
 
+/// Like the search in Settings, which has no name and says "Search" as its value.
+#[tokio::test(start_paused = true)]
+async fn a_search_field_without_a_name_is_chosen_by_its_type() {
+    let named = || Named::by_type(Kind::SearchField).unwrap();
+    let tap = || Request::TapNamed {
+        named: named(),
+        press: Press::Once,
+        wait: Wait::Seen,
+        show: false,
+    };
+    for (names, code) in [
+        (&[][..], Some("not_found")),
+        (&[""], None),
+        (&["", "Contacts"], Some("ambiguous")),
+    ] {
+        let (phone, folder) = with_keypad();
+        let mut session = start(&phone, &folder);
+        let mut tree = menu(&[names, &["Open"]].concat());
+        let count = names.len();
+        for field in &mut tree.elements[..count] {
+            field.traits = Some(1 << 10);
+            field.value = Some("Search".into());
+        }
+        phone.at().tree = Some(tree);
+        let list = list(&mut session, "").await;
+        let nameless = list.items.iter().filter(|item| item.name.is_empty());
+        let open: Vec<_> = nameless.map(|item| item.needs_name).collect();
+        assert_eq!(open, vec![false; usize::from(code.is_none())], "{names:?}");
+        let text = list.text("`ohand screen`", "a name");
+        assert!(!text.contains("Search"), "{text}");
+        if code.is_none() {
+            let nameless = list.items.iter().find(|item| item.name.is_empty());
+            let number = nameless.unwrap().number;
+            let line = format!("{number} search_field \"\"\n");
+            assert!(text.contains(&line), "{text}");
+            let answer = ask(&mut session, pick(&list.screen, number, false)).await;
+            assert_eq!(answer.outcome, Ending::Sent, "{:?}", answer.reason);
+        }
+        let answer = ask(&mut session, tap()).await;
+        let got = answer.reason.as_ref().map(|why| why.code.as_str());
+        assert_eq!(got, code, "{names:?}");
+        let step = Move::TapNamed {
+            name: String::new(),
+            kind: Some(Kind::SearchField),
+            press: Press::Once,
+        };
+        let answer = ask(&mut session, batch(vec![step])).await;
+        let got = answer.reason.as_ref().map(|why| why.code.as_str());
+        assert_eq!(got, code, "{names:?}");
+        assert_eq!(phone.taps(), if code.is_none() { 3 } else { 0 });
+    }
+
+    // One whose name is left out, because a password is in it, may be called anything.
+    let (phone, folder) = with_keypad();
+    let mut session = start(&phone, &folder);
+    let mut tree = menu(&["hunter22", "Password"]);
+    tree.elements[0].traits = Some(1 << 10);
+    tree.elements[1].traits = Some(1 << 17 | 1 << 18 | 1 << 24);
+    tree.elements[1].value = Some("hunter22".into());
+    phone.at().tree = Some(tree);
+    let step = Move::TapNamed {
+        name: String::new(),
+        kind: Some(Kind::SearchField),
+        press: Press::Once,
+    };
+    let answer = ask(&mut session, batch(vec![step])).await;
+    let code = answer.reason.as_ref().map(|why| why.code.as_str());
+    assert_eq!((code, phone.taps()), (Some("risky"), 0));
+
+    // What was typed goes into the one that has the cursor.
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let mut tree = message_field("");
+    let traits = tree.elements[0].traits.unwrap();
+    tree.elements[0].traits = Some(traits & !(1 << 18) | 1 << 10);
+    tree.orientation = Some(Orientation::Portrait);
+    phone.at().tree = Some(tree);
+    let mut session = start(&phone, &folder);
+    let text = Move::Type {
+        text: "hi".into(),
+        keyboard: None,
+        into: Some(named()),
+    };
+    let tap = Move::TapNamed {
+        name: String::new(),
+        kind: Some(Kind::SearchField),
+        press: Press::Once,
+    };
+    let answer = ask(&mut session, batch(vec![tap, text])).await;
+    assert_eq!(answer.outcome, Ending::Sent, "{:?}", answer.reason);
+    assert_eq!(phone.at().keys, 2);
+
+    // Only a search says by its type what it is for, so a text field needs a name for a text.
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let mut tree = message_field("");
+    tree.orientation = Some(Orientation::Portrait);
+    phone.at().tree = Some(tree);
+    let mut session = start(&phone, &folder);
+    let kind = Kind::TextField;
+    let tap = Move::TapNamed {
+        name: String::new(),
+        kind: Some(kind),
+        press: Press::Once,
+    };
+    let text = Move::Type {
+        text: "hi".into(),
+        keyboard: None,
+        into: Named::by_type(kind),
+    };
+    let answer = ask(&mut session, batch(vec![tap, text])).await;
+    let code = answer.reason.as_ref().map(|why| why.code.as_str());
+    assert_eq!(code, Some("field_unclear"));
+    assert_eq!(phone.at().keys, 0);
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_run_stops_at_a_name_that_is_unclear_or_risky() {
     let near = |tree: &mut RawTree| {

@@ -299,6 +299,9 @@ impl Trail {
             Ok(_) if press != Press::Once => {
                 Did::Other("a preset taps only once, and not for longer")
             }
+            Ok(Some(named)) if named.name.trim().is_empty() => {
+                Did::Other("a preset needs a name, and what was tapped has none")
+            }
             Ok(Some(Named {
                 number: None,
                 kind: Some(kind),
@@ -584,7 +587,8 @@ mod tests {
     #[test]
     fn what_a_preset_cannot_do_makes_no_draft_and_the_reason_names_nothing() {
         type Do = fn(&mut Trail);
-        let cases: [(Do, &str); 14] = [
+        let cases: [(Do, &str); 15] = [
+            (|t| tap(t, Kind::SearchField, ""), "has none"),
             (|t| t.other("it tapped a place"), "place"),
             (|t| t.other(UNCLEAR), "arrived"),
             (|t| tap(t, Kind::Button, "OK"), "question"),

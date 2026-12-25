@@ -401,8 +401,8 @@ impl From<&Unclear> for Why {
             Unclear::NoName => Code::Invalid,
             Unclear::NoApp => Code::Covered,
             Unclear::Incomplete => Code::Incomplete,
-            Unclear::NotFound | Unclear::NoSuchNumber(_) => Code::NotFound,
-            Unclear::Ambiguous(_) => Code::Ambiguous,
+            Unclear::NotFound | Unclear::NoField | Unclear::NoSuchNumber(_) => Code::NotFound,
+            Unclear::Ambiguous(_) | Unclear::SeveralFields => Code::Ambiguous,
             Unclear::NotTappable => Code::NotTappable,
             Unclear::Risky => Code::Risky,
         };
