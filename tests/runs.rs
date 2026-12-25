@@ -94,3 +94,73 @@ async fn a_run_that_was_killed_is_not_repeated_by_itself() {
     let presses = phone.at().buttons.iter().filter(|(_, down)| *down).count();
     assert_eq!(presses, 1);
 }
+
+/// Presses Ctrl-C, as in a terminal.
+#[cfg(unix)]
+fn interrupt(child: &tokio::process::Child) {
+    let id = child.id().unwrap().to_string();
+    let sent = std::process::Command::new("kill")
+        .args(["-INT", &id])
+        .status();
+    assert!(sent.unwrap().success());
+}
+
+/// Nothing was sent, so the next one may run. Once it has begun, nobody can tell.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_that_is_stopped_before_its_turn_was_not_sent() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let _keeping = keep(&folder, &phone, LONG).await;
+    let [first, daily] = ["home\nwait 8\n", "home\nwait 10\n"].map(|text| {
+        let file = folder.0.join(format!("{}.txt", text.len()));
+        std::fs::write(&file, text).unwrap();
+        file.to_str().unwrap().to_owned()
+    });
+    let start = |args: &[&str]| {
+        let mut command = tokio::process::Command::from(ohand(&folder));
+        command.args(args).stdin(std::process::Stdio::null());
+        command.stdout(std::process::Stdio::piped());
+        command.kill_on_drop(true).spawn().unwrap()
+    };
+    let state = |name: &str| {
+        let all = runs::list(&folder.0).unwrap();
+        all.iter().find(|run| run.name == name).map(|run| run.state)
+    };
+    let daily = [
+        "run",
+        &daily,
+        "--name",
+        "daily",
+        "--once-per",
+        "1d",
+        "--json",
+    ];
+
+    let presses = || phone.at().buttons.iter().filter(|(_, down)| *down).count();
+
+    let holds = start(&["run", &first, "--name", "first"]);
+    wait_while!(presses() == 0);
+    let waits = start(&daily);
+    wait_while!(state("daily") != Some(State::Queued));
+    // It has to reach the background process first.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    interrupt(&waits);
+    let stopped = waits.wait_with_output().await.unwrap();
+    let answer: serde_json::Value = serde_json::from_slice(&stopped.stdout).unwrap();
+    assert_eq!(answer["outcome"], "not_sent", "{answer}");
+    assert_eq!(
+        (code(&stopped), stopped.status.code()),
+        ("stopped".into(), Some(3))
+    );
+    assert_eq!(state("daily"), Some(State::NotSent));
+    assert_eq!(presses(), 1);
+    holds.wait_with_output().await.unwrap();
+
+    let runs = start(&daily);
+    wait_while!(presses() == 1);
+    interrupt(&runs);
+    let stopped = runs.wait_with_output().await.unwrap();
+    let answer: serde_json::Value = serde_json::from_slice(&stopped.stdout).unwrap();
+    assert_eq!(answer["outcome"], "unknown", "{answer}");
+    assert_eq!(state("daily"), Some(State::Unknown));
+}

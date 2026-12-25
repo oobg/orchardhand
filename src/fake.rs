@@ -109,6 +109,8 @@ struct State {
     actions: Vec<String>,
     /// When the Home button went down.
     homes: Vec<std::time::Instant>,
+    /// See [`Fake::has_an_app_with_a_dot`].
+    dotted: bool,
     connections: usize,
     looks: usize,
     /// How often it began to get ready.
@@ -172,6 +174,7 @@ impl Default for Fake {
             flashes: false,
             actions: Vec::new(),
             homes: Vec::new(),
+            dotted: false,
             connections: 0,
             looks: 0,
             preparations: 0,
@@ -274,6 +277,12 @@ impl Fake {
     /// Whether it was made ready for touches or keys and not released since.
     pub fn is_ready(&self) -> bool {
         self.state().ready
+    }
+
+    /// The app `Example.com`, which has the ID `com.example.dotted`. The name is no ID, so
+    /// the iPhone refuses to open that.
+    pub fn has_an_app_with_a_dot(&self) {
+        self.state().dotted = true;
     }
 
     /// When each press of the Home button arrived.
@@ -608,10 +617,13 @@ impl Device for Fake {
             name: name.into(),
             bundle_id: bundle_id.into(),
         };
-        let apps = vec![
+        let mut apps = vec![
             app("Orchard", "com.example.orchard"),
             app("Passwords", "com.apple.Passwords"),
         ];
+        if self.state().dotted {
+            apps.push(app("Example.com", "com.example.dotted"));
+        }
         Box::pin(async move {
             if is_silent {
                 std::future::pending::<()>().await;
@@ -622,6 +634,9 @@ impl Device for Fake {
 
     async fn launch(&mut self, app: &Launch) -> Result<(), Fault> {
         self.before_action()?;
+        if self.state().dotted && app.app == "Example.com" {
+            return Err(Fault::Failed("the iPhone refused to open the app".into()));
+        }
         if self.state().trouble == Trouble::Apps {
             std::future::pending::<()>().await;
         }

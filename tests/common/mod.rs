@@ -87,10 +87,14 @@ pub struct Phone {
     pub launched: Vec<String>,
     /// Names of more apps that are installed.
     pub others: Vec<String>,
+    /// It refuses to open an app that is not in the list.
+    pub knows_its_apps: bool,
     /// Opening an app does nothing until the Home button is pressed.
     pub stuck: bool,
     /// The iPhone refuses to open an app.
     pub refuses: bool,
+    /// It does so once the Home button was pressed.
+    pub refuses_after_home: bool,
     /// The Home button does nothing.
     pub ignores_home: bool,
     /// How long after it was asked for another app covers the screen. `None` when
@@ -112,6 +116,14 @@ pub struct Phone {
 pub type OnLift = Box<dyn FnMut(&mut Phone) + Send>;
 
 impl Phone {
+    fn more_apps(&self) -> Vec<App> {
+        let app = |(name, n): (&String, usize)| App {
+            name: name.clone(),
+            bundle_id: format!("com.example.other{n}"),
+        };
+        self.others.iter().zip(1..).map(app).collect()
+    }
+
     /// From now on something on the screen always moves.
     pub fn moves(&mut self) {
         self.reacts = false;
@@ -177,8 +189,10 @@ impl Fake {
             buttons: Vec::new(),
             launched: Vec::new(),
             others: Vec::new(),
+            knows_its_apps: false,
             stuck: false,
             refuses: false,
+            refuses_after_home: false,
             ignores_home: false,
             covers_after: Some(Duration::ZERO),
             banner_after: None,
@@ -387,10 +401,7 @@ impl Device for Fake {
             name: name.into(),
             bundle_id: id.into(),
         };
-        let others = self.at().others.clone();
-        let mut apps: Vec<App> = (others.iter().zip(1..))
-            .map(|(name, n)| app(name, &format!("com.example.other{n}")))
-            .collect();
+        let mut apps = self.at().more_apps();
         apps.extend([
             app("Notes", APP),
             app("Bank", BANK),
@@ -411,7 +422,10 @@ impl Device for Fake {
 
     async fn launch(&mut self, app: &Launch) -> Result<(), Fault> {
         let mut phone = self.at();
-        if phone.refuses {
+        let is_there = |id: &str| {
+            [APP, BANK].contains(&id) || phone.more_apps().iter().any(|a| a.bundle_id == id)
+        };
+        if phone.refuses || phone.knows_its_apps && !is_there(&app.app) {
             return Err(Fault::Failed("refused".into()));
         }
         phone.launched.push(app.app.clone());
@@ -507,6 +521,7 @@ impl Device for Fake {
             Button::Home if down && !phone.ignores_home => {
                 phone.front = Front::Home;
                 phone.stuck = false;
+                phone.refuses |= phone.refuses_after_home;
                 drop(phone);
                 self.cover();
             }

@@ -566,6 +566,8 @@ pub(super) struct Switch {
     let_go: Arc<Mutex<Vec<(u64, bool)>>>,
     /// The owner takes control when that many more apps were checked.
     take_after: Arc<AtomicU64>,
+    /// That many checks later, whether an app is protected cannot be read once.
+    unreadable_after: Arc<AtomicU64>,
     log: Arc<Mutex<Vec<String>>>,
     /// The next entry of the log waits for this.
     before_log: Arc<Mutex<Option<std::sync::mpsc::Receiver<()>>>>,
@@ -621,6 +623,10 @@ impl Access for Switch {
         let left = self.take_after.load(Ordering::SeqCst);
         if left > 0 && self.take_after.fetch_sub(1, Ordering::SeqCst) == 1 {
             self.take();
+        }
+        let left = self.unreadable_after.load(Ordering::SeqCst);
+        if left > 0 && self.unreadable_after.fetch_sub(1, Ordering::SeqCst) == 1 {
+            return Err("unreadable".into());
         }
         Ok(false)
     }
@@ -4231,6 +4237,63 @@ fn hides_switcher(answer: &Answer) {
         }
         other => panic!("{other:?}"),
     }
+}
+
+/// Its name looks like a bundle ID. The ID behind it follows the same rules as any other.
+#[tokio::test]
+async fn an_agent_opens_an_app_with_a_dot_in_its_name() {
+    let (phone, store) = (Fake::default(), temporary());
+    phone.has_an_app_with_a_dot();
+    let (id, _) = connect(&store, Rights::ALL, "test");
+    let me = || Caller {
+        connection: id.clone(),
+        app: "Test".into(),
+    };
+    let desk = desk_for(&phone, store.clone());
+    let answer = desk.submit(me(), open("Example.com")).await;
+    assert_eq!(outcome(&answer), Outcome::Sent, "{answer:?}");
+    assert_eq!(phone.actions(), ["open com.example.dotted"]);
+
+    let protect = |s: &mut state::State| s.protected.insert("com.example.dotted".into());
+    store.update(protect).unwrap();
+    phone.show(app_in_front(APP));
+    let Answer::Acted(refused) = desk.submit(me(), open("Example.com")).await else {
+        panic!()
+    };
+    assert_eq!(refused.outcome, Outcome::NotSent, "{refused:?}");
+    assert!(refused.detail.unwrap().contains("protect"));
+    assert_eq!(phone.actions().len(), 1);
+    desk.close().await;
+}
+
+/// Whatever fails after a batch was sent, nobody may hear that it was not.
+#[tokio::test]
+async fn a_batch_that_was_sent_says_so_also_when_its_picture_cannot_be_shown() {
+    let mut without_picture = 0;
+    for checks in 1..=12 {
+        let (phone, access) = (Fake::default(), Switch::default());
+        let desk = desk_for(&phone, access.clone());
+        access.unreadable_after.store(checks, Ordering::SeqCst);
+        let order = Order::Batch {
+            steps: vec![Move::Open("com.example.orchard".into()), Move::Picture],
+            capture: None,
+            then: Then::Nothing,
+        };
+        let answer = desk.submit(caller(), order).await;
+        let Answer::Batch(batch) = answer else {
+            panic!("{answer:?}")
+        };
+        if !phone.actions().is_empty() {
+            assert_ne!(batch.outcome, Outcome::NotSent, "{batch:?}");
+            let is_done = (batch.outcome, batch.done) == (Outcome::Sent, 2);
+            without_picture += usize::from(is_done && batch.pictures.is_empty());
+        }
+        desk.close().await;
+    }
+    assert!(
+        without_picture > 0,
+        "the check at the end was never reached"
+    );
 }
 
 fn is_view(answer: &Answer) -> bool {

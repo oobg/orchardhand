@@ -1612,6 +1612,21 @@ impl Session {
         Ok(answer)
     }
 
+    /// Whether the owner protects this app, which may then only be opened.
+    fn may_open(&self, bundle_id: &str, has_link: bool) -> Result<bool, Why> {
+        let policy = self.rules.permit()?;
+        if !policy.may_open(bundle_id) {
+            return Err(Why::new(Code::Protected, "the owner protects this app"));
+        }
+        if has_link && !policy.may_follow_links(bundle_id) {
+            return Err(Why::new(
+                Code::Protected,
+                "the owner protects this app, and it may only be opened without a link",
+            ));
+        }
+        Ok(policy.protects(bundle_id))
+    }
+
     async fn open(
         &mut self,
         app: &str,
@@ -1624,17 +1639,7 @@ impl Session {
             bundle_id,
             by_sound,
         } = found.remove(0);
-        let policy = self.rules.permit()?;
-        if !policy.may_open(&bundle_id) {
-            return Err(Why::new(Code::Protected, "the owner protects this app"));
-        }
-        let is_guided = policy.protects(&bundle_id);
-        if link.is_some() && !policy.may_follow_links(&bundle_id) {
-            return Err(Why::new(
-                Code::Protected,
-                "the owner protects this app, and it may only be opened without a link",
-            ));
-        }
+        let mut is_guided = self.may_open(&bundle_id, link.is_some())?;
         let mut launch = Launch {
             app: bundle_id,
             link: link.map(Into::into),
@@ -1646,6 +1651,17 @@ impl Session {
         let mut report = timer
             .time("input", self.watched(control.open(launch.clone())))
             .await;
+        let meant = match report.1 {
+            None => control.app_meant(app, &report.0).await,
+            Some(_) => None,
+        };
+        if let Some(bundle_id) = meant {
+            is_guided = self.may_open(&bundle_id, link.is_some())?;
+            launch.app = bundle_id;
+            report = timer
+                .time("input again", self.watched(control.open(launch.clone())))
+                .await;
+        }
         let mut tries = "the app was opened";
         if is_behind(&report) {
             // Opening twice does no harm, and from the Home Screen nothing is in
@@ -1658,9 +1674,14 @@ impl Session {
                 // It has the address already.
                 launch.link = None;
                 tries = "the app was opened twice, the second time from the Home Screen,";
+                let first = report.0.outcome;
                 report = timer
                     .time("input again", self.watched(control.open(launch)))
                     .await;
+                // The first one went out, whatever became of the second.
+                if report.0.outcome == Outcome::NotSent {
+                    report.0.outcome = first;
+                }
             }
         }
         if self.switcher.is_open() {

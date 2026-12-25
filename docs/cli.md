@@ -816,7 +816,8 @@ refuses it on cellular data.
   running. When the connection is lost for good, it ends sooner, and the next command connects again.
 - Nothing starts it when the computer starts.
 - It remembers the last picture. A new process starts without one.
-- Ctrl-C on a command stops its input and lifts the finger. The result is `unknown` then.
+- Ctrl-C on a command stops its input and lifts the finger. The result is `unknown` then. While the command still
+  waits for another one, nothing was sent, and the result is `not_sent`.
 
 **Two computers that use the same iPhone do not know about each other.** Their inputs can mix, so use one at a time.
 

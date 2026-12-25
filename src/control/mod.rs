@@ -1648,6 +1648,8 @@ pub struct HandOver {
 
 /// How long [`Control::hand_over`] waits for [`HandOver::at_rest`].
 const REST: Duration = Duration::from_secs(3);
+/// How long [`Control::app_meant`] waits for the list of apps.
+const MEANT: Duration = Duration::from_secs(5);
 
 #[derive(Clone)]
 pub struct Control {
@@ -1818,6 +1820,21 @@ impl Control {
         self.ask(|tx| Ask::Resolve(app.into(), tx))
             .await
             .unwrap_or_else(|(_, e)| Err(e))
+    }
+
+    /// The app that was meant when opening `asked` was refused, because its name looks
+    /// like a bundle ID. Only the exact name of one app counts. Whoever asks has to check
+    /// the rules for it again.
+    pub async fn app_meant(&self, asked: &str, report: &Report) -> Option<String> {
+        let was_refused = report.outcome == Outcome::NotSent
+            && matches!(report.reason, Some(Reason::Phone(Fault::Failed(_))));
+        if !was_refused || !worker::is_bundle_id(asked) || self.are_apps_silent() {
+            return None;
+        }
+        let apps = tokio::time::timeout(MEANT, self.apps()).await.ok()?.ok()?;
+        let mut named = apps.iter().filter(|a| a.name.eq_ignore_ascii_case(asked));
+        let one = named.next().filter(|app| app.bundle_id != asked)?;
+        named.next().is_none().then(|| one.bundle_id.clone())
     }
 
     /// Read the screen as text, waiting at most `wait` for the phone.

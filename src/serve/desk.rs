@@ -2193,7 +2193,7 @@ impl Hands<'_> {
             _ => None,
         };
         // Before asking what is in front, so that the answer is new when it is used.
-        let opened = match run.order {
+        let mut opened = match run.order {
             Order::Open { app, .. } => Some(self.app_called(app).await?),
             _ => None,
         };
@@ -2366,7 +2366,7 @@ impl Hands<'_> {
                 control.type_text_and(text, then.wait(Wait::Drawn)).await
             }
             (Order::Open { app, .. }, _) => {
-                let app = Launch {
+                let mut launch = Launch {
                     app: opened.clone().unwrap_or(app),
                     ready: then == Then::Picture,
                     ..Launch::default()
@@ -2374,7 +2374,24 @@ impl Hands<'_> {
                 if self.switcher.is_open() {
                     self.switcher.begins();
                 }
-                control.open(app).await
+                let report = control.open(launch.clone()).await;
+                match control.app_meant(&launch.app, &report).await {
+                    None => report,
+                    Some(id) => {
+                        if self.access.is_protected(&id).unwrap_or(true) {
+                            run.ended.set(Some(Outcome::NotSent));
+                            if let Some(grants) = grants {
+                                self.guiding.go_on(grants);
+                            }
+                            return Err(PROTECTED_TO_OPEN.into());
+                        }
+                        run.apps.borrow_mut().push(id.clone());
+                        self.live.aim(run.input, &id);
+                        opened = Some(id.clone());
+                        launch.app = id;
+                        control.open(launch).await
+                    }
+                }
             }
             _ => {
                 return Err("this is not an action".into());

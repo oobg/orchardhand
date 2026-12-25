@@ -226,7 +226,18 @@ impl Desk {
             } else {
                 self.patience()
             };
-            let Some(answer) = in_time(answer, &fate, most).await else {
+            let mut answer = std::pin::pin!(in_time(answer, &fate, most));
+            let answer = tokio::select! {
+                biased;
+                answer = &mut answer => answer,
+                () = coming.left.cancelled() => {
+                    if fate.decide() {
+                        return refused(left());
+                    }
+                    answer.await
+                }
+            };
+            let Some(answer) = answer else {
                 return refused(Why::new(Code::Busy, WAITED));
             };
             let control = match answer {

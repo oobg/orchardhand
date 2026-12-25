@@ -1449,12 +1449,16 @@ async fn ask_and(
     began: &(dyn Fn() + Sync),
 ) -> Result<Answer> {
     let say = |message: &str| eprintln!("{message}");
+    let stop = CancellationToken::new();
+    let asked = keeper::ask_until(&stop, dir, address, request, &say, began);
+    let stops = async {
+        let _ = tokio::signal::ctrl_c().await;
+        stop.cancel();
+        std::future::pending().await
+    };
     tokio::select! {
-        answer = keeper::ask(dir, address, request, &say, began) => answer,
-        // Leaving is enough to stop the request.
-        _ = tokio::signal::ctrl_c() => {
-            Ok(keeper::interrupted(request, Why::new(Code::Stopped, "you stopped it")))
-        }
+        answer = asked => answer,
+        () = stops => unreachable!("never ends"),
     }
 }
 
