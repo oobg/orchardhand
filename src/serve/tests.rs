@@ -16,7 +16,7 @@ use url::Url;
 
 use super::{
     access::{Access, Caller, Need},
-    desk::{Answer, Hidden, Move, Order},
+    desk::{Answer, Hidden, Move, Order, Then},
     live::Live,
     state::{ACCESS_TOKEN_LIFE, APPROVAL_LIFE, Tokens, temporary},
     *,
@@ -1890,6 +1890,21 @@ async fn the_screen_is_read_as_text_and_that_is_no_look() {
     assert!(section.contains("Pick"), "{section}");
     let none = read(json!({ "section": "Other" })).await;
     assert_eq!(none["isError"], true);
+    let summary = read(json!({ "summary": "ko" })).await.to_string();
+    assert!(
+        summary.contains("입니다") && summary.contains("Pick"),
+        "{summary}"
+    );
+    assert!(
+        !summary.contains("[e1]") && !summary.contains("hunter2"),
+        "{summary}"
+    );
+    for mixed in [
+        json!({ "summary": "en", "outline": true }),
+        json!({ "summary": "en", "choices": "" }),
+    ] {
+        assert_eq!(read(mixed).await["isError"], true);
+    }
     let partly = start(Fake::default()).await;
     partly.phone.shows(RawTree {
         elements: vec![RawElement::default()],
@@ -2990,9 +3005,21 @@ async fn logged_actions(store: &Store, action: &str, result: &str) -> String {
 /// Its agent hangs up while it runs.
 async fn abandon(server: &Server, tool: &str, arguments: Value) {
     let before = server.phone.actions().len();
-    let connection = server.send(&server.raw(tool, arguments)).await;
+    // The iPhone does not answer until the server has noticed.
+    let (noticed, holding) = std::sync::mpsc::channel::<()>();
+    server.phone.during_input(move || {
+        let _ = holding.recv();
+    });
+    let mut connection = server.send(&server.raw(tool, arguments)).await;
     wait_while!(server.phone.actions().len() == before);
-    drop(connection);
+    connection.shutdown().await.unwrap();
+    // The server closes its side when it gives the request up.
+    let mut answer = Vec::new();
+    let _ = connection.read_to_end(&mut answer).await;
+    assert!(answer.is_empty(), "it was answered");
+    // The request runs in a task of its own, which was told already.
+    tokio::task::yield_now().await;
+    drop(noticed);
     let done = || {
         let entries = journal::read(&server.store, 1).unwrap();
         entries.last().is_some_and(|e| e.action == tool)
@@ -3940,7 +3967,7 @@ async fn the_page_shows_a_batch_as_one_action() {
         let batch = Order::Batch {
             steps,
             capture: None,
-            show: false,
+            then: Then::Nothing,
         };
         window.desk.submit(caller.clone(), batch).await;
         let last = |now: &Value| now["events"].as_array().unwrap().last().cloned();
@@ -4008,7 +4035,7 @@ async fn the_app_switcher_that_a_command_left_open_is_not_shown() {
     let batch = |steps: Vec<Move>| Order::Batch {
         steps,
         capture: None,
-        show: true,
+        then: Then::Picture,
     };
 
     for leave in [Move::Open("com.example.other".into()), Move::Home] {
@@ -4612,7 +4639,7 @@ async fn a_server_that_is_killed_during_an_input_leaves_a_doubt() {
     let batch = Order::Batch {
         steps: vec![Move::Open("com.example.other".into())],
         capture: None,
-        show: false,
+        then: Then::Nothing,
     };
     for order in [open("com.example.next"), batch] {
         let (left, meanwhile) = std::sync::mpsc::channel();

@@ -24,6 +24,7 @@ pub(crate) mod picture;
 mod points;
 pub(crate) mod preset;
 pub mod reason;
+pub mod revealed;
 pub mod rules;
 pub mod runs;
 pub mod saved;
@@ -40,6 +41,7 @@ pub mod terminal;
 pub mod through;
 pub(crate) mod times;
 pub mod update;
+mod uses;
 pub mod versions;
 pub mod way;
 pub mod wire;
@@ -62,7 +64,7 @@ use crate::{
         Format, Language, Report,
         compare::{self, Unlike},
     },
-    elements::{Bounds, Kind as ElementKind, Named, Part, Spot},
+    elements::{self, Bounds, Kind as ElementKind, Named, Part, Spot},
     notices::{self, Feed, Kind, Told},
     phone::{Error, Phone, Point, Result},
     serve::{handover, state::Store},
@@ -76,11 +78,14 @@ use reason::Code;
 use rules::Rules;
 use runs::Run;
 use saved::Address;
+use screen_state::ScreenState;
 use speak::{News, Speaker};
 use zones::{Area, Zone, Zones};
 
 /// Slow enough that a list does not glide far.
 const SWIPE_SECONDS: f64 = 0.5;
+/// How far apart two fingers are at most, as a part of the width of the screen.
+const WIDE: f64 = 0.6;
 
 #[derive(Subcommand)]
 pub enum Command {
@@ -125,6 +130,11 @@ pub enum Command {
         /// Only read the section with this name, as in --outline
         #[arg(long, value_name = "NAME", conflicts_with_all = ["image", "json", "outline"])]
         section: Option<String>,
+        /// Only say which app it is, what may be the title and what can be done. In a
+        /// terminal in the language of this computer, or choose with --summary=ko
+        #[arg(long, value_name = "LANGUAGE", num_args = 0..=1, require_equals = true,
+            conflicts_with_all = ["image", "json", "ids", "outline", "section"])]
+        summary: Option<Option<elements::Language>>,
         #[command(flatten)]
         out: Out,
     },
@@ -214,6 +224,40 @@ pub enum Command {
         #[command(flatten)]
         out: Out,
     },
+    /// Zoom with two fingers around a point
+    Pinch {
+        /// From 0 at the left edge to 1 at the right
+        x: f64,
+        /// From 0 at the top to 1 at the bottom
+        y: f64,
+        /// How much larger it gets, from 0.2 to 5. 2 opens the fingers to twice as far apart, 0.5 closes them to half
+        #[arg(long, value_name = "FACTOR", value_parser = zoom)]
+        zoom: f64,
+        /// How long it takes, up to 10
+        #[arg(long, value_name = "SECONDS", default_value_t = SWIPE_SECONDS)]
+        time: f64,
+        #[command(flatten)]
+        look: Look,
+        #[command(flatten)]
+        out: Out,
+    },
+    /// Turn two fingers around a point
+    Rotate {
+        /// From 0 at the left edge to 1 at the right
+        x: f64,
+        /// From 0 at the top to 1 at the bottom
+        y: f64,
+        /// How far, clockwise. Less than 0 turns the other way
+        #[arg(long, value_name = "DEGREES", allow_negative_numbers = true)]
+        by: f64,
+        /// How long it takes, up to 10
+        #[arg(long, value_name = "SECONDS", default_value_t = SWIPE_SECONDS)]
+        time: f64,
+        #[command(flatten)]
+        look: Look,
+        #[command(flatten)]
+        out: Out,
+    },
     /// Move a slider to a value, found by its name, and read the value again
     Slide {
         /// What has exactly this name in `ohand screen`. Needs no picture
@@ -290,7 +334,7 @@ pub enum Command {
     },
     /// Type commands one after another. This is not a shell on the iPhone
     Shell,
-    /// Run steps from a file without a pause in between: tap, swipe, type, open,
+    /// Run steps from a file without a pause in between: tap, swipe, pinch, rotate, type, open,
     /// home, back, recents and wait SECONDS, one per line. Stops at the first surprise
     Run {
         /// The steps, one per line. Use - for standard input
@@ -386,6 +430,9 @@ pub enum Command {
         /// Print JSON
         #[arg(long)]
         json: bool,
+        /// Go on, with one line whenever something else is known. Ends with Ctrl-C
+        #[arg(long)]
+        watch: bool,
     },
     /// Wait until something happens
     Wait {
@@ -628,6 +675,16 @@ pub enum PresetAction {
         /// From `ohand preset list`
         name: String,
     },
+    /// Let agents see the name of one of your own. Only the owner does this
+    Reveal {
+        /// From `ohand preset list`
+        name: String,
+    },
+    /// Take that back
+    Hide {
+        /// From `ohand preset list`
+        name: String,
+    },
     /// Find out where its places are on this iPhone. Opens the app, presses nothing
     Measure {
         /// From `ohand preset list`
@@ -666,6 +723,11 @@ pub enum SkillAction {
     },
     /// Make a draft a preset, for `ohand do`. Only the owner does this
     Accept {
+        /// From `ohand skill list`
+        name: String,
+    },
+    /// Change the steps of a preset in your editor. Only the owner does this
+    Edit {
         /// From `ohand skill list`
         name: String,
     },
@@ -722,6 +784,10 @@ impl Command {
                 | Self::Choices { .. }
                 | Self::Pick { .. }
                 | Self::Screen { outline: true, .. }
+                | Self::Screen {
+                    summary: Some(_),
+                    ..
+                }
                 | Self::Screen {
                     section: Some(_),
                     ..
@@ -795,13 +861,15 @@ impl Command {
             Self::Preset { action } => {
                 matches!(
                     action,
-                    PresetAction::Save { .. } | PresetAction::Remove { .. }
+                    PresetAction::Save { .. }
+                        | PresetAction::Remove { .. }
+                        | PresetAction::Reveal { .. }
                 )
             }
             Self::Zone { action } => matches!(action, ZoneAction::Remove { .. }),
             Self::Skill { action } => matches!(
                 action,
-                SkillAction::Accept { .. } | SkillAction::Remove { .. }
+                SkillAction::Accept { .. } | SkillAction::Edit { .. } | SkillAction::Remove { .. }
             ),
             Self::Type { text, .. } => text == "-",
             Self::Run { file, .. } => file == Path::new("-"),
@@ -955,8 +1023,34 @@ async fn carry_out(mut command: Command, given: Option<Address>) -> Result<ExitC
             event,
             timeout,
             json,
-        } => return wait(&dir, event, timeout, json).await,
-        Command::State { json: as_json } => {
+        } => {
+            // Only the process with the connection knows.
+            let address = match event {
+                Kind::ScreenState => Some(saved_or(find(given)?)?),
+                _ => None,
+            };
+            return wait(&dir, address, event, timeout, json).await;
+        }
+        Command::State {
+            json: as_json,
+            watch: true,
+        } => {
+            let each = |state: &ScreenState| {
+                let line = match as_json {
+                    true => json(state)?,
+                    false => state.line(),
+                };
+                writeln!(std::io::stdout(), "{line}")
+                    .map_err(|e| Error::Invalid(format!("cannot print: {e}")))
+            };
+            let address = saved_or(find(given)?)?;
+            tokio::select! {
+                ended = keeper::follow_state(&dir, &address, each) => ended?,
+                _ = tokio::signal::ctrl_c() => {}
+            }
+            return Ok(ExitCode::SUCCESS);
+        }
+        Command::State { json: as_json, .. } => {
             let state = keeper::state(&dir, &saved_or(find(given)?)?).await?;
             match &state.reason {
                 _ if as_json => println!("{}", json(&state)?),
@@ -1637,6 +1731,14 @@ async fn use_skill(dir: &Path, action: SkillAction) -> Result<ExitCode> {
             };
             println!("{}", words.told_in(language, &setup::words::this_program()));
         }
+        SkillAction::Edit { name } => {
+            let person = own::person();
+            if skill::edit(dir, &name, &skill::editor(), person.as_deref()).await? {
+                println!("Saved. `ohand do {name}` runs it.");
+            } else {
+                println!("Nothing was changed.");
+            }
+        }
         SkillAction::Remove { name } => {
             if skill::remove(dir, &name, own::person().as_deref()).await? {
                 println!("Removed.");
@@ -1661,12 +1763,12 @@ async fn use_preset(
             for link in &links::ALL {
                 println!("{}  {}", link.name, link.about);
             }
-            for (name, about) in own::list(dir) {
+            for (name, about) in own::list_with_uses(dir) {
                 println!("{name}  {about}");
             }
         }
         PresetAction::Show { name } if !preset::is_built_in(&name) => {
-            println!("{}", own::Own::load(dir, &name)?.describe());
+            println!("{}", own::show(dir, &name)?);
         }
         PresetAction::Show { name } => println!(
             "{}",
@@ -1689,6 +1791,19 @@ async fn use_preset(
             } else {
                 println!("Nothing was removed.");
             }
+        }
+        PresetAction::Reveal { name } => {
+            if revealed::reveal(dir, &name, own::person().as_deref()).await? {
+                println!(
+                    "Agents see its name and its app now. `ohand preset hide {name}` takes that back."
+                );
+            } else {
+                println!("Agents do not see it.");
+            }
+        }
+        PresetAction::Hide { name } => {
+            revealed::hide(dir, &name)?;
+            println!("Agents do not see it any more. What they saw before, they may remember.");
         }
         PresetAction::Measure {
             name,
@@ -1946,10 +2061,40 @@ async fn follow(dir: &Path, mut each: impl FnMut(&serde_json::Value) -> Result<(
 
 /// The exit code is 0 when it happened, 4 when nobody knows and 6 when the time ran
 /// out.
-async fn wait(dir: &Path, kind: Kind, seconds: u32, as_json: bool) -> Result<ExitCode> {
+async fn wait(
+    dir: &Path,
+    address: Option<Address>,
+    kind: Kind,
+    seconds: u32,
+    as_json: bool,
+) -> Result<ExitCode> {
     let feed = Feed::new(dir, CancellationToken::new());
     let _following = AbortOnDropHandle::new(tokio::spawn(feed.clone().follow()));
-    let told = Told::from(feed.wait(kind, Duration::from_secs(seconds.into())).await);
+    let waiting = feed.wait(kind, Duration::from_secs(seconds.into()));
+    let telling = async {
+        let Some(address) = &address else {
+            return std::future::pending().await;
+        };
+        // What was known before is no news.
+        let mut known: Option<ScreenState> = None;
+        let each = |state: &ScreenState| {
+            match &mut known {
+                Some(known) => {
+                    if known.learns(state) {
+                        feed.tell(kind);
+                    }
+                }
+                None => known = Some(state.clone()),
+            }
+            Ok(())
+        };
+        keeper::follow_state(dir, address, each).await
+    };
+    let told = tokio::select! {
+        biased;
+        told = waiting => Told::from(told),
+        ended = telling => return ended.map(|()| ExitCode::FAILURE),
+    };
     if as_json {
         println!("{}", json(&told)?);
     }
@@ -2059,6 +2204,15 @@ fn batch(
 
 type Asked = (Request, Option<PathBuf>, Out);
 
+/// English for agents and scripts, whose output is no terminal.
+fn language_of_the_reader() -> elements::Language {
+    use setup::words::Language;
+    match Language::of_this_computer() {
+        Language::Korean if std::io::stdout().is_terminal() => elements::Language::Korean,
+        _ => elements::Language::English,
+    }
+}
+
 fn request(command: Command) -> Result<Asked> {
     Ok(match command {
         Command::Apps { out } => (Request::Apps, None, out),
@@ -2067,15 +2221,19 @@ fn request(command: Command) -> Result<Asked> {
             ids,
             outline,
             section,
+            summary,
             out,
         } => (
             Request::Read {
                 json: out.json,
                 ids,
-                part: match section {
-                    Some(name) => Part::Section(name),
-                    None if outline => Part::Outline,
-                    None => Part::All,
+                part: match (summary, section) {
+                    (Some(language), _) => {
+                        Part::Summary(language.unwrap_or_else(language_of_the_reader))
+                    }
+                    (None, Some(name)) => Part::Section(name),
+                    (None, None) if outline => Part::Outline,
+                    (None, None) => Part::All,
                 },
             },
             None,
@@ -2172,6 +2330,22 @@ fn request(command: Command) -> Result<Asked> {
             };
             (request, look.image, out)
         }
+        Command::Pinch {
+            x,
+            y,
+            zoom,
+            time,
+            look,
+            out,
+        } => (moving(pinch((x, y), zoom, time), &look), look.image, out),
+        Command::Rotate {
+            x,
+            y,
+            by,
+            time,
+            look,
+            out,
+        } => (moving(rotation((x, y), by, time), &look), look.image, out),
         Command::Slide {
             name,
             to,
@@ -2266,6 +2440,50 @@ fn request(command: Command) -> Result<Asked> {
             return Err(Error::Invalid("this command does not work here".into()));
         }
     })
+}
+
+/// At the limits, the fingers begin or end a fifth of [`WIDE`] apart. The control module
+/// takes them down to a tenth of the width.
+fn zoom(text: &str) -> std::result::Result<f64, String> {
+    let zoom: f64 = text.parse().map_err(|_| "not a number".to_owned())?;
+    if (0.2..=5.0).contains(&zoom) && zoom != 1.0 {
+        Ok(zoom)
+    } else {
+        Err("give a number from 0.2 to 5, but not 1".into())
+    }
+}
+
+fn pinch(around: (f64, f64), zoom: f64, seconds: f64) -> answer::Path {
+    let (from, to) = if zoom > 1.0 {
+        (WIDE / zoom, WIDE)
+    } else {
+        (WIDE, WIDE * zoom)
+    };
+    answer::Path::Two {
+        around,
+        from,
+        to,
+        turn: 0.0,
+        seconds,
+    }
+}
+
+fn rotation(around: (f64, f64), by: f64, seconds: f64) -> answer::Path {
+    answer::Path::Two {
+        around,
+        from: WIDE,
+        to: WIDE,
+        turn: by,
+        seconds,
+    }
+}
+
+fn moving(path: answer::Path, look: &Look) -> Request {
+    Request::Swipe {
+        path,
+        capture: look.capture.clone(),
+        show: look.image.is_some(),
+    }
 }
 
 fn swipe_path(words: &[String], seconds: Option<f64>, hold: Option<f64>) -> Result<answer::Path> {

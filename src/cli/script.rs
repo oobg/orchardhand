@@ -5,8 +5,8 @@ use std::time::Duration;
 use clap::{Parser, Subcommand};
 
 use super::{
-    Command,
-    answer::{Go, Keyboard, Move, Press, Way},
+    Command, SWIPE_SECONDS,
+    answer::{Go, Keyboard, Move, Press},
     points::Target,
 };
 use crate::{
@@ -125,8 +125,34 @@ enum StepCommand {
         #[arg(long = "in", value_name = "ZONE")]
         zone: Option<String>,
     },
-    /// Move a finger by about a third of the screen
-    Swipe { way: Way },
+    /// Move a finger by about a third of the screen, or from one point to another
+    Swipe {
+        #[arg(required = true, num_args = 1..=4, value_name = "up|down|X1 Y1 X2 Y2")]
+        path: Vec<String>,
+        #[arg(long, value_name = "SECONDS")]
+        time: Option<f64>,
+        /// Between two points: rest the finger this long before it moves, as for an icon
+        #[arg(long, value_name = "SECONDS")]
+        hold: Option<f64>,
+    },
+    /// Zoom with two fingers around a point
+    Pinch {
+        x: f64,
+        y: f64,
+        #[arg(long, value_name = "FACTOR", value_parser = super::zoom)]
+        zoom: f64,
+        #[arg(long, value_name = "SECONDS", default_value_t = SWIPE_SECONDS)]
+        time: f64,
+    },
+    /// Turn two fingers around a point
+    Rotate {
+        x: f64,
+        y: f64,
+        #[arg(long, value_name = "DEGREES", allow_negative_numbers = true)]
+        by: f64,
+        #[arg(long, value_name = "SECONDS", default_value_t = SWIPE_SECONDS)]
+        time: f64,
+    },
     /// Type into the field that the step before it tapped, or that has the keyboard already
     Type {
         text: String,
@@ -215,7 +241,16 @@ pub fn steps(
                         .map_err(|e| Error::Invalid(format!("line {number}: {e}")))?,
                 }
             }
-            StepCommand::Swipe { way } => Move::Swipe { way },
+            StepCommand::Swipe { path, time, hold } => Move::Swipe {
+                path: super::swipe_path(&path, time, hold)
+                    .map_err(|e| Error::Invalid(format!("line {number}: {e}")))?,
+            },
+            StepCommand::Pinch { x, y, zoom, time } => Move::Swipe {
+                path: super::pinch((x, y), zoom, time),
+            },
+            StepCommand::Rotate { x, y, by, time } => Move::Swipe {
+                path: super::rotation((x, y), by, time),
+            },
             StepCommand::Type {
                 text,
                 keyboard,
@@ -283,6 +318,9 @@ mod tests {
         let found = steps("open com.example.notes\n\n# then\nwait 0.5\ntap 0.5 0.5 --double\n");
         let numbers: Vec<usize> = found.unwrap().iter().map(|(n, _)| *n).collect();
         assert_eq!(numbers, [1, 4, 5]);
+        let drawn =
+            "swipe 0.2 0.7 0.8 0.3 --hold 1\npinch 0.5 0.5 --zoom 2\nrotate 0.5 0.5 --by -45";
+        assert!(steps(drawn).is_ok());
         let named = "tap --name Save --type button --hold 1\ntype hi --name To --type text_field";
         assert!(steps(named).is_ok());
         assert!(steps("tap @screen.center").is_ok());
@@ -291,6 +329,11 @@ mod tests {
             "wait -1",
             "stop",
             "tap 0.5 0.5 --image x",
+            "swipe",
+            "swipe 0.2 0.7 0.8",
+            "swipe up --time 1",
+            "pinch 0.5 0.5 --zoom 1",
+            "rotate 0.5 0.5",
             "tap",
             "tap 0.5 0.5 --name Save",
             "tap --type button",
@@ -311,6 +354,52 @@ mod tests {
             assert!(error.starts_with("line 2:"), "{error}");
         }
         assert!(steps("# nothing").is_err());
+    }
+
+    #[test]
+    fn a_zoom_is_a_factor_and_an_angle_can_be_negative() {
+        for good in [
+            "pinch 0.5 0.5 --zoom 2",
+            "pinch 0.5 0.5 --zoom 0.5 --time 1",
+            "rotate 0.5 0.5 --by 90",
+            "rotate 0.5 0.5 --by -45",
+        ] {
+            assert!(command(good).is_ok(), "{good}");
+        }
+        for bad in [
+            "pinch 0.5 0.5",
+            "pinch 0.5 0.5 --zoom 1",
+            "pinch 0.5 0.5 --zoom 0",
+            "pinch 0.5 0.5 --zoom NaN",
+            "pinch 0.5 0.5 --zoom 5.1",
+            "pinch 0.5 0.5 --zoom 0.19",
+            "rotate 0.5 0.5",
+        ] {
+            assert!(command(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_least_and_the_most_zoom_arrive_at_the_iphone() {
+        use crate::{
+            cli::{answer::Ending, answer::Request, rules::Rules, session::Session},
+            control::Limits,
+            fake::Fake,
+        };
+        for zoom in ["0.2", "5"] {
+            let phone = Fake::default();
+            let folder = format!("ohand-zoom-{}", uuid::Uuid::new_v4().simple());
+            let rules = Rules::in_folder(std::env::temp_dir().join(folder));
+            let mut session = Session::start(phone.clone(), Limits::default(), rules);
+            session.handle(&Request::Screen, &|_| {}).await;
+            let line = format!("pinch 0.5 0.5 --zoom {zoom}");
+            let asked = super::super::request(command(&line).unwrap().unwrap());
+            let answer = session.handle(&asked.unwrap().0, &|_| {}).await;
+            assert_eq!(answer.outcome, Ending::Sent, "{:?}", answer.reason);
+            let actions = phone.actions();
+            let count = |way| actions.iter().filter(|a| a.starts_with(way)).count();
+            assert_eq!((count("down"), count("up")), (2, 2), "{actions:?}");
+        }
     }
 
     #[test]

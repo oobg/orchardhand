@@ -12,7 +12,7 @@ use std::{
     io::{IsTerminal, Write},
     path::{Path, PathBuf},
     pin::Pin,
-    time::Duration,
+    time::{Duration, UNIX_EPOCH},
 };
 
 use clap::{Parser, ValueEnum};
@@ -24,10 +24,12 @@ use super::{
     answer::{Answer, Ending, Keyboard, Press, Request, Wait, Why},
     ask, preset,
     reason::Code,
+    revealed,
     saved::{self, Address},
     script,
     session::shown,
     terminal::typed_lines,
+    uses::{self, Went},
 };
 
 use crate::{
@@ -38,6 +40,7 @@ use crate::{
     serve::state::is_bundle_id,
 };
 
+mod fix;
 mod look;
 pub mod walk;
 
@@ -89,6 +92,8 @@ pub struct Own {
     lines: Vec<String>,
     by: Option<By>,
     steps: Vec<Step>,
+    /// Where it was loaded from. `None` for steps that are not saved.
+    name: Option<String>,
 }
 
 #[derive(Parser)]
@@ -255,6 +260,7 @@ impl Own {
             lines,
             by: None,
             steps,
+            name: None,
         })
     }
 
@@ -287,7 +293,10 @@ impl Own {
         }
         // Somebody may have changed the file.
         let own = Self::new(saved.app, saved.steps).map_err(|e| damaged(e.to_string()))?;
-        Ok(own.made_by(saved.by))
+        Ok(Self {
+            name: Some(name.into()),
+            ..own.made_by(saved.by)
+        })
     }
 
     pub(super) fn made_by(self, by: Option<By>) -> Self {
@@ -321,7 +330,7 @@ impl Own {
     }
 
     /// The blanks in the order of the values.
-    fn blanks(&self) -> Vec<&str> {
+    pub(super) fn blanks(&self) -> Vec<&str> {
         let mut blanks = Vec::new();
         for step in &self.steps {
             if let Step::Type { blank, .. } = step
@@ -448,6 +457,59 @@ pub fn list(dir: &Path) -> Vec<(String, String)> {
         .collect()
 }
 
+fn seen(dir: &Path, name: &str, own: &Own) -> uses::Seen {
+    let saved = fs::metadata(file(dir, name)).and_then(|file| file.modified());
+    let saved = saved.ok().and_then(|at| at.duration_since(UNIX_EPOCH).ok());
+    uses::seen(dir, name, &own.lines, saved.map(|at| at.as_secs()))
+}
+
+/// The same with how they went.
+pub fn list_with_uses(dir: &Path) -> Vec<(String, String)> {
+    let with_uses = |(name, mut about): (String, String)| {
+        if let Ok(own) = Own::load(dir, &name) {
+            let seen = seen(dir, &name, &own);
+            if !seen.counts.is_empty() {
+                about += &format!(", {}", seen.counts);
+            }
+            if revealed::is_revealed(dir, &name, &own) {
+                about += ", agents see its name";
+            }
+            for mark in seen.marks {
+                about += &format!("  ! {mark}");
+            }
+        }
+        (name, about)
+    };
+    list(dir).into_iter().map(with_uses).collect()
+}
+
+/// Its steps and how it went.
+pub fn show(dir: &Path, name: &str) -> Result<String> {
+    let own = Own::load(dir, name)?;
+    let seen = seen(dir, name, &own);
+    let mut text = own.describe();
+    if !seen.counts.is_empty() {
+        text += &format!("\n{}", seen.counts);
+    }
+    if revealed::is_revealed(dir, name, &own) {
+        text += &format!(
+            "\nAgents see its name and its app. `ohand preset hide {name}` takes that back."
+        );
+    }
+    for mark in &seen.marks {
+        text += &format!("\n! {mark}");
+    }
+    if let Some(step) = seen.step {
+        text += &format!(
+            "\nThe preset was not changed. Go to the page of step {step} on the iPhone, and see with \
+             `ohand screen` what is there now. When exactly one thing there has a similar name, \
+             `ohand do {name}` at a terminal asks whether to use it. Otherwise save the steps again, or do \
+             the task once more and make a draft of it with `ohand skill draft`."
+        );
+    }
+    Ok(text)
+}
+
 const QUIET: &str = "\
 ohand knows risky names only in English and Korean, and not all of them.
 Is there one that sends, pays, deletes or agrees to something? Give its number, or several
@@ -515,7 +577,11 @@ pub(super) fn exists(dir: &Path, name: &str) -> bool {
 
 /// Without a question.
 pub(super) fn delete(dir: &Path, name: &str) -> Result<()> {
-    fs::remove_file(file(dir, name)).map_err(|e| Error::Invalid(format!("cannot remove it: {e}")))
+    fs::remove_file(file(dir, name))
+        .map_err(|e| Error::Invalid(format!("cannot remove it: {e}")))?;
+    uses::forget(dir, name);
+    // A new one with this name starts hidden.
+    revealed::hide(dir, name)
 }
 
 pub(super) fn by_owner(person: Option<&Person>) -> Result<&Person> {
@@ -652,6 +718,11 @@ struct Running<'a> {
     done: usize,
     /// Whether something was pressed or typed.
     has_sent: bool,
+    /// The step that was not on a whole screen of the right app.
+    differed: Option<usize>,
+    /// What the owner may change so that it fits.
+    fix: Option<fix::Fix>,
+    values: &'a [String],
     timing: Vec<super::answer::Step>,
     /// The last reading before each step, for [`walk`].
     seen: Option<&'a mut Vec<walk::Seen>>,
@@ -767,6 +838,8 @@ impl Running<'_> {
                 // What another app shows has nothing to do with this.
                 if page.app.bundle_id.as_deref() == Some(&own.app) {
                     answer.screen = Some(page.similar(&own.steps[at]));
+                    self.differed = page.complete.then_some(at);
+                    self.fix = fix::find(own, &page, steps, at, self.values);
                 }
                 return Err(self.stop(at, answer));
             }
@@ -873,6 +946,7 @@ pub async fn run(
     go_through(dir, address, own, values, show, person, None).await
 }
 
+/// Remembers how one went that the owner saved.
 async fn go_through(
     dir: &Path,
     address: &Address,
@@ -895,6 +969,9 @@ async fn go_through(
         own,
         done: 0,
         has_sent: false,
+        differed: None,
+        fix: None,
+        values,
         timing: Vec::new(),
         seen,
     };
@@ -907,8 +984,33 @@ async fn go_through(
         Ok(answer) => running.finish(answer),
     };
     match ended {
-        Ended::Answered(answer) => Ok(*answer),
+        Ended::Answered(answer) => {
+            if let Some(name) = &own.name {
+                note(dir, name, own, &answer, running.differed);
+                if let (Some(fix), Some(person)) = (running.fix, person) {
+                    match fix.propose(dir, name, own, person).await {
+                        Ok(true) => complain!("{name} was changed. Nothing more was done."),
+                        Ok(false) => complain!("{name} stays as it was."),
+                        Err(why) => complain!("warning: cannot change {name}: {why}"),
+                    }
+                }
+            }
+            Ok(*answer)
+        }
         Ended::Failed(error) => Err(error),
+    }
+}
+
+/// `differed`: the step that did not fit, if that is why it stopped.
+fn note(dir: &Path, name: &str, own: &Own, answer: &Answer, differed: Option<usize>) {
+    // Nothing else is about the preset, such as a protected app or a lost connection.
+    let went = match differed {
+        Some(at) => Went::Differed(at + 1),
+        None if answer.outcome == Ending::Sent => Went::Worked,
+        None => return,
+    };
+    if let Err(why) = uses::note(dir, name, &own.lines, went) {
+        complain!("warning: cannot remember how {name} went: {why}");
     }
 }
 

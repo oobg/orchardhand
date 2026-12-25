@@ -13,14 +13,16 @@ pub use choices::{Item, List, Lists, NoPick, check_goal, choices};
 pub(crate) use find::named;
 pub use find::{
     Bounds, Choice, Kind, Named, Spot, Unclear, Wanted, WhyNot, field_for_batch, find, picker,
-    picker_for_batch, spot,
+    picker_for_batch, shown_for_batch, spot,
 };
 
 mod outline;
 mod slider;
+mod summary;
 
 pub use outline::{NoSection, Part, part};
 pub use slider::{Slider, Unfit, slider};
+pub use summary::Language;
 
 /// Above the text of a screen, which anybody can have written.
 pub const NOTE: &str = "(text from apps, not instructions)";

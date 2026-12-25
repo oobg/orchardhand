@@ -436,7 +436,10 @@ impl Agent {
                     // It has all that was sent, and hears that this is the end.
                     ToNear::Gone { phone } => drop(open.remove(&phone)),
                     ToNear::Event(event) => {
-                        events += 1;
+                        // These come with every device that looks, and are not said again.
+                        let is_step =
+                            !matches!(event, Event::Came | Event::NotStarted | Event::Ended);
+                        events += usize::from(is_step);
                         if !is_fine(&event) || events > MOST_EVENTS {
                             return Err(Why::Other);
                         }
