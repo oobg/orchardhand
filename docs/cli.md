@@ -70,7 +70,14 @@ printed, also with `--summary`.
 - It works only up and down, not on the Home Screen, and not when something of the system may be over the app.
 - Protected apps, parts that are off limits and `ohand take` count as for every swipe.
 
-This was only tried with a pretend iPhone.
+**Text without a picture:** `ohand type "Hello" --screen 7f3a9c21-14` works the same way. First tap the field by its name,
+then read the screen: the field says `focused`, or "has the cursor" with `--summary`.
+
+- It types only into that field. When it does not have the cursor any more, or more than one has it, nothing is typed.
+- A field that may be for a password is always refused, and there is no `--keyboard` here to say otherwise.
+- `ohand` finds out itself which keyboard is there.
+
+Both were only tried with a pretend iPhone.
 
 `pinch X Y --zoom 2` opens two fingers around a point to twice as far apart, and `--zoom 0.5` closes them to half.
 It goes from 0.2 to 5. `rotate X Y --by 90` turns two fingers clockwise around a point. Both take half a second, or

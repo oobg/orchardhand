@@ -172,10 +172,10 @@ async fn over(turn: Option<Arc<Turn>>, closing: watch::Receiver<bool>) {
 
 // After the macros, because they are used there too.
 mod batch;
+mod by_reading;
 mod checking;
 mod quick;
 mod slide;
-mod swipe;
 mod told;
 mod typing;
 
@@ -292,6 +292,8 @@ struct Known {
     is_quick: bool,
     /// Something was sent since. Nobody has to see that a list did not move.
     is_used: bool,
+    /// Which element has the cursor.
+    cursor: Option<usize>,
 }
 
 impl Known {
@@ -950,6 +952,12 @@ impl<C: Connect> Worker<C> {
             }
             Ask::SwipeRead(swipe, tx) => {
                 let result = self.swipe_read(swipe).await;
+                self.finish(result, tx).await;
+            }
+            Ask::TypeRead(typed, tx) => {
+                let result = Box::pin(self.type_read(typed)).await;
+                let result = self.explain(result).await;
+                self.release().await;
                 self.finish(result, tx).await;
             }
             Ask::Scroll(scroll, tx) => {
@@ -2507,6 +2515,7 @@ impl<C: Connect> Worker<C> {
             shows: Some(tree.shows()),
             is_quick: tree.is_quick(),
             is_used: false,
+            cursor: tree.cursor(),
         });
     }
 

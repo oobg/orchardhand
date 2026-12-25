@@ -198,7 +198,7 @@ impl Live {
             Request::Key { .. } | Request::Go { .. } => event("input.key"),
             // Not the address.
             Request::Open { .. } | Request::Link { .. } => event("input.open"),
-            Request::Type { text, .. } => Event {
+            Request::Type { text, .. } | Request::TypeRead { text, .. } => Event {
                 length: Some(text.chars().count()),
                 ..event("input.text")
             },

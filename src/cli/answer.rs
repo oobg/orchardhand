@@ -104,6 +104,12 @@ pub enum Request {
         screen: String,
         show: bool,
     },
+    /// The same for a text. Only into the field that had the cursor there.
+    TypeRead {
+        text: String,
+        screen: String,
+        show: bool,
+    },
     Swipe {
         path: Path,
         capture: Option<String>,

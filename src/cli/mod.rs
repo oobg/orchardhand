@@ -292,6 +292,10 @@ pub enum Command {
         /// The keyboard that is on the screen now
         #[arg(long)]
         keyboard: Option<Keyboard>,
+        /// Without a picture: the number after "screen" in what `ohand screen` printed. Types
+        /// only if the screen still says the same, and only into the field that is focused there
+        #[arg(long, value_name = "SCREEN", conflicts_with_all = ["keyboard", "capture"])]
+        screen: Option<String>,
         #[command(flatten)]
         look: Look,
         #[command(flatten)]
@@ -2392,14 +2396,20 @@ fn request(command: Command) -> Result<Asked> {
         Command::Type {
             text,
             keyboard,
+            screen,
             look,
             out,
         } => {
-            let request = Request::Type {
-                text: if text == "-" { read_text()? } else { text },
-                keyboard,
-                capture: look.capture,
-                show: look.image.is_some(),
+            let text = if text == "-" { read_text()? } else { text };
+            let show = look.image.is_some();
+            let request = match screen {
+                Some(screen) => Request::TypeRead { text, screen, show },
+                None => Request::Type {
+                    text,
+                    keyboard,
+                    capture: look.capture,
+                    show,
+                },
             };
             (request, look.image, out)
         }

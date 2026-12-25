@@ -940,6 +940,16 @@ impl Tree {
         Says(self.elements.iter().map(shows).collect())
     }
 
+    /// Where the only element with the cursor is in the list.
+    pub(super) fn cursor(&self) -> Option<usize> {
+        let mut with = self.elements.iter().enumerate();
+        let mut with = with.by_ref().filter(|(_, e)| e.focused == Some(true));
+        match (with.next(), with.next()) {
+            (Some((place, _)), None) => Some(place),
+            _ => None,
+        }
+    }
+
     pub(super) fn is_quick(&self) -> bool {
         self.not_requested.contains(&"identifier")
     }

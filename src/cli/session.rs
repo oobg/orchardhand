@@ -34,6 +34,7 @@ use crate::{
         self, APPS_SILENT, Batch, BatchReport, Change, Connect, Control, Direction, Expect, Field,
         Front, Gesture, Halt, KeyPress, Launch, Limits, Link, Method, Moves, Outcome, Reason,
         Report, Say, Scroll, Shot, ShotId, SlideRead, Swipe, SwipeRead, Tap, TapRead, Target,
+        TypeRead,
         keys::Layout,
         tree::{Frame, Read, Tree, Unread},
     },
@@ -376,8 +377,8 @@ impl Session {
                 let wanted = Wanted::Named(named.clone());
                 self.tap_named(wanted, *press, *wait, *show, timer).await
             }
-            Request::SwipeRead { way, screen, show } => {
-                self.swipe_read(*way, screen, *show, timer).await
+            Request::SwipeRead { show, .. } | Request::TypeRead { show, .. } => {
+                self.by_reading(request, *show, timer).await
             }
             Request::Slide { named, to } => self.slide(named, f64::from(*to), timer).await,
             Request::Spot { named } => self.spot(named, timer).await,
@@ -1172,35 +1173,52 @@ impl Session {
         Ok(changed)
     }
 
-    /// The control module reads the screen and swipes in one go.
-    async fn swipe_read(
+    /// The control module reads the screen and swipes or types in one go.
+    async fn by_reading(
         &mut self,
-        way: Way,
-        screen: &str,
+        request: &Request,
         show: bool,
         timer: &mut Timer,
     ) -> Result<Answer, Why> {
         self.recheck_switcher(timer).await;
         timer.time("front", self.front()).await?;
-        let swipe = SwipeRead {
-            how: Read {
-                keep_out: self.still_permitted()?.protected(),
-                quick: true,
-                reader: READER.into(),
-                ..Read::default()
-            },
-            seen: screen.into(),
-            direction: direction(way),
-            wait: match show {
-                true => control::Wait::Settled,
-                false => control::Wait::Drawn,
-            },
+        let how = Read {
+            keep_out: self.still_permitted()?.protected(),
+            quick: true,
+            reader: READER.into(),
+            ..Read::default()
         };
         let seen = self.seen.take();
         let control = self.asking();
-        let mut done = timer
-            .time("input", self.watched(control.swipe_read(swipe)))
-            .await;
+        let mut done = match request {
+            Request::SwipeRead { way, screen, .. } => {
+                let swipe = SwipeRead {
+                    how,
+                    seen: screen.clone(),
+                    direction: direction(*way),
+                    wait: match show {
+                        true => control::Wait::Settled,
+                        false => control::Wait::Drawn,
+                    },
+                };
+                let swiping = self.watched(control.swipe_read(swipe));
+                timer.time("input", swiping).await
+            }
+            Request::TypeRead { text, screen, .. } => {
+                let typed = TypeRead {
+                    how,
+                    seen: screen.clone(),
+                    text: text.clone(),
+                    wait: match show {
+                        true => control::Wait::Settled,
+                        false => control::Wait::Checked,
+                    },
+                };
+                let typing = self.watched(control.type_read(typed));
+                timer.time("input", typing).await
+            }
+            _ => return Err(Why::new(Code::Invalid, "this needs a picture")),
+        };
         let changed = self.changed(&mut done).await?;
         done.1 = done.1.or_else(|| after_reading(&done.0, changed.is_some()));
         let was_sent = done.0.outcome != Outcome::NotSent;

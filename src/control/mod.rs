@@ -929,6 +929,23 @@ pub struct SwipeRead {
     pub wait: Wait,
 }
 
+/// For [`Control::type_read`].
+#[derive(Clone)]
+pub struct TypeRead {
+    pub how: Read,
+    /// As in [`SwipeRead::seen`].
+    pub seen: String,
+    pub text: String,
+    pub wait: Wait,
+}
+
+impl fmt::Debug for TypeRead {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Not the text.
+        f.debug_struct("TypeRead").finish_non_exhaustive()
+    }
+}
+
 /// Chooses what a [`Step::TapRead`] taps, by its [`tree::Element::id`].
 #[derive(Clone)]
 pub struct Picker(Arc<PickFn>);
@@ -1470,6 +1487,7 @@ enum Ask {
     TapRead(TapRead, Pick, Arc<Track>, oneshot::Sender<Report>),
     SlideRead(SlideRead, Pick, oneshot::Sender<Report>),
     SwipeRead(SwipeRead, oneshot::Sender<Report>),
+    TypeRead(TypeRead, oneshot::Sender<Report>),
     Scroll(Scroll, oneshot::Sender<Report>),
     Swipe(Swipe, oneshot::Sender<Report>),
     Gesture(Gesture, oneshot::Sender<Report>),
@@ -1485,7 +1503,8 @@ impl Ask {
             Self::Open(..) | Self::Tap(..) | Self::TapRead(..) => true,
             Self::Scroll(..) | Self::Swipe(..) | Self::SlideRead(..) | Self::SwipeRead(..) => true,
             Self::Gesture(..) => true,
-            Self::Go(..) | Self::Key(..) | Self::Type(..) | Self::Batch(..) => true,
+            Self::Go(..) | Self::Key(..) | Self::Type(..) | Self::TypeRead(..) => true,
+            Self::Batch(..) => true,
             Self::Front(_) | Self::FrontAndPower(_) | Self::Apps(_) | Self::Resolve(..) => false,
             Self::Look(..) | Self::Tree(..) | Self::Capture(..) => false,
         }
@@ -1944,6 +1963,13 @@ impl Control {
     /// not say the same any more.
     pub async fn swipe_read(&self, swipe: SwipeRead) -> Report {
         self.input(|tx| Ask::SwipeRead(swipe, tx)).await
+    }
+
+    /// Types without a capture, only into the field that had the cursor when the caller read
+    /// the screen, and never into one that may be for a password. Otherwise like
+    /// [`Control::swipe_read`].
+    pub async fn type_read(&self, typed: TypeRead) -> Report {
+        self.input(|tx| Ask::TypeRead(typed, tx)).await
     }
 
     pub async fn scroll(&self, scroll: Scroll) -> Report {

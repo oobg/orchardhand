@@ -581,6 +581,7 @@ pub const MORE: &[More] = &[
             "Tap the field first and look: the keyboard has to be on the screen.",
             "Without --keyboard, ohand looks for the field and its keyboard itself. If it cannot be sure, for example that the field is not for a password, nothing is typed.",
             "Then look, and name the keyboard that is on the screen now. By naming it you also say that the field is not for a password. Never type passwords.",
+            "Without a picture: tap the field by name, run `ohand screen`, and give its number with --screen. It types only into the field that is focused there, and only if the screen still says the same.",
             "It adds to what the field holds already, and it does not send or submit.",
             "Emoji and other characters without a key are refused with cannot_type.",
             "While the emoji keyboard is open, nothing is typed and it ends with screen_unreadable. Close that keyboard first.",
@@ -590,6 +591,7 @@ pub const MORE: &[More] = &[
         examples: &[
             "ohand type \"hello\" --image now.png",
             "ohand type \"안녕하세요\" --keyboard korean --image now.png",
+            "ohand type \"hello\" --screen 7f3a9c21-12",
         ],
     },
     More {
