@@ -4607,6 +4607,21 @@ async fn what_cannot_be_judged_is_never_called_seen_or_unchanged() {
     }
 }
 
+/// A batch without a tap has no time of its own finger, and must not take an older one.
+#[tokio::test(start_paused = true)]
+async fn a_batch_without_a_tap_does_not_tell_the_time_of_an_earlier_one() {
+    let phone = phone();
+    let control = start(&phone);
+    control.tap(middle()).await;
+    sleep(Duration::from_secs(30)).await;
+    let mut events = control.events();
+    let report = control.batch(steps([Step::Open(launch(APP))])).await;
+    assert!(report.stopped.is_none(), "{report:?}");
+    let told = told(&mut events).await;
+    let sent = told.iter().find(|e| e.state == Some(State::Sent)).unwrap();
+    assert!(sent.since_ms.unwrap() < 30_000, "{sent:?}");
+}
+
 /// The change of one tap must never be told as that of the next.
 #[tokio::test(start_paused = true)]
 async fn taps_in_a_row_never_take_the_change_of_another() {
@@ -10113,4 +10128,24 @@ async fn a_tap_by_name_keeps_out_of_other_apps_and_of_what_is_covered() {
         aim: Aim::Missing,
     });
     assert_eq!(stop(&report), (1, Outcome::NotSent, what));
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_app_switcher_that_was_refused_is_not_open() {
+    let phone = phone();
+    let all = start(&phone);
+    let report = no_more_than(0, &all).go(Go::Recents, vec![]).await;
+    assert_not_sent(&report, &phone);
+    let read = all.read_tree(keep_out(WEB)).await;
+    assert!(read.is_ok(), "{read:?}");
+}
+
+/// Half of the double press may have opened it.
+#[tokio::test(start_paused = true)]
+async fn an_app_switcher_that_was_refused_halfway_may_be_open() {
+    let phone = phone();
+    let all = start(&phone);
+    no_more_than(1, &all).go(Go::Recents, vec![]).await;
+    let read = all.read_tree(keep_out(WEB)).await;
+    assert!(matches!(read, Err(Unread::Refused(_))), "{read:?}");
 }

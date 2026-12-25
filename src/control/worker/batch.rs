@@ -126,7 +126,8 @@ impl Run {
 impl<C: Connect> Worker<C> {
     pub(super) async fn batch(&mut self, mut batch: Batch, tx: oneshot::Sender<BatchReport>) {
         let time = batch.time.unwrap_or(self.limits.batch);
-        self.deadline = Instant::now() + time;
+        let began = Instant::now();
+        self.deadline = began + time;
         self.name(batch.seen);
         self.keep_out = std::mem::take(&mut batch.keep_out);
         self.halt = batch.halt.clone();
@@ -263,7 +264,7 @@ impl<C: Connect> Worker<C> {
         if let Some(turns) = run.turns.take().filter(|turns| turns.rounds > 0) {
             report.rounds.push((turns.at, turns.rounds));
         }
-        self.end_tracks(&mut report, run.sent).await;
+        self.end_tracks(&mut report, began, run.sent).await;
         if batch.show {
             if let Err(reason) = self.show_now(&mut report, run.sent).await {
                 report.screen = None;
@@ -283,7 +284,7 @@ impl<C: Connect> Worker<C> {
     }
 
     /// Tell how the batch ended, and the taps that it did not finish.
-    async fn end_tracks(&mut self, report: &mut BatchReport, sent: bool) {
+    async fn end_tracks(&mut self, report: &mut BatchReport, began: Instant, sent: bool) {
         self.track = None;
         let tracks = std::mem::take(&mut self.tracks);
         if let Some(stopped) = &report.stopped {
@@ -306,7 +307,9 @@ impl<C: Connect> Worker<C> {
         if let Some(stopped) = stopped.filter(|s| s.outcome == Outcome::Unknown) {
             track.ended(stopped);
         } else {
-            let last_up = self.last_up.filter(|at| *at <= up).unwrap_or(up);
+            // Only of a finger in this batch.
+            let last_up = self.last_up.filter(|at| (began..=up).contains(at));
+            let last_up = last_up.unwrap_or(up);
             let reason = stopped.and_then(|s| s.reason.as_ref());
             track.sent(last_up, reason.map(ToString::to_string));
         }

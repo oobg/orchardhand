@@ -264,6 +264,34 @@ done
 unset OHAND_DOWNLOADS TMPDIR
 echo "ok: download"
 
+# From a checkout, here with a cargo that has built already. An older ohand is where
+# cargo puts it without a target.
+checkout="$tmp/a \"checkout\""
+mkdir -p "$checkout/scripts" "$checkout/target/release" "$checkout/target/some-target/release" "$tmp/cargo"
+cp "$install" "$checkout/scripts/"
+echo 'name = "orchardhand"' > "$checkout/Cargo.toml"
+printf '#!/bin/sh\necho "ohand 1"\n' > "$checkout/target/release/ohand"
+chmod +x "$checkout/target/release/ohand"
+cp "$ohand" "$checkout/target/some-target/release/ohand"
+printf '#!/bin/sh\ncat "%s/said"\n' "$tmp/cargo" > "$tmp/cargo/cargo"
+chmod +x "$tmp/cargo/cargo"
+from_checkout() { PATH="$tmp/cargo:$PATH" "$checkout/scripts/install.sh" --no-setup; }
+says() {
+  printf '%s\n' '{"reason":"compiler-artifact","target":{"name":"dep"},"executable":null,"fresh":true}' \
+    "{\"reason\":\"compiler-artifact\",\"target\":{\"name\":\"ohand\"},\"executable\":\"$tmp/a \\\"checkout\\\"/target/$1/ohand\",\"fresh\":true}" \
+    '{"reason":"build-finished","success":true}' > "$tmp/cargo/said"
+}
+says some-target/release
+from_checkout
+cmp "$ohand" "$bin"
+says release
+from_checkout
+[ "$("$bin" --version)" = "ohand 1" ] || fail "did not install what was built without a target"
+echo '{"reason":"build-finished","success":true}' > "$tmp/cargo/said"
+refused from_checkout
+"$install" --uninstall
+echo "ok: checkout"
+
 # A program that writes down what begins it and what it is told.
 # shellcheck disable=SC2016 # for the program, not for here
 printf '#!/bin/sh\n[ "$1" = --version ] && { echo "ohand 9"; exit; }\nread -r said\necho "$* $said" >> "%s/began"\nexit 1\n' \
