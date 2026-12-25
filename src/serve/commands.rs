@@ -21,7 +21,7 @@ use crate::{
     cli::{
         answer::{Answer, Request},
         devices::Found,
-        keeper::{HEARING, RECEIVING, pass_on, tell_states},
+        keeper::{HEARING, RECEIVING, pass_on, tell_moves, tell_states},
         rules::Rules,
         saved::Address,
         session::describe,
@@ -110,6 +110,7 @@ impl Door {
             | ToKeeper::Watch { address, .. }
             | ToKeeper::State { address, .. }
             | ToKeeper::Follow { address, .. }
+            | ToKeeper::Moves { address, .. }
             | ToKeeper::Net { address, .. }
             | ToKeeper::Check { address, .. }
                 if is_other(&address) =>
@@ -125,6 +126,14 @@ impl Door {
                 let memory = self.desk.screen_memory();
                 tokio::select! {
                     () = tell_states(&memory, &self.rules, client) => {}
+                    () = self.stop.cancelled() => {}
+                }
+                return;
+            }
+            ToKeeper::Moves { .. } => {
+                let memory = self.desk.screen_memory();
+                tokio::select! {
+                    () = tell_moves(&memory, client) => {}
                     () = self.stop.cancelled() => {}
                 }
                 return;

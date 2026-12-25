@@ -1490,6 +1490,20 @@ async fn the_page_does_not_quote_what_a_command_was_given() {
     assert!(!shown(&far).contains("there is no iPhone"));
 }
 
+/// Its page shows the screen all the time.
+#[tokio::test]
+async fn no_password_is_typed_while_the_server_runs() {
+    let both = both(Fake::default()).await;
+    let login = Request::Login {
+        entry: "Shop".into(),
+        submit: false,
+    };
+    let answer = both.ask(login).await;
+    assert_eq!(answer.outcome, Ending::NotSent);
+    assert_eq!(code(&answer), "never_here");
+    assert!(both.server.phone.actions().is_empty());
+}
+
 fn has_locked(both: &Both) -> bool {
     both.server.phone.actions().iter().any(|a| a == "lock")
 }
@@ -1947,6 +1961,37 @@ async fn the_server_says_what_it_last_knew_about_the_screen() {
     let now = serde_json::to_value(state().await).unwrap();
     assert_eq!(now["app"], "unknown");
     assert_eq!(now["reason"]["code"], "taken_over");
+}
+
+/// Like it is without the server.
+#[tokio::test]
+async fn a_command_can_wait_for_an_element_while_the_server_runs() {
+    let phone = Fake::default();
+    let both = both(phone.clone()).await;
+    let glance = |name: &str| Request::Glance {
+        named: Named::only(name.into(), None),
+    };
+    let seen = both.ask(glance("Pick")).await;
+    assert_eq!(seen.outcome, Ending::Ok, "{seen:?}");
+    assert_eq!(
+        seen.glance.unwrap().app.as_deref(),
+        Some("com.example.orchard")
+    );
+    assert_eq!(code(&both.ask(glance("Nothing")).await), "not_found");
+    let (tell, mut news) = tokio::sync::watch::channel(());
+    both.ask(home()).await;
+    let hearing = async {
+        while timeout(Duration::from_millis(500), news.changed())
+            .await
+            .is_err()
+        {
+            phone.stops_moving();
+        }
+    };
+    tokio::select! {
+        heard = timeout(Duration::from_secs(10), hearing) => heard.expect("it hears nothing"),
+        () = keeper::follow_moves(&both.dir, &both.address, tell) => unreachable!(),
+    }
 }
 
 /// Agents get the same, by the same rules.
