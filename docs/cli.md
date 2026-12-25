@@ -186,8 +186,14 @@ The whole screen has 6 elements. Its number is 1f0c22ab-3.
   keyboard are left out.
 - It leaves out most of the screen, so read all of it with `ohand screen` before something that matters.
 - For agents, `iphone_read_screen` takes `"summary": "ko"`.
+- `ohand screen --summary --speak` also reads it aloud, in the language of the computer. It says so when the screen could
+  not be read, and leaves out the number of the screen. Control-C stops it. With `spd-say`, the sentence is finished first.
+- **Everybody near the computer hears it.** Withheld values are never in it.
+- When there is Korean in it, it uses a Korean voice. Without one it says that Korean words are left out. On Linux it
+  does not notice that. Other languages are not looked after.
+- With `spd-say`, other users of the same computer can see the words while they are said.
 
-It was only tried with a pretend iPhone, and not with a screen reader.
+It was only tried with a pretend iPhone, and not with a screen reader. The voices of Linux and Windows were not tried.
 
 ### Section by section
 
