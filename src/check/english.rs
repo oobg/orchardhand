@@ -157,6 +157,7 @@ pub(super) fn comparison(it: &Comparison) -> String {
         Rule::SameName => "names that are used twice",
         Rule::ReadingOrder => "the reading order",
         Rule::UnclearName => "names that say nothing",
+        Rule::PictureWithoutName => "pictures without a name",
     });
     let rules: Vec<_> = rules.collect();
     if !rules.is_empty() {
@@ -226,12 +227,17 @@ fn nothing_found(report: &Report) -> String {
         };
     }
     match (report.controls, open) {
-        (0, 0) if report.has_order() => {
-            "No buttons or fields found, so only the reading order was \
-                                         checked, and nothing was found there"
-                .into()
+        (0, 0) => {
+            let what = match (report.has_order(), report.pictures > 0) {
+                (true, true) => "only the reading order and the names of pictures were",
+                (true, false) => "only the reading order was",
+                (false, true) => "only the names of pictures were",
+                (false, false) => {
+                    return "No buttons or fields found, so nothing was checked".into();
+                }
+            };
+            format!("No buttons or fields found, so {what} checked, and nothing was found there")
         }
-        (0, 0) => "No buttons or fields found, so nothing was checked".into(),
         (0, _) if report.has_order() => {
             format!("No buttons or fields found, and {some} {were} not fully judged")
         }
@@ -247,12 +253,8 @@ fn groups(findings: &[Finding], names_left_out: bool) -> Vec<Vec<&Finding>> {
     for finding in findings {
         let sounds = |f: &Finding| {
             let size = f.elements.first().map(|e| (e.kind, e.size));
-            let size = size.map(|(kind, size)| {
-                (
-                    kind,
-                    size.filter(|_| !matches!(f.rule, Rule::NoName | Rule::UnclearName)),
-                )
-            });
+            let is_about_size = f.rule == Rule::SmallTarget;
+            let size = size.map(|(kind, size)| (kind, size.filter(|_| is_about_size)));
             (f.level, f.rule, size)
         };
         let is_alone =
@@ -325,7 +327,20 @@ fn finding(group: &[&Finding], screen: Option<Size>) -> String {
             "{what} {} a name that seems to say nothing, like the name of a file or only \
              \"button\". Is it clear by ear what {}? WCAG 2.4.6.",
             if is_one { "has" } else { "have" },
-            if is_one { "it does" } else { "they do" },
+            match (first.kind, is_one) {
+                (Kind::Image, true) => "it shows",
+                (Kind::Image, false) => "they show",
+                (_, true) => "it does",
+                (_, false) => "they do",
+            },
+        ),
+        Rule::PictureWithoutName if is_one => format!(
+            "{what} without a name. If it is only for looks, hide it from screen readers. \
+             Otherwise give it a name that says what it shows. WCAG 1.1.1."
+        ),
+        Rule::PictureWithoutName => format!(
+            "{what} without a name. Hide those that are only for looks from screen readers. \
+             Give the others a name that says what they show. WCAG 1.1.1."
         ),
         Rule::ReadingOrder => {
             let place: Vec<_> = elements.iter().map(|e| place(e, screen)).collect();

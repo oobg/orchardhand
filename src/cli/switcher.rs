@@ -30,6 +30,7 @@ use crate::control::{
     Go, Input, Launch, Listing, Next, Powering, Reading, Reason, Report, Say, Scene, Shot, Step,
     Touch, TreeReading,
     tree::{RawTree, Tree},
+    watching::Film,
 };
 
 /// How long the app switcher may stay on the screen after something else counts as
@@ -436,6 +437,10 @@ impl<C: Connect> Connect for Watched<C> {
             has_arrived: true,
         });
         Ok(Watched::new(inner, self.watch.clone()))
+    }
+
+    fn film(&self) -> Option<Film> {
+        self.inner.film()
     }
 }
 
