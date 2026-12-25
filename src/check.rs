@@ -6,6 +6,7 @@
 
 pub mod compare;
 mod english;
+mod unclear;
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -151,6 +152,9 @@ pub struct Report {
     /// How many of them can be tapped, such as buttons and fields. Only the reading
     /// order is judged for the others.
     pub controls: usize,
+    /// How many pictures were judged. One inside of a button is read with it.
+    #[serde(default)]
+    pub pictures: usize,
     /// How many have a place in the reading order.
     pub placed: usize,
     /// The most serious first, then in the order of the screen.
@@ -197,6 +201,9 @@ pub enum Rule {
     SmallTarget,
     SameName,
     ReadingOrder,
+    UnclearName,
+    /// It may be there only for looks, which nobody but a person can tell.
+    PictureWithoutName,
 }
 
 /// An element of the report. Its value is left out on purpose.
@@ -258,8 +265,10 @@ pub enum Why {
 pub enum Unchecked {
     Contrast,
     CutOffText,
+    /// Only in reports from before [`Rule::PictureWithoutName`].
     PicturesWithoutDescription,
-    /// A button can be called "button" or like its file, such as "ic_close".
+    /// Only names that say nothing are found, such as "button" or "ic_close". A wrong
+    /// one that looks fine is not.
     MeaningOfNames,
     ElementsMissingFromTree,
 }
@@ -327,17 +336,23 @@ impl Report {
                 Rule::SmallTarget,
                 Rule::SameName,
                 Rule::ReadingOrder,
+                Rule::UnclearName,
+                Rule::PictureWithoutName,
             ],
             elements: tree.elements.len(),
             screen,
             controls: tree.elements.iter().filter(|e| e.kind.takes_taps()).count(),
+            pictures: if complete {
+                pictures(&tree.elements).count()
+            } else {
+                0
+            },
             placed: placed(&tree.elements, screen).count(),
             findings,
             not_judged,
             not_checked: vec![
                 Unchecked::Contrast,
                 Unchecked::CutOffText,
-                Unchecked::PicturesWithoutDescription,
                 Unchecked::MeaningOfNames,
                 Unchecked::ElementsMissingFromTree,
             ],
@@ -376,7 +391,11 @@ impl Report {
         };
         let size = of(&[Why::SizeUnknown, Why::KeySize]);
         let name = of(&[Why::NameUnknown, Why::NameWithheld]);
-        of(&[Why::TypeUnknown]).len() + name.intersection(&size).count()
+        // Of a picture, only the name is judged.
+        let pictures = self.not_judged.iter().flat_map(|n| &n.elements);
+        let pictures = pictures.filter(|e| e.kind == Kind::Image);
+        let pictures: HashSet<_> = pictures.map(|e| &e.id).collect();
+        of(&[Why::TypeUnknown]).len() + pictures.len() + name.intersection(&size).count()
     }
 
     pub fn count(&self, level: Level) -> usize {
@@ -428,6 +447,11 @@ fn judge(elements: &[Element], screen: Option<Size>) -> (Vec<Finding>, Vec<NotJu
                 }
             }
             Some(name) => {
+                // Not even that much is said about what may be a password. Keys belong to iOS.
+                let is_judged = element.kind != Kind::Key && !element.may_be_password();
+                if is_judged && unclear::says_nothing(name) {
+                    findings.push(Finding::one(Level::Confirm, Rule::UnclearName, element));
+                }
                 let at = *known.entry(name).or_insert(names.len());
                 if at == names.len() {
                     names.push(Vec::new());
@@ -456,6 +480,26 @@ fn judge(elements: &[Element], screen: Option<Size>) -> (Vec<Finding>, Vec<NotJu
                 }
             }
         }
+    }
+
+    for picture in pictures(elements) {
+        let mut skip = |why| open.entry(why).or_default().push(picture.found());
+        let rule = match picture.name().map(str::trim) {
+            None if picture.is_name_withheld() => {
+                skip(Why::NameWithheld);
+                continue;
+            }
+            None => {
+                skip(Why::NameUnknown);
+                continue;
+            }
+            Some(name) if is_blank(name) => Rule::PictureWithoutName,
+            Some(name) if !picture.may_be_password() && unclear::says_nothing(name) => {
+                Rule::UnclearName
+            }
+            Some(_) => continue,
+        };
+        findings.push(Finding::one(Level::Confirm, rule, picture));
     }
 
     findings.extend(jumps(elements, screen).map(|(element, before)| Finding {
@@ -492,6 +536,21 @@ fn judge(elements: &[Element], screen: Option<Size>) -> (Vec<Finding>, Vec<NotJu
         .map(|(why, elements)| NotJudged { why, elements })
         .collect();
     (findings, open)
+}
+
+/// The pictures that a screen reader comes to on their own. The iPhone does not say what
+/// belongs to what, so one that lies within a button counts as a part of it.
+fn pictures(elements: &[Element]) -> impl Iterator<Item = &Element> {
+    let controls: Vec<_> = elements
+        .iter()
+        .filter(|e| e.kind.takes_taps() && e.kind != Kind::Key && e.size().is_some())
+        .filter_map(|e| e.frame.as_ref())
+        .collect();
+    let pictures = elements.iter().filter(|e| e.kind == Kind::Image);
+    pictures.filter(move |picture| {
+        let frame = picture.frame.as_ref();
+        !frame.is_some_and(|frame| controls.iter().any(|control| frame.is_within(control)))
+    })
 }
 
 /// The elements that have a place in the reading order. A list goes on above and below
@@ -691,6 +750,17 @@ struct Frame {
     y: f64,
     width: f64,
     height: f64,
+}
+
+impl Frame {
+    /// A little over the edge is still within.
+    fn is_within(&self, other: &Self) -> bool {
+        const EDGE: f64 = 1.0;
+        self.x >= other.x - EDGE
+            && self.y >= other.y - EDGE
+            && self.x + self.width <= other.x + other.width + EDGE
+            && self.y + self.height <= other.y + other.height + EDGE
+    }
 }
 
 impl Element {

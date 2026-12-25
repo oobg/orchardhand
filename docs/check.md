@@ -1,6 +1,6 @@
 # Accessibility check
 
-Finds buttons without a name, small touch areas, names that are used twice and jumps in the reading order on the iPhone screen that is open now. It only reads, and changes nothing on the iPhone.
+Finds buttons and pictures without a name or with one that says nothing, small touch areas, names that are used twice and jumps in the reading order on the iPhone screen that is open now. It only reads, and changes nothing on the iPhone.
 
 ```sh
 ohand open com.example.shop
@@ -17,10 +17,12 @@ ohand check          # or ohand check --json
 | `small_target` | Possible problem | The shorter side is under 28 points, [Apple's minimum](https://developer.apple.com/design/human-interface-guidelines/accessibility) |
 | `small_target` | To confirm | The same for a link. One inside of a text is as high as its line, which is fine |
 | `same_name` | To confirm | Several controls have the same name. Often fine, as with "Delete" in a list |
+| `picture_without_name` | To confirm | A picture has an empty name. It may be only for looks, and then it should be hidden from screen readers. [WCAG 1.1.1](https://www.w3.org/WAI/WCAG22/Understanding/non-text-content.html) |
+| `unclear_name` | To confirm | The name of a control or picture seems to say nothing: only its kind, as in "Button 3", or the name of a file, as in `ic_close`. [WCAG 2.4.6](https://www.w3.org/WAI/WCAG22/Understanding/headings-and-labels.html) |
 | `reading_order` | To confirm | Something is read after an element that is further down. [WCAG 1.3.2](https://www.w3.org/WAI/WCAG22/Understanding/meaningful-sequence.html) |
 | `small_target` | Recommendation | The shorter side is under 44 points, Apple's default size |
 
-Controls are buttons, switches, links, keys, fields, sliders and tabs. The size is the one the iPhone reports, and the real touch area can differ.
+Controls are buttons, switches, links, keys, fields, sliders and tabs. A picture that lies within one of them, other than a key, is left out, because it is read together with it. The iPhone does not say what belongs together, so this goes by the place. The size is the one the iPhone reports, and the real touch area can differ.
 
 The reading order is the order in which the iPhone sends the elements. That should be the order of VoiceOver, but nobody
 has compared the two in many apps. The start of a second column is not reported. In Hebrew, Arabic and similar
@@ -40,7 +42,7 @@ lines". After three elements, a line only says how many more there are.
 2. Possible problem. Button is small, 24 by 24 points. Apple's minimum is 28 by 28. Where: e6 at the bottom left, 40 across and 700 down.
 3. To confirm. Button is read after something further down. Does this order make sense by ear? Where: e2 at the top left, 40 across and 80 down. It comes right after e1 at the bottom, 195 across and 800 down.
 4. Recommendation. Button is small, 40 by 44 points. Apple recommends 44 by 44. Where: e2 at the top left, 40 across and 80 down.
-Not checked: contrast, cut-off text, pictures without a description, whether the names make sense, elements that a screen reader does not get.
+Not checked: contrast, cut-off text, whether names that look fine make sense, elements that a screen reader does not get.
 Names are left out, because they can be private.
 ```
 
@@ -48,7 +50,7 @@ The numbers are points from the top left. To see the name, look for the same pla
 [`ohand screen`](cli.md#read-the-screen), as long as the screen has not changed. It is written like `@350,80` there.
 
 The JSON (`ohand.check`, version 1) has the same in `findings`, `not_judged` and `not_checked`, without sentences and with every element. `controls` is how many
-of the `elements` can be tapped. With 0, only the reading order was checked. If the screen could not be checked, the answer has a `reason` like that of any other command. The exit code says whether the check ran, not whether it found something.
+of the `elements` can be tapped. `pictures` is how many pictures were judged. With 0 for both, only the reading order was checked. If the screen could not be checked, the answer has a `reason` like that of any other command. The exit code says whether the check ran, not whether it found something.
 
 The library function `orchardhand::check::check` checks a [screen tree](spec/screen-tree-format.md) that you already
 have. Its report has the names, unless you call `without_names`.
@@ -84,7 +86,7 @@ Not found any more can mean fixed, outside the screen, or not judged this time.
 
 ## What it does not say
 
-- **Nothing found does not mean that the app is easy to use.** Contrast, cut-off text, pictures without a description, whether the names make sense and elements missing from the tree are never checked, and every report says so. A button called `ic_close` is not found.
+- **Nothing found does not mean that the app is easy to use.** Contrast, cut-off text, whether names that look fine make sense and elements missing from the tree are never checked, and every report says so. A button called "Next" that goes back is not found.
 - **What the iPhone did not send is not judged.** `not_judged` lists elements without a known type, name or size, and where they are. A name that the tree left out, because it may have something secret in it, is there as `name_withheld`. Fields with an empty name are there too, and keys are not measured. If part of the screen did not arrive, nothing on it is judged.
 
 ## Private data
