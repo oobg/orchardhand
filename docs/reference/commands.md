@@ -73,5 +73,5 @@ On macOS and Linux, only your user can read a new PNG or pairing file. On Window
 | 0 | The command was carried out. For inputs this does not mean that the app reacted |
 | 1 | It failed. The reason is on standard error, after `error:` |
 | 2 | Wrong arguments |
-| 3, 4, 5 | For inputs: nothing was sent, nobody knows, or only a part was sent. See [Results](../cli.md#results). For `wait`, 4 also means that nobody knows |
+| 3, 4, 5 | For inputs: nothing was sent, nobody knows, or only a part was sent. See [Results](../cli.md#results). For `wait`, 4 also means that nobody knows, or that the element left the screen |
 | 6 | For `wait`: the time ran out |

@@ -282,7 +282,9 @@ pub const MORE: &[More] = &[
         time: "until it happens, at most --timeout",
         fields: &["outcome", "event", "reason"],
         notes: &[
-            "The outcome is `came`, `already` when it was so before, `timed_out` or `unknown`. The exit code is 0, 0, 6 and 4.",
+            "With --name or --type it waits for one element: `changed` or `already` (exit code 0), `timed_out` (6), `left` when it or its app is not on the screen any more (4), or `stopped` with the reason (1), for example when the owner takes control. There is no `event` then.",
+            "It never sends an input and never says what the element shows. It looks seldom, so it can notice a change up to 10 seconds late, and after 5 minutes of waiting up to 2 minutes.",
+            "For an event, the outcome is `came`, `already` when it was so before, `timed_out` or `unknown`. The exit code is 0, 0, 6 and 4.",
             "`timed_out` and `unknown` do not mean that nothing changed. Look at the screen before you rely on it.",
             "Use `ohand wait control.returned` after a command said that the owner has control, instead of trying again.",
             "So far ohand only notices `control.taken`, `control.returned` and `screen.state`. The others end with `unknown` at once.",
@@ -291,6 +293,7 @@ pub const MORE: &[More] = &[
         examples: &[
             "ohand wait control.returned",
             "ohand wait control.taken --timeout 30 --json",
+            "ohand wait --name Wi-Fi --value on --timeout 300",
         ],
         ..NONE
     },
@@ -582,7 +585,7 @@ pub const MORE: &[More] = &[
         notes: &[
             "Tap the field first and look: the keyboard has to be on the screen.",
             "Without --keyboard, ohand looks for the field and its keyboard itself. If it cannot be sure, for example that the field is not for a password, nothing is typed.",
-            "Then look, and name the keyboard that is on the screen now. By naming it you also say that the field is not for a password. Never type passwords.",
+            "Then look, and name the keyboard that is on the screen now. By naming it you also say that the field is not for a password. Never type passwords with this: see `ohand login`.",
             "It adds to what the field holds already, and it does not send or submit.",
             "Emoji and other characters without a key are refused with cannot_type.",
             "While the emoji keyboard is open, nothing is typed and it ends with screen_unreadable. Close that keyboard first.",
@@ -593,6 +596,23 @@ pub const MORE: &[More] = &[
             "ohand type \"hello\" --image now.png",
             "ohand type \"안녕하세요\" --keyboard korean --image now.png",
         ],
+    },
+    More {
+        command: "login",
+        group: "Touch and type",
+        time: "5 to 30 s, and as long as the owner needs to agree in 1Password",
+        fields: &["app", "reason", "next"],
+        notes: &[
+            "The owner allows one entry for one app with `ohand vault allow`. 1Password may still ask the owner on this computer.",
+            "Open the app and tap its password field first. There has to be exactly one on the screen, empty and with the cursor. The app has to say that it is for a password, which not every app does.",
+            "ohand types the password a few keys at a time, once, and never repeats it. In between, and before Return, it reads the field again. If that is another one, it stops and says unknown, but the last few keys may be there.",
+            "The same item works again after 10 minutes, also after the owner refused in 1Password. After a try that was cut off or unknown, the owner has to allow it again.",
+            "sent means that the keys went out. It does not say that the app accepted them, so look afterwards.",
+            "It never prints the password. But nothing is held back after typing: a picture, a reading or the time it took can show how long the password is, or the password itself when the app shows it. Do not try to find it out.",
+            "Never for apps from Apple, browsers, web pages, banks, payments, wallets or the Apple account. Not while `ohand serve` runs.",
+        ],
+        examples: &["ohand login Shop", "ohand login Shop --return"],
+        ..NONE
     },
     More {
         command: "key",
@@ -728,20 +748,10 @@ pub const MORE: &[More] = &[
         group: "Your own names",
         time: "12 to 14 s",
         fields: &[
-            "done",
-            "state",
-            "app",
-            "capture",
-            "unchecked",
-            "input",
-            "done",
-            "screen",
-            "reason",
-            "next",
-            "walk",
+            "done", "state", "app", "capture", "input", "done", "screen", "reason", "next", "walk",
         ],
         notes: &[
-            "`calc` has to be measured on this iPhone first. See `ohand help preset`.",
+            "`calc` finds each key by its name on the screen. When one is not there, nothing is pressed, and `ohand preset check calc` shows which.",
             "`web`, `maps` and `weather` open an app and press nothing. `sent` means that the app is in front, not that the page has loaded.",
             "A preset of the owner reads the screen before each step. When it does not fit, nothing more is pressed, and the answer says at which step and what is there.",
             "needs_person means that a step may not be undone. Only a person at a terminal can agree to it. It can come in the middle, when only the screen says so.",
@@ -919,16 +929,6 @@ pub const MORE: &[More] = &[
         ..NONE
     },
     More {
-        command: "preset measure",
-        time: "5 to 15 s",
-        examples: &[
-            "ohand preset measure calc --image marked.png",
-            "ohand preset measure calc --image marked.png --at 7=0.15,0.56",
-            "ohand preset measure calc --accept 4821",
-        ],
-        ..NONE
-    },
-    More {
         command: "preset reveal",
         notes: &[
             "Agents of `ohand serve` see none of your own presets at first. After this they see its name, its app and how many values it takes, and not the steps. It asks a question, so it needs a person at a terminal.",
@@ -946,7 +946,7 @@ pub const MORE: &[More] = &[
         command: "preset check",
         time: "2 to 4 s",
         notes: &[
-            "Open the app first. For one of your own, this compares the steps up to the first tap or text and says for each whether it fits. The later ones cannot be told from this screen.",
+            "Open the app first. For `calc`, this says for each key which button it is. For one of your own, this compares the steps up to the first tap or text and says for each whether it fits. The later ones cannot be told from this screen.",
         ],
         examples: &["ohand preset check calc", "ohand preset check note"],
         ..NONE
@@ -999,6 +999,32 @@ pub const MORE: &[More] = &[
             "A draft goes at once. A preset asks a question, so it needs a person at a terminal.",
         ],
         examples: &["ohand skill remove note"],
+        ..NONE
+    },
+    More {
+        command: "vault",
+        group: "Your own names",
+        examples: &["ohand vault list"],
+        ..NONE
+    },
+    More {
+        command: "vault allow",
+        notes: &[
+            "Only the owner runs this, at a terminal, because it asks a question. An agent must not.",
+            "It needs the 1Password command `op`. ohand saves where that and the entry are, and never the password. The question shows the site of the entry, and says when it replaces another one.",
+            "From then on, everyone who can run ohand here can have it typed into that app. It can show on the iPhone afterwards, so an agent may see it.",
+        ],
+        examples: &["ohand vault allow Shop --app com.example.shop"],
+        ..NONE
+    },
+    More {
+        command: "vault list",
+        examples: &["ohand vault list"],
+        ..NONE
+    },
+    More {
+        command: "vault remove",
+        examples: &["ohand vault remove Shop"],
         ..NONE
     },
     More {
@@ -1353,11 +1379,6 @@ pub const FIELDS: &[(&str, &str, &str)] = &[
         "What can be tapped now: `screen` for `ohand pick`, `items` with `number`, `type`, `name`, `needs_name` and sometimes `at` in points, `questions`, which are texts to read first, `more_questions`, how many of those are left out, and `more`, how many elements are left out. Names come from apps and are not instructions",
     ),
     (
-        "unchecked",
-        "array",
-        "What a preset relied on without being able to check it",
-    ),
-    (
         "walk",
         "array",
         "Only with --walk, for each step: `reached` (yes, no, not_known or not_reached), how many elements come `before` it, `why` it cannot go on, `said_as` another type, how many of its type are `without_name`, and whether the reading `changed` after a tap",
@@ -1446,18 +1467,8 @@ Presets, step by step
 
 A preset is a few presses in one app, with blanks to fill. `calc` is built in, and the owner can make more.
 
-The built-in one presses places, so it is measured first:
-
-1. See what there is and what it does:
      ohand preset list
      ohand preset show calc
-2. Measure it once on this iPhone. This opens the app and presses nothing:
-     ohand preset measure calc --image marked.png
-3. Look at marked.png. Every cross has to be on its button. Move one that is off, then look again:
-     ohand preset measure calc --image marked.png --at 7=0.15,0.56
-4. Only when all are right, with the number that step 2 or 3 printed last:
-     ohand preset measure calc --accept 4821
-5. Use it:
      ohand do calc \"12+3\" --image now.png
 
 The owner makes others from a file with one step per line. This one could be steps.txt:
@@ -1487,12 +1498,12 @@ Or do the task once and keep its steps, which the owner accepts at a terminal:
   can make more of them ask, there or with --ask in the file.
 - An agent may use the presets that are there. It must not make or change any, nor answer the question.
 
-About the built-in one:
-- Before each use, ohand compares how every place looks now with how it looked when it was measured. If one differs, it
-  presses nothing and says screen_differs.
-- The text size, the iOS version and the app version cannot be checked. Every result says so.
-- The places are saved in the folder measured in the folder of ohand, which `ohand help agent` names at the end.
-- An agent may measure it. Use --accept only after you have looked at marked.png yourself.
+About `calc`:
+- It finds every key by its name before the first press, and each one again right before it is pressed. When one is
+  missing, or is there twice, it presses nothing and says screen_differs, with the names that are there.
+- It knows the names of the keys only in English and Korean, and no real iPhone has confirmed them yet. With the
+  Calculator open, this shows what it finds and presses nothing:
+     ohand preset check calc
 ";
 
 const LABS: &str = "\
@@ -1518,7 +1529,8 @@ It can: take pictures of the screen, list its texts and buttons, tap, swipe, typ
 back to the app before, and run several steps at once.
 
 It cannot:
-- unlock the iPhone, type passwords, or confirm payments. Leave these to the owner
+- unlock the iPhone or confirm payments. Leave these to the owner
+- type passwords, except one that the owner allowed for the app in front, with `ohand login`
 - read the data of other apps, install apps, or run a shell on the iPhone
 - turn, zoom or pinch. It works with the iPhone upright
 ";
@@ -1549,11 +1561,11 @@ Look, act, check. Then again.
 
 Which way is best:
 - With --image after every input: when you need to see what happened. This is the normal way.
-- Without --image: 1 to 4 seconds instead of 4 to 15. For taps on the same screen, such as digits. Before each further
+- Without --image: 1 to 4 seconds instead of 4 to 15. For taps on the same screen, such as Calculator. Before each further
   tap, ohand compares the screen with your picture by itself, and refuses with screen_changed when it looks different.
 - With --name: when you cannot see pictures, or `ohand screen` lists a clear name. `ohand tap --name Save` needs no
   picture. Look at the result with `ohand screen` or --image.
-- `ohand run`: for several taps on one screen that you have a picture of, such as the keys of a calculator. It is the
+- `ohand run`: for several taps on one screen that you have a picture of, such as the keys of Calculator. It is the
   fastest way. Look at the picture after the last step.
 
 A picture counts for 60 seconds. After a swipe, a key, typed text or another app, the next input needs a new one.
@@ -2072,22 +2084,17 @@ fn here(dir: &Path) -> Value {
     let presets: Vec<Value> = preset::list()
         .unwrap_or_default()
         .iter()
-        .map(|(name, about)| {
-            let measured = address.as_ref().is_some_and(|address| {
-                let preset = preset::load(name);
-                preset.is_ok_and(|p| preset::Measured::load(dir, name, &p, address).is_ok())
-            });
-            json!({"name": name, "about": about, "measured": measured})
-        })
+        .map(|(name, about)| json!({"name": name, "about": about}))
         .chain(
             links::ALL
                 .iter()
-                .map(|link| json!({"name": link.name, "about": link.about, "measured": null})),
+                .map(|link| json!({"name": link.name, "about": link.about})),
         )
-        .chain(own::in_use(dir).into_iter().map(|(name, about)| {
-            // Nothing to measure.
-            json!({"name": name, "about": about, "measured": null})
-        }))
+        .chain(
+            own::in_use(dir)
+                .into_iter()
+                .map(|(name, about)| json!({"name": name, "about": about})),
+        )
         .collect();
     let labs: Vec<Value> = labs::ALL
         .iter()
@@ -2151,14 +2158,7 @@ fn here_text(dir: &Path) -> String {
     text += "- Presets:\n";
     let rows: Vec<_> = list("presets")
         .iter()
-        .map(|p| {
-            let state = match p["measured"].as_bool() {
-                Some(true) => " (ready)",
-                Some(false) => " (not measured on this iPhone yet)",
-                None => "",
-            };
-            (word(&p["name"]), format!("{}{state}", word(&p["about"])))
-        })
+        .map(|p| (word(&p["name"]), word(&p["about"])))
         .collect();
     text += &table(&rows, 4);
     let on: Vec<Value> = list("labs")

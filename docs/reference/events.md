@@ -1,11 +1,12 @@
 # Events
 
-There are three ways to hear what happens, besides the Rust module:
+There are four ways to hear what happens, besides the Rust module:
 
 | Way | For |
 | --- | --- |
 | `ohand events` | Watching everything in a terminal |
 | `ohand wait <event>`, or `iphone_wait_event` over MCP | Waiting for one thing instead of asking again and again |
+| `ohand wait --name <name>` | Waiting until [one element on the screen](#one-element) changes |
 | `ohand hook add <event> -- <program>` | Running a program every time |
 
 ## Wait and hooks
@@ -64,6 +65,48 @@ A hook gets the event as one line of JSON on its standard input:
   `ohand wait` for the first two events needs neither.
 
 While `ohand serve` runs, `ohand events` only shows who has control, with the same four fields that a hook gets.
+
+## One element
+
+```sh
+ohand wait --name Wi-Fi --value on --timeout 300
+```
+
+This waits until what has exactly this name in `ohand screen` changes. It sends no input, and other commands and agents use the iPhone
+meanwhile. For example, the owner turns on a switch by hand, and your script goes on after that.
+
+- `--type switch` narrows it down, and `--number 2` takes the second one with this name. A `search_field` or a `text_field` needs no name.
+- `--value on` or `off` is for a switch. For everything else, give exactly the value that `ohand screen` shows. Other changes do
+  not end the wait then.
+- Without `--value`, another value, another state of a switch, or turning grey counts as a change. Moving on the screen does not.
+
+| Outcome | Meaning | Exit code |
+| --- | --- | --- |
+| `changed` | It changed, or has the value now | 0 |
+| `already` | It had the value from the start | 0 |
+| `timed_out` | No change was noticed in this time | 6 |
+| `left` | Another app is in front, or the element is not on the screen any more. It may have changed before that | 4 |
+| `stopped` | Something else ended the wait, and `reason` says what | 1 |
+
+- `ohand take`, a protected app and the lock screen end it as `stopped`. Control that came back meanwhile does not change that.
+- It has to be on the screen when the wait begins. Otherwise the outcome is `stopped` with `not_found`.
+- **A withheld value stays withheld.** For a password, or anything else that shows `value=withheld`, the outcome is `stopped` with
+  `withheld`. Nobody is told whether it changes. Sliders are among these.
+- The answer never has the name or the value.
+- **In Settings, only the known switches can be waited for**, by the names that `ohand` has for them, once you
+  [opened it for agents](../access.md#protected-apps). For everything else there the outcome is `stopped` with `not_found`,
+  whether it is on the screen or not.
+- **It can notice a change late.** An iPhone gets slow when its screen is read often. So it looks again
+  after 2 seconds, then after longer pauses. In the first 5 minutes no pause is longer than 10 seconds, so your script
+  goes on at most about 10 seconds after you turn on a switch. After that the pauses grow to 2 minutes. There is a last
+  look at the end.
+- When the iPhone tells that its screen moved, the next look can come sooner, but not before half of the pause is over. It
+  only tells this for a while after an input or a picture.
+- While `ohand serve` runs, `ohand activity` lists every look as `wait`.
+- What changes and changes back between two looks is missed.
+- Agents of `ohand serve` have no tool for this yet.
+
+**How it was tested:** only with a pretend iPhone.
 
 ## Taps and batches
 

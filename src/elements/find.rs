@@ -299,6 +299,8 @@ pub enum Unclear {
     NotTappable,
     /// Only in a batch, where nobody looks before it.
     Risky,
+    /// The same for a key with one digit, except in Calculator.
+    OfACode,
     /// Only for a [`Spot`]: this is another app.
     OtherApp,
     /// Only for [`Wanted::Inside`]: this app has no such part, or it is not in there.
@@ -346,6 +348,7 @@ impl fmt::Display for Unclear {
                 f,
                 "it may send something, or may not be undone, so a batch stops before it. Look at the screen first, and tap it in a request of its own"
             ),
+            Self::OfACode => f.write_str(choices::OF_A_CODE),
             Self::Ambiguous(choices) => {
                 write!(f, "several have this name, so choose one by its number:")?;
                 for choice in choices.iter().take(MOST_CHOICES) {
@@ -420,6 +423,10 @@ pub fn picker_for_batch(wanted: Wanted) -> (Picker, WhyNot) {
             Wanted::Inside(..) => unreachable!("what() goes through these"),
         };
         let found = found.and_then(|element| {
+            let app = tree.app.bundle_id.as_deref();
+            if choices::may_be_of_a_code(app, choices::name_of(element)) {
+                return Err(Unclear::OfACode);
+            }
             // It can be written in another way on the screen.
             let mut names = std::iter::once(&**name).chain(choices::labels_of(element));
             // A field that was chosen by its type may have a name that is not told.
@@ -432,7 +439,11 @@ pub fn picker_for_batch(wanted: Wanted) -> (Picker, WhyNot) {
         found.map_err(|unclear| {
             let is_final = matches!(
                 unclear,
-                Unclear::Risky | Unclear::NoName | Unclear::OtherApp | Unclear::NoZone
+                Unclear::Risky
+                    | Unclear::OfACode
+                    | Unclear::NoName
+                    | Unclear::OtherApp
+                    | Unclear::NoZone
             );
             *kept.lock() = Some(unclear);
             match is_final {
@@ -527,6 +538,19 @@ pub(super) fn find_among<'a>(
     wanted: &Named,
     counts: impl Fn(&Element) -> bool,
 ) -> Result<&'a Element, Unclear> {
+    let element = only(tree, wanted, counts)?;
+    if element.tap.is_none() || element.enabled == Some(false) {
+        return Err(Unclear::NotTappable);
+    }
+    Ok(element)
+}
+
+/// The same, also when it cannot be tapped.
+fn only<'a>(
+    tree: &'a Tree,
+    wanted: &Named,
+    counts: impl Fn(&Element) -> bool,
+) -> Result<&'a Element, Unclear> {
     let by_type = wanted.is_by_type();
     if wanted.name.trim().is_empty() && !by_type {
         return Err(Unclear::NoName);
@@ -552,10 +576,30 @@ pub(super) fn find_among<'a>(
             chosen.ok_or(Unclear::NoSuchNumber(several.len()))?
         }
     };
-    if element.tap.is_none() || element.enabled == Some(false) {
-        return Err(Unclear::NotTappable);
-    }
     Ok(element)
+}
+
+/// What an element says, only as far as anybody may see it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Says {
+    pub kind: Kind,
+    pub value: Option<String>,
+    pub on: Option<bool>,
+    pub enabled: Option<bool>,
+}
+
+/// What this one says now. It need not be something to tap. `None` when its value is
+/// withheld, because then nobody hears whether it changes either.
+pub fn says(tree: &Tree, wanted: &Named) -> Result<Option<Says>, Unclear> {
+    let element = only(tree, wanted, |_| true)?;
+    let is_withheld = element.kind == tree::Kind::PasswordField
+        || element.value_status == tree::ValueStatus::Withheld;
+    Ok((!is_withheld).then(|| Says {
+        kind: element.kind.into(),
+        value: element.value.clone(),
+        on: element.on,
+        enabled: element.enabled,
+    }))
 }
 
 #[cfg(test)]
