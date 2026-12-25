@@ -749,7 +749,7 @@ async fn an_agent_types_nothing_once_its_permission_has_ended() {
 #[tokio::test]
 async fn disconnecting_an_agent_ends_its_typing() {
     let both = with_agent(Pretend::new(Duration::ZERO)).await;
-    slow_keys(&both.server.phone, Duration::from_secs(1));
+    slow_keys(&both.server.phone, Duration::from_millis(500));
     let (answer, ()) = tokio::join!(agent_logs_in(&both), async {
         in_use(&both.server.phone).await;
         let id = &both.server.id;
