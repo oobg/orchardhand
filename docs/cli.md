@@ -496,6 +496,8 @@ time that the command takes also says roughly how long it is, and so does the ti
 - `ohand vault allow` saves the whole path of `op`, and `ohand login` starts only that one. Folders in `PATH` without a
   whole path are left out. If `op` moves, allow the entry again.
 - It works for commands on this computer only. Agents on the MCP server have no such tool.
+- **A login ends about 2 seconds after the last key**, because the iPhone may show the last letter for a moment. Until
+  then nobody gets a picture, and programs that follow the screen on this computer hear nothing.
 - **While `ohand serve` runs**, the login waits for its turn like every command, and agents wait until it has ended. So
   you have 30 seconds to agree in 1Password there, and 60 otherwise. The page of `ohand view` shows no picture until about
   2 seconds after the login. `ohand stop` ends a login that waits or runs, and the server goes on.

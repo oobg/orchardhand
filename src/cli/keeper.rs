@@ -528,8 +528,10 @@ impl Keeper {
             }
             ToKeeper::Check { .. } => FromKeeper::Described(self.describe().await),
             ToKeeper::State { .. } => FromKeeper::State(Box::new(self.screen.state(&self.rules))),
-            ToKeeper::Follow { .. } => return tell_states(&self.screen, &self.rules, client).await,
-            ToKeeper::Moves { .. } => return tell_moves(&self.screen, client).await,
+            ToKeeper::Follow { .. } => {
+                return tell_states(&self.screen, &self.rules, &self.logins, client).await;
+            }
+            ToKeeper::Moves { .. } => return tell_moves(&self.screen, &self.logins, client).await,
             ToKeeper::Work { request, asked, .. } => {
                 let _working = Counted::new(&self.working);
                 return self.work(client, &request, asked).await;
@@ -680,6 +682,7 @@ impl Keeper {
             };
             let telling = Telling::begin(&self.control, request);
             session.stop_with(Halt::default(), ending.clone());
+            let _running = is_login.then(|| self.logins.begin());
             let mut working = std::pin::pin!(session.handle_asked(request, asked, &tell));
             let mut stopping = std::pin::pin!(async {
                 ending.cancelled().await;
@@ -798,14 +801,22 @@ pub(crate) async fn pass_on(control: &Control, client: Server) {
 
 /// Tells a client what is known about the screen, and again whenever that is something
 /// else, until it leaves.
-pub(crate) async fn tell_states(screen: &Memory, rules: &Rules, client: Server) {
+///
+/// While a login runs, it tells nothing. Otherwise others could count what happens there.
+pub(crate) async fn tell_states(screen: &Memory, rules: &Rules, logins: &Logins, client: Server) {
     let (mut from, mut to) = tokio::io::split(client);
     let telling = async {
         let mut state = screen.state(rules);
         loop {
             let message = FromKeeper::State(Box::new(state.clone()));
             wire::send(&mut to, &message, &[]).await?;
-            state = screen.other_than(&state, rules).await;
+            state = loop {
+                let other = screen.other_than(&state, rules).await;
+                if !logins.is_running() {
+                    break other;
+                }
+                logins.over().await;
+            };
         }
         #[allow(unreachable_code)]
         io::Result::Ok(())
@@ -816,13 +827,15 @@ pub(crate) async fn tell_states(screen: &Memory, rules: &Rules, client: Server) 
     }
 }
 
-/// Tells a client whenever something on the screen moved, until it leaves.
-pub(crate) async fn tell_moves(screen: &Memory, client: Server) {
+/// Tells a client whenever something on the screen moved, until it leaves. Everything from
+/// while a login runs is told once, when it is over.
+pub(crate) async fn tell_moves(screen: &Memory, logins: &Logins, client: Server) {
     let (mut from, mut to) = tokio::io::split(client);
     let telling = async {
         let mut since = Instant::now();
         loop {
             screen.moved(since).await;
+            logins.over().await;
             since = Instant::now();
             wire::send(&mut to, &FromKeeper::Moved, &[]).await?;
         }

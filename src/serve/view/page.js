@@ -369,6 +369,7 @@ function showMarks() {
 const HIDDEN = {
   password: "A login is running, so the screen is not shown here until it has ended.",
   protected: "You protect the app that is in front, so it is not shown here.",
+  undated: "Since the last login, only pictures that say when they were made are shown here. The iPhone does not say it now.",
   switcher: "The app switcher may be open. It can show protected apps, so it is not shown here. An agent can open an app to leave it.",
   unclear: "ohand cannot tell which app is in front. It could be a protected one, so it is not shown here.",
   not_connected: "ohand connects to the iPhone once you give control back.",

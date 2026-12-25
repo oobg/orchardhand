@@ -51,6 +51,8 @@ use crate::{
 const WATCH: Duration = Duration::from_millis(100);
 const OTHER_APP: &str = "the app in front is not the one that this place was saved for";
 const POLL: Duration = Duration::from_millis(20);
+/// How long an iPhone may show the last letter of a password before it is a dot too.
+const LAST_LETTER: Duration = Duration::from_secs(2);
 const ENDED: &str = "this login was ended";
 /// How long `ohand status` waits for its turn, for example until a request that was
 /// given up has ended. After that the iPhone is in use, and not silent.
@@ -1855,7 +1857,11 @@ impl Session {
         logins::begin(&dir, &allowed)?;
         self.seen = None;
         let typing = control.type_password(expect, secret, submit);
-        let (report, stopped) = self.watched(typing).await;
+        let still_allowed = || {
+            let still = logins::still_allowed(&dir, &allowed);
+            still.map_err(|e| Why::new(Code::NotAllowed, e.to_string()))
+        };
+        let (report, stopped) = self.watched_with(typing, still_allowed).await;
         let went = match report.outcome {
             Outcome::Sent => Some(Went::Out),
             Outcome::NotSent => Some(Went::Nowhere),
@@ -1863,6 +1869,13 @@ impl Session {
             Outcome::Unknown => None,
         };
         let noted = went.map_or(Ok(()), |went| logins::ended(&dir, &allowed, went));
+        if report.outcome != Outcome::NotSent && stopped.is_none() {
+            // The login is not over yet. How it went is known, whatever ends this.
+            tokio::select! {
+                () = self.ending.cancelled() => {}
+                _ = self.while_permitted(sleep(LAST_LETTER)) => {}
+            }
+        }
         let mut answer = self.conclude((report, stopped), false, timer).await;
         // Whether something changed on the screen says nothing about the login.
         answer.state = None;
@@ -1888,13 +1901,22 @@ impl Session {
 
     /// Runs an input, and stops it when the owner changes the rules meanwhile.
     async fn watched<T: Interrupted>(&self, input: impl Future<Output = T>) -> (T, Option<Why>) {
+        self.watched_with(input, || Ok(())).await
+    }
+
+    /// The same, and `still` can stop it too.
+    async fn watched_with<T: Interrupted>(
+        &self,
+        input: impl Future<Output = T>,
+        still: impl Fn() -> Result<(), Why>,
+    ) -> (T, Option<Why>) {
         tokio::pin!(input);
         loop {
             tokio::select! {
                 biased;
                 report = &mut input => return (report, None),
                 () = sleep(WATCH) => {
-                    let Err(why) = self.still_permitted() else {
+                    let Err(why) = self.still_permitted().and_then(|_| still()) else {
                         continue;
                     };
                     // The report still says whether anything was sent.

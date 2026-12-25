@@ -91,7 +91,8 @@ const PATIENCE: u32 = 2;
 /// How often a running request looks whether it may still run.
 const WATCH: Duration = Duration::from_millis(100);
 /// How long the owner may take to agree in the vault. Others give up after twice
-/// [`Limits::queue`], and the password has to be typed before that too.
+/// [`Limits::queue`]. Before that the password has to be typed too, and the login ends about
+/// 2 seconds after the last key.
 const AGREEING: Duration = Duration::from_secs(30);
 /// The control module has its own limits. This one is for when they fail.
 const LONGEST: Duration = Duration::from_secs(240);
@@ -1216,6 +1217,8 @@ pub enum Hidden {
     Protected,
     /// `ohand login` is running.
     Password,
+    /// After a login, a picture has to say when it was made, and those that come do not.
+    Undated,
     /// The app switcher may be open.
     Switcher,
     /// It is not clear which app is in front.
