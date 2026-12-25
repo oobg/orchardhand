@@ -7,7 +7,7 @@
 use std::{
     fs,
     io::{self, BufRead, BufReader},
-    path::Path,
+    path::{Path, PathBuf},
     process::ExitCode,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -76,6 +76,25 @@ pub enum NetAction {
         /// What was called after this tap: its number, or its name such as Pay
         #[arg(long, value_name = "TAP", conflicts_with = "request")]
         tap: Option<String>,
+        /// Print JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Save what was heard last in a file that you can pass on
+    Save {
+        /// The end of its name says how: .txt, .html (a table), .har or .json. Never one that
+        /// is there already
+        #[arg(value_name = "FILE")]
+        file: PathBuf,
+    },
+    /// Say what is different from an earlier recording
+    Compare {
+        /// A .json file from `ohand net save`
+        #[arg(value_name = "BEFORE")]
+        before: PathBuf,
+        /// A second one. Without it, what was heard last
+        #[arg(value_name = "NOW")]
+        now: Option<PathBuf>,
         /// Print JSON
         #[arg(long)]
         json: bool,
@@ -344,6 +363,36 @@ pub(super) async fn run(
             });
             (json, done)
         }
+        NetAction::Save { file } => {
+            let form = Form::of(&file)?;
+            let done = match allowed(&rules).and_then(|_| kept(dir)) {
+                Ok(report) => Ok(save(&report, &file, form)?),
+                Err(why) => Err(why),
+            };
+            (false, done)
+        }
+        NetAction::Compare { before, now, json } => {
+            let done = match allowed(&rules) {
+                Ok(_) => {
+                    let before = read_saved(&before)?;
+                    match now.map(|now| read_saved(&now)).transpose()? {
+                        Some(now) => Ok(now),
+                        None => kept(dir).map(|now| now.to_share()),
+                    }
+                    .map(|now| network::compare(&before, &now))
+                }
+                Err(why) => Err(why),
+            };
+            let done = match done {
+                Ok(Err(why)) => {
+                    return Err(Error::Invalid(format!("nothing was compared: {why}")));
+                }
+                Ok(Ok(compared)) if json => Ok(compared.json() + "\n"),
+                Ok(Ok(compared)) => Ok(compared.plain()),
+                Err(why) => Err(why),
+            };
+            (json, done)
+        }
     };
     let why = match done {
         Ok(text) => {
@@ -475,6 +524,63 @@ fn show(dir: &Path, number: Option<usize>, as_json: bool) -> std::result::Result
     } else {
         request.details(report.requests.len())
     })
+}
+
+// --- Files that people pass on ---
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Form {
+    Text,
+    Table,
+    Har,
+    Json,
+}
+
+impl Form {
+    fn of(file: &Path) -> Result<Self> {
+        let end = file.extension().unwrap_or_default().to_string_lossy();
+        Ok(match end.to_lowercase().as_str() {
+            "txt" => Self::Text,
+            "html" => Self::Table,
+            "har" => Self::Har,
+            "json" => Self::Json,
+            _ => {
+                return Err(Error::Invalid(
+                    "the name of the file has to end in .txt, .html, .har or .json".into(),
+                ));
+            }
+        })
+    }
+}
+
+fn save(report: &Report, file: &Path, form: Form) -> Result<String> {
+    let report = report.to_share();
+    let text = match form {
+        Form::Text => report.plain(),
+        Form::Table => report.html(),
+        Form::Har => report.har(),
+        Form::Json => report.json() + "\n",
+    };
+    saved::write_new(file, text.as_bytes())
+        .map_err(|e| Error::Invalid(format!("cannot save {}: {e}", file.display())))?;
+    Ok(format!(
+        "Saved in {}. Values, cookies and unknown parts of paths are hidden, but names can still \
+         be private. Read it before you pass it on.\n",
+        file.display()
+    ))
+}
+
+/// A file from [`save`]. It may come from somewhere else, so it is cleaned again.
+fn read_saved(file: &Path) -> Result<Report> {
+    // Far more than a recording can have.
+    const MOST: u64 = 64 * 1024 * 1024;
+    let broken = |why: String| Error::Invalid(format!("cannot use {}: {why}", file.display()));
+    let mut text = Vec::new();
+    fs::File::open(file)
+        .and_then(|file| io::Read::read_to_end(&mut io::Read::take(file, MOST), &mut text))
+        .map_err(|e| broken(e.to_string()))?;
+    let report = Report::read(&text).map_err(broken)?;
+    Ok(report.to_share())
 }
 
 // --- What is kept: the time when it has to go, and then the report ---
@@ -685,9 +791,43 @@ mod tests {
             let mode = fs::metadata(setup.dir.join(FILE)).unwrap().permissions();
             assert_eq!(mode.mode() & 0o777, 0o600);
         }
+        saves_and_compares(&setup.dir);
         // Nothing is kept, also not what was there before.
         heard(&setup.dir, &answer, 0, false).unwrap();
         assert!(!setup.dir.join(FILE).exists());
+    }
+
+    /// What is kept in this folder.
+    fn saves_and_compares(dir: &Path) {
+        let report = kept(dir).unwrap();
+        for name in ["a.txt", "a.html", "a.har", "a.JSON"] {
+            let file = dir.join(name);
+            let form = Form::of(&file).unwrap();
+            save(&report, &file, form).unwrap();
+            let text = fs::read_to_string(&file).unwrap();
+            assert!(text.contains("shop.example/cart"), "{text}");
+            assert!(
+                !text.contains("SECRET") && !text.contains("session"),
+                "{text}"
+            );
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = fs::metadata(&file).unwrap().permissions().mode();
+                assert_eq!(mode & 0o777, 0o600);
+            }
+            // Never over another file.
+            save(&report, &file, form).unwrap_err();
+            assert_eq!(fs::read_to_string(&file).unwrap(), text);
+        }
+        assert!(Form::of(Path::new("a.pdf")).is_err() && Form::of(Path::new("a")).is_err());
+
+        let before = read_saved(&dir.join("a.JSON")).unwrap();
+        assert_eq!(before, report.to_share());
+        let same = network::compare(&before, &report.to_share()).unwrap();
+        assert_eq!((same.same, same.new.len()), (4, 0));
+        assert!(read_saved(&dir.join("a.har")).is_err());
+        assert!(read_saved(&dir.join("a.txt")).is_err());
     }
 
     #[tokio::test(flavor = "multi_thread")]
