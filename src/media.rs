@@ -1,5 +1,6 @@
 //! Opens the CoreDevice screen stream that iOS 27 requires before it accepts
-//! touches and keys from a computer. The video is never decoded or kept.
+//! touches and keys from a computer. The video is never decoded or kept. People who
+//! watch get their frames from this same stream.
 //!
 //! Adapted from `tools/src/coredevice_stream.rs` in jkcoxson/idevice.
 //! MIT License, see LICENSES/idevice.txt.
@@ -25,7 +26,11 @@ const CLIENT_SUPPORTED_FEATURES: u64 = 140;
 const MAIN_DISPLAY: i64 = 1;
 
 pub enum Packet {
-    Video(Vec<u8>),
+    Video {
+        data: Vec<u8>,
+        /// The port of the iPhone that it came from.
+        port: u16,
+    },
     Audio,
 }
 
@@ -34,6 +39,8 @@ pub struct Stream {
     /// Closing these ports ends the stream.
     audio: UdpSocketHandle,
     video: UdpSocketHandle,
+    /// What the iPhone was told to call the receiver of the video.
+    pub id: u32,
 }
 
 impl Stream {
@@ -48,9 +55,18 @@ impl Stream {
     /// open needs this, because unread packets pile up in memory.
     pub async fn next(&self) -> Option<Packet> {
         tokio::select! {
-            packet = self.video.recv() => packet.ok().map(|p| Packet::Video(p.data)),
+            packet = self.video.recv() => packet.ok().map(|p| Packet::Video {
+                data: p.data,
+                port: p.source_port,
+            }),
             packet = self.audio.recv() => packet.ok().map(|_| Packet::Audio),
         }
+    }
+
+    /// Ask the iPhone for something about the video. Nothing depends on it. That it
+    /// listens on the port where the video comes from is not tested yet.
+    pub async fn answer(&self, port: u16, data: Vec<u8>) {
+        let _ = timeout(Duration::from_millis(100), self.video.send_to(port, data)).await;
     }
 
     pub async fn stop(mut self) {
@@ -126,7 +142,8 @@ pub async fn start(
         ))
         .await
         .map_err(|e| refused("audio", &e))?;
-    let offer = build_screen_video_offer(&new_id(), &call_info, Uuid::new_v4().as_u128() as u32)
+    let id = Uuid::new_v4().as_u128() as u32;
+    let offer = build_screen_video_offer(&new_id(), &call_info, id)
         .map_err(|e| refused("video offer", &e))?;
     client
         .start_media_stream(build_start_video_parameters(
@@ -145,5 +162,6 @@ pub async fn start(
         client,
         audio,
         video,
+        id,
     })
 }

@@ -1670,9 +1670,12 @@ impl Hands<'_> {
         ids: bool,
         is_part: bool,
     ) -> Result<(Front, Tree), String> {
-        let before = self.front(run).await?;
-        if self.switcher.memory.watch.is_leaving() {
-            self.wait_for_switcher(&before).await;
+        // The reading itself makes sure of the app in front, but knows no app switcher.
+        if self.switcher.is_open() || self.switcher.memory.watch.is_leaving() {
+            let before = self.front(run).await?;
+            if self.switcher.memory.watch.is_leaving() {
+                self.wait_for_switcher(&before).await;
+            }
         }
         if self.may_be_in_switcher() {
             return Err(SWITCHER.into());
@@ -1702,19 +1705,26 @@ impl Hands<'_> {
             self.lists.retain(|reader, _| !gone.contains(reader));
             self.readers.insert(run.caller.connection.clone());
         }
-        // A protected app could have come to the front.
-        let after = self.front(run).await?;
-        let tree = tree.map_err(|unread| match unread {
-            Unread::Refused(Reason::ScreenMoved) => CHANGED_WHILE_READING.into(),
-            Unread::Refused(reason) => explain(&reason),
-            Unread::Locked => LOCKED.into(),
-            unread => unread.to_string(),
-        })?;
-        if after != before {
-            return Err(CHANGED_WHILE_READING.into());
-        }
+        let tree = match tree {
+            Ok(tree) => tree,
+            Err(Unread::Refused(reason)) => {
+                // What is in front now says more.
+                self.front(run).await?;
+                return Err(match &reason {
+                    Reason::ScreenMoved | Reason::KeptOut(_) | Reason::NotInFront(_) => {
+                        CHANGED_WHILE_READING.into()
+                    }
+                    reason => explain(reason),
+                });
+            }
+            Err(Unread::Locked) => return Err(LOCKED.into()),
+            Err(unread) => return Err(unread.to_string()),
+        };
+        let front = tree.front.clone().ok_or(CHANGED_WHILE_READING)?;
+        self.switcher.saw(&front);
+        let front = self.may_use(run, front)?;
         self.switcher.memory.was_told(&tree, asked);
-        Ok((after, tree))
+        Ok((front, tree))
     }
 
     async fn screenshot(&mut self, run: &Run<'_>) -> Result<View, String> {
@@ -2478,8 +2488,8 @@ mod tests {
         let (mut worker, _jobs) = worker(phone.clone(), &access);
         worker.control();
         worker.notice_take().await;
-        // The app in front is checked before and after the reading.
-        access.take_after(2);
+        // The app in front is checked after the reading.
+        access.take_after(1);
         let (reply, answer) = oneshot::channel();
         let job = Job {
             caller: caller(),
