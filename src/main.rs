@@ -190,12 +190,16 @@ const INSECURE: &str = "warning: this is plain HTTP. Another program that takes 
 get the agents' access to your iPhone.";
 
 fn main() -> ExitCode {
-    let root = help::dress(Cli::command());
-    let cli = Cli::from_arg_matches(&root.clone().get_matches()).unwrap_or_else(|e| e.exit());
-    // Windows gives the main thread 1 MiB of stack, which is too little here.
+    // Windows gives the main thread 1 MiB of stack, which is too little here, also for
+    // reading the arguments.
     std::thread::Builder::new()
         .stack_size(STACK_SIZE)
-        .spawn(move || start(cli, &root))
+        .spawn(|| {
+            let root = help::dress(Cli::command());
+            let matches = root.clone().get_matches();
+            let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
+            start(cli, &root)
+        })
         .map(|thread| thread.join().unwrap_or(ExitCode::FAILURE))
         .unwrap_or_else(|e| fail(&Error::Invalid(format!("cannot start: {e}"))))
 }
@@ -475,7 +479,7 @@ async fn run(target: Target, command: Command) -> Result<()> {
             };
             if fake {
                 let fake = Fake::default();
-                return serve::run(options(Some(Arc::new(fake.clone())))?, || fake).await;
+                return serve::run(options(Some(Arc::new(fake.clone())))?, |_| fake).await;
             }
             let iphone = target.to_serve()?;
             return serve::begin::with_iphone(options(None)?, iphone).await;

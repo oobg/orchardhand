@@ -45,6 +45,10 @@ use tokio::sync::broadcast::error::RecvError;
 use tokio_util::{sync::CancellationToken, task::AbortOnDropHandle};
 
 use crate::{
+    check::{
+        Language, Report,
+        compare::{self, Unlike},
+    },
     elements::{Kind as ElementKind, Named, Part},
     notices::{self, Feed, Kind, Told},
     phone::{Error, Phone, Point, Result},
@@ -80,6 +84,12 @@ pub enum Command {
     },
     /// Look for accessibility problems on the screen, such as buttons without a name
     Check {
+        /// Also save the report as JSON in a new file, for --compare. It has no names
+        #[arg(long, value_name = "FILE")]
+        save: Option<PathBuf>,
+        /// Say what is new, still there or not found any more since this report
+        #[arg(long, value_name = "FILE")]
+        compare: Option<PathBuf>,
         #[command(flatten)]
         out: Out,
     },
@@ -141,6 +151,28 @@ pub enum Command {
         wait: Wait,
         #[command(flatten)]
         look: Look,
+        #[command(flatten)]
+        out: Out,
+    },
+    /// A short numbered list of what can be tapped on the screen
+    Choices {
+        /// What you want to do. Names with the same words come first
+        #[arg(long, value_name = "TEXT", default_value = "")]
+        goal: String,
+        #[command(flatten)]
+        out: Out,
+    },
+    /// Tap what has this number in `ohand choices`
+    Pick {
+        /// The screen and the number, like 7f3a9c21-12:1
+        #[arg(value_name = "SCREEN:NUMBER", value_parser = choice)]
+        choice: (String, usize),
+        /// Come back with the next list
+        #[arg(long)]
+        look: bool,
+        /// What you want to do next, for that list. Without it, the same as before
+        #[arg(long, value_name = "TEXT", requires = "look")]
+        goal: Option<String>,
         #[command(flatten)]
         out: Out,
     },
@@ -493,6 +525,14 @@ fn place(text: &str) -> std::result::Result<(String, (f64, f64)), String> {
     parsed.ok_or_else(|| "write it like 7=0.15,0.56".into())
 }
 
+fn choice(text: &str) -> std::result::Result<(String, usize), String> {
+    let parsed = text.rsplit_once(':').and_then(|(screen, number)| {
+        let number = number.parse().ok()?;
+        (!screen.trim().is_empty()).then(|| (screen.to_owned(), number))
+    });
+    parsed.ok_or_else(|| "write it like 7f3a9c21-12:1".into())
+}
+
 impl Command {
     /// Whether it uses the saved iPhone and not a runner.
     pub fn needs_no_runner(&self) -> bool {
@@ -503,6 +543,8 @@ impl Command {
                 | Self::Net { .. }
                 | Self::Check { .. }
                 | Self::Screen { ids: true, .. }
+                | Self::Choices { .. }
+                | Self::Pick { .. }
                 | Self::Screen { outline: true, .. }
                 | Self::Screen {
                     section: Some(_),
@@ -764,6 +806,28 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
             let began = Instant::now();
             let answer = run_preset(&dir, &address, &name, &values, image.is_some()).await;
             return finish(&dir, "do", answer, image.as_deref(), out, began);
+        }
+        Command::Check { save, compare, out } if save.is_some() || compare.is_some() => {
+            // Before anything is asked.
+            if let Some(file) = save.as_deref().filter(|file| file.exists()) {
+                return Err(Error::Invalid(format!(
+                    "{} is there already. Choose a new name",
+                    file.display()
+                )));
+            }
+            let before = compare.as_deref().map(read_report).transpose()?;
+            let address = saved_or(find(given)?)?;
+            let began = Instant::now();
+            let request = Request::Check { json: true };
+            let answer = ask(&dir, &address, &request).await.and_then(|mut answer| {
+                // It is empty when nothing was checked.
+                if let Some(text) = answer.text.take().filter(|text| !text.is_empty()) {
+                    answer.text = Some(use_report(&text, save.as_deref(), before, out.json)?);
+                }
+                Ok(answer)
+            });
+            let kind = history::kind(&request);
+            return finish(&dir, kind, answer, None, out, began);
         }
         command => {
             let mut asked = request(command)?;
@@ -1442,7 +1506,23 @@ fn request(command: Command) -> Result<Asked> {
             out,
         ),
         Command::Screen { image, out, .. } => (Request::Screen, image, out),
-        Command::Check { out } => (Request::Check { json: out.json }, None, out),
+        Command::Choices { goal, out } => (Request::Choices { goal }, None, out),
+        Command::Pick {
+            choice: (screen, number),
+            look,
+            goal,
+            out,
+        } => {
+            let request = Request::Pick {
+                screen,
+                number,
+                press: Press::Once,
+                look,
+                goal,
+            };
+            (request, None, out)
+        }
+        Command::Check { out, .. } => (Request::Check { json: out.json }, None, out),
         Command::Tap {
             x,
             y,
@@ -1605,6 +1685,59 @@ fn read_file(file: &Path) -> Result<String> {
         .map_err(|e| Error::Invalid(format!("cannot read {}: {e}", file.display())))
 }
 
+/// A report that `ohand check --save` made.
+fn read_report(file: &Path) -> Result<Report> {
+    // Far more than any screen needs.
+    const MOST: u64 = 16 * 1024 * 1024;
+    let broken = |why: String| Error::Invalid(format!("cannot use {}: {why}", file.display()));
+    let mut text = String::new();
+    std::fs::File::open(file)
+        .and_then(|file| file.take(MOST).read_to_string(&mut text))
+        .map_err(|e| broken(e.to_string()))?;
+    compare::read(&text).map_err(|why| broken(why.plain(Language::English).into()))
+}
+
+/// Saves the report in `text`, and says what to print.
+fn use_report(
+    text: &str,
+    save: Option<&Path>,
+    before: Option<Report>,
+    json: bool,
+) -> Result<String> {
+    let unlike = |why: Unlike| {
+        let why = why.plain(Language::English);
+        Error::Invalid(format!("nothing was compared: {why}"))
+    };
+    let now = compare::read(text).map_err(unlike)?;
+    if let Some(file) = save {
+        if !now.complete {
+            return Err(Error::Invalid(
+                "nothing was saved, because part of the screen did not arrive. Try again".into(),
+            ));
+        }
+        saved::write_new(file, text.as_bytes())
+            .map_err(|e| Error::Invalid(format!("cannot save {}: {e}", file.display())))?;
+    }
+    Ok(match before {
+        Some(before) => {
+            let compared = compare::compare(before, now).map_err(|why| match save {
+                Some(file) => {
+                    let saved = format!("The new report was saved in {}", file.display());
+                    Error::Invalid(format!("{}. {saved}", unlike(why)))
+                }
+                None => unlike(why),
+            })?;
+            if json {
+                compared.json()
+            } else {
+                compared.plain(Language::English)
+            }
+        }
+        None if json => text.to_owned(),
+        None => now.plain(Language::English),
+    })
+}
+
 /// Without the line break that `echo` and most editors add at the end.
 fn read_text() -> Result<String> {
     let mut text = String::new();
@@ -1673,6 +1806,9 @@ fn next_of(answer: &Answer) -> Option<String> {
     if answer.screen.is_some() {
         return Some(reason::CHOOSE_AGAIN.into());
     }
+    if answer.list.is_some() && answer.outcome == Ending::NotSent {
+        return Some(reason::PICK_AGAIN.into());
+    }
     let code = answer.reason.as_ref().map_or("", |why| &why.code);
     let next = reason::next(answer.outcome, code)?;
     // Cells only count in a picture with a grid.
@@ -1737,6 +1873,9 @@ pub(crate) fn describe(answer: &Answer) -> String {
     }
     if let Some(screen) = &answer.screen {
         text += &format!("\nThe screen now: {}", screen.trim_end());
+    }
+    if let Some(list) = &answer.list {
+        text += &format!("\n{}", list.text().trim_end());
     }
     text
 }

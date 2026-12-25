@@ -18,7 +18,8 @@ use idevice::{
 use mdns_sd::{IfKind, IfPredicate, ServiceDaemon, ServiceInfo};
 use tokio::{
     net::{TcpListener, TcpStream},
-    time::{Instant, sleep, timeout},
+    sync::Notify,
+    time::{Instant, sleep, sleep_until, timeout, timeout_at},
 };
 use uuid::Uuid;
 
@@ -38,33 +39,54 @@ const MAGIC: &[u8] = b"RPPairing";
 struct Limits {
     /// For all of it. `None` waits until someone stops it.
     total: Option<Duration>,
-    /// For an iPhone that connected to get as far as the code.
+    /// For an iPhone that connected to get as far as the code. Its owner may have to
+    /// type its passcode first.
     start: Duration,
-    /// For one iPhone, from connecting to a finished pairing.
+    /// When it is worth to say that the code is not there yet.
+    slow: Duration,
+    /// For one iPhone, from its code to a finished pairing.
     one: Duration,
     /// For a new connection to show that it is an iPhone.
     first_word: Duration,
     /// Until the same iPhone can begin anew while its code is still shown.
     settled: Duration,
     wrong_codes: u32,
-    /// After that many wrong codes. `None` ends with the first iPhone that fails.
+    /// After that many wrong codes, and twice as long each time. `None` ends with the
+    /// first iPhone that fails.
     pause: Option<Duration>,
+    /// After an iPhone that left without a code typed.
+    rest: Duration,
 }
+
+impl Limits {
+    /// Whether another connection takes the place of the one that came, or got its code,
+    /// so long ago. Not one from elsewhere: some devices come and go all the time, and
+    /// the owner may be typing the passcode.
+    fn makes_room(&self, is_same: bool, came: Duration, code: Option<Duration>) -> bool {
+        is_same && code.unwrap_or(came) >= self.settled
+    }
+}
+
+/// How often the time is looked at.
+const CHECK: Duration = Duration::from_millis(250);
+/// Then somebody has to say that it should go on.
+const PAUSES: u32 = 5;
 
 const LIMITS: Limits = Limits {
     total: Some(Duration::from_secs(5 * 60)),
-    start: Duration::from_secs(2 * 60),
+    start: Duration::from_secs(5 * 60),
+    slow: Duration::from_secs(2),
     one: Duration::from_secs(2 * 60),
     first_word: Duration::from_secs(5),
     settled: Duration::from_secs(3),
     wrong_codes: 3,
     pause: None,
+    rest: Duration::from_secs(1),
 };
 
 /// For someone who has to find the way on the iPhone first.
 const PATIENT: Limits = Limits {
     total: None,
-    start: Duration::from_secs(30),
     one: Duration::from_secs(5 * 60),
     pause: Some(Duration::from_secs(30)),
     ..LIMITS
@@ -75,13 +97,17 @@ const PATIENT: Limits = Limits {
 pub enum Event {
     /// The iPhone can find this computer from now on.
     Listening,
+    /// An iPhone connected and has no code yet.
+    Came,
     /// The 6 digits that the owner types on the iPhone. The ones before are void.
     Code(String),
     WrongCode,
     /// The owner chose this computer again. Another code follows.
     Again,
-    /// Too often, so nobody can pair for a moment.
-    WrongCodes,
+    /// Too often, so nobody can pair for this long.
+    WrongCodes(Duration),
+    /// That time is over.
+    GoesOn,
     /// Nobody typed the code in time.
     TooOld,
     /// The iPhone went away while its code was shown.
@@ -94,13 +120,16 @@ pub enum Event {
 
 /// Nobody came before the time was up.
 pub const NOBODY: &str = "no iPhone paired in time";
+/// It paused often enough, and codes were still wrong.
+pub const TOO_MANY: &str = "too many wrong codes";
 
 /// What the owner does on the iPhone.
 pub const HOW: &[&str] = &[
     "On the iPhone, connected to the same Wi-Fi as this computer:",
     "1. Open Settings, Privacy & Security, Developer Mode.",
-    "2. Choose orchardhand in the list of devices there.",
-    "3. Type the 6-digit code that appears here.",
+    "2. Choose \"Pair with orchardhand\" in the list of other devices there, and confirm it.",
+    "3. If the iPhone asks for its passcode, type it on the iPhone, never here.",
+    "4. Type the 6-digit code that appears here.",
     "Waiting for 5 minutes. Press Control-C to cancel.",
 ];
 
@@ -113,24 +142,34 @@ pub async fn over_wifi(how: &[&str], say: &dyn Fn(&str)) -> Result<Pairing> {
         // With spaces, screen readers say one digit at a time.
         Event::Code(code) => say(&format!("Code: {}", spread(&code, " "))),
         Event::WrongCode => say(&format!(
-            "That code was wrong. Choose {NAME} on the iPhone again to get a new one."
+            "That code was wrong. Choose \"Pair with {NAME}\" on the iPhone again to get a new one."
         )),
+        Event::Came => say(
+            "An iPhone is here. The code appears once it is ready for it. If nothing shows on your \
+             iPhone, this may be another device.",
+        ),
         Event::NotStarted => say("An iPhone connected but did not start to pair. Still waiting."),
         Event::CannotStart(why) => say(&format!("An iPhone could not start to pair: {why}")),
         Event::Again => say("The iPhone started again. The code before no longer works."),
         // These end it, and the error says so.
-        Event::WrongCodes | Event::TooOld | Event::Ended => {}
+        Event::WrongCodes(_) | Event::GoesOn | Event::TooOld | Event::Ended => {}
     };
+    let leave = Notify::new();
     tokio::select! {
-        result = wait(&LIMITS, &tell) => result,
+        result = wait(&LIMITS, &leave, &tell) => result,
         _ = tokio::signal::ctrl_c() => Err(Error::Invalid("cancelled, nothing was paired".into())),
     }
 }
 
-/// Like [`over_wifi`], but nothing that goes wrong on the iPhone ends it. Only `total`
-/// does, or dropping this.
-pub async fn until_paired(total: Option<Duration>, tell: &dyn Fn(Event)) -> Result<Pairing> {
-    wait(&Limits { total, ..PATIENT }, tell).await
+/// Like [`over_wifi`], but what goes wrong on the iPhone does not end it. Only `total`
+/// does, or dropping this, or so many wrong codes that somebody may be guessing. `leave`
+/// lets go of an iPhone that has no code yet, and the next one can come.
+pub async fn until_paired(
+    total: Option<Duration>,
+    leave: &Notify,
+    tell: &dyn Fn(Event),
+) -> Result<Pairing> {
+    wait(&Limits { total, ..PATIENT }, leave, tell).await
 }
 
 /// The digits of a code one by one.
@@ -139,7 +178,7 @@ pub fn spread(code: &str, between: &str) -> String {
     digits.join(between)
 }
 
-async fn wait(limits: &Limits, tell: &dyn Fn(Event)) -> Result<Pairing> {
+async fn wait(limits: &Limits, leave: &Notify, tell: &dyn Fn(Event)) -> Result<Pairing> {
     // A name of its own for every pairing. iOS may replace a pairing that has the
     // same name, and that could be the one of another computer.
     let pairing = RpPairingFile::generate(&Uuid::new_v4().to_string());
@@ -152,7 +191,7 @@ async fn wait(limits: &Limits, tell: &dyn Fn(Event)) -> Result<Pairing> {
         .map_err(cannot_announce)?;
 
     tell(Event::Listening);
-    let result = accept(&listener, &host, pairing, tell, limits).await;
+    let result = accept(&listener, &host, pairing, tell, leave, limits).await;
     drop(listener);
     announced.stop().await;
     result
@@ -218,22 +257,42 @@ async fn accept(
     host: &PairableHostInfo,
     mut pairing: RpPairingFile,
     tell: &dyn Fn(Event),
+    leave: &Notify,
     limits: &Limits,
 ) -> Result<Pairing> {
-    let work = async {
+    let until = limits.total.map(|total| Instant::now() + total);
+    let is_over = || until.is_some_and(|until| until <= Instant::now());
+    let nobody = || {
+        Error::Connect(format!(
+            "{NOBODY}. Check that it is on the same Wi-Fi as this computer"
+        ))
+    };
+    let next_iphone = async || {
+        loop {
+            let (stream, from) = next(listener).await;
+            if is_iphone(&stream, limits.first_word).await {
+                return (stream, from);
+            }
+        }
+    };
+    {
         let mut wrong = 0;
+        let mut pauses = 0;
         let mut again = None;
         loop {
-            let (stream, from) = match again.take() {
-                Some(connection) => connection,
-                None => {
-                    let (stream, from) = next(listener).await;
-                    if !is_iphone(&stream, limits.first_word).await {
-                        continue;
-                    }
-                    (stream, from)
-                }
+            // The one that is there may finish, because its owner may be typing. After
+            // that no other one counts, however many come.
+            if is_over() {
+                return Err(nobody());
+            }
+            let (stream, from) = match (again.take(), until) {
+                (Some(connection), _) => connection,
+                (None, None) => next_iphone().await,
+                (None, Some(until)) => timeout_at(until, next_iphone())
+                    .await
+                    .map_err(|_| nobody())?,
             };
+            let came = Instant::now();
             let shown = Cell::new(None::<Instant>);
             let is_paired = Cell::new(false);
             let one = async {
@@ -249,24 +308,54 @@ async fn accept(
                 sleep(Duration::from_millis(500)).await;
                 Ok(heard.finish(Paired::WasAsked, pairing.clone(), host.encryption_key()))
             };
-            let never_starts = async {
-                sleep(limits.start).await;
-                if shown.get().is_some() {
-                    pending::<()>().await;
+            let too_long = async {
+                let mut is_told = false;
+                loop {
+                    // The iPhone has it already, so it must not be lost here.
+                    if is_paired.get() {
+                        pending::<()>().await;
+                    }
+                    if !is_told && shown.get().is_none() && came.elapsed() >= limits.slow {
+                        is_told = true;
+                        tell(Event::Came);
+                    }
+                    let until = match shown.get() {
+                        Some(at) => at + limits.one,
+                        None => came + limits.start,
+                    };
+                    if until <= Instant::now() {
+                        return;
+                    }
+                    // The code can come at any time.
+                    sleep_until(until.min(Instant::now() + CHECK)).await;
                 }
             };
-            let may_begin_anew = || {
-                let settled = |at: Instant| at.elapsed() >= limits.settled;
-                shown.get().is_some_and(settled) && !is_paired.get()
+            let is_let_go = async {
+                loop {
+                    leave.notified().await;
+                    if shown.get().is_none() {
+                        return;
+                    }
+                }
+            };
+            let may_begin_anew = |other: IpAddr| {
+                let shown = shown.get().map(|at| at.elapsed());
+                !is_paired.get() && limits.makes_room(other == from.ip(), came.elapsed(), shown)
             };
             let done = tokio::select! {
                 // First, so that a wrong code counts although the iPhone is back already.
                 biased;
-                done = timeout(limits.one, one) => done.ok(),
-                () = never_starts => None,
-                connection = same_again(listener, from.ip(), &may_begin_anew, limits) => {
+                done = one => Some(done),
+                () = too_long => None,
+                () = is_let_go => {
+                    sleep(limits.rest).await;
+                    continue;
+                }
+                connection = same_again(listener, &may_begin_anew, limits) => {
                     again = Some(connection);
-                    tell(Event::Again);
+                    if shown.get().is_some() {
+                        tell(Event::Again);
+                    }
                     continue;
                 }
             };
@@ -284,9 +373,20 @@ async fn accept(
                             "stopped after {wrong} wrong codes, nothing was paired"
                         )));
                     };
-                    tell(Event::WrongCodes);
-                    sleep(pause).await;
+                    if pauses == PAUSES {
+                        return Err(Error::Invalid(format!("{TOO_MANY}, nothing was paired")));
+                    }
+                    let pause = pause * 2u32.pow(pauses);
+                    pauses += 1;
+                    tell(Event::WrongCodes(pause));
+                    let goes_on = Instant::now() + pause;
+                    sleep_until(until.map_or(goes_on, |until| until.min(goes_on))).await;
+                    if is_over() {
+                        return Err(nobody());
+                    }
+                    tell(Event::GoesOn);
                     wrong = 0;
+                    continue;
                 }
                 None if shown && limits.pause.is_none() => {
                     return Err(Error::Connect(
@@ -303,16 +403,10 @@ async fn accept(
                 None => tell(Event::NotStarted),
                 Some(Err(e)) => tell(Event::CannotStart(e.to_string())),
             }
+            // Some devices would come back at once, again and again.
+            sleep(limits.rest).await;
         }
-    };
-    let Some(total) = limits.total else {
-        return work.await;
-    };
-    timeout(total, work).await.unwrap_or_else(|_| {
-        Err(Error::Connect(format!(
-            "{NOBODY}. Check that it is on the same Wi-Fi as this computer"
-        )))
-    })
+    }
 }
 
 async fn next(listener: &TcpListener) -> (TcpStream, SocketAddr) {
@@ -325,20 +419,18 @@ async fn next(listener: &TcpListener) -> (TcpStream, SocketAddr) {
 }
 
 /// Only one iPhone at a time. The others are turned away, so that nobody else can end
-/// a pairing. But the same one may have lost its first connection without a word, and
-/// its owner chose this computer again.
+/// a pairing. But the same one may have lost its first connection
+/// without a word, and its owner chose this computer again.
 async fn same_again(
     listener: &TcpListener,
-    same: IpAddr,
-    may_begin_anew: &dyn Fn() -> bool,
+    may_begin_anew: &dyn Fn(IpAddr) -> bool,
     limits: &Limits,
 ) -> (TcpStream, SocketAddr) {
     loop {
         let (stream, from) = next(listener).await;
-        if from.ip() == same
-            && may_begin_anew()
+        if may_begin_anew(from.ip())
             && is_iphone(&stream, limits.first_word).await
-            && may_begin_anew()
+            && may_begin_anew(from.ip())
         {
             return (stream, from);
         }
@@ -375,7 +467,7 @@ mod tests {
     use idevice_srp::{client::SrpClient, groups::G_3072};
     use serde_json::json;
     use sha2::Sha512;
-    use tokio::sync::mpsc;
+    use tokio::{io::AsyncWriteExt, sync::mpsc};
 
     use super::*;
 
@@ -383,11 +475,13 @@ mod tests {
     const QUICK: Limits = Limits {
         total: Some(Duration::from_secs(20)),
         start: Duration::from_secs(10),
+        slow: Duration::from_secs(9),
         one: Duration::from_secs(10),
         first_word: Duration::from_secs(1),
         settled: Duration::ZERO,
         wrong_codes: 3,
         pause: None,
+        rest: Duration::from_millis(10),
     };
     /// Goes on after everything that goes wrong.
     const PATIENT: Limits = Limits {
@@ -409,6 +503,15 @@ mod tests {
 
     impl FakeIPhone {
         async fn choose_computer(port: u16) -> Self {
+            Self::connect(port).await.ask_for_a_code().await
+        }
+
+        async fn ask_for_a_code(mut self) -> Self {
+            self.send_parts(&[(0, &[0]), (STATE, &[1])]).await;
+            self
+        }
+
+        async fn connect(port: u16) -> Self {
             let stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
             let socket = RpPairingSocket::new(stream);
             let key = B64.decode(KEY).unwrap();
@@ -423,7 +526,6 @@ mod tests {
                 .await;
             let answer = phone.socket.recv_plain().await.unwrap();
             assert!(format!("{answer:?}").contains("orchardhand"));
-            phone.send_parts(&[(0, &[0]), (STATE, &[1])]).await;
             phone
         }
 
@@ -532,11 +634,24 @@ mod tests {
         limits: Limits,
         phone: impl FnOnce(u16, mpsc::UnboundedReceiver<String>) -> F,
     ) -> (Result<Pairing>, Vec<Event>) {
+        with_owner(limits, false, phone).await
+    }
+
+    /// With `leaves`, the owner lets go of whatever came and has no code.
+    async fn with_owner<F: Future<Output = ()>>(
+        limits: Limits,
+        leaves: bool,
+        phone: impl FnOnce(u16, mpsc::UnboundedReceiver<String>) -> F,
+    ) -> (Result<Pairing>, Vec<Event>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let (codes, shown) = mpsc::unbounded_channel();
         let events = RefCell::new(Vec::new());
+        let leave = Notify::new();
         let tell = |event: Event| {
+            if leaves && event == Event::Came {
+                leave.notify_waiters();
+            }
             if let Event::Code(code) = &event {
                 let _ = codes.send(code.clone());
             }
@@ -548,7 +663,7 @@ mod tests {
         let both = async {
             tokio::join!(
                 async {
-                    let result = accept(&listener, &host, pairing, &tell, &limits).await;
+                    let result = accept(&listener, &host, pairing, &tell, &leave, &limits).await;
                     drop(listener);
                     result
                 },
@@ -625,11 +740,56 @@ mod tests {
             .into_iter()
             .filter(|event| !matches!(event, Event::Code(_)))
             .collect();
-        let (wrong, wrongs) = (Event::WrongCode, Event::WrongCodes);
-        assert_eq!(
-            but_codes,
-            [wrong.clone(), wrong, wrongs, Event::Ended, Event::TooOld]
-        );
+        let wrong = Event::WrongCode;
+        let wrongs = Event::WrongCodes(PATIENT.pause.unwrap());
+        let expected = [
+            wrong.clone(),
+            wrong,
+            wrongs,
+            Event::GoesOn,
+            Event::Ended,
+            Event::TooOld,
+        ];
+        assert_eq!(but_codes, expected);
+    }
+
+    /// Nobody can go on to guess for a whole night.
+    #[tokio::test]
+    async fn waits_longer_after_wrong_codes_and_then_gives_up() {
+        let pause = Some(Duration::from_millis(5));
+        let (result, events) = with(Limits { pause, ..PATIENT }, |port, mut codes| async move {
+            for _ in 0..3 * (PAUSES + 1) {
+                let mut phone = FakeIPhone::choose_computer(port).await;
+                let code = codes.recv().await.unwrap();
+                assert!(!phone.type_code(wrong(&code)).await);
+            }
+        })
+        .await;
+        assert!(result.err().unwrap().to_string().contains(TOO_MANY));
+        let pauses = events.iter().filter_map(|event| match event {
+            Event::WrongCodes(pause) => Some(pause.as_millis()),
+            _ => None,
+        });
+        assert_eq!(pauses.collect::<Vec<_>>(), [5, 10, 20, 40, 80]);
+    }
+
+    #[tokio::test]
+    async fn rests_after_an_iphone_that_left() {
+        let rest = Duration::from_millis(300);
+        let (result, events) = with(Limits { rest, ..PATIENT }, |port, mut codes| async move {
+            let began = Instant::now();
+            for _ in 0..3 {
+                drop(FakeIPhone::choose_computer(port).await);
+                codes.recv().await.unwrap();
+            }
+            let mut phone = FakeIPhone::choose_computer(port).await;
+            let code = codes.recv().await.unwrap();
+            assert!(began.elapsed() >= 3 * rest);
+            assert!(phone.type_code(&code).await);
+        })
+        .await;
+        result.unwrap();
+        assert_eq!(events.iter().filter(|e| **e == Event::Ended).count(), 3);
     }
 
     /// Its first connection is still open, for example because the Wi-Fi was gone.
@@ -684,6 +844,117 @@ mod tests {
             matches!(events[..], [Event::NotStarted, Event::Code(_)]),
             "{events:?}"
         );
+    }
+
+    /// Its owner types the passcode of the iPhone before the code comes.
+    #[tokio::test]
+    async fn there_is_time_for_the_passcode() {
+        let limits = Limits {
+            slow: Duration::from_millis(50),
+            one: Duration::from_secs(3),
+            ..PATIENT
+        };
+        let (result, events) = with(limits, |port, mut codes| async move {
+            let phone = FakeIPhone::connect(port).await;
+            sleep(Duration::from_secs(4)).await;
+            let mut phone = phone.ask_for_a_code().await;
+            let code = codes.recv().await.unwrap();
+            assert!(phone.type_code(&code).await);
+        })
+        .await;
+        result.unwrap();
+        assert!(
+            matches!(events[..], [Event::Came, Event::Code(_)]),
+            "{events:?}"
+        );
+    }
+
+    /// The first connection was lost before there was a code.
+    #[tokio::test]
+    async fn an_iphone_without_a_code_can_begin_anew() {
+        let (result, events) = with(PATIENT, |port, mut codes| async move {
+            let _silent = FakeIPhone::connect(port).await;
+            let mut phone = FakeIPhone::choose_computer(port).await;
+            let code = codes.recv().await.unwrap();
+            assert!(phone.type_code(&code).await);
+        })
+        .await;
+        result.unwrap();
+        assert!(matches!(events[..], [Event::Code(_)]), "{events:?}");
+
+        let seconds = Duration::from_secs;
+        for (is_same, since, code, makes_room) in [
+            (true, 1, None, false),
+            (true, 4, None, true),
+            (false, 200, None, false),
+            (true, 60, Some(1), false),
+            (true, 60, Some(4), true),
+            (false, 200, Some(100), false),
+        ] {
+            let room = super::PATIENT.makes_room(is_same, seconds(since), code.map(seconds));
+            assert_eq!(room, makes_room, "{is_same} {since} {code:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_owner_can_let_go_of_one_without_a_code() {
+        let limits = Limits {
+            slow: Duration::from_millis(100),
+            // Nobody takes the place of the first one by itself.
+            settled: Duration::from_secs(60),
+            ..PATIENT
+        };
+        let (result, events) = with_owner(limits, true, |port, mut codes| async move {
+            let mut silent = FakeIPhone::connect(port).await;
+            assert!(silent.socket.recv_plain().await.is_err());
+            let mut phone = FakeIPhone::choose_computer(port).await;
+            let code = codes.recv().await.unwrap();
+            assert!(phone.type_code(&code).await);
+        })
+        .await;
+        result.unwrap();
+        assert!(
+            matches!(events[..], [Event::Came, Event::Code(_)]),
+            "{events:?}"
+        );
+    }
+
+    /// The time is up, however many still come.
+    #[tokio::test]
+    async fn connections_do_not_make_it_wait_longer() {
+        for is_iphone in [false, true] {
+            let limits = Limits {
+                total: Some(Duration::from_millis(500)),
+                start: Duration::from_millis(100),
+                ..PATIENT
+            };
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let host = PairableHostInfo::generate(NAME, MODEL);
+            let pairing = RpPairingFile::generate("test");
+            let leave = Notify::new();
+            let others = async {
+                loop {
+                    let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+                    if is_iphone {
+                        let _ = stream.write_all(MAGIC).await;
+                    }
+                    sleep(Duration::from_millis(20)).await;
+                }
+            };
+            // The end of this, and not when the others notice it. Windows tries a closed
+            // port again for about 2 seconds.
+            let ended = async {
+                tokio::select! {
+                    result = accept(&listener, &host, pairing, &|_| {}, &leave, &limits) => result,
+                    () = others => unreachable!("never ends"),
+                }
+            };
+            let result = timeout(Duration::from_secs(2), ended)
+                .await
+                .unwrap_or_else(|_| panic!("it still waits, {is_iphone}"));
+            assert!(result.err().unwrap().to_string().contains(NOBODY));
+        }
     }
 
     #[tokio::test]

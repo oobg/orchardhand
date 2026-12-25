@@ -7,7 +7,7 @@ use crate::check::is_hidden;
 
 /// Beginnings of words, because of forms such as "Deleting". One too many only costs a
 /// question.
-const RISKY: [&str; 77] = [
+const RISKY: [&str; 81] = [
     "accept",
     "agree",
     "allow",
@@ -29,8 +29,10 @@ const RISKY: [&str; 77] = [
     "dial",
     "discard",
     "donat",
+    "emergenc",
     "empty",
     "eras",
+    "facetime",
     "format",
     "forward",
     "gift",
@@ -40,6 +42,7 @@ const RISKY: [&str; 77] = [
     "leave",
     "login",
     "logout",
+    "membership",
     "order",
     "overwrit",
     "paid",
@@ -70,6 +73,7 @@ const RISKY: [&str; 77] = [
     "sign",
     "submit",
     "subscrib",
+    "subscript",
     "trade",
     "trading",
     "transfer",
@@ -87,9 +91,9 @@ const RISKY: [&str; 77] = [
     "withdraw",
 ];
 /// Whole words, because other words begin like them, such as "Bookmark".
-const RISKY_WORDS: [&str; 4] = ["book", "end", "get", "tip"];
+const RISKY_WORDS: [&str; 6] = ["bet", "book", "end", "get", "sos", "tip"];
 /// Also with one word between them, such as "Try it free".
-const RISKY_PAIRS: [[&str; 2]; 9] = [
+const RISKY_PAIRS: [[&str; 2]; 10] = [
     ["check", "out"],
     ["continue", "with"],
     ["go", "live"],
@@ -97,11 +101,12 @@ const RISKY_PAIRS: [[&str; 2]; 9] = [
     ["log", "in"],
     ["log", "off"],
     ["log", "out"],
+    ["power", "off"],
     ["start", "trial"],
     ["try", "free"],
 ];
 /// Also with spaces inside, and inside of a longer word such as "회원탈퇴".
-const RISKY_KOREAN: [&str; 73] = [
+const RISKY_KOREAN: [&str; 75] = [
     "보내",
     "전송",
     "발송",
@@ -175,6 +180,8 @@ const RISKY_KOREAN: [&str; 73] = [
     "확정",
     "신뢰",
     "로그인",
+    "멤버십",
+    "전원끄기",
 ];
 
 /// Whoever goes on with one of these logs in.
@@ -194,6 +201,59 @@ const COMPANIES: [&str; 14] = [
     "토스",
     "페이스북",
 ];
+
+/// Whom somebody calls with one of these.
+const EMERGENCY: [&str; 3] = ["112", "119", "911"];
+const EMERGENCY_KOREAN: &str = "긴급";
+/// It is a call when it stands alone or with one of these, unlike "Page 119" and "긴급 뉴스".
+const CALLS: [&str; 7] = [
+    "ambulanc", "call", "dial", "emergenc", "fire", "police", "text",
+];
+const CALLS_KOREAN: [&str; 11] = [
+    "전화", "통화", "신고", "연결", "연락", "호출", "구조", "구급", "경찰", "소방", "문자",
+];
+/// Ways to pay end like this, as "카카오페이" does. "페이지" does not.
+const PAYS: &str = "페이";
+/// With one of these it is a page whose name was cut.
+const PAGES: [&str; 8] = ["마이", "메인", "블로그", "상세", "웹", "첫", "팬", "홈"];
+/// Turned around, and not traded.
+const SWAPPED: [&str; 5] = ["camera", "cameras", "languages", "sides", "views"];
+
+/// Leaves a question without agreeing to anything. With each what a text has when it
+/// speaks of the same thing, and then the button may be the answer.
+const LEAVES: [(&str, &[&str]); 10] = [
+    ("back", BACK),
+    ("cancel", CANCEL),
+    ("close", CLOSE),
+    ("dismiss", &["dismiss"]),
+    ("goback", BACK),
+    ("닫기", CLOSE),
+    ("뒤로", BACK),
+    ("뒤로가기", BACK),
+    ("취소", CANCEL),
+    ("취소하기", CANCEL),
+];
+const BACK: &[&str] = &["back", "뒤로"];
+const CANCEL: &[&str] = &["cancel", "취소"];
+const CLOSE: &[&str] = &["clos", "닫"];
+/// A question with one of these may be about ending something, such as a booking.
+const ENDS: [&str; 5] = ["cancel", "취소", "닫겠", "닫으", "닫을"];
+/// "취소할 수 없습니다" warns, and does not speak of cancelling.
+const NOT_KOREAN: [&str; 8] = [
+    "가불가",
+    "되지않",
+    "될수없",
+    "불가",
+    "하실수없",
+    "하지못",
+    "할수없",
+    "는불가",
+];
+/// Letters of a text that can be the title of a dialog.
+const TITLE: usize = 40;
+/// Such a question says itself not what it is about: "Are you sure?"
+const UNSURE: [&str; 3] = ["sure", "really", "certain"];
+const UNSURE_KOREAN: [&str; 3] = ["정말", "진행", "계속"];
 
 /// The answer to a question that the name does not say. Beginnings of words.
 const AGREES: [&str; 2] = ["confirm", "proceed"];
@@ -450,6 +510,49 @@ impl Words {
             || self.have_pair(&RISKY_PAIRS, 1)
             || self.contain(&RISKY_KOREAN)
             || self.log_in()
+            || self.all.iter().any(|word| is_way_to_pay(word))
+            || self.swap()
+            || self.call_for_help()
+    }
+
+    fn swap(&self) -> bool {
+        self.have(&["swap"]) && !self.have(&SWAPPED)
+    }
+
+    fn call_for_help(&self) -> bool {
+        let is_alone = EMERGENCY.contains(&&*self.joined) || self.joined == EMERGENCY_KOREAN;
+        let has_number = self.have(&EMERGENCY);
+        let is_urgent = self.contain(&[EMERGENCY_KOREAN]);
+        is_alone
+            || has_number && is_urgent
+            || (has_number || is_urgent) && (self.begin(&CALLS) || self.contain(&CALLS_KOREAN))
+    }
+
+    /// Whether they speak of one of these. "This cannot be cancelled" does not speak of
+    /// cancelling.
+    fn speak_of(&self, what: &[&str]) -> bool {
+        let is_told = |at: usize| {
+            let mut before = self.all[..at].iter().rev().map(String::as_str);
+            let last = before.find(|word| !["able", "be", "been", "to"].contains(word));
+            let is_not = match last {
+                Some("not" | "t") => before
+                    .next()
+                    .is_some_and(|word| ["can", "could", "will", "won"].contains(&word)),
+                last => last == Some("cannot"),
+            };
+            !is_not
+        };
+        what.iter().any(|part| {
+            if part.is_ascii() {
+                let mut words = self.all.iter().enumerate();
+                return words.any(|(at, word)| begins(word, &[part]) && is_told(at));
+            }
+            let mut found = self.joined.match_indices(part);
+            found.any(|(at, _)| {
+                let after = &self.joined[at + part.len()..];
+                !NOT_KOREAN.iter().any(|not| after.starts_with(not))
+            })
+        })
     }
 
     /// Like "카카오로 계속하기". Other apps get an account that way.
@@ -496,6 +599,11 @@ impl Words {
     }
 }
 
+fn is_way_to_pay(word: &str) -> bool {
+    word.strip_suffix(PAYS)
+        .is_some_and(|whose| !PAGES.contains(&whose))
+}
+
 fn bare(word: &str) -> &str {
     word.strip_prefix("btn").unwrap_or(word)
 }
@@ -535,10 +643,60 @@ pub fn asks(name: &str) -> Asks {
 pub fn is_risky(text: &str) -> bool {
     let words = Words::of(text);
     words.are_risky_nearby()
-        || text.contains(['?', '？']) && words.are_risky()
+        || has_question_mark(text) && words.are_risky()
         || words.have_price()
         || has_price(text)
         || has_foreign_letters(text)
+}
+
+/// Whether a text wants an answer.
+pub fn is_question(text: &str) -> bool {
+    let text = text.trim_end();
+    has_question_mark(text)
+        || ["까요", "니까", "나요"]
+            .iter()
+            .any(|end| text.trim_end_matches('.').ends_with(end))
+}
+
+/// The one inside of an address, as in "example.com/list?page=2", asks nothing.
+fn has_question_mark(text: &str) -> bool {
+    text.contains('？')
+        || text.split_whitespace().any(|word| {
+            word.split_once('?').is_some_and(|(before, after)| {
+                let goes_on = after.starts_with(|c: char| c.is_ascii_alphanumeric());
+                !(goes_on && (before.contains('/') || after.contains('=')))
+            })
+        })
+}
+
+/// The questions on a screen that are about something that nobody can take back, and
+/// titles such as "Cancel Subscription", which need no question. Any button there may be
+/// the answer, whatever it is called. `plain` are the texts that are no buttons.
+pub fn dangerous_texts<'a>(texts: &[&'a str], plain: &[&'a str]) -> Vec<&'a str> {
+    let ends = |words: &Words| words.speak_of(&ENDS);
+    let is_title = |text: &str| {
+        let words = Words::of(text);
+        let is_short = text.chars().count() <= TITLE;
+        is_short && !text.trim_end().ends_with(['.', '!']) && ends(&words) && words.are_risky()
+    };
+    let titles: Vec<_> = plain.iter().filter(|text| is_title(text)).collect();
+    let has_risk = texts.iter().any(|text| is_risky(text));
+    let is_dangerous = |text: &&str| {
+        let words = Words::of(text);
+        let is_unsure = || words.have(&UNSURE) || words.contain(&UNSURE_KOREAN);
+        titles.contains(&text)
+            || is_question(text)
+                && (words.are_risky() || is_risky(text) || ends(&words) || has_risk && is_unsure())
+    };
+    texts.iter().filter(|t| is_dangerous(t)).copied().collect()
+}
+
+/// Whether this button only leaves. "Cancel" does not when one of these texts speaks of
+/// cancelling something.
+pub fn only_leaves(name: &str, texts: &[&str]) -> bool {
+    let name = Words::of(name).joined;
+    let leaves = LEAVES.iter().find(|(leaves, _)| *leaves == name);
+    leaves.is_some_and(|(_, same)| !texts.iter().any(|text| Words::of(text).speak_of(same)))
 }
 
 /// The App Store writes only the price on the button that buys.
@@ -735,6 +893,34 @@ mod tests {
             "네이버 계속하기",
             "카카오로 시작하기",
             "이메일로 계속하기",
+            "Emergency",
+            "Emergency Call",
+            "SOS",
+            "긴급 통화",
+            "119",
+            "112",
+            "911",
+            "119 연결",
+            "FaceTime",
+            "카카오페이",
+            "네이버 페이",
+            "Pay",
+            "Bet",
+            "Swap",
+            "Swap tokens",
+            "Call 911",
+            "112 신고",
+            "긴급",
+            "긴급 연락",
+            "긴급 119",
+            "119 구급대",
+            "Text 911",
+            "112에 문자",
+            "Manage subscription",
+            "My Membership",
+            "멤버십",
+            "Power off",
+            "전원 끄기",
             "Hang Up",
             "HangUp",
             "End",
@@ -778,6 +964,21 @@ mod tests {
             "Google",
             "Parent",
             "Live",
+            "페이지",
+            "스페이스",
+            "사진 119개",
+            "Page 119",
+            "Chapter 112",
+            "Room 911",
+            "Swap camera",
+            "긴급 뉴스",
+            "마이페이",
+            "블로그페이",
+            "Better",
+            "Alphabet",
+            "Swift",
+            "Power",
+            "Sosa",
         ] {
             assert_eq!(asks(name), Asks::Never, "{name}");
         }
@@ -956,6 +1157,7 @@ mod tests {
             "3 ½ ™ ①",
             "Undo",
             "Choose a color?",
+            "example.com/login?page=2",
         ] {
             assert!(!is_risky(text), "{text}");
         }

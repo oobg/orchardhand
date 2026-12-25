@@ -19,8 +19,8 @@ use std::{
 };
 
 use tokio::{
-    sync::{Mutex, mpsc},
-    time::{Instant, sleep},
+    sync::{Mutex, Notify, mpsc},
+    time::{Instant, sleep, sleep_until},
 };
 
 use super::{
@@ -29,7 +29,7 @@ use super::{
     choose, keeper,
     rules::Rules,
     saved::{self, Address, write_new},
-    way::{self, Tailnet},
+    way::{self, Iphone, Tailnet},
 };
 use crate::{
     developer_mode,
@@ -51,6 +51,8 @@ const LONGEST_PAUSE: Duration = Duration::from_secs(40);
 const REMIND: Duration = Duration::from_secs(2 * 60);
 /// How long a pairing waits when nobody is there who could stop it.
 const ALONE: Duration = Duration::from_secs(5 * 60);
+/// So often digits are said although nobody typed the ones before.
+const UNUSED: u32 = 3;
 /// What to say while no iPhone comes to pair, and how long after the line before.
 const HINTS: [(Duration, Line); 3] = [
     (Duration::from_secs(60), Line::OtherWifi),
@@ -63,13 +65,14 @@ pub trait World {
     fn say(&self, words: &Words);
     /// Whether someone sits at a terminal. Otherwise setup never waits for them.
     fn is_there(&self) -> bool;
-    /// Waits for Return. `false` when nobody can press it anymore.
-    fn returned(&self) -> impl Future<Output = bool>;
+    /// What somebody typed before Return. `None` when nobody can press it anymore.
+    fn typed(&self) -> impl Future<Output = Option<String>>;
     fn tailnet(&self) -> impl Future<Output = Tailnet>;
     /// The content of a new pairing file. Without `total` it only ends with one.
     fn pair(
         &self,
         total: Option<Duration>,
+        leave: &Notify,
         tell: &dyn Fn(Event),
     ) -> impl Future<Output = Result<Vec<u8>>>;
     /// Asks the iPhone on the cable to show Developer Mode in its settings. `None` when
@@ -92,6 +95,8 @@ enum Stop {
     Refused,
     /// Trying again would not help.
     End(Words),
+    /// Something changed, so everything is looked at again.
+    Again,
 }
 
 /// What shows that the owner did it.
@@ -125,8 +130,12 @@ pub async fn run(dir: &Path, again: bool, world: &impl World) -> Result<Option<A
         world.say(&Line::ProxyUnknown.into());
     } else if is_damaged && unsaved_pairing(dir).is_some() {
         // Nobody asked for a new start this time, so they may still count on the proxy.
+        if !world.is_there() {
+            world.say(&Line::NeedAProxyAlone.into());
+            return Ok(None);
+        }
         world.say(&Line::NeedAProxy.into());
-        if !world.is_there() || !world.returned().await {
+        if world.typed().await.is_none() {
             world.say(&Line::NotAnswered.into());
             return Ok(None);
         }
@@ -136,11 +145,15 @@ pub async fn run(dir: &Path, again: bool, world: &impl World) -> Result<Option<A
         world,
         is_damaged,
         again: Cell::new(again),
+        is_new: Cell::new(false),
         is_renewed: Cell::new(false),
         now: RefCell::default(),
         told: RefCell::default(),
         restart: Cell::new(Restart::No),
         is_paired_one_away: Cell::new(false),
+        others: RefCell::default(),
+        numbers: RefCell::default(),
+        chosen: Cell::new(None),
         tailnet: RefCell::default(),
         pause: Cell::new(FIRST_PAUSE),
     };
@@ -161,6 +174,8 @@ struct Flow<'a, W> {
     world: &'a W,
     is_damaged: bool,
     again: Cell<bool>,
+    /// The newest pairing was made just now.
+    is_new: Cell<bool>,
     /// Setup made a new pairing by itself. It does so only once.
     is_renewed: Cell<bool>,
     /// What the owner should do now. Return says it again.
@@ -170,6 +185,13 @@ struct Flow<'a, W> {
     restart: Cell<Restart>,
     /// Another iPhone was in Tailscale, but not the paired one.
     is_paired_one_away: Cell<bool>,
+    /// Iphones that are not the paired one. They are left alone.
+    others: RefCell<Vec<IpAddr>>,
+    /// Those that the owner was asked about, the first one as number 1. A number stays
+    /// with its iPhone. Once there are any, none is used without an answer.
+    numbers: RefCell<Vec<IpAddr>>,
+    /// Which one the owner says it is.
+    chosen: Cell<Option<IpAddr>>,
     /// What Tailscale said a moment ago.
     tailnet: RefCell<Option<Tailnet>>,
     pause: Cell<Duration>,
@@ -197,6 +219,7 @@ impl<W: World> Flow<'_, W> {
                     self.world.say(&Line::PairingRefused.into());
                     return Ok(None);
                 }
+                Err(Stop::Again) => continue,
                 Err(Stop::End(why)) => {
                     self.world.say(&why);
                     return Ok(None);
@@ -250,15 +273,21 @@ impl<W: World> Flow<'_, W> {
 
     /// Return says again what to do, while this goes on.
     async fn during<T>(&self, work: impl Future<Output = T>) -> T {
+        self.during_or(work, || false).await
+    }
+
+    /// The same, unless Return is good for something else, and `other` did that.
+    async fn during_or<T>(&self, work: impl Future<Output = T>, other: impl Fn() -> bool) -> T {
         let mut work = pin!(work);
         let mut is_there = self.world.is_there();
         loop {
             tokio::select! {
                 biased;
                 done = &mut work => return done,
-                pressed = self.world.returned(), if is_there => match pressed {
-                    true => self.repeat(),
-                    false => is_there = false,
+                typed = self.world.typed(), if is_there => match typed {
+                    Some(_) if other() => {}
+                    Some(_) => self.repeat(),
+                    None => is_there = false,
                 },
             }
         }
@@ -273,9 +302,13 @@ impl<W: World> Flow<'_, W> {
         loop {
             tokio::select! {
                 biased;
-                pressed = self.world.returned() => {
-                    if !pressed {
+                typed = self.world.typed() => {
+                    let Some(typed) = typed else {
                         return false;
+                    };
+                    if typed.trim() == "0" && self.chosen.take().is_some() {
+                        self.now.take();
+                        return true;
                     }
                     self.repeat();
                     // They may have done it just now.
@@ -369,11 +402,11 @@ impl<W: World> Flow<'_, W> {
             return self.look(saved.as_ref().expect("it has an address")).await;
         }
         // Not paired yet, or it may be back with a new address.
-        let mut own = iphones.iter().filter(|iphone| iphone.is_own).peekable();
+        let mut own = own(&iphones).peekable();
         if own.peek().is_none() {
             return todo(Line::NoIphone, Watch::Tailnet);
         }
-        let online: Vec<IpAddr> = own.filter(|i| i.online).map(|i| i.address).collect();
+        let online: Vec<_> = own.filter(|iphone| iphone.online).collect();
         if online.is_empty() {
             return self.offline();
         }
@@ -396,22 +429,54 @@ impl<W: World> Flow<'_, W> {
             (None, None) => {
                 let file = self.pair().await?;
                 self.again.set(false);
+                self.is_new.set(true);
+                self.others.take();
+                self.numbers.take();
+                self.chosen.take();
                 (file, REMOTE_PAIRING_PORT)
             }
+        };
+        if known.is_some() && self.restart.get() != Restart::No && online.len() > 1 {
+            return self.offline();
+        }
+        let Some(host) = self.which(&online).await? else {
+            return self.not_there(known.is_some());
         };
         if known.is_none() {
             self.connecting();
         }
-        let address = match self.during(self.find(&file, port, &online)).await? {
+        let found = self.during(self.find(&file, port, host)).await?;
+        if let Err(None) = &found {
+            self.others.borrow_mut().push(host);
+        }
+        let address = match found {
             Ok(address) => address,
             // What other devices answer does not matter then.
             Err(why) if known.is_some() && !why.as_deref().is_some_and(is_ours) => {
                 return self.offline();
             }
-            Err(Some(why)) => return Err(explain(&why, None)),
+            Err(Some(why)) => {
+                // It may be asleep, or the wrong one.
+                if self.chosen.get().is_some() && !is_ours(&why) {
+                    self.once(Line::ChooseAnother);
+                }
+                return Err(explain(&why, None));
+            }
             Err(None) => {
-                self.is_paired_one_away.set(true);
-                return todo(Line::OtherIphone, Watch::Tailnet);
+                if self.chosen.take().is_some() {
+                    self.now.take();
+                    self.world.say(&Line::NotThatOne.into());
+                    return Err(Stop::Again);
+                }
+                // Somebody else may have paired, or it is an iPhone for later. Its file
+                // stays the newest, so that the next setup looks for it again.
+                if !self.is_new.get()
+                    && let Some(before) = self.earlier_pairing(&file).await?
+                {
+                    self.once(Line::PairingFromBefore);
+                    return self.look(&before).await;
+                }
+                return self.not_there(false);
             }
         };
         // Only now it is sure which one it is.
@@ -421,6 +486,127 @@ impl<W: World> Flow<'_, W> {
         }
         choose(dir, &address).await?;
         self.look(&address).await
+    }
+
+    /// None of those in Tailscale is the paired one.
+    fn not_there(&self, is_known: bool) -> Step<Address> {
+        if is_known {
+            return self.offline();
+        }
+        self.is_paired_one_away.set(true);
+        todo(Line::OtherIphone, Watch::Tailnet)
+    }
+
+    /// The one to connect to. The owner says which one if there are several, so that no
+    /// other one hears of this. After that question nothing is done without an answer,
+    /// also when only one is left. `None` when all of them are others.
+    async fn which(&self, online: &[&Iphone]) -> Step<Option<IpAddr>> {
+        let left = self.left(online);
+        if left.is_empty() {
+            return Ok(None);
+        }
+        if left.len() == 1 && self.numbers.borrow().is_empty() {
+            return Ok(Some(left[0].address));
+        }
+        if let Some(chosen) = self.chosen.get()
+            && left.iter().any(|iphone| iphone.address == chosen)
+        {
+            return Ok(Some(chosen));
+        }
+        if !self.world.is_there() {
+            return Err(Stop::End(Line::ManyAlone.into()));
+        }
+        let question = self.question(&left);
+        // Only what is new to the owner is said without a Return.
+        if *self.now.borrow() != question {
+            self.now.replace(question.clone());
+            self.repeat();
+        }
+        let mut before = self.tailnet.borrow().clone();
+        let mut next = Instant::now() + TICK;
+        loop {
+            tokio::select! {
+                biased;
+                typed = self.world.typed() => {
+                    let Some(typed) = typed else {
+                        return Err(Stop::End(Line::ManyAlone.into()));
+                    };
+                    let number = typed.trim().parse::<usize>().ok();
+                    let numbered = |n: usize| self.numbers.borrow().get(n.checked_sub(1)?).copied();
+                    if let Some(address) = number.and_then(numbered)
+                        && left.iter().any(|iphone| iphone.address == address)
+                    {
+                        self.now.take();
+                        self.chosen.set(Some(address));
+                        return Ok(Some(address));
+                    }
+                    self.repeat();
+                }
+                () = sleep_until(next) => {
+                    next += TICK;
+                    let now = self.world.tailnet().await;
+                    if Some(&now) == before.as_ref() || now == Tailnet::Unknown {
+                        continue;
+                    }
+                    let is_same = match &now {
+                        Tailnet::On(all) => {
+                            let online: Vec<_> = own(all).filter(|i| i.online).collect();
+                            self.question(&self.left(&online)) == question
+                        }
+                        _ => false,
+                    };
+                    self.tailnet.replace(Some(now.clone()));
+                    if !is_same {
+                        return Err(Stop::Again);
+                    }
+                    before = Some(now);
+                }
+            }
+        }
+    }
+
+    /// Those that did not prove to be others.
+    fn left<'b>(&self, online: &[&'b Iphone]) -> Vec<&'b Iphone> {
+        let others = self.others.borrow();
+        let left = online.iter().filter(|i| !others.contains(&i.address));
+        left.copied().collect()
+    }
+
+    /// Which one of these it is, by number.
+    fn question(&self, left: &[&Iphone]) -> Vec<Words> {
+        let mut numbers = self.numbers.borrow_mut();
+        let mut all: Vec<_> = left
+            .iter()
+            .map(|iphone| {
+                let known = numbers.iter().position(|known| *known == iphone.address);
+                let at = known.unwrap_or_else(|| {
+                    numbers.push(iphone.address);
+                    numbers.len() - 1
+                });
+                (at + 1, &iphone.name)
+            })
+            .collect();
+        all.sort_unstable();
+        let first = match all.len() {
+            1 => Line::OneLeft,
+            _ => Line::ManyIphones,
+        };
+        let each = all
+            .iter()
+            .map(|(n, name)| Words::with(Line::OneIphone, format!("{n}, {name}")));
+        std::iter::once(first.into()).chain(each).collect()
+    }
+
+    /// The saved iPhone, if its own pairing proves that it is there.
+    async fn earlier_pairing(&self, newest: &Path) -> Step<Option<Address>> {
+        let Ok(Some(saved)) = Address::load(self.dir) else {
+            return Ok(None);
+        };
+        if saved.proxy.is_some() || saved.pairing_file == newest {
+            return Ok(None);
+        }
+        let is_there = self.during(self.world.prove(&saved)).await.is_ok();
+        Ok(is_there.then_some(saved))
     }
 
     fn connecting(&self) {
@@ -446,15 +632,56 @@ impl<W: World> Flow<'_, W> {
     }
 
     async fn pair(&self) -> Step<PathBuf> {
+        loop {
+            if let Some(file) = self.pair_once().await? {
+                return Ok(file);
+            }
+            // It may be a whole night until then.
+            if !self.world.is_there() {
+                return Err(Stop::End(Line::ManyWrongAlone.into()));
+            }
+            self.world.say(&Line::ManyWrong.into());
+            if self.world.typed().await.is_none() {
+                return Err(Stop::End(Line::NotAnswered.into()));
+            }
+        }
+    }
+
+    /// `None` when the digits were wrong too often.
+    async fn pair_once(&self) -> Step<Option<PathBuf>> {
         let is_there = self.world.is_there();
+        let has_pairings = last_number(self.dir) > 0 || Address::file(self.dir).exists();
         let was_shown = Cell::new(false);
+        let is_here = Cell::new(false);
+        // Since somebody typed digits. Some devices come and go all the time.
+        let unused = Cell::new(0);
+        let stopped = RefCell::new(Vec::new());
+        let typed = || {
+            unused.set(0);
+            stopped.borrow_mut().clear();
+        };
+        let stop = |line: Line| match stopped.borrow().contains(&line) {
+            true => drop(self.now.replace(vec![line.into()])),
+            false => self.ask(line.into()),
+        };
+        let stop = |line: Line| {
+            stop(line);
+            stopped.borrow_mut().push(line);
+        };
         let tell = |event: Event| match event {
             Event::Listening => {
-                let how = [Line::SameWifi, Line::Choose].map(Words::from);
+                let mut how = vec![Line::SameWifi, Line::Choose];
+                // The iPhone knows this computer by the same name.
+                if has_pairings {
+                    how.push(Line::PairedBefore);
+                }
+                how.push(Line::PasscodeOnIphone);
+                let how: Vec<_> = how.into_iter().map(Words::from).collect();
                 how.iter().for_each(|words| self.world.say(words));
-                self.now.replace(how.into());
+                self.now.replace(how);
             }
             Event::Code(code) => {
+                is_here.set(false);
                 // The commas make a screen reader rest after each digit.
                 let digits = pair::spread(&code, ", ");
                 let line = match was_shown.replace(true) {
@@ -462,25 +689,67 @@ impl<W: World> Flow<'_, W> {
                     false if is_there => Line::Digits,
                     false => Line::DigitsAlone,
                 };
-                self.world.say(&Words::with(line, &digits));
+                unused.set(unused.get() + 1);
+                match unused.get() {
+                    // Without a terminal, there is no Return.
+                    n if n <= UNUSED || !is_there => {
+                        self.world.say(&Words::with(line, &digits));
+                    }
+                    n if n == UNUSED + 1 => self.world.say(&Line::DigitsOnReturn.into()),
+                    _ => {}
+                }
                 self.now
                     .replace(vec![Words::with(Line::DigitsAgain, digits)]);
             }
+            Event::Came => {
+                is_here.set(true);
+                stop(match is_there {
+                    true => Line::Came,
+                    false => Line::CameAlone,
+                });
+            }
             // The next digits say so.
             Event::Again => {}
-            Event::WrongCode => self.ask(Line::WrongDigits.into()),
-            Event::WrongCodes => self.ask(Line::ThreeWrong.into()),
+            Event::WrongCode => {
+                typed();
+                self.ask(Line::WrongDigits.into());
+            }
+            Event::WrongCodes(pause) => {
+                typed();
+                let seconds = pause.as_secs().to_string();
+                self.ask(Words::with(Line::ThreeWrong, seconds));
+            }
+            Event::GoesOn => self.ask(Line::ChooseAgain.into()),
             Event::TooOld => self.ask(Line::DigitsTooOld.into()),
-            Event::Ended => self.ask(Line::Cancelled.into()),
-            Event::NotStarted | Event::CannotStart(_) => self.ask(Line::NotStarted.into()),
+            Event::Ended => stop(Line::Cancelled),
+            // An iPhone may only have a look at first, and then nothing went wrong.
+            Event::NotStarted | Event::CannotStart(_) if !is_here.replace(false) => {}
+            Event::NotStarted | Event::CannotStart(_) => stop(Line::NotStarted),
         };
         let total = (!is_there).then_some(ALONE);
+        let leave = Notify::new();
+        // Whoever is there may not be the owner's iPhone.
+        let let_go = || {
+            if !is_here.replace(false) {
+                return false;
+            }
+            leave.notify_waiters();
+            stopped.borrow_mut().retain(|line| *line != Line::Came);
+            self.ask(Line::LetGo.into());
+            true
+        };
+        let pairing = self.world.pair(total, &leave, &tell);
         let paired = tokio::select! {
-            paired = self.during(self.world.pair(total, &tell)) => paired,
-            () = self.give_hints(&was_shown) => unreachable!("never ends"),
+            paired = self.during_or(pairing, let_go) => paired,
+            () = self.give_hints(&was_shown, &is_here) => unreachable!("never ends"),
         };
         // The digits are of no use anymore.
         self.now.take();
+        if let Err(e) = &paired
+            && e.to_string().contains(pair::TOO_MANY)
+        {
+            return Ok(None);
+        }
         let pairing = paired.map_err(|e| {
             let why = e.to_string();
             let what = match why.contains(pair::NOBODY) {
@@ -495,15 +764,22 @@ impl<W: World> Flow<'_, W> {
             Stop::End(Words::with(Line::NotSaved, why))
         })?;
         self.world.say(&Line::Paired.into());
+        // Whoever guessed them cannot do anything with it, but setup would look for
+        // their iPhone from now on.
+        self.world.say(&Line::NotTyped.into());
         // They know that now.
         self.told.borrow_mut().push(Line::AlreadyPaired);
-        Ok(file)
+        Ok(Some(file))
     }
 
     /// While no iPhone came that got a code. Never ends.
-    async fn give_hints(&self, was_shown: &Cell<bool>) {
+    async fn give_hints(&self, was_shown: &Cell<bool>, is_here: &Cell<bool>) {
         for (after, line) in HINTS {
             sleep(after).await;
+            // Its owner may be typing its passcode.
+            while is_here.get() {
+                sleep(TICK).await;
+            }
             // Whoever got a code has found the way.
             if was_shown.get() {
                 pending::<()>().await;
@@ -512,6 +788,10 @@ impl<W: World> Flow<'_, W> {
         }
         let trust = || self.once(Line::Trust);
         while !was_shown.get() {
+            if is_here.get() {
+                sleep(TICK).await;
+                continue;
+            }
             match self.world.show_developer_mode(&trust).await {
                 Some(Ok(())) => {
                     self.once(Line::Shown);
@@ -527,32 +807,27 @@ impl<W: World> Flow<'_, W> {
         pending().await
     }
 
-    /// The one that proves to be the paired iPhone, or why there is none if anything but
+    /// The iPhone there if it proves to be the paired one, or why not if anything but
     /// another device answered. Nothing is saved before that.
     async fn find(
         &self,
         file: &Path,
         port: u16,
-        hosts: &[IpAddr],
+        host: IpAddr,
     ) -> Result<std::result::Result<Address, Option<String>>> {
-        let mut why = None;
-        for host in hosts {
-            let proxy = match self.is_damaged {
-                // The owner was told.
-                true => None,
-                false => saved::proxy_for(self.dir, *host)?,
-            };
-            let address = Address::new(*host, port, file)?.through(proxy);
-            match self.world.prove(&address).await.map_err(|e| e.to_string()) {
-                Ok(()) => return Ok(Ok(address)),
-                // Another one of the owner's devices, which says nothing about this one.
-                Err(e) if Cause::of(&e) == Cause::OtherDevice => {}
-                // Only the paired one says this, whatever the others say.
-                Err(e) if is_ours(&e) => why = Some(e),
-                Err(e) => why = why.or(Some(e)),
-            }
-        }
-        Ok(Err(why))
+        let proxy = match self.is_damaged {
+            // The owner was told.
+            true => None,
+            false => saved::proxy_for(self.dir, host)?,
+        };
+        let address = Address::new(host, port, file)?.through(proxy);
+        let proved = self.world.prove(&address).await.map_err(|e| e.to_string());
+        Ok(match proved {
+            Ok(()) => Ok(address),
+            // Another one of the owner's devices, which says nothing about this one.
+            Err(e) if Cause::of(&e) == Cause::OtherDevice => Err(None),
+            Err(e) => Err(Some(e)),
+        })
     }
 
     async fn look(&self, address: &Address) -> Step<Address> {
@@ -592,6 +867,10 @@ impl<W: World> Flow<'_, W> {
             _ => Err(explain(&why.message, Some(address))),
         }
     }
+}
+
+fn own(iphones: &[Iphone]) -> impl Iterator<Item = &Iphone> {
+    iphones.iter().filter(|iphone| iphone.is_own)
 }
 
 /// `ohand take` was used, and `ohand give` not yet.
@@ -681,7 +960,7 @@ pub struct Real<'a> {
     is_there: bool,
     /// Every line that someone types. Reading cannot be stopped, so it has one thread
     /// for all of setup, and no Return is lost between two questions.
-    lines: Mutex<Option<mpsc::UnboundedReceiver<()>>>,
+    lines: Mutex<Option<mpsc::UnboundedReceiver<String>>>,
 }
 
 impl<'a> Real<'a> {
@@ -695,11 +974,11 @@ impl<'a> Real<'a> {
     }
 }
 
-fn read_lines() -> mpsc::UnboundedReceiver<()> {
-    let (pressed, lines) = mpsc::unbounded_channel();
+fn read_lines() -> mpsc::UnboundedReceiver<String> {
+    let (typed, lines) = mpsc::unbounded_channel();
     std::thread::spawn(move || {
-        let read = || std::io::stdin().read_line(&mut String::new());
-        while read().is_ok_and(|bytes| bytes > 0) && pressed.send(()).is_ok() {}
+        let mut read = std::io::stdin().lines().map_while(std::io::Result::ok);
+        while read.next().is_some_and(|line| typed.send(line).is_ok()) {}
     });
     lines
 }
@@ -713,17 +992,22 @@ impl World for Real<'_> {
         self.is_there
     }
 
-    async fn returned(&self) -> bool {
+    async fn typed(&self) -> Option<String> {
         let mut lines = self.lines.lock().await;
-        lines.get_or_insert_with(read_lines).recv().await.is_some()
+        lines.get_or_insert_with(read_lines).recv().await
     }
 
     async fn tailnet(&self) -> Tailnet {
         way::tailnet().await
     }
 
-    async fn pair(&self, total: Option<Duration>, tell: &dyn Fn(Event)) -> Result<Vec<u8>> {
-        Ok(pair::until_paired(total, tell).await?.to_bytes())
+    async fn pair(
+        &self,
+        total: Option<Duration>,
+        leave: &Notify,
+        tell: &dyn Fn(Event),
+    ) -> Result<Vec<u8>> {
+        Ok(pair::until_paired(total, leave, tell).await?.to_bytes())
     }
 
     async fn show_developer_mode(&self, trust: &dyn Fn()) -> Option<Result<()>> {

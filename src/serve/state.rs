@@ -24,8 +24,11 @@ use serde::{Deserialize, Serialize, de::IgnoredAny};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
-use super::{journal, private, shortcut};
-use crate::phone::{Error, Result};
+use super::{invite, journal, private, shortcut};
+use crate::{
+    cli::way::Computer,
+    phone::{Error, Result},
+};
 
 /// How long to wait for another process that changes something. That takes a moment,
 /// unless it was suspended.
@@ -49,6 +52,10 @@ pub const INVITATION_LIFE: u64 = 10 * MINUTE;
 /// guess the code that opens it.
 pub const WELCOME_LIFE: u64 = 5 * MINUTE;
 const GUESSES: u8 = 5;
+/// How many times computers can ask while one page is open.
+const PLEAS: usize = 3;
+/// Whoever asked and is not heard of for this long, is gone.
+const PLEA_LIFE: u64 = 2 * MINUTE;
 /// How long the page can still hear what became of it.
 const WELCOME_MEMORY: u64 = 2 * MINUTE;
 /// More at once are a mistake. The oldest ones end.
@@ -234,6 +241,40 @@ pub enum Step {
     Over,
 }
 
+/// Another computer of the owner that asks to be let in, see [`super::welcome`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Plea {
+    /// The page answers with it, so that a button is only for the one that it shows.
+    pub id: String,
+    /// The hash of what only the one who asked has.
+    key: String,
+    device: IpAddr,
+    pub computer: Computer,
+    /// The owner compares it with what the agent shows.
+    pub number: String,
+    /// When it was last heard of.
+    seen: u64,
+    is_allowed: bool,
+}
+
+/// Why the owner is not asked.
+#[derive(Debug, PartialEq)]
+pub enum NoAsk {
+    /// The page is not open, or there is an invitation already.
+    Closed,
+    Busy,
+    /// This computer was refused, or there were too many.
+    Enough,
+}
+
+/// What a computer that asked is told.
+#[derive(Debug, PartialEq)]
+pub enum Told {
+    Wait,
+    Allowed(Rights),
+    Over,
+}
+
 /// One go of `ohand invite` in a terminal: the page on the iPhone that makes an
 /// invitation. The owner has control from the first step until the invitation is
 /// used or worth nothing. So no agent sees the page or the text, and none can press
@@ -255,6 +296,13 @@ pub struct Welcome {
     pub is_open: bool,
     /// The hash of the invitation.
     pub invitation: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    plea: Option<Plea>,
+    /// Of all who asked. None comes twice.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    numbers: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    refused: Vec<IpAddr>,
     /// The take that keeps the agents out.
     take: u64,
     /// Agents had control before, so they get it back.
@@ -274,6 +322,22 @@ impl Welcome {
 
     pub fn is_going_on(&self) -> bool {
         matches!(self.step, Step::Waiting | Step::Invited)
+    }
+
+    /// The computer that asks now.
+    pub fn plea(&self, now: u64) -> Option<&Plea> {
+        self.plea.as_ref().filter(|plea| plea.is_there(now))
+    }
+
+    /// Whether the invitation went to a computer that asked.
+    pub fn is_answer(&self) -> bool {
+        self.plea.as_ref().is_some_and(|plea| plea.is_allowed)
+    }
+}
+
+impl Plea {
+    fn is_there(&self, now: u64) -> bool {
+        self.seen + PLEA_LIFE > now
     }
 }
 
@@ -417,25 +481,47 @@ impl Default for State {
     }
 }
 
+/// What it means for the agents that were connected.
+#[derive(Debug, Default, PartialEq)]
+pub struct Served {
+    /// They belong to another iPhone.
+    pub left_out: usize,
+    /// They came before ohand noted for which iPhone. They count for this one.
+    pub adopted: usize,
+}
+
 impl State {
     /// The server runs for this iPhone now. What the owner allowed for another one
-    /// does not count here. Returns how many agents that leaves out.
-    pub fn serves(&mut self, iphone: &str) -> usize {
-        let last = self.iphone.replace(iphone.to_owned());
-        let Some(last) = last.filter(|last| last != iphone) else {
-            return 0;
+    /// does not count here.
+    pub fn serves(&mut self, iphone: &str) -> Served {
+        let Some(last) = self.iphone.replace(iphone.to_owned()) else {
+            return Served {
+                adopted: self.connections.len(),
+                ..Served::default()
+            };
         };
+        if last == iphone {
+            return Served::default();
+        }
         self.generation += 1;
         self.asking.clear();
         self.end_welcome(Step::Over);
         self.invitations.clear();
         let own = self.elsewhere.remove(iphone).unwrap_or_default();
         let left = std::mem::replace(&mut self.connections, own);
-        let count = left.len();
-        if count > 0 {
+        let left_out = left.len();
+        if left_out > 0 {
             self.elsewhere.insert(last, left);
         }
-        count
+        Served {
+            left_out,
+            ..Served::default()
+        }
+    }
+
+    /// Whether the server that ran last was for this iPhone.
+    pub fn is_for(&self, iphone: &str) -> bool {
+        self.iphone.as_deref() == Some(iphone)
     }
 
     /// Ends the login of one agent, for whichever iPhone.
@@ -502,6 +588,9 @@ impl State {
             step: Step::Waiting,
             is_open: false,
             invitation: None,
+            plea: None,
+            numbers: Vec::new(),
+            refused: Vec::new(),
             take,
             gives_back,
         });
@@ -533,6 +622,98 @@ impl State {
             }
         }
         None
+    }
+
+    /// Whether the page is there, so that another computer of the owner can ask.
+    pub fn may_be_asked(&self, now: u64) -> bool {
+        let waits = |w: &Welcome| w.step == Step::Waiting && w.is_open && w.until > now;
+        self.welcome.as_ref().is_some_and(waits)
+    }
+
+    /// Whether this device can ask now, if it is a computer of the owner.
+    pub fn may_ask_welcome(&self, now: u64, device: IpAddr) -> std::result::Result<(), NoAsk> {
+        let welcome = self.welcome.as_ref().filter(|_| self.may_be_asked(now));
+        let welcome = welcome.ok_or(NoAsk::Closed)?;
+        if welcome.refused.contains(&device) || welcome.numbers.len() >= PLEAS {
+            return Err(NoAsk::Enough);
+        }
+        match welcome.plea(now) {
+            Some(_) => Err(NoAsk::Busy),
+            None => Ok(()),
+        }
+    }
+
+    /// Puts it on the page. Returns a key for the answer, and the number to compare.
+    pub fn ask_welcome(
+        &mut self,
+        now: u64,
+        device: IpAddr,
+        computer: Computer,
+    ) -> std::result::Result<(String, String), NoAsk> {
+        self.may_ask_welcome(now, device)?;
+        let welcome = self.welcome.as_mut().ok_or(NoAsk::Closed)?;
+        let key = secret();
+        let number = loop {
+            // The last two of six are as random as all.
+            let number = six_digits()[4..].to_owned();
+            if !welcome.numbers.contains(&number) {
+                break number;
+            }
+        };
+        welcome.numbers.push(number.clone());
+        welcome.plea = Some(Plea {
+            id: secret(),
+            key: hash(&key),
+            device,
+            computer,
+            number: number.clone(),
+            seen: now,
+            is_allowed: false,
+        });
+        Ok((key, number))
+    }
+
+    /// For the computer that asked with this key.
+    pub fn told(&mut self, now: u64, device: IpAddr, key: &str) -> Told {
+        let waits = |w: &&mut Welcome| w.step == Step::Waiting && w.until > now;
+        let Some(welcome) = self.welcome.as_mut().filter(waits) else {
+            return Told::Over;
+        };
+        let rights = welcome.rights;
+        let plea = welcome.plea.as_mut().filter(|plea| plea.is_there(now));
+        match plea {
+            Some(plea) if plea.device == device && same(&plea.key, &hash(key)) => {
+                plea.seen = now;
+                if plea.is_allowed {
+                    Told::Allowed(rights)
+                } else {
+                    Told::Wait
+                }
+            }
+            _ => Told::Over,
+        }
+    }
+
+    /// The owner's answer on the page, to the one with this [`Plea::id`]. `false` when it
+    /// is gone, also when another one came since.
+    pub fn answer_plea(&mut self, now: u64, id: &str, allows: bool) -> bool {
+        let waits = |w: &&mut Welcome| w.step == Step::Waiting && w.until > now;
+        let Some(welcome) = self.welcome.as_mut().filter(waits) else {
+            return false;
+        };
+        let Some(plea) = welcome.plea.as_mut() else {
+            return false;
+        };
+        if !plea.is_there(now) || plea.is_allowed || !same(&plea.id, id) {
+            return false;
+        }
+        if allows {
+            plea.is_allowed = true;
+        } else {
+            welcome.refused.push(plea.device);
+            welcome.plea = None;
+        }
+        true
     }
 
     /// Makes the invitation of the page. `false` when that was done, or it is over.
@@ -573,12 +754,14 @@ impl State {
         true
     }
 
-    /// Ends the one of this take, and the owner keeps control.
-    pub fn keep_from_welcome(&mut self, take: u64) {
-        if let Some(welcome) = self.welcome.as_mut().filter(|w| w.take == take) {
-            welcome.gives_back = false;
-            self.end_welcome(Step::Over);
-        }
+    /// Ends the one of this take, and the owner keeps control. `false` when it had ended,
+    /// which may have returned control.
+    pub fn keep_from_welcome(&mut self, take: u64) -> bool {
+        let Some(welcome) = self.welcome.as_mut().filter(|w| w.take == take) else {
+            return false;
+        };
+        welcome.gives_back = false;
+        self.end_welcome(Step::Over)
     }
 
     /// Ends the one of this take. `false` when it had ended.
@@ -1170,14 +1353,22 @@ impl Store {
     }
 
     /// See [`State::welcome`]. The owner may have control by a mark already.
-    pub(super) fn welcome(&self, name: String, rights: Rights) -> Result<(u64, bool, Keys)> {
+    pub(super) fn welcome(
+        &self,
+        iphone: &str,
+        name: String,
+        rights: Rights,
+    ) -> Result<(u64, bool, Keys)> {
         let (now, marks) = (self.now(), self.marks()?);
-        self.update(|state| {
-            state.end_welcome(Step::Over);
-            state.count(&marks);
-            state.taken |= marks.are_there();
-            state.welcome(now, name, rights)
-        })
+        let begun = self.update(|state| {
+            state.is_for(iphone).then(|| {
+                state.end_welcome(Step::Over);
+                state.count(&marks);
+                state.taken |= marks.are_there();
+                state.welcome(now, name, rights)
+            })
+        })?;
+        begun.ok_or_else(invite::another_server)
     }
 
     /// Gives control to the owner, and does not need the settings for that. Returns how
@@ -1478,14 +1669,17 @@ mod tests {
         };
         // From an older version, which did not note the iPhone.
         let (first, mine) = connect(&mut state, "First");
-        assert_eq!(state.serves("one"), 0);
+        assert_eq!(
+            (state.serves("one").adopted, state.serves("one").adopted),
+            (1, 0)
+        );
         let is_in =
             |state: &State, tokens: &Tokens| state.identify(0, &tokens.access, "here").is_some();
         assert!(is_in(&state, &mine));
         let number = state.ask(0, asking(1)).unwrap();
         let generation = state.generation;
 
-        assert_eq!(state.serves("two"), 1);
+        assert_eq!(state.serves("two").left_out, 1);
         assert!(!is_in(&state, &mine));
         let refreshed = state.refresh(0, &mine.refresh, "app", "here");
         assert!(matches!(refreshed, Err(RefreshError::Invalid)));
@@ -1497,14 +1691,17 @@ mod tests {
 
         let kept = serde_json::to_vec(&state).unwrap();
         let mut state: State = serde_json::from_slice(&kept).unwrap();
-        assert_eq!((state.serves("two"), state.serves("one")), (0, 1));
+        assert_eq!(
+            (state.serves("two").left_out, state.serves("one").left_out),
+            (0, 1)
+        );
         assert!(is_in(&state, &mine) && !is_in(&state, &second));
-        assert_eq!(state.serves("two"), 1);
+        assert_eq!(state.serves("two").left_out, 1);
         assert!(state.disconnect(&first) && !state.disconnect(&first));
-        assert_eq!(state.serves("one"), 1);
+        assert_eq!(state.serves("one").left_out, 1);
         assert!(!is_in(&state, &mine));
         assert_eq!(state.disconnect_all(), 1);
-        assert_eq!(state.serves("two"), 0);
+        assert_eq!(state.serves("two").left_out, 0);
         assert!(!is_in(&state, &second));
     }
 

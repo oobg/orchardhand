@@ -42,10 +42,12 @@ ohand pair ~/iphone.plist
 
 1. Connect the iPhone to the same Wi-Fi as the computer. Only this step needs it.
 2. Run the command. It waits for 5 minutes.
-3. On the iPhone, open Settings > Privacy & Security > Developer Mode and choose `orchardhand` in the list of devices there.
-   The names were read on one iPhone in Korean. Where `orchardhand` appears in the list was not checked.
-4. Type the 6-digit code that the command prints. After a wrong code, choose `orchardhand` again to get a new one. Three
-   wrong codes end it.
+3. On the iPhone, open Settings > Privacy & Security > Developer Mode. In the list of other devices there, choose **Pair with
+   orchardhand**, and confirm. The button was in English on a Korean iPhone too. If `orchardhand` is also in the list of paired
+   devices, that is an old pairing. Leave it alone.
+4. If the iPhone asks for its passcode, type it on the iPhone. `ohand` never asks for it.
+5. Type the 6-digit code that the command prints. After a wrong code, choose **Pair with orchardhand** again to get a new
+   one. Three wrong codes end it.
 
 This worked with one iPhone (iOS 27.2.1) and a Mac. To pair over the cable instead, add `--cable` and allow the request if the
 iPhone shows one.

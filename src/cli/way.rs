@@ -97,6 +97,12 @@ struct Entry {
     relay: String,
     #[serde(default)]
     peer_relay: String,
+    /// The networks behind it. What comes from there can look as if it came from the
+    /// device: <https://tailscale.com/kb/1019/subnets>
+    #[serde(default)]
+    primary_routes: Option<Vec<String>>,
+    #[serde(default)]
+    exit_node_option: bool,
 }
 
 /// Everything stays unknown when there is no Tailscale command here, or when it
@@ -126,8 +132,10 @@ pub enum Tailnet {
     On(Vec<Iphone>),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Iphone {
+    /// For the owner, who gave it or sees it in Tailscale. It proves nothing.
+    pub name: String,
     pub address: IpAddr,
     pub online: bool,
     /// Not of someone else in the same tailnet.
@@ -153,7 +161,14 @@ fn read_iphones(said: &[u8]) -> Tailnet {
         .filter(|peer| peer.system == "iOS")
         .filter_map(|peer| {
             let address = peer.addresses.into_iter().flatten().find(IpAddr::is_ipv4)?;
+            let name = peer.name.split('.').next().unwrap_or_default();
+            let name: String = name.chars().filter(|c| !c.is_control()).collect();
             Some(Iphone {
+                name: if name.is_empty() {
+                    address.to_string()
+                } else {
+                    name
+                },
                 address,
                 online: peer.online != Some(false),
                 is_own: owner.is_none() || peer.owner == owner,
@@ -224,6 +239,50 @@ pub async fn devices(addresses: &[IpAddr]) -> Vec<Device> {
         known.unwrap_or(Device::Unknown(*ip))
     };
     addresses.iter().map(device).collect()
+}
+
+/// A computer that belongs to the owner of this one, by the name and the login that
+/// Tailscale has for it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Computer {
+    pub name: String,
+    pub owner: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Whose {
+    Own(Computer),
+    /// Of someone else, no computer, or it is not sure that what comes from this address
+    /// comes from that computer: this computer itself may be a proxy, and some devices
+    /// pass on what others send.
+    Other,
+    /// Tailscale does not say it now.
+    Unknown,
+}
+
+pub async fn whose(ip: IpAddr) -> Whose {
+    let said = timeout(LIMIT, ask_any()).await.ok().flatten();
+    let status = said.and_then(|said| serde_json::from_slice(&said).ok());
+    let whose = status.and_then(|status| read_whose(&status, ip));
+    whose.unwrap_or(Whose::Unknown)
+}
+
+fn read_whose(status: &Status, ip: IpAddr) -> Option<Whose> {
+    let Device::Own(name) = read_device(status, ip)? else {
+        return Some(Whose::Other);
+    };
+    let has_it = |entry: &&Entry| entry.addresses.iter().flatten().any(|own| *own == ip);
+    let entry = status.peers.as_ref()?.values().find(has_it)?;
+    let passes_on = entry.exit_node_option || entry.primary_routes.iter().flatten().count() > 0;
+    let is_computer = ["macos", "windows", "linux"].contains(&&*entry.system.to_lowercase());
+    // The owner reads it, so nothing that can look like something else.
+    let is_plain = name.len() <= 63 && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+    if passes_on || !is_computer || !is_plain {
+        return Some(Whose::Other);
+    }
+    let user = status.users.as_ref()?.get(&entry.owner?)?;
+    let owner = user.login.chars().filter(char::is_ascii_graphic).collect();
+    Some(Whose::Own(Computer { name, owner }))
 }
 
 fn read_device(status: &Status, ip: IpAddr) -> Option<Device> {
@@ -342,12 +401,14 @@ mod tests {
     fn tells_the_owners_iphones_from_others() {
         let peer = |system: &str, owner: u64, end: u8, online: bool| {
             json!({"TailscaleIPs": ["fd7a:115c:a1e0::1", format!("100.64.0.{end}")],
+                "DNSName": if end == 1 { "" } else { "my-iphone.example.ts.net." },
                 "OS": system, "UserID": owner, "Online": online})
         };
         let said = json!({"BackendState": "Running", "Self": {"UserID": 1, "OS": "macOS"},
             "Peer": {"a": peer("iOS", 1, 2, false), "b": peer("iOS", 1, 1, true),
                 "c": peer("iOS", 2, 3, true), "d": peer("linux", 1, 4, true)}});
         let iphone = |end: u8, online, is_own| Iphone {
+            name: if end == 1 { "100.64.0.1" } else { "my-iphone" }.into(),
             address: [100, 64, 0, end].into(),
             online,
             is_own,
@@ -388,6 +449,44 @@ mod tests {
         assert_eq!(device(3).unwrap(), "build, a tagged device");
         assert_eq!(device(4).unwrap(), "shared, which belongs to someone else");
         assert_eq!(device(5), None);
+
+        // Only the first one may ask to be let in.
+        let asks = |end: u8, change: &dyn Fn(&mut serde_json::Value)| {
+            let mut said = said.clone();
+            said["Peer"]["a"]["OS"] = json!("macOS");
+            change(&mut said["Peer"]["a"]);
+            let status = serde_json::from_value(said).unwrap();
+            read_whose(&status, [100, 64, 0, end].into())
+        };
+        let laptop = Whose::Own(Computer {
+            name: "laptop".into(),
+            owner: "me@example.com".into(),
+        });
+        for system in ["macOS", "windows", "linux"] {
+            let asked = asks(1, &|a| a["OS"] = json!(system));
+            assert_eq!(asked.as_ref(), Some(&laptop), "{system}");
+        }
+        for end in [2, 3, 4, 9] {
+            assert_eq!(asks(end, &|_| {}), Some(Whose::Other), "{end}");
+        }
+        assert_eq!(asks(5, &|_| {}), None);
+        for (key, value) in [
+            ("PrimaryRoutes", json!(["192.168.0.0/24"])),
+            ("ExitNodeOption", json!(true)),
+            ("OS", json!("iOS")),
+            ("OS", json!("android")),
+            ("OS", json!("")),
+            ("Tags", json!(["tag:ci"])),
+            ("DNSName", json!("lap\u{202e}top.example.ts.net.")),
+            ("DNSName", json!("랩톱.example.ts.net.")),
+            (
+                "DNSName",
+                json!(format!("{}.example.ts.net.", "a".repeat(64))),
+            ),
+        ] {
+            let asked = asks(1, &|a| a[key] = value.clone());
+            assert_eq!(asked, Some(Whose::Other), "{key} {value}");
+        }
         let names = |said: &serde_json::Value| read_names(said.to_string().as_bytes());
         assert_eq!(names(&said), ["my-mac.example.ts.net", "my-mac"]);
         let mut off = said;
