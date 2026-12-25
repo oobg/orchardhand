@@ -484,6 +484,7 @@ impl From<&Reason> for Why {
             Reason::OtherText => Code::OtherText,
             Reason::SpacesMissing => Code::SpacesMissing,
             Reason::Restyled => Code::Restyled,
+            Reason::WordsChanged(_) => Code::WordsChanged,
             Reason::FieldChanged => Code::FieldChanged,
             Reason::CapsHeld => Code::CapsHeld,
             Reason::NotMoved => Code::NotInFront,
