@@ -467,7 +467,8 @@ reasons for a failure are in English.
 
 **An agent may see the password.** `ohand` does not print it, and gives out no screen while it types. After that, nothing
 is held back: pictures, readings and inputs go on as usual. So they can show how long the password is, or the password
-itself when the app shows it. The time that the command takes also says how long it is.
+itself when the app shows it. This counts for every agent that may see the screen, also for those of `ohand serve`. The
+time that the command takes also says roughly how long it is, and so does the time that others wait for their turn.
 
 - **There has to be exactly one password field**, empty and with the cursor, and the iPhone has to say that it is one.
   Otherwise nothing is typed (`no_password_field`). One app from Apple was seen to say so. Apps from others are not known
@@ -491,9 +492,17 @@ itself when the app shows it. The time that the command takes also says how long
   English (UK), so use English (US).
 - `ohand vault allow` saves the whole path of `op`, and `ohand login` starts only that one. Folders in `PATH` without a
   whole path are left out. If `op` moves, allow the entry again.
-- It works for commands on this computer only, and not while `ohand serve` runs. Agents on the MCP server have no such tool.
-- `ohand` starts `op` in the background process, so 1Password may ask you once more than in your terminal. If you sign in
-  with a variable such as `OP_SERVICE_ACCOUNT_TOKEN`, that process has to have it: run `ohand stop` first.
+- It works for commands on this computer only. Agents on the MCP server have no such tool.
+- **While `ohand serve` runs**, the login waits for its turn like every command, and agents wait until it has ended. So
+  you have 30 seconds to agree in 1Password there, and 60 otherwise. The page of `ohand view` shows no picture until about
+  2 seconds after the login. `ohand stop` ends a login that waits or runs, and the server goes on.
+- **Taking control, `ohand key lock`, Ctrl-C and `ohand vault remove` end a login too**, also while 1Password asks you.
+  If you agree there afterwards, nothing is typed.
+- **1Password may not ask you each time.** What you agree to there can count for some time, so what allows a login is
+  `ohand vault allow`, and not the window of 1Password.
+- `ohand` starts `op` in the background process, or in the server while it runs, so 1Password may ask you once more than
+  in your terminal. If you sign in with a variable such as `OP_SERVICE_ACCOUNT_TOKEN`, that process has to have it: run
+  `ohand stop` first, or start the server with it.
 - The password is never in arguments, variables, files, records or messages of `ohand`, which overwrites its own copies
   after use. It cannot overwrite those in the buffers of the connection to the iPhone.
 - Before it asks for a password, `ohand` asks the system not to save its memory when it crashes. On macOS and Linux that
@@ -926,8 +935,8 @@ process. A command that runs then has up to 15 seconds to end, and those that wa
 - `ohand run` keeps its 2 minutes, and agents wait meanwhile. If the waits and the text alone take longer, nothing is sent.
 - `ohand view` shows your commands as `Your command` and writes `Agent` before the name of every agent. In
   `ohand activity` they are called `commands`, and no agent gets that name.
-- `ohand stop` does not end the server, and `ohand net` does not work. A command for another iPhone, or from another build
-  of `ohand`, is refused and says what to do.
+- `ohand stop` does not end the server, only an [`ohand login`](#passwords) that is running. `ohand net` does not work.
+  A command for another iPhone, or from another build of `ohand`, is refused and says what to do.
 - When the server ends, a running command is stopped, and one that only looks gets its answer first.
 
 This was only tried with a pretend iPhone.

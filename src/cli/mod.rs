@@ -1120,10 +1120,13 @@ async fn carry_out(mut command: Command, given: Option<Address>) -> Result<ExitC
             }
         }
         Command::Stop => {
-            let text = if keeper::stop(&dir).await? {
-                "Closed the connection."
-            } else {
-                "No connection was open."
+            let text = match keeper::stop_unless_served(&dir).await? {
+                keeper::Stopped::Ended => "Closed the connection.",
+                keeper::Stopped::None => "No connection was open.",
+                keeper::Stopped::Refused(_) if keeper::end_login(&dir).await => {
+                    "Ended the login. `ohand serve` goes on and keeps the connection."
+                }
+                keeper::Stopped::Refused(why) => return Err(Error::Invalid(why)),
             };
             println!("{text}");
             return Ok(ExitCode::SUCCESS);

@@ -14,12 +14,13 @@ use crate::{
     },
     elements::{Named, Part},
     serve::commands,
+    vault::{OnePassword, Vault},
 };
 
 /// A server with the socket for commands.
 pub(super) struct Both {
     pub(super) server: Server,
-    desk: Desk,
+    pub(super) desk: Desk,
     pub(super) address: Address,
     pub(super) dir: std::path::PathBuf,
     answering: tokio::task::JoinHandle<()>,
@@ -66,12 +67,22 @@ async fn both_limited(
     limits: Limits,
     before: impl FnOnce(&Store),
 ) -> Both {
+    both_having(dir, phone, limits, before, Arc::new(OnePassword)).await
+}
+
+pub(super) async fn both_having(
+    dir: std::path::PathBuf,
+    phone: Fake,
+    limits: Limits,
+    before: impl FnOnce(&Store),
+    vault: Arc<dyn Vault>,
+) -> Both {
     let store = Store::open(&dir).unwrap();
     before(&store);
     let (used, access) = (phone.clone(), Arc::new(store.clone()));
     let address = address(&dir);
     let home = Some((dir.clone(), address.clone()));
-    let desk = Desk::open(move || used, access, limits, home).unwrap();
+    let desk = Desk::open_with(move || used, access, limits, home, vault).unwrap();
     let server = start_at(phone, tailnet::allow, store, desk.clone()).await;
     let listener = Listener::open(&dir).unwrap();
     let answering = {
@@ -102,7 +113,7 @@ impl Both {
         wire::receive(&mut client).await.unwrap().0
     }
 
-    fn logged(&self) -> Vec<(String, String, String)> {
+    pub(super) fn logged(&self) -> Vec<(String, String, String)> {
         let log = journal::read(&self.server.store, 100).unwrap();
         let entry = |e: journal::Entry| (e.app, e.action, e.result);
         log.into_iter().map(entry).collect()
@@ -1488,20 +1499,6 @@ async fn the_page_does_not_quote_what_a_command_was_given() {
     let far = both(Fake::with(Trouble::Unreachable)).await;
     assert_eq!(code(&far.ask(home()).await), "not_connected");
     assert!(!shown(&far).contains("there is no iPhone"));
-}
-
-/// Its page shows the screen all the time.
-#[tokio::test]
-async fn no_password_is_typed_while_the_server_runs() {
-    let both = both(Fake::default()).await;
-    let login = Request::Login {
-        entry: "Shop".into(),
-        submit: false,
-    };
-    let answer = both.ask(login).await;
-    assert_eq!(answer.outcome, Ending::NotSent);
-    assert_eq!(code(&answer), "never_here");
-    assert!(both.server.phone.actions().is_empty());
 }
 
 fn has_locked(both: &Both) -> bool {

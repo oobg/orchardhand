@@ -9,7 +9,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-use tokio::time::sleep;
+use tokio::time::{sleep, timeout};
+use tokio_util::sync::CancellationToken;
 
 use super::{
     SWIPE_SECONDS,
@@ -50,6 +51,7 @@ use crate::{
 const WATCH: Duration = Duration::from_millis(100);
 const OTHER_APP: &str = "the app in front is not the one that this place was saved for";
 const POLL: Duration = Duration::from_millis(20);
+const ENDED: &str = "this login was ended";
 /// How long `ohand status` waits for its turn, for example until a request that was
 /// given up has ended. After that the iPhone is in use, and not silent.
 const TURN: Duration = Duration::from_secs(10);
@@ -109,9 +111,14 @@ pub struct Session {
     /// The last lists of what can be tapped.
     lists: Lists,
     steps: Steps,
-    /// Where `ohand login` gets passwords. `None` while the server shares the connection,
-    /// because its page shows the screen all the time.
-    vault: Option<Arc<dyn Vault>>,
+    /// Where `ohand login` gets passwords.
+    vault: Arc<dyn Vault>,
+    /// How long the owner may take to agree there.
+    agreeing: Duration,
+    /// Cancelled for good when the current request is to end, before [`Control::stop`],
+    /// which only ends what the iPhone does at that moment. From then on, a login asks the
+    /// vault nothing and types nothing.
+    ending: CancellationToken,
 }
 
 /// An app that was looked up by name.
@@ -183,15 +190,18 @@ impl Session {
         let switcher = Memory::new(Some(rules.folder().to_owned()));
         let connect = Watched::new(connect, switcher.watch.clone());
         let control = Control::start(Measured::new(connect, calls.clone()), limits);
-        let session = Self::over(control, calls, rules, switcher, fresh, Steps::default());
-        session.with_vault(Arc::new(OnePassword))
+        Self::over(control, calls, rules, switcher, fresh, Steps::default())
     }
 
     /// Takes passwords from there instead.
     #[must_use]
     pub fn with_vault(self, vault: Arc<dyn Vault>) -> Self {
-        let vault = Some(vault);
         Self { vault, ..self }
+    }
+
+    /// Gives the owner only this long to agree, because others wait meanwhile.
+    pub(crate) fn agreeing_within(self, agreeing: Duration) -> Self {
+        Self { agreeing, ..self }
     }
 
     /// On a connection that others use too. `calls` and `switcher` have to hear of
@@ -219,7 +229,9 @@ impl Session {
             lists: Lists::default(),
             halt: Halt::default(),
             steps,
-            vault: None,
+            vault: Arc::new(OnePassword),
+            agreeing: vault::PATIENCE,
+            ending: CancellationToken::new(),
         }
     }
 
@@ -229,8 +241,9 @@ impl Session {
     }
 
     /// For the next request.
-    pub(crate) fn stop_with(&mut self, halt: Halt) {
+    pub(crate) fn stop_with(&mut self, halt: Halt, ending: CancellationToken) {
         self.halt = halt;
+        self.ending = ending;
     }
 
     /// Someone else has used the iPhone. After an input the last picture is worth
@@ -1781,12 +1794,7 @@ impl Session {
         submit: bool,
         timer: &mut Timer,
     ) -> Result<Answer, Why> {
-        let program = self.vault.clone().ok_or_else(|| {
-            Why::new(
-                Code::NeverHere,
-                "`ohand login` does not work while `ohand serve` runs yet",
-            )
-        })?;
+        let program = self.vault.clone();
         let dir = self.rules.folder().to_owned();
         let allowed = logins::find(&dir, entry)?;
         self.recheck_switcher(timer).await;
@@ -1801,18 +1809,43 @@ impl Session {
             });
         }
         let expect = Expect::App(allowed.app.clone());
-        let control = self.asking();
+        // Asked again before the first key of every group.
+        let (rules, before) = (self.rules.clone(), self.policy.clone());
+        let (ending, folder, entry) = (self.ending.clone(), dir.clone(), allowed.clone());
+        let control = self.control.asking_first(move || {
+            if ending.is_cancelled() {
+                return Err(ENDED.into());
+            }
+            let still = still_permitted(&rules, before.as_ref());
+            still.map_err(|why| why.message)?;
+            logins::still_allowed(&folder, &entry).map_err(|e| e.to_string())
+        });
         let field = control.password_field(expect.clone()).await;
         field.map_err(|reason| Why::from(&reason))?;
         let place = allowed.place();
+        let ended = || Why::new(Code::Stopped, ENDED);
+        if self.ending.is_cancelled() {
+            return Err(ended());
+        }
         logins::asking(&dir, &allowed)?;
         vault::leave_no_dump();
         let secret = program.password(&allowed.program, &place);
-        let secret = self.while_permitted(secret).await?;
+        let secret = async {
+            let secret = timeout(self.agreeing, secret).await;
+            secret.unwrap_or(Err(Failure::Late))
+        };
+        let secret = tokio::select! {
+            biased;
+            () = self.ending.cancelled() => return Err(ended()),
+            secret = self.while_permitted(secret) => secret?,
+        };
         if matches!(secret, Ok(_) | Err(Failure::NotInstalled)) {
             logins::came(&dir, &allowed)?;
         }
         let secret = secret.map_err(|e| Why::new(Code::VaultFailed, e.to_string()))?;
+        if self.ending.is_cancelled() {
+            return Err(ended());
+        }
         // The owner may have taken it back meanwhile.
         logins::begin(&dir, &allowed)?;
         self.seen = None;

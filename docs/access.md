@@ -227,6 +227,7 @@ control back. This was not tried with a real screen reader yet.
 - An open page works for 12 hours, or until you run `ohand view --close` or the server stops.
 - **Protected apps are not on the page either**, because an agent on the same computer could see it. The same goes when the
   app in front is not clear, and after `ohand recents` until agents [get pictures again](serve.md).
+- **While an [`ohand login`](cli.md#passwords) runs, the page has no picture**, and for about 2 seconds afterwards.
 - **While you protect any app, the picture is about 2 to 3 seconds late.** An iPhone can take 2 seconds to tell that
   another app is in front, so `ohand` waits that long before it shows a picture. Without protected apps it does not wait.
   After another app came to the front, its picture starts about 3 seconds later than that.

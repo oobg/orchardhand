@@ -207,6 +207,16 @@ pub fn begin(dir: &Path, asked: &Allowed) -> std::result::Result<(), Why> {
     begun.map_err(|e| unreadable(&e))?
 }
 
+/// Whether the owner still allows it, while its keys go out.
+pub fn still_allowed(dir: &Path, asked: &Allowed) -> Result<()> {
+    match load(dir)?.allowed.iter().any(|a| a.is(asked)) {
+        true => Ok(()),
+        false => Err(Error::Invalid(
+            "the owner does not allow this entry any more".into(),
+        )),
+    }
+}
+
 /// How that went.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Went {

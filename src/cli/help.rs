@@ -160,7 +160,7 @@ pub const MORE: &[More] = &[
         group: "Connect",
         notes: &[
             "The next command connects again. Without it, the connection closes 30 minutes after the last command.",
-            "It does not end `ohand serve`. While that runs, the commands use its connection.",
+            "It does not end `ohand serve`. While that runs, the commands use its connection, and this only ends an `ohand login` that is running.",
         ],
         examples: &["ohand stop"],
         ..NONE
@@ -609,7 +609,8 @@ pub const MORE: &[More] = &[
             "The same item works again after 10 minutes, also after the owner refused in 1Password. After a try that was cut off or unknown, the owner has to allow it again.",
             "sent means that the keys went out. It does not say that the app accepted them, so look afterwards.",
             "It never prints the password. But nothing is held back after typing: a picture, a reading or the time it took can show how long the password is, or the password itself when the app shows it. Do not try to find it out.",
-            "Never for apps from Apple, browsers, web pages, banks, payments, wallets or the Apple account. Not while `ohand serve` runs.",
+            "Never for apps from Apple, browsers, web pages, banks, payments, wallets or the Apple account.",
+            "It also works while `ohand serve` runs. Agents wait meanwhile, and the owner has 30 seconds to agree in 1Password. `ohand stop` ends a login that is running.",
         ],
         examples: &["ohand login Shop", "ohand login Shop --return"],
         ..NONE

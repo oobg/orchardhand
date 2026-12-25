@@ -59,18 +59,22 @@ use crate::{
     },
     elements::{self, Lists, Named, NoPick, NoSection, Part, Unclear},
     phone::Point,
+    vault::{OnePassword, Vault},
 };
 
 mod batch;
 mod command;
 mod guiding;
 mod learn;
+mod logins;
 
 use batch::Progress;
 pub use batch::{Batched, Move, Stopped};
 pub(super) use command::{Coming, News};
 use guiding::Guiding;
 use learn::Tasks;
+pub(crate) use logins::Login;
+pub use logins::Logins;
 
 /// Requests that wait or run, of all agents and of one connection.
 const QUEUE: usize = 32;
@@ -80,6 +84,9 @@ const QUEUE_OF_ONE: usize = 4;
 const PATIENCE: u32 = 2;
 /// How often a running request looks whether it may still run.
 const WATCH: Duration = Duration::from_millis(100);
+/// How long the owner may take to agree in the vault. Others give up after twice
+/// [`Limits::queue`], and the password has to be typed before that too.
+const AGREEING: Duration = Duration::from_secs(30);
 /// The control module has its own limits. This one is for when they fail.
 const LONGEST: Duration = Duration::from_secs(240);
 /// An app needs a moment to draw itself, from when the iPhone was told to open it.
@@ -752,6 +759,7 @@ pub struct Desk {
     switcher: Memory,
     /// What the commands did.
     steps: Steps,
+    logins: Logins,
     closing: CancellationToken,
     /// Whether nothing is held down any more, once it is closed.
     released: Arc<AtomicBool>,
@@ -768,6 +776,17 @@ impl Desk {
         access: Arc<dyn Access>,
         limits: Limits,
         home: Option<(PathBuf, Address)>,
+    ) -> std::io::Result<Self> {
+        Self::open_with(phone, access, limits, home, Arc::new(OnePassword))
+    }
+
+    /// With passwords from there.
+    pub(in crate::serve) fn open_with<C: Connect>(
+        phone: impl FnOnce() -> C + Send + 'static,
+        access: Arc<dyn Access>,
+        limits: Limits,
+        home: Option<(PathBuf, Address)>,
+        vault: Arc<dyn Vault>,
     ) -> std::io::Result<Self> {
         let (jobs, queue) = mpsc::channel(QUEUE);
         let (lock, locks) = mpsc::channel(QUEUE_OF_ONE);
@@ -797,6 +816,8 @@ impl Desk {
         let shared = switcher.clone();
         let steps = Steps::default();
         let noted = steps.clone();
+        let logins = Logins::default();
+        let typing = logins.clone();
         std::thread::Builder::new()
             .name("desk".into())
             .stack_size(crate::STACK_SIZE)
@@ -831,6 +852,8 @@ impl Desk {
                         home,
                         session: None,
                         steps: noted,
+                        logins: typing,
+                        vault,
                         tasks: Tasks::default(),
                     };
                     if worker.access.takes().is_ok_and(|(_, taken)| !taken) {
@@ -880,10 +903,16 @@ impl Desk {
             started,
             switcher,
             steps,
+            logins,
             closing,
             released,
             stopped,
         })
+    }
+
+    /// Whether a password is being typed.
+    pub fn logins(&self) -> &Logins {
+        &self.logins
     }
 
     /// What happens right now.
@@ -915,6 +944,9 @@ impl Desk {
     /// has not told. It asks nothing.
     pub fn may_show(&self, front: Option<&Front>) -> Result<Shows, Hidden> {
         self.started.get().ok_or(Hidden::NotConnected)?;
+        if self.logins.is_running() {
+            return Err(Hidden::Password);
+        }
         if !protects_any(&*self.access) {
             return Ok(Shows::Everything);
         }
@@ -1104,6 +1136,9 @@ struct Worker<F> {
     session: Option<Session>,
     /// Of the commands.
     steps: Steps,
+    logins: Logins,
+    /// Where they get passwords.
+    vault: Arc<dyn Vault>,
     /// Of the agents.
     tasks: Tasks,
 }
@@ -1169,6 +1204,8 @@ pub enum Shows {
 pub enum Hidden {
     /// The owner protects the app in front.
     Protected,
+    /// `ohand login` is running.
+    Password,
     /// The app switcher may be open.
     Switcher,
     /// It is not clear which app is in front.
@@ -1660,6 +1697,8 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
                     self.limits.seen,
                     self.steps.clone(),
                 )
+                .with_vault(self.vault.clone())
+                .agreeing_within(AGREEING)
             });
             let _ = self.started.set(control.clone());
             self.control = Some(control);
@@ -2806,6 +2845,8 @@ mod tests {
             home: None,
             session: None,
             steps: Steps::default(),
+            logins: Logins::default(),
+            vault: Arc::new(OnePassword),
             tasks: Tasks::default(),
         };
         (worker, jobs)

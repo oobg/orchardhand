@@ -62,6 +62,8 @@ pub(super) struct Ask {
     input: Option<u64>,
     reply: oneshot::Sender<Reply>,
     fate: Fate,
+    /// Ends a login. `None` for everything else.
+    ends: Option<CancellationToken>,
 }
 
 /// The kind of a request, as it is sent to another process.
@@ -111,6 +113,18 @@ const YOUR_LOCK: &str = "another command turned the screen off";
 
 fn stopping() -> Why {
     Why::new(Code::Stopped, "the server is stopping")
+}
+
+/// A login that waits when `ohand stop` or `ohand key lock` comes.
+fn never_begun() -> Why {
+    Why::new(Code::Stopped, "you ended this login before it began")
+}
+
+async fn until(ends: Option<&CancellationToken>) {
+    match ends {
+        Some(ends) => ends.cancelled().await,
+        None => std::future::pending().await,
+    }
 }
 
 fn left() -> Why {
@@ -200,6 +214,8 @@ impl Desk {
             let why = format!("{QUEUE_OF_ONE} commands wait or run already");
             return refused(Why::new(Code::Busy, why));
         };
+        let login = matches!(request, Request::Login { .. }).then(|| self.logins.comes());
+        let ends = login.as_ref().map(Login::ends);
         loop {
             let (reply, answer) = oneshot::channel();
             let fate = Fate::default();
@@ -208,12 +224,17 @@ impl Desk {
                 input,
                 reply,
                 fate: fate.clone(),
+                ends: ends.clone(),
             };
             let sent = match only_locks {
                 true => self.halting.send(&self.locks, Turn::Command(ask)),
                 false => self.jobs.try_send(Turn::Command(ask)).map_err(without_turn),
             };
             match sent {
+                // No password goes out while the owner waits for the screen to turn off.
+                Ok(()) if only_locks => {
+                    self.logins.end();
+                }
                 Ok(()) => {}
                 Err(mpsc::error::TrySendError::Full(())) => {
                     let why = "too many requests are waiting for the iPhone";
@@ -227,7 +248,19 @@ impl Desk {
             } else {
                 self.patience()
             };
-            let Some(answer) = in_time(answer, &fate, most).await else {
+            let ended_early = async {
+                until(ends.as_ref()).await;
+                // Once it has begun, it answers itself.
+                if !fate.decide() {
+                    std::future::pending::<()>().await;
+                }
+            };
+            let answer = tokio::select! {
+                biased;
+                answer = in_time(answer, &fate, most) => answer,
+                () = ended_early => return refused(never_begun()),
+            };
+            let Some(answer) = answer else {
                 return refused(Why::new(Code::Busy, WAITED));
             };
             let control = match answer {
@@ -248,6 +281,7 @@ impl Desk {
             let connected = tokio::select! {
                 connected = connected => connected,
                 () = coming.left.cancelled() => Err(left()),
+                () = until(ends.as_ref()) => Err(never_begun()),
                 () = self.closing.cancelled() => Err(stopping()),
             };
             if let Err(why) = connected {
@@ -264,6 +298,8 @@ enum Cut {
     NotAllowed(Why),
     Closing,
     Left,
+    /// A login, by `ohand stop` or because the screen is to be turned off.
+    Ended,
     TooLong,
 }
 
@@ -274,6 +310,8 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
         let request = &coming.request;
         let early = if coming.left.is_cancelled() {
             Err(left())
+        } else if ask.ends.as_ref().is_some_and(|ends| ends.is_cancelled()) {
+            Err(never_begun())
         } else {
             ask.permit()
         };
@@ -294,7 +332,10 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
         if !matches!(timeout(HEARING, heard).await, Ok(Ok(()))) {
             return ask.refuse(&self.live, &*access, left());
         }
-        session.stop_with(self.halting.begin(&self.locks));
+        let ending = CancellationToken::new();
+        session.stop_with(self.halting.begin(&self.locks), ending.clone());
+        // Before anything is asked, and until the last key is up.
+        let login = ask.ends.as_ref().map(|_| self.logins.begin());
         if request.is_input() {
             self.guiding.end();
         }
@@ -322,6 +363,7 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
             why = not_allowed => Err(Cut::NotAllowed(why)),
             () = close.cancelled() => Err(Cut::Closing),
             () = coming.left.cancelled() => Err(Cut::Left),
+            () = until(ask.ends.as_ref()) => Err(Cut::Ended),
             () = sleep(LONGEST) => Err(Cut::TooLong),
             answer = &mut work => Ok(answer),
         };
@@ -338,6 +380,8 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
                 answer
             }
             Err(cut) => {
+                // First, so that nothing more begins after what the iPhone does now.
+                ending.cancel();
                 // Before letting go, which can take a while.
                 let taken = access.takes().is_ok_and(|(_, taken)| taken);
                 self.live.control(taken);
@@ -361,11 +405,17 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
                     Cut::NotAllowed(why) => why,
                     Cut::Closing => stopping(),
                     Cut::Left => left(),
+                    Cut::Ended if self.halting.is_for_lock() => Why::new(Code::Stopped, YOUR_LOCK),
+                    Cut::Ended => Why::new(Code::Stopped, "`ohand stop` ended it"),
                     Cut::TooLong => Why::new(Code::Timeout, "the iPhone did not answer in time"),
                 };
                 match answer {
                     Ok(mut answer) => {
-                        let stopped = |r: &Why| r.code == Code::Stopped.as_str();
+                        let stopped = |r: &Why| {
+                            // A login may have asked first whether it may go on.
+                            let is_told = login.is_some() && r.code == Code::Refused.as_str();
+                            is_told || r.code == Code::Stopped.as_str()
+                        };
                         if answer.reason.as_ref().is_some_and(stopped) {
                             answer.reason = Some(why);
                         }
@@ -376,6 +426,7 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
             }
         };
         drop(work);
+        drop(login);
         let held = released == Some(false);
         // Otherwise the next take or the end of the server tells.
         let is_known = matches!(answer.outcome, Ending::Sent | Ending::NotSent);

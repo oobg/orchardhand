@@ -36,6 +36,7 @@ mod batch;
 mod commands;
 mod gates;
 pub(crate) mod invite;
+mod logins;
 mod speed;
 mod times;
 mod welcome;
@@ -3617,6 +3618,10 @@ struct Window {
 async fn window() -> Window {
     let (phone, store) = (Fake::default(), temporary());
     let desk = desk_for(&phone, store.clone());
+    window_of(phone, store, desk).await
+}
+
+async fn window_of(phone: Fake, store: Store, desk: Desk) -> Window {
     let serving = handover::serve(&store).unwrap();
     let screen = Arc::new(phone.clone());
     let view = view::open(store.clone(), desk.clone(), Some(screen));

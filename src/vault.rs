@@ -21,7 +21,7 @@ use zeroize::Zeroizing;
 use crate::{hooks, serve::state};
 
 /// The owner may have to agree in 1Password first.
-const PATIENCE: Duration = Duration::from_secs(60);
+pub const PATIENCE: Duration = Duration::from_secs(60);
 /// No password that is typed key by key is longer.
 const LONGEST: usize = 256;
 /// The list of all entries, without what is in them.

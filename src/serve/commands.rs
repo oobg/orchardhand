@@ -105,6 +105,7 @@ impl Door {
         };
         let reply = match message {
             ToKeeper::Stop | ToKeeper::HandOver { .. } => refused(RUNNING),
+            ToKeeper::EndLogin => FromKeeper::LoginEnded(self.desk.logins().end()),
             ToKeeper::Describe => FromKeeper::Described(self.describe().await),
             ToKeeper::Work { address, .. }
             | ToKeeper::Watch { address, .. }
