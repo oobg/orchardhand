@@ -64,7 +64,7 @@ use crate::{
         Format, Language, Report,
         compare::{self, Unlike},
     },
-    elements::{Bounds, Kind as ElementKind, Named, Part, Spot},
+    elements::{self, Bounds, Kind as ElementKind, Named, Part, Spot},
     notices::{self, Feed, Kind, Told},
     phone::{Error, Phone, Point, Result},
     serve::{handover, state::Store},
@@ -130,6 +130,11 @@ pub enum Command {
         /// Only read the section with this name, as in --outline
         #[arg(long, value_name = "NAME", conflicts_with_all = ["image", "json", "outline"])]
         section: Option<String>,
+        /// Only say which app it is, what may be the title and what can be done. In a
+        /// terminal in the language of this computer, or choose with --summary=ko
+        #[arg(long, value_name = "LANGUAGE", num_args = 0..=1, require_equals = true,
+            conflicts_with_all = ["image", "json", "ids", "outline", "section"])]
+        summary: Option<Option<elements::Language>>,
         #[command(flatten)]
         out: Out,
     },
@@ -779,6 +784,10 @@ impl Command {
                 | Self::Choices { .. }
                 | Self::Pick { .. }
                 | Self::Screen { outline: true, .. }
+                | Self::Screen {
+                    summary: Some(_),
+                    ..
+                }
                 | Self::Screen {
                     section: Some(_),
                     ..
@@ -2195,6 +2204,15 @@ fn batch(
 
 type Asked = (Request, Option<PathBuf>, Out);
 
+/// English for agents and scripts, whose output is no terminal.
+fn language_of_the_reader() -> elements::Language {
+    use setup::words::Language;
+    match Language::of_this_computer() {
+        Language::Korean if std::io::stdout().is_terminal() => elements::Language::Korean,
+        _ => elements::Language::English,
+    }
+}
+
 fn request(command: Command) -> Result<Asked> {
     Ok(match command {
         Command::Apps { out } => (Request::Apps, None, out),
@@ -2203,15 +2221,19 @@ fn request(command: Command) -> Result<Asked> {
             ids,
             outline,
             section,
+            summary,
             out,
         } => (
             Request::Read {
                 json: out.json,
                 ids,
-                part: match section {
-                    Some(name) => Part::Section(name),
-                    None if outline => Part::Outline,
-                    None => Part::All,
+                part: match (summary, section) {
+                    (Some(language), _) => {
+                        Part::Summary(language.unwrap_or_else(language_of_the_reader))
+                    }
+                    (None, Some(name)) => Part::Section(name),
+                    (None, None) if outline => Part::Outline,
+                    (None, None) => Part::All,
                 },
             },
             None,
