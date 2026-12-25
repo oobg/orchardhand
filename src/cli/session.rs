@@ -710,12 +710,19 @@ impl Session {
                 press_of(*press)?;
             }
             Request::Swipe {
-                path: Path::Points { from, to, seconds },
+                path:
+                    Path::Points {
+                        from,
+                        to,
+                        seconds,
+                        hold,
+                    },
                 ..
             } => {
                 point(from.0, from.1)?;
                 point(to.0, to.1)?;
                 seconds_of(*seconds)?;
+                seconds_of(*hold)?;
             }
             _ => {}
         }
@@ -767,7 +774,13 @@ impl Session {
                     .await
             }
             Request::Swipe {
-                path: Path::Points { from, to, seconds },
+                path:
+                    Path::Points {
+                        from,
+                        to,
+                        seconds,
+                        hold,
+                    },
                 ..
             } => {
                 let swipe = Swipe {
@@ -775,6 +788,7 @@ impl Session {
                     seen: shot,
                     from: point(from.0, from.1)?,
                     to: point(to.0, to.1)?,
+                    hold: seconds_of(*hold)?,
                     time: seconds_of(*seconds)?,
                 };
                 timer

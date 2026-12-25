@@ -217,6 +217,9 @@ pub enum Path {
         from: (f64, f64),
         to: (f64, f64),
         seconds: f64,
+        /// How many seconds the finger rests before it moves.
+        #[serde(default)]
+        hold: f64,
     },
 }
 

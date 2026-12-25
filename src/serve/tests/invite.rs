@@ -39,7 +39,7 @@ async fn an_invitation_is_for_the_iphone_that_the_owner_meant() {
     server.store.update(|s| s.serves("two")).unwrap();
     let before = server.store.read().unwrap();
     assert!(invite("one").unwrap_err().contains("another iPhone"));
-    let begun = handover::take_to_invite(&server.store, "one", "Cloud".into(), Rights::ALL);
+    let begun = handover::take_to_invite(&server.store, "one", "Cloud".into(), Rights::ALL, false);
     assert!(begun.is_err());
     assert!(server.store.read().unwrap() == before, "nothing changed");
 }

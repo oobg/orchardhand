@@ -834,7 +834,10 @@ pub struct Swipe {
     pub seen: Option<ShotId>,
     pub from: Point,
     pub to: Point,
-    /// From touching to lifting, up to 10 seconds. A short one lets a list glide on.
+    /// How long the finger rests before it moves. Something that can be moved needs that.
+    pub hold: Duration,
+    /// How long it moves until it lifts. A short time lets a list glide on. Together with
+    /// `hold` up to 10 seconds.
     pub time: Duration,
 }
 
