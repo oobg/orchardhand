@@ -9,7 +9,7 @@ use tokio::time::{Duration, Instant};
 
 use crate::control::{
     Asking, Button, Changes, Connect, Device, Fault, Fronts, Input, Launch, Listing, Reading, Say,
-    Touch, TreeReading,
+    Touch, TreeReading, watching::Film,
 };
 
 /// What the iPhone is doing for a request. When two happen at once, the first in
@@ -228,6 +228,10 @@ impl<C: Connect> Connect for Timed<C> {
     async fn connect(&mut self, say: Say<'_>) -> Result<Self::Device, Fault> {
         let inner = self.inner.connect(say).await?;
         Ok(Timed::new(inner, self.clock.clone()))
+    }
+
+    fn film(&self) -> Option<Film> {
+        self.inner.film()
     }
 }
 

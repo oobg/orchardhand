@@ -10,6 +10,7 @@ mod archive;
 mod dtx;
 mod listen;
 mod motion;
+mod video;
 
 use std::{
     borrow::Cow,
@@ -47,11 +48,13 @@ use tokio::{
 
 use listen::{Listener, Shown};
 use motion::Motion;
+use video::Reel;
 
 use super::{
     App, Asking, Button, Changes, Connect, Device, Fault, Front, Fronts, Input, Launch, Listing,
     Power, Powering, Reading, Say, Scene, Services, Touch, TreeReading,
     tree::{Orientation, RawTree, Unread},
+    watching::Film,
 };
 use crate::{
     media,
@@ -95,6 +98,7 @@ pub struct Tailscale {
     system_screens: Vec<String>,
     latest: Latest,
     turns: tree::Turns,
+    film: Film,
 }
 
 /// The newest connection, for [`Connect::services`].
@@ -111,6 +115,7 @@ impl Tailscale {
             system_screens: SYSTEM_SCREENS.map(String::from).to_vec(),
             latest: Latest::default(),
             turns: tree::Turns::default(),
+            film: Film::default(),
         }
     }
 
@@ -162,6 +167,7 @@ impl Tailscale {
             native.rsd,
             self.system_screens.clone(),
             self.turns.clone(),
+            self.film.clone(),
         ))
     }
 }
@@ -184,6 +190,10 @@ impl Connect for Tailscale {
                 native::stream(&mut adapter, &rsd, service).await
             })
         }))
+    }
+
+    fn film(&self) -> Option<Film> {
+        Some(self.film.clone())
     }
 }
 
@@ -233,6 +243,7 @@ pub struct IPhone {
     stream: Option<LiveStream>,
     listener: Option<Listener>,
     has_emoji_keyboard: Arc<AtomicBool>,
+    film: Film,
 }
 
 /// A keyboard that iOS believes is plugged in. Keys sent without one ignore the
@@ -277,6 +288,7 @@ impl IPhone {
         rsd: RsdHandshake,
         system_screens: Vec<String>,
         turns: tree::Turns,
+        film: Film,
     ) -> Self {
         let questions = Questions {
             adapter: adapter.clone(),
@@ -288,6 +300,7 @@ impl IPhone {
             last_list: Arc::default(),
         };
         Self {
+            film,
             has_emoji_keyboard: questions.has_emoji_keyboard.clone(),
             last_list: questions.last_list.clone(),
             adapter,
@@ -328,6 +341,8 @@ impl IPhone {
                 last_list: self.last_list.clone(),
             },
         ));
+        self.film
+            .hears(self.listener.as_ref().and_then(Listener::heard));
     }
 
     /// For one look over a connection that the caller made.
@@ -338,6 +353,7 @@ impl IPhone {
             native.rsd,
             system_screens,
             tree::Turns::default(),
+            Film::default(),
         )
     }
 
@@ -911,7 +927,7 @@ impl Device for IPhone {
             match media::start(&mut self.adapter, &self.rsd).await {
                 Ok(mut stream) => {
                     stream.wait_until_live().await;
-                    self.stream = Some(LiveStream::keep(stream));
+                    self.stream = Some(LiveStream::keep(stream, self.film.clone()));
                 }
                 Err(e) => {
                     let error = IdeviceError::UnexpectedResponse(e.to_string());
@@ -1003,7 +1019,8 @@ impl Device for IPhone {
     }
 }
 
-/// Keeps a screen stream open and only notes when its packets come.
+/// Keeps the one screen stream open. It notes when its packets come, and hands the
+/// frames to whoever watches.
 struct LiveStream {
     stop: oneshot::Sender<()>,
     last_packet: Arc<watch::Sender<Instant>>,
@@ -1013,7 +1030,7 @@ struct LiveStream {
 }
 
 impl LiveStream {
-    fn keep(stream: media::Stream) -> Self {
+    fn keep(stream: media::Stream, film: Film) -> Self {
         let (stop, mut stopped) = oneshot::channel();
         let last_packet = Arc::new(watch::Sender::new(Instant::now()));
         let seen = last_packet.clone();
@@ -1023,6 +1040,7 @@ impl LiveStream {
         let flickers = is_flickering.clone();
         let task = tokio::spawn(async move {
             let mut motion = Motion::default();
+            let mut reel = Reel::new(film, stream.id);
             loop {
                 tokio::select! {
                     // Also ends when the phone that owns this is dropped.
@@ -1031,12 +1049,15 @@ impl LiveStream {
                         let Some(packet) = packet else { return };
                         let now = Instant::now();
                         seen.send_replace(now);
-                        if let media::Packet::Video(data) = packet {
+                        if let media::Packet::Video { data, port } = packet {
                             let scene = motion.take(&data, now);
                             // Before the scene, which counts for less then.
                             flickers.store(motion.is_flickering(), Ordering::Release);
                             if let Some(scene) = scene {
                                 changed.send_replace(scene);
+                            }
+                            if let Some(request) = reel.take(&data, now) {
+                                stream.answer(port, request).await;
                             }
                         }
                     }

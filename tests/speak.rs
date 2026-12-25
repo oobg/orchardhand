@@ -59,6 +59,17 @@ fn listen_to(folder: &Folder, rest: &str, warnings: &Path) -> Listener {
     Listener(command.spawn().unwrap())
 }
 
+/// Speaks until there is a file called `end`. When a test ends in any other way, nobody
+/// stops the voice, so it also ends with the folder, and after about half a minute.
+fn speaks_long(folder: &Folder) -> String {
+    format!(
+        "cd '{}' || exit\necho $$ > voice\nleft=600\n\
+         while [ -e voice ] && [ ! -e end ] && [ $left -gt 0 ]\n\
+         do left=$((left - 1)); /bin/sleep 0.05; done",
+        folder.0.display()
+    )
+}
+
 fn said(folder: &Folder) -> String {
     fs::read_to_string(folder.0.join("said")).unwrap_or_default()
 }
@@ -98,13 +109,7 @@ async fn says_the_end_of_commands_refusals_and_control() {
 async fn no_command_waits_for_the_voice() {
     let (phone, folder) = (Fake::new(), Folder::new());
     let _keeping = keep(&folder, &phone, LONG).await;
-    // It speaks until this file is there.
-    let end = folder.0.join("end");
-    let speaks = format!(
-        "while [ ! -e '{}' ]; do /bin/sleep 0.05; done",
-        end.display()
-    );
-    let _listener = listen(&folder, &speaks);
+    let _listener = listen(&folder, &speaks_long(&folder));
     // "Done.", or "Working." on a slow computer. It says nothing else before the end.
     until_heard(&folder, ".", &["home"]).await;
     for args in [["home"], ["take"]] {
@@ -116,9 +121,38 @@ async fn no_command_waits_for_the_voice() {
     let warned = fs::read_to_string(folder.0.join("warnings")).unwrap();
     assert_eq!(warned, "", "the commands ended first");
     // Control is told next, at once or after the sentence that cannot be cut.
-    fs::write(&end, "").unwrap();
+    fs::write(folder.0.join("end"), "").unwrap();
     until_heard(&folder, "You have control.", &["--version"]).await;
     assert_eq!(said(&folder).lines().count(), 2, "{}", said(&folder));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn no_voice_stays_after_a_test() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let _keeping = keep(&folder, &phone, LONG).await;
+    let listener = listen(&folder, &speaks_long(&folder));
+    until_heard(&folder, ".", &["home"]).await;
+    // Written right after the words.
+    let mut voice = String::new();
+    let until = Instant::now() + Duration::from_secs(10);
+    while !voice.ends_with('\n') {
+        assert!(Instant::now() < until, "there is no voice");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        voice = fs::read_to_string(folder.0.join("voice")).unwrap_or_default();
+    }
+    let is_there = || {
+        let ps = Command::new("/bin/ps").args(["-p", voice.trim()]).output();
+        ps.unwrap().status.success()
+    };
+    // Killed, so it cannot stop the voice.
+    drop(listener);
+    assert!(is_there());
+    drop(folder);
+    let until = Instant::now() + Duration::from_secs(10);
+    while is_there() {
+        assert!(Instant::now() < until, "the voice still runs");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
