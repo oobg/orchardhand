@@ -300,7 +300,13 @@ const FOREVER_KOREAN: [&str; 5] = ["되돌릴수", "복구할수없", "사라집
 const REFUSES: [&str; 6] = ["don", "dont", "never", "no", "nope", "not"];
 const REFUSES_KOREAN: [&str; 5] = ["아뇨", "아니", "안하", "안함", "않"];
 /// Who refuses this ends it.
-const KEEPS: [&str; 2] = ["keep", "유지"];
+const KEEPS: [&str; 9] = [
+    "continu", "keep", "renew", "save", "stay", "갱신", "계속", "유지", "저장",
+];
+/// With one of [`KEEPS`] in the same name, no question is needed: "Don't Save". Unlike
+/// "No, keep it".
+const NOT: [&str; 4] = ["don", "dont", "never", "not"];
+const NOT_AFTER_KOREAN: [&str; 3] = ["안하", "안함", "않"];
 
 /// Keys that send no text and no form, besides those for one character.
 const KEYS: [&str; 6] = ["123", "abc", "search", "shift", "space", "검색"];
@@ -662,6 +668,14 @@ impl Words {
         })
     }
 
+    fn refuse(&self) -> bool {
+        self.have(&REFUSES) || self.contain(&REFUSES_KOREAN)
+    }
+
+    fn give_up(&self) -> bool {
+        (self.have(&NOT) || self.contain(&NOT_AFTER_KOREAN)) && self.speak_of(&KEEPS)
+    }
+
     fn depend(&self) -> bool {
         self.begin(&GOES_ON)
             || self.contain(&GOES_ON_KOREAN)
@@ -706,7 +720,8 @@ pub enum Asks {
 pub fn asks(name: &str) -> Asks {
     let words = Words::of(name);
     // The short list too, so that no text can be risky next to a button but not on it.
-    if is_foreign(name) || words.are_risky() || is_risky(name) || words.agree() {
+    let agrees = words.agree() || words.give_up();
+    if is_foreign(name) || words.are_risky() || is_risky(name) || agrees {
         Asks::Always
     } else if words.depend() {
         Asks::NearRisk
@@ -807,7 +822,7 @@ pub fn asks_on(name: &str, texts: &[&str], plain: &[&str]) -> bool {
 /// something. See [`dangerous_texts`] for the texts.
 pub fn ends_what_is_asked<'a>(name: &str, texts: &[&'a str], plain: &[&'a str]) -> Option<&'a str> {
     let words = Words::of(name);
-    if words.have(&REFUSES) || words.contain(&REFUSES_KOREAN) {
+    if words.refuse() {
         return asks_to_keep(texts, plain);
     }
     let ends = LEAVES.iter().any(|(leaves, _)| *leaves == words.joined)
@@ -937,7 +952,39 @@ mod tests {
 
     #[test]
     fn a_name_counts_the_same_in_both_languages_next_to_the_same_texts() {
-        let pages: [(&[&str], &[&str], bool); 24] = [
+        let pages: [(&[&str], &[&str], bool); 34] = [
+            (&["Save changes?"], &["No", "Don't Save"], true),
+            (
+                &["변경 사항을 저장할까요?"],
+                &["아니요", "저장 안 함"],
+                true,
+            ),
+            (&["Stay signed in?"], &["No", "Not Now"], true),
+            (
+                &["로그인 상태를 유지할까요?"],
+                &["아니요", "나중에 안 함"],
+                true,
+            ),
+            (&["Renew your plan?", "Continue?"], &["No"], true),
+            (&["이용권을 갱신할까요?"], &["아니요"], true),
+            // These say it themselves.
+            (
+                &["Notes"],
+                &["Don't Save", "Do not keep", "저장 안 함", "저장하지 않기"],
+                true,
+            ),
+            (
+                &["Notes"],
+                &["No", "Not Now", "Save", "아니요", "저장"],
+                false,
+            ),
+            // This keeps it.
+            (
+                &["Cancel your plan?"],
+                &["No, keep it", "아니요, 유지할게요"],
+                false,
+            ),
+            (&["Leave without saving?"], &["No"], false),
             // The warning says what cancelling does.
             (&["취소하면 되돌릴 수 없습니다."], &["취소", "Cancel"], true),
             (&["Cancelling cannot be undone."], &["Cancel", "취소"], true),

@@ -327,8 +327,8 @@ swipe up
   stops there. A name that may not be undone, such as `Send` or `Delete`, also stops it (`risky`). So does one like `OK`,
   and one like `Next` while such a word is on the screen. What a button shows as its value counts like its name. `Cancel`
   or `Stop` stops it while the screen asks about ending something, such as a subscription, or warns that this cannot be
-  undone. So does `No` or `Don't Keep` beside a question about keeping something. Of the keyboard, `return`, `Go` and
-  others that send a text stop it too, but not `Search`. Press them after the run.
+  undone. So does `No` beside a question about keeping, saving or renewing something, and `Don't Save` always does. Of the
+  keyboard, `return`, `Go` and others that send a text stop it too, but not `Search`. Press them after the run.
 - **No list knows every name.** A run also taps a risky button when its name is not in the list, or is only that of a
   picture, such as `arrow.up`. Look at such a button yourself.
 - `type` can be the first step, or come right after the `tap` on its field, then without `--keyboard`. It waits up to 5
