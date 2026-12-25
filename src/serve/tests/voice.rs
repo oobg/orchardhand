@@ -447,6 +447,8 @@ async fn saying_it_again_does_nothing_twice() {
         "kept",
         "it was heard"
     );
+    let request = next(server).await;
+    answer(server, &request["request"], "They have more water").await;
 
     // The shortcut never hears more than that it goes on.
     save(server, "good-night", PRESET);
