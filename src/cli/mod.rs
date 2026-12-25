@@ -162,7 +162,7 @@ pub enum Command {
     /// A short numbered list of what can be tapped on the screen
     Choices {
         /// What you want to do. Names with the same words come first
-        #[arg(long, value_name = "TEXT", default_value = "")]
+        #[arg(long, value_name = "TEXT", default_value = "", value_parser = goal)]
         goal: String,
         #[command(flatten)]
         out: Out,
@@ -176,7 +176,7 @@ pub enum Command {
         #[arg(long)]
         look: bool,
         /// What you want to do next, for that list. Without it, the same as before
-        #[arg(long, value_name = "TEXT", requires = "look")]
+        #[arg(long, value_name = "TEXT", requires = "look", value_parser = goal)]
         goal: Option<String>,
         #[command(flatten)]
         out: Out,
@@ -596,6 +596,10 @@ fn place(text: &str) -> std::result::Result<(String, (f64, f64)), String> {
         Some((name.to_owned(), (x.parse().ok()?, y.parse().ok()?)))
     });
     parsed.ok_or_else(|| "write it like 7=0.15,0.56".into())
+}
+
+fn goal(text: &str) -> std::result::Result<String, String> {
+    crate::elements::check_goal(text).map(|()| text.to_owned())
 }
 
 fn choice(text: &str) -> std::result::Result<(String, usize), String> {

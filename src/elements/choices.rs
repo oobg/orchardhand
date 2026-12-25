@@ -62,6 +62,19 @@ pub struct Item {
     pub needs_name: bool,
 }
 
+/// The longest goal, in characters. It is only a few words.
+const LONGEST_GOAL: usize = 200;
+
+/// Asked before a goal waits for the iPhone.
+pub fn check_goal(goal: &str) -> Result<(), String> {
+    match goal.chars().nth(LONGEST_GOAL) {
+        Some(_) => Err(format!(
+            "the goal is too long: at most {LONGEST_GOAL} characters are allowed"
+        )),
+        None => Ok(()),
+    }
+}
+
 /// As many as the screens that the control module knows of one reader.
 const LISTS_KEPT: usize = 8;
 
@@ -149,7 +162,8 @@ pub fn choices(tree: &Tree, goal: &str) -> Result<(List, Vec<Named>), Unclear> {
         .iter()
         .filter(|e| takes_taps(e) && tree.point_of(e).is_ok())
         .collect();
-    found.sort_by_key(|e| Reverse(fit(name_of(e), goal)));
+    let goal = words(goal);
+    found.sort_by_cached_key(|e| Reverse(fit(name_of(e), &goal)));
     let mut looks: HashMap<String, usize> = HashMap::new();
     for element in &found {
         *looks.entry(short(name_of(element))).or_default() += 1;
@@ -293,18 +307,18 @@ fn has_risk(tree: &Tree) -> bool {
 
 /// How many words of the name and the goal are the same. Korean adds endings to words,
 /// so a part is enough.
-fn fit(name: &str, goal: &str) -> usize {
-    let (name, goal) = (name.to_lowercase(), goal.to_lowercase());
-    let words = |text: &str| -> Vec<String> {
-        let words = text.split(|c: char| !c.is_alphanumeric());
-        words.filter(|w| !w.is_empty()).map(Into::into).collect()
-    };
+fn fit(name: &str, goal: &[String]) -> usize {
     let is_same = |a: &str, b: &str| {
         a == b || (!a.is_ascii() && a.chars().count() > 1 && (b.contains(a) || a.contains(b)))
     };
-    let goal = words(&goal);
     let fits = |word: &&String| goal.iter().any(|wanted| is_same(word, wanted));
-    words(&name).iter().filter(fits).count()
+    words(name).iter().filter(fits).count()
+}
+
+fn words(text: &str) -> Vec<String> {
+    let text = text.to_lowercase();
+    let words = text.split(|c: char| !c.is_alphanumeric());
+    words.filter(|w| !w.is_empty()).map(Into::into).collect()
 }
 
 fn short(name: &str) -> String {
@@ -326,8 +340,17 @@ mod tests {
 
     #[test]
     fn what_has_the_words_of_the_goal_comes_first() {
+        let fit = |name, goal| fit(name, &words(goal));
         assert!(fit("레시피 보기", "레시피를 찾아줘") > fit("날씨", "레시피를 찾아줘"));
         assert!(fit("Weekly Recipes", "find recipes") > fit("Find", "open recipes"));
         assert_eq!(fit("A", ""), 0);
+    }
+
+    #[test]
+    fn a_goal_has_a_longest_length() {
+        for letter in ["a", "가"] {
+            assert_eq!(check_goal(&letter.repeat(200)), Ok(()));
+            assert!(check_goal(&letter.repeat(201)).is_err());
+        }
     }
 }

@@ -1533,6 +1533,11 @@ async fn a_list_is_short_and_has_only_what_can_be_tapped() {
     let choices = || Request::Choices {
         goal: String::new(),
     };
+    let long = Request::Choices {
+        goal: "a".repeat(201),
+    };
+    let answer = ask(&mut session, long).await;
+    assert_eq!(answer.reason.unwrap().code.as_str(), "invalid");
     let answer = ask(&mut session, choices()).await;
     assert_eq!(answer.reason.unwrap().code.as_str(), "protected");
     assert_eq!(answer.list, None);

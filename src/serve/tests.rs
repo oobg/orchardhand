@@ -2217,6 +2217,34 @@ async fn every_action_can_answer_with_a_short_list() {
 }
 
 #[tokio::test]
+async fn a_goal_that_is_too_long_is_refused_at_once() {
+    let server = start(recipes("Recipes")).await;
+    let longest = "가".repeat(200);
+    let screen = &screen_in(&choices(&server, &longest).await);
+    let long = &"가".repeat(201);
+    let capture = server.look().await;
+    let refused = choices(&server, long).await;
+    assert_eq!(refused["isError"], true);
+    assert!(refused.to_string().contains("at most 200"), "{refused}");
+    for (tool, mut arguments) in [
+        ("iphone_tap", json!({ "pick": 1, "screen": screen })),
+        ("iphone_tap", json!({ "name": "Recipes", "screen": screen })),
+        ("iphone_open_app", json!({ "app": APP })),
+        (
+            "iphone_enter_text",
+            json!({ "text": "a", "keyboard": "english", "capture": capture }),
+        ),
+    ] {
+        arguments["answer"] = "choices".into();
+        arguments["goal"] = long.as_str().into();
+        let refused = result(server.call(tool, arguments)).await;
+        assert_eq!(refused["structuredContent"]["outcome"], "not_sent");
+        assert!(refused.to_string().contains("at most 200"), "{refused}");
+    }
+    server.assert_untouched();
+}
+
+#[tokio::test]
 async fn a_number_is_refused_when_it_is_not_enough() {
     let server = start(recipes("Recipes")).await;
     let (_, other) = connect(&server.store, Rights::ALL, &server.site.resource());

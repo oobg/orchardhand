@@ -309,6 +309,7 @@ impl Session {
         say: Say<'_>,
         timer: &mut Timer,
     ) -> Result<Answer, Why> {
+        request.check_size()?;
         let always = request.only_locks();
         if !always {
             self.policy = Some(self.rules.permit()?);

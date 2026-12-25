@@ -164,6 +164,16 @@ impl Then {
 }
 
 impl Order {
+    /// What can be refused before it waits for its turn.
+    fn check_size(&self) -> Result<(), String> {
+        match (self, self.then()) {
+            (Self::Choices { goal }, _) | (_, Then::Choices(Some(goal))) => {
+                elements::check_goal(goal)
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// What the agent asked to see of the result.
     fn then(&self) -> &Then {
         match self {
@@ -802,6 +812,9 @@ impl Desk {
             Ok((_, true)) => return Err(refuse(&*self.access, &caller, &order, TAKEN, true)),
             Err(why) => return Err(refuse(&*self.access, &caller, &order, &why, false)),
         };
+        if let Err(why) = order.check_size() {
+            return Err(order.failed(false, why));
+        }
         let Some(place) = self.places.take(&caller.connection) else {
             return Err(order.failed(false, TOO_MANY));
         };

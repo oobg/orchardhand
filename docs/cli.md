@@ -240,7 +240,7 @@ $ ohand pick 1f0c22ab-1:1 --look
 ```
 
 - What shares words with `--goal` comes first, then the order of the screen. **`ohand` calls no model**, so this is only a
-  hint. Read all of them before you choose.
+  hint. Read all of them before you choose. A goal has at most 200 characters.
 - **A number only counts for its own screen.** If another app is in front or the screen says something else by now, nothing
   is tapped. After `screen_changed` the answer has the new list. The last 8 lists are known (`old_screen`).
 - **Texts that ask something**, or speak of something that is hard to undo, stand above the list, at most 3. The

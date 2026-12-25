@@ -151,6 +151,7 @@ struct Tap {
     answer: Option<Shows>,
     /// For "choices": what you want to do next, in a few words.
     #[serde(default)]
+    #[schemars(length(max = 200))]
     goal: Option<String>,
     /// The earlier way to say "nothing".
     #[serde(default = "yes")]
@@ -245,6 +246,7 @@ struct ReadScreen {
     /// Only list at most 12 things to tap, with numbers for `pick` in iphone_tap. Say in a
     /// few words what you want to do.
     #[serde(default)]
+    #[schemars(length(max = 200))]
     choices: Option<String>,
 }
 
@@ -281,6 +283,7 @@ struct Open {
     answer: Option<Shows>,
     /// For "choices": what you want to do next, in a few words.
     #[serde(default)]
+    #[schemars(length(max = 200))]
     goal: Option<String>,
     /// The earlier way to say "nothing".
     #[serde(default = "yes")]
@@ -313,6 +316,7 @@ struct Type {
     answer: Option<Shows>,
     /// For "choices": what you want to do next, in a few words.
     #[serde(default)]
+    #[schemars(length(max = 200))]
     goal: Option<String>,
     /// Get a smaller picture, which arrives faster. Small text may be hard to read.
     #[serde(default)]

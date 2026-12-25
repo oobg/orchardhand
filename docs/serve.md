@@ -122,6 +122,7 @@ For agents that should read little:
    numbers.
 2. `iphone_tap` with `{ "pick": 1, "screen": "7f3a9c21-12", "answer": "choices" }` taps the first and answers with the
    next list instead of a picture. `goal` says what that one is for. Without it, the goal stays the same.
+   A goal has at most 200 characters.
 
 `"answer": "choices"` also works for a tap by name or at a point, and in `iphone_open_app` and `iphone_enter_text`.
 
