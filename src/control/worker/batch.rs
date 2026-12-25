@@ -426,7 +426,11 @@ impl<C: Connect> Worker<C> {
                 let why = "a tap at a point can lead to a text only as the first step, because a step before it may have moved the field; tap the field by its name, or end the batch before this tap, look at the screen, and send the rest then";
                 return Err((i, Reason::Invalid(why.into())));
             }
-            let is_blind = is_point(step) || matches!(step, Step::Scroll { .. });
+            let is_blind = is_point(step)
+                || matches!(
+                    step,
+                    Step::Scroll { .. } | Step::Swipe(_) | Step::Gesture(_)
+                );
             if path.has_moved && is_blind {
                 let why = "the keyboard has moved the screen since a text was typed; look again before the next tap or swipe";
                 return Err((i, Reason::Invalid(why.into())));
@@ -502,6 +506,8 @@ impl<C: Connect> Worker<C> {
             Step::Scroll {
                 until, max_steps, ..
             } => check_scroll(until.as_ref(), *max_steps),
+            Step::Swipe(swipe) => path_of(swipe).map(|_| ()),
+            Step::Gesture(gesture) => paths_of(gesture, TALL).map(|_| ()),
             Step::Open(app) => self.allowed(&Front::App(app.app.clone())),
             Step::Go(_) => Ok(()),
             Step::Wait(condition, time) => {
@@ -662,6 +668,22 @@ impl<C: Connect> Worker<C> {
                     max_steps,
                 };
                 self.scroll(scroll, after).await
+            }
+            Step::Swipe(swipe) => {
+                let swipe = Swipe {
+                    expect: Some(run.expect()?),
+                    seen: None,
+                    ..swipe
+                };
+                self.drag(swipe, run.after()).await
+            }
+            Step::Gesture(gesture) => {
+                let gesture = Gesture {
+                    expect: Some(run.expect()?),
+                    seen: None,
+                    ..gesture
+                };
+                self.move_fingers(gesture, run.after()).await
             }
             Step::Open(app) => {
                 // Any app may be in front, but not the lock screen.

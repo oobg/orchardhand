@@ -875,8 +875,7 @@ impl Owner for Real<'_> {
     }
 
     fn copy(&self, text: &str) -> bool {
-        // The clipboard over there is not the one in front of the owner.
-        std::env::var_os("SSH_CONNECTION").is_none() && copy(text)
+        copy(text)
     }
 }
 
@@ -918,7 +917,11 @@ async fn open(store: &Store, iphone: &Address, url: &str) -> Opened {
 }
 
 /// Puts it where the owner can paste it.
-fn copy(text: &str) -> bool {
+pub(crate) fn copy(text: &str) -> bool {
+    // The clipboard over there is not the one in front of the owner.
+    if std::env::var_os("SSH_CONNECTION").is_some() {
+        return false;
+    }
     let programs: &[&[&str]] = if cfg!(target_os = "macos") {
         &[&["/usr/bin/pbcopy"]]
     } else if cfg!(windows) {

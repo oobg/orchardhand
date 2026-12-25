@@ -9,6 +9,7 @@ mod attested;
 pub mod calls;
 pub mod cause;
 pub mod devices;
+pub mod for_agent;
 mod grid;
 pub mod help;
 mod history;
@@ -23,6 +24,7 @@ pub(crate) mod picture;
 mod points;
 pub(crate) mod preset;
 pub mod reason;
+pub mod revealed;
 pub mod rules;
 pub mod runs;
 pub mod saved;
@@ -36,6 +38,7 @@ pub mod status;
 pub(crate) mod steps;
 pub(crate) mod switcher;
 pub mod terminal;
+pub mod through;
 pub(crate) mod times;
 pub mod update;
 mod uses;
@@ -61,7 +64,7 @@ use crate::{
         Format, Language, Report,
         compare::{self, Unlike},
     },
-    elements::{Bounds, Kind as ElementKind, Named, Part, Spot},
+    elements::{self, Bounds, Kind as ElementKind, Named, Part, Spot},
     notices::{self, Feed, Kind, Told},
     phone::{Error, Phone, Point, Result},
     serve::{handover, state::Store},
@@ -127,6 +130,11 @@ pub enum Command {
         /// Only read the section with this name, as in --outline
         #[arg(long, value_name = "NAME", conflicts_with_all = ["image", "json", "outline"])]
         section: Option<String>,
+        /// Only say which app it is, what may be the title and what can be done. In a
+        /// terminal in the language of this computer, or choose with --summary=ko
+        #[arg(long, value_name = "LANGUAGE", num_args = 0..=1, require_equals = true,
+            conflicts_with_all = ["image", "json", "ids", "outline", "section"])]
+        summary: Option<Option<elements::Language>>,
         #[command(flatten)]
         out: Out,
     },
@@ -326,7 +334,7 @@ pub enum Command {
     },
     /// Type commands one after another. This is not a shell on the iPhone
     Shell,
-    /// Run steps from a file without a pause in between: tap, swipe, type, open,
+    /// Run steps from a file without a pause in between: tap, swipe, pinch, rotate, type, open,
     /// home, back, recents and wait SECONDS, one per line. Stops at the first surprise
     Run {
         /// The steps, one per line. Use - for standard input
@@ -667,6 +675,16 @@ pub enum PresetAction {
         /// From `ohand preset list`
         name: String,
     },
+    /// Let agents see the name of one of your own. Only the owner does this
+    Reveal {
+        /// From `ohand preset list`
+        name: String,
+    },
+    /// Take that back
+    Hide {
+        /// From `ohand preset list`
+        name: String,
+    },
     /// Find out where its places are on this iPhone. Opens the app, presses nothing
     Measure {
         /// From `ohand preset list`
@@ -767,6 +785,10 @@ impl Command {
                 | Self::Pick { .. }
                 | Self::Screen { outline: true, .. }
                 | Self::Screen {
+                    summary: Some(_),
+                    ..
+                }
+                | Self::Screen {
                     section: Some(_),
                     ..
                 }
@@ -839,7 +861,9 @@ impl Command {
             Self::Preset { action } => {
                 matches!(
                     action,
-                    PresetAction::Save { .. } | PresetAction::Remove { .. }
+                    PresetAction::Save { .. }
+                        | PresetAction::Remove { .. }
+                        | PresetAction::Reveal { .. }
                 )
             }
             Self::Zone { action } => matches!(action, ZoneAction::Remove { .. }),
@@ -1768,6 +1792,19 @@ async fn use_preset(
                 println!("Nothing was removed.");
             }
         }
+        PresetAction::Reveal { name } => {
+            if revealed::reveal(dir, &name, own::person().as_deref()).await? {
+                println!(
+                    "Agents see its name and its app now. `ohand preset hide {name}` takes that back."
+                );
+            } else {
+                println!("Agents do not see it.");
+            }
+        }
+        PresetAction::Hide { name } => {
+            revealed::hide(dir, &name)?;
+            println!("Agents do not see it any more. What they saw before, they may remember.");
+        }
         PresetAction::Measure {
             name,
             accept: Some(number),
@@ -2167,6 +2204,15 @@ fn batch(
 
 type Asked = (Request, Option<PathBuf>, Out);
 
+/// English for agents and scripts, whose output is no terminal.
+fn language_of_the_reader() -> elements::Language {
+    use setup::words::Language;
+    match Language::of_this_computer() {
+        Language::Korean if std::io::stdout().is_terminal() => elements::Language::Korean,
+        _ => elements::Language::English,
+    }
+}
+
 fn request(command: Command) -> Result<Asked> {
     Ok(match command {
         Command::Apps { out } => (Request::Apps, None, out),
@@ -2175,15 +2221,19 @@ fn request(command: Command) -> Result<Asked> {
             ids,
             outline,
             section,
+            summary,
             out,
         } => (
             Request::Read {
                 json: out.json,
                 ids,
-                part: match section {
-                    Some(name) => Part::Section(name),
-                    None if outline => Part::Outline,
-                    None => Part::All,
+                part: match (summary, section) {
+                    (Some(language), _) => {
+                        Part::Summary(language.unwrap_or_else(language_of_the_reader))
+                    }
+                    (None, Some(name)) => Part::Section(name),
+                    (None, None) if outline => Part::Outline,
+                    (None, None) => Part::All,
                 },
             },
             None,
@@ -2287,18 +2337,7 @@ fn request(command: Command) -> Result<Asked> {
             time,
             look,
             out,
-        } => {
-            let (from, to) = if zoom > 1.0 {
-                (WIDE / zoom, WIDE)
-            } else {
-                (WIDE, WIDE * zoom)
-            };
-            (
-                two_fingers((x, y), from, to, 0.0, time, &look),
-                look.image,
-                out,
-            )
-        }
+        } => (moving(pinch((x, y), zoom, time), &look), look.image, out),
         Command::Rotate {
             x,
             y,
@@ -2306,11 +2345,7 @@ fn request(command: Command) -> Result<Asked> {
             time,
             look,
             out,
-        } => (
-            two_fingers((x, y), WIDE, WIDE, by, time, &look),
-            look.image,
-            out,
-        ),
+        } => (moving(rotation((x, y), by, time), &look), look.image, out),
         Command::Slide {
             name,
             to,
@@ -2418,22 +2453,34 @@ fn zoom(text: &str) -> std::result::Result<f64, String> {
     }
 }
 
-fn two_fingers(
-    around: (f64, f64),
-    from: f64,
-    to: f64,
-    turn: f64,
-    seconds: f64,
-    look: &Look,
-) -> Request {
+fn pinch(around: (f64, f64), zoom: f64, seconds: f64) -> answer::Path {
+    let (from, to) = if zoom > 1.0 {
+        (WIDE / zoom, WIDE)
+    } else {
+        (WIDE, WIDE * zoom)
+    };
+    answer::Path::Two {
+        around,
+        from,
+        to,
+        turn: 0.0,
+        seconds,
+    }
+}
+
+fn rotation(around: (f64, f64), by: f64, seconds: f64) -> answer::Path {
+    answer::Path::Two {
+        around,
+        from: WIDE,
+        to: WIDE,
+        turn: by,
+        seconds,
+    }
+}
+
+fn moving(path: answer::Path, look: &Look) -> Request {
     Request::Swipe {
-        path: answer::Path::Two {
-            around,
-            from,
-            to,
-            turn,
-            seconds,
-        },
+        path,
         capture: look.capture.clone(),
         show: look.image.is_some(),
     }

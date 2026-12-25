@@ -13,7 +13,7 @@ use tokio::process::Command;
 use super::{
     alias::check_name,
     own::{self, By, Own, Person, Step},
-    preset, saved,
+    preset, revealed, saved,
     setup::words::{Language, Line, Words},
     steps::{Draft, Kept, MOST, blank, quoted},
     terminal::letter,
@@ -41,11 +41,15 @@ fn invalid<T>(why: impl Into<String>) -> Result<T> {
 pub fn check_new(dir: &Path, name: &str) -> Result<()> {
     check_name(name)?;
     if preset::is_built_in(name) || own::exists(dir, name) || own::exists(&folder(dir), name) {
-        return invalid(format!(
-            "there is a preset or a draft called {name} already, so choose another name"
-        ));
+        return taken(name);
     }
     Ok(())
+}
+
+fn taken<T>(name: &str) -> Result<T> {
+    invalid(format!(
+        "there is a preset or a draft called {name} already, so choose another name"
+    ))
 }
 
 pub fn save(dir: &Path, name: &str, draft: &Draft) -> Result<()> {
@@ -64,7 +68,16 @@ pub fn save_by(dir: &Path, name: &str, draft: &Draft, by: By) -> Result<String> 
 
 /// Whether this agent may make one more draft.
 pub fn check_new_by(dir: &Path, name: &str, connection: &str) -> Result<()> {
-    check_new(dir, name)?;
+    // It must not learn the names that the owner did not show it.
+    let is_known = |own: Own| revealed::is_revealed(dir, name, &own);
+    if own::exists(dir, name) && !Own::load(dir, name).is_ok_and(is_known) {
+        check_name(name)?;
+        if own::exists(&folder(dir), name) {
+            return taken(name);
+        }
+    } else {
+        check_new(dir, name)?;
+    }
     let drafts = folder(dir);
     let is_from_it = |(name, _): &(String, String)| {
         let own = Own::load(&drafts, name).ok();
@@ -178,7 +191,10 @@ pub async fn accept(
         return invalid("there is no such draft; `ohand skill list` shows all");
     }
     if preset::is_built_in(name) || own::exists(dir, name) {
-        return invalid(format!("there is a preset called {name} already"));
+        return invalid(format!(
+            "there is a preset called {name} already. `ohand preset remove {name}` removes it, and \
+             `ohand skill remove {name}` the draft"
+        ));
     }
     let mut asking = Asking {
         person,
@@ -262,7 +278,7 @@ pub fn editor() -> String {
 pub async fn edit(dir: &Path, name: &str, editor: &str, person: Option<&Person>) -> Result<bool> {
     let person = own::by_owner(person)?;
     check_name(name)?;
-    if own::exists(&folder(dir), name) {
+    if !own::exists(dir, name) && own::exists(&folder(dir), name) {
         return invalid(format!(
             "{name} is a draft. Accept it first with `ohand skill accept {name}`"
         ));
