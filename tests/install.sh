@@ -41,6 +41,21 @@ done
 cmp "$ohand" "$bin"                         # the old version survived
 [ "$(ls -A "$OHAND_INSTALL_DIR")" = ohand ] || fail "left something behind"
 
+# As `ohand update` does it.
+(
+  unset OHAND_INSTALL_DIR
+  "$install" --check --replaces "$bin"
+  "$install" --no-setup --replaces "$bin" --from "$ohand"
+  refused "$install" --check --replaces "$ohand"
+  refused "$install" --replaces "$ohand" --from "$ohand"
+  refused "$install" --has-autostart
+  cp "$bin" "$tmp/kept"
+  echo changed >> "$bin"
+  refused "$install" --check --replaces "$bin"
+  mv "$tmp/kept" "$bin"
+)
+cmp "$ohand" "$bin"
+
 (unset OHAND_INSTALL_DIR && "$install" --uninstall) # it knows where
 "$install" --uninstall                      # again
 [ ! -e "$bin" ] || fail "did not remove $bin"
@@ -325,6 +340,7 @@ esac
 trap '"$install" --uninstall; rm -rf "$tmp"' EXIT
 "$install" --from "$ohand" --autostart -- "${args[@]}"
 registered || fail "autostart is not registered"
+"$install" --has-autostart
 grep -qF "$odd" "$tmp/service" || { cat "$tmp/service"; fail "arguments were changed"; }
 cp "$file" "$tmp/before"
 "$install" --from "$ohand"                  # keeps the autostart

@@ -505,3 +505,268 @@ async fn unpack(archive: &Path, to: &Path) -> Result<PathBuf> {
     }
     Ok(program)
 }
+
+#[cfg(test)]
+mod tests {
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpListener,
+    };
+
+    use super::*;
+    use crate::serve::state::temporary;
+
+    fn version(text: &str) -> Version {
+        text.parse().unwrap()
+    }
+
+    /// Answers with what is under the end of the address.
+    async fn github(files: Vec<(&'static str, Vec<u8>)>) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            while let Ok((mut client, _)) = listener.accept().await {
+                let mut request = Vec::new();
+                while !request.ends_with(b"\r\n\r\n") {
+                    request.push(client.read_u8().await.unwrap());
+                }
+                let request = String::from_utf8(request).unwrap();
+                let path = request.split(' ').nth(1).unwrap();
+                let file = files.iter().find(|(name, _)| path.ends_with(name));
+                let (status, body) = file.map_or(("404 No", &[][..]), |(_, body)| ("200 OK", body));
+                let length = body.len();
+                let head = format!(
+                    "HTTP/1.1 {status}\r\ncontent-length: {length}\r\nconnection: close\r\n\r\n"
+                );
+                let _ = client.write_all(head.as_bytes()).await;
+                let _ = client.write_all(body).await;
+            }
+        });
+        address
+    }
+
+    /// Only the release workflow could make a good one, so this sees the refusals.
+    #[tokio::test]
+    async fn what_nobody_signed_is_not_even_saved() {
+        let Some(package) = package() else { return };
+        let real = include_bytes!("../../tests/attestations/one.jsonl").to_vec();
+        for (files, why) in [
+            (vec![], "404"),
+            (
+                vec![(package, b"new".to_vec())],
+                "Cannot get attestation.json",
+            ),
+            (vec![(ATTESTATIONS, real.clone())], package),
+            (
+                vec![(package, b"new".to_vec()), (ATTESTATIONS, real)],
+                "cannot prove who built",
+            ),
+            (
+                vec![(package, b"new".to_vec()), (ATTESTATIONS, b"{}".to_vec())],
+                "cannot prove who built",
+            ),
+        ] {
+            let store = temporary();
+            let work = Work::new(store.dir()).unwrap();
+            let new = version("999.0.0");
+            let address = github(files).await;
+            let got = fetch(&address, new, &Signer::of_release(new), &work.0).await;
+            let said = got.unwrap_err().to_string();
+            assert!(said.contains(why), "{said}");
+            assert!(said.contains("nothing was changed"), "{said}");
+            assert_eq!(fs::read_dir(&work.0).unwrap().count(), 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn unpacks_only_the_program() {
+        let store = temporary();
+        let work = Work::new(store.dir()).unwrap();
+        let from = store.dir().join("from");
+        fs::create_dir(&from).unwrap();
+        for name in [PROGRAM, "LICENSE"] {
+            fs::write(from.join(name), name).unwrap();
+        }
+        let archive = store.dir().join("archive.tar.gz");
+        let pack = |names: &[&str]| {
+            let mut tar = std::process::Command::new("tar");
+            tar.arg("-czf")
+                .arg(&archive)
+                .arg("-C")
+                .arg(&from)
+                .args(names);
+            assert!(tar.status().unwrap().success());
+        };
+        pack(&["LICENSE"]);
+        assert!(unpack(&archive, &work.0).await.is_err());
+        pack(&[PROGRAM, "LICENSE"]);
+        let program = unpack(&archive, &work.0).await.unwrap();
+        assert_eq!(fs::read_to_string(program).unwrap(), PROGRAM);
+        assert!(!work.0.join("LICENSE").exists());
+        let folder = work.0.clone();
+        drop(work);
+        assert!(!folder.exists());
+    }
+
+    /// With the real install script in a home folder of its own, and programs that only
+    /// say what they are told to.
+    #[cfg(unix)]
+    mod swapping {
+        use std::os::unix::fs::PermissionsExt;
+
+        use super::*;
+
+        struct Home {
+            store: Store,
+            here: Here,
+        }
+
+        const CONNECTS: &str = r#"{"connected": true}"#;
+        const FAILS: &str = r#"{"connected": false, "reason": {"code": "x", "message": "no way"}}"#;
+
+        impl Home {
+            async fn with(old: &str) -> Self {
+                let store = temporary();
+                let home = store.dir().join("home");
+                fs::create_dir(&home).unwrap();
+                let mut path = std::env::var_os("PATH").unwrap();
+                path.push(":/usr/bin:/bin");
+                let env = vec![
+                    ("HOME", home.clone().into_os_string()),
+                    ("XDG_CONFIG_HOME", home.join("config").into_os_string()),
+                    ("PATH", path),
+                ];
+                let here = Here {
+                    dir: store.dir().to_owned(),
+                    program: home.join(".local/bin/ohand"),
+                    env,
+                    working: Duration::from_millis(10),
+                };
+                let this = Self { store, here };
+                let first = this.program("first", old);
+                let mut script = Command::new("bash");
+                script
+                    .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/install.sh"))
+                    .args(["--no-setup", "--from"])
+                    .arg(first)
+                    .envs(this.here.env.iter().cloned())
+                    .env_remove("OHAND_INSTALL_DIR");
+                assert!(script.output().await.unwrap().status.success());
+                this
+            }
+
+            fn program(&self, name: &str, text: &str) -> PathBuf {
+                let file = self.store.dir().join(name);
+                fs::write(&file, text).unwrap();
+                fs::set_permissions(&file, fs::Permissions::from_mode(0o700)).unwrap();
+                file
+            }
+
+            async fn swap(&self, next: &str) -> Result<()> {
+                let next = self.program("next", next);
+                let work = Work::new(&self.here.dir).unwrap();
+                let new = version("2.0.0");
+                let terminal = Terminal::new();
+                let done = self.here.swap(new, &next, true, &work, &terminal).await;
+                // The script still knows it, so that the next update works too.
+                assert!(self.here.is_ours().await);
+                assert!(!self.store.read().unwrap().is_taken());
+                done
+            }
+
+            fn installed(&self) -> String {
+                fs::read_to_string(&self.here.program).unwrap()
+            }
+        }
+
+        fn says(version: &str, status: &str) -> String {
+            format!(
+                "#!/bin/sh\ncase \"$1\" in --version) echo 'ohand {version}' ;; status) echo '{status}' ;; esac\n"
+            )
+        }
+
+        #[tokio::test]
+        async fn a_version_that_works_stays() {
+            let home = Home::with(&says("1.0.0", CONNECTS)).await;
+            assert!(home.here.is_ours().await);
+            let new = says("2.0.0", CONNECTS);
+            home.swap(&new).await.unwrap();
+            assert_eq!(home.installed(), new);
+        }
+
+        #[tokio::test]
+        async fn a_version_that_does_not_work_goes_again() {
+            let old = says("1.0.0", CONNECTS);
+            let home = Home::with(&old).await;
+            for (new, why) in [
+                (says("2.0.0", FAILS), "no way"),
+                // Another version than was wanted.
+                (says("1.5.0", CONNECTS), "does not say its version"),
+                (says("2.0.0", "?"), "did not answer"),
+            ] {
+                let said = home.swap(&new).await.unwrap_err().to_string();
+                assert!(said.contains(why) && said.contains("is back"), "{said}");
+                assert_eq!(home.installed(), old);
+            }
+            // It does not even run, so the script leaves the old one.
+            let said = home.swap("nothing").await.unwrap_err().to_string();
+            assert!(said.contains("still there"), "{said}");
+            assert_eq!(home.installed(), old);
+        }
+
+        #[tokio::test]
+        async fn control_that_the_owner_had_stays() {
+            let home = Home::with(&says("1.0.0", CONNECTS)).await;
+            handover::take(&home.store).unwrap();
+            let next = home.program("next", &says("2.0.0", CONNECTS));
+            let work = Work::new(&home.here.dir).unwrap();
+            let new = version("2.0.0");
+            let done = home.here.swap(new, &next, true, &work, &Terminal::new());
+            done.await.unwrap();
+            assert!(home.store.read().unwrap().is_taken());
+        }
+
+        #[tokio::test]
+        async fn replaces_only_what_the_script_installed() {
+            let mut home = Home::with(&says("1.0.0", CONNECTS)).await;
+            // Changed since.
+            fs::write(&home.here.program, says("1.0.1", CONNECTS)).unwrap();
+            assert!(!home.here.is_ours().await);
+            // Another program next to it, such as one that cargo built.
+            home.here.program = home.program("built", &says("1.0.0", CONNECTS));
+            assert!(!home.here.is_ours().await);
+        }
+
+        #[tokio::test]
+        async fn begins_only_when_the_iphone_is_reached() {
+            let home = Home::with(&says("1.0.0", FAILS)).await;
+            // Without a saved one there is nothing to try.
+            assert!(!home.here.has_iphone().await.unwrap());
+            Address {
+                host: "100.64.0.1".parse().unwrap(),
+                port: 1,
+                pairing_file: "x".into(),
+                proxy: None,
+            }
+            .save(home.store.dir())
+            .unwrap();
+            let why = home.here.has_iphone().await.unwrap_err().to_string();
+            assert!(
+                why.contains("nothing was changed") && why.contains("no way"),
+                "{why}"
+            );
+            fs::write(&home.here.program, says("1.0.0", CONNECTS)).unwrap();
+            assert!(home.here.has_iphone().await.unwrap());
+        }
+
+        #[tokio::test]
+        async fn a_server_in_another_terminal_is_left_alone() {
+            let old = says("1.0.0", CONNECTS);
+            let home = Home::with(&old).await;
+            let _server = handover::serve(&home.store).unwrap();
+            let said = home.swap(&says("2.0.0", CONNECTS)).await.unwrap_err();
+            assert!(said.to_string().contains("another terminal"), "{said}");
+            assert_eq!(home.installed(), old);
+        }
+    }
+}

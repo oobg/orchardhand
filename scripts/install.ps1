@@ -133,7 +133,7 @@ $Bin = Join-Path $InstallDir 'ohand.exe'
 $Old = "$Bin.old"
 # Fails for one that still runs. The next install removes it.
 function Remove-Old {
-    Get-ChildItem -Path "$Bin*.old" -Force -ErrorAction SilentlyContinue |
+    Get-ChildItem -LiteralPath $InstallDir -Filter 'ohand.exe*.old' -Force -ErrorAction SilentlyContinue |
         Remove-Item -Force -ErrorAction SilentlyContinue
 }
 if ($Installed -and $Installed.Program -ne $Bin -and (Test-Path -LiteralPath $Installed.Program)) {
