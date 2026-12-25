@@ -371,10 +371,10 @@ pub(super) struct Worker<C: Connect> {
     /// A key that changes the keyboard went down, and nobody has seen what it did.
     keyboard_left: bool,
     text_deleted: bool,
-    /// The owner had the iPhone since the last request.
-    handed_over: bool,
     /// The field of the last text, until the next input.
     written: Option<checking::Written>,
+    /// The owner had the iPhone since the last request.
+    handed_over: bool,
     /// When the connection stopped answering.
     quiet_since: Option<Instant>,
     listing: Option<ListingApps>,
@@ -507,10 +507,10 @@ impl<C: Connect> Worker<C> {
             keys_until: None,
             letters_follow: false,
             keyboard_left: false,
+            written: None,
             text_deleted: false,
             handed_over: false,
             quiet_since: None,
-            written: None,
             listing: None,
             apps_silent: Arc::default(),
             apps_pace: Pace::new(APPS_AGAIN, APPS_AGAIN_MOST),
