@@ -517,6 +517,10 @@ mod tests {
                 );
                 assert!(question.contains(says), "{question}");
             }
+            let question = accept_note("\"a helper\"", "com.example.notes  \"a\"", language);
+            for part in ["\"a helper\"", "  com.example.notes  \"a\"\n", says] {
+                assert!(question.contains(part), "{question}");
+            }
         }
     }
 

@@ -1144,15 +1144,8 @@ async fn carry_out(mut command: Command, given: Option<Address>) -> Result<ExitC
             let said = match action {
                 VaultAction::Allow { entry, app } => {
                     let person = own::person();
-                    logins::allow(
-                        &dir,
-                        &OnePassword,
-                        person.as_deref(),
-                        &entry,
-                        &app,
-                        language,
-                    )
-                    .await?
+                    logins::allow(&dir, &OnePassword, person.as_ref(), &entry, &app, language)
+                        .await?
                 }
                 VaultAction::List => logins::describe(&dir, language)?,
                 VaultAction::Remove { entry } => logins::remove(&dir, &entry, language)?.into(),
