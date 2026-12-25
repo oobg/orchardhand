@@ -28,6 +28,7 @@ use super::{
     saved::{self, Address},
     script,
     session::shown,
+    setup::words::Language,
     terminal::typed_lines,
     uses::{self, Went},
 };
@@ -40,11 +41,15 @@ use crate::{
     serve::state::is_bundle_id,
 };
 
+mod asked;
 mod away;
 mod fix;
 mod look;
 pub mod walk;
 
+pub(super) use asked::{
+    NotAsked, accept_note, remove_note, save_note, show_to_agents, touch_again,
+};
 pub(super) use away::check_room;
 pub use away::{hint, in_use, is_away, list_away, list_with_uses, restore};
 pub use look::look;
@@ -61,12 +66,37 @@ const MOST_FOUND: usize = 20;
 const MOST_QUOTED: usize = 200;
 const NEEDS: &str = "it may not be undone, so a person has to agree at a terminal each time";
 
-/// Asks the person at the terminal. `None` when they left instead of answering.
-pub type Person =
-    dyn Fn(String) -> Pin<Box<dyn Future<Output = Option<String>> + Send>> + Send + Sync;
+/// `None` when they left instead of answering.
+type Answering = Pin<Box<dyn Future<Output = Option<String>> + Send>>;
+
+/// Whoever sits at the terminal, and how to ask them.
+pub struct Person {
+    ask: Box<dyn Fn(String) -> Answering + Send + Sync>,
+    language: Language,
+}
+
+impl Person {
+    pub fn new(
+        language: Language,
+        ask: impl Fn(String) -> Answering + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            ask: Box::new(ask),
+            language,
+        }
+    }
+
+    pub fn language(&self) -> Language {
+        self.language
+    }
+
+    pub(super) async fn ask(&self, question: String) -> Option<String> {
+        (self.ask)(question).await
+    }
+}
 
 pub(super) async fn agrees(person: &Person, question: String) -> bool {
-    let line = person(question).await.unwrap_or_default();
+    let line = person.ask(question).await.unwrap_or_default();
     matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes")
 }
 
@@ -400,23 +430,25 @@ impl Own {
     }
 
     /// Makes these steps ask, from a line with their numbers.
-    pub(super) fn ask_before(&mut self, numbers: &str) -> Result<()> {
+    pub(super) fn ask_before(&mut self, numbers: &str) -> std::result::Result<(), NotAsked> {
         let quiet: Vec<usize> = self.quiet().iter().map(|(number, _)| *number).collect();
         let mut lines = self.lines.clone();
         let words = numbers.split(|c: char| c.is_whitespace() || c == ',');
         for word in words.filter(|word| !word.is_empty()) {
             let number = word.parse().ok().filter(|n| quiet.contains(n));
             let Some(number) = number else {
-                return invalid(format!("{} is none of these steps", printable(word)));
+                return Err(NotAsked::NoSuchStep(printable(word)));
             };
             let line = &mut lines[number - 1];
             // Not at the end, where a comment may be.
             match line.strip_prefix("tap") {
                 Some(rest) if !line.contains("--ask") => *line = format!("tap --ask{rest}"),
-                _ => return invalid(format!("write --ask into step {number} yourself")),
+                _ => return Err(NotAsked::ByHand(number)),
             }
         }
-        *self = Self::new(self.app.clone(), lines)?.made_by(self.by.take());
+        let new = Self::new(self.app.clone(), lines);
+        let new = new.map_err(|why| NotAsked::Broken(why.to_string()))?;
+        *self = new.made_by(self.by.take());
         Ok(())
     }
 
@@ -541,11 +573,6 @@ pub fn show(dir: &Path, name: &str) -> Result<String> {
     Ok(text)
 }
 
-const QUIET: &str = "\
-ohand knows risky names only in English and Korean, and not all of them.
-Is there one that sends, pays, deletes or agrees to something? Give its number, or several
-like 2 4, to be asked each time. Press only Enter if there is none: ";
-
 /// For the owner, so it takes a person at a terminal.
 pub async fn save(dir: &Path, name: &str, mut own: Own, person: Option<&Person>) -> Result<bool> {
     check_name(name)?;
@@ -553,18 +580,15 @@ pub async fn save(dir: &Path, name: &str, mut own: Own, person: Option<&Person>)
         return invalid(format!("{name} is built in, so choose another name"));
     }
     let person = away::owner_with_room(dir, name, &own, person)?;
-    let mut before = own.describe();
+    let language = person.language;
+    let mut before = asked::steps(&own, language);
     loop {
         let quiet = own.quiet();
         if quiet.is_empty() {
             break;
         }
-        let mut question = format!("{before}\nThese are tapped without asking you:\n");
-        for (number, step) in quiet {
-            question += &format!("  {number}. {step}\n");
-        }
-        question += QUIET;
-        let Some(numbers) = person(question).await else {
+        let question = format!("{before}\n{}", asked::quiet(&quiet, language));
+        let Some(numbers) = person.ask(question).await else {
             return Ok(false);
         };
         match own.ask_before(&numbers) {
@@ -573,18 +597,15 @@ pub async fn save(dir: &Path, name: &str, mut own: Own, person: Option<&Person>)
                 break;
             }
             // Shows what is left.
-            Ok(()) => before = own.describe(),
-            Err(why) => before = why.to_string(),
+            Ok(()) => before = asked::steps(&own, language),
+            Err(why) => before = why.told_in(language),
         }
     }
     if !before.is_empty() {
         before += "\n";
     }
-    let what = match file(dir, name).exists() {
-        true => "Replace the preset",
-        false => "Save it as",
-    };
-    if !agrees(person, format!("{before}{what} {name}? [y/N] ")).await {
+    before += &asked::save(name, file(dir, name).exists(), language);
+    if !agrees(person, before).await {
         return Ok(false);
     }
     own.save(dir, name).map(|()| true)
@@ -596,7 +617,7 @@ pub async fn remove(dir: &Path, name: &str, person: Option<&Person>) -> Result<b
         return invalid("you have no preset with this name");
     }
     let person = by_owner(person)?;
-    if !agrees(person, format!("Remove the preset {name}? [y/N] ")).await {
+    if !agrees(person, asked::remove(name, person.language)).await {
         return Ok(false);
     }
     delete(dir, name).map(|()| true)
@@ -623,12 +644,12 @@ pub(super) fn by_owner(person: Option<&Person>) -> Result<&Person> {
     })
 }
 
-/// Whoever sits at the terminal, if this runs in one.
-pub fn person() -> Option<Box<Person>> {
+/// If this runs in a terminal.
+pub fn person() -> Option<Person> {
     if !std::io::stdin().is_terminal() || !std::io::stderr().is_terminal() {
         return None;
     }
-    Some(Box::new(|question| {
+    Some(Person::new(Language::of_this_computer(), |question| {
         Box::pin(async move {
             eprint!("{question}");
             let _ = std::io::stderr().flush();
@@ -922,10 +943,10 @@ impl Running<'_> {
         person: Option<&Person>,
         show: bool,
     ) -> Going<Answer> {
-        let Step::Tap { thing, .. } = &self.own.steps[at] else {
+        let step = &self.own.steps[at];
+        let Step::Tap { thing, .. } = step else {
             return Err(Error::Invalid("this is no tap".into()).into());
         };
-        let step = &self.own.steps[at];
         let sees = self.own.steps[first..at].iter();
         let sees: Vec<_> = sees.map(|see| written(see.wants().1)).collect();
         let until = Instant::now() + PATIENCE;
@@ -938,13 +959,12 @@ impl Running<'_> {
                 let Some(person) = person else {
                     return Err(self.refuse(at, Code::NeedsPerson, NEEDS));
                 };
-                let mut question = format!("Step {} taps {thing} in {}.", at + 1, self.own.app);
                 let risk = risk.filter(|risk| !sees.contains(&written(risk)));
-                for text in sees.iter().map(String::as_str).chain(risk) {
-                    let text: String = text.chars().take(MOST_QUOTED).collect();
-                    question += &format!("\nThe screen says \"{}\".", written(&text));
-                }
-                question += "\nThis may not be undone. Look at the iPhone. Tap it? [y/N] ";
+                let texts = sees.iter().map(String::as_str).chain(risk);
+                let texts: Vec<_> = texts
+                    .map(|text| written(&text.chars().take(MOST_QUOTED).collect::<String>()))
+                    .collect();
+                let question = asked::tap(at + 1, self.own, &texts, person.language);
                 if !agrees(person, question).await {
                     return Err(self.refuse(at, Code::Stopped, "nobody agreed to it"));
                 }
@@ -1056,8 +1076,7 @@ async fn go_through(
                 note(dir, name, own, &answer, running.differed);
                 if let (Some(fix), Some(person)) = (running.fix, person) {
                     match fix.propose(dir, name, own, person).await {
-                        Ok(true) => complain!("{name} was changed. Nothing more was done."),
-                        Ok(false) => complain!("{name} stays as it was."),
+                        Ok(yes) => complain!("{}", asked::changed(name, yes, person.language)),
                         Err(why) => complain!("warning: cannot change {name}: {why}"),
                     }
                 }
@@ -1243,7 +1262,7 @@ mod tests {
         // Not a tap, asks already, not there, no number, and not at the beginning.
         for bad in ["1", "3", "5", "0", "-1", "y", "4"] {
             let mut own = read();
-            let why = own.ask_before(bad).unwrap_err().to_string();
+            let why = own.ask_before(bad).unwrap_err().told_in(Language::English);
             assert_eq!(numbers(&own), [2, 4], "{why}");
         }
     }

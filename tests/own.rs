@@ -15,6 +15,7 @@ use orchardhand::{
         own::{self, Own, Person},
         revealed,
         saved::Address,
+        setup::words::Language,
     },
     control::{
         Front, Touch,
@@ -95,13 +96,13 @@ impl Setup {
         let asked = self.asked.clone();
         let lines: Vec<String> = lines.iter().map(|line| (*line).into()).collect();
         let next = Mutex::new(0);
-        Box::new(move |question| {
+        Box::new(Person::new(Language::English, move |question| {
             asked.lock().unwrap().push(question);
             let mut next = next.lock().unwrap();
             let line = lines.get(*next).or(lines.last()).cloned();
             *next += 1;
             Box::pin(async move { line })
-        })
+        }))
     }
 
     fn last_question(&self) -> String {
@@ -626,15 +627,85 @@ async fn the_text_of_a_preset_is_stored_nowhere() {
     assert!(files > 2);
 }
 
+/// They may listen to it, so every question is whole sentences that say what to press.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_owner_who_speaks_korean_is_asked_in_korean() {
+    let on = Setup::new(&[page(&[("Delete this chat?", TEXT), ("OK", BUTTON)])]).await;
+    let dir = &on.folder.0;
+    let heard = Arc::new(Mutex::new(Vec::new()));
+    let person = |answers: &[&str]| {
+        let answers: Vec<String> = answers.iter().rev().map(|a| (*a).into()).collect();
+        let (answers, heard) = (Mutex::new(answers), heard.clone());
+        Person::new(Language::Korean, move |question| {
+            heard.lock().unwrap().push(question);
+            let answer = answers.lock().unwrap().pop();
+            Box::pin(async move { answer })
+        })
+    };
+    let own = || {
+        let steps = "see --type text --name \"Delete this chat?\"\ntap --type button --name OK";
+        Own::read(APP, steps).unwrap()
+    };
+    let plain = Own::read(APP, "tap --type button --name New").unwrap();
+    assert!(
+        own::save(dir, "new", plain, Some(&person(&["7", "1", "y"])))
+            .await
+            .unwrap()
+    );
+    let (own, says_no) = (own(), person(&["n"]));
+    let no = person(&["n"]);
+    assert!(!revealed::reveal(dir, "new", Some(&no)).await.unwrap());
+    let answer = own::run(dir, &on.address, &own, &[], false, Some(&says_no));
+    assert_eq!(answer.await.unwrap().outcome, Ending::NotSent);
+    assert_eq!(on.phone.taps(), 0);
+    assert!(
+        own::remove(dir, "new", Some(&person(&["y"])))
+            .await
+            .unwrap()
+    );
+
+    let heard = heard.lock().unwrap().clone();
+    let expected: [&[&str]; 6] = [
+        &[
+            "1단계에서는 \"New\" 항목을 누릅니다.",
+            "묻지 않고 누릅니다",
+            "없으면 Return만",
+        ],
+        &["7: 이 단계들 가운데 없는 번호입니다."],
+        &[
+            "누르기 전에 매번 묻습니다.",
+            "new 이름으로 저장할까요?",
+            "y를 넣고 Return",
+        ],
+        &["받는 값이 없다는 것을", "에이전트에게 보여 줄까요?"],
+        &[
+            "화면에 \"Delete this chat?\"라고",
+            "되돌리지 못할 수 있습니다",
+            "누를까요?",
+        ],
+        &["프리셋 new, 지울까요?", "y를 넣고 Return"],
+    ];
+    assert_eq!(heard.len(), expected.len(), "{heard:#?}");
+    for (question, parts) in heard.iter().zip(expected) {
+        for part in parts {
+            assert!(question.contains(part), "{part}: {question}");
+        }
+        for line in question.lines() {
+            assert!(line.trim_end().ends_with(['.', '?']), "{line}");
+        }
+        assert!(!question.contains("[y/N]"), "{question}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_screen_that_changed_after_the_question_is_not_tapped() {
     let pay = |amount: &str| page(&[(amount, TEXT), ("Pay", BUTTON)]);
     let on = Setup::new(&[pay("$10")]).await;
     let phone = on.phone.clone();
-    let agree: Box<Person> = Box::new(move |_| {
+    let agree: Box<Person> = Box::new(Person::new(Language::English, move |_| {
         phone.at().tree = Some(page(&[("$90", TEXT), ("Pay", BUTTON)]));
         Box::pin(async { Some("y".into()) })
-    });
+    }));
     let own = Own::read(APP, "tap --type button --name Pay").unwrap();
     let answer = own::run(&on.folder.0, &on.address, &own, &[], false, Some(&*agree))
         .await
