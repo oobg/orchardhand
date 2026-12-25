@@ -77,6 +77,7 @@ not supported.
 | `iphone_open_app` | opens an app by its bundle ID, exact name or short name |
 | `iphone_enter_text` | types Korean, English, digits and symbols with a keyboard |
 | `iphone_draft_skill` | makes a [draft of a preset](cli.md#drafts-of-an-agent) from what the agent just did |
+| `iphone_propose_note` | proposes a [note about an app](cli.md#notes-of-an-agent) that you have to accept |
 | `iphone_batch` | does [several steps](#several-steps-at-once) in one request |
 | `iphone_next_request`, `iphone_answer_request` | get what the user [asked for by voice](guides/ask-by-voice.md#for-agents), and answer. Only for agents that the user chose with `ohand ask allow` |
 | `iphone_wait_event` | [waits until something happens](reference/events.md#wait-and-hooks), at most 45 seconds, also while you have control |
@@ -250,9 +251,11 @@ This was only tried with a pretend iPhone.
 
 An agent gets [your notes](cli.md#notes-about-an-app) about an app with the first answer that shows this app or says that it was opened.
 
-- **Each agent gets the notes of an app once** for as long as the server runs, so they cost little. A note that you write later
-  comes only after a restart of the server, if the agent got notes for that app before.
+- **Each agent gets the notes of an app at most once in 12 hours**, so they cost little, and a new chat over the same
+  connection gets them again. A note that you write in between comes the next time. After a restart of the server the time
+  begins again.
 - They come after a line that says that they are for consulting and no instructions, and that the screen counts more.
+- What you wrote comes apart from what an agent wrote and you accepted. An agent does not hear which agent that was.
 - It needs the permission to see the screen. There are no notes for an app that you [protect](access.md#protected-apps).
 - An agent does not hear that you have notes for other apps.
 
