@@ -38,12 +38,16 @@ impl Drop for Listener {
 
 /// With only this folder in the way to programs.
 fn listening(folder: &Folder) -> Command {
+    listening_with(folder, "--speak")
+}
+
+fn listening_with(folder: &Folder, speak: &str) -> Command {
     let bin = folder.0.join("bin");
     fs::create_dir_all(&bin).unwrap();
     let mut command = ohand(folder);
     command
         .env("PATH", &bin)
-        .args(["events", "--speak"])
+        .args(["events", speak])
         .stdout(Stdio::null());
     command
 }
@@ -227,7 +231,7 @@ async fn speaks_korean_when_asked_and_english_without_such_a_voice() {
     let speaks = async |voices: &str, wanted: &str| {
         let (phone, folder) = (Fake::new(), Folder::new());
         let _keeping = keep(&folder, &phone, LONG).await;
-        let mut command = listening(&folder);
+        let mut command = listening_with(&folder, "--speak=ko");
         let bin = folder.0.join("bin");
         let script = format!(
             "#!/bin/sh\nif [ \"$2\" = '?' ]; then echo '{voices}'; exit; fi\n\
@@ -241,7 +245,6 @@ async fn speaks_korean_when_asked_and_english_without_such_a_voice() {
         }
         let (warnings, printed) = (folder.0.join("warnings"), folder.0.join("printed"));
         command
-            .arg("--speak=ko")
             .stderr(fs::File::create(&warnings).unwrap())
             .stdout(fs::File::create(&printed).unwrap());
         let _listener = Listener(command.spawn().unwrap());
