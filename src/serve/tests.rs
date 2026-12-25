@@ -572,6 +572,19 @@ impl Access for Switch {
         Ok(())
     }
 
+    fn may_begin(
+        &self,
+        caller: &Caller,
+        _: &[Need],
+        takes: u64,
+        _: Option<&[String]>,
+    ) -> std::result::Result<(), String> {
+        if self.takes()?.0 != takes {
+            return Err("taken".into());
+        }
+        self.permit(caller, Need::Act)
+    }
+
     fn is_protected(&self, _: &str) -> std::result::Result<bool, String> {
         let left = self.take_after.load(Ordering::SeqCst);
         if left > 0 && self.take_after.fetch_sub(1, Ordering::SeqCst) == 1 {
