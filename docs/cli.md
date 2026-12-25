@@ -513,6 +513,7 @@ swipe up
 - The steps are `tap`, `swipe`, `pinch`, `rotate`, `type`, `open`, `home`, `back`, `recents` and `wait SECONDS`, at
   most 20 in 2 minutes.
 - All lines are read before the first step goes out.
+- With nothing but `wait`, it only waits, and needs no iPhone. The result is `ok`.
 - It stops at the first step that fails, or when another app comes to the front.
 - To tap or swipe, it needs a picture from just before, like a single input. That also counts for taps after an `open`.
   The same for `pinch` and `rotate`. Without any of these, it can begin with `open`, `home`, `back` or `recents` and no picture. It also needs none when

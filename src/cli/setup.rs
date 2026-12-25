@@ -852,7 +852,9 @@ fn explain(message: &str, address: Option<&Address>) -> Stop {
             return Stop::End(Words::with(Line::PairingFile, sentence(message)));
         }
         Cause::OtherDevice => return Stop::End(Line::OtherDevice.into()),
-        Cause::NoTailscale => return Stop::Todo(Line::TailscaleOff.into(), Watch::Tailnet),
+        // The iPhone is tried again, because without a Tailscale command nothing else tells
+        // that it is on.
+        Cause::NoTailscale => Line::TailscaleOff,
         Cause::Locked => Line::Locked,
         Cause::DeveloperMode => Line::DeveloperModeOff,
         Cause::Refused => Line::NotOnWifi,
