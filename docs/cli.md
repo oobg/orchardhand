@@ -61,6 +61,17 @@ half a second, or in `--time SECONDS`. With `--hold SECONDS` the finger rests at
 how icons and the rows of some lists are moved. Both together last up to 10 seconds. `ohand grid swipe` has the same
 options. Holding first was only tried with a pretend iPhone.
 
+**Without a picture:** `ohand swipe up --screen 7f3a9c21-12` takes the number after "screen" in what `ohand screen`
+printed, also with `--summary`.
+
+- Right before the swipe, the screen is read again. Nothing is sent unless it is complete, the same app is in front and
+  its texts and buttons are the same as before. Whether they moved is not compared. If something is different, you get the new screen with its number.
+- A number is good for one swipe, and only until something else is sent. Then read the screen again.
+- It works only up and down, not on the Home Screen, and not when something of the system may be over the app.
+- Protected apps, parts that are off limits and `ohand take` count as for every swipe.
+
+This was only tried with a pretend iPhone.
+
 While apps are protected, a finger of `swipe`, `pinch` and `rotate` has to go down between 0.08 and 0.95 of the height, also
 in `run`. A swipe from the top or bottom edge opens something of iOS over the app, and `ohand` cannot tell what that shows. So
 nothing is sent, and the reason is `top_edge` or `bottom_edge`. The lowest part of a tab bar and of the row of apps at the
@@ -99,7 +110,7 @@ used.
 screen, and types nothing unless both are there. A field for a password or a code is refused (`secret_field`), and so is
 one whose name does not say what it is for, such as "Text field" (`field_unclear`). A search field needs no name. It also waits for the identifier that
 the app gave the field, which can take 3 seconds, and types nothing when none come (`field_unclear`). **An app can have a password field that does not say so, and an empty one
-then looks like any other.** Never type passwords. If `ohand` cannot be sure, look at the picture and add
+then looks like any other.** Never type passwords with it: see [passwords](#passwords). If `ohand` cannot be sure, look at the picture and add
 `--keyboard korean` or `--keyboard english`, the one that is on the screen now. By naming it you also say that the field
 is not a password. Typing without `--keyboard` was only tried with a pretend iPhone. While it runs, other users of this computer can see `type "text"` in the list of processes, and your shell
 keeps it in its history. For anything private, use `type -`, which reads the text from standard input.
@@ -154,7 +165,7 @@ screen 1f0c22ab-1 | app "Notes" | 390x844 pt | orientation=? | complete | 2 elem
 - `INCOMPLETE missing=elements` in the second line means that something on the screen is missing in the list.
 - `--ids` also waits for the names that developers gave the elements. That takes up to about 3 seconds longer, and some
   apps never send them. **The number on Calculator's display is only there**, like `id="StandardInputView;value:56"`.
-- It is no picture, so a swipe or a tap at a point still needs one from `--image`. [A tap by name](#tap-by-name) does
+- It is no picture, so a tap at a point still needs one from `--image`. So does a swipe, unless you give it the number with `--screen`. [A tap by name](#tap-by-name) does
   not.
 - The rules for protected apps and for the app switcher are the same as for pictures. Of a screen that keeps moving, text
   has what two readings in a row had in common.
@@ -409,7 +420,7 @@ ohand zone remove feed
 - The finger stays inside the zone and away from the edges of the screen, where iOS would take it. It goes as far as
   `swipe up` does, or less in a low zone. A zone that is too small for that is refused.
 - It is saved as a part of the screen. When the app moves its list, set the zone again.
-- Like every swipe, it needs a picture from just before. Everything that refuses a swipe refuses this one too.
+- It needs a picture from just before, and does not take `--screen`. Everything that refuses a swipe refuses this one too.
 - A tap by name or by a saved place can be limited to a zone, also as a step of `ohand run`. When the point that it would
   tap is not in there, nothing is sent (`outside_zone`). When several have the name, you still choose by number, or by
   type. A point such as `0.5 0.3` cannot have a zone.
@@ -431,6 +442,58 @@ ohand zone remove feed
   that were off limits before and are not there. If it is the same iPhone, set them again.
 - While the file with the zones is damaged, nothing is touched at all, also on the Home Screen.
 - It does not count with `--runner` or `--fake`.
+
+## Passwords
+
+`ohand login` types a password from 1Password into the app in front. It was only tried with a stand-in for `op` and a
+pretend iPhone.
+
+1. You allow one entry for one app, in a terminal. This asks a question, and an agent must not do it:
+
+   ```sh
+   ohand vault allow Shop --app com.example.shop
+   ```
+
+2. You or an agent open the app, tap its password field, and run:
+
+   ```sh
+   ohand login Shop            # add --return to send it
+   ```
+
+`ohand vault list` shows what you allowed, and `ohand vault remove Shop` takes it back.
+
+**An agent may see the password.** `ohand` does not print it, and gives out no screen while it types. After that, nothing
+is held back: pictures, readings and inputs go on as usual. So they can show how long the password is, or the password
+itself when the app shows it. The time that the command takes also says how long it is.
+
+- **There has to be exactly one password field**, empty and with the cursor, and the iPhone has to say that it is one.
+  Otherwise nothing is typed (`no_password_field`). One app from Apple was seen to say so. Apps from others are not known
+  yet.
+- **The field is read again after every few keys**, and before Return: 5 keys, or a twelfth of a password with more than
+  60. If it is another field, or has lost the cursor, `ohand` stops, does not press Return and says `unknown`. The keys
+  since the last reading can still land in another field. An app that leaves the page by itself after the
+  last character ends as `unknown` too. Each reading takes the iPhone one to two seconds.
+- **One try.** `ohand` never repeats it. The same item works again after 10 minutes, and after a try that was cut off or
+  ended as `unknown` only when you allow it again (`tried_already`). Another name for the same item gives no other try.
+- **If 1Password gives no password**, for example because you refused or did not answer, `ohand` does not ask it for that
+  item for 10 minutes, unless you allow the entry again.
+- **Never** for apps from Apple, such as Settings, for browsers and web pages, or for apps for banking, payments, wallets,
+  passwords and sign-in codes, whatever you allowed (`never_here`). `ohand` knows these by a list and by words in their
+  names, so it can miss one.
+- A screen with words like "Apple Account" is refused. It is not known whether a reading can tell every window of iOS from
+  the app below it.
+- Only characters of an English keyboard, up to 256 of them, and with letters only while that keyboard is on the screen.
+  `ohand` compares the places of its letters. It cannot tell a keyboard that has the same letters and other signs, such as
+  English (UK), so use English (US).
+- `ohand vault allow` saves the whole path of `op`, and `ohand login` starts only that one. Folders in `PATH` without a
+  whole path are left out. If `op` moves, allow the entry again.
+- It works for commands on this computer only, and not while `ohand serve` runs. Agents on the MCP server have no such tool.
+- `ohand` starts `op` in the background process, so 1Password may ask you once more than in your terminal. If you sign in
+  with a variable such as `OP_SERVICE_ACCOUNT_TOKEN`, that process has to have it: run `ohand stop` first.
+- The password is never in arguments, variables, files, records or messages of `ohand`, which overwrites its own copies
+  after use. It cannot overwrite those in the buffers of the connection to the iPhone.
+- **A program that runs as your user can get around this**, as with [the other rules](#the-owners-rules): it can change
+  the list, or ask `op` itself.
 
 ## Several steps
 

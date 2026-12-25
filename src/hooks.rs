@@ -305,7 +305,7 @@ const PASSED: &[&str] = &[
     "TMP",
 ];
 
-fn is_passed(name: &OsStr) -> bool {
+pub(crate) fn is_passed(name: &OsStr) -> bool {
     let Some(name) = name.to_str() else {
         return false;
     };

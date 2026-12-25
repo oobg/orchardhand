@@ -102,6 +102,12 @@ pub enum Request {
         /// In percent.
         to: u8,
     },
+    /// Without a picture, on the screen that was read under this number.
+    SwipeRead {
+        way: Way,
+        screen: String,
+        show: bool,
+    },
     Swipe {
         path: Path,
         capture: Option<String>,
@@ -117,6 +123,13 @@ pub enum Request {
         keyboard: Option<Keyboard>,
         capture: Option<String>,
         show: bool,
+    },
+    /// Types the password of an entry that the owner allowed. There is never a password in
+    /// here, only the name.
+    Login {
+        entry: String,
+        /// Press Return after it.
+        submit: bool,
     },
     /// A bundle ID, or the name of an app.
     Open {
@@ -560,6 +573,8 @@ impl From<&Reason> for Why {
             Reason::AppNotChecked => Code::AppNotChecked,
             Reason::NoField => Code::NoField,
             Reason::SecureField => Code::SecretField,
+            Reason::PasswordField(_) => Code::NoPasswordField,
+            Reason::NoPasswordHere(_) => Code::NeverHere,
             Reason::FieldUnclear | Reason::SameFields => Code::FieldUnclear,
             Reason::KeyboardUnknown | Reason::NoScreen(_) => Code::ScreenUnreadable,
             Reason::CannotType(_) => Code::CannotType,
@@ -628,7 +643,7 @@ impl From<&Reason> for Why {
             Reason::BottomEdge => Code::BottomEdge,
             Reason::Covered | Reason::Overlapped(_) => Code::Overlapped,
             Reason::Moved | Reason::KeptChanging => Code::ScreenChanged,
-            Reason::OldMark => Code::OldScreen,
+            Reason::OldMark | Reason::UsedScreen => Code::OldScreen,
             Reason::Incomplete => Code::Incomplete,
             Reason::AppsSilent => Code::AppsSilent,
             Reason::Phone(_) => Code::Iphone,

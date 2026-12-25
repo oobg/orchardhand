@@ -146,6 +146,21 @@ codes! {
     Withheld "withheld"
         "The value of this is not shown to anybody, so nobody is told whether it changes either."
         "Leave it to the owner. Do not look for a way around it.";
+    NoPasswordField "no_password_field"
+        "`ohand login` needs exactly one password field on the screen, empty and with the cursor, that says itself what it is for."
+        "Read the message. Tap the field with `ohand tap --type password_field --name NAME`. If the app has no such field, leave it to the owner.";
+    NotAllowed "not_allowed"
+        "The owner did not allow this entry for an app, or took it back."
+        "Ask the owner, who allows it in a terminal with `ohand vault allow`. Do not run that yourself.";
+    TriedAlready "tried_already"
+        "The password of this entry was typed a moment ago, the vault did not give it a moment ago, or the last try was cut off. ohand does not repeat that so soon, under any name of the item."
+        "Look at the app. If it did not accept the password, leave it to the owner.";
+    VaultFailed "vault_failed"
+        "The password vault did not give the password, so nothing was typed."
+        "Read the message, and ask the owner. 1Password may be waiting for them on this computer.";
+    NeverHere "never_here"
+        "`ohand login` never types into this app or this screen, whatever the owner allowed."
+        "Leave it to the owner. Do not look for a way around it.";
     FieldUnclear "field_unclear"
         "The name of the field does not say what it is for, no field is where the tap before the text goes, or another field has the cursor. Nothing was typed."
         "Look with `ohand screen --image now.png`. If the right field has the cursor and it is not for a password, add --keyboard korean or --keyboard english.";
@@ -162,7 +177,7 @@ codes! {
         "It is turned off, or not on the screen."
         "See the screen with `ohand screen`. Something else may have to be done or filled in first.";
     OldScreen "old_screen"
-        "The screen that --screen names is not one of the last 8 that were read. When many use the iPhone, fewer are known."
+        "The screen that --screen names is not one of the last 8 that were read. When many use the iPhone, fewer are known. For a swipe, something was sent since."
         "Read it again with `ohand screen`, and choose from that.";
     NeedsName "needs_name"
         "This may send, pay, delete, sign in or change a setting, or its name does not say. A number is not enough for that."

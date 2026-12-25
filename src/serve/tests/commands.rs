@@ -1490,6 +1490,20 @@ async fn the_page_does_not_quote_what_a_command_was_given() {
     assert!(!shown(&far).contains("there is no iPhone"));
 }
 
+/// Its page shows the screen all the time.
+#[tokio::test]
+async fn no_password_is_typed_while_the_server_runs() {
+    let both = both(Fake::default()).await;
+    let login = Request::Login {
+        entry: "Shop".into(),
+        submit: false,
+    };
+    let answer = both.ask(login).await;
+    assert_eq!(answer.outcome, Ending::NotSent);
+    assert_eq!(code(&answer), "never_here");
+    assert!(both.server.phone.actions().is_empty());
+}
+
 fn has_locked(both: &Both) -> bool {
     both.server.phone.actions().iter().any(|a| a == "lock")
 }
