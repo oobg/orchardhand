@@ -8,8 +8,8 @@ use serde::Serialize;
 use tokio::time::{Duration, Instant};
 
 use crate::control::{
-    Asking, Button, Changes, Connect, Device, Fault, Input, Launch, Listing, Reading, Say, Touch,
-    TreeReading,
+    Asking, Button, Changes, Connect, Device, Fault, Fronts, Input, Launch, Listing, Reading, Say,
+    Touch, TreeReading,
 };
 
 /// What the iPhone is doing for a request. When two happen at once, the first in
@@ -296,6 +296,14 @@ impl<D: Device> Device for Timed<D> {
 
     fn changes(&mut self) -> Option<Changes> {
         self.inner.changes()
+    }
+
+    fn is_flickering(&mut self) -> bool {
+        self.inner.is_flickering()
+    }
+
+    fn fronts(&mut self) -> Option<Fronts> {
+        self.inner.fronts()
     }
 
     async fn touch(&mut self, touch: Touch) -> Result<(), Fault> {

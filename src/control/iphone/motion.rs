@@ -29,6 +29,9 @@ const SMALL: usize = 2000;
 /// longer, because the frames are also small while the pill fades in.
 const SMALL_FRAMES: u32 = 8;
 const SMALL_FRAMES_FIRST: u32 = 30;
+/// Small frames that differ by more are not from a still screen without the pill.
+/// Without it, a single one was up to 100 bytes larger now and then.
+const FLICKER: usize = 150;
 /// One pulse took about 41 frames.
 const PULSE: usize = 45;
 
@@ -90,6 +93,16 @@ impl Motion {
             self.small_in_a_row = 0;
         }
         (self.scene != before).then_some(self.scene)
+    }
+
+    /// The frames of a still screen are not all about the same size, so a small
+    /// change does not stand out.
+    pub fn is_flickering(&self) -> bool {
+        let smallest = self.small.iter().min();
+        let largest = self.small.iter().max();
+        smallest
+            .zip(largest)
+            .is_some_and(|(smallest, largest)| largest - smallest > FLICKER)
     }
 
     fn finish(&mut self, bytes: usize) {
@@ -181,7 +194,12 @@ mod tests {
         count(&mut motion, &STILL);
         let sizes = [717, 669, 648, 743, 648, 726, 717, 649];
         assert_eq!(count(&mut motion, &sizes), (0, true));
+        assert!(!motion.is_flickering());
         assert_eq!(count(&mut motion, &TAP), (1, false));
+        for _ in 0..5 {
+            count(&mut motion, &STILL);
+        }
+        assert!(!motion.is_flickering());
     }
 
     #[test]
@@ -220,6 +238,7 @@ mod tests {
         for _ in 0..3 {
             for _ in 0..5 {
                 assert_eq!(count(&mut motion, &PILL), (0, true));
+                assert!(motion.is_flickering());
             }
             assert_eq!(count(&mut motion, &PILL_TAP), (1, true));
         }

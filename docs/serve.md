@@ -108,11 +108,15 @@ exactly this name, by the [rules of `ohand tap --name`](cli.md#tap-by-name). `ty
 the number of the screen that `iphone_read_screen` gave to this agent. Numbers from other agents or from your commands
 do not count. After typing, choose from a new reading. If the screen says something else by the time of the tap,
 nothing is tapped, and the answer has the new screen with its number. If several have the name, nothing is tapped, the
-answer lists them, and `number` chooses one. A change that the screen stream missed, and a change after the last reading, are not noticed.
+answer lists them, and `number` chooses one. A change that the screen stream missed, and a change after the last
+reading, are not noticed.
+
+For a field without a name, `{ "type": "search_field", "screen": "7f3a9c21-12" }` taps the only one on the screen. In
+`iphone_batch`, a tap can do the same.
 
 The agent needs both permissions, because the answer says what is on the screen. The activity log and the owner's page
 do not show the name. After an action that may have arrived, or after the owner had control, reading the whole screen
-with `iphone_read_screen` is enough before the next tap by name. `iphone_batch` takes only points.
+with `iphone_read_screen` is enough before the next tap by name.
 
 If `ohand recents` left the [app switcher](cli.md) open before the server started, there is no picture and no input on
 one until an agent opens an app. The first picture then comes after 2 seconds or more, once the screen has changed and
@@ -198,7 +202,7 @@ This was only tried with a pretend iPhone.
 
 | Step | What it does |
 | --- | --- |
-| `tap`, `scroll` | the same as the single tools. The batch then needs `capture`. `tap` takes `x` and `y`, or `name` with an optional `type` |
+| `tap`, `scroll` | the same as the single tools. The batch then needs `capture`. `tap` takes `x` and `y`, `name` with an optional `type`, or only the `type` of a field without a name |
 | `type` | types into the field that the step before it tapped, or into the one with this `name`. The batch then needs `capture` |
 | `open_app`, `home`, `back` | goes to an app, the Home Screen or the app before this one |
 | `wait_for_app` | goes on as soon as this app is in front, and stops if it is not in time |
