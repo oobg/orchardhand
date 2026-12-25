@@ -28,6 +28,7 @@ use orchardhand::{
     launch,
     native::{Native, NativeAt, REMOTE_PAIRING_PORT, usb_provider},
     phone::{Error, Phone, Reach, Result},
+    plain,
     proxy::LocalProxy,
     runner::RunnerAt,
     serve::{self, shortcut::Works, state::Store},
@@ -40,6 +41,10 @@ use orchardhand::{
 struct Cli {
     #[command(flatten)]
     target: Target,
+    /// Print no columns, for screen readers. A list then has one line for each entry, with
+    /// commas between its parts [env: OHAND_PLAIN=1]
+    #[arg(long, global = true)]
+    plain: bool,
     /// Without one, the help is shown.
     #[command(subcommand)]
     command: Option<Command>,
@@ -232,6 +237,10 @@ fn main() -> ExitCode {
     std::thread::Builder::new()
         .stack_size(STACK_SIZE)
         .spawn(|| {
+            // The help is written before the arguments are read.
+            if wants_plain() {
+                plain::turn_on();
+            }
             let root = help::dress(Cli::command());
             let matches = root.clone().get_matches();
             let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
@@ -259,9 +268,17 @@ fn main() -> ExitCode {
         .unwrap_or_else(|e| fail(&Error::Invalid(format!("cannot start: {e}"))))
 }
 
+/// `--plain` anywhere before a `--`, or the setting for every command.
+fn wants_plain() -> bool {
+    let mut words = std::env::args_os().skip(1).take_while(|word| word != "--");
+    words.any(|word| word == "--plain")
+        || std::env::var_os("OHAND_PLAIN").is_some_and(|value| value == "1")
+}
+
 fn start(
     Cli {
         mut target,
+        plain: _,
         command,
     }: Cli,
     root: &clap::Command,
@@ -901,6 +918,36 @@ mod tests {
                     "{field}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn the_list_in_the_docs_has_every_command() {
+        // Git can give Windows other ends of lines.
+        let page = include_str!("../docs/reference/commands.md").replace("\r\n", "\n");
+        let from = page.find("\n## Commands\n").unwrap();
+        let list = &page[from..from + page[from..].find("\n\n`start` has").unwrap()];
+        // What stands between backticks, such as `skill draft\|list`.
+        let named: Vec<Vec<&str>> = list
+            .split('`')
+            .skip(1)
+            .step_by(2)
+            .map(|code| {
+                let words = code.split(|c: char| !c.is_ascii_lowercase() && c != '-');
+                words.filter(|word| !word.is_empty()).collect()
+            })
+            .collect();
+        for (name, _) in help::commands(&root()) {
+            let (command, below) = name.split_once(' ').unwrap_or((&name, ""));
+            let mut spans = named
+                .iter()
+                .filter(|words| words.first() == Some(&command))
+                .peekable();
+            assert!(spans.peek().is_some(), "{name} is not in commands.md");
+            // Where some of those below it are named, all are.
+            let mut spans = spans.filter(|words| words.len() > 1).peekable();
+            let is_there = spans.peek().is_none() || spans.any(|words| words.contains(&below));
+            assert!(below.is_empty() || is_there, "{name} is not in commands.md");
         }
     }
 

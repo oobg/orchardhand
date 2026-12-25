@@ -2,7 +2,6 @@
 //! something will not work. The same facts as `ohand status`, but never a message as it
 //! came, because one can hold an address.
 
-use rmcp::schemars::{self, JsonSchema};
 use serde::Serialize;
 use tokio::time::Duration;
 
@@ -18,7 +17,7 @@ use crate::cli::{
 const LOW: u8 = 20;
 
 /// What nobody could tell is `unknown`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(untagged)]
 pub enum Told<T> {
     Known(T),
@@ -32,7 +31,7 @@ impl<T> From<Option<T>> for Told<T> {
 }
 
 /// What nobody could tell is `unknown`.
-#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Health {
     pub connected: bool,
     /// How it is reached.
@@ -55,7 +54,7 @@ pub struct Health {
     pub cause: Option<Why>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Stop {
     Unreachable,
@@ -67,29 +66,23 @@ pub enum Stop {
     DeveloperImageMissing,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Why {
     pub code: &'static str,
-    pub message: &'static str,
-    /// One step that may help. It is for the user.
-    pub next: &'static str,
+    pub message: String,
+    /// What the user can do, in words for the user. Several steps have numbers.
+    pub next: String,
 }
 
 impl From<Cause> for Why {
     fn from(cause: Cause) -> Self {
-        let (message, next) = match cause {
-            // Its words are about a message, which is not told here.
-            Cause::Unknown => (
-                "Nobody can tell why.",
-                "Run `ohand status` on the computer to see which step failed.",
-            ),
-            Cause::PairingFile => (cause.means(), "Run `ohand status` on the computer."),
-            cause => (cause.means(), cause.next()),
-        };
+        // The user may be far away from it.
+        let there = |words: &str| words.replace("this computer", "the computer that runs ohand");
+        let (message, next) = cause.without_message();
         Self {
             code: cause.as_str(),
-            message,
-            next,
+            message: there(message),
+            next: there(next),
         }
     }
 }
@@ -103,7 +96,7 @@ impl Health {
             *known.unwrap_or(&Cause::Unknown)
         });
         let image = match cause {
-            Some(Cause::Preparing | Cause::DeveloperImage) => Some(false),
+            Some(Cause::Preparing | Cause::DeveloperImage | Cause::NoInternet) => Some(false),
             _ => status.developer_image,
         };
         let is_low = status.battery.is_some_and(|percent| percent <= LOW);

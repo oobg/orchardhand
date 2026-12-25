@@ -68,6 +68,9 @@ whys! {
     NOT_PROTECTED
         "this app is not protected"
         "이 앱은 보호하고 있지 않습니다.";
+    ONLY_SETTINGS
+        "only the Settings app can be opened this way: {0}"
+        "이렇게 열 수 있는 앱은 설정 앱뿐입니다. 설정 앱의 번들 ID는 {0}입니다.";
     NEEDS_BUNDLE_ID
         "give the app's bundle ID, e.g. com.example.bank"
         "com.example.bank처럼 앱의 번들 ID를 넣으세요. `ohand apps` 명령으로 볼 수 있습니다.";
@@ -98,6 +101,9 @@ whys! {
     CERTIFICATE_NEEDED
         "nothing was changed. `ohand serve` runs for {0}, and no agent could connect with a certificate without that name. Add --allow-host {1}, or stop the server first"
         "아무것도 바꾸지 않았습니다. `ohand serve`가 {0} 이름으로 실행 중이라, 그 이름이 없는 인증서로는 에이전트가 연결할 수 없습니다. --allow-host {1} 옵션을 더하거나 먼저 서버를 멈추세요.";
+    EDITED_UNREADABLE
+        "nothing was changed, because what you wrote cannot be read. It is still in {0}: {1}. Save it as UTF-8 text, and use it with `ohand preset save`"
+        "아무것도 바꾸지 않았습니다. 편집기에서 쓴 내용을 읽을 수 없습니다. 쓴 내용은 {0} 파일에 그대로 있습니다. UTF-8 텍스트로 다시 저장하고 `ohand preset save` 명령으로 쓰세요. 이유는 영어로 이렇습니다. {1}";
     MARK_STAYS
         "you still have control, because {0} cannot be deleted: {1}. Delete it yourself, and run `ohand give` again"
         "제어권은 아직 나에게 있습니다. {0} 파일을 지우지 못했기 때문입니다. 그 파일을 직접 지우고 `ohand give` 명령을 다시 실행하세요. 지우지 못한 이유는 영어로 이렇습니다. {1}";

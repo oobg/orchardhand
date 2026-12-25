@@ -65,7 +65,8 @@ pub enum ToKeeper {
         address: Address,
         ask: Ask,
     },
-    /// After `Net`: the person has heard enough and waits for the result.
+    /// After `Net`: the person has heard enough and waits for the result. After `Work`:
+    /// the person stopped it. The answer is `Done` when it had not begun.
     Enough,
     Describe,
     /// The same as `Describe`, but only for this iPhone.

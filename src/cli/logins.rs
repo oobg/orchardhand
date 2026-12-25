@@ -289,7 +289,7 @@ pub async fn allow(
         unlocks: &unlocks,
     };
     let question = question.question(language);
-    let answer = person(question).await;
+    let answer = person.ask(question).await;
     if answer.as_deref().map(str::trim) != Some("yes") {
         return Err(Error::Invalid(heard::declined(language).into()));
     }

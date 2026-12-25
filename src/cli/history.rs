@@ -20,7 +20,10 @@ use super::{
     reason::Code,
     saved, uses,
 };
-use crate::phone::{Error, Result};
+use crate::{
+    phone::{Error, Result},
+    plain,
+};
 
 const FILE: &str = "history.jsonl";
 /// Beside it, while it is written anew.
@@ -78,12 +81,14 @@ impl Entry {
     pub fn line(&self) -> String {
         let outcome = serde_json::to_value(self.outcome).unwrap_or_default();
         let outcome = outcome.as_str().unwrap_or_default();
-        let reason = self.reason.as_deref().unwrap_or_default();
-        let line = format!(
-            "{}  {:<7}  {outcome:<8}  {:>6} ms  {reason}",
-            self.at, self.command, self.ms
-        );
-        line.trim_end().to_owned()
+        let mut parts = vec![
+            self.at.clone(),
+            plain::left(&self.command, 7),
+            plain::left(outcome, 8),
+            format!("{} ms", plain::right(self.ms, 6)),
+        ];
+        parts.extend(self.reason.clone());
+        parts.join(plain::gap())
     }
 }
 
@@ -109,7 +114,7 @@ pub fn kind(request: &Request) -> &'static str {
         Request::Swipe { .. } | Request::SwipeRead { .. } => "swipe",
         Request::Slide { .. } => "slide",
         Request::Key { .. } => "key",
-        Request::Type { .. } => "type",
+        Request::Type { .. } | Request::TypeRead { .. } => "type",
         Request::Login { .. } => LOGIN,
         Request::Open { .. } | Request::Link { .. } => "open",
         Request::Go { to: Go::Home, .. } => "home",
@@ -117,7 +122,7 @@ pub fn kind(request: &Request) -> &'static str {
         Request::Go {
             to: Go::Recents, ..
         } => "recents",
-        Request::Batch { .. } => "run",
+        Request::Batch { .. } | Request::Keys { .. } => "run",
     }
 }
 

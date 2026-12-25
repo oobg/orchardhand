@@ -60,17 +60,7 @@ pub fn list(dir: &Path) -> Vec<(String, String, usize)> {
 pub async fn reveal(dir: &Path, name: &str, person: Option<&Person>) -> Result<bool> {
     let own = Own::load(dir, name)?;
     let person = own::by_owner(person)?;
-    let values = match own.blanks().len() {
-        0 => "no values".to_owned(),
-        1 => "one value".to_owned(),
-        count => format!("{count} values"),
-    };
-    let question = format!(
-        "Agents that use `ohand serve` will see the name {name}, the app {app}, and that it takes \
-         {values}.\nEvery agent that you let in sees this, and so does the service behind it.\n\
-         They do not see the steps, and they cannot run it.\nShow it to them? [y/N] ",
-        app = own.app()
-    );
+    let question = own::show_to_agents(name, own.app(), own.blanks().len(), person.language());
     if !own::agrees(person, question).await {
         return Ok(false);
     }

@@ -107,9 +107,11 @@ fn slow_keys(phone: &Fake, touch: Duration) {
 }
 
 async fn allow(dir: &Path) {
-    let person: Box<logins::Person> = Box::new(|_| Box::pin(async { Some("yes".into()) }));
+    let person = logins::Person::new(Language::English, |_| {
+        Box::pin(async { Some("yes".into()) })
+    });
     let vault = Pretend::new(Duration::ZERO);
-    let allowed = logins::allow(dir, &*vault, Some(&*person), "Shop", APP, Language::English);
+    let allowed = logins::allow(dir, &*vault, Some(&person), "Shop", APP, Language::English);
     allowed.await.unwrap();
 }
 
@@ -449,11 +451,12 @@ async fn taking_the_entry_back_ends_the_typing() {
 #[tokio::test]
 async fn a_login_that_waits_is_ended_too() {
     let both = ready(Pretend::new(Duration::ZERO)).await;
-    let (waited, answer, ()) = tokio::join!(
-        both.ask(two_seconds()),
+    let now = std::time::Instant::now;
+    let ((waited, over), (answer, answered), ()) = tokio::join!(
+        async { (both.ask(two_seconds()).await, now()) },
         async {
             in_use(&both.server.phone).await;
-            both.ask(login()).await
+            (both.ask(login()).await, now())
         },
         async {
             in_use(&both.server.phone).await;
@@ -466,6 +469,8 @@ async fn a_login_that_waits_is_ended_too() {
         (answer.outcome, code(&answer)),
         (Ending::NotSent, "stopped")
     );
+    // It does not wait for its turn to say so.
+    assert!(answered + Duration::from_millis(500) < over);
     // Only the other command did something, and the entry was not tried.
     assert_eq!(both.server.phone.actions(), ["home"]);
     both.server.phone.show(app_in_front(APP));
@@ -626,6 +631,98 @@ async fn whoever_follows_the_screen_hears_of_a_login_once_it_is_over() {
     let (version, address) = (wire::VERSION.to_owned(), both.address.clone());
     let (during, after) = told_meanwhile(&both, ToKeeper::Follow { version, address }).await;
     assert!(during == 0 && after <= 2, "{during} {after}");
+}
+
+/// Three keys next to each other.
+fn calculator() -> RawTree {
+    let key = |(n, name): (u8, &str)| RawElement {
+        name: Some(name.into()),
+        frame: Some([20.0 + 90.0 * f64::from(n), 600.0, 80.0, 80.0]),
+        traits: Some(1),
+        ..RawElement::default()
+    };
+    RawTree {
+        orientation: Some(crate::control::tree::Orientation::Portrait),
+        app_name: Some("Calculator".into()),
+        elements: (0..).zip(["1", "2", "3"]).map(key).collect(),
+        ..sign_in()
+    }
+}
+
+/// Presses them in a row, with a picture afterwards.
+fn row() -> Request {
+    let names = ["1", "2", "3"].map(|name| vec![name.to_owned()]);
+    Request::Keys {
+        row: crate::elements::Row {
+            app: CALCULATOR.into(),
+            first: names[0].clone(),
+            keys: names.into(),
+            presses: vec![0, 1, 2],
+        },
+        show: true,
+    }
+}
+
+const CALCULATOR: &str = "com.apple.calculator";
+
+#[tokio::test]
+async fn a_row_of_keys_gives_no_picture_and_no_news_while_a_login_runs() {
+    let both = ready(Pretend::new(Duration::ZERO)).await;
+    let phone = &both.server.phone;
+    slow_keys(phone, Duration::from_millis(50));
+    both.ask(Request::Screen).await;
+    let mut client = wire::connect(&both.dir).await.unwrap();
+    let (version, address) = (wire::VERSION.to_owned(), both.address.clone());
+    let follow = ToKeeper::Moves { version, address };
+    wire::send(&mut client, &follow, &[]).await.unwrap();
+    let mut news = Vec::new();
+    let following = async {
+        while wire::receive::<FromKeeper>(&mut client).await.is_ok() {
+            news.push(std::time::Instant::now());
+        }
+    };
+    let login = async {
+        let answer = both.ask(login()).await;
+        assert_eq!(answer.outcome, Ending::Sent, "{answer:?}");
+    };
+    let pressing = async {
+        in_use(phone).await;
+        let answer = both.ask(row()).await;
+        (answer, std::time::Instant::now())
+    };
+    let watching = async {
+        in_use(phone).await;
+        let began = std::time::Instant::now();
+        wait_while!(phone.actions().len() < PASSWORD.len());
+        // The login is not over yet, and the row finds its app when it has its turn.
+        sleep(Duration::from_secs(1)).await;
+        assert!(both.desk.logins().is_running());
+        phone.show(app_in_front(CALCULATOR));
+        phone.shows(calculator());
+        while both.desk.logins().is_running() {
+            assert_eq!(phone.actions().len(), PASSWORD.len());
+            sleep(Duration::from_millis(5)).await;
+        }
+        (began, std::time::Instant::now())
+    };
+    let all = async {
+        let ((), (answer, answered), (began, ended)) = tokio::join!(login, pressing, watching);
+        // What the row did is heard.
+        sleep(Duration::from_millis(1500)).await;
+        (answer, answered, began, ended)
+    };
+    let (answer, answered, began, ended) = tokio::select! {
+        done = all => done,
+        () = following => panic!("it hung up"),
+    };
+    assert_eq!(answer.outcome, Ending::Sent, "{answer:?}");
+    assert!(answered > ended);
+    assert_eq!(phone.actions().len(), PASSWORD.len() + 2 * 3);
+    // The end is seen a few milliseconds late here.
+    let soon = Duration::from_millis(50);
+    let is_meanwhile = |at: &&std::time::Instant| **at > began && **at + soon < ended;
+    assert_eq!(news.iter().filter(is_meanwhile).count(), 0);
+    assert!(news.iter().any(|at| *at + soon >= ended));
 }
 
 #[tokio::test]
