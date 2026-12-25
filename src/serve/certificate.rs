@@ -36,7 +36,10 @@ use super::{
 };
 use crate::{
     aloud::warn_once,
-    cli::setup::words::{Line, Words},
+    cli::{
+        setup::words::{Line, Words},
+        why,
+    },
     phone::{Error, Result},
 };
 
@@ -84,10 +87,7 @@ fn failed(e: impl std::fmt::Display) -> Error {
 
 /// Never says what is in the file.
 fn damaged() -> Error {
-    Error::Invalid(format!(
-        "{FILE} in the settings folder is damaged. `ohand certificate replace` makes a new one \
-         and disconnects every agent"
-    ))
+    why::CERTIFICATE_DAMAGED.error(&[FILE])
 }
 
 fn date(seconds: u64) -> Result<OffsetDateTime> {
@@ -182,9 +182,7 @@ impl Authority {
     fn open(store: &Store) -> Result<(Vec<u8>, Self)> {
         let file = store.dir().join(FILE);
         if !fs::exists(&file).map_err(|e| unreadable(&e))? {
-            return Err(Error::Invalid(
-                "there is no certificate yet. `ohand serve` makes it when it starts".into(),
-            ));
+            return Err(why::NO_CERTIFICATE.error(&[]));
         }
         // Without the lock, because this can take a second on Windows.
         check(&file)?;
@@ -281,10 +279,7 @@ pub fn replace(store: &Store, names: Vec<String>) -> Result<usize> {
         names.filter(|name| !is_within(name, &[])).collect()
     };
     if let Some(name) = served.iter().find(|name| !is_within(name, &names)) {
-        return Err(Error::Invalid(format!(
-            "nothing was changed. `ohand serve` runs for {name}, and no agent could connect with a \
-             certificate without that name. Add --allow-host {name}, or stop the server first"
-        )));
+        return Err(why::CERTIFICATE_NEEDED.error(&[name, name]));
     }
     store.update(|state| {
         let gone = state.disconnect_all();
