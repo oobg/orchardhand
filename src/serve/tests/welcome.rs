@@ -637,9 +637,10 @@ async fn nobody_can_bother_the_owner() {
     let (_, left) = home.asks().await;
     let shown = async || home.send("/step", &code).await.1["asks"].clone();
     let before = shown().await;
-    home.server.store.wait(119);
+    // The time that really passes counts too.
+    home.server.store.wait(90);
     assert_eq!(shown().await, before);
-    home.server.store.wait(1);
+    home.server.store.wait(30);
     assert_eq!(shown().await, Value::Null);
     let late = home.decides(&code, &before["id"], true).await.1;
     assert_eq!(late["done"], false);
