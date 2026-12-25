@@ -43,7 +43,7 @@ use crate::{
     guide,
     phone::Point,
     serve::state::is_bundle_id,
-    vault::{Failure, OnePassword, Vault},
+    vault::{self, Failure, OnePassword, Vault},
 };
 
 /// How often a running input looks whether the owner took control.
@@ -1807,7 +1807,7 @@ impl Session {
         submit: bool,
         timer: &mut Timer,
     ) -> Result<Answer, Why> {
-        let vault = self.vault.clone().ok_or_else(|| {
+        let program = self.vault.clone().ok_or_else(|| {
             Why::new(
                 Code::NeverHere,
                 "`ohand login` does not work while `ohand serve` runs yet",
@@ -1832,7 +1832,8 @@ impl Session {
         field.map_err(|reason| Why::from(&reason))?;
         let place = allowed.place();
         logins::asking(&dir, &allowed)?;
-        let secret = vault.password(&allowed.program, &place);
+        vault::leave_no_dump();
+        let secret = program.password(&allowed.program, &place);
         let secret = self.while_permitted(secret).await?;
         if matches!(secret, Ok(_) | Err(Failure::NotInstalled)) {
             logins::came(&dir, &allowed)?;
