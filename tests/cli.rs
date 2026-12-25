@@ -1915,7 +1915,9 @@ fn the_help_is_the_same_everywhere_and_needs_no_iphone() {
         .iter()
         .find(|c| c["name"] == "tap")
         .unwrap();
-    assert_eq!(tap["arguments"][0]["type"], "number");
+    // It can also be a place such as @calc.7.
+    assert_eq!(tap["arguments"][0]["type"], "string");
+    assert_eq!(tap["arguments"][1]["type"], "number");
     assert_eq!(all["this_computer"]["iphone_saved"], false);
 
     let wrong = run(&["tpa", "0.5", "0.5"]);

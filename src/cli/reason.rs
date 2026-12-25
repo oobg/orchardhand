@@ -54,7 +54,7 @@ codes! {
         "Another app came to the front while the picture was taken or the screen was read."
         "Repeat the command.";
     WrongApp "wrong_app"
-        "The app in front is not the one in your last picture, or not the one of the screen that --screen names."
+        "The app in front is not the one in your last picture, not the one of the screen that --screen names, or not the one of a saved place."
         "Look again with `ohand screen --image now.png` or `ohand screen`, and check where you are.";
     AppNotFound "app_not_found"
         "No app has a name like this, or several do."
@@ -203,6 +203,9 @@ codes! {
     Iphone "iphone"
         "The iPhone answered with an error, or the connection broke."
         "Read the message. Look with `ohand screen --image now.png` before you go on. It also connects again.";
+    AppsSilent "apps_silent"
+        "The iPhone answers, but not when it is asked for its apps or to open one."
+        "Ask the owner to restart the iPhone and unlock it once. That helped the one time that this was seen.";
     NetFailed "net_failed"
         "`ohand net` could not read what Safari sends and receives."
         "Read the message. Safari has to be open, and the Web Inspector has to be on in its settings. Only the owner turns that on.";

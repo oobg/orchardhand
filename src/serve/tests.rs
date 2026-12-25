@@ -467,6 +467,33 @@ async fn says_whether_an_action_was_sent_and_never_repeats_it() {
 }
 
 #[tokio::test]
+async fn says_that_only_apps_get_no_answer() {
+    let phone = Fake::with(Trouble::Apps);
+    let store = temporary();
+    let limits = Limits {
+        open: Duration::from_millis(300),
+        ..quick()
+    };
+    let from = phone.clone();
+    let desk = Desk::open(move || from.clone(), Arc::new(store.clone()), limits, None).unwrap();
+    let server = start_at(phone, tailnet::allow, store, desk).await;
+    let capture = server.look().await;
+    let open = json!({ "app": "com.example.other", "capture": capture });
+    let opened = result(server.call("iphone_open_app", open)).await;
+    assert_eq!(opened["structuredContent"]["outcome"], "unknown");
+    assert!(opened.to_string().contains("Restarting"), "{opened}");
+    let status = result(server.call("iphone_status", json!({}))).await;
+    let said = status["content"][0]["text"].as_str().unwrap();
+    assert!(said.contains("not when it is asked for its apps"), "{said}");
+    server.phone.trouble(Trouble::None);
+    server.look().await;
+    let open = json!({ "app": "com.example.other" });
+    result(server.call("iphone_open_app", open)).await;
+    let status = result(server.call("iphone_status", json!({}))).await;
+    assert_eq!(status["content"][0]["text"], "ready");
+}
+
+#[tokio::test]
 async fn an_unknown_result_needs_a_new_look() {
     let server = start(Fake::with(Trouble::Silence)).await;
     let capture = server.look().await;

@@ -7,7 +7,7 @@ use super::{calls::Call, reason::Code};
 use crate::{
     check::{Language, Refusal},
     control::{self, Front, Outcome, Reason, tree::Unread},
-    elements::{Choice, List, Named, NoPick, Part, Unclear},
+    elements::{Choice, List, Named, NoPick, Part, Spot, Unclear},
 };
 
 /// `capture` names the picture the caller has just looked at. Without it, the
@@ -46,6 +46,17 @@ pub enum Request {
     /// Reads the screen right before it, so it needs no picture.
     TapNamed {
         named: Named,
+        press: Press,
+        wait: Wait,
+        show: bool,
+    },
+    /// What would find this again later. Nothing is tapped.
+    Spot {
+        named: Named,
+    },
+    /// Like [`Request::TapNamed`], for what [`Request::Spot`] found.
+    TapSpot {
+        spot: Spot,
         press: Press,
         wait: Wait,
         show: bool,
@@ -126,6 +137,7 @@ impl Request {
                 | Self::Screen
                 | Self::Read { .. }
                 | Self::Choices { .. }
+                | Self::Spot { .. }
                 | Self::Check { .. }
         )
     }
@@ -473,6 +485,7 @@ impl From<&Reason> for Why {
             Reason::Moved => Code::ScreenChanged,
             Reason::OldMark => Code::OldScreen,
             Reason::Incomplete => Code::Incomplete,
+            Reason::AppsSilent => Code::AppsSilent,
             Reason::Phone(_) => Code::Iphone,
             _ => Code::Refused,
         };
@@ -542,6 +555,9 @@ pub struct Answer {
     /// What can be tapped now.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub list: Option<List>,
+    /// For [`Request::Spot`].
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub spot: Option<Spot>,
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub timing: Vec<Step>,
     /// What a preset relied on without being able to check it.
@@ -579,6 +595,7 @@ impl Answer {
             choices: Vec::new(),
             screen: None,
             list: None,
+            spot: None,
             timing: Vec::new(),
             calls: Vec::new(),
             unchecked: Vec::new(),

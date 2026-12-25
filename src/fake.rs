@@ -12,8 +12,8 @@ use tokio::sync::{broadcast, watch};
 
 use crate::{
     control::{
-        App, Asking, Button, Changes, Connect, Device, Fault, Front, Input, Launch, Reading, Say,
-        Scene, Touch, TreeReading,
+        App, Asking, Button, Changes, Connect, Device, Fault, Front, Input, Launch, Listing,
+        Reading, Say, Scene, Touch, TreeReading,
         tree::{RawElement, RawTree, Unread},
     },
     phone::Point,
@@ -69,6 +69,8 @@ pub enum Trouble {
     NoText,
     /// What is opened keeps moving, like a film.
     Playing,
+    /// Listing and opening apps gets no answer, and nothing opens.
+    Apps,
 }
 
 /// How long a real iPhone takes for each thing. Without it, everything is done at
@@ -547,19 +549,29 @@ impl Device for Fake {
             .map_err(|e| Fault::Failed(e.to_string()))
     }
 
-    async fn apps(&mut self) -> Result<Vec<App>, Fault> {
+    fn apps(&mut self) -> Listing {
+        let is_silent = self.state().trouble == Trouble::Apps;
         let app = |name: &str, bundle_id: &str| App {
             name: name.into(),
             bundle_id: bundle_id.into(),
         };
-        Ok(vec![
+        let apps = vec![
             app("Orchard", "com.example.orchard"),
             app("Passwords", "com.apple.Passwords"),
-        ])
+        ];
+        Box::pin(async move {
+            if is_silent {
+                std::future::pending::<()>().await;
+            }
+            Ok(apps)
+        })
     }
 
     async fn launch(&mut self, app: &Launch) -> Result<(), Fault> {
         self.before_action()?;
+        if self.state().trouble == Trouble::Apps {
+            std::future::pending::<()>().await;
+        }
         self.act(format!("open {}", app.app)).await?;
         self.takes(|pace| pace.launch).await;
         let mut state = self.state();
