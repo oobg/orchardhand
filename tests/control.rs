@@ -642,7 +642,7 @@ impl Device for Line {
                 (p.endless, p.is_stuck) = (p.endless - 1, true);
             }
             if let Ok(tree) = &mut tree {
-                tree.has_ended = !p.is_stuck;
+                tree.has_ended &= !p.is_stuck;
                 tree.has_ids &= !quick;
                 match p.form.is_empty() {
                     true => {
