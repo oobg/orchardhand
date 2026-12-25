@@ -270,6 +270,16 @@ pub enum Path {
         #[serde(default)]
         hold: f64,
     },
+    /// Two fingers on opposite sides of a point.
+    Two {
+        around: (f64, f64),
+        /// How far they are apart, as parts of the width of the screen.
+        from: f64,
+        to: f64,
+        /// In degrees and clockwise.
+        turn: f64,
+        seconds: f64,
+    },
 }
 
 /// One key of a keyboard, or a button on the side of the iPhone.

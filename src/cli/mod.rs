@@ -79,6 +79,8 @@ use zones::{Area, Zone, Zones};
 
 /// Slow enough that a list does not glide far.
 const SWIPE_SECONDS: f64 = 0.5;
+/// How far apart two fingers are at most, as a part of the width of the screen.
+const WIDE: f64 = 0.6;
 
 #[derive(Subcommand)]
 pub enum Command {
@@ -203,6 +205,40 @@ pub enum Command {
         /// Up or down inside of this zone from `ohand zone`
         #[arg(long = "in", value_name = "ZONE", conflicts_with_all = ["time", "hold"])]
         zone: Option<String>,
+        #[command(flatten)]
+        look: Look,
+        #[command(flatten)]
+        out: Out,
+    },
+    /// Zoom with two fingers around a point
+    Pinch {
+        /// From 0 at the left edge to 1 at the right
+        x: f64,
+        /// From 0 at the top to 1 at the bottom
+        y: f64,
+        /// How much larger it gets: 2 opens the fingers to twice as far apart, 0.5 closes them to half
+        #[arg(long, value_name = "FACTOR", value_parser = zoom)]
+        zoom: f64,
+        /// How long it takes, up to 10
+        #[arg(long, value_name = "SECONDS", default_value_t = SWIPE_SECONDS)]
+        time: f64,
+        #[command(flatten)]
+        look: Look,
+        #[command(flatten)]
+        out: Out,
+    },
+    /// Turn two fingers around a point
+    Rotate {
+        /// From 0 at the left edge to 1 at the right
+        x: f64,
+        /// From 0 at the top to 1 at the bottom
+        y: f64,
+        /// How far, clockwise. Less than 0 turns the other way
+        #[arg(long, value_name = "DEGREES", allow_negative_numbers = true)]
+        by: f64,
+        /// How long it takes, up to 10
+        #[arg(long, value_name = "SECONDS", default_value_t = SWIPE_SECONDS)]
+        time: f64,
         #[command(flatten)]
         look: Look,
         #[command(flatten)]
@@ -2091,6 +2127,37 @@ fn request(command: Command) -> Result<Asked> {
             };
             (request, look.image, out)
         }
+        Command::Pinch {
+            x,
+            y,
+            zoom,
+            time,
+            look,
+            out,
+        } => {
+            let (from, to) = if zoom > 1.0 {
+                (WIDE / zoom, WIDE)
+            } else {
+                (WIDE, WIDE * zoom)
+            };
+            (
+                two_fingers((x, y), from, to, 0.0, time, &look),
+                look.image,
+                out,
+            )
+        }
+        Command::Rotate {
+            x,
+            y,
+            by,
+            time,
+            look,
+            out,
+        } => (
+            two_fingers((x, y), WIDE, WIDE, by, time, &look),
+            look.image,
+            out,
+        ),
         Command::Slide {
             name,
             to,
@@ -2184,6 +2251,37 @@ fn request(command: Command) -> Result<Asked> {
             return Err(Error::Invalid("this command does not work here".into()));
         }
     })
+}
+
+/// The fingers cannot begin or end closer together than a sixth of [`WIDE`].
+fn zoom(text: &str) -> std::result::Result<f64, String> {
+    let zoom: f64 = text.parse().map_err(|_| "not a number".to_owned())?;
+    if (1.0 / 6.0..=6.0).contains(&zoom) && zoom != 1.0 {
+        Ok(zoom)
+    } else {
+        Err("give a number between 0.17 and 6, but not 1".into())
+    }
+}
+
+fn two_fingers(
+    around: (f64, f64),
+    from: f64,
+    to: f64,
+    turn: f64,
+    seconds: f64,
+    look: &Look,
+) -> Request {
+    Request::Swipe {
+        path: answer::Path::Two {
+            around,
+            from,
+            to,
+            turn,
+            seconds,
+        },
+        capture: look.capture.clone(),
+        show: look.image.is_some(),
+    }
 }
 
 fn swipe_path(words: &[String], seconds: Option<f64>, hold: Option<f64>) -> Result<answer::Path> {

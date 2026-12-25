@@ -111,6 +111,71 @@ pub enum Touch {
     Down(Point),
     Move(Point),
     Up(Point),
+    /// Several fingers in the same moment.
+    Several(Fingers),
+}
+
+impl Touch {
+    /// Whether nothing touches the screen after it.
+    pub fn is_up(&self) -> bool {
+        match self {
+            Self::Down(_) | Self::Move(_) => false,
+            Self::Up(_) => true,
+            Self::Several(fingers) => !fingers.are_down,
+        }
+    }
+
+    /// Where the fingers are.
+    fn places(&self) -> &[Point] {
+        match self {
+            Self::Down(at) | Self::Move(at) | Self::Up(at) => std::slice::from_ref(at),
+            Self::Several(fingers) => fingers.at(),
+        }
+    }
+
+    /// The same fingers, lifted where they are.
+    fn lifted(self) -> Self {
+        match self {
+            Self::Down(at) | Self::Move(at) | Self::Up(at) => Self::Up(at),
+            Self::Several(fingers) => Self::Several(Fingers {
+                are_down: false,
+                ..fingers
+            }),
+        }
+    }
+}
+
+/// The iPhone takes no more at once.
+pub const MAX_FINGERS: usize = 5;
+
+/// Where several fingers are. They go down and up together.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Fingers {
+    /// The unused ones are at the place of the last.
+    at: [Point; MAX_FINGERS],
+    count: usize,
+    pub are_down: bool,
+}
+
+impl Fingers {
+    /// `None` without a finger, and with more than [`MAX_FINGERS`].
+    pub fn down(at: &[Point]) -> Option<Self> {
+        let last = *at.last()?;
+        if at.len() > MAX_FINGERS {
+            return None;
+        }
+        let mut all = [last; MAX_FINGERS];
+        all[..at.len()].copy_from_slice(at);
+        Some(Self {
+            at: all,
+            count: at.len(),
+            are_down: true,
+        })
+    }
+
+    pub fn at(&self) -> &[Point] {
+        &self.at[..self.count]
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -926,6 +991,35 @@ pub struct Swipe {
     pub time: Duration,
 }
 
+/// Several fingers that go down, move and lift together.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Gesture {
+    pub expect: Option<Expect>,
+    /// As in [`Swipe::seen`].
+    pub seen: Option<ShotId>,
+    pub fingers: Moves,
+    /// How long they rest before they move.
+    pub hold: Duration,
+    /// How long they move until they lift. Together with `hold` up to 10 seconds.
+    pub time: Duration,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Moves {
+    /// Two fingers on opposite sides of a point.
+    Two {
+        around: Point,
+        /// How far they are apart at first, as a part of the width of the screen.
+        from: f64,
+        /// How far they are apart in the end. More than `from` zooms in, less zooms out.
+        to: f64,
+        /// How far they turn meanwhile, in degrees and clockwise.
+        turn: f64,
+    },
+    /// Where each finger starts and ends, for 2 to [`MAX_FINGERS`] of them.
+    Paths(Vec<(Point, Point)>),
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Key {
     Return,
@@ -1312,6 +1406,7 @@ enum Ask {
     SlideRead(SlideRead, Pick, oneshot::Sender<Report>),
     Scroll(Scroll, oneshot::Sender<Report>),
     Swipe(Swipe, oneshot::Sender<Report>),
+    Gesture(Gesture, oneshot::Sender<Report>),
     Go(Go, Vec<String>, oneshot::Sender<Report>),
     Key(KeyPress, Wait, oneshot::Sender<Report>),
     Type(Type, Wait, oneshot::Sender<Report>),
@@ -1323,6 +1418,7 @@ impl Ask {
         match self {
             Self::Open(..) | Self::Tap(..) | Self::TapRead(..) => true,
             Self::Scroll(..) | Self::Swipe(..) | Self::SlideRead(..) => true,
+            Self::Gesture(..) => true,
             Self::Go(..) | Self::Key(..) | Self::Type(..) | Self::Batch(..) => true,
             Self::Front(_) | Self::FrontAndPower(_) | Self::Apps(_) | Self::Resolve(..) => false,
             Self::Look(..) | Self::Tree(..) | Self::Capture(..) => false,
@@ -1783,6 +1879,11 @@ impl Control {
 
     pub async fn swipe(&self, swipe: Swipe) -> Report {
         self.input(|tx| Ask::Swipe(swipe, tx)).await
+    }
+
+    /// Several fingers at once. If it is cut short, all of them are lifted.
+    pub async fn gesture(&self, gesture: Gesture) -> Report {
+        self.input(|tx| Ask::Gesture(gesture, tx)).await
     }
 
     /// Go home, back or to the app switcher. This needs no expected app and no look

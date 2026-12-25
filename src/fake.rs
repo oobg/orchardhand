@@ -697,13 +697,30 @@ impl Device for Fake {
                 self.act(place("down", at)).await
             }
             Touch::Move(_) => Ok(()),
-            Touch::Up(at) => {
+            Touch::Several(fingers) if fingers.are_down => {
+                let is_down = std::mem::replace(&mut self.state().finger, true);
+                if !is_down {
+                    for at in fingers.at() {
+                        self.act(place("down", *at)).await?;
+                    }
+                }
+                Ok(())
+            }
+            Touch::Up(_) | Touch::Several(_) => {
                 if self.state().trouble == Trouble::Lift {
                     std::future::pending::<()>().await;
                 }
                 let mut state = self.state();
                 state.finger = false;
-                state.actions.push(place("up", at));
+                match touch {
+                    Touch::Several(fingers) => {
+                        let ups = fingers.at().iter().map(|at| place("up", *at));
+                        state.actions.extend(ups);
+                    }
+                    Touch::Down(at) | Touch::Move(at) | Touch::Up(at) => {
+                        state.actions.push(place("up", at));
+                    }
+                }
                 state.is_dark = !state.is_dark;
                 drop(state);
                 self.moves();

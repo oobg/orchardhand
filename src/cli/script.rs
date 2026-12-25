@@ -301,6 +301,28 @@ mod tests {
     }
 
     #[test]
+    fn a_zoom_is_a_factor_and_an_angle_can_be_negative() {
+        for good in [
+            "pinch 0.5 0.5 --zoom 2",
+            "pinch 0.5 0.5 --zoom 0.5 --time 1",
+            "rotate 0.5 0.5 --by 90",
+            "rotate 0.5 0.5 --by -45",
+        ] {
+            assert!(command(good).is_ok(), "{good}");
+        }
+        for bad in [
+            "pinch 0.5 0.5",
+            "pinch 0.5 0.5 --zoom 1",
+            "pinch 0.5 0.5 --zoom 0",
+            "pinch 0.5 0.5 --zoom NaN",
+            "pinch 0.5 0.5 --zoom 7",
+            "rotate 0.5 0.5",
+        ] {
+            assert!(command(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
     fn a_swipe_takes_a_direction_or_two_points() {
         let path = |line: &str| match command(line).unwrap() {
             Some(Command::Swipe {

@@ -32,8 +32,8 @@ use crate::{
     check,
     control::{
         self, APPS_SILENT, Batch, BatchReport, Change, Connect, Control, Direction, Expect, Field,
-        Front, Halt, KeyPress, Launch, Limits, Link, Method, Outcome, Reason, Report, Say, Scroll,
-        Shot, ShotId, SlideRead, Swipe, Tap, TapRead, Target,
+        Front, Gesture, Halt, KeyPress, Launch, Limits, Link, Method, Moves, Outcome, Reason,
+        Report, Say, Scroll, Shot, ShotId, SlideRead, Swipe, Tap, TapRead, Target,
         keys::Layout,
         tree::{Frame, Read, Tree, Unread},
     },
@@ -793,6 +793,15 @@ impl Session {
                 seconds_of(*seconds)?;
                 seconds_of(*hold)?;
             }
+            Request::Swipe {
+                path: Path::Two {
+                    around, seconds, ..
+                },
+                ..
+            } => {
+                point(around.0, around.1)?;
+                seconds_of(*seconds)?;
+            }
             _ => {}
         }
         let expect = Some(self.app_in(&seen)?);
@@ -804,6 +813,10 @@ impl Session {
                 path: Path::Points { from, .. },
                 ..
             } => vec![point(from.0, from.1)?],
+            Request::Swipe {
+                path: Path::Two { around, .. },
+                ..
+            } => vec![point(around.0, around.1)?],
             _ => Vec::new(),
         };
         self.compare(&mut seen, points, timer).await?;
@@ -864,6 +877,33 @@ impl Session {
                 };
                 timer
                     .time("input", self.watched(control.swipe(swipe)))
+                    .await
+            }
+            Request::Swipe {
+                path:
+                    Path::Two {
+                        around,
+                        from,
+                        to,
+                        turn,
+                        seconds,
+                    },
+                ..
+            } => {
+                let gesture = Gesture {
+                    expect,
+                    seen: shot,
+                    fingers: Moves::Two {
+                        around: point(around.0, around.1)?,
+                        from: *from,
+                        to: *to,
+                        turn: *turn,
+                    },
+                    hold: Duration::ZERO,
+                    time: seconds_of(*seconds)?,
+                };
+                timer
+                    .time("input", self.watched(control.gesture(gesture)))
                     .await
             }
             Request::Key { key, .. } => {

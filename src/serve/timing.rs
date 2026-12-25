@@ -314,7 +314,7 @@ impl<D: Device> Device for Timed<D> {
     async fn touch(&mut self, touch: Touch) -> Result<(), Fault> {
         self.hold();
         let result = self.inner.touch(touch).await;
-        if matches!(touch, Touch::Up(_)) {
+        if touch.is_up() {
             self.held = None;
         }
         result
