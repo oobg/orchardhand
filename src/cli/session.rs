@@ -1395,6 +1395,8 @@ impl Session {
                     how,
                     seen: screen.clone(),
                     direction: direction(*way),
+                    // The next reading does not wait for this by itself. Of a screen that
+                    // still moves it has only a part, or what was there before.
                     wait: match show {
                         true => control::Wait::Settled,
                         false => control::Wait::Drawn,
