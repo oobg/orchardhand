@@ -58,7 +58,7 @@ const NEEDS: &str = "it may not be undone, so a person has to agree at a termina
 pub type Person =
     dyn Fn(String) -> Pin<Box<dyn Future<Output = Option<String>> + Send>> + Send + Sync;
 
-async fn agrees(person: &Person, question: String) -> bool {
+pub(super) async fn agrees(person: &Person, question: String) -> bool {
     let line = person(question).await.unwrap_or_default();
     matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes")
 }
@@ -69,11 +69,24 @@ struct Saved {
     version: u32,
     app: String,
     steps: Vec<String>,
+    /// Only in a draft.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    by: Option<By>,
+}
+
+/// The agent that made a draft.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct By {
+    pub connection: String,
+    /// As the agent calls itself, so it can say anything.
+    pub agent: String,
 }
 
 pub struct Own {
     app: String,
     lines: Vec<String>,
+    by: Option<By>,
     steps: Vec<Step>,
 }
 
@@ -236,7 +249,12 @@ impl Own {
         if steps.len() > MOST_STEPS {
             return invalid(format!("at most {MOST_STEPS} steps are possible"));
         }
-        Ok(Self { app, lines, steps })
+        Ok(Self {
+            app,
+            lines,
+            by: None,
+            steps,
+        })
     }
 
     /// From a file with one step per line.
@@ -267,7 +285,16 @@ impl Own {
             return invalid("this preset is for another version of ohand");
         }
         // Somebody may have changed the file.
-        Self::new(saved.app, saved.steps).map_err(|e| damaged(e.to_string()))
+        let own = Self::new(saved.app, saved.steps).map_err(|e| damaged(e.to_string()))?;
+        Ok(own.made_by(saved.by))
+    }
+
+    pub(super) fn made_by(self, by: Option<By>) -> Self {
+        Self { by, ..self }
+    }
+
+    pub(super) fn by(&self) -> Option<&By> {
+        self.by.as_ref()
     }
 
     pub fn save(&self, dir: &Path, name: &str) -> Result<()> {
@@ -275,6 +302,7 @@ impl Own {
             version: VERSION,
             app: self.app.clone(),
             steps: self.lines.clone(),
+            by: self.by.clone(),
         };
         saved::replace(&file(dir, name), &saved)
     }
@@ -354,8 +382,12 @@ impl Own {
                 _ => return invalid(format!("write --ask into step {number} yourself")),
             }
         }
-        *self = Self::new(self.app.clone(), lines)?;
+        *self = Self::new(self.app.clone(), lines)?.made_by(self.by.take());
         Ok(())
+    }
+
+    pub(super) fn steps_in_app(&self) -> String {
+        format!("{} steps in {}", self.steps.len(), self.app)
     }
 
     pub fn about(&self) -> String {
@@ -364,7 +396,7 @@ impl Own {
         } else {
             ""
         };
-        format!("yours, {} steps in {}{asks}", self.steps.len(), self.app)
+        format!("yours, {}{asks}", self.steps_in_app())
     }
 
     pub fn describe(&self) -> String {

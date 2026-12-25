@@ -62,6 +62,7 @@ use super::{
 use crate::{
     media,
     native::{self, Native, REMOTE_PAIRING_PORT},
+    native_page::Apps,
     phone::Point,
     proxy::LocalProxy,
 };
@@ -539,6 +540,9 @@ impl IPhone {
         // A new service, so that a stale one cannot leave the result in doubt.
         if let Ok(mut old) = self.apps.try_lock() {
             *old = None;
+        }
+        if let Some(link) = &app.link {
+            return self.connect::<Apps>().await?.open(&app.app, link).await;
         }
         let mut client: AppServiceClient<Socket> = self.connect().await?;
         let arguments: Vec<&str> = app.arguments.iter().map(String::as_str).collect();
