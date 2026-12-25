@@ -155,13 +155,14 @@ enum Command {
         #[arg(long, value_name = "TEXT", conflicts_with_all = ["cable", "show_developer_mode", "for_agent"])]
         through: Option<String>,
         /// Which of your iPhones it is, by its name in Tailscale, if several are online
-        #[arg(long, value_name = "NAME", requires = "for_agent")]
+        // A flag that conflicts with what is there is not required, so that is said, too.
+        #[arg(long, value_name = "NAME", requires = "for_agent", conflicts_with_all = ["file", "show_developer_mode"])]
         iphone: Option<String>,
         /// Where the agent reaches this computer: one of its own Tailscale addresses
-        #[arg(long, value_name = "IP", requires = "for_agent")]
+        #[arg(long, value_name = "IP", requires = "for_agent", conflicts_with_all = ["file", "show_developer_mode"])]
         address: Option<IpAddr>,
         /// The port for that. It is only open during the pairing
-        #[arg(long, requires = "for_agent", default_value_t = for_agent::PORT)]
+        #[arg(long, requires = "for_agent", conflicts_with_all = ["file", "show_developer_mode"], default_value_t = for_agent::PORT)]
         port: u16,
     },
     /// Start a runner that is already installed

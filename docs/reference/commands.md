@@ -36,7 +36,7 @@ They work before or after the command. Without any, `ohand` uses the iPhone save
 | `labs [on\|off <NAME>]` | Lists [features to try](../cli.md#labs) before they are finished. The list is empty for now | No iPhone needed | |
 | `lock` | Turns the screen off. Only you can unlock it | Real iPhone | Not supported |
 | `pair <FILE> [--cable]` | Makes a pairing file over Wi-Fi with a 6-digit code, or over the cable. Refuses an existing file | Real iPhone | |
-| `pair --for-agent [--iphone <NAME>]` | For the owner, near the iPhone: helps an agent on another computer [to pair](../guides/cloud-agent.md#3-owner-decide-then-pair-the-iphone-with-the-vm). Keeps nothing. `--address` and `--port` say where the agent reaches this computer, the default port is `7718` | Pretend iPhone | Not supported |
+| `pair --for-agent [--iphone <NAME>]` | For the owner, near the iPhone: helps an agent on another computer [to pair](../guides/cloud-agent.md#3-owner-decide-then-pair-the-iphone-with-the-vm). Keeps nothing, but use a computer that you trust. `--address` and `--port` say where the agent reaches this computer, the default port is `7718` | Pretend iPhone | Not supported |
 | `pair <FILE> --through <TEXT>` | For the agent: pairs through that computer and connects once. The key is made here. Takes `--proxy` | Pretend iPhone | Not supported |
 | `pair --show-developer-mode` | Asks the iPhone on the cable to [show Developer Mode](../start/connect.md#1-turn-on-developer-mode) in Settings. Does not turn it on | Pretend iPhone | Not needed |
 | `start <BUNDLE_ID>` | Starts an installed runner and stays connected until Ctrl-C | | Not tried |

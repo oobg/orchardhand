@@ -95,13 +95,15 @@ them. What stops it for sure is on your iPhone: [End the access](#end-the-access
    It says one thing at a time, in English or Korean. Press Return to hear the present thing again.
 3. Press Return when the agent is ready. It copies a text. **The text is a secret** and works once, for 10 minutes. Paste it
    to the agent.
-4. The agent tells you a number. Type it at the computer and press Return. If the agent tells you none, press Control-C.
+4. The agent tells you a number. Type it at the computer and press Return. A wrong number ends it, and then you start again. If
+   the agent tells you none, press Control-C.
 5. On the iPhone, open Settings, Privacy & Security, Developer Mode. Choose **Pair with orchardhand** and confirm. Type the
    passcode only on the iPhone, and then the 6 digits that the computer says.
-6. Wait until the computer says that your agent is connected. Now you can turn it off.
+6. Wait until the computer says that your agent is connected. Now you can turn it off. The agent tells you the name and the
+   address of the iPhone. Check that they are those of yours.
 
 The key is made in the VM and never leaves it. The computer near the iPhone only passes the messages of this one pairing
-on. It listens only in your tailnet, saves nothing, and stops after 10 minutes at the latest.
+on. **It still has to be one that you trust,** because the pairing goes through it, and you type the number there. It listens only in your tailnet, saves nothing, and stops after 10 minutes at the latest.
 
 **How it was tested:** only with a pretend iPhone and with both sides on one computer. Not yet with a real iPhone, a real VM
 or a proxy, or with a screen reader.
@@ -117,12 +119,13 @@ You get a text from the owner that begins with "Pair with my iPhone". Do what it
    ohand pair ~/orchardhand-iphone.plist --through '<the text>' --proxy <http://address:port> --proxy-trusted
    ```
 
-2. It prints a number at once. Tell the owner that number right away.
-3. When it ends, tell the owner what it said. `Connected and saved` means that you can control the iPhone. Later commands need
-   no options, because it saved the address, the proxy and where the file is. If another iPhone was saved
-   before, it says how to change that.
+2. It prints a number at once. Tell the owner exactly that number right away. They have one try.
+3. When it ends, tell the owner what it said, with the name and the address of the iPhone. `Saved` means that you can control
+   it. Later commands need no options, because it saved the address, the proxy and where the file is. If
+   another iPhone was saved before, ask the owner which one to use.
 
-If it says that the iPhone is paired but was not reached, **do not pair again.** Do what it says, then look below.
+If it says that the iPhone may have been paired, ask the owner to look for a new `orchardhand` on the iPhone and to remove it
+before you try again. If it says that the iPhone is paired but was not reached, **do not pair again.** Do what it says, then look below.
 
 `--proxy-trusted` says that you trust a proxy that does not run in your VM. It works only together with `--proxy`, not
 with `OHAND_PROXY`. [Whoever runs the proxy](proxy.md#a-proxy-on-another-computer) sees the addresses and how

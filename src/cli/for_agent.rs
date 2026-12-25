@@ -58,7 +58,8 @@ pub trait World {
         iphone: IpAddr,
         ready: &dyn Fn(&str),
         allows: impl AsyncFnOnce(u8) -> bool,
-        telling: &Telling<'_>,
+        tell: &dyn Fn(Event),
+        leave: &Notify,
         paired: &dyn Fn(),
     ) -> impl Future<Output = Result<Ended>>;
     fn show_developer_mode(&self, trust: &dyn Fn()) -> impl Future<Output = Option<Result<()>>>;
@@ -67,9 +68,19 @@ pub trait World {
 /// `None` inside when the agent did not say what it could do.
 pub type Ended = std::result::Result<Option<Tried>, Why>;
 
-/// Whether the agent reached the iPhone by itself. What happened was said. `is_paired`
-/// is for whoever ends this in the middle.
-pub async fn run(world: &impl World, wanted: Option<&str>, is_paired: &Cell<bool>) -> Result<bool> {
+/// How it stands with the iPhone, for whoever ends this in the middle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Stand {
+    #[default]
+    NotPaired,
+    /// The digits were said. The last message may have arrived although nobody here heard
+    /// of it.
+    MaybePaired,
+    Paired,
+}
+
+/// Whether the agent reached the iPhone by itself. What happened was said.
+pub async fn run(world: &impl World, wanted: Option<&str>, stand: &Cell<Stand>) -> Result<bool> {
     if !world.is_there() {
         return Err(Error::Invalid(
             "the owner has to answer, so run `ohand pair --for-agent` in a terminal".into(),
@@ -88,7 +99,7 @@ pub async fn run(world: &impl World, wanted: Option<&str>, is_paired: &Cell<bool
     if world.typed().await.is_none() {
         return Ok(false);
     }
-    let ended = help(world, iphone, is_paired).await;
+    let ended = help(world, iphone, stand).await;
     let line = match ended {
         Err(why) => {
             world.say(&Words::because(Line::NotForAgent, why));
@@ -97,7 +108,13 @@ pub async fn run(world: &impl World, wanted: Option<&str>, is_paired: &Cell<bool
         }
         Ok(Err(why)) => {
             world.say(&reason(why).into());
-            Line::ForAgentAgain
+            // After these, the agent's side knows that it is not.
+            let is_sure = matches!(why, Why::Nobody | Why::TooManyWrong);
+            again(if is_sure {
+                Stand::NotPaired
+            } else {
+                stand.get()
+            })
         }
         Ok(Ok(tried)) => match tried {
             Some(Tried::Connected) => Line::AgentReached,
@@ -112,17 +129,25 @@ pub async fn run(world: &impl World, wanted: Option<&str>, is_paired: &Cell<bool
 
 /// The same until Ctrl-C, or whatever else ends this command.
 pub async fn until_ended(world: &Real<'_>, wanted: Option<&str>) -> Result<bool> {
-    let is_paired = Cell::new(false);
+    let stand = Cell::default();
     tokio::select! {
         biased;
         () = asked_to_end() => {
-            world.say(&match is_paired.get() {
-                true => Line::AgentSilent.into(),
-                false => Line::ForAgentStopped.into(),
-            });
+            if stand.get() != Stand::Paired {
+                world.say(&Line::ForAgentStopped.into());
+            }
+            world.say(&again(stand.get()).into());
             Ok(false)
         }
-        done = Box::pin(run(world, wanted, &is_paired)) => done,
+        done = Box::pin(run(world, wanted, &stand)) => done,
+    }
+}
+
+fn again(stand: Stand) -> Line {
+    match stand {
+        Stand::NotPaired => Line::ForAgentAgain,
+        Stand::MaybePaired => Line::MaybePaired,
+        Stand::Paired => Line::AgentSilent,
     }
 }
 
@@ -133,7 +158,9 @@ fn reason(why: Why) -> Line {
         Why::NotAnnounced => Line::NotInList,
         Why::TooManyWrong => Line::TooManyForAgent,
         Why::TimeOver | Why::Nobody => Line::TenMinutesOver,
-        Why::NotInvited | Why::Refused | Why::Other => Line::AgentLeft,
+        // Only a wrong number does that.
+        Why::Refused => Line::OtherNumber,
+        Why::NotInvited | Why::Other => Line::AgentLeft,
     }
 }
 
@@ -190,12 +217,12 @@ enum At {
     Pairing,
 }
 
-async fn help(world: &impl World, iphone: IpAddr, is_paired: &Cell<bool>) -> Result<Ended> {
+async fn help(world: &impl World, iphone: IpAddr, stand: &Cell<Stand>) -> Result<Ended> {
     let now = RefCell::new(Vec::new());
     let told = RefCell::new(Vec::new());
     let text = RefCell::new(String::new());
     let at = Cell::new(At::Text);
-    let allowed = Notify::new();
+    let (typed, is_right) = (Notify::new(), Cell::new(false));
     let say = |words: &Words| world.say(words);
     let ask = |line: Line| {
         world.say(&line.into());
@@ -215,12 +242,11 @@ async fn help(world: &impl World, iphone: IpAddr, is_paired: &Cell<bool>) -> Res
     let allows = async |number| {
         at.set(At::Number(number));
         ask(Line::WhichNumber);
-        // Only the right number ends this, or the end of all.
-        allowed.notified().await;
-        true
+        typed.notified().await;
+        is_right.get()
     };
     let paired = || {
-        is_paired.set(true);
+        stand.set(Stand::Paired);
         ask(Line::AgentPaired);
     };
     let once = |line: Line| {
@@ -230,15 +256,18 @@ async fn help(world: &impl World, iphone: IpAddr, is_paired: &Cell<bool>) -> Res
         }
     };
     let telling = Telling::new(&say, &now, true, world.has_pairings());
-    let answer = |typed: &str| match at.get() {
-        At::Text => give(),
-        At::Number(number) if typed.trim() == number.to_string() => {
+    let answer = |line: &str| match (at.get(), line.trim().parse::<u32>()) {
+        (At::Text, _) => give(),
+        // There is only one try, but words are none.
+        (At::Number(number), Ok(told)) => {
             at.set(At::Pairing);
-            world.say(&Line::ThatNumber.into());
-            allowed.notify_one();
+            is_right.set(told == u32::from(number));
+            if is_right.get() {
+                world.say(&Line::ThatNumber.into());
+            }
+            typed.notify_one();
         }
-        At::Number(_) if !typed.trim().is_empty() => world.say(&Line::OtherNumber.into()),
-        At::Pairing if telling.let_go() => {}
+        (At::Pairing, _) if telling.let_go() => {}
         _ => now.borrow().iter().for_each(&say),
     };
     let hints = async {
@@ -250,17 +279,23 @@ async fn help(world: &impl World, iphone: IpAddr, is_paired: &Cell<bool>) -> Res
         telling.give_hints(&once, show).await;
     };
     let mut hints = pin!(hints);
-    let mut work = pin!(world.pass_on(iphone, &ready, allows, &telling, &paired));
+    let tell = |event: Event| {
+        if let Event::Code(_) = event {
+            stand.set(Stand::MaybePaired);
+        }
+        telling.tell(event);
+    };
+    let mut work = pin!(world.pass_on(iphone, &ready, allows, &tell, &telling.leave, &paired));
     let mut is_there = true;
     loop {
         tokio::select! {
             biased;
             ended = &mut work => return ended,
-            typed = world.typed(), if is_there => match typed {
-                Some(typed) => answer(&typed),
+            line = world.typed(), if is_there => match line {
+                Some(line) => answer(&line),
                 None => is_there = false,
             },
-            () = &mut hints, if !is_paired.get() => unreachable!("never ends"),
+            () = &mut hints, if stand.get() != Stand::Paired => unreachable!("never ends"),
         }
     }
 }
@@ -276,9 +311,10 @@ fn for_the_agent(invitation: &str) -> String {
          \n\
          ohand pair ~/orchardhand-iphone.plist --through '{invitation}'\n\
          \n\
-         2. It prints a number at once. Tell me that number right away. I type it at my computer.\n\
+         2. It prints a number at once. Tell me exactly that number right away. I type it at my computer, \
+         and I have only one try.\n\
          3. Then I pair the iPhone. I hear the digits for that here, so do not ask me for them.\n\
-         4. When the command ends, tell me what it said.\n\
+         4. When the command ends, tell me what it said, with the name and the address of the iPhone.\n\
          \n\
          The file is the key to my iPhone. Never show it, send it or copy it. If you reach my \
          network only through a proxy, or something does not work, read \
@@ -330,21 +366,19 @@ impl World for Real<'_> {
         iphone: IpAddr,
         ready: &dyn Fn(&str),
         allows: impl AsyncFnOnce(u8) -> bool,
-        telling: &Telling<'_>,
+        tell: &dyn Fn(Event),
+        leave: &Notify,
         paired: &dyn Fn(),
     ) -> Result<Ended> {
         let near = Near::open(self.address, self.port).await?;
         ready(&near.invitation().text());
-        let tell = |event: Event| telling.tell(event);
-        Ok(
-            match near.run(iphone, allows, &telling.leave, &tell).await {
-                Ok(done) => {
-                    paired();
-                    Ok(done.tried().await)
-                }
-                Err(why) => Err(why),
-            },
-        )
+        Ok(match near.run(iphone, allows, leave, tell).await {
+            Ok(done) => {
+                paired();
+                Ok(done.tried().await)
+            }
+            Err(why) => Err(why),
+        })
     }
 
     async fn show_developer_mode(&self, trust: &dyn Fn()) -> Option<Result<()>> {

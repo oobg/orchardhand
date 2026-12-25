@@ -151,7 +151,8 @@ impl<'a> Telling<'a> {
         if !self.is_here.replace(false) {
             return false;
         }
-        self.leave.notify_waiters();
+        // Kept until it is heard, because whoever listens may be busy for a moment.
+        self.leave.notify_one();
         self.stopped.borrow_mut().retain(|line| *line != Line::Came);
         self.ask(Line::LetGo.into());
         true

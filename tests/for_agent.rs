@@ -15,10 +15,7 @@ use common::Folder;
 use orchardhand::{
     cli::{
         for_agent::{self, Ended, World},
-        setup::{
-            telling::Telling,
-            words::{Line, Words},
-        },
+        setup::words::{Line, Words},
         way::{Iphone, Tailnet},
     },
     pair::{
@@ -27,7 +24,10 @@ use orchardhand::{
     },
     phone::{Error, Result},
 };
-use tokio::{sync::mpsc, time::sleep};
+use tokio::{
+    sync::{Notify, mpsc},
+    time::sleep,
+};
 
 const NUMBER: u8 = 42;
 const TEXT: &str = "the-secret-text";
@@ -95,7 +95,7 @@ impl Pretend {
     }
 
     async fn run(&self, wanted: Option<&str>) -> Result<bool> {
-        for_agent::run(self, wanted, &Cell::new(false)).await
+        for_agent::run(self, wanted, &Cell::default()).await
     }
 
     fn lines(&self) -> Vec<Line> {
@@ -153,30 +153,34 @@ impl World for Pretend {
         iphone: IpAddr,
         ready: &dyn Fn(&str),
         allows: impl AsyncFnOnce(u8) -> bool,
-        telling: &Telling<'_>,
+        tell: &dyn Fn(Event),
+        leave: &Notify,
         paired: &dyn Fn(),
     ) -> Result<Ended> {
         self.iphone.set(Some(iphone));
         ready(TEXT);
         let act = async || {
             loop {
-                let step = self.steps.borrow_mut().pop_front();
+                // First, because the owner's answer ends this in the middle.
                 sleep(Duration::from_secs(1)).await;
+                let step = self.steps.borrow_mut().pop_front();
                 match step {
                     Some(Types(typed)) => self.typed.0.send(typed).unwrap(),
-                    Some(Happens(event)) => telling.tell(event),
+                    Some(Happens(event)) => tell(event),
                     None => return,
                 }
             }
         };
         // Until the number is allowed, only the owner does something.
         tokio::select! {
-            is_allowed = allows(NUMBER) => assert!(is_allowed),
+            is_allowed = allows(NUMBER) => if !is_allowed {
+                return Ok(Err(Why::Refused));
+            },
             () = async { act().await; pending().await } => {}
         }
         let count = async {
             loop {
-                telling.leave.notified().await;
+                leave.notified().await;
                 self.let_go.set(self.let_go.get() + 1);
             }
         };
@@ -203,9 +207,9 @@ fn code() -> Event {
 #[tokio::test(start_paused = true)]
 async fn the_whole_way_can_be_heard() {
     let steps = [
-        // The agent shows a number, and only that one counts.
-        Types("41"),
+        // Neither of these is a number, so it is asked again.
         Types(""),
+        Types("yes"),
         Types(" 42 "),
         Happens(Event::Listening),
         Happens(Event::Came),
@@ -223,7 +227,7 @@ async fn the_whole_way_can_be_heard() {
             Line::ReadyForAgent,
             Line::CopiedForAgent,
             Line::WhichNumber,
-            Line::OtherNumber,
+            Line::WhichNumber,
             Line::WhichNumber,
             Line::ThatNumber,
             Line::SameWifi,
@@ -258,6 +262,35 @@ async fn only_a_connection_of_the_agent_frees_this_computer() {
         assert_eq!(lines.last(), Some(&last));
         // Something was paired, so nobody may hear that nothing was.
         assert!(lines.contains(&Line::AgentPaired) && !lines.contains(&Line::ForAgentAgain));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn there_is_one_try_for_the_number() {
+    for wrong in ["41", "142", "0"] {
+        let world = Pretend::new([Types(wrong), Types("42")], Ok(Ok(None)));
+        assert!(!world.run(None).await.unwrap());
+        let lines = world.lines();
+        assert!(!lines.contains(&Line::ThatNumber));
+        assert!(lines.ends_with(&[Line::WhichNumber, Line::OtherNumber, Line::ForAgentAgain]));
+        // Nor is the right one said.
+        assert!(!format!("{:?}", world.said.borrow()).contains("42"));
+    }
+}
+
+/// Once the digits were said, the iPhone may be paired although nobody heard of it.
+#[tokio::test(start_paused = true)]
+async fn after_the_digits_nobody_says_that_nothing_was_paired() {
+    for (why, last) in [
+        (Why::Other, Line::MaybePaired),
+        (Why::TimeOver, Line::MaybePaired),
+        (Why::UsedTwice, Line::MaybePaired),
+        (Why::TooManyWrong, Line::ForAgentAgain),
+        (Why::Nobody, Line::ForAgentAgain),
+    ] {
+        let world = Pretend::new([Types("42"), Happens(code())], Ok(Err(why)));
+        assert!(!world.run(None).await.unwrap());
+        assert_eq!(world.lines().last(), Some(&last), "{why:?}");
     }
 }
 
@@ -391,13 +424,19 @@ fn the_commands_fail_before_anything_happens() {
         code == Some(1) && said.contains("does not use a proxy"),
         "{said}"
     );
+    assert!(!std::path::Path::new(file).exists());
+    // Where nothing can be saved, so that none of them could go on.
+    let file = folder.0.join("nowhere").join("new.plist");
+    let file = file.to_str().unwrap();
     for wrong in [
         &["pair", file, "--for-agent"][..],
+        &["pair", "--iphone", "mine"],
+        &["pair", file, "--port", "7718"],
+        &["pair", "--show-developer-mode", "--address", "100.64.0.1"],
         &["pair", "--through", "x"],
         &["pair", file, "--iphone", "mine"],
         &["pair", file, "--through", "x", "--cable"],
     ] {
         assert_eq!(ohand(wrong).0, Some(2), "{wrong:?}");
     }
-    assert!(!std::path::Path::new(file).exists());
 }

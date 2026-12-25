@@ -12,7 +12,7 @@
 pub mod access;
 pub mod begin;
 pub mod certificate;
-mod clients;
+pub(crate) mod clients;
 mod commands;
 mod connections;
 pub mod desk;

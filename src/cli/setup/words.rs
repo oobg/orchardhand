@@ -416,8 +416,8 @@ lines! {
 
     // Pairing for an agent on another computer.
     ForAgent
-        "I help your agent on another computer to pair with your iPhone. Afterwards it connects to the iPhone by itself, and this computer can be off."
-        "다른 컴퓨터에 있는 에이전트를 아이폰과 페어링합니다. 그다음에는 에이전트가 아이폰에 직접 연결하므로 이 컴퓨터는 꺼도 됩니다.";
+        "I help your agent on another computer to pair with your iPhone. Afterwards it connects to the iPhone by itself, and this computer can be off. Do this only on a computer that you trust."
+        "다른 컴퓨터에 있는 에이전트를 아이폰과 페어링합니다. 그다음에는 에이전트가 아이폰에 직접 연결하므로 이 컴퓨터는 꺼도 됩니다. 믿을 수 있는 컴퓨터에서만 하세요.";
     OnlyMistakes
         "The rules of ohand, for example for protected apps, are then on the agent's computer. They prevent mistakes. They cannot stop an agent that wants to get around them."
         "보호한 앱 같은 ohand의 규칙은 에이전트의 컴퓨터에 있게 됩니다. 이 규칙은 실수를 막아 줍니다. 에이전트가 일부러 어기는 것까지 막지는 못합니다.";
@@ -434,11 +434,11 @@ lines! {
         "This computer has no clipboard. Give your agent the text below. It is a secret and works once."
         "이 컴퓨터에서는 복사할 수 없습니다. 아래 글을 에이전트에게 주세요. 이 글은 비밀이고 한 번만 쓸 수 있습니다.";
     WhichNumber
-        "An agent asks for the key to your iPhone. Which number does your agent tell you? Type it here and press Return. If your agent tells you none, press Control-C."
-        "에이전트가 아이폰의 열쇠를 받으려고 합니다. 에이전트가 알려 준 숫자를 여기에 넣고 Return을 누르세요. 에이전트가 알려 준 숫자가 없으면 Control-C를 누르세요.";
+        "An agent asks for the key to your iPhone. Which number does your agent tell you? Type it here and press Return. A wrong number ends this. If your agent tells you none, press Control-C."
+        "에이전트가 아이폰의 열쇠를 받으려고 합니다. 에이전트가 알려 준 숫자를 여기에 넣고 Return을 누르세요. 숫자가 틀리면 여기서 끝납니다. 에이전트가 알려 준 숫자가 없으면 Control-C를 누르세요.";
     OtherNumber
-        "That is not the number of the agent that asks. Look again, and type it. If your agent tells you exactly this number, someone else has the text. Then press Control-C."
-        "지금 묻는 에이전트의 숫자가 아닙니다. 다시 확인하고 넣으세요. 에이전트가 알려 준 숫자가 정말 그것이면 다른 사람이 글을 가지고 있는 것입니다. 그때는 Control-C를 누르세요.";
+        "That is not the number of the agent that asks, so I stopped. If your agent told you exactly this number, someone else may have the text. It is worth nothing now."
+        "지금 묻는 에이전트의 숫자가 아니어서 멈췄습니다. 에이전트가 알려 준 숫자가 정말 그것이면 다른 사람이 글을 가지고 있을 수 있습니다. 그 글은 이제 쓸 수 없습니다.";
     ThatNumber
         "That is your agent."
         "내 에이전트가 맞습니다.";
@@ -481,9 +481,12 @@ lines! {
     ForAgentAgain
         "Nothing was paired. To try again, run `{ohand} pair --for-agent`."
         "페어링한 것은 없습니다. 다시 하려면 `{ohand} pair --for-agent` 명령을 실행하세요.";
+    MaybePaired
+        "The iPhone may have been paired all the same. Ask your agent if it has the pairing. If it does not, remove the new orchardhand on the iPhone, and run `{ohand} pair --for-agent` again."
+        "그래도 아이폰은 페어링됐을 수 있습니다. 에이전트에게 페어링을 받았는지 물어보세요. 받지 못했다면 아이폰에서 새로 생긴 orchardhand를 지우고 `{ohand} pair --for-agent` 명령을 다시 실행하세요.";
     ForAgentStopped
-        "Stopped. Nothing was paired, and the text for your agent is worth nothing now."
-        "멈췄습니다. 페어링한 것은 없고, 에이전트에게 준 글은 이제 쓸 수 없습니다.";
+        "Stopped. The text for your agent is worth nothing now."
+        "멈췄습니다. 에이전트에게 준 글은 이제 쓸 수 없습니다.";
     ManyForAgent
         "Several of your iPhones are in Tailscale, and your agent hears only of one. To choose it, run `{ohand} pair --for-agent --iphone NAME` with one of these names. {detail}"
         "Tailscale에 아이폰이 여러 대 있습니다. 에이전트에게는 한 대만 알려 줍니다. 다음 이름 가운데 하나를 NAME 자리에 넣어 `{ohand} pair --for-agent --iphone NAME` 명령을 실행하세요. {detail}";

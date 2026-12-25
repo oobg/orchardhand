@@ -58,7 +58,7 @@ pub async fn run(
         })
         .await;
     let file = file.display();
-    let address = reached.map_err(|e| {
+    let (address, name) = reached.map_err(|e| {
         Error::Connect(format!(
             "the iPhone is paired and {file} is saved, but the iPhone was not reached yet: {e}. \
              Do not pair again. Ask your user to unlock the iPhone and to turn on Tailscale \
@@ -67,16 +67,22 @@ pub async fn run(
             paired.iphone
         ))
     })?;
-    if keeps_another(dir, address.host) {
+    let name = name.unwrap_or_else(|| "without a name".into());
+    println!(
+        "Connected to this iPhone: {name}, at {}. Tell your user this name and address, so that \
+         they can check that it is theirs.",
+        address.host
+    );
+    if let Some(other) = other_saved(dir, address.host) {
         println!(
-            "Connected. Another iPhone is saved here, and it stays the saved one. To use the new \
-             one, run: ohand use {} --pairing-file {file}",
+            "Another iPhone is saved here{other}, and it stays the saved one. Ask your user which \
+             one to use. For the new one, run: ohand use {} --pairing-file {file}",
             address.host
         );
         return Ok(());
     }
     choose(dir, &address).await?;
-    println!("Connected and saved. Commands without options now use this iPhone.");
+    println!("Saved. Commands without options now use this iPhone.");
     println!("Now run `ohand help` once to see how to use it.");
     Ok(())
 }
@@ -103,22 +109,25 @@ fn line(told: &Told) -> Option<String> {
     Some(line.into())
 }
 
-/// A saved iPhone is not replaced by another one without being asked. Neither is one that
-/// cannot be read, because it may have needed a proxy.
-fn keeps_another(dir: &Path, new: IpAddr) -> bool {
+/// Where the saved iPhone is, if it is another one, because nothing replaces that without
+/// a question. Neither one that cannot be read, because it may have needed a proxy.
+fn other_saved(dir: &Path, new: IpAddr) -> Option<String> {
     match Address::load(dir) {
-        Ok(saved) => saved.is_some_and(|saved| saved.host != new),
-        Err(_) => true,
+        Ok(saved) => saved
+            .filter(|saved| saved.host != new)
+            .map(|saved| format!(", at {}", saved.host)),
+        Err(_) => Some(String::new()),
     }
 }
 
-/// With the new pairing, so that only the iPhone that was paired counts.
+/// With the new pairing, so that only the iPhone that was paired counts. Also gives the name
+/// that its owner gave it.
 async fn reach(
     dir: &Path,
     file: &Path,
     host: IpAddr,
     proxy: Option<LocalProxy>,
-) -> Result<Address> {
+) -> Result<(Address, Option<String>)> {
     let proxy = match proxy {
         Some(proxy) => Some(proxy),
         None => saved::proxy_for(dir, host)?,
@@ -134,7 +143,10 @@ async fn reach(
         } = &address;
         let tried = Native::over_network(*host, *port, pairing_file, *proxy);
         let why = match timeout_at(until, tried).await {
-            Ok(Ok(_)) => return Ok(address),
+            Ok(Ok(mut iphone)) => {
+                let name = iphone.name().await;
+                return Ok((address, name));
+            }
             Ok(Err(e)) => e,
             Err(_) => Error::Connect("it did not answer in time".into()),
         };

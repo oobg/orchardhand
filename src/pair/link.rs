@@ -15,7 +15,8 @@ use std::{
 use base64::{Engine as _, prelude::BASE64_URL_SAFE_NO_PAD as B64};
 use rcgen::{CertificateParams, KeyPair, PKCS_ECDSA_P256_SHA256};
 use rustls::{
-    CertificateError, ClientConfig, DigitallySignedStruct, ServerConfig, SignatureScheme,
+    CertificateError, ClientConfig, ConnectionCommon, DigitallySignedStruct, ServerConfig,
+    SignatureScheme,
     client::{
         Resumption,
         danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
@@ -32,7 +33,7 @@ use tokio::{
     time::timeout,
 };
 
-use super::{Event, MAGIC};
+use super::{Event, MAGIC, NAME};
 use crate::{
     phone::{Error, Result},
     serve::state::secret,
@@ -42,6 +43,10 @@ use crate::{
 pub(super) const VERSION: u32 = 1;
 /// How long either side may take to say who it is.
 pub(super) const GREETING: Duration = Duration::from_secs(10);
+/// Everything ends then, whatever is going on.
+pub(super) const LIFE: Duration = Duration::from_secs(10 * 60);
+/// This many iPhones can be connected at once.
+pub(super) const PHONES: usize = 8;
 const SENDING: Duration = Duration::from_secs(10);
 /// Of one thing that is said, in bytes.
 const LONGEST: usize = 32 * 1024;
@@ -110,6 +115,10 @@ pub(super) enum ToNear {
         version: u32,
         secret: String,
     },
+    /// Its part of the number, after the other side has settled on one.
+    Random {
+        random: [u8; 32],
+    },
     /// What makes the entry in the iPhone's list its own.
     Announce {
         identifier: String,
@@ -144,9 +153,12 @@ pub enum Tried {
 /// From the computer near the iPhone.
 #[derive(Serialize, Deserialize)]
 pub(super) enum ToFar {
-    /// The owner compares it.
-    Ask {
-        number: u8,
+    /// The hash of what it reveals after it got the other part of the number.
+    Promise {
+        hash: [u8; 32],
+    },
+    Reveal {
+        random: [u8; 32],
     },
     /// How long there is, and where the iPhone is in the tailnet, for afterwards.
     Allowed {
@@ -166,6 +178,8 @@ pub(super) enum ToFar {
     Gone {
         phone: u32,
     },
+    /// The owner wants to let go of the iPhone that is there, if it has no code yet.
+    Leave,
     No(Why),
     /// It heard the last thing.
     Bye,
@@ -186,6 +200,40 @@ pub enum Why {
     TimeOver,
     /// The other one ended it, or the connection was lost.
     Other,
+}
+
+/// What only the two ends of this one connection know.
+pub(super) fn binding<D>(connection: &ConnectionCommon<D>) -> io::Result<[u8; 32]> {
+    let label = b"EXPORTER-ohand-pairing-number";
+    let bound = connection.export_keying_material([0; 32], label, None);
+    bound.map_err(io::Error::other)
+}
+
+pub(super) fn promise(random: &[u8; 32]) -> [u8; 32] {
+    Sha256::digest(random).into()
+}
+
+/// What the owner compares. Two digits are enough, because neither side can choose them
+/// and there is only one try.
+pub(super) fn number(binding: &[u8; 32], near: &[u8; 32], far: &[u8; 32]) -> u8 {
+    let mixed = Sha256::digest([*binding, *near, *far].concat());
+    let part = mixed
+        .iter()
+        .take(7)
+        .fold(0, |sum, b| sum << 8 | u64::from(*b));
+    10 + (part % 90) as u8
+}
+
+/// How it stands with the iPhone when it ended early. Once there was a code, the last
+/// message may have arrived although nobody here heard of it.
+pub(super) fn outcome(had_code: bool) -> String {
+    match had_code {
+        false => "Nothing was paired".into(),
+        true => format!(
+            "The iPhone may have been paired all the same, so look for {NAME} in its list of \
+             paired computers"
+        ),
+    }
 }
 
 pub(super) async fn send(

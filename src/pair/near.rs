@@ -3,7 +3,7 @@
 //! This computer only passes the messages of one pairing on. The key is made where the
 //! agent runs, and nothing is saved here. It listens in the tailnet for one agent with
 //! the owner's text, and on the Wi-Fi for iPhones that want to pair. It connects to
-//! nobody, and passes nothing else on.
+//! nobody, and passes nothing else on. The owner still has to trust this computer.
 
 use std::{
     collections::HashMap,
@@ -25,10 +25,10 @@ use uuid::Uuid;
 
 pub use super::link::{Invitation, Tried, Why};
 use super::{
-    Announced, Event, LIMITS, MODEL, NAME, is_iphone, is_local_network,
+    Announced, Event, LIMITS, MODEL, NAME, is_iphone,
     link::{
-        GREETING, ToFar, ToNear, VERSION, is_answer, is_from_pairing, read_message, receive, send,
-        server, write_message,
+        GREETING, LIFE, PHONES, ToFar, ToNear, VERSION, binding, is_answer, is_from_pairing,
+        number, promise, read_message, receive, send, server, write_message,
     },
     next,
 };
@@ -40,8 +40,6 @@ use crate::{
     },
 };
 
-/// Everything ends then, whatever is going on.
-pub const LIFE: Duration = Duration::from_secs(10 * 60);
 /// So that the agent's side ends first, and can say why.
 const EARLY: Duration = Duration::from_secs(5);
 /// Of what goes to one iPhone, and as much back. A pairing needs about 4000 bytes.
@@ -74,12 +72,7 @@ impl Near {
                 .map(Some)
                 .map_err(super::cannot_announce)
         };
-        Self::with(
-            listener,
-            tailnet::allow,
-            is_local_network,
-            Box::new(announce),
-        )
+        Self::with(listener, tailnet::allow, is_private, Box::new(announce))
     }
 
     pub(super) fn with(
@@ -123,12 +116,13 @@ impl Near {
         self.until = Instant::now() + life;
     }
 
-    /// Passes one pairing on. Ends with it, and in any case after [`LIFE`]. The agent
-    /// shows the number that `allows` gets, so the owner can tell that it is the right
-    /// one. The code in [`Event::Code`] is for the owner's ears and for nothing else.
+    /// Passes one pairing on. Ends with it, and in any case after 10 minutes. The agent
+    /// tells the owner a number, and `allows` says whether it is this one. There is only one
+    /// try, so do not show it here. The code in [`Event::Code`] is for the owner's ears and for nothing else.
     ///
     /// `iphone` is its address in the tailnet, where the agent finds it afterwards.
-    /// `leave` lets go of an iPhone that has no code yet, and the next one can come.
+    /// `leave.notify_one()` lets go of an iPhone that has no code yet, and the next one can
+    /// come.
     pub async fn run(
         self,
         iphone: IpAddr,
@@ -156,7 +150,7 @@ impl Near {
             announce,
             ..
         } = self;
-        let mut agent = Agent::new(agents.next().await);
+        let mut agent = Agent::new(agents.next().await)?;
         let about = About {
             iphone,
             until,
@@ -205,6 +199,11 @@ struct About {
     until: Instant,
     is_near: fn(IpAddr) -> bool,
     announce: Announce,
+}
+
+/// Whether an iPhone on the same Wi-Fi can have this address.
+pub(super) fn is_private(ip: IpAddr) -> bool {
+    matches!(ip, IpAddr::V4(ip) if ip.is_private() || ip.is_link_local())
 }
 
 /// Keeps one device from using up every place.
@@ -283,20 +282,24 @@ async fn greet(tls: TlsAcceptor, stream: TcpStream, secret: &str) -> Option<TlsS
 struct Agent {
     to: WriteHalf<TlsStream<TcpStream>>,
     from: mpsc::Receiver<ToNear>,
+    /// See [`binding`].
+    binding: [u8; 32],
     _reading: JoinSet<()>,
 }
 
 impl Agent {
-    fn new(stream: TlsStream<TcpStream>) -> Self {
+    fn new(stream: TlsStream<TcpStream>) -> std::result::Result<Self, Why> {
+        let binding = binding(stream.get_ref().1).map_err(|_| Why::Other)?;
         let (from, to) = split(stream);
         let (said, heard) = mpsc::channel(4);
         let mut reading = JoinSet::new();
         reading.spawn(read(from, said));
-        Self {
+        Ok(Self {
             to,
             from: heard,
+            binding,
             _reading: reading,
-        }
+        })
     }
 
     async fn say(&mut self, what: &ToFar) -> bool {
@@ -310,9 +313,15 @@ impl Agent {
         leave: &Notify,
         tell: &dyn Fn(Event),
     ) -> std::result::Result<(), Why> {
-        let [byte] = random();
-        let number = 10 + byte % 90;
-        self.say(&ToFar::Ask { number }).await;
+        // So neither side can choose what the number will be.
+        let ours = random();
+        let hash = promise(&ours);
+        self.say(&ToFar::Promise { hash }).await;
+        let Some(ToNear::Random { random: theirs }) = self.from.recv().await else {
+            return Err(Why::Other);
+        };
+        self.say(&ToFar::Reveal { random: ours }).await;
+        let number = number(&self.binding, &ours, &theirs);
         let is_allowed = tokio::select! {
             is_allowed = allows(number) => is_allowed,
             // It has nothing to say yet.
@@ -352,7 +361,7 @@ impl Agent {
         tell: &dyn Fn(Event),
     ) -> std::result::Result<(), Why> {
         let mut tasks = JoinSet::new();
-        let mut room = Room::new(2, 8);
+        let mut room = Room::new(2, PHONES);
         let mut open: HashMap<u32, Phone> = HashMap::new();
         let mut devices = Vec::new();
         let (said, mut heard) = mpsc::channel(4);
@@ -392,8 +401,9 @@ impl Agent {
                     }
                 }
                 () = leave.notified() => {
-                    for (phone, _) in open.drain() {
-                        self.say(&ToFar::Gone { phone }).await;
+                    // The agent's side knows whether it has a code.
+                    if !self.say(&ToFar::Leave).await {
+                        return Err(Why::Other);
                     }
                 }
                 said = self.from.recv() => match said.ok_or(Why::Other)? {
@@ -416,7 +426,10 @@ impl Agent {
                     }
                     ToNear::Paired => return Ok(()),
                     ToNear::Failed(why) => return Err(why),
-                    ToNear::Hello { .. } | ToNear::Announce { .. } | ToNear::Tried(_) => {
+                    ToNear::Hello { .. }
+                    | ToNear::Random { .. }
+                    | ToNear::Announce { .. }
+                    | ToNear::Tried(_) => {
                         return Err(Why::Other);
                     }
                 },
