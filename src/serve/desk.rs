@@ -63,11 +63,13 @@ use crate::{
 
 mod batch;
 mod command;
+mod guiding;
 mod learn;
 
 use batch::Progress;
 pub use batch::{Batched, Move, Stopped};
 pub(super) use command::{Coming, News};
+use guiding::Guiding;
 use learn::Tasks;
 
 /// Requests that wait or run, of all agents and of one connection.
@@ -794,6 +796,7 @@ impl Desk {
                         captures: HashMap::new(),
                         looks: HashMap::new(),
                         must_look: HashSet::new(),
+                        guiding: Guiding::default(),
                         numbers: 0,
                         latest: None,
                         dead: false,
@@ -1061,6 +1064,7 @@ struct Worker<F> {
     looks: HashMap<String, Look>,
     /// Connections that left before they learned how their input ended.
     must_look: HashSet<String>,
+    guiding: Guiding,
     numbers: u64,
     /// The only picture that the control module accepts.
     latest: Option<ShotId>,
@@ -1188,7 +1192,8 @@ the user protects";
 const PROTECTED: &str =
     "blocked: the user protects the app that is in front. Ask the user to do this step";
 const GUIDED: &str = "the user lets you open this app for them, but you can neither see nor use it. Ask the user \
-to do the rest, or open another app";
+to do the rest and then to leave the app. You can leave it yourself only within 30 seconds after you opened it, or \
+within 5 minutes after the user gave control back in it with `ohand take` and `ohand give`";
 const HELD: &str = "The iPhone did not confirm that the finger or key was lifted";
 const LEFT: &str = "your connection ended before you learned what your last action did. Take a new screenshot or read \
                     the screen first";
@@ -1332,6 +1337,7 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
             && let Some(control) = &self.control
         {
             control.hand_back();
+            self.guiding.given(&*self.access, control);
         }
         // It began while the owner had control. From now on it is like any other server.
         if !taken && self.control.is_none() {
@@ -1349,6 +1355,7 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
         self.captures.clear();
         self.tasks.clear();
         self.looks.clear();
+        self.guiding.end();
         // Without a connection nothing can be held down.
         let released = match &self.control {
             // Before the first request there is nothing to hand over.
@@ -1454,6 +1461,7 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
             lists: &mut self.lists,
             readers: &mut self.readers,
             must_look: &self.must_look,
+            guiding: &self.guiding,
             numbers: &mut self.numbers,
             latest: &mut self.latest,
             dead: &mut self.dead,
@@ -1688,6 +1696,7 @@ struct Hands<'a> {
     lists: &'a mut HashMap<String, Lists>,
     readers: &'a mut HashSet<String>,
     must_look: &'a HashSet<String>,
+    guiding: &'a Guiding,
     numbers: &'a mut u64,
     latest: &'a mut Option<ShotId>,
     dead: &'a mut bool,
@@ -1769,26 +1778,30 @@ impl Hands<'_> {
         }
     }
 
-    /// Like [`Self::front`], for an input that only leaves it. That is also fine for a
-    /// protected app that agents may open, or they could not get out of it again.
-    async fn front_to_leave(&mut self, run: &Run<'_>) -> Result<Front, String> {
+    /// Like [`Self::front`], for an input that only leaves it. Also says whether that is
+    /// Settings while agents may only open it, see [`Guiding`].
+    async fn front_to_leave(&mut self, run: &Run<'_>) -> Result<(Front, bool), String> {
         let front = self.phone.front().await.map_err(|reason| {
             *self.dead = reason == Reason::Stopped;
             explain(&reason)
         })?;
         self.switcher.saw(&front);
         match &front {
-            Front::App(id) if self.access.may_open(id)? => {
+            Front::App(id) if self.access.is_protected(id)? && self.access.may_open(id)? => {
+                if !self.guiding.may_leave(&run.caller.connection).await {
+                    return Err(GUIDED.into());
+                }
                 run.apps.borrow_mut().clear();
-                Ok(front)
+                Ok((front, true))
             }
-            _ => self.may_use(run, front),
+            _ => Ok((self.may_use(run, front)?, false)),
         }
     }
 
     /// The same, unless it is or could be a protected app.
     fn may_use(&self, run: &Run<'_>, front: Front) -> Result<Front, String> {
         run.apps.borrow_mut().clear();
+        self.guiding.saw(&front);
         match &front {
             Front::App(id) => {
                 check_protected(&**self.access, std::slice::from_ref(id))?;
@@ -2146,7 +2159,8 @@ impl Hands<'_> {
     }
 
     async fn act(&mut self, run: &Run<'_>, reply: &Reply) -> Result<Acted, String> {
-        if self.must_look.contains(&run.caller.connection) {
+        let must_look = self.must_look.contains(&run.caller.connection);
+        if must_look && !matches!(run.order, Order::Open { .. }) {
             return Err(LEFT.into());
         }
         let mut then = run.order.then().clone();
@@ -2199,10 +2213,14 @@ impl Hands<'_> {
             | Order::Type { capture, .. } => Some(*capture),
             _ => None,
         };
-        let front = match opened {
+        let (front, in_guided) = match opened {
             Some(_) => self.front_to_leave(run).await?,
-            None => self.front_for(run, named).await?,
+            None => (self.front_for(run, named).await?, false),
         };
+        // Nobody can look at an app that may only be opened.
+        if must_look && !in_guided {
+            return Err(LEFT.into());
+        }
         if front == Front::Locked {
             return Err(LOCKED.into());
         }
@@ -2214,7 +2232,7 @@ impl Hands<'_> {
             | Order::Scroll { capture, .. }
             | Order::Type { capture, .. } => Some(self.seen(run, *capture, &front).await?),
             // Nobody can look before something was opened.
-            Order::Open { .. } if self.may_be_in_switcher() => None,
+            Order::Open { .. } if in_guided || self.may_be_in_switcher() => None,
             _ => {
                 self.check_looked(run)?;
                 None
@@ -2256,6 +2274,10 @@ impl Hands<'_> {
         let task = self
             .tasks
             .begin(&**self.access, run.caller, run.takes, &front);
+        let grants = match guided {
+            Some(_) => None,
+            None => Some(self.guiding.end()),
+        };
         run.give(&**self.access);
         let mut found = None;
         let report = match (run.order.clone(), chosen) {
@@ -2365,6 +2387,11 @@ impl Hands<'_> {
             return Err("it was stopped".into());
         }
         let is_still = is_still_after(&mut events, report.input).await;
+        match (report.outcome, grants) {
+            (Outcome::NotSent, Some(grants)) => self.guiding.go_on(grants),
+            (Outcome::Sent, None) if !in_guided => self.guiding.opened(&run.caller.connection),
+            _ => {}
+        }
         let mut acted = self.outcome(run, report, &front, &then, is_still).await;
         if guided.is_some() && acted.outcome == Outcome::Sent {
             acted.add(GUIDED);
@@ -2739,6 +2766,7 @@ mod tests {
             captures: HashMap::new(),
             looks: HashMap::new(),
             must_look: HashSet::new(),
+            guiding: Guiding::default(),
             numbers: 0,
             latest: None,
             dead: false,

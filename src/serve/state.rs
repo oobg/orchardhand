@@ -71,6 +71,10 @@ const MAX_CLIENTS: usize = 100;
 /// The only app that agents may open while it is protected, see [`State::guide`].
 pub const SETTINGS: &str = "com.apple.Preferences";
 
+pub(crate) fn is_guided(guided: &BTreeSet<String>, bundle_id: &str) -> bool {
+    bundle_id.eq_ignore_ascii_case(SETTINGS) && has(guided, bundle_id)
+}
+
 /// Apps that are protected until the owner removes them.
 const RECOMMENDED: &[&str] = &[
     // Passwords and settings
@@ -583,9 +587,10 @@ impl State {
         has(&self.protected, bundle_id)
     }
 
-    /// Whether agents may open it. For a protected app that is all they may do.
+    /// Whether agents may open it. For a protected app that is all they may do, and it is
+    /// only possible for Settings, whatever the file says.
     pub fn may_open(&self, bundle_id: &str) -> bool {
-        !self.is_protected(bundle_id) || has(&self.guided, bundle_id)
+        !self.is_protected(bundle_id) || is_guided(&self.guided, bundle_id)
     }
 
     /// Agents can do nothing with it from now on, not even open it.
@@ -1685,6 +1690,17 @@ mod tests {
             until: APPROVAL_LIFE,
             given: None,
         }
+    }
+
+    #[test]
+    fn only_settings_can_be_opened_while_it_is_protected() {
+        let mut state = State::default();
+        for app in [SETTINGS, "com.apple.Passwords"] {
+            state.guide(app);
+        }
+        let state: State = serde_json::from_slice(&serde_json::to_vec(&state).unwrap()).unwrap();
+        assert!(state.is_protected(SETTINGS) && state.may_open("com.apple.preferences"));
+        assert!(!state.may_open("com.apple.Passwords"));
     }
 
     #[test]

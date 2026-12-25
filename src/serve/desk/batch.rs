@@ -354,7 +354,9 @@ impl Hands<'_> {
         (steps, capture, then): (&[Move], Option<u64>, &Then),
     ) -> Result<Batched, String> {
         let show = *then == Then::Picture;
-        if self.must_look.contains(&run.caller.connection) {
+        let leaves = matches!(steps, [Move::Home | Move::Back]);
+        let must_look = self.must_look.contains(&run.caller.connection);
+        if must_look && !leaves {
             return Err(LEFT.into());
         }
         if !steps.iter().any(Move::is_input) {
@@ -394,11 +396,14 @@ impl Hands<'_> {
         // Only a tap or scroll checks that the right app is in front before anything
         // happens.
         let named = capture.filter(|_| steps.first().is_some_and(Move::needs_look));
-        let leaves = matches!(steps, [Move::Home | Move::Back]);
-        let front = match leaves {
+        let (front, in_guided) = match leaves {
             true => self.front_to_leave(run).await?,
-            false => self.front_for(run, named).await?,
+            false => (self.front_for(run, named).await?, false),
         };
+        // Nobody can look at an app that may only be opened.
+        if must_look && !in_guided {
+            return Err(LEFT.into());
+        }
         // The control module does not know that it may be open, and its cards stay on
         // the screen for a moment after an app was opened.
         let in_switcher = self.may_be_in_switcher();
@@ -426,7 +431,7 @@ impl Hands<'_> {
         let seen = match capture {
             Some(number) => Some(self.seen(run, number, &front).await?),
             // Nobody can look before something was opened.
-            None if in_switcher => None,
+            None if in_guided || in_switcher => None,
             None => {
                 self.check_looked(run)?;
                 None
@@ -438,7 +443,7 @@ impl Hands<'_> {
         check_allowed(&**self.access, run.caller, Need::Act, run.takes)?;
         let halt = self.halting.begin(self.locks);
         let batch = Batch {
-            expect: (!leaves).then_some(expect),
+            expect: (!in_guided).then_some(expect),
             seen,
             keep_out,
             halt: halt.clone(),
@@ -457,6 +462,7 @@ impl Hands<'_> {
         let task = self
             .tasks
             .begin(&**self.access, run.caller, run.takes, &front);
+        let grants = self.guiding.end();
         run.give(&**self.access);
         if self.switcher.is_open() {
             self.switcher.begins();
@@ -480,6 +486,9 @@ impl Hands<'_> {
         let stopped = report.stopped.as_ref();
         let last = stopped.map_or(Outcome::Sent, |s| s.report.outcome);
         run.ended.set(Some(last));
+        if last == Outcome::NotSent {
+            self.guiding.go_on(grants);
+        }
         task.note(|trail| learn::batch_ended(trail, steps, &report, last));
         if run.stopping.get() {
             return Err("it was stopped".into());
