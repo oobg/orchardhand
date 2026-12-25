@@ -1486,6 +1486,12 @@ impl Session {
             return Err(Why::new(Code::Protected, "the owner protects this app"));
         }
         let is_guided = policy.protects(&bundle_id);
+        if link.is_some() && !policy.may_follow_links(&bundle_id) {
+            return Err(Why::new(
+                Code::Protected,
+                "the owner protects this app, and it may only be opened without a link",
+            ));
+        }
         let mut launch = Launch {
             app: bundle_id,
             link: link.map(Into::into),
@@ -1926,10 +1932,10 @@ fn press_of(press: Press) -> Result<control::Press, Why> {
         }
     })
 }
-/// The rules, unless the owner made them stricter since the request began.
 const GUIDED: &str = "the app in front may only be opened for the owner. You can neither see nor use it, but you \
                       can go home or open another app";
 
+/// The rules, unless the owner made them stricter since the request began.
 fn still_permitted(rules: &Rules, before: Option<&Policy>) -> Result<Policy, Why> {
     let now = rules.permit()?;
     match before {

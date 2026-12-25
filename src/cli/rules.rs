@@ -73,6 +73,11 @@ impl Policy {
     pub fn may_open(&self, bundle_id: &str) -> bool {
         !self.protects(bundle_id) || has(&self.guided, bundle_id)
     }
+
+    /// What a link does in an app is more than opening it.
+    pub fn may_follow_links(&self, bundle_id: &str) -> bool {
+        !self.protects(bundle_id)
+    }
 }
 
 /// Reads the rules anew each time, so that a change counts at once.
@@ -195,6 +200,8 @@ mod tests {
         write(&serde_json::to_string(&guided).unwrap());
         let open = rules.permit().unwrap();
         assert!(open.protects("com.example.bank") && open.may_open("com.example.BANK"));
+        assert!(!open.may_follow_links("com.example.bank"));
+        assert!(open.may_follow_links("com.apple.calculator"));
         // Whoever began while it could be opened has to stop.
         assert!(policy.protects_more_than(&open) && !open.protects_more_than(&policy));
         assert_ne!(policy.stamp(), open.stamp());
