@@ -555,7 +555,7 @@ async fn the_text_of_a_preset_is_stored_nowhere() {
 /// They may listen to it, so every question is whole sentences that say what to press.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_owner_who_speaks_korean_is_asked_in_korean() {
-    let on = Setup::new(&[page(&[("Delete this chat?", TEXT), ("Go", BUTTON)])]).await;
+    let on = Setup::new(&[page(&[("Delete this chat?", TEXT), ("OK", BUTTON)])]).await;
     let dir = &on.folder.0;
     let heard = Arc::new(Mutex::new(Vec::new()));
     let person = |answers: &[&str]| {
@@ -568,7 +568,7 @@ async fn an_owner_who_speaks_korean_is_asked_in_korean() {
         })
     };
     let own = || {
-        let steps = "see --type text --name \"Delete this chat?\"\ntap --type button --name Go";
+        let steps = "see --type text --name \"Delete this chat?\"\ntap --type button --name OK";
         Own::read(APP, steps).unwrap()
     };
     let plain = Own::read(APP, "tap --type button --name New").unwrap();
