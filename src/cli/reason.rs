@@ -171,8 +171,8 @@ codes! {
         "The iPhone did not say which way its screen is turned."
         "Hold the iPhone upright and repeat the command, or tap a point in a picture.";
     Covered "covered"
-        "It is the Home Screen, or something of iOS such as Control Center covers the app. Nothing there is tapped by its name. While apps are protected, what covers an app is not read out either."
-        "Go home with `ohand home` or open the app with `ohand open`. For the Home Screen, look at a picture and tap a point: `ohand screen --image now.png`.";
+        "It is the Home Screen, or something like Control Center covers the app. Nothing there is tapped by its name."
+        "Open the app with `ohand open`, or look at a picture and tap a point: `ohand screen --image now.png`.";
     ServiceMissing "service_missing"
         "The iPhone does not offer its screen as text. This happens when Developer Mode is off."
         "Look at a picture instead: `ohand screen --image now.png`.";
