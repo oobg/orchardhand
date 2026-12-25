@@ -55,7 +55,7 @@ pub fn shortcut(where_to: Result<&str, &Why>, language: Language) -> String {
 /// Why the shortcut has no address yet.
 pub enum Why {
     Closed(String),
-    NoServer(&'static str),
+    NoServer(String),
 }
 
 pub fn shortcut_off(had_key: bool, language: Language) -> &'static str {
@@ -183,7 +183,7 @@ mod tests {
     fn the_korean_says_the_same_in_whole_sentences() {
         let address = "https://computer.example.ts.net:7717/take";
         let closed = Why::Closed("the reason".into());
-        let stopped = Why::NoServer("another reason");
+        let stopped = Why::NoServer("another reason".into());
         let all = |l: Language| {
             vec![
                 shortcut(Ok(address), l),

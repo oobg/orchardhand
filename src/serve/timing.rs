@@ -8,8 +8,8 @@ use serde::Serialize;
 use tokio::time::{Duration, Instant};
 
 use crate::control::{
-    Asking, Button, Changes, Connect, Device, Fault, Fronts, Input, Launch, Listing, Reading, Say,
-    Touch, TreeReading, watching::Film,
+    Asking, Button, Changes, Connect, Device, Fault, Fronts, Input, Launch, Listing, Powering,
+    Reading, Say, Touch, TreeReading, watching::Film,
 };
 
 /// What the iPhone is doing for a request. When two happen at once, the first in
@@ -99,6 +99,8 @@ struct Log {
     is_on: bool,
     spans: Vec<(Phase, Instant, Instant)>,
     launched: Option<Instant>,
+    /// When the iPhone last answered, also between requests.
+    answered: Option<Instant>,
 }
 
 /// Hears from [`Timed`] what the iPhone is asked to do.
@@ -114,6 +116,7 @@ impl Clock {
     pub fn start(&self) {
         *self.log() = Log {
             is_on: true,
+            answered: self.answered(),
             ..Log::default()
         };
     }
@@ -121,6 +124,18 @@ impl Clock {
     /// When this request last opened an app.
     pub fn launched(&self) -> Option<Instant> {
         self.log().launched
+    }
+
+    /// When the iPhone last answered anything, for whomever it was asked.
+    pub fn answered(&self) -> Option<Instant> {
+        self.log().answered
+    }
+
+    fn hears<T>(&self, answer: Result<T, Fault>) -> Result<T, Fault> {
+        if answer.is_ok() {
+            self.log().answered = Some(Instant::now());
+        }
+        answer
     }
 
     /// Ends the request that came at `came` and had its turn at `began`.
@@ -241,9 +256,14 @@ impl<D: Device> Device for Timed<D> {
         let answer = self.inner.ask_front();
         let running = self.clock.begin(Phase::Front);
         Box::pin(async move {
-            let _running = running;
-            answer.await
+            let running = running;
+            running.clock.hears(answer.await)
         })
+    }
+
+    /// Nobody waits for it, so it takes no time.
+    fn ask_power(&mut self) -> Powering {
+        self.inner.ask_power()
     }
 
     fn read(&mut self) -> Reading {
@@ -274,7 +294,7 @@ impl<D: Device> Device for Timed<D> {
 
     async fn capture(&mut self) -> Result<Vec<u8>, Fault> {
         let _running = self.clock.begin(Phase::Picture);
-        self.inner.capture().await
+        self.clock.hears(self.inner.capture().await)
     }
 
     fn apps(&mut self) -> Listing {

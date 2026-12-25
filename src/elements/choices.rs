@@ -260,15 +260,22 @@ pub(super) fn is_nameless_field(tree: &Tree, element: &Element) -> bool {
         && tree.elements.iter().filter(is_same).count() == 1
 }
 
+/// Said wherever [`may_be_of_a_code`] refuses something.
+pub(crate) const OF_A_CODE: &str = "outside of Calculator, a key with one digit may belong to a passcode or a payment, so \
+     ohand does not press it. Ask the person who has the iPhone to tap it";
+
 /// Such a key may belong to a code, unless it is one of Calculator.
 pub(crate) fn may_be_of_a_code(app: Option<&str>, name: &str) -> bool {
     app != Some(CALCULATOR) && is_digit(name)
 }
 
+/// Draws a key around the character before it.
+const KEYCAP: char = '\u{20e3}';
+
 fn is_digit(name: &str) -> bool {
     let mut name = name
         .chars()
-        .filter(|c| !c.is_whitespace() && !is_hidden(*c));
+        .filter(|c| !c.is_whitespace() && !is_hidden(*c) && *c != KEYCAP);
     name.next().is_some_and(char::is_numeric) && name.next().is_none()
 }
 
