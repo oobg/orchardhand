@@ -2,6 +2,9 @@
 //! its screen as text, so every input has to rely on a picture.
 #![allow(dead_code)] // each test program uses another part
 
+#[macro_use]
+mod wait;
+
 use std::{
     path::PathBuf,
     process::Output,
@@ -579,10 +582,10 @@ pub async fn keep_claimed(
     let (dir, address, phone) = (folder.0.clone(), save(folder), phone.clone());
     let keeping = async move { keeper::keep_claimed(claim, &dir, address, phone, idle).await };
     let keeping = tokio::spawn(keeping);
-    while keeper::describe(&folder.0).await.is_none() {
+    wait_while!({
         assert!(!keeping.is_finished());
-        sleep(Duration::from_millis(5)).await;
-    }
+        keeper::describe(&folder.0).await.is_none()
+    });
     keeping
 }
 

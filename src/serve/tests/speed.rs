@@ -185,20 +185,13 @@ async fn gets_ready_while_an_app_opens() {
         if !is_protecting {
             server.store.update(|s| s.protected.clear()).unwrap();
         }
-        let time = |answer: &Value, part: &str| {
-            let ms = &answer["structuredContent"]["time"][part];
-            ms.as_u64().unwrap_or_default()
-        };
-        let asked = server.phone.questions();
         let open = result(server.call("iphone_open_app", open_app())).await;
-        let asked = server.phone.questions() - asked;
-        // One of the questions was asked while it got ready.
-        let took = time(&open, "front") + time(&open, "ready");
-        assert!(took < 300 * asked as u64 + 200, "{asked}: {took}");
+        assert_eq!(server.phone.preparations(), 1);
+        assert!(server.phone.asked_while_getting_ready() > 0);
         let capture = open["structuredContent"]["capture"].as_u64().unwrap();
         let batch = result(server.call("iphone_batch", seven_taps(capture, false))).await;
         assert_eq!(batch["structuredContent"]["outcome"], "sent");
-        assert!(time(&batch, "ready") < 200);
+        assert_eq!(server.phone.preparations(), 1, "it was ready already");
     }
 }
 
@@ -223,15 +216,15 @@ async fn text_after_a_tap_is_read_when_the_screen_is_still() {
             json!({ "name": "Secret plan", "screen": screen, "answer": "text" })
         )),
         async {
-            while !server.phone.actions().iter().any(|a| a.starts_with("up")) {
-                sleep(ms(2)).await;
-            }
+            wait_while!(!server.phone.actions().iter().any(|a| a.starts_with("up")));
             sleep(ms(350)).await;
             server.phone.shows(later);
         }
     );
     let text = read_after(&tap).unwrap_or_else(|| panic!("{tap}"));
     assert!(text.contains("Later"), "{text}");
+    // Also when it was read a second time.
+    assert_belongs_to_who_asked(&server, &tap, "Later").await;
 }
 
 /// Getting ready shows on the iPhone, so it only happens for something.
@@ -333,9 +326,7 @@ async fn the_queue_adds_less_than_20_ms() {
         let idle = Duration::from_secs(60);
         tokio::spawn(async move { keeper::keep(&dir, address, Fake::default(), idle).await })
     };
-    while keeper::describe(&alone).await.is_none() {
-        sleep(Duration::from_millis(5)).await;
-    }
+    wait_while!(keeper::describe(&alone).await.is_none());
     let (first, second) = (address(&alone), both.address.clone());
     let mut times = [Vec::new(), Vec::new()];
     // In turns, so that both meet the same load.

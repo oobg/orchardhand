@@ -1,7 +1,7 @@
 //! The one task that owns the connection and runs requests in order.
 
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{
         Arc,
@@ -18,14 +18,14 @@ use tokio::{
 
 use super::{
     App, Ask, Basis, Button, Candidate, Change, Changes, Connect, Device, Direction, Expect, Fault,
-    Field, Front, Go, Halt, Input, Job, Key, KeyPress, Launch, Limits, Link, Listing, Look, Method,
-    Outcome, Permit, Pick, Power, Powering, Press, Reason, Report, SCREENS_KEPT, Scene, Scroll,
-    Scrolled, Shot, ShotId, Swipe, Tap, TapRead, Target, Ticket, Touch, Tracks, TreeReading, Turn,
-    Type, Typed, Wait,
+    Field, Front, Go, Halt, Input, Job, Key, KeyPress, Launch, Limits, Link, Listing, Look,
+    MOST_SCREENS, Method, Outcome, Permit, Pick, Power, Powering, Press, Reason, Report,
+    SCREENS_KEPT, Scene, Scroll, Scrolled, Shot, ShotId, Swipe, Tap, TapRead, Target, Ticket,
+    Touch, Tracks, TreeReading, Turn, Type, Typed, Wait,
     event::{Evidence, State, Track},
     keys::{self, Layout, Stroke, Verdict},
     screen::{Element, Mark, RawScreen, Screen, Selector},
-    tree::{self, RawTree, Read, Says, Tree, Unread},
+    tree::{self, RawTree, Read, Says, Told, Tree, Unread},
 };
 use crate::phone::Point;
 
@@ -182,7 +182,8 @@ impl Drop for Pending {
 /// the open service.
 type Question = JoinHandle<Result<Front, Fault>>;
 
-/// How long the end of a connection waits for a list of apps before it cancels it.
+/// How long a list of apps may take in all before the end of a connection cancels it.
+/// On a phone it took less than a second.
 const LAST_LISTING: Duration = Duration::from_secs(2);
 
 /// From there until the connection is closed.
@@ -263,6 +264,8 @@ impl Watched {
 /// A screen that a caller got.
 struct Known {
     id: String,
+    reader: String,
+    told: Told,
     front: Option<Front>,
     /// Only what the caller got. `None` once nobody knows what an input did since, so
     /// it has to be read again before anything is chosen from it.
@@ -481,7 +484,8 @@ impl<C: Connect> Worker<C> {
         // Callers are only told that this has ended once the stream is closed.
         self.release().await;
         if let Some(listing) = self.listing.take()
-            && listing.end(LAST_LISTING).await
+            && let left = LAST_LISTING.saturating_sub(listing.began.elapsed())
+            && listing.end(left).await
         {
             // The phone hears of it in the background, which has to come before the end
             // of the connection.
@@ -817,16 +821,16 @@ impl<C: Connect> Worker<C> {
                 let _ = tx.send(look);
             }
             Ask::Tree(how, tx) => {
-                let is_part = how.is_part;
+                let read = how.clone();
                 let tree = self.read(how).await.map_err(|unread| match unread {
                     Unread::Refused(reason) => Unread::Refused(self.why(reason)),
                     unread => unread,
                 });
                 let tree = tree.map(|(tree, front)| {
-                    if !is_part && tree.has_all_elements() && front.is_some() {
+                    if !read.is_part && tree.has_all_elements() && front.is_some() {
                         self.look_after = None;
                     }
-                    self.keep(&tree, front);
+                    self.keep(&tree, front, &read);
                     tree
                 });
                 let _ = tx.send(tree);
@@ -1992,10 +1996,14 @@ impl<C: Connect> Worker<C> {
     async fn tap_read(&mut self, tap: TapRead, mut pick: Pick) -> Result<Report, Reason> {
         self.is_settled()?;
         check_press(tap.press)?;
+        self.settle_screens();
         let seen = match &tap.seen {
             None => None,
             Some(id) => {
-                let kept = self.screens.iter().find(|kept| kept.id == *id);
+                let kept = self
+                    .screens
+                    .iter()
+                    .find(|kept| kept.id == *id && kept.reader == tap.how.reader);
                 let kept = kept.ok_or(Reason::OldMark)?;
                 let of = match &kept.front {
                     Some(Front::App(app)) => Expect::App(app.clone()),
@@ -2017,7 +2025,7 @@ impl<C: Connect> Worker<C> {
             // Another app may say the same.
             self.judge(shown.front.clone(), &of)?;
             if shows != Some(shown.tree.shows()) {
-                return Ok(self.moved(shown));
+                return Ok(self.moved(shown, &how));
             }
         }
         let says = shown.tree.says();
@@ -2040,32 +2048,60 @@ impl<C: Connect> Worker<C> {
                 return self.press_at(&expect, point, tap.press, None, after).await;
             }
             if is_last {
-                return Ok(self.moved(shown));
+                return Ok(self.moved(shown, &how));
             }
             shown = self.read_to_tap(&how, &mut Some(expect.clone())).await?;
             // The same name in the same place may be a button of another dialog.
             let is_same = shown.tree.says() == says
                 && choose(&mut pick, &shown.tree).is_ok_and(|now| now.is_still(&picked));
             if !is_same {
-                return Ok(self.moved(shown));
+                return Ok(self.moved(shown, &how));
             }
             readings += 1;
         }
     }
 
     /// The caller can choose again from what is there now.
-    fn moved(&mut self, shown: Shown) -> Report {
-        self.keep(&shown.tree, Some(shown.front));
+    fn moved(&mut self, shown: Shown, how: &Read) -> Report {
+        self.keep(&shown.tree, Some(shown.front), how);
         Report {
             tree: Some(shown.tree),
             ..Report::new(Outcome::NotSent, Some(Reason::Moved))
         }
     }
 
-    fn keep(&mut self, tree: &Tree, front: Option<Front>) {
-        self.screens.truncate(SCREENS_KEPT - 1);
+    /// Keeps only what its reader got to know, and not too much of it.
+    fn settle_screens(&mut self) {
+        let mut counts: HashMap<String, usize> = HashMap::new();
+        self.screens.retain(|known| {
+            let count = counts.entry(known.reader.clone()).or_default();
+            let stays = known.told.is_set() && *count < SCREENS_KEPT;
+            *count += usize::from(stays);
+            stays
+        });
+        // Only one was added since the last time.
+        if self.screens.len() > MOST_SCREENS {
+            // The oldest of the one who has the most.
+            let most = counts.iter().max_by_key(|(_, count)| **count);
+            let is_theirs = |known: &Known| most.is_some_and(|(most, _)| known.reader == *most);
+            if let Some(oldest) = self.screens.iter().rposition(is_theirs) {
+                self.screens.remove(oldest);
+            }
+        }
+    }
+
+    fn keep(&mut self, tree: &Tree, front: Option<Front>, how: &Read) {
+        self.settle_screens();
+        self.screens
+            .retain(|known| !how.gone.contains(&known.reader));
+        if how.reader.is_empty() {
+            // Nobody stands in between who could keep it back.
+            tree.told.set();
+        }
         self.screens.push_front(Known {
             id: tree.screen_id.clone(),
+            reader: how.reader.clone(),
+            told: tree.told.clone(),
             front,
             shows: Some(tree.shows()),
             is_quick: tree.is_quick(),

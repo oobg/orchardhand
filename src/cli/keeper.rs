@@ -254,12 +254,16 @@ pub async fn keep_claimed<C: Connect>(
     let _ = timeout(LAST_ANSWERS, keeper.until_sent()).await;
     clients.shutdown().await;
     let session = keeper.session.lock().await;
-    let released = keeper.control.stop().await;
-    // `ohand take` may be waiting for this, and not until the connection is closed.
-    keeper.answer_take(released);
+    // `ohand take` may be waiting, but not until the connection is closed.
+    if let Some(takes) = keeper.unanswered_take() {
+        let (released, _turn) = keeper.let_go(true).await;
+        keeper.has_stopped(takes, released);
+    }
     let released = session.close().await;
     handover::note_released(dir, keeper.holder, released);
-    keeper.answer_take(released);
+    if let Some(takes) = keeper.unanswered_take() {
+        keeper.has_stopped(takes, released);
+    }
     Ok(())
 }
 
@@ -355,13 +359,9 @@ impl Keeper {
         handover::answer(&store, takes, released);
     }
 
-    /// Only for a take that has no answer yet. Nothing runs any more.
-    fn answer_take(&self, released: bool) {
-        if let Ok((takes, _)) = self.rules.takes()
-            && self.stopped_for() != Some(takes)
-        {
-            self.has_stopped(takes, released);
-        }
+    fn unanswered_take(&self) -> Option<u64> {
+        let (takes, _) = self.rules.takes().ok()?;
+        (self.stopped_for() != Some(takes)).then_some(takes)
     }
 
     /// Stops everything when the owner takes control, and says so. Requests see the

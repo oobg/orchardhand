@@ -3,13 +3,10 @@
 
 use std::{future::pending, path::Path, pin::pin, time::Duration};
 
-use tokio::time::sleep;
+use tokio::time::{Instant, sleep};
 use tokio_util::sync::CancellationToken;
 
-use super::{
-    sentence,
-    words::{Line, Words},
-};
+use super::words::{Line, Words};
 use crate::{
     cli::terminal::{Terminal, letter},
     ending::asked_to_end,
@@ -17,6 +14,7 @@ use crate::{
     serve::{
         begin::{self, NAME, Running},
         journal,
+        login::CODE_LIFE,
         state::{Rights, Store},
         welcome::{self, Invite},
     },
@@ -44,14 +42,26 @@ pub trait Home {
     fn is_ready(&self) -> impl Future<Output = Result<()>>;
     /// The hash of the invitation that an agent used.
     fn let_in(&self) -> impl Future<Output = Result<Option<String>>>;
-    /// Until the agent with this invitation did something on the iPhone. `false` when it
-    /// was disconnected before.
-    fn first_use(&self, invitation: &str) -> impl Future<Output = bool>;
+    /// Until the agent with this invitation did something on the iPhone, or cannot
+    /// anymore.
+    fn first_use(&self, invitation: &str) -> impl Future<Output = FirstUse>;
     fn can_be_at_login(&self) -> bool;
     /// Why the server cannot start at login. This changes nothing.
     fn try_at_login(&self) -> impl Future<Output = Result<()>>;
     fn at_login(&self) -> impl Future<Output = Result<()>>;
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FirstUse {
+    Done,
+    /// It was disconnected before.
+    Ended,
+    /// Nobody saw it connected, and its login is over.
+    NeverCame,
+}
+
+/// How long an app can take from the invitation to its connection, and a bit more.
+const COMING: Duration = Duration::from_secs(CODE_LIFE + 5);
 
 /// Returns whether the server was left running or ended as the owner wanted. `is_new`:
 /// the iPhone was paired just now.
@@ -110,7 +120,7 @@ pub async fn finish(home: &impl Home, at_login: bool, is_new: bool) -> Result<bo
     let ended = |ended: Result<()>| {
         home.say(&match &ended {
             Ok(()) => Line::Ended.into(),
-            Err(why) => because(Line::NotServed, why),
+            Err(why) => Words::because(Line::NotServed, why),
         });
         Ok(ended.is_ok())
     };
@@ -125,7 +135,7 @@ pub async fn finish(home: &impl Home, at_login: bool, is_new: bool) -> Result<bo
         Some(Ok(true)) => {
             stop.cancel();
             if let Err(why) = server.await {
-                home.say(&because(Line::NotServed, &why));
+                home.say(&Words::because(Line::NotServed, &why));
                 return Ok(false);
             }
             Ok(start_at_login(home).await)
@@ -165,10 +175,6 @@ fn is_yes(answer: Option<String>) -> bool {
     ["y", "yes", "예", "네"].contains(&letter(&answer).as_str())
 }
 
-fn because(line: Line, why: &crate::phone::Error) -> Words {
-    Words::with(line, sentence(&why.to_string()))
-}
-
 /// Whether the server should start by itself from now on.
 async fn talk(home: &impl Home, at_login: bool) -> Result<bool> {
     home.is_ready().await?;
@@ -198,7 +204,7 @@ async fn talk(home: &impl Home, at_login: bool) -> Result<bool> {
 fn not_at_login(why: &crate::phone::Error) -> Words {
     match why.to_string().contains(begin::OTHER_PROGRAM) {
         true => Line::OtherProgram.into(),
-        false => because(Line::CannotStartAtLogin, why),
+        false => Words::because(Line::CannotStartAtLogin, why),
     }
 }
 
@@ -211,12 +217,14 @@ async fn first_agent(home: &impl Home, is_served_here: bool) {
                 if is_served_here {
                     home.say(&Line::WhileOpen.into());
                 }
-                if home.first_use(&invitation).await {
-                    return home.say(&Line::AllSet.into());
+                match home.first_use(&invitation).await {
+                    FirstUse::Done => return home.say(&Line::AllSet.into()),
+                    FirstUse::Ended => {}
+                    FirstUse::NeverCame => home.say(&Line::NeverCame.into()),
                 }
             }
             Ok(None) => {}
-            Err(why) => home.say(&because(Line::NotInvited, &why)),
+            Err(why) => home.say(&Words::because(Line::NotInvited, &why)),
         }
         home.say(&Line::InviteAgain.into());
         if home.answer().await.is_none() {
@@ -230,7 +238,7 @@ async fn start_at_login(home: &impl Home) -> bool {
     let done = home.at_login().await;
     home.say(&match &done {
         Ok(()) => Line::StartsAtLogin.into(),
-        Err(why) => because(Line::NotAtLogin, why),
+        Err(why) => Words::because(Line::NotAtLogin, why),
     });
     done.is_ok()
 }
@@ -306,13 +314,22 @@ impl Home for Real<'_> {
         welcome::let_in(&self.store, invite, self.terminal).await
     }
 
-    async fn first_use(&self, invitation: &str) -> bool {
+    async fn first_use(&self, invitation: &str) -> FirstUse {
         let mut came = false;
+        let start = Instant::now();
         loop {
             match agent(&self.store, invitation) {
-                Some(Agent::Used) => return true,
+                Some(Agent::Used) => return FirstUse::Done,
                 Some(Agent::Waits) => came = true,
-                Some(Agent::Away) if came => return false,
+                Some(Agent::Ended) => return FirstUse::Ended,
+                Some(Agent::Away) if came => return FirstUse::Ended,
+                Some(Agent::Away) if start.elapsed() >= COMING => {
+                    // It may have come since that look. Then this goes on.
+                    let is_over = self.store.update(|s| s.give_up(invitation));
+                    if is_over.unwrap_or(false) {
+                        return FirstUse::NeverCame;
+                    }
+                }
                 // An app that opened a login page may still be on its way.
                 Some(Agent::Away) | None => {}
             }
@@ -337,6 +354,8 @@ impl Home for Real<'_> {
 enum Agent {
     /// It has no connection.
     Away,
+    /// And it cannot get one with this invitation.
+    Ended,
     Waits,
     /// The iPhone got something from it.
     Used,
@@ -348,7 +367,8 @@ fn agent(store: &Store, invitation: &str) -> Option<Agent> {
     let is_its = |c: &crate::serve::state::Connection| c.invitation.as_deref() == Some(invitation);
     let mut all = state.connections.iter();
     let Some((id, _)) = all.find(|(_, c)| is_its(c)) else {
-        return Some(Agent::Away);
+        let may_come = state.is_invited(invitation);
+        return Some(if may_come { Agent::Away } else { Agent::Ended });
     };
     let entries = journal::read(store, 1000).unwrap_or_default();
     let mut entries = entries.iter();
@@ -361,7 +381,7 @@ mod tests {
     use super::*;
     use crate::serve::{
         journal::Kind,
-        state::{State, temporary},
+        state::{Invitation, State, hash, temporary},
     };
 
     #[test]
@@ -393,7 +413,7 @@ mod tests {
     #[test]
     fn only_an_input_of_the_new_agent_counts() {
         let store = temporary();
-        assert_eq!(agent(&store, "one"), Some(Agent::Away));
+        assert_eq!(agent(&store, "one"), Some(Agent::Ended));
         let connect = |s: &mut State| {
             let [name, client, here] = ["Agent", "client", "here"].map(String::from);
             let (id, _) = s.connect(store.now(), name, client, Rights::ALL, here);
@@ -408,6 +428,79 @@ mod tests {
         }
         journal::write(&store, Kind::Action, &id, "-", "tap", "sent");
         assert_eq!(agent(&store, "one"), Some(Agent::Used));
-        assert_eq!(agent(&store, "two"), Some(Agent::Away));
+        assert_eq!(agent(&store, "two"), Some(Agent::Ended));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_agent_that_cannot_come_anymore_is_not_waited_for() {
+        let terminal = Terminal::new();
+        let store = temporary();
+        let home = Real {
+            store: store.clone(),
+            terminal: &terminal,
+        };
+        let invite = |s: &mut State| {
+            let now = store.now();
+            let invitation = Invitation {
+                name: "Agent".into(),
+                rights: Rights::ALL,
+                until: now + 600,
+                used: false,
+                ended: false,
+            };
+            s.invite(now, hash("text"), invitation);
+            s.accept(now, "text", Rights::ALL).unwrap().invitation
+        };
+        let connect = |s: &mut State, invitation: &str| {
+            let [name, client, here] = ["Agent", "client", "here"].map(String::from);
+            let (id, _) = s.connect(store.now(), name, client, Rights::ALL, here);
+            s.came(&id, "100.64.0.9".parse().unwrap(), Some(invitation.into()));
+            id
+        };
+
+        // Whoever used the invitation never finishes the login.
+        let invitation = store.update(invite).unwrap();
+        let start = Instant::now();
+        assert_eq!(home.first_use(&invitation).await, FirstUse::NeverCame);
+        assert!(start.elapsed() >= Duration::from_secs(CODE_LIFE));
+        // The owner may invite another one now, so this one cannot come late.
+        assert!(!store.read().unwrap().is_invited(&invitation));
+
+        // It came and was gone before the first look: the text came again, or the owner
+        // disconnected everyone.
+        for again in [true, false] {
+            store.update(|s| s.disconnect_all()).unwrap();
+            let invitation = store.update(invite).unwrap();
+            let end = |s: &mut State| {
+                connect(s, &invitation);
+                match again {
+                    true => drop(s.accept(store.now(), "text", Rights::ALL)),
+                    false => drop(s.disconnect_all()),
+                }
+            };
+            store.update(end).unwrap();
+            let start = Instant::now();
+            assert_eq!(home.first_use(&invitation).await, FirstUse::Ended);
+            assert_eq!(start.elapsed(), Duration::ZERO, "{again}");
+        }
+
+        // One that came meanwhile stays.
+        let invitation = store.update(invite).unwrap();
+        store.update(|s| connect(s, &invitation)).unwrap();
+        assert!(!store.update(|s| s.give_up(&invitation)).unwrap());
+        assert!(store.read().unwrap().is_invited(&invitation));
+        assert_eq!(agent(&store, &invitation), Some(Agent::Waits));
+        store.update(|s| s.disconnect_all()).unwrap();
+
+        // It is late, but still in time, and disconnected after that.
+        let invitation = store.update(invite).unwrap();
+        let later = async {
+            sleep(Duration::from_secs(CODE_LIFE - 1)).await;
+            let id = store.update(|s| connect(s, &invitation)).unwrap();
+            sleep(COMING).await;
+            store.update(|s| s.disconnect(&id)).unwrap();
+        };
+        let (ended, ()) = tokio::join!(home.first_use(&invitation), later);
+        assert_eq!(ended, FirstUse::Ended);
     }
 }

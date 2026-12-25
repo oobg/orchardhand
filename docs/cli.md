@@ -194,7 +194,7 @@ for people who cannot.
   percentage may go on, unless it is in a field. A change that the screen stream missed, and a change after the last reading, are not noticed.
 - **Say which screen you chose from:** `ohand tap --name OK --screen 7f3a9c21-12`. The number is in the first line of
   `ohand screen`. Then an `OK` of another dialog, which came since, is not tapped. **Without `--screen`, it is tapped**, because `ohand` only knows the screen from
-  right before the tap. The last 8 screens are known
+  right before the tap. The last 8 screens are known, or fewer when many use the iPhone
   (`old_screen`). The same app has to be in front (`wrong_app`).
 - **Only what you were shown is compared with that screen.** If just a `withheld` value is another one by now, you are not told.
 - **After typing, or after `unknown`, choose from a new reading.** After `unknown`, no earlier number counts.
@@ -242,6 +242,8 @@ $ ohand pick 1f0c22ab-1:1 --look
   - A button like "Next" has it when a text on the screen speaks of such a thing.
   - **When a question does, such as "Delete all photos?", every button has it** except those that only leave, such as
     "Cancel" and "Close". They have it too when the screen asks whether to cancel or close something.
+  - Nobody can tell a dialog from the rest of a screen for sure, so this also happens on ordinary screens, such as a chat
+    with a question in it. "Search" and "Menu" do not have it there, unless a text speaks of them.
   - This goes by words in Korean and English, and everything in other scripts is marked. **It can miss one**, for example a
     button with a harmless name, so it does not replace the owner's decision.
 - Things without a name, or with something else in the same place, are not in the list.

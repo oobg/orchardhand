@@ -210,14 +210,15 @@ fn append(store: &Store, kind: Kind, mut entries: Vec<Entry>, max_size: usize) -
         .open(store.dir().join(kind.file()))?;
     let mut data = Vec::new();
     io::Read::read_to_end(&mut file, &mut data)?;
-    let length = data.len();
-    // Where the file differs from what is on disk.
-    let mut changed = length;
+    // From where on the file is written again, and what is there now.
+    let mut changed = data.len();
+    let mut earlier = Vec::new();
     if kind == Kind::Other
         && let [entry] = entries.as_mut_slice()
         && let Some((start, end, times)) = find_repeated(&data, entry)
     {
         entry.times += times;
+        earlier = data[start..].to_vec();
         data.drain(start..end);
         changed = start;
     }
@@ -229,22 +230,37 @@ fn append(store: &Store, kind: Kind, mut entries: Vec<Entry>, max_size: usize) -
         data.push(b'\n');
     }
     if data.len() > max_size {
-        data = shares(&data, max_size / 2);
-        changed = 0;
-    }
-    if changed < length {
         // What is there stays until all of the new file is written. Windows does not
         // replace a file that is open.
         drop(file);
-        return store.replace(kind.file(), &data);
+        return store.replace(kind.file(), &shares(&data, max_size / 2));
     }
-    file.seek(SeekFrom::Start(length as u64))?;
-    let written = file.write_all(&data[length..]);
-    if written.is_err() {
-        // On a full disk, or these would be there twice later.
-        let _ = file.set_len(length as u64);
+    // Not as a new file, because that waits for the disk, and whoever asked waits too.
+    write_end(&mut file, changed as u64, &data[changed..], &earlier)
+}
+
+/// A file, or one on a full disk in the tests.
+trait Log: Write + Seek {
+    fn cut(&mut self, length: u64) -> io::Result<()>;
+}
+
+impl Log for fs::File {
+    fn cut(&mut self, length: u64) -> io::Result<()> {
+        self.set_len(length)
     }
-    written
+}
+
+/// Everything from `at` on becomes `new`. If that fails, for example on a full disk, it is
+/// `earlier` again.
+fn write_end(file: &mut impl Log, at: u64, new: &[u8], earlier: &[u8]) -> io::Result<()> {
+    let mut write = |end: &[u8]| {
+        file.seek(SeekFrom::Start(at))?;
+        file.write_all(end)?;
+        file.cut(at + end.len() as u64)
+    };
+    write(new).inspect_err(|_| {
+        let _ = write(earlier);
+    })
 }
 
 /// The line of the last entry that `entry` repeats, if that was not long ago.
@@ -475,17 +491,74 @@ mod tests {
         assert_eq!(all[HELD_BACK..], last);
     }
 
+    /// A file with space for only so many more bytes.
+    struct Full {
+        file: io::Cursor<Vec<u8>>,
+        most: usize,
+    }
+
+    impl Write for Full {
+        fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+            let left = self.most - usize::try_from(self.file.position()).unwrap();
+            self.file.write(&data[..data.len().min(left)])
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Seek for Full {
+        fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+            self.file.seek(to)
+        }
+    }
+
+    impl Log for Full {
+        fn cut(&mut self, length: u64) -> io::Result<()> {
+            self.file.get_mut().truncate(length.try_into().unwrap());
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_full_disk_leaves_the_end_as_it_was() {
+        for (at, earlier) in [(4, "two\nthree\n"), (14, "")] {
+            for more in 0..5 {
+                let before = b"one\ntwo\nthree\n".to_vec();
+                let mut file = Full {
+                    most: before.len() + more,
+                    file: io::Cursor::new(before.clone()),
+                };
+                let new = format!("{earlier}four\n");
+                let written = write_end(&mut file, at, new.as_bytes(), earlier.as_bytes());
+                assert!(written.is_err());
+                assert_eq!(file.file.into_inner(), before, "{at} {more}");
+            }
+        }
+    }
+
+    /// Whoever looks waits for the log, and a new file waits for the disk.
+    #[test]
+    fn counting_a_repeated_look_makes_no_new_file() {
+        let store = temporary();
+        let new = store.dir().join(format!("{}.new", Kind::Other.file()));
+        fs::create_dir(&new).unwrap();
+        for (time, action) in [(1, "look"), (2, "tap"), (3, "look")] {
+            add(&store, Kind::Other, entry(time, "a", action), MAX_SIZE).unwrap();
+        }
+        assert_eq!(
+            got(&store),
+            [(2, "a tap".into(), 1), (3, "a look".into(), 2)]
+        );
+    }
+
     /// Older entries have to be written again then, not only the new one.
     #[test]
     fn a_write_that_fails_leaves_the_earlier_entries() {
-        for (kind, action) in [
-            (Kind::Login, "connect"),
-            (Kind::Action, "tap"),
-            // This one repeats an earlier one, so both become one line.
-            (Kind::Other, "look"),
-        ] {
+        for (kind, action) in [(Kind::Login, "connect"), (Kind::Action, "tap")] {
             let store = temporary();
-            let most = if kind == Kind::Other { MAX_SIZE } else { 1000 };
+            let most = 1000;
             for (n, other) in [action, "b", "c"].into_iter().enumerate() {
                 add(&store, kind, entry(n as u64, "a", other), most).unwrap();
             }
@@ -500,8 +573,7 @@ mod tests {
             fs::remove_dir(&new).unwrap();
             add(&store, kind, entry(9, "a", action), most).unwrap();
             let last = got(&store).pop().unwrap();
-            let times = if kind == Kind::Other { 2 } else { 1 };
-            assert_eq!(last, (9, format!("a {action}"), times));
+            assert_eq!(last, (9, format!("a {action}"), 1));
         }
     }
 
