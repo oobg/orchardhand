@@ -7,7 +7,10 @@ use std::{
 };
 
 use serde_json::Value as Json;
-use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt, DuplexStream},
+    sync::Notify,
+};
 
 use super::{wire::dictionary, *};
 use crate::control::Services;
@@ -45,6 +48,8 @@ enum Say {
     Relay(&'static str, Dictionary),
     /// Bytes as they are.
     Raw(Vec<u8>),
+    /// Goes on when the test says so.
+    Wait(Arc<Notify>),
 }
 
 impl Default for Pretend {
@@ -270,6 +275,7 @@ impl Phone {
                     Say::Outer(json) => self.say_outer(sender, &json).await,
                     Say::Relay(selector, argument) => self.say(selector, argument).await,
                     Say::Raw(bytes) => self.write(&bytes).await,
+                    Say::Wait(go_on) => go_on.notified().await,
                 }
             }
             if self.pretend.closes {
@@ -300,11 +306,37 @@ fn answering(pretend: Pretend, heard: Heard) -> impl Fn() -> Opening + Send + Sy
 
 /// For the command: tab 3 with four requests.
 pub(crate) fn services() -> (Services, Heard) {
-    let heard = Heard::default();
-    let pretend = Pretend {
+    serving(Pretend {
         events: traffic(),
         ..Pretend::default()
-    };
+    })
+}
+
+/// The same, and a redirect to a failure once the test says so. Then it ends.
+pub(crate) fn services_with_more() -> (Services, Heard, Arc<Notify>) {
+    let go_on = Arc::new(Notify::new());
+    let mut again = sent("9", 20.1, "GET", "https://shop.example/paid");
+    again["redirectResponse"] = json!({"status": 302, "headers": {}});
+    let more = [
+        Say::Wait(go_on.clone()),
+        event(
+            "requestWillBeSent",
+            sent("9", 20.0, "POST", "https://shop.example/pay"),
+        ),
+        event("requestWillBeSent", again),
+        received("9", 500),
+        finished("9", 20.4),
+    ];
+    let (services, heard) = serving(Pretend {
+        events: traffic().into_iter().chain(more).collect(),
+        closes: true,
+        ..Pretend::default()
+    });
+    (services, heard, go_on)
+}
+
+fn serving(pretend: Pretend) -> (Services, Heard) {
+    let heard = Heard::default();
     let answering = answering(pretend, heard.clone());
     let services = Arc::new(move |service: &str| {
         assert_eq!(service, SERVICE);

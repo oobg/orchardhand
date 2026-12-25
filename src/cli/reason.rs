@@ -221,6 +221,9 @@ codes! {
     NoSuchRequest "no_such_request"
         "The last recording has no request with this number."
         "Run `ohand net show` and use a number from there.";
+    NoSuchTap "no_such_tap"
+        "The last recording has no tap with this number or name. Only taps by `ohand` in Safari are known."
+        "Run `ohand net show`, which lists the taps, and use a number from there.";
     NoSlider "no_slider"
         "What has this name does not lie flat like a slider, or does not say its value in percent."
         "Look at a picture, then drag it: `ohand swipe X1 Y1 X2 Y2 --time 1`.";
