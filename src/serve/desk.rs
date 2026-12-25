@@ -91,7 +91,8 @@ const PATIENCE: u32 = 2;
 /// How often a running request looks whether it may still run.
 const WATCH: Duration = Duration::from_millis(100);
 /// How long the owner may take to agree in the vault. Others give up after twice
-/// [`Limits::queue`], and the password has to be typed before that too.
+/// [`Limits::queue`]. Before that the password has to be typed too, and the login ends about
+/// 2 seconds after the last key.
 const AGREEING: Duration = Duration::from_secs(30);
 /// The control module has its own limits. This one is for when they fail.
 const LONGEST: Duration = Duration::from_secs(240);
@@ -407,6 +408,7 @@ impl Answer {
                 (&mut acted.view, &mut acted.detail)
             }
             Self::Batch(batch) => {
+                batch.unchanged = None;
                 let had_picture = batch.view.is_some() || !batch.pictures.is_empty();
                 has_picture = batch.text.take().is_none() || had_picture;
                 batch.pictures.clear();
@@ -1219,6 +1221,8 @@ pub enum Hidden {
     Protected,
     /// `ohand login` is running.
     Password,
+    /// After a login, a picture has to say when it was made, and those that come do not.
+    Undated,
     /// The app switcher may be open.
     Switcher,
     /// It is not clear which app is in front.
@@ -1627,8 +1631,15 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
         if let Some(view) = answer.view() {
             let look = (job.longest, KEY.hash_one(&view.png));
             let before = before.get().picture.filter(|(size, _)| *size == look.0);
-            if let (Answer::Acted(acted), Some(before)) = (&mut answer, before) {
-                acted.compare(before == look, Unchanged::SamePicture);
+            let is_same = before.map(|before| before == look);
+            match (&mut answer, is_same) {
+                (Answer::Acted(acted), Some(is_same)) => {
+                    acted.compare(is_same, Unchanged::SamePicture);
+                }
+                (Answer::Batch(batch), Some(true)) => {
+                    batch.unchanged = Some(Unchanged::SamePicture);
+                }
+                _ => {}
             }
             let known = self.looks.entry(caller.connection.clone()).or_default();
             known.picture = Some(look);
@@ -3217,6 +3228,7 @@ mod tests {
                 app: None,
                 is_complete: true,
             })),
+            unchanged: Some(Unchanged::SamePicture),
             ..Batched::failed(1, true, String::new())
         }));
         for answer in [&mut acted, &mut only_text, &mut batch] {
@@ -3225,6 +3237,7 @@ mod tests {
             assert!(!answer.shows_anything());
             assert_eq!(answer.outcome(), Some(Outcome::Sent));
         }
+        assert!(matches!(batch, Answer::Batch(batch) if batch.unchanged.is_none()));
         for (answer, what) in [(acted, "picture"), (only_text, "text")] {
             let Answer::Acted(acted) = answer else {
                 panic!()

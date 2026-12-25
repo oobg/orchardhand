@@ -13,6 +13,7 @@ use crate::{
         rules::Rules,
         session::Session,
         setup::words::Language,
+        wire::{self, FromKeeper, ToKeeper},
     },
     fake::Pace,
     vault::{Asked, Entry, Failure, Place, Secret, Vault},
@@ -836,4 +837,115 @@ async fn an_entry_is_for_one_connection_and_ends_with_it() {
     detail(&agent_logs_in(&both).await);
     let list = logins::describe(&both.dir, Language::English).unwrap();
     assert!(list.contains("not connected any more"), "{list}");
+}
+
+#[tokio::test]
+async fn an_entry_that_is_taken_back_types_no_more_within_a_moment() {
+    let both = ready(Pretend::new(Duration::ZERO)).await;
+    slow_keys(&both.server.phone, Duration::from_millis(400));
+    let (answer, typed) = tokio::join!(both.ask(login()), async {
+        in_use(&both.server.phone).await;
+        logins::remove(&both.dir, "Shop", Language::English).unwrap();
+        both.server.phone.actions().len()
+    });
+    assert_eq!(
+        (answer.outcome, code(&answer)),
+        (Ending::Unknown, "not_allowed")
+    );
+    // One key may be on its way. The next group would begin after five.
+    let after = both.server.phone.actions().len();
+    assert!(after <= typed + 1, "{typed} {after}");
+}
+
+/// Counts the messages until the login has its answer, and those of a second after it.
+async fn told_meanwhile(both: &Both, message: ToKeeper) -> (usize, usize) {
+    let mut client = wire::connect(&both.dir).await.unwrap();
+    wire::send(&mut client, &message, &[]).await.unwrap();
+    // What is so before.
+    let mut next = async |longest: Duration| {
+        let heard = wire::receive::<FromKeeper>(&mut client);
+        timeout(longest, heard)
+            .await
+            .is_ok_and(|heard| heard.is_ok())
+    };
+    while next(Duration::from_millis(300)).await {}
+    let login = both.ask(login());
+    tokio::pin!(login);
+    let mut during = 0;
+    let answer = loop {
+        tokio::select! {
+            biased;
+            answer = &mut login => break answer,
+            is_told = next(Duration::from_secs(60)) => during += usize::from(is_told),
+        }
+    };
+    assert_eq!(answer.outcome, Ending::Sent, "{answer:?}");
+    let mut after = 0;
+    while next(Duration::from_secs(1)).await {
+        after += 1;
+    }
+    (during, after)
+}
+
+#[tokio::test]
+async fn whoever_follows_the_screen_hears_of_a_login_once_it_is_over() {
+    let both = ready(Pretend::new(Duration::ZERO)).await;
+    slow_keys(&both.server.phone, Duration::from_millis(100));
+    both.ask(Request::Screen).await;
+    let (version, address) = (wire::VERSION.to_owned(), both.address.clone());
+    let (during, after) = told_meanwhile(&both, ToKeeper::Moves { version, address }).await;
+    assert!(during + after <= 2, "{during} {after}");
+    allow(&both.dir).await;
+    let (version, address) = (wire::VERSION.to_owned(), both.address.clone());
+    let (during, after) = told_meanwhile(&both, ToKeeper::Follow { version, address }).await;
+    assert!(during + after <= 2, "{during} {after}");
+}
+
+#[tokio::test]
+async fn a_login_ends_a_moment_after_the_last_key() {
+    let both = ready(Pretend::new(Duration::ZERO)).await;
+    let last_key = async {
+        wait_while!(both.server.phone.actions().len() < PASSWORD.len());
+        std::time::Instant::now()
+    };
+    let (answer, last_key) = tokio::join!(both.ask(login()), last_key);
+    assert_eq!(answer.outcome, Ending::Sent);
+    let after = last_key.elapsed();
+    assert!(after > Duration::from_millis(1800), "{after:?}");
+
+    // Whoever ends it does not wait for that, and it was typed all the same.
+    allow(&both.dir).await;
+    let (answer, ended) = tokio::join!(both.ask(login()), async {
+        wait_while!(both.server.phone.actions().len() < 2 * PASSWORD.len());
+        // The last key goes up.
+        sleep(Duration::from_millis(500)).await;
+        stop_the_login(&both).await;
+        std::time::Instant::now()
+    });
+    assert!(ended.elapsed() < Duration::from_secs(1));
+    assert_eq!(answer.outcome, Ending::Sent, "{answer:?}");
+}
+
+#[tokio::test]
+async fn the_page_says_why_a_picture_without_a_time_is_left_out() {
+    let both = ready(Pretend::new(Duration::ZERO)).await;
+    let (phone, store) = (both.server.phone.clone(), both.server.store.clone());
+    store.update(|s| s.protected.clear()).unwrap();
+    let window = window_of(phone.clone(), store, both.desk.clone()).await;
+    both.ask(Request::Screen).await;
+    phone.leaves_out_times(true);
+    let mut video = window.get("/video").send().await.unwrap();
+    first_frame(&mut video).await;
+    window.until(|now| now["hidden"].is_null()).await;
+    let read = async { while video.chunk().await.unwrap().is_some() {} };
+    let look = async {
+        assert_eq!(both.ask(login()).await.outcome, Ending::Sent);
+        window.until(|now| now["hidden"] == "undated").await;
+        phone.leaves_out_times(false);
+        window.until(|now| now["hidden"].is_null()).await;
+    };
+    tokio::select! {
+        () = read => panic!("the video ended"),
+        () = look => {}
+    }
 }

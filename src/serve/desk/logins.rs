@@ -7,10 +7,12 @@ use std::{
     time::{Duration, Instant},
 };
 
+use tokio::time::sleep;
 use tokio_util::sync::CancellationToken;
 
 /// A picture is older than it seems, so this long afterwards one can still be from before.
 const LATE: Duration = Duration::from_secs(2);
+const LOOK: Duration = Duration::from_millis(50);
 
 /// The logins that wait, and the one that runs.
 #[derive(Clone, Default)]
@@ -46,7 +48,7 @@ impl Drop for Login {
 }
 
 /// A login runs until this is dropped.
-pub(super) struct Running(Logins);
+pub(crate) struct Running(Logins);
 
 impl Drop for Running {
     fn drop(&mut self) {
@@ -74,7 +76,7 @@ impl Logins {
         }
     }
 
-    pub(super) fn begin(&self) -> Running {
+    pub(crate) fn begin(&self) -> Running {
         self.now().is_running = true;
         Running(self.clone())
     }
@@ -88,6 +90,18 @@ impl Logins {
 
     pub fn is_running(&self) -> bool {
         self.now().is_running
+    }
+
+    /// Ends once no login runs.
+    pub(crate) async fn over(&self) {
+        while self.is_running() {
+            sleep(LOOK).await;
+        }
+    }
+
+    /// Whether pictures without a time are left out, see [`Self::may_show`].
+    pub fn needs_times(&self) -> bool {
+        self.now().ended.is_some()
     }
 
     /// Whether a picture may be shown that came then, and was made at that time as far as

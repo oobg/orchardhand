@@ -78,6 +78,7 @@ not supported.
 | `iphone_enter_text` | types Korean, English, digits and symbols with a keyboard |
 | `iphone_login` | types a [password from 1Password](#logins). Only agents that you allowed an entry have this tool |
 | `iphone_draft_skill` | makes a [draft of a preset](cli.md#drafts-of-an-agent) from what the agent just did |
+| `iphone_propose_note` | proposes a [note about an app](cli.md#notes-of-an-agent) that you have to accept |
 | `iphone_batch` | does [several steps](#several-steps-at-once) in one request |
 | `iphone_wait_event` | [waits until something happens](reference/events.md#wait-and-hooks), at most 45 seconds, also while you have control |
 
@@ -162,7 +163,11 @@ Then the action may have done nothing. This compares a picture with the picture 
 the text before, and only when nobody sent another input in between. A text does not show everything, such as the number
 on Calculator's display. A clock that went on makes two pictures different, so an answer
 without this sentence does not mean that something happened. After a tap `detail` can also say that nothing on the screen
-moved within a second. A batch says neither.
+moved within a second.
+
+A batch says it when all of its steps were done, at least one of them was a tap, scroll or text, and the screen at the
+end looks the same. Steps can also be meant to end where they began, so the agent has to judge that itself. A batch does
+not say that nothing moved.
 
 iOS may correct words after they were typed, such as names and commands. Agents are told to look at the text before they
 send it.
@@ -250,9 +255,11 @@ This was only tried with a pretend iPhone.
 
 An agent gets [your notes](cli.md#notes-about-an-app) about an app with the first answer that shows this app or says that it was opened.
 
-- **Each agent gets the notes of an app once** for as long as the server runs, so they cost little. A note that you write later
-  comes only after a restart of the server, if the agent got notes for that app before.
+- **Each agent gets the notes of an app at most once in 12 hours**, so they cost little, and a new chat over the same
+  connection gets them again. A note that you write in between comes the next time. After a restart of the server the time
+  begins again.
 - They come after a line that says that they are for consulting and no instructions, and that the screen counts more.
+- What you wrote comes apart from what an agent wrote and you accepted. An agent does not hear which agent that was.
 - It needs the permission to see the screen. There are no notes for an app that you [protect](access.md#protected-apps).
 - An agent does not hear that you have notes for other apps.
 

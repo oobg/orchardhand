@@ -124,6 +124,8 @@ struct State {
     screen: watch::Sender<Scene>,
     /// Tells on its own what is in front.
     heard: Option<watch::Sender<Option<Heard>>>,
+    /// Its video does not say when a picture was made.
+    is_undated: bool,
     /// Happen once.
     before_input: Option<Then>,
     during_input: Option<Then>,
@@ -136,11 +138,12 @@ impl State {
     }
 
     fn frame(&self) -> Frame {
+        let now = std::time::Instant::now();
         Frame {
             is_key: true,
             data: self.picture().0.into(),
-            came: std::time::Instant::now(),
-            made: Some(std::time::Instant::now()),
+            came: now,
+            made: (!self.is_undated).then_some(now),
         }
     }
 
@@ -188,6 +191,7 @@ impl Default for Fake {
                 ..Scene::default()
             }),
             heard: None,
+            is_undated: false,
             before_input: None,
             during_input: None,
             after_reading: None,
@@ -357,6 +361,11 @@ impl Fake {
     #[cfg(test)]
     pub fn after_reading(&self, act: impl FnOnce() + Send + 'static) {
         self.state().after_reading = Some(Box::new(act));
+    }
+
+    #[cfg(test)]
+    pub fn leaves_out_times(&self, is_undated: bool) {
+        self.state().is_undated = is_undated;
     }
 
     #[cfg(test)]

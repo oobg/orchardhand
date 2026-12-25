@@ -287,8 +287,8 @@ lines! {
         "You have control of the iPhone. To go on, run `{ohand} give` in another window."
         "지금은 에이전트가 아이폰을 쓰지 못하게 해 두셨습니다. 이어 가려면 다른 창에서 `{ohand} give` 명령을 실행하세요.";
     Served
-        "A server of ohand is running and uses the iPhone. Stop it first. Nothing was changed."
-        "ohand 서버가 실행 중이고 아이폰을 쓰고 있습니다. 먼저 그 서버를 멈추세요. 바뀐 것은 없습니다.";
+        "A server of ohand is running and uses the iPhone. Stop it first: press Control-C in its window, or run `{ohand} setup --not-at-login` if it starts at login. Nothing was changed."
+        "ohand 서버가 실행 중이고 아이폰을 쓰고 있습니다. 먼저 그 서버를 멈추세요. 서버가 켜진 창에서 Control-C를 누르거나, 로그인할 때 시작되는 서버라면 `{ohand} setup --not-at-login` 명령을 실행하세요. 바뀐 것은 없습니다.";
     AlreadyServed
         "ohand is already running for this iPhone, so nothing was checked."
         "이 아이폰을 위한 ohand가 이미 실행 중이어서 따로 확인하지 않았습니다.";
