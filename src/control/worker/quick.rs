@@ -111,6 +111,8 @@ impl<C: Connect> Worker<C> {
                     let alone = watch.open.pop_back().map(|(step, _)| step);
                     watch.known = asked;
                     self.settle_open(batch, &mut watch, report);
+                    let is_same = run.ground.is_some() && seen.front_changed == Some(false);
+                    self.just_seen = seen.front.clone().filter(|_| is_same).map(|f| (f, asked));
                     last = alone.map(|step| (step, seen));
                 }
                 Ok(seen) => {

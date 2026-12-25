@@ -264,6 +264,24 @@ async fn it_stops_when_another_app_comes() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn it_is_unknown_when_another_app_comes_after_the_last_key() {
+    for other in ["com.example.notes", BANK] {
+        let (phone, folder) = (Fake::new(), Folder::new());
+        let _keeping = keep(&folder, &phone, LONG).await;
+        phone.at().tree = Some(keypad(ENGLISH));
+        // The last question says Calculator, and then the other app has the same keys.
+        after(&phone, 3, move |phone| {
+            phone.at().front_after_tree = Some(Front::App(other.into()));
+        });
+        let (answer, code) = calc(&folder, &["12"]).await;
+        assert_eq!(code, Some(4), "{answer}");
+        assert_eq!(answer["outcome"], "unknown", "{answer}");
+        assert_eq!(phone.taps(), 4);
+        assert!(!answer.to_string().contains(other), "{answer}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn nothing_is_pressed_when_something_is_over_a_key() {
     let (phone, folder) = (Fake::new(), Folder::new());
     let _keeping = keep(&folder, &phone, LONG).await;
