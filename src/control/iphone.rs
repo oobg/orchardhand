@@ -149,7 +149,7 @@ impl Tailscale {
         self
     }
 
-    async fn open(&self, say: Say<'_>) -> Result<IPhone, Fault> {
+    async fn open(&mut self, say: Say<'_>) -> Result<IPhone, Fault> {
         // The proxy itself refuses every address that is not Tailscale's.
         if self.proxy.is_none() {
             only_tailscale(self.host, route_to(self.host, self.port))?;
