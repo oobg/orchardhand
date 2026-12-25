@@ -10,9 +10,13 @@ use std::{
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
-use super::{broken, desk::Desk, state::Store};
+use super::{
+    broken,
+    desk::{Desk, Reach},
+    state::Store,
+};
 use crate::{
-    cli::saved::Address,
+    cli::{saved::Address, way::Way},
     control::{Connect, Limits},
     hooks,
     notices::Feed,
@@ -40,13 +44,20 @@ impl Gate {
         stop: CancellationToken,
     ) -> io::Result<Self> {
         let runs = runs(store.dir(), iphone.is_some());
+        let reach = iphone.as_ref().map(Reach::of);
         let home = iphone.map(|address| (store.dir().to_owned(), address));
         let desk = Desk::open(phone, Arc::new(store.clone()), limits, home)?;
         let (feed, mut telling) = hooks::open_feed(store.dir(), desk.screen_memory(), stop);
         let feed = feed.that_notices_a_loss();
         let control = desk.clone();
         let link = move || control.control().map(|control| control.link());
-        telling.spawn(broken::follow(link, feed.clone()));
+        let way = move || async move {
+            match reach {
+                Some(reach) => reach.way().await,
+                None => Way::default(),
+            }
+        };
+        telling.spawn(broken::follow(link, way, feed.clone()));
         Ok(Self {
             desk,
             feed,
