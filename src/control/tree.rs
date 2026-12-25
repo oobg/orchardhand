@@ -764,7 +764,6 @@ impl fmt::Debug for RawTree {
 }
 
 impl Element {
-    /// Whether it is a part of a web page.
     /// Whether this is only a text, and all of it lies in this low field. An app can write
     /// there what the field is for, and such a text takes no taps.
     fn is_hint_in(&self, field: &Self) -> bool {
@@ -779,6 +778,7 @@ impl Element {
             && around.holds(text)
     }
 
+    /// Whether it is a part of a web page.
     fn is_web(&self) -> bool {
         self.raw.bits.iter().any(|bit| 1 << bit == WEB)
     }
