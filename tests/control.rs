@@ -4366,6 +4366,7 @@ fn swipe(from: (f64, f64), to: (f64, f64), ms: u64) -> Swipe {
         seen: None,
         from: Point::new(from.0, from.1).unwrap(),
         to: Point::new(to.0, to.1).unwrap(),
+        hold: Duration::ZERO,
         time: Duration::from_millis(ms),
     }
 }
@@ -4392,6 +4393,44 @@ async fn a_swipe_takes_the_time_it_was_given() {
     }
 }
 
+fn drag(hold: u64, ms: u64) -> Swipe {
+    Swipe {
+        hold: Duration::from_millis(hold),
+        ..swipe((0.2, 0.3), (0.8, 0.3), ms)
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_finger_can_rest_before_it_moves() {
+    for hold in [500, 9000] {
+        let phone = phone();
+        let report = start(&phone).swipe(drag(hold, 1000)).await;
+        assert_eq!((report.outcome, report.reason), (Outcome::Sent, None));
+        let p = at(&phone);
+        assert_eq!((p.events[0], p.events[1]), (Event::Down, Event::Move));
+        assert_eq!(p.events.last(), Some(&Event::Up));
+        let rested = (p.times[1] - p.times[0]).as_millis() as u64;
+        assert!(rested.abs_diff(hold) <= 40, "{hold}: {rested}");
+        let moved = (*p.times.last().unwrap() - p.times[1]).as_millis() as u64;
+        assert!(moved.abs_diff(1000) <= 120, "{hold}: {moved}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_finger_that_rests_is_lifted_when_it_is_stopped() {
+    let phone = phone();
+    let control = start(&phone);
+    let (report, _) = tokio::join!(control.swipe(drag(5000, 1000)), async {
+        while at(&phone).events.is_empty() {
+            sleep(Duration::from_millis(10)).await;
+        }
+        sleep(Duration::from_secs(1)).await;
+        control.stop().await
+    });
+    assert_eq!(report.outcome, Outcome::Unknown);
+    assert_eq!(at(&phone).events, [Event::Down, Event::Up]);
+}
+
 #[tokio::test(start_paused = true)]
 async fn an_impossible_swipe_or_one_for_another_app_is_refused() {
     let phone = phone();
@@ -4400,6 +4439,11 @@ async fn an_impossible_swipe_or_one_for_another_app_is_refused() {
         swipe((0.5, 0.5), (0.5, 0.5), 300),
         swipe((0.5, 0.5), (0.5, 0.1), 5),
         swipe((0.5, 0.5), (0.5, 0.1), 10_001),
+        drag(9001, 1000),
+        Swipe {
+            hold: Duration::MAX,
+            ..drag(0, 1000)
+        },
     ] {
         let report = control.swipe(swipe).await;
         assert_not_sent(&report, &phone);
@@ -6487,6 +6531,7 @@ async fn nothing_goes_down_without_permission() {
         seen: None,
         from: Point::new(0.5, 0.5).unwrap(),
         to: Point::new(0.5, 0.2).unwrap(),
+        hold: Duration::ZERO,
         time: Duration::from_millis(300),
     };
     let reports = [

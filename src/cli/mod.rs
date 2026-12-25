@@ -185,6 +185,9 @@ pub enum Command {
         /// Between two points: how long it takes, up to 10. A short one lets a list glide on
         #[arg(long, value_name = "SECONDS")]
         time: Option<f64>,
+        /// Between two points: rest the finger this long before it moves, as for an icon
+        #[arg(long, value_name = "SECONDS")]
+        hold: Option<f64>,
         #[command(flatten)]
         look: Look,
         #[command(flatten)]
@@ -409,6 +412,9 @@ pub enum GridAction {
         /// How long it takes, up to 10. A short one lets a list glide on
         #[arg(long, value_name = "SECONDS", default_value_t = SWIPE_SECONDS)]
         time: f64,
+        /// Rest the finger this long before it moves, as for an icon
+        #[arg(long, value_name = "SECONDS", default_value_t = 0.0)]
+        hold: f64,
         /// Refuse it if the last grid has another number of columns
         #[arg(long, value_name = "COLUMNS")]
         size: Option<u16>,
@@ -1109,6 +1115,7 @@ async fn use_grid(
             from,
             to,
             time,
+            hold,
             size,
             look,
             out,
@@ -1119,6 +1126,7 @@ async fn use_grid(
                         from: grid.point(&from)?,
                         to: grid.point(&to)?,
                         seconds: time,
+                        hold,
                     },
                     capture: Some(grid.capture),
                     show: look.image.is_some(),
@@ -1566,11 +1574,12 @@ fn request(command: Command) -> Result<Asked> {
         Command::Swipe {
             path,
             time,
+            hold,
             look,
             out,
         } => {
             let request = Request::Swipe {
-                path: swipe_path(&path, time)?,
+                path: swipe_path(&path, time, hold)?,
                 capture: look.capture,
                 show: look.image.is_some(),
             };
@@ -1657,13 +1666,15 @@ fn request(command: Command) -> Result<Asked> {
     })
 }
 
-fn swipe_path(words: &[String], seconds: Option<f64>) -> Result<answer::Path> {
+fn swipe_path(words: &[String], seconds: Option<f64>, hold: Option<f64>) -> Result<answer::Path> {
     let wrong = |text: &str| Error::Invalid(text.into());
     if let [way] = words {
         let way = <Way as clap::ValueEnum>::from_str(way, false)
             .map_err(|_| wrong("swipe up, down, or from X1 Y1 to X2 Y2"))?;
-        if seconds.is_some() {
-            return Err(wrong("--time is only for a swipe between two points"));
+        if seconds.is_some() || hold.is_some() {
+            return Err(wrong(
+                "--time and --hold are only for a swipe between two points",
+            ));
         }
         return Ok(answer::Path::Way(way));
     }
@@ -1675,6 +1686,7 @@ fn swipe_path(words: &[String], seconds: Option<f64>) -> Result<answer::Path> {
         from: (x1, y1),
         to: (x2, y2),
         seconds: seconds.unwrap_or(SWIPE_SECONDS),
+        hold: hold.unwrap_or(0.0),
     })
 }
 
