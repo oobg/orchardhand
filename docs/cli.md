@@ -79,9 +79,13 @@ used.
 `key` presses one key: `return`, `backspace`, `tab`, `up`, `down`, `left` or `right`. It also presses the buttons `home`,
 `lock`, `volume-up` and `volume-down`, which need no picture. `key lock` turns the screen off, and only you can unlock it.
 
-`type` presses keys and never uses the clipboard. It needs `--keyboard korean` or `--keyboard english`, the one that is
-on the screen now, because `ohand` does not look at the keyboard by itself yet. By naming it you also say that the field is not a
-password. While it runs, other users of this computer can see `type "text"` in the list of processes, and your shell
+`type` presses keys and never uses the clipboard. It looks for the field that has the cursor and for the keyboard on the
+screen, and types nothing unless both are there. A field for a password or a code is refused (`secret_field`), and so is
+one whose name does not say what it is for, such as "Text field" (`field_unclear`). A search field needs no name. It also waits for the identifier that
+the app gave the field, which can take 3 seconds, and types nothing when none come (`field_unclear`). **An app can have a password field that does not say so, and an empty one
+then looks like any other.** Never type passwords. If `ohand` cannot be sure, look at the picture and add
+`--keyboard korean` or `--keyboard english`, the one that is on the screen now. By naming it you also say that the field
+is not a password. Typing without `--keyboard` was only tried with a pretend iPhone. While it runs, other users of this computer can see `type "text"` in the list of processes, and your shell
 keeps it in its history. For anything private, use `type -`, which reads the text from standard input.
 
 The iPhone writes letters more slowly than they can be sent, so `type` stays only a few letters ahead of it. That takes about
@@ -315,7 +319,18 @@ swipe up
 - It stops at the first step that fails, or when another app comes to the front.
 - To tap or swipe, it needs a picture from just before, like a single input. That also counts for taps after an `open`.
   Without taps and swipes, it can begin with `open`, `home`, `back` or `recents` and no picture.
-- For now, `type` has to be the first step, because the steps do not look at the fields on the screen yet.
+- `type` can be the first step, or come right after the `tap` on its field, then without `--keyboard`. It waits up to 5
+  seconds until that field has the cursor and the keyboard is there. If not, or if another field has the cursor, the run
+  stops there and nothing is typed. It also stops when the field ends up with another text. In a run, `type` deletes nothing: to find out whether Caps
+  Lock changes the keyboard, it looks at the keyboard on the screen before the text, which takes longer once.
+- The `tap` before a `type` has to be on a field. When no field is at that point, nothing is tapped (`field_unclear`).
+  The same when another field of the same type has the same name and left edge. Then send one `tap` on its own, look at a
+  picture and use `type`, for each field. If the app moves the cursor to such a field later, nobody notices.
+- A `tap` at a point before a `type` has to be the first step. After any other step the field may be in another place, also
+  after `open`, because an app can open with its keyboard up. Such a run is refused before the first step goes out. End
+  the run before that `tap`. Then tap the field [by its name](#tap-by-name), or look at a new picture and send the rest.
+- After a `tap` and a `type`, a further `tap` or `swipe` needs a new picture, because the keyboard moves the screen. Such
+  steps are refused before the first one goes out. After `open`, `home` or `back` they are allowed again.
 - Put anything that is hard to undo, such as sending or paying, in a command of its own.
 
 ### Routines that run by the clock

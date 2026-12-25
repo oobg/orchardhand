@@ -1179,6 +1179,7 @@ impl Session {
             .stopped
             .as_ref()
             .is_some_and(|stopped| stopped.report.reason == Some(Reason::Halted));
+        let stops = report.stopped.is_some();
         let mut last = match report.stopped {
             None => {
                 let mut last = report
@@ -1200,6 +1201,11 @@ impl Session {
         };
         let sent = done > 0 || last.outcome != Outcome::NotSent;
         let partial = done > 0 && last.outcome == Outcome::NotSent;
+        // The keys of a text went out, but nobody knows that it is there.
+        let is_cut = stops
+            && last.outcome == Outcome::Sent
+            && matches!(moves.get(done), Some(Move::Type { .. }))
+            && done + 1 < moves.len();
         last.front = report.front;
         last.capture = report.capture;
         last.change = report.change;
@@ -1210,7 +1216,7 @@ impl Session {
         }
         let show = show && sent && !was_halted;
         let mut answer = self.conclude((last, stopped), show, timer).await;
-        if partial {
+        if partial || is_cut {
             answer.outcome = Ending::Partial;
         }
         answer.done = Some(done);
@@ -1513,12 +1519,13 @@ fn step_of(step: &Move) -> Result<control::Step, Why> {
     })
 }
 
-/// Naming the keyboard also says that the field is not a password.
+/// Naming the keyboard also says that the field is not a password. Without it, the text
+/// of the screen has to say so.
 fn field(keyboard: Option<Keyboard>) -> Field {
     match keyboard {
         Some(Keyboard::Korean) => Field::Vouched(Layout::Korean),
         Some(Keyboard::English) => Field::Vouched(Layout::English),
-        None => Field::Read,
+        None => Field::Focused,
     }
 }
 

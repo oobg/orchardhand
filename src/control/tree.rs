@@ -144,11 +144,14 @@ pub(super) enum Focus {
 pub(super) struct FocusedField {
     kind: Kind,
     name: Option<String>,
+    /// Only in a reading that waits for it.
+    identifier: Option<String>,
     /// Left edge and width. The rest moves with the keyboard and with the text.
     across: Option<[f64; 2]>,
     pub(super) value: String,
     /// It gives its name as its value, as some empty fields do.
     is_hint: bool,
+    is_odd: bool,
 }
 
 impl FocusedField {
@@ -174,6 +177,50 @@ impl FocusedField {
     pub(super) fn is_same_field(&self, other: &Self) -> bool {
         (self.kind, &self.name, self.across) == (other.kind, &other.name, other.across)
     }
+
+    /// Whether this one, which has the keyboard now, is the one that was tapped. A field
+    /// for a search gets narrower when "Cancel" appears beside it.
+    pub(super) fn is_tapped(&self, tapped: &Self) -> bool {
+        let left = |field: &Self| field.across.map(|[x, _]| x);
+        (self.kind, &self.name, left(self)) == (tapped.kind, &tapped.name, left(tapped))
+    }
+
+    /// Whether it may be for a password, going by its name, its identifier and what it
+    /// shows. `None` when its name does not say what it is for. A search field says that
+    /// by its type.
+    pub(super) fn is_for_a_secret(&self) -> Option<bool> {
+        let name = self.name.as_deref();
+        let mut says = [name, self.identifier.as_deref(), Some(&*self.value)]
+            .into_iter()
+            .flatten();
+        if has_dots(self.kind, &self.value) || says.any(|text| names_a_secret(text) == Some(true)) {
+            return Some(true);
+        }
+        if self.is_odd {
+            return None;
+        }
+        match self.kind {
+            Kind::SearchField => name.map_or(Some(false), names_a_secret),
+            _ => name
+                .filter(|name| says_a_purpose(name))
+                .and_then(names_a_secret),
+        }
+    }
+}
+
+impl From<RawElement> for FocusedField {
+    fn from(field: RawElement) -> Self {
+        let value = field.value.unwrap_or_default();
+        Self {
+            kind: Kind::of(field.traits.unwrap_or_default()),
+            is_hint: field.name.as_ref() == Some(&value),
+            name: field.name,
+            identifier: field.identifier,
+            across: field.frame.map(|[x, _, width, _]| [x, width]),
+            is_odd: field.is_odd,
+            value,
+        }
+    }
 }
 
 impl std::fmt::Debug for FocusedField {
@@ -185,6 +232,57 @@ impl std::fmt::Debug for FocusedField {
 }
 
 impl RawTree {
+    /// Where letters go, and the keyboard that is up, when no caller has looked. So
+    /// everything has to be certain that a caller would see in a picture.
+    pub(super) fn ready_field(self) -> Result<(FocusedField, Option<Layout>), Reason> {
+        if self.elements.is_empty() {
+            return Err(Reason::KeyboardUnknown);
+        }
+        if !names_an_app(self.app_name.as_deref()) {
+            return Err(Reason::CoveredBySystem);
+        }
+        if self.orientation == Some(Orientation::Landscape) {
+            return Err(Reason::Landscape);
+        }
+        let has_keys = self.has_keys();
+        let keyboard = self.keyboard();
+        match self.focus() {
+            Focus::Password => Err(Reason::SecureField),
+            Focus::Field(field) if has_keys => match field.is_for_a_secret() {
+                Some(false) => Ok((field, keyboard)),
+                Some(true) => Err(Reason::SecureField),
+                None => Err(Reason::FieldUnclear),
+            },
+            Focus::Field(_) | Focus::Unclear => Err(Reason::NoField),
+        }
+    }
+
+    /// The one field that is at this point. Not when a text could not tell it from
+    /// another one on this screen.
+    pub(super) fn field_at(&self, point: Point) -> Result<FocusedField, Reason> {
+        let (width, height) = self.size.ok_or(Reason::FieldUnclear)?;
+        let (px, py) = (point.x() * width, point.y() * height);
+        let is_hit = |e: &&RawElement| {
+            let is_on =
+                |[x, y, w, h]: [f64; 4]| (x..=x + w).contains(&px) && (y..=y + h).contains(&py);
+            Kind::of(e.traits.unwrap_or_default()).is_field() && e.frame.is_some_and(is_on)
+        };
+        let mut hit = self.elements.iter().filter(is_hit);
+        let (Some(field), None) = (hit.next(), hit.next()) else {
+            return Err(Reason::FieldUnclear);
+        };
+        let field = FocusedField::from(field.clone());
+        let fields = self
+            .elements
+            .iter()
+            .filter(|e| Kind::of(e.traits.unwrap_or_default()).is_field());
+        let twins = fields.filter(|e| field.is_tapped(&FocusedField::from((*e).clone())));
+        match twins.count() {
+            1 => Ok(field),
+            _ => Err(Reason::SameFields),
+        }
+    }
+
     pub(super) fn focus(self) -> Focus {
         let is_focused = |e: &RawElement| {
             let traits = e.traits.unwrap_or_default();
@@ -195,17 +293,16 @@ impl RawTree {
             return Focus::Unclear;
         };
         let kind = Kind::of(field.traits.unwrap_or_default());
-        let value = field.value.unwrap_or_default();
-        if kind == Kind::PasswordField || is_only_dots(&value) {
+        if kind == Kind::PasswordField || field.value.as_deref().is_some_and(is_only_dots) {
             return Focus::Password;
         }
-        Focus::Field(FocusedField {
-            kind,
-            is_hint: field.name.as_ref() == Some(&value),
-            name: field.name,
-            across: field.frame.map(|[x, _, width, _]| [x, width]),
-            value,
-        })
+        Focus::Field(field.into())
+    }
+
+    /// Whether a keyboard is on the screen.
+    pub(super) fn has_keys(&self) -> bool {
+        let is_key = |e: &RawElement| Kind::of(e.traits.unwrap_or_default()) == Kind::Key;
+        self.elements.iter().any(is_key)
     }
 
     /// Which keyboard is up, going by the letters on its keys.
@@ -413,6 +510,11 @@ pub(super) struct Says(Vec<u64>);
 /// starts.
 static KEY: LazyLock<RandomState> = LazyLock::new(RandomState::new);
 
+fn names_an_app(name: Option<&str>) -> bool {
+    let name = name.unwrap_or_default();
+    !name.chars().all(|c| c.is_whitespace() || is_hidden(c))
+}
+
 fn sealed(kind: Kind, name: Option<&str>, value: Option<&str>) -> u64 {
     // A clock goes on by itself. What is in a field does not.
     let value = value.map(|text| match kind {
@@ -546,8 +648,7 @@ impl Tree {
     /// Center and the app switcher, a phone gave a name of only a space, also while it
     /// still said that the app below was in front.
     pub(crate) fn is_of_an_app(&self) -> bool {
-        let name = self.app.name.as_deref().unwrap_or_default();
-        !name.chars().all(|c| c.is_whitespace() || is_hidden(c))
+        names_an_app(self.app.name.as_deref())
     }
 
     /// Whether [`Control::tap_read`](super::Control::tap_read) takes this for the same
@@ -1052,6 +1153,80 @@ pub(crate) fn names_a_secret(text: &str) -> Option<bool> {
     Some(is_named)
 }
 
+/// Whether the name of a field says what to type there, and not only that it is one.
+fn says_a_purpose(name: &str) -> bool {
+    let Some(same) = comparable(name) else {
+        return true;
+    };
+    let mut rest = without_signs(&same).replace(char::is_numeric, "");
+    // `Enter text here` is made of nothing else.
+    while let Some(word) = NO_PURPOSE.iter().find(|word| rest.starts_with(**word)) {
+        rest.drain(..word.len());
+    }
+    let mut rest = rest.chars();
+    match (rest.next(), rest.next()) {
+        // `성` asks for a family name.
+        (Some(only), None) => ('가'..='힣').contains(&only),
+        (first, _) => first.is_some(),
+    }
+}
+
+/// Longer ones before those that they begin with.
+const NO_PURPOSE: [&str; 52] = [
+    "uitextfield",
+    "uitextview",
+    "toedit",
+    "totype",
+    "toenter",
+    "something",
+    "write",
+    "add",
+    "unnamed",
+    "noname",
+    "빈칸",
+    "편집",
+    "해주십시오",
+    "하십시오",
+    "란",
+    "칸",
+    "창",
+    "를",
+    "을",
+    "textfield",
+    "textbox",
+    "textarea",
+    "textinput",
+    "textview",
+    "text",
+    "field",
+    "inputfield",
+    "input",
+    "edittext",
+    "edit",
+    "editbox",
+    "entry",
+    "enter",
+    "typehere",
+    "type",
+    "tap",
+    "here",
+    "placeholder",
+    "required",
+    "optional",
+    "value",
+    "label",
+    "untitled",
+    "텍스트",
+    "필드",
+    "입력",
+    "하세요",
+    "해주세요",
+    "여기에",
+    "필수",
+    "선택",
+    "값",
+];
+
 fn without_field(letters: &str) -> Option<&str> {
     let mut ends = ["field", "input", "text", "box"].iter();
     ends.find_map(|end| letters.strip_suffix(end))
@@ -1093,7 +1268,7 @@ const ORDINALS: [&str; 20] = [
 ];
 
 /// Without spaces, and compared without signs like `-` and `_`.
-const PARTS: [&str; 77] = [
+const PARTS: [&str; 105] = [
     "암호",
     "비밀번호",
     "비번",
@@ -1171,12 +1346,60 @@ const PARTS: [&str; 77] = [
     "logincode",
     "licensekey",
     "authkey",
+    "유효기간",
+    "유효기한",
+    "만료일",
+    "인증문자",
+    "expirationdate",
+    "expirydate",
+    "expirymonth",
+    "expiryyear",
+    "expirationmonth",
+    "expirationyear",
+    "cardexpir",
+    "mmyy",
+    "パスワード",
+    "暗証番号",
+    "認証番号",
+    "認証コード",
+    "確認コード",
+    "ワンタイム",
+    "密码",
+    "密碼",
+    "口令",
+    "验证码",
+    "驗證碼",
+    "contraseña",
+    "contrasena",
+    "passwort",
+    "kennwort",
+    "motdepasse",
 ];
 
 /// Only as whole words, because they are also inside of others, like `shipping`.
-const WORDS: [&str; 17] = [
-    "pin", "pins", "cvc", "cvv", "cvn", "csc", "otp", "totp", "pw", "pwd", "pass", "passkey",
-    "ssn", "rrn", "2fa", "mfa", "iban",
+const WORDS: [&str; 22] = [
+    "clave",
+    "pin",
+    "pins",
+    "cvc",
+    "cvv",
+    "cvn",
+    "csc",
+    "otp",
+    "totp",
+    "pw",
+    "pwd",
+    "pass",
+    "passkey",
+    "ssn",
+    "rrn",
+    "2fa",
+    "mfa",
+    "iban",
+    "expiry",
+    "expiration",
+    "senha",
+    "senhas",
 ];
 
 /// At the end of a word that is written in one, like `loginpw`.
@@ -1199,7 +1422,9 @@ const BEFORE_PIN: [&str; 12] = [
 ];
 
 /// Only when nothing else is said, because of others like `Postal code`.
-const WHOLE: [&str; 9] = [
+const WHOLE: [&str; 11] = [
+    "mmjj",
+    "mmaa",
     "code",
     "vcode",
     "entercode",
@@ -1620,6 +1845,88 @@ mod tests {
         }
         // In an app, a search field says what it is.
         assert_eq!(status(&[10], false, false), ValueStatus::MaybePlaceholder);
+    }
+
+    #[test]
+    fn a_name_of_a_secret_is_known_in_several_languages() {
+        for name in [
+            "유효 기간",
+            "카드 유효기간",
+            "MM/YY",
+            "MM / YYYY",
+            "Expiry date",
+            "Expiration",
+            "인증 문자",
+            "パスワード",
+            "ﾊﾟｽﾜｰﾄﾞ",
+            "暗証番号",
+            "密码",
+            "請輸入密碼",
+            "Contraseña",
+            "Clave",
+            "Passwort",
+            "Kennwort eingeben",
+            "Mot de passe",
+            "Senha",
+        ] {
+            assert_eq!(names_a_secret(name), Some(true), "{name}");
+        }
+        for name in [
+            "기간",
+            "Expired orders",
+            "Enclave",
+            "名前",
+            "Dirección",
+            "Desenhar",
+            "Passt",
+            "Comma",
+        ] {
+            assert_eq!(names_a_secret(name), Some(false), "{name}");
+        }
+    }
+
+    #[test]
+    fn only_a_name_with_a_purpose_says_what_a_field_is_for() {
+        for name in [
+            "Text field",
+            "텍스트 필드",
+            "입력",
+            "입력란",
+            "텍스트를 입력하세요",
+            "Enter text here",
+            "*",
+            "-",
+            "1",
+            "",
+            " ",
+            "Field 2",
+            "Type something",
+            "Tap to edit",
+            "Write here",
+            "Add text",
+            "UITextField",
+            "입력해 주십시오",
+            "빈 칸",
+            "편집",
+            "Unnamed",
+        ] {
+            assert!(!says_a_purpose(name), "{name}");
+        }
+        for name in [
+            "메시지",
+            "제목",
+            "Enterprise",
+            "Editor",
+            "Typeface",
+            "To",
+            "성",
+            "Address",
+            "Something else",
+            "이름 입력",
+            "검색",
+        ] {
+            assert!(says_a_purpose(name), "{name}");
+        }
     }
 
     #[test]

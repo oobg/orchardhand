@@ -448,6 +448,16 @@ pub enum Reason {
     NoField,
     #[error("this field hides its text, so its owner has to fill it in")]
     SecureField,
+    /// For [`Field::Focused`].
+    #[error(
+        "it is not certain that the text would go into the right field, or that this one is not for a password; look at it first"
+    )]
+    FieldUnclear,
+    /// For [`Field::Focused`] in a batch.
+    #[error(
+        "several fields here have the same name and place, so nothing was tapped; send one tap on its own, look at a picture, and then type"
+    )]
+    SameFields,
     #[error("the current keyboard is not known, and the text depends on it")]
     KeyboardUnknown,
     #[error("cannot type this text: {0}")]
@@ -814,6 +824,10 @@ pub struct KeyPress {
 pub enum Field {
     /// Find the focused field and its keyboard by reading the screen.
     Read,
+    /// The same with the text of the screen, which iPhones do give. Nobody has to have
+    /// looked, so a field that may be for a password is refused. In a batch, a tap has
+    /// to come right before it, unless it is the first input.
+    Focused,
     /// The caller has looked: an ordinary text field, not a password, has the
     /// keyboard, and this keyboard is up. The result cannot be checked.
     Vouched(Layout),
@@ -924,7 +938,9 @@ pub enum Step {
     Type {
         text: String,
         /// [`Field::Vouched`] is only for a first step, because nobody has seen
-        /// the screen after any other.
+        /// the screen after any other. After [`Field::Focused`] behind a tap, points
+        /// are refused until another app is opened, because the keyboard has moved
+        /// the screen.
         field: Field,
         clear: bool,
         submit: bool,

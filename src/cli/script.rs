@@ -114,7 +114,7 @@ enum StepCommand {
     },
     /// Move a finger by about a third of the screen
     Swipe { way: Way },
-    /// Type into the field that has the keyboard. Only as the first step
+    /// Type into the field that the step before it tapped, or that has the keyboard already
     Type {
         text: String,
         #[arg(long)]
