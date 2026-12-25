@@ -40,7 +40,10 @@ const SCREENS: &[&[Row]] = &[
         ("com.apple.settings.general", "General"),
         ("com.apple.settings.accessibility", "Accessibility"),
         ("com.apple.settings.search", "Search"),
-        ("com.apple.settings.displayAndBrightness", "Display & Brightness"),
+        (
+            "com.apple.settings.displayAndBrightness",
+            "Display & Brightness",
+        ),
         ("com.apple.settings.wallpaper", "Wallpaper"),
         ("com.apple.settings.standBy", "StandBy"),
         ("com.apple.settings.controlCenter", "Control Center"),
@@ -56,12 +59,24 @@ const SCREENS: &[&[Row]] = &[
     &[("wifiSettings.powerToggle", "Wi-Fi")],
     &[
         ("com.apple.settings.general.about", "About"),
-        ("com.apple.settings.general.softwareUpdate", "Software Update"),
+        (
+            "com.apple.settings.general.softwareUpdate",
+            "Software Update",
+        ),
         ("com.apple.settings.general.deviceStorage", "iPhone Storage"),
-        ("com.apple.settings.general.appleCareAndWarranty", "AppleCare & Warranty"),
+        (
+            "com.apple.settings.general.appleCareAndWarranty",
+            "AppleCare & Warranty",
+        ),
         ("com.apple.settings.general.airDrop", "AirDrop"),
-        ("com.apple.settings.general.airPlayAndContinuity", "AirPlay & Continuity"),
-        ("com.apple.settings.general.pictureInPicture", "Picture in Picture"),
+        (
+            "com.apple.settings.general.airPlayAndContinuity",
+            "AirPlay & Continuity",
+        ),
+        (
+            "com.apple.settings.general.pictureInPicture",
+            "Picture in Picture",
+        ),
         ("com.apple.settings.general.screenCapture", "Screen Capture"),
         ("com.apple.settings.general.carPlay", "CarPlay"),
     ],
@@ -93,7 +108,8 @@ const SCREENS: &[&[Row]] = &[
     ],
 ];
 
-const SOME_ROWS: &str = "this is Settings, so only the rows that ohand knows are here, with its own names for them";
+const SOME_ROWS: &str =
+    "this is Settings, so only the rows that ohand knows are here, with its own names for them";
 const NO_ROWS: &str =
     "this is a part of Settings that ohand does not know, so only the way back is here";
 
@@ -174,7 +190,11 @@ pub(crate) fn told(tree: &Tree) -> Tree {
 /// The reference in `tree` of one that [`told`] has.
 pub(crate) fn reference(tree: &Tree, id: &str) -> Option<String> {
     let (view, told) = (view(tree), told(tree));
-    let (element, _) = view.elements.into_iter().zip(told.elements).find(|(_, told)| told.id == id)?;
+    let (element, _) = view
+        .elements
+        .into_iter()
+        .zip(told.elements)
+        .find(|(_, told)| told.id == id)?;
     Some(element.id)
 }
 
@@ -258,20 +278,16 @@ mod tests {
     #[tokio::test]
     async fn only_known_rows_are_told_and_only_some_of_them_pressed() {
         let tree = screen(FIRST).await;
-        assert_eq!(
-            names(&tree),
-            [
-                "Airplane Mode",
-                "Wi-Fi",
-                "General",
-            ]
-        );
+        assert_eq!(names(&tree), ["Airplane Mode", "Wi-Fi", "General",]);
         assert_eq!(
             pressed(&tree, FIRST),
             ["com.apple.settings.wifi", "com.apple.settings.general"]
         );
         let text = crate::elements::text(&told(&tree));
-        assert!(!text.contains("name of") && !text.contains("value of"), "{text}");
+        assert!(
+            !text.contains("name of") && !text.contains("value of"),
+            "{text}"
+        );
         assert!(
             !text.contains("title") && !text.contains("Account"),
             "{text}"
@@ -333,7 +349,10 @@ mod tests {
                 assert_eq!(view.elements.iter().filter(is_it).count(), 1, "{name}");
             }
             let json = crate::elements::json(&view);
-            assert!(!json.contains("name of") && !json.contains("value of"), "{json}");
+            assert!(
+                !json.contains("name of") && !json.contains("value of"),
+                "{json}"
+            );
         }
     }
 
@@ -342,7 +361,10 @@ mod tests {
         let mut raw = raw(&[(SWITCH, "com.apple.settings.airplaneMode")]);
         raw.elements[0].value = Some("1".into());
         let view = told(&read(raw).await);
-        assert_eq!((view.elements[0].on, &view.elements[0].value), (Some(true), &None));
+        assert_eq!(
+            (view.elements[0].on, &view.elements[0].value),
+            (Some(true), &None)
+        );
     }
 
     #[tokio::test]
@@ -389,9 +411,17 @@ mod tests {
     #[tokio::test]
     async fn the_references_do_not_say_how_much_is_left_out() {
         let tree = screen(FIRST).await;
-        let ids = |tree: &Tree| tree.elements.iter().map(|e| e.id.clone()).collect::<Vec<_>>();
+        let ids = |tree: &Tree| {
+            tree.elements
+                .iter()
+                .map(|e| e.id.clone())
+                .collect::<Vec<_>>()
+        };
         assert_eq!(ids(&told(&tree)), ids(&tree)[..3]);
-        let real = ids(&told(&tree)).iter().map(|id| reference(&tree, id).unwrap()).collect::<Vec<_>>();
+        let real = ids(&told(&tree))
+            .iter()
+            .map(|id| reference(&tree, id).unwrap())
+            .collect::<Vec<_>>();
         assert_eq!(real, ids(&tree)[2..5]);
     }
 }

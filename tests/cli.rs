@@ -792,8 +792,15 @@ async fn settings_can_be_opened_and_read_in_part() {
     phone.at().tree = Some(covered);
     let refused = ask(&mut session, named("General", None, None)).await;
     let why = refused.reason.unwrap();
-    assert_eq!((refused.outcome, &*why.code), (Ending::NotSent, "overlapped"));
-    assert!(!why.message.contains("button") && !why.message.contains("300"), "{}", why.message);
+    assert_eq!(
+        (refused.outcome, &*why.code),
+        (Ending::NotSent, "overlapped")
+    );
+    assert!(
+        !why.message.contains("button") && !why.message.contains("300"),
+        "{}",
+        why.message
+    );
     phone.at().tree = Some(whole);
 
     let opened = ask(&mut session, named("General", None, None)).await;
