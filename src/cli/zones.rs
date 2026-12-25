@@ -16,6 +16,7 @@ use super::{
 };
 use crate::{
     control::{Expect, Reason},
+    elements::Bounds,
     phone::{Error, Point, Result},
 };
 
@@ -217,6 +218,17 @@ impl Zones {
         })
     }
 
+    /// The same, for a tap that has to be in one of them.
+    pub fn bounds(&self, address: &Address, name: &str) -> Result<Vec<Bounds>> {
+        let zones = self.named(address, name)?.into_iter();
+        let bounds = zones.map(|Zone { app, area }| Bounds {
+            app,
+            from: (area.left, area.top),
+            to: (area.right, area.bottom),
+        });
+        Ok(bounds.collect())
+    }
+
     /// In every app that has one of this name.
     pub fn named(&self, address: &Address, name: &str) -> Result<Vec<Zone>> {
         let named = self.list(address).filter(|(_, known, _)| *known == name);
@@ -231,6 +243,21 @@ impl Zones {
         }
         Ok(zones)
     }
+}
+
+/// What is off limits on the iPhone at `before` and not at `now`, by name and app. It may be
+/// the same iPhone with a new address, and zones stay with the address.
+pub fn left_behind(dir: &Path, before: &Address, now: &Address) -> Vec<String> {
+    // While they cannot be read, nothing is touched anyway.
+    let Ok(zones) = Zones::load(dir) else {
+        return Vec::new();
+    };
+    let of = |address| zones.list(address).filter(|(.., area)| area.is_off_limits);
+    let is_there = |app: &str, name: &str| of(now).any(|(a, n, _)| (a, n) == (app, name));
+    of(before)
+        .filter(|(app, name, _)| !is_there(app, name))
+        .map(|(app, name, _)| format!("{name} in {app}"))
+        .collect()
 }
 
 /// For [`crate::control::Control::avoiding`]. Reads the zones again every time, so that a new
