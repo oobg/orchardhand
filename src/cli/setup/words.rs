@@ -379,6 +379,9 @@ lines! {
     YouHaveControl
         "You still have control of the iPhone. To let your agent use it, run `{ohand} give`."
         "아이폰의 제어권은 아직 사용자에게 있습니다. 에이전트가 쓰게 하려면 `{ohand} give` 명령을 실행하세요.";
+    HearsNoMore
+        "I cannot hear what you type here any more. To go on, press Control-C and run the same command again."
+        "여기에 입력하는 글을 더는 받지 못합니다. 이어 가려면 Control-C를 누르고 같은 명령을 다시 실행하세요.";
     NobodyCameIn
         "The invitation is over, and nobody used it."
         "초대가 끝났고, 아무도 쓰지 않았습니다.";
