@@ -1418,6 +1418,16 @@ async fn use_preset(
                 number = measured.number()
             );
         }
+        PresetAction::Check { name } if !preset::is_built_in(&name) => {
+            let began = Instant::now();
+            let preset = own::Own::load(dir, &name)?;
+            let looked = own::look(dir, &saved_or(find()?)?, &preset).await;
+            let answer = looked.map(|(answer, steps)| {
+                print!("{}", steps.unwrap_or_default());
+                answer
+            });
+            return finish(dir, "preset", answer, None, Out::default(), began);
+        }
         PresetAction::Check { name } => {
             let began = Instant::now();
             let preset = preset::load(&name)?;

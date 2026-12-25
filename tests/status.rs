@@ -371,6 +371,54 @@ fn the_docs_list_every_cause() {
     }
 }
 
+/// The owner reads names, and the activity log has none.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn lists_agents_by_the_name_of_their_device() {
+    use orchardhand::serve::state::{Rights, Store};
+    let folder = Folder::new();
+    let store = Store::open(&folder.0).unwrap();
+    for end in [2, 3] {
+        let connect = |s: &mut orchardhand::serve::state::State| {
+            let at = "http://100.64.0.1:7717/mcp".into();
+            let name = format!("Agent {end}");
+            let given = s.connect(store.now(), name, "app".into(), Rights::ALL, at);
+            s.came(&given.0, [100, 64, 0, end].into(), None);
+        };
+        store.update(connect).unwrap();
+    }
+    let peer = json!({"DNSName": "desk.example.ts.net.", "UserID": 2,
+        "TailscaleIPs": ["100.64.0.2"]});
+    let all = json!({"BackendState": "Running", "Self": {"UserID": 1},
+        "User": {"2": {"LoginName": "she@example.com"}}, "Peer": {"a": peer}});
+    tailscale(&folder, &format!("echo '{all}'"));
+    let list = async || text(&with_tailscale(&folder, &["connections"]).await.stdout);
+    // On a busy computer `tailscale` can come too late.
+    let mut said = list().await;
+    for _ in 0..20 {
+        if said.contains("desk") {
+            break;
+        }
+        said = list().await;
+    }
+    assert!(
+        said.contains("from desk, which belongs to she@example.com"),
+        "{said}"
+    );
+    let unknown = "from 100.64.0.3 (Tailscale does not say whose it is)";
+    assert!(said.contains(unknown), "{said}");
+
+    // Without an answer the list still comes.
+    tailscale(&folder, "exec sleep 60");
+    let began = Instant::now();
+    let said = list().await;
+    assert!(
+        said.contains(unknown) && said.contains("from 100.64.0.2 ("),
+        "{said}"
+    );
+    assert!(began.elapsed() < Duration::from_secs(30));
+}
+
 /// Without a terminal, so nobody can be asked.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]

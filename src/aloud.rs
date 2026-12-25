@@ -80,6 +80,9 @@ mod tests {
         }
         crate::serve::tests::invite::a_used_invitation_comes_back().await;
         crate::hooks::tests::hooks_fail_twice().await;
+        // It comes a little later, with the name of the device.
+        let used = format!("{:?}", Line::InvitationUsed);
+        wait_while!(!heard.lock().unwrap().contains(&used));
         no_more();
         assert!(!is_quiet());
 
