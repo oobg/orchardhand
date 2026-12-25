@@ -517,6 +517,10 @@ impl Hands<'_> {
         if last == Outcome::NotSent {
             self.guiding.go_on(grants);
         }
+        let instead = stopped.and_then(|s| s.report.reason.as_ref()?.front());
+        if let Some(front) = instead {
+            self.guiding.saw(front);
+        }
         task.note(|trail| learn::batch_ended(trail, steps, &report, last));
         if run.stopping.get() {
             return Err("it was stopped".into());

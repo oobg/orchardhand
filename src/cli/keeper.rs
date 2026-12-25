@@ -21,7 +21,7 @@ use std::{
 
 use serde_json::Value;
 use tokio::{
-    sync::{Mutex, MutexGuard, Notify},
+    sync::{Mutex, MutexGuard, Notify, watch},
     task::JoinSet,
     time::{Instant, sleep, sleep_until, timeout, timeout_at},
 };
@@ -506,6 +506,7 @@ impl Keeper {
             | ToKeeper::Watch { address, .. }
             | ToKeeper::State { address, .. }
             | ToKeeper::Follow { address, .. }
+            | ToKeeper::Moves { address, .. }
             | ToKeeper::Net { address, .. }
             | ToKeeper::Check { address, .. }
                 if address != self.address =>
@@ -515,6 +516,7 @@ impl Keeper {
             ToKeeper::Check { .. } => FromKeeper::Described(self.describe().await),
             ToKeeper::State { .. } => FromKeeper::State(Box::new(self.screen.state(&self.rules))),
             ToKeeper::Follow { .. } => return tell_states(&self.screen, &self.rules, client).await,
+            ToKeeper::Moves { .. } => return tell_moves(&self.screen, client).await,
             ToKeeper::Work { request, asked, .. } => {
                 let _working = Counted::new(&self.working);
                 return self.work(client, &request, asked).await;
@@ -819,6 +821,25 @@ pub(crate) async fn tell_states(screen: &Memory, rules: &Rules, client: Server) 
             let message = FromKeeper::State(Box::new(state.clone()));
             wire::send(&mut to, &message, &[]).await?;
             state = screen.other_than(&state, rules).await;
+        }
+        #[allow(unreachable_code)]
+        io::Result::Ok(())
+    };
+    tokio::select! {
+        _ = telling => {}
+        _ = wire::receive::<ToKeeper>(&mut from) => {}
+    }
+}
+
+/// Tells a client whenever something on the screen moved, until it leaves.
+pub(crate) async fn tell_moves(screen: &Memory, client: Server) {
+    let (mut from, mut to) = tokio::io::split(client);
+    let telling = async {
+        let mut since = Instant::now();
+        loop {
+            screen.moved(since).await;
+            since = Instant::now();
+            wire::send(&mut to, &FromKeeper::Moved, &[]).await?;
         }
         #[allow(unreachable_code)]
         io::Result::Ok(())
@@ -1334,6 +1355,25 @@ pub async fn follow_state(
             }
         }
         tell(ScreenState::nothing(rules.permit().err()))?;
+        sleep(FOLLOW_AGAIN).await;
+    }
+}
+
+/// Tells `moved` whenever something on the screen moved, as far as the process with the
+/// connection hears of it. Never ends, and starts nothing.
+pub async fn follow_moves(dir: &Path, address: &Address, moved: watch::Sender<()>) {
+    let message = ToKeeper::Moves {
+        version: wire::VERSION.into(),
+        address: address.clone(),
+    };
+    loop {
+        if let Ok(mut keeper) = wire::connect(dir).await
+            && wire::send(&mut keeper, &message, &[]).await.is_ok()
+        {
+            while let Ok((FromKeeper::Moved, _)) = wire::receive(&mut keeper).await {
+                moved.send_replace(());
+            }
+        }
         sleep(FOLLOW_AGAIN).await;
     }
 }
