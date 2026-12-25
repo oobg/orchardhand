@@ -11,6 +11,7 @@ use orchardhand::{
         answer::{
             Answer, Ending, Go, Key, Keyboard, Move, Noticed, Path, Press, Request, Wait, Way,
         },
+        read_aloud::words,
         rules::Rules,
         session::Session,
     },
@@ -884,12 +885,19 @@ async fn a_part_of_settings_is_only_that_part() {
         };
         ask(&mut session, request).await
     };
-    let summary = read(Part::Summary(Language::English)).await.text.unwrap();
+    let answer = read(Part::Summary(Language::English)).await;
+    let aloud = words(Some(&answer), Language::English);
+    let summary = answer.text.unwrap();
     assert!(summary.contains("It has 1 switch, 1 button."), "{summary}");
     assert!(
         summary.contains("Only the rows that ohand knows"),
         "{summary}"
     );
+    // Only the last sentence, with the number of the screen, is not read aloud.
+    assert!(aloud.contains("Only the rows that ohand knows"), "{aloud}");
+    let (rest, last) = summary.trim_end().rsplit_once('\n').unwrap();
+    assert_eq!(aloud, rest);
+    assert!(last.contains("The number of the screen is"), "{last}");
     let outline = read(Part::Outline).await.text.unwrap();
     assert!(outline.contains("the whole screen"), "{outline}");
     let section = read(Part::Section("start".into())).await.text.unwrap();
