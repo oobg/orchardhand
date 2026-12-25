@@ -11,7 +11,7 @@ use orchardhand::{
     phone::Point,
     serve::{
         access::Caller,
-        desk::{Answer, Desk, Move, Order},
+        desk::{Answer, Desk, Move, Order, Then},
         handover,
         state::{Rights, Store},
         view,
@@ -95,7 +95,7 @@ async fn work(desk: Desk, caller: Caller) {
         };
         let open = Order::Open {
             app: "com.example.orchard".into(),
-            show: true,
+            then: Then::Picture,
         };
         let orders = [input, open.clone(), open];
         let mut all = Vec::new();

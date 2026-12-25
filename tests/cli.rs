@@ -17,7 +17,7 @@ use orchardhand::{
         Button, Front, Limits, Touch,
         tree::{Orientation, RawElement, RawTree, Unread},
     },
-    elements::{Kind, Named, Part},
+    elements::{Kind, List, NOTE, Named, Part},
 };
 use tokio::time::sleep;
 
@@ -1051,6 +1051,375 @@ async fn a_name_is_tapped_on_the_screen_that_it_was_chosen_from() {
     assert_eq!(phone.taps(), 2);
 }
 
+/// Buttons below each other, in an app.
+fn menu(names: &[&str]) -> RawTree {
+    let elements = names.iter().zip(1..).map(|(name, line)| RawElement {
+        name: Some((*name).into()),
+        frame: Some([175.0, 40.0 * f64::from(line), 40.0, 30.0]),
+        traits: Some(1),
+        ..RawElement::default()
+    });
+    RawTree {
+        elements: elements.collect(),
+        ..keypad()
+    }
+}
+
+fn pick(screen: &str, number: usize, look: bool) -> Request {
+    Request::Pick {
+        screen: screen.into(),
+        number,
+        press: Press::Once,
+        look,
+        goal: None,
+    }
+}
+
+async fn list(session: &mut Session, goal: &str) -> List {
+    let choices = Request::Choices { goal: goal.into() };
+    let answer = ask(session, choices).await;
+    assert_eq!(answer.outcome, Ending::Ok, "{:?}", answer.reason);
+    answer.list.unwrap()
+}
+
+fn names(list: &List) -> Vec<&str> {
+    list.items.iter().map(|item| &*item.name).collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_number_from_a_short_list_is_tapped() {
+    let (phone, folder) = with_keypad();
+    phone.at().tree = Some(menu(&["Weather", "Search", "Recipes", "Search"]));
+    let mut session = start(&phone, &folder);
+    let first = list(&mut session, "find recipes").await;
+    assert_eq!(names(&first), ["Recipes", "Weather", "Search", "Search"]);
+    assert_eq!(first.items[0].at, None);
+    assert_eq!(first.items[3].at, Some((195.0, 175.0)));
+    let text = first.text();
+    assert!(text.starts_with(NOTE), "{text}");
+    assert!(
+        text.contains("\n1 \"Recipes\"\n") && text.contains("\n0 none"),
+        "{text}"
+    );
+    // The second of two with one name.
+    let answer = ask(&mut session, pick(&first.screen, 4, false)).await;
+    assert_eq!(answer.outcome, Ending::Sent, "{:?}", answer.reason);
+    assert_eq!(answer.list, None);
+    let last = phone.at().touches.last().copied();
+    let Some(Touch::Up(at)) = last else {
+        panic!("{last:?}")
+    };
+    assert!((at.y() - 175.0 / 800.0).abs() < 0.001, "{}", at.y());
+    // The next list comes along, for the same goal.
+    let answer = ask(&mut session, pick(&first.screen, 1, true)).await;
+    assert_eq!(answer.outcome, Ending::Sent, "{:?}", answer.reason);
+    let next = answer.list.unwrap();
+    assert_ne!(next.screen, first.screen);
+    assert_eq!(names(&next), names(&first));
+    assert_eq!(phone.taps(), 2);
+    assert_eq!(phone.at().captures, 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_number_does_not_count_on_another_screen() {
+    let (phone, folder) = with_keypad();
+    phone.at().tree = Some(menu(&["Weather", "Recipes"]));
+    let mut session = start(&phone, &folder);
+    let old = list(&mut session, "recipes").await;
+    phone.at().tree = Some(menu(&["News", "Weather", "Recipes"]));
+    let answer = ask(&mut session, pick(&old.screen, 1, false)).await;
+    assert_refused(&answer, "screen_changed");
+    let now = answer.list.unwrap();
+    assert_eq!(names(&now), ["Recipes", "News", "Weather"]);
+    // Another app says the same.
+    phone.at().front = Front::App("com.example.other".into());
+    let answer = ask(&mut session, pick(&now.screen, 1, false)).await;
+    assert_refused(&answer, "wrong_app");
+    phone.at().front = Front::App(APP.into());
+    for (screen, number, code) in [
+        ("1-1", 1, "old_screen"),
+        (&*now.screen, 4, "not_found"),
+        (&now.screen, 0, "invalid"),
+    ] {
+        let answer = ask(&mut session, pick(screen, number, true)).await;
+        assert_refused(&answer, code);
+    }
+    assert_eq!(phone.taps(), 0);
+    let answer = ask(&mut session, pick(&now.screen, 1, false)).await;
+    assert_eq!(answer.outcome, Ending::Sent, "{:?}", answer.reason);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_number_alone_never_sends_pays_or_changes_a_setting() {
+    let (phone, folder) = with_keypad();
+    let mut session = start(&phone, &folder);
+    for (app, names, needs_name) in [
+        (APP, ["Send", "보내기", "7"], true),
+        (APP, ["Photos", "검색", "12"], false),
+        ("com.apple.calculator", ["7", "8", "9"], false),
+        ("com.apple.Preferences", ["Photos", "검색", "12"], true),
+    ] {
+        phone.at().front = Front::App(app.into());
+        phone.at().tree = Some(menu(&names));
+        // So that what was in front before is forgotten.
+        sleep(Duration::from_secs(5)).await;
+        let list = list(&mut session, "").await;
+        for item in &list.items {
+            assert_eq!(item.needs_name, needs_name, "{app}: {}", item.name);
+            let before = phone.taps();
+            let answer = ask(&mut session, pick(&list.screen, item.number, false)).await;
+            if needs_name {
+                assert_refused(&answer, "needs_name");
+            } else {
+                assert_eq!(answer.outcome, Ending::Sent, "{app} {:?}", answer.reason);
+            }
+            assert_eq!(phone.taps() - before, usize::from(!needs_name));
+        }
+    }
+    // A switch, whatever it is called.
+    phone.at().front = Front::App(APP.into());
+    let mut tree = menu(&["Photos"]);
+    tree.elements[0].traits = Some(1 | 1 << 53);
+    phone.at().tree = Some(tree);
+    assert!(list(&mut session, "").await.items[0].needs_name);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_list_says_what_a_button_answers() {
+    let (phone, folder) = with_keypad();
+    let mut session = start(&phone, &folder);
+    for (text, traits, is_shown, needs_name) in [
+        ("Delete all photos?", 1 << 6, true, true),
+        ("사진을 모두 삭제합니다", 1 << 16, true, true),
+        ("Which one?", 1 << 6, true, false),
+        ("Page 2", 1 << 6, false, false),
+        // It is there to read, but as something to tap.
+        ("Delete", 1, false, true),
+    ] {
+        let mut tree = menu(&["Next", "다음", "Photos", text, ""]);
+        tree.elements[3].traits = Some(traits);
+        phone.at().tree = Some(tree);
+        let list = list(&mut session, "").await;
+        let needs = |name| {
+            list.items
+                .iter()
+                .find(|i| i.name == name)
+                .unwrap()
+                .needs_name
+        };
+        assert_eq!([needs("Next"), needs("다음")], [needs_name; 2], "{text}");
+        // Any button may be the answer to a question.
+        assert_eq!(needs("Photos"), text.starts_with("Delete all"), "{text}");
+        assert_eq!(list.questions, if is_shown { vec![text] } else { vec![] });
+        let line = format!("\ntext \"{text}\"\n1");
+        assert_eq!(list.text().contains(&line), is_shown, "{}", list.text());
+        // Also the button without a name.
+        assert_eq!(list.more, 5 - list.items.len());
+    }
+    // Nobody can say what a text was that is withheld, or what a sign does.
+    let mut tree = menu(&["Next", "+", "Password", "It is hunter22"]);
+    tree.elements[2].traits = Some(1 << 18 | 1 << 24);
+    tree.elements[2].value = Some("hunter22".into());
+    phone.at().tree = Some(tree);
+    let list = list(&mut session, "").await;
+    let marked = |name| list.items.iter().any(|i| i.name == name && i.needs_name);
+    assert!(marked("Next") && marked("+"), "{}", list.text());
+}
+
+#[tokio::test(start_paused = true)]
+async fn next_to_a_dangerous_question_only_leaving_needs_no_name() {
+    let (phone, folder) = with_keypad();
+    let mut session = start(&phone, &folder);
+    let answers = [
+        "Sure",
+        "Got it",
+        "All",
+        "Everyone",
+        "모두",
+        "모든 사진",
+        "알겠습니다",
+        "Cancel",
+        "닫기",
+    ];
+    for (texts, free) in [
+        (&["Delete all photos?"][..], &["Cancel", "닫기"][..]),
+        (&["사진을 모두 삭제할까요"], &["Cancel", "닫기"]),
+        (
+            &["Are you sure?", "This cannot be undone."],
+            &["Cancel", "닫기"],
+        ),
+        // Here it is the answer.
+        (&["Cancel your subscription?"], &["닫기"]),
+        (&["Where to?", "Are you sure?"], &answers),
+    ] {
+        let mut tree = menu(&[&answers[..], texts].concat());
+        for element in &mut tree.elements[answers.len()..] {
+            element.traits = Some(1 << 6);
+        }
+        phone.at().tree = Some(tree);
+        let list = list(&mut session, "").await;
+        let open = list.items.iter().filter(|item| !item.needs_name);
+        let open: Vec<_> = open.map(|item| &*item.name).collect();
+        assert_eq!(open, free, "{texts:?}");
+    }
+}
+
+/// "Cancel" does it here, and does not leave.
+#[tokio::test(start_paused = true)]
+async fn next_to_a_question_about_ending_something_cancel_needs_its_name() {
+    let (phone, folder) = with_keypad();
+    let mut session = start(&phone, &folder);
+    let cancel = &[
+        "취소",
+        "취소하기",
+        "예매 취소",
+        "호출 취소",
+        "Cancel",
+        "Cancel ride",
+    ];
+    let close = &["닫기", "Close"];
+    let undone = "This can't be undone.";
+    for (texts, buttons, is_free) in [
+        (&["정말 취소하시겠습니까?"][..], &cancel[..], false),
+        (&["예매를 취소하시겠습니까?"], cancel, false),
+        (&["호출을 취소할까요?"], cancel, false),
+        (&["Are you sure you want to cancel?"], cancel, false),
+        (&["Cancel your ride?"], cancel, false),
+        (&["Cancel this appointment?"], cancel, false),
+        (&["Cancel Subscription", "Are you sure?"], cancel, false),
+        (
+            &["Cancel subscription", "You will lose access on May 1."],
+            cancel,
+            false,
+        ),
+        (&["구독 취소", "정말 진행할까요?"], cancel, false),
+        (&["구독 취소", "5월 1일부터 쓸 수 없습니다."], cancel, false),
+        (&["계좌를 닫을까요?"], close, false),
+        (&["계정을 닫으시겠습니까?"], close, false),
+        (&["Do you want to stop your membership?"], &["Stop"], false),
+        // Such a window is not about cancelling.
+        (
+            &["사진을 삭제할까요?", "취소할 수 없습니다."],
+            &["취소"],
+            true,
+        ),
+        (
+            &["사진을 삭제할까요?", "이 작업은 취소가 불가합니다"],
+            &["취소"],
+            true,
+        ),
+        (
+            &["Delete it?", "This cannot be cancelled."],
+            &["Cancel"],
+            true,
+        ),
+        (
+            &["Delete it?", "You won't be able to cancel."],
+            &["Cancel"],
+            true,
+        ),
+        (&["Delete it?", undone], &["Cancel", "취소", "Close"], true),
+        // What is on the screen all the time.
+        (&["example.com/cancel?page=2"], &["Photos", "Cancel"], true),
+    ] {
+        let mut tree = menu(&[buttons, texts].concat());
+        for element in &mut tree.elements[buttons.len()..] {
+            element.traits = Some(1 << 6);
+        }
+        phone.at().tree = Some(tree);
+        let list = list(&mut session, "").await;
+        assert_eq!(list.items.len(), buttons.len());
+        for item in &list.items {
+            assert_eq!(item.needs_name, !is_free, "{texts:?} {}", item.name);
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_most_dangerous_texts_stand_first_and_the_others_are_counted() {
+    let (phone, folder) = with_keypad();
+    let mut session = start(&phone, &folder);
+    let texts = [
+        "Where to?",
+        "What now?",
+        "Who is it?",
+        "Your payment is ready",
+        "Delete all photos?",
+    ];
+    let mut tree = menu(&texts);
+    for element in &mut tree.elements {
+        element.traits = Some(1 << 6);
+    }
+    phone.at().tree = Some(tree);
+    let list = list(&mut session, "").await;
+    assert_eq!(
+        list.questions,
+        ["Delete all photos?", "Your payment is ready", "Where to?"]
+    );
+    assert_eq!(list.more_questions, 2);
+    assert!(list.text().contains("(2 more texts like these"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn names_that_look_the_same_have_a_place() {
+    let (phone, folder) = with_keypad();
+    let mut session = start(&phone, &folder);
+    let long = "A long name of a recipe that goes on and on with ";
+    let names = [format!("{long}rice"), format!("{long}beans"), "Rice".into()];
+    phone.at().tree = Some(menu(&names.each_ref().map(|name| &**name)));
+    let list = list(&mut session, "").await;
+    assert_eq!(list.items[0].name, list.items[1].name);
+    let places = list.items.iter().map(|item| item.at.is_some());
+    assert_eq!(places.collect::<Vec<_>>(), [true, true, false]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn after_an_unknown_input_a_short_list_is_not_enough() {
+    let (phone, folder) = with_keypad();
+    let mut session = start(&phone, &folder);
+    phone.at().tree = Some(menu(&["Photos"]));
+    let first = list(&mut session, "").await;
+    phone.at().breaks = true;
+    let answer = ask(&mut session, pick(&first.screen, 1, true)).await;
+    assert_eq!(answer.outcome, Ending::Unknown);
+    let now = list(&mut session, "").await;
+    let answer = ask(&mut session, pick(&now.screen, 1, true)).await;
+    assert_refused(&answer, "look_first");
+    assert_eq!(phone.taps(), 0);
+    ask(&mut session, READ).await;
+    let answer = ask(&mut session, pick(&now.screen, 1, false)).await;
+    assert_eq!(answer.outcome, Ending::Sent, "{:?}", answer.reason);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_list_is_short_and_has_only_what_can_be_tapped() {
+    let (phone, folder) = with_keypad();
+    let mut session = start(&phone, &folder);
+    // One is a text and one is turned off.
+    assert_eq!(names(&list(&mut session, "").await), ["7", "Save"]);
+    let many: Vec<String> = (0..15).map(|i| format!("Page {i}")).collect();
+    let many: Vec<&str> = many.iter().map(|name| &**name).collect();
+    phone.at().tree = Some(menu(&many));
+    let short = list(&mut session, "").await;
+    assert_eq!((short.items.len(), short.more), (12, 3));
+    assert!(short.text().contains("\n(3 elements are not in this list"));
+    phone.at().front = Front::App(BANK.into());
+    let choices = || Request::Choices {
+        goal: String::new(),
+    };
+    let answer = ask(&mut session, choices()).await;
+    assert_eq!(answer.reason.unwrap().code.as_str(), "protected");
+    assert_eq!(answer.list, None);
+    phone.at().front = Front::Home;
+    phone.at().tree = Some(RawTree {
+        app_name: Some(" ".into()),
+        ..menu(&["Photos"])
+    });
+    let answer = ask(&mut session, choices()).await;
+    assert_eq!(answer.reason.unwrap().code.as_str(), "covered");
+    assert_eq!(answer.list, None);
+}
+
 #[tokio::test(start_paused = true)]
 async fn nobody_is_told_that_something_withheld_changed() {
     let (phone, folder) = with_keypad();
@@ -1342,6 +1711,27 @@ fn labs_are_empty_for_now() {
     assert!(out.status.success());
     assert!(String::from_utf8(out.stdout).unwrap().contains("nothing"));
     assert_eq!(run(&folder, &["labs", "on", "x"]).status.code(), Some(1));
+}
+
+/// Windows gives no more than this, and every new command needs a little.
+#[test]
+#[cfg(unix)]
+fn the_arguments_are_read_with_a_small_stack() {
+    let folder = Folder::new();
+    let ohand = common::ohand(&folder);
+    for (args, code) in [(&["--help"][..], 0), (&["labs"], 0), (&["tap", "0.5"], 2)] {
+        let mut limited = std::process::Command::new("sh");
+        limited.args(["-c", "ulimit -s 1024 && exec \"$@\"", "sh"]);
+        limited.arg(ohand.get_program()).args(args);
+        for (name, value) in ohand.get_envs() {
+            match value {
+                Some(value) => limited.env(name, value),
+                None => limited.env_remove(name),
+            };
+        }
+        let out = limited.output().unwrap();
+        assert_eq!(out.status.code(), Some(code), "{args:?} {out:?}");
+    }
 }
 
 #[test]
