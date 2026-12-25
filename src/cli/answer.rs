@@ -384,6 +384,9 @@ impl From<&Reason> for Why {
             }
             Reason::AppHidden => Code::AppHidden,
             Reason::AppNotChecked => Code::AppNotChecked,
+            Reason::NoField => Code::NoField,
+            Reason::SecureField => Code::SecretField,
+            Reason::FieldUnclear | Reason::SameFields => Code::FieldUnclear,
             Reason::KeyboardUnknown | Reason::NoScreen(_) => Code::ScreenUnreadable,
             Reason::CannotType(_) => Code::CannotType,
             Reason::Invalid(_) => Code::Invalid,

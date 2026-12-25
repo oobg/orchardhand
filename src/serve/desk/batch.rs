@@ -14,16 +14,20 @@ const PICTURES: usize = 3;
 
 pub const NOTHING: &str = "nothing in this batch does anything. Use iphone_screenshot to look";
 pub const NO_CAPTURE: &str =
-    "a batch that taps or scrolls needs the number of your newest screenshot";
+    "a batch that taps, types or scrolls needs the number of your newest screenshot";
+
+const LOOK_BEFORE_TYPING: &str = "Do not type it again before you have looked at the screen";
 
 /// One step of a batch.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub enum Move {
     Tap {
         at: Point,
         press: Press,
     },
     Scroll(Direction),
+    /// Into the field that the tap before it gave the keyboard to.
+    Type(String),
     /// A bundle ID or the exact name of an installed app.
     Open(String),
     Home,
@@ -36,6 +40,23 @@ pub enum Move {
     Pause(Duration),
     /// For the agent to look at afterwards.
     Picture,
+}
+
+impl std::fmt::Debug for Move {
+    /// The text may be private, so it stays out of logs.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Tap { at, press } => write!(f, "Tap({at:?}, {press:?})"),
+            Self::Scroll(direction) => write!(f, "Scroll({direction:?})"),
+            Self::Type(text) => write!(f, "Type({} characters)", text.chars().count()),
+            Self::Open(app) => write!(f, "Open({app:?})"),
+            Self::Home => write!(f, "Home"),
+            Self::Back => write!(f, "Back"),
+            Self::WaitFor { app, at_most } => write!(f, "WaitFor({app:?}, {at_most:?})"),
+            Self::Pause(time) => write!(f, "Pause({time:?})"),
+            Self::Picture => write!(f, "Picture"),
+        }
+    }
 }
 
 impl Move {
@@ -56,7 +77,7 @@ impl Move {
 
     /// Whether the agent has to have seen where it goes.
     fn needs_look(&self) -> bool {
-        matches!(self, Self::Tap { .. } | Self::Scroll(_))
+        matches!(self, Self::Tap { .. } | Self::Scroll(_) | Self::Type(_))
     }
 }
 
@@ -81,6 +102,9 @@ pub struct Batched {
 /// The step after the ones that were done.
 #[derive(Debug, PartialEq)]
 pub struct Stopped {
+    /// Counted from 0. A step that is refused before the first one goes out need not be
+    /// the one after those that were done.
+    pub step: usize,
     pub outcome: Outcome,
     /// Taps after it that may have reached the iPhone too.
     pub more: usize,
@@ -99,6 +123,7 @@ impl Batched {
             done: 0,
             of,
             stopped: Some(Stopped {
+                step: 0,
                 outcome,
                 more: 0,
                 why,
@@ -155,6 +180,7 @@ impl Progress {
             Outcome::NotSent
         });
         let stopped = Stopped {
+            step: done,
             outcome,
             more: open.len().saturating_sub(1),
             why: why.clone(),
@@ -213,7 +239,10 @@ impl Gate for Guard {
     fn after(&self, step: usize, report: &Report) {
         let mut counts = self.progress.counts();
         let is_done = report.outcome != Outcome::Unknown
-            && matches!(report.reason, None | Some(Reason::AppNotChecked));
+            && matches!(
+                report.reason,
+                None | Some(Reason::AppNotChecked | Reason::Restyled)
+            );
         if is_done {
             counts.done = counts.done.max(step + 1);
         } else {
@@ -340,12 +369,22 @@ impl Hands<'_> {
         }
         let is_locking = self.halting.is_for_lock();
         let stopped = stopped.map(|s| Stopped {
+            step: s.step,
             outcome: s.report.outcome,
             more: s.more_sent,
-            why: match &s.report.reason {
-                None => "nobody could check this step".into(),
-                Some(Reason::Halted) if is_locking => SCREEN_OFF.into(),
-                Some(reason) => self.explain(reason),
+            why: {
+                let mut why = match &s.report.reason {
+                    None => "nobody could check this step".into(),
+                    Some(Reason::Halted) if is_locking => SCREEN_OFF.into(),
+                    Some(reason) => self.explain(reason),
+                };
+                let is_text = matches!(steps.get(s.step), Some(Move::Type(_)));
+                let went_out = is_text && s.report.outcome != Outcome::NotSent;
+                let look = went_out.then_some(LOOK_BEFORE_TYPING);
+                for left in s.report.left_behind().chain(look) {
+                    why = format!("{why}. {left}");
+                }
+                why
             },
         });
         let done = report.done.len();
@@ -427,6 +466,12 @@ impl Hands<'_> {
                 direction: *direction,
                 until: None,
                 max_steps: 1,
+            },
+            Move::Type(text) => Step::Type {
+                text: text.clone(),
+                field: Field::Focused,
+                clear: false,
+                submit: false,
             },
             Move::Open(app) => Step::Open(Launch {
                 app: self.app_to_open(run, app).await?,
