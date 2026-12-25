@@ -13,6 +13,7 @@ pub mod help;
 mod history;
 pub mod keeper;
 pub mod labs;
+pub mod named;
 mod names;
 pub mod net;
 pub mod own;
@@ -81,8 +82,8 @@ pub enum Command {
     },
     /// Save an iPhone, so later commands need no options. Needs --pairing-file
     Use {
-        /// The iPhone's Tailscale IP address
-        address: std::net::IpAddr,
+        /// The iPhone's Tailscale IP address, or its name in Tailscale
+        iphone: String,
         /// Forget the proxy that was saved for this iPhone
         #[arg(long)]
         direct: bool,

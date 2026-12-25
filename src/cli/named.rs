@@ -1,0 +1,171 @@
+//! The iPhone that `ohand use` is told by its name in Tailscale. Only its address is
+//! saved, so a name that moves to another device later changes nothing.
+
+use std::net::IpAddr;
+
+use super::{
+    terminal::Terminal,
+    way::{self, Iphone, Tailnet},
+};
+use crate::phone::{Error, Result};
+
+/// Asks Tailscale on this computer only when it is a name.
+pub fn find(iphone: &str) -> Result<IpAddr> {
+    if let Ok(address) = iphone.parse() {
+        return Ok(address);
+    }
+    if iphone.is_empty() || iphone.contains(['.', ':']) {
+        return Err(Error::Invalid(
+            "this is no IP address. A name in Tailscale is given without a dot, only the part \
+             before the first one"
+                .into(),
+        ));
+    }
+    look_up(iphone)
+}
+
+#[tokio::main(flavor = "current_thread")]
+async fn look_up(name: &str) -> Result<IpAddr> {
+    let iphones = match way::tailnet().await {
+        Tailnet::On(iphones) => iphones,
+        Tailnet::Off => {
+            return Err(Error::Invalid(
+                "Tailscale is off on this computer, so the name cannot be looked up. Turn it on, \
+                 or give the iPhone's address"
+                    .into(),
+            ));
+        }
+        Tailnet::Unknown => {
+            return Err(Error::Invalid(
+                "Tailscale on this computer does not answer, so the name cannot be looked up. \
+                 Give the iPhone's address"
+                    .into(),
+            ));
+        }
+    };
+    let terminal = Terminal::new();
+    match &with_name(&iphones, name)[..] {
+        [] => Err(Error::Invalid(nobody(&iphones, name))),
+        [only] => Ok(only.address),
+        several if terminal.is_there() => {
+            terminal.forget_lines().await;
+            ask(
+                several,
+                |text| terminal.show(text),
+                async || terminal.line().await,
+            )
+            .await
+        }
+        several => Err(Error::Invalid(format!(
+            "{} devices in Tailscale have this name. Give the address of the right one, or run \
+             this in a terminal to choose",
+            several.len()
+        ))),
+    }
+}
+
+/// All of them, also those that are offline or belong to someone else. Leaving some
+/// out would be a choice that the user does not hear of.
+fn with_name<'a>(iphones: &'a [Iphone], name: &str) -> Vec<&'a Iphone> {
+    let has_it = |iphone: &&Iphone| iphone.name.eq_ignore_ascii_case(name);
+    iphones.iter().filter(has_it).collect()
+}
+
+fn nobody(iphones: &[Iphone], name: &str) -> String {
+    let own = iphones.iter().filter(|iphone| iphone.is_own);
+    let own: Vec<_> = own.map(|iphone| iphone.name.as_str()).collect();
+    let there = match &own[..] {
+        [] => "None of yours is in Tailscale".to_owned(),
+        own => format!("Yours are: {}", own.join(", ")),
+    };
+    format!("no iPhone in Tailscale has the name {name:?}. {there}")
+}
+
+/// Goes on asking until it is one of the numbers.
+async fn ask(
+    several: &[&Iphone],
+    show: impl Fn(&str),
+    line: impl AsyncFn() -> Option<String>,
+) -> Result<IpAddr> {
+    show("Several devices in Tailscale have this name:");
+    for (number, iphone) in (1..).zip(several) {
+        let online = if iphone.online { "online" } else { "offline" };
+        let whose = if iphone.is_own {
+            ""
+        } else {
+            ", belongs to someone else"
+        };
+        show(&format!("{number}. {}, {online}{whose}", iphone.address));
+    }
+    loop {
+        show("Which one? Type its number and press Return.");
+        let Some(line) = line().await else {
+            return Err(Error::Invalid("no iPhone was chosen".into()));
+        };
+        let number = line.trim().parse::<usize>().ok();
+        let chosen = number.and_then(|number| several.get(number.checked_sub(1)?));
+        if let Some(iphone) = chosen {
+            return Ok(iphone.address);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+
+    use super::*;
+
+    fn iphone(name: &str, end: u8, online: bool, is_own: bool) -> Iphone {
+        Iphone {
+            name: name.into(),
+            address: [100, 64, 0, end].into(),
+            online,
+            is_own,
+        }
+    }
+
+    #[test]
+    fn a_name_is_the_whole_name_and_leaves_nobody_out() {
+        let all = [
+            iphone("phone", 1, true, true),
+            iphone("Phone", 2, false, true),
+            iphone("phone", 3, true, false),
+            iphone("phone-1", 4, false, true),
+        ];
+        let ends = |name| -> Vec<IpAddr> {
+            let found = with_name(&all, name);
+            found.iter().map(|iphone| iphone.address).collect()
+        };
+        assert_eq!(
+            ends("PHONE"),
+            [all[0].address, all[1].address, all[2].address]
+        );
+        assert_eq!(ends("phone-1"), [all[3].address]);
+        assert!(ends("phon").is_empty());
+        let said = nobody(&all[2..], "x");
+        assert!(said.ends_with("Yours are: phone-1"), "{said}");
+    }
+
+    #[tokio::test]
+    async fn only_a_number_from_the_list_chooses() {
+        let (one, two) = (iphone("a", 1, true, true), iphone("a", 2, false, false));
+        let answer = async |typed: &[&str]| {
+            let typed = RefCell::new(typed.iter().map(|line| line.to_string()));
+            let shown = RefCell::new(String::new());
+            let line = async || typed.borrow_mut().next();
+            let show = |text: &str| *shown.borrow_mut() += &format!("{text}\n");
+            let chosen = ask(&[&one, &two], show, line).await.ok();
+            (chosen, shown.into_inner())
+        };
+        let (chosen, shown) = answer(&["", "0", "3", "-1", "a", " 2 ", "1"]).await;
+        assert_eq!(chosen, Some(two.address));
+        assert!(shown.contains("1. 100.64.0.1, online\n"), "{shown}");
+        assert!(
+            shown.contains("2. 100.64.0.2, offline, belongs to someone else\n"),
+            "{shown}"
+        );
+        assert_eq!(shown.matches("Which one?").count(), 6);
+        assert_eq!(answer(&["", "0"]).await.0, None);
+    }
+}
