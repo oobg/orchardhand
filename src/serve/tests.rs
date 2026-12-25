@@ -564,6 +564,9 @@ pub(super) struct Switch {
     let_go: Arc<Mutex<Vec<(u64, bool)>>>,
     /// The owner takes control when that many more apps were checked.
     take_after: Arc<AtomicU64>,
+    log: Arc<Mutex<Vec<String>>>,
+    /// The next entry of the log waits for this.
+    before_log: Arc<Mutex<Option<std::sync::mpsc::Receiver<()>>>>,
 }
 
 impl Switch {
@@ -633,7 +636,13 @@ impl Access for Switch {
         self.let_go.lock().unwrap().push((take, released));
     }
 
-    fn record(&self, _: &Caller, _: &str, _: &str) {}
+    fn record(&self, _: &Caller, action: &str, result: &str) {
+        let before = self.before_log.lock().unwrap().take();
+        if let Some(before) = before {
+            let _ = before.recv_timeout(Duration::from_secs(60));
+        }
+        self.log.lock().unwrap().push(format!("{action} {result}"));
+    }
 }
 
 /// The owner has control only for a moment, too short for anything to notice by itself.
@@ -677,6 +686,20 @@ async fn look(desk: &Desk) -> u64 {
         Answer::View(view) => view.capture,
         other => panic!("{other:?}"),
     }
+}
+
+#[tokio::test]
+async fn an_answer_does_not_wait_for_the_log() {
+    let (write, before) = std::sync::mpsc::channel();
+    let access = Switch::default();
+    *access.before_log.lock().unwrap() = Some(before);
+    let desk = desk_for(&Fake::default(), access.clone());
+    look(&desk).await;
+    let log = || access.log.lock().unwrap().clone();
+    assert!(log().is_empty());
+    write.send(()).unwrap();
+    wait_while!(log().is_empty());
+    assert_eq!(log(), ["iphone_screenshot ok"]);
 }
 
 #[tokio::test]
@@ -1849,6 +1872,7 @@ async fn the_screen_is_read_as_text_and_that_is_no_look() {
     server.phone.trouble(Trouble::NoText);
     let read = result(server.call("iphone_read_screen", json!({}))).await;
     assert_eq!(read["isError"], true);
+    log_ends_with(&server.store, "iphone_read_screen", "failed").await;
     let entries = journal::read(&server.store, 100).unwrap();
     let got: Vec<_> = entries.iter().map(|e| (&*e.action, &*e.result)).collect();
     assert!(got.contains(&("iphone_read_screen", "ok")), "{got:?}");
@@ -2044,7 +2068,7 @@ async fn an_agent_taps_something_by_its_name_without_a_picture() {
         fields.retain(|name, _| !["time", "at", "connection"].contains(&name.as_str()));
         entry.to_string()
     };
-    let log = std::fs::read_to_string(server.store.dir().join("actions.jsonl")).unwrap();
+    let log = logged_actions(&server.store, "iphone_tap", "not_sent").await;
     let log = log.lines().map(|line| serde_json::from_str(line).unwrap());
     let mut told: String = log.map(without_numbers).collect();
 
@@ -2220,7 +2244,7 @@ async fn an_agent_gets_the_new_screen_when_it_changed_since_it_chose() {
     let old = result(server.call("iphone_tap", tap("1-1"))).await;
     assert!(old.to_string().contains("last 8"), "{old}");
     assert_eq!(server.phone.actions(), actions);
-    let told = std::fs::read_to_string(server.store.dir().join("actions.jsonl")).unwrap();
+    let told = logged_actions(&server.store, "iphone_tap", "not_sent").await;
     assert!(!told.contains("Delete"), "{told}");
     // Another app says the same.
     let screen = &read_now(&server).await;
@@ -2295,7 +2319,7 @@ async fn an_app_can_be_opened_and_read_at_once() {
     assert_eq!(server.phone.looks(), 0);
     let point = json!({ "x": 0.5, "y": 0.5, "capture": 1 });
     assert_eq!(server.outcome("iphone_tap", point).await.0, "not_sent");
-    let log = std::fs::read_to_string(server.store.dir().join("actions.jsonl")).unwrap();
+    let log = logged_actions(&server.store, "iphone_tap", "not_sent").await;
     assert!(!log.contains("Secret"), "{log}");
 
     // The other answers, and how agents asked before.
@@ -2546,6 +2570,22 @@ async fn an_agent_hears_when_the_field_does_not_hold_what_it_typed() {
     assert!(detail.contains("something else than the text"), "{typed}");
 }
 
+/// Waits until this is the last entry of the log. The answer comes before it.
+async fn log_ends_with(store: &Store, action: &str, result: &str) {
+    let is_last = || {
+        let entries = journal::read(store, 1).unwrap();
+        let mut last = entries.iter();
+        last.any(|e| e.action == action && e.result.starts_with(result))
+    };
+    wait_while!(!is_last());
+}
+
+/// What the log says about actions, up to this one.
+async fn logged_actions(store: &Store, action: &str, result: &str) -> String {
+    log_ends_with(store, action, result).await;
+    std::fs::read_to_string(store.dir().join("actions.jsonl")).unwrap()
+}
+
 /// Its agent hangs up while it runs.
 async fn abandon(server: &Server, tool: &str, arguments: Value) {
     let before = server.phone.actions().len();
@@ -2629,7 +2669,7 @@ async fn nobody_else_learns_where_an_agent_tapped() {
     let tap = json!({ "x": 0.123, "y": 0.456, "capture": server.look().await });
     let tapped = result(server.call("iphone_tap", tap)).await;
     assert_eq!(tapped["structuredContent"]["outcome"], "sent");
-    let mut seen = std::fs::read_to_string(server.store.dir().join("actions.jsonl")).unwrap();
+    let mut seen = logged_actions(&server.store, "iphone_tap", "sent").await;
     for tool in ["iphone_status", "iphone_screenshot", "iphone_open_app"] {
         let answer = server.call_as(Some(&other.access), tool, open_app());
         seen.push_str(&result(answer).await.to_string());
@@ -2711,11 +2751,9 @@ async fn says_when_a_finger_may_still_be_down() {
     assert_eq!(tapped["structuredContent"]["outcome"], "unknown");
     let why = tapped["structuredContent"]["detail"].as_str().unwrap();
     assert!(why.contains("did not confirm"), "{why}");
-    let entries = journal::read(&server.store, 1).unwrap();
-    assert_eq!(
-        entries[0].result,
-        "unknown (taken over) (may still be pressed)"
-    );
+    log_ends_with(&server.store, "iphone_tap", "unknown").await;
+    let entry = &journal::read(&server.store, 1).unwrap()[0];
+    assert_eq!(entry.result, "unknown (taken over) (may still be pressed)");
 }
 
 #[tokio::test]
@@ -2807,6 +2845,7 @@ async fn the_activity_log_has_no_secrets() {
     ] {
         result(server.call_as(Some(access), tool, arguments)).await;
     }
+    log_ends_with(&server.store, "iphone_tap", "sent").await;
     let (_, see) = connect(
         &server.store,
         Rights {
