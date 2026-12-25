@@ -795,6 +795,8 @@ async fn a_saved_key_with_one_digit_is_left_to_a_person() {
         said.contains("digit_key") && said.contains("Ask the person"),
         "{said}"
     );
+    let said = said + &text(&out.stderr);
+    assert!(said.contains("step 1: ") && !said.contains('8'), "{said}");
     assert!(on.phone.at().launched.is_empty());
     assert_eq!(on.phone.taps(), 0);
     // The owner can still look at it and remove it.

@@ -269,10 +269,13 @@ pub(crate) fn may_be_of_a_code(app: Option<&str>, name: &str) -> bool {
     app != Some(CALCULATOR) && is_digit(name)
 }
 
+/// Draws a key around the character before it.
+const KEYCAP: char = '\u{20e3}';
+
 fn is_digit(name: &str) -> bool {
     let mut name = name
         .chars()
-        .filter(|c| !c.is_whitespace() && !is_hidden(*c));
+        .filter(|c| !c.is_whitespace() && !is_hidden(*c) && *c != KEYCAP);
     name.next().is_some_and(char::is_numeric) && name.next().is_none()
 }
 

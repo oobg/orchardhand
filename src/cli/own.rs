@@ -838,6 +838,10 @@ impl Running<'_> {
         let why = why.unwrap_or_else(|| Why::new(Code::Refused, "it did not work"));
         answer.reason = Some(Why {
             message: match self.own.steps.get(at) {
+                // Its name is the digit.
+                Some(_) if why.code == Code::DigitKey.as_str() => {
+                    format!("step {}: {}", at + 1, why.message)
+                }
                 Some(step) => format!("step {} ({step}): {}", at + 1, why.message),
                 None => why.message,
             },

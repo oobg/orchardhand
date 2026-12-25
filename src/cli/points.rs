@@ -251,7 +251,7 @@ mod tests {
             version: VERSION,
             phones: BTreeMap::new(),
         };
-        for digit in [" 7 ", "7\u{200b}", "７"] {
+        for digit in [" 7 ", "7\u{200b}", "７", "7\u{20e3}", "7\u{fe0f}\u{20e3}"] {
             let error = points.add(&address, "pin.a", spot("a.b", digit));
             assert!(error.unwrap_err().to_string().contains("passcode"));
         }
