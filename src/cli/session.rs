@@ -5,6 +5,7 @@
 //! know: pausing, protected apps, and which picture the caller has seen.
 
 use std::{
+    collections::VecDeque,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -34,13 +35,15 @@ use crate::{
         keys::Layout,
         tree::{Read, Tree, Unread},
     },
-    elements::{self, Given, Named, NoSection, Part, Unclear},
+    elements::{self, Given, List, Named, NoSection, Part, Unclear},
     phone::Point,
     serve::state::is_bundle_id,
 };
 
 /// How often a running input looks whether the owner took control.
 const WATCH: Duration = Duration::from_millis(100);
+/// As many as the screens that the control module knows.
+const LISTS_KEPT: usize = 8;
 const POLL: Duration = Duration::from_millis(20);
 /// How long `ohand status` waits for its turn, for example until a request that was
 /// given up has ended. After that the iPhone is in use, and not silent.
@@ -95,6 +98,15 @@ pub struct Session {
     halt: Halt,
     /// The screens that were read out here.
     given: Given,
+    /// The last lists of what can be tapped.
+    lists: VecDeque<Listed>,
+}
+
+/// What the numbers of a list mean.
+struct Listed {
+    list: List,
+    named: Vec<Named>,
+    goal: String,
 }
 
 /// An app that was looked up by name.
@@ -190,6 +202,7 @@ impl Session {
             switcher,
             pauses: None,
             policy: None,
+            lists: VecDeque::new(),
             halt: Halt::default(),
             given: Given::default(),
         }
@@ -317,6 +330,17 @@ impl Session {
             Request::Go { to, show } => self.go(*to, *show, timer).await,
             Request::Key { key, show, .. } if key.is_button() => {
                 self.button(*key, *show, timer).await
+            }
+            Request::Choices { goal } => self.choices(goal, timer).await,
+            Request::Pick {
+                screen,
+                number,
+                press,
+                look,
+                goal,
+            } => {
+                let next = look.then_some(goal.as_deref());
+                self.pick((screen, *number), *press, next, timer).await
             }
             Request::TapNamed {
                 named,
@@ -796,6 +820,89 @@ impl Session {
         show: bool,
         timer: &mut Timer,
     ) -> Result<Answer, Why> {
+        let (mut answer, changed) = self.tap_chosen(named, press, wait, show, timer).await?;
+        answer.screen = changed.map(|tree| elements::text(&tree));
+        Ok(answer)
+    }
+
+    async fn choices(&mut self, goal: &str, timer: &mut Timer) -> Result<Answer, Why> {
+        // Most of the screen is left out.
+        let (front, tree) = self.tree(false, true, timer).await?;
+        let mut answer = Answer::new(Ending::Ok, None);
+        answer.app = name_of(&front);
+        answer.list = Some(self.list(&tree, goal)?);
+        Ok(answer)
+    }
+
+    /// Makes a list and remembers what its numbers mean.
+    fn list(&mut self, tree: &Tree, goal: &str) -> Result<List, Why> {
+        let (list, named) = elements::choices(tree, goal).map_err(|why| Why::from(&why))?;
+        self.lists.truncate(LISTS_KEPT - 1);
+        self.lists.push_front(Listed {
+            list: list.clone(),
+            named,
+            goal: goal.into(),
+        });
+        Ok(list)
+    }
+
+    async fn pick(
+        &mut self,
+        (screen, number): (&str, usize),
+        press: Press,
+        next: Option<Option<&str>>,
+        timer: &mut Timer,
+    ) -> Result<Answer, Why> {
+        if number == 0 {
+            return Err(Why::new(
+                Code::Invalid,
+                "0 is none of these, so nothing was tapped; see the whole screen with `ohand screen`",
+            ));
+        }
+        let listed = self.lists.iter().find(|l| l.list.screen == screen);
+        let listed = listed.ok_or_else(|| {
+            let why =
+                "no list of this screen is known any more; ask for a new one with `ohand choices`";
+            Why::new(Code::OldScreen, why)
+        })?;
+        let found = listed.list.items.get(number - 1);
+        let (Some(item), Some(named)) = (found, listed.named.get(number - 1)) else {
+            return Err(Why::new(
+                Code::NotFound,
+                "that list does not have this number",
+            ));
+        };
+        if item.needs_name {
+            return Err(Why::new(
+                Code::NeedsName,
+                "this may do something that is hard to undo, so a number is not enough",
+            ));
+        }
+        let (named, goal) = (named.clone(), listed.goal.clone());
+        let goal = next.flatten().unwrap_or(&goal);
+        let tapped = self.tap_chosen(&named, press, Wait::Seen, false, timer);
+        let (mut answer, changed) = tapped.await?;
+        if let Some(tree) = changed {
+            answer.list = self.list(&tree, goal).ok();
+        } else if next.is_some() && answer.outcome == Ending::Sent {
+            // The tap stays sent whatever becomes of this.
+            match self.choices(goal, timer).await {
+                Ok(now) => (answer.app, answer.list) = (now.app, now.list),
+                Err(why) => answer.reason = answer.reason.or(Some(why)),
+            }
+        }
+        Ok(answer)
+    }
+
+    /// Also the new screen, if it changed before the tap.
+    async fn tap_chosen(
+        &mut self,
+        named: &Named,
+        press: Press,
+        wait: Wait,
+        show: bool,
+        timer: &mut Timer,
+    ) -> Result<(Answer, Option<Tree>), Why> {
         let press = press_of(press)?;
         self.recheck_switcher(timer).await;
         let front = timer.time("front", self.front()).await?;
@@ -854,11 +961,10 @@ impl Session {
         if let Some(Unclear::Ambiguous(choices)) = why {
             answer.choices = choices;
         }
-        answer.screen = changed.map(|tree| elements::text(&tree));
         if !was_sent {
             self.seen = seen;
         }
-        Ok(answer)
+        Ok((answer, changed))
     }
 
     /// Works from any app and without a picture, but not on a locked iPhone.
