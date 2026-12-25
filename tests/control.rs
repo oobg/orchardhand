@@ -6955,7 +6955,7 @@ fn assert_place_unknown(phone: &Shared, report: BatchReport, step: usize) {
     let Some(Reason::Invalid(why)) = stopped.report.reason else {
         panic!("it has to say what to do instead");
     };
-    assert!(why.contains("tap it by its name, or end the batch before this tap"));
+    assert!(why.contains("tap the field by its name, or end the batch before this tap"));
     assert!(at(phone).events.is_empty(), "nothing may go out before");
 }
 
@@ -7011,34 +7011,25 @@ async fn only_the_first_step_can_be_a_point_for_a_text() {
     assert_eq!(held(&phone), ["가", "", ""]);
 }
 
+/// The app may open with its keyboard up, and then the fields are in other places.
 #[tokio::test(start_paused = true)]
-async fn after_another_app_was_opened_only_waiting_may_come_before_the_point() {
-    let to_field = || [on_field(0, Press::Once), enter("가", Field::Focused)];
+async fn after_another_app_was_opened_no_point_leads_to_a_text() {
     for leave in [
         Step::Open(launch(APP)),
         Step::Go(Go::Home),
         Step::Go(Go::Back),
     ] {
-        for (between, is_allowed) in [
-            (vec![], true),
-            (vec![Step::Pause(NAP), Step::Capture], true),
-            (vec![one_swipe()], false),
-            (vec![point_at_the_top()], false),
-            (vec![Step::Pause(NAP), one_swipe(), Step::Pause(NAP)], false),
+        for between in [
+            vec![],
+            vec![Step::Pause(NAP), Step::Capture],
+            vec![one_swipe()],
         ] {
-            let (phone, control, _) = form().await;
-            control.open(launch(WEB)).await;
-            control.open(launch(APP)).await;
-            let seen = Some(control.capture().await.unwrap().id);
-            let first = [&[one_swipe(), leave.clone()][..], &between].concat();
-            let batch = [&first[..], &to_field()].concat();
+            let (phone, control, seen) = form().await;
+            let first = [&[leave.clone()][..], &between].concat();
+            let to_field = [on_field(0, Press::Once), enter("가", Field::Focused)];
+            let batch = [&first[..], &to_field].concat();
             let report = control.batch(seen_steps(seen, batch)).await;
-            if is_allowed {
-                assert_eq!(report.stopped, None, "{leave:?}");
-                assert_eq!(held(&phone), ["가", "", ""]);
-            } else {
-                assert_place_unknown(&phone, report, first.len());
-            }
+            assert_place_unknown(&phone, report, first.len());
         }
     }
 }
