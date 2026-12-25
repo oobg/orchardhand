@@ -354,7 +354,7 @@ pub async fn remove(dir: &Path, name: &str, person: Option<&Person>) -> Result<b
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::serve::state::temporary;
+    use crate::{cli::setup::words::Language, serve::state::temporary};
 
     /// The lines of a preset are one text on the way, so a name must not begin a new one.
     #[tokio::test]
@@ -366,7 +366,7 @@ mod tests {
             app: "com.example.notes".into(),
             lines: vec![line],
         };
-        let person: Box<Person> = Box::new(|question| {
+        let person = Person::new(Language::English, |question| {
             let says = if question.contains("Save") { "y" } else { "" };
             Box::pin(async move { Some(says.to_owned()) })
         });
@@ -383,7 +383,7 @@ mod tests {
                 draft: draft.clone(),
                 names: vec![planted.to_owned()],
             };
-            let accepted = accept(dir, "note", Some(kept), Some(&*person), Language::English).await;
+            let accepted = accept(dir, "note", Some(kept), Some(&person)).await;
             // A line break ends the line inside the quotes, so the whole draft is refused.
             if planted.contains('\n') {
                 assert!(
